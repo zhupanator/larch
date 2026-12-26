@@ -15,7 +15,7 @@ use crate::{
     account_health::{AccountReport, Identities, change_evidence, evidence_path, read_evidence},
     account_leftovers::LoginRecord,
     account_login::{LOGIN_TIMEOUT, LoginRequest, OperatorPort, inspect, sign_in, uses_store},
-    accounts::{check_home, check_private, directory_identity, read_source},
+    accounts::{check_home, check_private, directory_identity, find_on_path, read_source},
     filesystem::{PrivateFileLock, lock_private_file, try_lock_private_file},
 };
 use larch_core::{
@@ -233,6 +233,15 @@ impl SetupEngine<'_> {
         }
     }
 
+    /// What to tell the operator of a vendor whose command isn't there.
+    fn missing(&self, vendor: &dyn AccountVendor) -> Option<String> {
+        let path = (self.variable)("PATH").unwrap_or_default();
+        let name = vendor.display_name();
+        find_on_path(vendor, &path).is_none().then(|| {
+            format!("the {name} command isn't installed; install {name} before you sign in to it")
+        })
+    }
+
     /// Whether `home` may be a managed one of `vendor`, by its files.
     fn fits(&self, vendor: &dyn AccountVendor, home: &Path) -> Result<(), String> {
         if vendor.role() == AccountRole::External {
@@ -386,6 +395,13 @@ impl SetupEngine<'_> {
                 .and_then(|reading| Some(reading.identity?.confirmation())),
             None => None,
         };
+        if setup.stage == Stage::Choose {
+            notes.extend(
+                self.vendors
+                    .iter()
+                    .filter_map(|vendor| self.missing(*vendor)),
+            );
+        }
         let next = if moved && !setup.stage.is_terminal() {
             notes.push(ELSEWHERE.to_owned());
             Next::Nothing
@@ -429,7 +445,9 @@ impl SetupEngine<'_> {
                 };
                 let confirmed = kept(&identities, &entry.label, key);
                 let reading = self.seen(*vendor, home).await;
+                let missing = self.missing(*vendor);
                 let health = match &reading {
+                    _ if missing.is_some() => AccountHealth::Unavailable,
                     _ if !uses_store(self.request(*vendor, home))
                         .await
                         .unwrap_or(false) =>
@@ -467,7 +485,7 @@ impl SetupEngine<'_> {
                     },
                     usable: report.is_usable(),
                     repair: health.is_repaired_by_sign_in(),
-                    detail: report.line(),
+                    detail: missing.unwrap_or_else(|| report.line()),
                 });
             }
         }
@@ -810,6 +828,9 @@ impl SetupEngine<'_> {
         cancellation: &dyn ProcessCancellation,
     ) -> Result<String, String> {
         let name = request.vendor.display_name();
+        if let Some(why) = self.missing(request.vendor) {
+            return Err(why);
+        }
         if directory_identity(request.home).is_none() {
             private_directories(request.home)
                 .map_err(|error| format!("the account's directory: {}", error.kind()))?;

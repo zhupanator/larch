@@ -27,9 +27,12 @@ impl AccountIdentity {
     /// or a model's context.
     #[must_use]
     pub fn confirmation(&self) -> String {
+        // Marks that turn the direction of a text change what one reads.
+        let turns =
+            |character| matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
         let bounded = |text: &str| -> String {
             text.chars()
-                .filter(|character| !character.is_control())
+                .filter(|character| !character.is_control() && !turns(*character))
                 .take(SHOWN_LIMIT)
                 .collect()
         };

@@ -21,6 +21,8 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
+    process::Command, // lint-subprocess-via-runner: ok test-only launcher to run
+    sync::Mutex,
 };
 use tempfile::TempDir;
 
@@ -62,6 +64,28 @@ impl OperatorPort for NoBrowser {
     }
 }
 
+/// Cursor's command of a version that reads no login of its own directory.
+const OLD_CURSOR: &str = r#"#!/bin/sh
+echo '{"isAuthenticated":true,"userInfo":{"userId":7,"teamId":9}}'
+"#;
+
+/// Starts the same login once more while the first one waits for the operator.
+struct Twice<'a> {
+    world: &'a World,
+    step: (String, String),
+    second: Mutex<Option<String>>,
+}
+
+impl OperatorPort for Twice<'_> {
+    fn act(&self, _: &OperatorAction, _: &LoginRecord) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
+        std::thread::scope(|scope| {
+            let second = scope.spawn(|| self.world.login(&self.step, &NoBrowser));
+            *self.second.lock().expect("second") = second.join().expect("joined").err();
+        });
+        Ok(Box::new(Told))
+    }
+}
+
 struct World {
     root: TempDir,
     home: PathBuf,
@@ -72,17 +96,20 @@ impl World {
     fn new() -> Self {
         let root = tempfile::tempdir().expect("root");
         let home = fs::canonicalize(root.path()).expect("home");
-        for (name, text) in [("claude", CLAUDE), ("invented", INVENTED)] {
-            let file = home.join("bin").join(name);
-            fs::create_dir_all(home.join("bin")).expect("bin");
-            fs::write(&file, text).expect("script");
-            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("mode");
-        }
-        Self {
+        let world = Self {
             root,
             home,
             runtime: LarchRuntime::new().expect("runtime"),
-        }
+        };
+        world.script("bin/claude", CLAUDE);
+        world.script("bin/invented", INVENTED);
+        world
+    }
+
+    fn script(&self, name: &str, text: &str) {
+        self.write(name, text);
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(self.home.join(name), mode).expect("mode");
     }
 
     fn write(&self, name: &str, text: &str) {
@@ -96,11 +123,13 @@ impl World {
     }
 
     fn with<T>(&self, interface: Interface, run: impl FnOnce(&SetupEngine<'_>) -> T) -> T {
-        let host = account_vendors()
-            .into_iter()
-            .find(|vendor| vendor.key() == "claude")
-            .expect("host");
-        let vendors: [&'static dyn AccountVendor; 2] = [host, &Invented];
+        // Cursor takes part where the test gave it a command.
+        let shipped = account_vendors().into_iter().filter(|vendor| {
+            vendor.key() == "claude"
+                || vendor.key() == "cursor" && self.home.join("bin/cursor-agent").exists()
+        });
+        let invented: &'static dyn AccountVendor = &Invented;
+        let vendors: Vec<_> = shipped.chain([invented]).collect();
         let variable = |name: &str| match name {
             "PATH" => Some(OsString::from(format!(
                 "{}:/usr/bin:/bin",
@@ -122,14 +151,34 @@ impl World {
         self.with(interface, |engine| self.runtime.block_on(engine.plan(begin)))
     }
 
+    fn login(&self, step: &(String, String), operator: &dyn OperatorPort) -> Result<SetupReport, String> {
+        let runtime = LarchRuntime::new().expect("runtime");
+        self.with(Interface::Terminal, |engine| {
+            let cancellation = Cancellation::new();
+            runtime.block_on(engine.login(&step.0, &step.1, operator, &cancellation))
+        })
+    }
+
     /// Go on from `report` as the operator who gives `answers` by question
     /// id, and signs in as each of `users` in turn.
     fn go_on(
         &self,
         interface: Interface,
+        report: SetupReport,
+        answers: &[(&str, &[&str])],
+        users: &[&str],
+    ) -> SetupReport {
+        self.until(interface, report, answers, users, &Next::Nothing)
+    }
+
+    /// [`Self::go_on`], up to where `end` is next.
+    fn until(
+        &self,
+        interface: Interface,
         mut report: SetupReport,
         answers: &[(&str, &[&str])],
         users: &[&str],
+        end: &Next,
     ) -> SetupReport {
         let mut users = users.iter();
         for _ in 0..30 {
@@ -138,6 +187,7 @@ impl World {
                 report.revision.clone().unwrap_or_default(),
             );
             report = match &report.next {
+                next if next == end => return report,
                 Next::Nothing => return report,
                 Next::Apply => self.plan(interface, Begin::Continue).expect("applied"),
                 Next::Login { .. } => {
@@ -315,4 +365,174 @@ fn removal_leaves_what_larch_did_not_write() {
     );
     assert_eq!(world.read(".invented-corporate/who"), "work");
     assert!(world.root.path().join(Path::new(".claude/who")).exists());
+}
+
+fn step(report: &SetupReport) -> (String, String) {
+    let step = report.operation.clone().zip(report.revision.clone());
+    step.expect("an operation")
+}
+
+const ONE_INVENTED: &[(&str, &[&str])] = &[
+    ("claude", &["private"]),
+    ("invented", &["private"]),
+    ("disclose", &["here"]),
+    ("place", &["private"]),
+];
+
+/// Up to the first login of a machine with a Claude sign-in alone.
+fn at_a_login(world: &World) -> SetupReport {
+    world.write(".claude/who", "me");
+    let first = world.plan(Interface::Terminal, Begin::Continue).expect("planned");
+    let waiting = world.go_on(Interface::Terminal, first, ONE_INVENTED, &[]);
+    assert!(matches!(waiting.next, Next::Login { .. }), "{waiting:?}");
+    waiting
+}
+
+#[test]
+fn a_second_login_at_once_is_refused_and_the_first_one_counts() {
+    let world = World::new();
+    let waiting = at_a_login(&world);
+    world.write("next", "me");
+    let twice = Twice {
+        world: &world,
+        step: step(&waiting),
+        second: Mutex::new(None),
+    };
+    let first = world.login(&twice.step, &twice).expect("signed in");
+    let second = twice.second.into_inner().expect("second").expect("refused");
+    assert!(second.contains("another sign-in is under way"), "{second}");
+    assert!(matches!(first.next, Next::Ask { .. }), "{first:?}");
+    assert_eq!(world.read("logins"), "invented\n");
+    // The step the login was for is over, so it can't be run again.
+    assert!(world.login(&twice.step, &NoBrowser).is_err());
+}
+
+#[test]
+fn a_login_changed_after_its_confirmation_is_not_enrolled() {
+    let world = World::new();
+    let waiting = at_a_login(&world);
+    let (interface, end) = (Interface::Terminal, Next::Apply);
+    let ready = world.until(interface, waiting, ONE_INVENTED, &["me"], &end);
+    world.write(".invented-private/who", "someone else");
+    let refused = world.plan(interface, Begin::Continue).expect("rechecked");
+    assert!(refused.notes[0].contains("changed after it was confirmed"), "{refused:?}");
+    assert!(matches!(refused.next, Next::Login { .. }), "{refused:?}");
+    assert_ne!(refused.revision, ready.revision);
+    assert_eq!(world.read(".config/larch/larch.toml"), "");
+    world.go_on(interface, refused, ONE_INVENTED, &["me"]);
+    assert_eq!(world.states().len(), 2);
+}
+
+#[test]
+fn a_cursor_that_keeps_no_login_apart_is_reported_and_not_signed_in() {
+    let world = World::new();
+    world.script("bin/cursor-agent", OLD_CURSOR);
+    let entry = "[accounts.work]\nclaude = \"~/.claude\"\ncursor = { home = \"~/.cursor-work\" }\n";
+    world.write(".config/larch/larch.toml", entry);
+    world.write(".claude/who", "me");
+    let states = world.states();
+    assert!(states.contains(&("work".to_owned(), "cursor", "unsupported")), "{states:?}");
+    let repair = Begin::Repair {
+        label: "work".to_owned(),
+        vendor: "cursor".to_owned(),
+    };
+    let waiting = world.plan(Interface::Terminal, repair).expect("planned");
+    let waiting = world.go_on(Interface::Terminal, waiting, &[], &[]);
+    let refused = world.login(&step(&waiting), &NoBrowser).expect("reported");
+    assert!(refused.notes[0].contains("update Cursor"), "{refused:?}");
+    assert!(matches!(refused.next, Next::Login { .. }));
+}
+
+#[test]
+fn a_vendor_without_its_command_is_named_before_and_at_its_login() {
+    let world = World::new();
+    world.write(".claude/who", "me");
+    fs::remove_file(world.home.join("bin/invented")).expect("removed");
+    let first = world.plan(Interface::Terminal, Begin::Continue).expect("planned");
+    let missing = "the Invented command isn't installed";
+    assert!(first.notes[0].contains(missing), "{first:?}");
+    let waiting = world.go_on(Interface::Terminal, first, ONE_INVENTED, &[]);
+    let refused = world.login(&step(&waiting), &NoBrowser).expect("reported");
+    assert!(refused.notes[0].contains(missing), "{refused:?}");
+}
+
+/// The JSON a session is given, by which the skill acts.
+#[test]
+fn a_session_is_given_the_invented_vendor_and_no_hidden_text() {
+    let world = World::new();
+    world.write(".claude/who", "me");
+    let json = |report: &SetupReport| serde_json::to_value(report).expect("JSON");
+    let first = world.plan(Interface::Session, Begin::Continue).expect("planned");
+    let shown = json(&first);
+    assert_eq!(shown["next"]["do"], "ask");
+    let questions = shown["next"]["questions"].as_array().expect("questions");
+    assert!(questions.iter().any(|question| question["id"] == "invented"
+        && question["multiple"] == true
+        && question["choices"][0]["answer"] == "private"));
+    let waiting = world.go_on(Interface::Session, first, ONE_INVENTED, &[]);
+    let shown = json(&waiting);
+    assert_eq!(shown["next"]["do"], "login");
+    let instruction = shown["next"]["instruction"].as_str().expect("instruction");
+    assert!(instruction.contains("Sign in to Private Invented"), "{instruction}");
+    world.write("next", "\u{1b}[31mme\u{202e}\u{7} `rm`");
+    let asked = world.login(&step(&waiting), &NoBrowser).expect("signed in");
+    let shown = json(&world.plan(Interface::Terminal, Begin::Continue).expect("asked"));
+    let text = shown["next"]["questions"][0]["text"].as_str().expect("text");
+    assert!(text.contains("[31mme `rm`"), "{text}");
+    assert!(!text.contains(['\u{1b}', '\u{202e}', '\u{7}']), "{text}");
+    assert!(matches!(asked.next, Next::Ask { .. }));
+}
+
+/// What a launcher gives its command, as the scripted `claude` prints it.
+#[test]
+fn the_launchers_start_the_account_and_the_installed_larch() {
+    let world = set_up(Interface::Terminal);
+    let plugins = world.home.join(".claude/plugins");
+    let root = plugins.join("cache/larch-local/larch/9.9.9");
+    let entry = |scope: &str, path: &Path| {
+        format!(r#"{{"id":"larch@larch-local","scope":"{scope}","installPath":"{}"}}"#, path.display())
+    };
+    let list = |entries: &[String]| world.write("list.json", &format!("[{}]", entries.join(",")));
+    list(&[entry("project", Path::new("/other")), entry("user", &root)]);
+    let shown = "echo \"$* config=${CLAUDE_CONFIG_DIR-none} key=${ANTHROPIC_API_KEY-none} invented=${INVENTED_HOME-none} cache=$CLAUDE_CODE_PLUGIN_CACHE_DIR\"";
+    world.script(
+        "bin/claude",
+        &format!("#!/bin/sh\n[ \"$*\" != 'plugin list --json' ] || exec cat \"$HOME/list.json\"\n{shown}\n"),
+    );
+    let larch = root.join("scripts/larch.sh");
+    let larch = larch.strip_prefix(&world.home).expect("below").to_string_lossy();
+    world.script(&larch, "#!/bin/sh\necho \"$* root=$CLAUDE_PLUGIN_ROOT data=$CLAUDE_PLUGIN_DATA inside=${CLAUDECODE-none}\"\n");
+    let run = |name: &str| {
+        let output = Command::new(world.home.join(".local/bin").join(name)) // lint-subprocess-via-runner: ok test-only launcher to run
+            .args(["check", "a b"])
+            .env_clear()
+            .env("HOME", &world.home)
+            .env("PATH", format!("{}:{}", world.home.join("bin").display(), std::env::var("PATH").expect("PATH")))
+            .envs([("ANTHROPIC_API_KEY", "x"), ("INVENTED_HOME", "/x"), ("CLAUDE_CONFIG_DIR", "/x"), ("CLAUDECODE", "1")])
+            .output()
+            .expect("run");
+        let text = [output.stdout, output.stderr].concat();
+        (output.status.success(), String::from_utf8(text).expect("text"))
+    };
+    let (home, cache) = (world.home.display(), plugins.display());
+    for (name, config) in [
+        ("claude-private", "none".to_owned()),
+        ("claude-corporate", format!("{home}/.claude-corporate")),
+    ] {
+        let expected = format!("check a b config={config} key=none invented=none cache={cache}\n");
+        assert_eq!(run(name), (true, expected));
+    }
+    let expected = format!(
+        "accounts wizard check a b root={} data={cache}/data/larch-larch-local inside=none\n",
+        root.display()
+    );
+    assert_eq!(run("larch-accounts"), (true, expected));
+    // A release that takes its place needs no new launcher; a root elsewhere,
+    // two of them or none is refused.
+    let elsewhere = entry("user", Path::new("/elsewhere"));
+    for entries in [vec![elsewhere], vec![entry("user", &root), entry("user", &root)], Vec::new()] {
+        list(&entries);
+        let (success, text) = run("larch-accounts");
+        assert!(!success && text.contains("larch is not installed for this user"), "{text}");
+    }
 }

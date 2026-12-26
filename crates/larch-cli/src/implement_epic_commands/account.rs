@@ -498,7 +498,14 @@ pub fn held_by_another(step_dir: &Path, cli: &str, id: &str) -> bool {
 pub fn in_use(label: &str) -> Result<Option<String>, String> {
     let evidence = evidence_path(&bindings::env_os).ok_or("HOME is not set")?;
     let state = evidence.parent().ok_or("HOME is not set")?;
-    in_use_at(&state.join(EPICS), label, &SystemProcesses::new())
+    // The setup asks from its own runtime, and reading a process needs another
+    // one, which can't run or end on the same thread.
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| in_use_at(&state.join(EPICS), label, &SystemProcesses::new()));
+        asked
+            .join()
+            .unwrap_or_else(|_| Err("the epics' loops could not be read".to_owned()))
+    })
 }
 
 fn in_use_at(

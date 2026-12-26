@@ -21,8 +21,16 @@ After the fence passes, Step 19 may:
 - clear the process-scoped implement pointer;
 - perform final issue-prefix and branch bookkeeping;
 - deactivate the run registry entry;
-- preserve stalled edits and write the stalled sentinel; and
-- remove the session tmpdir on a non-stalled terminal path.
+- preserve stalled edits and write the stalled sentinel;
+- stop the session's registered background jobs on a non-stalled terminal path;
+  and
+- remove the session tmpdir on that path, unless a job of it is not proven gone,
+  a job is being started, or the job registry can't be read whole.
+
+Teardown signals no process that larch did not register. It names every other
+process that mentions the session tmpdir on stderr, by PID alone. When the
+tmpdir stays, teardown reports `cleanup-skipped` and stderr says why. Leave it in
+place: the job's recovery needs it.
 
 It does not invoke `run-log`, render a batch, capture a transcript, recover or
 update the run-log manifest, or recreate the staging run.

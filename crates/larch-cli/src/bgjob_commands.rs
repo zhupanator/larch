@@ -2274,8 +2274,8 @@ fn stop_entry(
 mod tests {
     use super::{
         CAFFEINATE_PATH, MIN_POLL_SLEEP, StartArguments, WaitArguments, build_spec,
-        daemon_arguments, dead_rows, done_rows, finish_start, inherited_owner, one_line,
-        open_verified_log, owner_from_rows, owner_rows, parse_start, parse_wait,
+        daemon_arguments, dead_rows, done_rows, finish_start, inherited_owner, kill_and_reap,
+        one_line, open_verified_log, owner_from_rows, owner_rows, parse_start, parse_wait,
         parse_write_merge_result_env, poll_sleep, read_completed_result, read_merge_text,
         read_result, reap_entries, remove_result_residue, validate_worker_program_with_path,
         wait_once, wait_rows, wall_epoch, worker_command_for, write_result,
@@ -2291,11 +2291,14 @@ mod tests {
         FakeProcess::{self, Live, Recycled, RecycledOnce, Unanswered},
         FakeProcessHost, fake_registry_entry,
     };
+    use nix::{sys::signal::killpg, unistd::Pid};
     use std::{
         env,
         ffi::{OsStr, OsString},
         fs,
+        os::unix::process::CommandExt as _,
         path::{Path, PathBuf},
+        process::{Child, Command},
         time::{Duration, Instant},
     };
 
@@ -2405,6 +2408,21 @@ mod tests {
             (0, vec!["reap-time-limit".to_owned()])
         );
         assert!(row.exists() && host.signals().is_empty());
+    }
+
+    /// A second cleanup could signal another group that has the PID by then, so
+    /// the first one takes the child and none is left to clean up (#9936).
+    #[test]
+    fn a_failed_startup_can_clean_up_its_worker_only_once() {
+        let clean_up: fn(Child) = kill_and_reap;
+        let worker = Command::new("/bin/sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .expect("worker");
+        let group = Pid::from_raw(i32::try_from(worker.id()).expect("PID"));
+        clean_up(worker);
+        assert_eq!(killpg(group, None), Err(nix::errno::Errno::ESRCH));
     }
 
     #[test]

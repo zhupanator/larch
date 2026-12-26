@@ -357,3 +357,18 @@ fn error(message: &str) -> ExitCode {
     let _ = writeln!(std::io::stderr(), "ERROR={message}");
     ExitCode::from(2)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{TmpdirKind, validate_session_directory};
+    use std::{fs, path::Path};
+
+    #[test]
+    fn the_shared_tmp_root_is_no_session_directory() {
+        let shared = fs::canonicalize("/tmp").expect("/tmp");
+        for kind in [TmpdirKind::Design, TmpdirKind::Implement] {
+            let refused = validate_session_directory(Path::new(&shared), kind);
+            assert!(refused.is_err_and(|error| error.ends_with("must not be a shared root")));
+        }
+    }
+}

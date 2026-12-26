@@ -25,6 +25,9 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[path = "support/bgjob_claims.rs"]
+mod claims;
+
 const POLL: Duration = Duration::from_millis(100);
 const DEADLINE: Duration = Duration::from_secs(20);
 
@@ -2643,7 +2646,7 @@ fn with_another_birth(mut identity: RecordedProcessIdentity) -> RecordedProcessI
 }
 
 #[test]
-fn reap_retains_an_expired_row_when_its_child_birth_identity_is_stale() {
+fn reap_retains_an_expired_row_when_nothing_proves_its_child_gone() {
     let mut sandbox = Sandbox::new();
     let tmpdir = sandbox.session("reap-recycled");
     let log_dir = tmpdir.join("bgjob");
@@ -2661,7 +2664,11 @@ fn reap_retains_an_expired_row_when_its_child_birth_identity_is_stale() {
             sleep(POLL);
         }
     };
-    let stale_child = with_another_birth(capture(recycled_pid));
+    // An older larch recorded no birth identity, so a process at the same PID
+    // that differs in anything else proves nothing.
+    let mut stale_child = capture(recycled_pid);
+    stale_child.birth_identity = None;
+    "/bin/another program".clone_into(&mut stale_child.command_signature);
     let stale_daemon = with_another_birth(capture(daemon_pid));
 
     let entry = RegistryEntry {
@@ -2705,8 +2712,8 @@ fn reap_retains_an_expired_row_when_its_child_birth_identity_is_stale() {
     );
     let diagnostic = fs::read_to_string(&entry.stderr_log).expect("teardown diagnostic");
     assert!(
-        diagnostic.contains("BGJOB_TEARDOWN_REASON=process-birth-identity-mismatch"),
-        "reap did not retain a useful stale-identity diagnostic: {diagnostic:?}"
+        diagnostic.contains("BGJOB_TEARDOWN_REASON=missing-process-birth-identity"),
+        "reap did not say what is missing: {diagnostic:?}"
     );
     let waited = wait_with_run_id(&sandbox, "reap-recycled", &entry.tmpdir, "reap-run");
     assert!(waited.contains("BGJOB_STATUS=WAIT"), "{waited:?}");

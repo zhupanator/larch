@@ -604,12 +604,12 @@ fn run_prepared_external_agent(
         }
     };
     let (routing, policy_watch) = external_agent_file_routing(launch, prepared);
-    let cancellation = Cancellation::new();
+    let shutdown = crate::child_process::ShutdownScope::enter();
     let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
     let (result, policy_excerpt, stalled) = runtime.block_on(run_file_routed_external_agent(
         &runner,
         request,
-        &cancellation,
+        shutdown.cancellation(),
         routing,
         WatchedLaunch {
             root: &prepared.root,

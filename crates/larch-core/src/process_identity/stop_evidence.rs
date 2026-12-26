@@ -78,7 +78,14 @@ impl StopEvidence {
             Ok(metadata) if !metadata.is_file() => {
                 return Err("stop evidence is not a regular file".to_owned());
             }
+            #[cfg(unix)]
+            Ok(metadata) if !crate::bgjob::is_own(&metadata) => {
+                return Err("stop evidence belongs to another user".to_owned());
+            }
             Ok(_) => {}
+        }
+        if let Some(root) = self.path.parent() {
+            crate::bgjob::private_registry_root(root).map_err(|error| error.to_string())?;
         }
         let bytes = match fs::read(&self.path) {
             // The job's end removes the file with the row.

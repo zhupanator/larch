@@ -5,11 +5,20 @@
 //! up to a cap, and read the result back. Keeping the request construction and
 //! the runtime here means a caller states only what is specific to its child.
 
-use std::{env, ffi::OsString, num::NonZeroUsize, path::Path, sync::Arc, time::Duration};
+use std::{
+    env,
+    ffi::OsString,
+    num::NonZeroUsize,
+    path::Path,
+    process, // lint-subprocess-via-runner: ok only `process::exit`, which starts nothing
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+    thread,
+    time::{Duration, Instant},
+};
 
 use larch_adapters::{
     NoopProcessObserver, TokioProcessRunner,
-    runtime::{Cancellation, LarchRuntime},
+    runtime::{Cancellation, LarchRuntime, ShutdownSignal, cancel_on_shutdown_signal},
 };
 use larch_core::{
     ExternalProcessRunner as _, ExternalProgram, HostUtilityProgram, ProcessError,
@@ -18,6 +27,86 @@ use larch_core::{
 
 const HOST_UTILITY_SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 const HOST_UTILITY_OUTPUT_LIMIT: usize = 16 * 1024;
+
+/// How long a stopped process waits for its children to be ended and reaped.
+const SHUTDOWN_DRAIN: Duration = Duration::from_secs(10);
+const SHUTDOWN_POLL: Duration = Duration::from_millis(20);
+
+/// The children this process runs now, each by its own cancellation.
+static RUNNING: Mutex<Vec<Arc<Cancellation>>> = Mutex::new(Vec::new());
+
+/// The cancellation of one child, which a signal to this process also cancels.
+///
+/// A child leads its own process group, so a signal to this process's group
+/// does not reach it. While the process has started any child this way, one
+/// watcher answers a shutdown signal: it cancels each running child, waits for
+/// their ends and exits as the signal would have made it.
+pub struct ShutdownScope(Arc<Cancellation>);
+
+impl ShutdownScope {
+    pub fn enter() -> Self {
+        static WATCHER: OnceLock<()> = OnceLock::new();
+        WATCHER.get_or_init(|| {
+            let (ready, armed) = std::sync::mpsc::sync_channel(1);
+            let _watcher = thread::spawn(move || exit_on_shutdown_signal(&ready));
+            // Without a watcher the signal keeps its default effect.
+            let _ = armed.recv_timeout(Duration::from_secs(1));
+        });
+        let cancellation = Arc::new(Cancellation::new());
+        running().push(Arc::clone(&cancellation));
+        Self(cancellation)
+    }
+
+    pub fn cancellation(&self) -> &Cancellation {
+        &self.0
+    }
+}
+
+impl Drop for ShutdownScope {
+    fn drop(&mut self) {
+        running().retain(|other| !Arc::ptr_eq(other, &self.0));
+    }
+}
+
+fn running() -> MutexGuard<'static, Vec<Arc<Cancellation>>> {
+    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn exit_on_shutdown_signal(ready: &std::sync::mpsc::SyncSender<()>) {
+    let Ok(runtime) = LarchRuntime::current_thread() else {
+        return;
+    };
+    let any = Cancellation::new();
+    let signal = runtime.block_on(async {
+        let mut waiting = Box::pin(cancel_on_shutdown_signal(&any));
+        // The first poll registers the handlers.
+        std::future::poll_fn(|context| {
+            let first = waiting.as_mut().poll(context);
+            let _ = ready.try_send(());
+            first
+        })
+        .await
+    });
+    let Ok(signal) = signal else { return };
+    let deadline = Instant::now() + SHUTDOWN_DRAIN;
+    // A child started meanwhile is cancelled at the next look.
+    while Instant::now() < deadline {
+        let children = running();
+        if children.is_empty() {
+            break;
+        }
+        for child in children.iter() {
+            child.cancel();
+        }
+        drop(children);
+        thread::sleep(SHUTDOWN_POLL);
+    }
+    process::exit(match signal {
+        ShutdownSignal::Hangup => 129,
+        ShutdownSignal::Interrupt => 130,
+        ShutdownSignal::Terminate => 143,
+    });
+}
 
 /// Create a detached session, or accept a process group the shared runner
 /// already assigned to this child.
@@ -125,5 +214,6 @@ pub fn run_bounded_detailed(request: ProcessRequest) -> Result<ProcessOutput, Pr
     let runtime = LarchRuntime::current_thread()
         .map_err(|error| ProcessError::new(ProcessErrorKind::Spawn, error.to_string(), None))?;
     let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
-    runtime.block_on(runner.run(request, &Cancellation::new()))
+    let scope = ShutdownScope::enter();
+    runtime.block_on(runner.run(request, scope.cancellation()))
 }

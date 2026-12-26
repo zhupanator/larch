@@ -20,7 +20,9 @@ use std::{
 use sha2::{Digest as _, Sha256};
 
 #[cfg(unix)]
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{
+    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
 
 use crate::{
     DuplicatePolicy, JobGroups, KvDocument, ParseOptions, ProcessBirthIdentity,
@@ -30,10 +32,12 @@ use crate::{
 };
 
 mod epic_job;
+mod slot;
 pub use epic_job::{
-    ENV_TEST_STOP_GRACE_S, entry_stop_grace, epic_stop_grace, epic_stop_grace_from_env,
-    is_epic_command,
+    ENV_TEST_STOP_GRACE_S, ORDINARY_STOP_GRACE, entry_stop_grace, epic_stop_grace,
+    epic_stop_grace_from_env, is_epic_command,
 };
+pub use slot::{LaunchGate, RegistryRow, SlotLock, is_same_job, read_row};
 
 /// Registry directory below the larch cache root.
 pub const BGJOB_REGISTRY_DIRNAME: &str = "daemons";
@@ -1384,23 +1388,82 @@ pub fn log_paths(
 ///
 /// Returns an error when the configured registry root cannot be created safely.
 pub fn registry_root() -> Result<PathBuf, BgjobError> {
-    let root = registry_root_path(env::var_os(ENV_BGJOB_REGISTRY_ROOT), env::var_os("HOME"));
-    ensure_directory(&root, "registry root")
+    let root = registry_root_path(env::var_os(ENV_BGJOB_REGISTRY_ROOT), env::var_os("HOME"))
+        .ok_or_else(|| {
+            BgjobError::Invalid(format!(
+                "no registry root: set HOME or {ENV_BGJOB_REGISTRY_ROOT}"
+            ))
+        })?;
+    ensure_registry_root(&root)
+}
+
+/// Create the registry root for this user alone, or refuse one that is there
+/// and is not private.
+fn ensure_registry_root(path: &Path) -> Result<PathBuf, BgjobError> {
+    let absolute = absolute_path(path)?;
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    if fs::symlink_metadata(&absolute).is_err() {
+        builder
+            .create(&absolute)
+            .map_err(|error| BgjobError::Io(error.to_string()))?;
+    }
+    let root = ensure_directory(&absolute, "registry root")?;
+    private_registry_root(&root)?;
+    Ok(root)
+}
+
+/// Refuse a registry root another account could have written: a row or a stop
+/// journal in it names the processes larch signals.
+///
+/// # Errors
+///
+/// Names what is wrong with `root`, and for its mode how to repair it.
+pub fn private_registry_root(root: &Path) -> Result<(), BgjobError> {
+    let metadata = fs::symlink_metadata(root).map_err(|error| BgjobError::Io(error.to_string()))?;
+    let refuse = |why: &str| {
+        Err(BgjobError::Invalid(format!(
+            "registry root {}: {}",
+            why,
+            root.display()
+        )))
+    };
+    if !metadata.is_dir() {
+        return refuse("is not a directory");
+    }
+    #[cfg(unix)]
+    {
+        if !is_own(&metadata) {
+            return refuse("belongs to another user");
+        }
+        if metadata.permissions().mode() & 0o022 != 0 {
+            return refuse("can be written by others (check its files, then chmod go-w)");
+        }
+    }
+    Ok(())
+}
+
+/// Whether this user owns the file of `metadata`.
+#[cfg(unix)]
+pub fn is_own(metadata: &fs::Metadata) -> bool {
+    metadata.uid() == nix::unistd::geteuid().as_raw()
 }
 
 /// The registry root `configured` names (the value of
 /// `LARCH_BGJOB_REGISTRY_ROOT`), else `.cache/larch/daemons` under
-/// `home` (or `/tmp` with no home), without creating it.
+/// `home`, without creating it. `None` with neither: no shared directory
+/// stands in for a home.
 #[must_use]
-pub fn registry_root_path(configured: Option<OsString>, home: Option<OsString>) -> PathBuf {
-    configured.map_or_else(
-        || {
-            home.map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
+pub fn registry_root_path(configured: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    configured.map(PathBuf::from).or_else(|| {
+        home.filter(|home| !home.is_empty()).map(|home| {
+            PathBuf::from(home)
                 .join(".cache/larch")
                 .join(BGJOB_REGISTRY_DIRNAME)
-        },
-        PathBuf::from,
-    )
+        })
+    })
 }
 
 /// Derive the durable registry filename for one run and step.
@@ -1412,7 +1475,7 @@ pub fn registry_path(run_id: &str, step: &str, root: Option<&Path>) -> Result<Pa
     let run_id = validate_run_id(run_id)?;
     let step = validate_slug(step, "step")?;
     let root = match root {
-        Some(path) => ensure_directory(path, "registry-root")?,
+        Some(path) => ensure_registry_root(path)?,
         None => registry_root()?,
     };
     ensure_under(
@@ -1548,6 +1611,11 @@ pub fn write_entry_at(entry: &RegistryEntry, root: Option<&Path>) -> Result<Path
 pub fn read_entry(path: &Path) -> Option<RegistryEntry> {
     let metadata = fs::symlink_metadata(path).ok()?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return None;
+    }
+    private_registry_root(path.parent()?).ok()?;
+    #[cfg(unix)]
+    if !is_own(&metadata) {
         return None;
     }
     let text = fs::read_to_string(path).ok()?;
@@ -1719,7 +1787,7 @@ pub fn claim_recovery(
     host: &dyn ProcessIdentityHost,
     entry_path: &Path,
 ) -> Result<RecoveryClaim, BgjobError> {
-    if fs::symlink_metadata(entry_path).is_err() {
+    if read_row(entry_path) == RegistryRow::Missing {
         return Ok(RecoveryClaim::Gone);
     }
     let parent = entry_path
@@ -1753,19 +1821,22 @@ pub fn claim_recovery(
     for _ in 0..2 {
         match write_recovery_lease(&lease_path, &claimant) {
             Ok(()) => {
-                if read_entry(entry_path).is_none() {
-                    release_recovery_claim(&RecoveryLease {
-                        entry_path: entry_path.to_path_buf(),
-                        lease_path,
-                        claimant,
-                    });
-                    return Ok(RecoveryClaim::Gone);
-                }
-                return Ok(RecoveryClaim::Acquired(RecoveryLease {
+                let lease = RecoveryLease {
                     entry_path: entry_path.to_path_buf(),
                     lease_path,
                     claimant,
-                }));
+                };
+                return match read_row(entry_path) {
+                    RegistryRow::Present(_) => Ok(RecoveryClaim::Acquired(lease)),
+                    RegistryRow::Missing => {
+                        release_recovery_claim(&lease);
+                        Ok(RecoveryClaim::Gone)
+                    }
+                    RegistryRow::Unreadable => {
+                        release_recovery_claim(&lease);
+                        Err(BgjobError::Invalid("registry row is unreadable".to_owned()))
+                    }
+                };
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 match inspect_recovery_lease(&lease_path)? {

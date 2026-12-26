@@ -176,6 +176,22 @@ impl ProcessIdentityHost for FakeProcessHost {
         self.process(pgid).map(|_| pgid).into_iter().collect()
     }
 
+    /// Every process leads its own group, and each but the caller is in the
+    /// session of the daemon.
+    fn process_table(&self) -> Option<Vec<larch_core::ProcessRow>> {
+        let row = |pid: &i32| larch_core::ProcessRow {
+            pid: *pid,
+            ppid: 1,
+            pgid: *pid,
+            sid: if *pid == CURRENT_PID {
+                CURRENT_PID
+            } else {
+                FAKE_DAEMON_PID
+            },
+        };
+        Some(self.processes.borrow().keys().map(row).collect())
+    }
+
     fn signal_process(&self, _pid: i32, _signal: TerminateSignal) -> bool {
         false
     }

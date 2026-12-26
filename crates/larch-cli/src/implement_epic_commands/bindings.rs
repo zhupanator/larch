@@ -80,10 +80,13 @@ pub(super) fn from_process<T>(name: &str, read: impl FnOnce() -> Option<T>) -> O
 }
 
 /// The bgjob registry root, as bgjob finds it, from [`env_os`]: a test
-/// thread's `LARCH_BGJOB_REGISTRY_ROOT` or `HOME`, else the process's.
+/// thread's `LARCH_BGJOB_REGISTRY_ROOT` or `HOME`, else the process's. With
+/// neither it is a path that can't be read as a directory, so that a caller
+/// that must know every job is refused.
 #[must_use]
 pub fn bgjob_registry_root() -> PathBuf {
     larch_core::registry_root_path(env_os(larch_core::ENV_BGJOB_REGISTRY_ROOT), env_os("HOME"))
+        .unwrap_or_else(|| PathBuf::from("/dev/null"))
 }
 
 /// larch's `implement-epic` state directory on this machine:

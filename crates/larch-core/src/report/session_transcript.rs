@@ -61,6 +61,22 @@ const HOUSEKEEPING_TYPES: [&str; 6] = [
     "system",
 ];
 
+/// The skill whose turns name who is signed in: no run log may hold them.
+const PRIVATE_SKILL: &str = "larch-accounts";
+
+/// Claude Code's own commands, which an operator may use in the middle of a
+/// skill's work without ending it.
+const INTERLUDES: [&str; 8] = [
+    "compact",
+    "context",
+    "cost",
+    "effort",
+    "help",
+    "model",
+    "permissions",
+    "usage",
+];
+
 /// Leading characters of a Bash body that classification inspects.
 const CLASSIFY_HEAD_CHARS: usize = 500;
 
@@ -227,9 +243,10 @@ fn render_records(
     repo_root: Option<&Path>,
     warnings: TranscriptWarnings,
 ) -> RenderedTranscript {
+    let records = &without_private_turns(records);
     let (id_to_name, id_to_kept) = first_pass(records);
     let mut turns: Vec<Json> = Vec::new();
-    for record in records {
+    for &record in records {
         if record.get("isMeta").is_some_and(truthy) {
             continue;
         }
@@ -280,11 +297,54 @@ fn render_records(
     }
 }
 
+/// The skill a record starts, by a slash command or the Skill tool, without
+/// its plugin's name.
+fn started_skill(record: &Value) -> Option<String> {
+    let content = record.get("message")?.get("content")?;
+    let name = match content {
+        Value::String(text) => {
+            let text = SYSTEM_REMINDER.replace_all(text, "");
+            Some(capture(&COMMAND_NAME, &text)).filter(|name| !name.is_empty())?
+        }
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|block| block.get("name").and_then(Value::as_str) == Some("Skill"))
+            .find_map(|block| block.get("input")?.get("skill")?.as_str())?
+            .to_owned(),
+        _other => return None,
+    };
+    let name = name.trim_start_matches('/');
+    Some(name.rsplit(':').next().unwrap_or(name).to_owned())
+}
+
+/// The records without those of [`PRIVATE_SKILL`]: from its start to the start
+/// of another skill, with every reply and result between them. A later summary
+/// of the conversation may tell of them, so it is left out too.
+fn without_private_turns(records: &[Value]) -> Vec<&Value> {
+    let (mut private, mut seen) = (false, false);
+    records
+        .iter()
+        .filter(|record| {
+            match started_skill(record) {
+                Some(skill) if skill == PRIVATE_SKILL => (private, seen) = (true, true),
+                Some(skill) if private && !INTERLUDES.contains(&skill.as_str()) => {
+                    private = false;
+                    // What an assistant says as it starts a skill may still
+                    // be of the turns before.
+                    return record.get("type").and_then(Value::as_str) != Some("assistant");
+                }
+                _ => {}
+            }
+            !private && !(seen && record.get("isCompactSummary").is_some_and(truthy))
+        })
+        .collect()
+}
+
 /// Map every tool-use id to its tool name and to whether its result was kept.
-fn first_pass(records: &[Value]) -> (HashMap<String, String>, HashMap<String, bool>) {
+fn first_pass(records: &[&Value]) -> (HashMap<String, String>, HashMap<String, bool>) {
     let mut id_to_name: HashMap<String, String> = HashMap::new();
     let mut id_to_kept: HashMap<String, bool> = HashMap::new();
-    for record in records {
+    for &record in records {
         if record.get("isMeta").is_some_and(truthy) {
             continue;
         }

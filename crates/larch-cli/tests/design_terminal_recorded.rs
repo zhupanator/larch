@@ -359,7 +359,8 @@ fn terminal_log_publish_reads_the_run_below_the_selected_state_root() {
 }
 
 /// Run `design log-publish` through an entrypoint that keeps what its nested
-/// lifecycle start reported, and return the outer and the nested stderr.
+/// commands reported and the credential path they received. Return the outer
+/// stderr and that record.
 fn nested_lifecycle_failure(config: Option<&str>, settings: &[(&str, &str)]) -> (String, String) {
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -386,7 +387,7 @@ fn nested_lifecycle_failure(config: Option<&str>, settings: &[(&str, &str)]) -> 
     let entrypoint = plugin.join("scripts/larch.sh");
     fs::write(
         &entrypoint,
-        "#!/bin/sh\nexec \"$LARCH_BINARY\" \"$@\" 2>>\"$(dirname \"$0\")/../nested.log\"\n",
+        "#!/bin/sh\nprintf 'credentials=%s\\n' \"$GOOGLE_APPLICATION_CREDENTIALS\" >>\"$(dirname \"$0\")/../nested.log\"\nexec \"$LARCH_BINARY\" \"$@\" 2>>\"$(dirname \"$0\")/../nested.log\"\n",
     )
     .expect("entrypoint");
     fs::set_permissions(&entrypoint, fs::Permissions::from_mode(0o755)).expect("entrypoint mode");
@@ -426,18 +427,21 @@ fn nested_lifecycle_failure(config: Option<&str>, settings: &[(&str, &str)]) -> 
 fn nested_lifecycle_start_reads_the_operator_storage_settings() {
     let google = "[larch]\nstorage_base_uri = \"gs://bucket\"\n";
     for (config, settings, expected) in [
-        // The override alone enables storage, so the missing R2 account is refused.
-        (None, ("LARCH_STORAGE_BASE_URI", "r2://bucket/testing"), "r2"),
+        // The override alone enables storage, so the run is looked for below it.
+        (
+            None,
+            ("LARCH_STORAGE_BASE_URI", "s3://b"),
+            "/client/storage-origins/",
+        ),
         (
             None,
             ("LARCH_LOGS_URI", "s3://old-bucket"),
             "LARCH_LOGS_URI is no longer supported",
         ),
-        // The selected credential file is the one that is read.
         (
             Some(google),
             ("GOOGLE_APPLICATION_CREDENTIALS", "/missing/adc.json"),
-            "GOOGLE_APPLICATION_CREDENTIALS",
+            "credentials=/missing/adc.json\n",
         ),
     ] {
         let (outer, nested) = nested_lifecycle_failure(config, &[settings]);

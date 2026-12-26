@@ -117,6 +117,53 @@ fn subprocess_promotes_json_result_and_writes_legacy_artifacts() {
 
 #[cfg(unix)]
 #[test]
+fn a_terminated_subprocess_launcher_ends_its_claude() {
+    let fixture = TempDir::new().expect("fixture");
+    claude_fixture(
+        fixture.path(),
+        "#!/bin/sh\necho $$ >vendor.tmp\nmv vendor.tmp vendor.pid\nexec sleep 60\n",
+    );
+    let prompt = fixture.path().join("prompt.txt");
+    write(&prompt, "Please review.\n");
+    let path = env::join_paths(
+        std::iter::once(fixture.path().join("bin"))
+            .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
+    )
+    .expect("fixture PATH");
+    let mut launcher = std::process::Command::new(assert_cmd::cargo::cargo_bin("larch"))
+        .current_dir(fixture.path())
+        .env("PATH", path)
+        .env("CLAUDE_PLUGIN_ROOT", fixture.path())
+        .args(["agent", "launch-claude-subprocess", "--prompt-file"])
+        .arg(&prompt)
+        .arg("--output-file")
+        .arg(fixture.path().join("review.out"))
+        .args(["--timeout", "60"])
+        .spawn()
+        .expect("launcher");
+    let written = fixture.path().join("vendor.pid");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !written.is_file() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let vendor = fs::read_to_string(&written).expect("the vendor's PID");
+    let kill = |signal: &str, pid: &str| {
+        std::process::Command::new("kill")
+            .args([signal, pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("kill")
+            .success()
+    };
+    assert!(kill("-TERM", &launcher.id().to_string()));
+    let status = launcher.wait().expect("launcher");
+    let left = kill("-KILL", vendor.trim());
+    assert!(!left, "the launcher ended before its vendor: {status}");
+    assert_eq!(status.code(), Some(143));
+}
+
+#[cfg(unix)]
+#[test]
 fn subprocess_fast_fails_degraded_auth_and_preserves_failure_artifacts() {
     let fixture = TempDir::new().expect("fixture");
     claude_fixture(

@@ -888,16 +888,25 @@ fn direct_start_revalidates_raced_merge_result_env() {
         .expect("direct raced start");
     assert!(started.status.success(), "{started:?}");
     wait_for_file(&ready, "merge writer readiness");
+    let row = registry_row(&sandbox, "direct-raced");
+    let daemon = read_entry(&row).expect("row").daemon.pid;
     fs::remove_file(&raced_merge).expect("replace merge leaf");
     let raced_target = outside.path().join("raced-target.env");
     fs::write(&raced_target, "CUSTOM=outside\n").expect("raced target");
     symlink(&raced_target, &raced_merge).expect("replace merge with symlink");
     fs::write(&release, "").expect("release merge child");
 
-    let settled = wait_until_settled(&sandbox, "direct-raced", &tmpdir);
+    // The replacement makes the row one that can't be read, which shows no end.
+    let deadline = Instant::now() + DEADLINE;
+    while pid_is_live(daemon) && Instant::now() < deadline {
+        sleep(POLL);
+    }
+    let waited = wait_once(&sandbox, "direct-raced", &tmpdir, "1");
     assert!(
-        settled.contains("BGJOB_STATUS=DEAD"),
-        "unsafe merge replacement became terminal: {settled:?}"
+        waited.contains("BGJOB_STATUS=WAIT")
+            && waited.contains("BGJOB_RECOVERY=retryable")
+            && waited.contains("BGJOB_DIAG=registry-row-unreadable"),
+        "unsafe merge replacement became terminal: {waited:?}"
     );
     assert!(
         !tmpdir.join("bgjob/direct-raced.result.env").exists(),

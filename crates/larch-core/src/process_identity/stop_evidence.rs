@@ -75,14 +75,8 @@ impl StopEvidence {
         match fs::symlink_metadata(&self.path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error.to_string()),
-            Ok(metadata) if !metadata.is_file() => {
-                return Err("stop evidence is not a regular file".to_owned());
-            }
-            #[cfg(unix)]
-            Ok(metadata) if !crate::bgjob::is_own(&metadata) => {
-                return Err("stop evidence belongs to another user".to_owned());
-            }
-            Ok(_) => {}
+            Ok(metadata) => crate::bgjob::private_registry_file(&metadata)
+                .map_err(|why| format!("stop evidence {why}"))?,
         }
         if let Some(root) = self.path.parent() {
             crate::bgjob::private_registry_root(root).map_err(|error| error.to_string())?;
@@ -164,6 +158,20 @@ mod tests {
         assert_eq!(evidence.load(), Ok(vec![member, asking, term]));
         // A later job with the same row path.
         assert_eq!(StopEvidence::new(path, &identity(2)).load(), Ok(Vec::new()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn evidence_that_others_can_write_is_not_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("stop.jsonl");
+        let evidence = StopEvidence::new(path.clone(), &identity(1));
+        assert!(evidence.store(&StopRecord::Asking { pgid: 7 }));
+        for (mode, is_read) in [(0o620, false), (0o602, false), (0o644, true)] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("mode");
+            assert_eq!(evidence.load().is_ok(), is_read, "{mode:o}");
+        }
     }
 
     #[cfg(unix)]

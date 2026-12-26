@@ -98,15 +98,19 @@ fn implement_cleanup(sandbox: &Sandbox, tmpdir: &Path) -> Output {
         .expect("implement cleanup")
 }
 
-fn teardown(sandbox: &Sandbox, tmpdir: &Path) -> Output {
-    raw_larch(sandbox)
+fn teardown_command(sandbox: &Sandbox, tmpdir: &Path) -> Command {
+    let mut command = raw_larch(sandbox);
+    command
         .current_dir(sandbox.root.path())
         .args(["implement-finalize", "teardown", "--state-file"])
         .arg(tmpdir.join("finalize-state.sh"))
         .arg("--implement-tmpdir")
-        .arg(tmpdir)
-        .output()
-        .expect("teardown")
+        .arg(tmpdir);
+    command
+}
+
+fn teardown(sandbox: &Sandbox, tmpdir: &Path) -> Output {
+    teardown_command(sandbox, tmpdir).output().expect("teardown")
 }
 
 /// A process of the operator's own whose command line names `file`.
@@ -133,6 +137,29 @@ fn runs(pid: i32) -> bool {
         .expect("ps");
     let state = text(&output.stdout);
     !state.trim().is_empty() && !state.trim().starts_with('Z')
+}
+
+fn wait_until_ended(pid: i32) {
+    let deadline = Instant::now() + DEADLINE;
+    while runs(pid) && Instant::now() < deadline {
+        sleep(POLL);
+    }
+    assert!(!runs(pid), "{pid} runs on");
+}
+
+/// Store that an earlier stop was about to ask `pgid`, as that stop would.
+fn write_stop_journal(row: &Path, entry: &RegistryEntry, pgid: i32) -> PathBuf {
+    let name = row.file_name().expect("row").to_string_lossy();
+    let journal = row.with_file_name(format!(".{name}.stop.jsonl"));
+    let daemon = &entry.daemon;
+    let birth = daemon.birth_identity.as_ref().expect("birth").wire_value();
+    let line = format!(
+        "{{\"daemon\":\"{} {} {birth}\",\"record\":\"asking\",\"pgid\":{pgid}}}\n",
+        daemon.pid, daemon.start_time
+    );
+    fs::write(&journal, line).expect("stop journal");
+    fs::set_permissions(&journal, fs::Permissions::from_mode(0o600)).expect("mode");
+    journal
 }
 
 #[test]
@@ -472,8 +499,8 @@ fn the_age_sweep_keeps_a_directory_that_an_unresolved_row_needs() {
     assert!(!unneeded.exists(), "{output:?}");
 }
 
-/// A planted row in a registry that others can write has the real identity of
-/// a process group of the user's.
+/// A planted row, in a registry that others can write or in place of one that
+/// they can, has the real identity of a process group of the user's.
 #[test]
 fn recovery_trusts_no_registry_that_others_can_write() {
     let sandbox = Sandbox::new();
@@ -499,8 +526,19 @@ fn recovery_trusts_no_registry_that_others_can_write() {
         .expect("reap");
     assert!(!homeless.status.success(), "{homeless:?}");
 
-    // The same row in a private registry is recovered.
+    // So may a file of a private registry that others can write.
     mode(0o700);
+    let journal = write_stop_journal(&row, &entry, entry.child.pgid);
+    for planted in [&row, &journal] {
+        fs::set_permissions(planted, fs::Permissions::from_mode(0o666)).expect("mode");
+        let refused = reap_process(&sandbox).output().expect("reap");
+        assert!(!refused.status.success(), "{refused:?}");
+        assert!(group_is_live(entry.child.pgid), "a planted file was obeyed");
+        assert!(row.exists() && journal.exists());
+        fs::set_permissions(planted, fs::Permissions::from_mode(0o600)).expect("mode");
+    }
+
+    // The same files, once no other account can write them, are used.
     let reaped = reap_process(&sandbox).output().expect("reap");
     assert!(reaped.status.success(), "{reaped:?}");
     assert_group_gone(entry.child.pgid, "reap");
@@ -515,7 +553,11 @@ fn a_survivor_of_an_ordinary_stop_is_recovered_after_its_daemon_died() {
     let tmpdir = sandbox.session(step);
     let script = NESTED.replace("setpgrp(0, 0); ", "") + " wait";
     assert_ne!(script, format!("{NESTED} wait"));
-    assert_started(start_script(&sandbox, step, &tmpdir, "2", own_pid(), &script));
+    let barriers = sandbox.session("barriers");
+    fs::write(barriers.join("after-term.armed"), "").expect("arm barrier");
+    let mut start = start_script(&sandbox, step, &tmpdir, "2", own_pid(), &script);
+    start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
+    assert_started(start);
     let row = registry_row(&sandbox, step);
     let entry = read_entry(&row).expect("row");
     let survivor = written_pid(&tmpdir.join("written"));
@@ -523,15 +565,15 @@ fn a_survivor_of_an_ordinary_stop_is_recovered_after_its_daemon_died() {
         SystemProcessIdentityHost::new().get_pgid(survivor),
         Some(entry.child.pgid)
     );
-    let deadline = Instant::now() + DEADLINE;
-    while runs(entry.child.pid) && Instant::now() < deadline {
-        sleep(Duration::from_millis(10));
-    }
-    // On a loaded machine the KILL can come first, and the daemon end itself.
-    let _ = nix::sys::signal::kill(
-        nix::unistd::Pid::from_raw(entry.daemon.pid),
-        nix::sys::signal::Signal::SIGKILL,
-    );
+    let reached = barriers.join("after-term.reached");
+    wait_for_file(&reached, "the daemon's TERM");
+    assert_eq!(phase_process_pid(&reached), entry.daemon.pid);
+    // The daemon stands between its TERM and its KILL.
+    wait_until_ended(entry.child.pid);
+    assert!(runs(survivor), "{survivor} did not ignore the TERM");
+    signal(entry.daemon.pid, nix::sys::signal::Signal::SIGKILL);
+    wait_until_ended(entry.daemon.pid);
+    assert!(runs(survivor) && row.exists());
     let settled = wait_until_settled(&sandbox, step, &tmpdir);
     assert!(!runs(survivor), "{settled}");
     assert!(!row.exists(), "{settled}");
@@ -552,4 +594,267 @@ fn reap_recovers_a_recycled_pids_row_and_never_signals_its_process() {
     assert!(reaped.status.success(), "{reaped:?}");
     assert!(!row.exists(), "{reaped:?}");
     assert!(runs(live), "reap signaled the process that has the PID now");
+}
+
+/// Step 6 finds the job's daemon and worker gone while a process group of the
+/// job runs on, which the removal of the directory can't prove gone either.
+#[test]
+fn design_cleanup_keeps_a_job_whose_nested_group_is_left() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.root.path().canonicalize().expect("root");
+    let design = root.join("claude-design-nested");
+    fs::create_dir(&design).expect("session");
+    fs::write(
+        design.join(".design-step5c-status.env"),
+        "PLAN_WRITE_OK=true\nPUBLISH_OK=true\nSESSION_ID=\nCLEANUP_ELIGIBLE=true\n",
+    )
+    .expect("status");
+    let plugin = root.join("plugin");
+    fs::create_dir_all(plugin.join("scripts")).expect("plugin");
+    let larch = assert_cmd::cargo::cargo_bin("larch");
+    let entry_point = plugin.join("scripts/larch.sh");
+    fs::write(
+        &entry_point,
+        format!("#!/bin/sh\nexec '{}' \"$@\"\n", larch.display()),
+    )
+    .expect("entry point");
+    fs::set_permissions(&entry_point, fs::Permissions::from_mode(0o755)).expect("executable");
+
+    let step = "design-step5c";
+    let script = format!("{NESTED} wait");
+    assert_started(start_script(&sandbox, step, &design, "60", own_pid(), &script));
+    let nested = written_pid(&design.join("written"));
+    let row = registry_row(&sandbox, step);
+    let entry = read_entry(&row).expect("row");
+    kill_daemon(&entry);
+    signal(-entry.child.pgid, nix::sys::signal::Signal::SIGKILL);
+    assert_group_gone(entry.child.pgid, "the worker");
+    let journal = write_stop_journal(&row, &entry, nested);
+
+    let clean = || {
+        raw_larch(&sandbox)
+            .env("HOME", &root)
+            .env("TMPDIR", &root)
+            .env("CLAUDE_PLUGIN_ROOT", &plugin)
+            .env("DESIGN_TMPDIR", &design)
+            .args(["design", "step6-cleanup", "--claude-pid"])
+            .arg(own_pid().to_string())
+            .output()
+            .expect("step6-cleanup")
+    };
+    let kept = clean();
+    assert!(!kept.status.success(), "{kept:?}");
+    assert!(text(&kept.stderr).contains("still registered"), "{kept:?}");
+    assert!(row.exists() && journal.exists(), "{kept:?}");
+    assert!(design.join("written").exists() && runs(nested), "{kept:?}");
+
+    signal(nested, nix::sys::signal::Signal::SIGKILL);
+    assert_group_gone(nested, "the nested child");
+    let removed = clean();
+    assert!(removed.status.success(), "{removed:?}");
+    assert!(!row.exists() && !journal.exists() && !design.exists());
+}
+
+/// `bgjob start` or `bgjob adapt` of a job that ends at once.
+fn launch(sandbox: &Sandbox, verb: &str, tmpdir: &Path) -> Command {
+    let mut command = raw_larch(sandbox);
+    command
+        .env(
+            "CLAUDE_PLUGIN_ROOT",
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        )
+        .args(["bgjob", verb, "--step", "prepared", "--tmpdir"])
+        .arg(tmpdir)
+        .args(["--budget-s", "60", "--owner-pid"])
+        .arg(own_pid().to_string())
+        .arg("--log-dir")
+        .arg(tmpdir.join("logs"))
+        .args(["--", "/bin/sh", "-c", "exit 0"]);
+    command
+}
+
+#[test]
+fn no_directory_is_removed_during_the_preparation_of_a_launch() {
+    let check = |verb: &str| {
+        let sandbox = Sandbox::new();
+        let tmpdir = owned_session(&sandbox, "claude-implement-prepared");
+        let barriers = sandbox.session("barriers");
+        fs::write(barriers.join("launch-preparation.armed"), "").expect("arm barrier");
+        let launcher = launch(&sandbox, verb, &tmpdir)
+            .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers)
+            .spawn()
+            .expect("launch");
+        wait_for_file(&barriers.join("launch-preparation.reached"), verb);
+        let remove = || {
+            raw_larch(&sandbox)
+                .env("HOME", sandbox.session("home"))
+                .args(["session", "cleanup-tmpdir", "--dir"])
+                .arg(&tmpdir)
+                .output()
+                .expect("cleanup-tmpdir")
+        };
+        let kept = remove();
+        assert!(!kept.status.success(), "{verb}: {kept:?}");
+        assert!(text(&kept.stderr).contains("being started"), "{kept:?}");
+        assert!(tmpdir.join("session-id").is_file(), "{verb}");
+        fs::write(barriers.join("launch-preparation.release"), "").expect("release barrier");
+        let started = launcher.wait_with_output().expect("launch");
+        assert!(started.status.success(), "{verb}: {started:?}");
+        let settled = wait_until_settled(&sandbox, "prepared", &tmpdir);
+        assert!(settled.contains("BGJOB_RC=0"), "{verb}: {settled}");
+
+        // A launch that comes after the removal makes nothing of it again.
+        let deadline = Instant::now() + DEADLINE;
+        while has_job_row(&sandbox.registry()) && Instant::now() < deadline {
+            sleep(POLL);
+        }
+        let removed = remove();
+        assert!(removed.status.success(), "{verb}: {removed:?}");
+        let refused = launch(&sandbox, verb, &tmpdir).output().expect("launch");
+        assert_eq!(refused.status.code(), Some(2), "{verb}: {refused:?}");
+        assert!(!tmpdir.exists(), "{verb} made a removed session again");
+    };
+    std::thread::scope(|scope| {
+        for verb in ["start", "adapt"] {
+            scope.spawn(move || check(verb));
+        }
+    });
+}
+
+/// An older larch published the result of a job whose nested group runs on.
+#[test]
+fn adapt_neither_returns_nor_clears_a_result_while_its_job_may_run() {
+    let sandbox = Sandbox::new();
+    let step = "adapt-older-result";
+    let (row, file) = start_landing(
+        &sandbox,
+        step,
+        "60",
+        "60",
+        own_pid(),
+        &format!("{NESTED} wait"),
+    );
+    let mut entry = read_entry(&row).expect("row");
+    let nested = written_pid(&file);
+    kill_daemon(&entry);
+    entry.teardown_grace_ms = None;
+    write_entry_at(&entry, Some(&sandbox.registry())).expect("older row");
+    signal(-entry.child.pgid, nix::sys::signal::Signal::SIGKILL);
+    assert_group_gone(entry.child.pgid, "older worker");
+    let published = format!("BGJOB_RC=0\nBGJOB_ELAPSED_S=1\nSTEP={step}\n");
+    fs::write(&entry.result_env, &published).expect("older result");
+    let adapt = |fingerprint: &[&str]| {
+        raw_larch(&sandbox)
+            .args(["bgjob", "adapt", "--step", step, "--tmpdir"])
+            .arg(sandbox.session(step))
+            .args(["--budget-s", "60", "--owner-pid"])
+            .arg(own_pid().to_string())
+            .args(fingerprint)
+            .args(["--", "/bin/sh", "-c", "exit 0"])
+            .output()
+            .expect("bgjob adapt")
+    };
+    for fingerprint in [&[][..], &["--input-fingerprint", "another"][..]] {
+        let refused = adapt(fingerprint);
+        assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+        let stdout = text(&refused.stdout);
+        assert_eq!(stdout, "BGJOB_ERROR=registry-identity-unverifiable\n");
+        let result = fs::read_to_string(&entry.result_env).expect("result");
+        assert_eq!(result, published);
+        assert!(row.exists() && runs(nested));
+    }
+    signal(nested, nix::sys::signal::Signal::SIGKILL);
+    assert_group_gone(nested, "older child");
+    let done = adapt(&[]);
+    assert!(text(&done.stdout).starts_with("BGJOB_STATUS=DONE\n"), "{done:?}");
+}
+
+/// The row of an older larch records no grace, and an upgrade has removed the
+/// plugin, whose path has a space: only the worker's command line shows that
+/// the job is an epic's.
+#[test]
+fn teardown_gives_an_older_epic_job_its_grace() {
+    let sandbox = Sandbox::new();
+    let tmpdir = owned_session(&sandbox, "teardown-older");
+    let plugin = sandbox.session("a plugin");
+    let entry_point = plugin.join("larch.sh");
+    let script = "#!/bin/sh\nshift\ntrap 'sleep 3; echo cleaned >\"$2\"; exit 0' TERM\n: >\"$2.ready\"\nwhile :; do sleep 0.2; done\n";
+    fs::write(&entry_point, script).expect("entry point");
+    fs::set_permissions(&entry_point, fs::Permissions::from_mode(0o755)).expect("executable");
+    let cleaned = sandbox.root.path().join("cleaned");
+    let mut start = raw_larch(&sandbox);
+    start
+        .args(["bgjob", "start", "--step", "older", "--tmpdir"])
+        .arg(&tmpdir)
+        .args(["--budget-s", "60", "--owner-pid"])
+        .arg(own_pid().to_string())
+        .arg("--")
+        .arg(&entry_point)
+        .args(["implement-epic", "land"])
+        .arg(&cleaned);
+    assert_started(start);
+    wait_for_file(&cleaned.with_extension("ready"), "the landing's trap");
+    let row = registry_row(&sandbox, "older");
+    let mut entry = read_entry(&row).expect("row");
+    kill_daemon(&entry);
+    entry.teardown_grace_ms = None;
+    write_entry_at(&entry, Some(&sandbox.registry())).expect("older row");
+    fs::remove_dir_all(&plugin).expect("remove the plugin");
+
+    let teardown = |grace: &str| {
+        teardown_command(&sandbox, &tmpdir)
+            .env("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", grace)
+            .output()
+            .expect("teardown")
+    };
+    // A grace that can't be told is reported, and nothing is signaled.
+    let kept = teardown("malformed");
+    assert!(text(&kept.stderr).contains("older: not signaled"), "{kept:?}");
+    assert!(tmpdir.join("session-id").is_file(), "{kept:?}");
+    assert!(row.exists() && runs(entry.child.pid) && !cleaned.exists());
+
+    let ended = teardown("30");
+    assert!(cleaned.is_file(), "its cleanup was cut short: {ended:?}");
+    assert!(!runs(entry.child.pid) && !tmpdir.exists(), "{ended:?}");
+}
+
+#[test]
+fn a_start_that_cannot_write_its_row_ends_its_worker_once() {
+    let sandbox = Sandbox::new();
+    let step = "unwritten";
+    let tmpdir = sandbox.session(step);
+    let barriers = sandbox.session("barriers");
+    let barrier = |name: &str| barriers.join(name);
+    fs::write(barrier("after-identity-capture.armed"), "").expect("arm barrier");
+    let launcher = start_script(&sandbox, step, &tmpdir, "60", own_pid(), "sleep 60")
+        .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers)
+        .env(ENV_TEST_BGJOB_STARTUP_ACK_TIMEOUT_S, "60")
+        .spawn()
+        .expect("bgjob start");
+    let reached = barrier("after-identity-capture.reached");
+    wait_for_file(&reached, "the identity capture");
+    let daemon = phase_process_pid(&reached);
+    let worker = direct_child_pid(daemon, "the captured worker");
+    let kill = format!("kill-child-group-{worker}");
+    fs::write(barrier(&format!("{kill}.armed")), "").expect("arm barrier");
+    let mode = |mode| {
+        fs::set_permissions(sandbox.registry(), fs::Permissions::from_mode(mode)).expect("mode");
+    };
+    mode(0o500);
+    fs::write(barrier("after-identity-capture.release"), "").expect("release barrier");
+
+    // The barrier marks each cleanup of the worker, also when it is released.
+    let cleanup = barrier(&format!("{kill}.reached"));
+    wait_for_file(&cleanup, "the cleanup of the worker");
+    assert_eq!(phase_process_pid(&cleanup), daemon);
+    assert!(runs(worker), "another cleanup came first");
+    fs::remove_file(&cleanup).expect("the first mark");
+    fs::write(barrier(&format!("{kill}.release")), "").expect("release barrier");
+    let output = launcher.wait_with_output().expect("bgjob start");
+    mode(0o700);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(output.stdout, b"BGJOB_ERROR=daemon-start-failed\n");
+    wait_until_ended(daemon);
+    assert!(!cleanup.exists(), "the worker was cleaned up twice");
+    assert!(!runs(worker) && !has_job_row(&sandbox.registry()));
 }

@@ -10,6 +10,7 @@
 //! run-external-agent`, `agent launch-review`, or `agent launch-codex-exec`
 //! through the verified bootstrap, and those launchers own the vendor process.
 
+use crate::child_process::ShutdownScope;
 use std::{
     collections::BTreeMap,
     env,
@@ -23,10 +24,7 @@ use std::{
     time::Duration,
 };
 
-use larch_adapters::{
-    NoopProcessObserver, TokioProcessRunner,
-    runtime::{Cancellation, LarchRuntime},
-};
+use larch_adapters::{NoopProcessObserver, TokioProcessRunner, runtime::LarchRuntime};
 use larch_core::{
     ChildEnvironment, CursorCredential, DuplicatePolicy, EXTERNAL_TOOL_NAMES,
     ExternalProcessRunner as _, ExternalProgram, FAILED_AGENT_STDERR_TAIL_BYTE_CAP,
@@ -1221,7 +1219,8 @@ fn spawn_retry_worker(request: ProcessRequest) -> JoinHandle<()> {
             return;
         };
         let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
-        let _ignored = runtime.block_on(runner.run(request, &Cancellation::new()));
+        let scope = ShutdownScope::enter();
+        let _ignored = runtime.block_on(runner.run(request, scope.cancellation()));
     })
 }
 

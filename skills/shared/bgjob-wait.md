@@ -37,7 +37,8 @@ left of the same time. A wait that finds the daemon dead beside a result prints 
 `BGJOB_RC=timeout` and `BGJOB_RC=orphaned` mean the processes were confirmed
 gone, not that their cleanup succeeded. If that cannot be confirmed, there is
 no result: the registry row and the kill log stay, and `bgjob wait` prints
-`WAIT` with `BGJOB_RECOVERY=retryable`. Never start a replacement for a job in
+`WAIT` with `BGJOB_RECOVERY=retryable`. It prints the same while the registry
+row can't be read. Never start a replacement for a job in
 that state.
 
 ## Wrapper launch example

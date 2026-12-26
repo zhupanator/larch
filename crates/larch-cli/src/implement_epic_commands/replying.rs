@@ -297,6 +297,8 @@ pub(super) fn stop_step_jobs_with(
                     lines.push(format!("stopped {step} {job}"));
                 }
                 JobStop::Unanswered(pid) => lines.push(format!("unanswered {step} {job} {pid}")),
+                // Only for a job's own grace, and this stop names one.
+                JobStop::NotAsked(why) => return Err(format!("{step} {job}: {why}")),
             }
         }
     }

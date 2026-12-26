@@ -16,7 +16,7 @@ use larch_adapters::{
     PathSafetyError, PathSafetyErrorKind, SecureTempDir, SessionSetupOwner,
     SystemProcessIdentityHost, TemporaryRoot, commit_uncommitted_session_setup,
     ensure_directory_chain, path_under, read_kv_raw,
-    runtime::{Cancellation, LarchRuntime},
+    runtime::{Cancellation, LarchRuntime, ShutdownOwner, ShutdownSignals},
     write_confined_file, write_session_id, write_uncommitted_session_setup_marker,
 };
 use larch_core::{
@@ -361,51 +361,24 @@ async fn listen_for_setup_shutdown(
     transfer: &SetupTransfer,
     ready_sender: tokio::sync::oneshot::Sender<Result<(), String>>,
 ) {
-    #[cfg(unix)]
-    {
-        let mut interrupt =
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()) {
-                Ok(signal) => signal,
-                Err(error) => {
-                    let _ignored = ready_sender.send(Err(error.to_string()));
-                    return;
-                }
-            };
-        let mut terminate =
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                Ok(signal) => signal,
-                Err(error) => {
-                    let _ignored = ready_sender.send(Err(error.to_string()));
-                    return;
-                }
-            };
-        let _ignored = ready_sender.send(Ok(()));
-        tokio::select! {
-            signal = interrupt.recv() => {
-                if signal.is_none() {
-                    return;
-                }
-            }
-            signal = terminate.recv() => {
-                if signal.is_none() {
-                    return;
-                }
-            }
+    let owner = ShutdownOwner::claim();
+    let mut signals = match ShutdownSignals::catch() {
+        Ok(signals) => signals,
+        Err(error) => {
+            let _ignored = ready_sender.send(Err(error.to_string()));
+            return;
         }
-        // The compare-and-exchange is the cancellation side of the ownership
-        // transfer linearization point. It must win before the broad token is
-        // published so a concurrent emitter cannot observe only the token.
-        transfer.cancel();
-        cancellation.cancel();
+    };
+    let _ignored = ready_sender.send(Ok(()));
+    if signals.next().await.is_err() {
+        return;
     }
-    #[cfg(not(unix))]
-    {
-        let _ignored = ready_sender.send(Ok(()));
-        if tokio::signal::ctrl_c().await.is_ok() {
-            transfer.cancel();
-            cancellation.cancel();
-        }
-    }
+    owner.answered();
+    // The compare-and-exchange is the cancellation side of the ownership
+    // transfer linearization point. It must win before the broad token is
+    // published so a concurrent emitter cannot observe only the token.
+    transfer.cancel();
+    cancellation.cancel();
 }
 
 fn run_setup(

@@ -597,9 +597,13 @@ Every removal of a session directory goes through `remove_session_tmpdir`:
 teardown, `implement cleanup`, `session cleanup-tmpdir`, `/design` Step 6, the
 age-based sweep and the recovery of an abandoned setup. It first recovers the
 directory's abandoned jobs, then excludes new launches with a lock on the
-registry while it checks and removes. The directory stays while a row of it, or
-of a directory inside it, is left, and while the registry is not private or
-can't be read whole (`crates/larch-adapters/src/session_jobs.rs`).
+registry while it checks and removes. A launch holds the same lock from before
+it looks at a path of the session until its row is written, so it creates
+nothing in a directory that is gone. The directory stays while a row of it, or
+of a directory inside it, is left. It also stays while the registry is not
+private or can't be read whole: a registration that is no regular file, or that
+can't be read or shown to be of another directory, refuses the removal
+(`crates/larch-adapters/src/session_jobs.rs`).
 
 Before a stall clear removes or rewrites anything, it preflights every fixed
 state layer and derived classification or issue artifact below the validated
@@ -669,7 +673,12 @@ still the daemon's own. A daemon that lost its row ends its job and touches
 neither the row nor the results.
 
 The registry root must be a directory of the current user that no other user can
-write; otherwise no row or stop journal in it is trusted. Without `HOME` and
+write; otherwise no row or stop journal in it is trusted. Each row and stop
+journal must itself be a regular file of the current user that no other user can
+write, and one that is not counts as unreadable. While a row is unreadable,
+`wait` reports neither `DONE` nor `DEAD`: it prints `WAIT` with
+`BGJOB_RECOVERY=retryable`. `adapt` returns or clears a published result only
+once the job of a row without a live daemon is proven gone. Without `HOME` and
 without an explicit root, larch refuses instead of using a shared path.
 
 `start` and `adapt` reject a bare worker program unless it resolves to an executable on
@@ -744,8 +753,12 @@ its TERM is finished by a later one, from the evidence stored before that TERM.
 Every job is accounted for by all its process groups (#9775, #9936). An
 `implement-epic land` or `review-cli` job that larch's own entry point runs has
 60 seconds between TERM and KILL, every other job two. A larch command that runs
-a child through the shared launchers cancels it when it gets a shutdown signal,
-and exits once the child is gone or after ten seconds. The supervisor's `setsid` gives the job a session no other process can
+a vendor CLI, a reviewer panel or another bounded child cancels it when it gets a
+shutdown signal, and exits once the child is gone or after ten seconds. A command
+with a signal handler of its own, such as a landing, answers the signal itself.
+Git and forge calls with a short limit of their own are not cancelled.
+
+The supervisor's `setsid` gives the job a session no other process can
 join. While a process with a recorded birth identity is still in that session,
 its groups are the job's, even after the wrapper that started one has exited. A
 descendant that left the session is found through its live parent. Before each

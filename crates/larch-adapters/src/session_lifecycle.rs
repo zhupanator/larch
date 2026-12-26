@@ -408,6 +408,14 @@ pub fn recover_uncommitted_session_setups(
     root: &TemporaryRoot,
     observer: &dyn SessionSetupOwnerObserver,
 ) -> usize {
+    recover_uncommitted_session_setups_with(root, observer, remove_session_tmpdir)
+}
+
+fn recover_uncommitted_session_setups_with(
+    root: &TemporaryRoot,
+    observer: &dyn SessionSetupOwnerObserver,
+    remove: impl Fn(&Path) -> Result<(), String>,
+) -> usize {
     let Ok(entries) = fs::read_dir(root.path()) else {
         return 0;
     };
@@ -432,9 +440,7 @@ pub fn recover_uncommitted_session_setups(
         if confined.revalidate().is_err() {
             continue;
         }
-        if remove_session_tmpdir(confined.path()).is_ok()
-            && fs::symlink_metadata(&candidate).is_err()
-        {
+        if remove(confined.path()).is_ok() && fs::symlink_metadata(&candidate).is_err() {
             removed += 1;
         }
     }
@@ -758,8 +764,8 @@ mod tests {
     use super::{
         ImplementTmpdirQuery, SessionIdOutcome, SessionSetupOwner, SessionSetupOwnerObserver,
         SessionSetupOwnerProbe, commit_uncommitted_session_setup, lock_session_activity,
-        recover_uncommitted_session_setups, remove_session_tmpdir, resolve_implement_tmpdir,
-        split_ancestor_tail, validate_design_tmpdir, write_session_id,
+        recover_uncommitted_session_setups_with, remove_session_tmpdir_with,
+        resolve_implement_tmpdir, split_ancestor_tail, validate_design_tmpdir, write_session_id,
         write_uncommitted_session_setup_marker,
     };
     use crate::TemporaryRoot;
@@ -772,6 +778,17 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
     use tempfile::tempdir;
+
+    /// Remove `target` under a private registry of this call's own, never the
+    /// developer's.
+    fn remove(target: &Path) -> Result<(), String> {
+        let registry = tempdir().expect("registry");
+        remove_in(target, registry.path())
+    }
+
+    fn remove_in(target: &Path, registry: &Path) -> Result<(), String> {
+        remove_session_tmpdir_with(target, || Ok(registry.to_path_buf()))
+    }
 
     #[derive(Default)]
     struct OwnerObserver {
@@ -1261,9 +1278,64 @@ mod tests {
         fs::create_dir_all(target.join("nested")).expect("session tree");
         fs::write(target.join("nested/file"), b"x").expect("nested file");
 
-        assert_eq!(remove_session_tmpdir(&target), Ok(()));
+        assert_eq!(remove(&target), Ok(()));
         assert!(!target.exists());
-        assert_eq!(remove_session_tmpdir(&target), Ok(()));
+        assert_eq!(remove(&target), Ok(()));
+    }
+
+    /// The registration can't be read as the target's own, so a job of it may
+    /// be left (#9936).
+    #[cfg(unix)]
+    #[test]
+    fn removal_keeps_a_directory_whose_registration_cannot_be_read() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        for how in ["symlinked", "unreadable", "writable", "directory", "torn"] {
+            let directory = tempdir().expect("fixture tempdir");
+            let registry = tempdir().expect("registry");
+            let target = directory.path().join("session");
+            fs::create_dir(&target).expect("session");
+            let row = registry.path().join("run-step.env");
+            let elsewhere = format!("TMPDIR={}\n", registry.path().display());
+            let mode = |mode| fs::set_permissions(&row, fs::Permissions::from_mode(mode));
+            match how {
+                "symlinked" => {
+                    let real = directory.path().join("row");
+                    fs::write(&real, elsewhere).expect("row");
+                    symlink(&real, &row).expect("symlink");
+                }
+                "unreadable" => {
+                    fs::write(&row, elsewhere).expect("row");
+                    mode(0).expect("mode");
+                }
+                "writable" => {
+                    fs::write(&row, elsewhere).expect("row");
+                    mode(0o666).expect("mode");
+                }
+                "directory" => fs::create_dir(&row).expect("directory"),
+                _ => {
+                    let gone = target.join("gone");
+                    fs::write(&row, format!("TMPDIR={}\n", gone.display())).expect("row");
+                }
+            }
+            let refused = remove_in(&target, registry.path()).expect_err(how);
+            assert!(refused.contains("run-step.env: "), "{how}: {refused}");
+            assert!(target.is_dir(), "{how}");
+        }
+    }
+
+    /// A row that shows another session keeps no other one's directory.
+    #[test]
+    fn removal_passes_over_a_torn_registration_of_another_directory() {
+        let directory = tempdir().expect("fixture tempdir");
+        let registry = tempdir().expect("registry");
+        let target = directory.path().join("session");
+        fs::create_dir(&target).expect("session");
+        let other = directory.path().join("gone");
+        let row = format!("TMPDIR={}\n", other.display());
+        fs::write(registry.path().join("run-step.env"), row).expect("row");
+        assert_eq!(remove_in(&target, registry.path()), Ok(()));
+        assert!(!target.exists());
     }
 
     #[cfg(unix)]
@@ -1278,7 +1350,7 @@ mod tests {
         fs::set_permissions(&target, fs::Permissions::from_mode(0o555))
             .expect("make directory read-only");
 
-        let error = remove_session_tmpdir(&target).expect_err("blocked removal must fail");
+        let error = remove(&target).expect_err("blocked removal must fail");
 
         assert!(
             error.starts_with("cleanup-tmpdir failed: "),
@@ -1299,7 +1371,7 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).expect("target symlink");
 
         assert_eq!(
-            remove_session_tmpdir(&link).expect_err("symlink target must fail"),
+            remove(&link).expect_err("symlink target must fail"),
             "cleanup-tmpdir failed: Cannot call rmtree on a symbolic link"
         );
         assert!(real.is_dir());
@@ -1321,7 +1393,11 @@ mod tests {
         std::os::unix::fs::symlink(&outside_session, &link).expect("session symlink");
 
         assert_eq!(
-            recover_uncommitted_session_setups(&cleanup_root, &OwnerObserver::default()),
+            recover_uncommitted_session_setups_with(
+                &cleanup_root,
+                &OwnerObserver::default(),
+                remove
+            ),
             0
         );
         assert!(link.is_symlink());
@@ -1428,7 +1504,10 @@ mod tests {
             ]),
         };
 
-        assert_eq!(recover_uncommitted_session_setups(&root, &observer), 2);
+        assert_eq!(
+            recover_uncommitted_session_setups_with(&root, &observer, remove),
+            2
+        );
         assert!(live.is_dir(), "matching live owner must survive");
         assert!(
             !upgraded_stale.exists(),
@@ -1474,7 +1553,7 @@ mod tests {
             .expect("dangling symlink");
 
         // The legacy verb probed existence through the link and exited 0.
-        assert_eq!(remove_session_tmpdir(&link), Ok(()));
+        assert_eq!(remove(&link), Ok(()));
         assert!(
             fs::symlink_metadata(&link).is_ok(),
             "a dangling link must be left in place, not unlinked"
@@ -1488,7 +1567,7 @@ mod tests {
         fs::write(&file, b"payload").expect("fixture file");
 
         assert_eq!(
-            remove_session_tmpdir(&file).expect_err("file target must fail"),
+            remove(&file).expect_err("file target must fail"),
             format!("cleanup-tmpdir failed: not a directory: {}", file.display())
         );
         assert!(file.is_file());

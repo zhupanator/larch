@@ -1447,8 +1447,31 @@ pub fn private_registry_root(root: &Path) -> Result<(), BgjobError> {
 
 /// Whether this user owns the file of `metadata`.
 #[cfg(unix)]
-pub fn is_own(metadata: &fs::Metadata) -> bool {
+fn is_own(metadata: &fs::Metadata) -> bool {
     metadata.uid() == nix::unistd::geteuid().as_raw()
+}
+
+/// Refuse a file of the registry whose contents another account could have
+/// written: a file with such a mode can be changed in place without a right on
+/// the directory.
+///
+/// # Errors
+///
+/// Names what is wrong with the file of `metadata`.
+pub fn private_registry_file(metadata: &fs::Metadata) -> Result<(), &'static str> {
+    if !metadata.is_file() {
+        return Err("is not a regular file");
+    }
+    #[cfg(unix)]
+    {
+        if !is_own(metadata) {
+            return Err("belongs to another user");
+        }
+        if metadata.permissions().mode() & 0o022 != 0 {
+            return Err("can be written by others");
+        }
+    }
+    Ok(())
 }
 
 /// The registry root `configured` names (the value of
@@ -1609,15 +1632,8 @@ pub fn write_entry_at(entry: &RegistryEntry, root: Option<&Path>) -> Result<Path
 /// Decode one registry entry, returning `None` for malformed or unsafe rows.
 #[must_use]
 pub fn read_entry(path: &Path) -> Option<RegistryEntry> {
-    let metadata = fs::symlink_metadata(path).ok()?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return None;
-    }
+    private_registry_file(&fs::symlink_metadata(path).ok()?).ok()?;
     private_registry_root(path.parent()?).ok()?;
-    #[cfg(unix)]
-    if !is_own(&metadata) {
-        return None;
-    }
     let text = fs::read_to_string(path).ok()?;
     let document = KvDocument::parse(&text, ParseOptions::legacy()).ok()?;
     let rows = document.select(DuplicatePolicy::First);
@@ -1695,11 +1711,16 @@ pub fn read_for(
     step: &str,
     run_id: Option<&str>,
 ) -> Result<(PathBuf, Option<RegistryEntry>), BgjobError> {
-    read_for_at(tmpdir, step, run_id, None)
+    let (path, row) = read_for_at(tmpdir, step, run_id, None)?;
+    let entry = match row {
+        RegistryRow::Present(entry) => Some(*entry),
+        RegistryRow::Missing | RegistryRow::Unreadable => None,
+    };
+    Ok((path, entry))
 }
 
 /// [`read_for`] under an explicit registry root, or the configured one
-/// when `root` is `None`.
+/// when `root` is `None`, with a missing row told from an unreadable one.
 ///
 /// # Errors
 ///
@@ -1709,12 +1730,13 @@ pub fn read_for_at(
     step: &str,
     run_id: Option<&str>,
     root: Option<&Path>,
-) -> Result<(PathBuf, Option<RegistryEntry>), BgjobError> {
+) -> Result<(PathBuf, RegistryRow), BgjobError> {
     let tmpdir = checked_dir(tmpdir, "tmpdir", true)?;
     let clone_path = env::current_dir().map_err(|error| BgjobError::Io(error.to_string()))?;
     let run_id = resolve_run_id(run_id.unwrap_or_default(), &tmpdir, &clone_path);
     let path = registry_path(&run_id, step, root)?;
-    Ok((path.clone(), read_entry(&path)))
+    let row = read_row(&path);
+    Ok((path, row))
 }
 
 /// Iterate durable entries in deterministic filename order.
@@ -2567,7 +2589,7 @@ mod tests {
         AFTER_SEEN, BGJOB_DAEMON_STATUS_SUFFIX, BGJOB_RESULT_ENV_SUFFIX, BGJOB_STARTUP_ENV_SUFFIX,
         BgjobError, CompletionTransactionState, RECOVERY_LEASE_MALFORMED_STALE_AFTER,
         REGISTRY_SENTINEL_PREFIX, RecoveryClaim, RecoveryLeaseFaultPhase, RegistryEntry,
-        absolute_path, bgjob_dir, checked_dir, child_liveness, claim_recovery,
+        RegistryRow, absolute_path, bgjob_dir, checked_dir, child_liveness, claim_recovery,
         completion_result_is_visible, daemon_liveness, daemon_status_path, default_run_id,
         ensure_directory, ensure_under, entry_expired, entry_expired_at, epoch_now, expand_home,
         finish_completion_transaction, has_live_entry_at, identity_rows, iter_entries_at,
@@ -3573,6 +3595,16 @@ mod tests {
         assert!(!path.exists());
         unlink_entry(&path);
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            write_entry_at(&record, Some(&registry)).expect("write registry");
+            for (mode, is_read) in [(0o620, false), (0o602, false), (0o644, true)] {
+                fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("mode");
+                assert_eq!(read_entry(&path).is_some(), is_read, "{mode:o}");
+            }
+        }
+
         fs::create_dir_all(&registry).expect("registry");
         fs::write(&path, "STEP=demo-step\nRUN_ID=run-1\n").expect("malformed registry");
         assert!(read_entry(&path).is_none());
@@ -3589,7 +3621,10 @@ mod tests {
         let registry = tmpdir.join("registry");
         let path = write_entry_at(&entry(&tmpdir, None), Some(&registry)).expect("registry row");
         let read = || read_for_at(&tmpdir, "demo-step", Some("run-1"), Some(&registry));
-        assert!(read().expect("live row").1.is_some());
+        assert!(matches!(
+            read().expect("live row").1,
+            RegistryRow::Present(_)
+        ));
 
         // What a daemon does at its job's end, once the wait has seen the row.
         let result = "STEP=demo-step\nBGJOB_RC=timeout\nBGJOB_ELAPSED_S=1\n";
@@ -3605,7 +3640,7 @@ mod tests {
         let (resolved, row) = read().expect("a removed row is no failure");
         assert!(AFTER_SEEN.take().is_none(), "the job ended inside the read");
         assert_eq!(resolved, path);
-        assert!(row.is_none());
+        assert_eq!(row, RegistryRow::Missing);
         assert!(completion_result_is_visible(&tmpdir, "demo-step", result).expect("result"));
     }
 

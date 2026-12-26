@@ -7,6 +7,7 @@
 //! Claude usage against the same ledger row. Each of those lives here so a
 //! launcher never re-derives one.
 
+use crate::child_process::ShutdownScope;
 use std::{
     env,
     ffi::OsString,
@@ -23,7 +24,7 @@ use larch_adapters::{
     accounts::binary_installed,
     atomic_write_bytes_in, atomic_write_utf8_in, ensure_directory_chain, open_confined_read,
     read_optional_utf8_lossy,
-    runtime::{Cancellation, LarchRuntime},
+    runtime::LarchRuntime,
     vendor_auth::{
         CursorPreflightConfig, CursorTokenPreread, VendorAuthContext, cursor_auth_preflight,
         cursor_preread_service_token,
@@ -855,7 +856,7 @@ pub fn cursor_launch_credential(
         request.caller,
     );
     let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
-    let cancellation = Cancellation::new();
+    let scope = ShutdownScope::enter();
     let context = VendorAuthContext {
         temporary_root: &lock_root,
         startup_lock: &startup_lock,
@@ -865,7 +866,7 @@ pub fn cursor_launch_credential(
         &runner,
         &config,
         context,
-        &cancellation,
+        scope.cancellation(),
     ));
     if !verdict.ok {
         return Err((verdict.rc, verdict.message));
@@ -874,7 +875,7 @@ pub fn cursor_launch_credential(
         &runner,
         &config,
         context,
-        &cancellation,
+        scope.cancellation(),
     )) {
         CursorTokenPreread::Proceed(credential) => Ok(credential),
         CursorTokenPreread::Unreadable => Err((

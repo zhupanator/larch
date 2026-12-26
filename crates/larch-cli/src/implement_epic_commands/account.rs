@@ -6,11 +6,12 @@
 //! of the epic is held to them too, and nothing of an account is published.
 
 use super::{Run, bindings, ledger::remove_file, write_atomic};
+use crate::child_process::ShutdownScope;
 use larch_adapters::{
     NoopProcessObserver, TokioProcessRunner,
     account_health::{AccountAdmission, admit_accounts, evidence_path},
     accounts::{AccountError, evidence_scope},
-    runtime::{Cancellation, LarchRuntime},
+    runtime::LarchRuntime,
 };
 use larch_core::{
     account_vendor, account_vendors,
@@ -407,7 +408,7 @@ fn ask(accounts: &Decision, cli: Cli) -> Result<AccountAdmission, String> {
         accounts,
         &[cli.program()],
         evidence_path(&bindings::env_os).as_deref(),
-        &Cancellation::new(),
+        ShutdownScope::enter().cancellation(),
     ));
     let refused = admission.refused.values().next().cloned();
     refused.map_or(Ok(admission), Err)

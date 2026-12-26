@@ -55,6 +55,9 @@ pub fn end_session_jobs(tmpdir: &Path) -> SessionJobsEnd {
                     JobStop::Unanswered(group) => end.notes.push(format!(
                         "background job {step}: process group {group} is not proven gone"
                     )),
+                    JobStop::NotAsked(why) => end
+                        .notes
+                        .push(format!("background job {step}: not signaled: {why}")),
                 }
             }
             let deadline = Instant::now() + DAEMON_END_WAIT;

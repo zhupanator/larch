@@ -19,10 +19,10 @@ use larch_core::{
     ParseOptions, RecordedProcessIdentity, RegistryEntry, SlotLock, bgjob_dir, checked_dir,
     child_liveness, cleanup_cache_sessions_root, clear_completion_residue,
     completion_result_is_visible, daemon_liveness, ensure_under, entry_expired, job_groups,
-    kv_row_value, log_paths, parse_allowlisted_env_line, parse_single_kv_row, private_atomic_write,
-    read_entry, read_process_identity, registry_path, registry_root, resolve_run_id,
-    result_env_path, shell_quote, validate_initial_merge_rows, validate_merge_result_env,
-    validate_slug,
+    kv_row_value, log_paths, parse_allowlisted_env_line, parse_single_kv_row, phase_barrier,
+    private_atomic_write, read_entry, read_process_identity, registry_path, registry_root,
+    resolve_run_id, result_env_path, shell_quote, validate_initial_merge_rows,
+    validate_merge_result_env, validate_slug,
 };
 use std::{
     collections::BTreeMap,
@@ -168,16 +168,22 @@ pub fn adapt(arguments: &[OsString]) -> ExitCode {
         Ok(parsed) => parsed,
         Err(token) => return error(&token),
     };
-    let result = build_request(parsed).and_then(|(spec, options, session_values, owner_pid)| {
+    let decide = || {
         let root = registry_root().map_err(|_| DecisionError::token("registry-failed"))?;
+        // Held over the whole decision and its launch, from before the first
+        // look at the session's paths.
+        let _gate =
+            bgjob_commands::enter_launch().map_err(|_| DecisionError::token("registry-failed"))?;
+        let (spec, options, session_values, owner_pid) = build_request(parsed)?;
+        phase_barrier("launch-preparation").map_err(|_| DecisionError::token("invalid-input"))?;
         let cwd = env::current_dir()
             .and_then(fs::canonicalize)
             .map_err(|_| DecisionError::token("invalid-input"))?;
         let host = SystemAdapterHost::new();
         let owner_pid = host.validated_owner_pid(&owner_pid)?;
         run_with_host(&host, &root, &cwd, spec, options, session_values, owner_pid)
-    });
-    match result {
+    };
+    match decide() {
         Ok(output) => write_stdout(&output),
         Err(decision_error) => error(decision_error.token),
     }
@@ -686,6 +692,7 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
     fn decide(&self) -> DecisionResult<String> {
         let mut completed = self.read_completed_result()?;
         if completed.is_some() && !self.options.replace_completed_result {
+            self.require_ended_job()?;
             if self.completed_is_stale()?
                 || (!self.options.input_fingerprint.is_empty()
                     && completed
@@ -721,6 +728,36 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
             return self.handle_expired(&snapshot, daemon_state, child_state);
         }
         self.handle_active(&snapshot, &entry, daemon_state, child_state)
+    }
+
+    /// Refuse a result while its job may still run. A daemon ends its job
+    /// before it publishes, but one of an older larch did not see every group
+    /// of it, so a row left without a live daemon must be of a job that is
+    /// proven gone.
+    fn require_ended_job(&self) -> DecisionResult<()> {
+        let mut snapshot = self.snapshot_registry()?;
+        if snapshot.invalid {
+            // A daemon that just finished took its row away during the look.
+            snapshot = self.snapshot_registry()?;
+        }
+        if snapshot.invalid {
+            return Err(DecisionError::token("registry-invalid"));
+        }
+        let Some(entry) = &snapshot.entry else {
+            return Ok(());
+        };
+        let daemon_state = process_state(&self.host.daemon_liveness(entry));
+        if daemon_state.live {
+            return Ok(());
+        }
+        let child_state = process_state(&self.host.child_liveness(entry));
+        if child_state.live {
+            return Err(DecisionError::token("registry-ownership-lost"));
+        }
+        if !daemon_state.proven_dead || !child_state.proven_dead {
+            return Err(DecisionError::token("registry-identity-unverifiable"));
+        }
+        Ok(())
     }
 
     fn read_completed_result(&self) -> DecisionResult<Option<String>> {
@@ -1083,8 +1120,11 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
     }
 
     fn raise_if_result(&self) -> DecisionResult<()> {
-        self.read_completed_result()?
-            .map_or(Ok(()), |output| Err(DecisionError::done(output)))
+        let Some(output) = self.read_completed_result()? else {
+            return Ok(());
+        };
+        self.require_ended_job()?;
+        Err(DecisionError::done(output))
     }
 }
 

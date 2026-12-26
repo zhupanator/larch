@@ -11,6 +11,8 @@ use std::{
     env, fs,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 use assert_cmd::Command as AssertCommand;
@@ -118,6 +120,60 @@ printf '{{"type":"thread.started","thread_id":"123e4567-e89b-12d3-a456-426614174
 exit 0
 "#
     )
+}
+
+/// The Claude drafter runs its vendor bare, with no wrapper that would end it.
+#[test]
+fn a_terminated_drafter_ends_the_vendor_it_runs() {
+    let fixture = DraftFixture::new();
+    let written = fixture.path.join("vendor.pid");
+    let body = format!(
+        "#!/bin/sh\necho $$ >'{0}.tmp'\nmv '{0}.tmp' '{0}'\nexec sleep 60\n",
+        written.display()
+    );
+    vendor_fixture(&fixture.path, "claude", &body);
+    let path = env::join_paths(
+        std::iter::once(fixture.path.join("bin"))
+            .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
+    )
+    .expect("fixture PATH");
+    let mut drafter = Command::new(assert_cmd::cargo::cargo_bin("larch"))
+        .env("PATH", path)
+        .env("HOME", fixture.path.join("home"))
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("CLAUDE_PLUGIN_ROOT")
+        .current_dir(&fixture.path)
+        .args(["agent", "launch-claude-drafter", "--model", "claude-test"])
+        .arg("--prompt-file")
+        .arg(&fixture.prompt)
+        .arg("--output-file")
+        .arg(&fixture.status)
+        .args(["--timeout", "60", "--design-tmpdir"])
+        .arg(&fixture.design)
+        .arg("--repo-root")
+        .arg(&fixture.repo)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("drafter");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !written.is_file() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let vendor = fs::read_to_string(&written).expect("the vendor's PID");
+    let kill = |signal: &str, pid: &str| {
+        Command::new("kill")
+            .args([signal, pid])
+            .stderr(Stdio::null())
+            .status()
+            .expect("kill")
+            .success()
+    };
+    assert!(kill("-TERM", &drafter.id().to_string()));
+    let status = drafter.wait().expect("drafter");
+    let left = kill("-KILL", vendor.trim());
+    assert!(!left, "the drafter ended before its vendor: {status}");
+    assert_eq!(status.code(), Some(143));
 }
 
 #[test]

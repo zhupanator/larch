@@ -445,11 +445,19 @@ mod whole_audit {
                 .unwrap_or_else(|error| panic!("{name}: {error}"))
         }
 
-        /// Every file but the run directory's and the fake CLIs' own records.
+        /// Every file but the run directory's, the fake CLIs' own records, and
+        /// the operator's private record of whose login holds each reviewer's
+        /// conversation, which no run directory may have (#9834).
         fn outside(&self) -> BTreeMap<PathBuf, Vec<u8>> {
             let mut without = self.clis.records();
             without.push(self.run.clone());
-            tree(&self.path(""), &without)
+            let mut files = tree(&self.path(""), &without);
+            let holders = self.path("home/.local/state/larch/audits");
+            files.retain(|path, _| {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                !(path.starts_with(&holders) && name.starts_with("conversation-"))
+            });
+            files
         }
 
         /// The audit has written nothing outside its run directory, from

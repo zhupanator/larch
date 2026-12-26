@@ -472,7 +472,8 @@ fn every_failure_of_the_call_is_said_and_leaves_no_review() {
         }
         // A resume that answers from another thread.
         let world = World::on(forge);
-        world.write("run/panel/session-codex", &format!("{THREAD}\n"));
+        world.wrote("codex");
+        fs::remove_file(world.path("run/review-codex.md")).expect("review");
         world.call("codex", &codex_answers(OTHER));
         world.fails("codex", "other-session (codex)", 1);
         assert_eq!(world.read("run/panel/session-codex"), format!("{THREAD}\n"));
@@ -551,7 +552,8 @@ fn a_malformed_answers_retry_resumes_the_session() {
 fn a_lost_sessions_retry_starts_a_new_one() {
     for forge in ["github", "gitlab"] {
         let world = World::on(forge);
-        world.write("run/panel/session-opus", &format!("{OTHER}\n"));
+        world.wrote("opus");
+        fs::remove_file(world.path("run/review-opus.md")).expect("review");
         world.call(
             "claude",
             "echo \"No conversation found with session ID: x\" >&2\nexit 1",
@@ -827,6 +829,12 @@ impl World {
 fn a_vote_resumes_the_session_its_review_kept() {
     for forge in ["github", "gitlab"] {
         let world = World::voting(forge);
+        // An earlier call of each keeps its session.
+        for reviewer in REVIEWERS {
+            world.voted(reviewer);
+            fs::remove_file(world.path(&format!("run/vote-2-{reviewer}.md"))).expect("vote");
+        }
+        let earlier = world.calls().lines().count();
         for (reviewer, session, resumes) in [
             ("codex", THREAD, ["resume", THREAD]),
             ("cursor", CHAT, ["--resume", CHAT]),
@@ -834,7 +842,7 @@ fn a_vote_resumes_the_session_its_review_kept() {
             ("fable", CLAUDE_SESSION, ["--resume", CLAUDE_SESSION]),
         ] {
             let kept = format!("run/panel/session-{reviewer}");
-            world.write(&kept, &format!("{session}\n"));
+            assert_eq!(world.read(&kept), format!("{session}\n"));
             world.voted(reviewer);
             assert_eq!(world.read(&kept), format!("{session}\n"));
             let argv = world.argv();
@@ -859,11 +867,92 @@ fn a_vote_resumes_the_session_its_review_kept() {
         }
         // Each session had been probed at its review, and the first answer wins.
         let calls = world.calls();
-        assert_eq!(calls.lines().count(), 4, "{calls}");
+        assert_eq!(calls.lines().count(), earlier + 4, "{calls}");
         let kept = format!("kept {}\n", world.path("run/vote-2-codex.md").display());
         assert_eq!(world.vote("codex", &[]), (0, kept, String::new()));
         assert_eq!(world.calls(), calls);
     }
+}
+
+/// #9834: a kept session goes on only under the account and the identity it
+/// began with, which are asked before each call.
+#[test]
+fn a_kept_session_goes_on_only_under_the_login_that_holds_it() {
+    let world = World::voting("github");
+    let labels = ["one", "two"];
+    for label in labels {
+        world.write(
+            &format!("home/{label}/auth.json"),
+            r#"{"auth_mode":"chatgpt","tokens":{"refresh_token":"x"}}"#,
+        );
+        fs::create_dir_all(world.path(&format!("home/{label}-claude"))).expect("directory");
+    }
+    let accounts = labels.map(|label| {
+        format!(
+            "[accounts.{label}]\nclaude = \"~/{label}-claude\"\ncodex = {{ home = \"~/{label}\" }}\n"
+        )
+    });
+    world.write("home/.config/larch/larch.toml", &accounts.concat());
+    world.clis.fake(
+        "codex",
+        r#""login status") echo 'Logged in using ChatGPT';;
+"debug models") echo '{"models":[{"slug":"gpt-6.3-astra"}]}';;
+"app-server ")
+  who=$(cat "$HOME/who" 2>/dev/null || echo "${CODEX_HOME##*/}")
+  for message in 0 1 2; do read -r line; done
+  echo '{"id":1,"result":{"account":{"type":"chatgpt","email":"'$who'@b.c","planType":"pro"}}}';;"#,
+    );
+    let resumes = |label: &str| {
+        let vote = world.path("run/vote-2-codex.md");
+        let _ = fs::remove_file(&vote);
+        let _ = fs::remove_file(world.path("home/argv"));
+        let ended = world.vote("codex", &[("LARCH_ACCOUNT", label)]);
+        assert_eq!(ended.0, 0, "{ended:?}");
+        world.argv().iter().any(|word| word == "resume")
+    };
+    // A session that no account is recorded to hold.
+    world.write("run/panel/session-codex", &format!("{OTHER}\n"));
+    assert!(!resumes("one"));
+    assert_eq!(world.read("run/panel/session-codex"), format!("{THREAD}\n"));
+    assert!(resumes("one"));
+    assert!(!resumes("two"));
+    assert!(resumes("two"));
+    // The same account, signed in as someone else since.
+    world.write("home/who", "ada");
+    world.write(
+        "home/two/auth.json",
+        r#"{"auth_mode":"chatgpt","tokens":{"refresh_token":"y"}}"#,
+    );
+    let ended = world.vote("codex", &[("LARCH_ACCOUNT", "two")]);
+    assert_eq!(ended.0, 0, "the vote is kept: {ended:?}");
+    fs::remove_file(world.path("run/vote-2-codex.md")).expect("vote");
+    let ended = world.vote("codex", &[("LARCH_ACCOUNT", "two")]);
+    assert_eq!(ended.0, 2, "{ended:?}");
+    assert!(ended.1.contains("identity-mismatch"), "{ended:?}");
+}
+
+/// #9834: without configured accounts too, a session goes on only in the home
+/// it is recorded to have begun in.
+#[test]
+fn a_kept_session_goes_on_only_in_the_home_that_holds_it() {
+    let world = World::voting("github");
+    for home in ["one", "two"] {
+        fs::create_dir_all(world.path(&format!("home/{home}"))).expect("home");
+    }
+    let resumes = |home: &str| {
+        let _ = fs::remove_file(world.path("run/vote-2-codex.md"));
+        let _ = fs::remove_file(world.path("home/argv"));
+        let home = world.path(&format!("home/{home}")).display().to_string();
+        let ended = world.vote("codex", &[("CODEX_HOME", &home)]);
+        assert_eq!(ended.0, 0, "{ended:?}");
+        world.argv().iter().any(|word| word == "resume")
+    };
+    // A session no login is recorded to hold.
+    world.write("run/panel/session-codex", &format!("{OTHER}\n"));
+    assert!(!resumes("one"));
+    assert!(resumes("one"));
+    assert!(!resumes("two"));
+    assert!(resumes("two"));
 }
 
 #[test]

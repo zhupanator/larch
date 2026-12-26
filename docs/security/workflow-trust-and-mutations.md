@@ -1742,3 +1742,7 @@ Proposal and source links must both verify before finish. Abort comments use a
 run-keyed upsert marker and fixed sanitized text, so retries cannot publish raw
 vendor output or create duplicate abort records. These controls do not create
 a security boundary between processes running as the same user.
+
+## Vendor accounts of an epic
+
+An epic goes on only under the account, the identities and the conversations it began with. Without configured accounts it keeps to the homes and the ways to sign in it began with. The record is in the operator's private state directory. A conversation is resumed only when that record holds it, with or without configured accounts, and in an audit's panel too. Only the conversation a call's own CLI reported is recorded, never one adopted from a PR. Issue text, a reviewer's answer or a repository can't change it. Only the operator's word lets a session run `implement-epic reviewers --replace-account`. See [Accounts](../configuration-and-permissions.md#accounts).

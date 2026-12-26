@@ -3,23 +3,28 @@
 //! fake Codex and Cursor.
 #[cfg(test)]
 mod review_cli_tests {
-    use super::super::{World, block_on, lines, names};
+    use super::super::{
+        World, block_on, lines, loop_ledger::loop_ledger_tests::Loop, names, panel,
+    };
     use crate::{
         gitlab_service::with_test_gitlab,
         implement_epic_commands::{
             LogArgs, Outcome, PanelArgs, ReviewCliArgs, ReviewedArgs, RoundAdoptArgs,
             RoundFetchArgs, RoundPostArgs, Run, SettleArgs,
+            account::EpicAccount,
             binding::set_test_forge,
             bindings::set_test_var,
             carrying,
             clone::clone_step,
+            ledger::admit,
             outstanding::settle,
             restricting,
-            review_cli::{CallSetup, review_cli, review_cli_verb},
+            review_cli::{CallSetup, call_environment, review_cli, review_cli_verb, under_account},
+            reviewers::{EpicPanel, StartPanel, append_log, probe_bound},
             reviewing::reviewed,
             round_files::{round_adopt, round_fetch, round_post, round_review, write_carried},
             steps,
-            watching::{CliCosts, cli_costs},
+            watching::{CliCosts, cli_costs, driver_transcript},
         },
     };
     use larch_adapters::forge::GitLabOrigin;
@@ -28,6 +33,7 @@ mod review_cli_tests {
         gitlab::{GitLabHost, GitLabProjectPath},
         implement_epic::{
             agreement::RECHECK_FILE,
+            calls::Calls,
             cost::{
                 Pricing,
                 cli::{parse_usage, total_file_name, total_line},
@@ -35,10 +41,10 @@ mod review_cli_tests {
             },
             forge::{Branch, ChangeState, Comment, FailureKind, ForgeKind},
             inputs,
-            panel_pins::{PanelPins, Role},
+            panel_pins::{Cli, PanelPins, ReviewerProbe, Role, report_lines},
             reformat::{self, Recheck},
             rounds,
-            settings::cli_limits,
+            settings::{ProbeLimits, cli_limits, probe_limits},
             staging::{MERGED_LINE, prompt},
             table::{StateTable, Step, StepKind},
         },
@@ -51,6 +57,7 @@ mod review_cli_tests {
     use serde_json::{Value, json};
     use std::{
         collections::BTreeMap,
+        env,
         ffi::OsString,
         fs,
         os::unix::fs::PermissionsExt,
@@ -386,6 +393,8 @@ fi
                 limits: &limits,
                 environment: &environment,
                 codex_env_key: false,
+                codex_route: larch_core::accounts::AccountRoute::Login,
+                account: None,
             };
             block_on(review_cli(
                 self.world.dyn_forge(),
@@ -3099,6 +3108,10 @@ fi
     /// answer, is recorded once as an ended call, and clears the round, on
     /// the PR too; a file no recorded call answered is never recorded.
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one story of a kept answer and the call after it"
+    )]
     fn a_kept_answer_clears_the_round_a_newer_failed_call_blocked() {
         for kind in KINDS {
             let setup = setup(kind);
@@ -3123,6 +3136,8 @@ fi
                 limits: &limits,
                 environment: &environment,
                 codex_env_key: false,
+                codex_route: larch_core::accounts::AccountRoute::Login,
+                account: None,
             };
             let older = setup.args(&one, "review", "1");
             let mut newer = setup.args(&two, "review", "1");
@@ -5537,6 +5552,8 @@ fi
                 limits: &limits,
                 environment: &environment,
                 codex_env_key: false,
+                codex_route: larch_core::accounts::AccountRoute::Login,
+                account: None,
             };
             block_on(review_cli(self.world.dyn_forge(), run, args, &setup, stop))
         }
@@ -6453,6 +6470,8 @@ fi
                 limits: &limits,
                 environment: &environment,
                 codex_env_key: false,
+                codex_route: larch_core::accounts::AccountRoute::Login,
+                account: None,
             };
             for owner in ["vote-1-1-owner.md", "vote-1-2-owner.md"] {
                 setup.step_file(owner, "heads: x\n");
@@ -6509,6 +6528,8 @@ fi
                 limits: &limits,
                 environment: &environment,
                 codex_env_key: false,
+                codex_route: larch_core::accounts::AccountRoute::Login,
+                account: None,
             };
             let call = || {
                 let forge = setup.world.dyn_forge();
@@ -6611,6 +6632,8 @@ fi
                 limits: &limits,
                 environment: &environment,
                 codex_env_key: false,
+                codex_route: larch_core::accounts::AccountRoute::Login,
+                account: None,
             };
             let call = |(run, args)| {
                 let forge = self.world.dyn_forge();
@@ -6700,6 +6723,8 @@ fi
             limits: &limits,
             environment: &environment,
             codex_env_key: false,
+            codex_route: larch_core::accounts::AccountRoute::Login,
+            account: None,
         };
         let call = || {
             let forge = setup.world.dyn_forge();
@@ -7018,5 +7043,667 @@ fi
             module_path!(),
             "each_call_has_only_its_own_clis_key",
         );
+    }
+
+    /// #9834: a login that fails midway stops the step's calls before one is
+    /// made. The same user signed in again goes on with the same
+    /// conversation; another one never does.
+    #[test]
+    fn a_login_repaired_midway_goes_on_and_another_ones_never_does() {
+        const HERE: &str = "a_login_repaired_midway_goes_on_and_another_ones_never_does";
+        let Some(signed) = Signed::here(HERE) else {
+            return;
+        };
+        let Signed { home, setup, .. } = &signed;
+        let sign_in = |who| signed.sign_in(who);
+        let call = |round| signed.call(round, None);
+        let calls = || signed.calls();
+        let first = call("1").expect("a call");
+        assert_eq!(
+            last(&first),
+            "wrote findings-1-codex.md",
+            "{:?}",
+            first.lines
+        );
+        let kept = listed(&setup.dir());
+
+        fs::write(home.join("who"), "").expect("signed out");
+        fs::write(home.join("codex/auth.json"), "{}").expect("signed out");
+        let why = call("2").expect_err("a stop");
+        assert!(why.starts_with("infrastructure: "), "{why}");
+        assert!(
+            !why.contains("ada@example") && !why.contains("work"),
+            "{why}"
+        );
+        assert_eq!(listed(&setup.dir()), kept, "nothing was lost or written");
+
+        sign_in("bob@example.com");
+        let why = call("2").expect_err("another user");
+        assert!(why.contains("identity-mismatch"), "{why}");
+        assert_eq!(calls().len(), 1, "{:?}", calls());
+
+        sign_in("ada@example.com");
+        let second = call("2").expect("a call");
+        assert_eq!(
+            last(&second),
+            "wrote findings-2-codex.md",
+            "{:?}",
+            second.lines
+        );
+        let made = calls();
+        assert_eq!(made.len(), 2, "{made:?}");
+        assert!(
+            made[1].starts_with(&format!("exec resume {THREAD} ")),
+            "{made:?}"
+        );
+        no_private_evidence(
+            &setup.run.dir,
+            &["ada@example", "bob@example", "larch.toml"],
+        );
+    }
+
+    /// #9834: a login that fails while its reviewer runs is an infrastructure
+    /// stop with the call's usage kept, and the next call asks it first.
+    #[test]
+    fn a_login_that_fails_during_a_call_stops_the_step() {
+        const HERE: &str = "a_login_that_fails_during_a_call_stops_the_step";
+        let Some(signed) = Signed::here(HERE) else {
+            return;
+        };
+        let real = signed.setup.bin.join("codex");
+        let working = fs::read_to_string(&real).expect("fake codex");
+        fs::write(
+            &real,
+            format!(
+                r#"#!/bin/sh
+cat >/dev/null
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}}}'
+echo 'Not logged in' >&2
+exit 1
+"#
+            ),
+        )
+        .expect("a login that ends midway");
+        let stopped = signed.call("1", None).expect("a stop");
+        let why = last(&stopped);
+        assert!(
+            why.starts_with("infrastructure: account codex signed-out: "),
+            "{why}"
+        );
+        assert!(why.contains("hand back `escalate: infra`"), "{why}");
+        assert_eq!(stopped.code, 1, "no attempt is spent");
+        let rows = signed.setup.rows();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(
+            (rows[0]["status"].as_str(), rows[0]["input"].as_str()),
+            ("stopped", "6")
+        );
+
+        // Nothing changed but who is signed in: the evidence was dropped.
+        fs::write(&real, working).expect("fake codex");
+        fs::write(signed.home.join("who"), "bob@example.com").expect("another");
+        let why = signed.call("1", None).expect_err("another user");
+        assert!(why.contains("identity-mismatch"), "{why}");
+        assert!(signed.calls().is_empty(), "{:?}", signed.calls());
+        fs::write(signed.home.join("who"), "ada@example.com").expect("the same");
+        let answered = signed.call("1", None).expect("a call");
+        assert_eq!(last(&answered), "wrote findings-1-codex.md");
+    }
+
+    /// #9834: a login that fails during the retry is no failure of the
+    /// reviewer's: nothing may go on without it, and the same attempt answers
+    /// once the login is repaired.
+    #[test]
+    fn a_login_that_fails_during_the_retry_spends_no_attempt() {
+        const HERE: &str = "a_login_that_fails_during_the_retry_spends_no_attempt";
+        let Some(signed) = Signed::here(HERE) else {
+            return;
+        };
+        let setup = &signed.setup;
+        let real = setup.bin.join("codex");
+        let working = fs::read_to_string(&real).expect("fake codex");
+        let says = |error: &str| {
+            let script = format!("#!/bin/sh\ncat >/dev/null\necho '{error}' >&2\nexit 1\n");
+            fs::write(&real, script).expect("failing codex");
+        };
+        says("connection reset by peer");
+        assert_eq!(signed.attempt("1", "1", None).expect("a call").code, 2);
+        says("Not logged in");
+        assert_eq!(signed.attempt("1", "2", None).expect("a stop").code, 1);
+        assert_eq!(setup.statuses(), ["failed", "stopped"]);
+        // What agreement, a substitute's turn and a merge of checks ask.
+        let failed = || {
+            let table = fs::read_to_string(setup.dir().join("cli-usage.tsv")).expect("rows");
+            let rows = parse_usage("cli-usage.tsv", &table).expect("rows");
+            let files = listed(&setup.dir())
+                .into_iter()
+                .filter(|name| name.starts_with("inputs-"))
+                .map(|name| (name.clone(), read(&setup.dir(), &name)))
+                .collect();
+            [
+                Calls::ended(&files, 1).failed("codex", "codex").is_some(),
+                Calls::default()
+                    .with_reviews(&rows, 1)
+                    .failed("codex", "codex")
+                    .is_some(),
+            ]
+        };
+        assert_eq!(failed(), [false, false]);
+
+        fs::write(&real, working).expect("fake codex");
+        let answered = signed.attempt("1", "2", None).expect("a call");
+        assert_eq!(last(&answered), "wrote findings-1-codex.md");
+        assert_eq!(setup.statuses(), ["failed", "stopped", "ok"]);
+    }
+
+    /// #9834: another run's session, which a first call adopts only once its
+    /// own answer is posted, is not taken for this account's.
+    #[test]
+    fn a_conversation_adopted_after_the_first_call_is_not_the_accounts() {
+        const HERE: &str = "a_conversation_adopted_after_the_first_call_is_not_the_accounts";
+        const NEW: &str = "0199a213-81c0-7800-8aa1-0000000000aa";
+        let Some(signed) = Signed::here(HERE) else {
+            return;
+        };
+        let setup = &signed.setup;
+        let pr = setup.prs[0].clone();
+        let (forge, on) = (setup.world.forge.clone(), pr.clone());
+        before_post_when(
+            &setup.world.forge,
+            setup.dir().join("session-codex.md"),
+            Box::new(move || {
+                own_comment_on(&forge, &on, "session-codex.md", &format!("{OTHER}\n"));
+            }),
+        );
+        let outcome = signed.call("1", Some(&pr)).expect("a call");
+        assert!(
+            outcome
+                .lines
+                .contains(&"adopted session-codex.md".to_owned()),
+            "{:?}",
+            outcome.lines
+        );
+        setup.thread(NEW);
+        let outcome = signed.attempt("1", "2", Some(&pr)).expect("a call");
+        assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+        let calls = signed.calls();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(!calls[1].contains(" resume "), "{calls:?}");
+    }
+
+    /// #9834: the PR's session is resumed only when this epic's account is
+    /// shown to hold it.
+    #[test]
+    fn an_adopted_conversation_not_shown_to_be_the_accounts_starts_anew() {
+        const HERE: &str = "an_adopted_conversation_not_shown_to_be_the_accounts_starts_anew";
+        const NEW: &str = "0199a213-81c0-7800-8aa1-0000000000aa";
+        let Some(signed) = Signed::here(HERE) else {
+            return;
+        };
+        let setup = &signed.setup;
+        let pr = setup.prs[0].clone();
+        signed.call("1", None).expect("this account's");
+        setup.own_comment(&pr, "session-codex.md", &format!("{OTHER}\n"));
+        setup.thread(NEW);
+        let outcome = signed.call("2", Some(&pr)).expect("a call");
+        assert_eq!(
+            outcome.lines[0], "adopted session-codex.md",
+            "{:?}",
+            outcome.lines
+        );
+        assert_eq!(last(&outcome), "wrote findings-2-codex.md");
+        let calls = signed.calls();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(!calls[1].contains(" resume "), "{calls:?}");
+
+        // Its own goes on.
+        let outcome = signed.call("3", Some(&pr)).expect("a call");
+        assert_eq!(last(&outcome), "wrote findings-3-codex.md");
+        let calls = signed.calls();
+        assert!(
+            calls[2].starts_with(&format!("exec resume {NEW} ")),
+            "{calls:?}"
+        );
+    }
+
+    /// #9834: `loop-start` holds the epic to the account of its first session
+    /// before it writes a session's brief, as `reviewers` does.
+    #[test]
+    fn a_loop_goes_on_only_under_the_account_it_began_with() {
+        const HERE: &str = "a_loop_goes_on_only_under_the_account_it_began_with";
+        let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
+            again_with_an_account(HERE);
+            return;
+        };
+        let (looped, account) = loop_of_two(&home);
+        let scratch = looped.scratch();
+        let start = |label: &str, down: &'static [&'static str]| {
+            set_test_var("LARCH_ACCOUNT", label);
+            let panel = Answering {
+                epic: EpicPanel::new(&account, &shipped),
+                down,
+                bound: &|| Ok(()),
+            };
+            looped.start_probing(&scratch, Some("2"), &panel, None, None, None)
+        };
+        let brief = looped.dir().join("session-1-brief.md");
+        start("home", &["codex", "cursor", "opus", "fable"]).expect_err("no panel");
+        assert!(!brief.exists());
+        // The refused start bound the epic to nothing. This process's runner
+        // asks one account's logins under either name, so the first name's are
+        // forgotten.
+        fs::remove_file(home.join(".local/state/larch/accounts.json")).expect("evidence");
+        start("work", &[]).expect("another account");
+        assert!(brief.exists());
+        let why = start("home", &[]).expect_err("another account");
+        assert!(why.contains("began under another account"), "{why}");
+
+        // The account is the same, and its Claude is signed in as another user:
+        // no session is started for that one to pay.
+        fs::write(home.join("claude/who"), "bob").expect("who");
+        let why = start("work", &[]).expect_err("another user");
+        assert!(why.contains("account claude identity-mismatch"), "{why}");
+        fs::write(home.join("bin/claude"), "#!/bin/sh\nexit 1\n").expect("claude");
+        let why = start("work", &[]).expect_err("no answer");
+        assert!(why.contains("account claude"), "{why}");
+        assert!(!looped.dir().join("session-2-brief.md").exists());
+    }
+
+    /// #9834: a first start that fails once the epic is bound, at the ledger's
+    /// line or among the account's own facts, leaves it free for another one.
+    #[test]
+    fn a_failed_first_start_leaves_the_epic_to_any_account() {
+        const HERE: &str = "a_failed_first_start_leaves_the_epic_to_any_account";
+        let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
+            again_with_an_account(HERE);
+            return;
+        };
+        let (looped, account) = loop_of_two(&home);
+        let scratch = looped.scratch();
+        let start = |label: &str, bound: &dyn Fn() -> Result<(), String>| {
+            set_test_var("LARCH_ACCOUNT", label);
+            let panel = Answering {
+                epic: EpicPanel::new(&account, &shipped),
+                down: &[],
+                bound,
+            };
+            let started = looped.start_probing(&scratch, Some("2"), &panel, None, None, None);
+            // This process's runner asks one account's logins under either
+            // name, so the last name's are forgotten.
+            fs::remove_file(home.join(".local/state/larch/accounts.json")).expect("evidence");
+            started
+        };
+        let entries = |directory: &Path| -> Vec<PathBuf> {
+            fs::read_dir(directory)
+                .expect("directory")
+                .map(|entry| entry.expect("entry").path())
+                .collect()
+        };
+        // A directory in its place, which no file can replace.
+        let ledger = looped.dir().join("sessions.tsv");
+        let record = || entries(&home.join(".local/state/larch/epics")).remove(0);
+        let why = start("home", &|| {
+            assert!(record().join("selection").exists());
+            fs::create_dir(&ledger).expect("no ledger");
+            Ok(())
+        })
+        .expect_err("no ledger");
+        assert!(why.contains("sessions.tsv"), "{why}");
+        assert_eq!(entries(&record()), Vec::<PathBuf>::new());
+        fs::remove_dir(&ledger).expect("a ledger");
+
+        let why = start("home", &|| Err("a later fact".to_owned())).expect_err("no fact");
+        assert!(why.contains("a later fact"), "{why}");
+        assert_eq!(entries(&record()), Vec::<PathBuf>::new());
+
+        start("work", &|| Ok(())).expect("another account");
+    }
+
+    /// #9834: `loop-start` reads the driver's transcript before it asks the
+    /// panel, and both are one account's.
+    #[test]
+    fn a_pairing_changed_after_the_transcript_is_found_admits_no_panel() {
+        const HERE: &str = "a_pairing_changed_after_the_transcript_is_found_admits_no_panel";
+        const SESSION: &str = "0b6fd1c2-aaaa";
+        let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
+            again_with_an_account(HERE);
+            return;
+        };
+        let (_looped, account) = loop_of_two(&home);
+        set_test_var("LARCH_ACCOUNT", "work");
+        set_test_var("CLAUDE_CODE_SESSION_ID", SESSION);
+        for directory in ["claude", "other"] {
+            let project = home.join(directory).join("projects/p");
+            fs::create_dir_all(&project).expect("project");
+            fs::write(project.join(format!("{SESSION}.jsonl")), "{}\n").expect("transcript");
+        }
+        let found = driver_transcript(None).expect("a transcript");
+        assert!(found.starts_with(home.join("claude")), "{found:?}");
+        // The name `work` now has the other's Claude.
+        let config = home.join(".config/larch/larch.toml");
+        let paired = fs::read_to_string(&config).expect("accounts");
+        let changed = paired
+            .replace("~/other", "~/moved")
+            .replace("~/claude", "~/other");
+        fs::write(&config, changed).expect("accounts");
+        let why = EpicPanel::new(&account, &shipped)
+            .probe()
+            .expect_err("another pairing");
+        assert!(why.contains("changed after this command"), "{why}");
+        driver_transcript(None).expect_err("another pairing");
+    }
+
+    /// A loop's epic in `home`, whose accounts are `work` and `home`, with a
+    /// Claude signed in as its directory's `who`.
+    fn loop_of_two(home: &Path) -> (Loop, EpicAccount) {
+        let config = home.join(".config/larch/larch.toml");
+        let accounts = fs::read_to_string(&config).expect("accounts");
+        fs::create_dir_all(home.join("other")).expect("directory");
+        fs::write(
+            &config,
+            format!("{accounts}[accounts.home]\nclaude = \"~/other\"\n"),
+        )
+        .expect("accounts");
+        fs::write(home.join("who"), "ada@example.com").expect("who");
+        fs::write(
+            home.join("codex/auth.json"),
+            r#"{"auth_mode":"chatgpt","tokens":{"refresh_token":"x"}}"#,
+        )
+        .expect("login");
+        let looped = Loop::new(ForgeKind::GitHub);
+        for name in ["HOME", "PATH"] {
+            set_test_var(name, &env::var(name).expect("the child's own"));
+        }
+        // A plain terminal, which `LARCH_ACCOUNT` alone selects for.
+        set_test_var("CLAUDE_CONFIG_DIR", "");
+        let account = EpicAccount::of_epic(looped.epic).expect("record");
+        let claude = home.join("bin/claude");
+        let script = r#"#!/bin/sh
+who=$(cat "$CLAUDE_CONFIG_DIR/who" 2>/dev/null || echo ada)
+echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"'"$who"'","orgId":"o"}'
+"#;
+        fs::write(&claude, script).expect("claude");
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).expect("mode");
+        (looped, account)
+    }
+
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a panel's settings may fail to be read"
+    )]
+    fn shipped() -> Result<(PanelPins, ProbeLimits), String> {
+        Ok((
+            PanelPins::shipped().expect("pins"),
+            probe_limits(|_| None).expect("limits"),
+        ))
+    }
+
+    /// An epic's panel of which `down` are down, whatever the machine's CLIs
+    /// answer.
+    struct Answering<'a> {
+        epic: EpicPanel<'a>,
+        down: &'static [&'static str],
+        /// Called once the epic is bound; its error is the binding's.
+        bound: &'a dyn Fn() -> Result<(), String>,
+    }
+
+    impl StartPanel for Answering<'_> {
+        fn probe(&self) -> Result<Vec<ReviewerProbe>, String> {
+            self.epic.probe().map(|_| panel(self.down))
+        }
+
+        fn bind(&self) -> Result<(), String> {
+            self.epic.bind()?;
+            (self.bound)()
+        }
+
+        fn unbind(&self) -> Result<(), String> {
+            self.epic.unbind()
+        }
+    }
+
+    /// #9834: Claude keeps its login where no file shows it, so it is asked
+    /// before every call: the same user goes on, and another one stops.
+    #[test]
+    fn a_claude_login_replaced_within_a_session_stops_the_next_call() {
+        const HERE: &str = "a_claude_login_replaced_within_a_session_stops_the_next_call";
+        let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
+            again_with_an_account(HERE);
+            return;
+        };
+        let claude = home.join("bin/claude");
+        let script = r#"#!/bin/sh
+echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"'"$(cat 'ROOT/who')"'","orgId":"o"}'
+"#;
+        fs::write(&claude, script.replace("ROOT", &home.display().to_string())).expect("claude");
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).expect("mode");
+        let accounts = call_environment().accounts;
+        let account = EpicAccount::at(home.join("epic"));
+        account.bind(&accounts).expect("bound");
+        let sign_in = |who| fs::write(home.join("who"), who).expect("who");
+        sign_in("ada@example.com");
+        for _ in 0..2 {
+            account
+                .recheck(&accounts, Cli::Opus)
+                .expect("the same user");
+        }
+        sign_in("bob@example.com");
+        let why = account
+            .recheck(&accounts, Cli::Fable)
+            .expect_err("another user");
+        assert!(why.starts_with("infrastructure: "), "{why}");
+        assert!(why.contains("identity-mismatch"), "{why}");
+        sign_in("ada@example.com");
+        account.recheck(&accounts, Cli::Opus).expect("repaired");
+    }
+
+    /// #9834: why no login can be used reaches the reviewers' log and the
+    /// session's brief with no account's label.
+    #[test]
+    fn a_refusal_in_the_log_and_the_brief_names_no_account() {
+        const HERE: &str = "a_refusal_in_the_log_and_the_brief_names_no_account";
+        let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
+            again_with_an_account(HERE);
+            return;
+        };
+        let two =
+            "[accounts.hush-a]\nclaude = \"~/claude\"\n[accounts.hush-b]\nclaude = \"~/bin\"\n";
+        for (config, label) in [
+            (two, "hush-c"),
+            (two, ""),
+            (
+                "[accounts.hush-a]\nclaude = \"~/claude\"\n[accounts.hush-b]\nclaude = \"~/claude\"\n",
+                "hush-a",
+            ),
+            (
+                "[accounts.hush-a]\nclaude = \"~/claude\"\ncodexx = 1\n",
+                "hush-a",
+            ),
+        ] {
+            fs::write(home.join(".config/larch/larch.toml"), config).expect("accounts");
+            for (name, value) in [
+                ("HOME", home.display().to_string()),
+                ("PATH", env::var("PATH").expect("the child's own")),
+                ("LARCH_ACCOUNT", label.to_owned()),
+            ] {
+                set_test_var(name, &value);
+            }
+            let pins = PanelPins::shipped().expect("pins");
+            let limits = probe_limits(|_| None).expect("limits");
+            let (probes, _) = probe_bound(None, &pins, &limits).expect("a panel");
+            let log = home.join("reviewers.log");
+            append_log(&log, "2026-12-26T00:00:00Z", &report_lines(&probes)).expect("log");
+            let logged = fs::read_to_string(&log).expect("log");
+            let (lines, brief) = admit(&probes, false).expect("the brief's value");
+            for text in [&logged, &lines.join("\n"), &brief] {
+                assert!(text.contains("codex unavailable") || text.contains("codex\tunavailable"));
+                assert!(!text.contains("hush"), "{text}");
+            }
+            fs::remove_file(log).expect("log");
+        }
+    }
+
+    /// A step whose calls run under the account `work`, with a Codex signed
+    /// in as `ada@example.com`.
+    struct Signed {
+        home: PathBuf,
+        setup: Setup,
+        clone: PathBuf,
+    }
+
+    impl Signed {
+        /// `None` once `test` ran in a process of its own with the account.
+        fn here(test: &str) -> Option<Self> {
+            let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
+                again_with_an_account(test);
+                return None;
+            };
+            let setup = setup(ForgeKind::GitHub);
+            fs::write(home.join("real"), setup.bin.display().to_string()).expect("the real fake");
+            let clone = setup.clone();
+            // The scratch step's setup sets some of these.
+            for name in ["HOME", "LARCH_ACCOUNT", "OPENAI_API_KEY", "PATH"] {
+                set_test_var(name, &env::var(name).expect("the child's own"));
+            }
+            let signed = Self { home, setup, clone };
+            signed.sign_in("ada@example.com");
+            Some(signed)
+        }
+
+        fn sign_in(&self, who: &str) {
+            fs::write(self.home.join("who"), who).expect("who");
+            // Another file each time, as a new login writes.
+            fs::write(
+                self.home.join("codex/auth.json"),
+                format!(r#"{{"auth_mode":"chatgpt","tokens":{{"refresh_token":"{who}"}}}}"#),
+            )
+            .expect("login");
+        }
+
+        /// Codex's review of `round`, posted on the PR `post`.
+        fn call(&self, round: &str, post: Option<&str>) -> Result<Outcome, String> {
+            self.attempt(round, "1", post)
+        }
+
+        fn attempt(
+            &self,
+            round: &str,
+            attempt: &str,
+            post: Option<&str>,
+        ) -> Result<Outcome, String> {
+            let mut args = self.setup.args(&self.clone, "review", round);
+            args.attempt = Some(attempt.to_owned());
+            args.post = post.map(str::to_owned);
+            let given = call_environment();
+            assert!(!given.codex_env_key);
+            let pins = PanelPins::shipped().expect("pins");
+            let limits = cli_limits(|_| None).expect("limits");
+            under_account(
+                &self.setup.run,
+                &args,
+                Cli::Codex,
+                &given.accounts,
+                |account| {
+                    let made = CallSetup {
+                        pins: &pins,
+                        limits: &limits,
+                        environment: &given.variables,
+                        codex_env_key: given.codex_env_key,
+                        codex_route: given.codex_route,
+                        account: Some(account),
+                    };
+                    block_on(review_cli(
+                        self.setup.world.dyn_forge(),
+                        &self.setup.run,
+                        &args,
+                        &made,
+                        std::future::pending(),
+                    ))
+                },
+            )
+        }
+
+        /// The arguments of each call that Codex answered.
+        fn calls(&self) -> Vec<String> {
+            fs::read_to_string(self.setup.record.with_extension("args"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    /// Run `test` again in a process of its own whose home has one account,
+    /// `work`, with a Codex that says who is in `who`.
+    fn again_with_an_account(test: &str) {
+        let home = tempfile::tempdir().expect("home");
+        let root = fs::canonicalize(home.path()).expect("home");
+        for directory in [".config/larch", "claude", "codex", "bin"] {
+            fs::create_dir_all(root.join(directory)).expect("directory");
+        }
+        fs::write(
+            root.join(".config/larch/larch.toml"),
+            "[accounts.work]\nclaude = \"~/claude\"\ncodex = { home = \"~/codex\" }\n",
+        )
+        .expect("accounts");
+        let script = r#"#!/bin/sh
+who=$(cat 'ROOT/who')
+if [ "$1" = app-server ]; then
+  # A process that ends before it reads its input breaks its writer's pipe.
+  for message in 0 1 2; do read -r line; done
+  account=null
+  if [ -n "$who" ]; then account="{\"type\":\"chatgpt\",\"email\":\"$who\",\"planType\":\"pro\"}"; fi
+  echo "{\"id\":1,\"result\":{\"account\":$account}}"
+  exit 0
+fi
+exec "$(cat 'ROOT/real')/codex" "$@"
+"#
+        .replace("ROOT", &root.display().to_string());
+        let codex = root.join("bin/codex");
+        fs::write(&codex, script).expect("codex");
+        fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).expect("mode");
+        let (_, module) = module_path!().split_once("::").expect("a crate's module");
+        let mut command = std::process::Command::new(env::current_exe().expect("test")); // lint-subprocess-via-runner: ok test-only child
+        for name in [
+            "CLAUDECODE",
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "XDG_STATE_HOME",
+        ] {
+            command.env_remove(name);
+        }
+        let output = command
+            .args([&format!("{module}::{test}"), "--exact"])
+            .env("HOME", &root)
+            .env("LARCH_TEST_ACCOUNT_HOME", &root)
+            .env("LARCH_ACCOUNT", "work")
+            .env("OPENAI_API_KEY", "excluded")
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", root.join("bin").display()),
+            )
+            .output()
+            .expect("the test");
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{said}");
+        assert!(said.contains(" 1 passed"), "{said}");
+    }
+
+    /// No file under `dir` holds one of `words`.
+    fn no_private_evidence(dir: &Path, words: &[&str]) {
+        let mut left = vec![dir.to_path_buf()];
+        while let Some(path) = left.pop() {
+            let kind = fs::symlink_metadata(&path).expect("entry").file_type();
+            if kind.is_dir() {
+                let entries = fs::read_dir(&path).expect("directory");
+                left.extend(entries.map(|entry| entry.expect("entry").path()));
+            } else if kind.is_file() {
+                let text = String::from_utf8_lossy(&fs::read(&path).expect("file")).into_owned();
+                for word in words {
+                    assert!(!text.contains(word), "{word} in {}", path.display());
+                }
+            }
+        }
     }
 }

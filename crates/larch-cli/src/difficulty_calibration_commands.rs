@@ -1,6 +1,12 @@
 //! Rust owner for retrospective difficulty calibration.
 
-use std::{collections::BTreeMap, env, ffi::OsString, path::PathBuf, process::ExitCode};
+use std::{
+    collections::BTreeMap,
+    env,
+    ffi::OsString,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use crate::{
     analysis_state,
@@ -72,10 +78,13 @@ pub fn analyze(arguments: &[OsString]) -> ExitCode {
 
 fn synchronized_roots() -> Result<(PathBuf, PathBuf), String> {
     let repo_root = synchronized_repository_root()?;
-    let storage = run_log_commands::resolve_enabled_storage_path(Some(&repo_root))
+    let state_root = default_state_root(&repo_root)?;
+    Ok((synchronized_corpus_root(&repo_root)?, state_root))
+}
+
+/// The analyzer state root that a run without `--log-root` reads.
+pub fn default_state_root(repo_root: &Path) -> Result<PathBuf, String> {
+    let storage = run_log_commands::resolve_enabled_storage_path(Some(repo_root))
         .map_err(|error| preflight_error(&error))?;
-    let log_root = synchronized_corpus_root(&repo_root)?;
-    let state_root =
-        analysis_state::storage_root(&storage.client_repo, &storage.storage_origin_id())?;
-    Ok((log_root, state_root))
+    analysis_state::storage_root(&storage.client_repo, &storage.storage_origin_id())
 }

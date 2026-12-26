@@ -243,9 +243,12 @@ fn process_home() -> Result<PathBuf, AccountError> {
 /// The host's configuration directory by the decision: its transcripts,
 /// settings and usage are read there and nowhere else.
 ///
+/// The decision is the one this process launches by, so a transcript is never
+/// another account's.
+///
 /// # Errors
 ///
-/// As [`decide`], or when `HOME` is not set.
+/// As [`decide_once`], or when `HOME` is not set.
 pub fn host_directory(
     variable: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<PathBuf, AccountError> {
@@ -253,7 +256,7 @@ pub fn host_directory(
         .map(PathBuf::from)
         .ok_or_else(no_home)?;
     let vendors = account_vendors();
-    let decision = decide(AccountContext {
+    let decision = decide_once(AccountContext {
         vendors: &vendors,
         user_home: &user_home,
         variable,

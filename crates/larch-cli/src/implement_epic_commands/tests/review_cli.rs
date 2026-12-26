@@ -24,7 +24,7 @@ mod review_cli_tests {
             reviewing::reviewed,
             round_files::{round_adopt, round_fetch, round_post, round_review, write_carried},
             steps,
-            watching::{CliCosts, cli_costs},
+            watching::{CliCosts, cli_costs, driver_transcript},
         },
     };
     use larch_adapters::forge::GitLabOrigin;
@@ -7358,6 +7358,40 @@ exit 1
         assert_eq!(entries(&record()), Vec::<PathBuf>::new());
 
         start("work", &|| Ok(())).expect("another account");
+    }
+
+    /// #9834: `loop-start` reads the driver's transcript before it asks the
+    /// panel, and both are one account's.
+    #[test]
+    fn a_pairing_changed_after_the_transcript_is_found_admits_no_panel() {
+        const HERE: &str = "a_pairing_changed_after_the_transcript_is_found_admits_no_panel";
+        const SESSION: &str = "0b6fd1c2-aaaa";
+        let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
+            again_with_an_account(HERE);
+            return;
+        };
+        let (_looped, account) = loop_of_two(&home);
+        set_test_var("LARCH_ACCOUNT", "work");
+        set_test_var("CLAUDE_CODE_SESSION_ID", SESSION);
+        for directory in ["claude", "other"] {
+            let project = home.join(directory).join("projects/p");
+            fs::create_dir_all(&project).expect("project");
+            fs::write(project.join(format!("{SESSION}.jsonl")), "{}\n").expect("transcript");
+        }
+        let found = driver_transcript(None).expect("a transcript");
+        assert!(found.starts_with(home.join("claude")), "{found:?}");
+        // The name `work` now has the other's Claude.
+        let config = home.join(".config/larch/larch.toml");
+        let paired = fs::read_to_string(&config).expect("accounts");
+        let changed = paired
+            .replace("~/other", "~/moved")
+            .replace("~/claude", "~/other");
+        fs::write(&config, changed).expect("accounts");
+        let why = EpicPanel::new(&account, &shipped)
+            .probe()
+            .expect_err("another pairing");
+        assert!(why.contains("changed after this command"), "{why}");
+        driver_transcript(None).expect_err("another pairing");
     }
 
     /// A loop's epic in `home`, whose accounts are `work` and `home`, with a

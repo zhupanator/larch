@@ -258,7 +258,7 @@ pub(super) fn stop_step_jobs(
     let grace = epic_stop_grace(&bindings::env(ENV_TEST_STOP_GRACE_S).unwrap_or_default())?;
     let registry = bindings::bgjob_registry_root();
     stop_step_jobs_with(run, steps, reason, |dir| {
-        stop_jobs_under(dir, &registry, grace, "implement-epic", reason)
+        stop_jobs_under(dir, &registry, Some(grace), "implement-epic", reason)
     })
 }
 

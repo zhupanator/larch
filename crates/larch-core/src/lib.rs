@@ -471,7 +471,7 @@ pub use process::{
 };
 pub use process_identity::{
     COMMAND_LOG_LIMIT, DESIGN_STEP3_KILL_LOG_FILE, DESIGN_STEP3_LOOP_IDENTITY_FILE,
-    DESIGN_STEP3_MISSING_PID_GRACE, DESIGN_STEP3_WRAPPER_DETACHED_FILE, FINALIZE_KILL_LOG_FILE,
+    DESIGN_STEP3_MISSING_PID_GRACE, DESIGN_STEP3_WRAPPER_DETACHED_FILE,
     IMPLEMENT_STEP5_KILL_LOG_FILE, IMPLEMENT_STEP5_LOOP_IDENTITY_FILE,
     IMPLEMENT_STEP5_WRAPPER_DETACHED_FILE, IdentityProbeOutput, JobGroups, JobStopRequest,
     KillLogEvent, KillTargetSnapshot, PROCESS_IDENTITY_CAPTURE_ATTEMPTS,
@@ -483,8 +483,8 @@ pub use process_identity::{
     append_kill_log, await_loop_identity, await_loop_poll, await_step5_loop_identity,
     bounded_command, collect_descendants, collect_process_group_members,
     collect_process_group_members_checked, confirm_process_group_absent,
-    confirm_process_group_absent_by, identity_to_json, kill_session_background_processes,
-    normalize_command_signature, parse_ps_identity, probe_process_identity, read_identity_record,
+    confirm_process_group_absent_by, identity_to_json, normalize_command_signature,
+    parse_ps_identity, probe_process_identity, processes_naming, read_identity_record,
     read_process_identity, read_stable_process_identity, result_env_has_step3_status,
     teardown_loop_identity, teardown_step5_loop_identity, terminate_validated_process_group,
     terminate_validated_process_group_and_confirm,

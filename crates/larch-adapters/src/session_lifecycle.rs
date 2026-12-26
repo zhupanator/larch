@@ -6,6 +6,7 @@
 //! reuse the confinement and atomic-write owners in [`crate::filesystem`] and
 //! [`crate::file_io`] instead of re-deriving path safety here.
 
+use crate::session_jobs::claim_removal;
 use crate::{
     PathIntent, TemporaryRoot, atomic_write_utf8, ensure_directory_chain, lock_private_file,
     open_confined_read, parent_directory, read_utf8, safe_output_parent, write_confined_file,
@@ -14,9 +15,9 @@ use crate::{
 use jiff::Timestamp;
 use larch_core::timestamp;
 use larch_core::{
-    IMPLEMENT_SENTINEL_RELATIVE_PATHS, IMPLEMENT_TMPDIR_PREFIX, KvDocument, ParseOptions,
-    ProcessBirthIdentity, design_tmpdir_syntax_error, normalize_command_signature,
-    prefers_implement_candidate,
+    BgjobError, IMPLEMENT_SENTINEL_RELATIVE_PATHS, IMPLEMENT_TMPDIR_PREFIX, KvDocument,
+    ParseOptions, ProcessBirthIdentity, design_tmpdir_syntax_error, normalize_command_signature,
+    prefers_implement_candidate, registry_root,
 };
 use std::{
     env,
@@ -573,13 +574,23 @@ pub fn append_cleanup_audit(audit_log: &Path, parent_command: &str, target: &str
 /// Nothing to remove is success: an absent target and a dangling symlink both
 /// return `Ok`, matching the legacy existence probe that resolved symlinks. A
 /// live symlink and a non-directory are refused rather than followed or deleted,
-/// and the removal is verified before returning.
+/// and the removal is verified before returning. Every removal of a session
+/// directory comes through here, so a directory that a background job may still
+/// need is kept (#9936).
 ///
 /// # Errors
 ///
 /// Returns the exact operator diagnostic when the target is a live symlink or a
-/// non-directory, when removal fails, or when the directory survives removal.
+/// non-directory, when a job in it is registered still or the registry can't
+/// show that none is, when removal fails, or when the directory survives it.
 pub fn remove_session_tmpdir(target: &Path) -> Result<(), String> {
+    remove_session_tmpdir_with(target, registry_root)
+}
+
+fn remove_session_tmpdir_with(
+    target: &Path,
+    registry_root: impl FnOnce() -> Result<PathBuf, BgjobError>,
+) -> Result<(), String> {
     let Ok(link_metadata) = fs::symlink_metadata(target) else {
         return Ok(());
     };
@@ -597,6 +608,11 @@ pub fn remove_session_tmpdir(target: &Path) -> Result<(), String> {
             target.display()
         ));
     }
+    // No job can start in the directory until the gate is dropped.
+    let _gate = registry_root()
+        .map_err(|error| error.to_string())
+        .and_then(|registry| claim_removal(target, &registry))
+        .map_err(|why| format!("cleanup-tmpdir failed: {why}; kept {}", target.display()))?;
     fs::remove_dir_all(target).map_err(|error| format!("cleanup-tmpdir failed: {error}"))?;
     if fs::symlink_metadata(target).is_ok() {
         return Err(format!(

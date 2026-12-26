@@ -229,8 +229,8 @@ impl ProcessIdentityHost for FakeProcessHost {
         None
     }
 
-    fn list_processes(&self) -> Vec<(i32, String)> {
-        Vec::new()
+    fn list_processes(&self) -> Option<Vec<(i32, String)>> {
+        None
     }
 
     fn resolve_path(&self, path: &str) -> String {

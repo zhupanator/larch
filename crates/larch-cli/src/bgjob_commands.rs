@@ -16,6 +16,7 @@ use larch_adapters::{
         read_completed_result, read_result, recover_abandoned_entry, recover_claimed_slot,
         remove_result_residue,
     },
+    session_jobs::{canonical, registered_in, unread_under},
 };
 use larch_core::{
     BGJOB_DAEMON_EXIT_KEY, BGJOB_DAEMON_SIGNAL_KEY, BGJOB_LOG_TAIL_BYTES, BGJOB_RC_ORPHANED,
@@ -29,7 +30,7 @@ use larch_core::{
     clear_completion_residue, collect_process_group_members_checked, daemon_liveness,
     daemon_poll_interval_s, daemon_status_path, daemon_status_rows, ensure_under, entry_stop_grace,
     epic_stop_grace_from_env, epoch_now, finish_completion_transaction, is_epic_command,
-    iter_entries, iter_entries_at, job_groups, log_paths, log_tail_bytes, merge_rows, ordered_rows,
+    iter_entries, job_groups, log_paths, log_tail_bytes, merge_rows, ordered_rows,
     orphan_diagnostic, owner_grace_s, owner_pid_candidate, parse_daemon_status,
     parse_single_kv_row, phase_barrier, prepare_completion_transaction, private_atomic_write,
     read_confined_regular_tail, read_confined_result_env, read_entry, read_for_at,
@@ -48,7 +49,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs::{self, File},
-    io::{self, BufRead as _, BufReader, Write as _},
+    io::{BufRead as _, BufReader, Write as _},
     os::{
         fd::AsFd,
         unix::{
@@ -1763,6 +1764,13 @@ struct TeardownRequest<'a> {
     caller: &'a str,
 }
 
+/// The time a registered job has between its TERM and the KILL.
+fn stop_grace(entry: &RegistryEntry) -> Duration {
+    entry
+        .teardown_grace_ms
+        .map_or(ORDINARY_STOP_GRACE, Duration::from_millis)
+}
+
 /// End every process group of a job within its one grace, and prove it.
 ///
 /// The heartbeat goes on meanwhile, so the row does not read as stale. A
@@ -1777,9 +1785,7 @@ fn end_job(
     let kill_log = request
         .log_dir
         .join(format!("{}.kill.log.jsonl", request.step));
-    let grace = entry
-        .teardown_grace_ms
-        .map_or(ORDINARY_STOP_GRACE, Duration::from_millis);
+    let grace = stop_grace(entry);
     let mut row = entry.clone();
     let mut job = job_groups(entry, registry);
     job.stop(
@@ -2156,71 +2162,21 @@ pub enum JobStop {
 
 /// The registered jobs whose tmpdir is `tmpdir` and which are not proven gone.
 fn left_under(tmpdir: &Path, registry_root: &Path) -> Vec<(PathBuf, RegistryEntry)> {
-    let target = fs::canonicalize(tmpdir).unwrap_or_else(|_| tmpdir.to_path_buf());
+    let target = canonical(tmpdir);
     let host = SystemProcessIdentityHost::new();
-    iter_entries_at(registry_root)
+    registered_in(tmpdir, registry_root)
         .into_iter()
-        .filter_map(|(path, entry)| Some((path, entry?)))
-        .filter(|(_, entry)| {
-            fs::canonicalize(&entry.tmpdir).unwrap_or_else(|_| entry.tmpdir.clone()) == target
-        })
         .filter(|(path, entry)| {
-            !child_liveness(&host, entry).gone || job_groups(entry, path).may_survive(&host)
+            canonical(&entry.tmpdir) == target
+                && (!child_liveness(&host, entry).gone
+                    || job_groups(entry, path).may_survive(&host))
         })
         .collect()
 }
 
-/// Why the registry can't show every job of `tmpdir` (#9777): it is there but
-/// can't be read, or a registration that may be of `tmpdir` can't be.
-fn unread_under(tmpdir: &Path, registry_root: &Path) -> Option<String> {
-    let unread = |path: &Path, why: &str| Some(format!("{}: {why}", path.display()));
-    let entries = match fs::read_dir(registry_root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-        Err(error) => return unread(registry_root, &error.to_string()),
-    };
-    for entry in entries {
-        let path = match entry {
-            Ok(entry) => entry.path(),
-            Err(error) => return unread(registry_root, &error.to_string()),
-        };
-        if path.extension().is_none_or(|extension| extension != "env") {
-            continue;
-        }
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if !meta.is_file() || read_entry(&path).is_some() => continue,
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return unread(&path, &error.to_string()),
-        }
-        match fs::read_to_string(&path) {
-            Ok(text) if names_elsewhere(&text, tmpdir) => {}
-            Ok(_) => return unread(&path, "not a job's registration"),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return unread(&path, &error.to_string()),
-        }
-    }
-    None
-}
-
-/// Whether a registration that doesn't parse still says it is another
-/// directory's than `tmpdir`: its `TMPDIR` row is whole and names one that is
-/// there, or one that is gone, whose rows outlive it.
-fn names_elsewhere(text: &str, tmpdir: &Path) -> bool {
-    let named = text
-        .split_inclusive('\n')
-        .filter_map(|line| line.strip_suffix('\n'))
-        .map(|line| line.strip_suffix('\r').unwrap_or(line))
-        .find_map(|line| line.strip_prefix("TMPDIR="))
-        .map(Path::new)
-        .filter(|named| named.is_absolute() && *named != tmpdir);
-    match named.map(fs::canonicalize) {
-        Some(Ok(named)) => {
-            named.is_dir() && fs::canonicalize(tmpdir).is_ok_and(|tmpdir| tmpdir != named)
-        }
-        Some(Err(error)) => error.kind() == io::ErrorKind::NotFound,
-        None => false,
-    }
+/// Whether this process runs in the job of `entry`.
+pub fn is_own_job(entry: &RegistryEntry) -> bool {
+    env::var_os(ENV_JOB).is_some_and(|job| Path::new(&job) == entry.tmpdir.join(&entry.step))
 }
 
 /// Each job left under `tmpdir`, by its bgjob step and pid, and why there may
@@ -2246,7 +2202,8 @@ pub fn jobs_left_under(
 /// Stop every registered job whose tmpdir is `tmpdir` and which is not proven
 /// gone, by its registry entry alone, never by a name or a pattern: TERM to
 /// the job's process group, then to a group it leaves behind, KILL to what is
-/// left of them all `grace` after the first TERM.
+/// left of them all `grace` after the first TERM, or with `None` the grace each
+/// job has. The job this process runs in is left alone.
 /// The entries are read under `registry_root`.
 ///
 /// The jobs are stopped side by side, so the whole stop waits at most
@@ -2257,15 +2214,17 @@ pub fn jobs_left_under(
 pub fn stop_jobs_under(
     tmpdir: &Path,
     registry_root: &Path,
-    grace: Duration,
+    grace: Option<Duration>,
     caller: &str,
     reason: &str,
 ) -> Vec<(String, JobStop)> {
-    let running = left_under(tmpdir, registry_root);
+    let mut running = left_under(tmpdir, registry_root);
+    running.retain(|(_, entry)| !is_own_job(entry));
     thread::scope(|scope| {
         let stops: Vec<_> = running
             .iter()
             .map(|(path, entry)| {
+                let grace = grace.unwrap_or_else(|| stop_grace(entry));
                 scope.spawn(move || stop_entry(path, entry, grace, caller, reason))
             })
             .collect();
@@ -2457,23 +2416,16 @@ mod tests {
             write_entry_at(&entry, Some(&registry)).expect("registry row");
         }
         let limit = Duration::from_secs(3);
-        // Too little is left for the time between a TERM and the KILL, so no
-        // child is signaled, and the last row is not looked at.
+        // The time ends in the second row's stop, and the last row is not looked
+        // at. A stop that is cut short has stored how far it came.
         host.slow_probes(Duration::from_millis(700));
         let stop = "stop-time-limit".to_owned();
         assert_eq!(
             reap_entries(&host, iter_entries_at(&registry), Some(limit)),
-            (
-                0,
-                vec![
-                    stop.clone(),
-                    stop.clone(),
-                    stop,
-                    "reap-time-limit".to_owned()
-                ]
-            )
+            (1, vec![stop, "reap-time-limit".to_owned()])
         );
-        assert_eq!((host.monotonic_now(), host.signals()), (limit, vec![]));
+        assert_eq!(host.monotonic_now(), limit);
+        assert_eq!(host.signals().len(), 1, "{:?}", host.signals());
 
         // With time enough the first row's job is ended, and no other begun.
         let (host, ..) = job_with_daemon(root.path(), None);

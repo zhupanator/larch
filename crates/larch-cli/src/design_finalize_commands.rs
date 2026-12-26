@@ -17,6 +17,7 @@ use std::{
 use larch_adapters::SystemProcessIdentityHost;
 use larch_core::{
     KvDocument, PUBLISH_RESULT_ENV_ALLOW, ParseOptions, ProcessIdentityHost, RegistryEntry,
+    SlotLock,
     design::{
         OPTIONAL_SIZE_TRAILER_KEYS, OVERSIZE_OVERRIDE_OPERATOR, match_trailer_line,
         parse_final_trailers, validate_plan_facets,
@@ -1563,11 +1564,17 @@ fn step6_in_flight(design_tmpdir: Option<&Path>) -> bool {
 /// Whether the job of the row at `path` may still run. The row is dropped
 /// only when both of its processes are proven gone.
 fn entry_in_flight(host: &dyn ProcessIdentityHost, path: &Path, entry: &RegistryEntry) -> bool {
-    if job_is_gone(host, entry) {
-        unlink_entry(path);
-        return false;
+    if !job_is_gone(host, entry) {
+        return true;
     }
-    true
+    // A slot that another process holds, or that is another job's by now,
+    // keeps its row.
+    if let Ok(Some(slot)) = SlotLock::try_acquire(path)
+        && slot.is_held_by(entry)
+    {
+        unlink_entry(path);
+    }
+    false
 }
 
 fn pause_if_requested(

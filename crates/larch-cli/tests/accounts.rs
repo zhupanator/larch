@@ -52,7 +52,7 @@ impl Machine {
 
     fn refusal(&self, arguments: &[&str]) -> String {
         let output = self.larch(arguments).assert().code(1).get_output().clone();
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, b"");
         String::from_utf8(output.stderr).expect("text")
     }
 

@@ -316,7 +316,7 @@ The workflow is intentionally single-clone (per-clone single-flight lock; multip
 
 **Source**: [`skills/larch-accounts/SKILL.md`](../skills/larch-accounts/SKILL.md)
 
-Set up, check, repair, replace or remove the Claude, Codex and Cursor accounts larch signs in with. Without arguments it goes on with an operation under way, offers a first setup, or offers to repair the logins that need it. Each sign-in uses a private browser window of its own, and the operator confirms who signed in before anything changes. `check` changes nothing. `setup` adds accounts and never drops one; `remove` does. The skill needs no repository or run-log storage, and keeps no run record. The `larch-accounts` command in a terminal runs the same procedure and keeps identities out of the session.
+Set up, check, repair, replace or remove the Claude, Codex and Cursor accounts larch signs in with. Without arguments it goes on with an operation under way, offers a first setup, or offers to repair the logins that need it. Each sign-in uses a private browser window of its own, and the operator confirms who signed in before anything changes. `check` changes nothing. `setup` adds accounts and never drops one; `remove` does. The skill needs no repository or run-log storage, and keeps no run record. The `larch-accounts` command in a terminal runs the same procedure and keeps identities out of the session. See [Set up accounts](installation-and-setup.md#set-up-accounts).
 
 ### `/status`
 

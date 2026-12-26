@@ -33,6 +33,16 @@ pub struct CodexAccounts;
 #[derive(Debug)]
 pub struct CursorAccounts;
 
+/// The name an operator knows a login by, with its team and plan where the
+/// vendor gives them.
+fn described(name: Option<String>, team: Option<String>, plan: Option<String>) -> Option<String> {
+    let plan = plan.map(|plan| format!("{plan} plan"));
+    name.map(|name| {
+        let parts: Vec<String> = [Some(name), team, plan].into_iter().flatten().collect();
+        parts.join(", ")
+    })
+}
+
 fn text(value: &Value, key: &str) -> Option<String> {
     value
         .get(key)?
@@ -304,7 +314,11 @@ impl AccountVendor for ClaudeAccounts {
             signed_in,
             route,
             identity: text(&answer, "email").map(|user| AccountIdentity {
-                shown: Some(user.clone()),
+                shown: described(
+                    Some(user.clone()),
+                    text(&answer, "orgName"),
+                    text(&answer, "subscriptionType"),
+                ),
                 user,
                 workspace: text(&answer, "orgId"),
             }),
@@ -479,7 +493,11 @@ impl AccountVendor for CodexAccounts {
                 .or_else(|| text(account, "email"))
                 .map(|user| AccountIdentity {
                     user,
-                    shown: text(account, "email"),
+                    shown: described(
+                        text(account, "email"),
+                        text(account, "workspaceName"),
+                        text(account, "planType"),
+                    ),
                     workspace: result
                         .get("workspaceRouting")
                         .and_then(|routing| text(routing, "chatgptAccountId"))
@@ -710,10 +728,15 @@ mod tests {
         let provider = r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"bedrock"}"#;
         assert_eq!(read(provider).route, AccountRoute::Unknown);
         assert_eq!(read(r#"{"loggedIn":false}"#).signed_in, Some(false));
+        let team = r#"{"loggedIn":true,"email":"a@b.c","orgId":"o","orgName":"Team","subscriptionType":"max"}"#;
+        assert_eq!(
+            read(team).identity.expect("identity").confirmation(),
+            "a@b.c, Team, max plan (workspace o)"
+        );
         assert_eq!(read("Error").signed_in, None);
     }
 
-    fn asked(events: Result<Vec<SignInEvent>, SignInFault>) -> bool {
+    fn asked(events: &Result<Vec<SignInEvent>, SignInFault>) -> bool {
         matches!(
             events.as_deref(),
             Ok([SignInEvent::Ask(OperatorAction::PrivateBrowser(_))])
@@ -729,7 +752,7 @@ mod tests {
         assert_eq!(login.session.line(&by_hand), Ok(Vec::new()), "ignored");
         assert_eq!(login.session.browser(&by_hand), Err(SignInFault::Link));
         let own = format!("{page}http%3A%2F%2Flocalhost%3A56939%2Fcallback");
-        assert!(asked(login.session.browser(&own)));
+        assert!(asked(&login.session.browser(&own)));
         assert_eq!(login.session.ended(true), Ok(()));
     }
 
@@ -737,7 +760,7 @@ mod tests {
     fn cursor_signs_in_by_the_link_it_prints() {
         let mut login = CursorAccounts.sign_in();
         let line = "Open a browser and navigate to this link: https://cursor.com/loginDeepControl?challenge=c&uuid=u&mode=login&redirectTarget=cli";
-        assert!(asked(login.session.line(line)));
+        assert!(asked(&login.session.line(line)));
         assert_eq!(login.session.ended(false), Err(SignInFault::Refused));
     }
 
@@ -759,7 +782,7 @@ mod tests {
         let stale = completed("\"one\"", true);
         assert_eq!(session.line(&stale), Err(SignInFault::Mismatched));
         assert_eq!(session.line("noise"), Ok(Vec::new()));
-        assert!(asked(session.line(answer)));
+        assert!(asked(&session.line(answer)));
         assert_eq!(session.line(answer), Err(SignInFault::Repeated));
         for other in ["\"two\"", "null"] {
             let other = completed(other, true);

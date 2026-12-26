@@ -569,9 +569,11 @@ pub struct SessionStart<'a> {
     pub template: &'a str,
     pub panel: (Vec<String>, String),
     pub skill: &'a dyn Fn(bool) -> Result<String, String>,
-    /// Records the installation of the loop id it is given, before the
-    /// session is in the ledger.
+    /// Records the installation of the loop id it is given, and binds the
+    /// epic to its account, before the session is in the ledger.
     pub keep: &'a dyn Fn(&str) -> Result<(), String>,
+    /// Undoes the account that `keep` bound the epic to, when the start fails.
+    pub unkeep: &'a dyn Fn() -> Result<(), String>,
     /// Whether a signal asks the start to stop.
     pub stopped: &'a dyn Fn() -> bool,
     /// `--limit <n>`: a new limited run starts at this session (#9161).
@@ -668,9 +670,10 @@ fn write_brief(
 /// Start the next protocol-2 session in `start.dir`: issue it, bind it,
 /// record it, and print its lines. Everything that can be refused is read
 /// before the first write; a start that fails or is stopped after that
-/// removes the session's answers file, binding and brief, and the ledger's
-/// new line, written last, is never left behind. Only then does `answers.md`
-/// go: what it held, and each answer still owed, is in the session's file.
+/// removes the session's answers file, binding and brief and puts the epic's
+/// account record back, and the ledger's new line, written last, is never left
+/// behind. Only then does `answers.md` go: what it held, and each answer still
+/// owed, is in the session's file.
 ///
 /// # Errors
 /// Fails on a file error, a malformed ledger, a refused continuation, an
@@ -754,8 +757,7 @@ pub fn start_session(
         write_atomic(&dir.join(LEDGER), &render_ledger(&rows))
     })();
     if let Err(why) = recorded {
-        unstart(dir, &answers, &issued, &brief_path);
-        return Err(why);
+        return Err(unstart(start, &answers, &issued, &brief_path, why));
     }
     // The session is issued and its file holds these. Left behind, they are
     // only given again.
@@ -904,8 +906,16 @@ fn answers_file(dir: &Path, session: u32, given: &str) -> String {
 
 /// Undo a start that failed or was stopped after its first write: remove
 /// the session's answers file, binding and brief, and
-/// put the loop's `limit` and `first` files back as they were.
-fn unstart(dir: &Path, answers: &str, issued: &Issued, brief: &Path) {
+/// put the loop's `limit` and `first` files and the epic's account record back
+/// as they were. Returns `why` it failed, and an account record that stays.
+fn unstart(
+    start: &SessionStart,
+    answers: &str,
+    issued: &Issued,
+    brief: &Path,
+    why: String,
+) -> String {
+    let dir = start.dir;
     if answers != "none" {
         let _ = fs::remove_file(answers);
     }
@@ -915,6 +925,10 @@ fn unstart(dir: &Path, answers: &str, issued: &Issued, brief: &Path) {
     let _ = fs::remove_file(brief);
     let _ = remove_file(&allowance::issued_path(dir, issued.session));
     issued.kept.put_back(dir);
+    match (start.unkeep)() {
+        Ok(()) => why,
+        Err(left) => format!("{why}; and the epic's account record is not put back: {left}"),
+    }
 }
 
 /// Make the loop directory, with its `epic` and `protocol` files once.

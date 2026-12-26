@@ -44,7 +44,7 @@ mod review_cli_tests {
             panel_pins::{Cli, PanelPins, ReviewerProbe, Role, report_lines},
             reformat::{self, Recheck},
             rounds,
-            settings::{cli_limits, probe_limits},
+            settings::{ProbeLimits, cli_limits, probe_limits},
             staging::{MERGED_LINE, prompt},
             table::{StateTable, Step, StepKind},
         },
@@ -7276,6 +7276,93 @@ exit 1
             again_with_an_account(HERE);
             return;
         };
+        let (looped, account) = loop_of_two(&home);
+        let scratch = looped.scratch();
+        let start = |label: &str, down: &'static [&'static str]| {
+            set_test_var("LARCH_ACCOUNT", label);
+            let panel = Answering {
+                epic: EpicPanel::new(&account, &shipped),
+                down,
+                bound: &|| Ok(()),
+            };
+            looped.start_probing(&scratch, Some("2"), &panel, None, None, None)
+        };
+        let brief = looped.dir().join("session-1-brief.md");
+        start("home", &["codex", "cursor", "opus", "fable"]).expect_err("no panel");
+        assert!(!brief.exists());
+        // The refused start bound the epic to nothing. This process's runner
+        // asks one account's logins under either name, so the first name's are
+        // forgotten.
+        fs::remove_file(home.join(".local/state/larch/accounts.json")).expect("evidence");
+        start("work", &[]).expect("another account");
+        assert!(brief.exists());
+        let why = start("home", &[]).expect_err("another account");
+        assert!(why.contains("began under another account"), "{why}");
+
+        // The account is the same, and its Claude is signed in as another user:
+        // no session is started for that one to pay.
+        fs::write(home.join("claude/who"), "bob").expect("who");
+        let why = start("work", &[]).expect_err("another user");
+        assert!(why.contains("account claude identity-mismatch"), "{why}");
+        fs::write(home.join("bin/claude"), "#!/bin/sh\nexit 1\n").expect("claude");
+        let why = start("work", &[]).expect_err("no answer");
+        assert!(why.contains("account claude"), "{why}");
+        assert!(!looped.dir().join("session-2-brief.md").exists());
+    }
+
+    /// #9834: a first start that fails once the epic is bound, at the ledger's
+    /// line or among the account's own facts, leaves it free for another one.
+    #[test]
+    fn a_failed_first_start_leaves_the_epic_to_any_account() {
+        const HERE: &str = "a_failed_first_start_leaves_the_epic_to_any_account";
+        let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
+            again_with_an_account(HERE);
+            return;
+        };
+        let (looped, account) = loop_of_two(&home);
+        let scratch = looped.scratch();
+        let start = |label: &str, bound: &dyn Fn() -> Result<(), String>| {
+            set_test_var("LARCH_ACCOUNT", label);
+            let panel = Answering {
+                epic: EpicPanel::new(&account, &shipped),
+                down: &[],
+                bound,
+            };
+            let started = looped.start_probing(&scratch, Some("2"), &panel, None, None, None);
+            // This process's runner asks one account's logins under either
+            // name, so the last name's are forgotten.
+            fs::remove_file(home.join(".local/state/larch/accounts.json")).expect("evidence");
+            started
+        };
+        let entries = |directory: &Path| -> Vec<PathBuf> {
+            fs::read_dir(directory)
+                .expect("directory")
+                .map(|entry| entry.expect("entry").path())
+                .collect()
+        };
+        // A directory in its place, which no file can replace.
+        let ledger = looped.dir().join("sessions.tsv");
+        let record = || entries(&home.join(".local/state/larch/epics")).remove(0);
+        let why = start("home", &|| {
+            assert!(record().join("selection").exists());
+            fs::create_dir(&ledger).expect("no ledger");
+            Ok(())
+        })
+        .expect_err("no ledger");
+        assert!(why.contains("sessions.tsv"), "{why}");
+        assert_eq!(entries(&record()), Vec::<PathBuf>::new());
+        fs::remove_dir(&ledger).expect("a ledger");
+
+        let why = start("home", &|| Err("a later fact".to_owned())).expect_err("no fact");
+        assert!(why.contains("a later fact"), "{why}");
+        assert_eq!(entries(&record()), Vec::<PathBuf>::new());
+
+        start("work", &|| Ok(())).expect("another account");
+    }
+
+    /// A loop's epic in `home`, whose accounts are `work` and `home`, with a
+    /// Claude signed in as its directory's `who`.
+    fn loop_of_two(home: &Path) -> (Loop, EpicAccount) {
         let config = home.join(".config/larch/larch.toml");
         let accounts = fs::read_to_string(&config).expect("accounts");
         fs::create_dir_all(home.join("other")).expect("directory");
@@ -7304,42 +7391,18 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
 "#;
         fs::write(&claude, script).expect("claude");
         fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).expect("mode");
-        let scratch = looped.scratch();
-        let settings = || {
-            Ok((
-                PanelPins::shipped().expect("pins"),
-                probe_limits(|_| None).expect("limits"),
-            ))
-        };
-        let start = |label: &str, down: &'static [&'static str]| {
-            set_test_var("LARCH_ACCOUNT", label);
-            let panel = Answering {
-                epic: EpicPanel::new(&account, &settings),
-                down,
-            };
-            looped.start_probing(&scratch, Some("2"), &panel, None, None, None)
-        };
-        let brief = looped.dir().join("session-1-brief.md");
-        start("home", &["codex", "cursor", "opus", "fable"]).expect_err("no panel");
-        assert!(!brief.exists());
-        // The refused start bound the epic to nothing. This process's runner
-        // asks one account's logins under either name, so the first name's are
-        // forgotten.
-        fs::remove_file(home.join(".local/state/larch/accounts.json")).expect("evidence");
-        start("work", &[]).expect("another account");
-        assert!(brief.exists());
-        let why = start("home", &[]).expect_err("another account");
-        assert!(why.contains("began under another account"), "{why}");
+        (looped, account)
+    }
 
-        // The account is the same, and its Claude is signed in as another user:
-        // no session is started for that one to pay.
-        fs::write(home.join("claude/who"), "bob").expect("who");
-        let why = start("work", &[]).expect_err("another user");
-        assert!(why.contains("account claude identity-mismatch"), "{why}");
-        fs::write(&claude, "#!/bin/sh\nexit 1\n").expect("claude");
-        let why = start("work", &[]).expect_err("no answer");
-        assert!(why.contains("account claude"), "{why}");
-        assert!(!looped.dir().join("session-2-brief.md").exists());
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a panel's settings may fail to be read"
+    )]
+    fn shipped() -> Result<(PanelPins, ProbeLimits), String> {
+        Ok((
+            PanelPins::shipped().expect("pins"),
+            probe_limits(|_| None).expect("limits"),
+        ))
     }
 
     /// An epic's panel of which `down` are down, whatever the machine's CLIs
@@ -7347,6 +7410,8 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
     struct Answering<'a> {
         epic: EpicPanel<'a>,
         down: &'static [&'static str],
+        /// Called once the epic is bound; its error is the binding's.
+        bound: &'a dyn Fn() -> Result<(), String>,
     }
 
     impl StartPanel for Answering<'_> {
@@ -7355,7 +7420,12 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
         }
 
         fn bind(&self) -> Result<(), String> {
-            self.epic.bind()
+            self.epic.bind()?;
+            (self.bound)()
+        }
+
+        fn unbind(&self) -> Result<(), String> {
+            self.epic.unbind()
         }
     }
 

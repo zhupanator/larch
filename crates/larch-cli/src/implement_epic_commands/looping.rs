@@ -499,9 +499,10 @@ fn start_two(
                 skill: &|first| skill_line(site, two.dir, body, first),
                 keep: &|id| {
                     installation::keep_id(site.epic, id, two.pin)?;
-                    // Last, so that a refused start binds the epic to nothing.
+                    // After every refusal of the start.
                     panel.bind()
                 },
+                unkeep: &|| panel.unbind(),
                 stopped: &|| stops.stopped(),
                 limit: two.limit,
             },

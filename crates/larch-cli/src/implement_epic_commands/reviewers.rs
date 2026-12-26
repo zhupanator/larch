@@ -3,7 +3,7 @@
 
 use super::{
     Outcome, Run, Verb,
-    account::{EpicAccount, require_host},
+    account::{Change, EpicAccount, require_host},
     read_file,
 };
 use crate::agent_commands::with_reviewer_probe;
@@ -91,6 +91,14 @@ pub trait StartPanel {
     fn bind(&self) -> Result<(), String> {
         Ok(())
     }
+
+    /// Undo what [`Self::bind`] did, also one that failed: no session started.
+    ///
+    /// # Errors
+    /// Says what is left of it.
+    fn unbind(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl<F: Fn() -> Result<Vec<ReviewerProbe>, String>> StartPanel for F {
@@ -104,6 +112,7 @@ pub struct EpicPanel<'a> {
     account: &'a EpicAccount,
     settings: &'a dyn Fn() -> Result<(PanelPins, ProbeLimits), String>,
     admitted: RefCell<AccountAdmission>,
+    changes: RefCell<Vec<Change>>,
 }
 
 impl<'a> EpicPanel<'a> {
@@ -115,6 +124,7 @@ impl<'a> EpicPanel<'a> {
             account,
             settings,
             admitted: RefCell::default(),
+            changes: RefCell::default(),
         }
     }
 }
@@ -130,9 +140,15 @@ impl StartPanel for EpicPanel<'_> {
     }
 
     fn bind(&self) -> Result<(), String> {
-        self.account
-            .bind(&super::review_cli::call_environment().accounts)?;
-        self.account.bind_identities(&self.admitted.borrow())
+        self.account.bind_start(
+            &super::review_cli::call_environment().accounts,
+            &self.admitted.borrow(),
+            &mut self.changes.borrow_mut(),
+        )
+    }
+
+    fn unbind(&self) -> Result<(), String> {
+        self.account.undo(self.changes.take())
     }
 }
 

@@ -5,7 +5,7 @@
 //! directory, apart from the run directory and the forge. So a later session
 //! of the epic is held to them too, and nothing of an account is published.
 
-use super::{Run, bindings, write_atomic};
+use super::{Run, bindings, ledger::remove_file, write_atomic};
 use larch_adapters::{
     NoopProcessObserver, TokioProcessRunner,
     account_health::{AccountAdmission, admit_accounts, evidence_path},
@@ -29,6 +29,13 @@ type Decision = Result<AccountDecision, AccountError>;
 
 /// One fact of a record: its file's name and text.
 type Fact = (String, String);
+
+/// One fact a start wrote, and what the record had in its place.
+pub struct Change {
+    name: String,
+    written: String,
+    before: Option<String>,
+}
 
 /// The mark of a session that another account's login holds, on the second
 /// line of the CLI's lost-session file.
@@ -122,6 +129,53 @@ impl EpicAccount {
     /// As [`Self::bind`].
     pub fn check(&self, accounts: &Decision) -> Result<(), String> {
         self.unbound(accounts).map(drop)
+    }
+
+    /// [`Self::bind`] and [`Self::bind_identities`] for a start that may still
+    /// fail. Each fact is in `changes` before it is written, so that
+    /// [`Self::undo`] also finds what a failure among them left.
+    ///
+    /// # Errors
+    /// As [`Self::bind`] and [`Self::bind_identities`].
+    pub fn bind_start(
+        &self,
+        accounts: &Decision,
+        admission: &AccountAdmission,
+        changes: &mut Vec<Change>,
+    ) -> Result<(), String> {
+        let mut lacking = self.unbound(accounts)?;
+        lacking.extend(self.unbound_identities(admission)?);
+        for (name, written) in lacking {
+            changes.push(Change {
+                before: self.read(&name)?,
+                name: name.clone(),
+                written: written.clone(),
+            });
+            self.write(&name, &written)?;
+        }
+        Ok(())
+    }
+
+    /// Put back what a failed start's `changes` replaced and remove what they
+    /// added. A fact that is no longer the start's own stays.
+    ///
+    /// # Errors
+    /// Returns the first fact's failure, once each was tried.
+    pub fn undo(&self, changes: Vec<Change>) -> Result<(), String> {
+        let mut undone = Ok(());
+        for change in changes.into_iter().rev() {
+            let one = self.read(&change.name).and_then(|now| {
+                if now.as_ref() != Some(&change.written) {
+                    return Ok(());
+                }
+                change.before.as_ref().map_or_else(
+                    || remove_file(&self.directory.join(&change.name)),
+                    |before| self.write(&change.name, before),
+                )
+            });
+            undone = undone.and(one);
+        }
+        undone
     }
 
     fn keep(&self, facts: Vec<Fact>) -> Result<(), String> {
@@ -504,6 +558,69 @@ mod tests {
         epic.bind(&under(Some("home"))).expect("replaced");
         epic.bind_identities(&signed_in("two")).expect("replaced");
         epic.bind(&under(Some("work"))).expect_err("the earlier");
+    }
+
+    /// A start that fails leaves the record as it found it, also when it fails
+    /// among the facts.
+    #[test]
+    fn a_failed_start_gives_back_what_it_bound() {
+        let state = tempfile::tempdir().expect("state");
+        let epic = EpicAccount::at(state.path().join("epic"));
+        let signed_in = |keys: &[&'static str]| AccountAdmission {
+            identities: keys.iter().map(|key| (*key, "ada".to_owned())).collect(),
+            ..AccountAdmission::default()
+        };
+        let facts = || {
+            let mut facts: Vec<_> = fs::read_dir(state.path().join("epic"))
+                .expect("record")
+                .map(|entry| entry.expect("fact").path())
+                .filter(|path| path.is_file())
+                .map(|path| fs::read_to_string(path).expect("fact"))
+                .collect();
+            facts.sort();
+            facts
+        };
+        let mut changes = Vec::new();
+        // The second fact's directory is a link to nothing, so it isn't there
+        // and can't be written.
+        fs::create_dir(state.path().join("epic")).expect("record");
+        std::os::unix::fs::symlink("absent", state.path().join("epic/identity-x")).expect("link");
+        epic.bind_start(
+            &under(Some("work")),
+            &signed_in(&["claude", "x/y"]),
+            &mut changes,
+        )
+        .expect_err("a failed write");
+        assert_eq!(facts().len(), 2);
+        epic.undo(changes).expect("undone");
+        assert_eq!(facts(), Vec::<String>::new());
+
+        let ordinary = |route| -> Decision {
+            Ok(AccountDecision {
+                vendors: BTreeMap::from([(
+                    "codex",
+                    VendorAccount {
+                        home: VendorHome::Ordinary(state.path().to_path_buf()),
+                        route,
+                        reason: "a test",
+                    },
+                )]),
+                ..AccountDecision::default()
+            })
+        };
+        epic.bind(&ordinary(AccountRoute::Unknown))
+            .expect("another account's first start");
+        let earlier = facts();
+        let mut changes = Vec::new();
+        epic.bind_start(
+            &ordinary(AccountRoute::Login),
+            &signed_in(&["claude"]),
+            &mut changes,
+        )
+        .expect("bound");
+        assert_ne!(facts(), earlier);
+        epic.undo(changes).expect("undone");
+        assert_eq!(facts(), earlier);
     }
 
     #[test]

@@ -1232,6 +1232,25 @@ impl ProcessError {
     pub const fn output(&self) -> Option<&ProcessOutput> {
         self.output.as_ref()
     }
+
+    /// Whether the program never ran: its launch failed, or a cancellation came
+    /// before it.
+    ///
+    /// A cancelled child that did start always carries its output. No other
+    /// kind proves this by a missing output, since a started child can end as
+    /// `TimedOut`, `Wait` or `Termination` without one.
+    #[must_use]
+    pub const fn never_started(&self) -> bool {
+        match self.kind {
+            ProcessErrorKind::Spawn => true,
+            ProcessErrorKind::Cancelled => self.output.is_none(),
+            ProcessErrorKind::Input
+            | ProcessErrorKind::Wait
+            | ProcessErrorKind::Capture
+            | ProcessErrorKind::TimedOut
+            | ProcessErrorKind::Termination => false,
+        }
+    }
 }
 
 impl fmt::Display for ProcessError {

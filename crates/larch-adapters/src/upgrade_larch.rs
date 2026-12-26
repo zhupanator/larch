@@ -57,6 +57,19 @@ impl Failure {
     }
 }
 
+/// A child that failed, and whether it can have changed anything.
+struct ChildFailure {
+    failure: Failure,
+    /// The child never ran, so it changed nothing.
+    never_started: bool,
+}
+
+impl From<ChildFailure> for Failure {
+    fn from(child: ChildFailure) -> Self {
+        child.failure
+    }
+}
+
 /// The scope Claude Code records for the install the driver manages.
 ///
 /// `claude plugin install|update` defaults to `--scope user`, and that entry is
@@ -97,7 +110,7 @@ struct Identity {
 
 struct Context<'a> {
     runtime: LarchRuntime,
-    runner: TokioProcessRunner,
+    runner: Box<dyn ExternalProcessRunner>,
     cancellation: &'a Cancellation,
     cwd: PathBuf,
     home: PathBuf,
@@ -118,7 +131,7 @@ impl<'a> Context<'a> {
             .map_err(|error| Failure::new(1, format!("Unable to initialize runtime: {error}")))?;
         Ok(Self {
             runtime,
-            runner: TokioProcessRunner::default(),
+            runner: Box::new(TokioProcessRunner::default()),
             cancellation,
             cwd,
             home,
@@ -133,7 +146,7 @@ impl<'a> Context<'a> {
         timeout: Duration,
         plugin_root: Option<&Path>,
         bootstrap_environment: bool,
-    ) -> Result<ProcessOutput, Failure> {
+    ) -> Result<ProcessOutput, ChildFailure> {
         let mut request = ProcessRequest::new(
             program,
             arguments,
@@ -142,7 +155,10 @@ impl<'a> Context<'a> {
             Duration::from_secs(5),
             NonZeroUsize::new(4 * 1024 * 1024).expect("fixed output limit is non-zero"),
         )
-        .map_err(|error| Failure::new(1, error.to_string()))?;
+        .map_err(|error| ChildFailure {
+            failure: Failure::new(1, error.to_string()),
+            never_started: true,
+        })?;
         if let Some(plugin_data) = &self.plugin_data {
             request = request
                 .with_environment(ChildEnvironment::ClaudePluginData, plugin_data.as_os_str());
@@ -163,10 +179,17 @@ impl<'a> Context<'a> {
         }
         self.runtime
             .block_on(self.runner.run(request, self.cancellation))
-            .map_err(|error| Failure::new(1, error.to_string()))
+            .map_err(|error| ChildFailure {
+                failure: Failure::new(1, error.to_string()),
+                never_started: error.never_started(),
+            })
     }
 
     fn claude(&self, arguments: &[&str]) -> Result<ProcessOutput, Failure> {
+        self.claude_child(arguments).map_err(Failure::from)
+    }
+
+    fn claude_child(&self, arguments: &[&str]) -> Result<ProcessOutput, ChildFailure> {
         self.process(
             ExternalProgram::Vendor(VendorProgram::Claude),
             arguments,
@@ -311,6 +334,7 @@ impl<'a> Context<'a> {
             Some(root),
             true,
         )
+        .map_err(Failure::from)
     }
 
     fn bootstrap_installed_root(&self, root: &Path, version: &str) -> bool {
@@ -602,27 +626,34 @@ fn install_and_verify(
     // Capture the registry first so a post-flip failure can put the pointer
     // back instead of stranding new sessions on a root with no executable.
     let registry_snapshot = context.installed_registry_snapshot();
-    let install = context.claude(&["plugin", verb, LARCH_ID]);
-    let failure = match &install {
+    let failure = match context.claude_child(&["plugin", verb, LARCH_ID]) {
         Ok(output) => {
-            relay(output);
-            (!output.status().success())
-                .then(|| Failure::new(exit_code(output), "Plugin install failed."))
+            relay(&output);
+            (!output.status().success()).then(|| ChildFailure {
+                failure: Failure::new(exit_code(&output), "Plugin install failed."),
+                never_started: false,
+            })
         }
-        Err(error) => Some(Failure::new(error.code, error.message.clone())),
+        Err(child) => Some(child),
     };
     let post_flip_registry = context.installed_registry_snapshot();
     let roots = RecoveryRoots {
         prior: context.cache_parent().join(current),
         new: context.cache_parent().join(latest),
     };
-    if let Some(failure) = failure {
-        // A non-zero exit, a timeout or a cancellation can still follow the
-        // registry rewrite, which is the same stranded state as a failed binary
-        // materialization.
-        let moved = registry_snapshot
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.moved_to(post_flip_registry.as_ref()));
+    if let Some(ChildFailure {
+        failure,
+        never_started,
+    }) = failure
+    {
+        // An install that never started wrote nothing, so a registry that
+        // changed meanwhile holds another process's write, which stays. Any
+        // other failed install can still have rewritten the registry, which is
+        // the same stranded state as a failed binary materialization.
+        let moved = !never_started
+            && registry_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.moved_to(post_flip_registry.as_ref()));
         if !moved {
             eprintln!("Plugin install failed. The prior cache root was not modified.");
             recovery();
@@ -1135,5 +1166,78 @@ fn unix_mode(metadata: &fs::Metadata) -> u32 {
     {
         let _ = metadata;
         0o600
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use larch_core::{ProcessCancellation, ProcessError, ProcessErrorKind, ProcessFuture};
+    use larch_test_support::ProcessOutputBuilder;
+
+    const BEFORE: &[u8] = b"before the install";
+    const DURING: &[u8] = b"written during the install";
+
+    /// The registry changes while the install is tried, which ends in `end`.
+    struct WriteDuringInstall {
+        registry: PathBuf,
+        end: ProcessError,
+    }
+
+    impl ExternalProcessRunner for WriteDuringInstall {
+        fn run<'a>(
+            &'a self,
+            request: ProcessRequest,
+            _cancellation: &'a dyn ProcessCancellation,
+        ) -> ProcessFuture<'a> {
+            if request.arguments() == ["plugin", "update", LARCH_ID] {
+                fs::write(&self.registry, DURING).expect("registry write");
+            }
+            Box::pin(async { Err(self.end.clone()) })
+        }
+    }
+
+    /// The registry after an install that ended in `kind`.
+    fn registry_after(kind: ProcessErrorKind, output: Option<ProcessOutput>) -> Vec<u8> {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = fs::canonicalize(temp.path()).expect("canonical home");
+        let registry = home.join(INSTALLED_REGISTRY_RELATIVE);
+        fs::create_dir_all(registry.parent().expect("registry parent")).expect("registry parent");
+        fs::write(&registry, BEFORE).expect("registry");
+        let context = Context {
+            runtime: LarchRuntime::new().expect("runtime"),
+            runner: Box::new(WriteDuringInstall {
+                registry: registry.clone(),
+                end: ProcessError::new(kind, "the install ended", output),
+            }),
+            cancellation: &Cancellation::new(),
+            cwd: home.clone(),
+            home,
+            plugin_data: None,
+        };
+        install_and_verify(&context, RefreshMode::Update, "1.0.0", "2.0.0")
+            .expect_err("the install failed");
+        fs::read(&registry).expect("registry")
+    }
+
+    #[test]
+    fn an_install_that_never_started_leaves_another_process_registry_write() {
+        for kind in [ProcessErrorKind::Spawn, ProcessErrorKind::Cancelled] {
+            assert_eq!(registry_after(kind, None), DURING, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn an_interrupted_install_that_started_is_rolled_back() {
+        let output = || Some(ProcessOutputBuilder::failure(1).build());
+        for (kind, output) in [
+            (ProcessErrorKind::Cancelled, output()),
+            (ProcessErrorKind::TimedOut, output()),
+            (ProcessErrorKind::TimedOut, None),
+            (ProcessErrorKind::Wait, None),
+            (ProcessErrorKind::Termination, None),
+        ] {
+            assert_eq!(registry_after(kind, output), BEFORE, "{kind:?}");
+        }
     }
 }

@@ -601,7 +601,9 @@ the registry file itself, because that file is what new sessions read. The drive
 content, so the restore is whole-file, not scope-aware: a change another Claude
 process made to any entry, project scope included, while
 `claude plugin install|update` itself was running is part of the post-install
-content and is reverted with it. The driver reads user scope only when it
+content and is reverted with it. When that command never started, because its
+launch failed or a cancellation came first, the driver leaves the registry as it
+is: any change since the snapshot is another process's. The driver reads user scope only when it
 decides and verifies; it does not preserve unrelated entries during a restore. It skips the restore when the registry is unchanged or no regular
 snapshot exists, and it refuses the restore when the registry no longer matches
 what the install wrote, because another process then owns the newer content.

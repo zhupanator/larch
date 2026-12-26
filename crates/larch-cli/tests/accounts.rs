@@ -156,3 +156,14 @@ fn what_is_no_step_of_the_operation_is_refused() {
     assert!(gone.contains("go on later with larch-accounts"), "{gone}");
     assert_eq!(machine.file(), "");
 }
+
+/// Only the operator starts the skill, and it goes on after a sign-in only
+/// by the job's own result.
+#[test]
+fn the_skill_is_the_operators_and_reads_the_jobs_result() {
+    let skill = include_str!("../../../skills/larch-accounts/SKILL.md");
+    let front = skill.split("---").nth(1).expect("front matter");
+    assert!(front.contains("\ndisable-model-invocation: true\n"));
+    assert!(skill.contains("/bgjob/accounts-login.result.env`. Go on only when it holds `BGJOB_RC=0`"));
+    assert!(skill.contains("On `DEAD`, a missing result or any other `BGJOB_RC`, the sign-in failed."));
+}

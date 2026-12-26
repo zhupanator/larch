@@ -4,6 +4,7 @@
 name: larch-accounts
 description: "Use when setting up, checking, repairing, replacing or removing the Claude, Codex and Cursor accounts larch signs in with."
 allowed-tools: Bash, AskUserQuestion
+disable-model-invocation: true
 ---
 
 **MANDATORY: `larch-accounts` keeps no run record (`skills/shared/run-lifecycle-ownership.tsv`). Skip the run lifecycle (`${CLAUDE_PLUGIN_ROOT}/skills/shared/run-lifecycle.md`), and keep everything of this skill out of run logs.**
@@ -66,6 +67,8 @@ Once it printed `BGJOB_STATUS=STARTED`, wait with the Bash tool's `timeout` at 3
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob wait --step accounts-login --tmpdir "<directory>" --max-wait-s 270 # lint-consecutive-bash: ok the start must print its marker before the wait
 ```
 
-On `WAIT`, repeat the wait. On `DONE` or `DEAD`, show the `notes` of the report in `<directory>/bgjob/accounts-login.stdout.log`, then run `accounts plan`, which asks who signed in. A sign-in that failed left everything as it was: ask whether to try again before you start another, and end when the operator says no.
+On `WAIT`, repeat the wait. On `DONE`, read `<directory>/bgjob/accounts-login.result.env`. Go on only when it holds `BGJOB_RC=0`: show the `notes` of the report in `<directory>/bgjob/accounts-login.stdout.log`, then run `accounts plan`, which asks who signed in.
+
+On `DEAD`, a missing result or any other `BGJOB_RC`, the sign-in failed. Say so, with the `notes` of that report if there is one, and run `accounts plan` to see where the operation stands. Ask whether to try again before you start another sign-in, and end when the operator says no.
 
 If a note says to go on in a terminal, tell the operator to run `larch-accounts` there. The terminal shows the link itself. Keep links, codes, keys and passwords out of this session: ask for none and show none.

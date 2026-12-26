@@ -423,34 +423,41 @@ fn nested_lifecycle_failure(config: Option<&str>, settings: &[(&str, &str)]) -> 
     )
 }
 
+fn assert_nested_lifecycle(config: Option<&str>, setting: (&str, &str), expected: &str) {
+    let (outer, nested) = nested_lifecycle_failure(config, &[setting]);
+    assert!(
+        nested.contains(expected),
+        "nested: {nested}\nouter: {outer}"
+    );
+    assert!(outer.contains("lifecycle context unavailable"), "{outer}");
+}
+
 #[test]
-fn nested_lifecycle_start_reads_the_operator_storage_settings() {
-    let google = "[larch]\nstorage_base_uri = \"gs://bucket\"\n";
-    for (config, settings, expected) in [
-        // The override alone enables storage, so the run is looked for below it.
-        (
-            None,
-            ("LARCH_STORAGE_BASE_URI", "s3://b"),
-            "/client/storage-origins/",
-        ),
-        (
-            None,
-            ("LARCH_LOGS_URI", "s3://old-bucket"),
-            "LARCH_LOGS_URI is no longer supported",
-        ),
-        (
-            Some(google),
-            ("GOOGLE_APPLICATION_CREDENTIALS", "/missing/adc.json"),
-            "credentials=/missing/adc.json\n",
-        ),
-    ] {
-        let (outer, nested) = nested_lifecycle_failure(config, &[settings]);
-        assert!(
-            nested.contains(expected),
-            "{settings:?}\nnested: {nested}\nouter: {outer}"
-        );
-        assert!(outer.contains("lifecycle context unavailable"), "{outer}");
-    }
+fn nested_lifecycle_start_uses_the_storage_override() {
+    // The override alone enables storage, so the run is looked for below it.
+    assert_nested_lifecycle(
+        None,
+        ("LARCH_STORAGE_BASE_URI", "s3://b"),
+        "/client/storage-origins/",
+    );
+}
+
+#[test]
+fn nested_lifecycle_start_refuses_the_retired_storage_setting() {
+    assert_nested_lifecycle(
+        None,
+        ("LARCH_LOGS_URI", "s3://old-bucket"),
+        "LARCH_LOGS_URI is no longer supported",
+    );
+}
+
+#[test]
+fn nested_lifecycle_start_receives_the_google_credential_path() {
+    assert_nested_lifecycle(
+        Some("[larch]\nstorage_base_uri = \"gs://bucket\"\n"),
+        ("GOOGLE_APPLICATION_CREDENTIALS", "/key.json"),
+        "credentials=/key.json\n",
+    );
 }
 
 fn assert_terminal_log_publish(state_home: Option<&str>) {

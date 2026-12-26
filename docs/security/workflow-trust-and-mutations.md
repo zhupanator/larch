@@ -758,6 +758,9 @@ Every job is accounted for by all its process groups (#9775, #9936). An
 a vendor CLI, a reviewer panel or another bounded child cancels it when it gets a
 shutdown signal, and exits once the child is gone or after ten seconds. A command
 with a signal handler of its own, such as a landing, answers the signal itself.
+`upgrade-larch` cancels its `claude plugin` or bootstrap child too. When the
+install had already moved the active root, it restores the earlier plugin
+registry before it exits.
 Git and forge calls with a short limit of their own are not cancelled.
 
 The supervisor's `setsid` gives the job a session no other process can

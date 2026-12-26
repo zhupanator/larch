@@ -12,11 +12,13 @@ use std::{
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::{Duration, Instant},
 };
 
 use assert_cmd::Command as AssertCommand;
 use tempfile::TempDir;
+
+#[path = "support/vendor_end.rs"]
+mod vendor_end;
 
 const PLAN: &str = "LARCH_PLAN_BEGIN\n### NEW: a.rs\nwork\ndiff_lines: 12\nLARCH_PLAN_END\n";
 
@@ -156,24 +158,7 @@ fn a_terminated_drafter_ends_the_vendor_it_runs() {
         .stderr(Stdio::null())
         .spawn()
         .expect("drafter");
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !written.is_file() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let vendor = fs::read_to_string(&written).expect("the vendor's PID");
-    let kill = |signal: &str, pid: &str| {
-        Command::new("kill")
-            .args([signal, pid])
-            .stderr(Stdio::null())
-            .status()
-            .expect("kill")
-            .success()
-    };
-    assert!(kill("-TERM", &drafter.id().to_string()));
-    let status = drafter.wait().expect("drafter");
-    let left = kill("-KILL", vendor.trim());
-    assert!(!left, "the drafter ended before its vendor: {status}");
-    assert_eq!(status.code(), Some(143));
+    vendor_end::assert_term_ends_vendor(&mut drafter, &written);
 }
 
 #[test]

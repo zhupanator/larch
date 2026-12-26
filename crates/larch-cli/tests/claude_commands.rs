@@ -13,6 +13,10 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 use tempfile::TempDir;
 
+#[cfg(unix)]
+#[path = "support/vendor_end.rs"]
+mod vendor_end;
+
 fn larch() -> Command {
     Command::cargo_bin("larch").expect("larch binary should build")
 }
@@ -142,24 +146,7 @@ fn a_terminated_subprocess_launcher_ends_its_claude() {
         .spawn()
         .expect("launcher");
     let written = fixture.path().join("vendor.pid");
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !written.is_file() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let vendor = fs::read_to_string(&written).expect("the vendor's PID");
-    let kill = |signal: &str, pid: &str| {
-        std::process::Command::new("kill")
-            .args([signal, pid])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .expect("kill")
-            .success()
-    };
-    assert!(kill("-TERM", &launcher.id().to_string()));
-    let status = launcher.wait().expect("launcher");
-    let left = kill("-KILL", vendor.trim());
-    assert!(!left, "the launcher ended before its vendor: {status}");
-    assert_eq!(status.code(), Some(143));
+    vendor_end::assert_term_ends_vendor(&mut launcher, &written);
 }
 
 #[cfg(unix)]

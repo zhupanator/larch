@@ -1745,7 +1745,7 @@ a security boundary between processes running as the same user.
 
 ## Account setup
 
-Only the operator's own invocation starts `/larch-accounts`. An issue, a repository, a model or another skill can't. The Rust commands decide what is asked and done next, and take an answer only for the question that is open. The skill relays them. The text of an identity is untrusted: control characters and marks that turn its direction are removed, and its length is bounded. Removal and replacement are refused while the loop of an epic under the account runs. Runs of other skills aren't checked.
+Only the operator's own invocation starts `/larch-accounts`. An issue, a repository, a model or another skill can't. The Rust commands decide what is asked and done next, and take an answer only for the question that is open. The skill relays them. The text of an identity is untrusted: control characters and marks that turn its direction are removed, and its length is bounded. An answer about who signed in counts only while that login is still the one that was shown. Cancelling also stops a sign-in that runs. Removal and replacement are refused while the loop of an epic under the account runs, or an audit calls a reviewer under it. Runs of other skills aren't checked.
 
 ## Vendor accounts of an epic
 

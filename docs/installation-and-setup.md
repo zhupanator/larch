@@ -188,7 +188,17 @@ Do this once, in a terminal. It registers the marketplace, installs the plugin f
   export CLAUDE_CODE_PLUGIN_CACHE_DIR="$HOME/.claude/plugins"
   claude plugin marketplace add https://raw.githubusercontent.com/zhupanov/larch/main/.claude-plugin/marketplace.json
   claude plugin install larch@larch-local
-  root=$(claude plugin list --json | jq -er '[.[] | select(.id == "larch@larch-local" and .scope == "user") | .installPath] | if length == 1 then .[0] else error("larch is not installed once for this user") end')
+  plugins="$HOME/.claude/plugins"
+  listed=$(claude plugin list --json) || { echo "claude plugin list failed, so larch can't be found; try again" >&2; exit 1; }
+  root=$(printf '%s\n' "$listed" | jq -r '[.[] | select(.id == "larch@larch-local" and .scope == "user") | .installPath] | if length == 1 then .[0] else "" end') || root=
+  version=${root##*/}
+  case "$version" in '' | .* | *. | *[!0-9.]*) root= ;; esac
+  [ "$root" = "$plugins/cache/larch-local/larch/$version" ] || root=
+  real=$(cd "$plugins" 2>/dev/null && pwd -P) || root=
+  [ "$(cd "$root/scripts" 2>/dev/null && pwd -P)" = "$real/cache/larch-local/larch/$version/scripts" ] || root=
+  [ ! -L "$root/scripts/larch.sh" ] && [ -x "$root/scripts/larch.sh" ] || root=
+  [ "$(jq -r .version "$root/.claude-plugin/plugin.json" 2>/dev/null)" = "$version" ] || root=
+  [ -n "$root" ] || { echo "larch is not installed for this user, or not as one whole release; install it as docs/installation-and-setup.md says" >&2; exit 1; }
   export CLAUDE_PLUGIN_ROOT="$root" CLAUDE_PLUGIN_DATA="$HOME/.claude/plugins/data/larch-larch-local"
   "$root/scripts/larch.sh" accounts install-launcher
 )
@@ -312,7 +322,7 @@ If you need stricter permissions instead (no `bypassPermissions`), drop that lin
 
 1. Which accounts you use, for each vendor: Private, Corporate, both, or neither for Codex and Cursor. A vendor whose command isn't installed is named: install it before you sign in to it.
 2. In a session, whether to go on there or in a terminal. The next questions show the name or address of each sign-in, with its plan or team where the vendor gives one, and a session reads what it shows. In a terminal no session reads them.
-3. Which account each sign-in it found belongs to. You may leave one alone or name another directory. A directory you assign stays where it is, and nothing in it is copied.
+3. Which account each sign-in it found belongs to. You may leave one alone or name another directory. In a terminal, a vendor with no sign-in to offer is asked about too, so that you can name its directory. A directory you assign stays where it is, and nothing in it is copied.
 4. Whether to start, after a list of what is kept and how many sign-ins are needed.
 
 **Signing in** is the same for every vendor. A private browser window opens with a profile of its own, you finish signing in there, and you confirm who signed in: Yes, Try again or Cancel. Nothing is enrolled before that. larch closes only that window and deletes its profile. Your ordinary browser and its sign-ins aren't used. On macOS, Chrome, Firefox, Edge, Brave and Chromium open by themselves. With Safari, another browser or another system, use `larch-accounts` in a terminal: it shows the link, and you open it in a new private window. A link is never shown in a session.
@@ -324,19 +334,19 @@ If you need stricter permissions instead (no `bypassPermissions`), drop that lin
 | One account | Choose Private or Corporate alone for each vendor. No second account is needed. |
 | Two accounts of each vendor | Choose both for each vendor. Sign-ins you already have are offered first, so only the missing ones are made. |
 | A mix, such as no private Cursor | Choose only what exists. The account works without the vendor you left out, and larch reports that vendor as unavailable under it. |
-| Directories of your own | Name one where a found sign-in is asked about, or start with `/larch-accounts setup` and say which directory it is. |
+| Directories of your own | Name one where a found sign-in is asked about, or start with `/larch-accounts setup` and say which directory it is. In a terminal: `larch-accounts setup --directory <vendor> <path>`. |
 
 An ordinary Cursor sign-in is in the system's keychain, and larch never takes it from there. An account's Cursor login is a new one in a directory of its own, and the ordinary one keeps working.
 
 **Every day.** Start `claude-private` or `claude-corporate` in place of `claude`. Each gives Claude its directory, and larch then uses the Codex and Cursor logins of the same account. Arguments are passed on. `claude` itself is unchanged. If `~/.local/bin` isn't on your `PATH`, use the whole path that the setup prints.
 
-**An expired login.** Run `/larch-accounts`. It lists each login's state and offers to repair those that ended or end soon. A repair takes the same user and workspace alone. When Claude itself can't sign in, run `larch-accounts` in a terminal. `/status` shows a short summary and repairs nothing.
+**An expired login.** Run `/larch-accounts`. It lists each login's state and offers to repair those that ended or end soon. A repair signs in anew in the account's own directory and takes the same user and workspace alone. Until you confirm who signed in, larch refuses that login. When Claude itself can't sign in, run `larch-accounts` in a terminal. `/status` shows a short summary and repairs nothing.
 
 **Another user in an account's place.** That is never a repair. Run `larch-accounts replace <label> <vendor>`. The new login gets a directory of its own, and the earlier directory stays. If you cancel or the sign-in fails, the account keeps its earlier login. An epic goes on under the new login only after [`--replace-account`](configuration-and-permissions.md#accounts).
 
-**Adding and removing.** `larch-accounts setup` adds accounts and never drops one. `larch-accounts remove <label>` takes an account out of the file and deletes its `claude-<label>` command if you haven't changed it. Directories, logins, other settings and the installation stay. While the loop of an `/implement-epic` run under the account works, removal and replacement are refused. Other skills aren't checked, so end an audit or a review under that account first.
+**Adding and removing.** `larch-accounts setup` adds accounts and never drops one. `larch-accounts remove <label>` takes an account out of the file and deletes its `claude-<label>` command if you haven't changed it. Directories, logins, other settings and the installation stay. Removal and replacement are refused while the loop of an `/implement-epic` run works under the account, or while an `/audit-epic-run` audit calls a reviewer under it. Other skills aren't checked, so end a review under that account first. They are refused too if the account's entry changed after you were asked.
 
-**After an interruption**, run the same command again. It goes on where it stopped and repeats no finished sign-in. `larch-accounts cancel` ends the operation and changes nothing.
+**After an interruption**, run the same command again. It goes on where it stopped and repeats no finished sign-in. `larch-accounts cancel` ends the operation, stops a sign-in that still runs, and writes nothing to the accounts file. A login whose repair had begun stays refused until it is repaired.
 
 **What is shared.** Every account uses the plugins, marketplaces, plugin caches and larch's plugin data under `~/.claude/plugins`. Other marketplaces and plugins you installed are in that directory too. Sessions, settings, permissions, instructions, hooks of your own and logins stay in each account's own directory. A new Claude directory gets settings that enable larch and nothing else.
 
@@ -449,7 +459,7 @@ shot:
 CLAUDE_PLUGIN_ROOT=<new-cache-root> CLAUDE_PLUGIN_DATA=<absolute-dir> <new-cache-root>/scripts/larch.sh --version
 ```
 
-One upgrade serves every account: run it from any of them, once. A second one started meanwhile waits for the first. If another plugin's entry changed while the install ran, a failed upgrade leaves the registry as it is, so that change isn't lost, and prints the repair command. The `claude-<label>` and `larch-accounts` commands name no release and need no update.
+One upgrade serves every account: run it from any of them, once. A second one started meanwhile waits for the first, and installs nothing again if the first installed that release. If another plugin's entry, or a project's entry of larch, changed while the install ran, a failed upgrade leaves the registry as it is, so that change isn't lost, and prints the repair command. The `claude-<label>` and `larch-accounts` commands name no release and need no update.
 
 Restart every open Claude Code session, under any account, after a successful install or marketplace repair.
 The first upgrade from the old sparse GitHub marketplace registration replaces

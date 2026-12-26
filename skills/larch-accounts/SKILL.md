@@ -27,7 +27,7 @@ Start it only on the operator's own invocation.
 | `repair <label> <vendor>` | `accounts plan --for repair --label <label> --vendor <vendor>` |
 | `replace <label> <vendor>` | `accounts plan --for replace --label <label> --vendor <vendor>`: puts another login in an account's place |
 | `remove <label>` | `accounts remove --label <label>` |
-| `cancel` | `accounts plan --for cancel` |
+| `cancel` | `accounts plan --for cancel`: also stops a sign-in that still runs |
 
 Quote each value the operator gave. Run each command as:
 

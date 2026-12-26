@@ -33,7 +33,6 @@ After **every** `scripts/larch.sh rejected-analysis` fence, parse whole-line `KE
 
 Required bindings after **prepare**:
 
-- `CORPUS_ROOT`
 - `WORK_DIR`
 - `VERIFY_COUNT`
 - `VERDICTS_FILE`

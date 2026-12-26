@@ -60,6 +60,8 @@ if [ "$1 $2" = "implement step-8-seed-initial" ] && [ "$mode" = "seed-fail" ]; t
   exit 9
 fi
 if [ "$1 $2" = "oos file" ]; then
+  printf '%s\n' "${{OOS_ISSUES_PER_RUN_CAP-unset}}" "${{OOS_FILE_CONFLICT_CLUSTER_CAP-unset}}" \
+    "${{OOS_FILE_CONFLICT_GLOBAL_CAP-unset}}" > '{0}.caps'
   case "$mode" in
     oos-security) echo '{{"status":"security_sidecar_present"}}'; exit 7 ;;
     oos-fail) echo '{{"status":"ordinary_failure"}}'; exit 8 ;;
@@ -980,6 +982,78 @@ fn pre_fix_fails_closed_when_the_plugin_or_success_sentinel_disappears() {
     let output = pre_fix(root.path(), &tmpdir, &plugin);
     assert_eq!(output.status.code(), Some(2));
     assert!(output_text(&output.stderr).contains("cannot write pre-fix rebase sentinel"));
+}
+
+#[test]
+fn pre_driver_hands_the_oos_filer_every_cap_setting() {
+    let fixture = driver_fixture(Some("## Files to modify\n\n"));
+    set_stub_mode(&fixture.plugin, "success");
+
+    let output = larch(&fixture.tmpdir)
+        .env("CLAUDE_PLUGIN_ROOT", &fixture.plugin)
+        .env("OOS_ISSUES_PER_RUN_CAP", "2")
+        .env("OOS_FILE_CONFLICT_CLUSTER_CAP", "30")
+        .env("OOS_FILE_CONFLICT_GLOBAL_CAP", "not-a-number")
+        .current_dir(&fixture.repo)
+        .args(["ship", "pre-driver"])
+        .output()
+        .expect("pre-driver");
+
+    assert!(output.status.success(), "{}", output_text(&output.stderr));
+    let caps =
+        fs::read_to_string(fixture.root.path().join("events.log.caps")).expect("recorded caps");
+    assert_eq!(caps, "2\n30\nnot-a-number\n");
+}
+
+#[test]
+fn pre_driver_stops_when_the_real_oos_filer_refuses_the_cap() {
+    let mut fixture = driver_fixture(Some("## Files to modify\n\n"));
+    // The filer mutates GitHub only for a session directory that says it may.
+    let session = fixture.root.path().join("claude-implement-cap");
+    fs::rename(&fixture.tmpdir, &session).expect("session directory");
+    fixture.tmpdir = session;
+    fs::write(
+        fixture.tmpdir.join("session-env.sh"),
+        format!(
+            "REPO_ROOT={}\nLARCH_LIVE_MUTATION_OK=true\nLARCH_RUN_ID=run-cap\n",
+            fixture.repo.display()
+        ),
+    )
+    .expect("session");
+    fs::write(fixture.tmpdir.join("session-id"), "run-cap\n").expect("session id");
+    fs::write(
+        fixture.tmpdir.join("oos-accepted-main-agent.md"),
+        "### OOS_1: First\n- **Description**: alpha\n\n### OOS_2: Second\n- **Description**: beta\n",
+    )
+    .expect("accepted records");
+    let bootstrap = fixture.plugin.join("scripts/larch.sh");
+    let stub = fixture.plugin.join("scripts/stub.sh");
+    fs::rename(&bootstrap, &stub).expect("keep the stub");
+    fs::write(
+        &bootstrap,
+        format!(
+            "#!/bin/sh\nif [ \"$1 $2\" = 'oos file' ]; then exec '{}' \"$@\"; fi\nexec '{}' \"$@\"\n",
+            env!("CARGO_BIN_EXE_larch"),
+            stub.display()
+        ),
+    )
+    .expect("bootstrap");
+    fs::set_permissions(&bootstrap, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let output = larch(&fixture.tmpdir)
+        .env("CLAUDE_PLUGIN_ROOT", &fixture.plugin)
+        .env("XDG_CACHE_HOME", fixture.root.path().join("cache"))
+        .env("OOS_ISSUES_PER_RUN_CAP", "two")
+        .current_dir(&fixture.repo)
+        .args(["ship", "pre-driver"])
+        .output()
+        .expect("pre-driver");
+
+    let stderr = output_text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(output_text(&output.stdout), "NEXT_ACTION=halt-oos\n");
+    assert!(stderr.contains("\"status\":\"issue_cap_failed\""), "{stderr}");
+    assert!(stderr.contains("OOS_ISSUES_PER_RUN_CAP"), "{stderr}");
 }
 
 #[test]

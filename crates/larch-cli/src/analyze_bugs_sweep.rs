@@ -97,12 +97,16 @@ pub fn sweep_state_path(ledger_path: &Path) -> Result<PathBuf, String> {
     Ok(parent.join(SWEEP_STATE_FILENAME))
 }
 
+/// Name the commits among the given ones that landed a pull request.
+pub type LandedPullRequests<'a> = dyn FnMut(&[String]) -> Result<BTreeSet<String>, String> + 'a;
+
 #[allow(clippy::too_many_lines)] // Shared first-parent selection writes every coupled sweep artifact.
 pub fn sweep_prepare(
     run_dir: &Path,
     ledger_path: &Path,
     repo: &str,
     sweep_max: usize,
+    landed: &mut LandedPullRequests<'_>,
 ) -> Result<SweepPrepareResult, String> {
     if sweep_max == 0 {
         return Err("--max-merges must be a positive integer".to_owned());
@@ -131,13 +135,10 @@ pub fn sweep_prepare(
         }
     }
     let now = unix_now()?;
-    let window = enumerate_first_parent_merges(&repository, &tip_id, state.as_ref(), now)?;
+    let window = enumerate_landed_changes(&repository, &tip_id, state.as_ref(), now, landed)?;
     let mut eligible = BTreeMap::new();
     let mut history_order = 0usize;
     for (sha, subject, commit_time) in window {
-        if excluded_subject(&subject) {
-            continue;
-        }
         let Some(commit) = build_commit(
             &repository,
             &sha,
@@ -813,13 +814,21 @@ fn load_sweep_state(path: &Path) -> Result<Option<SweepState>, String> {
     }))
 }
 
-fn enumerate_first_parent_merges(
+/// List the first-parent commits that landed a change, oldest first.
+///
+/// A merge commit always counts. A commit with one parent counts when `landed`
+/// names it; a `(#N)` in its subject proves nothing, because a direct push can
+/// carry one too. A failed lookup fails the walk, because the watermark would
+/// otherwise pass a change that no sweep has read.
+fn enumerate_landed_changes(
     repository: &GixRepository,
     tip: &ObjectId,
     state: Option<&SweepState>,
     now: u64,
+    landed: &mut LandedPullRequests<'_>,
 ) -> Result<Vec<(String, String, i64)>, String> {
     let mut rows = Vec::new();
+    let mut single_parent = Vec::new();
     let mut current = tip.clone();
     let watermark = state
         .map(|state| object_id(&state.last_sweep_sha))
@@ -843,14 +852,22 @@ fn enumerate_first_parent_merges(
         {
             break;
         }
-        if commit.parents.len() >= 2 {
-            let subject = String::from_utf8_lossy(&commit.subject).into_owned();
-            rows.push((commit.id.to_hex(), subject, commit_time));
+        let subject = String::from_utf8_lossy(&commit.subject).into_owned();
+        if !commit.parents.is_empty() && !excluded_subject(&subject) {
+            let sha = commit.id.to_hex();
+            if commit.parents.len() == 1 {
+                single_parent.push(sha.clone());
+            }
+            rows.push((sha, subject, commit_time));
         }
         let Some(parent) = commit.parents.first() else {
             break;
         };
         current = parent.clone();
+    }
+    if !single_parent.is_empty() {
+        let proven = landed(&single_parent)?;
+        rows.retain(|(sha, _, _)| proven.contains(sha) || !single_parent.contains(sha));
     }
     rows.reverse();
     Ok(rows)
@@ -923,7 +940,7 @@ fn build_commit(
     let capped = if truncated {
         format!(
             "{}{}",
-            &full_diff[..diff_cap],
+            &full_diff[..full_diff.floor_char_boundary(diff_cap)],
             format_args!("\n\n[content truncated to {diff_cap} characters]\n")
         )
     } else {
@@ -1465,9 +1482,47 @@ mod tests {
         parse_finder_finding, parse_finder_row, parse_refuter_result, sweep_ingest_finder,
         sweep_ingest_refuter, valid_repo_relative_path,
     };
+    use larch_adapters::GixRepository;
+    use larch_test_support::{GitFixture, GitRepository};
     use serde_json::{Map, Value, json};
-    use std::fs;
+    use std::{collections::BTreeSet, fs};
     use tempfile::tempdir;
+
+    #[test]
+    fn the_walk_keeps_only_the_single_parent_commits_that_the_lookup_confirms() {
+        let fixture = GitRepository::builder(GitFixture::Unborn)
+            .build()
+            .expect("repository");
+        let commit = |arguments: &[&str]| {
+            assert!(fixture.git(arguments).expect("git").success());
+            let head = fixture.git(["rev-parse", "HEAD"]).expect("head");
+            String::from_utf8_lossy(&head.stdout).trim().to_owned()
+        };
+        let empty = ["commit", "-q", "--allow-empty", "-m"];
+        let message = |subject: &'static str| [&empty[..], &[subject]].concat();
+        commit(&message("Root"));
+        let squashed = commit(&message("Fix the reader (#12)"));
+        let rebased = commit(&message("Part of a rebased pull request"));
+        let direct = commit(&message("Pushed directly (#12)"));
+        let tip = commit(&message("Release v1.0.0"));
+        let repository = GixRepository::open(fixture.root()).expect("open");
+        let tip = super::object_id(&tip).expect("tip");
+
+        let mut asked = Vec::new();
+        let rows = super::enumerate_landed_changes(&repository, &tip, None, 0, &mut |commits| {
+            asked.extend_from_slice(commits);
+            Ok(BTreeSet::from([squashed.clone(), rebased.clone()]))
+        })
+        .expect("walk");
+        let shas: Vec<_> = rows.into_iter().map(|(sha, _, _)| sha).collect();
+        assert_eq!(shas, [squashed.clone(), rebased.clone()]);
+        assert_eq!(asked, [direct, rebased, squashed]);
+
+        let failed = super::enumerate_landed_changes(&repository, &tip, None, 0, &mut |_| {
+            Err("pull request lookup failed".to_owned())
+        });
+        assert_eq!(failed.unwrap_err(), "pull request lookup failed");
+    }
 
     const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

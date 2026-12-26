@@ -32,9 +32,10 @@ use uuid::Uuid;
 
 use crate::{
     analysis_state,
-    argparse_compat::{ParsedCommandLine, absolute_path, missing, parse_with_flags, usage_error},
+    argparse_compat::{ParsedCommandLine, missing, parse_with_flags, usage_error},
     github_repository_resolution::{ambient_repo, repository_ref},
     github_service::with_github_service,
+    launcher_support::read_optional_confined_utf8_checked,
     run_log_commands,
     run_log_publication_commands::synchronized_corpus_root,
 };
@@ -65,7 +66,6 @@ struct RecordRequest {
     issue_verified: Option<bool>,
     issues_failed: i64,
     launch_failures: i64,
-    repo_root: Option<PathBuf>,
 }
 
 /// Execute `rejected-analysis prepare`.
@@ -277,6 +277,7 @@ fn parse_record(arguments: &[OsString]) -> Result<RecordRequest, ExitCode> {
             "--issue-verified",
             "--issues-failed",
             "--launch-failures",
+            // Accepted for older callers. The state root is the one prepare saved.
             "--repo-root",
         ],
         &[],
@@ -330,7 +331,6 @@ fn parse_record(arguments: &[OsString]) -> Result<RecordRequest, ExitCode> {
         issue_verified,
         issues_failed,
         launch_failures,
-        repo_root: option_path(&parsed, "--repo-root").filter(|path| !path.as_os_str().is_empty()),
     })
 }
 
@@ -353,16 +353,7 @@ fn parse_i64_option(
 }
 
 fn record_live(request: &RecordRequest) -> Result<rejected_analysis::RecordResult, String> {
-    let repo_root = request
-        .repo_root
-        .as_deref()
-        .map(absolute_path)
-        .transpose()
-        .map_err(|error| error.to_string())?
-        .or_else(|| read_work_root(&request.work_dir, "repo-root.txt"))
-        .unwrap_or_else(|| absolute_path(Path::new(".")).unwrap_or_else(|_| PathBuf::from(".")));
-    let state_root =
-        read_work_root(&request.work_dir, "state-root.txt").unwrap_or_else(|| repo_root.clone());
+    let state_root = read_state_root(&request.work_dir)?;
     let ledger_path = state_root.join(LEDGER_RELATIVE);
     let sidecar_path = state_root.join(VERDICT_SIDECAR_RELATIVE);
     let plan = rejected_analysis::record_plan(
@@ -382,13 +373,27 @@ fn record_live(request: &RecordRequest) -> Result<rejected_analysis::RecordResul
     Ok(plan.result().clone())
 }
 
-fn read_work_root(work_dir: &Path, marker: &str) -> Option<PathBuf> {
-    let text = fs::read_to_string(work_dir.join(marker)).ok()?;
-    let value = text.trim();
-    if value.is_empty() {
-        return None;
+/// Read the state root preparation chose; no other root is ever a stand-in.
+///
+/// The marker alone decides where record writes, so a link is refused.
+fn read_state_root(work_dir: &Path) -> Result<PathBuf, String> {
+    let marker = work_dir.join("state-root.txt");
+    let text = read_optional_confined_utf8_checked(&marker)
+        .and_then(|text| text.ok_or_else(|| "the file is missing".to_owned()))
+        .map_err(|error| {
+            format!(
+                "cannot read the state root that prepare saved in {}: {error}",
+                marker.display()
+            )
+        })?;
+    let root = PathBuf::from(text.trim());
+    if !root.is_absolute() {
+        return Err(format!(
+            "{} does not name an absolute state root; run prepare again",
+            marker.display()
+        ));
     }
-    absolute_path(Path::new(value)).ok()
+    Ok(root)
 }
 
 fn parse_prepare(arguments: &[OsString]) -> Result<PrepareRequest, ExitCode> {
@@ -829,7 +834,6 @@ mod tests {
         assert_eq!(parsed.issue_verified, Some(true));
         assert_eq!(parsed.issues_failed, 3);
         assert_eq!(parsed.launch_failures, -1);
-        assert_eq!(parsed.repo_root.as_deref(), Some(Path::new("repo")));
         let defaults = super::parse_record(&arguments(&[
             "--work-dir",
             "work",
@@ -862,10 +866,14 @@ mod tests {
         let fixture = tempdir().expect("fixture directory");
         let work = fixture.path().join("empty-work");
         fs::create_dir(&work).expect("empty work directory");
+        fs::write(
+            work.join("state-root.txt"),
+            format!("{}\n", fixture.path().display()),
+        )
+        .expect("state root marker");
         let work = work.to_str().expect("UTF-8 path");
-        let repo = fixture.path().to_str().expect("UTF-8 path");
         assert_eq!(
-            super::record(&arguments(&["--work-dir", work, "--repo-root", repo])),
+            super::record(&arguments(&["--work-dir", work])),
             ExitCode::SUCCESS,
             "a work directory without verdicts records nothing"
         );
@@ -889,6 +897,208 @@ mod tests {
             );
         }
         assert_eq!(super::finalize(&arguments(&["-h"])), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn record_writes_only_below_the_state_root_that_prepare_saved() {
+        let fixture = tempdir().expect("fixture directory");
+        let (work, repo, state) = (
+            fixture.path().join("work"),
+            fixture.path().join("repo"),
+            fixture.path().join("state"),
+        );
+        for directory in [&work, &repo, &state] {
+            fs::create_dir(directory).expect("fixture directory");
+        }
+        fs::write(work.join("repo-root.txt"), format!("{}\n", repo.display()))
+            .expect("repository marker");
+        let marker = work.join("state-root.txt");
+        let record = || {
+            super::record(&arguments(&[
+                "--work-dir",
+                work.to_str().expect("UTF-8 path"),
+                "--repo-root",
+                repo.to_str().expect("UTF-8 path"),
+            ]))
+        };
+        let is_empty = |directory: &Path| {
+            fs::read_dir(directory)
+                .expect("read directory")
+                .next()
+                .is_none()
+        };
+
+        assert_eq!(record(), ExitCode::from(2), "missing marker");
+        for unusable in ["", "\n", "relative/state\n"] {
+            fs::write(&marker, unusable).expect("unusable marker");
+            assert_eq!(record(), ExitCode::from(2), "{unusable:?}");
+        }
+        fs::remove_file(&marker).expect("remove marker");
+        fs::create_dir(&marker).expect("unreadable marker");
+        assert_eq!(record(), ExitCode::from(2), "unreadable marker");
+        fs::remove_dir(&marker).expect("remove marker");
+        std::os::unix::fs::symlink(work.join("repo-root.txt"), &marker).expect("linked marker");
+        assert_eq!(record(), ExitCode::from(2), "linked marker");
+        assert!(
+            is_empty(&repo),
+            "a refused record writes no repository file"
+        );
+
+        fs::remove_file(&marker).expect("remove marker");
+        fs::write(&marker, format!("{}\n", state.display())).expect("saved marker");
+        assert_eq!(record(), ExitCode::SUCCESS, "saved marker");
+        assert!(state.join(super::LEDGER_RELATIVE).is_file());
+        assert!(is_empty(&repo), "the ledger goes only to the saved root");
+    }
+
+    /// One recent run whose only finding was rejected with one YES vote.
+    fn write_rejected_finding(logs: &Path) {
+        let run = logs.join("implement/RUN-A");
+        let round = run.join("round-1");
+        fs::create_dir_all(&round).expect("round directory");
+        let started = larch_core::timestamp::to_rfc3339(jiff::Timestamp::now());
+        fs::write(
+            run.join("manifest.json"),
+            serde_json::json!({"started_at": started, "skill": "implement"}).to_string(),
+        )
+        .expect("manifest");
+        let finding = serde_json::json!({
+            "id": "REJ_CR1_1",
+            "phase": "code-review",
+            "outcome": "rejected",
+            "round_num": "1",
+            "reviewer_slots": ["cursor-specialist"],
+            "prose_body": "### FINDING_1: Missing check\n- **Location**: src/foo.py:12\n- **Concern**: Missing check\n",
+        });
+        fs::write(
+            round.join("review-findings-full.jsonl"),
+            format!("{finding}\n"),
+        )
+        .expect("finding");
+        fs::write(
+            round.join("findings-classification.tsv"),
+            concat!(
+                "finding_id\treviewer_slots\tvoting_result\t",
+                "v1_vote\tv1_correctness\tv1_severity\tv1_quality\tv1_uncertain\tv1_tool\t",
+                "v2_vote\tv2_correctness\tv2_severity\tv2_quality\tv2_uncertain\tv2_tool\t",
+                "v3_vote\tv3_correctness\tv3_severity\tv3_quality\tv3_uncertain\tv3_tool\t",
+                "body_severity\tscope\n",
+                "FINDING_1\tcursor-specialist\trejected\t",
+                "YES\ttrue\tmajor\tgood\tfalse\tcursor\t",
+                "NO\ttrue\tminor\tgood\tfalse\tcodex\t",
+                "NO\ttrue\tminor\tgood\tfalse\tclaude\t\t\n",
+            ),
+        )
+        .expect("classification");
+    }
+
+    #[test]
+    fn a_live_run_stores_its_ledger_and_verdicts_where_calibration_reads_them() {
+        const CHILD: &str = "LARCH_REJECTED_ANALYSIS_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            record_one_live_verdict();
+            return;
+        }
+        let fixture = GitRepository::builder(GitFixture::Unborn)
+            .build()
+            .expect("repository");
+        let origin = "https://github.com/acme/widget.git";
+        assert!(
+            fixture
+                .git(["remote", "add", "origin", origin])
+                .expect("git")
+                .success()
+        );
+        fixture
+            .write(
+                "tools-config.toml",
+                b"[larch]\nstorage_base_uri = \"s3://fixture-bucket/larch-tests\"\n",
+            )
+            .expect("storage configuration");
+        let (_, module) = module_path!().split_once("::").expect("a crate's module");
+        let test = format!(
+            "{module}::a_live_run_stores_its_ledger_and_verdicts_where_calibration_reads_them"
+        );
+        let scratch = tempdir().expect("state and work directories");
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable")) // lint-subprocess-via-runner: ok test-only child isolates cwd and environment
+            .args([&test, "--exact"])
+            .current_dir(fixture.root())
+            .env(CHILD, scratch.path())
+            .env("XDG_STATE_HOME", scratch.path().join("state"))
+            .env_remove("LARCH_LOGS_URI")
+            .env_remove("LARCH_STORAGE_BASE_URI")
+            .output()
+            .expect("the test");
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains(" 1 passed"),
+            "{said}"
+        );
+        assert!(
+            !fixture.root().join("rejected-analysis").exists(),
+            "the checkout gets neither file"
+        );
+    }
+
+    /// Take the default route of `prepare`, with a fixture for the synchronized corpus.
+    fn record_one_live_verdict() {
+        let scratch = std::path::PathBuf::from(
+            std::env::var_os("LARCH_REJECTED_ANALYSIS_TEST_CHILD").expect("scratch directory"),
+        );
+        let logs = scratch.join("logs");
+        write_rejected_finding(&logs);
+        let (repo_root, state_root) =
+            super::resolve_prepare_context(false).expect("the default roots");
+        let work = create_work_dir(Some(&scratch.join("work"))).expect("work directory");
+        let prepared = super::rejected_analysis::prepare_artifacts(
+            &repo_root,
+            &logs,
+            &state_root,
+            &work,
+            7,
+            10,
+            &[],
+            jiff::Timestamp::now(),
+            |_, _| false,
+        )
+        .expect("prepare");
+        assert_eq!(prepared.candidates.len(), 1);
+
+        let output = work.join("verdict-C1.txt");
+        fs::write(
+            &output,
+            r#"{"status":"already-fixed","current_location":"src/foo.py:12","evidence":"The check exists."}"#,
+        )
+        .expect("verdict");
+        fs::write(work.join("verdict-C1.txt.dirty-tree"), "STATUS=clean\n").expect("clean tree");
+        let work = work.to_str().expect("UTF-8 path");
+        assert_eq!(
+            ingest_verdict(&arguments(&[
+                "--work-dir",
+                work,
+                "--candidate-id",
+                "C1",
+                "--output",
+                output.to_str().expect("UTF-8 path"),
+                "--launcher-exit",
+                "0",
+            ])),
+            ExitCode::SUCCESS
+        );
+        let work_only = arguments(&["--work-dir", work]);
+        assert_eq!(super::finalize(&work_only), ExitCode::SUCCESS);
+        assert_eq!(super::record(&work_only), ExitCode::SUCCESS);
+
+        let read_root = crate::difficulty_calibration_commands::default_state_root(&repo_root)
+            .expect("the root that calibration reads");
+        assert!(read_root.starts_with(fs::canonicalize(&scratch).expect("scratch")));
+        for file in [super::LEDGER_RELATIVE, super::VERDICT_SIDECAR_RELATIVE] {
+            let text = fs::read_to_string(read_root.join(file)).expect(file);
+            assert!(
+                text.contains(&prepared.candidates[0].finding.finding_hash),
+                "{file}: {text}"
+            );
+        }
     }
 
     #[test]

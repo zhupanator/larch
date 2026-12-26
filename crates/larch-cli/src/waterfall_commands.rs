@@ -1160,6 +1160,7 @@ pub fn inherited_child_rows() -> Vec<(ChildEnvironment, OsString)> {
         ChildEnvironment::SessionEnvPath,
         ChildEnvironment::SessionTmpdir,
         ChildEnvironment::XdgConfigHome,
+        ChildEnvironment::XdgStateHome,
     ]
     .into_iter()
     .filter_map(|key| env::var_os(key.name()).map(|value| (key, value)))

@@ -13,8 +13,7 @@ use larch_adapters::{
     github::LiveMutationRequest, remove_optional_file,
 };
 use larch_core::{
-    BlockBoundary, CrStrip, DuplicatePolicy, FILE_CONFLICT_DEFAULT_CLUSTER_CAP,
-    FILE_CONFLICT_DEFAULT_GLOBAL_CAP, OosItemKind, apply_issue_cap, design_oos_annotate,
+    BlockBoundary, CrStrip, DuplicatePolicy, OosItemKind, apply_issue_cap, design_oos_annotate,
     design_oos_has_filed_urls, design_oos_has_priority, design_oos_identity_signature,
     design_oos_priority_map, design_oos_promote_pool, design_oos_recover_accepted,
     design_oos_split_private, design_oos_unfiled, has_unclosed_fence,
@@ -26,7 +25,7 @@ use crate::{
     argparse_compat::parse_with_flags,
     issue_mutation_support::{authorization_request, authorized},
     launcher_support::read_optional_confined_checked,
-    oos_commands::{SECURITY_SIDECAR_FILE, conflict_cap, issue_cap_value, with_private_entries},
+    oos_commands::{SECURITY_SIDECAR_FILE, conflict_caps, issue_cap_value, with_private_entries},
     oos_file_commands::{apply_priority_label, ensure_priority_label},
     run_log_entry_commands::append_execution_issue_filtered,
 };
@@ -698,18 +697,6 @@ fn remove_batch_inputs(design: &TemporaryRoot) -> Result<(), u8> {
         }
     }
     Ok(())
-}
-
-fn conflict_caps() -> Result<(usize, usize), String> {
-    let cluster = conflict_cap(
-        "OOS_FILE_CONFLICT_CLUSTER_CAP",
-        FILE_CONFLICT_DEFAULT_CLUSTER_CAP,
-    )?;
-    let global = conflict_cap(
-        "OOS_FILE_CONFLICT_GLOBAL_CAP",
-        FILE_CONFLICT_DEFAULT_GLOBAL_CAP,
-    )?;
-    Ok((cluster, global))
 }
 
 /// Apply the issue cap to the public records and screen what it renders.

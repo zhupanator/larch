@@ -31,8 +31,7 @@ use std::{
 use jiff::Timestamp;
 use larch_adapters::github::{DependencyTargetCheck, IssueMutationOwner, LiveMutationRequest};
 use larch_core::{
-    AcceptedBlock, Composition, FILE_CONFLICT_DEFAULT_CLUSTER_CAP,
-    FILE_CONFLICT_DEFAULT_GLOBAL_CAP, FiledIssue, FilingSlot, GitHubIssueBodyMode, GitHubIssueList,
+    AcceptedBlock, Composition, FiledIssue, FilingSlot, GitHubIssueBodyMode, GitHubIssueList,
     GitHubIssueListResult, GitHubIssueState, GitHubLabelCreate, GitHubRepositoryRef,
     GitHubService as _, IssueMutationRequest, ManifestDocument, OOS_CORRECTNESS_LABEL,
     OOS_CORRECTNESS_LABEL_COLOR, OOS_CORRECTNESS_LABEL_DESCRIPTION, ParsedItem,
@@ -58,13 +57,14 @@ use crate::{
     issue_mutation_support::authorization_request,
     oos_commands::{
         FAILURE_SITE, SECURITY_SIDECAR_FILE, accepted_sources, accepted_texts, append_failure_log,
-        append_run_log_warning, atomic_write, checkpoint, conflict_cap, issue_cap_value,
+        append_run_log_warning, atomic_write, checkpoint, conflict_caps, issue_cap_value,
         materialize, read_state, resolve_design_path, retain_privately, state_value,
         write_conflict_deps,
     },
     oos_filing_journal::{FinishFailure, Intent, Journal, KEY_MARKER_BYTES, body_key},
     run_log_entry_commands::stage_append_batch,
     runtime_entrypoint::plugin_root_directory,
+    waterfall_commands::inherited_child_rows,
 };
 
 /// Usage line an unusable `oos file` command line is refused with.
@@ -407,11 +407,11 @@ impl FilingGateway for LiveFiling {
         // The Codex boundary stays a process boundary: `agent launch-codex-exec`
         // owns the sandbox, the deadline, and the usage accounting, and it
         // publishes its own rows, so it runs as a bounded captured child of the
-        // verified executable rather than in this verb's contract stream.
+        // verified bootstrap rather than in this verb's contract stream.
         let workdir = env::current_dir().map_err(|error| error.to_string())?;
         let root = plugin_root_directory().ok_or("could not resolve the plugin root")?;
-        let program = LarchProgram::binary(&root)
-            .map_err(|_error| "could not resolve the larch executable")?;
+        let program = LarchProgram::bootstrap(&root)
+            .map_err(|_error| "could not resolve the larch entrypoint")?;
         let arguments: Vec<OsString> = [
             OsString::from("agent"),
             OsString::from("launch-codex-exec"),
@@ -431,16 +431,17 @@ impl FilingGateway for LiveFiling {
         .into_iter()
         .collect();
         let seconds = timeout.parse().unwrap_or(COMBINE_DEFAULT_TIMEOUT_SECONDS);
-        let request = bounded_request(
+        let mut request = bounded_request(
             ExternalProgram::Larch(program),
             arguments,
             Duration::from_secs(seconds).saturating_add(COMBINE_TIMEOUT_MARGIN),
             COMBINE_SHUTDOWN_GRACE,
             COMBINE_OUTPUT_LIMIT,
-        )
-        .map(|request| {
-            request.with_environment(ChildEnvironment::ClaudePluginRoot, root.into_os_string())
-        })?;
+        )?
+        .with_environment(ChildEnvironment::ClaudePluginRoot, root.into_os_string());
+        for (key, value) in inherited_child_rows() {
+            request = request.with_environment(key, value);
+        }
         let output = run_bounded(request)?;
         if output.status().code() == Some(0) {
             Ok(())
@@ -1381,17 +1382,7 @@ fn report_batch_failure(
 /// Plan the intra-batch serialization edges, degrading loudly when it cannot.
 fn plan_intra_batch_deps(run: &Session, combined: &Path) -> Option<PathBuf> {
     let deps = run.tmpdir.join("oos-intra-batch-deps.tsv");
-    let caps = conflict_cap(
-        "OOS_FILE_CONFLICT_CLUSTER_CAP",
-        FILE_CONFLICT_DEFAULT_CLUSTER_CAP,
-    )
-    .and_then(|cluster| {
-        conflict_cap(
-            "OOS_FILE_CONFLICT_GLOBAL_CAP",
-            FILE_CONFLICT_DEFAULT_GLOBAL_CAP,
-        )
-        .map(|global| (cluster, global))
-    });
+    let caps = conflict_caps();
     // The caps refuse at the verb's own validation code, which never removed a
     // caller's file; only a failed plan or write does.
     let (rc, error) = match caps {
@@ -2783,6 +2774,23 @@ mod tests {
         )
         .expect("batch written");
         assert!(ndjson.contains("\"category\":\"OOS\""));
+    }
+
+    #[test]
+    fn a_cap_of_two_files_two_unrelated_records_as_two_issues() {
+        let tmpdir = TempDir::new().expect("session directory");
+        write_accepted(&tmpdir, TWO_BLOCKS);
+        let run = Session {
+            cap: issue_cap_from(Some("2")),
+            ..run_for(&tmpdir)
+        };
+        let gateway = FakeGateway::default();
+        let (code, payload) = drive(&run, &gateway);
+        assert_eq!((code, payload.filed_count), (0, 2));
+        assert_eq!(
+            gateway.created.borrow().as_slice(),
+            ["First finding", "Second finding"]
+        );
     }
 
     #[test]

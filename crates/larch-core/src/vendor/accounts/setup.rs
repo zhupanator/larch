@@ -96,6 +96,8 @@ pub struct Login {
 #[serde(rename_all = "kebab-case", tag = "at")]
 pub enum Stage {
     Choose,
+    /// Which of the logins that don't work are to be repaired.
+    Offer,
     Disclose,
     Place {
         found: usize,
@@ -120,6 +122,7 @@ impl Stage {
         match self {
             Self::Done | Self::Cancelled => true,
             Self::Choose
+            | Self::Offer
             | Self::Disclose
             | Self::Place { .. }
             | Self::Start
@@ -239,6 +242,8 @@ pub struct Ground<'a> {
     /// A directory for a new login of a vendor under a label, that nothing
     /// uses yet.
     pub new_home: &'a dyn Fn(&str, &str) -> PathBuf,
+    /// The evidence confirmed earlier for the login of a vendor under a label.
+    pub authorized: &'a dyn Fn(&str, &str) -> Option<String>,
     /// The evidence of the login in a directory the operator named.
     pub inspect: &'a Inspect<'a>,
 }
@@ -272,7 +277,100 @@ fn one<'a>(answers: &'a Answers, id: &str) -> Result<&'a str, SetupFault> {
     }
 }
 
+/// What names a login in an answer.
+fn login_answer(login: &Login) -> String {
+    format!("{}/{}", login.label, login.vendor)
+}
+
 impl Setup {
+    /// A setup of the accounts `labels`, which knows the sign-ins `found`.
+    #[must_use]
+    pub const fn new(
+        id: String,
+        interface: Interface,
+        document: String,
+        labels: Vec<String>,
+        found: Vec<Found>,
+    ) -> Self {
+        Self {
+            schema: SETUP_SCHEMA,
+            id,
+            purpose: Purpose::Setup,
+            interface,
+            stage: Stage::Choose,
+            document,
+            labels,
+            choice: BTreeMap::new(),
+            found,
+            logins: Vec::new(),
+        }
+    }
+
+    /// An operation on `logins` alone. `offered` ones the operator still has
+    /// to choose from.
+    #[must_use]
+    pub fn of_logins(
+        id: String,
+        interface: Interface,
+        document: String,
+        purpose: Purpose,
+        logins: Vec<Login>,
+        offered: bool,
+    ) -> Self {
+        let mut labels: Vec<String> = Vec::new();
+        for login in &logins {
+            if !labels.contains(&login.label) {
+                labels.push(login.label.clone());
+            }
+        }
+        let mut setup = Self::new(id, interface, document, labels, Vec::new());
+        setup.purpose = purpose;
+        setup.logins = logins;
+        setup.stage = if offered {
+            Stage::Offer
+        } else {
+            setup.disclosed_or(Stage::Start)
+        };
+        setup
+    }
+
+    /// `stage`, or first the question whether a session may read identities.
+    fn disclosed_or(&self, stage: Stage) -> Stage {
+        if self.interface == Interface::Session && self.purpose != Purpose::Remove {
+            Stage::Disclose
+        } else {
+            stage
+        }
+    }
+
+    /// End the operation, at any point before its files are changed.
+    #[must_use]
+    pub fn cancelled(&self) -> Self {
+        let mut next = self.clone();
+        if !next.stage.is_terminal() {
+            next.stage = Stage::Cancelled;
+        }
+        next
+    }
+
+    /// The operation with what its logins are found to be `seen` as, just
+    /// before its files are changed: one that isn't the confirmed identity any
+    /// more is to be made again.
+    #[must_use]
+    pub fn rechecked(&self, seen: &[Option<String>]) -> Self {
+        let mut next = self.clone();
+        for (login, seen) in next.logins.iter_mut().zip(seen) {
+            if let LoginState::Confirmed { evidence } = &login.state
+                && seen.as_ref() != Some(evidence)
+            {
+                login.state = LoginState::Pending;
+                login.enters = true;
+            }
+        }
+        next.stage = next.next_login();
+        next
+    }
+
     /// Names this state and the operator's file under it, `document`.
     #[must_use]
     pub fn revision(&self, document: &str) -> String {
@@ -292,16 +390,31 @@ impl Setup {
         match self.stage {
             Stage::Choose => {
                 next.choose(answers, ground)?;
-                next.stage = if next.unplaced(0).is_none() {
-                    next.planned(ground)
-                } else if self.interface == Interface::Session {
-                    Stage::Disclose
+                next.stage = next.place_from(0, ground);
+                // Placing and confirming both show who is signed in.
+                if next.stage != Stage::Start || next.logins.iter().any(|login| login.enters) {
+                    next.stage = next.disclosed_or(next.stage);
+                }
+            }
+            Stage::Offer => {
+                let chosen = answers.get("repair").ok_or(SetupFault::Answer)?;
+                let offered: Vec<String> = next.logins.iter().map(login_answer).collect();
+                if answers.len() != 1 || chosen.iter().any(|answer| !offered.contains(answer)) {
+                    return Err(SetupFault::Answer);
+                }
+                next.logins
+                    .retain(|login| chosen.contains(&login_answer(login)));
+                next.stage = if next.logins.is_empty() {
+                    Stage::Cancelled
                 } else {
-                    next.place_from(0, ground)
+                    next.disclosed_or(Stage::Start)
                 };
             }
             Stage::Disclose => match one(answers, "disclose")? {
-                HERE => next.stage = next.place_from(0, ground),
+                HERE if next.purpose == Purpose::Setup => {
+                    next.stage = next.place_from(0, ground);
+                }
+                HERE => next.stage = Stage::Start,
                 TERMINAL => next.interface = Interface::Terminal,
                 CANCEL => next.stage = Stage::Cancelled,
                 _ => return Err(SetupFault::Answer),
@@ -509,7 +622,11 @@ impl Setup {
                     home: kept
                         .map_or_else(|| (ground.new_home)(label, key), |kept| kept.home.clone()),
                     enters: kept.is_none(),
-                    authorized: None,
+                    authorized: if kept.is_none() {
+                        (ground.authorized)(label, key)
+                    } else {
+                        None
+                    },
                     state: kept.map_or(LoginState::Pending, |kept| LoginState::Confirmed {
                         evidence: kept.evidence.clone(),
                     }),
@@ -560,6 +677,9 @@ impl Setup {
         match self.stage {
             Stage::Choose => Next::Ask {
                 questions: self.matrix(ground),
+            },
+            Stage::Offer => Next::Ask {
+                questions: vec![self.offer(ground)],
             },
             Stage::Disclose => ask(
                 "disclose",
@@ -627,6 +747,25 @@ impl Setup {
             }
             Stage::Apply => Next::Apply,
             Stage::Done | Stage::Cancelled => Next::Nothing,
+        }
+    }
+
+    /// The question which of the logins are to be repaired.
+    fn offer(&self, ground: &Ground<'_>) -> Question {
+        let choices = self.logins.iter().map(|login| Choice {
+            answer: login_answer(login),
+            label: format!(
+                "{} {}",
+                shown_label(&login.label),
+                ground.name(&login.vendor)
+            ),
+        });
+        Question {
+            id: "repair".to_owned(),
+            text: "Which of these sign-ins should be repaired now?".to_owned(),
+            multiple: true,
+            choices: choices.collect(),
+            directory: false,
         }
     }
 

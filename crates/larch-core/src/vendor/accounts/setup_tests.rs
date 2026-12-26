@@ -41,6 +41,7 @@ fn with_ground<T>(run: impl FnOnce(&Ground<'_>) -> T) -> T {
     run(&Ground {
         vendors: &account_vendors(),
         new_home: &|label, key| PathBuf::from(format!("/u/new/{label}/{key}")),
+        authorized: &|_, _| None,
         inspect: &|_, directory| {
             Some((PathBuf::from(directory), format!("evidence of {directory}")))
         },
@@ -212,4 +213,61 @@ fn another_directory_is_asked_about_next() {
         assert_eq!(placed.stage, Stage::Start, "the label has its login");
         assert_eq!(placed.logins[0].home, Path::new("/u/other"));
     });
+}
+
+#[test]
+fn a_repair_is_offered_and_discloses_before_it_shows_anyone() {
+    let login = |vendor: &str| Login {
+        label: "private".to_owned(),
+        vendor: vendor.to_owned(),
+        home: PathBuf::from("/u/one"),
+        enters: true,
+        authorized: Some("me".to_owned()),
+        state: LoginState::Pending,
+    };
+    with_ground(|ground| {
+        let offer = Setup::of_logins(
+            "op".to_owned(),
+            Interface::Session,
+            String::new(),
+            Purpose::Repair,
+            vec![login("claude"), login("codex")],
+            true,
+        );
+        assert!(
+            offer
+                .answer(&given(&[("repair", &["private/x"])]), ground)
+                .is_err()
+        );
+        let none = offer.answer(&given(&[("repair", &[])]), ground);
+        assert_eq!(none.expect("none").stage, Stage::Cancelled);
+        let chosen = offer
+            .answer(&given(&[("repair", &["private/codex"])]), ground)
+            .expect("chosen");
+        assert_eq!((chosen.stage, chosen.logins.len()), (Stage::Disclose, 1));
+        let here = chosen
+            .answer(&given(&[("disclose", &[HERE])]), ground)
+            .expect("here");
+        assert_eq!(here.stage, Stage::Start);
+    });
+}
+
+#[test]
+fn a_login_that_changed_after_its_confirmation_is_made_again() {
+    let confirmed = Login {
+        label: "private".to_owned(),
+        vendor: "codex".to_owned(),
+        home: PathBuf::from("/u/one"),
+        enters: false,
+        authorized: None,
+        state: LoginState::Confirmed {
+            evidence: "me".to_owned(),
+        },
+    };
+    let mut apply = setup(Interface::Terminal, Vec::new());
+    apply.logins = vec![confirmed];
+    apply.stage = Stage::Apply;
+    assert_eq!(apply.rechecked(&[Some("me".to_owned())]), apply);
+    let again = apply.rechecked(&[Some("other".to_owned())]);
+    assert_eq!(again.stage, Stage::Enter { login: 0 });
 }

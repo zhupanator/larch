@@ -166,7 +166,7 @@ fn a_login_that_does_not_complete_leaves_nothing_running() {
     let cursor = vendor("cursor");
     let world = World::new(cursor, &format!("{CURSOR}exec sleep 60\n"));
     assert!(matches!(
-        world.login(cursor, &world.browser(), Duration::from_secs(2)),
+        world.login(cursor, &world.browser(), Duration::from_secs(6)),
         Err(LoginFailure::TimedOut)
     ));
     world.no_browser_left();

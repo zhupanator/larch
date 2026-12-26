@@ -76,6 +76,9 @@ impl AccountVendor for Invented {
         }
     }
     fn read_inspection(&self, stdout: &str) -> AccountReading {
+        if stdout.is_empty() {
+            return AccountReading::signed_out();
+        }
         AccountReading {
             signed_in: Some(true),
             route: AccountRoute::Login,

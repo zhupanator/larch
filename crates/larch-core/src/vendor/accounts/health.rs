@@ -114,6 +114,18 @@ pub enum AccountHealth {
 }
 
 impl AccountHealth {
+    /// Whether another sign-in would repair it. A login the evidence says
+    /// nothing of, or whose program is unsupported, needs something else.
+    #[must_use]
+    pub const fn is_repaired_by_sign_in(self) -> bool {
+        match self {
+            Self::Expiring { .. } | Self::SignedOut | Self::IdentityMismatch => true,
+            Self::Healthy { .. } | Self::Unsupported | Self::Unavailable | Self::Indeterminate => {
+                false
+            }
+        }
+    }
+
     /// Whether work may start on this login.
     #[must_use]
     pub const fn is_usable(self) -> bool {

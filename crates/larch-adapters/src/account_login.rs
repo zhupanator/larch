@@ -14,7 +14,7 @@ use crate::{
 use larch_core::{
     ProcessCancellation,
     accounts::{
-        AccountRole, AccountVendor, Operator, managed_launch,
+        AccountCapability, AccountReading, AccountRole, AccountVendor, Operator, managed_launch,
         signin::{OperatorAction, PrivateLink, SignIn, SignInEvent, SignInFault},
     },
 };
@@ -150,8 +150,8 @@ pub struct LoginRequest<'a> {
 impl LoginRequest<'_> {
     fn environment(
         &self,
-        sign_in: &SignIn,
-        relay: Option<&BrowserRelay>,
+        added: &[(&'static str, &'static str)],
+        browser: Option<(&'static str, &BrowserRelay)>,
     ) -> Result<Vec<(OsString, OsString)>, LoginFailure> {
         let operator = Operator {
             home: self.user_home,
@@ -179,10 +179,10 @@ impl LoginRequest<'_> {
         for (name, value) in launch.set {
             set(name, value);
         }
-        for (name, value) in &sign_in.environment {
+        for (name, value) in added {
             set(name, (*value).into());
         }
-        if let (Some(name), Some(relay)) = (sign_in.browser_variable, relay) {
+        if let Some((name, relay)) = browser {
             set(name, relay.launcher().into_os_string());
         }
         Ok(environment)
@@ -252,7 +252,10 @@ pub async fn sign_in(
         .browser_variable
         .map(|_| BrowserRelay::new())
         .transpose()?;
-    let environment = request.environment(&sign_in, relay.as_ref())?;
+    let environment = request.environment(
+        &sign_in.environment,
+        sign_in.browser_variable.zip(relay.as_ref()),
+    )?;
     let arguments: Vec<OsString> = sign_in.arguments.iter().map(OsString::from).collect();
     let mut child = spawn_sign_in(&executable, &arguments, &environment, request.home, true)?;
     let mut action = None;
@@ -269,6 +272,106 @@ pub async fn sign_in(
     ended?;
     stopped?;
     Ok(())
+}
+
+/// Ask the login of the request's directory who it is, or `None` when the
+/// vendor's command can't be run to an end. It calls no model.
+pub async fn inspect(request: LoginRequest<'_>) -> Option<AccountReading> {
+    let inspection = request.vendor.inspection();
+    let printed = ask(
+        request,
+        &inspection.arguments,
+        inspection.stdin,
+        inspection.stdin_open,
+        inspection.timeout,
+    )
+    .await?;
+    Some(request.vendor.read_inspection(&printed))
+}
+
+/// Whether the installed executable keeps a login where a managed launch
+/// tells it to, asked in two made-up directories.
+///
+/// # Errors
+///
+/// Returns when those can't be made.
+pub async fn uses_store(request: LoginRequest<'_>) -> io::Result<bool> {
+    let Some(capability) = request.vendor.capability() else {
+        return Ok(true);
+    };
+    let mut readings = Vec::new();
+    for with_sample in [true, false] {
+        let home = private_directory("larch-store-")?;
+        if with_sample {
+            let sample = home.path().join(capability.sample_path);
+            fs::create_dir_all(sample.parent().unwrap_or_else(|| home.path()))?;
+            fs::write(&sample, &capability.sample)?;
+        }
+        let asked = LoginRequest {
+            home: home.path(),
+            ..request
+        };
+        let printed = ask(
+            asked,
+            &capability.arguments,
+            "",
+            Duration::ZERO,
+            capability.timeout,
+        )
+        .await;
+        let Some(printed) = printed else {
+            return Ok(false);
+        };
+        readings.push(request.vendor.read_inspection(&printed));
+    }
+    Ok(AccountCapability::proved_by(&readings[0], &readings[1]))
+}
+
+/// What a free command of the vendor prints under the request's directory.
+async fn ask(
+    request: LoginRequest<'_>,
+    arguments: &[&'static str],
+    stdin: &str,
+    stdin_open: Duration,
+    timeout: Duration,
+) -> Option<String> {
+    let path = (request.variable)("PATH").unwrap_or_default();
+    let executable = find_on_path(request.vendor, &path)?;
+    let environment = request
+        .environment(&[("NO_OPEN_BROWSER", "1")], None)
+        .ok()?;
+    let arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
+    let mut child =
+        spawn_sign_in(&executable, &arguments, &environment, request.home, true).ok()?;
+    let (mut input, output, errors) = (
+        child.stdin.take()?,
+        child.stdout.take()?,
+        child.stderr.take()?,
+    );
+    let talk = async {
+        // One that answers without reading closes its input early.
+        let _ = input.write_all(stdin.as_bytes()).await;
+        let _ = input.flush().await;
+        sleep(stdin_open).await;
+        drop(input);
+    };
+    let read = async {
+        let mut printed = Vec::new();
+        let read = output.take(OUTPUT_LIMIT).read_to_end(&mut printed).await;
+        read.map(|_| printed)
+    };
+    // Read, so that it never waits for a reader; what it says is not kept.
+    let drained = async {
+        let mut said = Vec::new();
+        errors.take(OUTPUT_LIMIT).read_to_end(&mut said).await
+    };
+    let printed = timeout_at(Instant::now() + timeout, async {
+        let ((), printed, _) = tokio::join!(talk, read, drained);
+        printed
+    })
+    .await;
+    shutdown_child(&mut child, GRACE).await.ok()?;
+    Some(String::from_utf8_lossy(&printed.ok()?.ok()?).into_owned())
 }
 
 type Reader<R> = Lines<BufReader<Take<R>>>;

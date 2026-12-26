@@ -679,7 +679,7 @@ pub(crate) fn find_on_path(vendor: &dyn AccountVendor, path: &OsStr) -> Option<P
 
 /// Refuse a managed home that isn't there, is open to others or holds no
 /// login of the kind larch manages.
-fn check_home(vendor: &dyn AccountVendor, home: &Path) -> Result<(), String> {
+pub(crate) fn check_home(vendor: &dyn AccountVendor, home: &Path) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt as _;
     let name = vendor.display_name();
     let metadata = fs::metadata(home).map_err(|_| {
@@ -706,7 +706,11 @@ fn check_home(vendor: &dyn AccountVendor, home: &Path) -> Result<(), String> {
 
 /// Refuse a home that is the operator's own, or whose login is not a file of
 /// its own: a managed call would read or renew the ordinary login.
-fn check_private(vendor: &dyn AccountVendor, home: &Path, user_home: &Path) -> Result<(), String> {
+pub(crate) fn check_private(
+    vendor: &dyn AccountVendor,
+    home: &Path,
+    user_home: &Path,
+) -> Result<(), String> {
     let name = vendor.display_name();
     let ordinary = vendor.default_home(user_home);
     let own = directory_identity(home);
@@ -889,7 +893,7 @@ fn read_bounded(file: File, limit: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn directory_identity(path: &Path) -> Option<DirectoryIdentity> {
+pub(crate) fn directory_identity(path: &Path) -> Option<DirectoryIdentity> {
     use std::os::unix::fs::MetadataExt as _;
     fs::metadata(path)
         .ok()
@@ -900,9 +904,20 @@ fn directory_identity(path: &Path) -> Option<DirectoryIdentity> {
 /// Read the operator's file once, from a handle whose owner and mode were
 /// checked, so that what was checked is what is read.
 fn read_document(context: AccountContext<'_>) -> Result<AccountsDocument, AccountError> {
+    read_source(context.user_home)?.map_or_else(
+        || Ok(AccountsDocument::default()),
+        |source| {
+            parse_accounts(&source, context.user_home, context.vendors)
+                .map_err(AccountError::Faults)
+        },
+    )
+}
+
+/// The text of the operator's file, `None` where there is none.
+pub(crate) fn read_source(user_home: &Path) -> Result<Option<String>, AccountError> {
     use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
     let refuse = |why: &str| AccountError::File(why.to_owned());
-    let path = context.user_home.join(ACCOUNTS_FILE);
+    let path = user_home.join(ACCOUNTS_FILE);
     let file = match File::options()
         .read(true)
         .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
@@ -913,7 +928,7 @@ fn read_document(context: AccountContext<'_>) -> Result<AccountsDocument, Accoun
             return if fs::symlink_metadata(&path).is_ok() {
                 Err(refuse("the file must not be a symbolic link"))
             } else {
-                Ok(AccountsDocument::default())
+                Ok(None)
             };
         }
         Err(error) if error.raw_os_error() == Some(nix::libc::ELOOP) => {
@@ -934,8 +949,9 @@ fn read_document(context: AccountContext<'_>) -> Result<AccountsDocument, Accoun
     }
     let bytes = read_bounded(file, ACCOUNTS_FILE_LIMIT)
         .map_err(|_| refuse("the file can't be read, or is over 1 MiB"))?;
-    let source = String::from_utf8(bytes).map_err(|_| refuse("the file is not UTF-8"))?;
-    parse_accounts(&source, context.user_home, context.vendors).map_err(AccountError::Faults)
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| refuse("the file is not UTF-8"))
 }
 
 /// Identify an executable so that an update of it, or another in its place,

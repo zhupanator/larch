@@ -36,7 +36,7 @@ const OUTPUT_LIMIT: usize = 1024 * 1024;
 const ASKS: u32 = 3;
 
 /// Evidence of confirmed identities, by label and vendor key.
-type Identities = BTreeMap<String, BTreeMap<String, String>>;
+pub(crate) type Identities = BTreeMap<String, BTreeMap<String, String>>;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -458,7 +458,7 @@ fn lock_evidence(path: &Path) -> Result<ProbeUpdateLock, String> {
     ProbeUpdateLock::acquire(&lock).map_err(|_| failed("no lock"))
 }
 
-fn read_evidence(path: &Path) -> Result<Identities, String> {
+pub(crate) fn read_evidence(path: &Path) -> Result<Identities, String> {
     use std::os::unix::fs::MetadataExt as _;
     let refuse = || {
         "larch's private record of account identities is damaged or not private; remove accounts.json from larch's state directory to confirm the logins again".to_owned()
@@ -483,6 +483,18 @@ fn read_evidence(path: &Path) -> Result<Identities, String> {
     } else {
         Err(refuse())
     }
+}
+
+/// Change the confirmed identities, under their lock.
+pub(crate) fn change_evidence(
+    path: &Path,
+    change: impl FnOnce(&mut Identities),
+) -> Result<(), String> {
+    let _lock = lock_evidence(path)?;
+    let mut identities = read_evidence(path)?;
+    change(&mut identities);
+    identities.retain(|_, vendors| !vendors.is_empty());
+    write_evidence(path, identities)
 }
 
 fn write_evidence(path: &Path, accounts: Identities) -> Result<(), String> {

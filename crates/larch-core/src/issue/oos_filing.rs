@@ -235,9 +235,14 @@ pub struct AcceptedSource<'a> {
 /// Return every stable id one accepted record answers for.
 ///
 /// A synthetic recovery record is renumbered, so it answers for the ids it
-/// records and not for its heading. It may record none.
+/// records and not for its heading. It may record none. The filer writes such
+/// records only into the [`LEGACY_PRIMARY_OOS_SOURCE`] artifact, so a record of
+/// any other artifact keeps its own identity, whatever its fields say.
 fn record_stable_ids(title: &str, body: &str, source_key: &str) -> Vec<String> {
-    recovered_stable_ids(body).unwrap_or_else(|| vec![stable_identifier(title, body, source_key)])
+    (source_key == LEGACY_PRIMARY_OOS_SOURCE)
+        .then(|| recovered_stable_ids(body))
+        .flatten()
+        .unwrap_or_else(|| vec![stable_identifier(title, body, source_key)])
 }
 
 /// Return the ids a synthetic recovery record names, or `None` for any other.
@@ -1218,12 +1223,39 @@ mod tests {
             ..FiledIssue::default()
         }]);
         let (_blocks, filed, _private) = working_batch(&[AcceptedSource {
-            source_key: "s",
+            source_key: super::LEGACY_PRIMARY_OOS_SOURCE,
             text: &rendered,
         }]);
         assert_eq!(filed.len(), 1);
         assert_eq!(filed[0].source_stable_ids, ["s:OOS_2", "s:OOS_3"]);
         assert!(!issue_covers_stable_id(&filed[0], "s:OOS_1"));
+    }
+
+    #[test]
+    fn a_recovery_record_of_another_artifact_keeps_its_own_identity() {
+        let claimed = "oos-accepted-main-agent:OOS_1";
+        let text = render_recovery_evidence(&[FiledIssue {
+            title: "T".to_owned(),
+            url: "https://github.com/o/r/issues/1".to_owned(),
+            source_stable_ids: vec![claimed.to_owned()],
+            ..FiledIssue::default()
+        }]);
+        for (source_key, id) in [
+            (super::LEGACY_PRIMARY_OOS_SOURCE, claimed),
+            ("oos-accepted-review", "oos-accepted-review:OOS_1"),
+            ("oos-accepted-design", "oos-accepted-design:OOS_1"),
+        ] {
+            let sources = [AcceptedSource {
+                source_key,
+                text: &text,
+            }];
+            let (_blocks, filed, _private) = working_batch(&sources);
+            assert_eq!(filed.len(), 1);
+            assert_eq!(filed[0].source_stable_ids, [id]);
+            assert_eq!(issue_covers_stable_id(&filed[0], claimed), id == claimed);
+            let present = super::accepted_stable_ids(&sources, false);
+            assert_eq!(present.into_iter().collect::<Vec<String>>(), [id]);
+        }
     }
 
     #[test]
@@ -1267,7 +1299,7 @@ mod tests {
         ] {
             let text = format!("### OOS_2: Quoted\n{description}\n{fields}");
             let (blocks, filed, _private) = working_batch(&[AcceptedSource {
-                source_key: "s",
+                source_key: super::LEGACY_PRIMARY_OOS_SOURCE,
                 text: &text,
             }]);
             assert_eq!(blocks.len(), pending, "{text}");
@@ -1276,7 +1308,7 @@ mod tests {
                 .map(|block| &block.stable_id)
                 .chain(filed.iter().map(|issue| &issue.stable_id))
                 .collect();
-            assert_eq!(ids, ["s:OOS_2"], "{text}");
+            assert_eq!(ids, ["oos-accepted-main-agent:OOS_2"], "{text}");
         }
     }
 

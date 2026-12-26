@@ -3306,6 +3306,39 @@ mod tests {
     }
 
     #[test]
+    fn a_review_record_never_answers_for_a_lost_main_agent_record() {
+        const LOST: &str = "oos-accepted-main-agent:OOS_1";
+        let tmpdir = TempDir::new().expect("session directory");
+        write_accepted(&tmpdir, &one_risky_of_two());
+        let mut gateway = FakeGateway {
+            label_fails_at: Some(1),
+            ..FakeGateway::default()
+        };
+        assert_eq!(drive(&capped_run(&tmpdir, 2), &gateway).0, 1);
+        gateway.label_fails_at = None;
+        fs::remove_file(tmpdir.path().join("oos-accepted-main-agent.md")).expect("pruned");
+        // Exactly the fields of a recovery record, in an artifact that holds none.
+        let claim = super::render_recovery_evidence(&[FiledIssue {
+            title: "Unrelated".to_owned(),
+            url: "https://github.com/o/r/issues/12".to_owned(),
+            source_stable_ids: vec![LOST.to_owned()],
+            ..FiledIssue::default()
+        }]);
+        fs::write(tmpdir.path().join("oos-accepted-review.md"), claim).expect("review record");
+        // The second retry reads what the first one recorded.
+        for _retry in 0..2 {
+            let (code, payload) = drive(&capped_run(&tmpdir, 2), &gateway);
+            assert_eq!(
+                (code, payload.status.as_str()),
+                (1, "accepted_records_missing")
+            );
+            assert!(payload.reason.expect("reason").contains(LOST));
+            assert!(unfinished(&tmpdir));
+            assert!(!batch_rows(&tmpdir).contains(LOST));
+        }
+    }
+
+    #[test]
     fn an_unrelated_url_without_ids_never_covers_a_lost_record() {
         let tmpdir = TempDir::new().expect("session directory");
         write_accepted(&tmpdir, "### OOS_1: One\n- **Description**: a\n");

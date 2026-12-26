@@ -1122,6 +1122,49 @@ Dependency edges come from filing, from an approved plan, or from an explicit
 `/block-issue` request. No command holds the authority to scan the backlog and
 rewrite, close, or re-link the issues it finds there.
 
+Right before a dependency write, both forges recheck its target, the blocked
+issue, whether or not the caller supplied a timestamp. A closed target is
+refused, and so is one that carries a lifecycle state or a clarification label,
+or opens a larch marker outside the `/triage` block, however the marker is
+spaced and even when it is malformed. GitHub reads the lifecycle from the title
+prefixes in `LIFECYCLE_PREFIXES`. GitLab reads it from the configured status
+when the item has the status widget, and from the configured labels otherwise.
+A GitLab target with both lifecycle labels or with no readable status is
+refused too. Evidence that is not whole refuses the write: a GitHub body or
+comment body that is missing or no string, a GitLab description, status, or
+labels widget that is missing its content or repeated, labels with a further
+page, and an answer for another work item than the one the write names. An
+explicit null body or description is an empty one. A checked GitLab write reads
+the configured lifecycle names, so a malformed setting refuses it. The caller
+names its `DependencyTargetCheck`:
+
+- `Enforce` also refuses a target whose labels, title, body, or comments read as
+  a security report. The `BLOCKS` edges of `/issue`, `issue add-blocked-by`,
+  triage-controlled `/block-issue`, and the issues outside a `/design` split use
+  it.
+- `SkipKeywordTriage` skips only those security keywords. The leaf edges of
+  `/epic` and `/audit-epic`, a direct `/block-issue`, and the pieces of a split
+  use it.
+- `OwnTarget` checks nothing. It is only for an issue the same operation just
+  created, the epic a leaf is attached to, the issue a `/design` run is
+  splitting, and the tracking issue on which an `/implement` run records the
+  follow-up of its partial-scope disposition. That last caller,
+  `implement scope-disposition record`, asks for it in process. Before it files
+  the follow-up or comments, it refuses a repository, tracking issue, or run id
+  that differs from the ones the run persisted in `bootstrap-routing.env`,
+  `parent-issue.md`, and `session-env.sh`. One of those records must hold the
+  issue together with the run id, and one the repository together with the run
+  id. Incomplete records that agree only between them are refused. No flag of
+  `issue add-blocked-by` lifts the check.
+
+`/epic` and `/audit-epic` refuse a proposal before they file anything when a
+new leaf that something else blocks opens a larch marker, because its edge could
+not be written afterwards.
+
+An edge that is already as asked needs no write and no check. A caller that
+supplies a timestamp also gets the freshness comparison and a fresh timestamp
+on its receipt.
+
 ### Rejected analysis
 
 `/rejected-analysis` treats published findings and run-log prose as untrusted.
@@ -1349,7 +1392,8 @@ creation until private disposition completes.
 
 Public-boundary classifiers recognize these structured security signals:
 
-- an unfenced canonical `focus-area=security` token;
+- an unfenced canonical `focus-area=security` token anywhere in the block,
+  heading included;
 - a dedicated line-start `focus-area` field whose value begins with `security`,
   including values such as `security-hardening` and supported markup or
   separator variants;
@@ -1357,10 +1401,42 @@ Public-boundary classifiers recognize these structured security signals:
   optionally after `[OUT_OF_SCOPE]` or `[OOS]`.
 
 Canonical tokens that appear only inside inline code or triple-backtick fences
-are meta-discussion, not a security route. A later prose heading that merely
+are meta-discussion, not a security route. Neither is a dedicated field whose
+label and value sit inside one code span; a label and a value marked up apart
+are the field. An escaped backtick opens no code span. A later prose heading that merely
 contains `[security]` is not an opening tag. External implementer manifests use
-the same dedicated-field predicate after sanitization. A security-looking title
-alone does not route a manifest item.
+the same classifier, before and after sanitization. A title that opens with
+`[security]` routes a manifest item privately; other security-looking titles do
+not.
+
+Fences are read by one shared scan. A record file that leaves a code fence
+unclosed is undecidable, so nothing is published from it. That covers a file
+that ends inside a fence, and one whose fence hides a record heading and then a
+line that opens another fence of the same kind. The filing driver, the review
+tally, and design preparation keep the text in their sidecar;
+`oos serialize`, which has none, only refuses.
+
+The filing driver first keeps every flagged accepted record without a
+`Filed URL` in the sidecar, then files the public ones. It screens the public
+batch and every item the publisher would read before the combine step sees them,
+and whatever answer that step left, also when it failed. It screens every final
+title and body part after capping, sanitizing, and splitting. It writes every
+body file and reads all of them back once the last is written, before the first
+issue is created. A flagged unit, a combine answer that cannot be read, or a
+batch whose items are not its records holds the whole pass, because its sources
+are unknown. A flagged combine answer is kept with the batch it was made from,
+since it may omit a record. A sidecar that exists and cannot be read files nothing.
+
+To finish after private disposition, remove each disposed record from the
+accepted file, since a flagged record left there returns to the sidecar on the
+next run. Correct what held the pass, such as an open fence, clear the sidecar,
+and run `scripts/larch.sh oos file` again so the remaining records are filed.
+
+Design preparation removes private records from a mixed batch, keeps them in the
+design sidecar, and refuses an unclosed fence or a batch whose items are not its
+records. The source `oos-accepted-design.md` keeps them, so the design run log
+stages only its public records, and nothing of it while a fence is unclosed or
+the items of those records are not the records one by one.
 
 Classifier failure is private by default. It must never fall back to the public
 OOS path. Manifest materialization and private-sidecar routing are Rust-owned by
@@ -1371,6 +1447,18 @@ owned by `oos_commands.rs` and `larch_core::issue::oos_disposition` behind
 `scripts/larch.sh oos disposition-checkpoint`; the Rust filing driver in
 `crates/larch-cli/src/oos_file_commands.rs` refuses post-checkpoint completion
 while the sidecar remains.
+
+`oos file` saves a receipt in `oos-filing-journal.json` before and after each
+create, and puts a hidden key on the issue. The key is a digest of the
+repository, run, source records, and body part, so it publishes none of them. A
+rerun settles each uncertain create or close by reading GitHub, and files nothing
+while one stays unsettled or a filing record cannot be read. Only an issue whose
+body ends with the key counts as the filer's, and two such issues are refused. A
+private-key block that never ends holds the pass, because its redaction would
+drop the public text after it. Only issues whose
+every part has its label and links count as filed. While other work is
+incomplete, withdrawn, or unresolved, a filed URL does not clear the disposition
+gate. The high-risk label goes only to issues that record a high-risk source.
 
 Design Step 5b preparation and annotation are Rust-owned by
 `crates/larch-cli/src/design_oos_commands.rs` behind
@@ -1468,7 +1556,7 @@ Markers inside balanced code fences bound nothing. Each owner writes only its ow
 
 The Write hook recognizes the `audit-epic` token and permits Claude Write calls only under the active session root. The core contract rejects duplicate JSON keys, unconfined or oversized files, malformed hashes, incomplete source coverage, missing evidence, invalid identities, duplicate gap ownership, cycles, and unbound dependency endpoints. It does not classify epic title, body, labels, ledger text, or proposed leaf text with the shared security-keyword triage. Before the first mutation, the owner rechecks the audited default SHA, every source fingerprint, the top-level graph, and authorization. If the default SHA advanced while every proposal leaf and graph relation remains pending, persist or apply emits a SHA-bound re-baseline handoff and performs no public mutation. The inline owner then removes the old detached worktree and repeats the complete audit at the new SHA. It never treats model-authored path claims as proof that a changed commit was already examined, and it never rewrites stale SHA bindings in place. Once any exact leaf identity or graph batch is in flight or resolved, recovery retains the original persisted transaction to avoid orphaning or duplicating public leaves. The proposal persists pending/in-flight graph state alongside `pending`, `in_flight`, and resolved leaf identities. Deduplication and recovery inspect at most the 100 most recent open issues, adopt only one exact open title/body match, and never reuse a heuristic duplicate.
 
-Every accepted create uses the shared redacting issue owner and orphan rollback. On both forges, persist and apply run one forge-neutral engine over the epic interface; child and blocking operations use each forge's live-mutation gate and relation read-back. Declared `epic <- direct-leaf` edges are owned by the child-attach phase and skipped from the declared-dependency mutator. Persist and apply refuse every other declared edge with an endpoint that is neither a historical nor a new leaf, including any edge to or from the epic and any removal of `epic <- leaf`. Before it files anything, and again before each leaf-to-leaf mutation, the engine re-reads every existing dependent and refuses one that changed identity or closed, that a run owns (a lifecycle title prefix on GitHub, a lifecycle label or status on GitLab), that carries a clarification label, or that holds a larch marker outside the `/triage` block. The GitHub dependency precondition shares that predicate, `is_protected_dependency_target`. Audit edges carry no `expected_updated_at`, so no keyword security triage runs on them, while every other GitHub caller that sets the precondition keeps `DependencySecurityCheck::Enforce`. Final verification requires the expected direct-child set, every direct leaf as an epic blocker on GitHub, every declared added edge present in the correct direction, every declared removal absent, and no cycle among the epic's children. Keyword matches alone never terminalize the audit. If model judgment identifies an actual vulnerability or live secret, the audit stops before a public proposal or graph mutation and follows `SECURITY.md` privately. The owner also refuses to persist or apply a leaf whose exact title or body outbound redaction would change. Such a leaf carries a live secret, so its gap is security-sensitive: persist hands off `AUDIT_SECURITY_STOP=true` and publishes nothing, and the skill takes the same private stop.
+Every accepted create uses the shared redacting issue owner and orphan rollback. On both forges, persist and apply run one forge-neutral engine over the epic interface; child and blocking operations use each forge's live-mutation gate and relation read-back. Declared `epic <- direct-leaf` edges are owned by the child-attach phase and skipped from the declared-dependency mutator. Persist and apply refuse every other declared edge with an endpoint that is neither a historical nor a new leaf, including any edge to or from the epic and any removal of `epic <- leaf`. Before it files anything, and again before each leaf-to-leaf mutation, the engine re-reads every existing dependent and refuses one that changed identity or closed, that a run owns (a lifecycle title prefix on GitHub, a lifecycle label or status on GitLab), that carries a clarification label, or that holds a larch marker outside the `/triage` block. The dependency writes of both forges share that predicate, `is_protected_dependency_target`, and check it again. Audit edges use `DependencyTargetCheck::SkipKeywordTriage`, so no keyword security triage runs on them. Final verification requires the expected direct-child set, every direct leaf as an epic blocker on GitHub, every declared added edge present in the correct direction, every declared removal absent, and no cycle among the epic's children. Keyword matches alone never terminalize the audit. If model judgment identifies an actual vulnerability or live secret, the audit stops before a public proposal or graph mutation and follows `SECURITY.md` privately. The owner also refuses to persist or apply a leaf whose exact title or body outbound redaction would change. Such a leaf carries a live secret, so its gap is security-sensitive: persist hands off `AUDIT_SECURITY_STOP=true` and publishes nothing, and the skill takes the same private stop.
 
 **Audit epic on GitLab.** On a GitLab `origin`, the audit runs through the forge-neutral epic interface: `gitlab-snapshot` takes the place of `snapshot`, and `persist-proposal` and `apply` select GitLab from the `origin` remote and refuse a `--repository` that is not the `origin` project. The live GitHub `persist-proposal` and `apply` run the same engine, which shared scenarios prove on both forges' in-memory epic forges. GitHub keeps its search-based snapshot discovery, and the engine re-collects that snapshot before the first public mutation.
 

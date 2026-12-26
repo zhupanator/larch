@@ -35,22 +35,25 @@ use std::{
 
 use larch_adapters::git::GixRepository;
 use larch_core::{
-    ACCEPTED_OOS_FILENAMES, DispositionCounters, DispositionState, DuplicatePolicy,
+    ACCEPTED_OOS_FILENAMES, AcceptedSource, DispositionCounters, DispositionState, DuplicatePolicy,
     FILE_CONFLICT_DEFAULT_CLUSTER_CAP, FILE_CONFLICT_DEFAULT_GLOBAL_CAP, IssueCapError, KvDocument,
-    ManifestObservation, ParseOptions, RepositoryRead as _, Revision, apply_issue_cap,
-    count_filed_urls_strict_files, count_filed_urls_union_files, count_inline_triage_occurrences,
-    count_non_security_oos_blocks, count_rejected_oos_markers_from_ndjson, existing_oos_titles,
-    next_oos_number, normalize_oos_block_header, normalize_title, observation_is_security,
-    parse_conflict_cap, parse_issue_input, plan_file_conflict_deps, python_str,
-    read_universal_newlines, render_deps_tsv, serialize_accepted_oos, universal_newlines,
+    ManifestObservation, ParseOptions, RepositoryRead as _, Revision, accepted_stable_ids,
+    apply_issue_cap, count_filed_urls_strict_files, count_filed_urls_union_files,
+    count_inline_triage_occurrences, count_non_security_oos_blocks,
+    count_rejected_oos_markers_from_ndjson, existing_oos_identities, has_unclosed_fence,
+    next_oos_number, normalize_oos_block_header, normalize_title, parse_conflict_cap,
+    parse_issue_input, plan_file_conflict_deps, python_str, read_universal_newlines,
+    render_deps_tsv, review::read_finding_text, serialize_accepted_oos, universal_newlines,
 };
 use serde_json::Value;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::{
     argparse_compat::{
         ascii_digits, missing, parse_with_flags, python_io_error, read_stdin,
         usage_error as argparse_usage_error, write_stdout,
     },
+    oos_filing_journal::Journal,
     run_log_entry_commands::append_execution_issue,
 };
 
@@ -68,7 +71,7 @@ const SECURITY_SIDECAR_RC: u8 = 3;
 /// Public artifact manifest observations are materialized into.
 const MAIN_AGENT_FILE: &str = "oos-accepted-main-agent.md";
 /// Private artifact security-routed observations are retained in.
-const SECURITY_SIDECAR_FILE: &str = "security-oos-observations.md";
+pub const SECURITY_SIDECAR_FILE: &str = "security-oos-observations.md";
 /// The run's problem ledger, where every verb records a tool failure.
 const EXECUTION_ISSUES_FILE: &str = "execution-issues.md";
 /// Stderr breadcrumb the checkpoint leaves for its caller.
@@ -178,8 +181,8 @@ fn observation_field(item: &Value, keys: &[&str]) -> String {
 }
 
 /// Turn one raw observation into its sanitized, publishable form.
-fn read_observation(item: &Value, index: usize) -> ManifestObservation {
-    let mut title = normalize_title(&observation_field(item, &["title"]));
+fn read_observation(item: &Value, index: usize, raw_title: &str) -> ManifestObservation {
+    let mut title = normalize_title(raw_title);
     if title.is_empty() {
         title = format!("Untitled external implementer OOS {index}");
     }
@@ -210,6 +213,10 @@ fn read_observation(item: &Value, index: usize) -> ManifestObservation {
 ///
 /// Returns how many observations the manifest carried, which is what the
 /// caller's counter reports whether or not any of them were new.
+///
+/// Observations collapse only when their unredacted content is identical.
+/// Redaction can still render two distinct ones alike, so a rerun counts the
+/// copies already written and adds only the ones missing.
 pub fn materialize(manifest: &Path, tmpdir: &Path, count_only: bool) -> Result<usize, String> {
     let observations = manifest_observations(manifest, count_only)?;
     if count_only || observations.is_empty() {
@@ -226,23 +233,52 @@ pub fn materialize(manifest: &Path, tmpdir: &Path, count_only: bool) -> Result<u
         fs::write(&public, "").map_err(|error| error.to_string())?;
     }
     let existing = read_universal_newlines(&public).unwrap_or_default();
-    let mut titles = existing_oos_titles(&existing);
+    let mut written: HashMap<String, usize> = HashMap::new();
+    for identity in existing_oos_identities(&existing) {
+        *written.entry(identity).or_insert(0) += 1;
+    }
+    let mut seen: HashSet<[String; 4]> = HashSet::new();
     let mut next = next_oos_number(&existing);
     let sidecar = tmpdir.join(SECURITY_SIDECAR_FILE);
     let mut blocks: Vec<String> = Vec::new();
+    let mut private_entries: Vec<String> = Vec::new();
     for (offset, item) in observations.iter().enumerate() {
-        let observation = read_observation(item, offset + 1);
-        if observation_is_security(&observation.description, &observation.focus_area) {
-            route_to_sidecar(&sidecar, tmpdir, &observation)?;
+        let raw = [
+            &["title"][..],
+            &["description"],
+            &["phase"],
+            &["Focus area", "focus-area", "focus_area"],
+        ]
+        .map(|keys| {
+            universal_newlines(&observation_field(item, keys))
+                .trim()
+                .to_owned()
+        });
+        let observation = read_observation(item, offset + 1, &raw[0]);
+        let private = observation.is_private(&raw[0]);
+        if !seen.insert(raw) {
             continue;
         }
-        let key = observation.title.to_lowercase();
-        if titles.contains(&key) {
+        if private {
+            private_entries.push(observation.render_security_entry(false));
             continue;
         }
-        blocks.push(observation.render_public_block(next));
-        titles.push(key);
+        let block = observation.render_public_block(next);
+        let identity = existing_oos_identities(&block).pop().unwrap_or_default();
+        if let Some(copies) = written.get_mut(&identity)
+            && *copies > 0
+        {
+            *copies -= 1;
+            continue;
+        }
+        blocks.push(block);
         next = next.saturating_add(1);
+    }
+    if retain_privately(&sidecar, &private_entries)? {
+        append_run_log_warning(
+            tmpdir,
+            "- **cli.py oos materialize-manifest**: security-routed manifest OOS retained in security-oos-observations.md",
+        );
     }
     if !blocks.is_empty() {
         let separator = if existing.trim().is_empty() {
@@ -260,24 +296,38 @@ pub fn materialize(manifest: &Path, tmpdir: &Path, count_only: bool) -> Result<u
     Ok(observations.len())
 }
 
-/// Retain one security-routed observation privately, exactly once.
-fn route_to_sidecar(
-    sidecar: &Path,
-    tmpdir: &Path,
-    observation: &ManifestObservation,
-) -> Result<(), String> {
-    let existing = read_universal_newlines(sidecar).unwrap_or_default();
-    let heading = observation.security_heading();
-    if existing.lines().any(|line| line == heading) {
-        return Ok(());
+/// Append the private entries the sidecar file does not hold yet.
+pub fn retain_privately(sidecar: &Path, entries: &[String]) -> Result<bool, String> {
+    let existing = read_finding_text(sidecar).map_err(|error| error.to_string())?;
+    let Some(text) = with_private_entries(&universal_newlines(&existing), entries) else {
+        return Ok(false);
+    };
+    atomic_write(sidecar, &text)?;
+    Ok(true)
+}
+
+/// Return the sidecar text with every missing entry added, if any is missing.
+///
+/// Whole entries are compared. Entries that redaction renders alike are counted,
+/// so every distinct observation keeps its own copy and a rerun adds none.
+pub fn with_private_entries(existing: &str, entries: &[String]) -> Option<String> {
+    let mut text = existing.to_owned();
+    let mut copies: HashMap<&str, usize> = HashMap::new();
+    for entry in entries {
+        *copies.entry(entry).or_insert(0) += 1;
     }
-    let entry = observation.render_security_entry(!existing.is_empty());
-    fs::write(sidecar, existing + &entry).map_err(|error| error.to_string())?;
-    append_run_log_warning(
-        tmpdir,
-        "- **cli.py oos materialize-manifest**: security-routed manifest OOS retained in security-oos-observations.md",
-    );
-    Ok(())
+    let mut changed = false;
+    for entry in entries {
+        let wanted = copies.remove(entry.as_str()).unwrap_or(0);
+        for _missing in text.matches(entry.as_str()).count()..wanted {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(entry);
+            changed = true;
+        }
+    }
+    changed.then_some(text)
 }
 
 /// Run `oos materialize-manifest`.
@@ -328,8 +378,12 @@ pub fn materialize_manifest(arguments: &[OsString]) -> ExitCode {
 
 /// Read the per-run cap, refusing every spelling that is not a positive count.
 pub fn issue_cap_value() -> Result<usize, String> {
-    let raw = env::var("OOS_ISSUES_PER_RUN_CAP").unwrap_or_else(|_missing| "1".to_owned());
-    parse_conflict_cap(&raw)
+    issue_cap_from(env::var("OOS_ISSUES_PER_RUN_CAP").ok().as_deref())
+}
+
+/// Resolve the per-run cap from the knob's value, or from its absence.
+pub fn issue_cap_from(raw: Option<&str>) -> Result<usize, String> {
+    parse_conflict_cap(raw.unwrap_or("1"))
         .ok_or_else(|| "OOS_ISSUES_PER_RUN_CAP must be a positive integer".to_owned())
 }
 
@@ -613,6 +667,26 @@ impl GateGit for RepositoryGateGit {
     }
 }
 
+/// Read the stem and the text of every accepted-OOS artifact that exists.
+pub fn accepted_texts(paths: &[PathBuf]) -> Vec<(String, String)> {
+    paths
+        .iter()
+        .filter(|path| path.is_file())
+        .filter_map(|path| {
+            let stem = path.file_stem()?.to_string_lossy().into_owned();
+            Some((stem, read_universal_newlines(path)?))
+        })
+        .collect()
+}
+
+/// Borrow artifact texts as the sources the record parser reads.
+pub fn accepted_sources(texts: &[(String, String)]) -> Vec<AcceptedSource<'_>> {
+    texts
+        .iter()
+        .map(|(source_key, text)| AcceptedSource { source_key, text })
+        .collect()
+}
+
 /// Everything one gate evaluation reads, already resolved to paths.
 pub struct GateInputs<'a> {
     /// Accepted-OOS markdown files, in the order the audit reads them.
@@ -666,6 +740,19 @@ pub fn gate_counters(
             "jq parse failure while reading oos-issues.ndjson; refusing disposition".to_owned(),
         );
     }
+    // The filer keeps its journal in the session directory, beside its inputs.
+    let directories: BTreeSet<&Path> =
+        [inputs.accepted, inputs.filed_urls, inputs.filed_urls_strict]
+            .into_iter()
+            .flatten()
+            .filter_map(|path| path.parent())
+            .collect();
+    let accepted_texts = accepted_texts(inputs.accepted);
+    let accepted_ids = accepted_stable_ids(&accepted_sources(&accepted_texts), false);
+    let mut unfinished_filing = false;
+    for directory in directories {
+        unfinished_filing |= Journal::load(directory)?.unfinished(&accepted_ids);
+    }
     let mut loose: Vec<&Path> = inputs.filed_urls.iter().map(PathBuf::as_path).collect();
     loose.extend(ndjson_paths);
     let strict: Vec<&Path> = inputs
@@ -685,6 +772,7 @@ pub fn gate_counters(
             + count_filed_urls_strict_files(&strict),
         inline_triage: count_inline_triage_occurrences(&git.commit_messages(inputs.commit_range)?),
         rejected_markers: rejected,
+        unfinished_filing,
     })
 }
 
@@ -1065,7 +1153,14 @@ pub fn serialize(arguments: &[OsString]) -> ExitCode {
         }
     };
     let lossy = String::from_utf8_lossy(&raw);
-    let serialized = serialize_accepted_oos(&universal_newlines(&lossy));
+    let text = universal_newlines(&lossy);
+    if has_unclosed_fence(&text) {
+        eprintln!(
+            "oos serialize: --findings-file leaves a code fence unclosed, so its records cannot be told apart"
+        );
+        return ExitCode::from(VALIDATION_FAILED_RC);
+    }
+    let serialized = serialize_accepted_oos(&text);
     let output_path = Path::new(output);
     if let Some(parent) = output_path
         .parent()
@@ -1273,6 +1368,60 @@ mod tests {
         assert!(text.contains("### OOS_5: Fresh"), "{text}");
     }
 
+    /// Materialize one manifest twice and return the public and private files.
+    fn materialized_twice(body: &str) -> (String, String) {
+        let dir = tempdir().expect("tempdir");
+        let path = manifest(&dir, body);
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap_or_default();
+        let run = || {
+            super::materialize(&path, dir.path(), false).expect("materialize");
+            (
+                read("oos-accepted-main-agent.md"),
+                read("security-oos-observations.md"),
+            )
+        };
+        let first = run();
+        assert_eq!(run(), first, "a rerun changes nothing");
+        first
+    }
+
+    #[test]
+    fn same_titled_observations_with_different_content_are_all_written() {
+        let (public, private) = materialized_twice(
+            r#"{"oos_observations": [{"title": "Same", "description": "one"}, {"title": "Same", "description": "two"}, {"title": "Same", "description": "two"}]}"#,
+        );
+        assert_eq!(public.matches("### OOS_").count(), 2, "{public}");
+        assert!(public.contains("one") && public.contains("two"), "{public}");
+        assert_eq!(private, "");
+    }
+
+    #[test]
+    fn same_titled_private_observations_are_all_retained() {
+        let (public, private) = materialized_twice(
+            r#"{"oos_observations": [{"title": "Leak", "description": "flaw one", "focus-area": "security"}, {"title": "Leak", "description": "flaw two", "focus-area": "security"}]}"#,
+        );
+        assert_eq!(public.matches("### OOS_").count(), 0, "{public}");
+        assert_eq!(private.matches("### Security OOS: Leak").count(), 2);
+        assert!(private.contains("flaw one") && private.contains("flaw two"));
+    }
+
+    #[test]
+    fn a_security_titled_observation_is_retained_privately() {
+        let (public, private) = materialized_twice(
+            r#"{"oos_observations": [{"title": "[security] Token leak", "description": "d"}]}"#,
+        );
+        assert!(!public.contains("Token leak"), "{public}");
+        assert!(private.contains("Token leak"), "{private}");
+    }
+
+    #[test]
+    fn titles_that_redact_alike_stay_two_observations() {
+        let (public, _private) = materialized_twice(
+            r#"{"oos_observations": [{"title": "Fix organization", "description": "d"}, {"title": "Fix user_interface", "description": "d"}]}"#,
+        );
+        assert_eq!(public.matches("### OOS_").count(), 2, "{public}");
+    }
+
     #[test]
     fn a_malformed_manifest_is_refused_rather_than_read_as_empty() {
         let dir = tempdir().expect("tempdir");
@@ -1350,7 +1499,7 @@ mod tests {
 
     #[test]
     fn the_default_cap_knob_is_one_and_refuses_every_other_spelling() {
-        assert_eq!(super::issue_cap_value(), Ok(1));
+        assert_eq!(super::issue_cap_from(None), Ok(1));
     }
 
     #[test]
@@ -1547,6 +1696,68 @@ mod tests {
         let filed = gate_counters(&inputs, &FixedGit::new(""), "").expect("counters");
         assert_eq!(filed.filed_urls, 1);
         assert!(filed.cleared());
+    }
+
+    #[test]
+    fn unfinished_filing_outweighs_another_items_url() {
+        let dir = TempDir::new().expect("session directory");
+        let accepted = dir.path().join("oos-accepted-main-agent.md");
+        write(&accepted, "### OOS_1: One\n- **Description**: a\n");
+        let sentinel = dir.path().join("oos-issues-created.md");
+        write(&sentinel, "https://github.com/o/r/issues/1\n");
+        let inputs = GateInputs {
+            accepted: &[accepted],
+            filed_urls: &[sentinel],
+            filed_urls_strict: &[],
+            ndjson: None,
+            commit_range: "HEAD",
+        };
+        let git = FixedGit::new("");
+        let cleared = || gate_counters(&inputs, &git, "").map(|counters| counters.cleared());
+        assert_eq!(cleared(), Ok(true));
+        let journal = dir.path().join("oos-filing-journal.json");
+        write(&journal, r#"{"pending":["OOS_2"],"receipts":[]}"#);
+        assert_eq!(cleared(), Ok(false));
+        write(&journal, "not json");
+        assert!(cleared().is_err());
+    }
+
+    #[test]
+    fn a_strict_only_gate_reads_the_journal() {
+        let dir = TempDir::new().expect("session directory");
+        let accepted = [dir.path().join("oos-accepted-main-agent.md")];
+        write(
+            &accepted[0],
+            "### OOS_1: One\n- **Description**: a\n- **Filed URL**: https://github.com/o/r/issues/1\n",
+        );
+        let elsewhere = TempDir::new().expect("other directory");
+        let strict = [elsewhere.path().join("filed.md")];
+        write(
+            &strict[0],
+            "- **Filed URL**: https://github.com/o/r/issues/1\n",
+        );
+        let inputs = GateInputs {
+            accepted: &accepted,
+            filed_urls: &[],
+            filed_urls_strict: &strict,
+            ndjson: None,
+            commit_range: "HEAD",
+        };
+        let git = FixedGit::new("");
+        let cleared = || gate_counters(&inputs, &git, "").map(|counters| counters.cleared());
+        assert_eq!(cleared(), Ok(true));
+        // Beside the accepted file, then beside the strict one.
+        for directory in [&dir, &elsewhere] {
+            let journal = directory.path().join("oos-filing-journal.json");
+            write(&journal, r#"{"pending":["OOS_2"],"receipts":[]}"#);
+            assert_eq!(cleared(), Ok(false));
+            // A held record that left the accepted file was disposed of.
+            write(
+                &journal,
+                r#"{"pending":["OOS_2"],"held":["OOS_2"],"receipts":[]}"#,
+            );
+            assert_eq!(cleared(), Ok(true));
+        }
     }
 
     #[test]

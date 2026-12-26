@@ -22,6 +22,7 @@ mod ground_truth;
 mod input;
 mod lease;
 mod oos_batch;
+mod oos_compose;
 mod oos_conflict;
 mod oos_disposition;
 mod oos_filing;
@@ -44,7 +45,7 @@ pub use body::{
     NamedBlockDefect, NamedBlockError, NamedBlockSpan, NamedBlockWrite, NamedBlockWriteMode,
     PLAN_MARKER, classify_named_block, compose_named_block, is_valid_named_block_marker,
     issue_plan_marker_defect, named_block_marker_allowed, neutralize_named_block_markers,
-    parse_named_block, plan_named_block_write, strip_named_block,
+    opens_larch_marker, parse_named_block, plan_named_block_write, strip_named_block,
 };
 pub use candidates::{
     CANDIDATE_CAP, CandidateAllocation, CandidateRowDefect, CandidateRowDrop, allocate_candidates,
@@ -53,24 +54,25 @@ pub use epic::lift_removal as epic_lift_removal;
 pub use epic::parts as epic_parts;
 pub use epic::{
     ADOPTED_EPIC_SOURCE, ADOPTED_UMBRELLA_SOURCE, AMBIGUOUS_IN_FLIGHT_RECOVERY, BAD_STATE,
-    CLOSED_INPUT, COMPLETION_SENTINEL_VERSION, CandidateIssue, CompletionSentinel, DependencyEdge,
-    EpicRefusal, EpicSnapshot, EpicSourceKind, ExpectedLeaf, IDENTITY_MISMATCH, INCOMPATIBLE_EPIC,
-    INCOMPATIBLE_INPUT, INCOMPATIBLE_MANAGED_PARTITION, INCOMPLETE_GRAPH_STATE,
-    INVALID_COMPLETION_SENTINEL, INVALID_EPIC_REF, INVALID_FINAL_EPIC, INVALID_LEAF_NUMBER,
-    INVALID_PREPARED_DEPENDENCIES, INVALID_PREPARED_PARTITION, INVALID_PROPOSAL_RECORD,
-    INVALID_RESOLVED_LEAF, LEAF_ALREADY_RESOLVED, LEAF_CAP_EXCEEDED, LeafState,
-    MANAGED_PARTITION_PREFIXES, MAX_EPIC_LEAVES, MAX_PREPARED_DEPS_BYTES, MAX_PREPARED_INPUT_BYTES,
-    MIN_PREPARED_LEAVES, MISSING_LEAF_OPENING, MISSING_LEAF_PREFIX, PREPARED_DEPENDENCY_CYCLE,
-    PREPARED_PARTITION_TOO_LARGE, ProposalRecord, RemoteLeaf, ResolvedLeaf,
-    STALE_COMPLETION_SENTINEL, STALE_PREPARED_PARTITION, UMBRELLA_PROPOSAL_TOKEN,
+    BLOCKED_LEAF_HOLDS_MARKER, CLOSED_INPUT, COMPLETION_SENTINEL_VERSION, CandidateIssue,
+    CompletionSentinel, DependencyEdge, EpicRefusal, EpicSnapshot, EpicSourceKind, ExpectedLeaf,
+    IDENTITY_MISMATCH, INCOMPATIBLE_EPIC, INCOMPATIBLE_INPUT, INCOMPATIBLE_MANAGED_PARTITION,
+    INCOMPLETE_GRAPH_STATE, INVALID_COMPLETION_SENTINEL, INVALID_EPIC_REF, INVALID_FINAL_EPIC,
+    INVALID_LEAF_NUMBER, INVALID_PREPARED_DEPENDENCIES, INVALID_PREPARED_PARTITION,
+    INVALID_PROPOSAL_RECORD, INVALID_RESOLVED_LEAF, LEAF_ALREADY_RESOLVED, LEAF_CAP_EXCEEDED,
+    LeafState, MANAGED_PARTITION_PREFIXES, MAX_EPIC_LEAVES, MAX_PREPARED_DEPS_BYTES,
+    MAX_PREPARED_INPUT_BYTES, MIN_PREPARED_LEAVES, MISSING_LEAF_OPENING, MISSING_LEAF_PREFIX,
+    PREPARED_DEPENDENCY_CYCLE, PREPARED_PARTITION_TOO_LARGE, ProposalRecord, RemoteLeaf,
+    ResolvedLeaf, STALE_COMPLETION_SENTINEL, STALE_PREPARED_PARTITION, UMBRELLA_PROPOSAL_TOKEN,
     UNKNOWN_LEAF_IDENTITY, check_leaf_cap, classify_epic_source, completion_sentinel_for_record,
     epic_leaf_opening_text, expected_completion_sentinel, first_line_opens_leaf,
     first_line_opens_new_leaf, has_proposal_token, is_canonical_gitlab_epic_ref,
     is_controlling_epic_title, is_epic_leaf_title, is_epic_title, is_managed_partition_title,
     leaf_identity, leaf_opening_texts, mark_leaf_in_flight, parse_drafted_proposal,
     parse_gitlab_proposal, parse_proposal, prepare_gitlab_proposal, prepare_proposal_from_batch,
-    reconcile_in_flight, record_leaf_resolved, render_proposal, render_snapshot,
-    strip_epic_title_prefix, umbrella_leaf_opening_text, validate_final_epic, verify_graph_state,
+    reconcile_in_flight, record_leaf_resolved, refuse_marked_blocked_leaf, render_proposal,
+    render_snapshot, strip_epic_title_prefix, umbrella_leaf_opening_text, validate_final_epic,
+    verify_graph_state,
 };
 pub use epic_description::{
     DescriptionBlock, DescriptionWriter, EPIC_PROPOSAL_BLOCK_MARKER, FOREIGN_BLOCK_CHANGED,
@@ -96,10 +98,11 @@ pub use lease::{
     render_implementation_lease, upsert_implementation_lease,
 };
 pub use oos_batch::{
-    IssueCapError, ManifestObservation, apply_issue_cap, description_lines, existing_oos_titles,
-    next_oos_number, normalize_title, observation_is_security, sanitize_public_text,
-    validate_issue_cap_input,
+    IssueCapError, ManifestObservation, apply_issue_cap, cap_groups, description_lines,
+    existing_oos_identities, has_private_item, next_oos_number, normalize_title,
+    observation_is_security, sanitize_public_text, validate_issue_cap_input,
 };
+pub use oos_compose::{Composition, FilingSlot, render_tagged_blocks};
 pub use oos_conflict::{
     ConflictPlan, FILE_CONFLICT_DEFAULT_CLUSTER_CAP, FILE_CONFLICT_DEFAULT_GLOBAL_CAP,
     FileConflictEdge, FileConflictError, FileConflictRecord, item_file_records, parse_conflict_cap,
@@ -114,12 +117,12 @@ pub use oos_disposition::{
 };
 pub use oos_filing::combined_oos_blocks;
 pub use oos_filing::{
-    AcceptedBlock, AcceptedSource, FiledIssue, LEGACY_PRIMARY_OOS_SOURCE, bare_oos_item_suffix,
-    combined_block_count, dedupe_filed, is_capped_rollup_body, issue_covers_stable_id,
-    ndjson_filed_evidence, normalized_title, priority_by_combined_item, priority_urls,
-    render_blocks, render_oos_ndjson, render_recovery_evidence, render_sentinel, sentinel_urls,
-    split_persisted_matches, split_to_github_limit, stable_identifier, stable_ids_by_combined_item,
-    summarize_to_github_limit, working_batch, wrap_oos_body,
+    AcceptedBlock, AcceptedSource, FiledIssue, LEGACY_PRIMARY_OOS_SOURCE, accepted_stable_ids,
+    bare_oos_item_suffix, combined_block_count, dedupe_filed, heading_stable_ids,
+    issue_covers_stable_id, ndjson_filed_evidence, normalized_title, priority_urls,
+    redact_oos_batch, render_blocks, render_oos_ndjson, render_recovery_evidence, render_sentinel,
+    sentinel_urls, split_persisted_matches, split_to_github_limit, stable_identifier,
+    unrecorded_issues, working_batch, wrap_oos_body,
 };
 pub use oos_priority::{
     HIGH_RISK_FOCUS_VALUES, OOS_CORRECTNESS_LABEL, OOS_CORRECTNESS_LABEL_COLOR,
@@ -128,8 +131,10 @@ pub use oos_priority::{
 };
 pub use oos_record::{
     BlockBoundary, CanonicalHeading, OosBlock, OosItemKind, SerializedOos,
-    count_non_security_blocks, is_canonical_heading, is_oos_eligible_block, is_security_block_text,
-    normalize_oos_block_header, parse_canonical_heading, parse_oos_blocks, serialize_accepted_oos,
+    count_non_security_blocks, has_filed_url_field, has_unclosed_fence, is_accepted_fileable_block,
+    is_canonical_heading, is_oos_eligible_block, is_security_block_text,
+    normalize_oos_block_header, oos_block_identity, parse_canonical_heading, parse_oos_blocks,
+    private_records, serialize_accepted_oos,
 };
 pub use report_core::{
     BODY_CAP, CategoryCount, CategoryIndex, CategoryLabel, CategoryMode, CoverageStats,

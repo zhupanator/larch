@@ -6,25 +6,13 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::{
-    BlockBoundary, OosItemKind, is_high_risk_oos_block, is_security_block_text,
-    issue::combined_oos_blocks, next_oos_number, parse_oos_blocks, universal_newlines,
+    BlockBoundary, OosItemKind, has_filed_url_field, has_private_item, has_unclosed_fence,
+    is_accepted_fileable_block, is_high_risk_oos_block, is_security_block_text,
+    issue::{cap_groups, combined_oos_blocks},
+    next_oos_number, normalize_oos_block_header, oos_block_identity, parse_oos_blocks,
+    private_records, universal_newlines, validate_issue_cap_input,
 };
 
-static FILED_URL_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^\s*-\s*\*\*Filed[ \t]*URL\*\*[ \t]*:").expect("filed URL line")
-});
-static FILED_URL_VALUE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^[ \t]*-[ \t]+\*\*Filed[ \t]*URL\*\*:[^\n]*(?:\n|$)").expect("filed URL value")
-});
-static VOTE_ACCEPTED_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?mi)^Vote tally:.*\bResult=accepted\b").expect("accepted vote"));
-static VOTE_FILEABLE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?mi)^Vote tally:.*\bFileable=true\b").expect("fileable vote"));
-static ITEM_HEADING_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^###\s+(?:OOS|FINDING)_\d+:").expect("item heading"));
-static VOTE_TALLY_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^Vote tally:.*(?:\n|$)").expect("vote tally"));
-static WHITESPACE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("whitespace"));
 static ISSUE_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^https://github\.com/[^/\s]+/[^/\s]+/issues/\d+$").expect("issue URL")
 });
@@ -58,7 +46,7 @@ pub struct DesignOosAnnotation {
 pub fn design_oos_unfiled(text: &str) -> String {
     let blocks = parse_oos_blocks(text, BlockBoundary::OosHeading)
         .into_iter()
-        .filter(|block| block.kind == OosItemKind::Oos && !FILED_URL_LINE_RE.is_match(&block.block))
+        .filter(|block| block.kind == OosItemKind::Oos && !has_filed_url_field(&block.block))
         .map(|block| block.block.trim_end_matches('\n').to_owned())
         .collect::<Vec<_>>();
     if blocks.is_empty() {
@@ -77,10 +65,45 @@ fn aggregate_blocks(text: &str) -> Vec<String> {
 }
 
 fn block_identity(block: &str) -> String {
-    let body = FILED_URL_VALUE_RE.replace_all(block, "");
-    let body = VOTE_TALLY_RE.replace_all(&body, "");
-    let body = ITEM_HEADING_RE.replacen(body.trim(), 1, "### ITEM:");
-    WHITESPACE_RE.replace_all(body.trim(), " ").to_lowercase()
+    oos_block_identity(block).to_lowercase()
+}
+
+/// Split unfiled records into the publishable batch and the private records.
+///
+/// A record is private when any record heading inside it opens a flagged block,
+/// or when the publisher would read a private item out of it.
+#[must_use]
+pub fn design_oos_split_private(unfiled: &str) -> (String, Vec<String>) {
+    let (private, public): (Vec<String>, Vec<String>) =
+        parse_oos_blocks(unfiled, BlockBoundary::OosHeading)
+            .into_iter()
+            .filter(|block| block.kind == OosItemKind::Oos)
+            .map(|block| block.block.trim_end_matches('\n').to_owned())
+            .partition(|block| !private_records(block).is_empty() || has_private_item(block));
+    let text = if public.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", public.join("\n\n"))
+    };
+    (text, private)
+}
+
+/// Return the records of an accepted file that a published run log may carry.
+///
+/// A file that leaves a code fence unclosed is undecidable, so nothing of it is
+/// publishable. Neither is anything of a batch whose items are not its records,
+/// which preparation refuses too.
+#[must_use]
+pub fn design_oos_publishable(accepted: &str) -> String {
+    let text = universal_newlines(accepted);
+    if has_unclosed_fence(&text) {
+        return String::new();
+    }
+    let (public, _private) = design_oos_split_private(&text);
+    if validate_issue_cap_input(&public).is_err() {
+        return String::new();
+    }
+    public
 }
 
 /// Return the identity prefix used to validate a cross-session cache.
@@ -104,18 +127,14 @@ pub fn design_oos_promote_pool(accepted: &str, pool: &str) -> String {
     let mut number = next_oos_number(accepted);
     let mut has_promoted = false;
     for block in aggregate_blocks(pool) {
-        if is_security_block_text(&block)
-            || !VOTE_ACCEPTED_RE.is_match(&block)
-            || !VOTE_FILEABLE_RE.is_match(&block)
-        {
+        if is_security_block_text(&block) || !is_accepted_fileable_block(&block) {
             continue;
         }
         let identity = block_identity(&block);
         if identity.is_empty() || !seen.insert(identity) {
             continue;
         }
-        let replacement = format!("### OOS_{number}:");
-        let renumbered = ITEM_HEADING_RE.replacen(&block, 1, replacement.as_str());
+        let renumbered = normalize_oos_block_header(number, &block);
         if !output.is_empty() && !output.ends_with('\n') {
             output.push('\n');
         }
@@ -141,7 +160,7 @@ fn block_range(text: &str, number: &str) -> Option<(usize, usize)> {
 fn add_filed_url(text: &str, number: &str, url: &str) -> Option<(String, bool)> {
     let (start, end) = block_range(text, number)?;
     let block = &text[start..end];
-    if FILED_URL_LINE_RE.is_match(block) {
+    if has_filed_url_field(block) {
         return Some((text.to_owned(), false));
     }
     let replacement = format!("{}\n- **Filed URL**: {url}\n", block.trim_end_matches('\n'));
@@ -180,14 +199,14 @@ pub fn design_oos_recover_accepted(accepted: &str, sentinel: &str) -> Option<Str
     }
     let unfiled = parse_oos_blocks(accepted, BlockBoundary::ItemHeading)
         .iter()
-        .filter(|block| block.kind == OosItemKind::Oos && !FILED_URL_LINE_RE.is_match(&block.block))
+        .filter(|block| block.kind == OosItemKind::Oos && !has_filed_url_field(&block.block))
         .count();
     if plain.len() > 1 || unfiled > 1 {
         return None;
     }
     let number = parse_oos_blocks(accepted, BlockBoundary::ItemHeading)
         .into_iter()
-        .find(|block| block.kind == OosItemKind::Oos && !FILED_URL_LINE_RE.is_match(&block.block))
+        .find(|block| block.kind == OosItemKind::Oos && !has_filed_url_field(&block.block))
         .and_then(|block| block.item_id.strip_prefix("OOS_").map(str::to_owned));
     match (plain.first(), number) {
         (Some(url), Some(number)) => add_filed_url(&output, &number, url).map(|value| value.0),
@@ -237,7 +256,24 @@ pub fn parse_design_oos_issue_output(text: &str) -> DesignOosIssueOutput {
     output
 }
 
+/// Return the source numbers each composed slot stands for, in slot order.
+///
+/// A batch with no composed slots left to read maps every number to its own.
+fn slot_groups<'a>(order: &'a [String], combined: &str) -> Vec<&'a [String]> {
+    let slots = match combined_oos_blocks(combined).len() {
+        0 => order.len(),
+        slots => slots,
+    };
+    cap_groups(order.len(), slots)
+        .into_iter()
+        .map(|group| &order[group])
+        .collect()
+}
+
 /// Add successful filed URLs to accepted blocks and render durable map rows.
+///
+/// Every member of a rolled-up slot is annotated with its issue, and none of
+/// them when the slot failed.
 #[must_use]
 pub fn design_oos_annotate(
     order: &[String],
@@ -245,42 +281,29 @@ pub fn design_oos_annotate(
     combined: &str,
     issue_output: &DesignOosIssueOutput,
 ) -> DesignOosAnnotation {
-    let successes = issue_output
-        .urls
-        .iter()
-        .chain(&issue_output.duplicates)
-        .filter(|(_index, url)| !url.is_empty())
-        .collect::<Vec<_>>();
-    let rollup =
-        (order.len() > 1 && combined_oos_blocks(combined).len() == 1 && successes.len() == 1)
-            .then(|| successes[0])
-            .filter(|(index, _url)| **index == 1)
-            .map_or("", |(_index, url)| url.as_str());
     let mut output = accepted.to_owned();
     let mut map_lines = Vec::new();
-    for (offset, number) in order.iter().enumerate() {
-        let index = offset + 1;
+    for (group, index) in slot_groups(order, combined).into_iter().zip(1..) {
+        // A failed slot may still name the issue that was closed again.
         if issue_output.failed.contains(&index) {
             continue;
         }
-        let url = if rollup.is_empty() {
-            issue_output
-                .urls
-                .get(&index)
-                .or_else(|| issue_output.duplicates.get(&index))
-                .map_or("", String::as_str)
-        } else {
-            rollup
-        };
-        if url.is_empty() {
-            continue;
-        }
-        let Some((updated, inserted)) = add_filed_url(&output, number, url) else {
+        let Some(url) = issue_output
+            .urls
+            .get(&index)
+            .or_else(|| issue_output.duplicates.get(&index))
+            .filter(|url| !url.is_empty())
+        else {
             continue;
         };
-        output = updated;
-        if inserted || !rollup.is_empty() {
-            map_lines.push(format!("OOS_FILE_MAP\t{number}\t{url}"));
+        for number in group {
+            let Some((updated, inserted)) = add_filed_url(&output, number, url) else {
+                continue;
+            };
+            output = updated;
+            if inserted || group.len() > 1 {
+                map_lines.push(format!("OOS_FILE_MAP\t{number}\t{url}"));
+            }
         }
     }
     DesignOosAnnotation {
@@ -291,7 +314,7 @@ pub fn design_oos_annotate(
 
 fn push_mapping(rows: &mut Vec<(String, bool)>, url: &str, priority: bool) {
     if let Some((_url, value)) = rows.iter_mut().find(|(existing, _)| existing == url) {
-        *value = priority;
+        *value |= priority;
     } else {
         rows.push((url.to_owned(), priority));
     }
@@ -391,10 +414,13 @@ pub fn design_oos_priority_map(
     let maps = sentinel_maps(sentinel);
     let mut rows = Vec::new();
     if let Some(order) = order {
-        for (index, number) in order.iter().enumerate() {
-            if let Some((_number, url)) = maps.iter().rev().find(|(mapped, _url)| mapped == number)
-            {
-                push_mapping(&mut rows, url, verdict(index + 1));
+        for (group, slot) in slot_groups(order, combined).into_iter().zip(1..) {
+            for number in group {
+                if let Some((_number, url)) =
+                    maps.iter().rev().find(|(mapped, _url)| mapped == number)
+                {
+                    push_mapping(&mut rows, url, verdict(slot));
+                }
             }
         }
     } else {
@@ -756,5 +782,89 @@ mod tests {
                 ("https://github.com/o/r/issues/2".into(), true),
             ]
         );
+    }
+
+    #[test]
+    fn a_quoted_receipt_leaves_the_design_record_unfiled() {
+        let quoted = "### OOS_1: a\n- **Description**: d\n```\n- **Filed URL**: https://github.com/o/r/issues/1\n```\n";
+        assert_eq!(super::design_oos_unfiled(quoted), quoted);
+        let filed = "### OOS_1: a\n- **Filed URL**: https://github.com/o/r/issues/1\n";
+        assert_eq!(super::design_oos_unfiled(filed), "");
+    }
+
+    #[test]
+    fn a_quoted_tally_never_promotes_a_rejected_pool_record() {
+        let pool = "### OOS_1: a\nVote tally: Result=accepted Fileable=true\n\
+                    Vote tally: Result=rejected Fileable=false\n";
+        assert_eq!(super::design_oos_promote_pool("", pool), "");
+        let accepted = "### OOS_1: a\nVote tally: Result=accepted Fileable=true\n";
+        assert_eq!(super::design_oos_promote_pool("", accepted), accepted);
+    }
+
+    /// Cap `count` ordinary items at `cap` the way preparation does.
+    fn capped(count: usize, cap: usize) -> (Vec<String>, String, String) {
+        let accepted = (1..=count)
+            .map(|n| format!("### OOS_{n}: item {n}\n- **Description**: d{n}\n"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let combined = crate::apply_issue_cap(&accepted, cap)
+            .expect("cap")
+            .unwrap_or_else(|| accepted.clone());
+        let order = (1..=count).map(|n| n.to_string()).collect();
+        (order, accepted, combined)
+    }
+
+    #[test]
+    fn a_failed_rollup_annotates_none_of_its_members() {
+        let (order, accepted, combined) = capped(2, 1);
+        let output = parse_design_oos_issue_output(concat!(
+            "ISSUE_1_URL=https://github.com/o/r/issues/7\n",
+            "ISSUE_1_FAILED=true\nISSUES_FAILED=1\n",
+        ));
+        let annotated = design_oos_annotate(&order, &accepted, &combined, &output);
+        assert_eq!(annotated.accepted, accepted);
+        assert_eq!(annotated.map_lines, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_partial_rollup_annotates_every_member() {
+        let (order, accepted, combined) = capped(5, 3);
+        let url = |n: usize| format!("https://github.com/o/r/issues/{n}");
+        let stdout = (1..=3)
+            .map(|n| format!("ISSUE_{n}_URL={}\n", url(n)))
+            .collect::<Vec<_>>()
+            .concat();
+        let output = parse_design_oos_issue_output(&stdout);
+        let annotated = design_oos_annotate(&order, &accepted, &combined, &output);
+        assert_eq!(
+            annotated.map_lines,
+            [(1, 1), (2, 2), (3, 3), (4, 3), (5, 3)]
+                .map(|(item, issue)| format!("OOS_FILE_MAP\t{item}\t{}", url(issue)))
+        );
+        assert_eq!(super::design_oos_unfiled(&annotated.accepted), "");
+
+        let failed = parse_design_oos_issue_output(&format!("{stdout}ISSUE_3_FAILED=true\n"));
+        let annotated = design_oos_annotate(&order, &accepted, &combined, &failed);
+        assert_eq!(annotated.map_lines.len(), 2);
+        let left = super::design_oos_unfiled(&annotated.accepted);
+        assert!(left.starts_with("### OOS_3:") && left.contains("### OOS_5:"));
+    }
+
+    #[test]
+    fn a_later_ordinary_duplicate_keeps_the_high_risk_verdict() {
+        let combined = concat!(
+            "### OOS_1: A\n- **Description**: d\n- **focus-area**: correctness\n\n",
+            "### OOS_2: B\n- **Description**: e\n",
+        );
+        let order = ["1".to_owned(), "2".to_owned()];
+        let url = "https://github.com/o/r/issues/10";
+        let sentinel = format!("OOS_FILE_MAP\t1\t{url}\nOOS_FILE_MAP\t2\t{url}\n");
+        let stdout = format!("ISSUE_1_URL={url}\nISSUE_2_DUPLICATE_OF_URL={url}\n");
+        for stdout in [Some(stdout.as_str()), None] {
+            assert_eq!(
+                design_oos_priority_map(&sentinel, combined, Some(&order), stdout),
+                [(url.to_owned(), true)]
+            );
+        }
     }
 }

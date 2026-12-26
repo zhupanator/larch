@@ -1343,7 +1343,7 @@ fn release_window_base(
 }
 
 /// Read the pull request number that a squash merge appends to its subject.
-pub fn pr_suffix(subject: &str) -> Option<u64> {
+fn pr_suffix(subject: &str) -> Option<u64> {
     let suffix = subject.strip_suffix(')')?.rsplit_once(" (#")?.1;
     suffix.parse().ok()
 }

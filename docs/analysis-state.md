@@ -40,11 +40,12 @@ into the cache or a run archive.
 `rejected-analysis prepare` without `--log-root` synchronizes once and saves
 the state root it chose in the work directory's `state-root.txt`.
 `rejected-analysis record` writes only below that root. It fails without
-writing when the file is missing, unreadable, or names no absolute path.
+writing when the file is missing, unreadable, a symlink, or names no absolute
+path.
 
 `/validate-merged` owns `validate-merged/`. Its watermark moves past a
 first-parent commit only after the sweep selected it, kept it pending, excluded
-it as a release or run-log commit, or found that it landed no pull request.
+it as a release or run-log commit, or GitHub listed no pull request for it.
 
 An explicit `--log-root DIR` is an offline
 fixture boundary: readers use it directly without reading repository storage

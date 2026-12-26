@@ -21,7 +21,6 @@ use crate::admission_commands::fetch_origin_main;
 use crate::analyze_bugs_commands::{
     exact_keys, full_sha, private_dir, private_write, repository_path_text,
 };
-use crate::release_prepare::pr_suffix;
 
 pub const SWEEP_SCHEMA_VERSION: u64 = 1;
 const SWEEP_INITIAL_WINDOW_SECONDS: u64 = 48 * 60 * 60;
@@ -817,10 +816,10 @@ fn load_sweep_state(path: &Path) -> Result<Option<SweepState>, String> {
 
 /// List the first-parent commits that landed a change, oldest first.
 ///
-/// A merge commit always counts. A commit with one parent counts when it landed
-/// a pull request: its subject ends as a squash merge's does, or `landed` names
-/// it. A failed lookup fails the walk, because the watermark would otherwise
-/// pass a change that no sweep has read.
+/// A merge commit always counts. A commit with one parent counts when `landed`
+/// names it; a `(#N)` in its subject proves nothing, because a direct push can
+/// carry one too. A failed lookup fails the walk, because the watermark would
+/// otherwise pass a change that no sweep has read.
 fn enumerate_landed_changes(
     repository: &GixRepository,
     tip: &ObjectId,
@@ -829,7 +828,7 @@ fn enumerate_landed_changes(
     landed: &mut LandedPullRequests<'_>,
 ) -> Result<Vec<(String, String, i64)>, String> {
     let mut rows = Vec::new();
-    let mut unproven = Vec::new();
+    let mut single_parent = Vec::new();
     let mut current = tip.clone();
     let watermark = state
         .map(|state| object_id(&state.last_sweep_sha))
@@ -856,8 +855,8 @@ fn enumerate_landed_changes(
         let subject = String::from_utf8_lossy(&commit.subject).into_owned();
         if !commit.parents.is_empty() && !excluded_subject(&subject) {
             let sha = commit.id.to_hex();
-            if commit.parents.len() == 1 && pr_suffix(&subject).is_none() {
-                unproven.push(sha.clone());
+            if commit.parents.len() == 1 {
+                single_parent.push(sha.clone());
             }
             rows.push((sha, subject, commit_time));
         }
@@ -866,9 +865,9 @@ fn enumerate_landed_changes(
         };
         current = parent.clone();
     }
-    if !unproven.is_empty() {
-        let proven = landed(&unproven)?;
-        rows.retain(|(sha, _, _)| proven.contains(sha) || !unproven.contains(sha));
+    if !single_parent.is_empty() {
+        let proven = landed(&single_parent)?;
+        rows.retain(|(sha, _, _)| proven.contains(sha) || !single_parent.contains(sha));
     }
     rows.reverse();
     Ok(rows)
@@ -1490,7 +1489,7 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn the_walk_asks_only_about_commits_that_show_no_pull_request() {
+    fn the_walk_keeps_only_the_single_parent_commits_that_the_lookup_confirms() {
         let fixture = GitRepository::builder(GitFixture::Unborn)
             .build()
             .expect("repository");
@@ -1504,7 +1503,7 @@ mod tests {
         commit(&message("Root"));
         let squashed = commit(&message("Fix the reader (#12)"));
         let rebased = commit(&message("Part of a rebased pull request"));
-        let direct = commit(&message("Pushed directly"));
+        let direct = commit(&message("Pushed directly (#12)"));
         let tip = commit(&message("Release v1.0.0"));
         let repository = GixRepository::open(fixture.root()).expect("open");
         let tip = super::object_id(&tip).expect("tip");
@@ -1512,12 +1511,12 @@ mod tests {
         let mut asked = Vec::new();
         let rows = super::enumerate_landed_changes(&repository, &tip, None, 0, &mut |commits| {
             asked.extend_from_slice(commits);
-            Ok(BTreeSet::from([rebased.clone()]))
+            Ok(BTreeSet::from([squashed.clone(), rebased.clone()]))
         })
         .expect("walk");
         let shas: Vec<_> = rows.into_iter().map(|(sha, _, _)| sha).collect();
-        assert_eq!(shas, [squashed, rebased.clone()]);
-        assert_eq!(asked, [direct, rebased]);
+        assert_eq!(shas, [squashed.clone(), rebased.clone()]);
+        assert_eq!(asked, [direct, rebased, squashed]);
 
         let failed = super::enumerate_landed_changes(&repository, &tip, None, 0, &mut |_| {
             Err("pull request lookup failed".to_owned())

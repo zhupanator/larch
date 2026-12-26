@@ -2415,7 +2415,7 @@ mod tests {
     #[test]
     fn a_failed_startup_can_clean_up_its_worker_only_once() {
         let clean_up: fn(Child) = kill_and_reap;
-        let worker = Command::new("/bin/sleep")
+        let worker = Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the worker that the cleanup under test takes
             .arg("60")
             .process_group(0)
             .spawn()

@@ -7,7 +7,7 @@
 
 use crate::{
     ConfinedPath, PathIntent, PathSafetyError, SecureTempDir, TemporaryRoot,
-    accounts::{account_decision, vendor_source_home},
+    accounts::{SettingsFile, account_decision, open_settings, vendor_source_home},
     atomic_write_utf8, remove_optional_file,
 };
 use larch_core::{
@@ -18,7 +18,7 @@ use std::{
     error::Error,
     ffi::OsString,
     fmt, fs,
-    io::ErrorKind,
+    io::{ErrorKind, Read as _},
     path::{Path, PathBuf},
 };
 
@@ -260,25 +260,17 @@ fn read_trusted_instructions(path: &Path) -> Result<String, CodexHomeError> {
 /// homes, as Codex itself does. What a link leads to must be the user's own
 /// file; another one is left out without accounts, and stops a managed launch.
 fn read_config(path: &Path, managed: bool) -> Result<Option<Vec<u8>>, CodexHomeError> {
-    use std::os::unix::fs::MetadataExt as _;
-    let linked = fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink());
-    match fs::metadata(path) {
-        Ok(metadata)
-            if metadata.is_file()
-                && (!linked
-                    || (metadata.uid() == nix::unistd::Uid::effective().as_raw()
-                        && metadata.mode() & 0o022 == 0)) =>
-        {
-            fs::read(path).map(Some).map_err(CodexHomeError::setup)
+    match open_settings(path, false).map_err(CodexHomeError::setup)? {
+        SettingsFile::Open(mut file) => {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)
+                .map_err(CodexHomeError::setup)?;
+            Ok(Some(bytes))
         }
-        Ok(_) if linked && managed => Err(CodexHomeError::setup(
+        SettingsFile::Unsafe { linked: true } if managed => Err(CodexHomeError::setup(
             "this account's config.toml links to a file that is not yours alone to write",
         )),
-        Ok(_) => Ok(None),
-        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-            Ok(None)
-        }
-        Err(error) => Err(CodexHomeError::setup(error)),
+        SettingsFile::Unsafe { .. } | SettingsFile::Missing => Ok(None),
     }
 }
 

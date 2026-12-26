@@ -20,8 +20,9 @@ use larch_core::{
     ProcessEventKind, ProcessFuture, ProcessObserver, ProcessOutput, ProcessRequest, ProcessStatus,
     RunId, VendorProgram, account_vendor,
     accounts::{AccountCapability, Operator},
-    env as larch_env,
+    env as larch_env, hex_lower,
 };
+use sha2::{Digest as _, Sha256};
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -347,19 +348,24 @@ impl TokioProcessRunner {
             executable,
         };
         let observed = self.version_apart(check, cancellation).await?;
-        let proved = format!("{identity}\n{observed}");
+        let proved = format!("{identity}\n{}", observed.answer);
         if record.proves(&proved) {
             return Ok(());
         }
-        let refuse = |why: &str| format!("version {observed} {why}");
+        let refuse = |why: &str| format!("version {} {why}", observed.shown);
         let adapter = account_vendor(program);
         let mut readings = Vec::new();
         for with_sample in [true, false] {
-            let printed = self
+            // A status command may exit otherwise for the empty home, so the
+            // whole answer alone decides.
+            let output = self
                 .ask_apart(check, &capability.arguments, with_sample, cancellation)
                 .await
                 .map_err(|why| refuse(&why))?;
-            readings.push(adapter.read_inspection(&printed));
+            if output.stdout_truncated() {
+                return Err(refuse("did not end its answer"));
+            }
+            readings.push(adapter.read_inspection(&String::from_utf8_lossy(output.stdout())));
         }
         if !AccountCapability::proved_by(&readings[0], &readings[1]) {
             return Err(refuse("did not use the file store it was given"));
@@ -378,12 +384,12 @@ impl TokioProcessRunner {
         &self,
         check: StoreCheck<'_>,
         cancellation: &dyn ProcessCancellation,
-    ) -> Result<String, String> {
+    ) -> Result<ShownVersion, String> {
         let arguments = &check.capability.version_arguments;
-        let printed = self
+        let output = self
             .ask_apart(check, arguments, false, cancellation)
             .await?;
-        shown_version(&printed).ok_or_else(|| "it does not say its version".to_owned())
+        ShownVersion::read(&output).ok_or_else(|| "it does not say its version".to_owned())
     }
 
     /// What a checked executable prints for `arguments` in a new empty home,
@@ -398,7 +404,7 @@ impl TokioProcessRunner {
         arguments: &[&'static str],
         with_sample: bool,
         cancellation: &dyn ProcessCancellation,
-    ) -> Result<String, String> {
+    ) -> Result<ProcessOutput, String> {
         let root =
             TemporaryRoot::resolve(Some(&env::temp_dir())).map_err(|error| error.to_string())?;
         let home = SecureTempDir::create(&root, "larch-account-check-")
@@ -432,11 +438,9 @@ impl TokioProcessRunner {
             executable: Some(executable.to_path_buf()),
             ..PreparedLaunch::default()
         };
-        let output = self
-            .run_prepared(check, &launch, cancellation)
+        self.run_prepared(check, &launch, cancellation)
             .await
-            .map_err(|error| error.to_string())?;
-        Ok(String::from_utf8_lossy(output.stdout()).into_owned())
+            .map_err(|error| error.to_string())
     }
 
     async fn run_prepared(
@@ -829,19 +833,50 @@ struct StoreCheck<'a> {
     executable: &'a Path,
 }
 
-/// The version an executable printed, short and plain enough for a message.
-fn shown_version(printed: &str) -> Option<String> {
-    let line = printed
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())?;
-    Some(
-        line.chars()
-            .filter(|character| character.is_ascii_graphic() || *character == ' ')
-            .take(64)
-            .collect::<String>(),
-    )
-    .filter(|version| !version.is_empty())
+/// The version a checked executable said it is.
+#[derive(Debug, Eq, PartialEq)]
+struct ShownVersion {
+    /// Identifies the whole answer.
+    answer: String,
+    /// Its version's line, shortened for a diagnostic.
+    shown: String,
+}
+
+impl ShownVersion {
+    /// `None` for a command that failed, an answer cut short, and one in which
+    /// not exactly one line has a version: a warning alone says nothing of it.
+    fn read(output: &ProcessOutput) -> Option<Self> {
+        if !output.status().success() || output.stdout_truncated() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(output.stdout());
+        let mut versions = text
+            .lines()
+            .filter(|line| line.split_whitespace().any(is_version));
+        let (Some(line), None) = (versions.next(), versions.next()) else {
+            return None;
+        };
+        Some(Self {
+            answer: hex_lower(&Sha256::digest(output.stdout())),
+            shown: line
+                .trim()
+                .chars()
+                .filter(|character| character.is_ascii_graphic() || *character == ' ')
+                .take(64)
+                .collect(),
+        })
+    }
+}
+
+/// Whether `word` is a version: a number, then a dot and another.
+fn is_version(word: &str) -> bool {
+    word.trim_start_matches(['v', '('])
+        .split_once('.')
+        .is_some_and(|(major, rest)| {
+            !major.is_empty()
+                && major.bytes().all(|byte| byte.is_ascii_digit())
+                && rest.starts_with(|first: char| first.is_ascii_digit())
+        })
 }
 
 fn spawn_child(request: &ProcessRequest, launch: &PreparedLaunch) -> io::Result<OwnedChild> {

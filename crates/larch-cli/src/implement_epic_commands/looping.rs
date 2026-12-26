@@ -16,7 +16,7 @@ use super::{
     account::EpicAccount,
     binding::{normalize_epic, with_forge},
     read_file,
-    reviewers::{probe_bound, read_pins},
+    reviewers::{EpicPanel, StartPanel, read_pins},
     version::{Identity, Release, stale_check},
     watching::{driver_transcript, price_table},
     write_atomic,
@@ -34,7 +34,6 @@ use larch_core::implement_epic::{
         parse_session,
     },
     origins::{Input, answering},
-    panel_pins::ReviewerProbe,
     settings::{
         Settings, loop_pid_setting, parse_protocol, probe_limits, protocol_1_loop_removed,
         protocol_setting, reviewers_setting,
@@ -139,15 +138,9 @@ pub fn start(args: &LoopStartArgs) -> Verb {
         &lookup,
         &Pace::real(),
         &Signals,
-        &|| {
-            // Before the session's brief: the session is paid for by this
-            // account.
-            probe_bound(
-                Some(&account),
-                &read_pins(reviewers_setting(lookup))?,
-                &probe_limits(lookup)?,
-            )
-        },
+        &EpicPanel::new(&account, &|| {
+            Ok((read_pins(reviewers_setting(lookup))?, probe_limits(lookup)?))
+        }),
     )?;
     Ok(Outcome::ok(lines))
 }
@@ -334,7 +327,7 @@ pub fn start_loop(
     lookup: &dyn Fn(&str) -> Option<String>,
     pace: &Pace,
     stops: &dyn Stops,
-    probe: &dyn Fn() -> Result<Vec<ReviewerProbe>, String>,
+    panel: &dyn StartPanel,
 ) -> Result<Vec<String>, String> {
     let running = Identity::read(Some(site.root), &Release::built()).version;
     protocol_setting(lookup, &running)?;
@@ -402,7 +395,7 @@ pub fn start_loop(
                 body: &body,
                 limit,
             };
-            let mut lines = start_two(site, &two, given, transcript, lookup, pace, stops, probe)?;
+            let mut lines = start_two(site, &two, given, transcript, lookup, pace, stops, panel)?;
             if let Some(taken) = taken {
                 let at = lines.iter().position(|line| line.starts_with("skill\t"));
                 lines.insert(at.map_or(lines.len(), |at| at + 1), taken);
@@ -446,14 +439,14 @@ fn start_two(
     lookup: &dyn Fn(&str) -> Option<String>,
     pace: &Pace,
     stops: &dyn Stops,
-    probe: &dyn Fn() -> Result<Vec<ReviewerProbe>, String>,
+    panel: &dyn StartPanel,
 ) -> Result<Vec<String>, String> {
     let template = read_template(&session_template(site.root)?, site.root)?;
     let transcript = transcript()?;
     let settings = Settings::from_lookup(lookup)?;
     let prices = price_table(&settings)?;
-    let probes = probe()?;
-    let panel = ledger::admit(&probes, two.new_loop)?;
+    let probes = panel.probe()?;
+    let admitted = ledger::admit(&probes, two.new_loop)?;
     ledger::check_priced(&probes, &prices, settings.prices.as_deref())?;
     let processes = SystemProcesses::new();
     let own = loop_process(lookup, &processes)?;
@@ -502,9 +495,13 @@ fn start_two(
                 given,
                 transcript: &transcript,
                 template: &template,
-                panel,
+                panel: admitted,
                 skill: &|first| skill_line(site, two.dir, body, first),
-                keep: &|id| installation::keep_id(site.epic, id, two.pin),
+                keep: &|id| {
+                    installation::keep_id(site.epic, id, two.pin)?;
+                    // Last, so that a refused start binds the epic to nothing.
+                    panel.bind()
+                },
                 stopped: &|| stops.stopped(),
                 limit: two.limit,
             },

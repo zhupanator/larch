@@ -32,6 +32,8 @@ use std::{
 const EVIDENCE_FILE: &str = "larch/accounts.json";
 const EVIDENCE_SCHEMA: u32 = 1;
 const OUTPUT_LIMIT: usize = 1024 * 1024;
+/// How often one admission asks a login that changes while it is asked.
+const ASKS: u32 = 3;
 
 /// Evidence of confirmed identities, by label and vendor key.
 type Identities = BTreeMap<String, BTreeMap<String, String>>;
@@ -218,6 +220,35 @@ pub struct AccountAdmission {
     pub for_operator: Option<String>,
 }
 
+impl AccountAdmission {
+    /// Take what one login was found to be, and keep a usable one as confirmed
+    /// in the state `scope` names.
+    fn take(
+        &mut self,
+        report: AccountReport,
+        decision: &AccountDecision,
+        evidence: Option<&Path>,
+        scope: &str,
+    ) {
+        if !report.is_usable() {
+            self.refused.insert(report.key, report.line());
+            return;
+        }
+        if matches!(report.health, AccountHealth::Expiring { .. }) {
+            self.warnings.push(report.line());
+        }
+        if let Some(identity) = report.identity {
+            self.identities.insert(report.key, identity.evidence());
+        }
+        if let (Some(evidence), Some(home)) = (evidence, decision.managed_home(report.key))
+            && let Ok(record) = PrivateRecord::confirmed_login(evidence, report.key, home)
+        {
+            // Without the record the next launch asks again.
+            let _ = record.write(&confirmation(decision, scope));
+        }
+    }
+}
+
 /// Check `programs` before an operation starts work.
 ///
 /// An account must be selected and have each vendor, and each login must work
@@ -265,60 +296,58 @@ pub async fn admit_vendors(
             }
         }
     }
-    // A login that changes while it is asked is not confirmed.
-    let path = env::var(ChildEnvironment::Path.name()).ok();
-    let scopes: BTreeMap<_, _> = present
-        .iter()
-        .map(|vendor| {
-            (
-                vendor.key(),
-                vendor_scope(decision, *vendor, path.as_deref()),
-            )
-        })
-        .collect();
-    let Some(decision) = decision
+    let Some(selected) = decision
         .as_ref()
         .ok()
         .filter(|decision| decision.is_managed())
     else {
         return admission;
     };
+    let path = env::var(ChildEnvironment::Path.name()).ok();
+    let scope = |vendor: &dyn AccountVendor| vendor_scope(decision, vendor, path.as_deref());
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    let inspected = match evidence {
-        Some(evidence) => inspect_vendors(&present, decision, evidence, now, ask).await,
-        None => Err("HOME is not set".to_owned()),
-    };
-    match inspected {
-        Ok(reports) => {
-            for report in reports {
-                if !report.is_usable() {
-                    admission.refused.insert(report.key, report.line());
-                    continue;
+    // An answer counts only for the login, executable and failure mark that
+    // are there after it as before it: another one is asked again.
+    for _ in 0..ASKS {
+        let before: BTreeMap<_, _> = present
+            .iter()
+            .map(|vendor| (vendor.key(), scope(*vendor)))
+            .collect();
+        let inspected = match evidence {
+            Some(evidence) => inspect_vendors(&present, selected, evidence, now, ask).await,
+            None => Err("HOME is not set".to_owned()),
+        };
+        let reports = match inspected {
+            Ok(reports) => reports,
+            Err(why) => {
+                for vendor in present {
+                    admission.refused.insert(vendor.key(), why.clone());
                 }
-                if matches!(report.health, AccountHealth::Expiring { .. }) {
-                    admission.warnings.push(report.line());
-                }
-                if let Some(identity) = report.identity {
-                    admission.identities.insert(report.key, identity.evidence());
-                }
-                if let (Some(evidence), Some(home), Some(scope)) = (
-                    evidence,
-                    decision.managed_home(report.key),
-                    scopes.get(report.key),
-                ) && let Ok(record) = PrivateRecord::confirmed_login(evidence, report.key, home)
-                {
-                    // Without the record the next launch asks again.
-                    let _ = record.write(&confirmation(decision, scope));
-                }
+                return admission;
+            }
+        };
+        present.retain(|vendor| before.get(vendor.key()) != Some(&scope(*vendor)));
+        for report in reports {
+            if present.iter().all(|vendor| vendor.key() != report.key)
+                && let Some(scope) = before.get(report.key)
+            {
+                admission.take(report, selected, evidence, scope);
             }
         }
-        Err(why) => {
-            for vendor in present {
-                admission.refused.insert(vendor.key(), why.clone());
-            }
+        if present.is_empty() {
+            break;
         }
+    }
+    for vendor in present {
+        admission.refused.insert(
+            vendor.key(),
+            format!(
+                "account {} unavailable: its login or its CLI kept changing while it was asked; try again",
+                vendor.key()
+            ),
+        );
     }
     admission
 }

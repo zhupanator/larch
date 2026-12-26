@@ -36,8 +36,15 @@ pub const ACCOUNTS_FILE: &str = ".config/larch/larch.toml";
 const ACCOUNTS_FILE_LIMIT: u64 = 1024 * 1024;
 const CREDENTIAL_LIMIT: u64 = 1024 * 1024;
 
-/// The version of each operator's file this process decided by.
-static DECIDED: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+/// What this process decided by each operator's file.
+static ADMITTED: Mutex<BTreeMap<PathBuf, Admitted>> = Mutex::new(BTreeMap::new());
+
+/// The one version of an operator's file this process uses, and the decision
+/// it made from that for each request.
+struct Admitted {
+    document: String,
+    decisions: Vec<(AccountRequest, AccountDecision)>,
+}
 
 /// Why this process has no account decision. Its text names no label, so that
 /// a log or a brief may hold it.
@@ -97,17 +104,26 @@ pub struct AccountContext<'a> {
 ///
 /// Returns why no account can be selected; the caller must not launch.
 pub fn decide(context: AccountContext<'_>) -> Result<AccountDecision, AccountError> {
+    choose(context, &carried_document(context)?, &request_of(context))
+}
+
+/// The operator's file, when it is the version this command was given.
+fn carried_document(context: AccountContext<'_>) -> Result<AccountsDocument, AccountError> {
     // A relative home would let the working directory supply the file.
     if !context.user_home.is_absolute() {
         return Err(no_home());
     }
     let document = read_document(context)?;
-    let variable = |name: &str| (context.variable)(name).filter(|value| !value.is_empty());
-    if variable(LARCH_ACCOUNTS_DOCUMENT_ENV)
-        .is_some_and(|carried| carried != carried_identity(&document.identity))
-    {
+    if (context.variable)(LARCH_ACCOUNTS_DOCUMENT_ENV).is_some_and(|carried| {
+        !carried.is_empty() && carried != carried_identity(&document.identity)
+    }) {
         return Err(changed_file());
     }
+    Ok(document)
+}
+
+fn request_of(context: AccountContext<'_>) -> AccountRequest {
+    let variable = |name: &str| (context.variable)(name).filter(|value| !value.is_empty());
     let mut request = AccountRequest {
         hosted: variable(CLAUDE_HOST_ENV).is_some(),
         host_setting: variable(CLAUDE_CONFIG_DIR_ENV),
@@ -129,9 +145,17 @@ pub fn decide(context: AccountContext<'_>) -> Result<AccountDecision, AccountErr
             request.ambient_keys.push(vendor.key());
         }
     }
+    request
+}
+
+fn choose(
+    context: AccountContext<'_>,
+    document: &AccountsDocument,
+    request: &AccountRequest,
+) -> Result<AccountDecision, AccountError> {
     select(
-        &document,
-        &request,
+        document,
+        request,
         context.vendors,
         &directory_identity,
         &stored_route,
@@ -156,9 +180,8 @@ fn changed_file() -> AccountError {
 
 /// The decision for this process, with `user_home` as the operator's home.
 ///
-/// Every decision of one process is made from one version of the operator's
-/// file: a later version is refused, so what was admitted is what is launched
-/// and billed.
+/// A decision is made once and kept. A later version of the operator's file is
+/// refused, so what was admitted is what is launched and billed.
 ///
 /// # Errors
 ///
@@ -177,18 +200,28 @@ pub fn account_decision(user_home: &Path) -> Result<AccountDecision, AccountErro
 ///
 /// As [`account_decision`].
 pub fn decide_once(context: AccountContext<'_>) -> Result<AccountDecision, AccountError> {
-    let decision = decide(context)?;
-    let first = DECIDED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .entry(context.user_home.to_path_buf())
-        .or_insert_with(|| decision.document.clone())
-        .clone();
-    if first == decision.document {
-        Ok(decision)
-    } else {
-        Err(changed_file())
+    let document = carried_document(context)?;
+    let request = request_of(context);
+    let mut admitted = ADMITTED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(earlier) = admitted.get(context.user_home) {
+        if earlier.document != document.identity {
+            return Err(changed_file());
+        }
+        if let Some((_, decision)) = earlier.decisions.iter().find(|(made, _)| *made == request) {
+            return Ok(decision.clone());
+        }
     }
+    let decision = choose(context, &document, &request)?;
+    admitted
+        .entry(context.user_home.to_path_buf())
+        .or_insert_with(|| Admitted {
+            document: document.identity,
+            decisions: Vec::new(),
+        })
+        .decisions
+        .push((request, decision.clone()));
+    drop(admitted);
+    Ok(decision)
 }
 
 /// The decision for this process under its own `HOME`.
@@ -412,7 +445,7 @@ pub fn prepare_launch(request: &ProcessRequest) -> Result<PreparedLaunch, String
         ExternalProgram::Vendor(program) => *program,
         ExternalProgram::Larch(_) => {
             return Ok(PreparedLaunch {
-                set: nested_environment(request),
+                set: nested_environment(request)?,
                 ..PreparedLaunch::default()
             });
         }
@@ -570,9 +603,21 @@ fn prepare_decided(
     Ok(launch)
 }
 
+/// The first words of larch's own commands on the shared installation, which
+/// start no vendor and so need no account.
+const LARCH_INSTALLATION_COMMANDS: [&str; 3] = [
+    "bootstrap",
+    "--latest-stable-version",
+    "--preflight-release",
+];
+
 /// The variables that carry the decision into a nested larch command, which
 /// starts from a cleared environment.
-fn nested_environment(request: &ProcessRequest) -> Vec<(&'static str, OsString)> {
+///
+/// # Errors
+///
+/// Returns why there is no decision to carry: the child would make another.
+fn nested_environment(request: &ProcessRequest) -> Result<Vec<(&'static str, OsString)>, String> {
     let mut set: Vec<(&'static str, OsString)> = [
         CLAUDE_HOST_ENV,
         CLAUDE_CONFIG_DIR_ENV,
@@ -595,15 +640,24 @@ fn nested_environment(request: &ProcessRequest) -> Vec<(&'static str, OsString)>
     // Name the entry and the version of the file, so that a child that loses
     // a setting or reads another version refuses to run instead of selecting
     // another account.
-    if let Ok(decision) = process_account_decision() {
-        let document = carried_identity(&decision.document);
-        set.push((LARCH_ACCOUNTS_DOCUMENT_ENV, document.into()));
-        if let Some(label) = decision.label {
-            set.retain(|(name, _)| *name != LARCH_ACCOUNT_ENV);
-            set.push((LARCH_ACCOUNT_ENV, label.into()));
+    let decision = match process_account_decision() {
+        Ok(decision) => decision,
+        Err(_)
+            if request.arguments().first().is_some_and(|first| {
+                LARCH_INSTALLATION_COMMANDS.iter().any(|own| first == own)
+            }) =>
+        {
+            return Ok(set);
         }
+        Err(why) => return Err(why.to_string()),
+    };
+    let document = carried_identity(&decision.document);
+    set.push((LARCH_ACCOUNTS_DOCUMENT_ENV, document.into()));
+    if let Some(label) = decision.label {
+        set.retain(|(name, _)| *name != LARCH_ACCOUNT_ENV);
+        set.push((LARCH_ACCOUNT_ENV, label.into()));
     }
-    set
+    Ok(set)
 }
 
 fn find_executable(vendor: &dyn AccountVendor, context: AccountContext<'_>) -> Option<PathBuf> {
@@ -685,6 +739,54 @@ fn same_file(one: &Path, other: &Path) -> bool {
     identity(one).is_some() && identity(one) == identity(other)
 }
 
+/// A settings file as [`open_settings`] finds it.
+pub(crate) enum SettingsFile {
+    Missing,
+    /// No regular file, or a link to one that others may change.
+    Unsafe {
+        linked: bool,
+    },
+    Open(File),
+}
+
+/// Open a settings file, also through a link that shares it between homes, as
+/// a vendor does. What a link leads to must be the operator's own file, which
+/// no one else can write; for a file outside the login's home, `or_roots`,
+/// it may be the system's too.
+///
+/// # Errors
+///
+/// Returns when the file is there and can't be opened.
+pub(crate) fn open_settings(path: &Path, or_roots: bool) -> io::Result<SettingsFile> {
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+    let linked = fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink());
+    let opened = File::options()
+        .read(true)
+        .custom_flags(nix::libc::O_NONBLOCK)
+        .open(path);
+    let file = match opened {
+        Ok(file) => file,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(SettingsFile::Missing);
+        }
+        Err(error) => return Err(error),
+    };
+    // What was checked is what is read.
+    let metadata = file.metadata()?;
+    let own = metadata.uid() == nix::unistd::Uid::effective().as_raw()
+        || (or_roots && metadata.uid() == 0);
+    if metadata.is_file() && (!linked || (own && metadata.mode() & 0o022 == 0)) {
+        Ok(SettingsFile::Open(file))
+    } else {
+        Ok(SettingsFile::Unsafe { linked })
+    }
+}
+
 /// Refuse a launch whose settings sign in by something else than the selected
 /// login. `home` is the one the child reads its settings from. The operator's
 /// settings are never changed or switched off.
@@ -703,21 +805,19 @@ fn check_settings(
         Err(why) => Err(format!("{name}'s {place} can't be checked: {why}")),
     };
     // `None` when the file isn't there.
-    let read = |path: &Path| match File::open(path) {
-        Ok(file) => read_bounded(file, CREDENTIAL_LIMIT)
+    let read = |path: &Path| match open_settings(path, !path.starts_with(home)) {
+        Ok(SettingsFile::Missing) => Ok(None),
+        Ok(SettingsFile::Open(file)) => read_bounded(file, CREDENTIAL_LIMIT)
             .ok()
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .map(Some)
             .ok_or_else(|| format!("a {name} settings file can't be read")),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(None)
+        Ok(SettingsFile::Unsafe { linked: true }) => Err(format!(
+            "a {name} settings file links to a file that is not yours alone to write"
+        )),
+        Ok(SettingsFile::Unsafe { linked: false }) | Err(_) => {
+            Err(format!("a {name} settings file can't be read"))
         }
-        Err(_) => Err(format!("a {name} settings file can't be read")),
     };
     // Without a repository the project is the working directory alone, so a
     // directory above it, such as the operator's home, is no project.

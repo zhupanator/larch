@@ -177,13 +177,7 @@ pub fn under_account(
     if let Some(directory) = &directory {
         account.retire_conversation(directory, cli)?;
     }
-    let outcome = call(&account);
-    if let Some(directory) = &directory
-        && let Err(why) = account.keep_conversation(directory, cli)
-    {
-        eprintln!("review-cli: {why}");
-    }
-    outcome
+    call(&account)
 }
 
 /// What a call takes beyond its arguments: the pins, the time limits, and
@@ -786,6 +780,13 @@ async fn run_cli<F: Future<Output = ()>>(
     // The record's start, which so tells the call by its row, its ended-call
     // file and a record that nothing replaced.
     called.start = at;
+    // The id the CLI itself gave: a session file may be another run's by the
+    // time the call ends.
+    if let (Some(account), Some(id)) = (setup.account, &called.result.session_id)
+        && let Err(why) = account.keep_conversation(id)
+    {
+        eprintln!("review-cli: {why}");
+    }
     let mut counted = count(&totals, request, &called);
     let total = keep_total(dir, request, &counted);
     if total.is_err() {
@@ -1941,9 +1942,14 @@ impl End {
     fn status(&self, staged: &Staged) -> &'static str {
         match self {
             Self::Written(written, _) => written.status(),
-            Self::Failed(_) | Self::SignedOut(_) => {
+            Self::Failed(_) => {
                 staged.remove();
                 "failed"
+            }
+            // No failure of the reviewer's: the same attempt is made again.
+            Self::SignedOut(_) => {
+                staged.remove();
+                "stopped"
             }
             Self::Stopped => "stopped",
         }

@@ -15,6 +15,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             ENDED_FILE, LoopPlace, Stops, end_loop, end_printed, epic_locks, loop_dir,
             record_answer, start_loop,
         },
+        reviewers::StartPanel,
         steps::{settle_two, waiting_settle},
     };
     use larch_core::implement_epic::{
@@ -145,12 +146,12 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             )
         }
 
-        /// `loop-start` whose panel `probe` asks.
+        /// `loop-start` whose panel is `probe`.
         pub(in crate::implement_epic_commands::tests) fn start_probing(
             &self,
             scratch: &Path,
             protocol: Option<&str>,
-            probe: &dyn Fn() -> Result<Vec<ReviewerProbe>, String>,
+            probe: &dyn StartPanel,
             prices: Option<&str>,
             given: Option<&Path>,
             limit: Option<&str>,

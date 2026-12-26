@@ -1,7 +1,11 @@
 //! `reviewers`: probe the review panel's CLIs against the pins in
 //! `reviewers.tsv` (#9176). A new command, read by protocol 2 only.
 
-use super::{Outcome, Run, Verb, account::EpicAccount, read_file};
+use super::{
+    Outcome, Run, Verb,
+    account::{EpicAccount, require_host},
+    read_file,
+};
 use crate::agent_commands::with_reviewer_probe;
 use larch_adapters::{
     NoopProcessObserver, PanelProbeContext, TokioProcessRunner, account_health::AccountAdmission,
@@ -13,6 +17,7 @@ use larch_core::implement_epic::{
     utc_now,
 };
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     fmt::Write as _,
     fs,
@@ -38,7 +43,11 @@ pub fn reviewers(run: Option<&Path>, replace_account: bool) -> Verb {
     if let Some(account) = account.as_ref().filter(|_| replace_account) {
         account.replace(&super::review_cli::call_environment().accounts)?;
     }
-    let probes = probe_bound(account.as_ref(), &pins, &limits)?;
+    let (probes, admission) = probe_bound(account.as_ref(), &pins, &limits)?;
+    if let Some(account) = &account {
+        account.bind(&super::review_cli::call_environment().accounts)?;
+        account.bind_identities(&admission)?;
+    }
     let lines = report_lines(&probes);
     if let Some(run) = run {
         append_log(&run.dir.join(LOG), &utc_now(), &lines)?;
@@ -46,8 +55,9 @@ pub fn reviewers(run: Option<&Path>, replace_account: bool) -> Verb {
     Ok(Outcome::ok(lines))
 }
 
-/// Probe the panel once `account`, an epic's, is held to the account this
-/// process selects and to the identity of each login.
+/// Probe the panel once this process's account, and the identity of each of its
+/// logins, are shown to be `account`'s, an epic's, or it has none yet. Records
+/// nothing: a start that is refused after this binds the epic to no account.
 ///
 /// # Errors
 /// As [`probe`], and refuses another account or identity than the epic's.
@@ -55,13 +65,75 @@ pub fn probe_bound(
     account: Option<&EpicAccount>,
     pins: &PanelPins,
     limits: &ProbeLimits,
-) -> Result<Vec<ReviewerProbe>, String> {
+) -> Result<(Vec<ReviewerProbe>, AccountAdmission), String> {
     if let Some(account) = account {
-        account.bind(&super::review_cli::call_environment().accounts)?;
+        account.check(&super::review_cli::call_environment().accounts)?;
     }
-    probe(pins, limits, |admission| {
-        account.map_or(Ok(()), |account| account.bind_identities(admission))
-    })
+    let mut admitted = AccountAdmission::default();
+    let probes = probe(pins, limits, |admission| {
+        admitted = admission.clone();
+        account.map_or(Ok(()), |account| account.check_identities(admission))
+    })?;
+    Ok((probes, admitted))
+}
+
+/// The panel `loop-start` asks, and what it does with the account it was asked
+/// under once nothing else can refuse the start.
+pub trait StartPanel {
+    /// # Errors
+    /// Says why no session may start.
+    fn probe(&self) -> Result<Vec<ReviewerProbe>, String>;
+
+    /// Hold the epic to the account, before a session is given its work.
+    ///
+    /// # Errors
+    /// Says why it can't be held to it.
+    fn bind(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl<F: Fn() -> Result<Vec<ReviewerProbe>, String>> StartPanel for F {
+    fn probe(&self) -> Result<Vec<ReviewerProbe>, String> {
+        self()
+    }
+}
+
+/// The panel of an epic's `loop-start`.
+pub struct EpicPanel<'a> {
+    account: &'a EpicAccount,
+    settings: &'a dyn Fn() -> Result<(PanelPins, ProbeLimits), String>,
+    admitted: RefCell<AccountAdmission>,
+}
+
+impl<'a> EpicPanel<'a> {
+    pub fn new(
+        account: &'a EpicAccount,
+        settings: &'a dyn Fn() -> Result<(PanelPins, ProbeLimits), String>,
+    ) -> Self {
+        Self {
+            account,
+            settings,
+            admitted: RefCell::default(),
+        }
+    }
+}
+
+impl StartPanel for EpicPanel<'_> {
+    fn probe(&self) -> Result<Vec<ReviewerProbe>, String> {
+        let (pins, limits) = (self.settings)()?;
+        let (probes, admission) = probe_bound(Some(self.account), &pins, &limits)?;
+        // The session is paid for by the host's login.
+        require_host(&super::review_cli::call_environment().accounts, &admission)?;
+        self.admitted.replace(admission);
+        Ok(probes)
+    }
+
+    fn bind(&self) -> Result<(), String> {
+        self.account
+            .bind(&super::review_cli::call_environment().accounts)?;
+        self.account.bind_identities(&self.admitted.borrow())
+    }
 }
 
 /// The pins: the shipped file, or the file `REVIEWERS` names.

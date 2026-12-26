@@ -4,12 +4,13 @@
 //! copies from.
 
 use larch_adapters::{
-    CodexHomeContext, NoopProcessObserver, TemporaryRoot, TokioProcessRunner, accounts::process_account_decision,
+    CodexHomeContext, NoopProcessObserver, TemporaryRoot, TokioProcessRunner,
+    account_health::{admit_accounts, evidence_path}, accounts::process_account_decision,
     runtime::Cancellation,
 };
 use larch_core::{
-    CodexEnvAuth, ExternalProcessRunner, ExternalProgram, ProcessError, ProcessOutput, ProcessRequest,
-    VendorProgram,
+    CodexEnvAuth, ExternalProcessRunner, ExternalProgram, LarchProgram, ProcessError, ProcessOutput,
+    ProcessRequest, VendorProgram,
 };
 use std::{
     env, fs,
@@ -43,7 +44,7 @@ const EXCLUDED: [&str; 9] = [
 const CURSOR: &str = r#"#!/bin/sh
 login="$HOME/.cursor/auth.json"
 case "$*" in
---version) cat "$TMPDIR/version" 2>/dev/null || echo 1.0; exit 0 ;;
+--version) cat "$TMPDIR/version" 2>/dev/null || echo 1.0; exit $(cat "$TMPDIR/exit" 2>/dev/null || echo 0) ;;
 *status*)
   case "$*" in "-e "*) echo "$*" >> "$TMPDIR/checks" ;; *) echo cursor >> "$TMPDIR/asked" ;; esac
   if [ -f "$TMPDIR/version" ] && [ "$(cat "$TMPDIR/version")" = 3.0-odd ]; then echo '{"isAuthenticated":true}'; exit 0; fi
@@ -75,6 +76,7 @@ if [ "$1" = app-server ]; then
   echo codex >> "$TMPDIR/asked"
   who=$(cat "$CODEX_HOME/who" 2>/dev/null || echo "$CODEX_HOME")
   echo '{"id":1,"result":{"account":{"type":"chatgpt","email":"'"$who"'","planType":"pro"}}}'
+  if [ -f "$TMPDIR/meanwhile" ]; then . "$TMPDIR/meanwhile"; fi
   exit 0
 fi
 echo "$*"; env; cat "$CODEX_HOME/auth.json"
@@ -272,6 +274,25 @@ async fn an_updated_cursor_is_checked_again_and_one_without_the_store_never_call
     said(VendorProgram::Cursor, &["agent", "-p"]).await;
     said(VendorProgram::Cursor, &["agent", "-p"]).await;
     assert_eq!(checks(), 6);
+    // An update shows behind a line that stays as it was.
+    for (answer, checked) in [("a notice\n2.0\n", 8), ("a notice\n2.1\n", 10)] {
+        fs::write(root.join("tmp/version"), answer).expect("version");
+        said(VendorProgram::Cursor, &["agent", "-p"]).await;
+        said(VendorProgram::Cursor, &["agent", "-p"]).await;
+        assert_eq!(checks(), checked, "{answer}");
+    }
+    // The proof of 2.1 is of no use to an answer that shows no version.
+    fs::write(root.join("tmp/exit"), "1").expect("exit");
+    for answer in ["a notice\n2.1\n", "a notice\n", "2.1\n2.2\n"] {
+        fs::write(root.join("tmp/version"), answer).expect("version");
+        let error = launch(VendorProgram::Cursor, &["agent", "-p"])
+            .await
+            .expect_err("no version")
+            .to_string();
+        assert!(error.contains("does not say its version"), "{error}");
+        fs::write(root.join("tmp/exit"), "0").expect("exit");
+    }
+    assert_eq!(checks(), 10);
     fs::write(root.join("tmp/version"), "3.0-odd").expect("version");
     let error = launch(VendorProgram::Cursor, &["agent", "-p"])
         .await
@@ -352,6 +373,44 @@ async fn a_launch_asks_a_changed_login_once_and_another_users_never_starts() {
     assert_eq!(asked(&root), ["claude", "claude"]);
 }
 
+/// A login replaced after the vendor said who it is, and before the command
+/// that asked starts its call, is asked too.
+#[tokio::test]
+async fn a_login_replaced_while_it_is_asked_never_starts_the_call() {
+    const HERE: &str = "a_login_replaced_while_it_is_asked_never_starts_the_call";
+    let Some(root) = inside() else {
+        let home = operator();
+        passes(under(home.path(), "private", HERE));
+        return;
+    };
+    let codex = root.join("private/codex");
+    let meanwhile = |script: &str| fs::write(root.join("tmp/meanwhile"), script).expect("script");
+    fs::write(codex.join("who"), "ada").expect("who");
+    let renew = r#"echo '{"auth_mode":"chatgpt","tokens":{"refresh_token":"new"}}' > "$CODEX_HOME/new.json"
+mv "$CODEX_HOME/new.json" "$CODEX_HOME/auth.json"
+"#;
+    // The same user's login, renewed once by the question itself.
+    meanwhile(&format!("rm \"$TMPDIR/meanwhile\"\n{renew}"));
+    said(VendorProgram::Codex, &["exec", "-"]).await;
+    assert_eq!(asked(&root), ["codex", "codex"]);
+
+    meanwhile(&format!("rm \"$TMPDIR/meanwhile\"\necho bob > \"$CODEX_HOME/who\"\n{renew}"));
+    let error = launch(VendorProgram::Codex, &["exec", "-"])
+        .await
+        .expect_err("another user")
+        .to_string();
+    assert!(error.contains("codex identity-mismatch"), "{error}");
+    assert_eq!(asked(&root), ["codex", "codex"]);
+
+    fs::write(codex.join("who"), "ada").expect("who");
+    meanwhile(renew);
+    let error = launch(VendorProgram::Codex, &["exec", "-"])
+        .await
+        .expect_err("a login that never rests")
+        .to_string();
+    assert!(error.contains("kept changing"), "{error}");
+}
+
 #[tokio::test]
 async fn a_pairing_changed_after_admission_launches_nothing() {
     const HERE: &str = "a_pairing_changed_after_admission_launches_nothing";
@@ -378,6 +437,29 @@ async fn a_pairing_changed_after_admission_launches_nothing() {
         .to_string();
     assert!(error.contains("changed after this command"), "{error}");
     assert_eq!(asked(&root), Vec::<String>::new());
+
+    // Nor does a nested larch start, which would decide by the changed file;
+    // only its commands on the shared installation need no account.
+    fs::create_dir(root.join("scripts")).expect("scripts");
+    executable(&root.join("scripts/larch.sh"), "#!/bin/sh\necho \"nested $1\"\n");
+    let nested = async |command: &str| {
+        let request = ProcessRequest::new(
+            ExternalProgram::Larch(LarchProgram::bootstrap(&root).expect("larch")),
+            [command],
+            env::temp_dir(),
+            Duration::from_secs(30),
+            Duration::from_secs(1),
+            NonZeroUsize::new(1024).expect("limit"),
+        )
+        .expect("request");
+        TokioProcessRunner::new(Arc::new(NoopProcessObserver))
+            .run(request, &Cancellation::new())
+            .await
+    };
+    let error = nested("agent").await.expect_err("another pairing").to_string();
+    assert!(error.contains("changed after this command"), "{error}");
+    let output = nested("bootstrap").await.expect("a launch");
+    assert_eq!(output.stdout(), b"nested bootstrap\n");
 }
 
 #[tokio::test]
@@ -411,4 +493,23 @@ async fn a_shared_codex_configuration_is_read_and_checked_through_its_link() {
     fs::set_permissions(&shared, fs::Permissions::from_mode(0o666)).expect("mode");
     let error = private().expect_err("anyone's file").to_string();
     assert!(error.contains("not yours alone"), "{error}");
+    // A launch in the account's own home is held to the same, and so is the
+    // question who is signed in there.
+    fs::write(&shared, "model = \"shared\"\n").expect("shared");
+    let direct = launch(VendorProgram::Codex, &["exec", "-"]);
+    let error = direct.await.expect_err("anyone's file").to_string();
+    assert!(error.contains("not yours alone"), "{error}");
+    asked(&root);
+    let admission = admit_accounts(
+        &TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
+        &process_account_decision(),
+        &[VendorProgram::Codex],
+        evidence_path(&|name| env::var_os(name)).as_deref(),
+        &Cancellation::new(),
+    )
+    .await;
+    assert!(admission.refused.contains_key("codex"), "{admission:?}");
+    assert_eq!(asked(&root), Vec::<String>::new());
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o600)).expect("mode");
+    said(VendorProgram::Codex, &["exec", "-"]).await;
 }

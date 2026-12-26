@@ -472,7 +472,8 @@ fn every_failure_of_the_call_is_said_and_leaves_no_review() {
         }
         // A resume that answers from another thread.
         let world = World::on(forge);
-        world.write("run/panel/session-codex", &format!("{THREAD}\n"));
+        world.wrote("codex");
+        fs::remove_file(world.path("run/review-codex.md")).expect("review");
         world.call("codex", &codex_answers(OTHER));
         world.fails("codex", "other-session (codex)", 1);
         assert_eq!(world.read("run/panel/session-codex"), format!("{THREAD}\n"));
@@ -551,7 +552,8 @@ fn a_malformed_answers_retry_resumes_the_session() {
 fn a_lost_sessions_retry_starts_a_new_one() {
     for forge in ["github", "gitlab"] {
         let world = World::on(forge);
-        world.write("run/panel/session-opus", &format!("{OTHER}\n"));
+        world.wrote("opus");
+        fs::remove_file(world.path("run/review-opus.md")).expect("review");
         world.call(
             "claude",
             "echo \"No conversation found with session ID: x\" >&2\nexit 1",
@@ -827,6 +829,12 @@ impl World {
 fn a_vote_resumes_the_session_its_review_kept() {
     for forge in ["github", "gitlab"] {
         let world = World::voting(forge);
+        // An earlier call of each keeps its session.
+        for reviewer in REVIEWERS {
+            world.voted(reviewer);
+            fs::remove_file(world.path(&format!("run/vote-2-{reviewer}.md"))).expect("vote");
+        }
+        let earlier = world.calls().lines().count();
         for (reviewer, session, resumes) in [
             ("codex", THREAD, ["resume", THREAD]),
             ("cursor", CHAT, ["--resume", CHAT]),
@@ -834,7 +842,7 @@ fn a_vote_resumes_the_session_its_review_kept() {
             ("fable", CLAUDE_SESSION, ["--resume", CLAUDE_SESSION]),
         ] {
             let kept = format!("run/panel/session-{reviewer}");
-            world.write(&kept, &format!("{session}\n"));
+            assert_eq!(world.read(&kept), format!("{session}\n"));
             world.voted(reviewer);
             assert_eq!(world.read(&kept), format!("{session}\n"));
             let argv = world.argv();
@@ -859,7 +867,7 @@ fn a_vote_resumes_the_session_its_review_kept() {
         }
         // Each session had been probed at its review, and the first answer wins.
         let calls = world.calls();
-        assert_eq!(calls.lines().count(), 4, "{calls}");
+        assert_eq!(calls.lines().count(), earlier + 4, "{calls}");
         let kept = format!("kept {}\n", world.path("run/vote-2-codex.md").display());
         assert_eq!(world.vote("codex", &[]), (0, kept, String::new()));
         assert_eq!(world.calls(), calls);
@@ -921,6 +929,30 @@ fn a_kept_session_goes_on_only_under_the_login_that_holds_it() {
     let ended = world.vote("codex", &[("LARCH_ACCOUNT", "two")]);
     assert_eq!(ended.0, 2, "{ended:?}");
     assert!(ended.1.contains("identity-mismatch"), "{ended:?}");
+}
+
+/// #9834: without configured accounts too, a session goes on only in the home
+/// it is recorded to have begun in.
+#[test]
+fn a_kept_session_goes_on_only_in_the_home_that_holds_it() {
+    let world = World::voting("github");
+    for home in ["one", "two"] {
+        fs::create_dir_all(world.path(&format!("home/{home}"))).expect("home");
+    }
+    let resumes = |home: &str| {
+        let _ = fs::remove_file(world.path("run/vote-2-codex.md"));
+        let _ = fs::remove_file(world.path("home/argv"));
+        let home = world.path(&format!("home/{home}")).display().to_string();
+        let ended = world.vote("codex", &[("CODEX_HOME", &home)]);
+        assert_eq!(ended.0, 0, "{ended:?}");
+        world.argv().iter().any(|word| word == "resume")
+    };
+    // A session no login is recorded to hold.
+    world.write("run/panel/session-codex", &format!("{OTHER}\n"));
+    assert!(!resumes("one"));
+    assert!(resumes("one"));
+    assert!(!resumes("two"));
+    assert!(resumes("two"));
 }
 
 #[test]

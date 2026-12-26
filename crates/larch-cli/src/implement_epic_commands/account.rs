@@ -13,8 +13,8 @@ use larch_adapters::{
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
-    account_vendor,
-    accounts::{AccountDecision, AccountRoute, VendorHome},
+    account_vendor, account_vendors,
+    accounts::{AccountDecision, AccountRole, AccountRoute, VendorAccount, VendorHome},
     hex_lower,
     implement_epic::{panel_pins::Cli, panel_sessions},
 };
@@ -27,12 +27,14 @@ use std::{
 
 type Decision = Result<AccountDecision, AccountError>;
 
+/// One fact of a record: its file's name and text.
+type Fact = (String, String);
+
 /// The mark of a session that another account's login holds, on the second
 /// line of the CLI's lost-session file.
 pub const ANOTHER_ACCOUNT: &str = "another account";
 
 const SELECTION: &str = "selection";
-const REPLACED: &str = "replaced";
 const UNCONFIGURED: &str = "unconfigured";
 
 /// An epic's private account record: one small file per fact, so that calls
@@ -111,36 +113,49 @@ impl EpicAccount {
     /// # Errors
     /// Refuses another account than the epic's, or a record that can't be kept.
     pub fn bind(&self, accounts: &Decision) -> Result<(), String> {
+        self.keep(self.unbound(accounts)?)
+    }
+
+    /// Refuse what [`Self::bind`] refuses, and record nothing.
+    ///
+    /// # Errors
+    /// As [`Self::bind`].
+    pub fn check(&self, accounts: &Decision) -> Result<(), String> {
+        self.unbound(accounts).map(drop)
+    }
+
+    fn keep(&self, facts: Vec<Fact>) -> Result<(), String> {
+        facts
+            .into_iter()
+            .try_for_each(|(name, text)| self.write(&name, &text))
+    }
+
+    /// What the record of `accounts` lacks yet, once nothing in it is another
+    /// account's.
+    fn unbound(&self, accounts: &Decision) -> Result<Vec<Fact>, String> {
         let decision = accounts.as_ref().map_err(ToString::to_string)?;
         let mine = selection(decision);
+        let mut lacking = Vec::new();
         match self.read(SELECTION)? {
-            None => match self.write(SELECTION, &mine) {
-                // Ordinary operation needs no state directory.
-                Err(_) if !decision.is_managed() => return Ok(()),
-                written => written?,
-            },
+            None => lacking.push((SELECTION.to_owned(), mine)),
             Some(kept) if kept == mine => {}
             Some(_) => return Err(ANOTHER_BEGAN.to_owned()),
         }
-        if decision.is_managed() {
-            Ok(())
-        } else {
-            self.bind_ordinary(decision)
+        if !decision.is_managed() {
+            lacking.extend(self.unbound_ordinary(decision)?);
         }
+        Ok(lacking)
     }
 
     /// Hold an epic without configured accounts to each vendor's home and way
-    /// to sign in. What can't be told, and a renewed login, change nothing.
-    fn bind_ordinary(&self, decision: &AccountDecision) -> Result<(), String> {
+    /// to sign in. A way that can't be told, and a renewed login, change
+    /// nothing.
+    fn unbound_ordinary(&self, decision: &AccountDecision) -> Result<Vec<Fact>, String> {
+        let mut lacking = Vec::new();
         for (key, account) in &decision.vendors {
-            let VendorHome::Ordinary(home) = &account.home else {
+            let Some((home, route)) = ordinary_login(account)? else {
                 continue;
             };
-            let Ok(home) = fs::canonicalize(home) else {
-                continue;
-            };
-            let home = digest(&home.to_string_lossy());
-            let route = account.route.as_str();
             let unknown = AccountRoute::Unknown.as_str();
             let name = format!("ordinary-{key}");
             let kept = self.read(&name)?;
@@ -155,25 +170,19 @@ impl EpicAccount {
                 None => false,
             };
             if !known {
-                // As in `bind`, without a state directory nothing is kept.
-                let _ = self.write(&name, &format!("{home} {route}"));
+                lacking.push((name, format!("{home} {route}")));
             }
         }
-        Ok(())
+        Ok(lacking)
     }
 
-    /// Whether the epic's own account holds the conversation `id`. Without
-    /// configured accounts one that was never recorded is the operator's.
+    /// Whether the epic's own account is recorded to hold the conversation
+    /// `id`.
     ///
     /// # Errors
     /// Returns when the record can't be read.
     pub fn holds(&self, id: &str) -> Result<bool, String> {
-        Ok(match self.read(SELECTION)?.as_deref() {
-            None => true,
-            Some(_) if self.read(&conversation(id))?.is_some() => true,
-            Some(UNCONFIGURED) => self.read(REPLACED)?.is_none(),
-            Some(_) => false,
-        })
+        Ok(self.read(&conversation(id))?.is_some())
     }
 
     /// Whether the epic works under configured accounts.
@@ -182,25 +191,20 @@ impl EpicAccount {
             .is_ok_and(|kept| kept.is_some_and(|kept| kept != UNCONFIGURED))
     }
 
-    /// Whether `owner`, as [`owner`] names it, holds the conversation `id`.
+    /// Whether `owner`, as [`owner`] names it, is recorded to hold the
+    /// conversation `id`.
     ///
     /// # Errors
     /// Returns when the record can't be read.
     pub fn is_held_by(&self, id: &str, owner: &str) -> Result<bool, String> {
-        Ok(self
-            .read(&conversation(id))?
-            .map_or(owner == UNCONFIGURED, |kept| kept == owner))
+        Ok(self.read(&conversation(id))?.as_deref() == Some(owner))
     }
 
-    /// Record the conversation `id` as `owner`'s. Without configured accounts
-    /// nothing is written: [`Self::is_held_by`] reads that as the operator's.
+    /// Record the conversation `id` as `owner`'s.
     ///
     /// # Errors
     /// Returns when it can't be recorded.
     pub fn keep_for(&self, id: &str, owner: &str) -> Result<(), String> {
-        if owner == UNCONFIGURED {
-            return Ok(());
-        }
         self.write(&conversation(id), owner)
     }
 
@@ -210,10 +214,23 @@ impl EpicAccount {
     /// Names a vendor signed in as someone else, or a record that can't be
     /// kept.
     pub fn bind_identities(&self, admission: &AccountAdmission) -> Result<(), String> {
+        self.keep(self.unbound_identities(admission)?)
+    }
+
+    /// Refuse what [`Self::bind_identities`] refuses, and record nothing.
+    ///
+    /// # Errors
+    /// As [`Self::bind_identities`].
+    pub fn check_identities(&self, admission: &AccountAdmission) -> Result<(), String> {
+        self.unbound_identities(admission).map(drop)
+    }
+
+    fn unbound_identities(&self, admission: &AccountAdmission) -> Result<Vec<Fact>, String> {
+        let mut lacking = Vec::new();
         for (key, identity) in &admission.identities {
             let name = format!("identity-{key}");
             match self.read(&name)? {
-                None => self.write(&name, identity)?,
+                None => lacking.push((name, identity.clone())),
                 Some(kept) if kept == *identity => {}
                 Some(_) => {
                     return Err(format!(
@@ -222,7 +239,7 @@ impl EpicAccount {
                 }
             }
         }
-        Ok(())
+        Ok(lacking)
     }
 
     /// Put this process's account in the epic's place for the earlier one, by
@@ -232,13 +249,19 @@ impl EpicAccount {
     /// As [`Self::bind`].
     pub fn replace(&self, accounts: &Decision) -> Result<(), String> {
         let decision = accounts.as_ref().map_err(ToString::to_string)?;
-        // First, so that a replacement cut short resumes no conversation.
-        self.write(REPLACED, "")?;
-        for entry in fs::read_dir(&self.directory).map_err(|error| failed(&error))? {
-            let entry = entry.map_err(|error| failed(&error))?;
-            if entry.file_name() != REPLACED {
-                fs::remove_file(entry.path()).map_err(|error| failed(&error))?;
+        // The selection last, so that a replacement cut short still refuses
+        // the new account.
+        match fs::read_dir(&self.directory) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry.map_err(|error| failed(&error))?;
+                    if entry.file_name() != SELECTION {
+                        fs::remove_file(entry.path()).map_err(|error| failed(&error))?;
+                    }
+                }
             }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(failed(&error)),
         }
         self.write(SELECTION, &selection(decision))
     }
@@ -258,18 +281,13 @@ impl EpicAccount {
         set_conversation_aside(step_dir, cli, &id)
     }
 
-    /// After a call: record the session it left as this account's.
+    /// Record the conversation `id`, which a call under this account had, as
+    /// the account's.
     ///
     /// # Errors
     /// Returns when it can't be recorded.
-    pub fn keep_conversation(&self, step_dir: &Path, cli: Cli) -> Result<(), String> {
-        let Some(id) = last_session(step_dir, cli) else {
-            return Ok(());
-        };
-        if self.read(SELECTION)?.is_none() || held_by_another(step_dir, cli.as_str(), &id) {
-            return Ok(());
-        }
-        self.write(&conversation(&id), "")
+    pub fn keep_conversation(&self, id: &str) -> Result<(), String> {
+        self.write(&conversation(id), "")
     }
 
     /// Ask a managed login again before a call when its credential or its
@@ -341,15 +359,42 @@ fn ask(accounts: &Decision, cli: Cli) -> Result<AccountAdmission, String> {
     refused.map_or(Ok(admission), Err)
 }
 
-/// Who holds a conversation `cli` starts now: the selected account and the
-/// identity of its login, which is asked, with nothing that names either.
+/// Refuse a managed account whose host, which the session itself runs under,
+/// was not shown to be signed in as someone.
+///
+/// # Errors
+/// Says why its login can't be used.
+pub fn require_host(accounts: &Decision, admission: &AccountAdmission) -> Result<(), String> {
+    if !accounts.as_ref().is_ok_and(AccountDecision::is_managed) {
+        return Ok(());
+    }
+    for vendor in account_vendors() {
+        let key = vendor.key();
+        if vendor.role() == AccountRole::Host && !admission.identities.contains_key(key) {
+            return Err(admission.refused.get(key).cloned().unwrap_or_else(|| {
+                format!("account {key} indeterminate: no one is shown to be signed in")
+            }));
+        }
+    }
+    Ok(())
+}
+
+/// Who holds a conversation `cli` starts now, with nothing that names them:
+/// the selected account and the identity of its login, which is asked, or
+/// without configured accounts the login's home and way to sign in.
 ///
 /// # Errors
 /// Says why the login can't be used.
 pub fn owner(accounts: &Decision, cli: Cli) -> Result<String, String> {
     let decision = accounts.as_ref().map_err(ToString::to_string)?;
     if !decision.is_managed() {
-        return Ok(UNCONFIGURED.to_owned());
+        let login = decision
+            .vendor(account_vendor(cli.program()).key())
+            .map(ordinary_login)
+            .transpose()?
+            .flatten();
+        let (home, route) = login.unwrap_or_default();
+        return Ok(digest(&format!("{UNCONFIGURED} {home} {route}")));
     }
     let admission = ask(accounts, cli)?;
     let identity = admission
@@ -383,6 +428,29 @@ fn selection(decision: &AccountDecision) -> String {
         .label
         .as_deref()
         .map_or_else(|| UNCONFIGURED.to_owned(), digest)
+}
+
+/// The home of a login without configured accounts, as a digest, and its way
+/// to sign in. A home that isn't there yet is known by the directory it would
+/// be in, so that making it changes nothing.
+fn ordinary_login(account: &VendorAccount) -> Result<Option<(String, &'static str)>, String> {
+    let VendorHome::Ordinary(home) = &account.home else {
+        return Ok(None);
+    };
+    let home = std::path::absolute(home).map_err(|error| failed(&error))?;
+    let (there, rest) = home
+        .ancestors()
+        .find_map(|there| {
+            let real = fs::canonicalize(there).ok()?;
+            Some((real, home.strip_prefix(there).ok()?))
+        })
+        .ok_or_else(|| "a vendor's home can't be told".to_owned())?;
+    // Joined by its parts, so that no trailing slash makes another home.
+    let home: PathBuf = there.components().chain(rest.components()).collect();
+    Ok(Some((
+        digest(&home.to_string_lossy()),
+        account.route.as_str(),
+    )))
 }
 
 fn conversation(id: &str) -> String {
@@ -458,18 +526,12 @@ mod tests {
         };
         epic.bind(&under(Some("work"))).expect("bind");
         session(0, old);
-        epic.keep_conversation(step.path(), Cli::Codex)
-            .expect("keep");
+        epic.keep_conversation(old).expect("keep");
         assert!(!retired(old));
         epic.replace(&under(Some("home"))).expect("replace");
         assert!(retired(old));
-        // A call that made no session claims none.
-        epic.keep_conversation(step.path(), Cli::Codex)
-            .expect("keep");
-        assert!(retired(old));
         session(2, new);
-        epic.keep_conversation(step.path(), Cli::Codex)
-            .expect("keep");
+        epic.keep_conversation(new).expect("keep");
         assert!(!retired(new));
     }
 
@@ -518,5 +580,34 @@ mod tests {
             .expect_err("the earlier");
         let kept = fs::read_to_string(state.path().join("epic/ordinary-codex")).expect("record");
         assert!(!kept.contains("two"), "{kept}");
+
+        // A home that isn't there yet is a home, and so is its key a way.
+        let epic = EpicAccount::at(state.path().join("another"));
+        epic.check(&ordinary("one", AccountRoute::Login))
+            .expect("free");
+        assert!(!state.path().join("another").exists(), "nothing is kept");
+        epic.bind(&ordinary("one", AccountRoute::Login))
+            .expect("the first");
+        let absent = |route| -> Decision {
+            let decision = ordinary("absent", route).expect("a decision");
+            fs::remove_dir(homes.path().join("absent")).expect("absent");
+            Ok(decision)
+        };
+        epic.bind(&absent(AccountRoute::ApiKey))
+            .expect_err("another home and a key");
+        let epic = EpicAccount::at(state.path().join("third"));
+        epic.bind(&absent(AccountRoute::ApiKey)).expect("the first");
+        epic.bind(&absent(AccountRoute::Login))
+            .expect_err("another way");
+        epic.bind(&ordinary("absent", AccountRoute::ApiKey))
+            .expect("made since");
+        epic.bind(&ordinary("one", AccountRoute::ApiKey))
+            .expect_err("another home");
+
+        // A record that can't be kept is said.
+        fs::write(state.path().join("file"), "").expect("file");
+        EpicAccount::at(state.path().join("file/epic"))
+            .bind(&ordinary("one", AccountRoute::Login))
+            .expect_err("no directory");
     }
 }

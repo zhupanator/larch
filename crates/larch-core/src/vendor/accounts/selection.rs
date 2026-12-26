@@ -15,7 +15,7 @@ use std::{
 pub type DirectoryIdentity = (u64, u64);
 
 /// What the invoking process gives the selection.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AccountRequest {
     /// Whether the host vendor runs this command.
     pub hosted: bool,

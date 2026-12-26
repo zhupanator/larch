@@ -10,7 +10,7 @@ use std::{error::Error, fmt};
 use url::{Host, Url};
 
 /// The most bytes of a link larch takes.
-const LINK_LIMIT: usize = 8 * 1024;
+pub const LINK_LIMIT: usize = 8 * 1024;
 
 /// Where a link must send the browser when the operator has signed in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -186,6 +186,16 @@ pub trait SignInSession: fmt::Debug + Send {
     /// Returns why the login can't go on.
     fn line(&mut self, line: &str) -> Result<Vec<SignInEvent>, SignInFault>;
 
+    /// The command wrote `line` to its standard error, which carries no
+    /// protocol of its own unless the session says so.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::line`].
+    fn aside(&mut self, _line: &str) -> Result<Vec<SignInEvent>, SignInFault> {
+        Ok(Vec::new())
+    }
+
     /// The command gave `link` to the browser named by
     /// [`SignIn::browser_variable`].
     ///
@@ -214,6 +224,9 @@ pub struct SignIn {
     /// The variable that names the browser the command starts, for a command
     /// that gives the right link to that browser alone.
     pub browser_variable: Option<&'static str>,
+    /// What the operator is told to do, for a login by the vendor's own fixed
+    /// instruction and no browser.
+    pub instruction: Option<&'static str>,
     pub session: Box<dyn SignInSession>,
 }
 
@@ -264,6 +277,11 @@ impl SignInSession for LinkSession {
         }
         let address = line.split_whitespace().find(|word| word.contains("://"));
         address.map_or_else(|| Ok(Vec::new()), |address| self.ask(address))
+    }
+
+    fn aside(&mut self, line: &str) -> Result<Vec<SignInEvent>, SignInFault> {
+        // Commands that print their link differ in which stream has it.
+        self.line(line)
     }
 
     fn browser(&mut self, link: &str) -> Result<Vec<SignInEvent>, SignInFault> {

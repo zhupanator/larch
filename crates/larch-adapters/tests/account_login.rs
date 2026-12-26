@@ -4,7 +4,8 @@
 use larch_adapters::{
     account_leftovers::LoginRecord,
     account_login::{
-        ActionUnderWay, LoginFailure, LoginRequest, OperatorPort, PrivateBrowser, Told, sign_in,
+        ActionUnderWay, LoginFailure, LoginRequest, OperatorPort, PrivateBrowser, Told,
+        VendorExecutable, inspect, sign_in,
     },
     runtime::{Cancellation, LarchRuntime},
 };
@@ -85,6 +86,27 @@ impl World {
         operator: &dyn OperatorPort,
         timeout: Duration,
     ) -> Result<(), LoginFailure> {
+        self.request(vendor, timeout, |runtime, request| {
+            runtime.block_on(sign_in(request, operator, &self.record(), &Cancellation::new()))
+        })
+    }
+
+    /// Who the vendor's command says is signed in, `nobody` when it says that
+    /// no one is, and `None` when its answer doesn't count.
+    fn user(&self, vendor: &'static dyn AccountVendor) -> Option<String> {
+        self.request(vendor, LONG, |runtime, request| {
+            let reading = runtime.block_on(inspect(request))?;
+            let identity = reading.identity;
+            Some(identity.map_or_else(|| "nobody".to_owned(), |identity| identity.user))
+        })
+    }
+
+    fn request<T>(
+        &self,
+        vendor: &'static dyn AccountVendor,
+        timeout: Duration,
+        run: impl FnOnce(&LarchRuntime, LoginRequest<'_>) -> T,
+    ) -> T {
         let mut vendors = account_vendors();
         vendors.push(&Invented);
         let path = format!("{}:/usr/bin:/bin", self.path("bin").display());
@@ -94,16 +116,18 @@ impl World {
             "ANTHROPIC_API_KEY" | "OPENAI_API_KEY" | "CURSOR_API_KEY" => Some("key".into()),
             _ => None,
         };
+        let executable = VendorExecutable::find(vendor, path.as_ref()).expect("executable");
         let request = LoginRequest {
             vendors: &vendors,
             vendor,
+            executable: &executable,
             home: &self.path("account"),
             user_home: &self.root,
             variable: &variable,
             timeout,
         };
         let runtime = LarchRuntime::new().expect("runtime");
-        runtime.block_on(sign_in(request, operator, &self.record(), &Cancellation::new()))
+        run(&runtime, request)
     }
 
     fn record(&self) -> LoginRecord {
@@ -144,6 +168,9 @@ echo 'Open this link: https://cursor.com/loginDeepControl?uuid=u&redirectTarget=
 WAIT
 "#;
 const CODEX: &str = r#"[ -z "$OPENAI_API_KEY" ] && [ "$CODEX_HOME" = "$ROOT/account" ] || exit 9
+echo 'not for larch' >&2
+read -r line; case "$line" in *'"method":"initialize"'*) ;; *) exit 8 ;; esac
+echo '{"id":0,"result":{"userAgent":"codex"}}'
 while read -r line; do case "$line" in *login/start*) break;; esac; done
 echo '{"id":1,"result":{"type":"chatgpt","loginId":"one","authUrl":"https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback"}}'
 WAIT
@@ -220,6 +247,99 @@ fn a_vendor_without_a_browser_signs_in_by_the_same_procedure() {
     let reader = Reader(Mutex::default());
     world.login(&Invented, &reader, LONG).expect("signed in");
     assert_eq!(*reader.0.lock().expect("told"), ["Press the invented key."]);
+}
+
+struct NoOne;
+
+impl OperatorPort for NoOne {
+    fn act(&self, _: &OperatorAction, _: &LoginRecord) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
+        panic!("nothing to do for the operator");
+    }
+}
+
+/// How a login ends that never asked the operator for anything.
+fn unasked(key: &str, script: &str) -> LoginFailure {
+    let vendor = vendor(key);
+    let world = World::new(vendor, script);
+    // What an earlier login of the machine left counts for nothing.
+    let stale = world.path("state/account-login/link-old");
+    fs::create_dir_all(&stale).expect("stale");
+    fs::write(stale.join("link.1"), CLAUDE_LINK).expect("stale link");
+    let refused = world.login(vendor, &NoOne, LONG).expect_err("refused");
+    assert!(!world.path("state/account-login").exists());
+    refused
+}
+
+const CLAUDE_LINK: &str =
+    "https://claude.com/cai/oauth/authorize?state=s&redirect_uri=http%3A%2F%2Flocalhost%3A4100%2Fcallback";
+
+#[test]
+fn a_command_that_waits_for_no_one_has_signed_no_one_in() {
+    let incomplete = |script: &str| {
+        let refused = unasked("claude", script);
+        assert!(
+            matches!(refused, LoginFailure::Vendor(SignInFault::Incomplete)),
+            "{script}: {refused:?}"
+        );
+    };
+    // Each of these is signed in already, and ends well.
+    incomplete("sleep 0.3; exit 0");
+    incomplete(&format!("\"$BROWSER\" '{CLAUDE_LINK}'; exit 0"));
+    incomplete(&format!("(sleep 0.05; \"$BROWSER\" '{CLAUDE_LINK}') & exit 0"));
+    let unrelated = CLAUDE_LINK.replace("callback", "other");
+    let long = format!("{CLAUDE_LINK}&x={}", "a".repeat(9000));
+    for link in [unrelated, long] {
+        let refused = unasked("claude", &format!("\"$BROWSER\" '{link}'; WAIT"));
+        assert!(matches!(refused, LoginFailure::Vendor(SignInFault::Link)), "{refused:?}");
+    }
+}
+
+#[test]
+fn codex_is_asked_for_no_login_before_it_took_the_initialization() {
+    let start = "while read -r line; do case \"$line\" in *login/start*) touch \"$ROOT/started\" ;; esac; done\n";
+    for (answer, fault) in [
+        ("exit 0", SignInFault::Incomplete),
+        (r#"echo '{"id":0,"error":{"code":1,"message":"no"}}'"#, SignInFault::Refused),
+        (r#"echo '{"id":5,"result":{}}'"#, SignInFault::Mismatched),
+        // An answer on the error stream is none.
+        (r#"echo '{"id":0,"result":{}}' >&2; exit 0"#, SignInFault::Incomplete),
+    ] {
+        let refused = unasked("codex", &format!("read -r line\n{answer}\n{start}"));
+        let LoginFailure::Vendor(found) = refused else {
+            panic!("{answer}: {refused:?}");
+        };
+        assert_eq!(found, fault, "{answer}");
+    }
+}
+
+#[test]
+fn only_a_whole_answer_of_a_command_that_succeeded_says_who_is_signed_in() {
+    let cursor = vendor("cursor");
+    let me = r#"echo '{"isAuthenticated":true,"userInfo":{"userId":7}}'"#;
+    let user = |script: &str| World::new(cursor, script).user(cursor);
+    assert_eq!(user(me).as_deref(), Some("7"));
+    assert_eq!(user(&format!("{me}; exit 1")), None);
+    let signed_out = r#"echo '{"isAuthenticated":false}'; exit 1"#;
+    assert_eq!(user(signed_out).as_deref(), Some("nobody"));
+    // The answer alone would be read, but more follows it.
+    let more = "/usr/bin/head -c 1100000 /dev/zero | /usr/bin/tr '\\0' ' '";
+    assert_eq!(user(&format!("{me}; {more}")), None);
+    assert_eq!(user(&format!("{more} >&2; {me}")).as_deref(), Some("7"));
+}
+
+#[test]
+fn a_command_replaced_after_its_check_is_not_run() {
+    let cursor = vendor("cursor");
+    let world = World::new(cursor, CURSOR);
+    let ended = world.request(cursor, LONG, |runtime, request| {
+        fs::remove_file(world.path("bin/cursor-agent")).expect("removed");
+        world.script("cursor-agent", "#!/bin/sh\ntouch \"$ROOT/ran\"\n");
+        let cancellation = Cancellation::new();
+        assert!(runtime.block_on(inspect(request)).is_none());
+        runtime.block_on(sign_in(request, &NoOne, &world.record(), &cancellation))
+    });
+    assert!(matches!(ended, Err(LoginFailure::Updated)), "{ended:?}");
+    assert!(!world.path("ran").exists());
 }
 
 /// Runs in a process of its own, which is killed while its login waits.

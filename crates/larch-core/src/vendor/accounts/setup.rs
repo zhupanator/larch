@@ -14,7 +14,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
     fmt,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 /// The version of the state file and of the result the skill reads.
@@ -30,6 +30,15 @@ pub const HERE: &str = "here";
 pub const TERMINAL: &str = "terminal";
 /// Before a directory the operator names in place of an offered one.
 pub const DIRECTORY: &str = "dir:";
+/// More of the accounts a found sign-in may belong to.
+pub const MORE: &str = "more";
+
+/// The most choices of a question, and questions asked together, that every
+/// interface can show; a question also has two choices at least.
+const CHOICES: usize = 4;
+const QUESTIONS: usize = 4;
+/// The most logins one repair offers.
+pub const OFFER_LIMIT: usize = CHOICES * QUESTIONS;
 
 /// Where the operator answers.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -86,7 +95,13 @@ pub struct Login {
     pub home: PathBuf,
     /// Whether this operation signs in, rather than keeping what is there.
     pub enters: bool,
-    /// The identity a repair must have again.
+    /// Whether the operator's file already names the directory for this login.
+    pub named: bool,
+    /// Whether the directory is this login's already: the file names it, the
+    /// operator adopted it, or this operation made it. Any other one is taken
+    /// only while it is missing or empty.
+    pub own: bool,
+    /// The identity the login must have, where the account already has one.
     pub authorized: Option<String>,
     pub state: LoginState,
 }
@@ -95,12 +110,22 @@ pub struct Login {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case", tag = "at")]
 pub enum Stage {
-    Choose,
+    /// Which accounts have which vendors, a part of the questions at a time.
+    Choose {
+        page: usize,
+    },
     /// Which of the logins that don't work are to be repaired.
     Offer,
     Disclose,
+    /// Whose a found sign-in is, a part of the accounts at a time.
     Place {
         found: usize,
+        page: usize,
+    },
+    /// Whether the sign-in of a vendor, by its place among them, is in a
+    /// directory larch did not find.
+    Look {
+        vendor: usize,
     },
     Start,
     Enter {
@@ -121,10 +146,11 @@ impl Stage {
     pub const fn is_terminal(self) -> bool {
         match self {
             Self::Done | Self::Cancelled => true,
-            Self::Choose
+            Self::Choose { .. }
             | Self::Offer
             | Self::Disclose
             | Self::Place { .. }
+            | Self::Look { .. }
             | Self::Start
             | Self::Enter { .. }
             | Self::Confirm { .. }
@@ -150,6 +176,18 @@ pub struct Setup {
     pub choice: BTreeMap<String, BTreeSet<String>>,
     pub found: Vec<Found>,
     pub logins: Vec<Login>,
+    /// The directories of the account a replacement or a removal is about, by
+    /// vendor, as they were when the operator was asked.
+    pub entry: BTreeMap<String, PathBuf>,
+    /// The vendors whose sign-in the operator said is in no other directory.
+    pub looked: BTreeSet<String>,
+    /// How often a sign-in was turned back, so that no answer to an earlier
+    /// one counts for a later one.
+    pub attempt: u32,
+    /// Whether the operator let the session read identities.
+    pub disclosed: bool,
+    /// Whether the operator said to start.
+    pub started: bool,
 }
 
 /// Why an answer or a result was not taken. The operation stays as it was.
@@ -244,6 +282,8 @@ pub struct Ground<'a> {
     pub new_home: &'a dyn Fn(&str, &str) -> PathBuf,
     /// The evidence confirmed earlier for the login of a vendor under a label.
     pub authorized: &'a dyn Fn(&str, &str) -> Option<String>,
+    /// Whether the operator's file names a directory for a label and vendor.
+    pub configured: &'a dyn Fn(&str, &str) -> bool,
     /// The evidence of the login in a directory the operator named.
     pub inspect: &'a Inspect<'a>,
 }
@@ -277,6 +317,28 @@ fn one<'a>(answers: &'a Answers, id: &str) -> Result<&'a str, SetupFault> {
     }
 }
 
+/// `items` in as few groups of two to [`CHOICES`] as hold them all.
+fn groups<T>(items: &[T]) -> Vec<&[T]> {
+    let count = items.len().div_ceil(CHOICES);
+    let mut rest = items;
+    (0..count)
+        .map(|group| {
+            let (one, left) = rest.split_at(rest.len().div_ceil(count - group));
+            rest = left;
+            one
+        })
+        .collect()
+}
+
+/// The id of the `group`th question about `name`.
+fn numbered(name: &str, group: usize) -> String {
+    if group == 0 {
+        name.to_owned()
+    } else {
+        format!("{name}-{}", group + 1)
+    }
+}
+
 /// What names a login in an answer.
 fn login_answer(login: &Login) -> String {
     format!("{}/{}", login.label, login.vendor)
@@ -297,12 +359,17 @@ impl Setup {
             id,
             purpose: Purpose::Setup,
             interface,
-            stage: Stage::Choose,
+            stage: Stage::Choose { page: 0 },
             document,
             labels,
             choice: BTreeMap::new(),
             found,
             logins: Vec::new(),
+            entry: BTreeMap::new(),
+            looked: BTreeSet::new(),
+            attempt: 0,
+            disclosed: false,
+            started: false,
         }
     }
 
@@ -336,11 +403,37 @@ impl Setup {
 
     /// `stage`, or first the question whether a session may read identities.
     fn disclosed_or(&self, stage: Stage) -> Stage {
-        if self.interface == Interface::Session && self.purpose != Purpose::Remove {
+        if self.interface == Interface::Session
+            && self.purpose != Purpose::Remove
+            && !self.disclosed
+        {
             Stage::Disclose
         } else {
             stage
         }
+    }
+
+    /// Where the operation goes on once identities may be shown.
+    fn after_disclosure(&mut self, ground: &Ground<'_>) -> Stage {
+        if self.started {
+            self.next_login()
+        } else if self.purpose == Purpose::Setup {
+            self.place_from(0, ground)
+        } else {
+            Stage::Start
+        }
+    }
+
+    /// The operation as a terminal takes it over, where no session reads who
+    /// is signed in.
+    #[must_use]
+    pub fn in_terminal(&self, ground: &Ground<'_>) -> Self {
+        let mut next = self.clone();
+        next.interface = Interface::Terminal;
+        if next.stage == Stage::Disclose {
+            next.stage = next.after_disclosure(ground);
+        }
+        next
     }
 
     /// End the operation, at any point before its files are changed.
@@ -365,9 +458,60 @@ impl Setup {
             {
                 login.state = LoginState::Pending;
                 login.enters = true;
+                next.attempt += 1;
             }
         }
         next.stage = next.next_login();
+        if next.stage != Stage::Apply {
+            next.stage = next.disclosed_or(next.stage);
+        }
+        next
+    }
+
+    /// The sign-in the open question shows: its vendor, its directory and the
+    /// evidence of the identity it is asked about.
+    #[must_use]
+    pub fn asked(&self) -> Option<(&str, &Path, &str)> {
+        match self.stage {
+            Stage::Place { found, .. } => {
+                let found = &self.found[found];
+                Some((&found.vendor, &found.home, &found.evidence))
+            }
+            Stage::Confirm { login } => {
+                let login = &self.logins[login];
+                match &login.state {
+                    LoginState::Entered { evidence } => {
+                        Some((&login.vendor, &login.home, evidence))
+                    }
+                    LoginState::Pending | LoginState::Confirmed { .. } => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The operation when the sign-in of [`Self::asked`] is found to be
+    /// another, `seen`, or none any more: a login is made again, and of a
+    /// found one the operator is asked anew.
+    #[must_use]
+    pub fn refaced(&self, seen: Option<&str>, ground: &Ground<'_>) -> Self {
+        let mut next = self.clone();
+        next.attempt += 1;
+        match self.stage {
+            Stage::Place { found, .. } => {
+                if let Some(seen) = seen {
+                    seen.clone_into(&mut next.found[found].evidence);
+                } else {
+                    next.found[found].settled = true;
+                }
+                next.stage = next.place_from(found, ground);
+            }
+            Stage::Confirm { login } => {
+                next.logins[login].state = LoginState::Pending;
+                next.stage = Stage::Enter { login };
+            }
+            _ => {}
+        }
         next
     }
 
@@ -388,8 +532,11 @@ impl Setup {
     pub fn answer(&self, answers: &Answers, ground: &Ground<'_>) -> Result<Self, SetupFault> {
         let mut next = self.clone();
         match self.stage {
-            Stage::Choose => {
-                next.choose(answers, ground)?;
+            Stage::Choose { page } => {
+                if next.choose(page, answers, ground)? {
+                    next.stage = Stage::Choose { page: page + 1 };
+                    return Ok(next);
+                }
                 next.stage = next.place_from(0, ground);
                 // Placing and confirming both show who is signed in.
                 if next.stage != Stage::Start || next.logins.iter().any(|login| login.enters) {
@@ -397,57 +544,37 @@ impl Setup {
                 }
             }
             Stage::Offer => {
-                let chosen = answers.get("repair").ok_or(SetupFault::Answer)?;
-                let offered: Vec<String> = next.logins.iter().map(login_answer).collect();
-                if answers.len() != 1 || chosen.iter().any(|answer| !offered.contains(answer)) {
-                    return Err(SetupFault::Answer);
-                }
-                next.logins
-                    .retain(|login| chosen.contains(&login_answer(login)));
-                next.stage = if next.logins.is_empty() {
-                    Stage::Cancelled
-                } else {
-                    next.disclosed_or(Stage::Start)
-                };
+                next.offered(answers, ground)?;
             }
             Stage::Disclose => match one(answers, "disclose")? {
-                HERE if next.purpose == Purpose::Setup => {
-                    next.stage = next.place_from(0, ground);
+                HERE => {
+                    next.disclosed = true;
+                    next.stage = next.after_disclosure(ground);
                 }
-                HERE => next.stage = Stage::Start,
-                TERMINAL => next.interface = Interface::Terminal,
+                TERMINAL => return Ok(next.in_terminal(ground)),
                 CANCEL => next.stage = Stage::Cancelled,
                 _ => return Err(SetupFault::Answer),
             },
-            Stage::Place { found } => {
-                next.place(found, one(answers, "place")?, ground)?;
-                next.stage = next.place_from(found, ground);
-            }
+            Stage::Place { found, page } => match one(answers, "place")? {
+                MORE if next.placing(found).len() > 1 => {
+                    let page = (page + 1) % next.placing(found).len();
+                    next.stage = Stage::Place { found, page };
+                }
+                given => {
+                    next.place(found, given, ground)?;
+                    next.stage = next.place_from(found, ground);
+                }
+            },
+            Stage::Look { vendor } => next.look(vendor, one(answers, "directory")?, ground)?,
             Stage::Start => match one(answers, "start")? {
-                YES => next.stage = next.next_login(),
+                YES => {
+                    next.started = true;
+                    next.stage = next.next_login();
+                }
                 CANCEL => next.stage = Stage::Cancelled,
                 _ => return Err(SetupFault::Answer),
             },
-            Stage::Confirm { login } => {
-                let entry = &mut next.logins[login];
-                match (one(answers, "identity")?, &entry.state) {
-                    (YES, LoginState::Entered { evidence }) => {
-                        entry.state = LoginState::Confirmed {
-                            evidence: evidence.clone(),
-                        };
-                        next.stage = next.next_login();
-                    }
-                    (AGAIN, _) => {
-                        entry.state = LoginState::Pending;
-                        next.stage = Stage::Enter { login };
-                    }
-                    (CANCEL, _) => {
-                        entry.state = LoginState::Pending;
-                        next.stage = Stage::Cancelled;
-                    }
-                    _ => return Err(SetupFault::Answer),
-                }
-            }
+            Stage::Confirm { login } => next.confirm(login, one(answers, "identity")?)?,
             Stage::Enter { .. } if one(answers, "login")? == CANCEL => {
                 next.stage = Stage::Cancelled;
             }
@@ -456,6 +583,82 @@ impl Setup {
             }
         }
         Ok(next)
+    }
+
+    /// Keep the logins the operator wants repaired, of those offered.
+    fn offered(&mut self, answers: &Answers, ground: &Ground<'_>) -> Result<(), SetupFault> {
+        let questions = self.offer(ground);
+        let mut chosen: Vec<&String> = Vec::new();
+        for (id, given) in answers {
+            let question = questions.iter().find(|question| question.id == *id);
+            let offered = |answer: &String| {
+                question.is_some_and(|question| {
+                    question
+                        .choices
+                        .iter()
+                        .any(|choice| choice.answer == *answer)
+                })
+            };
+            if question.is_none() || !given.iter().all(offered) {
+                return Err(SetupFault::Answer);
+            }
+            chosen.extend(given);
+        }
+        if answers.is_empty() || chosen.len() > 1 && chosen.iter().any(|one| *one == LEAVE) {
+            return Err(SetupFault::Answer);
+        }
+        self.logins
+            .retain(|login| chosen.contains(&&login_answer(login)));
+        self.stage = if self.logins.is_empty() {
+            Stage::Cancelled
+        } else {
+            self.disclosed_or(Stage::Start)
+        };
+        Ok(())
+    }
+
+    /// Take the answer whether a sign-in of a vendor is in another directory.
+    fn look(&mut self, vendor: usize, given: &str, ground: &Ground<'_>) -> Result<(), SetupFault> {
+        let vendor = ground.vendors.get(vendor).ok_or(SetupFault::Answer)?;
+        match given {
+            YES => {
+                self.looked.insert(vendor.key().to_owned());
+            }
+            CANCEL => {
+                self.stage = Stage::Cancelled;
+                return Ok(());
+            }
+            given => {
+                let directory = given.strip_prefix(DIRECTORY).ok_or(SetupFault::Answer)?;
+                self.name(self.found.len(), *vendor, directory, ground)?;
+            }
+        }
+        self.stage = self.place_from(0, ground);
+        Ok(())
+    }
+
+    /// Take the answer whether a login is the right account's.
+    fn confirm(&mut self, login: usize, given: &str) -> Result<(), SetupFault> {
+        let entry = &mut self.logins[login];
+        match (given, &entry.state) {
+            (YES, LoginState::Entered { evidence }) => {
+                entry.state = LoginState::Confirmed {
+                    evidence: evidence.clone(),
+                };
+                self.stage = self.next_login();
+            }
+            (AGAIN, _) => {
+                entry.state = LoginState::Pending;
+                self.attempt += 1;
+                self.stage = Stage::Enter { login };
+            }
+            (CANCEL, _) => {
+                entry.state = LoginState::Pending;
+                self.stage = Stage::Cancelled;
+            }
+            _ => return Err(SetupFault::Answer),
+        }
+        Ok(())
     }
 
     /// Take the identity of the login that was just completed.
@@ -497,19 +700,43 @@ impl Setup {
         })
     }
 
-    fn choose(&mut self, answers: &Answers, ground: &Ground<'_>) -> Result<(), SetupFault> {
-        let mut choice: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for (key, labels) in answers {
-            let vendor = ground.vendor(key).ok_or(SetupFault::Answer)?;
+    /// Take the answers to one page of the questions, and return whether
+    /// another one follows.
+    fn choose(
+        &mut self,
+        page: usize,
+        answers: &Answers,
+        ground: &Ground<'_>,
+    ) -> Result<bool, SetupFault> {
+        let asked = self.matrix(ground);
+        let asked: Vec<&[(&str, Question)]> = asked.chunks(QUESTIONS).collect();
+        let questions = asked.get(page).ok_or(SetupFault::Answer)?;
+        let mut choice = self.choice.clone();
+        for (id, labels) in answers {
+            let (key, question) = questions
+                .iter()
+                .find(|(_, question)| question.id == *id)
+                .ok_or(SetupFault::Answer)?;
             for label in labels {
-                if !self.labels.contains(label) {
+                if !question
+                    .choices
+                    .iter()
+                    .any(|choice| choice.answer == *label)
+                {
                     return Err(SetupFault::Answer);
                 }
                 let vendors = choice.entry(label.clone()).or_default();
-                vendors.insert(vendor.key().to_owned());
+                vendors.insert((*key).to_owned());
             }
         }
-        if choice.is_empty() {
+        // The vendor larch runs under comes first, and no account goes
+        // without it.
+        let host = |(key, _): &(&str, Question)| {
+            let vendor = ground.vendor(key);
+            vendor.is_some_and(|vendor| vendor.role() == AccountRole::Host)
+        };
+        let later = asked[page + 1..].concat().iter().any(host);
+        if choice.is_empty() && !later {
             return Err(SetupFault::Nothing);
         }
         for host in ground
@@ -528,7 +755,7 @@ impl Setup {
             }
         }
         self.choice = choice;
-        Ok(())
+        Ok(page + 1 < asked.len())
     }
 
     /// The first found sign-in from `from` on that the operator must place.
@@ -559,39 +786,107 @@ impl Setup {
     }
 
     fn place_from(&mut self, from: usize, ground: &Ground<'_>) -> Stage {
-        let unplaced = self.unplaced(from);
-        unplaced.map_or_else(|| self.planned(ground), |found| Stage::Place { found })
+        if let Some(found) = self.unplaced(from) {
+            // Its question takes another directory too.
+            self.looked.insert(self.found[found].vendor.clone());
+            return Stage::Place { found, page: 0 };
+        }
+        // A session is given directories before it asks anything.
+        let unseen = |vendor: &&dyn AccountVendor| {
+            self.interface == Interface::Terminal
+                && !self.looked.contains(vendor.key())
+                && self
+                    .open_labels(vendor.key())
+                    .iter()
+                    .any(|label| !(ground.configured)(label, vendor.key()))
+        };
+        let unseen = ground.vendors.iter().position(unseen);
+        unseen.map_or_else(|| self.planned(ground), |vendor| Stage::Look { vendor })
+    }
+
+    /// The accounts a found sign-in may belong to, as they are asked about.
+    fn placing(&self, found: usize) -> Vec<Vec<&str>> {
+        let open = self.open_labels(&self.found[found].vendor);
+        // Beside them stands the answer to leave it alone, and to see more.
+        let most = if open.len() < CHOICES {
+            CHOICES - 1
+        } else {
+            CHOICES - 2
+        };
+        open.chunks(most).map(<[&str]>::to_vec).collect()
+    }
+
+    /// Take the directory the operator names for a sign-in of `vendor`, to
+    /// ask about it as the found one at `index`.
+    fn name(
+        &mut self,
+        index: usize,
+        vendor: &'static dyn AccountVendor,
+        directory: &str,
+        ground: &Ground<'_>,
+    ) -> Result<(), SetupFault> {
+        let (home, evidence) = (ground.inspect)(vendor, directory).ok_or(SetupFault::Answer)?;
+        if self
+            .found
+            .iter()
+            .any(|found| found.vendor == vendor.key() && found.home == home)
+        {
+            return Err(SetupFault::Answer);
+        }
+        self.found.insert(
+            index,
+            Found {
+                vendor: vendor.key().to_owned(),
+                home,
+                evidence,
+                label: None,
+                settled: false,
+            },
+        );
+        Ok(())
+    }
+
+    /// Refuse a found sign-in for `label` that another account has, by its
+    /// place in this operation or by an earlier confirmation.
+    fn refuse_placed(
+        &self,
+        index: usize,
+        label: &str,
+        ground: &Ground<'_>,
+    ) -> Result<(), SetupFault> {
+        let Found {
+            vendor, evidence, ..
+        } = &self.found[index];
+        let placed = self.found.iter().filter(|found| {
+            found.vendor == *vendor && found.evidence == *evidence && found.settled
+        });
+        let confirmed = self
+            .labels
+            .iter()
+            .filter(|other| (ground.authorized)(other, vendor).as_ref() == Some(evidence));
+        placed
+            .filter_map(|found| found.label.as_ref())
+            .chain(confirmed)
+            .find(|other| *other != label)
+            .map_or(Ok(()), |other| {
+                Err(SetupFault::Duplicate {
+                    label: other.clone(),
+                })
+            })
     }
 
     fn place(&mut self, index: usize, given: &str, ground: &Ground<'_>) -> Result<(), SetupFault> {
         let key = self.found[index].vendor.clone();
         if let Some(directory) = given.strip_prefix(DIRECTORY) {
             let vendor = ground.vendor(&key).ok_or(SetupFault::Answer)?;
-            let (home, evidence) = (ground.inspect)(vendor, directory).ok_or(SetupFault::Answer)?;
-            if self
-                .found
-                .iter()
-                .any(|found| found.vendor == key && found.home == home)
-            {
-                return Err(SetupFault::Answer);
-            }
             // Asked next, before the one the operator looked past.
-            self.found.insert(
-                index,
-                Found {
-                    vendor: key,
-                    home,
-                    evidence,
-                    label: None,
-                    settled: false,
-                },
-            );
-            return Ok(());
+            return self.name(index, vendor, directory, ground);
         }
         if given != LEAVE {
             if !self.open_labels(&key).contains(&given) {
                 return Err(SetupFault::Answer);
             }
+            self.refuse_placed(index, given, ground)?;
             self.found[index].label = Some(given.to_owned());
         }
         self.found[index].settled = true;
@@ -622,11 +917,14 @@ impl Setup {
                     home: kept
                         .map_or_else(|| (ground.new_home)(label, key), |kept| kept.home.clone()),
                     enters: kept.is_none(),
-                    authorized: if kept.is_none() {
-                        (ground.authorized)(label, key)
-                    } else {
-                        None
-                    },
+                    named: (ground.configured)(label, key),
+                    own: kept.is_some() || (ground.configured)(label, key),
+                    // An account that has a login keeps its user, also when
+                    // no identity was confirmed for it so far.
+                    authorized: (ground.authorized)(label, key).or_else(|| {
+                        kept.filter(|_| (ground.configured)(label, key))
+                            .map(|kept| kept.evidence.clone())
+                    }),
                     state: kept.map_or(LoginState::Pending, |kept| LoginState::Confirmed {
                         evidence: kept.evidence.clone(),
                     }),
@@ -656,7 +954,7 @@ impl Setup {
     pub fn next(
         &self,
         ground: &Ground<'_>,
-        identity: &dyn Fn(&str, &std::path::Path) -> Option<String>,
+        identity: &dyn Fn(&str, &Path) -> Option<String>,
     ) -> Next {
         let choice = |answer: &str, label: &str| Choice {
             answer: answer.to_owned(),
@@ -671,15 +969,22 @@ impl Setup {
                 directory,
             }],
         };
-        let shown = |vendor: &str, home: &std::path::Path| {
+        let shown = |vendor: &str, home: &Path| {
             identity(vendor, home).unwrap_or_else(|| "an identity that can't be shown".to_owned())
         };
         match self.stage {
-            Stage::Choose => Next::Ask {
-                questions: self.matrix(ground),
-            },
+            Stage::Choose { page } => {
+                let questions = self.matrix(ground).into_iter();
+                Next::Ask {
+                    questions: questions
+                        .skip(page * QUESTIONS)
+                        .take(QUESTIONS)
+                        .map(|(_, question)| question)
+                        .collect(),
+                }
+            }
             Stage::Offer => Next::Ask {
-                questions: vec![self.offer(ground)],
+                questions: self.offer(ground),
             },
             Stage::Disclose => ask(
                 "disclose",
@@ -691,14 +996,9 @@ impl Setup {
                 ],
                 false,
             ),
-            Stage::Place { found } => {
+            Stage::Place { found, page } => {
+                let choices = self.place_choices(found, page);
                 let found = &self.found[found];
-                let mut choices: Vec<Choice> = self
-                    .open_labels(&found.vendor)
-                    .into_iter()
-                    .map(|label| choice(label, shown_label(label)))
-                    .collect();
-                choices.push(choice(LEAVE, "Leave it alone"));
                 ask(
                     "place",
                     format!(
@@ -710,23 +1010,27 @@ impl Setup {
                     true,
                 )
             }
+            Stage::Look { vendor } => ask(
+                "directory",
+                format!(
+                    "larch found no {name} sign-in to offer you. Sign in to {name} anew, or name the directory of one you have?",
+                    name = ground
+                        .vendors
+                        .get(vendor)
+                        .map_or("this vendor", |vendor| vendor.display_name())
+                ),
+                vec![choice(YES, "Sign in anew"), choice(CANCEL, "Cancel")],
+                true,
+            ),
             Stage::Start => ask(
                 "start",
                 self.summary(ground),
                 vec![choice(YES, "Yes"), choice(CANCEL, "Cancel")],
                 false,
             ),
-            Stage::Enter { login } => {
-                let (position, total) = self.progress(login);
-                let entry = &self.logins[login];
-                Next::Login {
-                    instruction: format!(
-                        "{position} of {total}. Sign in to {} {} in the private browser window. Return here when you have finished.",
-                        shown_label(&entry.label),
-                        ground.name(&entry.vendor)
-                    ),
-                }
-            }
+            Stage::Enter { login } => Next::Login {
+                instruction: self.instruction(login, ground),
+            },
             Stage::Confirm { login } => {
                 let entry = &self.logins[login];
                 ask(
@@ -750,55 +1054,115 @@ impl Setup {
         }
     }
 
-    /// The question which of the logins are to be repaired.
-    fn offer(&self, ground: &Ground<'_>) -> Question {
-        let choices = self.logins.iter().map(|login| Choice {
-            answer: login_answer(login),
-            label: format!(
+    fn place_choices(&self, found: usize, page: usize) -> Vec<Choice> {
+        let choice = |answer: &str, label: &str| Choice {
+            answer: answer.to_owned(),
+            label: label.to_owned(),
+        };
+        let pages = self.placing(found);
+        let mut choices: Vec<Choice> = pages
+            .get(page)
+            .into_iter()
+            .flatten()
+            .map(|label| choice(label, shown_label(label)))
+            .collect();
+        if pages.len() > 1 {
+            choices.push(choice(MORE, "Another account"));
+        }
+        choices.push(choice(LEAVE, "Leave it alone"));
+        choices
+    }
+
+    /// What the operator does at `login`.
+    fn instruction(&self, login: usize, ground: &Ground<'_>) -> String {
+        let (position, total) = self.progress(login);
+        let entry = &self.logins[login];
+        let told = ground
+            .vendor(&entry.vendor)
+            .and_then(|vendor| vendor.sign_in().instruction);
+        let how = told.map_or_else(
+            || " in the private browser window.".to_owned(),
+            |told| format!(". {told}"),
+        );
+        format!(
+            "{position} of {total}. Sign in to {} {}{how} Return here when you have finished.",
+            shown_label(&entry.label),
+            ground.name(&entry.vendor)
+        )
+    }
+
+    /// The questions which of the logins are to be repaired. A single one is
+    /// taken or left, and more are chosen from in groups.
+    fn offer(&self, ground: &Ground<'_>) -> Vec<Question> {
+        let name = |login: &Login| {
+            format!(
                 "{} {}",
                 shown_label(&login.label),
                 ground.name(&login.vendor)
-            ),
-        });
-        Question {
-            id: "repair".to_owned(),
-            text: "Which of these sign-ins should be repaired now?".to_owned(),
-            multiple: true,
-            choices: choices.collect(),
-            directory: false,
+            )
+        };
+        let choice = |answer: String, label: String| Choice { answer, label };
+        if let [login] = &self.logins[..] {
+            return vec![Question {
+                id: "repair".to_owned(),
+                text: format!("Repair the {} sign-in now?", name(login)),
+                multiple: false,
+                choices: vec![
+                    choice(login_answer(login), "Sign in again".to_owned()),
+                    choice(LEAVE.to_owned(), "Not now".to_owned()),
+                ],
+                directory: false,
+            }];
         }
-    }
-
-    /// One question per vendor: which labels have it.
-    fn matrix(&self, ground: &Ground<'_>) -> Vec<Question> {
-        let choices: Vec<Choice> = self
-            .labels
-            .iter()
-            .map(|label| Choice {
-                answer: label.clone(),
-                label: shown_label(label).to_owned(),
-            })
-            .collect();
-        ground
-            .vendors
-            .iter()
-            .map(|vendor| Question {
-                id: vendor.key().to_owned(),
-                text: format!("Which {} accounts do you use?", vendor.display_name()),
+        let groups = groups(&self.logins).into_iter().enumerate();
+        groups
+            .map(|(group, logins)| Question {
+                id: numbered("repair", group),
+                text: "Which of these sign-ins should be repaired now?".to_owned(),
                 multiple: true,
-                choices: choices.clone(),
+                choices: logins
+                    .iter()
+                    .map(|login| choice(login_answer(login), name(login)))
+                    .collect(),
                 directory: false,
             })
             .collect()
     }
 
+    /// The questions which labels have which vendor, each with the vendor's
+    /// key. The vendor larch runs under comes first.
+    fn matrix<'a>(&self, ground: &Ground<'a>) -> Vec<(&'a str, Question)> {
+        let mut vendors = ground.vendors.to_vec();
+        vendors.sort_by_key(|vendor| vendor.role() != AccountRole::Host);
+        let mut questions = Vec::new();
+        for vendor in vendors {
+            for (group, labels) in groups(&self.labels).into_iter().enumerate() {
+                let question = Question {
+                    id: numbered(vendor.key(), group),
+                    text: format!("Which {} accounts do you use?", vendor.display_name()),
+                    multiple: true,
+                    choices: labels
+                        .iter()
+                        .map(|label| Choice {
+                            answer: label.clone(),
+                            label: shown_label(label).to_owned(),
+                        })
+                        .collect(),
+                    directory: false,
+                };
+                questions.push((vendor.key(), question));
+            }
+        }
+        questions
+    }
+
     /// What starting does, in the words of the start question.
     fn summary(&self, ground: &Ground<'_>) -> String {
-        let list = |enters: bool| {
+        let named = |of: &dyn Fn(&Login) -> bool| {
             let names: Vec<String> = self
                 .logins
                 .iter()
-                .filter(|login| login.enters == enters)
+                .filter(|login| of(login))
                 .map(|login| {
                     format!(
                         "{} {}",
@@ -813,6 +1177,7 @@ impl Setup {
                 names.join(", ")
             }
         };
+        let list = |enters: bool| named(&|login| login.enters == enters);
         if self.purpose == Purpose::Remove {
             return format!(
                 "Remove this account from larch? {}. Its directories and sign-ins stay, and so does larch's installation.",
@@ -820,8 +1185,17 @@ impl Setup {
             );
         }
         let made = self.logins.iter().filter(|login| login.enters).count();
+        let again = |login: &Login| login.enters && login.named;
+        let again = if self.logins.iter().any(again) {
+            format!(
+                " Signed in to anew in the account's own directory: {}. That replaces the sign-in there at once, before you confirm the new one.",
+                named(&again)
+            )
+        } else {
+            String::new()
+        };
         format!(
-            "Start setup? Kept as it is: {}. To sign in: {}. Browser sign-ins: {made}. larch then writes its account settings and a claude-<label> command for each account.",
+            "Start setup? Kept as it is: {}. To sign in: {}. Browser sign-ins: {made}.{again} larch then writes its account settings and a claude-<label> command for each account.",
             list(false),
             list(true)
         )
@@ -835,18 +1209,8 @@ mod tests {
     use std::path::Path;
 
     fn setup(interface: Interface, found: Vec<Found>) -> Setup {
-        Setup {
-            schema: SETUP_SCHEMA,
-            id: "op".to_owned(),
-            purpose: Purpose::Setup,
-            interface,
-            stage: Stage::Choose,
-            document: String::new(),
-            labels: OFFERED_LABELS.map(|(label, _)| label.to_owned()).into(),
-            choice: BTreeMap::new(),
-            found,
-            logins: Vec::new(),
-        }
+        let labels = OFFERED_LABELS.map(|(label, _)| label.to_owned()).into();
+        Setup::new("op".to_owned(), interface, String::new(), labels, found)
     }
 
     fn found(vendor: &str, evidence: &str) -> Found {
@@ -869,15 +1233,24 @@ mod tests {
             .collect()
     }
 
-    fn with_ground<T>(run: impl FnOnce(&Ground<'_>) -> T) -> T {
+    fn run_ground<T>(
+        authorized: &dyn Fn(&str, &str) -> Option<String>,
+        configured: &dyn Fn(&str, &str) -> bool,
+        run: impl FnOnce(&Ground<'_>) -> T,
+    ) -> T {
         run(&Ground {
             vendors: &account_vendors(),
             new_home: &|label, key| PathBuf::from(format!("/u/new/{label}/{key}")),
-            authorized: &|_, _| None,
+            authorized,
+            configured,
             inspect: &|_, directory| {
                 Some((PathBuf::from(directory), format!("evidence of {directory}")))
             },
         })
+    }
+
+    fn with_ground<T>(run: impl FnOnce(&Ground<'_>) -> T) -> T {
+        run_ground(&|_, _| None, &|_, _| false, run)
     }
 
     const TWO_CLAUDE: &[(&str, &[&str])] = &[
@@ -902,7 +1275,7 @@ mod tests {
             let here = chosen
                 .answer(&given(&[("disclose", &[HERE])]), ground)
                 .expect("here");
-            assert_eq!(here.stage, Stage::Place { found: 0 });
+            assert_eq!(here.stage, Stage::Place { found: 0, page: 0 });
             let placed = here
                 .answer(&given(&[("place", &["private"])]), ground)
                 .expect("placed");
@@ -953,10 +1326,12 @@ mod tests {
     #[test]
     fn a_rejected_or_cancelled_login_is_not_confirmed() {
         with_ground(|ground| {
-            let start = setup(Interface::Terminal, Vec::new());
+            let start = setup(Interface::Session, Vec::new());
             let chosen = start
                 .answer(&given(&[("claude", &["private"])]), ground)
-                .expect("chosen");
+                .expect("chosen")
+                .answer(&given(&[("disclose", &[HERE])]), ground)
+                .expect("here");
             let entering = chosen
                 .answer(&given(&[("start", &[YES])]), ground)
                 .expect("started");
@@ -964,7 +1339,13 @@ mod tests {
             let again = entered
                 .answer(&given(&[("identity", &[AGAIN])]), ground)
                 .expect("again");
-            assert_eq!(again, entering);
+            assert_eq!(again.stage, entering.stage);
+            // The same user once more is another sign-in to confirm: an
+            // answer that was meant for the first one doesn't count.
+            let second = again.entered("someone").expect("entered");
+            assert_eq!(second.logins, entered.logins);
+            assert_ne!(again.revision(""), entering.revision(""));
+            assert_ne!(second.revision(""), entered.revision(""));
             let cancelled = entered
                 .answer(&given(&[("identity", &[CANCEL])]), ground)
                 .expect("cancel");
@@ -987,6 +1368,8 @@ mod tests {
             vendor: "codex".to_owned(),
             home: PathBuf::from(format!("/u/{label}")),
             enters: authorized.is_some(),
+            named: true,
+            own: true,
             authorized: authorized.map(str::to_owned),
             state,
         };
@@ -1038,7 +1421,7 @@ mod tests {
             let named = placing
                 .answer(&given(&[("place", &["dir:/u/other"])]), ground)
                 .expect("named");
-            assert_eq!(named.stage, Stage::Place { found: 0 });
+            assert_eq!(named.stage, Stage::Place { found: 0, page: 0 });
             let placed = named
                 .answer(&given(&[("place", &["private"])]), ground)
                 .expect("placed");
@@ -1054,6 +1437,8 @@ mod tests {
             vendor: vendor.to_owned(),
             home: PathBuf::from("/u/one"),
             enters: true,
+            named: true,
+            own: true,
             authorized: Some("me".to_owned()),
             state: LoginState::Pending,
         };
@@ -1091,6 +1476,8 @@ mod tests {
             vendor: "codex".to_owned(),
             home: PathBuf::from("/u/one"),
             enters: false,
+            named: false,
+            own: true,
             authorized: None,
             state: LoginState::Confirmed {
                 evidence: "me".to_owned(),
@@ -1102,5 +1489,243 @@ mod tests {
         assert_eq!(apply.rechecked(&[Some("me".to_owned())]), apply);
         let again = apply.rechecked(&[Some("other".to_owned())]);
         assert_eq!(again.stage, Stage::Enter { login: 0 });
+        assert_ne!(again.attempt, apply.attempt);
+        // A session that showed no identity so far asks before it does.
+        apply.interface = Interface::Session;
+        apply.started = true;
+        let asking = apply.rechecked(&[None]);
+        assert_eq!(asking.stage, Stage::Disclose);
+        with_ground(|ground| {
+            for (answer, interface) in [(HERE, Interface::Session), (TERMINAL, Interface::Terminal)]
+            {
+                let on = asking
+                    .answer(&given(&[("disclose", &[answer])]), ground)
+                    .expect("disclosed");
+                assert_eq!(
+                    (on.stage, on.interface),
+                    (Stage::Enter { login: 0 }, interface)
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn a_terminal_never_asks_what_a_session_may_read() {
+        with_ground(|ground| {
+            let start = setup(Interface::Session, vec![found("claude", "me")]);
+            let asking = start
+                .answer(&given(&[("claude", &["private"])]), ground)
+                .expect("chosen");
+            assert_eq!(asking.stage, Stage::Disclose);
+            let answered = asking
+                .answer(&given(&[("disclose", &[TERMINAL])]), ground)
+                .expect("terminal");
+            assert_eq!(answered.stage, Stage::Place { found: 0, page: 0 });
+            assert_eq!(asking.in_terminal(ground), answered);
+        });
+    }
+
+    #[test]
+    fn a_kept_account_stays_its_users() {
+        let mut configured = found("claude", "me");
+        configured.label = Some("private".to_owned());
+        configured.settled = true;
+        run_ground(&|_, _| None, &|label, _| label == "private", |ground| {
+            let start = setup(Interface::Terminal, vec![configured.clone()]);
+            let ready = start
+                .answer(&given(&[("claude", &["private"])]), ground)
+                .expect("chosen")
+                .answer(&given(&[("start", &[YES])]), ground)
+                .expect("started");
+            assert_eq!(ready.stage, Stage::Apply);
+            let again = ready.rechecked(&[Some("other".to_owned())]);
+            assert_eq!(again.entered("other"), Err(SetupFault::AnotherIdentity));
+            assert!(again.entered("me").is_ok());
+        });
+    }
+
+    #[test]
+    fn one_identity_goes_under_one_account() {
+        let mut second = found("claude", "me");
+        second.home = PathBuf::from("/u/second");
+        let start = setup(Interface::Terminal, vec![found("claude", "me"), second]);
+        let chosen: &[(&str, &[&str])] = &[("claude", &["private", "corporate"])];
+        let refused = Err(SetupFault::Duplicate {
+            label: "private".to_owned(),
+        });
+        with_ground(|ground| {
+            let placed = start
+                .answer(&given(chosen), ground)
+                .and_then(|next| next.answer(&given(&[("place", &["private"])]), ground))
+                .expect("placed");
+            let other = placed.answer(&given(&[("place", &["corporate"])]), ground);
+            assert_eq!(other, refused);
+            let left = placed.answer(&given(&[("place", &[LEAVE])]), ground);
+            assert_eq!(left.expect("left").stage, Stage::Start);
+        });
+        let confirmed = |label: &str, _: &str| (label == "private").then(|| "me".to_owned());
+        run_ground(&confirmed, &|_, _| false, |ground| {
+            let placing = start.answer(&given(chosen), ground).expect("chosen");
+            let other = placing.answer(&given(&[("place", &["corporate"])]), ground);
+            assert_eq!(other, refused);
+        });
+    }
+
+    #[test]
+    fn what_was_asked_about_is_what_is_there() {
+        with_ground(|ground| {
+            let start = setup(Interface::Terminal, vec![found("claude", "me")]);
+            let placing = start
+                .answer(&given(&[("claude", &["private"])]), ground)
+                .expect("chosen");
+            assert_eq!(
+                placing.asked(),
+                Some(("claude", Path::new("/u/.claude"), "me"))
+            );
+            let other = placing.refaced(Some("other"), ground);
+            assert_eq!(other.stage, placing.stage);
+            assert_eq!(other.asked().expect("asked").2, "other");
+            let gone = placing.refaced(None, ground);
+            assert_eq!(gone.stage, Stage::Start);
+            assert!(gone.logins[0].enters);
+            let entering = gone.answer(&given(&[("start", &[YES])]), ground);
+            let entered = entering.expect("started").entered("me").expect("entered");
+            for seen in [None, Some("other")] {
+                let back = entered.refaced(seen, ground);
+                assert_eq!(back.stage, Stage::Enter { login: 0 });
+                assert_eq!(back.logins[0].state, LoginState::Pending);
+            }
+        });
+    }
+
+    #[test]
+    fn a_terminal_offers_to_name_a_directory_it_did_not_find() {
+        with_ground(|ground| {
+            let start = setup(Interface::Terminal, Vec::new());
+            let looking = start
+                .answer(&given(&[("claude", &["private"])]), ground)
+                .expect("chosen");
+            assert!(matches!(looking.stage, Stage::Look { .. }));
+            let anew = looking.answer(&given(&[("directory", &[YES])]), ground);
+            assert_eq!(anew.expect("anew").stage, Stage::Start);
+            let named = looking
+                .answer(&given(&[("directory", &["dir:/u/mine"])]), ground)
+                .expect("named");
+            assert_eq!(named.asked().expect("asked").1, Path::new("/u/mine"));
+            let placed = named
+                .answer(&given(&[("place", &["private"])]), ground)
+                .expect("placed");
+            assert_eq!(
+                (placed.stage, placed.logins[0].enters),
+                (Stage::Start, false)
+            );
+        });
+    }
+
+    /// Every question of `next` can be shown by the narrowest control.
+    fn is_askable(next: &Next) -> Vec<Question> {
+        let Next::Ask { questions } = next else {
+            panic!("a question: {next:?}");
+        };
+        assert!((1..=QUESTIONS).contains(&questions.len()), "{questions:?}");
+        for question in questions {
+            assert!(
+                (2..=CHOICES).contains(&question.choices.len()),
+                "{question:?}"
+            );
+        }
+        questions.clone()
+    }
+
+    #[test]
+    fn no_question_is_wider_than_its_control() {
+        let labels: Vec<String> = (0..20).map(|number| format!("label-{number}")).collect();
+        let login = |label: &String, vendor: &str| Login {
+            label: label.clone(),
+            vendor: vendor.to_owned(),
+            home: PathBuf::from("/u/one"),
+            enters: true,
+            named: true,
+            own: true,
+            authorized: None,
+            state: LoginState::Pending,
+        };
+        with_ground(|ground| {
+            for count in 1..=OFFER_LIMIT {
+                let logins: Vec<Login> = labels[..count]
+                    .iter()
+                    .map(|label| login(label, "codex"))
+                    .collect();
+                let offer = Setup::of_logins(
+                    "op".to_owned(),
+                    Interface::Terminal,
+                    String::new(),
+                    Purpose::Repair,
+                    logins.clone(),
+                    true,
+                );
+                let questions = is_askable(&offer.next(ground, &|_, _| None));
+                let answers: Answers = questions
+                    .iter()
+                    .map(|question| {
+                        let choices = question.choices.iter();
+                        let wanted = choices.filter(|choice| choice.answer != LEAVE);
+                        (
+                            question.id.clone(),
+                            wanted.map(|choice| choice.answer.clone()).collect(),
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    offer.answer(&answers, ground).expect("chosen").logins,
+                    logins
+                );
+                if count == 1 {
+                    let left = offer.answer(&given(&[("repair", &[LEAVE])]), ground);
+                    assert_eq!(left.expect("left").stage, Stage::Cancelled);
+                }
+            }
+            for count in 2..=labels.len() {
+                let mut now = setup(Interface::Terminal, vec![found("claude", "me")]);
+                now.labels = labels[..count].to_vec();
+                // Every account of every vendor, and none of them lost.
+                while matches!(now.stage, Stage::Choose { .. }) {
+                    let questions = is_askable(&now.next(ground, &|_, _| None));
+                    let all = |question: &Question| {
+                        question
+                            .choices
+                            .iter()
+                            .map(|choice| choice.answer.clone())
+                            .collect()
+                    };
+                    let answers = questions
+                        .iter()
+                        .map(|one| (one.id.clone(), all(one)))
+                        .collect();
+                    now = now.answer(&answers, ground).expect("chosen");
+                }
+                assert_eq!(now.choice.len(), count);
+                assert!(now.choice.values().all(|vendors| vendors.len() == 3));
+                // The last account is there to be chosen.
+                let last = labels[count - 1].as_str();
+                for _ in 0..count {
+                    let questions = is_askable(&now.next(ground, &|_, _| None));
+                    if questions[0]
+                        .choices
+                        .iter()
+                        .any(|choice| choice.answer == last)
+                    {
+                        break;
+                    }
+                    now = now
+                        .answer(&given(&[("place", &[MORE])]), ground)
+                        .expect("more");
+                }
+                let placed = now
+                    .answer(&given(&[("place", &[last])]), ground)
+                    .expect("placed");
+                assert_eq!(placed.found[0].label.as_deref(), Some(last));
+            }
+        });
     }
 }

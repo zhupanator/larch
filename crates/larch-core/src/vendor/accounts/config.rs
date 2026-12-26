@@ -75,6 +75,24 @@ impl fmt::Display for AccountsFault {
     }
 }
 
+/// The directory `text` names in the operator's file, or `None` where the
+/// file may not name it so.
+#[must_use]
+pub fn home_of(text: &str, user_home: &Path) -> Option<PathBuf> {
+    let path = match text.strip_prefix("~/") {
+        Some(rest) if !rest.starts_with('/') => user_home.join(rest),
+        Some(_) => return None,
+        None => PathBuf::from(text),
+    };
+    let plain = path.is_absolute()
+        && !text.contains(['\n', '\r', '\0'])
+        && path
+            .components()
+            .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
+        && path.components().count() > 1;
+    plain.then_some(path)
+}
+
 struct Reader<'a> {
     source: &'a str,
     user_home: &'a Path,
@@ -111,25 +129,14 @@ impl Reader<'_> {
             self.fault(start, format!("{key} must be a directory path in quotes"));
             return None;
         };
-        let path = match text.strip_prefix("~/") {
-            Some(rest) if !rest.starts_with('/') => self.user_home.join(rest),
-            Some(_) => PathBuf::new(),
-            None => PathBuf::from(text),
-        };
-        let plain = path.is_absolute()
-            && !text.contains(['\n', '\r', '\0'])
-            && path
-                .components()
-                .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
-            && path.components().count() > 1;
-        if !plain {
+        let path = home_of(text, self.user_home);
+        if path.is_none() {
             self.fault(
                 start,
                 format!("{key} must be an absolute path or start with ~/, with no .. in it"),
             );
-            return None;
         }
-        Some(path)
+        path
     }
 
     fn vendor_home(

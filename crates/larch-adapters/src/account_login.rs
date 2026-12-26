@@ -8,28 +8,28 @@
 
 use crate::{
     account_leftovers::LoginRecord,
-    accounts::{check_settings, find_on_path},
+    accounts::{check_settings, executable_identity, find_on_path},
     process::{SignInChild, spawn_sign_in},
     runtime::{ChildProcess as _, shutdown_child},
 };
 use larch_core::{
     ProcessCancellation,
     accounts::{
-        AccountCapability, AccountReading, AccountRole, AccountVendor, Operator, managed_launch,
-        signin::{OperatorAction, PrivateLink, SignIn, SignInEvent, SignInFault},
+        AccountReading, AccountRole, AccountVendor, Operator, managed_launch,
+        signin::{LINK_LIMIT, OperatorAction, PrivateLink, SignIn, SignInEvent, SignInFault},
     },
 };
 use std::{
-    ffi::OsString,
-    fmt, fs, io,
+    ffi::{OsStr, OsString},
+    fmt, fs,
+    io::{self, Read as _},
     path::{Path, PathBuf},
     pin::Pin,
     time::Duration,
 };
-use tempfile::TempDir;
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader, Lines, Take},
-    time::{Instant, sleep, timeout_at},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 
 /// How long the operator has for one login, with a single sign-on and further
@@ -39,6 +39,9 @@ pub const LOGIN_TIMEOUT: Duration = Duration::from_mins(20);
 /// command may be asking for the result.
 const AFTER_BROWSER: Duration = Duration::from_secs(20);
 const GRACE: Duration = Duration::from_secs(2);
+/// How long a command must go on after it asked for the operator. One that
+/// ends sooner waits for no one.
+const WAITS: Duration = Duration::from_millis(500);
 const TICK: Duration = Duration::from_millis(100);
 const OUTPUT_LIMIT: u64 = 1024 * 1024;
 
@@ -69,8 +72,8 @@ const PASSED: &[&str] = &[
 /// Why a login failed. Its text holds nothing the vendor said.
 #[derive(Debug)]
 pub enum LoginFailure {
-    /// The vendor's executable is not on the operator's path.
-    NotInstalled,
+    /// The vendor's executable was replaced after it was checked.
+    Updated,
     /// Another way to sign in is configured, which larch does not switch off.
     Settings(String),
     /// Something an earlier login left can't be cleared away.
@@ -87,7 +90,9 @@ pub enum LoginFailure {
 impl fmt::Display for LoginFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotInstalled => formatter.write_str("the vendor's command is not installed"),
+            Self::Updated => {
+                formatter.write_str("the vendor's command was updated just now; try again")
+            }
             Self::Settings(why) | Self::Leftover(why) => formatter.write_str(why),
             Self::Vendor(fault) => fault.fmt(formatter),
             Self::NoBrowser => formatter.write_str(
@@ -144,11 +149,39 @@ pub trait OperatorPort: Sync {
     ) -> Result<Box<dyn ActionUnderWay>, LoginFailure>;
 }
 
+/// A vendor's executable as it was found once, so that what was checked is
+/// what runs.
+#[derive(Clone, Debug)]
+pub struct VendorExecutable {
+    path: PathBuf,
+    identity: String,
+}
+
+impl VendorExecutable {
+    /// The executable of `vendor` on `path`.
+    #[must_use]
+    pub fn find(vendor: &dyn AccountVendor, path: &OsStr) -> Option<Self> {
+        let path = find_on_path(vendor, path)?;
+        let identity = executable_identity(&path).ok()?;
+        Some(Self { path, identity })
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn is_unchanged(&self) -> bool {
+        executable_identity(&self.path).is_ok_and(|now| now == self.identity)
+    }
+}
+
 /// One login to run.
 #[derive(Clone, Copy)]
 pub struct LoginRequest<'a> {
     pub vendors: &'a [&'static dyn AccountVendor],
     pub vendor: &'static dyn AccountVendor,
+    pub executable: &'a VendorExecutable,
     /// The account's own directory, which is there already.
     pub home: &'a Path,
     pub user_home: &'a Path,
@@ -225,20 +258,19 @@ impl BrowserRelay {
         for entry in fs::read_dir(&self.0)? {
             let entry = entry?;
             if entry.file_name().to_string_lossy().starts_with("link.") {
-                links.push(fs::read_to_string(entry.path())?.trim_end().to_owned());
+                // One byte over the limit, and the line's end, tell a link
+                // that is too long to be taken.
+                let most = u64::try_from(LINK_LIMIT).unwrap_or(u64::MAX) + 2;
+                let mut link = Vec::new();
+                fs::File::open(entry.path())?
+                    .take(most)
+                    .read_to_end(&mut link)?;
+                links.push(String::from_utf8_lossy(&link).trim_end().to_owned());
                 fs::remove_file(entry.path())?;
             }
         }
         Ok(links)
     }
-}
-
-fn private_directory(prefix: &str) -> io::Result<TempDir> {
-    use std::os::unix::fs::PermissionsExt as _;
-    tempfile::Builder::new()
-        .prefix(prefix)
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()
 }
 
 /// Run one login to its end. Success says only that the vendor completed it:
@@ -253,8 +285,6 @@ pub async fn sign_in(
     record: &LoginRecord,
     cancellation: &dyn ProcessCancellation,
 ) -> Result<(), LoginFailure> {
-    let path = (request.variable)("PATH").unwrap_or_default();
-    let executable = find_on_path(request.vendor, &path).ok_or(LoginFailure::NotInstalled)?;
     check_settings(request.vendor, request.home, &[], request.home)
         .map_err(LoginFailure::Settings)?;
     let mut sign_in = request.vendor.sign_in();
@@ -268,7 +298,16 @@ pub async fn sign_in(
         sign_in.browser_variable.zip(relay.as_ref()),
     )?;
     let arguments: Vec<OsString> = sign_in.arguments.iter().map(OsString::from).collect();
-    let mut child = spawn_sign_in(&executable, &arguments, &environment, request.home, true)?;
+    if !request.executable.is_unchanged() {
+        return Err(LoginFailure::Updated);
+    }
+    let mut child = spawn_sign_in(
+        request.executable.path(),
+        &arguments,
+        &environment,
+        request.home,
+        true,
+    )?;
     let mut action = None;
     record.started(child.id())?;
     let ended = tokio::select! {
@@ -288,10 +327,11 @@ pub async fn sign_in(
 }
 
 /// Ask the login of the request's directory who it is, or `None` when the
-/// vendor's command can't be run to an end. It calls no model.
+/// vendor's command can't be run to an end or its answer can't be trusted. It
+/// calls no model.
 pub async fn inspect(request: LoginRequest<'_>) -> Option<AccountReading> {
     let inspection = request.vendor.inspection();
-    let printed = ask(
+    let (printed, success) = ask(
         request,
         &inspection.arguments,
         inspection.stdin,
@@ -299,64 +339,39 @@ pub async fn inspect(request: LoginRequest<'_>) -> Option<AccountReading> {
         inspection.timeout,
     )
     .await?;
-    Some(request.vendor.read_inspection(&printed))
+    let reading = request.vendor.read_inspection(&printed);
+    // A command may fail to say that no one is signed in, and never says by
+    // a failure that someone is.
+    (success || reading.signed_in != Some(true)).then_some(reading)
 }
 
-/// Whether the installed executable keeps a login where a managed launch
-/// tells it to, asked in two made-up directories.
-///
-/// # Errors
-///
-/// Returns when those can't be made.
-pub async fn uses_store(request: LoginRequest<'_>) -> io::Result<bool> {
-    let Some(capability) = request.vendor.capability() else {
-        return Ok(true);
-    };
-    let mut readings = Vec::new();
-    for with_sample in [true, false] {
-        let home = private_directory("larch-store-")?;
-        if with_sample {
-            let sample = home.path().join(capability.sample_path);
-            fs::create_dir_all(sample.parent().unwrap_or_else(|| home.path()))?;
-            fs::write(&sample, &capability.sample)?;
-        }
-        let asked = LoginRequest {
-            home: home.path(),
-            ..request
-        };
-        let printed = ask(
-            asked,
-            &capability.arguments,
-            "",
-            Duration::ZERO,
-            capability.timeout,
-        )
-        .await;
-        let Some(printed) = printed else {
-            return Ok(false);
-        };
-        readings.push(request.vendor.read_inspection(&printed));
-    }
-    Ok(AccountCapability::proved_by(&readings[0], &readings[1]))
-}
-
-/// What a free command of the vendor prints under the request's directory.
+/// What a free command of the vendor prints under the request's directory,
+/// and whether it succeeded. `None` for one that printed more than larch
+/// reads, or did not end in time.
 async fn ask(
     request: LoginRequest<'_>,
     arguments: &[&'static str],
     stdin: &str,
     stdin_open: Duration,
     timeout: Duration,
-) -> Option<String> {
-    let path = (request.variable)("PATH").unwrap_or_default();
-    let executable = find_on_path(request.vendor, &path)?;
+) -> Option<(String, bool)> {
+    let until = Instant::now() + timeout;
     let environment = request
         .environment(&[("NO_OPEN_BROWSER", "1")], None)
         .ok()?;
     let arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
-    let mut child =
-        spawn_sign_in(&executable, &arguments, &environment, request.home, true).ok()?;
-    let (mut input, output, errors) = (
+    if !request.executable.is_unchanged() {
+        return None;
+    }
+    let mut child = spawn_sign_in(
+        request.executable.path(),
+        &arguments,
+        &environment,
+        request.home,
+        true,
+    )
+    .ok()?;
+    let (mut input, output, mut errors) = (
         child.stdin.take()?,
         child.stdout.take()?,
         child.stderr.take()?,
@@ -370,21 +385,42 @@ async fn ask(
     };
     let read = async {
         let mut printed = Vec::new();
-        let read = output.take(OUTPUT_LIMIT).read_to_end(&mut printed).await;
-        read.map(|_| printed)
+        let read = output
+            .take(OUTPUT_LIMIT + 1)
+            .read_to_end(&mut printed)
+            .await;
+        let whole = printed.len() as u64 <= OUTPUT_LIMIT;
+        read.ok().filter(|_| whole).map(|_| printed)
     };
-    // Read, so that it never waits for a reader; what it says is not kept.
     let drained = async {
-        let mut said = Vec::new();
-        errors.take(OUTPUT_LIMIT).read_to_end(&mut said).await
+        let _ = tokio::io::copy(&mut errors, &mut tokio::io::sink()).await;
+        std::future::pending::<()>().await;
     };
-    let printed = timeout_at(Instant::now() + timeout, async {
-        let ((), printed, _) = tokio::join!(talk, read, drained);
-        printed
+    let answered = timeout_at(until, async {
+        // Read, so that it never waits for a reader; what it says of errors
+        // is not kept.
+        // One that has said all it will needs no open input either.
+        let printed = async {
+            tokio::pin!(read);
+            tokio::select! {
+                biased;
+                printed = &mut read => printed,
+                () = talk => read.await,
+            }
+        };
+        let printed = tokio::select! {
+            printed = printed => printed,
+            () = drained => None,
+        }?;
+        let status = child.wait().await.ok()?;
+        Some((
+            String::from_utf8_lossy(&printed).into_owned(),
+            status.success(),
+        ))
     })
     .await;
     shutdown_child(&mut child, GRACE).await.ok()?;
-    Some(String::from_utf8_lossy(&printed.ok()?.ok()?).into_owned())
+    answered.ok()?
 }
 
 type Reader<R> = Lines<BufReader<Take<R>>>;
@@ -405,6 +441,20 @@ async fn next_line<R: tokio::io::AsyncRead + Unpin>(reader: &mut Option<Reader<R
     }
 }
 
+/// Put `asked` before the operator, for a command that still waits for it.
+async fn dispatch(
+    child: &mut SignInChild,
+    asked: &OperatorAction,
+    (operator, record): (&dyn OperatorPort, &LoginRecord),
+) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
+    if timeout(WAITS, child.wait()).await.is_ok() {
+        return Err(LoginFailure::Vendor(SignInFault::Incomplete));
+    }
+    operator.act(asked, record)
+}
+
+/// Follow the login's own session to its end. It is complete only after the
+/// operator was given what this very command asked for.
 async fn drive(
     child: &mut SignInChild,
     sign_in: &mut SignIn,
@@ -432,15 +482,20 @@ async fn drive(
                     input.write_all(format!("{line}\n").as_bytes()).await?;
                     input.flush().await?;
                 }
-                SignInEvent::Ask(asked) => *action = Some(operator.act(&asked, record)?),
-                SignInEvent::Completed => return Ok(()),
+                SignInEvent::Ask(asked) => {
+                    *action = Some(dispatch(child, &asked, (operator, record)).await?);
+                }
+                SignInEvent::Completed if action.is_some() => return Ok(()),
+                SignInEvent::Completed => {
+                    return Err(LoginFailure::Vendor(SignInFault::Mismatched));
+                }
             }
         }
         let mut exited = None;
         tokio::select! {
             biased;
             line = next_line(&mut stdout) => waiting = sign_in.session.line(&line)?,
-            line = next_line(&mut stderr) => waiting = sign_in.session.line(&line)?,
+            line = next_line(&mut stderr) => waiting = sign_in.session.aside(&line)?,
             status = child.wait() => exited = Some(status?),
             () = sleep(TICK) => {}
         }
@@ -453,18 +508,21 @@ async fn drive(
             // What it said last may still be unread.
             let until = Instant::now() + GRACE;
             while stdout.is_some() || stderr.is_some() {
-                let line = tokio::select! {
-                    line = next_line(&mut stdout) => line,
-                    line = next_line(&mut stderr) => line,
+                let events = tokio::select! {
+                    line = next_line(&mut stdout) => sign_in.session.line(&line)?,
+                    line = next_line(&mut stderr) => sign_in.session.aside(&line)?,
                     () = tokio::time::sleep_until(until) => break,
                 };
-                if sign_in
-                    .session
-                    .line(&line)?
-                    .contains(&SignInEvent::Completed)
-                {
-                    return Ok(());
-                }
+                waiting.extend(events);
+            }
+            // Nobody can follow what it asked for last, and what it says of
+            // a login no one was asked for is of an earlier one.
+            let asks = |event: &SignInEvent| matches!(event, SignInEvent::Ask(_));
+            if action.is_none() || waiting.iter().any(asks) {
+                return Err(LoginFailure::Vendor(SignInFault::Incomplete));
+            }
+            if waiting.contains(&SignInEvent::Completed) {
+                return Ok(());
             }
             return Ok(sign_in.session.ended(status.success())?);
         }

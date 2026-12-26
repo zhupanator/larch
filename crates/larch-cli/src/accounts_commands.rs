@@ -25,7 +25,9 @@ use std::{
     io::{self, Write as _},
     path::PathBuf,
     process::ExitCode,
+    thread,
 };
+use tokio::sync::oneshot;
 
 #[derive(Subcommand)]
 pub enum AccountsCommand {
@@ -100,19 +102,15 @@ pub struct WizardArguments {
     label: Option<String>,
     /// The vendor, for repair and replace.
     vendor: Option<String>,
+    /// With setup, another directory to look for a sign-in in.
+    #[arg(long = "directory", num_args = 2, value_names = ["VENDOR", "PATH"])]
+    directories: Vec<String>,
 }
 
-fn directories(given: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
+fn directories(given: &[String]) -> Vec<(String, PathBuf)> {
     let pairs = given.as_chunks::<2>().0.iter();
     pairs
-        .map(|[vendor, path]| {
-            let path = PathBuf::from(path);
-            if path.is_absolute() {
-                Ok((vendor.clone(), path))
-            } else {
-                Err("give the directory's absolute path".to_owned())
-            }
-        })
+        .map(|[vendor, path]| (vendor.clone(), PathBuf::from(path)))
         .collect()
 }
 
@@ -122,6 +120,9 @@ fn begin(
     vendor: Option<String>,
     directories: Vec<(String, PathBuf)>,
 ) -> Result<Begin, String> {
+    if !directories.is_empty() && purpose != Some(Purpose::Setup) {
+        return Err("a directory can be given to a setup alone".to_owned());
+    }
     let named = || label.zip(vendor).ok_or("name the account and the vendor");
     Ok(match purpose {
         None => Begin::Continue,
@@ -154,13 +155,15 @@ pub fn run(command: AccountsCommand) -> ExitCode {
                     vendor,
                     directories,
                 } = given;
-                let begin = begin(purpose, label, vendor, self::directories(&directories)?)?;
+                let begin = begin(purpose, label, vendor, self::directories(&directories))?;
                 runtime.block_on(engine.plan(begin))
             }
             AccountsCommand::Login(step) => {
                 let browser = Operator { terminal: false };
                 let step = (step.operation.as_str(), step.revision.as_str());
-                let report = sign_in(engine, runtime, cancellation, step, &browser);
+                listen(runtime, cancellation);
+                let login = engine.login(step.0, step.1, &browser, cancellation);
+                let report = runtime.block_on(login);
                 // The next question names who signed in, and a background
                 // job keeps what is printed: `plan` asks it.
                 report.map(|report| SetupReport {
@@ -239,43 +242,33 @@ impl OperatorPort for Operator {
         action: &OperatorAction,
         record: &LoginRecord,
     ) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
-        if let (OperatorAction::PrivateBrowser(_), Some(browser)) =
-            (action, PrivateBrowser::installed())
-        {
+        let link = match action {
+            OperatorAction::PrivateBrowser(link) => link,
+            // The step's own text has it, and needs no browser.
+            OperatorAction::Instruction(_) => return Ok(Box::new(Told)),
+        };
+        if let Some(browser) = PrivateBrowser::installed() {
             return browser.act(action, record);
         }
         if !self.terminal {
             return Err(LoginFailure::NoBrowser);
         }
         let mut terminal = File::options().write(true).open("/dev/tty")?;
-        match action {
-            OperatorAction::PrivateBrowser(link) => writeln!(
-                terminal,
-                "Open this sign-in link in a new private window and finish signing in there. Return here when you have finished.\n\n{}\n",
-                link.expose()
-            )?,
-            OperatorAction::Instruction(text) => writeln!(terminal, "{text}")?,
-        }
+        writeln!(
+            terminal,
+            "Open this sign-in link in a new private window and finish signing in there. Return here when you have finished.\n\n{}\n",
+            link.expose()
+        )?;
         Ok(Box::new(Told))
     }
 }
 
-/// Run one sign-in. A shutdown signal cancels it, and its command and browser
-/// are still stopped before this returns.
-fn sign_in(
-    engine: &SetupEngine<'_>,
-    runtime: &LarchRuntime,
-    cancellation: &Cancellation,
-    (id, revision): (&str, &str),
-    operator: &dyn OperatorPort,
-) -> Result<SetupReport, String> {
-    runtime.block_on(async {
-        let mut login = std::pin::pin!(engine.login(id, revision, operator, cancellation));
-        tokio::select! {
-            report = &mut login => report,
-            _ = cancel_on_shutdown_signal(cancellation) => login.await,
-        }
-    })
+/// Have a shutdown signal cancel this command from now on, also between its
+/// sign-ins: once a signal is listened for, nothing else ends the process. A
+/// sign-in's command and browser are still stopped first.
+fn listen(runtime: &LarchRuntime, cancellation: &Cancellation) {
+    let cancellation = cancellation.clone();
+    runtime.spawn(async move { cancel_on_shutdown_signal(&cancellation).await.map(drop) });
 }
 
 fn wizard(
@@ -288,7 +281,12 @@ fn wizard(
         action,
         label,
         vendor,
+        directories,
     } = given;
+    let directories = self::directories(&directories);
+    if !directories.is_empty() && action.as_deref() != Some("setup") {
+        return Err("a directory can be given to a setup alone".to_owned());
+    }
     let start = match action.as_deref() {
         Some("check") => {
             show(&runtime.block_on(engine.check())?);
@@ -300,10 +298,12 @@ fn wizard(
         Some(name) => {
             let purpose = Purpose::from_str(name, false)
                 .map_err(|_| "use check, setup, repair, replace, remove or cancel")?;
-            begin(Some(purpose), label, vendor, Vec::new())?
+            begin(Some(purpose), label, vendor, directories)?
         }
         None => Begin::Continue,
     };
+    listen(runtime, cancellation);
+    let line = |prompt: &str| line(runtime, cancellation, prompt);
     let mut report = runtime.block_on(engine.plan(start))?;
     loop {
         show(&report);
@@ -319,8 +319,8 @@ fn wizard(
                     return Ok(());
                 }
                 let operator = Operator { terminal: true };
-                let step = (id.as_str(), revision.as_str());
-                let report = sign_in(engine, runtime, cancellation, step, &operator)?;
+                let login = engine.login(&id, &revision, &operator, cancellation);
+                let report = runtime.block_on(login)?;
                 if cancellation.is_cancelled() {
                     println!("Stopped; go on later with larch-accounts.");
                     return Ok(());
@@ -330,7 +330,7 @@ fn wizard(
             Next::Ask { questions } => {
                 let mut answers = Answers::new();
                 for question in questions {
-                    answers.insert(question.id.clone(), ask(question)?);
+                    answers.insert(question.id.clone(), ask(question, &line)?);
                 }
                 match runtime.block_on(engine.confirm(&id, &revision, &answers)) {
                     Ok(report) => report,
@@ -356,19 +356,41 @@ fn show(report: &SetupReport) {
     }
 }
 
-fn line(prompt: &str) -> Result<String, String> {
+/// Ask for one line. The read has a thread of its own, which ends with the
+/// process, so that a signal is heard meanwhile.
+fn line(
+    runtime: &LarchRuntime,
+    cancellation: &Cancellation,
+    prompt: &str,
+) -> Result<String, String> {
     print!("{prompt}");
     io::stdout().flush().map_err(|error| error.to_string())?;
-    let mut text = String::new();
-    match io::stdin().read_line(&mut text) {
-        Ok(0) => Err("no answer; go on later with larch-accounts".to_owned()),
-        Ok(_) => Ok(text.trim().to_owned()),
-        Err(error) => Err(error.to_string()),
+    let (send, received) = oneshot::channel();
+    thread::spawn(move || {
+        let mut text = String::new();
+        let read = io::stdin().read_line(&mut text);
+        let _ = send.send(read.map(|length| (length, text)));
+    });
+    let read = runtime.block_on(async {
+        tokio::select! {
+            biased;
+            () = cancellation.cancelled() => None,
+            read = received => Some(read),
+        }
+    });
+    match read {
+        None => Err("stopped; go on later with larch-accounts".to_owned()),
+        Some(Ok(Ok((length, text)))) if length > 0 => Ok(text.trim().to_owned()),
+        Some(Ok(Err(error))) => Err(error.to_string()),
+        Some(_) => Err("no answer; go on later with larch-accounts".to_owned()),
     }
 }
 
 /// Ask one question until its answer is one of its choices.
-fn ask(question: &Question) -> Result<Vec<String>, String> {
+fn ask(
+    question: &Question,
+    line: &dyn Fn(&str) -> Result<String, String>,
+) -> Result<Vec<String>, String> {
     println!("\n{}", question.text);
     for (index, choice) in question.choices.iter().enumerate() {
         println!("  {}. {}", index + 1, choice.label);
@@ -394,6 +416,23 @@ fn ask(question: &Question) -> Result<Vec<String>, String> {
             && (question.multiple || chosen.len() == 1)
         {
             return Ok(chosen);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_instruction_needs_no_browser_in_any_interface() {
+        let state = tempfile::tempdir().expect("state");
+        for terminal in [false, true] {
+            let told = Operator { terminal }.act(
+                &OperatorAction::Instruction("Press the key."),
+                &LoginRecord::of(state.path()),
+            );
+            assert!(told.is_ok());
         }
     }
 }

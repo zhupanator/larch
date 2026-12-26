@@ -88,6 +88,9 @@ impl AccountReport {
             AccountHealth::IdentityMismatch => format!(
                 ": {name} is signed in as someone else than before; sign in as the same user and workspace"
             ),
+            AccountHealth::Unconfirmed => format!(
+                ": {name} was signed in to anew and no one confirmed who that is; sign in to it by /larch-accounts and confirm it"
+            ),
             AccountHealth::Unsupported => {
                 format!(": {name} is not signed in by its own login; sign in, or update {name}")
             }
@@ -409,7 +412,8 @@ pub fn is_inspection(request: &ProcessRequest, program: VendorProgram) -> bool {
     })
 }
 
-/// Ask one login, or `None` when its command could not be run to an end.
+/// Ask one login, or `None` when its command could not be run to an end or its
+/// answer can't be trusted.
 async fn ask<R: ExternalProcessRunner>(
     runner: &R,
     program: VendorProgram,
@@ -419,7 +423,14 @@ async fn ask<R: ExternalProcessRunner>(
         .run(inspection_request(program)?, cancellation)
         .await
         .ok()?;
-    Some(String::from_utf8_lossy(output.stdout()).into_owned())
+    if output.stdout_truncated() {
+        return None;
+    }
+    let printed = String::from_utf8_lossy(output.stdout()).into_owned();
+    // A command may fail to say that no one is signed in, and never says by a
+    // failure that someone is.
+    let signed_in = account_vendor(program).read_inspection(&printed).signed_in;
+    (output.status().success() || signed_in != Some(true)).then_some(printed)
 }
 
 fn inspection_request(program: VendorProgram) -> Option<ProcessRequest> {
@@ -446,7 +457,7 @@ fn inspection_request(program: VendorProgram) -> Option<ProcessRequest> {
 }
 
 /// Take the lock over the evidence file, making its directory when needed.
-fn lock_evidence(path: &Path) -> Result<ProbeUpdateLock, String> {
+pub(crate) fn lock_evidence(path: &Path) -> Result<ProbeUpdateLock, String> {
     let failed =
         |why: &str| format!("larch's private record of account identities can't be locked: {why}");
     let directory = path.parent().ok_or_else(|| failed("no directory"))?;
@@ -497,7 +508,7 @@ pub(crate) fn change_evidence(
     write_evidence(path, identities)
 }
 
-fn write_evidence(path: &Path, accounts: Identities) -> Result<(), String> {
+pub(crate) fn write_evidence(path: &Path, accounts: Identities) -> Result<(), String> {
     let failed = |why: &dyn std::fmt::Display| {
         format!("larch's private record of account identities can't be written: {why}")
     };

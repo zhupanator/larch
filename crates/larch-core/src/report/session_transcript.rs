@@ -335,7 +335,7 @@ fn without_private_turns(records: &[Value]) -> Vec<&Value> {
                 }
                 _ => {}
             }
-            !private && !(seen && record.get("isCompactSummary").is_some_and(truthy))
+            !(private || seen && record.get("isCompactSummary").is_some_and(truthy))
         })
         .collect()
 }

@@ -303,14 +303,15 @@ impl TokioProcessRunner {
         let mut launch = accounts::prepare_launch(request).map_err(refuse)?;
         if let (Some(vendor), Some(capability), Some(executable)) =
             (launch.vendor, &launch.capability, &launch.executable)
+            && let ExternalProgram::Vendor(program) = *request.program()
         {
-            self.prove_store(request, vendor, capability, executable, cancellation)
-                .await
-                .map_err(|why| {
-                    refuse(format!(
-                        "the installed {vendor} can't be shown to keep this account's login apart: {why}; update {vendor}, then try again"
-                    ))
-                })?;
+            self.prove_store(program, vendor, capability, executable, cancellation)
+                    .await
+                    .map_err(|why| {
+                        refuse(format!(
+                            "the installed {vendor} can't be shown to keep this account's login apart: {why}; update {vendor}, then try again"
+                        ))
+                    })?;
         }
         if let (Some(decision), ExternalProgram::Vendor(program)) =
             (launch.decision.take(), request.program())
@@ -328,17 +329,14 @@ impl TokioProcessRunner {
     /// from the file store of the home it is given. The check runs in empty
     /// homes, reaches no service and asks no model. The version is asked each
     /// time, since a launcher can stay as it is while what it starts changes.
-    async fn prove_store(
+    pub(crate) async fn prove_store(
         &self,
-        request: &ProcessRequest,
+        program: VendorProgram,
         vendor: &str,
         capability: &AccountCapability,
         executable: &Path,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<(), String> {
-        let ExternalProgram::Vendor(program) = *request.program() else {
-            return Ok(());
-        };
         let identity = accounts::executable_identity(executable)
             .map_err(|_| "its executable can't be read".to_owned())?;
         let record = PrivateRecord::proved_store(vendor).map_err(|error| error.to_string())?;

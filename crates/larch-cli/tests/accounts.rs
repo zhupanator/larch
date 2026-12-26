@@ -4,7 +4,12 @@
 
 use assert_cmd::Command;
 use serde_json::Value;
-use std::{fs, os::unix::fs::PermissionsExt as _};
+use std::{
+    fs,
+    io::Read as _,
+    os::unix::fs::PermissionsExt as _,
+    process::{Command as Program, Stdio},
+};
 use tempfile::TempDir;
 
 /// Signed in as `me` in its default directory, and nowhere else.
@@ -143,6 +148,7 @@ fn what_is_no_step_of_the_operation_is_refused() {
         (&["plan", "--for", "repair", "--label", "private"], "name the account and the vendor"),
         (&["remove", "--label", "none"], "no account has that label"),
         (&["wizard", "remove"], "name the account to remove"),
+        (&["wizard", "repair", "--directory", "claude", "/here"], "to a setup alone"),
         (&["wizard", "sideways"], "use check, setup, repair"),
     ] {
         let refused = machine.refusal(arguments);
@@ -154,6 +160,41 @@ fn what_is_no_step_of_the_operation_is_refused() {
     let gone = machine.larch(&["wizard"]).write_stdin("").assert().code(1).get_output().clone();
     let gone = String::from_utf8(gone.stderr).expect("text");
     assert!(gone.contains("go on later with larch-accounts"), "{gone}");
+    assert_eq!(machine.file(), "");
+}
+
+#[test]
+fn a_signal_at_a_question_ends_the_wizard() {
+    let machine = Machine::new();
+    let home = fs::canonicalize(machine.0.path()).expect("home");
+    let larch = machine.larch(&[]);
+    let mut wizard = Program::new(larch.get_program())
+        .args(["accounts", "wizard"])
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", home.join("bin").display()))
+        .env("HOME", &home)
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("wizard");
+    // Its input stays open, so that only the signal can end it.
+    let input = wizard.stdin.take();
+    let mut output = wizard.stdout.take().expect("output");
+    let mut shown = Vec::new();
+    while !shown.ends_with(b"for none: ") {
+        let mut byte = [0];
+        output.read_exact(&mut byte).expect("a question");
+        shown.extend(byte);
+    }
+    let sent = Program::new("/bin/kill").args(["-INT", &wizard.id().to_string()]).status();
+    assert!(sent.expect("kill").success());
+    let ended = wizard.wait_with_output().expect("end");
+    drop(input);
+    assert_eq!(ended.status.code(), Some(1));
+    let why = String::from_utf8(ended.stderr).expect("text");
+    assert!(why.contains("stopped; go on later with larch-accounts"), "{why}");
     assert_eq!(machine.file(), "");
 }
 

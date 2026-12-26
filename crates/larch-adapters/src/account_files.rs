@@ -2,7 +2,8 @@
 //! Claude configuration's settings, and the launchers.
 //!
 //! A launcher is larch's own while it is byte for byte what larch wrote, which
-//! a private record of digests says. Any other file is left as it is.
+//! a private record of digests says. Any other file is left as it is, and a
+//! file that changed since it was read is not replaced.
 
 use crate::{
     TemporaryRoot,
@@ -10,14 +11,18 @@ use crate::{
     atomic_write_utf8_in,
 };
 use larch_core::{
-    accounts::{AccountVendor, LARCH_ACCOUNT_ENV, LARCH_ACCOUNTS_DOCUMENT_ENV, edit::EditFault},
+    accounts::{
+        AccountVendor, AccountsFault, LARCH_ACCOUNT_ENV, LARCH_ACCOUNTS_DOCUMENT_ENV,
+        edit::EditFault, parse_accounts,
+    },
     hex_lower,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs,
+    io::{self, Write as _},
     path::{Path, PathBuf},
 };
 
@@ -52,10 +57,45 @@ pub(crate) fn write_private(path: &Path, text: &str, mode: u32) -> Result<(), St
         .map_err(|error| failed(&shown, &error))
 }
 
-/// Change the operator's file by `edit`, when it still is `document`.
+/// Write `text` to `path` in place of `read`, what was there when the caller
+/// decided on it; `None` for no file. What was put there since stays.
+fn replace(path: &Path, read: Option<&str>, text: &str, mode: u32) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let changed = || format!("{name} was changed meanwhile, so it was left alone; try again");
+    let Some(read) = read else {
+        let directory = path.parent().unwrap_or(path);
+        let write = || {
+            private_directories(directory)?;
+            let mut file = tempfile::Builder::new()
+                .permissions(fs::Permissions::from_mode(mode))
+                .tempfile_in(directory)?;
+            file.write_all(text.as_bytes())?;
+            file.as_file()
+                .set_permissions(fs::Permissions::from_mode(mode))?;
+            file.as_file().sync_all()?;
+            Ok(file)
+        };
+        let file = write().map_err(|error: io::Error| failed(&name, &error.kind()))?;
+        return match file.persist_noclobber(path) {
+            Ok(_) => Ok(()),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Err(changed()),
+            Err(error) => Err(failed(&name, &error.error.kind())),
+        };
+    };
+    let is_file = fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file());
+    if !is_file || !fs::read_to_string(path).is_ok_and(|now| now == read) {
+        return Err(changed());
+    }
+    write_private(path, text, mode)
+}
+
+/// Change the operator's file by `edit`, when it still is `document`, and only
+/// to one whose accounts can be read again.
 pub(crate) fn edit_document(
     user_home: &Path,
     document: &str,
+    vendors: &[&'static dyn AccountVendor],
     edit: impl FnOnce(&str) -> Result<String, EditFault>,
 ) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt as _;
@@ -74,10 +114,17 @@ pub(crate) fn edit_document(
     if edited == text {
         return Ok(());
     }
+    parse_accounts(&edited, user_home, vendors).map_err(|faults| {
+        let faults: Vec<_> = faults.iter().map(AccountsFault::for_operator).collect();
+        format!(
+            "~/{ACCOUNTS_FILE} was left as it is, since the change would make it invalid: {}",
+            faults.join("; ")
+        )
+    })?;
     let path = user_home.join(ACCOUNTS_FILE);
     let mode = fs::metadata(&path).map_or(0o600, |file| file.permissions().mode() & 0o777);
     unchanged(&read()?)?;
-    write_private(&path, &edited, mode)
+    replace(&path, source.as_deref(), &edited, mode)
 }
 
 /// What names a version of the operator's file; empty where there is none.
@@ -90,13 +137,14 @@ pub(crate) fn identity(source: Option<&str>) -> String {
 pub(crate) fn enable_larch(home: &Path) -> Result<Option<String>, String> {
     use std::os::unix::fs::PermissionsExt as _;
     let path = home.join("settings.json");
-    let (mut settings, mode) = match fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => (json!({}), 0o600),
+    let (mut settings, read, mode) = match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (json!({}), None, 0o600),
         Err(error) => return Err(failed("settings.json", &error.kind())),
         Ok(metadata) => {
-            let settings = fs::read_to_string(&path)
-                .ok()
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+            let read = fs::read_to_string(&path).ok();
+            let settings = read
+                .as_ref()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok());
             let enabled = settings
                 .as_ref()
                 .and_then(|settings| settings.get("enabledPlugins")?.get(LARCH_PLUGIN));
@@ -110,7 +158,7 @@ pub(crate) fn enable_larch(home: &Path) -> Result<Option<String>, String> {
                         && settings.is_object()
                         && settings.get("enabledPlugins").is_none_or(Value::is_object) =>
                 {
-                    (settings, metadata.permissions().mode() & 0o777)
+                    (settings, read, metadata.permissions().mode() & 0o777)
                 }
                 _ => {
                     return Ok(Some(
@@ -122,7 +170,7 @@ pub(crate) fn enable_larch(home: &Path) -> Result<Option<String>, String> {
     };
     settings["enabledPlugins"][LARCH_PLUGIN] = Value::Bool(true);
     let text = serde_json::to_string_pretty(&settings).map_err(|e| failed("settings.json", &e))?;
-    write_private(&path, &format!("{text}\n"), mode).map(|()| None)
+    replace(&path, read.as_deref(), &format!("{text}\n"), mode).map(|()| None)
 }
 
 fn quoted(text: &str) -> String {
@@ -172,6 +220,25 @@ pub fn account_launcher(
     )
 }
 
+/// Finds the one larch that is installed for this user, as `$root`, or stops.
+///
+/// The first installation's recipe in `docs/installation-and-setup.md` has the
+/// same lines. The directory must be a release's own, right under larch's
+/// cache and reached by no link below the plugins, and its manifest must name
+/// that release. `scripts/larch.sh` verifies the executable itself.
+pub const INSTALLED_ROOT: &str = r#"plugins="$HOME/.claude/plugins"
+listed=$(claude plugin list --json) || { echo "claude plugin list failed, so larch can't be found; try again" >&2; exit 1; }
+root=$(printf '%s\n' "$listed" | jq -r '[.[] | select(.id == "larch@larch-local" and .scope == "user") | .installPath] | if length == 1 then .[0] else "" end') || root=
+version=${root##*/}
+case "$version" in '' | .* | *. | *[!0-9.]*) root= ;; esac
+[ "$root" = "$plugins/cache/larch-local/larch/$version" ] || root=
+real=$(cd "$plugins" 2>/dev/null && pwd -P) || root=
+[ "$(cd "$root/scripts" 2>/dev/null && pwd -P)" = "$real/cache/larch-local/larch/$version/scripts" ] || root=
+[ ! -L "$root/scripts/larch.sh" ] && [ -x "$root/scripts/larch.sh" ] || root=
+[ "$(jq -r .version "$root/.claude-plugin/plugin.json" 2>/dev/null)" = "$version" ] || root=
+[ -n "$root" ] || { echo "larch is not installed for this user, or not as one whole release; install it as docs/installation-and-setup.md says" >&2; exit 1; }
+"#;
+
 /// The launcher of the account commands. It names no release: it asks the
 /// installation which one is there.
 #[must_use]
@@ -182,22 +249,18 @@ pub fn accounts_launcher(vendors: &[&'static dyn AccountVendor]) -> String {
 set -eu
 {unset}unset CLAUDECODE
 export CLAUDE_CODE_PLUGIN_CACHE_DIR="$HOME/{PLUGINS}"
-root=$(claude plugin list --json | jq -r '[.[] | select(.id == "{LARCH_PLUGIN}" and .scope == "user") | .installPath] | if length == 1 then .[0] else empty end')
-case "$root" in
-  *..* | '') root= ;;
-  "$HOME/{PLUGINS}/cache/"*) ;;
-  *) root= ;;
-esac
-if [ -z "$root" ] || [ ! -x "$root/scripts/larch.sh" ]; then
-  echo "{ACCOUNTS_LAUNCHER}: larch is not installed for this user; install it as docs/installation-and-setup.md says" >&2
-  exit 1
-fi
-export CLAUDE_PLUGIN_ROOT="$root"
+{INSTALLED_ROOT}export CLAUDE_PLUGIN_ROOT="$root"
 export CLAUDE_PLUGIN_DATA="$HOME/{PLUGINS}/data/larch-larch-local"
 exec "$root/scripts/larch.sh" accounts wizard "$@"
 "#,
         unset = unset(vendors),
     )
+}
+
+/// Whether the launcher `found` is one of those `recorded`.
+fn is_own(recorded: Option<&String>, found: &str) -> bool {
+    let found = identity(Some(found));
+    recorded.is_some_and(|recorded| recorded.split(' ').any(|own| own == found))
 }
 
 /// The launchers larch wrote, by a record beside its account evidence.
@@ -239,18 +302,29 @@ impl Launchers<'_> {
     /// Write the launcher `name`, unless a file there isn't larch's own.
     pub(crate) fn write(&self, name: &str, text: &str) -> Result<Option<String>, String> {
         let mut record = self.record()?;
-        let own = match self.found(name) {
+        let found = self.found(name);
+        let own = match &found {
             Ok(None) => true,
-            Ok(Some(found)) => found == text || record.get(name) == Some(&identity(Some(&found))),
+            Ok(Some(found)) => is_own(record.get(name), found),
             Err(()) => false,
         };
-        if !own {
+        let Some(found) = found.ok().filter(|_| own) else {
             return Ok(Some(format!(
                 "~/{LAUNCHER_DIRECTORY}/{name} is there and not as larch wrote it, so it was left alone"
             )));
+        };
+        // Recorded with the earlier one first, so that larch knows its own
+        // launcher after an interruption at any point.
+        let before = record.clone();
+        let new = identity(Some(text));
+        let both = record.get(name).map(|old| format!("{old} {new}"));
+        record.insert(name.to_owned(), both.unwrap_or_else(|| new.clone()));
+        self.keep(&record)?;
+        if let Err(why) = replace(&self.path(name), found.as_deref(), text, 0o755) {
+            self.keep(&before)?;
+            return Err(why);
         }
-        write_private(&self.path(name), text, 0o755)?;
-        record.insert(name.to_owned(), identity(Some(text)));
+        record.insert(name.to_owned(), new);
         self.keep(&record)?;
         Ok(None)
     }
@@ -262,7 +336,7 @@ impl Launchers<'_> {
         let mut note = None;
         match self.found(name) {
             Ok(None) => {}
-            Ok(Some(found)) if wrote == Some(identity(Some(&found))) => {
+            Ok(Some(found)) if is_own(wrote.as_ref(), &found) => {
                 fs::remove_file(self.path(name)).map_err(|error| failed(name, &error.kind()))?;
             }
             Ok(Some(_)) | Err(()) => {
@@ -273,5 +347,78 @@ impl Launchers<'_> {
         }
         self.keep(&record)?;
         Ok(note)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_changed_since_it_was_read_stays() {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("new/settings.json");
+        replace(&path, None, "one", 0o600).expect("created");
+        for read in [None, Some("other")] {
+            let refused = replace(&path, read, "two", 0o600).expect_err("changed");
+            assert!(refused.contains("was changed meanwhile"), "{refused}");
+        }
+        assert_eq!(fs::read_to_string(&path).expect("read"), "one");
+        replace(&path, Some("one"), "two", 0o600).expect("replaced");
+        assert_eq!(fs::read_to_string(&path).expect("read"), "two");
+        let names = fs::read_dir(root.path().join("new")).expect("directory");
+        assert_eq!(names.count(), 1, "nothing is left beside it");
+        fs::remove_file(&path).expect("removed");
+        replace(&path, Some("two"), "three", 0o600).expect_err("gone");
+    }
+
+    #[test]
+    fn a_launcher_larch_did_not_write_is_not_its_own_whatever_it_says() {
+        let root = tempfile::tempdir().expect("root");
+        let (state, user_home) = (root.path().join("state"), root.path().join("home"));
+        let launchers = Launchers {
+            state: &state,
+            user_home: &user_home,
+        };
+        let path = launchers.path("claude-one");
+        private_directories(path.parent().expect("parent")).expect("directory");
+        fs::write(&path, "text").expect("someone's");
+        assert!(
+            launchers
+                .write("claude-one", "text")
+                .expect("asked")
+                .is_some()
+        );
+        assert!(launchers.remove("claude-one").expect("asked").is_some());
+        assert_eq!(fs::read_to_string(&path).expect("read"), "text");
+
+        fs::remove_file(&path).expect("removed");
+        for text in ["text", "newer"] {
+            assert_eq!(launchers.write("claude-one", text), Ok(None));
+        }
+        // Interrupted after the record and before the file.
+        let mut record = launchers.record().expect("record");
+        record.insert(
+            "claude-one".to_owned(),
+            format!("{} next", identity(Some("newer"))),
+        );
+        launchers.keep(&record).expect("kept");
+        assert_eq!(launchers.write("claude-one", "last"), Ok(None));
+        assert_eq!(launchers.remove("claude-one"), Ok(None));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_edit_that_no_longer_reads_is_not_written() {
+        let root = tempfile::tempdir().expect("root");
+        let vendors = larch_core::account_vendors();
+        let edit = |text: &str| {
+            let text = text.to_owned();
+            edit_document(root.path(), "", &vendors, |_| Ok(text))
+        };
+        let refused = edit("[accounts.one]\nclaude = \"/a/../b\"\n").expect_err("invalid");
+        assert!(refused.contains("would make it invalid"), "{refused}");
+        assert!(!root.path().join(ACCOUNTS_FILE).exists());
+        edit("[accounts.one]\nclaude = \"/a/b\"\n").expect("written");
     }
 }

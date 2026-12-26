@@ -72,6 +72,7 @@ impl AccountVendor for Invented {
             arguments: vec!["enter"],
             environment: Vec::new(),
             browser_variable: None,
+            instruction: Some(INSTRUCTION),
             session: Box::new(InventedSignIn(false)),
         }
     }
@@ -92,6 +93,8 @@ impl AccountVendor for Invented {
     }
 }
 
+const INSTRUCTION: &str = "Press the invented key.";
+
 /// The invented vendor's login: no browser, one instruction, and a word of its
 /// own when it is complete.
 #[derive(Debug)]
@@ -103,7 +106,7 @@ impl SignInSession for InventedSignIn {
             ("press", false) => {
                 self.0 = true;
                 Ok(vec![SignInEvent::Ask(OperatorAction::Instruction(
-                    "Press the invented key.",
+                    INSTRUCTION,
                 ))])
             }
             ("welcome", true) => Ok(vec![SignInEvent::Completed]),

@@ -677,9 +677,8 @@ pub(crate) fn find_on_path(vendor: &dyn AccountVendor, path: &OsStr) -> Option<P
     })
 }
 
-/// Refuse a managed home that isn't there, is open to others or holds no
-/// login of the kind larch manages.
-pub(crate) fn check_home(vendor: &dyn AccountVendor, home: &Path) -> Result<(), String> {
+/// Refuse a managed home that isn't there or is open to others.
+fn check_directory(vendor: &dyn AccountVendor, home: &Path) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt as _;
     let name = vendor.display_name();
     let metadata = fs::metadata(home).map_err(|_| {
@@ -693,6 +692,70 @@ pub(crate) fn check_home(vendor: &dyn AccountVendor, home: &Path) -> Result<(), 
             "this account's {name} directory must be yours, and no one else may write to it"
         ));
     }
+    Ok(())
+}
+
+/// Refuse a home that is the operator's own.
+fn check_own(vendor: &dyn AccountVendor, home: &Path, user_home: &Path) -> Result<(), String> {
+    let name = vendor.display_name();
+    let own = directory_identity(home);
+    if own == directory_identity(user_home)
+        || own == directory_identity(&vendor.default_home(user_home))
+    {
+        return Err(format!(
+            "this account's {name} directory is your own home; give the account a directory of its own and sign in to {name} there"
+        ));
+    }
+    Ok(())
+}
+
+fn linked_login(vendor: &dyn AccountVendor) -> String {
+    let name = vendor.display_name();
+    format!(
+        "this account's {name} login is a link to one outside its directory; remove the link and sign in to {name} there"
+    )
+}
+
+/// Refuse to start `vendor`'s login in a home that no managed launch would
+/// take, or where the login would be written outside it. The login itself may
+/// be missing.
+pub(crate) fn check_before_login(
+    vendor: &dyn AccountVendor,
+    home: &Path,
+    user_home: &Path,
+) -> Result<(), String> {
+    if vendor.role() != AccountRole::External {
+        return Ok(());
+    }
+    check_directory(vendor, home)?;
+    if vendor.needs_private_home() {
+        check_own(vendor, home, user_home)?;
+    }
+    let Some(login) = vendor.credential_file(home) else {
+        return Ok(());
+    };
+    let inside = |path: &Path| {
+        fs::canonicalize(home)
+            .and_then(|home| Ok(fs::canonicalize(path)?.starts_with(home)))
+            .unwrap_or(false)
+    };
+    // From the file up to the home: what is there must lead nowhere else.
+    let there = login
+        .ancestors()
+        .take_while(|path| *path != home)
+        .find(|path| fs::symlink_metadata(path).is_ok());
+    if there.is_none_or(inside) {
+        Ok(())
+    } else {
+        Err(linked_login(vendor))
+    }
+}
+
+/// Refuse a managed home that isn't there, is open to others or holds no
+/// login of the kind larch manages.
+pub(crate) fn check_home(vendor: &dyn AccountVendor, home: &Path) -> Result<(), String> {
+    check_directory(vendor, home)?;
+    let name = vendor.display_name();
     match stored_route(vendor, home) {
         AccountRoute::Login => Ok(()),
         AccountRoute::ApiKey => Err(format!(
@@ -711,14 +774,8 @@ pub(crate) fn check_private(
     home: &Path,
     user_home: &Path,
 ) -> Result<(), String> {
-    let name = vendor.display_name();
+    check_own(vendor, home, user_home)?;
     let ordinary = vendor.default_home(user_home);
-    let own = directory_identity(home);
-    if own == directory_identity(user_home) || own == directory_identity(&ordinary) {
-        return Err(format!(
-            "this account's {name} directory is your own home; give the account a directory of its own and sign in to {name} there"
-        ));
-    }
     let Some(login) = vendor.credential_file(home) else {
         return Ok(());
     };
@@ -729,9 +786,7 @@ pub(crate) fn check_private(
         .and_then(|home| Ok(fs::canonicalize(&login)?.starts_with(home)))
         .unwrap_or(false);
     if shared || !inside {
-        return Err(format!(
-            "this account's {name} login is a link to one outside its directory; remove the link and sign in to {name} there"
-        ));
+        return Err(linked_login(vendor));
     }
     Ok(())
 }

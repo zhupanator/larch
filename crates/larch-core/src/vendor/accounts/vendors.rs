@@ -89,25 +89,40 @@ const CURSOR_PAGES: &[LinkRoute] = &[LinkRoute {
     },
 }];
 
-/// The request larch starts a Codex login by.
+/// The requests larch starts Codex's app server and a login of it by.
+const CODEX_INITIALIZE_REQUEST: i64 = 0;
 const CODEX_LOGIN_REQUEST: i64 = 1;
 
 /// One login through Codex's app server. It takes the answer to its own
 /// request and the completion of the login that answer named, and no other.
 #[derive(Debug, Default)]
 struct CodexSignIn {
+    initialized: bool,
     login: Option<String>,
+}
+
+impl CodexSignIn {
+    /// The server took the initialization, so the login may start.
+    fn initialized(&mut self, answer: &Value) -> Result<Vec<SignInEvent>, SignInFault> {
+        if self.initialized {
+            return Err(SignInFault::Repeated);
+        }
+        if !answer.get("result").is_some_and(Value::is_object) {
+            return Err(SignInFault::Refused);
+        }
+        self.initialized = true;
+        Ok([
+            r#"{"method":"initialized"}"#,
+            r#"{"id":1,"method":"account/login/start","params":{"type":"chatgpt"}}"#,
+        ]
+        .map(|line| SignInEvent::Send(line.to_owned()))
+        .into())
+    }
 }
 
 impl SignInSession for CodexSignIn {
     fn begin(&mut self) -> Vec<String> {
-        [
-            r#"{"id":0,"method":"initialize","params":{"clientInfo":{"name":"larch","title":null,"version":"0"}}}"#,
-            r#"{"method":"initialized"}"#,
-            r#"{"id":1,"method":"account/login/start","params":{"type":"chatgpt"}}"#,
-        ]
-        .map(str::to_owned)
-        .into()
+        vec![r#"{"id":0,"method":"initialize","params":{"clientInfo":{"name":"larch","title":null,"version":"0"}}}"#.to_owned()]
     }
 
     fn line(&mut self, line: &str) -> Result<Vec<SignInEvent>, SignInFault> {
@@ -126,10 +141,14 @@ impl SignInSession for CodexSignIn {
                 Err(SignInFault::Refused)
             };
         }
-        if method.is_some()
-            || message.get("id").and_then(Value::as_i64) != Some(CODEX_LOGIN_REQUEST)
-        {
+        let answers = message.get("result").or_else(|| message.get("error"));
+        if method.is_some() || answers.is_none() {
             return Ok(Vec::new());
+        }
+        match message.get("id").and_then(Value::as_i64) {
+            Some(CODEX_INITIALIZE_REQUEST) => return self.initialized(&message),
+            Some(CODEX_LOGIN_REQUEST) if self.initialized => {}
+            _ => return Err(SignInFault::Mismatched),
         }
         if self.login.is_some() {
             return Err(SignInFault::Repeated);
@@ -289,6 +308,7 @@ impl AccountVendor for ClaudeAccounts {
             // The link it prints is for entering a code by hand. The one it
             // gives the browser returns to the command itself.
             browser_variable: Some("BROWSER"),
+            instruction: None,
             session: Box::new(LinkSession::new(LinkSource::Browser, CLAUDE_PAGES)),
         }
     }
@@ -463,6 +483,7 @@ impl AccountVendor for CodexAccounts {
             arguments: vec!["app-server"],
             environment: Vec::new(),
             browser_variable: None,
+            instruction: None,
             session: Box::new(CodexSignIn::default()),
         }
     }
@@ -638,6 +659,7 @@ impl AccountVendor for CursorAccounts {
             arguments: vec!["login"],
             environment: vec![("NO_OPEN_BROWSER", "1")],
             browser_variable: None,
+            instruction: None,
             session: Box::new(LinkSession::new(LinkSource::Output, CURSOR_PAGES)),
         }
     }
@@ -708,6 +730,7 @@ mod tests {
     use super::{
         super::{AccountRoute, AccountVendor},
         ClaudeAccounts, CodexAccounts, CursorAccounts, OperatorAction, SignInEvent, SignInFault,
+        SignInSession,
     };
 
     #[test]
@@ -772,13 +795,7 @@ mod tests {
                 r#"{{"method":"account/login/completed","params":{{"loginId":{id},"success":{success},"error":null}}}}"#
             )
         };
-        let mut session = CodexAccounts.sign_in().session;
-        assert!(
-            session
-                .begin()
-                .iter()
-                .all(|line| !line.contains("DeviceCode"))
-        );
+        let mut session = codex_ready();
         let stale = completed("\"one\"", true);
         assert_eq!(session.line(&stale), Err(SignInFault::Mismatched));
         assert_eq!(session.line("noise"), Ok(Vec::new()));
@@ -793,8 +810,52 @@ mod tests {
         assert_eq!(session.line(&stale), Ok(vec![SignInEvent::Completed]));
         assert_eq!(session.ended(true), Err(SignInFault::Incomplete));
         let device = r#"{"id":1,"result":{"type":"chatgptDeviceCode","loginId":"x","userCode":"c","verificationUrl":"https://auth.openai.com/d"}}"#;
+        assert_eq!(codex_ready().line(device), Err(SignInFault::Mismatched));
+    }
+
+    const INITIALIZED: &str = r#"{"id":0,"result":{"userAgent":"codex"}}"#;
+
+    /// A Codex session whose server took the initialization.
+    fn codex_ready() -> Box<dyn SignInSession> {
         let mut session = CodexAccounts.sign_in().session;
-        assert_eq!(session.line(device), Err(SignInFault::Mismatched));
+        let begun = session.begin();
+        assert!(begun.len() == 1 && begun[0].contains("initialize"));
+        let sent = session.line(INITIALIZED).expect("initialized");
+        let login = |event: &SignInEvent| matches!(event, SignInEvent::Send(line) if line.contains(r#"{"type":"chatgpt"}"#));
+        assert_eq!(
+            (sent.len(), sent.iter().filter(|event| login(event)).count()),
+            (2, 1)
+        );
+        session
+    }
+
+    #[test]
+    fn codex_starts_a_login_only_after_its_own_initialization() {
+        let login = r#"{"id":1,"result":{"type":"chatgpt","loginId":"one"}}"#;
+        for (answer, fault) in [
+            (
+                r#"{"id":0,"error":{"code":1,"message":"no"}}"#,
+                SignInFault::Refused,
+            ),
+            (r#"{"id":0,"result":null}"#, SignInFault::Refused),
+            (r#"{"id":7,"result":{}}"#, SignInFault::Mismatched),
+            (r#"{"id":null,"error":{}}"#, SignInFault::Mismatched),
+            (login, SignInFault::Mismatched),
+        ] {
+            let mut session = CodexAccounts.sign_in().session;
+            session.begin();
+            assert_eq!(
+                session.line(r#"{"method":"note","params":{}}"#),
+                Ok(Vec::new())
+            );
+            assert_eq!(session.line(answer), Err(fault), "{answer}");
+        }
+        assert_eq!(codex_ready().line(INITIALIZED), Err(SignInFault::Repeated));
+        assert_eq!(
+            codex_ready().aside(INITIALIZED),
+            Ok(Vec::new()),
+            "no protocol"
+        );
     }
 
     #[test]

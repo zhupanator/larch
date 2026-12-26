@@ -15,8 +15,12 @@ pub mod setup;
 pub mod signin;
 pub mod vendors;
 
-pub use config::{AccountEntry, AccountsDocument, AccountsFault, RESERVED_DOMAINS, parse_accounts};
-pub use health::{AccountHealth, AccountIdentity, AccountReading, LOGIN_EXPIRY_WARNING, judge};
+pub use config::{
+    AccountEntry, AccountsDocument, AccountsFault, RESERVED_DOMAINS, home_of, parse_accounts,
+};
+pub use health::{
+    AccountHealth, AccountIdentity, AccountReading, LOGIN_EXPIRY_WARNING, UNCONFIRMED, judge,
+};
 pub use selection::{
     AccountDecision, AccountRequest, DirectoryIdentity, SelectionError, VendorAccount, VendorHome,
     select,

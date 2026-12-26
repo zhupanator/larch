@@ -289,6 +289,8 @@ fn normalize_header_refuses_a_block_file_that_is_not_a_file() {
 }
 
 /// The combine answer is flagged private, so the pass ends before it files.
+/// Should the bootstrap fail, the invalid slug and the refusing `gh` keep the
+/// fallback from filing anything on GitHub.
 #[test]
 fn file_launches_the_combine_step_through_the_bootstrap_with_the_state_root() {
     let workspace = tempdir().expect("workspace");
@@ -319,12 +321,18 @@ printf '%s\n' '### OOS_1: [security] Combined' '- **Source tags**: SRC_1, SRC_2'
     )
     .expect("bootstrap");
     fs::set_permissions(&bootstrap, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let programs = root.join("bin");
+    fs::create_dir(&programs).expect("program directory");
+    let gh = programs.join("gh");
+    fs::write(&gh, "#!/bin/sh\nexit 1\n").expect("refusing gh");
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).expect("chmod gh");
 
     let state = root.join("state");
     let output = larch()
-        .args(["oos", "file", "--repo", "o/r", "--implement-tmpdir"])
+        .args(["oos", "file", "--repo", "not-a-slug", "--implement-tmpdir"])
         .arg(&session)
         .current_dir(root)
+        .env("PATH", &programs)
         .env("CLAUDE_PLUGIN_ROOT", &plugin)
         .env("XDG_STATE_HOME", &state)
         .env("XDG_CACHE_HOME", root.join("cache"))

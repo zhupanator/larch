@@ -371,12 +371,18 @@ pub fn panel(args: &PanelArgs) -> Verb {
         Err(_) => {}
     }
     let dir = request.make_dir()?;
+    let account = EpicAccount::of_audit(&request.run)?;
+    let accounts = &call_environment().accounts;
+    // Until this call has ended, its login must stay the account's.
+    let _running = match accounts {
+        Ok(_) => account.running(accounts)?,
+        Err(_) => None,
+    };
     // Asked on a resume too: the login may have become another's since.
-    let holder = match owner(&call_environment().accounts, request.cli) {
+    let holder = match owner(accounts, request.cli) {
         Ok(holder) => holder,
         Err(why) => return request.failed(Vec::new(), &format!("unavailable {why}")),
     };
-    let account = EpicAccount::of_audit(&request.run)?;
     if let Some(session) = &request.session
         && !account.is_held_by(session.session_id(), &holder)?
     {

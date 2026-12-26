@@ -24,11 +24,13 @@ Upgrade the larch plugin to the latest stable version. This skill is for the run
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" upgrade-larch run
 ```
 
-2. Verify the script exited successfully with no recovery banner. If it printed `Binary verification passed. No upgrade needed.`, report that the current plugin and executable match, so no restart is required. If it printed `LARCH_MARKETPLACE_RECONCILED=true`, report the runtime-only marketplace migration. Otherwise, confirm the `Installed larch plugin version (user scope):` line matches the preflighted version. The `claude plugin list` block under it may also show project-scope rows that other clones pinned to older versions; that is expected and not a mismatch. Tell the user to restart Claude Code after an install or marketplace migration.
+2. Verify the script exited successfully with no recovery banner. If it printed `Binary verification passed. No upgrade needed.`, report that the current plugin and executable match, so no restart is required. If it printed `LARCH_MARKETPLACE_RECONCILED=true`, report the runtime-only marketplace migration. Otherwise, confirm the `Installed larch plugin version (user scope):` line matches the preflighted version. The `claude plugin list` block under it may also show project-scope rows that other clones pinned to older versions; that is expected and not a mismatch. Tell the user to restart every open Claude Code session, under any account, after an install or marketplace migration. The one installation serves every account, so the upgrade isn't repeated under another one, and the `claude-<label>` and `larch-accounts` launchers need no change. A running `/implement-epic` run keeps the release it started with.
+
+The command waits while another session upgrades larch, and says so.
 
 If the driver stopped because the marketplace-pinned `stable` branch is not at the release's tagged commit, report that no plugin state changed and that a release is likely still in flight. Tell the user to retry once it finishes.
 
-If the driver printed `Rolled the active larch plugin root back to`, report that new sessions stay on that prior version and tell the user to retry. If it printed a repair command instead, relay that command verbatim and tell the user to run it from a terminal outside Claude Code before starting new sessions.
+If the driver printed `Rolled the active larch plugin root back to`, report that new sessions stay on that prior version and tell the user to retry. It refuses the rollback when it would discard another plugin's change. If it printed a repair command instead, relay that command verbatim and tell the user to run it from a terminal outside Claude Code before starting new sessions.
 
 See the Rust `upgrade-larch` command for the driver contract and failure recovery. `/release` Step 7 runs both `upgrade-larch release-step7-root` and `upgrade-larch run` from the release working tree.
 

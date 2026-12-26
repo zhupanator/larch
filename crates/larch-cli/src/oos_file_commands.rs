@@ -31,8 +31,7 @@ use std::{
 use jiff::Timestamp;
 use larch_adapters::github::{DependencyTargetCheck, IssueMutationOwner, LiveMutationRequest};
 use larch_core::{
-    AcceptedBlock, Composition, FILE_CONFLICT_DEFAULT_CLUSTER_CAP,
-    FILE_CONFLICT_DEFAULT_GLOBAL_CAP, FiledIssue, FilingSlot, GitHubIssueBodyMode, GitHubIssueList,
+    AcceptedBlock, Composition, FiledIssue, FilingSlot, GitHubIssueBodyMode, GitHubIssueList,
     GitHubIssueListResult, GitHubIssueState, GitHubLabelCreate, GitHubRepositoryRef,
     GitHubService as _, IssueMutationRequest, ManifestDocument, OOS_CORRECTNESS_LABEL,
     OOS_CORRECTNESS_LABEL_COLOR, OOS_CORRECTNESS_LABEL_DESCRIPTION, ParsedItem,
@@ -58,7 +57,7 @@ use crate::{
     issue_mutation_support::authorization_request,
     oos_commands::{
         FAILURE_SITE, SECURITY_SIDECAR_FILE, accepted_sources, accepted_texts, append_failure_log,
-        append_run_log_warning, atomic_write, checkpoint, conflict_cap, issue_cap_value,
+        append_run_log_warning, atomic_write, checkpoint, conflict_caps, issue_cap_value,
         materialize, read_state, resolve_design_path, retain_privately, state_value,
         write_conflict_deps,
     },
@@ -1387,17 +1386,7 @@ fn report_batch_failure(
 /// Plan the intra-batch serialization edges, degrading loudly when it cannot.
 fn plan_intra_batch_deps(run: &Session, combined: &Path) -> Option<PathBuf> {
     let deps = run.tmpdir.join("oos-intra-batch-deps.tsv");
-    let caps = conflict_cap(
-        larch_core::env::OOS_FILE_CONFLICT_CLUSTER_CAP,
-        FILE_CONFLICT_DEFAULT_CLUSTER_CAP,
-    )
-    .and_then(|cluster| {
-        conflict_cap(
-            larch_core::env::OOS_FILE_CONFLICT_GLOBAL_CAP,
-            FILE_CONFLICT_DEFAULT_GLOBAL_CAP,
-        )
-        .map(|global| (cluster, global))
-    });
+    let caps = conflict_caps();
     // The caps refuse at the verb's own validation code, which never removed a
     // caller's file; only a failed plan or write does.
     let (rc, error) = match caps {

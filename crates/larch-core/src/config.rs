@@ -142,9 +142,9 @@ pub mod env {
     pub const NO_OPEN_BROWSER: &str = "NO_OPEN_BROWSER";
     /// `OpenAI` API credential used by Codex subprocesses.
     pub const OPENAI_API_KEY: &str = "OPENAI_API_KEY";
-    /// Issues one out-of-scope cluster may cover before file conflicts split it.
+    /// File-conflict edges one cluster may plan before it becomes a chain.
     pub const OOS_FILE_CONFLICT_CLUSTER_CAP: &str = "OOS_FILE_CONFLICT_CLUSTER_CAP";
-    /// Out-of-scope issues one run may keep apart for file conflicts.
+    /// File-conflict edges one out-of-scope batch may plan.
     pub const OOS_FILE_CONFLICT_GLOBAL_CAP: &str = "OOS_FILE_CONFLICT_GLOBAL_CAP";
     /// Out-of-scope issues one run may file.
     pub const OOS_ISSUES_PER_RUN_CAP: &str = "OOS_ISSUES_PER_RUN_CAP";

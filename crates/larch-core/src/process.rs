@@ -695,9 +695,9 @@ pub enum ChildEnvironment {
     XdgStateHome,
     /// Per-run cap on filed out-of-scope issues.
     OosIssuesPerRunCap,
-    /// Per-cluster cap of the out-of-scope file-conflict split.
+    /// Per-cluster cap of the out-of-scope file-conflict edges.
     OosFileConflictClusterCap,
-    /// Per-run cap of the out-of-scope file-conflict split.
+    /// Per-batch cap of the out-of-scope file-conflict edges.
     OosFileConflictGlobalCap,
     /// Idle-sleep prevention for background jobs on macOS.
     LarchBgjobCaffeinate,

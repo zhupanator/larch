@@ -477,10 +477,23 @@ fn clear_stale_output(input: &Path, output: Option<&Path>) {
 // ---------------------------------------------------------------------------
 
 /// Read one positive cap knob, naming the knob in its refusal.
-pub fn conflict_cap(name: &str, default: usize) -> Result<usize, String> {
+fn conflict_cap(name: &str, default: usize) -> Result<usize, String> {
     let raw = env::var(name).unwrap_or_else(|_missing| default.to_string());
     parse_conflict_cap(&raw)
         .ok_or_else(|| format!("ERROR: {name} must be a positive integer (got: '{raw}')"))
+}
+
+/// Read the per-cluster and per-batch caps of the file-conflict edges.
+pub fn conflict_caps() -> Result<(usize, usize), String> {
+    let cluster = conflict_cap(
+        larch_core::env::OOS_FILE_CONFLICT_CLUSTER_CAP,
+        FILE_CONFLICT_DEFAULT_CLUSTER_CAP,
+    )?;
+    let global = conflict_cap(
+        larch_core::env::OOS_FILE_CONFLICT_GLOBAL_CAP,
+        FILE_CONFLICT_DEFAULT_GLOBAL_CAP,
+    )?;
+    Ok((cluster, global))
 }
 
 /// Print the hand-rolled usage this verb has always printed.
@@ -564,17 +577,7 @@ pub fn write_conflict_deps(
 
 /// Run `oos file-conflict-deps`.
 pub fn file_conflict_deps(arguments: &[OsString]) -> ExitCode {
-    let caps = conflict_cap(
-        larch_core::env::OOS_FILE_CONFLICT_CLUSTER_CAP,
-        FILE_CONFLICT_DEFAULT_CLUSTER_CAP,
-    )
-    .and_then(|cluster| {
-        conflict_cap(
-            larch_core::env::OOS_FILE_CONFLICT_GLOBAL_CAP,
-            FILE_CONFLICT_DEFAULT_GLOBAL_CAP,
-        )
-        .map(|global| (cluster, global))
-    });
+    let caps = conflict_caps();
     let (cluster_cap, global_cap) = match caps {
         Ok(caps) => caps,
         Err(message) => {

@@ -1,6 +1,69 @@
 schema_version = 3
 
 [[commands]]
+domain = "accounts"
+verb = "plan"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9843
+migration_issue = 9844
+clean_install_test = "clean-install-accounts-plan"
+
+[[commands]]
+domain = "accounts"
+verb = "login"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9843
+migration_issue = 9844
+clean_install_test = "clean-install-accounts-login"
+
+[[commands]]
+domain = "accounts"
+verb = "confirm"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9843
+migration_issue = 9844
+clean_install_test = "clean-install-accounts-confirm"
+
+[[commands]]
+domain = "accounts"
+verb = "check"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9843
+migration_issue = 9844
+clean_install_test = "clean-install-accounts-check"
+
+[[commands]]
+domain = "accounts"
+verb = "remove"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9843
+migration_issue = 9844
+clean_install_test = "clean-install-accounts-remove"
+
+[[commands]]
+domain = "accounts"
+verb = "wizard"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9843
+migration_issue = 9844
+clean_install_test = "clean-install-accounts-wizard"
+
+[[commands]]
+domain = "accounts"
+verb = "install-launcher"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9843
+migration_issue = 9844
+clean_install_test = "clean-install-accounts-install-launcher"
+
+[[commands]]
 domain = "admission"
 verb = "fork-env"
 machine_stdout = true
@@ -7886,6 +7949,11 @@ kind = "skill"
 rust = ["issue add-blocked-by", "issue allocate-candidates", "issue cleanup-failed", "issue create-batch", "issue create-one", "issue fetch-issue-details", "issue list-issues", "issue parse-input", "issue probe-blocker", "issue resolve-repo", "issue write-sentinel", "oos file-conflict-deps", "session setup", "verify skill-called"]
 
 [[callers]]
+path = "skills/larch-accounts/SKILL.md"
+kind = "skill"
+rust = ["accounts confirm", "accounts login", "accounts plan", "bgjob start", "bgjob wait"]
+
+[[callers]]
 path = "skills/learn-from-bugs/SKILL.md"
 kind = "skill"
 rust = ["issue create-batch", "issue parse-input", "learn-from-bugs check-proposals", "learn-from-bugs filing-deps", "learn-from-bugs prepare", "learn-from-bugs resolve-zones", "learn-from-bugs state-publish", "learn-from-bugs validate-report", "oos file-conflict-deps"]
@@ -8038,7 +8106,7 @@ rust = ["agent dispatch-voters", "agent launch-codex-exec", "oos file", "plan-re
 [[callers]]
 path = "skills/status/SKILL.md"
 kind = "skill"
-rust = ["status check"]
+rust = ["accounts check", "status check"]
 
 [[callers]]
 path = "skills/triage/SKILL.md"

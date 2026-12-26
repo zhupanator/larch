@@ -58,6 +58,7 @@ permissions or hooks only to silence the compatibility warning.
 - [`/review`](#review)
 - [`/review-and-fix`](#review-and-fix)
 - [`/set-up-fork`](#set-up-fork)
+- [`/larch-accounts`](#larch-accounts)
 - [`/status`](#status)
 - [`/triage`](#triage)
 - [`/upgrade-larch`](#upgrade-larch)
@@ -308,6 +309,14 @@ Apply accepted review findings as code fixes. Internal sub-skill invoked by `/re
 Configure the current checkout for upstream/fork OSS contribution. The skill verifies that the fork exists on GitHub and that its immediate parent is the declared upstream, probes both repositories' `refs/heads/main`, optionally performs a destructive fork sync of branches and tags after explicit confirmation, then rewires local remotes so `origin` points at the fork and `upstream` points at upstream. It disables upstream pushes with an invalid-scheme push URL, fetches `origin`, sets `main` to track `origin/main`, and fast-forwards only from a clean `main` checkout.
 
 The workflow is intentionally single-clone (per-clone single-flight lock; multiple clones may run concurrently) and supports `github.com`. It refuses dirty linked worktrees, in-progress git operations in any linked worktree, missing local `main`, non-`main` checkouts, local `main` ahead of `origin/main`, diverged local/remote `main`, ambiguous remote layouts, non-parseable / mixed-host URLs, duplicate fork remotes, multi-fetch URL remotes, and multi-push URL remotes. If the fork is missing, it prints fork-creation instructions and exits without local mutation. `--init-submodules` is opt-in; default runs ignore submodules.
+
+### `/larch-accounts`
+
+**Arguments**: `[setup | check | repair <label> <vendor> | replace <label> <vendor> | remove <label> | cancel]`
+
+**Source**: [`skills/larch-accounts/SKILL.md`](../skills/larch-accounts/SKILL.md)
+
+Set up, check, repair, replace or remove the Claude, Codex and Cursor accounts larch signs in with. Without arguments it goes on with an operation under way, offers a first setup, or offers to repair the logins that need it. Each sign-in uses a private browser window of its own, and the operator confirms who signed in before anything changes. `check` changes nothing. `setup` adds accounts and never drops one; `remove` does. The skill needs no repository or run-log storage, and keeps no run record. The `larch-accounts` command in a terminal runs the same procedure and keeps identities out of the session.
 
 ### `/status`
 

@@ -94,3 +94,30 @@ fn skill_run_lifecycle_accepts_specialized_instruction_for_external_owners() {
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::is_empty());
 }
+
+#[test]
+fn a_skill_without_a_run_record_has_an_owner_that_reaches_no_run_log() {
+    let repository = TempRepo::new();
+    repository.write(
+        "skills/shared/run-lifecycle-ownership.tsv",
+        b"skill\tstart_owner\tterminal_owner\tno_archive_exception\n*\tskills/shared/run-lifecycle.md\tskills/shared/run-lifecycle.md\t-\ndesign\tcrates/owner.rs\tcrates/owner.rs\tno-run-record\n",
+    );
+    repository.write(
+        "skills/design/SKILL.md",
+        b"# larch-run-lifecycle: shared-v1 skill=design\nallowed-tools: Bash\n**MANDATORY: `design` keeps no run record (`skills/shared/run-lifecycle-ownership.tsv`). Skip the run lifecycle (`${CLAUDE_PLUGIN_ROOT}/skills/shared/run-lifecycle.md`), and keep everything of this skill out of run logs.**\ncode-quality / risk-integration / correctness / architecture / security\n",
+    );
+    let check = || {
+        TempRepo::command_from(repository.path())
+            .args(["rule", "skill-run-lifecycle"])
+            .assert()
+    };
+    repository.write("crates/owner.rs", b"fn accounts() {}\n");
+    repository.commit_all();
+    check().success();
+
+    repository.write("crates/owner.rs", b"use crate::run_lifecycle_commands;\n");
+    repository.commit_all();
+    check().code(1).stdout(predicate::str::contains(
+        "design keeps no run record but has an owner that reaches a run log",
+    ));
+}

@@ -63,9 +63,9 @@ pub struct PlanArguments {
     label: Option<String>,
     #[arg(long)]
     vendor: Option<String>,
-    /// Another directory to look for a sign-in in, as `<vendor>=<path>`.
-    #[arg(long = "directory", value_parser = directory)]
-    directories: Vec<(String, PathBuf)>,
+    /// Another directory to look for a sign-in in.
+    #[arg(long = "directory", num_args = 2, value_names = ["VENDOR", "PATH"])]
+    directories: Vec<String>,
 }
 
 #[derive(Args)]
@@ -80,10 +80,9 @@ pub struct StepArguments {
 pub struct ConfirmArguments {
     #[command(flatten)]
     step: StepArguments,
-    /// One answer, as `<question>=<answer>`; without an answer, none of a
-    /// question's choices.
-    #[arg(long = "answer", value_parser = answer)]
-    answers: Vec<(String, String)>,
+    /// One answer to one question; an empty one is none of its choices.
+    #[arg(long = "answer", num_args = 2, value_names = ["QUESTION", "ANSWER"])]
+    answers: Vec<String>,
 }
 
 #[derive(Args)]
@@ -103,19 +102,18 @@ pub struct WizardArguments {
     vendor: Option<String>,
 }
 
-fn answer(text: &str) -> Result<(String, String), String> {
-    let (id, given) = text.split_once('=').ok_or("give <question>=<answer>")?;
-    Ok((id.to_owned(), given.to_owned()))
-}
-
-fn directory(text: &str) -> Result<(String, PathBuf), String> {
-    let (vendor, path) = text.split_once('=').ok_or("give <vendor>=<path>")?;
-    let path = PathBuf::from(path);
-    if path.is_absolute() {
-        Ok((vendor.to_owned(), path))
-    } else {
-        Err("give an absolute path".to_owned())
-    }
+fn directories(given: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
+    let pairs = given.as_chunks::<2>().0.iter();
+    pairs
+        .map(|[vendor, path]| {
+            let path = PathBuf::from(path);
+            if path.is_absolute() {
+                Ok((vendor.clone(), path))
+            } else {
+                Err("give the directory's absolute path".to_owned())
+            }
+        })
+        .collect()
 }
 
 fn begin(
@@ -156,7 +154,7 @@ pub fn run(command: AccountsCommand) -> ExitCode {
                     vendor,
                     directories,
                 } = given;
-                let begin = begin(purpose, label, vendor, directories)?;
+                let begin = begin(purpose, label, vendor, self::directories(&directories)?)?;
                 runtime.block_on(engine.plan(begin))
             }
             AccountsCommand::Login(step) => {
@@ -173,9 +171,9 @@ pub fn run(command: AccountsCommand) -> ExitCode {
             AccountsCommand::Confirm(given) => {
                 let ConfirmArguments { step, answers } = given;
                 let mut by_question = Answers::new();
-                for (id, answer) in answers {
-                    let given = by_question.entry(id).or_default();
-                    given.extend(Some(answer).filter(|answer| !answer.is_empty()));
+                for [id, answer] in answers.as_chunks::<2>().0 {
+                    let given = by_question.entry(id.clone()).or_default();
+                    given.extend(Some(answer.clone()).filter(|answer| !answer.is_empty()));
                 }
                 runtime.block_on(engine.confirm(&step.operation, &step.revision, &by_question))
             }

@@ -1,4 +1,5 @@
 # path	variant	expected_count	prompt_kind	step_markers
+skills/larch-accounts/SKILL.md	orchestrator-inline	1
 __metadata__	metadata-min-count	43		
 skills/design/SKILL.md	orchestrator-inline	2		2b
 skills/design/references/design-outline.md	orchestrator-inline	1		

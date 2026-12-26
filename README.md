@@ -18,7 +18,7 @@ Active development, issues, and releases are hosted at [zhupanov/larch](https://
 
 - Manage issues and their dependencies: `/issue`, `/epic`, `/implement-epic`, `/audit-epic-run`, `/audit-epic`, `/file-bug`, `/triage`, `/block-issue`
 - Various analysis tools: `/report-tokens`, `/fluff-analysis`, `/difficulty-calibration`, `/rejected-analysis`, `/analyze-issues`, `/audit-runs`
-- `larch` management: `/status`, `/upgrade-larch`
+- `larch` management: `/larch-accounts`, `/status`, `/upgrade-larch`
 
 ## Table of Contents
 
@@ -206,6 +206,12 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
       <td><code>--upstream &lt;owner/repo&gt; --fork &lt;owner/repo&gt; [--mirror-confirmed] [--init-submodules]</code></td>
     </tr>
     <tr><td colspan="2">Configure the current checkout for upstream/fork OSS contribution: verify the fork, optionally sync it from upstream, rewire remotes, disable upstream pushes, and set <code>main</code> tracking.</td></tr>
+    <tr><td colspan="2"><hr></td></tr>
+    <tr>
+      <td><a href="docs/skills.md#larch-accounts"><code>/larch-accounts</code></a></td>
+      <td><code>[setup|check|repair|replace|remove|cancel] [label] [vendor]</code></td>
+    </tr>
+    <tr><td colspan="2">Set up, check, repair, replace or remove the Claude, Codex and Cursor accounts larch signs in with, each through a private browser window.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
       <td><a href="docs/skills.md#status"><code>/status</code></a></td>

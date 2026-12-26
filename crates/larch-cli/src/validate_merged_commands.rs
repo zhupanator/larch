@@ -5,7 +5,7 @@
 //! replacement of one compact marker.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
@@ -31,7 +31,9 @@ use crate::{
         ParsedCommandLine, missing, parse_with_flags, split_inline_option, unrecognized_arguments,
         usage_error,
     },
-    github_repository_resolution::ambient_repo,
+    github_repository_resolution::{ambient_repo, repository_ref},
+    github_service::{ServiceFailure, with_github_service},
+    release_prepare::retry_transient,
 };
 
 const PREPARE_PROGRAM: &str = "larch validate-merged prepare";
@@ -242,6 +244,32 @@ pub fn write_state(arguments: &[OsString]) -> ExitCode {
     }
 }
 
+/// Ask GitHub which of `commits` landed a pull request.
+fn landed_pull_requests(repo: &str, commits: &[String]) -> Result<BTreeSet<String>, String> {
+    let reference = repository_ref(repo)
+        .map_err(|()| "pull request lookup failed: cannot resolve repository".to_owned())?;
+    with_github_service(async |service, cancellation| {
+        let mut landed = BTreeSet::new();
+        for commit in commits {
+            let pulls = retry_transient(|| {
+                service.commit_pull_requests(
+                    cancellation,
+                    reference.owner(),
+                    reference.name(),
+                    commit,
+                )
+            })
+            .await
+            .map_err(|error| format!("pull request lookup failed for {commit}: {error}"))?;
+            if !pulls.is_empty() {
+                landed.insert(commit.clone());
+            }
+        }
+        Ok::<_, String>(landed)
+    })
+    .map_err(ServiceFailure::into_detail)
+}
+
 fn prepare_inner(
     root: &Path,
     run_dir: &Path,
@@ -260,7 +288,9 @@ fn prepare_inner(
             &state.pending_merge_shas,
         )?;
     }
-    let mut prepared = sweep_prepare(run_dir, &ledger, repo, max_merges)?;
+    let mut prepared = sweep_prepare(run_dir, &ledger, repo, max_merges, &mut |commits| {
+        landed_pull_requests(repo, commits)
+    })?;
     let snapshot = analysis_state::read_snapshot(&durable_path)?;
     replace_row(
         &mut prepared.rows,
@@ -746,5 +776,180 @@ fn path_option(parsed: &ParsedCommandLine, option: &str) -> PathBuf {
         PathBuf::from(".")
     } else {
         PathBuf::from(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{landed_pull_requests, prepare_inner};
+    use crate::github_service::with_test_github_service;
+    use larch_adapters::github::OctocrabGitHubService;
+    use larch_test_support::{
+        GitFixture, GitRepository, HttpResponseBuilder, IssueServiceExchange, IssueServiceStub,
+    };
+    use serde_json::{Value, json};
+    use std::{collections::BTreeSet, env, fs, process::Command, sync::Arc};
+
+    const CHILD: &str = "LARCH_VALIDATE_MERGED_TEST_CHILD";
+
+    fn pulls(commit: &str, status: u16, body: &Value) -> IssueServiceExchange {
+        let response = HttpResponseBuilder::new(status)
+            .header("content-type", "application/json")
+            .expect("content type")
+            .body(body.to_string().into_bytes())
+            .build()
+            .expect("response");
+        IssueServiceExchange::new(
+            "GET",
+            format!("/repos/o/r/commits/{commit}/pulls?per_page=100&page=1"),
+            response,
+        )
+    }
+
+    fn one_pull() -> Value {
+        json!([{
+            "number": 12,
+            "title": "Fix the reader",
+            "labels": [],
+            "user": {"login": "ada"},
+            "html_url": "https://github.com/o/r/pull/12",
+            "head": {"ref": "fix-reader"},
+        }])
+    }
+
+    /// Run `action` against a service that expects exactly `exchanges`.
+    fn github<T>(
+        exchanges: impl IntoIterator<Item = IssueServiceExchange>,
+        action: impl FnOnce() -> T,
+    ) -> T {
+        let server = IssueServiceStub::start(exchanges).expect("loopback service");
+        let base = server.base_url().to_owned();
+        let result = with_test_github_service(
+            Arc::new(move || OctocrabGitHubService::with_test_base(&base)),
+            action,
+        );
+        server.finish().expect("completed requests");
+        result
+    }
+
+    #[test]
+    fn the_lookup_names_only_the_commits_that_github_lists_a_pull_request_for() {
+        let (landed, direct) = ("a".repeat(40), "b".repeat(40));
+        let commits = [landed.clone(), direct.clone()];
+        let found = github(
+            [
+                pulls(&landed, 200, &one_pull()),
+                pulls(&direct, 200, &json!([])),
+            ],
+            || landed_pull_requests("o/r", &commits),
+        );
+        assert_eq!(found, Ok(BTreeSet::from([landed.clone()])));
+
+        let failed = github(
+            [
+                pulls(&landed, 200, &one_pull()),
+                pulls(&direct, 403, &json!({"message": "refused"})),
+            ],
+            || landed_pull_requests("o/r", &commits),
+        )
+        .expect_err("a failed lookup is an error");
+        assert!(
+            failed.starts_with(&format!("pull request lookup failed for {direct}: ")),
+            "{failed}"
+        );
+    }
+
+    #[test]
+    fn prepare_selects_squash_merges_from_a_history_without_merge_commits() {
+        if env::var_os(CHILD).is_some() {
+            prepare_in_the_fixture_repository();
+            return;
+        }
+        let fixture = GitRepository::builder(GitFixture::Unborn)
+            .build()
+            .expect("repository");
+        // The shared fixture's fixed clock is older than the first sweep's window.
+        let git = |arguments: &[&str]| {
+            let status = Command::new("git") // lint-subprocess-via-runner: ok test-only helper builds a throwaway repository
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.test"])
+                .args(arguments)
+                .current_dir(fixture.root())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .status()
+                .expect("git");
+            assert!(status.success(), "{arguments:?}");
+        };
+        let origin = "https://github.com/acme/widget.git";
+        git(&["remote", "add", "origin", origin]);
+        for (name, subject) in [
+            ("base.py", "Base"),
+            ("squashed.py", "Fix the reader (#7) (#12)"),
+            ("direct.py", "Pushed directly (#12)"),
+        ] {
+            fixture.write(name, b"A = 3\n").expect("write");
+            git(&["add", "--", name]);
+            git(&["commit", "-q", "-m", subject]);
+        }
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        // The fetch of an unreachable origin is allowed to fail; keep it local.
+        git(&[
+            "config",
+            "url./nonexistent/.insteadOf",
+            "https://github.com/",
+        ]);
+        fixture
+            .write(
+                "tools-config.toml",
+                b"[larch]\nstorage_base_uri = \"s3://fixture-bucket/larch-tests\"\n",
+            )
+            .expect("storage configuration");
+
+        let (_, module) = module_path!().split_once("::").expect("a crate's module");
+        let test =
+            format!("{module}::prepare_selects_squash_merges_from_a_history_without_merge_commits");
+        let output = Command::new(env::current_exe().expect("test executable")) // lint-subprocess-via-runner: ok test-only child isolates cwd and environment
+            .args([&test, "--exact"])
+            .current_dir(fixture.root())
+            .env(CHILD, "1")
+            .env("XDG_STATE_HOME", fixture.workspace_root())
+            .env_remove("LARCH_LOGS_URI")
+            .env_remove("LARCH_STORAGE_BASE_URI")
+            .output()
+            .expect("the test");
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains(" 1 passed"),
+            "{said}"
+        );
+    }
+
+    fn prepare_in_the_fixture_repository() {
+        let root = env::current_dir().expect("fixture repository");
+        let rev = |revision: &str| {
+            let output = Command::new("git") // lint-subprocess-via-runner: ok test-only read of a throwaway repository
+                .args(["rev-parse", revision])
+                .output()
+                .expect("git");
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        let (direct, squashed, base) = (rev("HEAD"), rev("HEAD~1"), rev("HEAD~2"));
+        let run_dir = root.join("run");
+        let rows = github(
+            [
+                pulls(&direct, 200, &json!([])),
+                pulls(&squashed, 200, &one_pull()),
+            ],
+            || prepare_inner(&root, &run_dir, "o/r", 20),
+        )
+        .expect("prepare");
+        assert!(rows.contains(&("SELECTED_COUNT".to_owned(), "1".to_owned())));
+        let manifest: Value = serde_json::from_str(
+            &fs::read_to_string(run_dir.join("sweep-selected-merges.json")).expect("selected"),
+        )
+        .expect("json");
+        let selected = &manifest["selected"][0];
+        assert_eq!(selected["merge_sha"], json!(squashed));
+        assert_eq!(selected["base_sha"], json!(base));
+        assert_eq!(selected["touched_paths"], json!(["squashed.py"]));
     }
 }

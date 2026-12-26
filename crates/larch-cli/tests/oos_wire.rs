@@ -1,11 +1,13 @@
 //! End-to-end wire contracts for the Rust-owned `oos serialize` and
-//! `oos normalize-header` verbs.
+//! `oos normalize-header` verbs, and for the combine launch of `oos file`.
 //!
 //! The findings and serialized goldens stay in lockstep with the core fixtures
 //! in `crates/larch-core/tests/issue_oos.rs`.
 
 use std::{
+    fs,
     io::Write as _,
+    os::unix::fs::PermissionsExt as _,
     process::{Command, Stdio},
 };
 
@@ -283,5 +285,70 @@ fn normalize_header_refuses_a_block_file_that_is_not_a_file() {
     assert_eq!(
         String::from_utf8(result.stderr).expect("UTF-8 stderr"),
         "oos normalize-header: --block-file must name a file\n"
+    );
+}
+
+/// The combine answer is flagged private, so the pass ends before it files.
+/// Should the bootstrap fail, the invalid slug and the refusing `gh` keep the
+/// fallback from filing anything on GitHub.
+#[test]
+fn file_launches_the_combine_step_through_the_bootstrap_with_the_state_root() {
+    let workspace = tempdir().expect("workspace");
+    let root = workspace.path();
+    let session = root.join("claude-implement-combine");
+    let plugin = root.join("plugin");
+    fs::create_dir(&session).expect("session directory");
+    fs::create_dir_all(plugin.join("scripts")).expect("plugin scripts");
+    fs::write(
+        session.join("session-env.sh"),
+        "LARCH_LIVE_MUTATION_OK=true\nLARCH_RUN_ID=run-combine\n",
+    )
+    .expect("session context");
+    fs::write(session.join("session-id"), "run-combine\n").expect("session id");
+    fs::write(
+        session.join("oos-accepted-main-agent.md"),
+        "### OOS_1: First\n- **Description**: alpha\n\n### OOS_2: Second\n- **Description**: beta\n",
+    )
+    .expect("accepted records");
+    let bootstrap = plugin.join("scripts/larch.sh");
+    fs::write(
+        &bootstrap,
+        r#"#!/bin/sh
+printf '%s\n' "$1 $2" "$CLAUDE_PLUGIN_ROOT" "$XDG_STATE_HOME" > "$CLAUDE_PLUGIN_ROOT/launch"
+printf '%s\n' '### OOS_1: [security] Combined' '- **Source tags**: SRC_1, SRC_2' \
+    '- **Description**: private' > "$4"
+"#,
+    )
+    .expect("bootstrap");
+    fs::set_permissions(&bootstrap, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let programs = root.join("bin");
+    fs::create_dir(&programs).expect("program directory");
+    let gh = programs.join("gh");
+    fs::write(&gh, "#!/bin/sh\nexit 1\n").expect("refusing gh");
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).expect("chmod gh");
+
+    let state = root.join("state");
+    let output = larch()
+        .args(["oos", "file", "--repo", "not-a-slug", "--implement-tmpdir"])
+        .arg(&session)
+        .current_dir(root)
+        .env("PATH", &programs)
+        .env("CLAUDE_PLUGIN_ROOT", &plugin)
+        .env("XDG_STATE_HOME", &state)
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("LARCH_OOS_CODEX_BINARY_FOUND", "true")
+        .env_remove("DESIGN_TMPDIR")
+        .env_remove("OOS_ISSUES_PER_RUN_CAP")
+        .output()
+        .expect("oos file");
+
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(plugin.join("launch")).expect("recorded launch"),
+        format!(
+            "agent launch-codex-exec\n{}\n{}\n",
+            plugin.display(),
+            state.display()
+        )
     );
 }

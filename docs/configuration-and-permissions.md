@@ -267,7 +267,9 @@ version and no configured `client_repo`. Resolution applies this order:
    unknown keys. A present `storage_base_uri` must be a strict non-empty
    string.
 3. A non-empty `LARCH_STORAGE_BASE_URI` enables storage and overrides a valid
-   file value. It does not hide invalid present configuration.
+   file value. It does not hide invalid present configuration. Nested larch
+   commands receive this override and `LARCH_LOGS_URI`, so they resolve or
+   refuse storage as the outer command does.
 4. Without an override, a missing file, missing `[larch]`, or omitted
    `storage_base_uri` disables publication with reason
    `config-file-missing`, `larch-table-missing`, or
@@ -389,7 +391,8 @@ Google-backed Rust adapters use standard ADC. Operators may set
 larch. If it is unset, the official authentication library checks the
 well-known local ADC file and then the attached-service-account metadata
 service. Repository files, issue text, workflow output, and agent output cannot
-select credential paths or credential JSON.
+select credential paths or credential JSON. Nested larch commands receive the
+path; `git`, `gh`, and vendor CLIs do not.
 
 Production composition rejects `GCE_METADATA_HOST`, even when it is inherited
 from a test or emulator environment. External-account JSON cannot use an
@@ -786,7 +789,9 @@ remaining items into one summary issue; `OOS_ISSUES_PER_RUN_CAP=1` (the default)
 rolls all items into a single summary issue. The summary issue embeds each
 rolled-up item's full body verbatim, so combining items never strips their
 detail. Empty, zero, negative, or non-numeric values fail closed with a
-non-zero helper exit.
+non-zero helper exit. The ship pre-driver passes this setting,
+`OOS_FILE_CONFLICT_CLUSTER_CAP`, and `OOS_FILE_CONFLICT_GLOBAL_CAP` to the
+filing command it starts.
 
 `oos file` counts every published body part as one issue of the cap. It never
 cuts text to fit. When the complete text needs more issues than the cap allows,
@@ -818,7 +823,8 @@ for the confidentiality and fallback rules shared by public reporters.
 
 `LARCH_BGJOB_CAFFEINATE=true` runs each requested bgjob command under the fixed
 `/usr/bin/caffeinate -i` wrapper on macOS. The setting is off by default. It is
-a no-op on other platforms and when that executable is absent.
+a no-op on other platforms and when that executable is absent. It also applies
+to jobs that a nested larch command starts.
 
 The `-i` assertion prevents idle system sleep only while the requested command
 runs. It does not prevent lid-close sleep, clamshell sleep, forced sleep, or

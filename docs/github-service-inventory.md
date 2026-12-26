@@ -263,6 +263,7 @@ governance-reads	crates/larch-adapters/src/github/operations.rs	rust	#7681,#8993
 plan-receipt-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7681,#8993	complete	complete	complete	plan-receipt refresh,ship governance-refresh
 open-blocker-reads	crates/larch-adapters/src/github/operations.rs	rust	#7677	complete	complete	complete	blocker all-open
 bug-analysis-reads	crates/larch-adapters/src/github/operations.rs	rust	#7682	complete	complete	complete	analyze-bugs prefetch
+merged-change-reads	crates/larch-adapters/src/github/operations.rs	rust	#7684	complete	complete	complete	validate-merged prepare
 bug-learning-reads	crates/larch-adapters/src/github_rest.rs	rust	#7682	complete	complete	complete	learn-from-bugs check-proposals,learn-from-bugs prepare
 audit-run-issue-reads	crates/larch-adapters/src/github_rest.rs	rust	#8673	complete	complete	complete	audit-runs fix-merge,audit-runs issue-search,audit-runs label-check
 audit-run-merged-history	crates/larch-adapters/src/github/operations.rs	rust	#8673	complete	complete	complete	audit-runs fix-merge

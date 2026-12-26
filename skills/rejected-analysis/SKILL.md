@@ -33,7 +33,6 @@ After **every** `scripts/larch.sh rejected-analysis` fence, parse whole-line `KE
 
 Required bindings after **prepare**:
 
-- `CORPUS_ROOT`
 - `WORK_DIR`
 - `VERIFY_COUNT`
 - `VERDICTS_FILE`
@@ -80,17 +79,15 @@ Parse `$ARGUMENTS` mentally.
 
 ### Step 2: Prepare candidates
 
-Synchronize immutable inputs once, parse one whole-line `CORPUS_ROOT`, then run:
+Run this once. Without `--log-root` it synchronizes the run logs itself and saves the repository's shared analyzer state root in `WORK_DIR`. Never pass `--log-root` here: it is the offline fixture option, and it keeps the ledger in the checkout.
 
 ```bash
-SYNC_OUT=$("${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" run-log sync)
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" rejected-analysis prepare \
-  --days "$DAYS" --log-root "<parsed CORPUS_ROOT>"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" rejected-analysis prepare --days "$DAYS"
 ```
 
 Parse and retain `WORK_DIR`, `VERIFY_COUNT`, `VERDICTS_FILE`, `INGEST_STATUS_FILE`, `LEDGER_PENDING_FILE`, `ISSUE_SENTINEL`, `REPO_ROOT`, and every `VERIFY_PROMPT_<candidate-id>=<path>` row.
 
-The Rust prepare command owns local cache discovery, vote joins, 1-YES inclusion, 0-YES drops, OOS-deferred drops, security-sensitive drops, near-duplicate collapse, overlap against at most the 100 most recent open issues, cap accounting, prompt rendering, `ledger-pending.tsv`, empty `verdicts.jsonl`, and empty durable `ingest-status.jsonl`. Later steps read ordinary files below the parsed corpus root and perform no more cloud operations.
+The Rust prepare command owns local cache discovery, vote joins, 1-YES inclusion, 0-YES drops, OOS-deferred drops, security-sensitive drops, near-duplicate collapse, overlap against at most the 100 most recent open issues, cap accounting, prompt rendering, `ledger-pending.tsv`, empty `verdicts.jsonl`, and empty durable `ingest-status.jsonl`. Later steps read ordinary files below `WORK_DIR` and perform no more cloud operations.
 
 The frozen `finding_hash` excludes run-local `FINDING_N`. It hashes only normalized `file_path` and normalized `concern`. It never uses live filesystem existence to choose the hash path.
 
@@ -222,6 +219,8 @@ Always invoke `record` after `finalize`:
   [--issues-failed <n>] \
   [--launch-failures <n>]
 ```
+
+`record` writes the ledger and verdicts only below the state root that `prepare` saved in `WORK_DIR/state-root.txt`. When that file is missing, unreadable or names no absolute path, `record` fails and writes nothing.
 
 `record` uses `issue-cluster-map.json` as the authoritative cluster-to-hash map. It writes safe dismissed rows even when `/issue` partially fails. It maps resolved clusters to `filed-as` or `deduped-as` when `ISSUE_VERIFIED=true` even if `ISSUES_FAILED>0`, withholding only unmapped clusters. It never marks unmapped confirmed hashes as `filed-as` when `ISSUE_VERIFIED=false`.
 

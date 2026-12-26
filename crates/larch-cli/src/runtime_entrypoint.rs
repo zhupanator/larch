@@ -46,8 +46,10 @@ fn session_environment() -> Vec<(ChildEnvironment, OsString)> {
 /// Explicit context read by the current nested larch composition graph.
 ///
 /// The shared runner clears every other ambient variable, while this allowlist
-/// preserves session placement, operator-selected model/probe settings, and
-/// vendor credentials that the previously inherited first-party call used.
+/// preserves session placement, operator-selected storage, model, probe, issue
+/// cap and idle-sleep settings, and the storage and vendor credentials that the
+/// previously inherited first-party call used. Only a nested larch receives
+/// these rows; they never join [`ChildEnvironment::production`].
 pub const VERIFIED_LARCH_CONTEXT: &[ChildEnvironment] = &[
     ChildEnvironment::AnthropicApiKey,
     ChildEnvironment::AwsProfile,
@@ -60,6 +62,9 @@ pub const VERIFIED_LARCH_CONTEXT: &[ChildEnvironment] = &[
     ChildEnvironment::AwsDefaultRegion,
     ChildEnvironment::LarchR2AccountId,
     ChildEnvironment::LarchR2Endpoint,
+    ChildEnvironment::LarchStorageBaseUri,
+    ChildEnvironment::LarchLogsUri,
+    ChildEnvironment::GoogleApplicationCredentials,
     ChildEnvironment::ClaudePluginData,
     ChildEnvironment::ClaudePluginOptionCodexEffort,
     ChildEnvironment::ClaudePluginOptionCodexModel,
@@ -109,6 +114,11 @@ pub const VERIFIED_LARCH_CONTEXT: &[ChildEnvironment] = &[
     ChildEnvironment::SessionTmpdir,
     ChildEnvironment::XdgCacheHome,
     ChildEnvironment::XdgConfigHome,
+    ChildEnvironment::XdgStateHome,
+    ChildEnvironment::OosIssuesPerRunCap,
+    ChildEnvironment::OosFileConflictClusterCap,
+    ChildEnvironment::OosFileConflictGlobalCap,
+    ChildEnvironment::LarchBgjobCaffeinate,
 ];
 
 /// Reduce a composed process result to `(exit_code, stdout)`.
@@ -353,6 +363,45 @@ mod tests {
                 VERIFIED_LARCH_CONTEXT.contains(&key),
                 "nested larch context must forward {}",
                 key.name()
+            );
+        }
+    }
+
+    #[test]
+    fn nested_larch_context_alone_forwards_the_operator_settings() {
+        for (key, name) in [
+            (
+                ChildEnvironment::LarchStorageBaseUri,
+                "LARCH_STORAGE_BASE_URI",
+            ),
+            (ChildEnvironment::LarchLogsUri, "LARCH_LOGS_URI"),
+            (
+                ChildEnvironment::GoogleApplicationCredentials,
+                "GOOGLE_APPLICATION_CREDENTIALS",
+            ),
+            (ChildEnvironment::XdgStateHome, "XDG_STATE_HOME"),
+            (
+                ChildEnvironment::OosIssuesPerRunCap,
+                "OOS_ISSUES_PER_RUN_CAP",
+            ),
+            (
+                ChildEnvironment::OosFileConflictClusterCap,
+                "OOS_FILE_CONFLICT_CLUSTER_CAP",
+            ),
+            (
+                ChildEnvironment::OosFileConflictGlobalCap,
+                "OOS_FILE_CONFLICT_GLOBAL_CAP",
+            ),
+            (
+                ChildEnvironment::LarchBgjobCaffeinate,
+                "LARCH_BGJOB_CAFFEINATE",
+            ),
+        ] {
+            assert_eq!(key.name(), name);
+            assert!(VERIFIED_LARCH_CONTEXT.contains(&key), "{name}");
+            assert!(
+                !ChildEnvironment::production().any(|inherited| inherited == key),
+                "{name} reaches only a nested larch"
             );
         }
     }

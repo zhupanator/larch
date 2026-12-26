@@ -284,6 +284,29 @@ fn a_displaced_daemon_ends_its_job_and_leaves_the_slot_as_it_is() {
 }
 
 #[test]
+fn a_job_whose_registry_is_gone_ends_with_its_daemon() {
+    for session_too in [false, true] {
+        let sandbox = Sandbox::new();
+        let step = "no-registry";
+        let tmpdir = sandbox.session(step);
+        let script = format!("{NESTED} sleep 60");
+        assert_started(start_script(&sandbox, step, &tmpdir, "60", own_pid(), &script));
+        let entry = read_entry(&registry_row(&sandbox, step)).expect("row");
+        let nested = written_pid(&tmpdir.join("written"));
+        let gone = sandbox.root.path().join("gone");
+        fs::rename(sandbox.root.path().join("registry"), &gone).expect("no registry");
+        if session_too {
+            fs::rename(&tmpdir, sandbox.root.path().join("no-session")).expect("no session");
+        }
+
+        wait_until_ended(nested);
+        assert_group_gone(entry.child.pgid, "a daemon without its registry");
+        wait_until_ended(entry.daemon.pid);
+        assert!(!entry.result_env.exists(), "a job without its row published");
+    }
+}
+
+#[test]
 fn an_orphaned_ordinary_job_ends_with_its_separately_grouped_child() {
     let mut sandbox = Sandbox::new();
     let step = "ordinary-orphan";

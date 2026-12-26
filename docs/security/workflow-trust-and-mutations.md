@@ -670,7 +670,9 @@ proven gone with `slot-unverifiable`, and a row it could not remove with
 `slot-clear-failed`. A missing row is a free slot; an unreadable one is not. Each
 heartbeat, publication and row removal checks under the claim that the row is
 still the daemon's own. A daemon that lost its row ends its job and touches
-neither the row nor the results.
+neither the row nor the results. One that can't write its heartbeat ends its job
+too, since a job whose registry is gone could never be recovered. When it can't
+prove that end, it leaves the row for a later recovery.
 
 The registry root must be a directory of the current user that no other user can
 write; otherwise no row or stop journal in it is trusted. Each row and stop

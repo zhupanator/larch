@@ -1651,8 +1651,15 @@ fn monitor(
             check_monitor_liveness(host, spec.owner.recorded.as_ref(), monitor_state, grace_s);
         monitor_state = step.state;
         let elapsed = step.elapsed;
-        if !refresh_registry_heartbeat(entry, registry, step.wall_time_s)? {
-            break (MonitorTerminal::Displaced, elapsed);
+        match refresh_registry_heartbeat(entry, registry, step.wall_time_s) {
+            Ok(true) => {}
+            Ok(false) => break (MonitorTerminal::Displaced, elapsed),
+            Err(reason) => {
+                // With the registry gone no recovery would ever find the job,
+                // and a stop stores its evidence there before it signals.
+                let _ = registry_root();
+                break (MonitorTerminal::Failed("heartbeat-failed", reason), elapsed);
+            }
         }
         // Test-only phase barriers can stop the daemon after its worker
         // becomes a zombie but before this direct parent reaps it. That is
@@ -1668,7 +1675,12 @@ fn monitor(
                 );
             }
             Ok(None) => {}
-            Err(error) => break (MonitorTerminal::WaitError(one_line(&error)), elapsed),
+            Err(error) => {
+                break (
+                    MonitorTerminal::Failed("child-wait-error", one_line(&error)),
+                    elapsed,
+                );
+            }
         }
         if elapsed >= budget {
             break (MonitorTerminal::Teardown(BGJOB_RC_TIMEOUT), elapsed);
@@ -1695,9 +1707,9 @@ fn monitor(
     let (rc_token, teardown_reason) = match terminal {
         MonitorTerminal::Exited(rc) => (rc, "child-exited"),
         MonitorTerminal::Teardown(reason) => (reason.to_owned(), reason),
-        MonitorTerminal::WaitError(reason) => {
-            append_teardown_diagnostic(spec, "child-wait-error", &reason);
-            ("2".to_owned(), "child-wait-error")
+        MonitorTerminal::Failed(context, reason) => {
+            append_teardown_diagnostic(spec, context, &reason);
+            ("2".to_owned(), context)
         }
         MonitorTerminal::Displaced => (String::new(), DISPLACED),
     };
@@ -1758,7 +1770,8 @@ fn refresh_registry_heartbeat(
 enum MonitorTerminal {
     Exited(String),
     Teardown(&'static str),
-    WaitError(String),
+    /// The job can no longer be watched: what failed, and why.
+    Failed(&'static str, String),
     /// The slot's row is no longer this job's: it ends and touches neither the
     /// row nor the results.
     Displaced,

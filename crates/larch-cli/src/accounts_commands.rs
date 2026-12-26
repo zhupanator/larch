@@ -6,6 +6,7 @@
 
 use clap::{Args, Subcommand, ValueEnum};
 use larch_adapters::{
+    account_leftovers::LoginRecord,
     account_login::{ActionUnderWay, LoginFailure, OperatorPort, PrivateBrowser, Told},
     account_setup::{Begin, SetupEngine, SetupReport},
     runtime::{Cancellation, LarchRuntime, cancel_on_shutdown_signal},
@@ -234,11 +235,15 @@ struct Operator {
 }
 
 impl OperatorPort for Operator {
-    fn act(&self, action: &OperatorAction) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
+    fn act(
+        &self,
+        action: &OperatorAction,
+        record: &LoginRecord,
+    ) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
         if let (OperatorAction::PrivateBrowser(_), Some(browser)) =
             (action, PrivateBrowser::installed())
         {
-            return browser.act(action);
+            return browser.act(action, record);
         }
         if !self.terminal {
             return Err(LoginFailure::NoBrowser);

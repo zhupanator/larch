@@ -7,6 +7,7 @@
 //! environment, a log or a result.
 
 use crate::{
+    account_leftovers::LoginRecord,
     accounts::{check_settings, find_on_path},
     process::{SignInChild, spawn_sign_in},
     runtime::{ChildProcess as _, shutdown_child},
@@ -72,6 +73,8 @@ pub enum LoginFailure {
     NotInstalled,
     /// Another way to sign in is configured, which larch does not switch off.
     Settings(String),
+    /// Something an earlier login left can't be cleared away.
+    Leftover(String),
     Vendor(SignInFault),
     /// No supported browser: the terminal must give the operator the link.
     NoBrowser,
@@ -85,7 +88,7 @@ impl fmt::Display for LoginFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotInstalled => formatter.write_str("the vendor's command is not installed"),
-            Self::Settings(why) => formatter.write_str(why),
+            Self::Settings(why) | Self::Leftover(why) => formatter.write_str(why),
             Self::Vendor(fault) => fault.fmt(formatter),
             Self::NoBrowser => formatter.write_str(
                 "larch can open no private window of an installed browser; run larch-accounts in a terminal, which shows the link",
@@ -121,7 +124,7 @@ pub trait ActionUnderWay: Send {
         false
     }
 
-    /// End it and leave nothing of it.
+    /// End it. Its files go with the login's record.
     fn close(self: Box<Self>) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send>> {
         Box::pin(std::future::ready(Ok(())))
     }
@@ -129,10 +132,16 @@ pub trait ActionUnderWay: Send {
 
 /// Puts a login's actions before the operator.
 pub trait OperatorPort: Sync {
+    /// Act on `action`; `record` keeps what that starts.
+    ///
     /// # Errors
     ///
     /// Returns why the operator can't act.
-    fn act(&self, action: &OperatorAction) -> Result<Box<dyn ActionUnderWay>, LoginFailure>;
+    fn act(
+        &self,
+        action: &OperatorAction,
+        record: &LoginRecord,
+    ) -> Result<Box<dyn ActionUnderWay>, LoginFailure>;
 }
 
 /// One login to run.
@@ -191,12 +200,12 @@ impl LoginRequest<'_> {
 
 /// The browser a login command starts: it only leaves the link in a private
 /// directory of this login.
-struct BrowserRelay(TempDir);
+struct BrowserRelay(PathBuf);
 
 impl BrowserRelay {
-    fn new() -> io::Result<Self> {
+    fn new(record: &LoginRecord) -> io::Result<Self> {
         use std::os::unix::fs::PermissionsExt as _;
-        let relay = Self(private_directory("larch-link-")?);
+        let relay = Self(record.directory("link-")?);
         let launcher = relay.launcher();
         fs::write(
             &launcher,
@@ -207,13 +216,13 @@ impl BrowserRelay {
     }
 
     fn launcher(&self) -> PathBuf {
-        self.0.path().join("browser")
+        self.0.join("browser")
     }
 
     /// The links left since the last look.
     fn links(&self) -> io::Result<Vec<String>> {
         let mut links = Vec::new();
-        for entry in fs::read_dir(self.0.path())? {
+        for entry in fs::read_dir(&self.0)? {
             let entry = entry?;
             if entry.file_name().to_string_lossy().starts_with("link.") {
                 links.push(fs::read_to_string(entry.path())?.trim_end().to_owned());
@@ -241,6 +250,7 @@ fn private_directory(prefix: &str) -> io::Result<TempDir> {
 pub async fn sign_in(
     request: LoginRequest<'_>,
     operator: &dyn OperatorPort,
+    record: &LoginRecord,
     cancellation: &dyn ProcessCancellation,
 ) -> Result<(), LoginFailure> {
     let path = (request.variable)("PATH").unwrap_or_default();
@@ -248,9 +258,10 @@ pub async fn sign_in(
     check_settings(request.vendor, request.home, &[], request.home)
         .map_err(LoginFailure::Settings)?;
     let mut sign_in = request.vendor.sign_in();
+    record.clear().map_err(LoginFailure::Leftover)?;
     let relay = sign_in
         .browser_variable
-        .map(|_| BrowserRelay::new())
+        .map(|_| BrowserRelay::new(record))
         .transpose()?;
     let environment = request.environment(
         &sign_in.environment,
@@ -259,19 +270,21 @@ pub async fn sign_in(
     let arguments: Vec<OsString> = sign_in.arguments.iter().map(OsString::from).collect();
     let mut child = spawn_sign_in(&executable, &arguments, &environment, request.home, true)?;
     let mut action = None;
+    record.started(child.id())?;
     let ended = tokio::select! {
         biased;
         () = cancellation.cancelled() => Err(LoginFailure::Cancelled),
         () = sleep(request.timeout) => Err(LoginFailure::TimedOut),
-        ended = drive(&mut child, &mut sign_in, relay.as_ref(), operator, &mut action) => ended,
+        ended = drive(&mut child, &mut sign_in, relay.as_ref(), (operator, record), &mut action) => ended,
     };
     let stopped = shutdown_child(&mut child, GRACE).await;
     if let Some(action) = action {
         action.close().await?;
     }
+    let cleared = record.clear();
     ended?;
     stopped?;
-    Ok(())
+    cleared.map_err(LoginFailure::Leftover)
 }
 
 /// Ask the login of the request's directory who it is, or `None` when the
@@ -396,7 +409,7 @@ async fn drive(
     child: &mut SignInChild,
     sign_in: &mut SignIn,
     relay: Option<&BrowserRelay>,
-    operator: &dyn OperatorPort,
+    (operator, record): (&dyn OperatorPort, &LoginRecord),
     action: &mut Option<Box<dyn ActionUnderWay>>,
 ) -> Result<(), LoginFailure> {
     let mut stdin = child.stdin.take();
@@ -419,7 +432,7 @@ async fn drive(
                     input.write_all(format!("{line}\n").as_bytes()).await?;
                     input.flush().await?;
                 }
-                SignInEvent::Ask(asked) => *action = Some(operator.act(&asked)?),
+                SignInEvent::Ask(asked) => *action = Some(operator.act(&asked, record)?),
                 SignInEvent::Completed => return Ok(()),
             }
         }
@@ -557,11 +570,11 @@ impl PrivateBrowser {
 
     /// Open `link`. The browser reads it from a private file, since other
     /// users may read a process's arguments.
-    fn open(&self, link: &PrivateLink) -> io::Result<OpenBrowser> {
-        let directory = private_directory("larch-browser-")?;
-        let profile = directory.path().join("profile");
+    fn open(&self, link: &PrivateLink, record: &LoginRecord) -> io::Result<OpenBrowser> {
+        let directory = record.directory("browser-")?;
+        let profile = directory.join("profile");
         fs::create_dir(&profile)?;
-        let page = directory.path().join("sign-in.html");
+        let page = directory.join("sign-in.html");
         let address = link
             .expose()
             .replace('&', "&amp;")
@@ -582,17 +595,22 @@ impl PrivateBrowser {
             &self.executable,
             &arguments,
             &environment,
-            directory.path(),
+            &directory,
             false,
         )?;
-        Ok(OpenBrowser { child, directory })
+        record.started(child.id())?;
+        Ok(OpenBrowser(child))
     }
 }
 
 impl OperatorPort for PrivateBrowser {
-    fn act(&self, action: &OperatorAction) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
+    fn act(
+        &self,
+        action: &OperatorAction,
+        record: &LoginRecord,
+    ) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
         match action {
-            OperatorAction::PrivateBrowser(link) => Ok(Box::new(self.open(link)?)),
+            OperatorAction::PrivateBrowser(link) => Ok(Box::new(self.open(link, record)?)),
             OperatorAction::Instruction(_) => Ok(Box::new(Told)),
         }
     }
@@ -603,35 +621,14 @@ pub struct Told;
 
 impl ActionUnderWay for Told {}
 
-struct OpenBrowser {
-    child: SignInChild,
-    directory: TempDir,
-}
+struct OpenBrowser(SignInChild);
 
 impl ActionUnderWay for OpenBrowser {
     fn is_gone(&mut self) -> bool {
-        self.child.has_exited()
+        self.0.has_exited()
     }
 
-    fn close(self: Box<Self>) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send>> {
-        let Self {
-            mut child,
-            directory,
-        } = *self;
-        Box::pin(async move {
-            let stopped = shutdown_child(&mut child, GRACE).await;
-            let path = directory.keep();
-            // A helper of the browser may write its last file while we delete.
-            let until = Instant::now() + GRACE;
-            while let Err(error) = fs::remove_dir_all(&path) {
-                if error.kind() == io::ErrorKind::NotFound {
-                    break;
-                }
-                if timeout_at(until, sleep(TICK)).await.is_err() {
-                    return Err(error);
-                }
-            }
-            stopped.map(drop)
-        })
+    fn close(mut self: Box<Self>) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send>> {
+        Box::pin(async move { shutdown_child(&mut self.0, GRACE).await.map(drop) })
     }
 }

@@ -979,12 +979,19 @@ pub fn spawn_release_cargo(
 /// What it says stays with its caller: it may hold a private link.
 pub struct SignInChild {
     child: OwnedChild,
+    id: u32,
     pub stdin: Option<ChildStdin>,
     pub stdout: Option<tokio::process::ChildStdout>,
     pub stderr: Option<tokio::process::ChildStderr>,
 }
 
 impl SignInChild {
+    /// The process, which leads its own process group.
+    #[must_use]
+    pub const fn id(&self) -> u32 {
+        self.id
+    }
+
     /// Whether it has ended, without waiting.
     pub fn has_exited(&mut self) -> bool {
         !matches!(self.child.child.try_wait(), Ok(None))
@@ -1037,7 +1044,9 @@ pub fn spawn_sign_in(
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command.spawn()?; // lint-subprocess-via-runner: ok shared process runner is the sole product owner
+    let id = child.id().ok_or(io::ErrorKind::NotFound)?;
     Ok(SignInChild {
+        id,
         stdin: child.stdin.take(),
         stdout: child.stdout.take(),
         stderr: child.stderr.take(),

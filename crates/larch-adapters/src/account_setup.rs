@@ -13,6 +13,7 @@ use crate::{
         edit_document, enable_larch, identity, launcher_name, private_directories, write_private,
     },
     account_health::{AccountReport, Identities, change_evidence, evidence_path, read_evidence},
+    account_leftovers::LoginRecord,
     account_login::{LOGIN_TIMEOUT, LoginRequest, OperatorPort, inspect, sign_in, uses_store},
     accounts::{check_home, check_private, directory_identity, read_source},
     filesystem::{PrivateFileLock, lock_private_file, try_lock_private_file},
@@ -40,6 +41,8 @@ use std::{
 };
 
 const OPERATION: &str = "account-setup.json";
+/// Held by the one login under way.
+const LOGIN_LOCK: &str = "account-login.lock";
 const ELSEWHERE: &str = "go on in a terminal: run larch-accounts";
 
 /// What an operator starts or goes on with.
@@ -478,6 +481,21 @@ impl SetupEngine<'_> {
     ///
     /// Returns why it can't be done; what was there stays.
     pub async fn plan(&self, begin: Begin) -> Result<SetupReport, String> {
+        let left = self.clear_leftovers();
+        let mut report = self.planned(begin).await?;
+        report.notes.extend(left.err());
+        Ok(report)
+    }
+
+    /// Stop and delete what a login that was killed left, unless one runs.
+    fn clear_leftovers(&self) -> Result<(), String> {
+        let Ok(_login) = self.lock(LOGIN_LOCK, false) else {
+            return Ok(());
+        };
+        LoginRecord::of(&self.state()?).clear()
+    }
+
+    async fn planned(&self, begin: Begin) -> Result<SetupReport, String> {
         let _lock = self.lock_state()?;
         let loaded = self.load();
         if begin == Begin::Cancel && loaded.is_err() {
@@ -749,7 +767,7 @@ impl SetupEngine<'_> {
         operator: &dyn OperatorPort,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<SetupReport, String> {
-        let _login = self.lock("account-login.lock", false)?;
+        let _login = self.lock(LOGIN_LOCK, false)?;
         let (setup, document) = {
             let _lock = self.lock_state()?;
             let document = self.document()?;
@@ -801,7 +819,8 @@ impl SetupEngine<'_> {
                 "the installed {name} can't keep a login apart; update {name}, then try again"
             ));
         }
-        sign_in(request, operator, cancellation)
+        let record = LoginRecord::of(&self.state()?);
+        sign_in(request, operator, &record, cancellation)
             .await
             .map_err(|failure| failure.to_string())?;
         self.fits(request.vendor, request.home)?;

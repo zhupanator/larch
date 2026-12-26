@@ -2,6 +2,7 @@
 #![cfg(unix)]
 
 use larch_adapters::{
+    account_leftovers::LoginRecord,
     account_login::{
         ActionUnderWay, LoginFailure, LoginRequest, OperatorPort, PrivateBrowser, Told, sign_in,
     },
@@ -20,8 +21,9 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
+    process::Command, // lint-subprocess-via-runner: ok test-only login to kill
     sync::Mutex,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tempfile::TempDir;
 
@@ -44,13 +46,16 @@ exec sleep 60
 const WAIT: &str = "while [ ! -e \"$ROOT/signed-in\" ]; do sleep 0.05; done\n";
 
 struct World {
-    root: TempDir,
+    root: PathBuf,
+    _kept: Option<TempDir>,
 }
 
 impl World {
     fn new(vendor: &dyn AccountVendor, script: &str) -> Self {
+        let kept = tempfile::tempdir().expect("root");
         let world = Self {
-            root: tempfile::tempdir().expect("root"),
+            root: kept.path().to_path_buf(),
+            _kept: Some(kept),
         };
         fs::create_dir(world.path("bin")).expect("bin");
         fs::create_dir(world.path("account")).expect("account");
@@ -59,13 +64,17 @@ impl World {
         world
     }
 
+    const fn again(root: PathBuf) -> Self {
+        Self { root, _kept: None }
+    }
+
     fn path(&self, name: &str) -> PathBuf {
-        self.root.path().join(name)
+        self.root.join(name)
     }
 
     fn script(&self, name: &str, text: &str) {
         let file = self.path("bin").join(name);
-        let root = self.root.path().display();
+        let root = self.root.display();
         fs::write(&file, text.replace("$ROOT", &root.to_string())).expect("script");
         fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("mode");
     }
@@ -89,12 +98,16 @@ impl World {
             vendors: &vendors,
             vendor,
             home: &self.path("account"),
-            user_home: self.root.path(),
+            user_home: &self.root,
             variable: &variable,
             timeout,
         };
         let runtime = LarchRuntime::new().expect("runtime");
-        runtime.block_on(sign_in(request, operator, &Cancellation::new()))
+        runtime.block_on(sign_in(request, operator, &self.record(), &Cancellation::new()))
+    }
+
+    fn record(&self) -> LoginRecord {
+        LoginRecord::of(&self.path("state"))
     }
 
     fn browser(&self) -> PrivateBrowser {
@@ -106,6 +119,7 @@ impl World {
         for profile in profiles.lines() {
             assert!(!Path::new(profile).exists(), "{profile}");
         }
+        assert!(!self.path("state/account-login").exists());
         assert!(!self.path("reused").exists());
         let arguments = fs::read_to_string(self.path("arguments")).expect("arguments");
         assert!(!arguments.contains("https://"), "{arguments}");
@@ -194,7 +208,7 @@ fn a_link_of_someone_else_is_never_opened() {
 fn a_vendor_without_a_browser_signs_in_by_the_same_procedure() {
     struct Reader(Mutex<Vec<&'static str>>);
     impl OperatorPort for Reader {
-        fn act(&self, action: &OperatorAction) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
+        fn act(&self, action: &OperatorAction, _: &LoginRecord) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
             let OperatorAction::Instruction(told) = action else {
                 return Err(LoginFailure::NoBrowser);
             };
@@ -206,4 +220,56 @@ fn a_vendor_without_a_browser_signs_in_by_the_same_procedure() {
     let reader = Reader(Mutex::default());
     world.login(&Invented, &reader, LONG).expect("signed in");
     assert_eq!(*reader.0.lock().expect("told"), ["Press the invented key."]);
+}
+
+/// Runs in a process of its own, which is killed while its login waits.
+#[test]
+fn a_killed_login_is_cleared_by_the_next_command() {
+    const HERE: &str = "account_login::a_killed_login_is_cleared_by_the_next_command";
+    let cursor = vendor("cursor");
+    if let Some(root) = std::env::var_os("LARCH_TEST_KILLED_LOGIN") {
+        let world = World::again(PathBuf::from(root));
+        let _ = world.login(cursor, &world.browser(), LONG);
+        return;
+    }
+    let script = CURSOR.replace("WAIT\n", "echo $$ > \"$ROOT/command\"; exec sleep 60\n");
+    let world = World::new(cursor, &script);
+    let mut login = Command::new(std::env::current_exe().expect("test"))
+        .args(["--exact", HERE])
+        .env("LARCH_TEST_KILLED_LOGIN", &world.root)
+        .spawn()
+        .expect("login");
+    let started = Instant::now();
+    while !world.path("signed-in").exists() {
+        assert!(started.elapsed() < LONG, "no browser was opened");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    login.kill().expect("killed");
+    login.wait().expect("ended");
+    let command = fs::read_to_string(world.path("command")).expect("command");
+    let command: u32 = command.trim().parse().expect("pid");
+    assert!(larch_adapters::process_start(command).is_some(), "left running");
+    let cookies = fs::read_to_string(world.path("profiles")).expect("profiles");
+    assert!(Path::new(cookies.trim()).exists());
+
+    // A record whose process number belongs to another process now.
+    let mut other = Command::new("/bin/sleep").arg("60").spawn().expect("other");
+    let left = world.path("state/account-login");
+    let record = fs::read_dir(&left)
+        .expect("left")
+        .map(|entry| entry.expect("entry").path())
+        .find(|path| path.to_string_lossy().contains("process-"))
+        .expect("record");
+    let text = fs::read_to_string(&record).expect("text");
+    let mut reused: serde_json::Value = serde_json::from_str(&text).expect("record");
+    reused["pid"] = other.id().into();
+    reused["pgid"] = other.id().into();
+    fs::write(left.join("process-other.json"), reused.to_string()).expect("reused");
+
+    world.record().clear().expect("cleared");
+    assert!(larch_adapters::process_start(command).is_none());
+    world.no_browser_left();
+    assert!(other.try_wait().expect("other").is_none(), "someone else's process");
+    other.kill().expect("killed");
+    other.wait().expect("ended");
 }

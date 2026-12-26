@@ -2,6 +2,7 @@
 #![cfg(unix)]
 
 use larch_adapters::{
+    account_leftovers::LoginRecord,
     account_login::{ActionUnderWay, LoginFailure, OperatorPort, Told},
     account_setup::{Begin, SetupEngine, SetupReport},
     runtime::{Cancellation, LarchRuntime},
@@ -56,7 +57,7 @@ esac
 struct NoBrowser;
 
 impl OperatorPort for NoBrowser {
-    fn act(&self, _: &OperatorAction) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
+    fn act(&self, _: &OperatorAction, _: &LoginRecord) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
         Ok(Box::new(Told))
     }
 }

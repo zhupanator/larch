@@ -668,7 +668,7 @@ fn find_executable(vendor: &dyn AccountVendor, context: AccountContext<'_>) -> O
     find_on_path(vendor, &path)
 }
 
-fn find_on_path(vendor: &dyn AccountVendor, path: &OsStr) -> Option<PathBuf> {
+pub(crate) fn find_on_path(vendor: &dyn AccountVendor, path: &OsStr) -> Option<PathBuf> {
     vendor.executables().iter().find_map(|name| {
         env::split_paths(path)
             .filter(|directory| directory.is_absolute())
@@ -793,7 +793,7 @@ pub(crate) fn open_settings(path: &Path, or_roots: bool) -> io::Result<SettingsF
 /// Refuse a launch whose settings sign in by something else than the selected
 /// login. `home` is the one the child reads its settings from. The operator's
 /// settings are never changed or switched off.
-fn check_settings(
+pub(crate) fn check_settings(
     vendor: &dyn AccountVendor,
     home: &Path,
     arguments: &[OsString],

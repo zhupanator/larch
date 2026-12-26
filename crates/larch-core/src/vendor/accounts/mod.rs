@@ -8,8 +8,11 @@
 //! Files and processes belong to `larch_adapters::accounts`.
 
 mod config;
+pub mod edit;
 mod health;
 mod selection;
+pub mod setup;
+pub mod signin;
 pub mod vendors;
 
 pub use config::{AccountEntry, AccountsDocument, AccountsFault, RESERVED_DOMAINS, parse_accounts};
@@ -198,6 +201,8 @@ pub trait AccountVendor: Debug + Sync {
     ) -> Vec<(&'static str, OsString)>;
     /// The sign-in inspection.
     fn inspection(&self) -> AccountInspection;
+    /// The vendor's own login command, for a new session of it.
+    fn sign_in(&self) -> signin::SignIn;
     /// Read the inspection's output.
     fn read_inspection(&self, stdout: &str) -> AccountReading;
     /// A check that the installed executable honors the isolated store, for a

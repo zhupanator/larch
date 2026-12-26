@@ -974,6 +974,77 @@ pub fn spawn_release_cargo(
     OwnedChild::new(child)
 }
 
+/// A login command, or the browser of one, that runs while the operator acts.
+///
+/// What it says stays with its caller: it may hold a private link.
+pub struct SignInChild {
+    child: OwnedChild,
+    pub stdin: Option<ChildStdin>,
+    pub stdout: Option<tokio::process::ChildStdout>,
+    pub stderr: Option<tokio::process::ChildStderr>,
+}
+
+impl SignInChild {
+    /// Whether it has ended, without waiting.
+    pub fn has_exited(&mut self) -> bool {
+        !matches!(self.child.child.try_wait(), Ok(None))
+    }
+}
+
+impl ChildProcess for SignInChild {
+    type Exit = ExitStatus;
+
+    fn request_shutdown(&mut self) -> io::Result<()> {
+        self.child.request_shutdown()
+    }
+
+    fn force_kill(&mut self) -> io::Result<()> {
+        self.child.force_kill()
+    }
+
+    fn wait(&mut self) -> ChildWait<'_, Self::Exit> {
+        self.child.wait()
+    }
+}
+
+/// Spawn one login command or its browser, as the leader of its own process
+/// group, with no environment but `environment`.
+///
+/// [`ProcessRequest`] cannot carry it: a login answers before its input ends,
+/// and its output must reach neither a log nor a record.
+///
+/// # Errors
+///
+/// Returns an operating-system error when it cannot start.
+pub fn spawn_sign_in(
+    executable: &Path,
+    arguments: &[OsString],
+    environment: &[(OsString, OsString)],
+    directory: &Path,
+    talks: bool,
+) -> io::Result<SignInChild> {
+    let stream = || if talks { Stdio::piped() } else { Stdio::null() };
+    let mut command = Command::new(executable);
+    command
+        .args(arguments)
+        .current_dir(directory)
+        .env_clear()
+        .envs(environment.iter().map(|(name, value)| (name, value)))
+        .stdin(stream())
+        .stdout(stream())
+        .stderr(stream())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command.spawn()?; // lint-subprocess-via-runner: ok shared process runner is the sole product owner
+    Ok(SignInChild {
+        stdin: child.stdin.take(),
+        stdout: child.stdout.take(),
+        stderr: child.stderr.take(),
+        child: OwnedChild::new(child)?,
+    })
+}
+
 fn input_stdio(routing: &ProcessStdinRouting) -> io::Result<Stdio> {
     match routing {
         ProcessStdinRouting::Null => Ok(Stdio::null()),

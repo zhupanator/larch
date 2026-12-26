@@ -500,7 +500,7 @@ fn start_two(
                 keep: &|id| {
                     installation::keep_id(site.epic, id, two.pin)?;
                     // After every refusal of the start.
-                    panel.bind()
+                    panel.bind(&locks.looping)
                 },
                 unkeep: &|| panel.unbind(),
                 stopped: &|| stops.stopped(),

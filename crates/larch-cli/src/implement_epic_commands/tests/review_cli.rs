@@ -7453,8 +7453,8 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
             self.epic.probe().map(|_| panel(self.down))
         }
 
-        fn bind(&self) -> Result<(), String> {
-            self.epic.bind()?;
+        fn bind(&self, lock: &Path) -> Result<(), String> {
+            self.epic.bind(lock)?;
             (self.bound)()
         }
 

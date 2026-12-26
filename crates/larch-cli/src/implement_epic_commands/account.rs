@@ -5,7 +5,12 @@
 //! directory, apart from the run directory and the forge. So a later session
 //! of the epic is held to them too, and nothing of an account is published.
 
-use super::{Run, bindings, ledger::remove_file, write_atomic};
+use super::{
+    Run, bindings,
+    ledger::remove_file,
+    locks::{LoopHolder, Processes, SystemProcesses, loop_holder},
+    write_atomic,
+};
 use larch_adapters::{
     NoopProcessObserver, TokioProcessRunner,
     account_health::{AccountAdmission, admit_accounts, evidence_path},
@@ -41,7 +46,10 @@ pub struct Change {
 /// line of the CLI's lost-session file.
 pub const ANOTHER_ACCOUNT: &str = "another account";
 
+const EPICS: &str = "epics";
 const SELECTION: &str = "selection";
+/// Names the lock that the epic's loop holds while it runs.
+const LOOP: &str = "loop";
 const UNCONFIGURED: &str = "unconfigured";
 
 /// An epic's private account record: one small file per fact, so that calls
@@ -75,7 +83,7 @@ impl EpicAccount {
     /// # Errors
     /// As [`Self::of`].
     pub fn of_epic(epic: &str) -> Result<Self, String> {
-        Self::under("epics", epic)
+        Self::under(EPICS, epic)
     }
 
     /// The record of the audit whose run directory is `run`.
@@ -132,7 +140,7 @@ impl EpicAccount {
     }
 
     /// [`Self::bind`] and [`Self::bind_identities`] for a start that may still
-    /// fail. Each fact is in `changes` before it is written, so that
+    /// fail, with the `lock` of its loop. Each fact is in `changes` before it is written, so that
     /// [`Self::undo`] also finds what a failure among them left.
     ///
     /// # Errors
@@ -141,10 +149,15 @@ impl EpicAccount {
         &self,
         accounts: &Decision,
         admission: &AccountAdmission,
+        lock: &Path,
         changes: &mut Vec<Change>,
     ) -> Result<(), String> {
         let mut lacking = self.unbound(accounts)?;
         lacking.extend(self.unbound_identities(admission)?);
+        let lock = lock.to_string_lossy().into_owned();
+        if self.read(LOOP)?.as_ref() != Some(&lock) {
+            lacking.push((LOOP.to_owned(), lock));
+        }
         for (name, written) in lacking {
             changes.push(Change {
                 before: self.read(&name)?,
@@ -309,7 +322,7 @@ impl EpicAccount {
             Ok(entries) => {
                 for entry in entries {
                     let entry = entry.map_err(|error| failed(&error))?;
-                    if entry.file_name() != SELECTION {
+                    if entry.file_name() != SELECTION && entry.file_name() != LOOP {
                         fs::remove_file(entry.path()).map_err(|error| failed(&error))?;
                     }
                 }
@@ -477,6 +490,51 @@ pub fn held_by_another(step_dir: &Path, cli: &str, id: &str) -> bool {
     })
 }
 
+/// Why the logins of the account `label` must stay as they are: the loop of an
+/// epic under it runs.
+///
+/// # Errors
+/// Returns when the epics' records can't be read.
+pub fn in_use(label: &str) -> Result<Option<String>, String> {
+    let evidence = evidence_path(&bindings::env_os).ok_or("HOME is not set")?;
+    let state = evidence.parent().ok_or("HOME is not set")?;
+    in_use_at(&state.join(EPICS), label, &SystemProcesses::new())
+}
+
+fn in_use_at(
+    epics: &Path,
+    label: &str,
+    processes: &dyn Processes,
+) -> Result<Option<String>, String> {
+    let entries = match fs::read_dir(epics) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        entries => entries.map_err(|error| failed(&error))?,
+    };
+    let own = digest(label);
+    for entry in entries {
+        let epic = EpicAccount::at(entry.map_err(|error| failed(&error))?.path());
+        if epic.read(SELECTION)?.as_deref() != Some(&own) {
+            continue;
+        }
+        let Some(lock) = epic.read(LOOP)? else {
+            continue;
+        };
+        let line = match fs::read_to_string(lock) {
+            Ok(line) => Some(line),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(failed(&error)),
+        };
+        if let LoopHolder::Live { pid, .. } =
+            loop_holder(line.as_deref(), std::process::id(), processes)
+        {
+            return Ok(Some(format!(
+                "an epic's loop runs under the {label} account, in process {pid}; end it first"
+            )));
+        }
+    }
+    Ok(None)
+}
+
 fn selection(decision: &AccountDecision) -> String {
     decision
         .label
@@ -520,9 +578,12 @@ fn last_session(step_dir: &Path, cli: Cli) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AccountAdmission, Cli, Decision, EpicAccount, held_by_another};
+    use super::{
+        AccountAdmission, Cli, Decision, EPICS, EpicAccount, SystemProcesses, held_by_another,
+        in_use_at,
+    };
     use larch_core::accounts::{AccountDecision, AccountRoute, VendorAccount, VendorHome};
-    use std::{collections::BTreeMap, fs};
+    use std::{collections::BTreeMap, fs, path::Path};
 
     #[expect(
         clippy::unnecessary_wraps,
@@ -588,6 +649,7 @@ mod tests {
         epic.bind_start(
             &under(Some("work")),
             &signed_in(&["claude", "x/y"]),
+            Path::new("/lock"),
             &mut changes,
         )
         .expect_err("a failed write");
@@ -615,12 +677,43 @@ mod tests {
         epic.bind_start(
             &ordinary(AccountRoute::Login),
             &signed_in(&["claude"]),
+            Path::new("/lock"),
             &mut changes,
         )
         .expect("bound");
         assert_ne!(facts(), earlier);
         epic.undo(changes).expect("undone");
         assert_eq!(facts(), earlier);
+    }
+
+    #[test]
+    fn an_account_is_in_use_while_the_loop_of_its_epic_runs() {
+        let state = tempfile::tempdir().expect("state");
+        let lock = state.path().join("epic.loop");
+        let epics = state.path().join(EPICS);
+        let epic = EpicAccount::at(epics.join("one"));
+        let in_use = |label: &str| {
+            in_use_at(&epics, label, &SystemProcesses::new())
+                .expect("told")
+                .is_some()
+        };
+        assert!(!in_use("work"));
+        epic.bind_start(
+            &under(Some("work")),
+            &AccountAdmission::default(),
+            &lock,
+            &mut Vec::new(),
+        )
+        .expect("bound");
+        assert!(!in_use("work"), "the loop holds no lock");
+        let parent = std::os::unix::process::parent_id();
+        let line = |start: &str| format!("{parent}\t{start}\t/loop\tmark\n");
+        fs::write(&lock, line("-")).expect("lock");
+        assert!(in_use("work") && !in_use("home"));
+        epic.replace(&under(Some("home"))).expect("replaced");
+        assert!(in_use("home") && !in_use("work"));
+        fs::write(&lock, "999999999\t-\t/loop\tmark\n").expect("lock");
+        assert!(!in_use("home"), "its process is gone");
     }
 
     #[test]

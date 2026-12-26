@@ -4,6 +4,7 @@
 //! asks the same questions as plain text. What to ask and do next is decided
 //! by [`larch_adapters::account_setup`] alone.
 
+use crate::implement_epic_commands::account::in_use;
 use clap::{Args, Subcommand, ValueEnum};
 use larch_adapters::{
     account_leftovers::LoginRecord,
@@ -223,7 +224,7 @@ fn with_engine(
         user_home: &user_home,
         variable: &|name| env::var_os(name),
         interface,
-        in_use: &|_| Ok(None),
+        in_use: &in_use,
     };
     run(&engine, &runtime, &cancellation)
 }

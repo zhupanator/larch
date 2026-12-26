@@ -18,6 +18,7 @@ use larch_core::{ChangeKind, RepositoryStatus, StatusOptions, private_atomic_wri
 
 use crate::argparse_compat::python_io_error;
 
+mod accounts_commands;
 mod admission_commands;
 mod agent_commands;
 mod agent_review;
@@ -354,6 +355,9 @@ enum Domain {
     /// Refresh the durable plan-receipt identity.
     #[command(subcommand, name = "plan-receipt")]
     PlanReceipt(PlanReceiptCommand),
+    /// Set up, check and repair the accounts larch signs in with.
+    #[command(subcommand)]
+    Accounts(accounts_commands::AccountsCommand),
     /// Inspect the installed larch and external tool health.
     Status(StatusArguments),
     /// One named `larch:<marker>` issue-body block.
@@ -3879,6 +3883,7 @@ fn run(
         Domain::RunLog(RunLogCommand::CleanupImplementLogs(arguments)) => Ok(
             run_log_cleanup_commands::cleanup_implement_logs(&arguments.arguments),
         ),
+        Domain::Accounts(command) => Ok(accounts_commands::run(command)),
         Domain::Status(StatusArguments {
             command: Some(StatusCommand::Check(arguments)),
         }) => Ok(status_commands::check(&arguments.arguments)),

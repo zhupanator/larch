@@ -275,7 +275,13 @@ async fn an_updated_cursor_is_checked_again_and_one_without_the_store_never_call
     said(VendorProgram::Cursor, &["agent", "-p"]).await;
     assert_eq!(checks(), 6);
     // An update shows behind a line that stays as it was.
-    for (answer, checked) in [("a notice\n2.0\n", 8), ("a notice\n2.1\n", 10)] {
+    for (answer, checked) in [
+        ("a notice\n2.0\n", 8),
+        ("a notice\n2.1\n", 10),
+        ("2026.12.23-045d656\n", 12),
+        ("v2.2 (build 7)\n", 14),
+        ("a notice\n2.1\n", 16),
+    ] {
         fs::write(root.join("tmp/version"), answer).expect("version");
         said(VendorProgram::Cursor, &["agent", "-p"]).await;
         said(VendorProgram::Cursor, &["agent", "-p"]).await;
@@ -283,16 +289,27 @@ async fn an_updated_cursor_is_checked_again_and_one_without_the_store_never_call
     }
     // The proof of 2.1 is of no use to an answer that shows no version.
     fs::write(root.join("tmp/exit"), "1").expect("exit");
-    for answer in ["a notice\n2.1\n", "a notice\n", "2.1\n2.2\n"] {
+    for answer in [
+        "a notice\n2.1\n",
+        "a notice\n",
+        "2.1\n2.2\n",
+        "2.1 2.2\n",
+        "2.1/2.2\n",
+        "2.1-2.2\n",
+        "2.1 (was 2.0)\n",
+        "Warning: requires Node 20.0 or newer\n",
+        "20.0 or newer of Node is required\n",
+        "Warning: requires node@20.0\n2.1\n",
+    ] {
         fs::write(root.join("tmp/version"), answer).expect("version");
         let error = launch(VendorProgram::Cursor, &["agent", "-p"])
             .await
             .expect_err("no version")
             .to_string();
-        assert!(error.contains("does not say its version"), "{error}");
+        assert!(error.contains("does not say its version"), "{answer}: {error}");
         fs::write(root.join("tmp/exit"), "0").expect("exit");
     }
-    assert_eq!(checks(), 10);
+    assert_eq!(checks(), 16);
     fs::write(root.join("tmp/version"), "3.0-odd").expect("version");
     let error = launch(VendorProgram::Cursor, &["agent", "-p"])
         .await

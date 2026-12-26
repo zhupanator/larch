@@ -843,19 +843,21 @@ struct ShownVersion {
 }
 
 impl ShownVersion {
-    /// `None` for a command that failed, an answer cut short, and one in which
-    /// not exactly one line has a version: a warning alone says nothing of it.
+    /// `None` for a command that failed, an answer cut short, and one that is
+    /// not one line of a version alone, beside lines that name none: a warning
+    /// may name another program's version.
     fn read(output: &ProcessOutput) -> Option<Self> {
         if !output.status().success() || output.stdout_truncated() {
             return None;
         }
         let text = String::from_utf8_lossy(output.stdout());
-        let mut versions = text
-            .lines()
-            .filter(|line| line.split_whitespace().any(is_version));
+        let mut versions = text.lines().filter(|line| names_version(line));
         let (Some(line), None) = (versions.next(), versions.next()) else {
             return None;
         };
+        if !is_version_line(line) {
+            return None;
+        }
         Some(Self {
             answer: hex_lower(&Sha256::digest(output.stdout())),
             shown: line
@@ -868,15 +870,32 @@ impl ShownVersion {
     }
 }
 
-/// Whether `word` is a version: a number, then a dot and another.
-fn is_version(word: &str) -> bool {
-    word.trim_start_matches(['v', '('])
-        .split_once('.')
-        .is_some_and(|(major, rest)| {
-            !major.is_empty()
-                && major.bytes().all(|byte| byte.is_ascii_digit())
-                && rest.starts_with(|first: char| first.is_ascii_digit())
-        })
+/// Whether `text` has two numbers with a dot between them anywhere.
+fn names_version(text: &str) -> bool {
+    text.as_bytes()
+        .windows(3)
+        .any(|three| three[0].is_ascii_digit() && three[1] == b'.' && three[2].is_ascii_digit())
+}
+
+/// Whether `line` is one version and nothing else but a build's name: joined
+/// to it, as in `2.0-rc1`, or in parentheses after it.
+fn is_version_line(line: &str) -> bool {
+    let line = line.trim();
+    let (word, note) = line.split_once(' ').unwrap_or((line, ""));
+    let word = word.strip_prefix('v').unwrap_or(word);
+    let end = word
+        .find(|character: char| !character.is_ascii_digit() && character != '.')
+        .unwrap_or(word.len());
+    let (numbers, build) = word.split_at(end);
+    let note = note.trim_start();
+    numbers.contains('.')
+        && numbers.split('.').all(|number| !number.is_empty())
+        && build
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "-+._".contains(character))
+        && !names_version(build)
+        && (note.is_empty() || (note.starts_with('(') && note.ends_with(')')))
+        && !names_version(note)
 }
 
 fn spawn_child(request: &ProcessRequest, launch: &PreparedLaunch) -> io::Result<OwnedChild> {

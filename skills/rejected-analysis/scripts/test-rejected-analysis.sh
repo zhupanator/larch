@@ -69,6 +69,8 @@ not_contains_file "$SKILL" '--implement-tmpdir' 'dirty-tree sidecar does not use
 
 printf '== direct Rust commands ==\n'
 contains_file "$SKILL" '"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" rejected-analysis prepare' 'skill calls prepare directly'
+not_contains_file "$SKILL" 'larch.sh" run-log sync' 'prepare alone synchronizes the run logs'
+not_contains_file "$SKILL" '--log-root "' 'live preparation keeps the shared state root'
 contains_file "$SKILL" '--days "$DAYS"' 'skill translates public --n to Rust --days'
 contains_file "$SKILL" '"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" rejected-analysis ingest-verdict' 'skill calls ingest directly'
 contains_file "$SKILL" '"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" rejected-analysis finalize' 'skill calls finalize directly'

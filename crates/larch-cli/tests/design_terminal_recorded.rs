@@ -350,7 +350,109 @@ fn git(repo: &Path, arguments: &[&str]) {
 
 #[test]
 fn terminal_log_publish_uses_real_dispatcher_and_reads_publish_ok() {
+    assert_terminal_log_publish(None);
+}
+
+#[test]
+fn terminal_log_publish_reads_the_run_below_the_selected_state_root() {
+    assert_terminal_log_publish(Some("selected-state"));
+}
+
+/// Run `design log-publish` through an entrypoint that keeps what its nested
+/// lifecycle start reported, and return the outer and the nested stderr.
+fn nested_lifecycle_failure(config: Option<&str>, settings: &[(&str, &str)]) -> (String, String) {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let temp = TempDir::new().expect("tempdir");
+    let consumer = temp.path().join("consumer");
+    let design = temp.path().join("design");
+    let plugin = temp.path().join("plugin");
+    for directory in [&consumer, &design, &plugin.join("scripts")] {
+        fs::create_dir_all(directory).expect("fixture directory");
+    }
+    git(&consumer, &["init", "-b", "main"]);
+    git(
+        &consumer,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/client.git",
+        ],
+    );
+    if let Some(config) = config {
+        fs::write(consumer.join("tools-config.toml"), config).expect("storage configuration");
+    }
+    let entrypoint = plugin.join("scripts/larch.sh");
+    fs::write(
+        &entrypoint,
+        "#!/bin/sh\nexec \"$LARCH_BINARY\" \"$@\" 2>>\"$(dirname \"$0\")/../nested.log\"\n",
+    )
+    .expect("entrypoint");
+    fs::set_permissions(&entrypoint, fs::Permissions::from_mode(0o755)).expect("entrypoint mode");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_larch"));
+    for name in [
+        "XDG_STATE_HOME",
+        "LARCH_LOGS_URI",
+        "LARCH_STORAGE_BASE_URI",
+        "LARCH_R2_ACCOUNT_ID",
+        "LARCH_R2_ENDPOINT",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+    ] {
+        command.env_remove(name);
+    }
+    let output = command
+        .args(["design", "log-publish", "--design-tmpdir"])
+        .arg(&design)
+        .args(["--run-id", "ABCDEF01-2345-6789-ABCD-EF0123456789"])
+        .args(["--issue", "42", "--outcome", "cancelled-operator"])
+        .current_dir(&consumer)
+        .env("CLAUDE_PLUGIN_ROOT", &plugin)
+        .env("LARCH_BINARY", env!("CARGO_BIN_EXE_larch"))
+        .env("CLAUDE_PROJECT_DIR", &consumer)
+        .env("REPO_ROOT", &consumer)
+        .env("HOME", temp.path().join("home"))
+        .env("XDG_CACHE_HOME", temp.path().join("cache"))
+        .envs(settings.iter().copied())
+        .output()
+        .expect("log-publish should run");
+    (
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        fs::read_to_string(plugin.join("nested.log")).expect("nested stderr"),
+    )
+}
+
+#[test]
+fn nested_lifecycle_start_reads_the_operator_storage_settings() {
+    let google = "[larch]\nstorage_base_uri = \"gs://bucket\"\n";
+    for (config, settings, expected) in [
+        // The override alone enables storage, so the missing R2 account is refused.
+        (None, ("LARCH_STORAGE_BASE_URI", "r2://bucket/testing"), "r2"),
+        (
+            None,
+            ("LARCH_LOGS_URI", "s3://old-bucket"),
+            "LARCH_LOGS_URI is no longer supported",
+        ),
+        // The selected credential file is the one that is read.
+        (
+            Some(google),
+            ("GOOGLE_APPLICATION_CREDENTIALS", "/missing/adc.json"),
+            "GOOGLE_APPLICATION_CREDENTIALS",
+        ),
+    ] {
+        let (outer, nested) = nested_lifecycle_failure(config, &[settings]);
+        assert!(
+            nested.contains(expected),
+            "{settings:?}\nnested: {nested}\nouter: {outer}"
+        );
+        assert!(outer.contains("lifecycle context unavailable"), "{outer}");
+    }
+}
+
+fn assert_terminal_log_publish(state_home: Option<&str>) {
+    let temp = TempDir::new().expect("tempdir");
+    let state_home = state_home.map(|name| temp.path().join(name));
+    let state_setting = state_home.iter().map(|path| ("XDG_STATE_HOME", path));
     let consumer = temp.path().join("consumer");
     let design = temp.path().join("design");
     fs::create_dir(&consumer).expect("consumer repo");
@@ -383,6 +485,7 @@ fn terminal_log_publish_uses_real_dispatcher_and_reads_publish_ok() {
         .env("HOME", temp.path().join("home"))
         .env("XDG_CACHE_HOME", temp.path().join("cache"))
         .env_remove("XDG_STATE_HOME")
+        .envs(state_setting.clone())
         .env_remove("LARCH_LOGS_URI")
         .env_remove("LARCH_STORAGE_BASE_URI")
         .output()
@@ -413,6 +516,7 @@ fn terminal_log_publish_uses_real_dispatcher_and_reads_publish_ok() {
         .env("HOME", temp.path().join("home"))
         .env("XDG_CACHE_HOME", temp.path().join("cache"))
         .env_remove("XDG_STATE_HOME")
+        .envs(state_setting.clone())
         .env_remove("LARCH_LOGS_URI")
         .env_remove("LARCH_STORAGE_BASE_URI")
         .output()
@@ -433,4 +537,8 @@ fn terminal_log_publish_uses_real_dispatcher_and_reads_publish_ok() {
         "{issues}"
     );
     assert!(!issues.contains("design log publish failed"), "{issues}");
+    if let Some(state_home) = state_home {
+        assert!(state_home.is_dir(), "the run lives below the selected root");
+        assert!(!temp.path().join("home/.local/state").exists());
+    }
 }

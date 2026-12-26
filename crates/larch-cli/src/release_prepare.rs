@@ -63,7 +63,7 @@ const fn transient_read_backoff(attempt: u32) -> Duration {
 /// whole read-only preparation. Each closure invocation builds a fresh request
 /// future, and every wrapped call is an idempotent read, so retrying converges
 /// without side effects. Non-transient failures return immediately.
-async fn retry_transient<F, Fut, T>(mut call: F) -> Result<T, GitHubOperationError>
+pub async fn retry_transient<F, Fut, T>(mut call: F) -> Result<T, GitHubOperationError>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, GitHubOperationError>>,
@@ -1342,7 +1342,8 @@ fn release_window_base(
     Ok(changes_only_plugin.then(|| first_parent.to_owned()))
 }
 
-fn pr_suffix(subject: &str) -> Option<u64> {
+/// Read the pull request number that a squash merge appends to its subject.
+pub fn pr_suffix(subject: &str) -> Option<u64> {
     let suffix = subject.strip_suffix(')')?.rsplit_once(" (#")?.1;
     suffix.parse().ok()
 }

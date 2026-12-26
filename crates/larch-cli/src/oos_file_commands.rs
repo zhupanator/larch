@@ -439,7 +439,13 @@ impl FilingGateway for LiveFiling {
             COMBINE_OUTPUT_LIMIT,
         )
         .map(|request| {
-            request.with_environment(ChildEnvironment::ClaudePluginRoot, root.into_os_string())
+            let request =
+                request.with_environment(ChildEnvironment::ClaudePluginRoot, root.into_os_string());
+            // The launch reads its account's login evidence below this root.
+            match env::var_os(larch_core::env::XDG_STATE_HOME) {
+                Some(state) => request.with_environment(ChildEnvironment::XdgStateHome, state),
+                None => request,
+            }
         })?;
         let output = run_bounded(request)?;
         if output.status().code() == Some(0) {
@@ -1382,12 +1388,12 @@ fn report_batch_failure(
 fn plan_intra_batch_deps(run: &Session, combined: &Path) -> Option<PathBuf> {
     let deps = run.tmpdir.join("oos-intra-batch-deps.tsv");
     let caps = conflict_cap(
-        "OOS_FILE_CONFLICT_CLUSTER_CAP",
+        larch_core::env::OOS_FILE_CONFLICT_CLUSTER_CAP,
         FILE_CONFLICT_DEFAULT_CLUSTER_CAP,
     )
     .and_then(|cluster| {
         conflict_cap(
-            "OOS_FILE_CONFLICT_GLOBAL_CAP",
+            larch_core::env::OOS_FILE_CONFLICT_GLOBAL_CAP,
             FILE_CONFLICT_DEFAULT_GLOBAL_CAP,
         )
         .map(|global| (cluster, global))

@@ -46,7 +46,7 @@ static CLIENT_REPO_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
         .expect("static client-repo regex must compile")
 });
 static SCP_REMOTE_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:[A-Za-z0-9._-]+@)?[^/:@\s]+:[^:\s]+$")
+    Regex::new(r"^(?:[A-Za-z0-9._-]+@)?[^/:@\s]+:(?P<path>[^:\s]+)$")
         .expect("static scp remote regex must compile")
 });
 
@@ -449,15 +449,16 @@ pub fn repository_leaf_from_remote(remote: &str) -> Result<String, StorageConfig
         }
         split.path
     } else {
-        if !SCP_REMOTE_PATTERN.is_match(remote) {
-            return Err(StorageConfigurationError::new(
-                "remote.origin.url uses unsupported or ambiguous syntax; set a standard HTTPS, \
-                 SSH, or SCP-like repository URL",
-            ));
-        }
-        // The pattern requires exactly one unescaped ':' outside user/host; take the
-        // remainder after the first ':' that follows an optional `user@host` prefix.
-        scp_path(remote)
+        SCP_REMOTE_PATTERN
+            .captures(remote)
+            .and_then(|parts| parts.name("path"))
+            .ok_or_else(|| {
+                StorageConfigurationError::new(
+                    "remote.origin.url uses unsupported or ambiguous syntax; set a standard \
+                     HTTPS, SSH, or SCP-like repository URL",
+                )
+            })?
+            .as_str()
     };
 
     let trimmed = path.trim_start_matches('/');
@@ -482,14 +483,6 @@ fn unsupported_remote_syntax_error() -> StorageConfigurationError {
         "remote.origin.url uses unsupported or credential-bearing syntax; set a credential-free \
          standard HTTPS or SSH repository URL",
     )
-}
-
-/// Return the `path` group of the SCP-like remote grammar
-/// `[user@]host:path`, matching `_SCP_REMOTE_RE` in the Python port.
-fn scp_path(remote: &str) -> &str {
-    let after_at = remote.rfind('@').map_or(remote, |idx| &remote[idx + 1..]);
-    let colon = after_at.find(':').expect("SCP pattern guarantees a colon");
-    &after_at[colon + 1..]
 }
 
 /// Rehydrate a canonical persisted tool-repository URI.
@@ -1026,6 +1019,8 @@ mod tests {
             ),
             ("ssh://git@github.com/character-ai/larch.git", "larch"),
             ("git@github.com:character-ai/larch.git", "larch"),
+            ("git@host:team@division/repo.git", "repo"),
+            ("host:team@division/repo.git", "repo"),
             ("github.com:character-ai/service_a", "service_a"),
         ];
         for (origin, expected) in cases {

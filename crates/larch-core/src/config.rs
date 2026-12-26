@@ -142,6 +142,12 @@ pub mod env {
     pub const NO_OPEN_BROWSER: &str = "NO_OPEN_BROWSER";
     /// `OpenAI` API credential used by Codex subprocesses.
     pub const OPENAI_API_KEY: &str = "OPENAI_API_KEY";
+    /// Issues one out-of-scope cluster may cover before file conflicts split it.
+    pub const OOS_FILE_CONFLICT_CLUSTER_CAP: &str = "OOS_FILE_CONFLICT_CLUSTER_CAP";
+    /// Out-of-scope issues one run may keep apart for file conflicts.
+    pub const OOS_FILE_CONFLICT_GLOBAL_CAP: &str = "OOS_FILE_CONFLICT_GLOBAL_CAP";
+    /// Out-of-scope issues one run may file.
+    pub const OOS_ISSUES_PER_RUN_CAP: &str = "OOS_ISSUES_PER_RUN_CAP";
     /// Executable search path inherited by approved child processes.
     pub const PATH: &str = "PATH";
     /// GitHub `OWNER/REPO` associated with the current workflow.
@@ -160,9 +166,11 @@ pub mod env {
     pub const XDG_CONFIG_HOME: &str = "XDG_CONFIG_HOME";
     /// XDG cache root used for session and progress state when configured.
     pub const XDG_CACHE_HOME: &str = "XDG_CACHE_HOME";
+    /// XDG state root used for run contexts, analysis state and login evidence.
+    pub const XDG_STATE_HOME: &str = "XDG_STATE_HOME";
 
     /// Shared names maintained by this module.
-    pub const ALL: [&str; 65] = [
+    pub const ALL: [&str; 69] = [
         ANTHROPIC_API_KEY,
         AWS_PROFILE,
         AWS_CONFIG_FILE,
@@ -215,6 +223,9 @@ pub mod env {
         LARCH_TOKEN_SESSION_ID,
         LOGNAME,
         NO_OPEN_BROWSER,
+        OOS_FILE_CONFLICT_CLUSTER_CAP,
+        OOS_FILE_CONFLICT_GLOBAL_CAP,
+        OOS_ISSUES_PER_RUN_CAP,
         OPENAI_API_KEY,
         PATH,
         REPO,
@@ -228,6 +239,7 @@ pub mod env {
         USER,
         XDG_CACHE_HOME,
         XDG_CONFIG_HOME,
+        XDG_STATE_HOME,
     ];
 }
 

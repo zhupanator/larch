@@ -5,7 +5,7 @@
 //! replacement of one compact marker.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
@@ -31,7 +31,9 @@ use crate::{
         ParsedCommandLine, missing, parse_with_flags, split_inline_option, unrecognized_arguments,
         usage_error,
     },
-    github_repository_resolution::ambient_repo,
+    github_repository_resolution::{ambient_repo, repository_ref},
+    github_service::with_github_service,
+    release_prepare::retry_transient,
 };
 
 const PREPARE_PROGRAM: &str = "larch validate-merged prepare";
@@ -242,6 +244,32 @@ pub fn write_state(arguments: &[OsString]) -> ExitCode {
     }
 }
 
+/// Ask GitHub which of `commits` landed a pull request.
+fn landed_pull_requests(repo: &str, commits: &[String]) -> Result<BTreeSet<String>, String> {
+    let reference = repository_ref(repo)
+        .map_err(|()| "pull request lookup failed: cannot resolve repository".to_owned())?;
+    with_github_service(async |service, cancellation| {
+        let mut landed = BTreeSet::new();
+        for commit in commits {
+            let pulls = retry_transient(|| {
+                service.commit_pull_requests(
+                    cancellation,
+                    reference.owner(),
+                    reference.name(),
+                    commit,
+                )
+            })
+            .await
+            .map_err(|error| format!("pull request lookup failed for {commit}: {error}"))?;
+            if !pulls.is_empty() {
+                landed.insert(commit.clone());
+            }
+        }
+        Ok::<_, String>(landed)
+    })
+    .map_err(|failure| failure.to_string())
+}
+
 fn prepare_inner(
     root: &Path,
     run_dir: &Path,
@@ -260,7 +288,9 @@ fn prepare_inner(
             &state.pending_merge_shas,
         )?;
     }
-    let mut prepared = sweep_prepare(run_dir, &ledger, repo, max_merges)?;
+    let mut prepared = sweep_prepare(run_dir, &ledger, repo, max_merges, &mut |commits| {
+        landed_pull_requests(repo, commits)
+    })?;
     let snapshot = analysis_state::read_snapshot(&durable_path)?;
     replace_row(
         &mut prepared.rows,

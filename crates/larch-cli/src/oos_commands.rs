@@ -378,7 +378,11 @@ pub fn materialize_manifest(arguments: &[OsString]) -> ExitCode {
 
 /// Read the per-run cap, refusing every spelling that is not a positive count.
 pub fn issue_cap_value() -> Result<usize, String> {
-    issue_cap_from(env::var("OOS_ISSUES_PER_RUN_CAP").ok().as_deref())
+    issue_cap_from(
+        env::var(larch_core::env::OOS_ISSUES_PER_RUN_CAP)
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// Resolve the per-run cap from the knob's value, or from its absence.
@@ -446,7 +450,7 @@ fn run_issue_cap(input: &Path, output: Option<&Path>, cap: Result<usize, String>
     }) {
         Ok(()) => return ExitCode::SUCCESS,
         Err(message) => (
-            if message.starts_with("OOS_ISSUES_PER_RUN_CAP") {
+            if message.starts_with(larch_core::env::OOS_ISSUES_PER_RUN_CAP) {
                 VALIDATION_FAILED_RC
             } else {
                 1
@@ -561,12 +565,12 @@ pub fn write_conflict_deps(
 /// Run `oos file-conflict-deps`.
 pub fn file_conflict_deps(arguments: &[OsString]) -> ExitCode {
     let caps = conflict_cap(
-        "OOS_FILE_CONFLICT_CLUSTER_CAP",
+        larch_core::env::OOS_FILE_CONFLICT_CLUSTER_CAP,
         FILE_CONFLICT_DEFAULT_CLUSTER_CAP,
     )
     .and_then(|cluster| {
         conflict_cap(
-            "OOS_FILE_CONFLICT_GLOBAL_CAP",
+            larch_core::env::OOS_FILE_CONFLICT_GLOBAL_CAP,
             FILE_CONFLICT_DEFAULT_GLOBAL_CAP,
         )
         .map(|global| (cluster, global))

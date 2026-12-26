@@ -460,6 +460,39 @@ fn prepare_selects_first_parent_merges_and_excludes_flush_release_and_logs() {
     );
 }
 
+#[test]
+fn prepare_selects_squash_merges_from_a_history_without_merge_commits() {
+    let fixture = Fixture::create();
+    let root = &fixture.root;
+    let base = git_stdout(root, ["rev-parse", "HEAD"]);
+    fs::write(root.join("squashed.py"), "A = 3\n").expect("write");
+    git(root, ["add", "--", "squashed.py"]);
+    git(root, ["commit", "-q", "-m", "Fix the reader (#7) (#12)"]);
+    let squashed = git_stdout(root, ["rev-parse", "HEAD"]);
+    git(root, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+    let run_dir = root.join("run");
+    fixture
+        .command()
+        .args(["validate-merged", "prepare", "--repo", "o/r", "--root"])
+        .arg(root)
+        .arg("--run-dir")
+        .arg(&run_dir)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("SELECTED_COUNT=1"));
+    let selected: Value = serde_json::from_str(
+        &fs::read_to_string(run_dir.join("sweep-selected-merges.json")).expect("selected"),
+    )
+    .expect("json");
+    assert_eq!(selected["selected"][0]["merge_sha"], json!(squashed));
+    assert_eq!(selected["selected"][0]["base_sha"], json!(base));
+    assert_eq!(
+        selected["selected"][0]["touched_paths"],
+        json!(["squashed.py"])
+    );
+}
+
 fn git_stdout<const N: usize>(root: &Path, arguments: [&str; N]) -> String {
     let output = ProcessCommand::new("git")
         .current_dir(root)

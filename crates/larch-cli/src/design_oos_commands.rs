@@ -702,11 +702,11 @@ fn remove_batch_inputs(design: &TemporaryRoot) -> Result<(), u8> {
 
 fn conflict_caps() -> Result<(usize, usize), String> {
     let cluster = conflict_cap(
-        "OOS_FILE_CONFLICT_CLUSTER_CAP",
+        larch_core::env::OOS_FILE_CONFLICT_CLUSTER_CAP,
         FILE_CONFLICT_DEFAULT_CLUSTER_CAP,
     )?;
     let global = conflict_cap(
-        "OOS_FILE_CONFLICT_GLOBAL_CAP",
+        larch_core::env::OOS_FILE_CONFLICT_GLOBAL_CAP,
         FILE_CONFLICT_DEFAULT_GLOBAL_CAP,
     )?;
     Ok((cluster, global))

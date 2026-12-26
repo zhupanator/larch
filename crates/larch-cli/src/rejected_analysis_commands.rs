@@ -65,7 +65,6 @@ struct RecordRequest {
     issue_verified: Option<bool>,
     issues_failed: i64,
     launch_failures: i64,
-    repo_root: Option<PathBuf>,
 }
 
 /// Execute `rejected-analysis prepare`.
@@ -277,6 +276,7 @@ fn parse_record(arguments: &[OsString]) -> Result<RecordRequest, ExitCode> {
             "--issue-verified",
             "--issues-failed",
             "--launch-failures",
+            // Accepted for older callers. The state root is the one prepare saved.
             "--repo-root",
         ],
         &[],
@@ -330,7 +330,6 @@ fn parse_record(arguments: &[OsString]) -> Result<RecordRequest, ExitCode> {
         issue_verified,
         issues_failed,
         launch_failures,
-        repo_root: option_path(&parsed, "--repo-root").filter(|path| !path.as_os_str().is_empty()),
     })
 }
 
@@ -353,16 +352,7 @@ fn parse_i64_option(
 }
 
 fn record_live(request: &RecordRequest) -> Result<rejected_analysis::RecordResult, String> {
-    let repo_root = request
-        .repo_root
-        .as_deref()
-        .map(absolute_path)
-        .transpose()
-        .map_err(|error| error.to_string())?
-        .or_else(|| read_work_root(&request.work_dir, "repo-root.txt"))
-        .unwrap_or_else(|| absolute_path(Path::new(".")).unwrap_or_else(|_| PathBuf::from(".")));
-    let state_root =
-        read_work_root(&request.work_dir, "state-root.txt").unwrap_or_else(|| repo_root.clone());
+    let state_root = read_state_root(&request.work_dir)?;
     let ledger_path = state_root.join(LEDGER_RELATIVE);
     let sidecar_path = state_root.join(VERDICT_SIDECAR_RELATIVE);
     let plan = rejected_analysis::record_plan(
@@ -382,13 +372,23 @@ fn record_live(request: &RecordRequest) -> Result<rejected_analysis::RecordResul
     Ok(plan.result().clone())
 }
 
-fn read_work_root(work_dir: &Path, marker: &str) -> Option<PathBuf> {
-    let text = fs::read_to_string(work_dir.join(marker)).ok()?;
-    let value = text.trim();
-    if value.is_empty() {
-        return None;
+/// Read the state root preparation chose; no other root is ever a stand-in.
+fn read_state_root(work_dir: &Path) -> Result<PathBuf, String> {
+    let marker = work_dir.join("state-root.txt");
+    let text = fs::read_to_string(&marker).map_err(|error| {
+        format!(
+            "cannot read the state root that prepare saved in {}: {error}",
+            marker.display()
+        )
+    })?;
+    let root = PathBuf::from(text.trim());
+    if !root.is_absolute() {
+        return Err(format!(
+            "{} does not name an absolute state root; run prepare again",
+            marker.display()
+        ));
     }
-    absolute_path(Path::new(value)).ok()
+    Ok(root)
 }
 
 fn parse_prepare(arguments: &[OsString]) -> Result<PrepareRequest, ExitCode> {
@@ -829,7 +829,6 @@ mod tests {
         assert_eq!(parsed.issue_verified, Some(true));
         assert_eq!(parsed.issues_failed, 3);
         assert_eq!(parsed.launch_failures, -1);
-        assert_eq!(parsed.repo_root.as_deref(), Some(Path::new("repo")));
         let defaults = super::parse_record(&arguments(&[
             "--work-dir",
             "work",
@@ -862,10 +861,14 @@ mod tests {
         let fixture = tempdir().expect("fixture directory");
         let work = fixture.path().join("empty-work");
         fs::create_dir(&work).expect("empty work directory");
+        fs::write(
+            work.join("state-root.txt"),
+            format!("{}\n", fixture.path().display()),
+        )
+        .expect("state root marker");
         let work = work.to_str().expect("UTF-8 path");
-        let repo = fixture.path().to_str().expect("UTF-8 path");
         assert_eq!(
-            super::record(&arguments(&["--work-dir", work, "--repo-root", repo])),
+            super::record(&arguments(&["--work-dir", work])),
             ExitCode::SUCCESS,
             "a work directory without verdicts records nothing"
         );
@@ -889,6 +892,55 @@ mod tests {
             );
         }
         assert_eq!(super::finalize(&arguments(&["-h"])), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn record_writes_only_below_the_state_root_that_prepare_saved() {
+        let fixture = tempdir().expect("fixture directory");
+        let (work, repo, state) = (
+            fixture.path().join("work"),
+            fixture.path().join("repo"),
+            fixture.path().join("state"),
+        );
+        for directory in [&work, &repo, &state] {
+            fs::create_dir(directory).expect("fixture directory");
+        }
+        fs::write(work.join("repo-root.txt"), format!("{}\n", repo.display()))
+            .expect("repository marker");
+        let marker = work.join("state-root.txt");
+        let record = || {
+            super::record(&arguments(&[
+                "--work-dir",
+                work.to_str().expect("UTF-8 path"),
+                "--repo-root",
+                repo.to_str().expect("UTF-8 path"),
+            ]))
+        };
+        let is_empty = |directory: &Path| {
+            fs::read_dir(directory)
+                .expect("read directory")
+                .next()
+                .is_none()
+        };
+
+        assert_eq!(record(), ExitCode::from(2), "missing marker");
+        for unusable in ["", "\n", "relative/state\n"] {
+            fs::write(&marker, unusable).expect("unusable marker");
+            assert_eq!(record(), ExitCode::from(2), "{unusable:?}");
+        }
+        fs::remove_file(&marker).expect("remove marker");
+        fs::create_dir(&marker).expect("unreadable marker");
+        assert_eq!(record(), ExitCode::from(2), "unreadable marker");
+        assert!(
+            is_empty(&repo),
+            "a refused record writes no repository file"
+        );
+
+        fs::remove_dir(&marker).expect("remove marker");
+        fs::write(&marker, format!("{}\n", state.display())).expect("saved marker");
+        assert_eq!(record(), ExitCode::SUCCESS, "saved marker");
+        assert!(state.join(super::LEDGER_RELATIVE).is_file());
+        assert!(is_empty(&repo), "the ledger goes only to the saved root");
     }
 
     #[test]

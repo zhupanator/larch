@@ -60,6 +60,8 @@ if [ "$1 $2" = "implement step-8-seed-initial" ] && [ "$mode" = "seed-fail" ]; t
   exit 9
 fi
 if [ "$1 $2" = "oos file" ]; then
+  printf '%s\n' "${{OOS_ISSUES_PER_RUN_CAP-unset}}" "${{OOS_FILE_CONFLICT_CLUSTER_CAP-unset}}" \
+    "${{OOS_FILE_CONFLICT_GLOBAL_CAP-unset}}" > '{0}.caps'
   case "$mode" in
     oos-security) echo '{{"status":"security_sidecar_present"}}'; exit 7 ;;
     oos-fail) echo '{{"status":"ordinary_failure"}}'; exit 8 ;;
@@ -980,6 +982,27 @@ fn pre_fix_fails_closed_when_the_plugin_or_success_sentinel_disappears() {
     let output = pre_fix(root.path(), &tmpdir, &plugin);
     assert_eq!(output.status.code(), Some(2));
     assert!(output_text(&output.stderr).contains("cannot write pre-fix rebase sentinel"));
+}
+
+#[test]
+fn pre_driver_hands_the_oos_filer_every_cap_setting() {
+    let fixture = driver_fixture(Some("## Files to modify\n\n"));
+    set_stub_mode(&fixture.plugin, "success");
+
+    let output = larch(&fixture.tmpdir)
+        .env("CLAUDE_PLUGIN_ROOT", &fixture.plugin)
+        .env("OOS_ISSUES_PER_RUN_CAP", "2")
+        .env("OOS_FILE_CONFLICT_CLUSTER_CAP", "30")
+        .env("OOS_FILE_CONFLICT_GLOBAL_CAP", "not-a-number")
+        .current_dir(&fixture.repo)
+        .args(["ship", "pre-driver"])
+        .output()
+        .expect("pre-driver");
+
+    assert!(output.status.success(), "{}", output_text(&output.stderr));
+    let caps =
+        fs::read_to_string(fixture.root.path().join("events.log.caps")).expect("recorded caps");
+    assert_eq!(caps, "2\n30\nnot-a-number\n");
 }
 
 #[test]

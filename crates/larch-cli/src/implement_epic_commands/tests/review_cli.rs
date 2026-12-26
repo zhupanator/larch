@@ -7546,6 +7546,8 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
         let script = r#"#!/bin/sh
 who=$(cat 'ROOT/who')
 if [ "$1" = app-server ]; then
+  # A process that ends before it reads its input breaks its writer's pipe.
+  for message in 0 1 2; do read -r line; done
   account=null
   if [ -n "$who" ]; then account="{\"type\":\"chatgpt\",\"email\":\"$who\",\"planType\":\"pro\"}"; fi
   echo "{\"id\":1,\"result\":{\"account\":$account}}"

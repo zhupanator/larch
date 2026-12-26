@@ -64,6 +64,7 @@ use crate::{
     oos_filing_journal::{FinishFailure, Intent, Journal, KEY_MARKER_BYTES, body_key},
     run_log_entry_commands::stage_append_batch,
     runtime_entrypoint::plugin_root_directory,
+    waterfall_commands::inherited_child_rows,
 };
 
 /// Usage line an unusable `oos file` command line is refused with.
@@ -406,11 +407,11 @@ impl FilingGateway for LiveFiling {
         // The Codex boundary stays a process boundary: `agent launch-codex-exec`
         // owns the sandbox, the deadline, and the usage accounting, and it
         // publishes its own rows, so it runs as a bounded captured child of the
-        // verified executable rather than in this verb's contract stream.
+        // verified bootstrap rather than in this verb's contract stream.
         let workdir = env::current_dir().map_err(|error| error.to_string())?;
         let root = plugin_root_directory().ok_or("could not resolve the plugin root")?;
-        let program = LarchProgram::binary(&root)
-            .map_err(|_error| "could not resolve the larch executable")?;
+        let program = LarchProgram::bootstrap(&root)
+            .map_err(|_error| "could not resolve the larch entrypoint")?;
         let arguments: Vec<OsString> = [
             OsString::from("agent"),
             OsString::from("launch-codex-exec"),
@@ -430,22 +431,17 @@ impl FilingGateway for LiveFiling {
         .into_iter()
         .collect();
         let seconds = timeout.parse().unwrap_or(COMBINE_DEFAULT_TIMEOUT_SECONDS);
-        let request = bounded_request(
+        let mut request = bounded_request(
             ExternalProgram::Larch(program),
             arguments,
             Duration::from_secs(seconds).saturating_add(COMBINE_TIMEOUT_MARGIN),
             COMBINE_SHUTDOWN_GRACE,
             COMBINE_OUTPUT_LIMIT,
-        )
-        .map(|request| {
-            let request =
-                request.with_environment(ChildEnvironment::ClaudePluginRoot, root.into_os_string());
-            // The launch reads its account's login evidence below this root.
-            match env::var_os(larch_core::env::XDG_STATE_HOME) {
-                Some(state) => request.with_environment(ChildEnvironment::XdgStateHome, state),
-                None => request,
-            }
-        })?;
+        )?
+        .with_environment(ChildEnvironment::ClaudePluginRoot, root.into_os_string());
+        for (key, value) in inherited_child_rows() {
+            request = request.with_environment(key, value);
+        }
         let output = run_bounded(request)?;
         if output.status().code() == Some(0) {
             Ok(())
@@ -2778,6 +2774,23 @@ mod tests {
         )
         .expect("batch written");
         assert!(ndjson.contains("\"category\":\"OOS\""));
+    }
+
+    #[test]
+    fn a_cap_of_two_files_two_unrelated_records_as_two_issues() {
+        let tmpdir = TempDir::new().expect("session directory");
+        write_accepted(&tmpdir, TWO_BLOCKS);
+        let run = Session {
+            cap: issue_cap_from(Some("2")),
+            ..run_for(&tmpdir)
+        };
+        let gateway = FakeGateway::default();
+        let (code, payload) = drive(&run, &gateway);
+        assert_eq!((code, payload.filed_count), (0, 2));
+        assert_eq!(
+            gateway.created.borrow().as_slice(),
+            ["First finding", "Second finding"]
+        );
     }
 
     #[test]

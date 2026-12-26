@@ -1006,6 +1006,57 @@ fn pre_driver_hands_the_oos_filer_every_cap_setting() {
 }
 
 #[test]
+fn pre_driver_stops_when_the_real_oos_filer_refuses_the_cap() {
+    let mut fixture = driver_fixture(Some("## Files to modify\n\n"));
+    // The filer mutates GitHub only for a session directory that says it may.
+    let session = fixture.root.path().join("claude-implement-cap");
+    fs::rename(&fixture.tmpdir, &session).expect("session directory");
+    fixture.tmpdir = session;
+    fs::write(
+        fixture.tmpdir.join("session-env.sh"),
+        format!(
+            "REPO_ROOT={}\nLARCH_LIVE_MUTATION_OK=true\nLARCH_RUN_ID=run-cap\n",
+            fixture.repo.display()
+        ),
+    )
+    .expect("session");
+    fs::write(fixture.tmpdir.join("session-id"), "run-cap\n").expect("session id");
+    fs::write(
+        fixture.tmpdir.join("oos-accepted-main-agent.md"),
+        "### OOS_1: First\n- **Description**: alpha\n\n### OOS_2: Second\n- **Description**: beta\n",
+    )
+    .expect("accepted records");
+    let bootstrap = fixture.plugin.join("scripts/larch.sh");
+    let stub = fixture.plugin.join("scripts/stub.sh");
+    fs::rename(&bootstrap, &stub).expect("keep the stub");
+    fs::write(
+        &bootstrap,
+        format!(
+            "#!/bin/sh\nif [ \"$1 $2\" = 'oos file' ]; then exec '{}' \"$@\"; fi\nexec '{}' \"$@\"\n",
+            env!("CARGO_BIN_EXE_larch"),
+            stub.display()
+        ),
+    )
+    .expect("bootstrap");
+    fs::set_permissions(&bootstrap, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let output = larch(&fixture.tmpdir)
+        .env("CLAUDE_PLUGIN_ROOT", &fixture.plugin)
+        .env("XDG_CACHE_HOME", fixture.root.path().join("cache"))
+        .env("OOS_ISSUES_PER_RUN_CAP", "two")
+        .current_dir(&fixture.repo)
+        .args(["ship", "pre-driver"])
+        .output()
+        .expect("pre-driver");
+
+    let stderr = output_text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(output_text(&output.stdout), "NEXT_ACTION=halt-oos\n");
+    assert!(stderr.contains("\"status\":\"issue_cap_failed\""), "{stderr}");
+    assert!(stderr.contains("OOS_ISSUES_PER_RUN_CAP"), "{stderr}");
+}
+
+#[test]
 fn pre_driver_runs_scope_seed_and_oos_before_shipping() {
     let fixture = driver_fixture(Some("## Files to modify\n\n"));
 

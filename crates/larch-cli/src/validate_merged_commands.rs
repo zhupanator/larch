@@ -32,7 +32,7 @@ use crate::{
         usage_error,
     },
     github_repository_resolution::{ambient_repo, repository_ref},
-    github_service::with_github_service,
+    github_service::{ServiceFailure, with_github_service},
     release_prepare::retry_transient,
 };
 
@@ -267,7 +267,7 @@ fn landed_pull_requests(repo: &str, commits: &[String]) -> Result<BTreeSet<Strin
         }
         Ok::<_, String>(landed)
     })
-    .map_err(|failure| failure.to_string())
+    .map_err(ServiceFailure::into_detail)
 }
 
 fn prepare_inner(

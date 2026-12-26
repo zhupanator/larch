@@ -32,7 +32,7 @@ use uuid::Uuid;
 
 use crate::{
     analysis_state,
-    argparse_compat::{ParsedCommandLine, absolute_path, missing, parse_with_flags, usage_error},
+    argparse_compat::{ParsedCommandLine, missing, parse_with_flags, usage_error},
     github_repository_resolution::{ambient_repo, repository_ref},
     github_service::with_github_service,
     run_log_commands,

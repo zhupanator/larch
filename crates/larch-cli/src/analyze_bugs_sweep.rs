@@ -1491,9 +1491,11 @@ mod tests {
 
     #[test]
     fn the_walk_asks_only_about_commits_that_show_no_pull_request() {
-        let fixture = GitFixture::new(GitRepository::NonBare).expect("repository");
+        let fixture = GitRepository::builder(GitFixture::Unborn)
+            .build()
+            .expect("repository");
         let commit = |arguments: &[&str]| {
-            fixture.git(arguments).expect("git");
+            assert!(fixture.git(arguments).expect("git").success());
             let head = fixture.git(["rev-parse", "HEAD"]).expect("head");
             String::from_utf8_lossy(&head.stdout).trim().to_owned()
         };

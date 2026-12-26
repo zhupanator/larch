@@ -7213,7 +7213,7 @@ exit 1
             &setup.world.forge,
             setup.dir().join("session-codex.md"),
             Box::new(move || {
-                own_comment_on(&forge, &on, "session-codex.md", &format!("{OTHER}\n"))
+                own_comment_on(&forge, &on, "session-codex.md", &format!("{OTHER}\n"));
             }),
         );
         let outcome = signed.call("1", Some(&pr)).expect("a call");

@@ -143,9 +143,9 @@ The banner MUST NOT appear in pure-delegator SKILL.md files:
 
 Both presence and absence are enforced by `${CLAUDE_PLUGIN_ROOT}/scripts/test-anti-halt-banners.sh`, wired into `make lint` via the `test-anti-halt` target.
 
-<a id="step-boundary"></a>
 **`/run-and-debug`**: its child is the skill the operator named. When that child returns, `/run-and-debug` verifies the outcome, finishes the outstanding repairs and ends its own lifecycle. A child that ends early or blocked is not the end of the parent.
 
+<a id="step-boundary"></a>
 ## Step-boundary anti-halt
 
 **Scope**: this rule covers numbered-step boundaries where the parent skill has just completed a step or sub-step and the next action is another numbered step, not a child `Skill` return. It is especially important after skip breadcrumbs, status footers, and terminal-sounding helper output where there is no immediately adjacent Skill-tool micro-reminder to re-anchor continuation.

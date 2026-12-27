@@ -13,11 +13,14 @@
 //! the process, so a call under way is never taken for a lost one.
 
 use super::{all_file_names, locks, read_optional_file, round_files::write_durable, round_inputs};
-use larch_core::implement_epic::{
-    calls::Call,
-    cost::cli::{LOST, USAGE_FILE, USAGE_HEADER, UsageRow, parse_usage_row},
-    inputs,
-    panel_pins::Role,
+use larch_core::{
+    HeldFile,
+    implement_epic::{
+        calls::Call,
+        cost::cli::{LOST, USAGE_FILE, USAGE_HEADER, UsageRow, parse_usage_row},
+        inputs,
+        panel_pins::Role,
+    },
 };
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
@@ -34,7 +37,7 @@ const PREFIX: &str = ".cli-call-";
 pub(super) struct Started {
     path: PathBuf,
     assignment: String,
-    _lock: File,
+    _lock: HeldFile,
 }
 
 impl Started {
@@ -53,33 +56,32 @@ impl Started {
         let temporary = dir.join(format!(".cli-new-{call}"));
         let failed = |error: std::io::Error| format!("{}: {error}", dir.display());
         let _ = fs::remove_file(&temporary);
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .create_new(true)
             .write(true)
             .open(&temporary)
             .map_err(failed)?;
         // Locked before it can be seen, so it never looks ended.
-        let written = file
-            .lock()
-            .and_then(|()| file.write_all(format!("open\n{lost}\n{assignment}\n").as_bytes()))
-            .and_then(|()| file.sync_all())
-            .and_then(|()| {
-                (1_u32..)
-                    .map(|k| dir.join(format!("{PREFIX}{call}-{k}")))
-                    .find_map(|path| match fs::hard_link(&temporary, &path) {
-                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
-                        linked => Some(linked.map(|()| path)),
-                    })
-                    .unwrap_or_else(|| Err(std::io::Error::other("no free name")))
-            });
+        let written = HeldFile::lock(file).and_then(|held| {
+            (&*held).write_all(format!("open\n{lost}\n{assignment}\n").as_bytes())?;
+            held.sync_all()?;
+            let path = (1_u32..)
+                .map(|k| dir.join(format!("{PREFIX}{call}-{k}")))
+                .find_map(|path| match fs::hard_link(&temporary, &path) {
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                    linked => Some(linked.map(|()| path)),
+                })
+                .unwrap_or_else(|| Err(std::io::Error::other("no free name")))?;
+            Ok((path, held))
+        });
         let _ = fs::remove_file(&temporary);
-        let path = written
-            .and_then(|path| sync(dir).map(|()| path))
+        let (path, held) = written
+            .and_then(|written| sync(dir).map(|()| written))
             .map_err(failed)?;
         Ok(Self {
             path,
             assignment: assignment.to_owned(),
-            _lock: file,
+            _lock: held,
         })
     }
 
@@ -142,7 +144,7 @@ pub(super) fn settle(dir: &Path) -> Outstanding {
 /// durably removed by `remove`, and the usage file as left read by `reread`.
 fn settle_with(
     dir: &Path,
-    open: impl FnOnce(&Path) -> Result<File, String>,
+    open: impl FnOnce(&Path) -> Result<HeldFile, String>,
     remove: impl Fn(&Path) -> std::io::Result<()>,
     reread: impl FnOnce(&Path) -> std::io::Result<String>,
 ) -> Outstanding {
@@ -185,8 +187,8 @@ fn settle_with(
     // Held until the file is read again below, whatever fails.
     let mut held = None;
     match file {
-        Some(Ok(mut file)) => {
-            match read_usage(dir, &mut file) {
+        Some(Ok(file)) => {
+            match read_usage(dir, &file) {
                 // A row that may be cut short is made whole before another
                 // goes after it.
                 Ok(there) => records.sort_by_key(|(_, record)| !record.begun(&there)),
@@ -199,7 +201,7 @@ fn settle_with(
     }
     let mut left = Vec::new();
     for (name, mut record) in records {
-        let put = match (&fault, &mut held) {
+        let put = match (&fault, &held) {
             (Some(why), _) => Err(why.clone()),
             (None, Some(usage)) => put(dir, &name, &mut record, usage, all_read).and_then(|()| {
                 let path = dir.join(&name);
@@ -352,15 +354,15 @@ impl Record {
 /// Read a record; none once another process has settled it.
 fn ended_row(path: &Path) -> Result<Option<Record>, String> {
     let failed = |why: String| format!("{}: {why}", path.display());
-    let held = match File::open(path) {
+    let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(failed(error.to_string())),
     };
-    let free = match held.try_lock() {
-        Ok(()) => true,
-        Err(TryLockError::WouldBlock) => false,
-        Err(TryLockError::Error(error)) => return Err(failed(error.to_string())),
+    let free = match HeldFile::try_lock(file) {
+        Ok(held) => Some(held),
+        Err((_, TryLockError::WouldBlock)) => None,
+        Err((_, TryLockError::Error(error))) => return Err(failed(error.to_string())),
     };
     // Read by its path once the lock is seen free: the call may have replaced
     // the record it held.
@@ -382,25 +384,25 @@ fn ended_row(path: &Path) -> Result<Option<Record>, String> {
         usage,
         assignment: assignment.to_owned(),
         at,
-        live: state == "open" && !free,
+        live: state == "open" && free.is_none(),
     }))
 }
 
 /// The step's usage file, made with its header where there is none, held
 /// until dropped so that rows go in one at a time.
-fn open_usage(dir: &Path) -> Result<File, String> {
+fn open_usage(dir: &Path) -> Result<HeldFile, String> {
     let path = dir.join(USAGE_FILE);
     locks::create(&path, &format!("{USAGE_HEADER}\n"))?;
     OpenOptions::new()
         .read(true)
         .write(true)
         .open(&path)
-        .and_then(|file| file.lock().map(|()| file))
+        .and_then(HeldFile::lock)
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// The held usage file's bytes; what is written next goes after them.
-fn read_usage(dir: &Path, usage: &mut File) -> Result<Vec<u8>, String> {
+fn read_usage(dir: &Path, mut usage: &File) -> Result<Vec<u8>, String> {
     let mut there = Vec::new();
     usage
         .seek(SeekFrom::Start(0))
@@ -421,7 +423,7 @@ fn put(
     dir: &Path,
     name: &str,
     record: &mut Record,
-    usage: &mut File,
+    mut usage: &File,
     all_read: bool,
 ) -> Result<(), String> {
     let there = read_usage(dir, usage)?;
@@ -466,10 +468,13 @@ fn file_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Known, PREFIX, Started, open_usage, settle, settle_with, unpriced};
-    use larch_core::implement_epic::{
-        cost::cli::{USAGE_FILE, USAGE_HEADER, UsageRow, parse_usage_row},
-        inputs,
-        panel_pins::Role,
+    use larch_core::{
+        HeldFile,
+        implement_epic::{
+            cost::cli::{USAGE_FILE, USAGE_HEADER, UsageRow, parse_usage_row},
+            inputs,
+            panel_pins::Role,
+        },
     };
     use sha2::{Digest as _, Sha256};
     use std::{
@@ -676,8 +681,7 @@ mod tests {
             drop(open_usage(dir)?);
             let file = OpenOptions::new().write(true).open(dir.join(USAGE_FILE));
             let file = file.expect("write-only");
-            file.lock().expect("held");
-            Ok(file)
+            Ok(HeldFile::lock(file).expect("held"))
         };
         let left = settle_with(
             dir,
@@ -685,7 +689,7 @@ mod tests {
             |path| fs::remove_file(path),
             |usage| {
                 // Another settler goes ahead here if it can.
-                if File::open(usage)?.try_lock().is_ok() {
+                if HeldFile::try_lock(File::open(usage)?).is_ok() {
                     assert_eq!(settle(dir).usage?, whole);
                 }
                 fs::read_to_string(usage)

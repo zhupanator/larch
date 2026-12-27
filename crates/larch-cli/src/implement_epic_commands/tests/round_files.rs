@@ -32,7 +32,7 @@ mod round_files_tests {
         rounds::{compose_comment, compose_protocol_two_comment, parse_comment},
         table::{StateTable, Step, StepKind, StepState},
     };
-    use larch_core::{hex_lower, redact_issue_text_outbound};
+    use larch_core::{HeldFile, hex_lower, redact_issue_text_outbound};
     use larch_test_support::CallHook;
     use sha2::{Digest as _, Sha256};
     use std::{
@@ -1950,7 +1950,7 @@ mod round_files_tests {
         let dead = format!("{} round of s1 gone\n", i32::MAX);
         fs::write(&lock, &dead).expect("dead lock");
         let marker = fs::File::create(dir.path().join(".round.lock.takeover")).expect("marker");
-        marker.lock().expect("hold the marker");
+        let marker = HeldFile::lock(marker).expect("hold the marker");
         for seconds in [0.0, 0.2] {
             let started = std::time::Instant::now();
             let refused = RoundLock::take(dir.path(), "round of s1", seconds).err();

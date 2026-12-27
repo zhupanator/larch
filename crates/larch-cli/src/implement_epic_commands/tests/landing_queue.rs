@@ -14,6 +14,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
         },
         locks::{TAKEOVER_WAIT, Taken, held, lock_dir, set_test_locks, started, take, take_over},
     };
+    use larch_core::HeldFile;
     use larch_core::implement_epic::{
         ci::{CheckState, Conclusion},
         forge::ForgeKind,
@@ -605,7 +606,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             .truncate(false)
             .open(dir.path().join("forge.test_lib.lock.takeover"))
             .expect("marker");
-        marker.lock().expect("hold the marker");
+        let marker = HeldFile::lock(marker).expect("hold the marker");
         assert_eq!(
             take_over(&path, &dead, "1 s3 of e\n", TAKEOVER_WAIT),
             Ok(Taken::No)
@@ -828,7 +829,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             let mut name = path.clone().into_os_string();
             name.push(".takeover");
             let marker = fs::File::create(PathBuf::from(name)).expect("marker");
-            marker.lock().expect("hold the marker");
+            let marker = HeldFile::lock(marker).expect("hold the marker");
             drop(paused);
             // The limit runs out while the landing waits for the marker. One
             // slower than this sleep meets the limit earlier, and ends alike.

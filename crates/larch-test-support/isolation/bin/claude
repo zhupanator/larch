@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "A test tried to start the vendor CLI ${0##*/}, which it did not make." >&2
+exit 97

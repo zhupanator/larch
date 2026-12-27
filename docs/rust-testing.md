@@ -293,6 +293,27 @@ Tests that need vendor process timing use `VendorProcessHarness` with
 `TokioProcessRunner`. Never append the ambient `PATH`; a missing fake must fail
 with `ProcessErrorKind::Spawn` even when a real vendor executable is installed.
 
+### The environment of a test
+
+Cargo starts every test through the runner that `.cargo/config.toml` names,
+`crates/larch-test-support/isolation/run-test.sh`. The test, and every program
+it starts, gets:
+
+- a new, empty `HOME` below `target/test-home`. The tests of one process share
+  it, so a test that reads its home makes one and passes it to what it tests;
+- only the variables the runner lists. Your accounts, keys, tokens and `LARCH_*`
+  settings aren't among them. A new switch for tests must be added there;
+- a `PATH` on which refusing stand-ins for `claude`, `codex` and Cursor's
+  executables come first. They exit with 97.
+
+Cargo reads that configuration only in the checkout, so start Cargo there, not
+with `--manifest-path` from elsewhere, and don't start a test binary yourself.
+`test_isolation::this_test_process_has_a_home_of_its_own_and_no_account` fails in a
+run that went around the runner. `cargo run` isn't changed.
+
+A live-smoke test keeps your own environment when it runs with `--ignored` and
+its `LARCH_LIVE_…=1` switch.
+
 ## Coverage and CI
 
 Coverage is CI-only. The required Rust jobs currently divide ownership as

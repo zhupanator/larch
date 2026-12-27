@@ -7,3 +7,8 @@
 # not deny warnings, so it can pass when CI fails. Run `cargo clippy-ci` (or
 # `make rust-clippy`) before pushing.
 clippy-ci = "clippy --workspace --all-targets --all-features --locked -- -D warnings"
+
+# Every test starts without the developer's home, settings, logins and vendor
+# CLIs, and so does every program it starts. See docs/rust-testing.md.
+[target.'cfg(unix)']
+runner = "crates/larch-test-support/isolation/run-test.sh"

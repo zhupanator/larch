@@ -394,6 +394,8 @@ fn a_patched_copy_is_refused_for_a_pinned_run() {
         sha(&patched.join("bin/larch")),
     );
     put(&copy.join("receipt"), receipt.as_bytes());
+    let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    fs::set_permissions(copy.join("receipt"), private).expect("private receipt");
     let own = patched.join("scripts/larch.sh");
     let version = Command::new(&own)
         .env_clear()

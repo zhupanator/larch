@@ -486,7 +486,7 @@ When a larch bug blocks your work, its fix is merged and no release has it yet, 
 
 You need an Apple Silicon Mac, Rust, the Xcode command line tools and 4 GiB of free disk for the build. A copy takes about 130 MB, and each larch command run from it starts about 0.15 seconds later, because its executable is checked first.
 
-**Build.** In a separate clone of larch, check out the installed release's tag and adapt each merged fix to it. Every commit needs both lines below in its message. `-x` writes the second. For a later fix, start from the source of the earlier copy, and name every fix the new copy holds.
+**Build.** In a separate clone of `zhupanov/larch`, not of a fork, check out the installed release's tag and adapt each merged fix to it. Every commit needs both lines below in its message. `-x` writes the second. Leave `plugin/` unchanged, because the build generates it. For a later fix, start from the source of the earlier copy, and name every fix the new copy holds.
 
 ```text
 Regression-test: <what to run>
@@ -501,11 +501,11 @@ git commit --amend
 "$CLAUDE_PLUGIN_ROOT/scripts/larch.sh" patch build --source "$PWD" --fix <merged commit>
 ```
 
-`CLAUDE_PLUGIN_ROOT` is the installed release's directory. The build compiles larch from scratch, which takes several minutes. It refuses a source with uncommitted files, another base, or a commit that no `--fix` explains, and a refused or failed build leaves no copy. It ends by printing the copy's `folder`, below `patches/` in larch's state directory: `$XDG_STATE_HOME/larch`, or `~/.local/state/larch`.
+`CLAUDE_PLUGIN_ROOT` is the installed release's directory. The build compiles larch from scratch, which takes several minutes. It asks GitHub whether each fix is on larch's default branch. It refuses a source with uncommitted files, another base, or a commit that no `--fix` explains. While an earlier copy is damaged, it names that copy for you to remove first. A refused or failed build leaves no copy. It ends by printing the copy's `folder`, below `patches/` in larch's state directory: `$XDG_STATE_HOME/larch`, or `~/.local/state/larch`.
 
-**Use.** `patch use <folder>` checks every file of the copy. It then prints the exact start of each larch command (`run`) and the changed files to read (`read`).
+**Use.** `patch use <folder>` checks every file of the copy. It then prints the exact start of each larch command (`run`) and the changed files to read (`read`), what a session loads only at its start (`loaded-at-start`), and the command that starts a session on the copy (`restart`).
 
-**Restart.** Claude Code loads hooks, agents and the skill list only at its start. When a fix changes one of those, `patch use` prints a `restart` line. End the session and start the new one with that command:
+**Restart.** Claude Code loads hooks, agents and the skill list only at its start. Restart when `patch use` prints a `loaded-at-start` line, and also when a fix repairs what a hook does. That code is in larch's executable, so no such line shows it. End the session and start the new one with the `restart` command:
 
 ```bash
 claude --plugin-dir <folder>

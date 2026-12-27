@@ -238,21 +238,16 @@ pub fn missing_tool() -> Option<String> {
         .map(|name| format!("`{name}` is not on PATH; run `xcode-select --install`"))
 }
 
-/// What `executable --version` prints, without its line end.
-pub fn reported_version(executable: &Path) -> Result<String, String> {
+/// What `executable` prints when called with `arguments`, without its line end.
+pub fn reported(executable: &Path, arguments: &[&str]) -> Result<String, String> {
     let program = executable
         .to_str()
         .ok_or_else(|| "the built executable's path is not UTF-8".to_owned())?;
     let ambient = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
     let directory = executable.parent().unwrap_or_else(|| Path::new("/"));
-    capture(
-        directory,
-        program,
-        &["--version"],
-        &base_environment(ambient),
-    )
-    .map(|text| text.trim_end().to_owned())
-    .map_err(|failure| failure.message)
+    capture(directory, program, arguments, &base_environment(ambient))
+        .map(|text| text.trim_end().to_owned())
+        .map_err(|failure| failure.message)
 }
 
 /// Check the compiled release executable, sign it for this Mac, and package it.

@@ -10,13 +10,14 @@ mod copy;
 mod tests;
 
 use crate::{
+    github_repository_resolution::parse_github_remote_url,
     implement_epic_commands::{
         Outcome, Verb, binding::with_github_forge, bindings, emit, version::Release,
     },
     release_assets::{is_semver, sha256_bytes},
     release_build, release_plugin_runtime,
     release_stage::stop_on_signal,
-    release_worktree::{Worktrees, lock, require_private},
+    release_worktree::{Worktrees, has_unchecked, lock, require_private, require_unchanged},
 };
 use clap::{Args, Subcommand};
 use copy::{Base, Change, Copy, EXECUTABLE, Fix, MANIFEST, Manifest, RECEIPT, RUNTIME};
@@ -24,7 +25,7 @@ use larch_adapters::{
     GixRepository, RepositoryRoot, TokioProcessRunner,
     runtime::{Cancellation, LarchRuntime},
 };
-use larch_core::{ObjectId, RepositoryRead as _, Revision, StatusOptions};
+use larch_core::{GitPath, ObjectId, RepositoryRead as _, Revision, StatusOptions};
 use std::{
     collections::BTreeMap,
     env,
@@ -99,8 +100,11 @@ trait Host {
     fn free(&self, directory: &Path) -> Result<u64, String>;
     /// Compile larch in `worktree` and return its executable.
     fn compile(&self, worktree: &Path) -> Result<PathBuf, String>;
-    /// What `executable --version` prints.
-    fn version(&self, executable: &Path) -> Result<String, String>;
+    /// What `executable` prints when called with `arguments`.
+    fn reported(&self, executable: &Path, arguments: &[&str]) -> Result<String, String>;
+    /// Whether larch's own default branch has `commit`, by larch's repository
+    /// and not by a clone, whose refs anyone can set.
+    fn merged(&self, commit: &str) -> Result<bool, String>;
 }
 
 struct Machine<'a> {
@@ -124,8 +128,13 @@ impl Host for Machine<'_> {
         release_build::patched(worktree, self.cancellation)
     }
 
-    fn version(&self, executable: &Path) -> Result<String, String> {
-        release_build::reported_version(executable)
+    fn reported(&self, executable: &Path, arguments: &[&str]) -> Result<String, String> {
+        release_build::reported(executable, arguments)
+    }
+
+    fn merged(&self, commit: &str) -> Result<bool, String> {
+        // GitHub's `HEAD` is the default branch.
+        larch_has(commit, "HEAD").map(|found| found == Some(true))
     }
 }
 
@@ -190,22 +199,31 @@ fn commit_id(repository: &GixRepository, name: &str) -> Result<ObjectId, String>
         .map_err(|_| format!("the source has no commit {name}"))
 }
 
+/// Refuse a clone whose `origin` is not larch's own repository.
+fn require_larch_origin(repository: &GixRepository) -> Result<(), String> {
+    let origin = repository
+        .remotes()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|remote| remote.name == b"origin")
+        .and_then(|remote| remote.fetch_url)
+        .and_then(|url| parse_github_remote_url(&String::from_utf8_lossy(&url)));
+    if origin.is_some_and(|project| project.eq_ignore_ascii_case(LARCH)) {
+        Ok(())
+    } else {
+        Err(format!("the source's `origin` is not {LARCH} on GitHub"))
+    }
+}
+
 /// The merged `fixes`, each on larch's default branch and not in the base.
 fn named_fixes(
     repository: &GixRepository,
     base: &Base,
     fixes: &[String],
+    host: &dyn Host,
 ) -> Result<Vec<Fix>, String> {
+    require_larch_origin(repository)?;
     let released = commit_id(repository, &base.source)?;
-    let merged_tip = ["refs/remotes/origin/HEAD", "refs/remotes/origin/main"]
-        .iter()
-        .find_map(|name| commit_id(repository, name).ok())
-        .ok_or("the source has no default branch of `origin`")?;
-    let reaches = |old: &ObjectId, new: &ObjectId| {
-        repository
-            .is_ancestor(old, new)
-            .map_err(|error| error.to_string())
-    };
     let mut mapping = Vec::new();
     for merged in fixes {
         if merged.len() != 40
@@ -219,13 +237,16 @@ fn named_fixes(
             return Err(format!("--fix {merged} is given twice"));
         }
         let id = commit_id(repository, merged)?;
-        if !reaches(&id, &merged_tip)? {
-            return Err(format!(
-                "{merged} is not merged into larch's default branch"
-            ));
-        }
-        if reaches(&id, &released)? {
+        if repository
+            .is_ancestor(&id, &released)
+            .map_err(|error| error.to_string())?
+        {
             return Err(format!("{} has {merged} already", base.version));
+        }
+        if !host.merged(merged)? {
+            return Err(format!(
+                "{merged} is not merged into the default branch of {LARCH}"
+            ));
         }
         mapping.push(Fix {
             merged: merged.clone(),
@@ -275,6 +296,7 @@ fn mapped(
     repository: &GixRepository,
     base: &Base,
     fixes: &[String],
+    host: &dyn Host,
 ) -> Result<(String, Vec<Fix>), String> {
     let status = repository
         .local_status(&StatusOptions {
@@ -286,11 +308,37 @@ fn mapped(
     if status.is_dirty() {
         return Err("the source has uncommitted or untracked files".to_owned());
     }
-    let mut mapping = named_fixes(repository, base, fixes)?;
+    if has_unchecked(&status) {
+        return Err(
+            "the source has files that Git does not check for changes (`git ls-files -v`)"
+                .to_owned(),
+        );
+    }
+    let mut mapping = named_fixes(repository, base, fixes, host)?;
     let head = commit_id(repository, "HEAD")?;
     let local = local_commits(repository, base, &head)?;
+    let tree = |commit: &str| {
+        repository
+            .resolve_revision(&Revision::new(format!("{commit}^{{tree}}").into_bytes()))
+            .map_err(|error| error.to_string())
+    };
+    let released = tree(&base.projection)?;
     for id in local.iter().rev() {
         let hex = id.to_hex();
+        // `changed` compares the new projection with the release's own there.
+        let projected = |path: &GitPath| {
+            path.as_bytes() == b"plugin" || path.as_bytes().starts_with(b"plugin/")
+        };
+        if repository
+            .tree_changed_names(&released, &tree(&hex)?)
+            .map_err(|error| error.to_string())?
+            .iter()
+            .any(projected)
+        {
+            return Err(format!(
+                "local commit {hex} changes `plugin/`, which the build generates itself: leave it as the release has it"
+            ));
+        }
         let object = repository
             .object(id)
             .map_err(|error| error.to_string())?
@@ -353,16 +401,25 @@ fn build(
     host: &dyn Host,
 ) -> Result<Copy, String> {
     let repository = GixRepository::open(worktrees.repo_root).map_err(|error| error.to_string())?;
-    let (source, fixes) = mapped(&repository, &base, fixes)?;
+    let (source, fixes) = mapped(&repository, &base, fixes, host)?;
     require_private(patches)?;
     let patches = fs::canonicalize(patches).map_err(|error| error.to_string())?;
-    for copy in kept(&patches)?
-        .into_iter()
-        .filter_map(|(_, copy)| copy.ok())
-    {
-        if copy.manifest.base == base && copy.manifest.source == source {
-            return Ok(copy);
+    let mut unusable = Vec::new();
+    for (name, copy) in kept(&patches)? {
+        match copy {
+            Ok(copy) if copy.manifest.base == base && copy.manifest.source == source => {
+                return Ok(copy);
+            }
+            Ok(_) => {}
+            Err(error) => unusable.push(format!("{} ({error})", patches.join(name).display())),
         }
+    }
+    // The new copy may get the identifier of one of these, and never replaces it.
+    if !unusable.is_empty() {
+        return Err(format!(
+            "the operator must first remove each unusable copy: {}",
+            unusable.join(", ")
+        ));
     }
     if let Some(missing) = host.missing() {
         return Err(missing);
@@ -382,14 +439,30 @@ fn build(
         }
     }
     worktrees.with_temporary(&source, "larch-patch-build-", |worktree| {
+        let unchanged = |when: &str| {
+            require_unchanged(worktree, &source)
+                .map_err(|error| format!("the build's worktree changed {when}: {error}"))
+        };
+        unchanged("at its checkout")?;
         let executable = host.compile(worktree)?;
-        let reported = host.version(&executable)?;
-        if reported != format!("larch {}", base.version) {
-            return Err(format!(
-                "the built executable calls itself `{reported}`, not `larch {}`",
-                base.version
-            ));
+        // What the copy's launcher asks of it before each call.
+        let target = larch_adapters::build_metadata().target();
+        for (arguments, wanted) in [
+            (&["--version"][..], format!("larch {}", base.version)),
+            (
+                &["bootstrap", "self-check"][..],
+                larch_core::bootstrap_self_check_of(&base.version, target),
+            ),
+        ] {
+            let reported = host.reported(&executable, arguments)?;
+            if reported != wanted {
+                return Err(format!(
+                    "the built executable answers `{}` with `{reported}`, not `{wanted}`",
+                    arguments.join(" ")
+                ));
+            }
         }
+        unchanged("during the build")?;
         publish(worktree, &executable, base, source.clone(), fixes, &patches)
     })
 }
@@ -480,10 +553,16 @@ fn manifest_version(root: &Path) -> Result<String, String> {
         .ok_or_else(|| "the plugin manifest names no version".to_owned())
 }
 
+/// Where the plugin names the scripts that Claude Code runs as hooks.
+const HOOKS: &str = "hooks/hooks.json";
+
 /// What differs between the release's own projection and the new one.
 fn changed(released: &Path, new: &Path) -> Result<BTreeMap<String, Change>, String> {
     let (old, _) = copy::inventory(released)?;
     let (new_files, _) = copy::inventory(new)?;
+    // The text is enough: a script that is only mentioned there does no harm.
+    let hooks =
+        [released, new].map(|root| fs::read_to_string(root.join(HOOKS)).unwrap_or_default());
     let mut changed = BTreeMap::new();
     for name in old.keys().chain(new_files.keys()) {
         let (before, after) = (old.get(name), new_files.get(name));
@@ -495,6 +574,9 @@ fn changed(released: &Path, new: &Path) -> Result<BTreeMap<String, Change>, Stri
             .any(|prefix| name.starts_with(prefix))
             // Hooks run these from the plugin root they were loaded with.
             || name.starts_with("scripts/")
+            || hooks
+                .iter()
+                .any(|text| text.contains(&format!("${{CLAUDE_PLUGIN_ROOT}}/{name}")))
             || (name.ends_with("/SKILL.md")
                 && frontmatter(&released.join(name)) != frontmatter(&new.join(name)));
         let change = if loaded_at_start {
@@ -520,13 +602,16 @@ fn frontmatter(path: &Path) -> Option<String> {
 /// A copy's directory name, and the copy or why it is unusable.
 type Kept = (String, Result<Copy, String>);
 
-/// Every entry of `patches` that is meant to be a copy, verified.
+/// Every entry of `patches` that is meant to be a copy, verified by its real
+/// path, which its receipt names.
 fn kept(patches: &Path) -> Result<Vec<Kept>, String> {
-    let entries = match fs::read_dir(patches) {
-        Ok(entries) => entries,
+    let failed = |error: std::io::Error| format!("{}: {error}", patches.display());
+    let patches = match fs::canonicalize(patches) {
+        Ok(patches) => patches,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("{}: {error}", patches.display())),
+        Err(error) => return Err(failed(error)),
     };
+    let entries = fs::read_dir(&patches).map_err(failed)?;
     let mut found = Vec::new();
     for entry in entries {
         let name = entry
@@ -595,15 +680,11 @@ fn use_lines(copy: &Copy) -> Vec<String> {
     lines.push(format!(
         "run\tenv -u LARCH_BINARY CLAUDE_PLUGIN_ROOT={folder} {folder}/scripts/larch.sh"
     ));
-    let mut restart = false;
     for (name, change) in &copy.manifest.changed {
         let path = copy.folder.join(name);
         let mut line = match change {
             Change::Read => "read".to_owned(),
-            Change::Restart => {
-                restart = true;
-                "loaded-at-start".to_owned()
-            }
+            Change::Restart => "loaded-at-start".to_owned(),
         };
         let _ = write!(line, "\t{}", path.display());
         if !copy.manifest.files.contains_key(name) {
@@ -611,24 +692,27 @@ fn use_lines(copy: &Copy) -> Vec<String> {
         }
         lines.push(line);
     }
-    if restart {
-        lines.push(format!("restart\tclaude --plugin-dir {folder}"));
-    }
+    // Always: no file shows that a fix in the executable changes what a hook does.
+    lines.push(format!("restart\tclaude --plugin-dir {folder}"));
     lines
+}
+
+/// Whether the history of `reference` in larch's own repository has `commit`.
+/// `None`: the two have no known common commit.
+fn larch_has(commit: &str, reference: &str) -> Result<Option<bool>, String> {
+    with_github_forge(async |forge, _| {
+        forge
+            .merge_base(LARCH, commit, reference)
+            .await
+            .map_err(|error| error.to_string())
+    })
+    .map(|base| base.map(|found| found == commit))
+    .map_err(|error| format!("{LARCH} could not be asked for {commit}: {error}"))
 }
 
 /// Whether `release`'s own history has the merged commit. `None`: not known.
 fn included(release: &str, merged: &str) -> Option<bool> {
-    let tag = format!("v{release}");
-    with_github_forge(async |forge, _| {
-        forge
-            .merge_base(LARCH, merged, &tag)
-            .await
-            .map_err(|error| error.to_string())
-    })
-    .ok()
-    .flatten()
-    .map(|found| found == merged)
+    larch_has(merged, &format!("v{release}")).ok().flatten()
 }
 
 fn listed(release: Option<&str>) -> Verb {

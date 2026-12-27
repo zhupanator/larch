@@ -1126,13 +1126,20 @@ refuse_patch() {
 # `receipt` in crates/larch-cli/src/patch_commands/copy.rs. `larch patch use`
 # checks every other file.
 check_patch() {
-    local script_dir="${BASH_SOURCE[0]:-$0}"
-    local script_root="" state="${XDG_STATE_HOME:-}" copy="" receipt="" part="" digests=""
-    case "$script_dir" in */*) script_dir="${script_dir%/*}" ;; *) script_dir=. ;; esac
-    is_patch_root "$plugin_root" || is_patch_root "${script_dir%/scripts}" || return 0
+    local script_root="${BASH_SOURCE[0]:-$0}" override="${LARCH_BINARY:-}"
+    local state="${XDG_STATE_HOME:-}" copy="" receipt="" part="" digests=""
+    case "$script_root" in
+        /*) script_root="${script_root%/*}"; script_root="${script_root%/scripts}" ;;
+        *) script_root="$(resolve_plugin_root_from_script)" ;;
+    esac
+    # An installed release's script may get an override that lies in a copy.
+    if [ -n "$override" ] && is_patch_root "${override%/*/*}"; then
+        refuse_patch "LARCH_BINARY must be unset"
+    fi
+    is_patch_root "$plugin_root" || is_patch_root "$script_root" || return 0
     script_root="$(resolve_plugin_root_from_script)"
     [ "$script_root" = "$plugin_root" ] || refuse_patch "its scripts/larch.sh and CLAUDE_PLUGIN_ROOT must be of the same copy"
-    [ -z "${LARCH_BINARY:-}" ] || refuse_patch "LARCH_BINARY must be unset"
+    [ -z "$override" ] || refuse_patch "LARCH_BINARY must be unset"
     case "$state" in /*) ;; *) state="${HOME:-}/.local/state" ;; esac
     state="$(real_directory "$state/larch/patches")"
     copy="${plugin_root%/runtime}"
@@ -1149,8 +1156,10 @@ check_patch() {
     else
         digests="$(cd -- "$plugin_root" && shasum -a 256 patch.json bin/larch)" || refuse_patch "its files cannot be read"
     fi
-    [ "$(cat -- "$receipt")" = "$(printf 'larch-patch-receipt 1\nroot %s\n%s' "$plugin_root" "$digests")" ] \
+    # Byte for byte: a command substitution would drop line ends.
+    printf 'larch-patch-receipt 1\nroot %s\n%s\n' "$plugin_root" "$digests" | cmp -s - "$receipt" \
         || refuse_patch "its receipt, manifest or executable has changed"
+    [ -n "$(find "$receipt" -prune -perm 600)" ] || refuse_patch "its receipt is not private (mode 600)"
     patched=true
 }
 

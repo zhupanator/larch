@@ -5,13 +5,14 @@ mod patch_commands_tests {
     use super::super::*;
     use crate::release_plugin_runtime::write_runtime_inputs;
     use std::{
-        cell::Cell,
+        cell::{Cell, RefCell},
         os::unix::fs::symlink,
         process::{Command, Output},
     };
 
     const LAUNCHER: &str = include_str!("../../../../scripts/larch.sh");
     const VERSION: &str = "61.2.0";
+    const LARCH_URL: &str = "https://github.com/zhupanov/larch.git";
     /// A file of the fixture whose text the scripted executable prints.
     const BUG: &str = "answer.txt";
 
@@ -19,6 +20,12 @@ mod patch_commands_tests {
         missing: Option<String>,
         free: u64,
         fails: bool,
+        /// What the executable's self-check gives, if not the right answer.
+        self_check: Option<Result<String, String>>,
+        /// A tracked file that the compile changes.
+        changes: Option<&'static str>,
+        /// What larch's own default branch has. The fixture fills it in.
+        merged: RefCell<Vec<String>>,
         compiled: Cell<usize>,
     }
 
@@ -28,16 +35,24 @@ mod patch_commands_tests {
                 missing: None,
                 free: u64::MAX,
                 fails: false,
+                self_check: None,
+                changes: None,
+                merged: RefCell::default(),
                 compiled: Cell::new(0),
             }
         }
     }
 
-    /// An executable that answers what the launcher asks, and else prints `answer`.
+    fn self_check(target: &str) -> String {
+        larch_core::bootstrap_self_check_of(VERSION, target)
+    }
+
+    /// An executable that records each call in `$HOME/calls`, answers what the
+    /// launcher asks, and else prints `answer`.
     fn executable(answer: &str) -> String {
-        let target = larch_adapters::build_metadata().target();
+        let answers = self_check(larch_adapters::build_metadata().target());
         format!(
-            "#!/bin/sh\ncase \"$*\" in\n--version) echo 'larch {VERSION}' ;;\n'bootstrap self-check') echo '{{\"schema_version\":1,\"version\":\"{VERSION}\",\"target\":\"{target}\"}}' ;;\n*) echo '{answer}' ;;\nesac\n"
+            "#!/bin/sh\necho \"$*\" >>\"$HOME/calls\"\ncase \"$*\" in\n--version) echo 'larch {VERSION}' ;;\n'bootstrap self-check') echo '{answers}' ;;\n*) echo '{answer}' ;;\nesac\n"
         )
     }
 
@@ -64,17 +79,33 @@ mod patch_commands_tests {
             let answer = fs::read_to_string(worktree.join(BUG)).expect("answer");
             let path = worktree.join("target/release/larch");
             write_program(&path, &executable(answer.trim()));
+            if let Some(name) = self.changes {
+                fs::write(worktree.join(name), "changed by the build\n").expect("change");
+            }
             Ok(path)
         }
 
-        fn version(&self, _executable: &Path) -> Result<String, String> {
-            Ok(format!("larch {VERSION}"))
+        fn reported(&self, _executable: &Path, arguments: &[&str]) -> Result<String, String> {
+            match arguments {
+                ["--version"] => Ok(format!("larch {VERSION}")),
+                ["bootstrap", "self-check"] => self
+                    .self_check
+                    .clone()
+                    .unwrap_or_else(|| Ok(self_check(larch_adapters::build_metadata().target()))),
+                _ => Err(format!("unexpected call {arguments:?}")),
+            }
+        }
+
+        fn merged(&self, commit: &str) -> Result<bool, String> {
+            Ok(self.merged.borrow().iter().any(|merged| merged == commit))
         }
     }
 
     /// A clone with a release, two merged fixes and the installed release.
     struct Fixture {
         directory: tempfile::TempDir,
+        /// The patches directory by a path with a link in it.
+        linked: Option<PathBuf>,
         base: Base,
         fixes: Vec<String>,
         runtime: LarchRuntime,
@@ -109,7 +140,7 @@ mod patch_commands_tests {
                 git(&repo, &["commit", "--quiet", "-m", "a merged fix"]);
                 fixes.push(git(&repo, &["rev-parse", "HEAD"]));
             }
-            git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            git(&repo, &["remote", "add", "origin", LARCH_URL]);
             git(&repo, &["checkout", "--quiet", "--detach", &source]);
             let root = RepositoryRoot::resolve(Some(&repo)).expect("root");
             release_plugin_runtime::generate_projection(&root, &root.path().join("plugin"))
@@ -127,6 +158,7 @@ mod patch_commands_tests {
             write_program(&installed.join(EXECUTABLE), &executable("division by zero"));
             Self {
                 directory,
+                linked: None,
                 base,
                 fixes,
                 runtime: LarchRuntime::new().expect("runtime"),
@@ -143,7 +175,9 @@ mod patch_commands_tests {
         }
 
         fn patches(&self) -> PathBuf {
-            self.state().join("larch/patches")
+            self.linked
+                .clone()
+                .unwrap_or_else(|| self.state().join("larch/patches"))
         }
 
         fn repo(&self) -> PathBuf {
@@ -179,6 +213,7 @@ mod patch_commands_tests {
                 cancellation: &self.cancellation,
                 runner: &self.runner,
             };
+            host.merged.replace(self.fixes.clone());
             build(&worktrees, self.base.clone(), fixes, &self.patches(), host)
         }
 
@@ -199,6 +234,29 @@ mod patch_commands_tests {
             assert_eq!(left, Vec::<String>::new());
             let worktrees = git(&self.repo(), &["worktree", "list", "--porcelain"]);
             assert_eq!(worktrees.matches("worktree ").count(), 1, "{worktrees}");
+        }
+
+        /// The calls of any executable since the last time, by a launcher too.
+        fn calls(&self) -> String {
+            let path = self.directory.path().join("calls");
+            let calls = fs::read_to_string(&path).unwrap_or_default();
+            let _ = fs::remove_file(&path);
+            calls
+        }
+
+        /// `command` is refused for `why`, and no executable ran at all.
+        fn refuses(&self, command: &mut Command, why: &str) {
+            self.calls();
+            let Output {
+                status,
+                stdout,
+                stderr,
+            } = command.output().expect("run");
+            let stderr = String::from_utf8_lossy(&stderr);
+            assert_eq!(status.code(), Some(1), "{stderr}");
+            assert!(stderr.contains(why), "{stderr}");
+            assert!(stdout.is_empty(), "the candidate ran");
+            assert_eq!(self.calls(), "", "the candidate ran");
         }
 
         /// Run `root`'s own launcher, with nothing in its environment that could
@@ -236,18 +294,6 @@ mod patch_commands_tests {
         let output = command.output().expect("run");
         assert!(output.status.success(), "{output:?}");
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
-    }
-
-    fn refuses(command: &mut Command, why: &str) {
-        let Output {
-            status,
-            stdout,
-            stderr,
-        } = command.output().expect("run");
-        let stderr = String::from_utf8_lossy(&stderr);
-        assert_eq!(status.code(), Some(1), "{stderr}");
-        assert!(stderr.contains(why), "{stderr}");
-        assert!(stdout.is_empty(), "the candidate ran");
     }
 
     #[test]
@@ -385,6 +431,144 @@ mod patch_commands_tests {
     }
 
     #[test]
+    fn only_larchs_own_repository_says_what_is_merged() {
+        let fixture = Fixture::new();
+        let repo = fixture.repo();
+        let host = Scripted::default();
+        // A fork's default branch holds a commit that larch never merged.
+        fixture.commit("only in a fork");
+        let foreign = git(&repo, &["rev-parse", "HEAD"]);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(
+            &repo,
+            &["checkout", "--quiet", "--detach", &fixture.base.projection],
+        );
+        fixture.adapt(&foreign, "one half\n");
+        fixture.refused(&[foreign], &host, "is not merged into the default branch");
+        let one = &fixture.fixes[..1];
+        git(
+            &repo,
+            &["checkout", "--quiet", "--detach", &fixture.base.projection],
+        );
+        fixture.adapt(&one[0], "one half\n");
+        for url in [
+            "https://github.com/someone/larch.git",
+            "https://example.invalid/zhupanov/larch.git",
+        ] {
+            git(&repo, &["remote", "set-url", "origin", url]);
+            fixture.refused(one, &host, "`origin` is not zhupanov/larch");
+        }
+        git(&repo, &["remote", "remove", "origin"]);
+        fixture.refused(one, &host, "`origin` is not zhupanov/larch");
+        assert_eq!(host.compiled.get(), 0);
+    }
+
+    #[test]
+    fn files_that_are_not_in_the_source_commit_never_reach_a_copy() {
+        let fixture = Fixture::new();
+        let repo = fixture.repo();
+        fixture.adapt(&fixture.fixes[0], "one half\n");
+        let one = &fixture.fixes[..1];
+        let changing = Scripted {
+            changes: Some("LICENSE"),
+            ..Scripted::default()
+        };
+        fixture.refused(one, &changing, "changed during the build");
+        assert_eq!(changing.compiled.get(), 1);
+
+        let host = Scripted::default();
+        let hook = repo.join(".git/hooks/post-checkout");
+        write_program(&hook, "#!/bin/sh\necho changed >LICENSE\n");
+        fixture.refused(one, &host, "changed at its checkout");
+        fs::remove_file(&hook).expect("remove");
+        for (set, unset) in [
+            ("--assume-unchanged", "--no-assume-unchanged"),
+            ("--skip-worktree", "--no-skip-worktree"),
+        ] {
+            git(&repo, &["update-index", set, "LICENSE"]);
+            fixture.refused(one, &host, "Git does not check");
+            git(&repo, &["update-index", unset, "LICENSE"]);
+        }
+        assert_eq!(host.compiled.get(), 0);
+    }
+
+    #[test]
+    fn a_local_commit_that_changes_the_projection_is_refused() {
+        let fixture = Fixture::new();
+        let repo = fixture.repo();
+        fs::write(repo.join("LICENSE"), "another license\n").expect("changed text");
+        fixture.adapt(&fixture.fixes[0], "one half\n");
+        let root = RepositoryRoot::resolve(Some(&repo)).expect("root");
+        fs::remove_dir_all(repo.join("plugin")).expect("old projection");
+        release_plugin_runtime::generate_projection(&root, &root.path().join("plugin"))
+            .expect("projection");
+        git(&repo, &["add", "--force", "plugin"]);
+        fixture.commit(&format!(
+            "Regenerate\n\n(cherry picked from commit {})",
+            fixture.fixes[0]
+        ));
+        let host = Scripted::default();
+        fixture.refused(&fixture.fixes[..1], &host, "changes `plugin/`");
+        assert_eq!(host.compiled.get(), 0);
+    }
+
+    #[test]
+    fn an_executable_that_fails_its_self_check_is_not_published() {
+        let fixture = Fixture::new();
+        fixture.adapt(&fixture.fixes[0], "one half\n");
+        for (answer, why) in [
+            (Ok(self_check("another-target")), "another-target"),
+            (Err("self-check failed: 1".to_owned()), "self-check failed"),
+        ] {
+            let host = Scripted {
+                self_check: Some(answer),
+                ..Scripted::default()
+            };
+            fixture.refused(&fixture.fixes[..1], &host, why);
+            assert_eq!(host.compiled.get(), 1);
+        }
+    }
+
+    #[test]
+    fn an_unusable_copy_is_named_before_a_new_one_is_compiled() {
+        let fixture = Fixture::new();
+        let copy = fixture.one_fix();
+        fs::remove_file(copy.folder.join("LICENSE")).expect("damage");
+        let host = Scripted::default();
+        let error = fixture
+            .build(&fixture.fixes[..1], &host)
+            .expect_err("refused");
+        let folder = copy.folder.parent().expect("folder").display();
+        assert!(
+            error.contains(&format!("{folder} (LICENSE is missing)")),
+            "{error}"
+        );
+        assert_eq!(host.compiled.get(), 0);
+        fs::remove_dir_all(copy.folder.parent().expect("folder")).expect("remove");
+        fixture.build(&fixture.fixes[..1], &host).expect("a copy");
+    }
+
+    #[test]
+    fn a_copy_below_a_linked_state_directory_is_built_used_and_listed() {
+        let mut fixture = Fixture::new();
+        let linked = fixture.directory.path().join("linked");
+        symlink(fixture.state(), &linked).expect("link");
+        fixture.linked = Some(linked.join("larch/patches"));
+        let copy = fixture.one_fix();
+        let found = in_place(&copy.folder, &fixture.patches()).expect("in its place");
+        assert_eq!(found.manifest, copy.manifest);
+        let lines = list_lines(&fixture.patches(), &|_| None).expect("list");
+        assert!(lines[0].starts_with("patch\t"), "{lines:?}");
+        assert_eq!(
+            stdout(fixture.launch(&copy.folder).env("XDG_STATE_HOME", &linked)),
+            "one half"
+        );
+        fixture.linked = Some(linked.join("none"));
+        let none = list_lines(&fixture.patches(), &|_| None).expect("list");
+        assert_eq!(none, Vec::<String>::new());
+    }
+
+    #[test]
     fn a_fix_without_its_regression_test_is_refused() {
         let fixture = Fixture::new();
         fixture.commit(&format!(
@@ -472,16 +656,37 @@ mod patch_commands_tests {
             let kept = file.with_extension("kept");
             fs::copy(&file, &kept).expect("keep");
             fs::remove_file(&file).expect("remove");
-            refuses(&mut fixture.launch(folder), "is missing");
+            fixture.refuses(&mut fixture.launch(folder), "is missing");
             let mut text = fs::read(&kept).expect("text");
             text.extend(b"# altered\n");
             fs::write(&file, text).expect("alter");
             fs::set_permissions(&file, fs::metadata(&kept).expect("mode").permissions())
                 .expect("mode");
-            refuses(&mut fixture.launch(folder), "has changed");
+            fixture.refuses(&mut fixture.launch(folder), "has changed");
             fs::rename(&kept, &file).expect("restore");
         }
+        let receipt = folder.with_file_name(RECEIPT);
+        let text = fs::read_to_string(&receipt).expect("receipt");
+        for altered in [
+            text.trim_end().to_owned(),
+            format!("{text}\n"),
+            format!("{text}\n\n"),
+        ] {
+            fs::write(&receipt, altered).expect("alter");
+            fixture.refuses(&mut fixture.launch(folder), "has changed");
+        }
+        fs::write(&receipt, &text).expect("restore");
+        for mode in [0o644, 0o400, 0o700] {
+            fs::set_permissions(&receipt, fs::Permissions::from_mode(mode)).expect("mode");
+            fixture.refuses(&mut fixture.launch(folder), "is not private");
+        }
+        fs::set_permissions(&receipt, fs::Permissions::from_mode(0o600)).expect("mode");
+        assert_eq!(fixture.calls(), "");
         assert_eq!(stdout(&mut fixture.launch(folder)), "one half");
+        assert_eq!(
+            fixture.calls(),
+            "--version\nbootstrap self-check\nanything\n"
+        );
     }
 
     #[test]
@@ -490,30 +695,58 @@ mod patch_commands_tests {
         let copy = fixture.one_fix();
         let folder = &copy.folder;
         let release = fixture.installed();
-        refuses(
+        fixture.refuses(
             fixture
                 .launch(folder)
                 .env("LARCH_BINARY", release.join(EXECUTABLE)),
             "LARCH_BINARY must be unset",
         );
-        refuses(
+        fixture.refuses(
             fixture.launch(folder).env("CLAUDE_PLUGIN_ROOT", &release),
             "must be of the same copy",
         );
-        refuses(
+        fixture.refuses(
             fixture.launch(&release).env("CLAUDE_PLUGIN_ROOT", folder),
             "must be of the same copy",
         );
-        refuses(
+        fixture.refuses(
             fixture.launch(folder).env("XDG_STATE_HOME", &release),
             "not in this machine's own patches directory",
         );
+        // From a release, also when the copy has lost its evidence.
+        let mut from_release = fixture.launch(&release);
+        from_release.env("LARCH_BINARY", folder.join(EXECUTABLE));
+        fixture.refuses(&mut from_release, "LARCH_BINARY must be unset");
+        for file in [folder.with_file_name(RECEIPT), folder.join(MANIFEST)] {
+            let kept = file.with_extension("kept");
+            fs::rename(&file, &kept).expect("lose");
+            fixture.refuses(&mut from_release, "LARCH_BINARY must be unset");
+            fs::rename(&kept, &file).expect("restore");
+        }
+        for (directory, script) in [
+            (folder.clone(), "scripts/larch.sh"),
+            (folder.join("scripts"), "./larch.sh"),
+            (folder.join("scripts"), "larch.sh"),
+        ] {
+            let launch = |root: &Path| {
+                let mut command = Command::new("/bin/bash"); // lint-subprocess-via-runner: ok test runs the copy's launcher by a relative path
+                command.args([script, "anything"]).current_dir(&directory);
+                for (name, value) in fixture.launch(root).get_envs() {
+                    command.env(name, value.expect("value"));
+                }
+                command.env_remove("LARCH_BINARY");
+                command
+            };
+            fixture.refuses(&mut launch(&release), "must be of the same copy");
+            assert_eq!(stdout(&mut launch(folder)), "one half");
+        }
         let foreign = fixture.state().join("foreign");
         fs::rename(folder, &foreign).expect("move the copy");
-        refuses(
+        fixture.refuses(
             &mut fixture.launch(&foreign),
             "not in this machine's own patches directory",
         );
+        fixture.calls();
         let hook = fixture
             .launch(&foreign)
             .env("LARCH_BOOTSTRAP_NO_INSTALL", "1")
@@ -521,6 +754,7 @@ mod patch_commands_tests {
             .expect("run");
         assert_eq!(hook.status.code(), Some(97));
         assert!(hook.stdout.is_empty() && hook.stderr.is_empty());
+        assert_eq!(fixture.calls(), "");
     }
 
     #[test]
@@ -542,7 +776,13 @@ mod patch_commands_tests {
                 "---\nname: b\n---\n",
                 "---\nname: c\n---\n",
             ),
-            ("hooks/hooks.json", "{}", "{ }"),
+            (
+                "hooks/hooks.json",
+                r#"{"command": "\"${CLAUDE_PLUGIN_ROOT}/skills/a/scripts/stop.sh\""}"#,
+                "{ }",
+            ),
+            ("skills/a/scripts/stop.sh", "old", "new"),
+            ("skills/a/scripts/other.sh", "old", "new"),
             ("docs/same.md", "same", "same"),
         ] {
             write("old", name, old);
@@ -554,6 +794,8 @@ mod patch_commands_tests {
             ("agents/gone.md", Change::Restart),
             ("hooks/hooks.json", Change::Restart),
             ("skills/a/SKILL.md", Change::Read),
+            ("skills/a/scripts/other.sh", Change::Read),
+            ("skills/a/scripts/stop.sh", Change::Restart),
             ("skills/b/SKILL.md", Change::Restart),
         ];
         let wanted = wanted.map(|(name, change)| (name.to_owned(), change));

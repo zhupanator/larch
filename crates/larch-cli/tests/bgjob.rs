@@ -328,13 +328,15 @@ fn group_is_live(pgid: i32) -> bool {
 
 fn assert_group_gone(pgid: i32, context: &str) {
     let deadline = Instant::now() + DEADLINE;
-    while group_is_live(pgid) && Instant::now() < deadline {
+    // One look that finds it gone is proof. A later one may be unavailable,
+    // which counts as live while a zombie is left.
+    while group_is_live(pgid) {
+        assert!(
+            Instant::now() < deadline,
+            "{context} left process group {pgid} alive"
+        );
         sleep(POLL);
     }
-    assert!(
-        !group_is_live(pgid),
-        "{context} left process group {pgid} alive"
-    );
 }
 
 fn wait_for_file(path: &Path, context: &str) {

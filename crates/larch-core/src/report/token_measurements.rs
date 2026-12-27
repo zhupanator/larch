@@ -341,6 +341,7 @@ fn normalize_read_path(raw: &Value, repo: &Path) -> Option<String> {
     }
     let parts: Vec<&str> = path.split('/').collect();
     let in_scope = (parts.len() == 3 && parts[0] == "skills" && parts[1] == "shared")
+        || path.starts_with("skills/shared/review/")
         || (parts.len() == 4 && parts[0] == "skills" && parts[2] == "references");
     (in_scope && has_markdown_extension(&path)).then_some(path)
 }
@@ -1262,6 +1263,16 @@ mod tests {
         let ngrams = ngram_duplication(repo, &tracked, 6, 3, 50).unwrap();
         assert!(ngrams.starts_with("score\toccurrences\tfiles\tshingle\n"));
         assert!(ngrams.contains("18\t3\t3\tone two three four five six\n"));
+    }
+
+    /// The review briefs are measured as the other instructions are (#9990).
+    #[test]
+    fn a_read_of_a_review_brief_is_measured() {
+        let repo = Path::new("/repo");
+        for name in ["sort.md", "sort-existing.md", "search.md", "focus.md"] {
+            let path = format!("skills/shared/review/{name}");
+            assert_eq!(super::normalize_read_path(&json!(path), repo), Some(path));
+        }
     }
 
     #[test]

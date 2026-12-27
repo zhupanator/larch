@@ -466,11 +466,26 @@ Operator-run release cut for `zhupanov/larch` (`disable-model-invocation: true`;
 
 **Path**: `scripts/larch.sh checks run-relevant`
 
-**Arguments**: `--site <site> [--tmpdir DIR] [--repo-root DIR] [--allow-skip]`
+**Arguments**: `--site <site> [--tmpdir DIR] [--repo-root DIR] [--base REF] [--allow-skip]`
 
 **Source**: consumer repo file at `scripts/larch.sh checks run-relevant` (larch ships a reference implementation in-tree for this repository).
 
 Run relevant local checks through the Rust owner: changed-file `pre-commit`, bounded changed-target Clippy where Rust paths are present, and contains-pin validation. It does not run broad make targets or a full-repository agent-lint scan. Human operators run it with `scripts/larch.sh checks run-relevant --site local --tmpdir <tmpdir>`, or another site label. `/implement` and `/review` use the same CLI without spending Skill-tool tokens on the green path. The default path fails closed on structural errors; `RELEVANT_CHECKS_SKIPPED=true` is reserved for explicit `--allow-skip` test paths. **Not part of the plugin SlashCommand surface.**
+
+The change is every committed, staged, unstaged, conflicted, and untracked file since the merge base with `--base`. Without `--base`, the base is the repository's default branch, which `origin/HEAD` records. When the clone has no such record, it is `origin/main`. The local `main` serves only in a clone that knows no branch of `origin` at all; a clone that knows other `origin` branches but no `origin/main` gets `changed-files-default-branch-unknown`. A renamed file counts under both its old and its new path. A clean checkout with no commit beyond its base succeeds without checks.
+
+When Git can't tell what changed, the command never reports success. It prints `STATUS=fail` with one of these reasons, and the reason and remedy in words on stderr. It names no `REDACTED_LOG_FILE`, because no lint fix can repair this.
+
+| `FAILURE_REASON` | Remedy |
+|---|---|
+| `changed-files-default-branch-unknown` | Run `git remote set-head origin --auto`, or pass `--base`. |
+| `changed-files-base-not-found` | Fetch the `--base` ref, or pass one that exists. |
+| `changed-files-no-merge-base` | In a shallow clone run `git fetch --unshallow`. Otherwise pass the base the branch started from. |
+| `changed-files-tree-comparison-failed` | Run `git fsck`, then `git fetch` for a missing object. |
+| `changed-files-status-unreadable` | Run `git status` and repair what it reports. For a sparse index run `git sparse-checkout reapply --no-sparse-index`. |
+| `changed-files-head-unreadable` | Run `git fsck` and repair what it reports. |
+| `changed-files-name-not-utf8` | Rename the file that stderr names, and commit the rename if `HEAD` holds the file. A name that the change has already removed from `HEAD`, the index, and the working tree is not refused. |
+| `changed-files-no-repository` | Run it inside a Git work tree. |
 
 ### Changed-path Rust Clippy selector
 

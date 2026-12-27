@@ -9,7 +9,7 @@ use std::{
     process::ExitCode,
 };
 
-use larch_adapters::{GitRef, github::IssueMutationOwner};
+use larch_adapters::{GixRepository, github::IssueMutationOwner};
 use larch_core::{
     AUDIT_DENOMINATOR, BuildRecord, DifficultyFloor, DifficultyRating, FLOOR_MANIFEST_RELPATH,
     GitHubLabelCreate, GitHubService as _, IssueMutationRequest, MergeExplicit, RUBRIC,
@@ -26,7 +26,7 @@ use crate::{
         ParsedCommandLine, choice_error, finish_parse, parse_with_flags, python_io_error,
         usage_error, write_stdout,
     },
-    git_command_runtime::{GitCommandRuntime, exact_name_only_request},
+    changed_files::{self, ChangedFilesError},
     github_repository_resolution::{ambient_repo, repository_ref},
     github_service::{ServiceFailure, with_github_service},
     issue_mutation_support::authorization_request,
@@ -836,23 +836,10 @@ fn sample_audit_roll() -> i64 {
 }
 
 fn git_changed_paths(repo_root: &Path) -> Result<Vec<String>, String> {
-    let runtime = GitCommandRuntime::for_repository(repo_root)
-        .map_err(|_| "difficulty refresh could not read changed paths".to_owned())?;
-    let head = GitRef::new("HEAD")
-        .map_err(|_| "difficulty refresh could not read changed paths".to_owned())?;
-    let result = runtime
-        .runtime
-        .block_on(runtime.git_cli().exact_diff(
-            exact_name_only_request(None, Some(head)),
-            &runtime.cancellation,
-        ))
-        .map_err(|_| "difficulty refresh could not read changed paths".to_owned())?;
-    Ok(String::from_utf8_lossy(result.output().stdout())
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect())
+    GixRepository::discover(repo_root)
+        .map_err(|_| ChangedFilesError::Repository)
+        .and_then(|repository| changed_files::tracked_worktree_paths(&repository))
+        .map_err(|error| format!("difficulty refresh could not read changed paths: {error}"))
 }
 
 fn load_floors() -> Result<Vec<DifficultyFloor>, String> {

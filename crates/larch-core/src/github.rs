@@ -988,6 +988,17 @@ impl GitHubTransportPolicy {
         policy
     }
 
+    /// Policy for downloading one release archive of tens of megabytes.
+    ///
+    /// Only the overall deadline grows. A download keeps reading, so the
+    /// ordinary connect and read deadlines still stop a dead or stalled one.
+    #[must_use]
+    pub const fn asset_download() -> Self {
+        let mut policy = Self::github_com();
+        policy.overall_timeout = Duration::from_mins(10);
+        policy
+    }
+
     /// Reviewed bounded-history policy for the epic auditor.
     ///
     /// The auditor must account for historical managed leaves, so its issue
@@ -1727,6 +1738,26 @@ mod tests {
         assert_eq!(search.limit, ISSUE_DEDUP_LIMIT);
         assert_eq!(search.query, "keywords");
         assert_eq!(search.sort, GitHubIssueSearchSort::CreatedDescending);
+    }
+
+    #[test]
+    fn asset_download_policy_raises_only_the_overall_deadline() {
+        let standard = GitHubTransportPolicy::github_com();
+        assert_eq!(standard.connect_timeout(), Duration::from_secs(10));
+        assert_eq!(standard.read_timeout(), Duration::from_secs(30));
+        assert_eq!(standard.overall_timeout(), Duration::from_mins(1));
+
+        let download = GitHubTransportPolicy::asset_download();
+        assert_eq!(download.connect_timeout(), Duration::from_secs(10));
+        assert_eq!(download.read_timeout(), Duration::from_secs(30));
+        assert_eq!(download.overall_timeout(), Duration::from_mins(10));
+        assert_eq!(
+            GitHubTransportPolicy {
+                overall_timeout: standard.overall_timeout(),
+                ..download
+            },
+            standard
+        );
     }
 
     #[test]

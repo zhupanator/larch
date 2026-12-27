@@ -13,7 +13,7 @@ use super::{
 };
 use crate::implement_epic_commands::{Run, cleaning, locks};
 use larch_core::{
-    hex_lower,
+    HeldFile, hex_lower,
     implement_epic::{
         panel_pins::Cli,
         panel_sessions,
@@ -82,7 +82,7 @@ pub(super) struct Apart {
 
 /// A held conversation or clone, let go when dropped.
 pub(super) struct Held {
-    _lock: fs::File,
+    _lock: HeldFile,
 }
 
 impl Apart {
@@ -135,22 +135,22 @@ impl Apart {
             .truncate(false)
             .open(&path)
             .map_err(failed)?;
-        loop {
-            match file.try_lock() {
-                Ok(()) => break,
-                Err(TryLockError::WouldBlock) => {}
-                Err(TryLockError::Error(error)) => return Err(failed(error)),
+        let held = loop {
+            match HeldFile::try_lock(file) {
+                Ok(held) => break held,
+                Err((again, TryLockError::WouldBlock)) => file = again,
+                Err((_, TryLockError::Error(error))) => return Err(failed(error)),
             }
             self.wait(|| {
                 let holder = fs::read_to_string(&path).unwrap_or_default();
                 format!("{what} is held by {}", holder.trim())
             })
             .await?;
-        }
+        };
         // Who holds it is for another call's `busy` line alone.
-        let _ = file.set_len(0);
-        let _ = file.write_all(self.who.as_bytes());
-        Ok(Held { _lock: file })
+        let _ = held.set_len(0);
+        let _ = (&*held).write_all(self.who.as_bytes());
+        Ok(Held { _lock: held })
     }
 
     /// Wait out a call of an older larch, which holds no lock, in `clone`

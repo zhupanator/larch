@@ -13,6 +13,8 @@
 //! directory that is being checked and removed. A daemon's supervisor shares it
 //! too for its last write, which the job's row no longer covers (#10010).
 
+use crate::HeldFile;
+
 use super::{
     BgjobError, RegistryEntry, checked_opened_regular_metadata, entry_text, private_registry_root,
     read_entry, reject_unsafe_existing_file, write_row,
@@ -32,6 +34,9 @@ const GATE_POLL: Duration = Duration::from_millis(50);
 const UNSAFE_LOCK: &str = "registry lock is unsafe";
 
 /// The exclusive claim on one slot. It ends when every copy of it is closed.
+///
+/// It must not unlock when dropped, as a [`HeldFile`] does: that would also free
+/// the claim of the daemon it was handed to.
 #[derive(Debug)]
 pub struct SlotLock {
     file: File,
@@ -172,7 +177,7 @@ pub fn read_row(registry: &Path) -> RegistryRow {
 /// The right to launch, or alone to remove a session directory.
 #[derive(Debug)]
 pub struct LaunchGate {
-    _file: File,
+    _held: HeldFile,
 }
 
 impl LaunchGate {
@@ -183,8 +188,8 @@ impl LaunchGate {
     /// The registry is not private, or the lock file is unsafe.
     pub fn launch(registry_root: &Path) -> Result<Self, BgjobError> {
         let file = Self::open(registry_root)?;
-        file.lock_shared().map_err(|error| io_error(&error))?;
-        Ok(Self { _file: file })
+        let held = HeldFile::lock_shared(file).map_err(|error| io_error(&error))?;
+        Ok(Self { _held: held })
     }
 
     /// Have the gate alone, or `None` when a launch still holds it after `wait`.
@@ -193,16 +198,17 @@ impl LaunchGate {
     ///
     /// As [`Self::launch`].
     pub fn removal(registry_root: &Path, wait: Duration) -> Result<Option<Self>, BgjobError> {
-        let file = Self::open(registry_root)?;
+        let mut file = Self::open(registry_root)?;
         let deadline = Instant::now() + wait;
         loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(Some(Self { _file: file })),
-                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+            match HeldFile::try_lock(file) {
+                Ok(held) => return Ok(Some(Self { _held: held })),
+                Err((again, TryLockError::WouldBlock)) if Instant::now() < deadline => {
+                    file = again;
                     std::thread::sleep(GATE_POLL);
                 }
-                Err(TryLockError::WouldBlock) => return Ok(None),
-                Err(TryLockError::Error(error)) => return Err(io_error(&error)),
+                Err((_, TryLockError::WouldBlock)) => return Ok(None),
+                Err((_, TryLockError::Error(error))) => return Err(io_error(&error)),
             }
         }
     }

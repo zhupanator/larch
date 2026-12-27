@@ -573,17 +573,40 @@ holds the last one, and `release-assets.stderr.<n>.log` the `n`th earlier one,
 counted from the first.
 
 After the job succeeds, validate the uploaded draft against the exact
-tagged projection commit:
+tagged projection commit. This downloads three assets one after the other, and
+each may take 10 minutes, so it runs as a job too:
 
 ```bash
+set -euo pipefail
+NOTES_DIR="$(dirname "$PR_LIST_FILE")"
 RELEASE_COMMIT=$(git rev-parse "v${NEW_VERSION}^{commit}")
 WORKTREE_LARCH="$PWD/target/release/larch"
-CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release validate-draft \
+LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob start \
+  --step release-validate-draft \
+  --tmpdir "$NOTES_DIR" \
+  --budget-s 3600 \
+  -- \
+  "$PWD/scripts/larch.sh" release validate-draft \
   --version "$NEW_VERSION" \
   --repo "$REPO" \
   --pr "$PR_NUMBER" \
   --source-commit "$RELEASE_COMMIT"
 ```
+
+Continue only when the launch prints `BGJOB_STATUS=STARTED STEP=release-validate-draft`.
+Wait for the job only through this command, with Bash `timeout: 330000`:
+
+```bash
+# lint-consecutive-bash: ok the wait repeats in its own calls after the launch
+NOTES_DIR="$(dirname "$PR_LIST_FILE")"
+WORKTREE_LARCH="$PWD/target/release/larch"
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob wait \
+  --step release-validate-draft \
+  --tmpdir "$NOTES_DIR" \
+  --max-wait-s 270
+```
+
+On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and call no other tool between waits. On `BGJOB_STATUS=DONE`, read `$NOTES_DIR/bgjob/release-validate-draft.result.env` and `$NOTES_DIR/bgjob/release-validate-draft.stdout.log`. Continue only when the first has `BGJOB_RC=0` and the second has `DRAFT_ASSETS_VALID=true`. Otherwise the job failed. With `BGJOB_RC=1`, its error is the last `ERROR=` line of `$NOTES_DIR/bgjob/release-validate-draft.stderr.log`, which holds only the last start.
 
 The authoritative tag and assets now name a projection commit whose first
 parent is the commit GitHub placed on `main`. `release finish` proves that
@@ -601,11 +624,18 @@ is one. Run `git worktree remove --force` on the release worktree, then
 recovery record too. Before a new `/release`, also run
 `git checkout main`.
 
-If staging, `release build-assets`, or draft validation fails after merge, keep
-the merged PR, tag, and mutable draft for repair, and never cut a second
-version. For recovery, run the `## Driver source` fence. Then repeat the
+If the draft validation job ends with
+`GitHub download of release asset <name> exceeded its limit of 10 minutes`, it
+has changed nothing, and the uploaded assets stay usable: repeat only the
+validate-draft fence and its wait. A connection that stalls fails sooner, after
+30 seconds, with `GitHub transport failed`: repeat the same two fences then too.
+If either error comes back, find a faster or steadier connection first.
+
+If staging, `release build-assets`, or draft validation fails in another way
+after merge, keep the merged PR, tag, and mutable draft for repair, and never
+cut a second version. For recovery, run the `## Driver source` fence. Then repeat the
 stage fence and all that follows it: reconciliation, the asset fence, its wait,
-and validate-draft. A repeated `release build-assets` replaces the earlier upload.
+the validate-draft fence, and its wait. A repeated `release build-assets` replaces the earlier upload.
 It uploads the archive kept for this tagged commit again if that still passes
 validation, and otherwise builds from the tag. After a build that failed or was
 stopped, it continues from that build's compiled work, if the tagged commit is
@@ -622,27 +652,52 @@ tag, follow the rollback sections of
 
 ## Step 6 — Publish the immutable Release, promote Latest, and advance the content pin
 
+This downloads the three assets again, once before publication and once after, so
+it runs as a job with time for all six downloads:
+
 ```bash
+set -euo pipefail
+NOTES_DIR="$(dirname "$PR_LIST_FILE")"
 RELEASE_COMMIT=$(git rev-parse "v${NEW_VERSION}^{commit}")
 WORKTREE_LARCH="$PWD/target/release/larch"
-CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release finish \
+LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob start \
+  --step release-finish \
+  --tmpdir "$NOTES_DIR" \
+  --budget-s 7200 \
+  -- \
+  "$PWD/scripts/larch.sh" release finish \
   --version "$NEW_VERSION" \
   --repo "$REPO" \
   --pr "$PR_NUMBER" \
   --source-commit "$RELEASE_COMMIT"
 ```
 
+Continue only when the launch prints `BGJOB_STATUS=STARTED STEP=release-finish`.
+Wait for the job only through this command, with Bash `timeout: 330000`:
+
+```bash
+# lint-consecutive-bash: ok the wait repeats in its own calls after the launch
+NOTES_DIR="$(dirname "$PR_LIST_FILE")"
+WORKTREE_LARCH="$PWD/target/release/larch"
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob wait \
+  --step release-finish \
+  --tmpdir "$NOTES_DIR" \
+  --max-wait-s 270
+```
+
+On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and call no other tool between waits. On `BGJOB_STATUS=DONE`, read `$NOTES_DIR/bgjob/release-finish.result.env` and `$NOTES_DIR/bgjob/release-finish.stdout.log`. Continue only when the first has `BGJOB_RC=0` and the second has both `IMMUTABLE_RELEASE_VALID=true` and `LATEST=true`. Otherwise the job failed. With `BGJOB_RC=1`, its error is the last `ERROR=` line of `$NOTES_DIR/bgjob/release-finish.stderr.log`, which holds only the last start.
+
 `release finish` revalidates repository policy, tag identity, candidate ancestry, the root `plugin.json` at the merged first parent, the projected `plugin.json` in the tag tree, the complete asset allowlist, every GitHub asset digest, the manifest, checksums, archives, and artifact attestations. It then publishes with `--latest=false`, verifies the immutable release attestation and every release asset against that attestation, and only then promotes the same release to Latest.
 
 Last, it fast-forwards `refs/heads/stable` to the tagged commit and re-reads the remote branch to confirm it. That branch is what `.claude-plugin/marketplace.json` pins installed plugin content to, so this ordering guarantees an install never fetches content for a version whose verified binary does not exist yet. A pin failure fails the command: the release is published but no installer would receive it, so re-run Step 6 rather than continuing. `RELEASE_PIN_REF` and `RELEASE_PIN_OID` report the advanced pin on success. Re-running is safe; the command skips the push when the branch already names the tagged commit.
 
-If Step 6 fails after Step 5 merged the release PR, do **not** re-run full `/release`. Run the `## Driver source` fence, then only the Step 6 fence above, with the same version, PR, and source commit.
+If Step 6 fails after Step 5 merged the release PR, do **not** re-run full `/release`. Run the `## Driver source` fence, then only the two Step 6 fences above, the start and its wait, with the same version, PR, and source commit. That includes an asset download that stalled or exceeded its limit of 10 minutes, whether it failed before or after publication.
 
 That repeat never creates another tag or Release. If publication already succeeded, it verifies the same immutable release and resumes Latest promotion.
 
 **When it refuses because of another release.** Right before it publishes, and again right before it promotes, `release finish` reads Latest and `stable`. It goes on only when Latest names no newer version and `stable` is missing, names the tagged commit, or can fast-forward to it. Otherwise it changes neither Latest nor `stable`, and the error ends with `v<version> stays as it is`. A refusal at the first check leaves a draft a draft. A refusal before the promotion can follow this run's own publication: the release is then published and immutable, but not Latest. So confirm its state with `gh release view "v${NEW_VERSION}" --repo "$REPO" --json isDraft` before any draft rollback. Act on the reason the error gives:
 
-- `a newer release is current`: this version can't become current any more. Stop here, skip Step 7 for it, and don't run `release promote`, which would make Latest and `stable` name different releases. If `/upgrade-larch` reports such a mismatch for the newer version, that release's own Step 6 was interrupted: re-run the fence with the newer version, PR, and source commit.
+- `a newer release is current`: this version can't become current any more. Stop here, skip Step 7 for it, and don't run `release promote`, which would make Latest and `stable` name different releases. If `/upgrade-larch` reports such a mismatch for the newer version, that release's own Step 6 was interrupted: re-run its two fences with the newer version, PR, and source commit.
 - `has diverged`: `stable` holds a commit that the tagged commit doesn't descend from. Follow the section on refusals in `$PWD/.claude/skills/release/references/first-projection-release-runbook.md`. Never force-push `stable`.
 - `could not be read`, `cannot be fetched`, or `cannot compare Latest`: the check had no answer, so it refused. Fix the cause, then re-run Step 6.
 

@@ -734,7 +734,8 @@ pub fn end(args: &LoopEndArgs) -> Verb {
     end_printed(&args.dir, &lookup, &Pace::real(), args.cancel).map(Outcome::ok)
 }
 
-/// What `loop-end` prints: the lines of [`end_loop_as`], then the `terminal`
+/// What `loop-end` prints: the lines of [`end_loop_as`], those of the clones
+/// that stay on this machine (#9995), then the `terminal`
 /// line of an end that closes the invocation (#9795).
 ///
 /// # Errors
@@ -745,7 +746,8 @@ pub fn end_printed(
     pace: &Pace,
     cancel: bool,
 ) -> Result<Vec<String>, String> {
-    let (mut lines, terminal) = end_loop_as(dir, lookup, pace, cancel)?;
+    let (mut lines, left, terminal) = end_loop_as(dir, lookup, pace, cancel)?;
+    lines.extend(left);
     lines.extend(terminal.map(Terminal::line));
     Ok(lines)
 }
@@ -757,12 +759,17 @@ pub fn end_loop(
     lookup: &dyn Fn(&str) -> Option<String>,
     pace: &Pace,
 ) -> Result<Vec<String>, String> {
-    end_loop_as(dir, lookup, pace, false).map(|(lines, _)| lines)
+    end_loop_as(dir, lookup, pace, false).map(|(lines, ..)| lines)
 }
+
+/// The lines of a `loop-end`, those of the clones its cleaning left, and how
+/// the invocation ended, if it did.
+type Ended = (Vec<String>, Vec<String>, Option<Terminal>);
 
 /// `loop-end` (section 7, The loop driver). Under protocol 2 every end but `start` lets go
 /// of the loop's lock when it holds this loop's process, and names how the
-/// invocation ended (#9795). `cancel` is the operator's cancellation.
+/// invocation ended (#9795). The second lines are of the clones the end's
+/// cleaning left. `cancel` is the operator's cancellation.
 ///
 /// # Errors
 /// Fails on a file error, or when the lock can't be let go.
@@ -771,10 +778,10 @@ fn end_loop_as(
     lookup: &dyn Fn(&str) -> Option<String>,
     pace: &Pace,
     cancel: bool,
-) -> Result<(Vec<String>, Option<Terminal>), String> {
+) -> Result<Ended, String> {
     let pinned = read(dir, "protocol");
     if pinned.strip_suffix('\n').unwrap_or(&pinned) != "2" {
-        return Ok((conclude(dir)?, None));
+        return Ok((conclude(dir)?, Vec::new(), None));
     }
     let epic = read(dir, "epic").trim().to_owned();
     let locks = epic_locks(&epic, dir, lookup)?;
@@ -798,6 +805,9 @@ fn end_loop_as(
         let _ = fs::remove_file(&file);
         eprintln!("{why}: keep the resume line of this loop-end");
     }
+    // Under the loop's lock, so no next session works in what goes. Nothing in
+    // it changes the verdict.
+    let left = super::cleaning::clean_at_end(dir, &epic);
     let goes_on = lines
         .first()
         .and_then(|line| line.split_whitespace().next())
@@ -805,7 +815,7 @@ fn end_loop_as(
     if !goes_on {
         release_loop(pace, &locks, &epic, own)?;
     }
-    Ok((lines, terminal))
+    Ok((lines, left, terminal))
 }
 
 /// Record one answer verbatim: under protocol 2's ledger (#9159), with the

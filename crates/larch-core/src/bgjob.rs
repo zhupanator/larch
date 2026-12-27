@@ -25,7 +25,7 @@ use std::os::unix::fs::{
 };
 
 use crate::{
-    DuplicatePolicy, JobGroups, KvDocument, ParseOptions, ProcessBirthIdentity,
+    DuplicatePolicy, HeldFile, JobGroups, KvDocument, ParseOptions, ProcessBirthIdentity,
     ProcessIdentityHost, ProcessIdentityValidationPolicy, RecordedProcessIdentity,
     identity_to_json, read_process_identity, validate_process_identity,
     validate_process_identity_with_policy,
@@ -121,7 +121,7 @@ enum RecoveryLeaseState {
 /// The durable identity lease remains the recovery owner after this lock drops.
 /// The operating system releases this lock if the claimant dies mid-reconciliation.
 struct RecoveryClaimLock {
-    _file: fs::File,
+    _held: HeldFile,
 }
 
 impl RecoveryClaimLock {
@@ -143,10 +143,10 @@ impl RecoveryClaimLock {
         }
         let _opened =
             checked_opened_regular_metadata(&file, path, "recovery claim lock is unsafe")?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(Self { _file: file })),
-            Err(fs::TryLockError::WouldBlock) => Ok(None),
-            Err(fs::TryLockError::Error(error)) => Err(BgjobError::Io(error.to_string())),
+        match HeldFile::try_lock(file) {
+            Ok(held) => Ok(Some(Self { _held: held })),
+            Err((_, fs::TryLockError::WouldBlock)) => Ok(None),
+            Err((_, fs::TryLockError::Error(error))) => Err(BgjobError::Io(error.to_string())),
         }
     }
 }

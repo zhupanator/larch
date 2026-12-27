@@ -20,7 +20,7 @@ Your context must stay tiny for a run of many sessions. You run `loop-start`, `l
 
 Messages that carry no decision get no tool call and no read: wait notices, the end of a background command whose output you already read, and statuses you read before.
 
-Run each local command in the foreground with the Bash tool's `timeout` parameter set to 170000; there is no `timeout` command on macOS. Give `loop-start` and `loop-end` 310000 instead: each can wait up to 300 seconds for the epic's write lock.
+Run each local command in the foreground with the Bash tool's `timeout` parameter set to 170000; there is no `timeout` command on macOS. Give `loop-start` 310000 instead, since it can wait up to 300 seconds for the epic's write lock, and `loop-end` 600000: it can wait as long, then deletes finished steps' clones.
 
 Write every report file with a shell heredoc, because the Write tool refuses subagent report files.
 
@@ -77,7 +77,9 @@ Act on its first line:
 - `ask blocked <why>`, then `question <ref> <holds> <question>` lines, then the `resume` line and the `terminal` line, which hold only when no question gets an answer: relay the report and why, then put each question to the operator (*Questions*, below). With one answer or grant recorded, go to Step 1's later pass (`loop-start` with the epic alone). With none, relay the `resume` line; the loop ends.
 - `stop <blocked|tripwire|denied|limit|cancelled> <why>`: relay the report, the verdict, why, and the `resume` line; the loop ends.
 - `limit <n> <why>`: the run started its `n` steps and finished them. Relay the report, that the limit ended the run (no block, no trip), the `resume` line, which never carries `--limit` since none is left, and the per-step cost table after it, as printed; the loop ends.
-- `done`: relay the report and, apart from what the operator posts, any `approvals` and `restore` lines right after it; then print the other lines after it, but its last, `terminal`, as they are, the summary for the team's channel and the per-step cost table of every session of the epic, for the operator to post; the loop ends.
+- `done`: relay the report and, apart from what the operator posts, any `approvals` and `restore` lines right after it; then print the other lines after it, but its `left` lines (below) and its last, `terminal`, as they are, the summary for the team's channel and the per-step cost table of every session of the epic, for the operator to post; the loop ends.
+
+Every end also has, after its other lines and before `terminal`, `left nothing`, or `left <n> <bytes>` and a `left-clone <path> <bytes> <why>` line for each clone that stays on this machine. `loop-end` has already deleted what may go. Tell the operator the count, the size and the reasons in one or two lines, apart from anything they post: the paths are private. Never ask whether to delete, and delete nothing by hand.
 
 What stopped the session may stand after the first line, in this order. Relay each line there is, all of them when a restore and a trip meet:
 

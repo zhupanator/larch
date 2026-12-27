@@ -290,14 +290,43 @@ impl GixRepository {
         let index = repository
             .index_or_empty()
             .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?;
-        let mut paths: Vec<GitPath> = index
-            .entries()
-            .iter()
-            .map(|entry| GitPath::new(entry.path(&index).to_vec()))
-            .collect();
-        paths.sort();
-        paths.dedup();
-        Ok(paths)
+        Ok(index_paths(&index))
+    }
+
+    /// [`Self::tracked_paths`], or `None` when the index is missing although
+    /// the repository is not a new one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a stable, redacted repository error class, for an index that
+    /// goes away meanwhile too.
+    pub fn known_tracked_paths(&self) -> Result<Option<Vec<GitPath>>, RepositoryError> {
+        let index = self.known_index(&self.local()?)?;
+        Ok(index.map(|index| index_paths(&index)))
+    }
+
+    /// The index, empty for a new repository, which has none yet: its HEAD
+    /// names a branch with no commit, and it has no ref. `None` when it is
+    /// missing in any other. `gix` itself takes an index whose metadata can't
+    /// be read for a missing one, so the file is opened here.
+    fn known_index(
+        &self,
+        repository: &gix::Repository,
+    ) -> Result<Option<gix::worktree::Index>, RepositoryError> {
+        let path = repository.index_path();
+        let file = match std::fs::symlink_metadata(&path) {
+            Ok(_) => repository
+                .open_index()
+                .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?,
+            Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {
+                if !matches!(self.head()?, Head::Unborn { .. }) || !self.references()?.is_empty() {
+                    return Ok(None);
+                }
+                gix::index::File::from_state(gix::index::State::new(repository.object_hash()), path)
+            }
+            Err(_) => return Err(error(RepositoryErrorKind::Io)),
+        };
+        Ok(Some(gix::worktree::Index::new(file.into())))
     }
 
     /// Return file-like paths (regular files and symlinks) reachable from one commit.
@@ -391,6 +420,60 @@ impl GixRepository {
         self.status_with_policy(options, false)
     }
 
+    /// [`Self::local_status`], or `None` when the index is missing although the
+    /// repository is not a new one.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::local_status`] and [`Self::known_tracked_paths`].
+    pub fn known_local_status(
+        &self,
+        options: &StatusOptions,
+    ) -> Result<Option<RepositoryStatus>, RepositoryError> {
+        let repository = self.local()?;
+        self.known_index(&repository)?
+            .map(|index| Self::status_of(&repository, options, &index))
+            .transpose()
+    }
+
+    /// Return every path that differs between two trees, by name only.
+    ///
+    /// [`RepositoryRead::tree_changes`] refuses a repository whose own
+    /// configuration names a diff driver, because its callers may need exact
+    /// diff semantics. No driver changes which names differ, so this reads the
+    /// two trees without one. A rename gives both of its names, and a changed
+    /// directory only the names of its files.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed hash, missing-object, object-type, or read failure.
+    pub fn tree_changed_names(
+        &self,
+        old_tree: &ObjectId,
+        new_tree: &ObjectId,
+    ) -> Result<Vec<GitPath>, RepositoryError> {
+        let repository = self.local()?;
+        let old = find_tree(&repository, old_tree)?;
+        let new = find_tree(&repository, new_tree)?;
+        let mut changes = Vec::new();
+        let mut platform = old
+            .changes()
+            .map_err(|_| error(RepositoryErrorKind::MalformedConfig))?;
+        platform.options(|options| {
+            options.track_rewrites(None);
+        });
+        platform
+            .for_each_to_obtain_tree(&new, |change| {
+                // Git's name-only list holds no directories.
+                if !change.entry_mode().is_tree() {
+                    changes.push(tree_change(change).path);
+                }
+                Ok(std::ops::ControlFlow::Continue(()))
+            })
+            .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?;
+        Ok(changes)
+    }
+
     fn status_with_policy(
         &self,
         options: &StatusOptions,
@@ -403,6 +486,14 @@ impl GixRepository {
         let index = repository
             .index_or_empty()
             .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?;
+        Self::status_of(&repository, options, &index)
+    }
+
+    fn status_of(
+        repository: &gix::Repository,
+        options: &StatusOptions,
+        index: &gix::worktree::Index,
+    ) -> Result<RepositoryStatus, RepositoryError> {
         if index.is_sparse() {
             return Err(error(RepositoryErrorKind::UnsupportedSemantics));
         }
@@ -428,7 +519,7 @@ impl GixRepository {
             .iter()
             .map(|path| path.as_bytes().into())
             .collect::<Vec<gix::bstr::BString>>();
-        let tracked = tracked_entries(&repository, &index, &patterns)?;
+        let tracked = tracked_entries(repository, index, &patterns)?;
         let iter = platform
             .into_iter(patterns)
             .map_err(|error_value| map_status_error(&error_value))?;
@@ -439,7 +530,7 @@ impl GixRepository {
         let mut unmerged = Vec::new();
         for item in iter {
             match item.map_err(|error_value| map_status_error(&error_value))? {
-                gix::status::Item::TreeIndex(change) => staged.push(index_change(change, &index)),
+                gix::status::Item::TreeIndex(change) => staged.push(index_change(change, index)),
                 gix::status::Item::IndexWorktree(item) => collect_worktree_item(
                     item,
                     &mut unstaged,
@@ -957,18 +1048,8 @@ impl RepositoryRead for GixRepository {
     ) -> Result<ChangeSet, RepositoryError> {
         let repository = self.local()?;
         reject_external_diff_drivers(&repository)?;
-        let old = repository
-            .try_find_object(gix_id(old_tree, repository.object_hash())?)
-            .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?
-            .ok_or_else(|| error(RepositoryErrorKind::MissingObject))?
-            .try_into_tree()
-            .map_err(|_| error(RepositoryErrorKind::ObjectType))?;
-        let new = repository
-            .try_find_object(gix_id(new_tree, repository.object_hash())?)
-            .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?
-            .ok_or_else(|| error(RepositoryErrorKind::MissingObject))?
-            .try_into_tree()
-            .map_err(|_| error(RepositoryErrorKind::ObjectType))?;
+        let old = find_tree(&repository, old_tree)?;
+        let new = find_tree(&repository, new_tree)?;
         let mut changes = Vec::new();
         let mut configured = old
             .changes()
@@ -1221,6 +1302,18 @@ fn merge_path_attribute_semantics(
     Ok(())
 }
 
+fn find_tree<'a>(
+    repository: &'a gix::Repository,
+    id: &ObjectId,
+) -> Result<gix::Tree<'a>, RepositoryError> {
+    repository
+        .try_find_object(gix_id(id, repository.object_hash())?)
+        .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?
+        .ok_or_else(|| error(RepositoryErrorKind::MissingObject))?
+        .try_into_tree()
+        .map_err(|_| error(RepositoryErrorKind::ObjectType))
+}
+
 fn reject_external_diff_drivers(repository: &gix::Repository) -> Result<(), RepositoryError> {
     let config = repository.config_snapshot();
     if config.sections_by_name("diff").is_some_and(|sections| {
@@ -1235,6 +1328,17 @@ fn reject_external_diff_drivers(repository: &gix::Repository) -> Result<(), Repo
         return Err(error(RepositoryErrorKind::UnsupportedSemantics));
     }
     Ok(())
+}
+
+fn index_paths(index: &gix::index::State) -> Vec<GitPath> {
+    let mut paths: Vec<GitPath> = index
+        .entries()
+        .iter()
+        .map(|entry| GitPath::new(entry.path(index).to_vec()))
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 fn tracked_entries(

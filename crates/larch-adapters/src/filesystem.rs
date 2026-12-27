@@ -17,6 +17,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use larch_core::HeldFile;
 use tempfile::{Builder, NamedTempFile, TempDir};
 
 const TEMP_PREFIX_MAX_BYTES: usize = 64;
@@ -461,7 +462,7 @@ impl TemporaryRoot {
 /// The descriptor stays open for the guard's lifetime, which keeps both its
 /// advisory lock and its verified inode identity alive.
 pub struct PrivateFileLock {
-    _file: File,
+    _held: HeldFile,
 }
 
 /// Whether private-lock acquisition found an unsafe path or could not lock it.
@@ -505,7 +506,7 @@ pub fn lock_private_file(
     root: &TemporaryRoot,
     target: &Path,
 ) -> Result<PrivateFileLock, PrivateFileLockError> {
-    lock_private_file_by(root, target, File::lock)
+    lock_private_file_by(root, target, HeldFile::lock)
 }
 
 /// [`lock_private_file`] without waiting: a lock someone holds is a lock
@@ -514,13 +515,15 @@ pub fn try_lock_private_file(
     root: &TemporaryRoot,
     target: &Path,
 ) -> Result<PrivateFileLock, PrivateFileLockError> {
-    lock_private_file_by(root, target, |file| Ok(file.try_lock()?))
+    lock_private_file_by(root, target, |file| {
+        HeldFile::try_lock(file).map_err(|(_, error)| error.into())
+    })
 }
 
 fn lock_private_file_by(
     root: &TemporaryRoot,
     target: &Path,
-    lock: impl FnOnce(&File) -> io::Result<()>,
+    lock: impl FnOnce(File) -> io::Result<HeldFile>,
 ) -> Result<PrivateFileLock, PrivateFileLockError> {
     let confined = root
         .confine(target, PathIntent::Write)
@@ -549,7 +552,7 @@ fn lock_private_file_by(
         file.set_permissions(fs::Permissions::from_mode(0o600))
             .map_err(PrivateFileLockError::Unsafe)?;
     }
-    lock(&file).map_err(PrivateFileLockError::Lock)?;
+    let held = lock(file).map_err(PrivateFileLockError::Lock)?;
     root.revalidate()
         .map_err(|error| PrivateFileLockError::Unsafe(io::Error::other(error)))?;
     confined
@@ -561,14 +564,14 @@ fn lock_private_file_by(
 
         let visible =
             fs::symlink_metadata(confined.path()).map_err(PrivateFileLockError::Unsafe)?;
-        let opened = file.metadata().map_err(PrivateFileLockError::Unsafe)?;
+        let opened = held.metadata().map_err(PrivateFileLockError::Unsafe)?;
         if !visible.is_file() || opened.dev() != visible.dev() || opened.ino() != visible.ino() {
             return Err(PrivateFileLockError::Unsafe(io::Error::other(
                 "private file lock changed while acquiring lease",
             )));
         }
     }
-    Ok(PrivateFileLock { _file: file })
+    Ok(PrivateFileLock { _held: held })
 }
 
 /// A normalized path whose containment, type, and symlink policy were checked.

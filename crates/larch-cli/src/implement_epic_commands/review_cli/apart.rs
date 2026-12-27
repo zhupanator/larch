@@ -135,7 +135,7 @@ impl Apart {
             .truncate(false)
             .open(&path)
             .map_err(failed)?;
-        let mut held = loop {
+        let held = loop {
             match HeldFile::try_lock(file) {
                 Ok(held) => break held,
                 Err((again, TryLockError::WouldBlock)) => file = again,
@@ -149,7 +149,7 @@ impl Apart {
         };
         // Who holds it is for another call's `busy` line alone.
         let _ = held.set_len(0);
-        let _ = held.write_all(self.who.as_bytes());
+        let _ = (&*held).write_all(self.who.as_bytes());
         Ok(Held { _lock: held })
     }
 

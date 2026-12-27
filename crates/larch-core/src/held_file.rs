@@ -3,7 +3,7 @@
 use std::{
     fs::{File, TryLockError},
     io,
-    ops::{Deref, DerefMut},
+    ops::Deref,
 };
 
 /// An open file with a system lock on it. Dropping it unlocks: closing the file
@@ -11,6 +11,9 @@ use std::{
 ///
 /// Any other copy of the open file loses the lock too, so a lock that is handed
 /// to a child on purpose is no `HeldFile`.
+///
+/// It gives out its file only shared, so that no caller can swap the locked file
+/// for another. Read, write and seek through `&File`.
 #[derive(Debug)]
 pub struct HeldFile(File);
 
@@ -58,12 +61,6 @@ impl Deref for HeldFile {
 
     fn deref(&self) -> &File {
         &self.0
-    }
-}
-
-impl DerefMut for HeldFile {
-    fn deref_mut(&mut self) -> &mut File {
-        &mut self.0
     }
 }
 

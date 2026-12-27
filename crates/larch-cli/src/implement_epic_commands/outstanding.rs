@@ -62,8 +62,8 @@ impl Started {
             .open(&temporary)
             .map_err(failed)?;
         // Locked before it can be seen, so it never looks ended.
-        let written = HeldFile::lock(file).and_then(|mut held| {
-            held.write_all(format!("open\n{lost}\n{assignment}\n").as_bytes())?;
+        let written = HeldFile::lock(file).and_then(|held| {
+            (&*held).write_all(format!("open\n{lost}\n{assignment}\n").as_bytes())?;
             held.sync_all()?;
             let path = (1_u32..)
                 .map(|k| dir.join(format!("{PREFIX}{call}-{k}")))
@@ -187,8 +187,8 @@ fn settle_with(
     // Held until the file is read again below, whatever fails.
     let mut held = None;
     match file {
-        Some(Ok(mut file)) => {
-            match read_usage(dir, &mut file) {
+        Some(Ok(file)) => {
+            match read_usage(dir, &file) {
                 // A row that may be cut short is made whole before another
                 // goes after it.
                 Ok(there) => records.sort_by_key(|(_, record)| !record.begun(&there)),
@@ -201,7 +201,7 @@ fn settle_with(
     }
     let mut left = Vec::new();
     for (name, mut record) in records {
-        let put = match (&fault, &mut held) {
+        let put = match (&fault, &held) {
             (Some(why), _) => Err(why.clone()),
             (None, Some(usage)) => put(dir, &name, &mut record, usage, all_read).and_then(|()| {
                 let path = dir.join(&name);
@@ -402,7 +402,7 @@ fn open_usage(dir: &Path) -> Result<HeldFile, String> {
 }
 
 /// The held usage file's bytes; what is written next goes after them.
-fn read_usage(dir: &Path, usage: &mut File) -> Result<Vec<u8>, String> {
+fn read_usage(dir: &Path, mut usage: &File) -> Result<Vec<u8>, String> {
     let mut there = Vec::new();
     usage
         .seek(SeekFrom::Start(0))
@@ -423,7 +423,7 @@ fn put(
     dir: &Path,
     name: &str,
     record: &mut Record,
-    usage: &mut File,
+    mut usage: &File,
     all_read: bool,
 ) -> Result<(), String> {
     let there = read_usage(dir, usage)?;

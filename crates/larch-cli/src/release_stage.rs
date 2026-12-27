@@ -35,7 +35,7 @@ use larch_core::{
 use crate::{
     git_command_runtime::{GitCommandRuntime, exact_name_only_request},
     release_assets, release_build, release_common, release_plugin_runtime,
-    release_worktree::{EarlyBuild, ReleaseCommits, Worktrees, release_cache_root},
+    release_worktree::{KeptWorktree, Worktrees, release_cache_root},
 };
 
 const ASSET_WORKFLOW: &str = "rust-release-assets.yaml";
@@ -117,7 +117,7 @@ fn prebuild_at(commit: &str) -> Result<(), String> {
         runner: &git.runner,
     };
     stop_on_signal(&git.runtime, &git.cancellation)?;
-    EarlyBuild::create(&release_cache_root(), &worktrees, commit, |worktree| {
+    KeptWorktree::create(&release_cache_root(), &worktrees, commit, |worktree| {
         release_build::compile(worktree, None, &git.cancellation)
     })
 }
@@ -226,8 +226,8 @@ trait Services: release_common::PostMergeReleaseServices {
         release: &ReleaseState,
         input: &DraftReleaseInput,
     ) -> Result<ReleaseState, String>;
-    /// Build and package the tagged commit on this machine, or return
-    /// the archive that an earlier call finished for the same commit.
+    /// Build and package the tagged commit on this machine, from what an
+    /// earlier call left for the same commit, if anything.
     fn build_archive(
         &self,
         identity: &release_build::BuildIdentity<'_>,
@@ -469,32 +469,21 @@ impl Services for ProductionServices {
         identity: &release_build::BuildIdentity<'_>,
     ) -> Result<release_build::BuiltArchive, String> {
         let license = self.candidate_license(identity.projection_commit)?;
-        let root = release_cache_root();
-        release_build::kept_or_built(&root, identity, &license, || {
-            let worktrees = Worktrees {
-                repo_root: self.repository_root(),
-                runtime: &self.runtime,
-                cancellation: &self.cancellation,
-                runner: self.runner(),
-            };
-            let commits = ReleaseCommits {
-                tagged: identity.projection_commit,
-                merged: identity.merged_commit,
-            };
-            let build =
-                |worktree: &Path| release_build::build(worktree, identity, &self.cancellation);
-            let early = EarlyBuild::claim(
-                &root,
-                &worktrees,
-                commits,
-                |worktree| release_build::compile(worktree, Some(identity), &self.cancellation),
-                |delay| self.wait_for_asset_run_poll(delay),
-            )?;
-            if let Some(early) = early {
-                return early.finish(build);
-            }
-            worktrees.with_temporary(commits.tagged, "larch-release-build-", build)
-        })
+        let worktrees = Worktrees {
+            repo_root: self.repository_root(),
+            runtime: &self.runtime,
+            cancellation: &self.cancellation,
+            runner: self.runner(),
+        };
+        release_build::archive(
+            &release_cache_root(),
+            &worktrees,
+            identity,
+            &license,
+            |worktree| release_build::compile(worktree, Some(identity), &self.cancellation),
+            |worktree| release_build::build(worktree, identity, &self.cancellation),
+            |delay| self.wait_for_asset_run_poll(delay),
+        )
     }
 
     fn forget_archive(&self, identity: &release_build::BuildIdentity<'_>) {

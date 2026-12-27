@@ -21,7 +21,10 @@ use larch_adapters::{
     spawn_release_cargo,
 };
 
-use crate::{release_assets, release_worktree::require_private};
+use crate::{
+    release_assets,
+    release_worktree::{KeptWorktree, ReleaseCommits, Worktrees, require_private},
+};
 
 const TARGET: &str = "aarch64-apple-darwin";
 const DEPLOYMENT_TARGET: &str = "11.0";
@@ -57,6 +60,23 @@ pub struct BuiltArchive {
     pub fragment: String,
 }
 
+/// Why a build ended without a result.
+#[derive(Debug, Eq, PartialEq)]
+pub struct BuildFailure {
+    pub message: String,
+    /// A process of the build may have outlived it and still write its output.
+    pub may_still_run: bool,
+}
+
+impl From<String> for BuildFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            may_still_run: false,
+        }
+    }
+}
+
 /// Compile the release executable in `worktree`, and run nothing.
 ///
 /// Cargo reuses this work when [`build`] runs in the same directory with the
@@ -64,7 +84,7 @@ pub struct BuiltArchive {
 /// has no `identity`, because the release commits do not exist yet. Only
 /// `larch-cli` reads them, so only that crate has to be compiled again once they
 /// do. With an `identity`, this compiles everything `build` will need, and so
-/// proves that work from an early build is usable.
+/// proves that work from an earlier build is usable.
 ///
 /// # Errors
 /// Returns a message when the host is not an Apple Silicon Mac, a compile fails,
@@ -74,7 +94,7 @@ pub fn compile(
     worktree: &Path,
     identity: Option<&BuildIdentity<'_>>,
     cancellation: &Cancellation,
-) -> Result<(), String> {
+) -> Result<(), BuildFailure> {
     require_apple_silicon()?;
     let ambient = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
     let environment = base_environment(ambient);
@@ -86,8 +106,13 @@ pub fn compile(
             identity.projection_commit,
         )?;
     }
+    let phase = if identity.is_some() {
+        "kept worktree: release compile"
+    } else {
+        "early build: release compile"
+    };
     compile_release(
-        "early build: release compile",
+        phase,
         worktree,
         identity,
         &environment,
@@ -104,7 +129,7 @@ fn compile_release(
     environment: &[(OsString, OsString)],
     roots: &[(String, &'static str)],
     cancellation: &Cancellation,
-) -> Result<(), String> {
+) -> Result<(), BuildFailure> {
     let mut environment = environment.to_vec();
     environment.extend(remap_environment(roots));
     if let Some(identity) = identity {
@@ -137,7 +162,7 @@ pub fn build(
     worktree: &Path,
     identity: &BuildIdentity<'_>,
     cancellation: &Cancellation,
-) -> Result<BuiltArchive, String> {
+) -> Result<BuiltArchive, BuildFailure> {
     require_apple_silicon()?;
     release_assets::verify_candidate_checkout(worktree, identity.tag, identity.projection_commit)?;
     let ambient = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
@@ -156,6 +181,7 @@ pub fn build(
     timed("executable checks and packaging", || {
         check_and_package(worktree, identity, &environment, &roots)
     })
+    .map_err(BuildFailure::from)
 }
 
 /// Check the compiled release executable, sign it for this Mac, and package it.
@@ -201,6 +227,46 @@ fn check_and_package(
     package(worktree, &binary, identity)
 }
 
+/// Return the archive of this release, from the work kept below `root` as far as
+/// that is usable.
+///
+/// A finished archive is returned as it is. Otherwise `build` runs in the kept
+/// worktree, after `compile` proved any compiled work there usable, or in a
+/// temporary worktree when the kept one cannot be had. A failure or a stop leaves
+/// the kept worktree for the next call, and a success removes it.
+///
+/// # Errors
+/// Returns an error from `build` or `wait`, or a failure to make the worktree.
+pub fn archive(
+    root: &Path,
+    worktrees: &Worktrees<'_>,
+    identity: &BuildIdentity<'_>,
+    license: &[u8],
+    compile: impl FnOnce(&Path) -> Result<(), BuildFailure>,
+    build: impl FnOnce(&Path) -> Result<BuiltArchive, BuildFailure>,
+    wait: impl FnMut(Duration) -> Result<(), String>,
+) -> Result<BuiltArchive, String> {
+    let commits = ReleaseCommits {
+        tagged: identity.projection_commit,
+        merged: identity.merged_commit,
+    };
+    let mut used = None;
+    let archive = kept_or_built(root, identity, license, || {
+        match KeptWorktree::claim(root, worktrees, commits, compile, wait)? {
+            Some(claimed) => used.insert(claimed).run(build),
+            None => worktrees.with_temporary(commits.tagged, "larch-release-build-", |worktree| {
+                build(worktree).map_err(|failure| failure.message)
+            }),
+        }
+    })?;
+    // Removing gigabytes takes a while. The archive is kept by now, so a stop
+    // here costs nothing.
+    if let Some(used) = used {
+        used.discard();
+    }
+    Ok(archive)
+}
+
 /// Return the archive kept below `root` for exactly this release, or `build` one
 /// and keep it.
 ///
@@ -210,7 +276,7 @@ fn check_and_package(
 /// # Errors
 /// Returns only an error from `build`. An archive that cannot be kept is a
 /// warning.
-pub fn kept_or_built(
+fn kept_or_built(
     root: &Path,
     identity: &BuildIdentity<'_>,
     license: &[u8],
@@ -447,7 +513,7 @@ fn command(
 }
 
 /// Run `operate` and report how long it took.
-pub fn timed<T>(label: &str, operate: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub fn timed<T, E>(label: &str, operate: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
     let start = Instant::now();
     let result = operate();
     let outcome = if result.is_ok() { "done" } else { "failed" };
@@ -471,9 +537,9 @@ fn cargo(
     arguments: &[&str],
     environment: &[(OsString, OsString)],
     cancellation: &Cancellation,
-) -> Result<(), String> {
+) -> Result<(), BuildFailure> {
     if cancellation.is_cancelled() {
-        return Err("the build was cancelled".to_owned());
+        return Err("the build was cancelled".to_owned().into());
     }
     say(&format!("{label}: started"));
     let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
@@ -491,8 +557,11 @@ fn cargo(
                 () = cancellation.cancelled() => "the build was cancelled".to_owned(),
             };
             Err(match shutdown_child(&mut child, STOP_GRACE).await {
-                Ok(_) => failure,
-                Err(error) => format!("{failure}; {label} may still be running: {error}"),
+                Ok(_) => failure.into(),
+                Err(error) => BuildFailure {
+                    message: format!("{failure}; {label} may still be running: {error}"),
+                    may_still_run: true,
+                },
             })
         })
     })
@@ -537,6 +606,7 @@ fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::release_worktree::tests::Fixture;
     use std::{
         cell::Cell,
         os::unix::fs::{PermissionsExt as _, symlink},
@@ -580,6 +650,7 @@ mod tests {
                 &environment,
                 &cancellation,
             )
+            .map_err(|failure| failure.message)
         };
         fs::write(directory.path().join("code"), "0").expect("code");
         assert_eq!(call(), Ok(()));
@@ -647,7 +718,7 @@ mod tests {
                 &cancellation,
             )
         });
-        assert_eq!(result, Err("the build was cancelled".to_owned()));
+        assert_eq!(result, Err("the build was cancelled".to_owned().into()));
         let groups = fs::read_to_string(directory.path().join("groups")).expect("groups");
         let groups: Vec<_> = groups.split_whitespace().collect();
         assert!(groups.len() == 2 && groups[0] != groups[1], "{groups:?}");
@@ -779,6 +850,83 @@ mod tests {
         .err()
         .expect("failure");
         assert!(!kept_directory(&root, &IDENTITY).exists());
+    }
+
+    #[test]
+    fn a_build_that_fails_after_the_compile_is_continued_by_the_next_call() {
+        let fixture = Fixture::new();
+        let (repo, root) = (fixture.repo(), fixture.root());
+        let worktrees = fixture.worktrees(&repo);
+        let identity = BuildIdentity {
+            projection_commit: &fixture.tagged,
+            merged_commit: &fixture.merged,
+            ..IDENTITY
+        };
+        // This `cargo` compiles only what is not there, as the real one does.
+        let environment = fake_cargo(
+            fixture.directory.path(),
+            "test -e target/larch && exit; mkdir -p target && \
+             printf '#!/bin/sh\\nprintf \"larch 1.2.3\\\\n\"\\n' > target/larch && \
+             chmod 755 target/larch && pwd -P >> \"$(dirname \"$0\")/compiled\"",
+        );
+        let cargo = |worktree: &Path| {
+            compile_release(
+                "release compile",
+                worktree,
+                Some(&identity),
+                &environment,
+                &[],
+                &fixture.cancellation,
+            )
+        };
+        let compiled = || {
+            fs::read_to_string(fixture.directory.path().join("compiled"))
+                .expect("compiled")
+                .lines()
+                .map(PathBuf::from)
+                .collect::<Vec<_>>()
+        };
+        let call = |check: Result<(), String>| {
+            archive(
+                &root,
+                &worktrees,
+                &identity,
+                b"license\n",
+                cargo,
+                |worktree| {
+                    cargo(worktree)?;
+                    check?;
+                    fs::write(worktree.join("LICENSE"), "license\n").expect("license");
+                    Ok(package(
+                        worktree,
+                        &worktree.join("target/larch"),
+                        &identity,
+                    )?)
+                },
+                |_| Err("nothing else builds".to_owned()),
+            )
+        };
+
+        let failure = || Err("codesign failed".to_owned());
+        assert_eq!(call(failure()).err(), Some("codesign failed".to_owned()));
+        let kept = fixture.worktree().canonicalize().expect("kept worktree");
+        assert_eq!(call(failure()).err(), Some("codesign failed".to_owned()));
+        call(Ok(())).expect("archive");
+        assert_eq!(compiled(), std::slice::from_ref(&kept));
+        assert!(!kept.exists());
+
+        // The archive is all that a success leaves.
+        assert!(kept_directory(&root, &identity).exists());
+        forget_kept(&root, &identity);
+        fixture.assert_nothing_left();
+
+        // A kept worktree that another process holds is never shared.
+        call(failure()).err().expect("failure");
+        let held = fs::File::open(root.join("lock")).expect("lock");
+        held.lock().expect("held");
+        let refused = call(Ok(())).err();
+        assert_eq!(refused, Some("nothing else builds".to_owned()));
+        assert_eq!(compiled().len(), 2);
     }
 
     #[test]

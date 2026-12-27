@@ -18,6 +18,7 @@ use crate::implement_epic_commands::{
     binding::{Pace, normalize_epic, set_test_checkout},
     bindings::{self, set_test_var},
     cleaning::CLONES,
+    debugging::started,
     dispatch_verb,
     fixing::await_file_paced,
     ledger::v2_loop_dir,
@@ -380,6 +381,11 @@ impl Harness {
     /// runs with the fake panel's probe.
     pub fn loop_start(&self, limit: Option<&str>) -> Result<Vec<String>, String> {
         self.start_loop_as(self.epic, limit)
+    }
+
+    /// `loop-start --parent-context context` (#9915).
+    pub fn loop_start_under(&self, context: &Path) -> Result<Vec<String>, String> {
+        started(Some(context), || self.loop_start(None))
     }
 
     /// Rule 9: `loop-start` given the epic by its bare number, resolved

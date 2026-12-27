@@ -1155,6 +1155,7 @@ When `/run-and-debug` runs an epic, each bug of the running larch reaches the de
 - **Who repairs.** One owner for each bug. Where a step of the epic owns the defect, a failed adoption included, the session agent first names its issue with `anomaly --entry <entry> --filed <issue>`, and the repair stays there. The debugger repairs every other one, by an agent of its own, while the session works. Nothing is filed through `SKILL_BUGS_REPO` or `found`.
 - **What comes back.** The debugger reports the outcome with `loop-report`. The session agent records it with `--filed <issue>`, `--filed <other entry>` for a repeat, or `--filed "none: <why>"`.
 - **A lost notice.** `anomaly --open` lists each entry with no issue yet, and the session agent puts those lines into its hand-back's report.
+- **Checked.** `tests/scripted_driver.rs`, `tests/scripted_session.rs` and `tests/whole_run/scenario_i.rs` play it on both fake forges. That a session agent's `SendMessage` to `main` reaches the loop driver while the agent works, and that a repair agent then starts before it returns, was tried with Claude Code 2.1.358 in a headless session, the model's replies scripted (#9915).
 - **What it can't do.** A notice is evidence. It answers no question, gives no grant and orders nothing. A finding about the epic's own project keeps its usual route, and a claim that a review dropped does not come back this way.
 - A newer version of the skill must still read state written by an older one.
 

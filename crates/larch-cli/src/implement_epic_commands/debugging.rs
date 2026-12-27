@@ -40,22 +40,33 @@ const OPEN: &str = "- for the debugger";
 /// The start of a reviewer's line about a bug of larch.
 pub const REVIEWER_LINE: &str = "larch-bug: ";
 
-/// Whether the lifecycle context `file` is `/run-and-debug`'s.
+/// Run `start`, a `loop-start`, and note the session it printed as a
+/// debugger's when the lifecycle context `parent` is `/run-and-debug`'s.
 ///
 /// # Errors
-/// Names a context that can't be read.
-pub fn is_debugger(file: &Path) -> Result<bool, String> {
+/// Refuses a context that can't be read before `start` runs, and fails as
+/// `start` does, or on a note that can't be written.
+pub fn started(
+    parent: Option<&Path>,
+    start: impl FnOnce() -> Result<Vec<String>, String>,
+) -> Result<Vec<String>, String> {
+    let debugged = parent.map_or(Ok(false), is_debugger)?;
+    let lines = start()?;
+    if debugged {
+        note_session(&lines)?;
+    }
+    Ok(lines)
+}
+
+fn is_debugger(file: &Path) -> Result<bool, String> {
     larch_adapters::run_lifecycle::context_skill(file)
         .map(|skill| skill == "run-and-debug")
         .map_err(|error| format!("--parent-context {}: {error}", file.display()))
 }
 
-/// Note the session that `loop-start` printed as `lines` as a debugger's.
-/// A start handed to another installation has no session and no note.
-///
-/// # Errors
-/// Fails on a write that fails.
-pub fn note_session(lines: &[String]) -> Result<(), String> {
+/// Note the session that `loop-start` printed as `lines`. A start handed to
+/// another installation has no session and no note.
+fn note_session(lines: &[String]) -> Result<(), String> {
     let value = |key: &str| {
         lines
             .iter()
@@ -516,12 +527,5 @@ mod tests {
             part.contains("--by \"s1 fix 2\"") && !part.contains("{{"),
             "{part}"
         );
-    }
-
-    /// Only `/run-and-debug`'s own context makes a session a debugger's.
-    #[test]
-    fn the_parent_context_says_who_debugs() {
-        assert!(is_debugger(Path::new("/no/such/context.json")).is_err());
-        assert!(is_debugger(Path::new("context.json")).is_err());
     }
 }

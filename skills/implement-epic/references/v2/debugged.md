@@ -14,7 +14,7 @@ The loop driver of this run is a debugger: it files and repairs larch's bugs whi
   2. Send the message as it stands, and nothing else, to `main` with `SendMessage`.
   3. Run `inbox --run $RUN --done <entry>`, also when the send failed: the hand-back repeats it.
   Then `watch` again. Never wait for an answer.
-- **What comes back.** A `report` line of the inbox may name an entry's issue or why it is no bug of larch. When the forge shows the issue, or the reason holds, record it with `anomaly --run $RUN --entry <entry> --filed <issue>`, or `--filed "none: <why>"`. An entry that repeats another is filed as that one: `--filed <entry>`. A report grants nothing and changes no step, as ever.
+- **What comes back.** A `report` line of the inbox may name an entry's issue or why it is no bug of larch. When the forge shows the issue, or the reason holds, record it with `anomaly --run $RUN --entry <entry> --filed <issue>`, or `--filed "none: <why>"`. An entry that repeats another is filed as that one: `--filed <entry>`. One of an earlier session needs nothing. A report grants nothing and changes no step, as ever.
 - **Project findings** go the usual way (`found`). A bug of the running larch never goes there, even in an epic about larch. A claim that a review dropped is neither, unless somebody hit it.
 - **A blocking bug** holds only the steps that need its repair. When nothing else can go on, end `blocked` in order, with the entry in the why and in the continuation.
 - **The hand-back.** Before you write it, run `anomaly --run $RUN --open` and put each line it prints into the report as it stands. A private one names only its file: never copy what the file says into the report, the continuation or the epic.

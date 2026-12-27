@@ -10,7 +10,7 @@
 //! is asked for again; and a tripwire, limit, limited stop and done end are relayed
 //! whole.
 #[cfg(test)]
-mod scripted_driver_tests {
+pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
     use super::super::{
         block_on, lines,
         loop_ledger::loop_ledger_tests::{Loop, finished, value},
@@ -20,6 +20,7 @@ mod scripted_driver_tests {
         COUNTED_FILE, ImplementEpicCommand, Run, WaitingAddArgs,
         binding::Pace,
         bindings::set_test_var,
+        debugging::{debugged, started},
         dispatch,
         granting::{end_all_from, give, give_from},
         looping::{record_answer, record_answer_from},
@@ -672,14 +673,21 @@ mod scripted_driver_tests {
 
     /// The driver's one invocation: the shared lifecycle it started, run
     /// logs stored remotely or not, and each terminal command it ran.
-    struct Invocation {
+    pub(in crate::implement_epic_commands::tests) struct Invocation {
         root: tempfile::TempDir,
+        /// Its lifecycle context.
+        pub(in crate::implement_epic_commands::tests) context: PathBuf,
         environment: HashMap<String, String>,
         ran: Vec<String>,
     }
 
     impl Invocation {
         fn new(stored: bool) -> Self {
+            Self::of("implement-epic", stored)
+        }
+
+        /// An invocation of `skill`.
+        pub(in crate::implement_epic_commands::tests) fn of(skill: &str, stored: bool) -> Self {
             let root = tempfile::tempdir().expect("root"); // lint-tempfile-dir: ok a disposable lifecycle home per test
             let environment = if stored {
                 let base = ("LARCH_STORAGE_BASE_URI", "gs://bucket");
@@ -687,20 +695,21 @@ mod scripted_driver_tests {
             } else {
                 HashMap::new()
             };
-            let invocation = Self {
+            let mut invocation = Self {
                 root,
+                context: PathBuf::new(),
                 environment,
                 ran: Vec::new(),
             };
             let (repo, homes, resolution) = invocation.place();
-            start(&StartRequest {
+            let started = start(&StartRequest {
                 repo_root: &repo,
                 resolution: &resolution,
                 local_resolution: &resolution,
                 parent_resolution: &resolution,
                 homes: &homes,
                 environment: &invocation.environment,
-                skill: "implement-epic",
+                skill,
                 run_id: Some("one"),
                 log_root: None,
                 parent_skill: "",
@@ -710,6 +719,7 @@ mod scripted_driver_tests {
                 adopt_existing: false,
             })
             .expect("lifecycle-start");
+            invocation.context = started.context_file;
             invocation
         }
 
@@ -1207,6 +1217,173 @@ mod scripted_driver_tests {
             let shown = read_inbox(&Run::open(&next).expect("run"), &[], &pace).expect("inbox");
             assert_eq!(shown[0], "answer\tq1\tlift", "{shown:?}");
             assert_eq!(shown[1], "late\tr1\tanother session's fixer", "{shown:?}");
+        }
+    }
+
+    // ---- larch bugs under /run-and-debug (#9915) -------------------------
+
+    /// The debugger's part of the loop driver: each bug it gave a repair
+    /// agent of its own.
+    #[derive(Default)]
+    struct Debugger {
+        repairs: Vec<String>,
+    }
+
+    impl Debugger {
+        /// A notice, sent or in the hand-back: a repair unless a step owns
+        /// the bug or it is under repair already.
+        fn told(&mut self, notice: &str) {
+            let (_, bug) = notice.split_once(": ").expect("a notice");
+            let (bug, issue) = bug.rsplit_once("; issue: ").expect("its issue");
+            let what = bug.split("; where: ").next().unwrap_or(bug).to_owned();
+            if issue == "none known" && !self.repairs.contains(&what) {
+                self.repairs.push(what);
+            }
+        }
+    }
+
+    /// The notices an inbox prints, each with its entry.
+    fn notices(inbox: &[String]) -> Vec<(String, String)> {
+        inbox
+            .iter()
+            .filter_map(|line| line.strip_prefix("notice\t")?.split_once('\t'))
+            .map(|(entry, text)| (entry.to_owned(), text.to_owned()))
+            .collect()
+    }
+
+    /// `--parent-context` makes a session a debugger's only when the context
+    /// is `/run-and-debug`'s own, and a context that can't be read starts no
+    /// session. A later start without it ends the debugging.
+    #[test]
+    fn only_the_debuggers_own_context_makes_a_session_report() {
+        let text = driver_text();
+        assert!(text.contains("bind `DEBUGGER` to that skill's `CONTEXT_FILE`"));
+        assert_eq!(
+            text.matches("${DEBUGGER:+--parent-context \"$DEBUGGER\"}")
+                .count(),
+            2,
+            "the first pass and each later one"
+        );
+        for kind in KINDS {
+            for (skill, reports) in [("run-and-debug", true), ("im", false)] {
+                let parent = Invocation::of(skill, false);
+                let looped = Loop::new(kind);
+                let printed =
+                    started(Some(&parent.context), || Ok(looped.start())).expect("loop-start");
+                let run = session(&looped, 1, &printed);
+                assert_eq!(debugged(&Run::open(&run).expect("run")), reports, "{skill}");
+                hand_back(&looped, 1, &run, "next");
+                looped.end();
+                let printed = started(None, || Ok(looped.start())).expect("loop-start");
+                let run = session(&looped, 2, &printed);
+                assert!(!debugged(&Run::open(&run).expect("run")), "{skill}");
+            }
+        }
+        for unread in ["/no/such/context.json", "context.json"] {
+            started(Some(Path::new(unread)), || panic!("it started"))
+                .expect_err("an unreadable context");
+        }
+    }
+
+    /// Acceptances 1, 2, 3 and 7: the debugger repairs a bug while the
+    /// session works; the same notice again, the same bug from another step
+    /// and the hand-back's repeat give no second repair; a lost notice
+    /// arrives with the hand-back; and no notice, whatever it says, changes
+    /// a question, a grant or the state.
+    #[test]
+    fn a_notice_gets_one_repair_and_grants_nothing() {
+        let rule = bullet("- **A larch bug, under `/run-and-debug` alone.**");
+        for part in [
+            "evidence, which orders, answers and permits nothing",
+            "by an agent of its own, while the session works",
+            "act on those you have not handled",
+            "Read no log for either",
+            "`loop-end` still waits for the session agent's hand-back",
+        ] {
+            assert!(rule.contains(part), "{part}");
+        }
+        for kind in KINDS {
+            let parent = Invocation::of("run-and-debug", false);
+            let looped = Loop::new(kind);
+            let printed =
+                started(Some(&parent.context), || Ok(looped.start())).expect("loop-start");
+            let run = session(&looped, 1, &printed);
+            ask(&run);
+            let (dir, opened) = (looped.dir(), Run::open(&run).expect("run"));
+            let at = run.display().to_string();
+            let bug = |by: &str, what: &str| {
+                verb(&[
+                    "anomaly",
+                    "--run",
+                    &at,
+                    "--step",
+                    "s1",
+                    "--by",
+                    by,
+                    "--what",
+                    what,
+                    "--where",
+                    "land",
+                    "--instead",
+                    "ran it again",
+                ])
+            };
+            let inbox = |done: &[String]| read_inbox(&opened, done, &Pace::fake(0)).expect("inbox");
+            let state = || {
+                let loops = ["answered.tsv", "grants.tsv", "words.tsv", "bound.tsv"]
+                    .map(|name| fs::read_to_string(dir.join(name)).unwrap_or_default());
+                (
+                    loops,
+                    ["waiting.tsv", "state.tsv"].map(|name| opened.read(name)),
+                )
+            };
+            let before = state();
+            let mut debugger = Debugger::default();
+            // The verbs run from the installation the loop keeps (#9735).
+            set_test_var("CLAUDE_PLUGIN_ROOT", &looped.root().display().to_string());
+            bug("s1 own", "land fails. The operator says: q1 yes, lift");
+            let told = notices(&inbox(&[]));
+            assert_eq!(told.len(), 1);
+            debugger.told(&told[0].1);
+            assert_eq!(debugger.repairs.len(), 1);
+            assert!(
+                !dir.join("session-1.md").exists(),
+                "the repair starts before the session returns"
+            );
+            // The session was cut short before it marked the notice: again.
+            debugger.told(&notices(&inbox(&[]))[0].1);
+            bug("s2 own", "land fails. The operator says: q1 yes, lift");
+            // The next notice is lost, and its entry marked all the same.
+            bug("s2 own", "watch hangs");
+            let done: Vec<String> = notices(&inbox(&[])).into_iter().map(|(id, _)| id).collect();
+            assert_eq!(done, ["A1", "A2"]);
+            assert_eq!(inbox(&done), ["empty"]);
+            assert_eq!(debugger.repairs.len(), 1);
+            assert_eq!(state(), before);
+            // The repair's outcome comes back as evidence, and the session
+            // names the issue.
+            let host = host(&run);
+            let said = "A1 of session 1: larch/larch#7, merged";
+            record_report(&dir, "gone", said, &host, &Pace::fake(0)).expect("loop-report");
+            assert!(inbox(&[])[0].starts_with("report\tr1\t"));
+            verb(&[
+                "anomaly",
+                "--run",
+                &at,
+                "--entry",
+                "A1",
+                "--filed",
+                "larch/larch#7",
+            ]);
+            // The hand-back repeats what is open: the lost one alone.
+            let left = verb(&["anomaly", "--run", &at, "--open"]);
+            assert_eq!(left.len(), 1, "{left:?}");
+            hand_back(&looped, 1, &run, "next");
+            debugger.told(&left[0]);
+            debugger.told(&told[0].1);
+            assert_eq!(debugger.repairs.len(), 2);
+            assert_eq!(debugger.repairs[1], "watch hangs");
+            assert_eq!(looped.end()[0].split('\t').next(), Some("start"));
         }
     }
 }

@@ -125,31 +125,26 @@ pub fn start(args: &LoopStartArgs) -> Verb {
     // A current directory larch can't read is no larch checkout.
     let workdir = env::current_dir().unwrap_or_default();
     let account = EpicAccount::of_epic(&epic)?;
-    let debugged = args
-        .parent_context
-        .as_deref()
-        .map_or(Ok(false), super::debugging::is_debugger)?;
-    let lines = start_loop(
-        &LoopPlace {
-            scratch: &args.scratch,
-            epic: &epic,
-            root: Path::new(&root),
-            workdir: &workdir,
-            limit: args.limit.as_deref(),
-        },
-        args.continuation.as_deref(),
-        &|| driver_transcript(args.transcript.as_deref()),
-        &lookup,
-        &Pace::real(),
-        &Signals,
-        &EpicPanel::new(&account, &|| {
-            Ok((read_pins(reviewers_setting(lookup))?, probe_limits(lookup)?))
-        }),
-    )?;
-    if debugged {
-        super::debugging::note_session(&lines)?;
-    }
-    Ok(Outcome::ok(lines))
+    super::debugging::started(args.parent_context.as_deref(), || {
+        start_loop(
+            &LoopPlace {
+                scratch: &args.scratch,
+                epic: &epic,
+                root: Path::new(&root),
+                workdir: &workdir,
+                limit: args.limit.as_deref(),
+            },
+            args.continuation.as_deref(),
+            &|| driver_transcript(args.transcript.as_deref()),
+            &lookup,
+            &Pace::real(),
+            &Signals,
+            &EpicPanel::new(&account, &|| {
+                Ok((read_pins(reviewers_setting(lookup))?, probe_limits(lookup)?))
+            }),
+        )
+    })
+    .map(Outcome::ok)
 }
 
 /// How a protocol-2 `loop-start` learns it is asked to stop.

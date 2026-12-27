@@ -12,10 +12,13 @@
 #[cfg(test)]
 mod scripted_session_tests {
     use super::super::approvals_restore::approvals_restore_tests::killed_lift;
+    use super::super::scripted_driver::scripted_driver_tests::Invocation;
     use super::super::{World, block_on, names, reviewed_for};
     use crate::implement_epic_commands::{
         COUNTED_FILE, ImplementEpicCommand, LIMIT_FILE, Outcome, Run, allowance,
         binding::Pace,
+        bindings::set_test_var,
+        debugging::started,
         dispatch,
         ledger::{RUN_TSV, read_pairs},
         steps,
@@ -23,7 +26,7 @@ mod scripted_session_tests {
     };
     use clap::Parser;
     use larch_core::implement_epic::{
-        forge::ForgeKind,
+        forge::{FailureKind, ForgeKind},
         limit::RunLimit,
         settings::Settings,
         table::{StateTable, Step, StepKind, StepState},
@@ -1475,6 +1478,178 @@ mod scripted_session_tests {
     fn a_refused_no_review_record_in_a_drain_is_given_up_on_both_forges() {
         for kind in KINDS {
             no_review_in_a_drain(kind);
+        }
+    }
+
+    // ---- a run under /run-and-debug (#9915) ------------------------------
+
+    /// Acceptances 4, 5 and 6 with `SKILL_BUGS_REPO` set. A defect of the
+    /// running larch is filed by nobody in the run. One that a step owns
+    /// has that step's issue alone, its adoption failed or not, and its
+    /// notice names it. A project finding is filed as ever and is no
+    /// notice. Without the debugger `anomaly` files as before.
+    fn one_owner_for_each_bug(kind: ForgeKind) {
+        let session = Session::new(kind, &[("s1", 2), ("s2", 3)]);
+        let (run, forge) = (&session.world.run, &session.world.forge);
+        let n = names(kind);
+        forge.add_project(n.lib);
+        set_test_var("LARCH_IMPLEMENT_EPIC_SKILL_BUGS_REPO", n.lib);
+        let parent = Invocation::of("run-and-debug", false);
+        let looped = session.world.scratch().join("loop");
+        fs::create_dir_all(&looped).expect("loop");
+        run.write(RUN_TSV, &format!("loop\t{}\n", looped.display()))
+            .expect("run.tsv");
+        let id = run.session().1;
+        started(Some(&parent.context), || {
+            Ok(vec![
+                format!("loop\t{}", looped.display()),
+                format!("id\t{id}"),
+            ])
+        })
+        .expect("a debugger's session");
+        let bug = |by: &str, what: &str| {
+            ok(&[
+                "anomaly",
+                "--run",
+                &session.run,
+                "--step",
+                "s1",
+                "--by",
+                by,
+                "--what",
+                what,
+                "--where",
+                "land",
+                "--instead",
+                "ran it again",
+            ])
+        };
+        let filed_in = |project: &str| {
+            let state = forge.state();
+            state
+                .issues
+                .keys()
+                .filter(|issue| issue.starts_with(&format!("{project}#")))
+                .count()
+        };
+        let body = run.dir.join("found-body.md");
+        fs::write(&body, "Found.\n").expect("body");
+        let body = body.display().to_string();
+        let found = |title: &str| {
+            let printed = ok(&[
+                "found",
+                "--run",
+                &session.run,
+                "--kind",
+                "bug",
+                "--step",
+                "s2",
+                "--project",
+                n.app,
+                "--title",
+                title,
+                "--body-file",
+                &body,
+                "--against",
+                "s1",
+            ]);
+            printed[0].split('\t').nth(1).expect("issue").to_owned()
+        };
+        let before = filed_in(n.app);
+
+        // Nobody's step owns the first; the second report is the same bug.
+        bug("s1 own", "land fails");
+        assert_eq!(
+            bug("s2 own", "land fails"),
+            ["anomaly A1 known - for the debugger"]
+        );
+        assert_eq!(filed_in(n.app), before);
+        // A finding about the project is filed, and is no notice.
+        let project = found("A leak");
+        // The epic is larch's own: a step owns the next two defects, one
+        // adopted into the epic and one not.
+        let adopted = found("watch hangs");
+        forge.script_refusal(
+            "add_child",
+            FailureKind::ChildLimit,
+            "the epic is at its limit",
+        );
+        let unadopted = found("clone fails");
+        assert_eq!(forge.state().issues[&unadopted].parent, None);
+        for (entry, what, issue) in [
+            ("A2", "watch hangs", &adopted),
+            ("A3", "clone fails", &unadopted),
+        ] {
+            bug("s2 own", what);
+            ok(&[
+                "anomaly",
+                "--run",
+                &session.run,
+                "--entry",
+                entry,
+                "--filed",
+                issue,
+            ]);
+        }
+        let watched = session.watch(0);
+        assert_eq!(watched.lines, ["notice A1", "notice A2", "notice A3"]);
+        let told = ok(&["inbox", "--run", &session.run]);
+        assert_eq!(told.len(), 3, "{told:?}");
+        assert!(told[0].ends_with("; issue: none known"), "{told:?}");
+        assert!(
+            told[1].ends_with(&format!("; issue: {adopted}")),
+            "{told:?}"
+        );
+        assert!(
+            told[2].ends_with(&format!("; issue: {unadopted}")),
+            "{told:?}"
+        );
+        assert!(!told.iter().any(|line| line.contains(&project)));
+        ok(&["inbox", "--run", &session.run, "--done", "A1,A2,A3"]);
+        let told = session.watch(0).lines;
+        assert!(!told[0].starts_with("notice"), "told once: {told:?}");
+        let open = ok(&["anomaly", "--run", &session.run, "--open"]);
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!((filed_in(n.app), filed_in(n.lib)), (before + 3, 0));
+
+        // The next session has no debugger: the skill's bug is filed.
+        fs::write(looped.join("debugged"), "another\n").expect("note");
+        let filed = ok(&[
+            "anomaly",
+            "--run",
+            &session.run,
+            "--what",
+            "land fails",
+            "--where",
+            "land",
+            "--instead",
+            "ran it again",
+        ]);
+        assert!(
+            filed[0].starts_with(&format!("anomaly A4 {}#", n.lib)),
+            "{filed:?}"
+        );
+        assert_eq!(filed_in(n.lib), 1);
+        refused(&["anomaly", "--run", &session.run, "--open"]);
+    }
+
+    #[test]
+    fn a_bug_of_larch_has_one_owner_on_both_forges() {
+        let shipped = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../skills/implement-epic/references/v2/debugged.md"),
+        )
+        .expect("debugged.md");
+        for part in [
+            "one whose adoption failed too",
+            "The repair stays with that issue",
+            "also when the send failed",
+            "run `anomaly --run $RUN --open` and put each line it prints into the report",
+        ] {
+            assert!(shipped.contains(part), "{part}");
+        }
+        for kind in KINDS {
+            one_owner_for_each_bug(kind);
         }
     }
 }

@@ -360,3 +360,28 @@ fn a_round_is_named_by_its_kind_and_its_place() {
         ]
     );
 }
+
+#[test]
+fn a_text_names_the_rounds_it_speaks_of_and_nothing_else() {
+    let named = |text: &str| super::name_rounds(text, |n| format!("review 1 of 3 (round {n})"));
+    for (text, want) in [
+        ("round 2 was asked", "review 1 of 3 (round 2) was asked"),
+        (
+            "in round 2, not round 12's",
+            "in review 1 of 3 (round 2), not review 1 of 3 (round 12)'s",
+        ),
+    ] {
+        assert_eq!(named(text), want);
+    }
+    for kept in [
+        "conflict (round 3)",
+        "round 4 (its kind is unknown)",
+        "discussion round 1",
+        "after round 2 of 3",
+        "short (open after round 2)",
+        "run `checks red --round 2` or `round 2 fix`",
+        "a round of its own, around 3, --round 2",
+    ] {
+        assert_eq!(named(kept), kept);
+    }
+}

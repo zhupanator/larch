@@ -1803,7 +1803,13 @@ mod round_files_tests {
             }
             assert_eq!(
                 lines(round_count(&fetch_args(&world, &[]))),
-                vec!["none".to_owned(), "reviews 2 of 3: 1,2".to_owned()]
+                [
+                    "none",
+                    "named review 1 of 3 (round 1)",
+                    "named review 2 of 3 (round 2)",
+                    "named check after agreement (round 3)",
+                    "reviews 2 of 3: 1,2"
+                ]
             );
             assert_eq!(
                 lines(round_review(&fetch_args(&world, &[]))),
@@ -1816,7 +1822,14 @@ mod round_files_tests {
             // Round 4's reservation wrote nothing yet: not counted.
             assert_eq!(
                 lines(round_count(&fetch_args(&world, &[]))),
-                vec!["none".to_owned(), "reviews 2 of 3: 1,2".to_owned()]
+                [
+                    "none",
+                    "named review 1 of 3 (round 1)",
+                    "named review 2 of 3 (round 2)",
+                    "named check after agreement (round 3)",
+                    "named round 4 (its kind is unknown)",
+                    "reviews 2 of 3: 1,2"
+                ]
             );
             own(&world, &pr, "findings-4-codex.md", "## 1. blocking: b\n");
             let capped = round_review(&fetch_args(&world, &[])).expect("capped");

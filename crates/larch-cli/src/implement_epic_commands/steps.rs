@@ -11,6 +11,7 @@ use super::{
     finding, named_step, read_file, read_optional_file,
     recording::{StateLock, keep_line},
     recovering::refuse_hiding,
+    round_names,
     version::Identity,
 };
 use larch_core::implement_epic::{
@@ -828,7 +829,10 @@ fn builtins(
             format!("**The step's note**: {note}{context_line}"),
         ),
         ("context_line", context_line),
-        ("start_line", start_line(step, next, fix_round(dir))),
+        (
+            "start_line",
+            round_names::in_text(run, &step.name, &start_line(step, next, fix_round(dir))),
+        ),
         ("land_line", land_line(run, step)),
     ]
 }
@@ -1162,6 +1166,8 @@ fn owner_number(
             ));
         }
         if template.contains("{{start_line}}") {
+            let run = Run::open(&args.run)?;
+            let start = round_names::in_text(&run, &step.name, &start);
             values.insert("start_line".to_owned(), start);
         }
     }
@@ -1270,6 +1276,13 @@ pub fn log(args: &LogArgs) -> Verb {
         &args.step,
         &waiting::log_line(&utc_now(), &args.phase, &args.text),
     )?;
+    // These phases' texts start with their round's bare number.
+    if protocol == 2
+        && ["review", "triage", "discuss", "decided"].contains(&args.phase.as_str())
+        && let Some(Ok(round)) = args.text.split([' ', '-']).next().map(str::parse)
+    {
+        round_names::note(&run, &args.step, round)?;
+    }
     Ok(Outcome::ok(Vec::new()))
 }
 

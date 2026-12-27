@@ -5,8 +5,9 @@
 use super::{
     Outcome, Run, TableArgs, Verb,
     binding::with_forge,
-    checkpoint::step_logs,
+    checkpoint::{migrated, step_logs},
     loop_driver::at_checkpoint,
+    round_inputs::trusted,
     watching::{pricing, session_costs},
 };
 use larch_core::implement_epic::{
@@ -16,6 +17,8 @@ use larch_core::implement_epic::{
     forge::RunForge,
     parse_utc,
     records::{CostRow, Costs, gather, parse_costs},
+    reviewed::reviewer_file,
+    sorting::measure::rounds_of,
     table::{StateTable, StepKind, parse_list},
     timeline::{Entry, Form as _, Risk, parse_timeline},
     utc_seconds,
@@ -197,6 +200,18 @@ pub fn table_lines(run: &Run, all: bool) -> Result<Vec<String>, String> {
     scoped_lines(run, if all { &Scope::All } else { &Scope::Own })
 }
 
+/// Read what each step's round files here tell of its new findings (#9990).
+fn measure(run: &Run, state: &StateTable, inputs: &mut Inputs) {
+    for step in &state.steps {
+        let files = trusted(&run.dir.join("steps").join(&step.name)).unwrap_or_default();
+        if step.rounds > 0 && !files.keys().any(|name| reviewer_file(name).is_some()) {
+            inputs.unmeasured.push(step.name.clone());
+        }
+        let measured = rounds_of(&files, migrated(run, &step.name));
+        inputs.measured.push((step.name.clone(), measured));
+    }
+}
+
 /// The table's lines for `run` over the sessions of `scope`.
 fn scoped_lines(run: &Run, scope: &Scope) -> Result<Vec<String>, String> {
     let all = matches!(scope, Scope::All);
@@ -291,6 +306,7 @@ fn scoped_lines(run: &Run, scope: &Scope) -> Result<Vec<String>, String> {
                 .chain(&own_logs),
         );
         inputs.steps = steps(forge, &state, &levels).await;
+        measure(run, &state, &mut inputs);
         Ok(render(&inputs))
     })
 }

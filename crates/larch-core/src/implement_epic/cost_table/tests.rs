@@ -138,6 +138,7 @@ mod cost_table_tests {
                 "0",
                 "0",
                 "-",
+                "-",
                 "-"
             ]
         );
@@ -213,7 +214,7 @@ mod cost_table_tests {
             "{work:?}"
         );
         assert_eq!(work.last().map(String::as_str), Some("-"));
-        assert_eq!(work[work.len() - 2], "2/0/1");
+        assert_eq!(work[work.len() - 3], "2/0/1");
         // The step named q6 is not charged the work's cost.
         assert!(
             !lines.iter().any(|line| line.starts_with("q6  ")),

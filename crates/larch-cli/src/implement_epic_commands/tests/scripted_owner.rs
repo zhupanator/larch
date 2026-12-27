@@ -1030,7 +1030,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             std::slice::from_ref(&owner.pr),
             std::slice::from_ref(&head),
         );
-        assert!(text.contains(&format!("**Start**: {start}")), "{text}");
+        // The brief says the round's kind before its number (#9990).
+        let (_, tail) = start.split_once(", its ").expect("a round's phase");
+        assert!(text.contains("**Start**: The step is in review, at review "));
+        assert!(text.contains(&format!("), its {tail}")), "{text}");
     }
 
     #[test]

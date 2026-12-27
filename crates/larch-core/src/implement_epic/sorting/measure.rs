@@ -1,0 +1,490 @@
+//! What each reviewer's new findings came to and cost (#9990).
+//!
+//! Reviews and repair checks are measured apart. A figure some record or
+//! charge is missing for says so ([`Amount`]); none is guessed.
+
+use super::{Raised, Route, key, record};
+use crate::implement_epic::{
+    answers,
+    checks::Files,
+    cost::{
+        Amount,
+        cli::{CallKey, STATUSES},
+    },
+    inputs,
+    panel_pins::Role,
+    records::CostRow,
+    reviewed::{numbered_file, reviewer_file},
+    rounds,
+    settle::{self, ItemOutcome},
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The columns of the figures by reviewer.
+pub const COLUMNS: [&str; 13] = [
+    "Of",
+    "Reviewer",
+    "Claims",
+    "Keep",
+    "File",
+    "Discard",
+    "Unfiltered",
+    "Survivors",
+    "Unfiltered confirmed",
+    "Survivors a claim",
+    "Dollars",
+    "Sorting",
+    "Dollars a survivor",
+];
+
+/// The row of a round's whole panel, which counts a shared claim once.
+const PANEL: &str = "panel";
+
+/// Parts of a ten-thousandth of a dollar, so that a sorting call's shares add
+/// up to it.
+const PARTS: u128 = 1_000_000;
+
+/// One merged claim: who found it and what the judge made of it, `None` for
+/// one that went on unfiltered.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Judged {
+    finders: BTreeSet<String>,
+    route: Option<Route>,
+}
+
+/// A defect the settlement confirmed as requiring repair, once however many
+/// claims named it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Confirmed {
+    finders: BTreeSet<String>,
+    kept: bool,
+}
+
+/// What one sorted round's files tell of its new findings.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Measured {
+    round: u32,
+    /// Its role, [`Role::Review`] or [`Role::Check`].
+    role: Role,
+    /// Everyone who answered, those with no finding among them.
+    reviewers: BTreeSet<String>,
+    /// `None` when its record cannot be read.
+    claims: Option<Vec<Judged>>,
+    confirmed: Vec<Confirmed>,
+    /// Whether the settlement has said of every claim whether it needs repair.
+    settled: bool,
+}
+
+/// The sorted rounds of a step's `files`. An earlier larch's rounds, which
+/// nothing sorted, are none of them.
+#[must_use]
+pub fn rounds_of(files: &Files, migrated: bool) -> Vec<Measured> {
+    let numbers: BTreeSet<u32> = files
+        .keys()
+        .filter_map(|name| Some(reviewer_file(name)?.0))
+        .filter(|round| inputs::asks_sorting(files, *round))
+        .collect();
+    numbers
+        .into_iter()
+        .map(|round| measured(files, round, migrated))
+        .collect()
+}
+
+fn measured(files: &Files, round: u32, migrated: bool) -> Measured {
+    let mut role = Role::Review;
+    // A checker that stood in found what the file of another's share holds.
+    let mut by: BTreeMap<&str, String> = BTreeMap::new();
+    for (name, text) in files {
+        let Some((_, reviewer)) = reviewer_file(name).filter(|(of, _)| *of == round) else {
+            continue;
+        };
+        if rounds::is_check(text) {
+            role = Role::Check;
+        }
+        let finder = crate::implement_epic::checks::checked_by(text).unwrap_or(reviewer);
+        by.insert(reviewer, finder.to_owned());
+    }
+    let reviewers = by.values().cloned().collect();
+    let mut out = Measured {
+        round,
+        role,
+        reviewers,
+        claims: None,
+        confirmed: Vec::new(),
+        settled: false,
+    };
+    let sorted = match record::read(files, round) {
+        Err(_) => return out,
+        Ok(None) => {
+            out.claims = Some(Vec::new());
+            out.settled = true;
+            return out;
+        }
+        Ok(Some(sorted)) => sorted,
+    };
+    let finder = |name: &str| by.get(name).cloned().unwrap_or_else(|| name.to_owned());
+    let judged = |at: usize, claim: &super::Claim| Judged {
+        finders: claim.from.iter().map(|(name, _)| finder(name)).collect(),
+        route: sorted
+            .verdicts
+            .as_ref()
+            .and_then(|verdicts| Some(verdicts.get(at)?.decision.route())),
+    };
+    let claims: Vec<Judged> = sorted
+        .inventory
+        .claims
+        .iter()
+        .enumerate()
+        .map(|(at, claim)| judged(at, claim))
+        .collect();
+    // The claims still to settle, by the ids a triage gives their findings.
+    let open: Vec<(&super::Claim, &Judged)> = sorted
+        .inventory
+        .claims
+        .iter()
+        .zip(&claims)
+        .filter(|(_, judged)| judged.route.is_none_or(|route| route == Route::Keep))
+        .collect();
+    let settlement = if open.is_empty() {
+        Some(Vec::new())
+    } else if role == Role::Check {
+        confirmed_in_check(files, round, &open)
+    } else {
+        confirmed_in_review(files, round, migrated, &open)
+    };
+    out.settled = settlement.is_some();
+    out.confirmed = settlement.unwrap_or_default();
+    out.claims = Some(claims);
+    out
+}
+
+/// The items of round `round`'s settled triage that get a fix, `None` before
+/// all are settled.
+fn confirmed_in_review(
+    files: &Files,
+    round: u32,
+    migrated: bool,
+    open: &[(&super::Claim, &Judged)],
+) -> Option<Vec<Confirmed>> {
+    let tally = settle::tally(round, files, migrated).ok()?;
+    if !tally.due_compile() {
+        return None;
+    }
+    let mut confirmed = Vec::new();
+    for item in &tally.items {
+        if !matches!(item.outcome, ItemOutcome::Fix { .. }) {
+            continue;
+        }
+        let of_item: Vec<&Judged> = open
+            .iter()
+            .filter(|(claim, _)| {
+                claim
+                    .from
+                    .iter()
+                    .any(|(name, number)| item.raised.contains(&format!("{name}-{number}")))
+            })
+            .map(|(_, judged)| *judged)
+            .collect();
+        confirmed.extend(together(&of_item));
+    }
+    Some(confirmed)
+}
+
+/// The new findings of check `round` that an answer says were fixed, `None`
+/// before every one of them is told.
+fn confirmed_in_check(
+    files: &Files,
+    round: u32,
+    open: &[(&super::Claim, &Judged)],
+) -> Option<Vec<Confirmed>> {
+    let list = files.get(&format!("findings-{round}.md"))?;
+    let titled: Vec<(u32, String)> = list
+        .lines()
+        .filter_map(|line| {
+            let (number, _) = rounds::finding_heading(line)?;
+            let title = line.split_once("blocking: ")?.1.trim_end();
+            Some((number, words(title.strip_suffix("(new)")?)))
+        })
+        .collect();
+    let mut confirmed = Vec::new();
+    for (claim, judged) in open {
+        let title = words(&claim.title);
+        let mut numbers = titled
+            .iter()
+            .filter(|(_, had)| *had == title)
+            .map(|(number, _)| *number)
+            .peekable();
+        numbers.peek()?;
+        let fixed: Vec<bool> = numbers
+            .map(|number| fixed_after(files, round, number))
+            .collect::<Option<_>>()?;
+        if fixed.contains(&true) {
+            confirmed.extend(together(&[judged]));
+        }
+    }
+    Some(confirmed)
+}
+
+/// A title's words, as equal claims share them.
+fn words(title: &str) -> String {
+    let raised = Raised {
+        finder: String::new(),
+        number: 0,
+        title: title.to_owned(),
+        text: String::new(),
+    };
+    key(&raised).1
+}
+
+/// Whether finding `number` of check `round` was fixed, by the answers to it
+/// from there on: a dispute a later check settled needed no repair.
+fn fixed_after(files: &Files, round: u32, number: u32) -> Option<bool> {
+    let mut later: Vec<(u32, &String)> = files
+        .iter()
+        .filter_map(|(name, text)| Some((numbered_file(name, "findings")?, text)))
+        .filter(|(of, _)| *of >= round)
+        .collect();
+    later.sort_unstable_by_key(|(of, _)| *of);
+    let mut disputed = false;
+    for (of, list) in later {
+        let listed = list
+            .lines()
+            .any(|line| rounds::finding_heading(line).is_some_and(|(n, _)| n == number));
+        if !listed {
+            let settled = list
+                .lines()
+                .find_map(|line| line.strip_prefix("settled:"))
+                .is_some_and(|rest| rest.split([',', ' ']).any(|n| n.parse() == Ok(number)));
+            if disputed && settled {
+                return Some(false);
+            }
+            continue;
+        }
+        let answers = files.get(&format!("answers-{of}.md"))?;
+        if answers::fixed_numbers(answers).contains(&number) {
+            return Some(true);
+        }
+        disputed = true;
+    }
+    None
+}
+
+/// One defect of the claims that name it; `None` of none.
+fn together(claims: &[&Judged]) -> Option<Confirmed> {
+    (!claims.is_empty()).then(|| Confirmed {
+        finders: claims
+            .iter()
+            .flat_map(|claim| claim.finders.iter().cloned())
+            .collect(),
+        kept: claims.iter().any(|claim| claim.route.is_some()),
+    })
+}
+
+/// The figures of one reviewer, or of the panel.
+#[derive(Clone, Copy, Debug)]
+struct Figures {
+    claims: Amount,
+    keep: Amount,
+    file: Amount,
+    discard: Amount,
+    unfiltered: Amount,
+    survivors: Amount,
+    unfiltered_confirmed: Amount,
+    /// In [`PARTS`]: its own calls, then its share of the sorting.
+    found: Amount,
+    sorting: Amount,
+}
+
+impl Figures {
+    const ZERO: Self = Self {
+        claims: Amount::ZERO,
+        keep: Amount::ZERO,
+        file: Amount::ZERO,
+        discard: Amount::ZERO,
+        unfiltered: Amount::ZERO,
+        survivors: Amount::ZERO,
+        unfiltered_confirmed: Amount::ZERO,
+        found: Amount::ZERO,
+        sorting: Amount::ZERO,
+    };
+
+    const fn count(&mut self, claim: &Judged) {
+        let of = match claim.route {
+            Some(Route::Keep) => &mut self.keep,
+            Some(Route::File) => &mut self.file,
+            Some(Route::Discard) => &mut self.discard,
+            None => &mut self.unfiltered,
+        };
+        *of = of.plus(Amount::Known(1));
+        self.claims = self.claims.plus(Amount::Known(1));
+    }
+
+    const fn confirm(&mut self, defect: &Confirmed) {
+        let of = if defect.kept {
+            &mut self.survivors
+        } else {
+            &mut self.unfiltered_confirmed
+        };
+        *of = of.plus(Amount::Known(1));
+    }
+
+    /// No record tells its claims.
+    fn unread(&mut self) {
+        for of in [
+            &mut self.claims,
+            &mut self.keep,
+            &mut self.file,
+            &mut self.discard,
+            &mut self.unfiltered,
+        ] {
+            *of = of.lacking();
+        }
+    }
+
+    const fn unsettled(&mut self) {
+        self.survivors = self.survivors.lacking();
+        self.unfiltered_confirmed = self.unfiltered_confirmed.lacking();
+    }
+
+    fn cells(&self) -> Vec<String> {
+        let count = |amount: Amount| amount.show(|n| n.to_string());
+        let dollars =
+            |amount: Amount| amount.show(|n| super::super::cost_table::dollars(n / PARTS));
+        let all = self.found.plus(self.sorting);
+        let ratio = |over: Amount, under: Amount, scale: u128| match (over, under) {
+            (_, Amount::Known(0)) => "-".to_owned(),
+            (Amount::Known(over), Amount::Known(under)) => {
+                super::super::cost_table::ratio(over, under * scale, 2)
+            }
+            _ => "?".to_owned(),
+        };
+        vec![
+            count(self.claims),
+            count(self.keep),
+            count(self.file),
+            count(self.discard),
+            count(self.unfiltered),
+            count(self.survivors),
+            count(self.unfiltered_confirmed),
+            ratio(self.survivors, self.claims, 1),
+            dollars(self.found),
+            dollars(self.sorting),
+            ratio(
+                all,
+                self.survivors,
+                PARTS * super::super::cost_table::DOLLAR,
+            ),
+        ]
+    }
+}
+
+/// The charges of one step's round: those of a reviewer's calls in `role`, or
+/// of every sorting call. A call with no charge is missing.
+fn charged(rows: &[&CostRow], round: u32, role: Role, reviewer: Option<&str>) -> Amount {
+    let mut sum = None;
+    for row in rows {
+        let of = CallKey::parse(&row.key).is_some_and(|call| {
+            call.role == role
+                && call.round.parse() == Ok(round)
+                && reviewer.is_none_or(|name| call.reviewer.as_str() == name)
+                && STATUSES.contains(&call.status)
+        });
+        if of {
+            sum = Some(sum.unwrap_or(Amount::ZERO).plus(row.cost));
+        }
+    }
+    sum.unwrap_or(Amount::Unknown)
+}
+
+/// The table of each reviewer's figures over `steps`, each with its rounds and
+/// its cost rows; `lacking` when some charge of any step may be missing. Empty
+/// with no sorted round.
+#[must_use]
+pub fn table(steps: &[(&[Measured], Vec<&CostRow>)], lacking: bool) -> Vec<Vec<String>> {
+    let mut table = Vec::new();
+    for role in [Role::Review, Role::Check] {
+        let mut by: BTreeMap<&str, Figures> = BTreeMap::new();
+        let mut panel = Figures::ZERO;
+        let mut any = false;
+        for (measured, rows) in steps {
+            for one in measured.iter().filter(|one| one.role == role) {
+                any = true;
+                add(one, rows, &mut by, &mut panel);
+            }
+        }
+        if !any {
+            continue;
+        }
+        for (name, mut figures) in by.into_iter().chain([(PANEL, panel)]) {
+            if lacking {
+                figures.found = figures.found.lacking();
+                figures.sorting = figures.sorting.lacking();
+            }
+            let mut cells = vec![role.as_str().to_owned(), name.to_owned()];
+            cells.extend(figures.cells());
+            table.push(cells);
+        }
+    }
+    if !table.is_empty() {
+        table.insert(0, COLUMNS.map(str::to_owned).to_vec());
+    }
+    table
+}
+
+/// Add one round to its reviewers' figures and the panel's.
+fn add<'a>(
+    one: &'a Measured,
+    rows: &[&CostRow],
+    by: &mut BTreeMap<&'a str, Figures>,
+    panel: &mut Figures,
+) {
+    let parts = |amount: Amount| amount.map(|sum| sum * PARTS);
+    for name in &one.reviewers {
+        let cost = parts(charged(rows, one.round, one.role, Some(name)));
+        let figures = by.entry(name).or_insert(Figures::ZERO);
+        figures.found = figures.found.plus(cost);
+        panel.found = panel.found.plus(cost);
+    }
+    let Some(claims) = &one.claims else {
+        panel.unread();
+        panel.unsettled();
+        panel.sorting = panel.sorting.lacking();
+        for name in &one.reviewers {
+            let figures = by.entry(name).or_insert(Figures::ZERO);
+            figures.unread();
+            figures.unsettled();
+            figures.sorting = figures.sorting.lacking();
+        }
+        return;
+    };
+    if !claims.is_empty() {
+        let sorting = parts(charged(rows, one.round, Role::Sort, None));
+        panel.sorting = panel.sorting.plus(sorting);
+        for claim in claims {
+            panel.count(claim);
+            let shares = (claims.len() * claim.finders.len()) as u128;
+            for name in &claim.finders {
+                let figures = by.entry(name).or_insert(Figures::ZERO);
+                figures.count(claim);
+                figures.sorting = figures.sorting.plus(sorting.map(|sum| sum / shares));
+            }
+        }
+    }
+    for defect in &one.confirmed {
+        panel.confirm(defect);
+        for name in &defect.finders {
+            by.entry(name).or_insert(Figures::ZERO).confirm(defect);
+        }
+    }
+    if !one.settled {
+        panel.unsettled();
+        for claim in claims {
+            for name in &claim.finders {
+                by.entry(name).or_insert(Figures::ZERO).unsettled();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

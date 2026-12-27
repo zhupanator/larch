@@ -59,6 +59,7 @@ pub mod reviewers;
 mod reviewing;
 mod round_files;
 mod round_inputs;
+mod round_names;
 mod rows;
 mod rule;
 mod same;
@@ -429,7 +430,7 @@ pub enum ImplementEpicCommand {
     /// and what is unknown, then the table in a code fence. Exits 1 on a run
     /// with no state or a costs comment it can't read.
     Table(TableArgs),
-    /// Print a step's review panel from the last risk line of its log (#9171).
+    /// Print a step's review panel, the recorded one again (#9990).
     Panel(PanelArgs),
     /// Protocol 2: tally one round of a work outside steps (#9184).
     ///
@@ -1645,7 +1646,8 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
     }
     recovering::admit(&command)?;
     unfinished::admit(&command)?;
-    dispatch_verb(command)
+    let step = round_names::step_of(&command);
+    round_names::in_result(step, dispatch_verb(command))
 }
 
 /// The protocol check before each command (#9212 rule 5): a run pinned to
@@ -2102,6 +2104,7 @@ impl Run {
         } else {
             self.step_dir(step)?.join("log.md")
         };
+        let line = round_names::in_log_line(self, step, line);
         let mut file = fs::OpenOptions::new()
             .create(true)
             .append(true)

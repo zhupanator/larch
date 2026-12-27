@@ -166,9 +166,11 @@ pub fn check(protocol: u8, phase: &str, text: &str) -> Result<Option<Text>, Stri
         };
     }
     if !PHASES_2.contains(&phase) {
+        // Only the records of earlier runs hold a risk.
+        let phases: Vec<&str> = PHASES_2.into_iter().filter(|one| *one != "risk").collect();
         return Err(format!(
             "unknown phase `{phase}`: the phases are {}",
-            PHASES_2.join(" ")
+            phases.join(" ")
         ));
     }
     let text = one_line(text);

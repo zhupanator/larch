@@ -728,7 +728,7 @@ impl NextPhase {
                 "Your predecessor handed back more while implementing, with this left: {left}. Go on from its work: in its clone, or a new one, at the branches of PR {pr} (clone --prs), its description's What is left and git log read first; implement what is left."
             ),
             Phase::FirstReview => format!(
-                "Your predecessor handed back more with the implementation done, before the first review: PR {pr} at {head} is ready. Wait for its CI where your log has no green CI line for that head, set its risk where your log has no risk line, then the first review."
+                "Your predecessor handed back more with the implementation done, before the first review: PR {pr} at {head} is ready. Wait for its CI where your log has no green CI line for that head, then the first review."
             ),
             Phase::Round(round, work) => {
                 let next = match work {
@@ -2101,7 +2101,7 @@ mod tests {
         assert_eq!(
             line("first review: CI is slow", &prs),
             format!(
-                "Your predecessor handed back more with the implementation done, before the first review: PR o/r#5 at {} is ready. Wait for its CI where your log has no green CI line for that head, set its risk where your log has no risk line, then the first review. Its advice: CI is slow",
+                "Your predecessor handed back more with the implementation done, before the first review: PR o/r#5 at {} is ready. Wait for its CI where your log has no green CI line for that head, then the first review. Its advice: CI is slow",
                 heads[0]
             )
         );

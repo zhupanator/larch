@@ -138,15 +138,19 @@ pub fn checks(args: &ChecksArgs) -> Verb {
 /// check (#9212 rule 5); `None` for the subcommands that take no step
 /// directory.
 pub fn run_of(args: &ChecksArgs) -> Option<&Path> {
-    let dir = match &args.command {
+    step_dir_of(args)?.parent().and_then(Path::parent)
+}
+
+/// The step directory a `checks` verb names.
+pub fn step_dir_of(args: &ChecksArgs) -> Option<&Path> {
+    match &args.command {
         ChecksCommand::Plan(PlanArgs { dir, .. })
         | ChecksCommand::Merge(MergeArgs { dir, .. })
         | ChecksCommand::After(MergeArgs { dir, .. })
         | ChecksCommand::Exhausted(ExhaustedArgs { dir, .. })
-        | ChecksCommand::Red(RedArgs { dir, .. }) => dir,
-        ChecksCommand::Substitute(_) | ChecksCommand::Same(_) => return None,
-    };
-    dir.parent().and_then(Path::parent)
+        | ChecksCommand::Red(RedArgs { dir, .. }) => Some(dir),
+        ChecksCommand::Substitute(_) | ChecksCommand::Same(_) => None,
+    }
 }
 
 /// Refuse a step directory of a protocol-1 run for `verb`.

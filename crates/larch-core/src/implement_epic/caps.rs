@@ -84,6 +84,48 @@ pub fn unknown_round(round: u32) -> String {
     format!("round {round} (its kind is unknown)")
 }
 
+/// `text` with each `round <n>` it speaks of said as `called` names it.
+///
+/// A round named already, a discussion's round, `round <n> of <cap>` and a
+/// form in backticks stay as they are.
+#[must_use]
+pub fn name_rounds(text: &str, called: impl Fn(u32) -> String) -> String {
+    const WORD: &str = "round ";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut quoted = false;
+    while let Some(at) = rest.find(WORD) {
+        let (before, from) = rest.split_at(at);
+        out.push_str(before);
+        quoted ^= before.matches('`').count() % 2 == 1;
+        let after = from.get(WORD.len()..).unwrap_or_default();
+        let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let (number, tail) = after.split_at(digits);
+        let starts = out
+            .chars()
+            .next_back()
+            .is_none_or(|c| c != '(' && c != '-' && !c.is_alphanumeric());
+        let stays = quoted
+            || !starts
+            || ["discussion ", "(open after "]
+                .iter()
+                .any(|word| out.ends_with(word))
+            || [" (its kind is ", " of "]
+                .iter()
+                .any(|word| tail.starts_with(word));
+        match number.parse() {
+            Ok(round) if !stays => out.push_str(&called(round)),
+            _ => {
+                out.push_str(WORD);
+                out.push_str(number);
+            }
+        }
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Whether a findings file holds finding `number` under a heading.
 fn holds(text: &str, number: u32) -> bool {
     text.lines()

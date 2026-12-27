@@ -974,7 +974,8 @@ mod tests {
             .expect("replaced");
         epic.bind(&ordinary("one", AccountRoute::Login))
             .expect_err("the earlier");
-        let kept = fs::read_to_string(state.path().join("epics/one/ordinary-codex")).expect("record");
+        let kept =
+            fs::read_to_string(state.path().join("epics/one/ordinary-codex")).expect("record");
         assert!(!kept.contains("two"), "{kept}");
 
         // A home that isn't there yet is a home, and so is its key a way.

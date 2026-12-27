@@ -131,4 +131,4 @@ next: <phase, for more>; else -
 left: <what of the issue's Done-when the PRs leave undone, on merged, review-required and agreed>, or none
 ```
 
-Counts are bare numbers on every verdict, `blocking` and `other` a number or `-`; a reason goes on the `escalate` line, never after a count. `rounds` is the `r` of `round-count`'s `reviews <r> of 3`. Counts include a predecessor's; `red_after` only your own landing's reds. `next:` is a `more`'s alone. Notes are log lines (`log --phase note`), never hand-back lines.
+Counts are bare numbers on every verdict, `blocking` and `other` a number or `-`; a reason goes on the `escalate` line, never after a count. Name each round in `reviewers`, `escalate`, `found` and `left` by its kind, as the `named` lines of `round-count` do (`review 2 of 3 (round 4)`); `next:` keeps its form. `rounds` is the `r` of `round-count`'s `reviews <r> of 3`. Counts include a predecessor's; `red_after` only your own landing's reds. `next:` is a `more`'s alone. Notes are log lines (`log --phase note`), never hand-back lines.

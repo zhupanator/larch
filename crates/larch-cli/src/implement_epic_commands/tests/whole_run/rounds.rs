@@ -29,7 +29,7 @@ fn still_short(round: u32) -> String {
 }
 
 /// One ballot on item `m`, `not blocking` unless `blocking`, its counts line.
-fn ballot(m: u32, choice: &str, blocking: bool) -> String {
+pub fn ballot(m: u32, choice: &str, blocking: bool) -> String {
     let severity = if blocking { "blocking" } else { "not blocking" };
     let (keep, drop) = if choice == "keep" { (1, 0) } else { (0, 1) };
     format!(
@@ -52,12 +52,12 @@ fn dir(owner: &Owner) -> String {
     owner.session.step_dir(owner.step).display().to_string()
 }
 
-fn write(owner: &Owner, name: &str, text: &str) {
+pub fn write(owner: &Owner, name: &str, text: &str) {
     fs::write(owner.session.step_dir(owner.step).join(name), text).expect(name);
 }
 
 /// `round-review` or `round`: the round reserved.
-fn reserve(owner: &Owner, verb: &str) -> String {
+pub fn reserve(owner: &Owner, verb: &str) -> String {
     let reserved = owner.verb(verb, &["--prs", owner.pr]);
     reserved
         .last()
@@ -67,7 +67,7 @@ fn reserve(owner: &Owner, verb: &str) -> String {
 }
 
 /// `settle` of `round`: its lines.
-fn settle(owner: &Owner, round: &str) -> Vec<String> {
+pub fn settle(owner: &Owner, round: &str) -> Vec<String> {
     owner
         .session
         .harness
@@ -76,7 +76,7 @@ fn settle(owner: &Owner, round: &str) -> Vec<String> {
 
 /// Discussion `k` of `round` on its one contested item `m`: the thread,
 /// the owner's vote first, then each reviewer's. What `settle` printed.
-fn discuss(
+pub fn discuss(
     owner: &Owner,
     (round, k): (&str, u32),
     m: u32,
@@ -106,7 +106,7 @@ fn discuss(
 }
 
 /// The compiled list of `round` written, checked and posted.
-fn compile(owner: &Owner, round: &str, text: &str, counts: &str) {
+pub fn compile(owner: &Owner, round: &str, text: &str, counts: &str) {
     let name = format!("findings-{round}.md");
     write(owner, &name, text);
     let checked = owner.session.harness.ok(&[
@@ -153,7 +153,7 @@ fn answer(owner: &Owner, round: &str, numbers: &[u32], head: &str) {
 }
 
 /// A fix of round `round` in `clone`, pushed, answered and green: its head.
-fn fix(owner: &Owner, clone: &Path, round: &str, numbers: &[u32], text: &str) -> String {
+pub fn fix(owner: &Owner, clone: &Path, round: &str, numbers: &[u32], text: &str) -> String {
     commit(clone, &format!("{}.txt", owner.step), text);
     let head = push(owner.session.harness, clone, owner.pr);
     owner.log("note", &format!("pushed {head}: round {round}'s fixes"));
@@ -164,7 +164,7 @@ fn fix(owner: &Owner, clone: &Path, round: &str, numbers: &[u32], text: &str) ->
 
 /// Codex's check of round `round`'s findings `only` in check round
 /// `round-review` reserves, from `before`: the round, merged and posted.
-fn check(owner: &Owner, round: &str, only: &str, before: &str, says: &str) -> String {
+pub fn check(owner: &Owner, round: &str, only: &str, before: &str, says: &str) -> String {
     let reserved = owner.verb("round-review", &["--prs", owner.pr]);
     let next = reserved
         .last()

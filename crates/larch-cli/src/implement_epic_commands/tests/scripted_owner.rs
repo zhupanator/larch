@@ -234,14 +234,16 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         fn sonnet_says(&self, text: &str) {
             let result = json!({"type": "result", "subtype": "success", "is_error": false,
                 "result": format!("<<<IMPLEMENT-EPIC-ANSWER\n{text}\nIMPLEMENT-EPIC-ANSWER>>>"),
-                "session_id": CHAT});
+                "session_id": CHAT,
+                "usage": {"input_tokens": 100_000, "output_tokens": 10_000}});
             let answer = self.bin.join("sonnet.json");
             fs::write(&answer, result.to_string()).expect("sonnet answer");
             // Opus is the judge, which keeps two of the round's claims,
             // files the third and discards the fourth.
             let judged = json!({"type": "result", "subtype": "success", "is_error": false,
                 "result": "B001 | KEEP | harm | x.txt:1\nB002 | KEEP | ordinary | x.txt:1\nB003 | FILE | older | y.txt:1\nB004 | DISCARD | minor | y.txt:2",
-                "session_id": CHAT});
+                "session_id": CHAT,
+                "usage": {"input_tokens": 20_000, "output_tokens": 1_000}});
             let judge = self.bin.join("opus.json");
             fs::write(&judge, judged.to_string()).expect("the judge's answer");
             let script = format!(
@@ -867,6 +869,30 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         assert_eq!(table.get("s1").expect("s1").state, StepState::Merged);
     }
 
+    /// `table`'s figures by reviewer (#9990). Codex's login costs nothing, and
+    /// Sonnet's review costs 100,000 x $2 + 10,000 x $10 a million, $0.30. The
+    /// judge's call costs 20,000 x $4 + 1,000 x $20 a million, $0.10: a fourth
+    /// for each claim, and the filed one's shared by its two finders.
+    fn findings_measured(owner: &Owner) {
+        let lines = owner.ok(&["table", "--run", &owner.run]);
+        let rows: Vec<Vec<&str>> = lines
+            .iter()
+            .filter(|line| line.starts_with("review ") || line.starts_with("check "))
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+        // Claims, keep, file, discard, unfiltered, survivors, unfiltered
+        // confirmed, survivors a claim, dollars, sorting, dollars a survivor.
+        let want = [
+            "review codex 4 2 1 1 0 1 0 0.25 0.00 0.09 0.09",
+            "review sonnet 1 0 1 0 0 0 0 0.00 0.30 0.01 -",
+            "review panel 4 2 1 1 0 1 0 0.25 0.30 0.10 0.40",
+            "check codex 0 0 0 0 0 0 0 - 0.00 0.00 -",
+            "check panel 0 0 0 0 0 0 0 - 0.00 0.00 -",
+        ]
+        .map(|row| row.split(' ').collect::<Vec<_>>());
+        assert_eq!(rows, want, "{lines:#?}");
+    }
+
     // Acceptance 4: the whole step, landed by its owner, every round file
     // on the PR.
     fn a_step_to_its_landing(kind: ForgeKind) {
@@ -907,6 +933,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
 
         land_and_hand_back(&owner, &head);
         owner.every_round_file_posted();
+        findings_measured(&owner);
     }
 
     #[test]

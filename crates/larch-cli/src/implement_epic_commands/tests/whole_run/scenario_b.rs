@@ -1,14 +1,15 @@
 //! Scenario b, review paths (#9210 rule 5b), on both fake forges: one step
 //! whose Sonnet fails both attempts, so Codex reviews alone; one whose Codex
 //! and Sonnet both fail, so Opus stands in; one whose pipeline is red before
-//! its review, a round of its own; and one through every review round
-//! (`rounds.rs`). Each failed CLI is an anomaly by the outage rule, and the
+//! its review, a round of its own; one through every review round
+//! (`rounds.rs`); and one with a round of every kind (`round_kinds.rs`). Each failed CLI is an anomaly by the outage rule, and the
 //! run goes on to `done`.
 use super::{
     super::{check, names},
     harness::Harness,
     panel::Call,
     play::{Counts, Owner, Session},
+    round_kinds::{every_kind, named_everywhere},
     rounds::every_round,
     scenario_a::{Acts, Review, clean},
     served::{commit, open_pr, project_of, push, serve},
@@ -18,7 +19,11 @@ use larch_core::implement_epic::{
     forge::{ChildStatus, ForgeKind},
     table::{Step, StepKind},
 };
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 /// Sonnet fails both attempts: Codex reviews alone.
 fn sonnet_out(owner: &Owner, issue: &str) -> (String, Counts) {
@@ -62,9 +67,9 @@ fn ci_wait(owner: &Owner, head: &str, k: u32) -> (Vec<String>, String) {
 }
 
 /// A red pipeline before the review: a round of its own, its findings by
-/// `checks red`, the fix pushed and answered, the pipeline green, then the
-/// review.
-fn red_first(owner: &Owner, issue: &str) -> (String, Counts) {
+/// `checks red`, the fix pushed and answered, the pipeline green. The owner's
+/// clone and the PR's head.
+pub fn red_round(owner: &Owner, issue: &str) -> (PathBuf, String) {
     let (harness, step, pr) = (owner.session.harness, owner.step, owner.pr);
     let number = issue.rsplit_once(['#', '!']).expect("issue").1;
     let (clone, head) = open_pr(
@@ -127,6 +132,12 @@ fn red_first(owner: &Owner, issue: &str) -> (String, Counts) {
     let (waited, _) = ci_wait(owner, &head, 2);
     assert!(waited[0].starts_with("green "), "{waited:?}");
     owner.log("pipeline", &format!("{} {head}", waited[0]));
+    (clone, head)
+}
+
+/// A red pipeline's round, then the review.
+fn red_first(owner: &Owner, issue: &str) -> (String, Counts) {
+    let (_, head) = red_round(owner, issue);
     let reviewers = owner.first_review_clean(&head);
     (head, Counts::clean(reviewers))
 }
@@ -138,7 +149,7 @@ pub fn scenario_b(kind: ForgeKind) -> Harness {
     serve(&harness, n.app);
     let mut issues = BTreeMap::new();
     let mut steps = Vec::new();
-    for (step, number) in [("b1", 5), ("b2", 6), ("b3", 7), ("b4", 8)] {
+    for (step, number) in [("b1", 5), ("b2", 6), ("b3", 7), ("b4", 8), ("b5", 9)] {
         let issue = harness.child(n.app, number);
         steps.push(Step::new(step, StepKind::Issue, Some(&issue)));
         issues.insert(step, issue);
@@ -153,11 +164,12 @@ pub fn scenario_b(kind: ForgeKind) -> Harness {
     };
     session.verb("waiting-check", &[]);
     session.verb("continuation-read", &[]);
-    let reviews: [(&str, Review); 4] = [
+    let reviews: [(&str, Review); 5] = [
         ("b1", sonnet_out),
         ("b2", both_out),
         ("b3", red_first),
         ("b4", every_round),
+        ("b5", every_kind),
     ];
     let mut acts = Acts::new(&harness, kind, issues, reviews.into_iter().collect());
     loop {
@@ -169,7 +181,7 @@ pub fn scenario_b(kind: ForgeKind) -> Harness {
     }
     session.end_done(
         1,
-        "Four steps landed through the panel's outages, a red, and every review round.\n",
+        "Five steps landed through the panel's outages, a red, and every kind of round.\n",
     );
 
     // Each outage was logged as an anomaly, and each step's log says who
@@ -185,6 +197,13 @@ pub fn scenario_b(kind: ForgeKind) -> Harness {
         "{anomalies}"
     );
     assert!(!anomalies.contains("b3: "), "{anomalies}");
+    let pr = format!("{}{}29", n.app, n.change);
+    let comments: Vec<String> = harness.world.forge.state().changes[&pr]
+        .comments
+        .iter()
+        .map(|comment| comment.body.clone())
+        .collect();
+    named_everywhere(&comments, &session.step_dir("b5"));
     drop(session);
     let ended = harness.loop_end().expect("loop-end");
     assert_eq!(ended[0], "done", "{ended:?}");

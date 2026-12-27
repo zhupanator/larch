@@ -97,25 +97,48 @@ const GATE_USAGE: &str = concat!(
     "                                   [--commit-range COMMIT_RANGE]",
 );
 
-/// Write `text` to `target` through a sibling temporary file.
+/// Write `text` to `target` through a temporary file of this write alone.
 ///
-/// The temporary carries the target's own `.tmp` suffix and is removed on every
-/// path, so a failed write never leaves a half-written batch behind and never
-/// leaves the temporary where a later reader could mistake it for output.
+/// The temporary is a hidden sibling, removed on every path, so a failed write
+/// never leaves a half-written batch behind and never leaves the temporary
+/// where a later reader could mistake it for output.
 pub fn atomic_write(target: &Path, text: &str) -> Result<(), String> {
-    let temporary = temporary_sibling(target);
-    let result = fs::write(&temporary, text)
-        .and_then(|()| fs::rename(&temporary, target))
-        .map_err(|error| error.to_string());
-    let _removed = fs::remove_file(&temporary);
-    result
+    #[cfg(test)]
+    write_faults::check(target)?;
+    larch_core::replace_file(target, text.as_bytes()).map_err(|error| error.to_string())
 }
 
-/// Return the `<target>.tmp` sibling every atomic write stages through.
-fn temporary_sibling(target: &Path) -> PathBuf {
-    let mut name = target.as_os_str().to_owned();
-    name.push(".tmp");
-    PathBuf::from(name)
+/// The files whose [`atomic_write`] fails on this thread. A test can't stand in
+/// the way of a temporary file whose name it doesn't know.
+#[cfg(test)]
+pub mod write_faults {
+    use std::{
+        cell::RefCell,
+        collections::BTreeSet,
+        path::{Path, PathBuf},
+    };
+
+    std::thread_local! {
+        static FAILING: RefCell<BTreeSet<PathBuf>> = const { RefCell::new(BTreeSet::new()) };
+    }
+
+    pub fn fail(target: &Path) {
+        FAILING.with(|failing| failing.borrow_mut().insert(target.to_owned()));
+    }
+
+    pub fn mend(target: &Path) {
+        FAILING.with(|failing| {
+            let failed = failing.borrow_mut().remove(target);
+            assert!(failed, "{} was to fail", target.display());
+        });
+    }
+
+    pub(super) fn check(target: &Path) -> Result<(), String> {
+        if FAILING.with(|failing| failing.borrow().contains(target)) {
+            return Err("this write is to fail".to_owned());
+        }
+        Ok(())
+    }
 }
 
 /// Append one `### Tool Failures` row to the run's problem ledger.
@@ -592,7 +615,6 @@ pub fn file_conflict_deps(arguments: &[OsString]) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("{message}");
-            let _removed = fs::remove_file(temporary_sibling(&output));
             let _cleared = fs::remove_file(&output);
             ExitCode::from(1)
         }

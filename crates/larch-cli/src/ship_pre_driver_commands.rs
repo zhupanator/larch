@@ -18,10 +18,11 @@ use std::{
 
 use larch_adapters::GixRepository;
 use larch_core::{
-    DuplicatePolicy, KvDocument, MalformedLinePolicy, ParseOptions, ProcessOutput,
-    REASON_STALE_PLAN_BASE_SCOPE, ReceiptRefreshStage, RepositoryRead as _, Revision,
-    StatusOptions, emit_kv, parse_receipt, private_atomic_write, read_confined_regular_text,
-    read_confined_result_env, read_universal_newlines, validate_run_id,
+    BGJOB_RC_ORPHANED, BGJOB_RC_STOPPED, BGJOB_RC_TIMEOUT, DuplicatePolicy, KvDocument,
+    MalformedLinePolicy, ParseOptions, ProcessOutput, REASON_STALE_PLAN_BASE_SCOPE,
+    ReceiptRefreshStage, RepositoryRead as _, Revision, StatusOptions, emit_kv, parse_receipt,
+    private_atomic_write, read_confined_regular_text, read_confined_result_env,
+    read_universal_newlines, validate_run_id,
 };
 
 use crate::{
@@ -1191,7 +1192,10 @@ fn read_route_result(tmpdir: &Path) -> Result<(i32, BTreeMap<String, String>), S
         return Err("bgjob result env has an unexpected step".to_owned());
     }
     let raw_rc = fields.get("BGJOB_RC").map_or_default(String::as_str);
-    if matches!(raw_rc, "timeout" | "orphaned") {
+    if matches!(
+        raw_rc,
+        BGJOB_RC_TIMEOUT | BGJOB_RC_ORPHANED | BGJOB_RC_STOPPED
+    ) {
         return Err(format!("bgjob result blocks route-exit: BGJOB_RC={raw_rc}"));
     }
     let rc = raw_rc

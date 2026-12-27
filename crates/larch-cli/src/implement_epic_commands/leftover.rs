@@ -33,6 +33,8 @@ pub(super) struct Item {
     /// Where a symlink leads.
     link: Option<PathBuf>,
     is_dir: bool,
+    /// Whether it is a socket, a pipe or a device, which no archive holds.
+    is_special: bool,
     mode: u32,
     len: u64,
     changed: (i64, i64),
@@ -82,11 +84,10 @@ pub(super) fn listing(clone: &Path) -> Result<Vec<Item>, String> {
                 .map_err(at(&full))?;
             names.sort();
             pending.extend(names.into_iter().rev().map(|name| path.join(name)));
-        } else if !kind.is_file() && link.is_none() {
-            return Err(format!("{} is no file, directory or link", full.display()));
         }
         items.push(Item {
             path,
+            is_special: !kind.is_dir() && !kind.is_file() && link.is_none(),
             link,
             is_dir: kind.is_dir(),
             mode: meta.mode() & 0o7777,
@@ -99,21 +100,24 @@ pub(super) fn listing(clone: &Path) -> Result<Vec<Item>, String> {
 }
 
 /// Refuse a clone whose repository is not whole in its own directory: a copy
-/// of the directory would not give it back.
-fn self_contained(clone: &Path, items: &[Item]) -> Result<(), String> {
+/// of the directory would not give it back, and another worktree may need it.
+///
+/// # Errors
+/// That refusal, or why the repository can't be read.
+pub(super) fn self_contained(clone: &Path) -> Result<(), String> {
     let git = clone.join(".git");
     if !fs::symlink_metadata(&git).is_ok_and(|meta| meta.file_type().is_dir()) {
         return Err("its `.git` is no directory".to_owned());
     }
-    for item in items.iter().filter(|item| item.path.starts_with(".git")) {
+    for item in listing(&git)? {
         let outside = item.link.is_some()
             || item.path.ends_with("objects/info/alternates") && item.len > 0
-            || item.path == Path::new(".git/commondir")
-            || item.path.parent() == Some(Path::new(".git/worktrees"));
+            || item.path == Path::new("commondir")
+            || item.path.parent() == Some(Path::new("worktrees"));
         if outside {
             return Err(format!(
                 "{} ties its repository to another place",
-                item.path.display()
+                Path::new(".git").join(&item.path).display()
             ));
         }
     }
@@ -228,7 +232,13 @@ pub(super) fn save(step_dir: &Path, clone: &Path) -> Result<Saved, String> {
         .file_name()
         .ok_or_else(|| format!("{} has no name", clone.display()))?;
     let items = listing(clone)?;
-    self_contained(clone, &items)?;
+    if let Some(item) = items.iter().find(|item| item.is_special) {
+        return Err(format!(
+            "{} is no file, directory or link",
+            clone.join(&item.path).display()
+        ));
+    }
+    self_contained(clone)?;
     let dir = leftover_dir(step_dir)?;
     for entry in fs::read_dir(&dir).map_err(at(&dir))? {
         let entry = entry.map_err(at(&dir))?;

@@ -736,6 +736,7 @@ mod elsewhere_tests {
             assert!(clone.is_dir());
             let own = fixture.pushed_clone("s3");
             fixture.change("s3", |step| step.state = StepState::Merged);
+            fixture.run.write("running", "s4\n").expect("running");
             lines(fixture.clean("s3", &[]));
             assert!(!own.exists());
         }
@@ -1295,9 +1296,10 @@ mod elsewhere_tests {
         assert!(!clone.exists(), "{cleaned:?}");
     }
 
-    /// A directory with no repository goes only when it holds nothing but
-    /// marked build output, and a commit only a tag of the clone's own names
-    /// has the clone saved. A tag the remote has, off its branches, does not.
+    /// A directory with no repository goes only when it is empty: nothing shows
+    /// what git tracks in a marked `target` there. A commit only a tag of the
+    /// clone's own names has the clone saved, and so has an annotated tag of its
+    /// own on a pushed commit. A tag the remote has, off its branches, does not.
     #[test]
     fn clean_keeps_unknown_files_and_the_clones_own_tags() {
         let fixture = Fixture::new(ForgeKind::GitHub);
@@ -1331,6 +1333,9 @@ mod elsewhere_tests {
         };
         let (fetched, light, annotated) = (cloned("fetched"), cloned("light"), cloned("annotated"));
         let detached = cloned("detached");
+        let (named, noted) = (cloned("named"), cloned("noted"));
+        git(&named, &["tag", "own"]);
+        git(&noted, &["tag", "-a", "own", "-m", "own"]);
         git(&detached, &["checkout", "-q", "v1"]);
         // What a link leads to is not looked at, and stays.
         let dirty = fixture.looped.world.scratch().join("dirty");
@@ -1349,18 +1354,20 @@ mod elsewhere_tests {
             git(clone, &["reset", "-q", "--hard", "HEAD~1"]);
         }
         let cleaned = lines(fixture.clean("s1", &[]));
-        for (clone, why) in [
-            (&files, "files and no `.git` that can be read"),
-            (&unmarked, "a `target` cargo did not mark, and no `.git`"),
-        ] {
-            let kept = format!("kept {} {why}", clone.display());
+        for clone in [&files, &built, &unmarked] {
+            let kept = format!(
+                "kept {} files and no `.git` that can be read",
+                clone.display()
+            );
             assert!(cleaned.contains(&kept), "{cleaned:?}");
             assert!(clone.is_dir());
         }
         for clone in [&light, &annotated] {
             assert_saved(&cleaned, clone, "commits not pushed on refs/tags/own");
         }
-        for gone in [&built, &empty, &fetched, &detached, &link] {
+        assert!(built.join("target/CACHEDIR.TAG").is_file());
+        assert_saved(&cleaned, &noted, "a tag not pushed, refs/tags/own");
+        for gone in [&empty, &fetched, &detached, &named, &link] {
             assert!(fs::symlink_metadata(gone).is_err(), "{cleaned:?}");
         }
         assert!(dirty.join("mine").is_file());

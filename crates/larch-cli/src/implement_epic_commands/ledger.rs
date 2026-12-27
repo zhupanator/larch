@@ -1183,6 +1183,54 @@ pub fn session_runs(dir: &Path, epic: &str, n: u32, id: &str) -> Result<Vec<Path
     Ok(runs.into_iter().map(|(_, path)| path).collect())
 }
 
+/// The run whose state the last session of the loop in `dir` left: the one its
+/// hand-back names, or with none that can be read its newest run. Never
+/// another session's.
+///
+/// # Errors
+/// Why it can't be told for sure.
+pub(super) fn concluded_run(dir: &Path, epic: &str) -> Result<PathBuf, String> {
+    let rows = ledger(dir)?;
+    let last = rows
+        .last()
+        .ok_or_else(|| "the loop had no session".to_owned())?;
+    let (n, id) = (last.session, last.id.as_str());
+    if let Some(own) = handback_run(dir, n) {
+        return if run_is(&own, epic, n, id) {
+            Ok(own)
+        } else {
+            Err(format!(
+                "nothing shows that {} is the run of session {n}",
+                own.display()
+            ))
+        };
+    }
+    for run in run_root_dirs(dir)? {
+        let named = fs::read_to_string(run.join("epic"));
+        if named.is_ok_and(|named| named.trim() != epic) {
+            continue;
+        }
+        let file = run.join(RUN_TSV);
+        if let Err(error) = fs::read_to_string(&file)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("{}: {error}", file.display()));
+        }
+    }
+    let mut runs = session_runs(dir, epic, n, id)?;
+    let newest = runs
+        .pop()
+        .ok_or_else(|| format!("session {n} left no run"))?;
+    let started = |run: &Path| read_pairs(&run.join(RUN_TSV)).remove("started");
+    if runs
+        .last()
+        .is_some_and(|before| started(before) == started(&newest))
+    {
+        return Err(format!("session {n} left two runs of one time"));
+    }
+    Ok(newest)
+}
+
 /// The rows of `run`'s waiting list the operator answers: its question
 /// rows and its person rows (#9408).
 pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {

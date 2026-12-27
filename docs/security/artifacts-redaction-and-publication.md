@@ -774,13 +774,38 @@ redacted question to its answer: nothing is published to make the match.
 A step's note is published with the state table. A merge at another head than
 the agreed one is kept there as the PR, the two heads, the merge commit and how
 it stands (#9788), never the reason a comparison failed. A clone `clean` keeps
-for unsaved work stays in the private run directory: nothing of it is pushed or
-published.
+stays in the private run directory: nothing of it is pushed or published.
 
 The run directory stays private: `log.md`, the state tables and the round
 files keep their text as written. The timeline comment writes paths of the run
 directory, and of a sibling run's whose name begins with its name, relative to
 it.
+
+## `/implement-epic` saved clones
+
+Before `/implement-epic` deletes a finished step's clone that holds work found
+nowhere else, it saves the whole clone in the private run directory as
+`steps/<step>/leftover/<clone>/clone.tar.gz` (#9995).
+
+- **What it may hold.** Everything the clone held: files git ignores, such as a
+  local `.env`, uncommitted text, and the whole `.git` with its history, stash
+  and configuration. Any of these can hold a credential. The archive is a
+  byte-exact copy: nothing in it is redacted or scanned. Treat it as a secret.
+- **Who may read it.** The `leftover/` directory and each clone's directory in
+  it have mode `0700`, the archive `0600`. As with all session-private state,
+  another process of the same user can still read it.
+- **Where it may go.** Nowhere. It is no round file, no run-log batch and no
+  carried file, so nothing posts it, uploads it or copies it into another run,
+  and no reviewer is given it. An agent never opens it. Only its path and the
+  reason for it are printed, to the operator's session. What an operator takes
+  from it has to be redacted before it goes anywhere.
+- **How long it stays.** Nothing of `/implement-epic` deletes or replaces one.
+  It lies under the run's scratch root, in the system temporary directory
+  unless the operator chose another, and goes when that is cleared. Delete it
+  by hand once its work is recovered or not wanted.
+
+The owner is `crates/larch-cli/src/implement_epic_commands/leftover.rs`. How a
+clone is judged and saved is in [Clones](../implement-epic.md#clones).
 
 ## `/implement-epic` round files
 

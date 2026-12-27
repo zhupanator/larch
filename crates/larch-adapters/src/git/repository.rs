@@ -300,6 +300,20 @@ impl GixRepository {
         Ok(paths)
     }
 
+    /// Whether the repository has an index file. The reads above take a missing
+    /// index for one that tracks nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a stable, redacted repository error class.
+    pub fn has_index(&self) -> Result<bool, RepositoryError> {
+        match std::fs::symlink_metadata(self.local()?.index_path()) {
+            Ok(_) => Ok(true),
+            Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Err(error(RepositoryErrorKind::Io)),
+        }
+    }
+
     /// Return file-like paths (regular files and symlinks) reachable from one commit.
     ///
     /// The caller supplies an explicit upper bound so evidence collectors do

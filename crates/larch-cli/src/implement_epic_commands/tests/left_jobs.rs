@@ -75,13 +75,24 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
 
     /// [`leave`], the job working in `cwd`.
     pub fn leave_in(dir: &Path, registry: &Path, job: &str, cwd: &Path) -> Left {
+        leave_running(dir, registry, job, cwd, "''")
+    }
+
+    /// [`leave_in`], the job answering a TERM with the shell command `on_term`.
+    pub fn leave_running(
+        dir: &Path,
+        registry: &Path,
+        job: &str,
+        cwd: &Path,
+        on_term: &str,
+    ) -> Left {
         let tmpdir = checked_dir(dir, "tmpdir", true).expect("tmpdir");
         let (log_dir, stdout_log, stderr_log) = log_paths(&tmpdir, None, job).expect("log dir");
         let ready = log_dir.join(format!("{job}.ready"));
         let script = log_dir.join(format!("{job}.sh"));
         fs::write(
             &script,
-            "trap '' TERM\n: > \"$1\"\nwhile :; do sleep 1; done\n",
+            format!("trap {on_term} TERM\n: > \"$1\"\nwhile :; do sleep 1; done\n"),
         )
         .expect("script");
         let mut child = Command::new("/bin/sh") // lint-subprocess-via-runner: ok test-only job left running, as an owner leaves one

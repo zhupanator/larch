@@ -49,6 +49,7 @@ mod publishing;
 mod record_session;
 mod recording;
 mod recovering;
+mod removing;
 mod replying;
 mod reports;
 mod resolving;

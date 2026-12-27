@@ -446,7 +446,7 @@ WORKTREE_LARCH="$PWD/target/release/larch"
 LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob start \
   --step release-macos-tests \
   --tmpdir "$NOTES_DIR" \
-  --budget-s 7800 \
+  --budget-s 12000 \
   -- \
   "$PWD/scripts/larch.sh" release wait-tests --repo "$REPO" --pr "$PR_NUMBER"
 ```
@@ -464,11 +464,20 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh"
 ```
 
 On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately, with no prose and
-no other call between waits. Continue only when `BGJOB_RC=0`. On a failure the
-job log names the run. Show the operator which tests failed. An intermittent
-failure: the operator re-runs the failed job on GitHub, then repeat these two
-fences. A real one: nothing is tagged yet, so stop; the fix goes to `main`, and
-a new `/release` cuts the next version.
+no other call between waits. On `BGJOB_STATUS=DONE`, read the full KV block and
+`$NOTES_DIR/bgjob/release-macos-tests.result.env`, and continue only when
+`BGJOB_RC=0`. Nothing is tagged yet, so every other end is safe to repair:
+
+- The run did not register or finish in time, GitHub could not be read, or the
+  job died: repeat both fences. Never restart the release.
+- The run failed: the job log links it. Read the failed tests from its log on
+  GitHub and show them to the operator. After an intermittent failure the
+  operator re-runs the failed job; then repeat both fences.
+- A test fails for a real reason: stop until a fix PR is merged. `main` already
+  has this version, so never start a new `/release`. Set `PR_NUMBER` to the fix
+  PR and use it from here on, in both fences and every later step: its merge
+  commit becomes the released one. In the notes, add the fix and leave out the
+  release PR.
 
 Then stage the tag and draft from GitHub's exact
 merged commit. The stage verb verifies that commit's root `plugin.json`, emits

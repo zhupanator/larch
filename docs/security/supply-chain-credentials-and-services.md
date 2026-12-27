@@ -332,8 +332,7 @@ and an exclusive system lock allows one at a time.
   untracked, or ignored file outside `target/`, and no index flag that hides one.
 - Everything the final build needs compiles there at the tagged commit.
 
-Then every step above runs in full: tests, release compile, and executable
-checks. Only Cargo's compiled output in `target/` carries over. The worktree is
+Then every step above runs in full: release compile and executable checks. Only Cargo's compiled output in `target/` carries over. The worktree is
 removed after that one use. Otherwise `build-assets` uses a new temporary
 worktree. A request to stop ends the running Cargo call with the processes below
 it, and then tries to remove the worktree. If that fails, the next early build

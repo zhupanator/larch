@@ -40,6 +40,7 @@ use crate::{
 
 const ASSET_WORKFLOW: &str = "rust-release-assets.yaml";
 const ASSET_RUN_REGISTRATION_TIMEOUT: Duration = Duration::from_secs(60);
+const MACOS_TEST_REGISTRATION_TIMEOUT: Duration = Duration::from_mins(10);
 const ASSET_RUN_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const ASSET_RUN_COMPLETION_TIMEOUT: Duration = Duration::from_hours(1);
 const ASSET_RUN_COMPLETION_INTERVAL: Duration = Duration::from_secs(5);
@@ -48,7 +49,8 @@ const ASSET_RUN_WAIT_CANCELLED: &str = "asset workflow run wait cancelled";
 const ORIGIN_MAIN: &str = "origin/main";
 /// The workflow that tests each commit of `main` on a Mac.
 const MACOS_TEST_WORKFLOW: &str = "macos-tests.yaml";
-const MACOS_TEST_COMPLETION_TIMEOUT: Duration = Duration::from_hours(2);
+/// The job may run for 90 minutes, after it waited for a machine.
+const MACOS_TEST_COMPLETION_TIMEOUT: Duration = Duration::from_hours(3);
 const MACOS_TEST_POLL_INTERVAL: Duration = Duration::from_secs(20);
 
 pub fn ensure_policy(repo: &str) -> ExitCode {
@@ -685,11 +687,13 @@ fn stage_with(
         });
     }
     let notes_file = notes_file.ok_or_else(|| "notes file is required".to_owned())?;
-    // The first tag is the point of no return. A staged one passed this before.
-    if services.remote_tag(&slug, &tag)?.is_none() {
-        require_macos_tests(services, &repository, &source_commit)?;
-    }
-    let release_commit = stage_projection_tag(services, &slug, &tag, &source_commit, &projection)?;
+    let release_commit = stage_projection_tag(
+        services,
+        (&repository, &slug),
+        &tag,
+        &source_commit,
+        &projection,
+    )?;
     // An idempotent re-run may accept an existing structurally matching tag
     // whose commit is not the freshly built projection.
     let parents = if release_commit == projection {
@@ -774,8 +778,15 @@ fn wait_tests_with(
         return Err("invalid commit".to_owned());
     }
     let filters = macos_test_filters(&commit);
-    let run = registered_run(services, &repository, &filters, &BTreeSet::new(), &commit)
-        .map_err(|error| format!("macOS tests of {commit}: {error}"))?;
+    let run = registered_run(
+        services,
+        &repository,
+        &filters,
+        &BTreeSet::new(),
+        &commit,
+        MACOS_TEST_RUN.registration,
+    )
+    .map_err(|error| format!("macOS tests of {commit}: {error}"))?;
     completed_run(services, &repository, run.database_id, &MACOS_TEST_RUN)
         .map_err(|error| format!("{error}: {}", run_url(repo, run.database_id)))
 }
@@ -783,9 +794,11 @@ fn wait_tests_with(
 /// Tag the projection commit, idempotently accepting a structurally matching
 /// existing tag. Returns the commit the tag names (the accepted remote commit
 /// on an idempotent re-run, otherwise the freshly built projection).
+///
+/// Only a commit whose macOS tests passed gets its first remote tag.
 fn stage_projection_tag(
     services: &dyn Services,
-    repo: &RepoSlug,
+    (repository, repo): (&GitHubRepositoryRef, &RepoSlug),
     tag: &str,
     source_commit: &str,
     projection: &str,
@@ -800,6 +813,7 @@ fn stage_projection_tag(
         }
         return Ok(remote);
     }
+    require_macos_tests(services, repository, source_commit)?;
     // The tag names an existing structurally matching local commit (whose OID
     // differs from a freshly rebuilt projection on any retry, since Git
     // restamps the committer time on every rebuild), or the newly created
@@ -1015,7 +1029,14 @@ fn build_assets_with(
             git_reference: tag.clone(),
             inputs: BTreeMap::from([("fragment".to_owned(), built.fragment)]),
         })?;
-        let run = registered_run(services, &repository, &filters, &earlier, source_commit)?;
+        let run = registered_run(
+            services,
+            &repository,
+            &filters,
+            &earlier,
+            source_commit,
+            ASSET_RUN.registration,
+        )?;
         completed_run(services, &repository, run.database_id, &ASSET_RUN)
     })?;
     services.forget_archive(&identity);
@@ -1036,18 +1057,21 @@ fn mutable_draft(
 /// A workflow run that this module waits for.
 struct AwaitedRun {
     name: &'static str,
+    registration: Duration,
     timeout: Duration,
     interval: Duration,
 }
 
 const ASSET_RUN: AwaitedRun = AwaitedRun {
     name: "asset workflow run",
+    registration: ASSET_RUN_REGISTRATION_TIMEOUT,
     timeout: ASSET_RUN_COMPLETION_TIMEOUT,
     interval: ASSET_RUN_COMPLETION_INTERVAL,
 };
 
 const MACOS_TEST_RUN: AwaitedRun = AwaitedRun {
     name: "macOS test run",
+    registration: MACOS_TEST_REGISTRATION_TIMEOUT,
     timeout: MACOS_TEST_COMPLETION_TIMEOUT,
     interval: MACOS_TEST_POLL_INTERVAL,
 };
@@ -1059,6 +1083,7 @@ fn registered_run(
     filters: &WorkflowRunFilters,
     earlier: &BTreeSet<u64>,
     source_commit: &str,
+    timeout: Duration,
 ) -> Result<WorkflowRun, String> {
     let mut waited = Duration::ZERO;
     loop {
@@ -1070,11 +1095,10 @@ fn registered_run(
         {
             return Ok(run);
         }
-        if waited >= ASSET_RUN_REGISTRATION_TIMEOUT {
+        if waited >= timeout {
             return Err(RUN_NOT_REGISTERED.to_owned());
         }
-        let delay =
-            ASSET_RUN_POLL_INTERVAL.min(ASSET_RUN_REGISTRATION_TIMEOUT.saturating_sub(waited));
+        let delay = ASSET_RUN_POLL_INTERVAL.min(timeout.saturating_sub(waited));
         services.wait_for_asset_run_poll(delay)?;
         waited = waited.saturating_add(delay);
     }

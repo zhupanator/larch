@@ -53,6 +53,15 @@ fn at<E: std::fmt::Display>(path: &Path) -> impl Fn(E) -> String + '_ {
     move |error| format!("{}: {error}", path.display())
 }
 
+/// The names in `dir`, in order.
+pub(super) fn names_in(dir: &Path) -> io::Result<Vec<std::ffi::OsString>> {
+    let mut names = fs::read_dir(dir)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<io::Result<Vec<_>>>()?;
+    names.sort();
+    Ok(names)
+}
+
 /// Every entry of the clone, each directory before what is in it, by name. No
 /// symlink is followed.
 ///
@@ -75,14 +84,7 @@ pub(super) fn listing(clone: &Path) -> Result<Vec<Item>, String> {
             None
         };
         if kind.is_dir() {
-            let mut names = fs::read_dir(&full)
-                .and_then(|entries| {
-                    entries
-                        .map(|entry| entry.map(|entry| entry.file_name()))
-                        .collect::<io::Result<Vec<_>>>()
-                })
-                .map_err(at(&full))?;
-            names.sort();
+            let names = names_in(&full).map_err(at(&full))?;
             pending.extend(names.into_iter().rev().map(|name| path.join(name)));
         }
         items.push(Item {

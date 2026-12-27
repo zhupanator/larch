@@ -312,15 +312,8 @@ fn index_gone(repository: &GixRepository) -> Result<Option<String>, RepositoryEr
 /// # Errors
 /// The `kept` line of a part that can't be read.
 fn parts_built(dir: Entry, top: bool) -> Result<Built, String> {
-    let unread = |error: io::Error| format!("kept {} {error}", dir.path.display());
-    let mut inside = fs::read_dir(&dir.path)
-        .and_then(|entries| {
-            entries
-                .map(|entry| entry.map(|entry| entry.file_name()))
-                .collect::<io::Result<Vec<_>>>()
-        })
-        .map_err(unread)?;
-    inside.sort();
+    let inside = leftover::names_in(&dir.path)
+        .map_err(|error| format!("kept {} {error}", dir.path.display()))?;
     let mut built = Built::default();
     for name in inside {
         let part = dir.part(&name)?;
@@ -505,12 +498,7 @@ fn tree_bytes(path: &Path) -> (u64, bool) {
 /// Why a directory with no `.git` that can be read is kept: it holds anything,
 /// and nothing shows that git tracks none of it. `None` for an empty one.
 fn unknown_work(clone: &Path) -> Option<String> {
-    let names: Result<Vec<_>, _> = fs::read_dir(clone).and_then(|entries| {
-        entries
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect()
-    });
-    match names {
+    match leftover::names_in(clone) {
         Ok(names) if names.is_empty() => None,
         Ok(_) => Some("files and no `.git` that can be read".to_owned()),
         Err(error) => Some(format!("it can't be read: {error}")),

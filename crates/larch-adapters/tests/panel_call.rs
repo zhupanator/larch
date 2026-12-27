@@ -15,7 +15,7 @@ use larch_core::{
     },
     reviewer_panel::{NO_ANSWER_TEXT, Outcome, PanelUsage},
 };
-use larch_test_support::run_to_limit;
+use larch_test_support::{run_to_limit, write_program};
 use std::{
     ffi::OsString,
     fs,
@@ -31,9 +31,7 @@ const THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
 
 fn fake(bin: &Path, name: &str, body: &str) {
     fs::create_dir_all(bin).expect("bin");
-    let path = bin.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write fake");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    write_program(&bin.join(name), &format!("#!/bin/sh\n{body}\n"));
 }
 
 fn limits(seconds: &str, grace: &str) -> ProbeLimits {

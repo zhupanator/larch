@@ -117,7 +117,8 @@ struct RedArgs {
     /// The red's round `n`, reserved with `round`.
     #[arg(long)]
     round: String,
-    /// The CI wait's output, saved to a file.
+    /// The unchanged output of the CI wait or of the landing that ended red,
+    /// in a file.
     #[arg(long)]
     ci: PathBuf,
 }

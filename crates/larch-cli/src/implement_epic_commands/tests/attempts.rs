@@ -8,6 +8,7 @@ mod attempts_tests {
         attempts::{land, record_landing, record_reformat, reformat_check, reformat_do},
         binding::Pace,
         bindings::set_test_var,
+        checks,
         recording::unrecorded_lines,
         round_files::{reserve_kept, round},
         scripted::{Formatted, claim_script},
@@ -758,6 +759,55 @@ mod attempts_tests {
             let heads = format!("heads: {moved},{}", sha(12));
             assert!(text.lines().any(|line| line == heads), "{text}");
             assert_eq!(saved(&world).head, [moved, sha(12)]);
+        }
+    }
+
+    /// #10025: `checks red` takes what `land` printed, unchanged, whether the
+    /// red PR is its first or comes after one that merged.
+    #[test]
+    fn checks_red_takes_the_landings_output() {
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            args: checks::ChecksArgs,
+        }
+        for kind in KINDS {
+            for (number, heads) in [(11, 1), (12, 2)] {
+                let world = stacks(kind);
+                let jobs = ["test", "lint"].map(|job| check(job, Conclusion::Failure));
+                let script = vec![jobs.to_vec()];
+                let lib = names(kind).lib;
+                world.forge.script_checks(lib, &sha(number), script);
+                let output = landed(&world, "s1");
+                let last = format!("\nred {} failed ", pr(&world, number));
+                assert!(
+                    output.starts_with("attempt ") && output.contains(&last),
+                    "{output}"
+                );
+                assert_eq!(output.matches("\nhead ").count(), heads, "{output}");
+                let ci = file(&world, "landing.txt");
+                fs::write(&ci, format!("{output}\n")).expect("output");
+                let dir = world.run.step_dir("s1").expect("dir");
+                let (dir, ci) = (dir.display().to_string(), ci.display().to_string());
+                let words = ["checks", "red", "--dir", &dir, "--round", "2", "--ci", &ci];
+                let cli = <Cli as clap::Parser>::try_parse_from(words).expect("parses");
+                assert_eq!(
+                    checks::checks(&cli.args).expect("red").lines,
+                    ["wrote findings-2.md", "blocking: 2   not blocking: 0"]
+                );
+                let text = fs::read_to_string(file(&world, "findings-2.md")).expect("findings");
+                let headings: Vec<&str> = text
+                    .lines()
+                    .filter(|line| line.starts_with("## "))
+                    .collect();
+                assert_eq!(
+                    headings,
+                    ["test", "lint"].map(|job| {
+                        let i = if job == "test" { 1 } else { 2 };
+                        format!("## {i}. blocking: the job ci/{job} failed")
+                    })
+                );
+            }
         }
     }
 

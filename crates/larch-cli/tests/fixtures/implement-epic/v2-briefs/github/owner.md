@@ -70,7 +70,7 @@ Run directory <scratch>/run; step directory <scratch>/run/steps/s1. Helpers are 
    - A question only the issue's owner can answer is `escalate: question <text>`, after the part that doesn't need the answer.
 2. **Pipeline.** Log `wait <owner>/<repo>#<n> <head>`, then run `ci-wait --run <scratch>/run --pr <owner>/<repo>#<n> --head <full SHA>` as job `green-<k>`.
    - `green` or `none`: go on to the review or the check, each `slow` line passed on as context.
-   - `red`: a round of its own, `n` from `round --run <scratch>/run --step s1 --prs <PRs>`, its findings by `checks red --dir <scratch>/run/steps/s1 --round <n> --ci <file>` (`## <i>. blocking: the job <name> failed`, the log's URL below). Answer each `fixed`, or `disputed` quoting the log line for a job of a mixed red that failed for the infrastructure. Every failed job infrastructure after its retries: `escalate: infra <URL>`.
+   - `red`: a round of its own, `n` from `round --run <scratch>/run --step s1 --prs <PRs>`, its findings by `checks red --dir <scratch>/run/steps/s1 --round <n> --ci <file>`, `<file>` the wait's output unchanged (`## <i>. blocking: the job <name> failed`, the log's URL below). Answer each `fixed`, or `disputed` quoting the log line for a job of a mixed red that failed for the infrastructure. Every failed job infrastructure after its retries: `escalate: infra <URL>`.
    - `conflict <PR URL>`: the PR conflicts with its target, so no CI runs at its head and the wait would never end on its own. It is a conflict round, as in Landing (`n` from `round --run <scratch>/run --step s1 --prs <PRs>`, then `merge-target`), with no `pipeline` line.
 3. **The panel**, before the first review: `panel --run <scratch>/run --step s1` prints the reviewers, Codex and Sonnet, and records them; a recorded panel is printed as it is. A reviewer a run's rule adds (Fable) sits on every review: `panel --add fable`.
 4. **Review to agreement**, by the commands and their lines:
@@ -96,7 +96,7 @@ Run directory <scratch>/run; step directory <scratch>/run/steps/s1. Helpers are 
    - `blocked <why>`: `agreed`, the line in `landing:`.
    - No such last line, or the job failed or is lost: you write no state, so there is nothing to record. Wait until the job has ended, then run `land` again. Before it changes anything it checks what the last one left (a landing still running, approvals still lifted, a merge sent, what merged), and it sends no merge twice.
    - `conflict`: `n` from `round --run <scratch>/run --step s1 --prs <PRs>`, then `merge-target --run <scratch>/run --step s1 --round <n> --pr <PR> --clone <clone>`, a merge, never a rewrite of pushed history (it runs `rows` and writes the findings). `clean <head>`: push, and answer `fixed in <sha>: resolved by git|rows`. `conflicts <paths>`: resolve them in line, or past the fixer limit `git merge --abort` and a fixer runs `merge-target` again, saying what each side kept.
-   - `red`: add 1 to `red_after`, and run a round of its failed lines.
+   - `red`: add 1 to `red_after`, and run a round of its failed lines, as for a red pipeline: `checks red` takes the landing's output unchanged too.
    - After a conflict or a red, its one check after agreement (`checks same`, `checks after`, `checks exhausted`), agreement at the new head, then `land` again.
 6. **No review item leaves the step.** You escalate only `question`, `infra <URL>` or `stuck <why>` (a missing right, an unmerged dependency, a real secret, `no-reviewer`, `split <file>`), never `disputed`. An escalation ends your run.
 

@@ -93,6 +93,29 @@ pub fn validate_relative(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Write an executable script a test runs.
+///
+/// Another process, `cp`, writes it: a child that a parallel test forks can
+/// hold this process's open files until it execs, and Linux refuses to run a
+/// file that is open for writing (`Text file busy`).
+///
+/// # Panics
+/// When it can't be written.
+#[cfg(unix)]
+pub fn write_program(path: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let source = tempfile::NamedTempFile::new().expect("script source");
+    fs::write(source.path(), script).expect("script source");
+    let copied = std::process::Command::new("/bin/cp") // lint-subprocess-via-runner: ok test-only script written by another process
+        .arg(source.path())
+        .arg(path)
+        .status()
+        .expect("cp");
+    assert!(copied.success(), "cp to {}: {copied}", path.display());
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("script mode");
+}
+
 fn reject_symlink_components(root: &Path, relative: &Path) -> io::Result<()> {
     let mut candidate = root.to_path_buf();
     for component in relative.components() {

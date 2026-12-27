@@ -171,11 +171,7 @@ pub fn red_findings(heads: &[String], output: &str) -> Option<String> {
     }
     .render();
     let mut count = 0;
-    for line in output
-        .lines()
-        .take_while(|line| !line.starts_with("head "))
-        .filter(|line| line.starts_with("failed "))
-    {
+    for line in super::checks::failed_lines(output) {
         count += 1;
         let name = super::checks::failed_job(line).map_or("-", |(name, _)| name);
         let _ = writeln!(text, "## {count}. blocking: the job {name} failed\n{line}");

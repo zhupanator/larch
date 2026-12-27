@@ -35,11 +35,19 @@ Then inspect the configured accounts, which changes nothing:
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" accounts check
 ```
 
+Then name the local patched copies, which changes nothing:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" patch list
+```
+
 <!-- step:2 — Render and report -->
 
 Render a human-readable status report using the parsed values:
 
 - **Version**: `LARCH_PLUGIN_VERSION`
+- **Local patch**: when `LARCH_PATCH_ID` is present, print `running the local patched copy <LARCH_PATCH_ID> of <LARCH_PLUGIN_VERSION>`
+- **Patched copies**, from `patch list`: omit when it printed nothing. Otherwise one line for each `patch` with its base version and folder, and its `fix` rows: `included` in this release, or `unknown` with the regression test to run before leaving the copy. Give an `unusable` copy's reason. If the command fails, print its message here.
 - **Run-log storage**: when `RUN_LOG_STORAGE=disabled`, print `Run-log storage: disabled (<RUN_LOG_STORAGE_REASON>)`, and for reason `environment-unset` add `; logs stay on this machine`. Print `Run-log storage: accessible` only when `RUN_LOG_STORAGE=enabled` and `STORAGE_PREFLIGHT=ok`.
 - **Codex**: translate `CODEX_STATE` — `ok` → `ok`; `binary-missing` → `binary not found on PATH`; `probe-failed` with `CODEX_PROBE_DETAIL` → render that detail; other `probe-failed` → `binary found but runtime probe failed`; `unknown` → `probe did not run`
 - **Cursor**: same translation using `CURSOR_STATE`

@@ -163,7 +163,7 @@ fn require_apple_silicon() -> Result<(), String> {
     if (env::consts::OS, env::consts::ARCH) == ("macos", "aarch64") {
         Ok(())
     } else {
-        Err("release assets must be built on an Apple Silicon Mac".to_owned())
+        Err("larch's executable must be built on an Apple Silicon Mac".to_owned())
     }
 }
 
@@ -198,15 +198,82 @@ pub fn build(
     })
 }
 
-/// Check the compiled release executable, sign it for this Mac, and package it.
+/// Compile the executable of a local patched copy in `worktree`, with a
+/// release's environment and checks but without its commits: a patched copy
+/// never supplies release provenance.
 ///
-/// An executable whose content fails a check makes the compiled work unusable.
+/// # Errors
+/// Returns a message when the host is not an Apple Silicon Mac, `cancellation`
+/// fires, or the compile or a check of the executable fails.
+pub fn patched(worktree: &Path, cancellation: &Cancellation) -> Result<PathBuf, String> {
+    require_apple_silicon()?;
+    let ambient = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
+    let environment = base_environment(ambient);
+    let roots = local_roots(worktree, ambient)?;
+    compile_release(
+        "patched copy: compile",
+        worktree,
+        None,
+        &environment,
+        &roots,
+        cancellation,
+    )
+    .and_then(|()| check_executable(worktree, &environment, &roots))
+    .map_err(|failure| failure.message)
+}
+
+/// What a build on this Mac needs and does not find, if anything.
+pub fn missing_tool() -> Option<String> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let found = |name: &str| env::split_paths(&path).any(|dir| dir.join(name).is_file());
+    if !found("cargo") {
+        return Some(
+            "no Rust toolchain: `cargo` is not on PATH; install it from https://rustup.rs"
+                .to_owned(),
+        );
+    }
+    ["cc", "lipo", "otool", "codesign"]
+        .into_iter()
+        .find(|name| !found(name))
+        .map(|name| format!("`{name}` is not on PATH; run `xcode-select --install`"))
+}
+
+/// What `executable --version` prints, without its line end.
+pub fn reported_version(executable: &Path) -> Result<String, String> {
+    let program = executable
+        .to_str()
+        .ok_or_else(|| "the built executable's path is not UTF-8".to_owned())?;
+    let ambient = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
+    let directory = executable.parent().unwrap_or_else(|| Path::new("/"));
+    capture(
+        directory,
+        program,
+        &["--version"],
+        &base_environment(ambient),
+    )
+    .map(|text| text.trim_end().to_owned())
+    .map_err(|failure| failure.message)
+}
+
+/// Check the compiled release executable, sign it for this Mac, and package it.
 fn check_and_package(
     worktree: &Path,
     identity: &BuildIdentity<'_>,
     environment: &[(OsString, OsString)],
     roots: &[(String, &'static str)],
 ) -> Result<BuiltArchive, BuildFailure> {
+    let binary = check_executable(worktree, environment, roots)?;
+    Ok(package(worktree, &binary, identity)?)
+}
+
+/// Check the compiled release executable and sign it for this Mac.
+///
+/// An executable whose content fails a check makes the compiled work unusable.
+fn check_executable(
+    worktree: &Path,
+    environment: &[(OsString, OsString)],
+    roots: &[(String, &'static str)],
+) -> Result<PathBuf, BuildFailure> {
     let binary = worktree.join("target").join(TARGET).join("release/larch");
     let path = binary
         .to_str()
@@ -242,7 +309,7 @@ fn check_and_package(
         &["--verify", "--verbose=2", path],
         environment,
     )?;
-    Ok(package(worktree, &binary, identity)?)
+    Ok(binary)
 }
 
 /// Return the archive of this release, from the work kept below `root` as far as

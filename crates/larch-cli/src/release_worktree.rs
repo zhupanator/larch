@@ -427,7 +427,7 @@ fn failed(path: &Path, error: &io::Error) -> String {
 }
 
 /// Try briefly to lock `root`. `None` means another process holds it.
-fn lock(root: &Path) -> Result<Option<HeldFile>, String> {
+pub fn lock(root: &Path) -> Result<Option<HeldFile>, String> {
     lock_within(root, LOCK_WAIT)
 }
 

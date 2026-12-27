@@ -44,16 +44,3 @@ macro_rules! register_rule {
         }
     };
 }
-
-#[cfg(test)]
-mod red_shard_probe {
-    macro_rules! probe {
-        ($($name:ident)*) => {$(
-            #[test]
-            fn $name() {
-                panic!("a probe of a red shard, reverted in the next commit");
-            }
-        )*};
-    }
-    probe!(one two three four five six seven eight);
-}

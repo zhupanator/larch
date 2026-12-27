@@ -217,13 +217,16 @@ fn branch_reference(branch: &str) -> String {
 /// Select the commit `git ls-remote` reported for exactly one reference.
 ///
 /// A branch has no peeled form, so a second row for the same name means the
-/// remote answered ambiguously and the caller must not act on either value.
+/// remote answered ambiguously and the caller must not act on either value. A
+/// malformed row may be the one asked for, so it never reads as a missing branch.
 fn sole_remote_commit(output: &str, reference: &str) -> Result<Option<String>, String> {
     let mut commit: Option<&str> = None;
     for line in output.lines() {
         let mut fields = line.split_ascii_whitespace();
         let (Some(oid), Some(name), None) = (fields.next(), fields.next(), fields.next()) else {
-            continue;
+            return Err(format!(
+                "remote reported a malformed row while reading {reference}"
+            ));
         };
         if name != reference {
             continue;
@@ -327,7 +330,7 @@ fn finish_with(
     {
         return Err("Latest release promotion postcondition failed".to_owned());
     }
-    advance_release_pin(services, source_commit)?;
+    advance_release_pin(services, version, source_commit)?;
     Ok(action)
 }
 
@@ -349,7 +352,7 @@ fn require_may_become_current(
         if let Some(latest) = &latest {
             require_not_newer(latest.tag(), version)?;
         }
-        release_pin_before(services, source_commit)?;
+        release_pin_before(services, version, source_commit)?;
         Ok(latest)
     };
     check().map_err(|error: String| format!("{error}; v{version} stays as it is"))
@@ -368,8 +371,13 @@ fn require_not_newer(latest: &str, version: &str) -> Result<(), String> {
 
 /// Read the commit the release pin holds, and require that the pin is missing,
 /// already names `source_commit`, or can fast-forward to it.
+///
+/// Projections staged from the same pin are siblings, so when neither commit
+/// contains the other, the version projected at the pin tells a newer release
+/// from a divergence. Both refuse.
 fn release_pin_before(
     services: &dyn Services,
+    version: &str,
     source_commit: &str,
 ) -> Result<Option<String>, String> {
     let pin = format!("release pin refs/heads/{RELEASE_PIN_REF}");
@@ -388,8 +396,17 @@ fn release_pin_before(
             ));
         }
         if !services.is_ancestor(current, source_commit)? {
+            let found = match services.projected_plugin_version_at(current) {
+                Ok(pinned) if release_common::semver(&pinned) > release_common::semver(version) => {
+                    return Err(format!(
+                        "a newer release is current: {pin} is at {current}, which holds v{pinned}"
+                    ));
+                }
+                Ok(pinned) => format!("it holds version {pinned}"),
+                Err(error) => format!("it holds no known version: {error}"),
+            };
             return Err(format!(
-                "{pin} has diverged: it cannot fast-forward from {current} to the tagged commit"
+                "{pin} has diverged: it cannot fast-forward from {current} to the tagged commit; {found}"
             ));
         }
     }
@@ -403,8 +420,12 @@ fn release_pin_before(
 /// once it succeeds, both sides of the new install come from `source_commit`. A
 /// failure here fails `release finish`, because a published release whose pin
 /// never advanced is invisible to every installer.
-fn advance_release_pin(services: &dyn Services, source_commit: &str) -> Result<(), String> {
-    if release_pin_before(services, source_commit)?.as_deref() != Some(source_commit) {
+fn advance_release_pin(
+    services: &dyn Services,
+    version: &str,
+    source_commit: &str,
+) -> Result<(), String> {
+    if release_pin_before(services, version, source_commit)?.as_deref() != Some(source_commit) {
         services.fast_forward_remote_branch(RELEASE_PIN_REF, source_commit)?;
     }
     let observed = services
@@ -551,7 +572,7 @@ mod tests {
         GixRepository,
         github::{ReleaseCandidatePullRequest, ReleaseCandidatePullRequestState},
     };
-    use larch_core::RemoteAsset;
+    use larch_core::{ProcessOutput, ProcessStatus, RemoteAsset};
     use std::cell::RefCell;
 
     const SOURCE: &str = "1111111111111111111111111111111111111111";
@@ -560,6 +581,8 @@ mod tests {
     const PRIOR_PIN: &str = "3333333333333333333333333333333333333333";
     const MERGED: &str = "4444444444444444444444444444444444444444";
     const NEWER_PIN: &str = "5555555555555555555555555555555555555555";
+    /// A projection staged from the same pin as `SOURCE`.
+    const SIBLING_PIN: &str = "6666666666666666666666666666666666666666";
 
     struct FakeServices {
         origin: String,
@@ -580,6 +603,10 @@ mod tests {
         absent: RefCell<Option<&'static str>>,
         /// Latest and the pin after another release finishes during verification.
         overtaken_by: Option<(ReleaseState, &'static str)>,
+        /// The version projected at `SIBLING_PIN`, or none when it can't be read.
+        sibling_version: Option<&'static str>,
+        /// The raw `git ls-remote` answer that a read of the pin parses.
+        pin_answer: Option<ProcessOutput>,
     }
 
     impl Default for FakeServices {
@@ -606,6 +633,8 @@ mod tests {
                 pin: RefCell::new(Some(PRIOR_PIN.to_owned())),
                 absent: RefCell::new(None),
                 overtaken_by: None,
+                sibling_version: None,
+                pin_answer: None,
             }
         }
     }
@@ -643,7 +672,7 @@ mod tests {
             match (ancestor, descendant) {
                 (PRIOR_PIN, SOURCE) => Ok(self.pin_fast_forward),
                 (SOURCE, NEWER_PIN) => Ok(true),
-                (SOURCE, _) | (NEWER_PIN, SOURCE) => Ok(false),
+                (SOURCE, _) | (NEWER_PIN | SIBLING_PIN, SOURCE) => Ok(false),
                 _ => Ok(self.ancestor),
             }
         }
@@ -656,7 +685,13 @@ mod tests {
         fn commit_parents(&self, _commit: &str) -> Result<Vec<String>, String> {
             Ok(self.tag_parents.clone())
         }
-        fn projected_plugin_version_at(&self, _commit: &str) -> Result<String, String> {
+        fn projected_plugin_version_at(&self, commit: &str) -> Result<String, String> {
+            if commit == SIBLING_PIN {
+                return self
+                    .sibling_version
+                    .map(str::to_owned)
+                    .ok_or_else(|| "projected plugin.json is missing".to_owned());
+            }
             Ok(self.projected_version.clone())
         }
         fn release(&self, _repo: &RepoSlug, _tag: &str) -> Result<Option<ReleaseState>, String> {
@@ -737,10 +772,14 @@ mod tests {
             }
             Ok(promoted)
         }
-        fn remote_branch_commit(&self, _branch: &str) -> Result<Option<String>, String> {
+        fn remote_branch_commit(&self, branch: &str) -> Result<Option<String>, String> {
             self.events.borrow_mut().push("read-pin");
             if self.failure == Some("pin-read") {
                 return Err("remote branch read failed".to_owned());
+            }
+            if let Some(answer) = &self.pin_answer {
+                let output = release_common::remote_refs_text(answer)?;
+                return sole_remote_commit(&output, &branch_reference(branch));
             }
             Ok(self.pin.borrow().clone())
         }
@@ -940,6 +979,69 @@ mod tests {
     }
 
     #[test]
+    fn a_sibling_projection_is_judged_by_its_version() {
+        for (sibling_version, reason) in [
+            (Some("1.2.10"), "a newer release is current"),
+            (Some("1.2.2"), "has diverged"),
+            (None, "projected plugin.json is missing"),
+        ] {
+            for candidate in [published(), state(7, true, false, false, "v1.2.3")] {
+                let services = FakeServices {
+                    release: RefCell::new(candidate),
+                    pin: RefCell::new(Some(SIBLING_PIN.to_owned())),
+                    sibling_version,
+                    ..FakeServices::default()
+                };
+                let error = finish(&services).unwrap_err();
+                assert!(error.contains(reason), "{error}");
+                assert!(error.contains(SIBLING_PIN), "{error}");
+                assert_eq!(
+                    error.contains("has diverged"),
+                    sibling_version != Some("1.2.10"),
+                    "{error}"
+                );
+                assert!(!services.wrote_anything());
+            }
+        }
+    }
+
+    #[test]
+    fn an_incomplete_answer_about_the_pin_is_refused_before_any_write() {
+        let reference = branch_reference(RELEASE_PIN_REF);
+        let row = format!("{PRIOR_PIN}\t{reference}\n");
+        for (stdout, truncated, reason) in [
+            (String::new(), true, "truncated"),
+            (row.clone(), true, "truncated"),
+            (PRIOR_PIN.to_owned(), false, "malformed row"),
+            (
+                format!("{PRIOR_PIN}\t{reference} extra\n"),
+                false,
+                "malformed row",
+            ),
+        ] {
+            for candidate in [published(), state(7, true, false, false, "v1.2.3")] {
+                let status = ProcessStatus::new(true, Some(0));
+                let answer = stdout.clone().into_bytes();
+                let services = FakeServices {
+                    release: RefCell::new(candidate),
+                    pin_answer: Some(ProcessOutput::new(
+                        status,
+                        answer,
+                        Vec::new(),
+                        truncated,
+                        false,
+                    )),
+                    ..FakeServices::default()
+                };
+                let error = finish(&services).unwrap_err();
+                assert!(error.contains("could not be read"), "{error}");
+                assert!(error.contains(reason), "{error}");
+                assert!(!services.wrote_anything());
+            }
+        }
+    }
+
+    #[test]
     fn a_pin_commit_absent_locally_is_fetched_and_a_failed_fetch_stops_every_write() {
         for candidate in [published(), state(7, true, false, false, "v1.2.3")] {
             let fetched = FakeServices {
@@ -970,15 +1072,20 @@ mod tests {
             (newer(), PRIOR_PIN),
             (prior, NEWER_PIN),
         ] {
-            let services = FakeServices {
-                release: RefCell::new(published()),
-                overtaken_by: Some(overtaken_by),
-                ..FakeServices::default()
-            };
-            let error = finish(&services).unwrap_err();
-            assert!(error.contains("a newer release is current"), "{error}");
-            assert!(services.events.borrow().contains(&"verify-attestation"));
-            assert!(!services.wrote_anything());
+            for candidate in [published(), state(7, true, false, false, "v1.2.3")] {
+                let services = FakeServices {
+                    release: RefCell::new(candidate.clone()),
+                    overtaken_by: Some(overtaken_by.clone()),
+                    ..FakeServices::default()
+                };
+                let error = finish(&services).unwrap_err();
+                assert!(error.contains("a newer release is current"), "{error}");
+                let events = services.events.borrow();
+                assert!(events.contains(&"verify-attestation"));
+                assert_eq!(events.contains(&"publish"), candidate.is_draft());
+                assert!(!events.contains(&"promote"));
+                assert!(!events.contains(&"advance-pin"));
+            }
         }
     }
 

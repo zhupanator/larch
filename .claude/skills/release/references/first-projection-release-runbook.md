@@ -228,17 +228,34 @@ Before it publishes a draft, and again before it promotes, `release finish`
 checks that the version may still become current. A refusal ends with
 `v<version> stays as it is`, and Latest and `stable` keep their values.
 
+A refusal before the promotion can follow this run's own publication. The
+release is then published and immutable, but not Latest. So confirm its state
+before you treat it as a draft:
+
+```bash
+gh release view "v${NEW_VERSION:?}" --repo "$REPO" --json isDraft --jq '.isDraft'
+```
+
 - **`a newer release is current`**: the error names the version of Latest, or
-  the commit `stable` holds. Leave the older release alone. A published one is
-  immutable and needs no action. An unpublished draft may stay, or go by
-  the rollback above. Never promote the older one by hand: `/upgrade-larch`
+  the commit `stable` holds, which contains the tagged commit or projects a
+  newer version. Leave the older release alone. A published one is immutable
+  and needs no action. An unpublished draft may stay, or go by the rollback
+  above. Never promote the older one by hand: `/upgrade-larch`
   refuses while Latest and `stable` name different releases.
 - **`has diverged`**: the tagged commit doesn't descend from the commit
-  `stable` holds. Look at that commit first (`git show --no-patch <commit>`).
+  `stable` holds, and that commit projects no newer version. Look at that
+  commit first (`git show --no-patch <commit>`).
   While the Release is still a draft, roll it back as above and re-run the
   Step 5 stage fence: the new projection takes the current `stable` tip into
-  its ancestry. A published release can't be staged again, so ship a follow-up
-  patch release. Never force-push `stable`.
+  its ancestry. A published release can't be staged again, and a follow-up
+  release can't start yet: `release prepare` refuses with
+  `release-already-cut` while `main` carries the release commit of a version
+  above Latest. Stop there. Find out how `stable` got that commit, and resolve
+  the divergence before you attempt another release. No step of `/release`
+  does that. Don't promote the release by hand to get past the guard, and never
+  force-push `stable`. A follow-up release is possible once Step 6 has
+  completed for the published version, so that Latest names the version that
+  `main` carries.
 - **`could not be read`, `cannot be fetched`, or `cannot compare Latest`**: the
   state is unknown, which is never taken for a missing branch. Fix the cause
   and re-run Step 6 with the same version, PR, and source commit.

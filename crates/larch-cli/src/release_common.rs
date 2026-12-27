@@ -9,7 +9,9 @@ use larch_adapters::{
     },
     runtime::{Cancellation, LarchRuntime},
 };
-use larch_core::{GitPath, ObjectId, ReleaseTag, RepositoryRead, Revision, SafeText};
+use larch_core::{
+    GitPath, ObjectId, ProcessOutput, ReleaseTag, RepositoryRead, Revision, SafeText,
+};
 
 use crate::{git_command_runtime::GitCommandRuntime, github_repository_resolution};
 
@@ -166,7 +168,8 @@ impl ProductionReleaseServices {
     /// selection its ref kind needs: tags peel, branches do not.
     ///
     /// # Errors
-    /// Returns a message when the remote read fails or is not UTF-8.
+    /// Returns a message when the remote read fails, is truncated, or is not
+    /// UTF-8.
     pub fn origin_refs(&self, patterns: &[String]) -> Result<String, String> {
         let patterns = patterns
             .iter()
@@ -184,8 +187,7 @@ impl ProductionReleaseServices {
                 &self.cancellation,
             ))
             .map_err(|error| error.to_string())?;
-        String::from_utf8(result.output().stdout().to_vec())
-            .map_err(|_| "remote ref read returned non-UTF-8 output".to_owned())
+        remote_refs_text(result.output())
     }
 
     /// Push one refspec to `origin` with no force and no lease.
@@ -234,6 +236,17 @@ impl PostMergeReleaseServices for ProductionReleaseServices {
     fn plugin_version_at(&self, revision: &str) -> Result<String, String> {
         plugin_version_at(&self.repository, revision)
     }
+}
+
+/// Decode a complete `git ls-remote` answer.
+///
+/// A cut answer can lack a ref that the remote holds, so it is never returned.
+pub fn remote_refs_text(output: &ProcessOutput) -> Result<String, String> {
+    if output.stdout_truncated() {
+        return Err("remote ref read was truncated".to_owned());
+    }
+    String::from_utf8(output.stdout().to_vec())
+        .map_err(|_| "remote ref read returned non-UTF-8 output".to_owned())
 }
 
 fn origin() -> Result<GitRemote, String> {

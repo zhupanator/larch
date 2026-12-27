@@ -31,6 +31,7 @@ mod github;
 mod github_actions;
 mod github_auth;
 pub mod gitlab;
+mod held_file;
 /// `/implement` dispatch shared helpers, recovery paths, and step-checks mapping (#8610).
 pub mod implement;
 pub mod implement_epic;
@@ -308,6 +309,7 @@ pub use github::{
 };
 pub use github_actions::{RunLogsOutput, run_logs, run_logs_setup_failure, workflow_path};
 pub use github_auth::{GitHubToken, GitHubTokenError, GitHubTokenErrorKind, acquire_github_token};
+pub use held_file::HeldFile;
 pub use implement::{
     CHECKS_TERMINAL_ACTIONS, DispatchState, INITIAL_SHIP_STATE_KEYS, InitialShipState,
     PrSummaryError, RecoveryParse, RecoveryPorcelainInputs, SHIP_STATE_ALLOWED_KEYS,

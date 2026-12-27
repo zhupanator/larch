@@ -21,7 +21,7 @@ use larch_adapters::{
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
-    IndexFlags, RepositoryRead as _, Revision, StatusOptions, cleanup_cache_sessions_root,
+    HeldFile, IndexFlags, RepositoryRead as _, Revision, StatusOptions, cleanup_cache_sessions_root,
 };
 
 use crate::release_build::timed;
@@ -191,7 +191,7 @@ pub struct EarlyBuild<'a> {
     worktrees: &'a Worktrees<'a>,
     root: &'a Path,
     directory: PathBuf,
-    _lock: fs::File,
+    _lock: HeldFile,
 }
 
 impl<'a> EarlyBuild<'a> {
@@ -323,10 +323,10 @@ fn failed(path: &Path, error: &io::Error) -> String {
 }
 
 /// Try briefly to lock `root`. `None` means another process holds it.
-fn lock(root: &Path) -> Result<Option<fs::File>, String> {
+fn lock(root: &Path) -> Result<Option<HeldFile>, String> {
     require_private(root)?;
     let path = root.join("lock");
-    let lock = fs::OpenOptions::new()
+    let mut file = fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
@@ -334,13 +334,14 @@ fn lock(root: &Path) -> Result<Option<fs::File>, String> {
         .map_err(|error| failed(&path, &error))?;
     let start = Instant::now();
     loop {
-        match lock.try_lock() {
-            Ok(()) => return Ok(Some(lock)),
-            Err(fs::TryLockError::WouldBlock) if start.elapsed() < LOCK_WAIT => {
+        match HeldFile::try_lock(file) {
+            Ok(held) => return Ok(Some(held)),
+            Err((again, fs::TryLockError::WouldBlock)) if start.elapsed() < LOCK_WAIT => {
+                file = again;
                 thread::sleep(Duration::from_millis(10));
             }
-            Err(fs::TryLockError::WouldBlock) => return Ok(None),
-            Err(fs::TryLockError::Error(error)) => return Err(failed(&path, &error)),
+            Err((_, fs::TryLockError::WouldBlock)) => return Ok(None),
+            Err((_, fs::TryLockError::Error(error))) => return Err(failed(&path, &error)),
         }
     }
 }

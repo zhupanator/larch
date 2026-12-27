@@ -21,7 +21,6 @@ use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
 #[cfg(unix)]
-#[cfg(unix)]
 use nix::{
     errno::Errno,
     fcntl::{AtFlags, OFlag, open, openat, renameat},

@@ -8,6 +8,7 @@
 
 use crate::implement_epic_installation::hold_run;
 use assert_cmd::Command as AssertCommand;
+use larch_core::implement_epic::ledger::LEDGER_HEADER;
 use std::{
     fs,
     path::PathBuf,
@@ -45,7 +46,18 @@ impl Sandbox {
         );
         fs::write(run.join("state.tsv"), state).expect("state");
         hold_run(sandbox.root.path(), "a/app#1");
+        sandbox.keep_session();
         sandbox
+    }
+
+    /// Make the run that of its loop's one session, as `start-run` does.
+    fn keep_session(&self) {
+        let ledger = format!("{LEDGER_HEADER}\n1\t20260101T000000Z\t-\t-\t-\t-\t-\n");
+        fs::write(self.path("loop/sessions.tsv"), ledger).expect("ledger");
+        let file = self.run().join("run.tsv");
+        let looped = fs::read_to_string(&file).expect("run.tsv");
+        let pairs = format!("epic\ta/app#1\nsession\t1\nid\t20260101T000000Z\n{looped}");
+        fs::write(file, pairs).expect("run.tsv");
     }
 
     fn path(&self, name: &str) -> PathBuf {

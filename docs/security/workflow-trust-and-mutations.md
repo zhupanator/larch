@@ -675,9 +675,11 @@ too, since a job whose registry is gone could never be recovered. When it can't
 prove that end, it leaves the row for a later recovery.
 
 `stop` works by step, never by a process number. Under the slot's claim it reads
-the row and refuses one that can't be read, one of another session tmpdir, the
-job it runs in itself, and one whose worker is neither the recorded process nor
-proven gone. A job proven gone is left as it ended. Otherwise it writes a request
+the row and refuses one that can't be read, one of another run, step or session
+tmpdir, the job it runs in itself, and one that nothing proves: its worker is not
+the recorded process, no recorded member verifies a surviving group, and it is
+not proven gone either. It goes on with a stop of the same worker that
+was cut short. A job proven gone is left as it ended. Otherwise it writes a request
 that holds the worker's recorded identity, so the request never counts for
 another start of the step. It sends no signal itself. The live daemon ends its
 own job on the request, and only for a dead daemon does `stop` run the recovery

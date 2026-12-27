@@ -6,7 +6,7 @@ Use this contract for long-running larch helpers that have migrated off Claude b
 2. If the child writes step result KVs for the orchestrator to consume, truncate or recreate that merge-input env immediately before every `bgjob start`, then pass it with `--merge-result-env <path>`. A stale env from a prior attempt must never satisfy a fresh wait's required-key gate.
 3. Then call `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob wait --step <step> --tmpdir "$TMPDIR" --max-wait-s 270` with tool timeout `330000`. Only wait after the matching launch printed `BGJOB_STATUS=STARTED STEP=<step> PGID=<n>`; if the launch did not print that marker, route directly to the step's failure or stall handling instead of waiting. Each wait poll refreshes a session-local wait lease; while that lease is fresh, the daemon will not orphan the child solely because the start-time owner PID exited (#8639).
 4. If wait prints `BGJOB_STATUS=WAIT`, including `BGJOB_RECOVERY=retryable`, the next action is another identical `bgjob wait`. A retryable recovery retains its durable registry record and is not terminal `DEAD`. Do not emit prose, read task output, use Monitor, call TaskOutput, or sleep between waits.
-5. If wait prints `BGJOB_STATUS=DEAD`, route through the step's existing failure or stall handling.
+5. If wait prints `BGJOB_STATUS=DEAD`, route through the step's existing failure or stall handling. `BGJOB_DIAG=job-replaced` means that the step's job was stopped and started again during the wait, so this wait reports nothing about the new job.
 6. If wait prints `BGJOB_STATUS=DONE`, read the full KV block and the result env at `$TMPDIR/bgjob/<step>.result.env` before continuing. The result env is the completion source of truth. Continue normal branch handling only when `BGJOB_RC=0` and the step's required KVs are present in the final wait output and/or result env. Treat `BGJOB_RC=timeout`, `BGJOB_RC=orphaned`, `BGJOB_RC=stopped`, any other non-zero `BGJOB_RC`, or missing required KVs as step failure or stall.
 
 Never treat the `bgjob wait` shell exit code, `BGJOB_STATUS=DONE` alone, launcher stdout, wrapper stdout, or compatibility sidecars as sufficient for continuation.
@@ -46,8 +46,9 @@ the limits below, and returns once they are confirmed gone.
   proven. Repeat the stop, or wait as usual. Never start a replacement before one
   of them reports the end.
 - Any other `BGJOB_ERROR` (exit 2): nothing was signaled. `no-such-job` means that
-  this step has neither a job nor a result, and `job-unverifiable` that the
-  recorded process could not be confirmed.
+  this step has neither a job nor a result, and `job-unverifiable` that
+  nothing confirms what may still run as this job's. `job-of-another-step` and
+  `job-of-another-tmpdir` mean that the registry row found is another job's.
 
 ## Logs of each start
 

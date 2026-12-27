@@ -354,13 +354,16 @@ pub fn stop(arguments: &[OsString]) -> ExitCode {
 /// recovery a wait would run.
 fn stop_once(host: &dyn ProcessIdentityHost, parsed: &StopArguments) -> Result<String, String> {
     let step = validate_slug(&parsed.step, "step").map_err(|error| one_line(&error))?;
-    let run_id = match parsed.run_id.as_str() {
-        "" => None,
-        raw => Some(validate_run_id(raw).map_err(|error| one_line(&error))?),
+    let explicit = match parsed.run_id.as_str() {
+        "" => String::new(),
+        raw => validate_run_id(raw).map_err(|error| one_line(&error))?,
     };
-    let tmpdir = PathBuf::from(&parsed.tmpdir);
+    let tmpdir =
+        checked_dir(Path::new(&parsed.tmpdir), "tmpdir", true).map_err(|error| one_line(&error))?;
+    let clone_path = env::current_dir().map_err(|error| one_line(&error))?;
+    let run_id = resolve_run_id(&explicit, &tmpdir, &clone_path);
     let (registry, _) =
-        read_for_at(&tmpdir, &step, run_id.as_deref(), None).map_err(|error| one_line(&error))?;
+        read_for_at(&tmpdir, &step, Some(&run_id), None).map_err(|error| one_line(&error))?;
     let mut deadline = Instant::now() + STOP_CONFIRM_TIME;
     // A start under way holds the slot until its row is written.
     let slot = loop {
@@ -380,6 +383,11 @@ fn stop_once(host: &dyn ProcessIdentityHost, parsed: &StopArguments) -> Result<S
         }
         RegistryRow::Unreadable => return Err("job-unverifiable".to_owned()),
     };
+    // The row's file name joins run id and step with a hyphen, so another pair
+    // can have the same one.
+    if entry.step != step || entry.run_id != run_id {
+        return Err("job-of-another-step".to_owned());
+    }
     // One run id can serve several session directories.
     if canonical(&entry.tmpdir) != canonical(&tmpdir) {
         return Err("job-of-another-tmpdir".to_owned());
@@ -387,10 +395,14 @@ fn stop_once(host: &dyn ProcessIdentityHost, parsed: &StopArguments) -> Result<S
     if is_own_job(&entry) {
         return Err("own-job".to_owned());
     }
+    // An earlier stop of this worker was cut short, or its daemon still ends
+    // the job: the worker may be gone by now, and the stop goes on.
+    let asked = stop_is_requested(&entry).map_err(|error| one_line(&error))?;
     let verified_by = Instant::now() + STOP_VERIFY_TIME;
     loop {
         let child = child_liveness(host, &entry);
-        if child.live {
+        // A group that outlived its worker is as good a proof of the job.
+        if asked || child.live || job_groups(&entry, &registry).has_verified_survivor(host) {
             break;
         }
         if child.gone && !job_groups(&entry, &registry).may_survive(host) {
@@ -404,7 +416,9 @@ fn stop_once(host: &dyn ProcessIdentityHost, parsed: &StopArguments) -> Result<S
         thread::sleep(STOP_POLL);
     }
     let grace = entry_stop_grace(&entry)?.unwrap_or(ORDINARY_STOP_GRACE);
-    request_stop(&entry).map_err(|error| one_line(&error))?;
+    if !asked {
+        request_stop(&entry).map_err(|error| one_line(&error))?;
+    }
     drop(slot);
     deadline = Instant::now() + grace + STOP_CONFIRM_TIME;
     let mut unproven = "time-limit".to_owned();
@@ -2137,6 +2151,8 @@ fn wait_once(
     // The first look at the daemon has the hard deadline, so that a wait of no
     // seconds still sees one that is dead. Each later one ends with the wait.
     let mut probes_until = hard_deadline;
+    // The job this wait is for, once it saw its row.
+    let mut joined: Option<Box<RegistryEntry>> = None;
     loop {
         host.bound_probes(on_host_clock(probes_until));
         probes_until = deadline;
@@ -2177,6 +2193,11 @@ fn wait_once(
                 continue;
             }
         };
+        // The step's job was stopped and started again between two polls. What
+        // the new one comes to says nothing about the job waited for.
+        if !is_same_job(joined.get_or_insert_with(|| entry.clone()), &entry) {
+            return Ok(dead_rows(&[("BGJOB_DIAG", "job-replaced")]));
+        }
         // A daemon ends its job before it publishes the result, but one of an
         // older larch did not see every group of its job. While a row is left
         // without a live daemon, only its recovery proves the end.
@@ -2202,16 +2223,7 @@ fn wait_once(
                     until,
                 },
             ) {
-                BgjobRecoveryOutcome::Recovered => {
-                    let evidence = dead_daemon_evidence(&entry);
-                    return Ok(dead_rows(&[
-                        ("BGJOB_DIAG", "daemon-dead-recovered"),
-                        (BGJOB_STDERR_TAIL_KEY, evidence.stderr_tail.as_str()),
-                        (BGJOB_DAEMON_EXIT_KEY, evidence.daemon_exit.as_str()),
-                        (BGJOB_DAEMON_SIGNAL_KEY, evidence.daemon_signal.as_str()),
-                        (BGJOB_STDOUT_TAIL_KEY, evidence.stdout_tail.as_str()),
-                    ]));
-                }
+                BgjobRecoveryOutcome::Recovered => return Ok(recovered_rows(&entry)),
                 BgjobRecoveryOutcome::Failed(reason) => {
                     let evidence = dead_daemon_evidence(&entry);
                     return Ok(retryable_recovery_rows(
@@ -2339,6 +2351,18 @@ fn child_log_tail(entry: &RegistryEntry, path: &Path, message: &str) -> String {
             )
         },
     )
+}
+
+/// What a wait reports of a job whose daemon died, once its end is proven.
+fn recovered_rows(entry: &RegistryEntry) -> String {
+    let evidence = dead_daemon_evidence(entry);
+    dead_rows(&[
+        ("BGJOB_DIAG", "daemon-dead-recovered"),
+        (BGJOB_STDERR_TAIL_KEY, evidence.stderr_tail.as_str()),
+        (BGJOB_DAEMON_EXIT_KEY, evidence.daemon_exit.as_str()),
+        (BGJOB_DAEMON_SIGNAL_KEY, evidence.daemon_signal.as_str()),
+        (BGJOB_STDOUT_TAIL_KEY, evidence.stdout_tail.as_str()),
+    ])
 }
 
 fn done_rows(rows: &[(String, String)]) -> String {

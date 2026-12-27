@@ -721,6 +721,13 @@ pub async fn probe_open_file_holder<R: ExternalProcessRunner>(
 /// took over a minute for one file, far past its time limit. As with `lsof`, a
 /// process of another account is left out.
 #[must_use]
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "the macOS body asks the kernel, which no const fn can"
+    )
+)]
 pub fn probe_open_file_holder_in_kernel(path: &Path) -> Option<OpenFileHolderStatus> {
     #[cfg(target_os = "macos")]
     let status = Some(darwin_open_file_holder(path));

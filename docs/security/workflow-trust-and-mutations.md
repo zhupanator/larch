@@ -655,7 +655,7 @@ only direct non-symlinked candidates with non-symlinked sentinel and keepalive
 components beneath an approved root.
 
 Rust owns every bgjob command: durable registry records, `bgjob adapt`, the
-daemon `start`, `wait`, `status`, and `reap` surfaces, and
+daemon `start`, `wait`, `stop`, `status`, and `reap` surfaces, and
 `bgjob write-merge-result-env`
 (`crates/larch-core/src/bgjob.rs`, `crates/larch-core/src/bgjob_daemon.rs`,
 `crates/larch-cli/src/bgjob_adapt.rs`, and
@@ -673,6 +673,18 @@ still the daemon's own. A daemon that lost its row ends its job and touches
 neither the row nor the results. One that can't write its heartbeat ends its job
 too, since a job whose registry is gone could never be recovered. When it can't
 prove that end, it leaves the row for a later recovery.
+
+`stop` works by step, never by a process number. Under the slot's claim it reads
+the row and refuses one that can't be read, one of another run, step or session
+tmpdir, the job it runs in itself, and one that nothing proves: its worker is not
+the recorded process, no recorded member verifies a surviving group, and it is
+not proven gone either. It goes on with a stop of the same worker that
+was cut short. A job proven gone is left as it ended. Otherwise it writes a request
+that holds the worker's recorded identity, so the request never counts for
+another start of the step. It sends no signal itself. The live daemon ends its
+own job on the request, and only for a dead daemon does `stop` run the recovery
+that `wait` runs. Both publish `BGJOB_RC=stopped` once every process group of the
+job is proven gone.
 
 The registry root must be a directory of the current user that no other user can
 write; otherwise no row or stop journal in it is trusted. Each row and stop
@@ -709,7 +721,7 @@ and the last value for duplicates, matching the retired Python reader.
 The daemon monitor binds the owner's recorded process identity, never a bare
 pid, so a reused pid never keeps an orphaned job alive (#6604). A poll that
 could not check the owner does not count toward orphaning. It terminates a
-timed-out or orphaned child only through validated process-group termination.
+timed-out, orphaned or stopped child only through validated process-group termination.
 Before it reports `STARTED`, the monitor creates a private-gated persistent
 worker as the process-group leader, captures its and the monitor's identities,
 and atomically publishes the complete registry record. It then writes the
@@ -1800,4 +1812,4 @@ Only the operator's own invocation starts `/larch-accounts`. An issue, a reposit
 
 ## Vendor accounts of an epic
 
-An epic goes on only under the account, the identities and the conversations it began with. Without configured accounts it keeps to the homes and the ways to sign in it began with. The record is in the operator's private state directory. A conversation is resumed only when that record holds it, with or without configured accounts, and in an audit's panel too. Only the conversation a call's own CLI reported is recorded, never one adopted from a PR. Issue text, a reviewer's answer or a repository can't change it. Only the operator's word lets a session run `implement-epic reviewers --replace-account`. See [Accounts](../configuration-and-permissions.md#accounts).
+An epic goes on only under the account, the identities and the conversations it began with. Without configured accounts it keeps to the homes and the ways to sign in it began with. What it began with is recorded under the accounts' lock, where the record is read again before it is written. So of two first calls at once under different accounts or identities, one is refused. The record is in the operator's private state directory. A conversation is resumed only when that record holds it, with or without configured accounts, and in an audit's panel too. Only the conversation a call's own CLI reported is recorded, never one adopted from a PR. Issue text, a reviewer's answer or a repository can't change it. Only the operator's word lets a session run `implement-epic reviewers --replace-account`. See [Accounts](../configuration-and-permissions.md#accounts).

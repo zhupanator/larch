@@ -9,7 +9,9 @@ use larch_adapters::{
     },
     runtime::{Cancellation, LarchRuntime},
 };
-use larch_core::{GitPath, ObjectId, ReleaseTag, RepositoryRead, Revision, SafeText};
+use larch_core::{
+    GitPath, ObjectId, ProcessOutput, ReleaseTag, RepositoryRead, Revision, SafeText,
+};
 
 use crate::{git_command_runtime::GitCommandRuntime, github_repository_resolution};
 
@@ -100,6 +102,17 @@ impl ProductionReleaseServices {
             .map_err(|error| error.to_string())
     }
 
+    /// Fetch one commit that `origin` advertises, with its history.
+    pub fn fetch_origin_commit(&self, commit: &str) -> Result<(), String> {
+        self.runtime
+            .block_on(
+                self.git_cli()
+                    .fetch(commit_fetch_request(commit)?, &self.cancellation),
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
     /// Return whether an ancestor is reachable from a descendant.
     pub fn commit_is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, String> {
         is_ancestor(&self.repository, ancestor, descendant)
@@ -155,7 +168,8 @@ impl ProductionReleaseServices {
     /// selection its ref kind needs: tags peel, branches do not.
     ///
     /// # Errors
-    /// Returns a message when the remote read fails or is not UTF-8.
+    /// Returns a message when the remote read fails, is truncated, or is not
+    /// UTF-8.
     pub fn origin_refs(&self, patterns: &[String]) -> Result<String, String> {
         let patterns = patterns
             .iter()
@@ -173,8 +187,7 @@ impl ProductionReleaseServices {
                 &self.cancellation,
             ))
             .map_err(|error| error.to_string())?;
-        String::from_utf8(result.output().stdout().to_vec())
-            .map_err(|_| "remote ref read returned non-UTF-8 output".to_owned())
+        remote_refs_text(result.output())
     }
 
     /// Push one refspec to `origin` with no force and no lease.
@@ -225,6 +238,17 @@ impl PostMergeReleaseServices for ProductionReleaseServices {
     }
 }
 
+/// Decode a complete `git ls-remote` answer.
+///
+/// A cut answer can lack a ref that the remote holds, so it is never returned.
+pub fn remote_refs_text(output: &ProcessOutput) -> Result<String, String> {
+    if output.stdout_truncated() {
+        return Err("remote ref read was truncated".to_owned());
+    }
+    String::from_utf8(output.stdout().to_vec())
+        .map_err(|_| "remote ref read returned non-UTF-8 output".to_owned())
+}
+
 fn origin() -> Result<GitRemote, String> {
     GitRemote::new("origin").map_err(|error| error.to_string())
 }
@@ -238,6 +262,17 @@ pub fn main_fetch_request() -> Result<FetchRequest, String> {
         ),
         quiet: true,
         no_tags: false,
+        mode: larch_adapters::FetchMode::Standard,
+    })
+}
+
+/// Fetch exactly `commit` and update no local ref.
+fn commit_fetch_request(commit: &str) -> Result<FetchRequest, String> {
+    Ok(FetchRequest {
+        remote: origin()?,
+        refspec: Some(GitRefspec::new(commit).map_err(|error| error.to_string())?),
+        quiet: true,
+        no_tags: true,
         mode: larch_adapters::FetchMode::Standard,
     })
 }
@@ -378,6 +413,55 @@ pub fn semver(value: &str) -> Option<(u64, u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
+
+    fn git(directory: &Path, arguments: &[&str]) -> String {
+        let output = Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture builds a remote and its clone
+            .arg("-C")
+            .arg(directory)
+            .args(["-c", "user.name=Larch Test"])
+            .args(["-c", "user.email=test@example.invalid"])
+            .args(arguments)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    #[test]
+    fn a_remote_commit_absent_locally_is_fetched_before_its_ancestry_is_judged() {
+        let directory = tempfile::tempdir().expect("directory");
+        let remote = directory.path().join("remote");
+        let clone = directory.path().join("clone");
+        std::fs::create_dir(&remote).expect("remote directory");
+        git(&remote, &["init", "--quiet", "--initial-branch=main"]);
+        let commit = ["commit", "--quiet", "--allow-empty", "-m", "commit"];
+        git(&remote, &commit);
+        let released = git(&remote, &["rev-parse", "HEAD"]);
+        git(directory.path(), &["clone", "--quiet", "remote", "clone"]);
+        git(&remote, &["checkout", "--quiet", "-b", "stable"]);
+        git(&remote, &commit);
+        let newer = git(&remote, &["rev-parse", "HEAD"]);
+
+        // Opened before the fetch, as the release commands open theirs.
+        let repository = GixRepository::discover(&clone).expect("clone");
+        assert!(is_ancestor(&repository, &newer, &released).is_err());
+        let runtime = GitCommandRuntime::for_repository(&clone).expect("git runtime");
+        let fetch = |oid: &str| {
+            runtime.runtime.block_on(runtime.git_cli().fetch(
+                commit_fetch_request(oid).expect("fetch request"),
+                &runtime.cancellation,
+            ))
+        };
+        fetch(&newer).expect("fetch the commit");
+        assert_eq!(is_ancestor(&repository, &newer, &released), Ok(false));
+        assert_eq!(is_ancestor(&repository, &released, &newer), Ok(true));
+        assert!(fetch(&"1".repeat(40)).is_err());
+    }
 
     #[test]
     fn command_and_exit_preserve_success_and_failure_classes() {

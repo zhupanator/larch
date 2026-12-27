@@ -1076,7 +1076,7 @@ impl RepositoryRead for GixRepository {
     fn validate_ref_name(&self, name: &RefName, format: RefFormat) -> Result<(), RepositoryError> {
         let name = name.as_bytes().as_bstr();
         let valid = match format {
-            RefFormat::Full => gix::validate::reference::name(name).is_ok(),
+            RefFormat::Full => is_full_ref_name(name),
             RefFormat::Branch => gix::validate::reference::branch_name(name).is_ok(),
             RefFormat::Tag => gix::validate::tag::name(name).is_ok(),
         };
@@ -1086,6 +1086,12 @@ impl RepositoryRead for GixRepository {
             Err(error(RepositoryErrorKind::InvalidRef))
         }
     }
+}
+
+/// Return whether `name` is a complete, well-formed reference name.
+#[must_use]
+pub fn is_full_ref_name(name: &[u8]) -> bool {
+    gix::validate::reference::name(name.as_bstr()).is_ok()
 }
 
 fn commit_record(

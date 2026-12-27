@@ -320,23 +320,37 @@ cache.
 `larch release prebuild` can compile the release branch commit earlier, while
 its PR is in CI. It uses the same fixed environment and publishes
 nothing. Its worktree lives in a mode-`0700` directory under the
-user's cache, `larch/release-build`. Every early build gets a new path there,
-and an exclusive system lock allows one at a time.
+user's cache, `larch/release-build`. Every new worktree gets a new path there,
+at most one stays, and an exclusive system lock allows one build at a time.
 
-`build-assets` takes that worktree only when all of this holds:
+`build-assets` builds in the same place. When it fails or is stopped, its
+worktree stays there for the next call. It does not stay when a process of the
+build may still write into it, which includes a Cargo call that a signal ended,
+or when the content of the executable failed a check. A worktree whose build was
+killed is not used.
 
-- The early build completed.
-- Its commit has the same Git tree as the merged commit. The tagged commit adds
-  only the generated `plugin/`.
-- After the tagged commit is checked out there, the checkout has no modified,
+`build-assets` continues in a worktree that is there only when all of this holds:
+
+- The early build completed, or the failed or stopped `build-assets` ended with
+  every process below it.
+- An early build's commit has the same Git tree as the merged commit. The tagged
+  commit adds only the generated `plugin/`. A worktree that `build-assets` left
+  is at exactly the tagged commit.
+- With the tagged commit checked out there, the checkout has no modified,
   untracked, or ignored file outside `target/`, and no index flag that hides one.
 - Everything the final build needs compiles there at the tagged commit.
 
-Then every step above runs in full: release compile and executable checks. Only Cargo's compiled output in `target/` carries over. The worktree is
-removed after that one use. Otherwise `build-assets` uses a new temporary
-worktree. A request to stop ends the running Cargo call with the processes below
-it, and then tries to remove the worktree. If that fails, the next early build
-removes an abandoned early build.
+Then every step above runs in full: release compile and executable checks. Only
+Cargo's compiled output in `target/` carries over. Otherwise `build-assets` replaces what is there with a new worktree. The command prints
+which worktree it continues from, or why it starts afresh. It uses a temporary
+worktree, which never stays, only when another build holds the place for more
+than 40 minutes or the place cannot be used. A success removes the worktree once
+the archive is kept. If the archive cannot be kept, the worktree stays for the
+next call. After the workflow has signed the archive, the command removes a
+worktree of that tagged commit, or of a killed command, that is still there. It
+skips this when another build holds the place.
+A request to stop ends the running Cargo call with the processes below it. The
+next build in the place removes what a killed command left.
 
 A finished archive stays in the same private directory until the workflow has
 signed it, so a failed upload does not cost a new build. A rerun uses it only for
@@ -448,6 +462,13 @@ projection's second parent, unless that tip is already an ancestor of the
 merged commit, as it is for the first release after the cutover.
 `.claude-plugin/marketplace.json` pins its `git-subdir` source to that branch,
 so no merge to `main` can change what an install receives.
+
+Before it publishes a draft, and again right before Latest promotion,
+`release finish` requires that Latest names no newer version and that `stable`
+is missing, names the tagged projection commit, or can fast-forward to it. It
+fetches the commit `stable` names before it judges ancestry, and a failed read
+or fetch refuses. So resuming an older release can't make Latest and `stable`
+name different releases.
 
 `release finish` fast-forwards `stable` to the tagged projection commit last,
 only after immutable publication, release and asset attestation verification,

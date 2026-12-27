@@ -35,7 +35,7 @@ use larch_core::{
 use crate::{
     git_command_runtime::{GitCommandRuntime, exact_name_only_request},
     release_assets, release_build, release_common, release_plugin_runtime,
-    release_worktree::{EarlyBuild, ReleaseCommits, Worktrees, release_cache_root},
+    release_worktree::{KeptWorktree, Worktrees, release_cache_root},
 };
 
 const ASSET_WORKFLOW: &str = "rust-release-assets.yaml";
@@ -117,7 +117,7 @@ fn prebuild_at(commit: &str) -> Result<(), String> {
         runner: &git.runner,
     };
     stop_on_signal(&git.runtime, &git.cancellation)?;
-    EarlyBuild::create(&release_cache_root(), &worktrees, commit, |worktree| {
+    KeptWorktree::create(&release_cache_root(), &worktrees, commit, |worktree| {
         release_build::compile(worktree, None, &git.cancellation)
     })
 }
@@ -226,13 +226,14 @@ trait Services: release_common::PostMergeReleaseServices {
         release: &ReleaseState,
         input: &DraftReleaseInput,
     ) -> Result<ReleaseState, String>;
-    /// Build and package the tagged commit on this machine, or return
-    /// the archive that an earlier call finished for the same commit.
+    /// Build and package the tagged commit on this machine, from what an
+    /// earlier call left for the same commit, if anything.
     fn build_archive(
         &self,
         identity: &release_build::BuildIdentity<'_>,
     ) -> Result<release_build::BuiltArchive, String>;
-    /// Delete the finished archive, which is signed and published to the draft.
+    /// Delete the finished archive, which is signed and published to the draft,
+    /// and any worktree left from its build.
     fn forget_archive(&self, identity: &release_build::BuildIdentity<'_>);
     fn replace_draft_asset(
         &self,
@@ -254,6 +255,15 @@ trait Services: release_common::PostMergeReleaseServices {
 }
 
 type ProductionServices = release_common::ProductionReleaseServices;
+
+fn build_worktrees(services: &ProductionServices) -> Worktrees<'_> {
+    Worktrees {
+        repo_root: services.repository_root(),
+        runtime: &services.runtime,
+        cancellation: &services.cancellation,
+        runner: services.runner(),
+    }
+}
 
 impl Services for ProductionServices {
     fn ensure_policy(&self, repo: &RepoSlug) -> Result<(), String> {
@@ -469,36 +479,19 @@ impl Services for ProductionServices {
         identity: &release_build::BuildIdentity<'_>,
     ) -> Result<release_build::BuiltArchive, String> {
         let license = self.candidate_license(identity.projection_commit)?;
-        let root = release_cache_root();
-        release_build::kept_or_built(&root, identity, &license, || {
-            let worktrees = Worktrees {
-                repo_root: self.repository_root(),
-                runtime: &self.runtime,
-                cancellation: &self.cancellation,
-                runner: self.runner(),
-            };
-            let commits = ReleaseCommits {
-                tagged: identity.projection_commit,
-                merged: identity.merged_commit,
-            };
-            let build =
-                |worktree: &Path| release_build::build(worktree, identity, &self.cancellation);
-            let early = EarlyBuild::claim(
-                &root,
-                &worktrees,
-                commits,
-                |worktree| release_build::compile(worktree, Some(identity), &self.cancellation),
-                |delay| self.wait_for_asset_run_poll(delay),
-            )?;
-            if let Some(early) = early {
-                return early.finish(build);
-            }
-            worktrees.with_temporary(commits.tagged, "larch-release-build-", build)
-        })
+        release_build::archive(
+            &release_cache_root(),
+            &build_worktrees(self),
+            identity,
+            &license,
+            |worktree| release_build::compile(worktree, Some(identity), &self.cancellation),
+            |worktree| release_build::build(worktree, identity, &self.cancellation),
+            |delay| self.wait_for_asset_run_poll(delay),
+        )
     }
 
     fn forget_archive(&self, identity: &release_build::BuildIdentity<'_>) {
-        release_build::forget_kept(&release_cache_root(), identity);
+        release_build::forget(&release_cache_root(), &build_worktrees(self), identity);
     }
 
     fn replace_draft_asset(
@@ -863,8 +856,8 @@ fn build_projection_commit_in_worktree(
 /// Rerunning after any failure is safe while the release is still a draft: it
 /// replaces the earlier upload, and the workflow accepts only the archive whose
 /// metadata this call sends. A finished archive is kept until it is signed, so
-/// a rerun after a failed upload or signing does not build again. A failed build
-/// starts over from the tagged commit.
+/// a rerun after a failed upload or signing does not build again. A rerun after a
+/// failed build continues from its verified compiled work, or else starts afresh.
 fn build_assets_with(
     services: &dyn Services,
     version: &str,

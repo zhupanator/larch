@@ -519,7 +519,10 @@ mod post_merge_v2_tests {
     #[test]
     fn a_verdict_names_the_page_of_a_check_that_decided_it() {
         let names = names(ForgeKind::GitHub);
-        let green = check("cache", Conclusion::Success);
+        let green = Check {
+            workflow: "cache".to_owned(),
+            ..check("cache", Conclusion::Success)
+        };
         let red = check("macos", Conclusion::Cancelled);
         let late = check("lint", Conclusion::Failure);
         let held = Check {
@@ -538,18 +541,29 @@ mod post_merge_v2_tests {
             let checks: Vec<Check> = checks.into_iter().cloned().collect();
             let world = World::new(ForgeKind::GitHub, names.epic);
             world.forge.add_project(names.lib);
+            let run = |check: &Check| {
+                if check.workflow == "cache" {
+                    "11"
+                } else {
+                    "12"
+                }
+            };
             let github = DefaultCi {
                 pipeline: String::new(),
                 url: String::new(),
+                runs: checks
+                    .iter()
+                    .map(|check| (check.job.clone(), run(check).to_owned()))
+                    .collect(),
                 ..read("", checks.clone(), &[])
             };
             script(&world, names.lib, vec![github]);
             let lines = wait(&world, names.lib).0.expect("post-merge").lines;
             assert_eq!(lines[0], line);
             let failed = lines.iter().find(|line| line.starts_with("failed "));
-            if let Some(failed) = failed {
-                assert_eq!(failed.rsplit(' ').next(), line.rsplit(' ').next());
-            }
+            let page = failed.and_then(|failed| failed.rsplit(' ').next());
+            let expected = (line == macos).then_some("https://ci/macos");
+            assert_eq!(page, expected, "{lines:?}");
 
             world.forge.script_checks(names.lib, COMMIT, vec![checks]);
             let old = block_on(post_merge(

@@ -6,7 +6,7 @@ mod post_merge_v2_tests {
     use super::super::{World, block_on, check, names};
     use crate::implement_epic_commands::{
         Outcome, PostMergeArgs,
-        landing::{post_merge_retry, post_merge_v2, post_merge_verb},
+        landing::{post_merge, post_merge_retry, post_merge_v2, post_merge_verb},
     };
     use larch_core::implement_epic::{
         ci::{ChangedFile, Check, CheckState, Conclusion, Optional, Unsettled},
@@ -512,6 +512,53 @@ mod post_merge_v2_tests {
             let outcome = wait(&world, names.lib).0.expect("post-merge");
             assert_eq!(outcome.code, code);
             assert_eq!(outcome.lines.first().map(String::as_str), first);
+        }
+    }
+
+    /// #10031: the `pipeline` line named the first check read, green or not.
+    #[test]
+    fn a_verdict_names_the_page_of_a_check_that_decided_it() {
+        let names = names(ForgeKind::GitHub);
+        let green = check("cache", Conclusion::Success);
+        let red = check("macos", Conclusion::Cancelled);
+        let late = check("lint", Conclusion::Failure);
+        let held = Check {
+            state: CheckState::WaitingApproval,
+            ..check("deploy", Conclusion::Success)
+        };
+        let macos = "pipeline red failed https://ci/macos";
+        let deploy = "pipeline manual manual https://ci/deploy";
+        for (checks, line) in [
+            (vec![&green, &red], macos),
+            (vec![&red, &green], macos),
+            (vec![&green, &red, &late], macos),
+            (vec![&green, &held], deploy),
+            (vec![&held, &green], deploy),
+        ] {
+            let checks: Vec<Check> = checks.into_iter().cloned().collect();
+            let world = World::new(ForgeKind::GitHub, names.epic);
+            world.forge.add_project(names.lib);
+            let github = DefaultCi {
+                pipeline: String::new(),
+                url: String::new(),
+                ..read("", checks.clone(), &[])
+            };
+            script(&world, names.lib, vec![github]);
+            let lines = wait(&world, names.lib).0.expect("post-merge").lines;
+            assert_eq!(lines[0], line);
+            let failed = lines.iter().find(|line| line.starts_with("failed "));
+            if let Some(failed) = failed {
+                assert_eq!(failed.rsplit(' ').next(), line.rsplit(' ').next());
+            }
+
+            world.forge.script_checks(names.lib, COMMIT, vec![checks]);
+            let old = block_on(post_merge(
+                world.dyn_forge(),
+                &world.pace,
+                names.lib,
+                COMMIT,
+            ));
+            assert_eq!(old.expect("protocol 1"), [line]);
         }
     }
 

@@ -317,7 +317,10 @@ fn the_account_turns_of_a_session_are_left_out() {
             next,
             bash("two"),
             failed("late", hostile),
-            user("<task-notification><tool-use-id>late</tool-use-id>ada@secret.example</task-notification>"),
+            user(concat!(
+                "<task-", "notification><tool-use-id>late</tool-use-id>",
+                "ada@secret.example</task-", "notification>"
+            )),
             result("two", "warning: kept"),
             text("after"),
             summary,

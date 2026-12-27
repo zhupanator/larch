@@ -567,6 +567,20 @@ fn a_session_is_given_the_invented_vendor_and_no_hidden_text() {
     assert!(matches!(asked.next, Next::Ask { .. }));
 }
 
+/// Whether a launcher succeeded, and all it printed, from a session's environment.
+fn launched(world: &World, name: &str) -> (bool, String) {
+    let output = Command::new(world.home.join(".local/bin").join(name)) // lint-subprocess-via-runner: ok test-only launcher to run
+        .args(["check", "a b"])
+        .env_clear()
+        .env("HOME", &world.home)
+        .env("PATH", format!("{}:{}", world.home.join("bin").display(), std::env::var("PATH").expect("PATH")))
+        .envs([("ANTHROPIC_API_KEY", "x"), ("INVENTED_HOME", "/x"), ("CLAUDE_CONFIG_DIR", "/x"), ("CLAUDECODE", "1")])
+        .output()
+        .expect("run");
+    let text = [output.stdout, output.stderr].concat();
+    (output.status.success(), String::from_utf8(text).expect("text"))
+}
+
 /// What a launcher gives its command, as the scripted `claude` prints it.
 #[test]
 fn the_launchers_start_the_account_and_the_installed_larch() {
@@ -587,18 +601,7 @@ fn the_launchers_start_the_account_and_the_installed_larch() {
     let larch = larch.strip_prefix(&world.home).expect("below").to_string_lossy();
     world.write(".claude/plugins/cache/larch-local/larch/9.9.9/.claude-plugin/plugin.json", r#"{"version":"9.9.9"}"#);
     world.script(&larch, "#!/bin/sh\necho \"$* root=$CLAUDE_PLUGIN_ROOT data=$CLAUDE_PLUGIN_DATA inside=${CLAUDECODE-none}\"\n");
-    let run = |name: &str| {
-        let output = Command::new(world.home.join(".local/bin").join(name)) // lint-subprocess-via-runner: ok test-only launcher to run
-            .args(["check", "a b"])
-            .env_clear()
-            .env("HOME", &world.home)
-            .env("PATH", format!("{}:{}", world.home.join("bin").display(), std::env::var("PATH").expect("PATH")))
-            .envs([("ANTHROPIC_API_KEY", "x"), ("INVENTED_HOME", "/x"), ("CLAUDE_CONFIG_DIR", "/x"), ("CLAUDECODE", "1")])
-            .output()
-            .expect("run");
-        let text = [output.stdout, output.stderr].concat();
-        (output.status.success(), String::from_utf8(text).expect("text"))
-    };
+    let run = |name: &str| launched(&world, name);
     let (home, cache) = (world.home.display(), plugins.display());
     for (name, config) in [
         ("claude-private", "none".to_owned()),

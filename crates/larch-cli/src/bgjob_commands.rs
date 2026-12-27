@@ -327,7 +327,6 @@ fn write_merge_result_env_body(arguments: &WriteMergeResultEnvArguments) -> Resu
     write_merge_result_env_file(Path::new(&arguments.path), &tmpdir, rows.as_slice())
 }
 
-/// Print one row per durable registry entry with its child liveness.
 /// Stop the job of one step and wait for its end.
 ///
 /// `STOPPED` and `ENDED` both exit 0 and mean that the job is gone; `ENDED`
@@ -458,6 +457,7 @@ fn ended_rows(step: &str, rows: &[(String, String)]) -> String {
     render_rows(&out)
 }
 
+/// Print one row per durable registry entry with its child liveness.
 pub fn status(arguments: &[OsString]) -> ExitCode {
     if requests_help(arguments) {
         return help("usage: bgjob status");

@@ -45,17 +45,12 @@ find_stage() {
     rest=${rest#*"$nl"}
   done
 }
-input=
-if [ "$program" != cursor ]; then
-  slurp
-  input=$text
-fi
-if [ "$program $1 $2" = "cursor agent create-chat" ]; then
-  next "$panel/cursor.count"
-  id=$(printf '62455177-16ee-4324-b2cf-%012d' "$n")
-  echo "$id" > "$panel/cursor.fresh"
-  echo "$id"
-  exit 0
+slurp
+input=$text
+# Claude is two reviewers: a call of a Sonnet model is `sonnet`'s, and any
+# other stays `claude`'s.
+if [ "$program" = claude ]; then
+  case " $* " in *" --model claude-sonnet-"*) program=sonnet ;; esac
 fi
 load "$panel/$program.script"
 step=${text%%"$nl"*}
@@ -76,13 +71,6 @@ for argument in "$@"; do
   prev=$argument
 done
 if [ "$program $1 $2" = "codex exec resume" ]; then resumed=$3; fi
-fresh=
-if [ "$program" = cursor ]; then load "$panel/cursor.fresh"; fi
-if [ "$program" = cursor ] && [ "$resumed" = "$text" ]; then
-  : > "$panel/cursor.fresh"
-  fresh=$resumed
-  resumed=
-fi
 stage=
 for argument in "$input" "$@"; do find_stage "$argument"; done
 echo "$program ${resumed:-new} $step $stage" >> "$panel/reads"
@@ -104,12 +92,11 @@ lose)
 esac
 if [ -n "$resumed" ]; then
   id=$resumed
-elif [ -n "$fresh" ]; then
-  id=$fresh
 else
   next "$panel/$program.count"
   case "$program" in
   codex) id=$(printf '0199a213-81c0-7800-8aa1-%012d' "$n") ;;
+  sonnet) id=$(printf '5e4d3c2b-1a0f-4e9d-8c7b-%012d' "$n") ;;
   *) id=$(printf '4d3c2b1a-0f9e-4d8c-a7b6-%012d' "$n") ;;
   esac
 fi
@@ -188,8 +175,8 @@ codex)
     text="$text${text:+\\n}${escaped%%"$nl"*}"
     escaped=${escaped#*"$nl"}
   done
-  if [ "$program" = cursor ]; then
-    usage='{"inputTokens":40,"outputTokens":10}'
+  if [ "$program" = sonnet ]; then
+    usage='{"input_tokens":40,"output_tokens":10}'
   else
     usage='{"input_tokens":50,"output_tokens":20}'
   fi

@@ -1,6 +1,6 @@
 //! Scenario b, review paths (#9210 rule 5b), on both fake forges: one step
-//! whose Cursor fails both attempts, so Codex reviews alone; one whose Codex
-//! and Cursor both fail, so Opus stands in; one whose pipeline is red before
+//! whose Sonnet fails both attempts, so Codex reviews alone; one whose Codex
+//! and Sonnet both fail, so Opus stands in; one whose pipeline is red before
 //! its review, a round of its own; and one through every review round
 //! (`rounds.rs`). Each failed CLI is an anomaly by the outage rule, and the
 //! run goes on to `done`.
@@ -20,18 +20,18 @@ use larch_core::implement_epic::{
 };
 use std::{collections::BTreeMap, fs, path::Path};
 
-/// Cursor fails both attempts: Codex reviews alone.
-fn cursor_out(owner: &Owner, issue: &str) -> (String, Counts) {
+/// Sonnet fails both attempts: Codex reviews alone.
+fn sonnet_out(owner: &Owner, issue: &str) -> (String, Counts) {
     let panel = &owner.session.harness.panel;
-    panel.script("cursor", &[Call::Fail, Call::Fail]);
+    panel.script("sonnet", &[Call::Fail, Call::Fail]);
     clean(owner, issue)
 }
 
-/// Codex and Cursor both fail both attempts: Opus stands in.
+/// Codex and Sonnet both fail both attempts: Opus stands in.
 fn both_out(owner: &Owner, issue: &str) -> (String, Counts) {
     let panel = &owner.session.harness.panel;
     panel.script("codex", &[Call::Fail, Call::Fail]);
-    panel.script("cursor", &[Call::Fail, Call::Fail]);
+    panel.script("sonnet", &[Call::Fail, Call::Fail]);
     clean(owner, issue)
 }
 
@@ -154,7 +154,7 @@ pub fn scenario_b(kind: ForgeKind) -> Harness {
     session.verb("waiting-check", &[]);
     session.verb("continuation-read", &[]);
     let reviews: [(&str, Review); 4] = [
-        ("b1", cursor_out),
+        ("b1", sonnet_out),
         ("b2", both_out),
         ("b3", red_first),
         ("b4", every_round),
@@ -177,11 +177,11 @@ pub fn scenario_b(kind: ForgeKind) -> Harness {
     let anomalies =
         fs::read_to_string(Path::new(&session.run).join("anomalies.md")).expect("anomalies");
     assert!(
-        anomalies.contains("b1: review 1 codex, cursor failed"),
+        anomalies.contains("b1: review 1 codex, sonnet failed"),
         "{anomalies}"
     );
     assert!(
-        anomalies.contains("b2: review 1 opus, codex cursor failed"),
+        anomalies.contains("b2: review 1 opus, codex sonnet failed"),
         "{anomalies}"
     );
     assert!(!anomalies.contains("b3: "), "{anomalies}");

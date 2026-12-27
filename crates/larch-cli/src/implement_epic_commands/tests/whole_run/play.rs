@@ -275,8 +275,7 @@ impl Owner<'_> {
     /// Step 3: the risk and the panel, then the first review at `head`
     /// with no finding. The hand-back's `reviewers:` value.
     pub fn first_review_clean(&self, head: &str) -> String {
-        self.log("risk", "easy one new file");
-        assert_eq!(self.verb("panel", &[]), ["panel codex cursor"]);
+        assert_eq!(self.verb("panel", &[]), ["panel codex sonnet"]);
         self.review_clean(head)
     }
 
@@ -362,7 +361,7 @@ impl Owner<'_> {
     }
 
     /// A review round at `head` with no finding: the round reserved, each
-    /// reviewer called, Opus standing in when neither Codex nor Cursor is
+    /// reviewer called, Opus standing in when neither Codex nor Sonnet is
     /// left, then a triage and compiled list with no finding. The
     /// hand-back's `reviewers:` value.
     pub fn review_clean(&self, head: &str) -> String {
@@ -373,7 +372,7 @@ impl Owner<'_> {
             .unwrap_or_else(|| panic!("{reserved:?}"))
             .to_owned();
         let (mut ran, mut failed) = (Vec::new(), Vec::new());
-        for cli in ["codex", "cursor"] {
+        for cli in ["codex", "sonnet"] {
             if self.call(cli, &round) {
                 ran.push(cli);
             } else {
@@ -694,7 +693,7 @@ impl Counts {
             .and_then(|n| n.parse().ok())
             .unwrap_or(1);
         Self {
-            risk: "easy one new file".to_owned(),
+            risk: "-".to_owned(),
             reviewers,
             contested: 0,
             settled: "accepted 0 agreed 0 majority 0 tie 0 dropped 0".to_owned(),

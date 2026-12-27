@@ -18,7 +18,7 @@ use std::path::Path;
 
 /// The fake panel's session ids, less their counters.
 const CODEX: &str = "0199a213-81c0-7800-8aa1-";
-const CURSOR: &str = "62455177-16ee-4324-b2cf-";
+const SONNET: &str = "5e4d3c2b-1a0f-4e9d-8c7b-";
 const CLAUDE: &str = "4d3c2b1a-0f9e-4d8c-a7b6-";
 
 /// Step `s1`'s reviewer calls in run `run` on `pr`.
@@ -145,15 +145,15 @@ fn rounds_one_and_two(reviewers: &Reviewers<'_>, head: &str) {
     let second = reviewers.call("codex", "1", "2");
     wrote(&second, &codex(1), "findings-1-codex.md");
 
-    // Cursor fails twice: Codex reviews round 1 alone.
-    harness.panel.script("cursor", &[Call::Fail, Call::Fail]);
+    // Sonnet fails twice: Codex reviews round 1 alone.
+    harness.panel.script("sonnet", &[Call::Fail, Call::Fail]);
     for attempt in ["1", "2"] {
-        let lines = reviewers.call("cursor", "1", attempt);
+        let lines = reviewers.call("sonnet", "1", attempt);
         failed(&lines, "failed ");
     }
 
     // Codex's next call resumes its session, which is lost: the retry
-    // starts a new one. Cursor answers in a new chat.
+    // starts a new one. Sonnet answers in a new session.
     harness.panel.script(
         "codex",
         &[
@@ -175,21 +175,21 @@ fn rounds_one_and_two(reviewers: &Reviewers<'_>, head: &str) {
         findings.starts_with(&format!("heads: {head}\n## 1. blocking: X has no tests")),
         "{findings}"
     );
-    let chat = reviewers.call("cursor", "2", "1");
+    let answered = reviewers.call("sonnet", "2", "1");
     wrote(
-        &chat,
-        &format!("cursor {CURSOR}000000000003"),
-        "findings-2-cursor.md",
+        &answered,
+        &format!("sonnet {SONNET}000000000001"),
+        "findings-2-sonnet.md",
     );
 }
 
-/// Round 3: Cursor resumes its chat and runs past the watchdog; Codex
+/// Round 3: Sonnet resumes its session and runs past the watchdog; Codex
 /// resumes its new session; Opus stands in, in a session of its own.
 fn round_three(reviewers: &Reviewers<'_>) {
-    reviewers.harness.panel.script("cursor", &[Call::TimeOut]);
+    reviewers.harness.panel.script("sonnet", &[Call::TimeOut]);
     // On a loaded machine this can end the fake before it logs its read.
     set_test_var("LARCH_IMPLEMENT_EPIC_CLI_SECONDS", "3");
-    let timed = reviewers.call("cursor", "3", "1");
+    let timed = reviewers.call("sonnet", "3", "1");
     set_test_var("LARCH_IMPLEMENT_EPIC_CLI_SECONDS", "600");
     failed(
         &timed,
@@ -222,15 +222,15 @@ fn read_as_scripted(harness: &Harness) {
             format!("{call} {name}")
         })
         .collect();
-    let timed_out = format!("cursor {CURSOR}000000000003 timeout review-review-3-cursor-1-call1");
+    let timed_out = format!("sonnet {SONNET}000000000001 timeout review-review-3-sonnet-1-call1");
     let mut expected = vec![
         "codex new fail review-review-1-codex-1-call1".to_owned(),
         "codex new answer review-review-1-codex-2-call1".to_owned(),
-        "cursor new fail review-review-1-cursor-1-call1".to_owned(),
-        "cursor new fail review-review-1-cursor-2-call1".to_owned(),
+        "sonnet new fail review-review-1-sonnet-1-call1".to_owned(),
+        "sonnet new fail review-review-1-sonnet-2-call1".to_owned(),
         format!("codex {CODEX}000000000001 lose review-review-2-codex-1-call1"),
         "codex new answer says-1.md review-review-2-codex-2-call1".to_owned(),
-        "cursor new answer review-review-2-cursor-1-call1".to_owned(),
+        "sonnet new answer review-review-2-sonnet-1-call1".to_owned(),
         timed_out.clone(),
         format!("codex {CODEX}000000000002 answer review-review-3-codex-1-call1"),
         "claude new answer review-review-3-opus-1-call1".to_owned(),
@@ -259,12 +259,12 @@ fn usage_rows(run: &str) {
         [
             "1 codex 1 0 0 0 failed subscription",
             "1 codex 2 100 20 30 ok subscription",
-            "1 cursor 1 ≥0 ≥0 ≥0 failed subscription",
-            "1 cursor 2 ≥0 ≥0 ≥0 failed subscription",
+            "1 sonnet 1 ≥0 ≥0 ≥0 failed metered",
+            "1 sonnet 2 ≥0 ≥0 ≥0 failed metered",
             "2 codex 1 0 0 0 failed subscription",
             "2 codex 2 100 20 30 ok subscription",
-            "2 cursor 1 40 0 10 ok subscription",
-            "3 cursor 1 ≥0 ≥0 ≥0 failed subscription",
+            "2 sonnet 1 40 0 10 ok metered",
+            "3 sonnet 1 ≥0 ≥0 ≥0 failed metered",
             "3 codex 1 100 20 30 ok subscription",
             "3 opus 1 50 0 20 ok metered",
         ]

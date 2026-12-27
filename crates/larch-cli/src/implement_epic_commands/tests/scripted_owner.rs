@@ -2,7 +2,7 @@
 //! forges: it follows `references/v2/owner.md` in order, each step through
 //! the verbs as their command lines, the owner's judgment played by the
 //! test. A clone made by `clone` from a local bare repository, a fake Codex
-//! and a fake Cursor stand in for the forge's git and the panel; each long
+//! and a fake Sonnet stand in for the forge's git and the panel; each long
 //! command runs inline, where an owner would run it as a `bgjob` job.
 #[cfg(test)]
 mod scripted_owner_tests {
@@ -73,7 +73,7 @@ mod scripted_owner_tests {
     }
 
     /// A protocol-2 run whose new step `s1` is on issue `<app>#5`, the app
-    /// served from a bare repository, with a fake Codex and Cursor on the
+    /// served from a bare repository, with a fake Codex and Sonnet on the
     /// calls' `PATH` and the session's transcripts where `context` reads.
     struct Owner {
         world: World,
@@ -225,19 +225,16 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             .expect("answer");
         }
 
-        /// A fake Cursor whose chat answers `text`.
-        fn cursor_says(&self, text: &str) {
+        /// A fake Claude whose session answers `text`.
+        fn sonnet_says(&self, text: &str) {
             let result = json!({"type": "result", "subtype": "success", "is_error": false,
                 "result": format!("<<<IMPLEMENT-EPIC-ANSWER\n{text}\nIMPLEMENT-EPIC-ANSWER>>>"),
                 "session_id": CHAT});
-            let answer = self.bin.join("cursor.json");
-            fs::write(&answer, result.to_string()).expect("cursor answer");
-            let script = format!(
-                "#!/bin/sh\nif [ \"$2\" = create-chat ]; then echo '{CHAT}'; exit 0; fi\ncat '{}'\n",
-                answer.display()
-            );
-            let path = self.bin.join("cursor");
-            fs::write(&path, script).expect("fake cursor");
+            let answer = self.bin.join("sonnet.json");
+            fs::write(&answer, result.to_string()).expect("sonnet answer");
+            let script = format!("#!/bin/sh\ncat > /dev/null\ncat '{}'\n", answer.display());
+            let path = self.bin.join("claude");
+            fs::write(&path, script).expect("fake claude");
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
         }
 
@@ -459,19 +456,19 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     }
 
     /// Step 4's first review at `head`: both reviewers' briefs and calls,
-    /// Codex finding two things and Cursor none.
+    /// Codex finding two things and Sonnet none.
     fn first_review(owner: &Owner, head: &str) {
         let reserved = owner.s1("round-review", &["--prs", &owner.pr]);
         assert!(reserved.ends_with(&["review 1 of 3".to_owned(), "round 1".to_owned()]));
         owner.codex_says(&format!(
             "heads: {head}\n## 1. blocking: X loses its last line\nx.txt:1\n## 2. not blocking: name it Y\nx.txt:1\nblocking: 1   not blocking: 1"
         ));
-        owner.cursor_says(&format!(
+        owner.sonnet_says(&format!(
             "heads: {head}\nresult: none\nblocking: 0   not blocking: 0"
         ));
         let template = references("v2/review.md");
         let prs = format!("prs={}", owner.pr);
-        for cli in ["codex", "cursor"] {
+        for cli in ["codex", "sonnet"] {
             let printed = owner.s1(
                 "brief",
                 &[
@@ -516,7 +513,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 "{lines:?}"
             );
         }
-        owner.log("review", "1 ran codex,cursor failed -");
+        owner.log("review", "1 ran codex,sonnet failed -");
     }
 
     /// Triage of round 1 at `head` (finding 1 accepted, 2 contested), the
@@ -526,7 +523,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         owner.write(
             "triage-1.md",
             &format!(
-                "heads: {head}\nreviewers: codex cursor\n## 1. accepted: X loses its last line\nraised: codex-1\nseverity: blocking\nfix 1a (codex-1): keep the last line\nwhy: it drops a line\n## 2. contested: name it Y\nraised: codex-2\nseverity: not blocking\nfix 2a (codex-2): rename X to Y\nwhy: X is the issue's word\n"
+                "heads: {head}\nreviewers: codex sonnet\n## 1. accepted: X loses its last line\nraised: codex-1\nseverity: blocking\nfix 1a (codex-1): keep the last line\nwhy: it drops a line\n## 2. contested: name it Y\nraised: codex-2\nseverity: not blocking\nfix 2a (codex-2): rename X to Y\nwhy: X is the issue's word\n"
             ),
         );
         owner.post("triage-1.md");
@@ -550,11 +547,11 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             "heads: {head}\n## 2. drop: the issue says X\nseverity: not blocking\nkeep: 0   drop: 1   amend: 0"
         );
         owner.codex_says(&ballot);
-        owner.cursor_says(&ballot);
+        owner.sonnet_says(&ballot);
         let template = references("v2/discuss.md");
         let prs = format!("prs={}", owner.pr);
         let thread = owner.at("discuss-1-1.md");
-        for cli in ["codex", "cursor"] {
+        for cli in ["codex", "sonnet"] {
             let printed = owner.s1(
                 "brief",
                 &[
@@ -601,7 +598,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 "{lines:?}"
             );
         }
-        owner.log("discuss", "1-1 parties owner,codex,cursor");
+        owner.log("discuss", "1-1 parties owner,codex,sonnet");
         let settled = owner.ok(&["settle", "--dir", &dir, "--round", "1"]);
         assert_eq!(last(&settled), "due compile", "{settled:?}");
         owner.log("settled", &settled[settled.len() - 2]);
@@ -634,8 +631,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         let (clone, head) = implement(owner);
         owner.pipeline(&head);
         assert_eq!(owner.read_context(), "go-on");
-        owner.log("risk", "moderate one new file of the parser");
-        assert_eq!(owner.s1("panel", &[]), ["panel codex cursor"]);
+        assert_eq!(owner.s1("panel", &[]), ["panel codex sonnet"]);
         first_review(owner, &head);
         triage_to_compiled(owner, &head);
         (clone, head)
@@ -648,7 +644,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         assert!(reserved.ends_with(&["review 2 of 3".to_owned(), "round 2".to_owned()]));
         let dir = owner.dir.display().to_string();
         let plan = owner.ok(&[
-            "checks", "plan", "--dir", &dir, "--round", "1", "codex", "cursor",
+            "checks", "plan", "--dir", &dir, "--round", "1", "codex", "sonnet",
         ]);
         assert_eq!(plan, ["codex 1"]);
         let template = references("v2/check.md");
@@ -761,7 +757,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     /// The counts every hand-back of this step carries after round 1.
     const COUNTS: [(&str, &str); 10] = [
         ("red_after", "0"),
-        ("risk", "moderate one new file of the parser"),
+        ("risk", "-"),
         ("contested", "1"),
         ("settled", "accepted 1 agreed 0 majority 0 tie 0 dropped 1"),
         ("blocking", "1"),
@@ -824,7 +820,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             ("merged", &merge),
             ("landing", landing),
             ("approvals", &approvals),
-            ("reviewers", "review 1 codex cursor; check 2 codex"),
+            ("reviewers", "review 1 codex sonnet; check 2 codex"),
             ("rounds", "2"),
             ("left", "none"),
         ];
@@ -979,7 +975,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             ("mr", owner.pr.as_str()),
             ("head", &head),
             ("approvals", "none"),
-            ("reviewers", "review 1 codex cursor"),
+            ("reviewers", "review 1 codex sonnet"),
             ("rounds", "1"),
             ("next", next),
         ];

@@ -243,7 +243,6 @@ impl<'a> Acts<'a> {
             step,
             pr: &prs,
         };
-        owner.log("risk", "easy one new file");
         let counts = Counts::clean(owner.review_clean(&heads));
         if brief.contains("The session agent lands this step") {
             owner.agree(&heads, &counts);
@@ -399,7 +398,7 @@ impl<'a> Acts<'a> {
         session.start_review_owner(step, "conflict");
         let owner = Owner { session, step, pr };
         let head = owner.conflict_round(round, agreed);
-        let mut reviewers = "review 1 codex cursor".to_owned();
+        let mut reviewers = "review 1 codex sonnet".to_owned();
         if session
             .step_dir(step)
             .join(format!(

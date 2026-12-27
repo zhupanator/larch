@@ -1172,7 +1172,7 @@ A step's `log.md` (and the run's own) is the only record of what happened inside
 
 `handback`, `escalate`, `end` and plain `note` text is free.
 
-**Notes with a fixed form.** A `note` whose text starts with one of these prefixes must follow its form, so `note: pushed the fix` is refused while `note: looked at the CI config` is free. `ran`, `own`, `findings`, `panel` and `checked` are ordinary words too: such a note claims its form only when it holds a `: `, so `note: ran the failed jobs again` is free.
+**Notes with a fixed form.** A `note` whose text starts with one of these prefixes must follow its form, so `note: pushed the fix` is refused while `note: looked at the CI config` is free. `ran`, `own`, `findings`, `panel` and `checked` are ordinary words too: such a note claims its form only when it holds a colon and a blank, so `note: ran the failed jobs again` is free.
 
 | Note | Form | Written by |
 |---|---|---|

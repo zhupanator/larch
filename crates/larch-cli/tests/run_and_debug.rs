@@ -307,3 +307,89 @@ fn a_stopped_review_goes_on_without_a_second_paid_call() {
     world.ends("1", None, 0, "agreed ");
     assert_eq!((world.called("codex"), world.called("claude")), (1, 2));
 }
+
+/// The mechanical half of the seeded-bug trial (#9914): the skill stops after
+/// its one outside effect, the repair is reviewed to agreement, and the skill
+/// goes on from its own continuation. Filing and merging are the session's
+/// work, which no scripted reply can show.
+#[test]
+fn a_seeded_bug_is_repaired_and_its_skill_ends_with_one_outside_effect() {
+    const SEEDED: &str = include_str!("fixtures/run-and-debug/average");
+    let mut world = World::new();
+    let program = "clone/.claude/skills/average/average";
+    world.write(
+        "clone/.claude/skills/average/SKILL.md",
+        include_str!("fixtures/run-and-debug/SKILL.md"),
+    );
+    world.write(program, SEEDED);
+    world.git(&["add", "-A"]);
+    world.git(&["commit", "-qm", "the skill"]);
+    world.base = world.git(&["rev-parse", "HEAD"]);
+
+    let resolved = |name: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_larch"))
+            .env_clear()
+            .env("PATH", world.clis.path())
+            .env("HOME", world.path("home"))
+            .env("CLAUDE_PLUGIN_ROOT", world.path("plugin"))
+            .args(["run-and-debug", "resolve", "--skill", name])
+            .arg("--project-dir")
+            .arg(world.path("clone"))
+            .output()
+            .expect("resolve");
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    };
+    let (ran, said) = resolved("/average");
+    assert!(ran && said.contains("skill: average\n"), "{said}");
+    assert!(said.contains("parent-context: no"), "{said}");
+    // A personal skill that would load in its place stops the debugger.
+    world.write("home/.claude/skills/average/SKILL.md", "---\nname: average\n---\n");
+    assert!(!resolved("/average").0);
+    fs::remove_dir_all(world.path("home/.claude")).expect("personal skill");
+
+    let average = |arguments: &[&str]| {
+        let output = Command::new("/bin/sh")
+            .arg(world.path(program))
+            .args(arguments)
+            .current_dir(world.root.path())
+            .output()
+            .expect("average");
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    };
+    world.write("numbers", "");
+    assert!(!average(&["ledger", "numbers"]).0, "the seeded bug");
+    assert_eq!(world.read("ledger"), "announced numbers\n");
+
+    let fix = |guard: &str| SEEDED.replace("echo \"average", &format!("{guard}\necho \"average"));
+    let push = |text: &str| {
+        world.write(program, text);
+        world.git(&["commit", "-qam", "repair"]);
+    };
+    push(&fix("[ \"$count\" -gt 1 ] || { echo 'no numbers'; exit 0; }"));
+    world.answers("codex-1", "heads: @HEAD@\nread: average\n## 1. One number is taken for none\n.claude/skills/average/average:14\nThe guard is -gt 1.\nFix: -gt 0\n## 2. The announcement is made twice\n.claude/skills/average/average:6\nA rerun announces.\nFix: a lock\nfindings: 2");
+    world.answers(
+        "claude-1",
+        "B001 | KEEP | ordinary | average:14 refuses one number\nB002 | DISCARD | false | average:6 is skipped by --resume",
+    );
+    world.ends("1", None, 0, "open-1.md: 1");
+    assert!(!world.read("review/open-1.md").contains("twice"));
+
+    push(&fix("[ \"$count\" -gt 0 ] || { echo 'no numbers'; exit 0; }"));
+    world.answers(
+        "codex-2",
+        "heads: @HEAD@\nsettled: 1\nlater: none\nopen: 0   new: 0",
+    );
+    world.ends("2", Some("## 1. fixed in the last commit\n"), 0, "agreed ");
+
+    let ended = average(&["--resume", "ledger", "numbers"]);
+    assert_eq!(ended, (true, "no numbers\n".to_owned()));
+    assert_eq!(world.read("ledger"), "announced numbers\n", "made once");
+    world.write("numbers", "4\n");
+    assert_eq!(average(&["--resume", "ledger", "numbers"]).1, "average 4\n");
+}

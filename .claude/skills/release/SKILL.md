@@ -1,7 +1,7 @@
 ---
 # larch-run-lifecycle: shared-v1 skill=release
 name: release
-description: "Use when cutting a larch release: merge a version candidate, tag the projection commit built from the merged `main` commit, validate draft assets, publish immutable, and promote Latest. Starts only when the operator asks for a release or gives /release to another skill."
+description: "Use when the operator asks for a larch release or gives it to another skill: merge a candidate, tag its projection commit, validate assets, publish immutable, promote Latest."
 argument-hint: "[--dry-run] [--skip-approve|-s] [--bump major|minor|patch] [--repo OWNER/REPO]"
 allowed-tools: AskUserQuestion, Bash
 ---

@@ -2,7 +2,7 @@
 # larch-run-lifecycle: shared-v1 skill=run-and-debug
 disable-model-invocation: true
 name: run-and-debug
-description: "Run a larch skill or a skill of the current repository, fixing the skill's own bugs along the way."
+description: "Use when running a larch skill or a skill of the current repository to its end, fixing the skill's own bugs along the way."
 argument-hint: "/<skill> [its arguments]"
 allowed-tools: Bash, Read, Skill, Agent, SendMessage, AskUserQuestion
 ---
@@ -17,10 +17,10 @@ Get the requested skill to its end. Along the way, file, fix, review and merge b
 
 ## Start
 
-Establish which skill the first argument will load before invoking it. Check aliases too. A personal skill of the same name loads instead of the repository's, so let this command decide, and stop at its refusal, which says how to remove an ambiguity:
+Establish which skill the first argument of `$ARGUMENTS` will load before invoking it. Check aliases too. A personal skill of the same name loads instead of the repository's, so let this command decide, and stop at its refusal, which says how to remove an ambiguity:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" run-and-debug resolve --skill "/<skill>" --project-dir "${CLAUDE_PROJECT_DIR:-$PWD}"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" run-and-debug resolve --skill "/<skill>" --project-dir "${CLAUDE_PROJECT_DIR:-$(pwd -P)}"
 ```
 
 - A shipped larch skill belongs to `zhupanov/larch`.

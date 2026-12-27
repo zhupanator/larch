@@ -834,3 +834,81 @@ fn an_outage_changes_the_storage_of_new_runs_only() {
     assert_eq!(output_value(&adopted, "PREFLIGHT_OK"), "false");
     assert!(said.contains("still uploads its logs"), "{said}");
 }
+
+/// `/run-and-debug` starts `/release` with its context, and files a larch bug
+/// from the repair's clone, which knows nothing of the client (#9914).
+#[test]
+fn a_debugger_its_child_and_its_repair_each_keep_and_end_their_own_run() {
+    let client = Harness::new();
+    let clone = client.root.join("repair");
+    fs::create_dir(&clone).expect("repair clone");
+    git(&clone, &["init", "-b", "main"]);
+    git(
+        &clone,
+        &["remote", "add", "origin", "https://github.com/zhupanov/larch.git"],
+    );
+    let call = |verb: &str, root: &Path, skill: &str, rest: &[&str]| {
+        let root = root.to_str().expect("UTF-8 path");
+        let mut arguments = vec!["run-log", verb, "--repo-root", root, "--skill", skill];
+        arguments.extend(rest);
+        // Each call is a process of its own, as after a compaction.
+        let output = client.run(&arguments);
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        output
+    };
+    let start =
+        |root: &Path, skill: &str, rest: &[&str]| call("lifecycle-start", root, skill, rest);
+    let context = |output: &Output| {
+        fs::read_to_string(output_value(output, "CONTEXT_FILE")).expect("context file")
+    };
+
+    let parent = start(&client.repo, "run-and-debug", &[]);
+    let parent_id = output_value(&parent, "RUN_ID");
+    let handed = output_value(&parent, "CONTEXT_FILE");
+    let child = start(
+        &client.repo,
+        "release",
+        &["--lifecycle-parent-context", &handed],
+    );
+    let child_id = output_value(&child, "RUN_ID");
+    let repair = start(&clone, "issue", &[]);
+    let repair_id = output_value(&repair, "RUN_ID");
+
+    assert!(parent_id != child_id && parent_id != repair_id && child_id != repair_id);
+    let manifest = |output: &Output| {
+        fs::read_to_string(PathBuf::from(output_value(output, "RUN_DIR")).join("manifest.json"))
+            .expect("manifest")
+    };
+    assert!(manifest(&child).contains(&parent_id));
+    assert!(!manifest(&repair).contains(&parent_id));
+    let private = context(&repair);
+    assert!(
+        !private.contains(&parent_id) && !private.contains("acme"),
+        "{private}"
+    );
+    assert_ne!(
+        output_value(&repair, "CLIENT_REPO"),
+        output_value(&parent, "CLIENT_REPO")
+    );
+
+    for (verb, root, skill, id) in [
+        ("lifecycle-early-return", &client.repo, "release", &child_id),
+        ("lifecycle-finalize", &clone, "issue", &repair_id),
+        ("lifecycle-finalize", &client.repo, "run-and-debug", &parent_id),
+    ] {
+        let ended = call(verb, root, skill, &["--run-id", id]);
+        assert_eq!(output_value(&ended, "LIFECYCLE_TERMINALIZED"), "true");
+        let root = root.to_str().expect("UTF-8 path");
+        let again = client.run(&[
+            "run-log",
+            verb,
+            "--repo-root",
+            root,
+            "--skill",
+            skill,
+            "--run-id",
+            id,
+        ]);
+        assert!(!again.status.success(), "{skill} ends once");
+    }
+}

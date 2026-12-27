@@ -107,6 +107,7 @@ trait Services: release_common::PostMergeReleaseServices {
     fn newest_published(&self, repo: &RepoSlug) -> Result<Option<ReleaseState>, String>;
     fn promote(&self, repo: &RepoSlug, release: &ReleaseState) -> Result<ReleaseState, String>;
     fn remote_branch_commit(&self, branch: &str) -> Result<Option<String>, String>;
+    fn fetch_commit(&self, commit: &str) -> Result<(), String>;
     fn fast_forward_remote_branch(&self, branch: &str, commit: &str) -> Result<(), String>;
 }
 
@@ -200,6 +201,10 @@ impl Services for ProductionServices {
         sole_remote_commit(&output, &reference)
     }
 
+    fn fetch_commit(&self, commit: &str) -> Result<(), String> {
+        self.fetch_origin_commit(commit)
+    }
+
     fn fast_forward_remote_branch(&self, branch: &str, commit: &str) -> Result<(), String> {
         self.push_origin_ref(&format!("{commit}:{}", branch_reference(branch)))
     }
@@ -290,6 +295,7 @@ fn finish_with(
     let action = if release.is_draft() {
         let validated = services.validate_assets(version, repo, pr, source_commit, true)?;
         require_same_release(&release, &validated)?;
+        require_may_become_current(services, &slug, version, source_commit)?;
         let published = services.publish(&slug, &release)?;
         require_same_release(&release, &published)?;
         "publish"
@@ -297,12 +303,14 @@ fn finish_with(
         if !release.is_immutable() {
             return Err("published release must be immutable".to_owned());
         }
+        require_may_become_current(services, &slug, version, source_commit)?;
         "resume-published"
     };
     let published = services.validate_assets(version, repo, pr, source_commit, false)?;
     require_same_release(&release, &published)?;
     services.verify_release(&published, source_commit)?;
-    let latest = services.latest(&slug)?;
+    // Another release may have finished during the verification.
+    let latest = require_may_become_current(services, &slug, version, source_commit)?;
     let promotion_needed = latest.as_ref().is_none_or(|latest| {
         latest.database_id() != published.database_id() || latest.is_prerelease()
     });
@@ -323,6 +331,71 @@ fn finish_with(
     Ok(action)
 }
 
+/// Require that `version` may still become the current release: Latest names no
+/// newer version, and the release pin can move to `source_commit`.
+///
+/// Promoting an older release would make Latest and the pin name different
+/// releases, and every upgrade refuses that mismatch. Returns Latest as read.
+fn require_may_become_current(
+    services: &dyn Services,
+    repo: &RepoSlug,
+    version: &str,
+    source_commit: &str,
+) -> Result<Option<ReleaseState>, String> {
+    let check = || {
+        let latest = services
+            .latest(repo)
+            .map_err(|error| format!("Latest could not be read: {error}"))?;
+        if let Some(latest) = &latest {
+            require_not_newer(latest.tag(), version)?;
+        }
+        release_pin_before(services, source_commit)?;
+        Ok(latest)
+    };
+    check().map_err(|error: String| format!("{error}; v{version} stays as it is"))
+}
+
+fn require_not_newer(latest: &str, version: &str) -> Result<(), String> {
+    let parse = |value: &str| {
+        release_common::semver(value)
+            .ok_or_else(|| format!("cannot compare Latest {latest} with v{version}"))
+    };
+    if parse(latest.strip_prefix('v').unwrap_or_default())? > parse(version)? {
+        return Err(format!("a newer release is current: Latest is {latest}"));
+    }
+    Ok(())
+}
+
+/// Read the commit the release pin holds, and require that the pin is missing,
+/// already names `source_commit`, or can fast-forward to it.
+fn release_pin_before(
+    services: &dyn Services,
+    source_commit: &str,
+) -> Result<Option<String>, String> {
+    let pin = format!("release pin refs/heads/{RELEASE_PIN_REF}");
+    let current = services
+        .remote_branch_commit(RELEASE_PIN_REF)
+        .map_err(|error| format!("{pin} could not be read: {error}"))?;
+    if let Some(current) = current.as_deref()
+        && current != source_commit
+    {
+        services
+            .fetch_commit(current)
+            .map_err(|error| format!("{pin} is at {current}, which cannot be fetched: {error}"))?;
+        if services.is_ancestor(source_commit, current)? {
+            return Err(format!(
+                "a newer release is current: {pin} is at {current}, which already contains the tagged commit"
+            ));
+        }
+        if !services.is_ancestor(current, source_commit)? {
+            return Err(format!(
+                "{pin} has diverged: it cannot fast-forward from {current} to the tagged commit"
+            ));
+        }
+    }
+    Ok(current)
+}
+
 /// Fast-forward the marketplace-pinned branch to the verified tagged commit.
 ///
 /// This runs last on purpose. Until it succeeds, a pinned install keeps fetching
@@ -331,15 +404,7 @@ fn finish_with(
 /// failure here fails `release finish`, because a published release whose pin
 /// never advanced is invisible to every installer.
 fn advance_release_pin(services: &dyn Services, source_commit: &str) -> Result<(), String> {
-    let current = services.remote_branch_commit(RELEASE_PIN_REF)?;
-    if current.as_deref() != Some(source_commit) {
-        if let Some(current) = current.as_deref()
-            && !services.is_ancestor(current, source_commit)?
-        {
-            return Err(format!(
-                "release pin refs/heads/{RELEASE_PIN_REF} cannot fast-forward from {current} to the tagged commit"
-            ));
-        }
+    if release_pin_before(services, source_commit)?.as_deref() != Some(source_commit) {
         services.fast_forward_remote_branch(RELEASE_PIN_REF, source_commit)?;
     }
     let observed = services
@@ -494,6 +559,7 @@ mod tests {
     const DIGEST: &str = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
     const PRIOR_PIN: &str = "3333333333333333333333333333333333333333";
     const MERGED: &str = "4444444444444444444444444444444444444444";
+    const NEWER_PIN: &str = "5555555555555555555555555555555555555555";
 
     struct FakeServices {
         origin: String,
@@ -510,6 +576,10 @@ mod tests {
         failure: Option<&'static str>,
         events: RefCell<Vec<&'static str>>,
         pin: RefCell<Option<String>>,
+        /// The remote commit that is not in the local repository.
+        absent: RefCell<Option<&'static str>>,
+        /// Latest and the pin after another release finishes during verification.
+        overtaken_by: Option<(ReleaseState, &'static str)>,
     }
 
     impl Default for FakeServices {
@@ -534,7 +604,18 @@ mod tests {
                 failure: None,
                 events: RefCell::new(Vec::new()),
                 pin: RefCell::new(Some(PRIOR_PIN.to_owned())),
+                absent: RefCell::new(None),
+                overtaken_by: None,
             }
+        }
+    }
+
+    impl FakeServices {
+        fn wrote_anything(&self) -> bool {
+            let events = self.events.borrow();
+            ["publish", "promote", "advance-pin"]
+                .iter()
+                .any(|write| events.contains(write))
         }
     }
 
@@ -554,10 +635,16 @@ mod tests {
             Ok(self.pr.clone())
         }
         fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, String> {
-            if ancestor == PRIOR_PIN && descendant == SOURCE {
-                Ok(self.pin_fast_forward)
-            } else {
-                Ok(self.ancestor)
+            if let Some(absent) = *self.absent.borrow()
+                && [ancestor, descendant].contains(&absent)
+            {
+                return Err("revision was not found".to_owned());
+            }
+            match (ancestor, descendant) {
+                (PRIOR_PIN, SOURCE) => Ok(self.pin_fast_forward),
+                (SOURCE, NEWER_PIN) => Ok(true),
+                (SOURCE, _) | (NEWER_PIN, SOURCE) => Ok(false),
+                _ => Ok(self.ancestor),
             }
         }
         fn plugin_version_at(&self, _revision: &str) -> Result<String, String> {
@@ -619,6 +706,10 @@ mod tests {
             _source_commit: &str,
         ) -> Result<(), String> {
             self.events.borrow_mut().push("verify-attestation");
+            if let Some((latest, pin)) = &self.overtaken_by {
+                *self.latest.borrow_mut() = Some(latest.clone());
+                *self.pin.borrow_mut() = Some((*pin).to_owned());
+            }
             if self.failure == Some("attestation") {
                 Err("attestation failed".to_owned())
             } else {
@@ -652,6 +743,16 @@ mod tests {
                 return Err("remote branch read failed".to_owned());
             }
             Ok(self.pin.borrow().clone())
+        }
+        fn fetch_commit(&self, commit: &str) -> Result<(), String> {
+            self.events.borrow_mut().push("fetch-pin");
+            if self.failure == Some("pin-fetch") {
+                return Err("commit fetch failed".to_owned());
+            }
+            if *self.absent.borrow() == Some(commit) {
+                *self.absent.borrow_mut() = None;
+            }
+            Ok(())
         }
         fn fast_forward_remote_branch(&self, _branch: &str, commit: &str) -> Result<(), String> {
             self.events.borrow_mut().push("advance-pin");
@@ -688,11 +789,16 @@ mod tests {
             [
                 "fetch",
                 "validate-draft",
+                "read-pin",
+                "fetch-pin",
                 "publish",
                 "validate-published",
                 "verify-attestation",
+                "read-pin",
+                "fetch-pin",
                 "promote",
                 "read-pin",
+                "fetch-pin",
                 "advance-pin",
                 "read-pin",
             ]
@@ -744,7 +850,7 @@ mod tests {
                 .unwrap_err()
                 .contains("cannot fast-forward")
         );
-        assert!(!non_fast_forward.events.borrow().contains(&"advance-pin"));
+        assert!(!non_fast_forward.wrote_anything());
 
         let rejected = FakeServices {
             failure: Some("pin-push"),
@@ -765,6 +871,7 @@ mod tests {
                 .unwrap_err()
                 .contains("remote branch read failed")
         );
+        assert!(!unreadable.wrote_anything());
 
         // The re-read, not the push's own exit status, decides the outcome.
         let silent = FakeServices {
@@ -784,6 +891,131 @@ mod tests {
                 .unwrap_err()
                 .contains("missing after push")
         );
+    }
+
+    fn published() -> ReleaseState {
+        state(7, false, true, false, "v1.2.3")
+    }
+
+    fn newer() -> ReleaseState {
+        // Compared as numbers: as text, 1.2.10 sorts before 1.2.3.
+        state(8, false, true, false, "v1.2.10")
+    }
+
+    #[test]
+    fn an_older_release_is_refused_before_any_write_when_a_newer_one_is_latest() {
+        for candidate in [published(), state(7, true, false, false, "v1.2.3")] {
+            for pin in [Some(NEWER_PIN), None, Some(SOURCE)] {
+                let services = FakeServices {
+                    release: RefCell::new(candidate.clone()),
+                    latest: RefCell::new(Some(newer())),
+                    pin: RefCell::new(pin.map(str::to_owned)),
+                    ..FakeServices::default()
+                };
+                let error = finish(&services).unwrap_err();
+                assert!(error.contains("a newer release is current"), "{error}");
+                assert!(error.contains("v1.2.10"), "{error}");
+                assert!(error.contains("v1.2.3 stays as it is"), "{error}");
+                assert!(!services.wrote_anything());
+                assert_eq!(*services.release.borrow(), candidate);
+                assert_eq!(*services.latest.borrow(), Some(newer()));
+                assert_eq!(services.pin.borrow().as_deref(), pin);
+            }
+        }
+    }
+
+    #[test]
+    fn a_pin_past_the_candidate_is_refused_by_its_commit() {
+        for absent in [None, Some(NEWER_PIN)] {
+            let services = FakeServices {
+                pin: RefCell::new(Some(NEWER_PIN.to_owned())),
+                absent: RefCell::new(absent),
+                ..FakeServices::default()
+            };
+            let error = finish(&services).unwrap_err();
+            assert!(error.contains("a newer release is current"), "{error}");
+            assert!(error.contains(NEWER_PIN), "{error}");
+            assert!(!services.wrote_anything());
+        }
+    }
+
+    #[test]
+    fn a_pin_commit_absent_locally_is_fetched_and_a_failed_fetch_stops_every_write() {
+        for candidate in [published(), state(7, true, false, false, "v1.2.3")] {
+            let fetched = FakeServices {
+                release: RefCell::new(candidate.clone()),
+                absent: RefCell::new(Some(PRIOR_PIN)),
+                ..FakeServices::default()
+            };
+            assert!(finish(&fetched).is_ok());
+            assert_eq!(fetched.pin.borrow().as_deref(), Some(SOURCE));
+
+            let unfetched = FakeServices {
+                release: RefCell::new(candidate),
+                absent: RefCell::new(Some(PRIOR_PIN)),
+                failure: Some("pin-fetch"),
+                ..FakeServices::default()
+            };
+            let error = finish(&unfetched).unwrap_err();
+            assert!(error.contains("commit fetch failed"), "{error}");
+            assert!(!unfetched.wrote_anything());
+        }
+    }
+
+    #[test]
+    fn a_release_overtaken_during_verification_is_not_promoted() {
+        let prior = state(6, false, true, false, "v1.2.2");
+        for overtaken_by in [
+            (newer(), NEWER_PIN),
+            (newer(), PRIOR_PIN),
+            (prior, NEWER_PIN),
+        ] {
+            let services = FakeServices {
+                release: RefCell::new(published()),
+                overtaken_by: Some(overtaken_by),
+                ..FakeServices::default()
+            };
+            let error = finish(&services).unwrap_err();
+            assert!(error.contains("a newer release is current"), "{error}");
+            assert!(services.events.borrow().contains(&"verify-attestation"));
+            assert!(!services.wrote_anything());
+        }
+    }
+
+    #[test]
+    fn a_latest_without_a_comparable_version_is_refused_before_any_write() {
+        let services = FakeServices {
+            latest: RefCell::new(Some(state(8, false, true, false, "nightly"))),
+            ..FakeServices::default()
+        };
+        assert!(
+            finish(&services)
+                .unwrap_err()
+                .contains("cannot compare Latest nightly with v1.2.3")
+        );
+        assert!(!services.wrote_anything());
+    }
+
+    #[test]
+    fn an_interrupted_finish_of_the_current_release_completes_from_each_point() {
+        let prior = state(6, false, true, false, "v1.2.2");
+        for (latest, pin) in [
+            (Some(prior), Some(PRIOR_PIN)),
+            (None, None),
+            (Some(published()), Some(PRIOR_PIN)),
+            (Some(published()), None),
+            (Some(published()), Some(SOURCE)),
+        ] {
+            let services = FakeServices {
+                release: RefCell::new(published()),
+                latest: RefCell::new(latest),
+                pin: RefCell::new(pin.map(str::to_owned)),
+                ..FakeServices::default()
+            };
+            assert_eq!(finish(&services), Ok("resume-published"));
+            assert_eq!(*services.latest.borrow(), Some(published()));
+            assert_eq!(services.pin.borrow().as_deref(), Some(SOURCE));
+        }
     }
 
     #[test]

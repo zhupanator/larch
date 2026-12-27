@@ -615,7 +615,15 @@ Last, it fast-forwards `refs/heads/stable` to the tagged commit and re-reads the
 
 If Step 6 fails after Step 5 merged the release PR, do **not** re-run full `/release`. Run the `## Driver source` fence, then only the Step 6 fence above, with the same version, PR, and source commit.
 
-That repeat never creates another tag or Release. If publication already succeeded, it verifies the same immutable release and resumes Latest promotion. Continue to Step 7 and Step 8 only after `IMMUTABLE_RELEASE_VALID=true` and `LATEST=true`.
+That repeat never creates another tag or Release. If publication already succeeded, it verifies the same immutable release and resumes Latest promotion.
+
+**When it refuses because of another release.** Right before it publishes, and again right before it promotes, `release finish` reads Latest and `stable`. It goes on only when Latest names no newer version and `stable` is missing, names the tagged commit, or can fast-forward to it. Otherwise it changes neither Latest nor `stable`, and the error ends with `v<version> stays as it is`: a draft stays a draft, and a published release stays published without becoming Latest. Act on the reason it gives:
+
+- `a newer release is current`: this version can't become current any more. Stop here, skip Step 7 for it, and don't run `release promote`, which would make Latest and `stable` name different releases. If `/upgrade-larch` reports such a mismatch for the newer version, that release's own Step 6 was interrupted: re-run the fence with the newer version, PR, and source commit.
+- `has diverged`: `stable` holds a commit that the tagged commit doesn't descend from. Follow the section on refusals in `$PWD/.claude/skills/release/references/first-projection-release-runbook.md`. Never force-push `stable`.
+- `could not be read`, `cannot be fetched`, or `cannot compare Latest`: the check had no answer, so it refused. Fix the cause, then re-run Step 6.
+
+Continue to Step 7 and Step 8 only after `IMMUTABLE_RELEASE_VALID=true` and `LATEST=true`.
 
 ## Step 7 — Upgrade local install
 
@@ -771,7 +779,7 @@ Runtime helpers:
 - `"$PWD/scripts/larch.sh" release reconcile-notes`: recompute `baseline..SOURCE_COMMIT` PRs, write additions vs prepare's list, and surface `ADDED_PR_COUNT`
 - `"$PWD/scripts/larch.sh" release build-assets`: build the tagged commit on this Mac, upload the archive to the draft, and wait for the asset workflow to sign it
 - `"$PWD/scripts/larch.sh" release validate-draft`: verify the projection-tag-bound draft and complete asset set before publication
-- `"$PWD/scripts/larch.sh" release finish`: revalidate, publish immutable, verify release attestations, promote Latest, and fast-forward the marketplace-pinned `stable` branch to the tagged commit
+- `"$PWD/scripts/larch.sh" release finish`: revalidate, refuse a version that can no longer become current, publish immutable, verify release attestations, promote Latest, and fast-forward the marketplace-pinned `stable` branch to the tagged commit
 - `"$PWD/scripts/larch.sh" release promote`: promote a specific release after `finish`, or during promote-only recovery
 - `"$PWD/scripts/larch.sh" release promote-latest`: one-off Latest promotion for the most recently published non-draft release
 

@@ -222,6 +222,27 @@ the deleted one.
 After `release finish` publishes, the Release is immutable and GitHub protects
 its tag. There is no rollback. Ship a follow-up patch release instead.
 
+## `release finish` refuses because of Latest or `stable`
+
+Before it publishes a draft, and again before it promotes, `release finish`
+checks that the version may still become current. A refusal ends with
+`v<version> stays as it is`, and Latest and `stable` keep their values.
+
+- **`a newer release is current`**: the error names the version of Latest, or
+  the commit `stable` holds. Leave the older release alone. A published one is
+  immutable and needs no action. An unpublished draft may stay, or go by
+  the rollback above. Never promote the older one by hand: `/upgrade-larch`
+  refuses while Latest and `stable` name different releases.
+- **`has diverged`**: the tagged commit doesn't descend from the commit
+  `stable` holds. Look at that commit first (`git show --no-patch <commit>`).
+  While the Release is still a draft, roll it back as above and re-run the
+  Step 5 stage fence: the new projection takes the current `stable` tip into
+  its ancestry. A published release can't be staged again, so ship a follow-up
+  patch release. Never force-push `stable`.
+- **`could not be read`, `cannot be fetched`, or `cannot compare Latest`**: the
+  state is unknown, which is never taken for a missing branch. Fix the cause
+  and re-run Step 6 with the same version, PR, and source commit.
+
 ## `stable` advanced but the tag is missing or differs
 
 `release stage` pushes the tag before it creates the draft. `release finish`

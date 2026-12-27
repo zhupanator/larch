@@ -100,6 +100,17 @@ impl ProductionReleaseServices {
             .map_err(|error| error.to_string())
     }
 
+    /// Fetch one commit that `origin` advertises, with its history.
+    pub fn fetch_origin_commit(&self, commit: &str) -> Result<(), String> {
+        self.runtime
+            .block_on(
+                self.git_cli()
+                    .fetch(commit_fetch_request(commit)?, &self.cancellation),
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
     /// Return whether an ancestor is reachable from a descendant.
     pub fn commit_is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, String> {
         is_ancestor(&self.repository, ancestor, descendant)
@@ -242,6 +253,17 @@ pub fn main_fetch_request() -> Result<FetchRequest, String> {
     })
 }
 
+/// Fetch exactly `commit` and update no local ref.
+fn commit_fetch_request(commit: &str) -> Result<FetchRequest, String> {
+    Ok(FetchRequest {
+        remote: origin()?,
+        refspec: Some(GitRefspec::new(commit).map_err(|error| error.to_string())?),
+        quiet: true,
+        no_tags: true,
+        mode: larch_adapters::FetchMode::Standard,
+    })
+}
+
 pub fn is_ancestor(
     repository: &GixRepository,
     ancestor: &str,
@@ -378,6 +400,55 @@ pub fn semver(value: &str) -> Option<(u64, u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
+
+    fn git(directory: &Path, arguments: &[&str]) -> String {
+        let output = Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture builds a remote and its clone
+            .arg("-C")
+            .arg(directory)
+            .args(["-c", "user.name=Larch Test"])
+            .args(["-c", "user.email=test@example.invalid"])
+            .args(arguments)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    #[test]
+    fn a_remote_commit_absent_locally_is_fetched_before_its_ancestry_is_judged() {
+        let directory = tempfile::tempdir().expect("directory");
+        let remote = directory.path().join("remote");
+        let clone = directory.path().join("clone");
+        std::fs::create_dir(&remote).expect("remote directory");
+        git(&remote, &["init", "--quiet", "--initial-branch=main"]);
+        let commit = ["commit", "--quiet", "--allow-empty", "-m", "commit"];
+        git(&remote, &commit);
+        let released = git(&remote, &["rev-parse", "HEAD"]);
+        git(directory.path(), &["clone", "--quiet", "remote", "clone"]);
+        git(&remote, &["checkout", "--quiet", "-b", "stable"]);
+        git(&remote, &commit);
+        let newer = git(&remote, &["rev-parse", "HEAD"]);
+
+        // Opened before the fetch, as the release commands open theirs.
+        let repository = GixRepository::discover(&clone).expect("clone");
+        assert!(is_ancestor(&repository, &newer, &released).is_err());
+        let runtime = GitCommandRuntime::for_repository(&clone).expect("git runtime");
+        let fetch = |oid: &str| {
+            runtime.runtime.block_on(runtime.git_cli().fetch(
+                commit_fetch_request(oid).expect("fetch request"),
+                &runtime.cancellation,
+            ))
+        };
+        fetch(&newer).expect("fetch the commit");
+        assert_eq!(is_ancestor(&repository, &newer, &released), Ok(false));
+        assert_eq!(is_ancestor(&repository, &released, &newer), Ok(true));
+        assert!(fetch(&"1".repeat(40)).is_err());
+    }
 
     #[test]
     fn command_and_exit_preserve_success_and_failure_classes() {

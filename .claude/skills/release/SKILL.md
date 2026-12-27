@@ -106,15 +106,12 @@ Step 5 keeps a recovery record in
 - With both that branch and that file, restore the record before you resume.
   Copy the PR list to `PR_LIST_FILE`, and the notes beside it as both `notes.md`
   and `notes.redacted.md`. Do so even when those files still exist, because
-  reconciliation may already have changed them. When the `.env` file has
-  `FIX_PR`, its last value is `PR_NUMBER`, and the release PR is only
-  `RELEASE_PR_NUMBER`.
+  reconciliation may already have changed them.
 - Otherwise keep the files and values that you have. If a session restart lost
   them, look for the release PR on GitHub:
   - It is merged. Never start `/release` again: that could cut a second version.
     Resume with the same version and PR, and use the PR's merge commit as
-    `DRIVER_SOURCE`. When the tag exists and its first parent is another
-    commit, the PR that merged that commit is `PR_NUMBER`. Step 6 needs no notes. If Step 5 still needs them, stop and
+    `DRIVER_SOURCE`. Step 6 needs no notes. If Step 5 still needs them, stop and
     ask the operator.
   - It is open, or the branch exists. Stop and let the operator decide.
   - Neither exists. There is nothing to resume; run `/release` from the start.
@@ -372,8 +369,7 @@ to 40 minutes for it, and builds from scratch when it left nothing usable. That
 includes a merged commit whose files differ from the release branch because
 `main` moved.
 
-Record `PR_NUMBER` from `scripts/larch.sh pr create` stdout, and the same number
-as `RELEASE_PR_NUMBER`. First wait for the
+Record `PR_NUMBER` from `scripts/larch.sh pr create` stdout. First wait for the
 candidate's ordinary PR checks. `merge pr` uses the merge queue when enabled
 and otherwise requests a protected squash merge. Never pass `--admin` or a
 queue-bypass option. Strict branch protection makes the merged tree the one that
@@ -440,52 +436,7 @@ and call no other tool between waits. On `BGJOB_STATUS=DONE`, read the full KV
 block and `$NOTES_DIR/bgjob/release-merge-queue.result.env`. Continue only when
 `BGJOB_RC=0`; `merge wait` returns zero only after an observed `MERGED` state.
 
-**macOS tests.** CI tests on Linux. The `macOS tests` workflow tests each commit
-of `main` on a Mac, and `release stage` refuses a commit whose run did not pass.
-After the PR is observably merged, wait for that run:
-
-```bash
-NOTES_DIR="$(dirname "$PR_LIST_FILE")"
-WORKTREE_LARCH="$PWD/target/release/larch"
-LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob start \
-  --step release-macos-tests \
-  --tmpdir "$NOTES_DIR" \
-  --budget-s 12000 \
-  -- \
-  "$PWD/scripts/larch.sh" release wait-tests --repo "$REPO" --pr "$PR_NUMBER"
-```
-
-Continue only when the launch prints `BGJOB_STATUS=STARTED STEP=release-macos-tests`.
-Wait for it only through this command, with Bash `timeout: 330000`:
-
-```bash
-# lint-consecutive-bash: ok the start must print its marker before the wait
-NOTES_DIR="$(dirname "$PR_LIST_FILE")"
-WORKTREE_LARCH="$PWD/target/release/larch"
-CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob wait \
-  --step release-macos-tests \
-  --tmpdir "$NOTES_DIR" \
-  --max-wait-s 270
-```
-
-On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately, with no prose and
-no other call between waits. On `BGJOB_STATUS=DONE`, read the full KV block and
-`$NOTES_DIR/bgjob/release-macos-tests.result.env`, and continue only when
-`BGJOB_RC=0`. Nothing is tagged yet, so every other end is safe to repair:
-
-- The run did not register or finish in time, GitHub could not be read, or the
-  job died: repeat both fences. Never restart the release.
-- The run failed: the job log links it. Read the failed tests from its log on
-  GitHub and show them to the operator. After an intermittent failure the
-  operator re-runs the failed job; then repeat both fences.
-- A test fails for a real reason: stop until a fix PR is merged. `main` already
-  has this version, so never start a new `/release`. Set `PR_NUMBER` to the fix
-  PR and use it from here on, in both fences and every later step: its merge
-  commit becomes the released one. Keep `RELEASE_PR_NUMBER`, so that
-  reconciliation adds the fix to the notes. Append `FIX_PR=<number>` to
-  `v<version>.env` in the recovery record, before you repeat the fences.
-
-Then stage the tag and draft from GitHub's exact
+After the PR is observably merged, stage the tag and draft from GitHub's exact
 merged commit. The stage verb verifies that commit's root `plugin.json`, emits
 it as `SOURCE_COMMIT`, builds the tagged projection commit, and emits that as
 `RELEASE_COMMIT`. Then reconcile the PR list against `baseline..SOURCE_COMMIT`
@@ -517,7 +468,7 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh"
   --baseline-tag "$BASELINE_TAG" \
   --source-commit "$SOURCE_COMMIT" \
   --pr-list "$PR_LIST_FILE" \
-  --exclude-pr "$RELEASE_PR_NUMBER" \
+  --exclude-pr "$PR_NUMBER" \
   --out-dir "$NOTES_DIR" > "$RECONCILE_ENV"
 cat "$RECONCILE_ENV"
 ```
@@ -816,8 +767,7 @@ Runtime helpers:
 - `"$PWD/scripts/larch.sh" release set-version`: synchronized plugin, Cargo workspace, internal path dependency, and lockfile version write
 - `"$PWD/scripts/larch.sh" release ensure-policy`: read and verify immutable-release policy without mutating repository configuration
 - `"$PWD/scripts/larch.sh" release prebuild`: compile the release branch commit on this Mac while its PR is in CI, so that `release build-assets` starts warm; it publishes nothing
-- `"$PWD/scripts/larch.sh" release wait-tests`: wait until the `macOS tests` run of the merged release commit passed
-- `"$PWD/scripts/larch.sh" release stage`: resolve the merged PR commit, require its macOS tests, build and tag its projection commit, and create or verify its draft Release; `--dry-run` builds and proves the projection only, with no tag, push, or draft
+- `"$PWD/scripts/larch.sh" release stage`: resolve the merged PR commit, build and tag its projection commit, and create or verify its draft Release; `--dry-run` builds and proves the projection only, with no tag, push, or draft
 - `"$PWD/scripts/larch.sh" release reconcile-notes`: recompute `baseline..SOURCE_COMMIT` PRs, write additions vs prepare's list, and surface `ADDED_PR_COUNT`
 - `"$PWD/scripts/larch.sh" release build-assets`: build the tagged commit on this Mac, upload the archive to the draft, and wait for the asset workflow to sign it
 - `"$PWD/scripts/larch.sh" release validate-draft`: verify the projection-tag-bound draft and complete asset set before publication

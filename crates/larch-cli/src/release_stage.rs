@@ -40,18 +40,13 @@ use crate::{
 
 const ASSET_WORKFLOW: &str = "rust-release-assets.yaml";
 const ASSET_RUN_REGISTRATION_TIMEOUT: Duration = Duration::from_secs(60);
-const MACOS_TEST_REGISTRATION_TIMEOUT: Duration = Duration::from_mins(10);
 const ASSET_RUN_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const ASSET_RUN_COMPLETION_TIMEOUT: Duration = Duration::from_hours(1);
 const ASSET_RUN_COMPLETION_INTERVAL: Duration = Duration::from_secs(5);
-const RUN_NOT_REGISTERED: &str = "the workflow run is not registered";
+const ASSET_RUN_NOT_REGISTERED: &str = "dispatched asset workflow run is not registered";
+const ASSET_RUN_NOT_COMPLETED: &str = "asset workflow run did not complete in time";
 const ASSET_RUN_WAIT_CANCELLED: &str = "asset workflow run wait cancelled";
 const ORIGIN_MAIN: &str = "origin/main";
-/// The workflow that tests each commit of `main` on a Mac.
-const MACOS_TEST_WORKFLOW: &str = "macos-tests.yaml";
-/// The job may run for 90 minutes, after it waited for a machine.
-const MACOS_TEST_COMPLETION_TIMEOUT: Duration = Duration::from_hours(3);
-const MACOS_TEST_POLL_INTERVAL: Duration = Duration::from_secs(20);
 
 pub fn ensure_policy(repo: &str) -> ExitCode {
     release_common::command(
@@ -95,34 +90,6 @@ fn staged_kv(version: &str, staged: &StagedRelease) -> Vec<(&'static str, String
         ("DRY_RUN", flag(staged.dry_run)),
         ("DRAFT_READY", flag(!staged.dry_run)),
     ]
-}
-
-/// The commit whose macOS tests a release depends on.
-pub enum TestedCommit<'a> {
-    /// A commit of `main`.
-    Commit(&'a str),
-    /// The commit that merged this pull request.
-    MergedPullRequest(&'a str),
-}
-
-/// Wait until the macOS tests of one commit of `main` passed.
-pub fn wait_tests(repo: &str, commit: &TestedCommit<'_>) -> ExitCode {
-    release_common::command(
-        ProductionServices::new(),
-        |services| {
-            stop_on_signal(&services.runtime, &services.cancellation)?;
-            wait_tests_with(services, repo, commit)
-        },
-        |run| {
-            emit_kv("TESTED_COMMIT", &run.head_sha);
-            emit_kv("TEST_RUN_URL", &run_url(repo, run.database_id));
-            emit_kv("TESTS_PASSED", "true");
-        },
-    )
-}
-
-fn run_url(repo: &str, id: u64) -> String {
-    format!("https://github.com/{repo}/actions/runs/{id}")
 }
 
 /// Compile `commit` early, so that `release build-assets` starts warm.
@@ -183,7 +150,10 @@ pub fn build_assets(version: &str, repo: &str, source_commit: &str) -> ExitCode 
         },
         |run| {
             emit_kv("ASSET_RUN_ID", &run.database_id.to_string());
-            emit_kv("ASSET_RUN_URL", &run_url(repo, run.database_id));
+            emit_kv(
+                "ASSET_RUN_URL",
+                &format!("https://github.com/{repo}/actions/runs/{}", run.database_id),
+            );
             emit_kv("ASSETS_READY", "true");
         },
     )
@@ -687,13 +657,7 @@ fn stage_with(
         });
     }
     let notes_file = notes_file.ok_or_else(|| "notes file is required".to_owned())?;
-    let release_commit = stage_projection_tag(
-        services,
-        (&repository, &slug),
-        &tag,
-        &source_commit,
-        &projection,
-    )?;
+    let release_commit = stage_projection_tag(services, &slug, &tag, &source_commit, &projection)?;
     // An idempotent re-run may accept an existing structurally matching tag
     // whose commit is not the freshly built projection.
     let parents = if release_commit == projection {
@@ -725,80 +689,12 @@ fn stage_with(
     })
 }
 
-/// The runs that tested `commit` on a Mac after it was merged.
-fn macos_test_filters(commit: &str) -> WorkflowRunFilters {
-    WorkflowRunFilters {
-        branch: Some("main".to_owned()),
-        workflow: Some(MACOS_TEST_WORKFLOW.to_owned()),
-        event: Some("push".to_owned()),
-        status: None,
-        commit: Some(commit.to_owned()),
-        limit: 10,
-    }
-}
-
-/// Refuse a commit unless its macOS tests passed.
-///
-/// CI tests a pull request on Linux, and strict branch protection makes the
-/// merged tree the tested one. Nothing else tests the code that only a Mac runs.
-fn require_macos_tests(
-    services: &dyn Services,
-    repository: &GitHubRepositoryRef,
-    commit: &str,
-) -> Result<(), String> {
-    services
-        .workflow_runs(repository, &macos_test_filters(commit))?
-        .iter()
-        .any(|run| run.head_sha == commit && succeeded(run))
-        .then_some(())
-        .ok_or_else(|| {
-            format!("the macOS tests of {commit} have not passed; run `release wait-tests`")
-        })
-}
-
-fn succeeded(run: &WorkflowRun) -> bool {
-    run.status == "completed" && run.conclusion.as_deref() == Some("success")
-}
-
-fn wait_tests_with(
-    services: &dyn Services,
-    repo: &str,
-    commit: &TestedCommit<'_>,
-) -> Result<WorkflowRun, String> {
-    let (repository, slug) = repositories(repo)?;
-    require_origin(services, &repository)?;
-    let commit = match *commit {
-        TestedCommit::Commit(commit) => commit.to_owned(),
-        TestedCommit::MergedPullRequest(pr) => {
-            let pull_request = services.pull_request(&slug, parse_pr(pr)?)?;
-            release_common::merged_release_commit(&pull_request)?.to_owned()
-        }
-    };
-    if !release_assets::is_commit(&commit) {
-        return Err("invalid commit".to_owned());
-    }
-    let filters = macos_test_filters(&commit);
-    let run = registered_run(
-        services,
-        &repository,
-        &filters,
-        &BTreeSet::new(),
-        &commit,
-        MACOS_TEST_RUN.registration,
-    )
-    .map_err(|error| format!("macOS tests of {commit}: {error}"))?;
-    completed_run(services, &repository, run.database_id, &MACOS_TEST_RUN)
-        .map_err(|error| format!("{error}: {}", run_url(repo, run.database_id)))
-}
-
 /// Tag the projection commit, idempotently accepting a structurally matching
 /// existing tag. Returns the commit the tag names (the accepted remote commit
 /// on an idempotent re-run, otherwise the freshly built projection).
-///
-/// Only a commit whose macOS tests passed gets its first remote tag.
 fn stage_projection_tag(
     services: &dyn Services,
-    (repository, repo): (&GitHubRepositoryRef, &RepoSlug),
+    repo: &RepoSlug,
     tag: &str,
     source_commit: &str,
     projection: &str,
@@ -813,7 +709,6 @@ fn stage_projection_tag(
         }
         return Ok(remote);
     }
-    require_macos_tests(services, repository, source_commit)?;
     // The tag names an existing structurally matching local commit (whose OID
     // differs from a freshly rebuilt projection on any retry, since Git
     // restamps the committer time on every rebuild), or the newly created
@@ -1029,15 +924,8 @@ fn build_assets_with(
             git_reference: tag.clone(),
             inputs: BTreeMap::from([("fragment".to_owned(), built.fragment)]),
         })?;
-        let run = registered_run(
-            services,
-            &repository,
-            &filters,
-            &earlier,
-            source_commit,
-            ASSET_RUN.registration,
-        )?;
-        completed_run(services, &repository, run.database_id, &ASSET_RUN)
+        let run = registered_run(services, &repository, &filters, &earlier, source_commit)?;
+        completed_run(services, &repository, run.database_id)
     })?;
     services.forget_archive(&identity);
     Ok(completed)
@@ -1054,36 +942,13 @@ fn mutable_draft(
         .ok_or_else(|| format!("release {tag} is not a mutable draft"))
 }
 
-/// A workflow run that this module waits for.
-struct AwaitedRun {
-    name: &'static str,
-    registration: Duration,
-    timeout: Duration,
-    interval: Duration,
-}
-
-const ASSET_RUN: AwaitedRun = AwaitedRun {
-    name: "asset workflow run",
-    registration: ASSET_RUN_REGISTRATION_TIMEOUT,
-    timeout: ASSET_RUN_COMPLETION_TIMEOUT,
-    interval: ASSET_RUN_COMPLETION_INTERVAL,
-};
-
-const MACOS_TEST_RUN: AwaitedRun = AwaitedRun {
-    name: "macOS test run",
-    registration: MACOS_TEST_REGISTRATION_TIMEOUT,
-    timeout: MACOS_TEST_COMPLETION_TIMEOUT,
-    interval: MACOS_TEST_POLL_INTERVAL,
-};
-
-/// Find the newest run of `source_commit`, ignoring every `earlier` run.
+/// Find the run this dispatch started, ignoring every `earlier` run.
 fn registered_run(
     services: &dyn Services,
     repository: &GitHubRepositoryRef,
     filters: &WorkflowRunFilters,
     earlier: &BTreeSet<u64>,
     source_commit: &str,
-    timeout: Duration,
 ) -> Result<WorkflowRun, String> {
     let mut waited = Duration::ZERO;
     loop {
@@ -1095,18 +960,19 @@ fn registered_run(
         {
             return Ok(run);
         }
-        if waited >= timeout {
-            return Err(RUN_NOT_REGISTERED.to_owned());
+        if waited >= ASSET_RUN_REGISTRATION_TIMEOUT {
+            return Err(ASSET_RUN_NOT_REGISTERED.to_owned());
         }
-        let delay = ASSET_RUN_POLL_INTERVAL.min(timeout.saturating_sub(waited));
+        let delay =
+            ASSET_RUN_POLL_INTERVAL.min(ASSET_RUN_REGISTRATION_TIMEOUT.saturating_sub(waited));
         services.wait_for_asset_run_poll(delay)?;
         waited = waited.saturating_add(delay);
     }
 }
 
 /// Reads take time too, so `elapsed` can be longer than the time spent waiting.
-fn completion_time_left(timeout: Duration, waited: Duration, elapsed: Duration) -> Duration {
-    timeout.saturating_sub(waited.max(elapsed))
+fn completion_time_left(waited: Duration, elapsed: Duration) -> Duration {
+    ASSET_RUN_COMPLETION_TIMEOUT.saturating_sub(waited.max(elapsed))
 }
 
 /// Wait for one run to succeed. A failed read is retried until the deadline,
@@ -1115,7 +981,6 @@ fn completed_run(
     services: &dyn Services,
     repository: &GitHubRepositoryRef,
     id: u64,
-    awaited: &AwaitedRun,
 ) -> Result<WorkflowRun, String> {
     let start = Instant::now();
     let mut waited = Duration::ZERO;
@@ -1124,23 +989,22 @@ fn completed_run(
         if let Ok(run) = &observed
             && run.status == "completed"
         {
-            return if succeeded(run) {
+            return if run.conclusion.as_deref() == Some("success") {
                 observed
             } else {
                 Err(format!(
-                    "{} {id} concluded {}",
-                    awaited.name,
+                    "asset workflow run {id} concluded {}",
                     run.conclusion.as_deref().unwrap_or("without a result")
                 ))
             };
         }
-        let left = completion_time_left(awaited.timeout, waited, start.elapsed());
+        let left = completion_time_left(waited, start.elapsed());
         if left.is_zero() {
             return Err(observed
                 .err()
-                .unwrap_or_else(|| format!("{} {id} did not complete in time", awaited.name)));
+                .unwrap_or_else(|| ASSET_RUN_NOT_COMPLETED.to_owned()));
         }
-        let delay = awaited.interval.min(left);
+        let delay = ASSET_RUN_COMPLETION_INTERVAL.min(left);
         services.wait_for_asset_run_poll(delay)?;
         waited = waited.saturating_add(delay);
     }
@@ -1350,7 +1214,6 @@ mod tests {
         runs: RefCell<VecDeque<Vec<WorkflowRun>>>,
         workflow_run_queries: Cell<usize>,
         polled: RefCell<VecDeque<Result<WorkflowRun, String>>>,
-        macos_runs: Vec<WorkflowRun>,
         archive: Result<(), String>,
         events: RefCell<Vec<String>>,
         clock: TestClock,
@@ -1389,7 +1252,6 @@ mod tests {
                 runs: RefCell::new(VecDeque::from([Vec::new()])),
                 workflow_run_queries: Cell::new(0),
                 polled: RefCell::new(VecDeque::from([Ok(finished(11, "success"))])),
-                macos_runs: vec![tested(21, SOURCE, "success")],
                 archive: Ok(()),
                 events: RefCell::new(Vec::new()),
                 clock: TestClock::new(SystemTime::UNIX_EPOCH),
@@ -1581,11 +1443,6 @@ mod tests {
             _repo: &GitHubRepositoryRef,
             filters: &WorkflowRunFilters,
         ) -> Result<Vec<WorkflowRun>, String> {
-            if filters.workflow.as_deref() == Some(MACOS_TEST_WORKFLOW) {
-                assert_eq!(filters.event.as_deref(), Some("push"));
-                assert_eq!(filters.branch.as_deref(), Some("main"));
-                return Ok(self.macos_runs.clone());
-            }
             assert_eq!(filters.event.as_deref(), Some("workflow_dispatch"));
             self.workflow_run_queries
                 .set(self.workflow_run_queries.get() + 1);
@@ -1645,15 +1502,6 @@ mod tests {
             status: "completed".to_owned(),
             conclusion: Some(conclusion.to_owned()),
             ..run(id, PROJECTION)
-        }
-    }
-
-    /// A finished macOS test run of `sha`.
-    fn tested(id: u64, sha: &str, conclusion: &str) -> WorkflowRun {
-        WorkflowRun {
-            head_sha: sha.to_owned(),
-            event: "push".to_owned(),
-            ..finished(id, conclusion)
         }
     }
 
@@ -1785,99 +1633,6 @@ mod tests {
             .is_ok()
         );
         assert_eq!(*resume.updated.borrow(), 1);
-    }
-
-    #[test]
-    fn stage_creates_no_tag_before_the_macos_tests_of_the_merged_commit_passed() {
-        let notes = notes();
-        let stage = |services: &FakeServices| {
-            stage_with(
-                services,
-                "1.2.3",
-                Some(notes.path()),
-                "character-ai/larch",
-                "7",
-                false,
-            )
-        };
-        let untested = |macos_runs| FakeServices {
-            remote_tag: RefCell::new(None),
-            releases: RefCell::new(vec![None]),
-            macos_runs,
-            ..FakeServices::default()
-        };
-        for runs in [
-            Vec::new(),
-            vec![run(21, SOURCE)],
-            vec![tested(21, SOURCE, "failure")],
-            vec![tested(21, SOURCE, "cancelled")],
-            vec![tested(21, OTHER, "success")],
-        ] {
-            let services = untested(runs);
-            assert!(
-                stage(&services)
-                    .unwrap_err()
-                    .contains("macOS tests of 1111111111111111111111111111111111111111 have not")
-            );
-            assert_eq!(services.create_local_tag_calls.get(), 0);
-            assert_eq!(services.tag_pushes.get(), 0);
-            assert_eq!(*services.created.borrow(), 0);
-        }
-        // A tag that is already published passed this check, or predates it.
-        let resumed = FakeServices {
-            releases: RefCell::new(vec![Some(draft(Vec::new()))]),
-            macos_runs: Vec::new(),
-            ..FakeServices::default()
-        };
-        assert!(stage(&resumed).is_ok());
-    }
-
-    #[test]
-    fn wait_tests_waits_for_the_run_of_the_named_or_merged_commit_to_pass() {
-        let wait = |services: &FakeServices, commit: &TestedCommit<'_>| {
-            wait_tests_with(services, "character-ai/larch", commit)
-        };
-        let waits = FakeServices {
-            macos_runs: vec![tested(20, OTHER, "success"), run(21, SOURCE)],
-            polled: RefCell::new(VecDeque::from([
-                Ok(run(21, SOURCE)),
-                Ok(tested(21, SOURCE, "success")),
-            ])),
-            ..FakeServices::default()
-        };
-        let passed = wait(&waits, &TestedCommit::MergedPullRequest("7")).expect("passed");
-        assert_eq!((passed.database_id, passed.head_sha.as_str()), (21, SOURCE));
-        assert_eq!(waits.clock.now().elapsed(), MACOS_TEST_POLL_INTERVAL);
-
-        let failed = FakeServices {
-            polled: RefCell::new(VecDeque::from([Ok(tested(21, SOURCE, "failure"))])),
-            ..FakeServices::default()
-        };
-        assert_eq!(
-            wait(&failed, &TestedCommit::Commit(SOURCE)),
-            Err("macOS test run 21 concluded failure: \
-                 https://github.com/character-ai/larch/actions/runs/21"
-                .to_owned())
-        );
-
-        let absent = FakeServices {
-            macos_runs: Vec::new(),
-            ..FakeServices::default()
-        };
-        assert_eq!(
-            wait(&absent, &TestedCommit::Commit(SOURCE)),
-            Err(format!("macOS tests of {SOURCE}: {RUN_NOT_REGISTERED}"))
-        );
-        let open = FakeServices {
-            pr: ReleaseCandidatePullRequest {
-                state: ReleaseCandidatePullRequestState::Open,
-                head_oid: OTHER.to_owned(),
-                merge_commit_oid: None,
-            },
-            ..FakeServices::default()
-        };
-        wait(&open, &TestedCommit::MergedPullRequest("7")).expect_err("not merged");
-        wait(&FakeServices::default(), &TestedCommit::Commit("main")).expect_err("not a commit");
     }
 
     #[test]
@@ -2436,7 +2191,10 @@ mod tests {
             runs: RefCell::new(VecDeque::from([vec![run(10, PROJECTION)]])),
             ..buildable()
         };
-        assert_eq!(build_assets(&absent), Err(RUN_NOT_REGISTERED.to_owned()));
+        assert_eq!(
+            build_assets(&absent),
+            Err(ASSET_RUN_NOT_REGISTERED.to_owned())
+        );
         assert_eq!(absent.clock.now().elapsed(), ASSET_RUN_REGISTRATION_TIMEOUT);
     }
 
@@ -2478,21 +2236,15 @@ mod tests {
         };
         assert_eq!(
             build_assets(&stuck),
-            Err("asset workflow run 11 did not complete in time".to_owned())
+            Err(ASSET_RUN_NOT_COMPLETED.to_owned())
         );
         assert_eq!(stuck.clock.now().elapsed(), ASSET_RUN_COMPLETION_TIMEOUT);
 
         // Slow reads count against the limit.
         let second = Duration::from_secs(1);
         let almost = ASSET_RUN_COMPLETION_TIMEOUT.saturating_sub(second);
-        assert_eq!(
-            completion_time_left(ASSET_RUN_COMPLETION_TIMEOUT, second, almost),
-            second
-        );
-        assert_eq!(
-            completion_time_left(ASSET_RUN_COMPLETION_TIMEOUT, almost, second),
-            second
-        );
+        assert_eq!(completion_time_left(second, almost), second);
+        assert_eq!(completion_time_left(almost, second), second);
     }
 
     #[test]

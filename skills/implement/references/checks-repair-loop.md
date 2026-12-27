@@ -6,7 +6,7 @@
 
 On `STATUS=fail`, or folded-site composite `NEXT_ACTION=checks-failed`, first check for `FAILURE_REASON`.
 
-Structural reasons include `tmpdir-validation`, `site-validation`, `repo-root-unresolved`, `check-script-not-executable`, `check-script-symlink-broken`, and `redaction-failed`.
+Structural reasons include `tmpdir-validation`, `site-validation`, `repo-root-unresolved`, `check-script-not-executable`, `check-script-symlink-broken`, `redaction-failed`, and every `changed-files-*` reason: Git can't tell what changed, and `docs/skills.md` ("Relevant checks script") gives each one's remedy.
 
 Act on the reason.
 Do not invoke repair-loop when no `REDACTED_LOG_FILE` exists.

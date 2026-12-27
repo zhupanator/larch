@@ -463,6 +463,13 @@ merged commit, as it is for the first release after the cutover.
 `.claude-plugin/marketplace.json` pins its `git-subdir` source to that branch,
 so no merge to `main` can change what an install receives.
 
+Before it publishes a draft, and again right before Latest promotion,
+`release finish` requires that Latest names no newer version and that `stable`
+is missing, names the tagged projection commit, or can fast-forward to it. It
+fetches the commit `stable` names before it judges ancestry, and a failed read
+or fetch refuses. So resuming an older release can't make Latest and `stable`
+name different releases.
+
 `release finish` fast-forwards `stable` to the tagged projection commit last,
 only after immutable publication, release and asset attestation verification,
 and Latest promotion succeed. It then re-reads the remote branch and fails the

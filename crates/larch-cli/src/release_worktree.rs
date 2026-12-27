@@ -327,8 +327,9 @@ impl<'a> KeptWorktree<'a> {
     }
 
     /// Run `operate` in the worktree. After a failure or a stop, the worktree
-    /// stays for the next call. After a success, the caller removes it with
-    /// [`Self::discard`] once the result is safe.
+    /// stays for the next call if its compiled work is reusable. After a success,
+    /// the caller removes it with [`Self::discard`] once the result is safe, or
+    /// leaves it with [`Self::leave_ready`].
     ///
     /// # Errors
     /// Returns the error of `operate`.
@@ -387,23 +388,28 @@ impl<'a> KeptWorktree<'a> {
         compile(&self.worktree())
     }
 
-    /// Leave the worktree for the next call, unless a process may still write
-    /// into it. Returns the message of `failure`.
+    /// Leave the worktree for the next call if its compiled work is reusable, or
+    /// remove it. Returns the message of `failure`.
     fn leave(&self, failure: BuildFailure) -> String {
-        if failure.may_still_run {
-            self.discard();
+        if failure.reusable {
+            self.leave_ready();
         } else {
-            match self.mark_ready() {
-                Ok(()) => eprintln!(
-                    "release build: the compiled work stays for the next try in {}",
-                    self.worktree().display()
-                ),
-                Err(error) => {
-                    eprintln!("release build: the compiled work is not kept: {error}");
-                }
-            }
+            self.discard();
         }
         failure.message
+    }
+
+    /// Leave the worktree for the next call.
+    pub fn leave_ready(&self) {
+        match self.mark_ready() {
+            Ok(()) => eprintln!(
+                "release build: the compiled work stays for the next try in {}",
+                self.worktree().display()
+            ),
+            Err(error) => {
+                eprintln!("release build: the compiled work is not kept: {error}");
+            }
+        }
     }
 
     fn mark_ready(&self) -> Result<(), String> {
@@ -488,10 +494,37 @@ fn take_ready(root: &Path) -> Result<(PathBuf, String), String> {
 
 fn discard_all(root: &Path, worktrees: &Worktrees<'_>) -> Result<(), String> {
     for directory in builds(root)? {
-        // Git refuses when the worktree is gone or belongs to another clone.
-        // That clone then drops its own record when it prunes worktrees.
-        let _refused = worktrees.remove(&directory.join(WORKTREE));
-        fs::remove_dir_all(&directory).map_err(|error| failed(&directory, &error))?;
+        discard_build(&directory, worktrees)?;
+    }
+    Ok(())
+}
+
+fn discard_build(directory: &Path, worktrees: &Worktrees<'_>) -> Result<(), String> {
+    // Git refuses when the worktree is gone or belongs to another clone.
+    // That clone then drops its own record when it prunes worktrees.
+    let _refused = worktrees.remove(&directory.join(WORKTREE));
+    fs::remove_dir_all(directory).map_err(|error| failed(directory, &error))
+}
+
+/// Remove the worktree kept for the `tagged` commit, which is published, and any
+/// that a killed command left. One that is ready for another commit stays.
+///
+/// # Errors
+/// Returns a message when a removal fails, or when another process is using the
+/// kept worktree. Then nothing is removed.
+pub fn discard_finished(
+    root: &Path,
+    worktrees: &Worktrees<'_>,
+    tagged: &str,
+) -> Result<(), String> {
+    let _lock = lock(root)?.ok_or_else(|| "another process is using it".to_owned())?;
+    for directory in builds(root)? {
+        let ready = directory.join(READY);
+        if !ready.is_file()
+            || fs::read_to_string(&ready).map_err(|error| failed(&ready, &error))? == tagged
+        {
+            discard_build(&directory, worktrees)?;
+        }
     }
     Ok(())
 }
@@ -561,6 +594,7 @@ pub mod tests {
             git(&repo, &["config", "user.name", "Larch Test"]);
             fs::write(repo.join(".gitignore"), "/target/\n/plugin/\n").expect("ignore file");
             fs::write(repo.join("same.rs"), "same\n").expect("source");
+            fs::write(repo.join("LICENSE"), "license\n").expect("license");
             git(&repo, &["add", "--all"]);
             git(&repo, &["commit", "--quiet", "-m", "release"]);
             let early = git(&repo, &["rev-parse", "HEAD"]);
@@ -824,11 +858,39 @@ pub mod tests {
                 compile(worktree)?;
                 Err::<(), _>(BuildFailure {
                     message: "still running".to_owned(),
-                    may_still_run: true,
+                    reusable: false,
                 })
             })
             .expect_err("failure");
         fixture.assert_nothing_left();
+    }
+
+    #[test]
+    fn a_published_release_leaves_only_a_worktree_of_another_commit() {
+        let fixture = Fixture::new();
+        let (repo, root) = (fixture.repo(), fixture.root());
+        let worktrees = fixture.worktrees(&repo);
+        let finish = || discard_finished(&root, &worktrees, &fixture.tagged);
+        finish().expect("nothing to remove");
+
+        // A stop between keeping the archive and removing the worktree.
+        let worktree = fail_after_compile(&fixture);
+        fs::remove_file(worktree.with_file_name(READY)).expect("stopped");
+        fs::remove_dir_all(worktree.join("target")).expect("partly removed");
+        finish().expect("cut off");
+        fixture.assert_nothing_left();
+
+        fail_after_compile(&fixture);
+        let held = lock(&root).expect("lock");
+        finish().expect_err("held");
+        assert!(fixture.worktree().exists());
+        drop(held);
+        finish().expect("ready");
+        fixture.assert_nothing_left();
+
+        KeptWorktree::create(&root, &worktrees, &fixture.early, compile).expect("early build");
+        finish().expect("another commit");
+        assert!(continues(&fixture, fixture.commits(), |_| Ok(())));
     }
 
     #[test]

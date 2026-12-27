@@ -592,10 +592,11 @@ and validate-draft. A repeated `release build-assets` replaces the earlier uploa
 It uploads the archive kept for this tagged commit again if that still passes
 validation, and otherwise builds from the tag. After a build that failed or was
 stopped, it continues from that build's compiled work, if the tagged commit is
-still the same and the work passes every check. The finished archive is kept in
+still the same and the work passes every check. Work with a bad executable is
+not kept. The finished archive is kept in
 `${XDG_CACHE_HOME:-$HOME/.cache}/larch/release-build/archive-$RELEASE_COMMIT`
 until it is signed, and the compiled work in the `build-*` directory next to it
-until a build succeeds or another commit is built. Delete both directories to
+until that archive is kept or signed, or another commit is built. Delete both directories to
 force a new build. Asset replacement is
 allowed only while the Release remains a draft. To discard a bad draft and
 tag before publication, or to repair a `stable` tip that disagrees with the

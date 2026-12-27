@@ -324,8 +324,10 @@ user's cache, `larch/release-build`. Every new worktree gets a new path there,
 at most one stays, and an exclusive system lock allows one build at a time.
 
 `build-assets` builds in the same place. When it fails or is stopped, its
-worktree stays there for the next call. A worktree that a process of the build
-may still write into does not stay, and one whose build was killed is not used.
+worktree stays there for the next call. It does not stay when a process of the
+build may still write into it, which includes a Cargo call that a signal ended,
+or when the content of the executable failed a check. A worktree whose build was
+killed is not used.
 
 `build-assets` continues in a worktree that is there only when all of this holds:
 
@@ -342,7 +344,11 @@ Then every step above runs in full: release compile and executable checks. Only
 Cargo's compiled output in `target/` carries over. Otherwise `build-assets` replaces what is there with a new worktree. The command prints
 which worktree it continues from, or why it starts afresh. It uses a temporary
 worktree, which never stays, only when another build holds the place for more
-than 40 minutes or the place cannot be used. A success removes the worktree once the archive is kept.
+than 40 minutes or the place cannot be used. A success removes the worktree once
+the archive is kept. If the archive cannot be kept, the worktree stays for the
+next call. After the workflow has signed the archive, the command removes a
+worktree of that tagged commit, or of a killed command, that is still there. It
+skips this when another build holds the place.
 A request to stop ends the running Cargo call with the processes below it. The
 next build in the place removes what a killed command left.
 

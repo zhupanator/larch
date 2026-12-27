@@ -721,9 +721,9 @@ pub async fn probe_open_file_holder<R: ExternalProcessRunner>(
 #[must_use]
 pub fn probe_working_directories() -> Option<Vec<std::path::PathBuf>> {
     #[cfg(target_os = "macos")]
-    let paths = darwin_working_directories();
+    let paths = darwin_working_directories(darwin_working_directory);
     #[cfg(not(target_os = "macos"))]
-    let paths = procfs_working_directories();
+    let paths = procfs_working_directories(Path::new("/proc"));
     paths
 }
 
@@ -740,57 +740,88 @@ impl libproc::proc_pid::PIDInfo for VnodePaths {
     }
 }
 
-/// The working directories from one kernel call for each process.
+/// The working directory of `pid`, or `None` when the kernel doesn't tell it.
+#[cfg(target_os = "macos")]
+fn darwin_working_directory(pid: i32) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let info = libproc::proc_pid::pidinfo::<VnodePaths>(pid, 0).ok()?;
+    let path: Vec<u8> = info
+        .0
+        .pvi_cdir
+        .vip_path
+        .as_flattened()
+        .iter()
+        .map(|byte| byte.to_ne_bytes()[0])
+        .take_while(|byte| *byte != 0)
+        .collect();
+    Some(OsString::from_vec(path).into())
+}
+
+/// The working directories from one kernel call, `read`, for each process.
 ///
 /// `lsof -d cwd` gives the same list, but reads all that each process has open:
 /// it took seconds, and several at once slowed each other past any useful time
 /// limit. As with `lsof`, a process that ended or belongs to another account is
 /// left out. This process can always be read, so a scan that did not read it is
 /// no scan.
+///
+/// A live process of this account can fail to be read for a moment, as while it
+/// becomes a setuid program. So each one that failed and that a fresh list of
+/// this account's processes still holds is read once more, and one that fails
+/// again and still runs makes the scan `None`.
 #[cfg(target_os = "macos")]
-fn darwin_working_directories() -> Option<Vec<std::path::PathBuf>> {
-    use std::os::unix::ffi::OsStringExt as _;
+fn darwin_working_directories(
+    read: impl Fn(i32) -> Option<std::path::PathBuf>,
+) -> Option<Vec<std::path::PathBuf>> {
+    use libproc::processes::{ProcFilter, pids_by_type};
+    use nix::{
+        errno::Errno,
+        unistd::{Pid, geteuid, getpgid},
+    };
 
     let own = std::process::id();
     let mut read_own = false;
     let mut paths = Vec::new();
-    for pid in libproc::processes::pids_by_type(libproc::processes::ProcFilter::All).ok()? {
-        let Ok(info) = libproc::proc_pid::pidinfo::<VnodePaths>(i32::try_from(pid).ok()?, 0) else {
-            continue;
-        };
-        if pid == own {
-            read_own = true;
-            continue;
-        }
-        let path: Vec<u8> = info
-            .0
-            .pvi_cdir
-            .vip_path
-            .as_flattened()
-            .iter()
-            .map(|byte| byte.to_ne_bytes()[0])
-            .take_while(|byte| *byte != 0)
-            .collect();
-        if !path.is_empty() {
-            paths.push(OsString::from_vec(path).into());
+    let mut failed = Vec::new();
+    for pid in pids_by_type(ProcFilter::All).ok()? {
+        match read(i32::try_from(pid).ok()?) {
+            Some(_) if pid == own => read_own = true,
+            Some(path) => paths.push(path),
+            None => failed.push(pid),
         }
     }
-    read_own.then_some(paths)
+    if !read_own {
+        return None;
+    }
+    let uid = geteuid().as_raw();
+    let mine = pids_by_type(ProcFilter::ByUID { uid }).ok()?;
+    for pid in failed.into_iter().filter(|pid| mine.contains(pid)) {
+        let pid = i32::try_from(pid).ok()?;
+        if let Some(path) = read(pid) {
+            paths.push(path);
+        } else if getpgid(Some(Pid::from_raw(pid))) != Err(Errno::ESRCH) {
+            return None;
+        }
+    }
+    paths.retain(|path| !path.as_os_str().is_empty());
+    Some(paths)
 }
 
-/// Read `/proc/<pid>/cwd` of every other process. A process that exited, or
-/// one of another account (permission denied), is skipped.
-#[cfg(not(target_os = "macos"))]
-fn procfs_working_directories() -> Option<Vec<std::path::PathBuf>> {
-    let own = std::process::id().to_string();
+/// Read `<procfs>/<pid>/cwd` of every other process. A process that exited, or
+/// one of another account (permission denied), is skipped. `None` when `procfs`
+/// doesn't show this process, as an unmounted one.
+#[cfg(any(test, not(target_os = "macos")))]
+fn procfs_working_directories(procfs: &Path) -> Option<Vec<std::path::PathBuf>> {
+    let own = std::fs::read_link(procfs.join("self")).ok()?;
+    std::fs::read_link(procfs.join("self/cwd")).ok()?;
     let mut paths = Vec::new();
-    for entry in std::fs::read_dir("/proc").ok()? {
+    for entry in std::fs::read_dir(procfs).ok()? {
         let name = entry.ok()?.file_name();
-        let name = name.to_string_lossy();
-        if name == own || !name.bytes().all(|byte| byte.is_ascii_digit()) {
+        if own.as_os_str() == name || !name.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
             continue;
         }
-        match std::fs::read_link(format!("/proc/{name}/cwd")) {
+        match std::fs::read_link(procfs.join(&name).join("cwd")) {
             Ok(path) => paths.push(path),
             Err(error)
                 if matches!(
@@ -1640,12 +1671,9 @@ mod tests {
         let dir = temp.path().canonicalize().expect("real path");
         let works_in = || {
             probe_working_directories()
-                .expect("working directories")
-                .iter()
-                .filter(|path| **path == dir)
-                .count()
+                .map(|paths| paths.iter().filter(|path| **path == dir).count())
         };
-        assert_eq!(works_in(), 0);
+        assert_eq!(works_in(), Some(0));
         let mut child = std::process::Command::new("/bin/sleep")
             .arg("600")
             .current_dir(&dir)
@@ -1654,8 +1682,59 @@ mod tests {
         let working = works_in();
         child.kill().expect("kill");
         child.wait().expect("wait");
-        assert_eq!(working, 1);
-        assert_eq!(works_in(), 0);
+        assert_eq!(working, Some(1));
+        assert_eq!(works_in(), Some(0));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_live_process_that_stays_unreadable_leaves_no_working_directories() {
+        let temp = tempfile::tempdir().expect("temp");
+        let dir = temp.path().canonicalize().expect("real path");
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("600")
+            .current_dir(&dir)
+            .spawn()
+            .expect("sleep");
+        let pid = i32::try_from(child.id()).expect("pid");
+        // The scan when the first `failures` reads of the child fail.
+        let scan = |failures: usize| {
+            let reads = std::cell::Cell::new(0);
+            darwin_working_directories(|read| {
+                if read == pid {
+                    reads.set(reads.get() + 1);
+                    if reads.get() <= failures {
+                        return None;
+                    }
+                }
+                darwin_working_directory(read)
+            })
+        };
+        let once = scan(1);
+        let always = scan(usize::MAX);
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+        assert!(once.expect("read again").contains(&dir));
+        assert_eq!(always, None);
+        assert!(scan(usize::MAX).is_some());
+    }
+
+    #[test]
+    fn a_procfs_that_does_not_show_this_process_is_not_read() {
+        let temp = tempfile::tempdir().expect("temp");
+        let procfs = temp.path();
+        assert_eq!(procfs_working_directories(procfs), None);
+
+        for (pid, cwd) in [("7", "/mine"), ("8", "/other")] {
+            std::fs::create_dir(procfs.join(pid)).expect("process");
+            std::os::unix::fs::symlink(cwd, procfs.join(pid).join("cwd")).expect("cwd");
+        }
+        assert_eq!(procfs_working_directories(procfs), None);
+        std::os::unix::fs::symlink("7", procfs.join("self")).expect("self");
+        assert_eq!(
+            procfs_working_directories(procfs),
+            Some(vec!["/other".into()])
+        );
     }
 
     #[test]

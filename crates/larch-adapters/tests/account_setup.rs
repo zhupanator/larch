@@ -33,9 +33,17 @@ use tempfile::TempDir;
 /// What each scripted login does once it asked: it goes on after the operator
 /// acted, however long larch takes to put the question before them. A login
 /// that ends within half a second of its question waited for no one (#10022).
-const AWAIT: &str = r#"await_operator() {
-  until [ -e "ROOT/acted" ]; do sleep 0.05; done
-  rm "ROOT/acted"
+/// It gives up after a minute, so none outlives a test that was killed.
+/// `$root` is the operator's home, which holds the scripts in `bin`.
+const AWAIT: &str = r#"root="${0%/bin/*}"
+await_operator() {
+  looks=0
+  until [ -e "$root/acted" ]; do
+    looks=$((looks + 1))
+    [ "$looks" -le 1200 ] || exit 1
+    sleep 0.05
+  done
+  rm "$root/acted"
 }
 "#;
 /// Signs in whoever `next` names, and counts the logins.
@@ -73,8 +81,7 @@ case "$1" in
 esac
 "#;
 
-/// Codex's app server, which signs in as `CLAUDE` does. `ROOT` is the
-/// operator's home.
+/// Codex's app server, which signs in as `CLAUDE` does.
 const CODEX: &str = r#"#!/bin/sh
 read -r line
 echo '{"id":0,"result":{}}'
@@ -88,10 +95,10 @@ while read -r line; do case "$line" in
     fi
     exit 0 ;;
   *login/start*)
-    echo codex >> "ROOT/logins"
+    echo codex >> "$root/logins"
     echo '{"id":1,"result":{"type":"chatgpt","loginId":"one","authUrl":"https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback"}}'
     await_operator
-    cp "ROOT/next" "$CODEX_HOME/who"
+    cp "$root/next" "$CODEX_HOME/who"
     echo '{"auth_mode":"chatgpt","tokens":{"refresh_token":"r"}}' > "$CODEX_HOME/auth.json"
     echo '{"method":"account/login/completed","params":{"loginId":"one","success":true}}' ;;
 esac; done
@@ -109,11 +116,11 @@ case "$*" in
       echo '{"isAuthenticated":false}'
     fi ;;
   login)
-    echo cursor >> "ROOT/logins"
+    echo cursor >> "$root/logins"
     echo 'Open this link: https://cursor.com/loginDeepControl?uuid=u&redirectTarget=cli'
     await_operator
     mkdir -p "$login"
-    cp "ROOT/next" "$login/who"
+    cp "$root/next" "$login/who"
     echo '{"refreshToken":"r"}' > "$login/auth.json" ;;
 esac
 "#;
@@ -171,17 +178,24 @@ impl World {
         world
     }
 
+    /// Install a command. Another process writes it: a file this one has open
+    /// for writing may be open in a child of another test too, and Linux
+    /// starts no command that is ("Text file busy").
     fn script(&self, name: &str, text: &str) {
-        self.write(name, text);
-        let mode = fs::Permissions::from_mode(0o755);
-        fs::set_permissions(self.home.join(name), mode).expect("mode");
+        self.write(&format!("{name}.text"), text);
+        let file = self.home.join(name);
+        let copied = Command::new("/bin/sh") // lint-subprocess-via-runner: ok test-only writer of a script
+            .args(["-c", r#"rm -f "$1" && cat "$1.text" > "$1" && chmod 755 "$1" && rm "$1.text""#, "sh"])
+            .arg(file)
+            .status()
+            .expect("sh");
+        assert!(copied.success(), "{name}");
     }
 
     /// Install the scripted command of a vendor, which signs in by [`AWAIT`].
     fn vendor(&self, name: &str, script: &str) {
         let script = script.replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{AWAIT}"), 1);
-        let root = self.home.display().to_string();
-        self.script(&format!("bin/{name}"), &script.replace("ROOT", &root));
+        self.script(&format!("bin/{name}"), &script);
     }
 
     /// Add Codex and Cursor to the vendors that are installed.

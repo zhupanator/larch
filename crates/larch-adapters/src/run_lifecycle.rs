@@ -3173,6 +3173,20 @@ fn normalized_member_path(relative: &Path) -> Result<String, LifecycleError> {
     Ok(parts.join("/"))
 }
 
+/// The skill of the lifecycle context at `path`.
+///
+/// # Errors
+/// Refuses a path that is not absolute or no regular file, and a context
+/// that can't be read.
+pub fn context_skill(path: &Path) -> Result<String, LifecycleError> {
+    if !path.is_absolute() || !safe_regular_file(path)? {
+        return Err(LifecycleError::new(
+            "lifecycle context is missing or unsafe",
+        ));
+    }
+    Ok(read_context(path)?.skill)
+}
+
 fn read_context(path: &Path) -> Result<LifecycleContext, LifecycleError> {
     serde_json::from_slice(&read_stable_regular_file(path)?.0).map_err(|error| {
         LifecycleError::new(format!("lifecycle context must be valid JSON: {error}"))

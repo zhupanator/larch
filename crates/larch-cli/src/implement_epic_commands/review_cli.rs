@@ -1884,6 +1884,11 @@ async fn answer<F: Future<Output = ()>>(
         )
     });
     let status = end.status(staged);
+    lines.extend(super::debugging::from_reviewer(
+        &target.dir,
+        &format!("{} {}", request.role.as_str(), request.cli.as_str()),
+        &result.answer,
+    ));
     lines.extend(unrecorded(&target.dir, request, ended, status));
     // A stop that arrived since the CLI ended is taken here, after the row;
     // one that arrives during a post is taken once the post is done.

@@ -759,6 +759,12 @@ counts stay in the directory given with `--dir`, which must be outside the clone
 The files staged under the clone's `.git/scratch/`, in a directory of each call's own, are removed after the call.
 Nothing of these is published.
 
+Under `/run-and-debug`, the agents of an epic run log larch's bugs in the
+run's `anomalies.md`, which `checkpoint` publishes in the epic after its usual
+checks (#9915). An entry logged with `--private` goes into the run's
+`private-anomalies.md` instead. No checkpoint reads that file, and its notice
+and hand-back line name only the file and the entry.
+
 ## Vendor accounts
 
 Account names, the directories of the logins, credentials, and what a vendor says about who is signed in stay out of comments, round files and run logs. larch keeps only digests of the account's name and of each identity, in its private state directory. A refusal names the vendor and the repair, never a path, a name or an address. Where the names help the repair, the full reason goes to the operator's terminal alone. `/larch-accounts` keeps no run record. It shows the name or address of a sign-in in its confirmation question and nowhere else: in the session if the operator chose to go on there, else in the terminal alone. A session's transcript, which Claude Code keeps, then has it. The turns of `/larch-accounts` are left out of every transcript that larch renders for a run log, also one of a later skill in the same session. The link of a sign-in, its codes and a vendor's own output are in no report, job log or question. A session's transcript snapshot is read only when it lies in the selected Claude directory's project, so one account's model and tokens are never reported as another's.

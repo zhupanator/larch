@@ -125,6 +125,10 @@ pub fn start(args: &LoopStartArgs) -> Verb {
     // A current directory larch can't read is no larch checkout.
     let workdir = env::current_dir().unwrap_or_default();
     let account = EpicAccount::of_epic(&epic)?;
+    let debugged = args
+        .parent_context
+        .as_deref()
+        .map_or(Ok(false), super::debugging::is_debugger)?;
     let lines = start_loop(
         &LoopPlace {
             scratch: &args.scratch,
@@ -142,6 +146,9 @@ pub fn start(args: &LoopStartArgs) -> Verb {
             Ok((read_pins(reviewers_setting(lookup))?, probe_limits(lookup)?))
         }),
     )?;
+    if debugged {
+        super::debugging::note_session(&lines)?;
+    }
     Ok(Outcome::ok(lines))
 }
 

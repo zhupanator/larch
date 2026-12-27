@@ -214,7 +214,7 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
             lines.insert(limit_at, allowance::keep(&run, limit, args, &body)?);
         }
         if args.loop_dir.is_some() {
-            lines.extend(super::recovering::start_lines(&run));
+            lines.extend(super::debugging::start_lines(&run));
         }
         Ok(Outcome::ok(lines))
     })

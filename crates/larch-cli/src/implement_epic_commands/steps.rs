@@ -941,6 +941,8 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         owner_values(run, step, &template, &mut values)?;
     }
     let filled = brief::fill(&template, &values, &["context", "findings"])?;
+    let part = super::debugging::brief_part(run, (&args.step, role, &description), root)?;
+    let filled = filled + &part;
     let suffix = if number > 1 {
         format!("-{number}")
     } else {
@@ -1742,6 +1744,18 @@ pub(super) fn log_anomaly(
     instead: &str,
     filed: &str,
 ) -> Result<u32, String> {
+    let _lock = super::debugging::hold_run(run)?;
+    add_anomaly(run, what, place, instead, filed)
+}
+
+/// [`log_anomaly`] under the run's ledger lock, which the caller holds.
+pub(super) fn add_anomaly(
+    run: &Run,
+    what: &str,
+    place: &str,
+    instead: &str,
+    filed: &str,
+) -> Result<u32, String> {
     let text = run.read("anomalies.md");
     let number = next_anomaly(&text);
     let mut updated = text;
@@ -2134,28 +2148,32 @@ pub fn move_out(args: &MoveArgs) -> Verb {
 
 pub fn anomaly(args: &AnomalyArgs) -> Verb {
     let run = Run::open(&args.run)?;
+    // The debugger files and repairs its bugs, not `SKILL_BUGS_REPO`.
+    if super::debugging::debugged(&run) {
+        return super::debugging::anomaly(&run, args);
+    }
+    let (Some(what), Some(place), Some(instead)) = (&args.what, &args.place, &args.instead) else {
+        return Err("anomaly --entry and --open are for a run under /run-and-debug".to_owned());
+    };
     let settings = Run::settings()?;
     let Some(repo) = settings.skill_bugs_repo else {
         let number = log_anomaly(
             &run,
-            &args.what,
-            &args.place,
-            &args.instead,
+            what,
+            place,
+            instead,
             "- SKILL_BUGS_REPO is unset; named in the hand-back",
         )?;
         return Ok(Outcome::ok(vec![format!("anomaly A{number} -")]));
     };
     with_forge(&run.epic(), async |forge, _| {
-        let title = format!("/implement-epic: {}", one_line(&args.what));
-        let body = format!(
-            "What: {}\nWhere: {}\nInstead: {}\n",
-            args.what, args.place, args.instead
-        );
+        let title = format!("/implement-epic: {}", one_line(what));
+        let body = format!("What: {what}\nWhere: {place}\nInstead: {instead}\n");
         let filed = forge
             .create_issue(&repo, &title, &body, &["bug".to_owned()])
             .await
             .map_err(|error| error.to_string())?;
-        let number = log_anomaly(&run, &args.what, &args.place, &args.instead, &filed)?;
+        let number = log_anomaly(&run, what, place, instead, &filed)?;
         Ok(Outcome::ok(vec![format!("anomaly A{number} {filed}")]))
     })
 }

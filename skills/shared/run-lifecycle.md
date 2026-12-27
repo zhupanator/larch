@@ -32,14 +32,17 @@ Parse `RUN_ID`, `SKILL`, `LOG_ROOT`, `RUN_DIR`, `CONTEXT_FILE`,
 `RUN_LOG_STORAGE`, `RUN_LOG_STORAGE_REASON`, `STORAGE_BASE_URI`,
 `CLIENT_REPO`, `TOOL_REPO_URI`, `RUN_LOGS_URI`, `STORAGE_PREFLIGHT`,
 `PREFLIGHT_OK`, and `LIFECYCLE_STARTED` from stdout without `eval` or `source`.
-Stop if the command fails, either success value is not `true`, or the storage
+Stop if the command fails, `LIFECYCLE_STARTED` is not `true`, or the storage
 state is not one of these pairs:
 
 - `RUN_LOG_STORAGE=enabled` and `STORAGE_PREFLIGHT=ok`
+- `RUN_LOG_STORAGE=enabled` and `STORAGE_PREFLIGHT=unreachable`: an adopted run
+  keeps its backup through an outage; continue
 - `RUN_LOG_STORAGE=disabled` and `STORAGE_PREFLIGHT=skipped-disabled`
 
-Disabled storage is an intentional local-only mode. Keep run-log staging and
-bookkeeping active. Do not invent provider, URI, remote, cache, or pending
+Disabled storage is the default: the run's logs stay on this machine. Keep
+run-log staging and bookkeeping active. Reason `storage-unreachable` comes with
+a warning; continue. Do not invent provider, URI, remote, cache, or pending
 publication values.
 
 Callers that already own a run ID pass `--run-id "<id>"`. Specialized owners
@@ -64,7 +67,8 @@ Invoke that terminal command through
 
 Treat any other combination as a loud terminal failure. The
 `skipped-disabled` pair is successful terminalization, not a publication
-failure, and has no pending remote state.
+failure, and has no pending remote state. Its `KEPT_LOG_DIR` is where the run's
+logs are.
 
 - Success: `run-log lifecycle-finalize`
 - Failure: `run-log lifecycle-failure`

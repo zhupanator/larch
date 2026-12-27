@@ -41,11 +41,6 @@ impl Fixture {
                 "https://github.com/acme/widget.git",
             ],
         );
-        fs::write(
-            root.join("tools-config.toml"),
-            "[larch]\nstorage_base_uri = \"s3://fixture-bucket/larch-tests\"\n",
-        )
-        .expect("fixture storage configuration");
         Self {
             _temporary: temporary,
             root,
@@ -71,7 +66,7 @@ impl Fixture {
             .env("HOME", &self.home)
             .env("XDG_STATE_HOME", &self.state_home)
             .env_remove("LARCH_LOGS_URI")
-            .env_remove("LARCH_STORAGE_BASE_URI");
+            .env("LARCH_STORAGE_BASE_URI", "s3://fixture-bucket/larch-tests");
         command
     }
 }

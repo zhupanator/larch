@@ -252,6 +252,11 @@ pub enum RunLogStorageReason {
     EnvironmentOverride,
     RepositoryConfig,
     InjectedStorage,
+    /// `LARCH_STORAGE_BASE_URI` is unset or empty, so nothing is backed up.
+    EnvironmentUnset,
+    /// The bucket is set and could not be reached when the run started.
+    StorageUnreachable,
+    // The remaining reasons are read from runs started by an earlier larch.
     ConfigFileMissing,
     LarchTableMissing,
     StorageBaseUriOmitted,
@@ -264,6 +269,8 @@ impl RunLogStorageReason {
             Self::EnvironmentOverride => "environment-override",
             Self::RepositoryConfig => "repository-config",
             Self::InjectedStorage => "injected-storage",
+            Self::EnvironmentUnset => "environment-unset",
+            Self::StorageUnreachable => "storage-unreachable",
             Self::ConfigFileMissing => "config-file-missing",
             Self::LarchTableMissing => "larch-table-missing",
             Self::StorageBaseUriOmitted => "storage-base-uri-omitted",
@@ -372,8 +379,7 @@ pub fn require_enabled_storage(
 ) -> Result<ToolRepositoryStorage, StorageConfigurationError> {
     resolution.storage().cloned().ok_or_else(|| {
         StorageConfigurationError::new(
-            "run-log storage is disabled; configure [larch].storage_base_uri or set \
-             LARCH_STORAGE_BASE_URI",
+            "run-log storage is disabled; set LARCH_STORAGE_BASE_URI to the bucket's base URI",
         )
     })
 }
@@ -741,75 +747,61 @@ pub(super) fn load_repository_config(
     })
 }
 
+/// The base the environment names, or `None`: without it nothing is backed up.
+///
+/// A repository's own `[larch].storage_base_uri` is still validated, and never
+/// turns the backup on: whether a machine uploads is that machine's choice.
 fn configured_storage_base(
     repo_root: &Path,
     environ: &HashMap<String, String>,
-) -> Result<(Option<StorageBase>, RunLogStorageReason), StorageConfigurationError> {
+) -> Result<Option<StorageBase>, StorageConfigurationError> {
     if environ
         .get(ENV_LARCH_LOGS_URI)
         .is_some_and(|value| !value.is_empty())
     {
         return Err(StorageConfigurationError::new(format!(
             "{ENV_LARCH_LOGS_URI} is no longer supported; remove it and use \
-             {ENV_LARCH_STORAGE_BASE_URI} for a base-only override"
+             {ENV_LARCH_STORAGE_BASE_URI} for the base alone"
         )));
     }
-
-    let raw_data = load_repository_config(repo_root)?;
-    let repo_label = repository_label(repo_root);
-    // `disabled_reason` is only observed when `configured_base` stays `None`;
-    // the placeholder in the "table found, string present" arm mirrors the
-    // unused Python assignment in the same branch.
-    let (configured_base, disabled_reason) = match raw_data {
-        None => (None, RunLogStorageReason::ConfigFileMissing),
-        Some(raw) => match raw.get(LARCH_TOOL_NAME) {
-            None => (None, RunLogStorageReason::LarchTableMissing),
-            Some(toml::Value::Table(larch_table)) => {
-                let has_unknown_keys = larch_table
-                    .keys()
-                    .any(|key| key.as_str() != STORAGE_BASE_URI_FIELD);
-                if has_unknown_keys {
-                    return Err(StorageConfigurationError::new(format!(
-                        "{STORAGE_CONFIG_RELPATH}: [larch] must contain only \
-                         {STORAGE_BASE_URI_FIELD}"
-                    )));
-                }
-                match larch_table.get(STORAGE_BASE_URI_FIELD) {
-                    None => (None, RunLogStorageReason::StorageBaseUriOmitted),
-                    Some(toml::Value::String(configured)) => (
-                        Some(parse_storage_base_uri(configured)?),
-                        RunLogStorageReason::StorageBaseUriOmitted,
-                    ),
-                    Some(_) => {
-                        return Err(StorageConfigurationError::new(format!(
-                            "{STORAGE_CONFIG_RELPATH}: [larch].{STORAGE_BASE_URI_FIELD} must be \
-                             a string"
-                        )));
-                    }
-                }
-            }
-            Some(_) => {
-                return Err(StorageConfigurationError::new(format!(
-                    "{STORAGE_CONFIG_RELPATH}: [larch] must be a table in Git repository \
-                     {repo_label}"
-                )));
-            }
-        },
-    };
-
-    if let Some(override_value) = environ
+    validate_repository_storage(repo_root)?;
+    environ
         .get(ENV_LARCH_STORAGE_BASE_URI)
         .filter(|value| !value.is_empty())
+        .map(|value| parse_storage_base_uri(value))
+        .transpose()
+}
+
+/// Refuse a present `[larch]` table that is malformed.
+fn validate_repository_storage(repo_root: &Path) -> Result<(), StorageConfigurationError> {
+    let Some(raw) = load_repository_config(repo_root)? else {
+        return Ok(());
+    };
+    let larch_table = match raw.get(LARCH_TOOL_NAME) {
+        None => return Ok(()),
+        Some(toml::Value::Table(table)) => table,
+        Some(_) => {
+            return Err(StorageConfigurationError::new(format!(
+                "{STORAGE_CONFIG_RELPATH}: [larch] must be a table in Git repository {}",
+                repository_label(repo_root)
+            )));
+        }
+    };
+    if larch_table
+        .keys()
+        .any(|key| key.as_str() != STORAGE_BASE_URI_FIELD)
     {
-        return Ok((
-            Some(parse_storage_base_uri(override_value)?),
-            RunLogStorageReason::EnvironmentOverride,
-        ));
+        return Err(StorageConfigurationError::new(format!(
+            "{STORAGE_CONFIG_RELPATH}: [larch] must contain only {STORAGE_BASE_URI_FIELD}"
+        )));
     }
-    if let Some(base) = configured_base {
-        return Ok((Some(base), RunLogStorageReason::RepositoryConfig));
+    match larch_table.get(STORAGE_BASE_URI_FIELD) {
+        None => Ok(()),
+        Some(toml::Value::String(configured)) => parse_storage_base_uri(configured).map(drop),
+        Some(_) => Err(StorageConfigurationError::new(format!(
+            "{STORAGE_CONFIG_RELPATH}: [larch].{STORAGE_BASE_URI_FIELD} must be a string"
+        ))),
     }
-    Ok((None, disabled_reason))
 }
 
 /// Bind disabled staging to one validated absolute repository root.
@@ -856,12 +848,12 @@ pub fn resolve_run_log_storage(
     environ: &HashMap<String, String>,
     origin_url: &str,
 ) -> Result<RunLogStorageResolution, StorageConfigurationError> {
-    let (base, reason) = configured_storage_base(repo_root, environ)?;
+    let base = configured_storage_base(repo_root, environ)?;
     let client_repo = repository_leaf_from_remote(origin_url)?;
     match base {
         None => RunLogStorageResolution::new(
             RunLogStorageMode::Disabled,
-            reason,
+            RunLogStorageReason::EnvironmentUnset,
             None,
             client_repo,
             Some(local_namespace_id(repo_root)?),
@@ -870,7 +862,7 @@ pub fn resolve_run_log_storage(
             let storage = ToolRepositoryStorage::new(base, client_repo.clone());
             RunLogStorageResolution::new(
                 RunLogStorageMode::Enabled,
-                reason,
+                RunLogStorageReason::EnvironmentOverride,
                 Some(storage),
                 client_repo,
                 None,
@@ -1061,32 +1053,45 @@ mod tests {
     }
 
     #[test]
-    fn optional_configuration_has_distinct_disabled_reasons() {
-        let cases: [(Option<&str>, RunLogStorageReason); 3] = [
-            (None, RunLogStorageReason::ConfigFileMissing),
-            (
-                Some("[sre]\nvalue = 1\n"),
-                RunLogStorageReason::LarchTableMissing,
-            ),
-            (
-                Some("[larch]\n"),
-                RunLogStorageReason::StorageBaseUriOmitted,
-            ),
-        ];
-        for (config_text, expected_reason) in cases {
+    fn only_the_environment_turns_the_backup_on() {
+        let origin = "git@github.com:org/repo.git";
+        for config in [
+            None,
+            Some("[sre]\nvalue = 1\n"),
+            Some("[larch]\n"),
+            Some("[larch]\nstorage_base_uri = \"s3://repository-bucket\"\n"),
+        ] {
             let dir = tempdir().expect("tempdir");
-            if let Some(text) = config_text {
+            if let Some(text) = config {
                 write_config(dir.path(), text);
             }
-            let resolution =
-                resolve_run_log_storage(dir.path(), &HashMap::new(), "git@github.com:org/repo.git")
-                    .unwrap_or_else(|error| panic!("{error}"));
-            assert_eq!(resolution.mode(), RunLogStorageMode::Disabled);
-            assert_eq!(resolution.reason(), expected_reason);
-            assert!(resolution.storage().is_none());
+            for environ in [
+                HashMap::new(),
+                HashMap::from([(super::ENV_LARCH_STORAGE_BASE_URI.to_string(), String::new())]),
+            ] {
+                let resolution = resolve_run_log_storage(dir.path(), &environ, origin)
+                    .unwrap_or_else(|error| panic!("{config:?}: {error}"));
+                assert_eq!(resolution.mode(), RunLogStorageMode::Disabled, "{config:?}");
+                assert_eq!(resolution.reason(), RunLogStorageReason::EnvironmentUnset);
+                assert!(resolution.storage().is_none());
+                assert_eq!(
+                    resolution.local_namespace_id().expect("namespace").len(),
+                    64
+                );
+            }
+            let environ = HashMap::from([(
+                super::ENV_LARCH_STORAGE_BASE_URI.to_string(),
+                "s3://own-bucket".to_string(),
+            )]);
+            let resolution = resolve_run_log_storage(dir.path(), &environ, origin)
+                .unwrap_or_else(|error| panic!("{config:?}: {error}"));
             assert_eq!(
-                resolution.local_namespace_id().expect("namespace").len(),
-                64
+                resolution.reason(),
+                RunLogStorageReason::EnvironmentOverride
+            );
+            assert_eq!(
+                resolution.storage().expect("storage").uri(),
+                "s3://own-bucket/larch/repo"
             );
         }
     }
@@ -1176,7 +1181,7 @@ mod tests {
 
         let disabled = super::RunLogStorageResolution::new(
             RunLogStorageMode::Disabled,
-            RunLogStorageReason::ConfigFileMissing,
+            RunLogStorageReason::EnvironmentUnset,
             None,
             "service-a",
             Some("a".repeat(64)),
@@ -1185,7 +1190,7 @@ mod tests {
         assert_eq!(
             format_preflight_stdout(&disabled),
             "RUN_LOG_STORAGE=disabled\n\
-             RUN_LOG_STORAGE_REASON=config-file-missing\n\
+             RUN_LOG_STORAGE_REASON=environment-unset\n\
              STORAGE_BASE_URI=\n\
              CLIENT_REPO=service-a\n\
              TOOL_REPO_URI=\n\

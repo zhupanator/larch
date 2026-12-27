@@ -8,7 +8,7 @@ use std::{
 
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use larch_adapters::run_lifecycle::{
-    FinishRequest, LifecycleHomes, PublishRunRequest, RepositorySyncResult, StartRequest, finish,
+    FinishRequest, LifecycleHomes, PublishRunRequest, RepositorySyncResult, StartRequest, TerminalResult, finish,
     has_persisted_context, load, prepare_run_for_publication, publish_run, start,
     sync_repository_run_logs,
 };
@@ -260,6 +260,7 @@ impl Harness {
             repo_root: &self.repo,
             resolution,
             local_resolution: &self.local,
+            parent_resolution: resolution,
             homes: &self.homes,
             environment: &self.environment,
             skill,
@@ -284,6 +285,7 @@ impl Harness {
             repo_root: &self.repo,
             resolution,
             local_resolution: &self.local,
+            parent_resolution: resolution,
             homes: &self.homes,
             environment: &self.environment,
             skill,
@@ -583,8 +585,103 @@ async fn disabled_context_remains_local_after_configuration_appears() {
         .unwrap();
         assert_eq!(result.outcome, outcome);
         assert!(result.publication.is_none());
+        let kept = result.kept_dir.expect("kept logs");
+        assert!(kept.starts_with(&harness.homes.state));
+        assert!(kept.join("manifest.json").is_file());
         assert!(!started.context_file.exists());
         assert!(!started.context.run_dir.exists());
+    }
+}
+
+/// A parent that started its backup is still found when the bucket is out of
+/// reach for its child.
+#[test]
+fn a_child_that_falls_back_to_this_machine_finds_its_uploading_parent() {
+    let harness = Harness::new();
+    let parent = harness.start(&harness.enabled, "design", "uploading-parent", None);
+    let child = start(&StartRequest {
+        repo_root: &harness.repo,
+        resolution: &harness.local,
+        local_resolution: &harness.local,
+        parent_resolution: &harness.enabled,
+        homes: &harness.homes,
+        environment: &harness.environment,
+        skill: "review",
+        run_id: Some("local-child"),
+        log_root: None,
+        parent_skill: "",
+        parent_run_id: "",
+        parent_context: Some(&parent.context_file),
+        issue: "",
+        adopt_existing: false,
+    })
+    .unwrap();
+    assert_eq!(child.resolution.mode(), RunLogStorageMode::Disabled);
+}
+
+async fn finish_local(harness: &Harness, run_id: &str) -> TerminalResult {
+    let mut request = finish_request(harness, run_id);
+    request.active_resolution = &harness.local;
+    finish(&request, None).await.unwrap()
+}
+
+/// Kept logs are never changed, their copy is what gets redacted, and nothing
+/// half-made stays behind.
+#[tokio::test]
+async fn kept_logs_survive_a_reused_run_id_and_hold_no_secret() {
+    let harness = Harness::new();
+    let secret = format!("ghp_{}", "a1B2".repeat(9));
+    let mut mixed = b"\xff\xfe token ".to_vec();
+    mixed.extend_from_slice(secret.as_bytes());
+    let plain = b"\xff\xfe nothing to hide".to_vec();
+
+    let first = harness.start(&harness.local, "review", "again", None);
+    fs::write(first.context.run_dir.join("mixed.log"), &mixed).unwrap();
+    fs::write(first.context.run_dir.join("plain.log"), &plain).unwrap();
+    let first = finish_local(&harness, "again").await;
+    assert_eq!(first.secret_scrub_violations, 1);
+    let first = first.kept_dir.expect("kept logs");
+    assert!(first.ends_with("review/again"));
+    let log = fs::read(first.join("mixed.log")).unwrap();
+    assert!(!String::from_utf8_lossy(&log).contains(&secret));
+    assert!(String::from_utf8_lossy(&log).contains(" token "));
+    assert_eq!(fs::read(first.join("plain.log")).unwrap(), plain);
+
+    let second = harness.start(&harness.local, "review", "again", None);
+    fs::write(second.context.run_dir.join("second.log"), "second\n").unwrap();
+    let second = finish_local(&harness, "again").await;
+    let second = second.kept_dir.expect("kept logs");
+    assert!(second.ends_with("review/again-2"));
+    assert!(second.join("second.log").is_file());
+    assert!(!first.join("second.log").exists());
+    assert!(first.join("mixed.log").is_file());
+
+    let incoming = harness.homes.state.join("larch/run-logs-local/incoming");
+    assert_eq!(fs::read_dir(incoming).unwrap().count(), 0);
+}
+
+/// A run could otherwise delete kept logs with its staging, or end where no
+/// directory of its own can be made.
+#[test]
+fn a_run_that_could_not_keep_its_logs_is_refused_at_the_start() {
+    let harness = Harness::new();
+    let kept = harness.homes.state.join("larch/run-logs-local");
+    let link = harness.repo.join("link");
+    std::os::unix::fs::symlink(&harness.homes.state, &link).unwrap();
+    fs::create_dir_all(&harness.homes.state).unwrap();
+    for (root, skill, run_id) in [
+        (kept.clone(), "review", "overlap"),
+        (kept.join("v1/client"), "review", "overlap"),
+        (link.join("larch/run-logs-local"), "review", "overlap"),
+        (harness.homes.state.join("larch"), "RUN-LOGS-LOCAL", "v1"),
+    ] {
+        let mut request = harness.request(&harness.local, skill, run_id);
+        request.log_root = Some(&root);
+        let error = start(&request).unwrap_err().to_string();
+        assert!(error.contains("overlaps the run logs kept"), "{error}");
+    }
+    for run_id in [".", ".."] {
+        assert!(start(&harness.request(&harness.local, "review", run_id)).is_err());
     }
 }
 
@@ -597,6 +694,7 @@ fn adoption_rehydrates_explicit_log_root_without_inherited_parent_state() {
         repo_root: &harness.repo,
         resolution: &harness.enabled,
         local_resolution: &harness.local,
+        parent_resolution: &harness.enabled,
         homes: &harness.homes,
         environment: &harness.environment,
         skill: "review",
@@ -685,6 +783,7 @@ fn ordinary_adoption_rejects_an_omitted_existing_parent() {
         repo_root: &harness.repo,
         resolution: &harness.enabled,
         local_resolution: &harness.local,
+        parent_resolution: &harness.enabled,
         homes: &harness.homes,
         environment: &harness.environment,
         skill: "review",
@@ -1263,6 +1362,7 @@ async fn breadcrumb_replacement_does_not_publish_transaction_artifacts() {
         repo_root: &harness.repo,
         resolution: &harness.enabled,
         local_resolution: &harness.local,
+        parent_resolution: &harness.enabled,
         homes: &harness.homes,
         environment: &harness.environment,
         skill: "review",
@@ -1639,6 +1739,9 @@ fn persisted_context_validation_rejects_storage_drift() {
 fn persisted_context_validation_preserves_and_checks_disabled_reasons() {
     let harness = Harness::new();
     for reason in [
+        RunLogStorageReason::EnvironmentUnset,
+        RunLogStorageReason::StorageUnreachable,
+        RunLogStorageReason::ConfigFileMissing,
         RunLogStorageReason::LarchTableMissing,
         RunLogStorageReason::StorageBaseUriOmitted,
     ] {

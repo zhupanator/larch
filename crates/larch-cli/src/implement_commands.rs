@@ -676,7 +676,9 @@ impl BootstrapRequest {
         }
         let storage = kv_value(&lifecycle_stdout, "RUN_LOG_STORAGE");
         let preflight = kv_value(&lifecycle_stdout, "STORAGE_PREFLIGHT");
-        let storage_ok = (storage == "enabled" && preflight == "ok")
+        // `unreachable`: an adopted run keeps its backup through an outage.
+        let storage_ok = (storage == "enabled"
+            && matches!(preflight.as_str(), "ok" | "unreachable"))
             || (storage == "disabled" && preflight == "skipped-disabled");
         if kv_value(&lifecycle_stdout, "LIFECYCLE_STARTED") != "true" || !storage_ok {
             stderr

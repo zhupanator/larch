@@ -326,7 +326,7 @@ fn pause_save_with(arguments: &[OsString], effects: &dyn PauseEffects) -> ExitCo
         StorageAdmission::Enabled => {}
         StorageAdmission::Disabled => {
             eprintln!(
-                "Cross-session /design pause requires configured run-log storage; configure [larch].storage_base_uri or set LARCH_STORAGE_BASE_URI."
+                "Cross-session /design pause requires run-log storage; set LARCH_STORAGE_BASE_URI to the bucket's base URI."
             );
             emit_failure("PAUSE_OK", "run-log-storage-disabled");
             return ExitCode::SUCCESS;
@@ -494,7 +494,7 @@ fn pause_load_with(arguments: &[OsString], effects: &dyn PauseEffects) -> ExitCo
         CacheLookup::Found(path) => path,
         CacheLookup::Disabled => {
             eprintln!(
-                "Cross-session /design resume requires configured run-log storage; configure [larch].storage_base_uri or set LARCH_STORAGE_BASE_URI."
+                "Cross-session /design resume requires run-log storage; set LARCH_STORAGE_BASE_URI to the bucket's base URI."
             );
             emit_failure("LOAD_OK", "run-log-storage-disabled");
             return ExitCode::SUCCESS;

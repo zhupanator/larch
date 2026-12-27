@@ -1009,12 +1009,6 @@ mod tests {
                 .expect("git")
                 .success()
         );
-        fixture
-            .write(
-                "tools-config.toml",
-                b"[larch]\nstorage_base_uri = \"s3://fixture-bucket/larch-tests\"\n",
-            )
-            .expect("storage configuration");
         let (_, module) = module_path!().split_once("::").expect("a crate's module");
         let test = format!(
             "{module}::a_live_run_stores_its_ledger_and_verdicts_where_calibration_reads_them"
@@ -1026,7 +1020,7 @@ mod tests {
             .env(CHILD, scratch.path())
             .env("XDG_STATE_HOME", scratch.path().join("state"))
             .env_remove("LARCH_LOGS_URI")
-            .env_remove("LARCH_STORAGE_BASE_URI")
+            .env("LARCH_STORAGE_BASE_URI", "s3://fixture-bucket/larch-tests")
             .output()
             .expect("the test");
         let said = String::from_utf8_lossy(&output.stdout);

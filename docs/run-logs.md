@@ -2,23 +2,24 @@
 
 On a default `/implement --merge` run with storage enabled, Step 18 closes the live ledgers, rebuilds the complete terminal snapshot, publishes one immutable `.tar.gz` archive, and promotes the same sanitized tree into the unpacked local cache. Step 19 then restores and removes session state without writing logs. The archive is the durable source of truth for voting tallies, code-review tally counters (`code-review-tally.json` self-review `accepted_count` / `rejected_count`), `review-findings-full.jsonl`, rejected findings, OOS observations, execution issues, run statistics, token/timing reports, and the session transcript. The tracking issue and PR body carry only slim projections. `/implement` does not add run-log files or commits to the business PR.
 
-Missing storage configuration is an intentional publication opt-out. The
-lifecycle warns at startup and terminalization, keeps local staging and
-bookkeeping during the run, and removes them after successful terminalization.
-It creates no archive, synchronized cache entry, or pending publication.
+The backup to a bucket is off unless `LARCH_STORAGE_BASE_URI` is set. Without
+it, or when the bucket can't be reached at the start, the run keeps its
+redacted logs on this machine, prints where at its end, and creates no archive,
+synchronized cache entry, or pending publication. See
+[Run-log object storage](configuration-and-permissions.md#run-log-object-storage).
 `repo_unavailable=true` and the separate `--no-logs-commit` flag also produce
 no archive; their existing semantics do not become storage-disabled mode. Fork
 dry-run mode (`--forked`) does not create a tracking issue. Session-derived
-content passes through secrets and tmpdir-path redaction before enabled
-publication, and a scrub failure blocks publication.
+content passes through secrets and tmpdir-path redaction before it is
+published or kept, and a scrub failure blocks both.
 
 The configured storage root, deterministic archive, provider, cache, sync,
 error, and Rust-handoff contracts are defined in
 [Run-log storage contracts](run-log-archive.md).
 
 Every writer resolves one pinned publication mode and client repository per
-invocation. Enabled mode resolves the tool repository from repository-root
-`tools-config.toml` or `LARCH_STORAGE_BASE_URI` plus local Git origin:
+invocation. Enabled mode resolves the tool repository from
+`LARCH_STORAGE_BASE_URI` plus local Git origin:
 
 ```text
 <storage-base>/larch/<client-repo>/run-logs/<skill>/<run-id>.tar.gz
@@ -85,7 +86,7 @@ publish distinct archives. Disabled parent and child runs retain distinct
 local IDs and parent metadata without a remote URI. The universal minimum is `manifest.json`,
 `final-report.md`, and `execution-issues.ndjson`. When session transcript
 capture is unavailable, the execution-issues record names that omission before
-enabled publication or disabled cleanup. I-Flush-1 requires durable
+enabled publication or disabled retention. I-Flush-1 requires durable
 completeness only when publication is enabled.
 
 Specialized owners may adopt an existing rich staging tree by passing the same

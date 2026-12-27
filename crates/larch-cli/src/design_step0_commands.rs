@@ -2578,6 +2578,10 @@ fn relay_degraded_tools_gate_stdout(stdout: &str, design_tmpdir: &Path) -> Degra
     }
 }
 
+/// The exit code of `run-log storage-preflight` for a provider failure. An invalid
+/// configuration has another one.
+const STORAGE_UNREACHABLE: i32 = 1;
+
 /// The `step0-session` entry point (run-log storage preflight then session set-up).
 pub fn step0_session(arguments: &[OsString]) -> ExitCode {
     step0_session_with(arguments, &LiveStep0Runner)
@@ -2609,6 +2613,11 @@ fn step0_session_with(arguments: &[OsString], runner: &dyn Step0Runner) -> ExitC
         &[],
         false,
     );
+    // A bucket out of reach stops nothing: the lifecycle start below warns of it
+    // and keeps the logs on this machine.
+    if storage.code == STORAGE_UNREACHABLE {
+        return step0_session_main(runner, &ns, &plugin_root, &repo_root);
+    }
     if storage.code != 0 {
         if !storage.stderr.is_empty() {
             eprint_line(&storage.stderr);
@@ -2752,6 +2761,9 @@ fn step0_session_main(
         } else {
             lifecycle.code
         });
+    }
+    if !lifecycle.stderr.is_empty() {
+        eprint_line(&lifecycle.stderr);
     }
     let reviewer = runner.run(
         plugin_root,
@@ -3445,26 +3457,41 @@ mod tests {
         );
     }
 
-    #[test]
-    fn session_storage_preflight_failure_aborts() {
+    /// The exit code of step 0 and the children it ran, when the preflight
+    /// ends with `code` and the session's setup then fails with 7.
+    fn after_preflight(code: i32) -> (ExitCode, Vec<String>) {
         let session = DesignSession::builder(DesignFixture::Absent)
             .build()
             .expect("build design session");
         let plugin_root = session.root().join("plugin");
         fs::create_dir_all(&plugin_root).expect("create plugin root");
-        let runner = RecordingRunner::new(vec![ChildOutcome {
-            code: 3,
+        let outcome = |code| ChildOutcome {
+            code,
             stdout: String::new(),
             stderr: "boom\n".to_owned(),
-        }]);
-        let code = step0_session_with(
+        };
+        let runner = RecordingRunner::new(vec![outcome(code), ok(""), ok(""), ok(""), outcome(7)]);
+        let ended = step0_session_with(
             &arguments(&["--plugin-root", plugin_root.to_str().expect("utf8")]),
             &runner,
         );
-        assert_eq!(code, ExitCode::from(3));
         let calls = runner.calls.borrow();
-        assert_eq!(calls[0][0], "run-log");
-        assert_eq!(calls[0][1], "storage-preflight");
+        (
+            ended,
+            calls.iter().map(|call| call[..2].join(" ")).collect(),
+        )
+    }
+
+    #[test]
+    fn session_goes_on_only_when_the_bucket_is_out_of_reach() {
+        for invalid in [2, 3] {
+            let (code, calls) = after_preflight(invalid);
+            assert_eq!(code, super::exit_from_i32(invalid));
+            assert_eq!(calls, ["run-log storage-preflight"]);
+        }
+        let (code, calls) = after_preflight(1);
+        assert_eq!(code, ExitCode::from(7));
+        assert_eq!(calls.last().map(String::as_str), Some("session setup"));
     }
 
     #[test]

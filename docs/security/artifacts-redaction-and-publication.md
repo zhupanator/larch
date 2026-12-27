@@ -552,8 +552,11 @@ the single create-only publication for that run ID.
 Disabled storage skips provider construction, archive creation, upload,
 verification, cache promotion, and pending state. Local staging and
 bookkeeping remain active until terminalization, which writes universal
-terminal artifacts and removes the run and context. Errors retain diagnostic
-state. `/design` cross-session pause and resume require a verified published
+terminal artifacts, applies the same redaction and secret scrub as enabled
+publication, copies the result to a private directory under the user's state
+directory, and removes the staged run and context. A failed scrub keeps
+nothing there. Larch neither uploads nor deletes the kept logs. Errors retain
+diagnostic state. `/design` cross-session pause and resume require a verified published
 cache, so pause rejects disabled storage before it writes a GitHub marker. The
 Rust pause owner resolves the marker's run identity to the provider-scoped
 materialized cache and verifies its archive manifest before reading it. Resume
@@ -569,8 +572,8 @@ update only the session staging tree. Step 18 closes the ledgers, rebuilds the
 complete terminal snapshot, recaptures the transcript whenever a source is
 configured, and performs the final execution-issues append. Enabled mode
 validates completeness and scrubs the full tree before creating the archive.
-Disabled mode terminalizes without archive or cache fields and reports
-`RUN_LOG_PUBLICATION=skipped-disabled`; explicit `--no-logs-commit` reports
+Disabled mode scrubs the same tree, keeps it on this machine, and reports
+`RUN_LOG_PUBLICATION=skipped-disabled` and `KEPT_LOG_DIR`; explicit `--no-logs-commit` reports
 `skipped-suppressed`. A snapshot, identity, upload, or cache-verification
 failure returns nonzero, does not authorize Step 19 cleanup, and retains the
 session plus any content-pinned pending archive for retry. Step 19 requires the

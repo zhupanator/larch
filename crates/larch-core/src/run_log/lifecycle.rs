@@ -128,6 +128,8 @@ impl LifecycleContext {
                 ));
             }
             let reason = match self.storage_resolution_reason.as_str() {
+                "environment-unset" => RunLogStorageReason::EnvironmentUnset,
+                "storage-unreachable" => RunLogStorageReason::StorageUnreachable,
                 "config-file-missing" => RunLogStorageReason::ConfigFileMissing,
                 "larch-table-missing" => RunLogStorageReason::LarchTableMissing,
                 "storage-base-uri-omitted" => RunLogStorageReason::StorageBaseUriOmitted,

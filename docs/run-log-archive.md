@@ -9,38 +9,34 @@ contract or version it explicitly.
 
 ## Configuration resolution
 
-Discover the Git top level from the invocation's startup directory and read
-exactly `tools-config.toml` there. The repository-owned file is shared by
-independently configured tools: each tool owns one table named for the tool and
-ignores unrelated top-level tool tables. There are no shared fields, no global
-version, and no `client_repo` field.
+Only the environment turns remote publication on:
 
-Remote publication uses a strict table:
-
-```toml
-[larch]
-storage_base_uri = "s3://zhupanov"
+```bash
+export LARCH_STORAGE_BASE_URI="s3://my-bucket"
 ```
 
 Resolve storage once at lifecycle start:
 
 1. Reject non-empty `LARCH_LOGS_URI`.
-2. If `tools-config.toml` exists, reject a symlink, non-regular path,
+2. Discover the Git top level from the invocation's startup directory. If
+   `tools-config.toml` exists there, reject a symlink, non-regular path,
    unreadable file, malformed TOML, non-table `[larch]`, unknown `[larch]`
    keys, or an empty, padded, invalid, or type-invalid
-   `[larch].storage_base_uri`.
-3. A non-empty `LARCH_STORAGE_BASE_URI` overrides a valid file value and may
-   enable storage when the file, table, or field is absent. It never hides an
-   invalid present file.
-4. Without the override, a missing file, missing `[larch]`, or omitted field
-   disables storage with reason `config-file-missing`,
-   `larch-table-missing`, or `storage-base-uri-omitted`. A valid file field
-   enables storage with reason `repository-config`.
+   `[larch].storage_base_uri`. Ignore the tables of other tools. A valid
+   `storage_base_uri` is accepted for older checkouts and enables nothing.
+3. A non-empty `LARCH_STORAGE_BASE_URI` enables storage with reason
+   `environment-override`. It never hides an invalid present file.
+4. Without it, storage is disabled with reason `environment-unset`.
+5. When the startup preflight of enabled storage fails, the lifecycle goes on
+   with storage disabled, reason `storage-unreachable`.
+
+Records of earlier runs may carry the reasons `repository-config`,
+`config-file-missing`, `larch-table-missing`, and `storage-base-uri-omitted`.
 
 Never probe `config.toml`, `.larch/config.toml`, or `tool-config.toml`.
 Disabled mode carries no fake bucket, URI, provider, or
 `ToolRepositoryStorage`. Provider-dependent commands fail with guidance to
-configure `[larch].storage_base_uri` or `LARCH_STORAGE_BASE_URI`.
+set `LARCH_STORAGE_BASE_URI`.
 
 `StorageBase` is a validated provider, bucket, and optional base prefix. Accept
 only `gs://`, `s3://`, and `r2://`, including bucket roots. Reject credentials,
@@ -97,6 +93,18 @@ ${XDG_STATE_HOME:-$HOME/.local/state}/larch/run-log-locks/v2/
   <client-repo>/<storage-origin-id>/<skill>/<run-id>.lock
 ```
 
+A run whose storage is disabled keeps its redacted logs at:
+
+```text
+${XDG_STATE_HOME:-$HOME/.local/state}/larch/run-logs-local/v1/
+  <client-repo>/<local-namespace-id>/<skill>/<run-id>/
+```
+
+`local-namespace-id` identifies the repository. Larch never uploads, changes, or
+deletes these directories: when a run's directory is taken, its logs go to the
+next free `<run-id>-<n>`. A copy is made and scrubbed under
+`run-logs-local/incoming/` and appears in the tree above complete.
+
 The cache is private local state, not a publication target. Changing provider,
 bucket, base prefix, tool, or client repository selects a cold namespace. Old
 basename-keyed cache and state are neither renamed nor silently imported.
@@ -115,10 +123,12 @@ Every provider implements the same operations:
 
 When storage is disabled, startup skips provider construction and provider
 commands, emits `STORAGE_PREFLIGHT=skipped-disabled`, and admits the workflow.
-When storage is enabled, startup fails closed on every configuration,
-credential, transport, network, bucket, or prefix-access error. For the checked-in
-base and repository, startup preflight lists only
-`larch/larch/` in bucket `zhupanov`.
+When storage is enabled, startup fails closed on an invalid value or file. On a
+credential, transport, network, bucket, or prefix-access error it warns once
+and starts the run with storage disabled, reason `storage-unreachable`. An
+upload that fails at the end of an enabled run still fails that ending, and
+keeps the pending archive. The standalone `run-log preflight`, `publish`, and
+`sync` commands fail on every one of these errors.
 
 The Rust-owned lifecycle, standalone publication, synchronization, and
 preflight paths use the official AWS SDK for S3 and R2. They use the SDK's

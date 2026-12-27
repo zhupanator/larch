@@ -132,8 +132,7 @@ export LARCH_R2_ACCOUNT_ID="<32-lowercase-hex-account-id>"
 export LARCH_R2_ENDPOINT="https://${LARCH_R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
 ```
 
-Do not place credentials in `tools-config.toml` or
-`LARCH_STORAGE_BASE_URI`. See the
+Do not place credentials in `LARCH_STORAGE_BASE_URI`. See the
 [object-storage credential contract](security/supply-chain-credentials-and-services.md#object-storage-credentials-and-transport).
 
 ### Install
@@ -366,35 +365,28 @@ An ordinary Cursor sign-in is in the system's keychain, and larch never takes it
 
 ### Optionally configure run-log storage
 
-To publish remote run-log archives, create `tools-config.toml` at the consumer
-repository root:
+Larch keeps every run's logs on your machine, and that needs no setup. To also
+copy them to a bucket, add this to your shell's startup file:
 
-```toml
-[larch]
-storage_base_uri = "<base-URI>"
+```bash
+export LARCH_STORAGE_BASE_URI="s3://my-bucket"
 ```
-Example base values are `s3://my-bucket-for-tool-data`,
-`gs://my-bucket/prod/tools`, and `r2://my-bucket`. A base stops before the
-tool name. Larch derives the client repository from local
-`remote.origin.url`, then writes
+
+Other accepted values look like `gs://my-bucket/prod/tools` and
+`r2://my-bucket`. Stop before the tool name: larch derives the client
+repository from local `remote.origin.url`, then writes
 `<base>/larch/<client-repo>/run-logs/<skill>/<run-id>.tar.gz`. Clone and
 worktree directory names do not affect that identity.
 
-The repository-owned file may contain tables for other tools. Larch owns and
-strictly validates `[larch]` and `[larch-epics]`; it ignores unrelated tool
-tables. There is
-no global version and no `client_repo` field. A non-empty
-`LARCH_STORAGE_BASE_URI` may enable storage without the file, `[larch]`, or
-`storage_base_uri`. A present file is always validated first, so an override
-does not hide a malformed, symlinked, unreadable, or otherwise invalid file.
-Accepted schemes are `s3://`, `gs://`, and `r2://`.
+Without the variable there is no backup, and nothing to set up. If the bucket
+can't be reached when a run starts, larch warns once, and the run goes on and
+keeps its logs on your machine. The end of such a run prints where they are.
 
-When the file, `[larch]`, or `storage_base_uri` is absent and no override is
-set, remote publication is disabled. Skills still run and keep local lifecycle
-bookkeeping. They warn at startup and terminalization, then remove staging
-without creating a remote archive, synchronized cache entry, or pending
-publication. Invalid present configuration still fails. Configured but
-inaccessible storage still blocks startup.
+Up to larch 61, a repository's `tools-config.toml` could turn the backup on with
+`storage_base_uri` in `[larch]`. It no longer does: set the variable on each
+machine that uploads. Let running skills finish before you upgrade from an
+older version: a run that started with a repository's bucket can't end under the
+new one.
 
 When storage is enabled, skill startup lists at most one object under the exact
 `larch/<client-repo>/` prefix and ignores the listing output. It does not list
@@ -435,9 +427,10 @@ Run-log storage: accessible
 └────────┴───────┘
 ```
 
-Without storage configuration, expect `Run-log storage: disabled
-(<reason>)`. A configured but inaccessible provider stops `/status` during
-lifecycle startup instead of reporting it as accessible.
+Without `LARCH_STORAGE_BASE_URI`, expect `Run-log storage: disabled
+(environment-unset)`: logs stay on your machine. `disabled
+(storage-unreachable)` means the variable is set, but its bucket can't be
+reached.
 
 ## Upgrade
 Run the `/upgrade-larch` skill in your `claude` session. It verifies the exact

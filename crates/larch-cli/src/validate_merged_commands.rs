@@ -897,12 +897,6 @@ mod tests {
             "url./nonexistent/.insteadOf",
             "https://github.com/",
         ]);
-        fixture
-            .write(
-                "tools-config.toml",
-                b"[larch]\nstorage_base_uri = \"s3://fixture-bucket/larch-tests\"\n",
-            )
-            .expect("storage configuration");
 
         let (_, module) = module_path!().split_once("::").expect("a crate's module");
         let test =
@@ -913,7 +907,7 @@ mod tests {
             .env(CHILD, "1")
             .env("XDG_STATE_HOME", fixture.workspace_root())
             .env_remove("LARCH_LOGS_URI")
-            .env_remove("LARCH_STORAGE_BASE_URI")
+            .env("LARCH_STORAGE_BASE_URI", "s3://fixture-bucket/larch-tests")
             .output()
             .expect("the test");
         let said = String::from_utf8_lossy(&output.stdout);

@@ -282,8 +282,7 @@ pub fn synchronized_corpus_root(repo_root: &Path) -> Result<PathBuf, String> {
         resolve(repo_root).map_err(|(_code, message)| message)?;
     let Some(storage) = resolution.storage() else {
         return Err(format!(
-            "run-log storage is disabled; configure [larch].storage_base_uri or set \
-LARCH_STORAGE_BASE_URI ({})",
+            "run-log storage is disabled; set LARCH_STORAGE_BASE_URI to the bucket's base URI ({})",
             resolution.reason().as_str()
         ));
     };

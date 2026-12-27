@@ -166,6 +166,61 @@ fn a_gitlab_origin_session_starts_writes_its_run_log_and_finishes() {
     assert!(!String::from_utf8_lossy(&refused.stderr).contains("secret"));
 }
 
+/// A repository that names a bucket doesn't make a machine use it, and the
+/// logs of a run that isn't uploaded stay, redacted.
+#[test]
+fn a_run_without_the_storage_variable_keeps_its_redacted_logs() {
+    let harness = Harness::new();
+    let repo = harness.repo.to_str().expect("UTF-8 repo path");
+    fs::write(
+        harness.repo.join("tools-config.toml"),
+        "[larch]\nstorage_base_uri = \"s3://repository-bucket\"\n",
+    )
+    .expect("repository configuration");
+    let call = |verb: &str| {
+        harness.run(&[
+            "run-log",
+            verb,
+            "--repo-root",
+            repo,
+            "--skill",
+            "review",
+            "--run-id",
+            "kept",
+        ])
+    };
+    let started = call("lifecycle-start");
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    assert_eq!(
+        output_value(&started, "RUN_LOG_STORAGE_REASON"),
+        "environment-unset"
+    );
+    assert!(!String::from_utf8_lossy(&started.stderr).contains('⚠'));
+    let run_dir = PathBuf::from(output_value(&started, "RUN_DIR"));
+    let secret = format!("ghp_{}", "a1B2".repeat(9));
+    fs::create_dir(run_dir.join("notes")).expect("nested log directory");
+    fs::write(run_dir.join("notes/log.txt"), format!("token {secret}\n")).expect("log");
+
+    let ended = call("lifecycle-finalize");
+    assert!(
+        ended.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ended.stderr)
+    );
+    assert!(!run_dir.exists());
+    let kept = PathBuf::from(output_value(&ended, "KEPT_LOG_DIR"));
+    assert!(kept.starts_with(harness.root.join("state/larch/run-logs-local/v1/client")));
+    assert!(kept.ends_with("review/kept"));
+    assert!(kept.join("manifest.json").is_file());
+    let log = fs::read_to_string(kept.join("notes/log.txt")).expect("kept log");
+    assert!(log.starts_with("token "), "{log}");
+    assert!(!log.contains(&secret), "{log}");
+}
+
 #[test]
 fn disabled_run_terminalizes_after_configuration_becomes_malformed() {
     let harness = Harness::new();
@@ -651,11 +706,6 @@ fn each_terminal_command_names_its_outcome_with_storage_on_and_off() {
             "OUTCOME={outcome}\nRUN_LOG_PUBLICATION=failed\nLIFECYCLE_FLUSHED=false\nLIFECYCLE_TERMINALIZED=false\n"
         )
     };
-    // A refused start starts nothing, so no terminal command follows it.
-    let refused = call("lifecycle-start", "refused", true);
-    assert!(!refused.status.success());
-    assert_eq!(stdout(&refused), "");
-
     let homes = LifecycleHomes {
         state: harness.root.join("state"),
         cache: harness.root.join("cache"),
@@ -691,6 +741,7 @@ fn each_terminal_command_names_its_outcome_with_storage_on_and_off() {
             repo_root: &harness.repo,
             resolution: &enabled,
             local_resolution: &enabled,
+            parent_resolution: &enabled,
             homes: &homes,
             environment: &environment,
             skill: "implement-epic",
@@ -708,4 +759,78 @@ fn each_terminal_command_names_its_outcome_with_storage_on_and_off() {
         assert_eq!(stdout(&ended), failed(outcome));
         assert!(started.context_file.is_file() && started.context.run_dir.is_dir());
     }
+}
+
+/// A bucket out of reach at the start leaves a new run on this machine, and an
+/// adopted run with the backup it started with.
+#[test]
+fn an_outage_changes_the_storage_of_new_runs_only() {
+    let harness = Harness::new();
+    let repo = harness.repo.to_str().expect("UTF-8 repo path");
+    let call = |verb: &str, run_id: &str, more: &[&str]| {
+        let mut arguments = vec![
+            "run-log",
+            verb,
+            "--repo-root",
+            repo,
+            "--skill",
+            "implement-epic",
+            "--run-id",
+            run_id,
+        ];
+        arguments.extend(more);
+        let output = harness
+            .command(&arguments)
+            .env("LARCH_STORAGE_BASE_URI", "gs://bucket")
+            .env("GOOGLE_APPLICATION_CREDENTIALS", "/missing/adc.json")
+            .output()
+            .expect("larch should run");
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{said}");
+        (output, said)
+    };
+    let (new, said) = call("lifecycle-start", "new", &[]);
+    assert_eq!(
+        output_value(&new, "RUN_LOG_STORAGE_REASON"),
+        "storage-unreachable"
+    );
+    assert!(said.contains("Run-log backup is off for this run"), "{said}");
+    let (ended, _) = call("lifecycle-finalize", "new", &[]);
+    assert!(Path::new(&output_value(&ended, "KEPT_LOG_DIR")).is_dir());
+
+    let environment = HashMap::from([(
+        "LARCH_STORAGE_BASE_URI".to_owned(),
+        "gs://bucket".to_owned(),
+    )]);
+    let enabled = resolve_run_log_storage(
+        &harness.repo,
+        &environment,
+        "https://github.com/acme/client.git",
+    )
+    .expect("enabled");
+    start(&StartRequest {
+        repo_root: &harness.repo,
+        resolution: &enabled,
+        local_resolution: &enabled,
+        parent_resolution: &enabled,
+        homes: &LifecycleHomes {
+            state: harness.root.join("state"),
+            cache: harness.root.join("cache"),
+        },
+        environment: &environment,
+        skill: "implement-epic",
+        run_id: Some("adopted"),
+        log_root: None,
+        parent_skill: "",
+        parent_run_id: "",
+        parent_context: None,
+        issue: "",
+        adopt_existing: false,
+    })
+    .expect("enabled start");
+    let (adopted, said) = call("lifecycle-start", "adopted", &["--adopt-existing"]);
+    assert_eq!(output_value(&adopted, "RUN_LOG_STORAGE"), "enabled");
+    assert_eq!(output_value(&adopted, "STORAGE_PREFLIGHT"), "unreachable");
+    assert_eq!(output_value(&adopted, "PREFLIGHT_OK"), "false");
+    assert!(said.contains("still uploads its logs"), "{said}");
 }

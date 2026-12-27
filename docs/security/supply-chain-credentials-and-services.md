@@ -845,16 +845,17 @@ its own process environment, so the selectors the parent shell sets are
 forwarded to it through the verified-larch child allowlist: the AWS profile,
 config-file and shared-credentials-file overrides, static and session keys,
 region selectors, the R2 account ID and endpoint, the
-`GOOGLE_APPLICATION_CREDENTIALS` path, the `LARCH_STORAGE_BASE_URI` override,
+`GOOGLE_APPLICATION_CREDENTIALS` path, `LARCH_STORAGE_BASE_URI`,
 the retired `LARCH_LOGS_URI` (so the child refuses it too), `XDG_STATE_HOME`,
 vendor API keys (`CURSOR_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`),
 `LARCH_*` model and probe overrides, the three `OOS_*` cap settings, and
 `LARCH_BGJOB_CAFFEINATE`. They are scoped to nested larch children and never join
 the generic child-inheritance list used by `gh` or vendor reviewer CLIs.
 
-Repository-root `tools-config.toml` may select a credential-free storage base.
-`LARCH_STORAGE_BASE_URI` may enable storage without a file value, but it never
-hides an invalid present file. When neither source configures storage, remote
+Only `LARCH_STORAGE_BASE_URI`, which holds no credential, enables storage. A
+checked-out repository can't: the `storage_base_uri` of its `tools-config.toml`
+is checked and otherwise ignored, so a repository can't choose where a user's
+logs go. The variable never hides an invalid present file. Without it, remote
 publication is disabled and larch constructs no provider adapter or command.
 Larch still derives the client repository from local Git origin.
 

@@ -710,7 +710,7 @@ fn read_confined_first_raw_key(path: &crate::ConfinedPath, key: &str) -> Option<
 }
 
 /// Split a candidate into its deepest existing ancestor and the missing tail.
-fn split_ancestor_tail(candidate: &str) -> (PathBuf, PathBuf) {
+pub fn split_ancestor_tail(candidate: &str) -> (PathBuf, PathBuf) {
     let trimmed = candidate.trim_end_matches('/');
     let mut current = PathBuf::from(if trimmed.is_empty() { "/" } else { trimmed });
     let mut segments: Vec<std::ffi::OsString> = Vec::new();

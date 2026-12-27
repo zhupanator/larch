@@ -158,9 +158,9 @@ lists the configured `run-logs/` prefix once and emits `CORPUS_ROOT`,
 identity of the sorted normalized archive key and listed-size inventory. It is
 empty when storage is disabled. See [Run-log storage contracts](run-log-archive.md).
 
-Storage preflight and lifecycle start resolve repository-root
-`tools-config.toml` plus the environment and derive the client repository from
-local Git origin. Enabled storage lists at most one result under the exact
+Storage preflight and lifecycle start resolve storage from
+`LARCH_STORAGE_BASE_URI`, check a repository-root `tools-config.toml`, and
+derive the client repository from local Git origin. Enabled storage lists at most one result under the exact
 `larch/<client-repo>/` prefix. Disabled storage invokes no provider command.
 Both emit:
 
@@ -176,11 +176,21 @@ PREFLIGHT_OK=true
 ```
 
 Lifecycle start adds `RUN_ID`, `SKILL`, `LOG_ROOT`, `RUN_DIR`, `CONTEXT_FILE`,
-and `LIFECYCLE_STARTED=true`. In disabled mode it prints:
+and `LIFECYCLE_STARTED=true`. In disabled mode it prints one line:
 
 ```text
-**⚠ Run-log publication is disabled (<reason>). This skill will run, but no remote run-log archive or synchronized cache entry will be created.**
+Run logs stay on this machine (<reason>): nothing is uploaded.
 ```
+
+When the bucket can't be reached, it prints this warning instead and goes on
+with reason `storage-unreachable`:
+
+```text
+**⚠ Run-log backup is off for this run: <why>.**
+```
+
+A run that is adopted and started with a backup keeps it. Its start then warns,
+and emits `STORAGE_PREFLIGHT=unreachable` and `PREFLIGHT_OK=false`.
 
 Persisted context pins publication mode, reason, client repository, and either
 the enabled canonical storage identity or disabled local namespace ID. An
@@ -200,13 +210,8 @@ as an execution issue when capture is unavailable.
 Enabled success emits `RUN_LOG_PUBLICATION=published`,
 `LIFECYCLE_FLUSHED=true`, and `LIFECYCLE_TERMINALIZED=true` with verified
 remote and cache fields. Disabled success invokes no archive, provider, cache,
-or pending-publication operation. It warns:
-
-```text
-**⚠ Run-log publication skipped because storage was disabled at lifecycle start (<reason>).**
-```
-
-It then emits:
+or pending-publication operation. It redacts the staged logs, keeps them on
+this machine, prints where, and emits:
 
 ```text
 RUN_ID=<run-id>
@@ -215,6 +220,8 @@ OUTCOME=<terminal-outcome>
 RUN_LOG_STORAGE=disabled
 RUN_LOG_STORAGE_REASON=<closed-reason-token>
 RUN_LOG_PUBLICATION=skipped-disabled
+KEPT_LOG_DIR=<absolute directory of the run's logs>
+SECRET_SCRUB_VIOLATIONS=<count>
 LIFECYCLE_FLUSHED=false
 LIFECYCLE_TERMINALIZED=true
 ```

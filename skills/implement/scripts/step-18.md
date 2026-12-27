@@ -55,7 +55,8 @@ exact `SESSION_TRANSCRIPT_STATUS`, returns
 
 After complete snapshot preparation, Step 18 invokes exactly one matching
 lifecycle terminal verb. Enabled storage publishes one create-only archive.
-Disabled storage emits `RUN_LOG_PUBLICATION=skipped-disabled`. Explicit
+Disabled storage keeps the redacted logs on this machine and emits
+`RUN_LOG_PUBLICATION=skipped-disabled` and `KEPT_LOG_DIR`. Explicit
 `NO_LOGS_COMMIT=true` emits
 `RUN_LOG_PUBLICATION=skipped-suppressed`. Every successful state writes
 `$IMPLEMENT_TMPDIR/.run-log-terminalized`, which is the Step 19 cleanup fence.

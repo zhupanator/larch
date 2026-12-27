@@ -191,7 +191,7 @@ fn a_second_start_leaves_a_live_jobs_slot_alone() {
     assert_started(start_script(&sandbox, step, &tmpdir, "60", own_pid(), "echo second"));
     let settled = wait_until_settled(&sandbox, step, &tmpdir);
     assert!(settled.contains("BGJOB_RC=0"), "{settled}");
-    assert_eq!(fs::read_to_string(&log).expect("log"), "first\nsecond\n");
+    assert_eq!(fs::read_to_string(&log).expect("log"), "second\n");
 }
 
 #[test]

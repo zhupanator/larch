@@ -65,6 +65,8 @@ pub const BGJOB_HEARTBEAT_STALE_AFTER_S: i64 = 30;
 /// the daemon does not orphan a live job merely because the start-time session
 /// owner PID exited (#8639).
 pub const BGJOB_WAIT_LEASE_SUFFIX: &str = ".wait-lease.env";
+/// Suffix of the request that a job be stopped, which names that one job.
+pub const BGJOB_STOP_REQUEST_SUFFIX: &str = ".stop-request.env";
 /// Environment override for the durable registry root.
 pub const ENV_BGJOB_REGISTRY_ROOT: &str = "LARCH_BGJOB_REGISTRY_ROOT";
 /// Debug-build-only directory used by deterministic bgjob lifecycle tests.
@@ -1784,6 +1786,46 @@ pub fn unlink_entry(path: &Path) {
     if fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
         let _ = fs::remove_file(stop_evidence_path(path));
     }
+}
+
+/// Ask whoever ends the job of `entry`, its daemon or a recovery, to stop it.
+///
+/// The request names the job's recorded worker, so it never counts for another
+/// start of the step.
+///
+/// # Errors
+///
+/// Returns an error when the request cannot be written safely.
+pub fn request_stop(entry: &RegistryEntry) -> Result<(), BgjobError> {
+    let path = stop_request_path(entry)?;
+    private_atomic_write(&path, &stop_request(entry)?, &bgjob_dir(&entry.tmpdir)?)
+}
+
+/// Whether [`request_stop`] was called for the job of `entry`.
+///
+/// # Errors
+///
+/// Returns an error when a request is there and cannot be read safely.
+pub fn stop_is_requested(entry: &RegistryEntry) -> Result<bool, BgjobError> {
+    let request = read_confined_result_env(&stop_request_path(entry)?, &entry.tmpdir)?;
+    match request {
+        Some(text) => Ok(text == stop_request(entry)?),
+        None => Ok(false),
+    }
+}
+
+fn stop_request_path(entry: &RegistryEntry) -> Result<PathBuf, BgjobError> {
+    let step = validate_slug(&entry.step, "step")?;
+    let root = bgjob_dir(&entry.tmpdir)?;
+    ensure_under(
+        &root.join(format!("{step}{BGJOB_STOP_REQUEST_SUFFIX}")),
+        &root,
+        "stop request",
+    )
+}
+
+fn stop_request(entry: &RegistryEntry) -> Result<String, BgjobError> {
+    render_rows(&identity_rows("CHILD", Some(&entry.child)))
 }
 
 /// Where the stops of a registry row's job store what they learn: beside the

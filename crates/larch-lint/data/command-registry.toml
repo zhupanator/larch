@@ -6743,6 +6743,24 @@ clean_install_test = "clean-install-implement-epic-review-cli"
 
 [[commands]]
 domain = "implement-epic"
+verb = "review-panel"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9179
+migration_issue = 9179
+clean_install_test = "clean-install-implement-epic-review-panel"
+
+[[commands]]
+domain = "implement-epic"
+verb = "sort-findings"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9179
+migration_issue = 9179
+clean_install_test = "clean-install-implement-epic-sort-findings"
+
+[[commands]]
+domain = "implement-epic"
 verb = "ci-wait"
 machine_stdout = false
 owner = "rust"

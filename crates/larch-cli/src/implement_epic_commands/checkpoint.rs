@@ -1658,7 +1658,7 @@ pub async fn checkpoint_with(
             // retried here, and a dropped step's go here first.
             super::cleaning::clean_step(forge, run, &step.name, &[]).await?
         } else if step.kind == StepKind::Issue {
-            super::cleaning::free_ended(run, &step.name).await?
+            super::cleaning::free_ended(run, &step.name)?
         } else {
             continue;
         };

@@ -1761,7 +1761,7 @@ mod cleanup_tests {
             let mut found = Found::default();
             let entry = Entry::find(&world.run.dir, &clone).expect("clone");
             found.entries.push(entry);
-            block_on(pass.remove_builds(found));
+            pass.remove_builds(found);
             pass.lines
         };
         let cleaned = builds(Some(Instant::now()));
@@ -1787,7 +1787,7 @@ mod cleanup_tests {
             let target = entry.part("target".as_ref()).expect("target");
             let mine = clone.join("target/mine.md");
             fs::write(&mine, "mine\n").expect("file");
-            let kept = block_on(pass.remove(&target)).expect_err("kept");
+            let kept = pass.remove(&target).expect_err("kept");
             assert!(kept.ends_with("it changed meanwhile"), "{kept}");
             fs::remove_file(&mine).expect("file");
 
@@ -1802,7 +1802,7 @@ mod cleanup_tests {
                 fs::rename(clone.join("target"), &place).expect("place");
             }
             fs::write(place.join("debug/mine"), "mine\n").expect("file");
-            let kept = block_on(pass.finish(&entry, judged)).expect_err("kept");
+            let kept = pass.finish(&entry, judged).expect_err("kept");
             assert_eq!(
                 kept,
                 format!("kept {} it changed meanwhile", clone.display())

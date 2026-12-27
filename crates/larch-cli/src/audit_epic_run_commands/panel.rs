@@ -372,12 +372,15 @@ pub fn panel(args: &PanelArgs) -> Verb {
     }
     let dir = request.make_dir()?;
     let account = EpicAccount::of_audit(&request.run)?;
-    let accounts = &call_environment().accounts;
     // Until this call has ended, its login must stay the account's.
-    let _running = match accounts {
-        Ok(_) => account.running(accounts)?,
+    let before = call_environment().accounts;
+    let _running = match before {
+        Ok(_) => account.running(&before)?,
         Err(_) => None,
     };
+    // Read again: an operator's file that changed before that was recorded is
+    // refused.
+    let accounts = &call_environment().accounts;
     // Asked on a resume too: the login may have become another's since.
     let holder = match owner(accounts, request.cli) {
         Ok(holder) => holder,

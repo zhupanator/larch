@@ -33,12 +33,11 @@ use larch_core::{
     accounts::{
         AccountEntry, AccountHealth, AccountIdentity, AccountReading, AccountRole, AccountVendor,
         AccountsFault, UNCONFIRMED,
-        edit::{spelled, with_entry, without_entry},
+        edit::{EditFault, spelled, with_entry, without_entry},
         home_of, judge, parse_accounts,
         setup::{
-            AGAIN, Answers, CANCEL, DIRECTORY, Found, Ground, Interface, LEAVE, Login, LoginState,
-            MORE, Next, OFFER_LIMIT, OFFERED_LABELS, Purpose, SETUP_SCHEMA, Setup, SetupFault,
-            Stage,
+            Answers, DIRECTORY, Found, Ground, Interface, Login, LoginState, Next, OFFER_LIMIT,
+            OFFERED_LABELS, Purpose, SETUP_SCHEMA, Setup, SetupFault, Stage, Written,
         },
     },
 };
@@ -109,6 +108,9 @@ pub struct SetupReport {
     pub next: Next,
     pub notes: Vec<String>,
     pub accounts: Vec<AccountState>,
+    /// After a sign-in: whether it was made and only its confirmation is
+    /// open. Another one is started only when the operator says so.
+    pub signed_in: Option<bool>,
 }
 
 /// The accounts of one operator on this machine.
@@ -251,6 +253,17 @@ impl SetupEngine<'_> {
 
     fn evidence(&self) -> Result<PathBuf, String> {
         evidence_path(self.variable).ok_or_else(|| "HOME is not set".to_owned())
+    }
+
+    /// The identities confirmed for the accounts of `document`. What is left
+    /// of an entry the operator renamed or removed counts for none.
+    fn identities(&self, document: &Document) -> Result<Identities, String> {
+        let mut identities = read_evidence(&self.evidence()?)?;
+        identities.retain(|label, vendors| {
+            vendors.retain(|key, _| document.home(label, key).is_some());
+            !vendors.is_empty()
+        });
+        Ok(identities)
     }
 
     /// Lock one of larch's own files, waiting for it or not.
@@ -425,10 +438,9 @@ impl SetupEngine<'_> {
     async fn detect(
         &self,
         document: &Document,
-        identities: &Identities,
         labels: &[String],
         named: &[(String, PathBuf)],
-    ) -> Vec<Found> {
+    ) -> Result<Vec<Found>, String> {
         let mut found: Vec<Found> = Vec::new();
         for vendor in self.vendors {
             let key = vendor.key();
@@ -464,13 +476,6 @@ impl SetupEngine<'_> {
                 let Some(evidence) = self.look(*vendor, &home).await.known() else {
                     continue;
                 };
-                // Someone else in an account's directory is no login of it,
-                // nor is one that was never confirmed.
-                if label.as_ref().is_some_and(|label| {
-                    recorded(identities, label, key).is_some_and(|before| before != evidence)
-                }) {
-                    continue;
-                }
                 found.push(Found {
                     vendor: key.to_owned(),
                     home,
@@ -480,7 +485,16 @@ impl SetupEngine<'_> {
                 });
             }
         }
-        found
+        // Read after every look, since a login may have been marked meanwhile.
+        // Someone else in an account's directory is no login of it, nor is
+        // one that was never confirmed.
+        let identities = self.identities(document)?;
+        found.retain(|found| {
+            let label = found.label.as_ref();
+            let before = label.and_then(|label| recorded(&identities, label, &found.vendor));
+            before.is_none_or(|before| before == found.evidence)
+        });
+        Ok(found)
     }
 
     fn usual_home(&self, label: &str, key: &str) -> PathBuf {
@@ -590,6 +604,7 @@ impl SetupEngine<'_> {
             next,
             notes,
             accounts: Vec::new(),
+            signed_in: None,
         })
     }
 
@@ -609,7 +624,7 @@ impl SetupEngine<'_> {
         if seen.as_deref() == Some(evidence) {
             return Ok(None);
         }
-        let identities = read_evidence(&self.evidence()?)?;
+        let identities = self.identities(document)?;
         let changed = self.with_ground(document, &identities, None, |ground| {
             setup.refaced(seen.as_deref(), ground)
         });
@@ -627,15 +642,13 @@ impl SetupEngine<'_> {
     }
 
     async fn states(&self, document: &Document) -> Result<Vec<AccountState>, String> {
-        let identities = read_evidence(&self.evidence()?)?;
-        let mut states = Vec::new();
+        let mut looks = Vec::new();
         for entry in &document.entries {
             for vendor in self.vendors {
                 let key = vendor.key();
                 let Some(home) = entry.homes.get(key) else {
                     continue;
                 };
-                let confirmed = recorded(&identities, &entry.label, key);
                 let mut look = self.look(*vendor, home).await;
                 // A sign-in repairs nothing for a command that can't keep it.
                 if matches!(look, Look::SignedOut)
@@ -644,7 +657,24 @@ impl SetupEngine<'_> {
                 {
                     look = Look::Refused(why);
                 }
-                let missing = self.missing(*vendor);
+                looks.push((&entry.label, *vendor, look));
+            }
+        }
+        if looks.is_empty() {
+            return Ok(Vec::new());
+        }
+        // A repair marks a login before it changes it. So what is recorded
+        // after a look tells whether the one that was seen may be used.
+        let identities = {
+            let _lock = lock_evidence(&self.evidence()?)?;
+            self.identities(document)?
+        };
+        let states = looks
+            .into_iter()
+            .map(|(label, vendor, look)| {
+                let key = vendor.key();
+                let confirmed = recorded(&identities, label, key);
+                let missing = self.missing(vendor);
                 let health = match &look {
                     _ if missing.is_some() => AccountHealth::Unavailable,
                     Look::Refused(_) => AccountHealth::Unsupported,
@@ -658,7 +688,7 @@ impl SetupEngine<'_> {
                 };
                 let duplicate = look
                     .known()
-                    .is_some_and(|seen| another(&identities, &entry.label, key, &seen).is_some());
+                    .is_some_and(|seen| another(&identities, label, key, &seen).is_some());
                 let report = AccountReport {
                     key,
                     name: vendor.display_name(),
@@ -666,8 +696,8 @@ impl SetupEngine<'_> {
                     identity: None,
                     duplicate,
                 };
-                states.push(AccountState {
-                    label: entry.label.clone(),
+                AccountState {
+                    label: label.clone(),
                     vendor: key,
                     name: vendor.display_name(),
                     state: if duplicate {
@@ -678,9 +708,9 @@ impl SetupEngine<'_> {
                     usable: report.is_usable(),
                     repair: health.is_repaired_by_sign_in(),
                     detail: missing.or(why).unwrap_or_else(|| report.line()),
-                });
-            }
-        }
+                }
+            })
+            .collect();
         Ok(states)
     }
 
@@ -731,20 +761,14 @@ impl SetupEngine<'_> {
     async fn planned(&self, begin: Begin) -> Result<SetupReport, String> {
         let _lock = self.lock_state()?;
         let loaded = self.load();
-        if begin == Begin::Cancel && loaded.is_err() {
-            fs::remove_file(self.state()?.join(OPERATION)).map_err(|error| error.to_string())?;
-            return Ok(Self::nothing(Vec::new()));
+        if begin == Begin::Cancel {
+            return self.cancel(loaded);
         }
         let document = self.document()?;
         if let Some(mut setup) = loaded?.filter(|setup| !setup.stage.is_terminal()) {
-            if begin == Begin::Cancel {
-                setup = setup.cancelled();
-                self.save(&setup)?;
-                return self.report(&setup, &document, Vec::new()).await;
-            }
-            if begin == Begin::Continue || Self::is_same(&setup, &begin) {
+            if begin == Begin::Continue || self.is_same(&setup, &begin) {
                 if self.interface == Interface::Terminal {
-                    let identities = read_evidence(&self.evidence()?)?;
+                    let identities = self.identities(&document)?;
                     setup = self.with_ground(&document, &identities, None, |ground| {
                         setup.in_terminal(ground)
                     });
@@ -766,9 +790,6 @@ impl SetupEngine<'_> {
                 );
             }
         }
-        if begin == Begin::Cancel {
-            return Ok(Self::nothing(Vec::new()));
-        }
         let (setup, accounts) = self.begin(begin, &document).await?;
         let mut report = match setup {
             Some(setup) => {
@@ -786,6 +807,25 @@ impl SetupEngine<'_> {
         Ok(report)
     }
 
+    /// End the operation that was `loaded`. It needs nothing of the operator's
+    /// file, which may be broken while a sign-in runs.
+    fn cancel(&self, loaded: Result<Option<Setup>, String>) -> Result<SetupReport, String> {
+        let nothing = Self::nothing(Vec::new());
+        let Ok(loaded) = loaded else {
+            fs::remove_file(self.state()?.join(OPERATION)).map_err(|error| error.to_string())?;
+            return Ok(nothing);
+        };
+        let Some(setup) = loaded.filter(|setup| !setup.stage.is_terminal()) else {
+            return Ok(nothing);
+        };
+        let setup = setup.cancelled();
+        self.save(&setup)?;
+        Ok(SetupReport {
+            operation: Some(setup.id),
+            ..nothing
+        })
+    }
+
     /// A new operation, `None` where every login works, and the logins'
     /// states where they were asked.
     async fn begin(
@@ -793,11 +833,14 @@ impl SetupEngine<'_> {
         begin: Begin,
         document: &Document,
     ) -> Result<(Option<Setup>, Vec<AccountState>), String> {
-        let identities = read_evidence(&self.evidence()?)?;
-        let mut accounts = Vec::new();
+        let accounts = if begin == Begin::Continue && !document.entries.is_empty() {
+            self.states(document).await?
+        } else {
+            Vec::new()
+        };
+        let identities = self.identities(document)?;
         let setup = match begin {
             Begin::Continue if !document.entries.is_empty() => {
-                accounts = self.states(document).await?;
                 let logins: Vec<Login> = accounts
                     .iter()
                     .filter(|state| state.repair)
@@ -824,6 +867,7 @@ impl SetupEngine<'_> {
                 login.home = self.new_home(document, &label, &vendor);
                 login.named = false;
                 login.own = false;
+                login.taken = None;
                 let mut setup = self.of_logins(document, Purpose::Replace, vec![login], false);
                 setup.entry = document.entry(&label).unwrap_or_default();
                 setup
@@ -845,6 +889,7 @@ impl SetupEngine<'_> {
                         enters: false,
                         named: true,
                         own: true,
+                        taken: None,
                         authorized: None,
                         state: LoginState::Confirmed {
                             evidence: String::new(),
@@ -855,8 +900,8 @@ impl SetupEngine<'_> {
                 setup.entry = document.entry(&label).unwrap_or_default();
                 setup
             }
-            Begin::Continue | Begin::Cancel => self.first(document, &identities, &[]).await?,
-            Begin::Setup(named) => self.first(document, &identities, &named).await?,
+            Begin::Continue | Begin::Cancel => self.first(document, &[]).await?,
+            Begin::Setup(named) => self.first(document, &named).await?,
         };
         Ok((Some(setup), accounts))
     }
@@ -869,6 +914,7 @@ impl SetupEngine<'_> {
             next: Next::Nothing,
             notes: Vec::new(),
             accounts,
+            signed_in: None,
         }
     }
 
@@ -876,7 +922,7 @@ impl SetupEngine<'_> {
         (self.in_use)(label)?.map_or(Ok(()), Err)
     }
 
-    fn is_same(setup: &Setup, begin: &Begin) -> bool {
+    fn is_same(&self, setup: &Setup, begin: &Begin) -> bool {
         let of = |purpose, label: &String, vendor: Option<&String>| {
             setup.purpose == purpose
                 && setup.logins.iter().all(|login| {
@@ -884,8 +930,12 @@ impl SetupEngine<'_> {
                 })
         };
         match begin {
-            // Going on would pass over a directory that is given now.
-            Begin::Setup(named) => named.is_empty() && setup.purpose == Purpose::Setup,
+            // Going on would pass over a directory that is given only now.
+            Begin::Setup(named) => {
+                setup.purpose == Purpose::Setup
+                    && (named.is_empty()
+                        || self.given(named).is_ok_and(|named| named == setup.given))
+            }
             Begin::Repair { label, vendor } => of(Purpose::Repair, label, Some(vendor)),
             Begin::Replace { label, vendor } => of(Purpose::Replace, label, Some(vendor)),
             Begin::Remove { label } => of(Purpose::Remove, label, None),
@@ -906,6 +956,7 @@ impl SetupEngine<'_> {
             enters: true,
             named: true,
             own: true,
+            taken: None,
             authorized: kept(identities, label, vendor).map(str::to_owned),
             state: LoginState::Pending,
         })
@@ -925,14 +976,9 @@ impl SetupEngine<'_> {
     async fn first(
         &self,
         document: &Document,
-        identities: &Identities,
         named: &[(String, PathBuf)],
     ) -> Result<Setup, String> {
-        let mut given = Vec::new();
-        for (key, home) in named {
-            let vendor = self.vendor(key)?;
-            given.push((vendor, self.given_home(&home.to_string_lossy())?));
-        }
+        let given = self.given(named)?;
         let mut labels: Vec<String> = document
             .entries
             .iter()
@@ -943,29 +989,32 @@ impl SetupEngine<'_> {
                 labels.push(offered.to_owned());
             }
         }
-        let named: Vec<(String, PathBuf)> = given
-            .iter()
-            .map(|(vendor, home)| (vendor.key().to_owned(), home.clone()))
-            .collect();
-        let found = self.detect(document, identities, &labels, &named).await;
-        for (vendor, home) in given {
-            let home = directory_identity(&home);
+        let found = self.detect(document, &labels, &given).await?;
+        for (key, home) in &given {
+            let home = directory_identity(home);
             let is_there = home.is_some()
-                && found.iter().any(|found| {
-                    found.vendor == vendor.key() && directory_identity(&found.home) == home
-                });
+                && found
+                    .iter()
+                    .any(|found| found.vendor == *key && directory_identity(&found.home) == home);
             if !is_there {
-                return Err(no_sign_in(vendor));
+                return Err(no_sign_in(self.vendor(key)?));
             }
         }
         let document = document.identity.clone();
-        Ok(Setup::new(
-            new_id(),
-            self.interface,
-            document,
-            labels,
-            found,
-        ))
+        let mut setup = Setup::new(new_id(), self.interface, document, labels, found);
+        setup.given = given;
+        Ok(setup)
+    }
+
+    /// The directories the operator gave a setup, as they are kept.
+    fn given(&self, named: &[(String, PathBuf)]) -> Result<Vec<(String, PathBuf)>, String> {
+        named
+            .iter()
+            .map(|(key, home)| {
+                let key = self.vendor(key)?.key().to_owned();
+                Ok((key, self.given_home(&home.to_string_lossy())?))
+            })
+            .collect()
     }
 
     /// The directory an operator names, by the rules of the operator's file.
@@ -1017,16 +1066,6 @@ impl SetupEngine<'_> {
         }
     }
 
-    /// Whether `answers` settle whose the sign-in of the open question is.
-    fn settles(setup: &Setup, answers: &Answers) -> bool {
-        let given = answers.values().flatten();
-        setup.asked().is_some()
-            && !given.into_iter().any(|answer| {
-                matches!(answer.as_str(), CANCEL | AGAIN | LEAVE | MORE)
-                    || answer.starts_with(DIRECTORY)
-            })
-    }
-
     /// Take the operator's answers to what the operation asked at `revision`.
     ///
     /// # Errors
@@ -1041,8 +1080,7 @@ impl SetupEngine<'_> {
         let lock = self.lock_state()?;
         let document = self.document()?;
         let setup = self.named(&document, id, revision)?;
-        let identities = read_evidence(&self.evidence()?)?;
-        if Self::settles(&setup, answers)
+        if setup.settles(answers)
             && let Some((vendor, home, _)) = setup.asked()
         {
             // The answer is about who was shown, so that one must be there.
@@ -1058,6 +1096,7 @@ impl SetupEngine<'_> {
             }
         }
         let named = self.directory_given(&setup, answers).await?;
+        let identities = self.identities(&document)?;
         let setup = self
             .with_ground(&document, &identities, named.as_ref(), |ground| {
                 setup.answer(answers, ground)
@@ -1098,11 +1137,12 @@ impl SetupEngine<'_> {
             .map_err(|error| error.to_string())
     }
 
-    /// Make the directory of a login ready, and take it for the operation.
-    fn ready(&self, setup: Setup, login: usize) -> Result<Setup, String> {
-        let entry = &setup.logins[login];
-        let home = &entry.home;
-        if !entry.own && !is_free(home) {
+    /// Make the directory of a login ready. One that is neither the login's
+    /// already nor taken for it must hold nothing.
+    fn ready(login: &Login) -> Result<(), String> {
+        let home = &login.home;
+        let is_taken = login.taken.is_some() && login.taken == directory_identity(home);
+        if !login.own && !is_taken && !is_free(home) {
             return Err(
                 "the directory for the new sign-in holds something now; cancel this operation and start again"
                     .to_owned(),
@@ -1112,12 +1152,26 @@ impl SetupEngine<'_> {
             private_directories(home)
                 .map_err(|error| format!("the account's directory: {}", error.kind()))?;
         }
-        if entry.own {
-            return Ok(setup);
+        Ok(())
+    }
+
+    /// Take the directory of `login` for the operation, right before its
+    /// sign-in is written there: what holds something by then is another's.
+    fn take(
+        &self,
+        document: &Document,
+        id: &str,
+        revision: &str,
+        login: usize,
+    ) -> Result<Setup, String> {
+        let _lock = self.lock_state()?;
+        let mut setup = self.named(document, id, revision)?;
+        let entry = &mut setup.logins[login];
+        Self::ready(entry)?;
+        if !entry.own {
+            entry.taken = directory_identity(&entry.home);
+            self.save(&setup)?;
         }
-        let mut setup = setup;
-        setup.logins[login].own = true;
-        self.save(&setup)?;
         Ok(setup)
     }
 
@@ -1127,6 +1181,18 @@ impl SetupEngine<'_> {
     ///
     /// Returns why there was no login to run, or another took its place.
     pub async fn login(
+        &self,
+        id: &str,
+        revision: &str,
+        operator: &dyn OperatorPort,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<SetupReport, String> {
+        let mut report = self.log_in(id, revision, operator, cancellation).await?;
+        report.signed_in = Some(matches!(report.next, Next::Ask { .. }));
+        Ok(report)
+    }
+
+    async fn log_in(
         &self,
         id: &str,
         revision: &str,
@@ -1146,26 +1212,30 @@ impl SetupEngine<'_> {
         if let Some(why) = self.missing(vendor) {
             return self.report(&setup, &document, vec![why]).await;
         }
-        let setup = {
-            let _lock = self.lock_state()?;
-            self.named(&document, id, revision)?;
-            self.ready(setup, login)?
-        };
-        let revision = setup.revision(&document.identity);
-        let entry = &setup.logins[login];
+        Self::ready(&setup.logins[login])?;
+        let mut revision = revision.to_owned();
         let watched = Watched {
             engine: self,
             id,
             outer: cancellation,
         };
-        let entered = self
-            .enter(vendor, entry, &document, operator, &watched)
-            .await;
+        let entered = async {
+            let executable = self.prepared(vendor, &setup.logins[login].home).await?;
+            let taken = self.take(&document, id, &revision, login)?;
+            revision = taken.revision(&document.identity);
+            let entry = &taken.logins[login];
+            self.enter(vendor, &executable, entry, &document, operator, &watched)
+                .await
+        }
+        .await;
         let _lock = self.lock_state()?;
-        let document = self.document()?;
+        let document = self.document();
         let seen = match entered {
             Ok(seen) => seen,
             Err(why) => {
+                let Ok(document) = document else {
+                    return Err(why);
+                };
                 // Another command may have ended the operation meanwhile.
                 let setup = self
                     .load()?
@@ -1174,8 +1244,10 @@ impl SetupEngine<'_> {
                 return self.report(&setup, &document, vec![why]).await;
             }
         };
+        let document = document?;
         let setup = self.named(&document, id, &revision)?;
-        let identities = read_evidence(&self.evidence()?)?;
+        let entry = &setup.logins[login];
+        let identities = self.identities(&document)?;
         let entered = another(&identities, &entry.label, &entry.vendor, &seen).map_or_else(
             || setup.entered(&seen),
             |label| Err(SetupFault::Duplicate { label }),
@@ -1192,9 +1264,27 @@ impl SetupEngine<'_> {
         }
     }
 
+    /// The vendor's command, once all that a launch checks before a login is
+    /// there holds for `home`.
+    async fn prepared(
+        &self,
+        vendor: &'static dyn AccountVendor,
+        home: &Path,
+    ) -> Result<VendorExecutable, String> {
+        check_before_login(vendor, home, self.user_home)?;
+        check_settings(vendor, home, &[], home)?;
+        let name = vendor.display_name();
+        let executable = self
+            .executable(vendor)
+            .ok_or_else(|| format!("the {name} command can't be read"))?;
+        self.prove(vendor, &executable).await?;
+        Ok(executable)
+    }
+
     async fn enter(
         &self,
         vendor: &'static dyn AccountVendor,
+        executable: &VendorExecutable,
         login: &Login,
         document: &Document,
         operator: &dyn OperatorPort,
@@ -1202,13 +1292,9 @@ impl SetupEngine<'_> {
     ) -> Result<String, String> {
         let name = vendor.display_name();
         let home = login.home.as_path();
+        // Again: the proof took a while.
         check_before_login(vendor, home, self.user_home)?;
-        check_settings(vendor, home, &[], home)?;
-        let executable = self
-            .executable(vendor)
-            .ok_or_else(|| format!("the {name} command can't be read"))?;
-        self.prove(vendor, &executable).await?;
-        let request = self.request(vendor, &executable, home);
+        let request = self.request(vendor, executable, home);
         let record = LoginRecord::of(&self.state()?);
         self.mark(document, login)?;
         sign_in(request, operator, &record, cancellation)
@@ -1244,7 +1330,7 @@ impl SetupEngine<'_> {
             .find(|vendor| vendor.role() == AccountRole::Host);
         if setup.purpose == Purpose::Remove {
             for label in &setup.labels {
-                notes.extend(self.remove(label, host, &launchers, &document)?);
+                notes.extend(self.remove(&setup, label, host, &launchers, &document)?);
             }
             return self.done(&setup, notes).await;
         }
@@ -1274,30 +1360,21 @@ impl SetupEngine<'_> {
         // one of these identities for another account meanwhile.
         let evidence = self.evidence()?;
         let lock = lock_evidence(&evidence)?;
-        let mut identities = read_evidence(&evidence)?;
-        for (login, seen) in setup.logins.iter().zip(seen) {
-            if let Some(seen) = seen {
-                let vendors = identities.entry(login.label.clone()).or_default();
-                vendors.insert(login.vendor.clone(), seen);
+        if setup.purpose == Purpose::Replace {
+            // Work may have begun while the vendors were asked. It is recorded
+            // under this lock too.
+            for label in &setup.labels {
+                self.refuse_in_use(label)?;
             }
         }
-        for login in &setup.logins {
-            let other = kept(&identities, &login.label, &login.vendor)
-                .and_then(|seen| another(&identities, &login.label, &login.vendor, seen));
-            if let Some(label) = other {
-                let fault = SetupFault::Duplicate { label };
-                return Err(format!(
-                    "{} {}: {fault}; cancel this operation, and give one of the two another sign-in",
-                    login.label, login.vendor
-                ));
-            }
-        }
+        let mut identities = self.identities(&document)?;
+        Self::enroll(&setup, seen, &mut identities)?;
         for login in &setup.logins {
             if host.is_some_and(|host| host.key() == login.vendor) {
                 notes.extend(enable_larch(&login.home)?);
             }
         }
-        edit_document(self.user_home, &document.identity, self.vendors, |source| {
+        self.edit(&setup, &document, |source| {
             homes
                 .iter()
                 .try_fold(source.to_owned(), |text, (label, homes)| {
@@ -1319,20 +1396,88 @@ impl SetupEngine<'_> {
         self.done(&setup, notes).await
     }
 
+    /// Put who is `seen` signed in to the logins of `setup` among the confirmed
+    /// `identities`. No account gets another user but by a replacement, and no
+    /// user a second account.
+    fn enroll(
+        setup: &Setup,
+        seen: Vec<Option<String>>,
+        identities: &mut Identities,
+    ) -> Result<(), String> {
+        for (login, seen) in setup.logins.iter().zip(seen) {
+            if let Some(seen) = seen {
+                let kept = kept(identities, &login.label, &login.vendor)
+                    .filter(|_| setup.purpose != Purpose::Replace);
+                let mut before = kept.into_iter().chain(login.authorized.as_deref());
+                if before.any(|before| before != seen) {
+                    return Err(format!(
+                        "{} {}: {}; cancel this operation",
+                        login.label,
+                        login.vendor,
+                        SetupFault::AnotherIdentity
+                    ));
+                }
+                let vendors = identities.entry(login.label.clone()).or_default();
+                vendors.insert(login.vendor.clone(), seen);
+            }
+        }
+        for login in &setup.logins {
+            let other = kept(identities, &login.label, &login.vendor)
+                .and_then(|seen| another(identities, &login.label, &login.vendor, seen));
+            if let Some(label) = other {
+                let fault = SetupFault::Duplicate { label };
+                return Err(format!(
+                    "{} {}: {fault}; cancel this operation, and give one of the two another sign-in",
+                    login.label, login.vendor
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Change the operator's file, and record that it was this operation.
+    fn edit(
+        &self,
+        setup: &Setup,
+        document: &Document,
+        edit: impl FnOnce(&str) -> Result<String, EditFault>,
+    ) -> Result<(), String> {
+        let mut setup = setup.clone();
+        let written = |setup: &mut Setup, written| {
+            setup.written = written;
+            self.save(setup)
+        };
+        edit_document(
+            self.user_home,
+            &document.identity,
+            self.vendors,
+            edit,
+            |new| {
+                let document = new.to_owned();
+                written(&mut setup, Written::Begun { document })
+            },
+        )?;
+        written(&mut setup, Written::Done)
+    }
+
     /// Take one account out, and the launcher larch wrote for it.
     fn remove(
         &self,
+        setup: &Setup,
         label: &str,
         host: Option<&dyn AccountVendor>,
         launchers: &Launchers<'_>,
         document: &Document,
     ) -> Result<Option<String>, String> {
-        edit_document(self.user_home, &document.identity, self.vendors, |source| {
-            without_entry(source, label)
-        })?;
-        change_evidence(&self.evidence()?, |identities| {
-            identities.remove(label);
-        })?;
+        let evidence = self.evidence()?;
+        let lock = lock_evidence(&evidence)?;
+        // Again under the lock, where work under an account is recorded too.
+        self.refuse_in_use(label)?;
+        self.edit(setup, document, |source| without_entry(source, label))?;
+        let mut identities = read_evidence(&evidence)?;
+        identities.remove(label);
+        write_evidence(&evidence, identities)?;
+        drop(lock);
         host.map_or(Ok(None), |host| {
             launchers.remove(&launcher_name(host, label))
         })
@@ -1347,10 +1492,14 @@ impl SetupEngine<'_> {
         }
         for label in &setup.labels {
             let now = document.entry(label);
-            // What an interrupted command has done already is as it should be.
+            // What this operation has done already is as it should be. The
+            // same change by someone else is not.
+            let made = setup.written.is_made(&document.identity);
             let expected = match setup.purpose {
-                Purpose::Remove => now.as_ref().is_none_or(|now| *now == setup.entry),
-                Purpose::Replace => now.is_some_and(|now| now == setup.entry || now == replaced),
+                Purpose::Remove => now.map_or(made, |now| now == setup.entry),
+                Purpose::Replace => {
+                    now.is_some_and(|now| now == setup.entry || made && now == replaced)
+                }
                 Purpose::Setup | Purpose::Repair => true,
             };
             if !expected {

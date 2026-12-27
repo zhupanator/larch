@@ -13,9 +13,10 @@ use super::{
 };
 use larch_adapters::{
     NoopProcessObserver, TokioProcessRunner,
-    account_health::{AccountAdmission, admit_accounts, evidence_path},
+    account_health::{AccountAdmission, admit_accounts, evidence_path, lock_accounts},
     accounts::{AccountError, evidence_scope},
     runtime::{Cancellation, LarchRuntime},
+    vendor_auth::ProbeUpdateLock,
 };
 use larch_core::{
     account_vendor, account_vendors,
@@ -118,6 +119,7 @@ impl EpicAccount {
         if !decision.is_managed() {
             return Ok(None);
         }
+        let _lock = self.lock()?;
         let processes = SystemProcesses::new();
         for (path, line) in self.runners()? {
             // What a killed call left.
@@ -132,6 +134,14 @@ impl EpicAccount {
         let name = format!("{RUNNING}{own}");
         self.write(&name, line.trim_end())?;
         Ok(Some(Running(self.directory.join(name))))
+    }
+
+    /// Hold the lock of the accounts, so that a setup sees what is recorded
+    /// under it, or has changed the account before.
+    fn lock(&self) -> Result<ProbeUpdateLock, String> {
+        let state = self.directory.parent().and_then(Path::parent);
+        let state = state.ok_or("larch's state has no directory")?;
+        lock_accounts(state)
     }
 
     /// The facts of [`Self::running`]: each one's file and line.
@@ -202,6 +212,7 @@ impl EpicAccount {
         lock: &Path,
         changes: &mut Vec<Change>,
     ) -> Result<(), String> {
+        let _lock = self.lock()?;
         let mut lacking = self.unbound(accounts)?;
         lacking.extend(self.unbound_identities(admission)?);
         let lock = lock.to_string_lossy().into_owned();

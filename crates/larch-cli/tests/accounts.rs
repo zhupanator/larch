@@ -206,5 +206,7 @@ fn the_skill_is_the_operators_and_reads_the_jobs_result() {
     let front = skill.split("---").nth(1).expect("front matter");
     assert!(front.contains("\ndisable-model-invocation: true\n"));
     assert!(skill.contains("/bgjob/accounts-login.result.env`. Go on only when it holds `BGJOB_RC=0`"));
+    let failed = skill.split("- **`false`**: ").nth(1).expect("a failed sign-in");
+    assert!(failed.starts_with("the sign-in failed, though the command itself ended well. Ask whether to try again."));
     assert!(skill.contains("On `DEAD`, a missing result or any other `BGJOB_RC`, the sign-in failed."));
 }

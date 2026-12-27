@@ -744,7 +744,7 @@ pub(crate) fn check_before_login(
         .ancestors()
         .take_while(|path| *path != home)
         .find(|path| fs::symlink_metadata(path).is_ok());
-    if there.is_none_or(inside) {
+    if there.is_none_or(inside) && !shares_ordinary(vendor, &login, user_home) {
         Ok(())
     } else {
         Err(linked_login(vendor))
@@ -775,20 +775,25 @@ pub(crate) fn check_private(
     user_home: &Path,
 ) -> Result<(), String> {
     check_own(vendor, home, user_home)?;
-    let ordinary = vendor.default_home(user_home);
     let Some(login) = vendor.credential_file(home) else {
         return Ok(());
     };
-    let shared = vendor
-        .credential_file(&ordinary)
-        .is_some_and(|ordinary| same_file(&login, &ordinary));
     let inside = fs::canonicalize(home)
         .and_then(|home| Ok(fs::canonicalize(&login)?.starts_with(home)))
         .unwrap_or(false);
-    if shared || !inside {
+    if !inside || shares_ordinary(vendor, &login, user_home) {
         return Err(linked_login(vendor));
     }
     Ok(())
+}
+
+/// Whether `login`, in a home of its own, is the operator's ordinary login by
+/// another name, as a hard link is.
+fn shares_ordinary(vendor: &dyn AccountVendor, login: &Path, user_home: &Path) -> bool {
+    vendor.needs_private_home()
+        && vendor
+            .credential_file(&vendor.default_home(user_home))
+            .is_some_and(|ordinary| same_file(login, &ordinary))
 }
 
 fn same_file(one: &Path, other: &Path) -> bool {

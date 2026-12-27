@@ -26,7 +26,7 @@ use std::{
 
 use regex::Regex;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 /// Committed chat-view schema version.
@@ -89,6 +89,14 @@ const SKILL_REFERENCE_PARTS: usize = 4;
 static SYSTEM_REMINDER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)<system-reminder>.*?</system-reminder>")
         .expect("system-reminder expression is valid")
+});
+/// A whole message that is a slash command as a session records it. One that
+/// only quotes such text is what an operator said.
+static COMMAND_RECORD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?s)^\s*(?:<command-(?:message>[^<]*</command-message|name>[^<]*</command-name|args>.*?</command-args)>\s*)+$",
+    )
+    .expect("the command record pattern is valid")
 });
 static COMMAND_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)<command-name>(.*?)</command-name>").expect("command-name expression is valid")
@@ -300,14 +308,20 @@ fn render_records(
 /// The skill a record starts, by a slash command or the Skill tool, without
 /// its plugin's name.
 fn started_skill(record: &Value) -> Option<String> {
-    let content = record.get("message")?.get("content")?;
+    let message = record.get("message")?;
+    let role = message.get("role").and_then(Value::as_str);
+    let content = message.get("content")?;
     let name = match content {
         Value::String(text) => {
             let text = SYSTEM_REMINDER.replace_all(text, "");
-            Some(capture(&COMMAND_NAME, &text)).filter(|name| !name.is_empty())?
+            let is_command = role == Some("user") && COMMAND_RECORD.is_match(&text);
+            // Anything that may be the private skill's start is taken for it.
+            Some(capture(&COMMAND_NAME, &text))
+                .filter(|name| name.ends_with(PRIVATE_SKILL) || is_command && !name.is_empty())?
         }
-        Value::Array(blocks) => blocks
+        Value::Array(blocks) if role == Some("assistant") => blocks
             .iter()
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
             .filter(|block| block.get("name").and_then(Value::as_str) == Some("Skill"))
             .find_map(|block| block.get("input")?.get("skill")?.as_str())?
             .to_owned(),
@@ -317,11 +331,41 @@ fn started_skill(record: &Value) -> Option<String> {
     Some(name.rsplit(':').next().unwrap_or(name).to_owned())
 }
 
+/// The ids of the tool calls `record` makes.
+fn tool_calls(record: &Value) -> impl Iterator<Item = &str> {
+    let blocks = record
+        .get("message")
+        .and_then(|message| message.get("content")?.as_array());
+    blocks
+        .into_iter()
+        .flatten()
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+        .filter_map(|block| block.get("id")?.as_str())
+        .filter(|id| !id.is_empty())
+}
+
+/// Whether `record` brings the result, or a notice, of one of the tool `calls`.
+fn is_result_of(record: &Value, calls: &HashSet<&str>) -> bool {
+    match record
+        .get("message")
+        .and_then(|message| message.get("content"))
+    {
+        Some(Value::String(text)) => calls.iter().any(|id| text.contains(id)),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter_map(|block| block.get("tool_use_id")?.as_str())
+            .any(|id| calls.contains(id)),
+        _other => false,
+    }
+}
+
 /// The records without those of [`PRIVATE_SKILL`]: from its start to the start
-/// of another skill, with every reply and result between them. A later summary
-/// of the conversation may tell of them, so it is left out too.
+/// of another skill, with every reply and result between them. The result of
+/// one of its tool calls may come later, and a later summary of the
+/// conversation may tell of them, so those are left out too.
 fn without_private_turns(records: &[Value]) -> Vec<&Value> {
     let (mut private, mut seen) = (false, false);
+    let mut calls = HashSet::new();
     records
         .iter()
         .filter(|record| {
@@ -335,7 +379,12 @@ fn without_private_turns(records: &[Value]) -> Vec<&Value> {
                 }
                 _ => {}
             }
-            !(private || seen && record.get("isCompactSummary").is_some_and(truthy))
+            if private {
+                calls.extend(tool_calls(record));
+                return false;
+            }
+            !(is_result_of(record, &calls)
+                || seen && record.get("isCompactSummary").is_some_and(truthy))
         })
         .collect()
 }

@@ -7,7 +7,7 @@
 //! state or of the evidence under it changes. Nothing here reads a file,
 //! starts a process or knows a vendor by name.
 
-use super::{AccountRole, AccountVendor};
+use super::{AccountRole, AccountVendor, DirectoryIdentity};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -25,13 +25,14 @@ pub const OFFERED_LABELS: [(&str, &str); 2] = [("private", "Private"), ("corpora
 pub const YES: &str = "yes";
 pub const AGAIN: &str = "again";
 pub const CANCEL: &str = "cancel";
-pub const LEAVE: &str = "leave";
+/// No label can be this answer or [`MORE`], which stand beside labels.
+pub const LEAVE: &str = ":leave";
 pub const HERE: &str = "here";
 pub const TERMINAL: &str = "terminal";
 /// Before a directory the operator names in place of an offered one.
 pub const DIRECTORY: &str = "dir:";
 /// More of the accounts a found sign-in may belong to.
-pub const MORE: &str = "more";
+pub const MORE: &str = ":more";
 
 /// The most choices of a question, and questions asked together, that every
 /// interface can show; a question also has two choices at least.
@@ -97,13 +98,42 @@ pub struct Login {
     pub enters: bool,
     /// Whether the operator's file already names the directory for this login.
     pub named: bool,
-    /// Whether the directory is this login's already: the file names it, the
-    /// operator adopted it, or this operation made it. Any other one is taken
-    /// only while it is missing or empty.
+    /// Whether the directory is this login's already: the file names it or
+    /// the operator adopted it. Any other one is taken only while it is
+    /// missing or empty.
     pub own: bool,
+    /// The directory this operation took for the login, just before it signed
+    /// in there. No other one in its place is the login's.
+    pub taken: Option<DirectoryIdentity>,
     /// The identity the login must have, where the account already has one.
     pub authorized: Option<String>,
     pub state: LoginState,
+}
+
+/// How far an operation is with its change of the operator's file, so that
+/// what it did itself is told from what someone else did.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case", tag = "is")]
+pub enum Written {
+    #[default]
+    No,
+    /// The file is about to become the one `document` names.
+    Begun {
+        document: String,
+    },
+    Done,
+}
+
+impl Written {
+    /// Whether the operation made the change, where the file is `document`.
+    #[must_use]
+    pub fn is_made(&self, document: &str) -> bool {
+        match self {
+            Self::No => false,
+            Self::Begun { document: written } => written == document,
+            Self::Done => true,
+        }
+    }
 }
 
 /// Where the operation stands.
@@ -179,6 +209,10 @@ pub struct Setup {
     /// The directories of the account a replacement or a removal is about, by
     /// vendor, as they were when the operator was asked.
     pub entry: BTreeMap<String, PathBuf>,
+    /// The directories the operator gave a setup to look for sign-ins in, by
+    /// vendor.
+    pub given: Vec<(String, PathBuf)>,
+    pub written: Written,
     /// The vendors whose sign-in the operator said is in no other directory.
     pub looked: BTreeSet<String>,
     /// How often a sign-in was turned back, so that no answer to an earlier
@@ -366,6 +400,8 @@ impl Setup {
             found,
             logins: Vec::new(),
             entry: BTreeMap::new(),
+            given: Vec::new(),
+            written: Written::No,
             looked: BTreeSet::new(),
             attempt: 0,
             disclosed: false,
@@ -466,6 +502,19 @@ impl Setup {
             next.stage = next.disclosed_or(next.stage);
         }
         next
+    }
+
+    /// Whether `answers` say whose the sign-in of [`Self::asked`] is.
+    #[must_use]
+    pub fn settles(&self, answers: &Answers) -> bool {
+        let given = |id| answers.get(id).into_iter().flatten();
+        match self.stage {
+            Stage::Place { .. } => given("place").any(|answer| {
+                !matches!(answer.as_str(), LEAVE | MORE) && !answer.starts_with(DIRECTORY)
+            }),
+            Stage::Confirm { .. } => given("identity").any(|answer| answer == YES),
+            _ => false,
+        }
     }
 
     /// The sign-in the open question shows: its vendor, its directory and the
@@ -886,6 +935,11 @@ impl Setup {
             if !self.open_labels(&key).contains(&given) {
                 return Err(SetupFault::Answer);
             }
+            // A configured account keeps its user, whatever directory is named.
+            let before = (ground.authorized)(given, &key);
+            if before.is_some_and(|before| before != self.found[index].evidence) {
+                return Err(SetupFault::AnotherIdentity);
+            }
             self.refuse_placed(index, given, ground)?;
             self.found[index].label = Some(given.to_owned());
         }
@@ -919,6 +973,7 @@ impl Setup {
                     enters: kept.is_none(),
                     named: (ground.configured)(label, key),
                     own: kept.is_some() || (ground.configured)(label, key),
+                    taken: None,
                     // An account that has a login keeps its user, also when
                     // no identity was confirmed for it so far.
                     authorized: (ground.authorized)(label, key).or_else(|| {
@@ -1370,6 +1425,7 @@ mod tests {
             enters: authorized.is_some(),
             named: true,
             own: true,
+            taken: None,
             authorized: authorized.map(str::to_owned),
             state,
         };
@@ -1439,6 +1495,7 @@ mod tests {
             enters: true,
             named: true,
             own: true,
+            taken: None,
             authorized: Some("me".to_owned()),
             state: LoginState::Pending,
         };
@@ -1478,6 +1535,7 @@ mod tests {
             enters: false,
             named: false,
             own: true,
+            taken: None,
             authorized: None,
             state: LoginState::Confirmed {
                 evidence: "me".to_owned(),
@@ -1647,6 +1705,7 @@ mod tests {
             enters: true,
             named: true,
             own: true,
+            taken: None,
             authorized: None,
             state: LoginState::Pending,
         };

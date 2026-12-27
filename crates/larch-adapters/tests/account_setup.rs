@@ -657,7 +657,24 @@ fn the_launchers_start_the_account_and_the_installed_larch() {
     fs::rename(cache.join("work"), cache.join("9.9.8")).expect("renamed");
     is_there("9.9.8");
     refused(missing);
-    fs::rename(cache.join("9.9.8"), &root).expect("renamed");
+    // And one whose name is no release's, or whose manifest is behind a link.
+    fs::rename(cache.join("9.9.8"), cache.join("work")).expect("renamed");
+    let manifest = cache.join("work/.claude-plugin");
+    for name in ["1", "1..2", "01.2.3", "1.2.3.4"] {
+        fs::rename(cache.join("work"), cache.join(name)).expect("renamed");
+        fs::write(cache.join(name).join(".claude-plugin/plugin.json"), format!(r#"{{"version":"{name}"}}"#)).expect("manifest");
+        is_there(name);
+        refused(missing);
+        fs::rename(cache.join(name), cache.join("work")).expect("renamed");
+    }
+    fs::write(manifest.join("plugin.json"), r#"{"version":"9.9.9"}"#).expect("manifest");
+    fs::rename(&manifest, cache.join("manifest")).expect("moved");
+    symlink(cache.join("manifest"), &manifest).expect("link");
+    fs::rename(cache.join("work"), &root).expect("renamed");
+    is_there("9.9.9");
+    refused(missing);
+    fs::remove_file(root.join(".claude-plugin")).expect("link");
+    fs::rename(cache.join("manifest"), root.join(".claude-plugin")).expect("back");
     is_there("9.9.9");
     assert!(run("larch-accounts").0);
     world.script(
@@ -820,6 +837,163 @@ fn a_replacement_signs_in_over_no_other_login() {
     world.write(".invented-corporate-5/who", "stranger");
     let refused = world.login(&step(&waiting), &NoBrowser).expect_err("taken");
     assert!(refused.contains("holds something now"), "{refused}");
+    // Nor is one free again after a login that never began there, or one that
+    // was put in the place of the operation's own.
+    world.plan(Interface::Terminal, Begin::Cancel).expect("cancelled");
+    let started = world.plan(Interface::Terminal, of_corporate(replace)).expect("started");
+    let waiting = world.go_on(Interface::Terminal, started, &[], &[]);
+    let own = world.home.join(".invented-corporate-6");
+    fs::create_dir(&own).expect("directory");
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o777)).expect("mode");
+    let failed = world.login(&step(&waiting), &NoBrowser).expect("reported");
+    assert!(failed.notes[0].contains("no one else may write to it"), "{failed:?}");
+    assert_eq!(failed.signed_in, Some(false));
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o700)).expect("mode");
+    world.write(".invented-corporate-6/who", "stranger");
+    let refused = world.login(&step(&failed), &NoBrowser).expect_err("another's");
+    assert!(refused.contains("holds something now"), "{refused}");
+    fs::remove_file(own.join("who")).expect("free");
+    world.write("next", "");
+    let failed = world.login(&step(&failed), &NoBrowser).expect("no one signed in");
+    assert_eq!(failed.signed_in, Some(false), "{failed:?}");
+    fs::rename(&own, world.home.join("moved")).expect("moved");
+    world.write(".invented-corporate-6/who", "stranger");
+    let refused = world.login(&step(&failed), &NoBrowser).expect_err("another one");
+    assert!(refused.contains("holds something now"), "{refused}");
+    fs::remove_dir_all(&own).expect("removed");
+    fs::rename(world.home.join("moved"), &own).expect("back");
+    let signed_in = world.sign_in(&failed, "fourth");
+    assert_eq!(signed_in.signed_in, Some(true), "{signed_in:?}");
+}
+
+/// An audit's reviewer starts while a replacement asks who is signed in.
+#[test]
+fn work_that_begins_during_the_last_look_stops_the_change() {
+    let world = set_up(Interface::Terminal);
+    let file = ".config/larch/larch.toml";
+    let before = (world.read(file), world.read(EVIDENCE));
+    let command = INVENTED.replace("whoami)", "whoami)\n    touch \"$HOME/works\"");
+    world.script("bin/invented", &command);
+    let started = world.plan(Interface::Terminal, of_corporate(replace)).expect("started");
+    world.until(Interface::Terminal, started, &[], &["new"], &Next::Apply);
+    fs::remove_file(world.home.join("works")).expect("looked at before");
+    let refused = world.with(Interface::Terminal, |engine| {
+        let works = |_: &str| Ok(world.home.join("works").exists().then(|| "a reviewer works".to_owned()));
+        let engine = SetupEngine { in_use: &works, ..*engine };
+        world.runtime.block_on(engine.plan(Begin::Continue)).expect_err("in use")
+    });
+    assert!(world.home.join("works").exists());
+    assert_eq!(refused, "a reviewer works");
+    assert_eq!((world.read(file), world.read(EVIDENCE)), before);
+}
+
+/// Labels that read like the answers beside them.
+#[test]
+fn no_label_is_taken_for_another_answer() {
+    let world = World::new();
+    let labels = ["again", "cancel", "leave", "more"];
+    let entries = labels.map(|label| format!("[accounts.{label}]\nclaude = \"~/.claude-{label}\"\n"));
+    world.write(".config/larch/larch.toml", &entries.concat());
+    for (label, other) in [("again", "cancel"), ("cancel", "leave"), ("leave", "more"), ("more", "again")] {
+        world.write(".claude/who", "me");
+        let first = world.plan(Interface::Terminal, Begin::Setup(Vec::new())).expect("planned");
+        let (id, revision) = step(&first);
+        let mut placing = world.with(Interface::Terminal, |engine| {
+            let Next::Ask { questions } = &first.next else { panic!("{first:?}") };
+            let chosen: Answers = questions
+                .iter()
+                .filter(|question| question.id.starts_with("claude"))
+                .map(|question| {
+                    let offered = question.choices.iter().map(|choice| choice.answer.clone());
+                    (question.id.clone(), offered.filter(|answer| labels.contains(&answer.as_str())).collect())
+                })
+                .collect();
+            world.runtime.block_on(engine.confirm(&id, &revision, &chosen)).expect("chosen")
+        });
+        let offers = |report: &SetupReport| match &report.next {
+            Next::Ask { questions } => questions[0].choices.iter().any(|choice| choice.answer == label),
+            _ => panic!("{report:?}"),
+        };
+        while !offers(&placing) {
+            placing = world.confirm(&placing, "place", ":more").expect("more");
+        }
+        // The answer counts for who is there, as every label's does.
+        world.write(".claude/who", other);
+        let anew = world.confirm(&placing, "place", label).expect("asked anew");
+        assert!(anew.notes[0].contains("changed after it was read"), "{label}: {anew:?}");
+        let mut placing = anew;
+        while !offers(&placing) {
+            placing = world.confirm(&placing, "place", ":more").expect("more");
+        }
+        world.confirm(&placing, "place", label).expect("placed");
+        let state: serde_json::Value =
+            serde_json::from_str(&world.read(".local/state/larch/account-setup.json")).expect("state");
+        assert_eq!(state["found"][0]["label"], label);
+        world.plan(Interface::Terminal, Begin::Cancel).expect("cancelled");
+    }
+}
+
+/// Another user in an account's directory is no login of it, also when the
+/// operator names that directory.
+#[test]
+fn an_account_keeps_its_user_whatever_directory_is_named() {
+    let world = set_up(Interface::Terminal);
+    let before = (world.read(".config/larch/larch.toml"), world.read(EVIDENCE));
+    world.write(".invented-corporate/who", "someone else");
+    let first = world.plan(Interface::Terminal, Begin::Setup(Vec::new())).expect("planned");
+    let (id, revision) = step(&first);
+    let looking = world.with(Interface::Terminal, |engine| {
+        let both = vec!["private".to_owned(), "corporate".to_owned()];
+        let chosen: Answers = [("claude".to_owned(), both.clone()), ("invented".to_owned(), both)].into();
+        world.runtime.block_on(engine.confirm(&id, &revision, &chosen)).expect("chosen")
+    });
+    let directory = format!("dir:{}", world.home.join(".invented-corporate").display());
+    let placing = world.confirm(&looking, "directory", &directory).expect("named");
+    let refused = world.confirm(&placing, "place", "corporate").expect_err("another user");
+    assert!(refused.contains("another user or workspace than the account's"), "{refused}");
+    assert_eq!((world.read(".config/larch/larch.toml"), world.read(EVIDENCE)), before);
+}
+
+/// The same command goes on with a setup, also with its directories.
+#[test]
+fn a_setup_with_a_directory_goes_on_by_the_same_command() {
+    let world = World::new();
+    world.write("elsewhere/who", "me");
+    let begin = || Begin::Setup(vec![("claude".to_owned(), world.home.join("elsewhere"))]);
+    let terminal = Interface::Terminal;
+    let first = world.plan(terminal, begin()).expect("planned");
+    let answers: &[(&str, &[&str])] = &[
+        ("claude", &["private", "corporate"]),
+        ("invented", &["private"]),
+        ("place", &["private"]),
+    ];
+    let waiting = world.go_on(terminal, first, answers, &[]);
+    let again = world.plan(terminal, begin()).expect("before a login");
+    assert_eq!((&again.operation, &again.next), (&waiting.operation, &waiting.next));
+    let asked = world.sign_in(&again, "other");
+    let again = world.plan(terminal, begin()).expect("after a login");
+    assert_eq!((again.operation, again.next), (asked.operation, asked.next));
+    let other = Begin::Setup(vec![("claude".to_owned(), world.home.join("other"))]);
+    let refused = world.plan(terminal, other).expect_err("another directory");
+    assert!(refused.contains("another account operation is under way"), "{refused}");
+}
+
+/// A check that began before a repair marked the login sees who signed in.
+#[test]
+fn a_check_judges_by_what_is_recorded_after_its_look() {
+    let world = unconfirmed_account();
+    // The command stands for a repair that marks and signs in meanwhile.
+    let marks = format!("mv \"$HOME/marked\" \"$HOME/{EVIDENCE}\"; echo new > \"$INVENTED_HOME/who\"");
+    let command = format!("whoami)\n    [ ! -e \"$HOME/marked\" ] || {{ {marks}; }}");
+    world.script("bin/invented", &INVENTED.replace("whoami)", &command));
+    // The first run of a new command may outlast an inspection.
+    let first = (0..20)
+        .map(|_| world.state_of("work", "invented"))
+        .find(|state| *state != "unavailable");
+    assert_eq!(first, Some("healthy"));
+    world.write("marked", r#"{"schema":1,"accounts":{"work":{"invented":"unconfirmed"}}}"#);
+    fs::set_permissions(world.home.join("marked"), fs::Permissions::from_mode(0o600)).expect("mode");
+    assert_eq!(world.state_of("work", "invented"), "unconfirmed");
 }
 
 #[test]
@@ -840,6 +1014,22 @@ fn only_the_account_that_was_asked_about_is_removed_or_replaced() {
         let refused = world.plan(terminal, Begin::Continue).expect_err("another entry");
         assert!(refused.contains("was changed after you were asked"), "{refused}");
         assert_eq!(world.read(file), other);
+        world.write(file, &before);
+    }
+    // Someone else took the entry out, or gave it another name.
+    for other in [
+        before.split("[accounts.corporate]").next().expect("the rest").to_owned(),
+        before.replace("accounts.corporate", "accounts.renamed"),
+    ] {
+        let evidence = world.read(EVIDENCE);
+        let started = world.plan(terminal, remove()).expect("started");
+        let ready = world.until(terminal, started, &[], &[], &Next::Apply);
+        assert_eq!(ready.next, Next::Apply);
+        world.write(file, &other);
+        let refused = world.plan(terminal, Begin::Continue).expect_err("no such entry");
+        assert!(refused.contains("was changed after you were asked"), "{refused}");
+        assert_eq!((world.read(file), world.read(EVIDENCE)), (other, evidence));
+        assert!(world.home.join(".local/bin/claude-corporate").exists());
         world.write(file, &before);
     }
     // A change of another setting stops nothing.
@@ -1034,6 +1224,15 @@ fn no_login_starts_in_a_directory_no_launch_would_use() {
     refused(begin("work", "invented"), "a link to one outside its directory");
     assert_eq!(world.state_of("work", "invented"), "unsupported");
     fs::remove_file(&login).expect("link");
+    // The login is the ordinary one by another name.
+    world.write(".cursor/auth.json", "{}");
+    fs::create_dir_all(world.home.join("linked/.cursor")).expect("directory");
+    fs::hard_link(world.home.join(".cursor/auth.json"), world.home.join("linked/.cursor/auth.json")).expect("link");
+    let accounts = world.read(".config/larch/larch.toml");
+    let linked = "[accounts.work]\nclaude = \"~/.claude\"\ncursor = { home = \"~/linked\" }\n";
+    world.write(".config/larch/larch.toml", linked);
+    refused(begin("work", "cursor"), "a link to one outside its directory");
+    world.write(".config/larch/larch.toml", &accounts);
     // Others may write to the directory.
     let directory = login.parent().expect("directory");
     let mode = |mode| fs::set_permissions(directory, fs::Permissions::from_mode(mode)).expect("mode");
@@ -1085,7 +1284,9 @@ fn one_user_is_enrolled_under_one_account() {
 
     // Another command confirms the same user for its account just before the
     // files are changed.
-    let first = world.plan(Interface::Terminal, Begin::Continue).expect("planned");
+    let entry = "[accounts.other]\nclaude = \"~/.claude-other\"\n";
+    world.write(".config/larch/larch.toml", entry);
+    let first = world.plan(Interface::Terminal, Begin::Setup(Vec::new())).expect("planned");
     let answers: &[(&str, &[&str])] =
         &[("claude", &["private"]), ("invented", &[]), ("place", &["private"])];
     world.until(Interface::Terminal, first, answers, &[], &Next::Apply);
@@ -1097,8 +1298,16 @@ fn one_user_is_enrolled_under_one_account() {
     fs::set_permissions(world.home.join(EVIDENCE), fs::Permissions::from_mode(0o600)).expect("mode");
     let refused = world.plan(Interface::Terminal, Begin::Continue).expect_err("the same user");
     assert!(refused.contains("the other account already has this sign-in"), "{refused}");
-    assert_eq!(world.read(".config/larch/larch.toml"), "");
+    assert_eq!(world.read(".config/larch/larch.toml"), entry);
     assert_eq!(world.read(EVIDENCE), kept);
+
+    // What is left of an account the file no longer has stops nothing.
+    world.plan(Interface::Terminal, Begin::Cancel).expect("cancelled");
+    world.write(".config/larch/larch.toml", "");
+    let first = world.plan(Interface::Terminal, Begin::Continue).expect("planned");
+    world.go_on(Interface::Terminal, first, answers, &[]);
+    assert_eq!(world.state_of("private", "claude"), "healthy");
+    assert!(!world.read(EVIDENCE).contains("other"));
 }
 
 #[test]
@@ -1113,13 +1322,16 @@ fn a_cancellation_ends_the_login_under_way_first() {
             assert!(started.elapsed() < Duration::from_secs(20), "no login");
             std::thread::sleep(Duration::from_millis(50));
         }
+        // The operator's file may be broken by then.
+        world.write(".config/larch/larch.toml", "[accounts");
         let cancelled = world.plan(Interface::Session, Begin::Cancel).expect("cancelled");
+        world.write(".config/larch/larch.toml", "");
         assert_eq!(cancelled.next, Next::Nothing);
         // Its command and its files are gone by now.
         assert!(!world.home.join(".local/state/larch/account-login").exists());
-        let ended = login.join().expect("joined").expect("reported");
-        assert!(ended.notes[0].contains("the sign-in was cancelled"), "{ended:?}");
-        assert_eq!(ended.next, Next::Nothing);
+        let ended = login.join().expect("joined");
+        let why = ended.map_or_else(|why| why, |report| report.notes[0].clone());
+        assert!(why.contains("the sign-in was cancelled"), "{why}");
     });
     assert!(started.elapsed() < Duration::from_secs(50), "it waited for the login's own end");
 }

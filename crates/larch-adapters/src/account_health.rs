@@ -458,9 +458,21 @@ fn inspection_request(program: VendorProgram) -> Option<ProcessRequest> {
 
 /// Take the lock over the evidence file, making its directory when needed.
 pub(crate) fn lock_evidence(path: &Path) -> Result<ProbeUpdateLock, String> {
+    lock_accounts(path.parent().unwrap_or(path))
+}
+
+/// Take the lock over the accounts whose evidence is in `directory`.
+///
+/// An account setup holds it from its last look at who works under an account to
+/// its change of that account, so whoever begins such work records it under
+/// this lock.
+///
+/// # Errors
+///
+/// Returns why it can't be taken.
+pub fn lock_accounts(directory: &Path) -> Result<ProbeUpdateLock, String> {
     let failed =
         |why: &str| format!("larch's private record of account identities can't be locked: {why}");
-    let directory = path.parent().ok_or_else(|| failed("no directory"))?;
     fs::create_dir_all(directory).map_err(|error| failed(&error.kind().to_string()))?;
     let root = TemporaryRoot::resolve(Some(directory)).map_err(|_| failed("unsafe directory"))?;
     let lock = root

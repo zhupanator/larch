@@ -130,9 +130,14 @@ pub fn name_rounds(text: &str, called: impl Fn(u32) -> String) -> String {
             .chars()
             .next_back()
             .is_none_or(|c| c != '(' && c != '-' && !c.is_alphanumeric());
+        // The word itself, not the end of `disagreed in`.
+        let agreed = out
+            .strip_suffix("agreed in ")
+            .is_some_and(|before| !before.ends_with(char::is_alphanumeric));
         let stays = quoted
             || !starts
-            || ["discussion ", "(open after ", "agreed in "]
+            || agreed
+            || ["discussion ", "(open after "]
                 .iter()
                 .any(|word| out.ends_with(word))
             || [" (its kind is ", " of "]

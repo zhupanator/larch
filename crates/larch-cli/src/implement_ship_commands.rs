@@ -6,7 +6,7 @@
 
 use std::{
     env,
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -617,13 +617,6 @@ pub fn patch_ship_state_keys(
 ) -> Result<(), String> {
     let parent = state_path.parent().ok_or("ship state has no parent")?;
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    let temporary = state_path.with_file_name(format!(
-        "{}.tmp",
-        state_path
-            .file_name()
-            .and_then(OsStr::to_str)
-            .unwrap_or_default()
-    ));
     if let Ok(metadata) = fs::symlink_metadata(state_path) {
         if metadata.file_type().is_symlink() {
             return Err(format!(
@@ -637,12 +630,6 @@ pub fn patch_ship_state_keys(
                 state_path.display()
             ));
         }
-    }
-    if fs::symlink_metadata(&temporary).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-        return Err(format!(
-            "refusing to write symlinked ship state path: {}",
-            state_path.display()
-        ));
     }
     let mut state = ShipState::read(state_path)
         .map_err(|_error| format!("cannot patch ship state: {}", state_path.display()))?;
@@ -857,10 +844,6 @@ mod tests {
             let linked = root.join("linked-state.sh");
             std::os::unix::fs::symlink(&state, &linked).expect("state symlink");
             assert!(patch(&linked).starts_with("refusing to write symlinked ship state path:"));
-            fs::write(&state, "PHASE=checks\n").expect("state");
-            std::os::unix::fs::symlink(root.join("elsewhere"), root.join("ship-pr-state.sh.tmp"))
-                .expect("temporary symlink");
-            assert!(patch(&state).starts_with("refusing to write symlinked ship state path:"));
         }
     }
 

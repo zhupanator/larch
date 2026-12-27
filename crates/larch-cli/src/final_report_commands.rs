@@ -700,10 +700,7 @@ fn cache_line_counts(ship: &Path, pr_number: &str, counts: &[String; 4]) {
         ("LOGS_DELETED", counts[3].clone()),
     ];
     let merged = report::merged_line_count_state(&existing, pr_number, &rows);
-    let temporary = ship.with_extension("sh.tmp");
-    if fs::write(&temporary, merged).is_ok() {
-        let _ignored = fs::rename(&temporary, ship);
-    }
+    let _ignored = larch_core::replace_file(ship, merged.as_bytes());
 }
 
 /// Render the review-phase detail prefix, degrading to empty.

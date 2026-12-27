@@ -16,6 +16,7 @@ mod grants_tests {
         origins::read_inbox,
         steps::{waiting_add, waiting_settle},
     };
+    use crate::oos_commands::write_faults;
     use larch_core::implement_epic::{
         forge::ForgeKind,
         grants::{GRANTED_HEADER, GRANTS, Grant, parse_grants},
@@ -814,13 +815,12 @@ mod grants_tests {
         end_all(dir, "hold it all", &Pace::fake(0))
     }
 
-    /// The error of [`hold_all`] when its write of `name` fails: a directory
-    /// is where the write stages its text. It holds `says`.
+    /// The error of [`hold_all`] when its write of `name` fails. It holds
+    /// `says`.
     fn hold_failing(dir: &Path, name: &str, says: &str) {
-        let staged = dir.join(format!("{name}.tmp"));
-        fs::create_dir(&staged).expect("in the way");
+        write_faults::fail(&dir.join(name));
         let error = hold_all(dir).expect_err(name);
-        fs::remove_dir(&staged).expect("out of the way");
+        write_faults::mend(&dir.join(name));
         assert!(error.contains(says), "{name}: {says}: {error}");
     }
 

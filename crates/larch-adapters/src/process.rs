@@ -617,6 +617,9 @@ impl Default for TokioProcessRunner {
     }
 }
 
+/// How long the search for a file's holders may take.
+const OPEN_FILE_PROBE_LIMIT: Duration = Duration::from_secs(3);
+
 /// Result of the bounded host open-file probe used by Git index-lock recovery.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OpenFileHolderStatus {
@@ -673,7 +676,7 @@ pub async fn probe_open_file_holder<R: ExternalProcessRunner>(
         ExternalProgram::HostUtility(HostUtilityProgram::Lsof),
         [OsString::from("-t"), OsString::from("--"), path.into()],
         working_directory.to_path_buf(),
-        Duration::from_secs(3),
+        OPEN_FILE_PROBE_LIMIT,
         Duration::from_secs(1),
         NonZeroUsize::new(16 * 1024).unwrap_or(NonZeroUsize::MIN),
     );
@@ -719,33 +722,58 @@ pub async fn probe_open_file_holder<R: ExternalProcessRunner>(
 /// `None` where only [`probe_open_file_holder`] can tell. On macOS the answer
 /// is final: `lsof` reads all that each process has open, and on a loaded host
 /// took over a minute for one file, far past its time limit. As with `lsof`, a
-/// process of another account is left out.
-#[must_use]
-#[cfg_attr(
-    not(target_os = "macos"),
-    expect(
-        clippy::missing_const_for_fn,
-        reason = "the macOS body asks the kernel, which no const fn can"
-    )
-)]
-pub fn probe_open_file_holder_in_kernel(path: &Path) -> Option<OpenFileHolderStatus> {
+/// process of another account is left out, and a cancelled search or one past
+/// the time limit is `Unverifiable`.
+pub async fn probe_open_file_holder_in_kernel(
+    path: &Path,
+    cancellation: &Cancellation,
+) -> Option<OpenFileHolderStatus> {
     #[cfg(target_os = "macos")]
-    let status = Some(darwin_open_file_holder(path));
+    let status = {
+        let path = path.to_path_buf();
+        let search = move || darwin_open_file_holder(&path);
+        Some(bounded_holder_search(cancellation, OPEN_FILE_PROBE_LIMIT, search).await)
+    };
     #[cfg(not(target_os = "macos"))]
     let status = {
-        let _ = path;
+        let _ = (path, cancellation);
         None
     };
     status
 }
 
+/// Run `search` off the runtime thread, so that a signal is seen meanwhile.
+///
+/// A kernel call cannot be stopped: a search given up runs on to its end, and
+/// the runtime's shutdown waits for it.
+#[cfg(any(test, target_os = "macos"))]
+async fn bounded_holder_search(
+    cancellation: &Cancellation,
+    limit: Duration,
+    search: impl FnOnce() -> OpenFileHolderStatus + Send + 'static,
+) -> OpenFileHolderStatus {
+    let searched = async { tokio::task::spawn_blocking(search).await };
+    match crate::runtime::run_until(cancellation, limit, searched).await {
+        Ok(Ok(status)) => status,
+        Ok(Err(_)) | Err(_) => OpenFileHolderStatus::Unverifiable,
+    }
+}
+
 /// This process holds the file open during the search, so a search that did not
-/// find this process is no search.
+/// find this process is no search. What replaced the file is not followed or
+/// waited for.
 #[cfg(target_os = "macos")]
 fn darwin_open_file_holder(path: &Path) -> OpenFileHolderStatus {
-    let Ok(_open) = std::fs::File::open(path) else {
+    let Ok(open) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(path)
+    else {
         return OpenFileHolderStatus::Unverifiable;
     };
+    if !open.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return OpenFileHolderStatus::Unverifiable;
+    }
     let Ok(holders) = libproc::processes::pids_by_path(path, false, false) else {
         return OpenFileHolderStatus::Unverifiable;
     };
@@ -1719,7 +1747,9 @@ mod tests {
     fn the_kernel_tells_whether_another_process_has_a_file_open() {
         let temp = tempfile::tempdir().expect("temp");
         let path = temp.path().join("index.lock");
-        let probe = || probe_open_file_holder_in_kernel(&path);
+        let runtime = LarchRuntime::new().expect("runtime");
+        let cancellation = Cancellation::new();
+        let probe = || runtime.block_on(probe_open_file_holder_in_kernel(&path, &cancellation));
         assert_eq!(probe(), Some(OpenFileHolderStatus::Unverifiable));
         let file = std::fs::File::create(&path).expect("file");
         assert_eq!(probe(), Some(OpenFileHolderStatus::Absent));
@@ -1733,6 +1763,46 @@ mod tests {
         child.wait().expect("wait");
         assert_eq!(held, Some(OpenFileHolderStatus::Held));
         assert_eq!(probe(), Some(OpenFileHolderStatus::Absent));
+
+        let target = temp.path().join("target");
+        std::fs::rename(&path, &target).expect("rename");
+        std::os::unix::fs::symlink(&target, &path).expect("symlink");
+        assert_eq!(probe(), Some(OpenFileHolderStatus::Unverifiable));
+        std::fs::remove_file(&path).expect("remove");
+        nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).expect("fifo");
+        assert_eq!(probe(), Some(OpenFileHolderStatus::Unverifiable));
+    }
+
+    #[test]
+    fn a_holder_search_cancelled_or_past_its_limit_is_unverifiable() {
+        let runtime = LarchRuntime::current_thread().expect("runtime");
+        let cancelled = Cancellation::new();
+        cancelled.cancel();
+        let status = runtime.block_on(bounded_holder_search(
+            &cancelled,
+            Duration::from_secs(60),
+            || OpenFileHolderStatus::Absent,
+        ));
+        assert_eq!(status, OpenFileHolderStatus::Unverifiable);
+
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let status = runtime.block_on(bounded_holder_search(
+            &Cancellation::new(),
+            Duration::from_millis(10),
+            move || {
+                let _ = released.recv();
+                OpenFileHolderStatus::Absent
+            },
+        ));
+        drop(release);
+        assert_eq!(status, OpenFileHolderStatus::Unverifiable);
+
+        let status = runtime.block_on(bounded_holder_search(
+            &Cancellation::new(),
+            Duration::from_secs(60),
+            || OpenFileHolderStatus::Absent,
+        ));
+        assert_eq!(status, OpenFileHolderStatus::Absent);
     }
 
     #[test]

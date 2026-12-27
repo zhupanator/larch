@@ -840,14 +840,12 @@ fn cancelled_checkout(job: &Value) -> Option<usize> {
         .then_some(stopped)
 }
 
-/// Whether a `cancelled` job ran no step: GitHub ends one no runner took
-/// so, and one cancelled while it still waited.
-fn cancelled_unstarted(job: &Value) -> bool {
-    text(job, "conclusion") == "cancelled"
-        && job
-            .get("steps")
-            .and_then(Value::as_array)
-            .is_none_or(Vec::is_empty)
+/// Whether a job has no step: one no runner took, or one cancelled while it
+/// still waited.
+fn unstarted(job: &Value) -> bool {
+    job.get("steps")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty)
 }
 
 /// Map one Actions job to a check, classifying an infrastructure failure.
@@ -857,8 +855,8 @@ pub fn job_check(workflow: &str, job: &Value, messages: &[String]) -> Check {
 }
 
 /// Map one job of the default branch's own run to a check (protocol 2's
-/// `post-merge`, rule 3): a failure is infrastructure only by
-/// [`github_default_infra`], so a lost runner or a `timed_out` job is not.
+/// `post-merge`, rule 3): the failure of a job a runner took is
+/// infrastructure only by [`github_default_infra`], so a lost runner or a `timed_out` job is not.
 #[must_use]
 pub fn default_job_check(workflow: &str, job: &Value, messages: &[String]) -> Check {
     job_check_by(workflow, job, messages, true)
@@ -939,13 +937,17 @@ fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    // A checkout the job's own time limit stopped counts as a failed one, and
-    // a job no runner took is judged by the message that says so. Any other
-    // cancelled job is judged without its messages.
-    let unacquired = cancelled_unstarted(job) && github_not_acquired(messages);
+    // Judged once, ahead of both rules below: a job with a step had a runner,
+    // whatever its messages quote.
+    let unacquired = unstarted(job) && github_not_acquired(messages);
+    // A checkout the job's own time limit stopped counts as a failed one. Any
+    // other cancelled job is judged without its messages.
     let limited = cancelled_checkout(job).filter(|_| github_time_limit(messages));
-    let judged = conclusion != Some(Conclusion::Cancelled) || limited.is_some() || unacquired;
-    let messages: &[String] = if judged { messages } else { &[] };
+    let messages: &[String] = if conclusion == Some(Conclusion::Cancelled) && limited.is_none() {
+        &[]
+    } else {
+        messages
+    };
     // In a cancelled job only the step that stopped it can be the failed one,
     // never a cleanup that failed after a cancelled step.
     let failed = limited.or_else(|| {
@@ -986,13 +988,14 @@ fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch
         .map(str::to_owned);
     // On the default branch the failure reason is kept apart from whether
     // the stricter rule lets the job be retried.
-    let (infra, cause) = if default_branch {
+    let (infra, cause) = if failure && unacquired {
+        (Some(NO_RUNNER.to_owned()), None)
+    } else if default_branch {
         let retryable = failure
             .then(|| {
                 github_default_infra(
                     failed_name.as_deref(),
                     ran_before,
-                    messages,
                     conclusion == Some(Conclusion::TimedOut),
                 )
             })
@@ -1868,12 +1871,12 @@ impl<'a> GitHubRunForge<'a> {
         let mut gates = BTreeMap::new();
         for job in self.run_jobs(repository, &run).await? {
             let failed = text(&job, "conclusion") == "failure";
-            let annotations =
-                if failed || cancelled_checkout(&job).is_some() || cancelled_unstarted(&job) {
-                    self.annotations(repository, &job).await?
-                } else {
-                    Vec::new()
-                };
+            let waited = text(&job, "conclusion") == "cancelled" && unstarted(&job);
+            let annotations = if failed || waited || cancelled_checkout(&job).is_some() {
+                self.annotations(repository, &job).await?
+            } else {
+                Vec::new()
+            };
             let messages: Vec<String> = annotations
                 .iter()
                 .map(|annotation| text(annotation, "message"))

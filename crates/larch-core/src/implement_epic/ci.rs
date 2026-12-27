@@ -512,15 +512,15 @@ pub const NO_RUNNER: &str = "no-runner";
 const NOT_ACQUIRED: &str = "the job was not acquired by runner";
 
 /// Runner messages GitHub Actions writes when the runner, not the code, failed.
-const GITHUB_RUNNER_MESSAGES: [(&str, &str); 4] = [
+const GITHUB_RUNNER_MESSAGES: [(&str, &str); 3] = [
     ("the runner has received a shutdown signal", "runner-lost"),
     ("lost communication with the server", "runner-lost"),
     ("the hosted runner encountered an error", "system-failure"),
-    (NOT_ACQUIRED, NO_RUNNER),
 ];
 
-/// Classify a failed GitHub Actions job (open question 3). A failure is
-/// infrastructure only when:
+/// Classify a failed GitHub Actions job (open question 3) that a runner took;
+/// the caller judges one no runner took first ([`github_not_acquired`]). A
+/// failure is infrastructure only when:
 ///
 /// * the job's messages carry one of the runner messages above;
 /// * the job failed in `Set up job`, before any script ran;
@@ -570,6 +570,10 @@ pub fn github_checkout_step(step: &str) -> bool {
 }
 
 /// Whether a GitHub Actions job's messages say no runner took it.
+///
+/// A job with a step had a runner whatever they say, so the caller asks this
+/// only of a job with none, ahead of [`github_infra`] and
+/// [`github_default_infra`]. Its reason is [`NO_RUNNER`].
 #[must_use]
 pub fn github_not_acquired(messages: &[String]) -> bool {
     messages
@@ -1000,26 +1004,22 @@ pub fn gitlab_default_retryable(reason: &str, trace: Option<&str>) -> bool {
     GITLAB_DEFAULT_REASONS.contains(&reason) && trace.is_some_and(gitlab_stopped_before_script)
 }
 
-/// Classify a failed GitHub Actions job on the default branch (rule 3).
-/// Each reason but [`NO_RUNNER`] lets the job be retried ([`decide`]).
+/// Classify a failed GitHub Actions job on the default branch (rule 3) that a
+/// runner took. Each reason lets the job be retried ([`decide`]).
 ///
 /// Stricter than [`github_infra`], since a runner lost mid-job may have run a
-/// publishing step. Only a job not acquired by a runner, one failed in
-/// `Set up job`, or one failed in a checkout step (its time limit's
-/// cancellation of one included) or a container action's image build before
-/// any step of its own qualifies; a `timed_out` job never does.
+/// publishing step. Only a job failed in `Set up job`, or one failed in a
+/// checkout step (its time limit's cancellation of one included) or a
+/// container action's image build before any step of its own qualifies; a
+/// `timed_out` job never does.
 #[must_use]
 pub fn github_default_infra(
     failed_step: Option<&str>,
     ran_own_step_before: bool,
-    messages: &[String],
     timed_out: bool,
 ) -> Option<&'static str> {
     if timed_out {
         return None;
-    }
-    if github_not_acquired(messages) {
-        return Some(NO_RUNNER);
     }
     github_infra(failed_step, ran_own_step_before, &[])
 }
@@ -2250,33 +2250,21 @@ mod tests {
     #[test]
     fn github_default_branch_failures_are_stricter() {
         assert_eq!(
-            github_default_infra(Some("Set up job"), false, &[], false),
+            github_default_infra(Some("Set up job"), false, false),
             Some("system-failure")
         );
-        let lost = ["The runner has received a shutdown signal.".to_owned()];
+        assert_eq!(github_default_infra(Some("Publish"), true, false), None);
         assert_eq!(
-            github_default_infra(Some("Publish"), true, &lost, false),
-            None
-        );
-        let queued = ["The job was not acquired by Runner of type hosted".to_owned()];
-        assert_eq!(
-            github_default_infra(None, false, &queued, false),
-            Some(NO_RUNNER)
-        );
-        assert_eq!(
-            github_default_infra(Some("Run actions/checkout@v4"), false, &[], false),
+            github_default_infra(Some("Run actions/checkout@v4"), false, false),
             Some("source-fetch")
         );
+        assert_eq!(github_default_infra(Some("Set up job"), false, true), None);
         assert_eq!(
-            github_default_infra(Some("Set up job"), false, &[], true),
-            None
-        );
-        assert_eq!(
-            github_default_infra(Some("Build o/a@v1"), false, &[], false),
+            github_default_infra(Some("Build o/a@v1"), false, false),
             Some("action-image")
         );
         assert_eq!(
-            github_default_infra(Some("Build o/a@v1"), true, &[], false),
+            github_default_infra(Some("Build o/a@v1"), true, false),
             None
         );
     }

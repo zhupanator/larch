@@ -110,7 +110,8 @@ pub fn unknown_round(round: u32) -> String {
 
 /// `text` with each `round <n>` it speaks of said as `called` names it.
 ///
-/// A round named already, a discussion's round, `round <n> of <cap>` and a
+/// A round named already, a discussion's round (`agreed in round <k>`, as
+/// `settle` prints it, among them), `round <n> of <cap>` and a
 /// form in backticks stay as they are.
 #[must_use]
 pub fn name_rounds(text: &str, called: impl Fn(u32) -> String) -> String {
@@ -131,7 +132,7 @@ pub fn name_rounds(text: &str, called: impl Fn(u32) -> String) -> String {
             .is_none_or(|c| c != '(' && c != '-' && !c.is_alphanumeric());
         let stays = quoted
             || !starts
-            || ["discussion ", "(open after "]
+            || ["discussion ", "(open after ", "agreed in "]
                 .iter()
                 .any(|word| out.ends_with(word))
             || [" (its kind is ", " of "]

@@ -3,7 +3,7 @@
 //! stdout.
 #[cfg(test)]
 mod settle_tests {
-    use crate::implement_epic_commands::{SettleArgs, steps};
+    use crate::implement_epic_commands::{ImplementEpicCommand, SettleArgs, round_names, steps};
     use larch_core::implement_epic::forge::ForgeKind;
     use std::{fs, path::Path};
 
@@ -13,6 +13,19 @@ mod settle_tests {
             round,
         })
         .map(|outcome| outcome.lines)
+    }
+
+    /// What the command line prints of `settle`, with the rounds in it named.
+    fn printed(dir: &Path, round: u32) -> Vec<String> {
+        let args = || SettleArgs {
+            dir: dir.to_path_buf(),
+            round,
+        };
+        let step = round_names::step_of(&ImplementEpicCommand::Settle(args()));
+        assert!(step.is_some());
+        round_names::in_result(step, steps::settle(&args()))
+            .expect("settled")
+            .lines
     }
 
     fn write(dir: &Path, name: &str, text: &str) {
@@ -87,12 +100,13 @@ mod settle_tests {
             "heads: abc\n## 2. keep\nseverity: blocking\n",
         );
         settle(&dir, 1).expect("settled");
-        let lines = settle(&dir, 1).expect("settled again");
+        let lines = printed(&dir, 1);
         let log = fs::read_to_string(dir.join("log.md")).expect("log");
         let settled = " settled: settled accepted 1 agreed 1 majority 0 tie 0 dropped 0 open 0\n";
         assert_eq!(log.matches(settled).count(), 1, "{log}");
 
         let how = lines[1].rsplit('\t').next().expect("how");
+        assert_eq!(how, "agreed in round 1");
         // The second is how version 61.1.1 printed it.
         for how in [how, "agreed 1"] {
             write(

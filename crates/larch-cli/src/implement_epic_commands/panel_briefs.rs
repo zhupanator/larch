@@ -168,7 +168,7 @@ fn check_round(names: &[String], number: u32) -> Result<u32, String> {
     }
     if names.contains(&format!("findings-{number}.md")) {
         return Err(format!(
-            "reserve the check's round with round-review before its brief (with round, after agreement): no round past {number} is reserved"
+            "reserve the check's round with round-review before its brief (with round for `checks after`): no round past {number} is reserved"
         ));
     }
     let checkable: BTreeSet<u32> = names

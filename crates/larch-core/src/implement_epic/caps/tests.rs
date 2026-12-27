@@ -425,6 +425,7 @@ mod caps_tests {
             "conflict (round 3)",
             "round 4 (its kind is unknown)",
             "discussion round 1",
+            "item\t1\tfix\t1a\tblocking\tagreed in round 1",
             "after round 2 of 3",
             "short (open after round 2)",
             "run `checks red --round 2` or `round 2 fix`",

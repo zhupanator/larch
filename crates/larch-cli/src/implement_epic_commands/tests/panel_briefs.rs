@@ -507,7 +507,7 @@ mod panel_brief_tests {
         }
         assert_eq!(
             check(1).expect_err("nothing reserved"),
-            "reserve the check's round with round-review before its brief (with round, after agreement): no round past 1 is reserved"
+            "reserve the check's round with round-review before its brief (with round for `checks after`): no round past 1 is reserved"
         );
     }
 

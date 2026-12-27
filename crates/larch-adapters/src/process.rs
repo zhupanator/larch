@@ -714,83 +714,73 @@ pub async fn probe_open_file_holder<R: ExternalProcessRunner>(
     }
 }
 
-/// The working directory of every other process this account can see, read
-/// from `/proc` where it exists and from `lsof -d cwd` otherwise. `None` when
-/// they cannot be read, so a caller that deletes fails closed.
+/// The working directory of every other process this account can see.
 ///
-/// A failed lsof scan is tried once more, because a loaded host can make one
-/// scan fail.
-pub async fn probe_working_directories<R: ExternalProcessRunner>(
-    runner: &R,
-    working_directory: &Path,
-    cancellation: &dyn ProcessCancellation,
-) -> Option<Vec<std::path::PathBuf>> {
-    if Path::new("/proc/self/cwd").exists() {
-        return procfs_working_directories();
-    }
-    lsof_working_directories(runner, working_directory, cancellation).await
+/// Read from the kernel on macOS and from `/proc` elsewhere. `None` when they
+/// cannot be read, so a caller that deletes fails closed.
+#[must_use]
+pub fn probe_working_directories() -> Option<Vec<std::path::PathBuf>> {
+    #[cfg(target_os = "macos")]
+    let paths = darwin_working_directories();
+    #[cfg(not(target_os = "macos"))]
+    let paths = procfs_working_directories();
+    paths
 }
 
-/// The working directories from `lsof -d cwd`, with one retry after a failed
-/// scan.
-async fn lsof_working_directories<R: ExternalProcessRunner>(
-    runner: &R,
-    working_directory: &Path,
-    cancellation: &dyn ProcessCancellation,
-) -> Option<Vec<std::path::PathBuf>> {
-    let request = ProcessRequest::new(
-        ExternalProgram::HostUtility(HostUtilityProgram::Lsof),
-        ["-n", "-P", "-w", "-d", "cwd", "-F", "pn"].map(OsString::from),
-        working_directory.to_path_buf(),
-        Duration::from_secs(20),
-        Duration::from_secs(1),
-        NonZeroUsize::new(16 * 1024 * 1024).unwrap_or(NonZeroUsize::MIN),
-    )
-    .ok()?;
-    for _ in 0..2 {
-        if cancellation.is_cancelled() {
-            return None;
-        }
-        if let Ok(output) = runner.run(request.clone(), cancellation).await
-            && let Some(paths) = lsof_output_working_directories(&output)
-        {
-            return Some(paths);
-        }
+/// What `proc_pidinfo` answers for `PROC_PIDVNODEPATHINFO`: a process's
+/// working directory and root.
+#[cfg(target_os = "macos")]
+#[repr(transparent)]
+struct VnodePaths(nix::libc::proc_vnodepathinfo);
+
+#[cfg(target_os = "macos")]
+impl libproc::proc_pid::PIDInfo for VnodePaths {
+    fn flavor() -> libproc::proc_pid::PidInfoFlavor {
+        libproc::proc_pid::PidInfoFlavor::VNodePathInfo
     }
-    None
 }
 
-/// The working directories in one finished lsof scan. macOS lsof can exit
-/// non-zero after a complete listing, for example when a process exits
-/// mid-scan, so an exit code counts only when no record parses. A scan killed
-/// by a signal or cut short by the capture limit never counts.
-fn lsof_output_working_directories(output: &ProcessOutput) -> Option<Vec<std::path::PathBuf>> {
-    if output.stdout_truncated() || output.status().code().is_none() {
-        return None;
-    }
-    parse_lsof_working_directories(output.stdout(), std::process::id())
-}
+/// The working directories from one kernel call for each process.
+///
+/// `lsof -d cwd` gives the same list, but reads all that each process has open:
+/// it took seconds, and several at once slowed each other past any useful time
+/// limit. As with `lsof`, a process that ended or belongs to another account is
+/// left out. This process can always be read, so a scan that did not read it is
+/// no scan.
+#[cfg(target_os = "macos")]
+fn darwin_working_directories() -> Option<Vec<std::path::PathBuf>> {
+    use std::os::unix::ffi::OsStringExt as _;
 
-/// Parse `lsof -F pn` records: a `p<pid>` line, then `n<path>` lines.
-fn parse_lsof_working_directories(stdout: &[u8], own: u32) -> Option<Vec<std::path::PathBuf>> {
+    let own = std::process::id();
+    let mut read_own = false;
     let mut paths = Vec::new();
-    let mut pid = None;
-    for line in stdout.split(|byte| *byte == b'\n') {
-        match line.split_first() {
-            Some((b'p', rest)) => pid = Some(std::str::from_utf8(rest).ok()?.parse::<u32>().ok()?),
-            Some((b'n', rest)) if pid.is_some_and(|pid| pid != own) => {
-                paths.push(std::path::PathBuf::from(
-                    String::from_utf8_lossy(rest).into_owned(),
-                ));
-            }
-            _ => {}
+    for pid in libproc::processes::pids_by_type(libproc::processes::ProcFilter::All).ok()? {
+        let Ok(info) = libproc::proc_pid::pidinfo::<VnodePaths>(i32::try_from(pid).ok()?, 0) else {
+            continue;
+        };
+        if pid == own {
+            read_own = true;
+            continue;
+        }
+        let path: Vec<u8> = info
+            .0
+            .pvi_cdir
+            .vip_path
+            .as_flattened()
+            .iter()
+            .map(|byte| byte.to_ne_bytes()[0])
+            .take_while(|byte| *byte != 0)
+            .collect();
+        if !path.is_empty() {
+            paths.push(OsString::from_vec(path).into());
         }
     }
-    pid.map(|_| paths)
+    read_own.then_some(paths)
 }
 
 /// Read `/proc/<pid>/cwd` of every other process. A process that exited, or
 /// one of another account (permission denied), is skipped.
+#[cfg(not(target_os = "macos"))]
 fn procfs_working_directories() -> Option<Vec<std::path::PathBuf>> {
     let own = std::process::id().to_string();
     let mut paths = Vec::new();
@@ -1645,72 +1635,27 @@ mod tests {
     }
 
     #[test]
-    fn working_directory_records_skip_this_process_and_fail_closed() {
-        let stdout = b"p10\nfcwd\nn/a/clone\np11\nfcwd\nn/own\np12\nfcwd\nn/b\n";
-        assert_eq!(
-            parse_lsof_working_directories(stdout, 11),
-            Some(vec!["/a/clone".into(), "/b".into()])
-        );
-        assert_eq!(parse_lsof_working_directories(b"", 11), None);
-        assert_eq!(parse_lsof_working_directories(b"pten\nn/a\n", 11), None);
-        let runtime = LarchRuntime::new().expect("runtime");
-        let cwd = std::env::current_dir().expect("cwd");
-        let runner = FakeProcessRunner::new([
-            Ok(ProcessOutputBuilder::success()
-                .stdout(b"p10\nn/a/clone\n".to_vec())
-                .build()),
-            Ok(ProcessOutputBuilder::failure(1)
-                .stdout(b"p10\nn/a/clone\n".to_vec())
-                .build()),
-            Ok(ProcessOutputBuilder::failure(1)
-                .stderr(b"lsof: can't read process table".to_vec())
-                .build()),
-            Ok(ProcessOutputBuilder::success()
-                .stdout(b"p10\nn/b\n".to_vec())
-                .build()),
-            Ok(ProcessOutputBuilder::failure(1).build()),
-            Err(ProcessError::new(
-                ProcessErrorKind::TimedOut,
-                "lsof timed out",
-                None,
-            )),
-            Ok(ProcessOutput::new(
-                ProcessStatus::new(false, None),
-                b"p10\nn/a/clone\n".to_vec(),
-                Vec::new(),
-                false,
-                false,
-            )),
-            Ok(ProcessOutputBuilder::success()
-                .stdout(b"p10\nn/a/clone\n".to_vec())
-                .truncated(true, false)
-                .build()),
-        ]);
-        let probe = || runtime.block_on(lsof_working_directories(&runner, &cwd, &NeverCancelled));
-        assert_eq!(probe(), Some(vec!["/a/clone".into()]));
-        assert_eq!(
-            probe(),
-            Some(vec!["/a/clone".into()]),
-            "non-zero exit, full list"
-        );
-        assert_eq!(probe(), Some(vec!["/b".into()]), "retried after no records");
-        assert_eq!(probe(), None, "no records twice");
-        assert_eq!(probe(), None, "killed by a signal, then truncated");
-        assert_eq!(runner.requests().len(), 8);
-        assert_eq!(
-            runner.requests()[0].program().operation(),
-            "host.open-file-probe"
-        );
-        if Path::new("/proc/self/cwd").exists() {
-            let found = runtime
-                .block_on(probe_working_directories(
-                    &FakeProcessRunner::new([]),
-                    &cwd,
-                    &NeverCancelled,
-                ))
-                .expect("procfs");
-            assert!(found.iter().all(|path| path.is_absolute()));
-        }
+    fn working_directories_are_of_other_processes_and_follow_them() {
+        let temp = tempfile::tempdir().expect("temp");
+        let dir = temp.path().canonicalize().expect("real path");
+        let works_in = || {
+            probe_working_directories()
+                .expect("working directories")
+                .iter()
+                .filter(|path| **path == dir)
+                .count()
+        };
+        assert_eq!(works_in(), 0);
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("600")
+            .current_dir(&dir)
+            .spawn()
+            .expect("sleep");
+        let working = works_in();
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+        assert_eq!(working, 1);
+        assert_eq!(works_in(), 0);
     }
 
     #[test]

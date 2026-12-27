@@ -29,8 +29,7 @@ use super::{
     replying, reviewing, round_inputs,
 };
 use larch_adapters::{
-    GitLsRemoteTarget, GitRemote, GixRepository, LsRemoteRequest, NoopProcessObserver,
-    TokioProcessRunner, probe_working_directories, runtime::Cancellation,
+    GitLsRemoteTarget, GitRemote, GixRepository, LsRemoteRequest, probe_working_directories,
 };
 use larch_core::{
     Head, ObjectId, ReferenceTarget, RepositoryError, RepositoryRead as _, Revision, StatusOptions,
@@ -49,7 +48,6 @@ use std::{
     fs, io,
     os::unix::ffi::OsStrExt as _,
     path::{Path, PathBuf},
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -910,8 +908,6 @@ pub(super) struct Pass<'a> {
     pub(super) settled: bool,
     /// When to start no further deletion.
     pub(super) until: Option<Instant>,
-    /// Whether the running processes could not be listed.
-    unlisted: bool,
     pub(super) lines: Vec<String>,
     freed: u64,
 }
@@ -923,7 +919,6 @@ impl<'a> Pass<'a> {
             step,
             settled: false,
             until: None,
-            unlisted: false,
             lines: Vec::new(),
             freed: 0,
         }
@@ -931,17 +926,9 @@ impl<'a> Pass<'a> {
 
     /// Whether a running process works in `clone`: `None` with no list of
     /// working directories.
-    async fn worked_in(&mut self, clone: &Path) -> Option<bool> {
-        if self.unlisted {
-            return None;
-        }
+    fn worked_in(clone: &Path) -> Option<bool> {
         let real = fs::canonicalize(clone).ok()?;
-        let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
-        let listed = probe_working_directories(&runner, &self.run.dir, &Cancellation::new()).await;
-        // A failed probe takes its whole time limit, so it is not repeated for
-        // each clone.
-        self.unlisted = listed.is_none();
-        listed.map(|paths| paths.iter().any(|path| path.starts_with(&real)))
+        probe_working_directories().map(|paths| paths.iter().any(|path| path.starts_with(&real)))
     }
 
     /// Refuse to start on `entry` past the time given.
@@ -966,7 +953,7 @@ impl<'a> Pass<'a> {
     ///
     /// # Errors
     /// The line of what stays.
-    async fn may_go(&mut self, entry: &Entry, stop: bool) -> Result<(), String> {
+    fn may_go(&mut self, entry: &Entry, stop: bool) -> Result<(), String> {
         let shown = entry.path.display();
         if self.settled
             && let Some(why) = still_owned(self.run, self.step)
@@ -979,7 +966,7 @@ impl<'a> Pass<'a> {
         if !is_dir(&entry.path).map_err(|error| format!("kept {shown} {error}"))? {
             return Ok(());
         }
-        let mut busy = self.worked_in(&entry.clone).await;
+        let mut busy = Self::worked_in(&entry.clone);
         if busy == Some(true) && self.settled && stop {
             let dir = entry.root.join("steps").join(self.step);
             let stopped = replying::stop_step_jobs(
@@ -990,7 +977,7 @@ impl<'a> Pass<'a> {
             .map_err(|why| format!("busy {shown} process, and its jobs can't be stopped: {why}"))?;
             if !stopped.is_empty() {
                 self.lines.extend(stopped);
-                busy = self.worked_in(&entry.clone).await;
+                busy = Self::worked_in(&entry.clone);
             }
         }
         match busy {
@@ -1020,10 +1007,10 @@ impl<'a> Pass<'a> {
     ///
     /// # Errors
     /// The line of what stays.
-    pub(super) async fn remove(&mut self, entry: &Entry) -> Result<(), String> {
+    pub(super) fn remove(&mut self, entry: &Entry) -> Result<(), String> {
         self.in_time(entry)?;
         let (bytes, _) = tree_bytes(&entry.path);
-        self.may_go(entry, false).await?;
+        self.may_go(entry, false)?;
         if !build_output(&entry.whole()).entries.contains(entry) {
             return Err(format!(
                 "kept {} it changed meanwhile",
@@ -1035,9 +1022,9 @@ impl<'a> Pass<'a> {
     }
 
     /// Delete each entry that may go.
-    async fn remove_each(&mut self, entries: &[Entry]) {
+    fn remove_each(&mut self, entries: &[Entry]) {
         for entry in entries {
-            if let Err(kept) = self.remove(entry).await {
+            if let Err(kept) = self.remove(entry) {
                 self.lines.push(kept);
             }
         }
@@ -1045,9 +1032,9 @@ impl<'a> Pass<'a> {
 
     /// Delete the build output of a clone that stays, or is still to be saved.
     /// The lines of the parts that cargo didn't make.
-    async fn remove_build(&mut self, clone: &Entry) -> Vec<String> {
+    fn remove_build(&mut self, clone: &Entry) -> Vec<String> {
         let built = build_output(clone);
-        self.remove_each(&built.entries).await;
+        self.remove_each(&built.entries);
         built.kept
     }
 
@@ -1056,7 +1043,7 @@ impl<'a> Pass<'a> {
     ///
     /// # Errors
     /// Why it stays.
-    async fn save_and_remove(&mut self, entry: &Entry, why: &str) -> Result<(), String> {
+    fn save_and_remove(&mut self, entry: &Entry, why: &str) -> Result<(), String> {
         self.in_time(entry)?;
         let kept = |cause: String| {
             format!(
@@ -1069,7 +1056,7 @@ impl<'a> Pass<'a> {
         let saved = leftover::save(&dir, &entry.clone).map_err(kept)?;
         // The save took its time: every check is made again.
         let (bytes, _) = tree_bytes(&entry.path);
-        self.may_go(entry, false).await?;
+        self.may_go(entry, false)?;
         let opened = entry.open()?;
         saved.unchanged(&entry.clone).map_err(kept)?;
         let archive = saved.keep().map_err(kept)?;
@@ -1085,7 +1072,7 @@ impl<'a> Pass<'a> {
     /// Look at a clone for work of its own, its build output deleted first, so
     /// that no more than its listing goes with it.
     pub(super) async fn judge(&mut self, entry: &Entry, heads: &[String]) -> Judged {
-        let parts = self.remove_build(entry).await;
+        let parts = self.remove_build(entry);
         let look = || leftover::listing(&entry.clone);
         let mut seen = look();
         let mut own = own_work(entry, heads).await;
@@ -1102,10 +1089,10 @@ impl<'a> Pass<'a> {
     ///
     /// # Errors
     /// Why it stays.
-    async fn remove_judged(&mut self, entry: &Entry, seen: &[Item]) -> Result<(), String> {
+    fn remove_judged(&mut self, entry: &Entry, seen: &[Item]) -> Result<(), String> {
         self.in_time(entry)?;
         let (bytes, _) = tree_bytes(&entry.path);
-        self.may_go(entry, false).await?;
+        self.may_go(entry, false)?;
         let opened = entry.open()?;
         leftover::same(&entry.clone, seen)
             .map_err(|why| format!("kept {} {why}", entry.path.display()))?;
@@ -1121,24 +1108,24 @@ impl<'a> Pass<'a> {
     /// Why it stays.
     async fn remove_clone(&mut self, entry: &Entry, heads: &[String]) -> Result<(), String> {
         self.in_time(entry)?;
-        self.may_go(entry, true).await?;
+        self.may_go(entry, true)?;
         let judged = self.judge(entry, heads).await;
-        self.finish(entry, judged).await
+        self.finish(entry, judged)
     }
 
     /// Delete the clone, or save it first, or keep it, as it was judged.
     ///
     /// # Errors
     /// Why it stays.
-    pub(super) async fn finish(&mut self, entry: &Entry, judged: Judged) -> Result<(), String> {
+    pub(super) fn finish(&mut self, entry: &Entry, judged: Judged) -> Result<(), String> {
         let Judged { own, seen, parts } = judged;
         match own {
             Own::Nothing => {
                 let seen = seen.map_err(|why| format!("kept {} {why}", entry.path.display()))?;
-                self.remove_judged(entry, &seen).await
+                self.remove_judged(entry, &seen)
             }
             Own::Work(why) => {
-                let saved = self.save_and_remove(entry, &why).await;
+                let saved = self.save_and_remove(entry, &why);
                 if saved.is_err() {
                     // A clone that was saved has them in its archive.
                     self.lines.extend(parts);
@@ -1166,7 +1153,7 @@ impl<'a> Pass<'a> {
 
     /// Delete the build output alone of each clone of a landed step whose merge
     /// is not shown.
-    pub(super) async fn remove_builds(&mut self, found: Found) {
+    pub(super) fn remove_builds(&mut self, found: Found) {
         self.lines.extend(found.kept);
         for entry in &found.entries {
             if let Err(kept) = self.in_time(entry) {
@@ -1175,12 +1162,12 @@ impl<'a> Pass<'a> {
             }
             let built = build_output(entry);
             if !built.entries.is_empty()
-                && let Err(kept) = self.may_go(entry, true).await
+                && let Err(kept) = self.may_go(entry, true)
             {
                 self.lines.push(kept);
                 continue;
             }
-            let parts = self.remove_build(entry).await;
+            let parts = self.remove_build(entry);
             self.lines.extend(parts);
         }
     }
@@ -1468,7 +1455,7 @@ pub(super) async fn clean_step_until(
         Ok(heads) => pass.remove_clones(found, &heads).await,
         Err(why) => {
             pass.lines.push(format!("kept {step} {why}"));
-            pass.remove_builds(found).await;
+            pass.remove_builds(found);
             // As before, a step with nothing to free has this line alone.
             if pass.lines.len() == 1 {
                 return Ok(pass.lines);
@@ -1483,7 +1470,7 @@ pub(super) async fn clean_step_until(
 ///
 /// # Errors
 /// Refuses an unsafe step name.
-pub async fn free_ended(run: &Run, step: &str) -> Result<Vec<String>, String> {
+pub fn free_ended(run: &Run, step: &str) -> Result<Vec<String>, String> {
     if !is_token(step) {
         return Err(format!("`{step}` is not a step name"));
     }
@@ -1492,14 +1479,14 @@ pub async fn free_ended(run: &Run, step: &str) -> Result<Vec<String>, String> {
     {
         return Ok(vec![format!("kept {step} {why}")]);
     }
-    Ok(free(run, step, find_ended(run, step)).await)
+    Ok(free(run, step, find_ended(run, step)))
 }
 
 /// Free the build output of the clones of this run's fixers of `step` whose
 /// hand-back was taken in (`fixer-check`). No line without any.
 ///
 /// # Errors
-/// Names the runtime that could not start.
+/// Refuses an unsafe step name.
 pub fn free_fixers(run: &Run, step: &str) -> Result<Vec<String>, String> {
     let fixers = fixing::ended_clones(&run.step_dir(step)?);
     let mut found = Found::default();
@@ -1521,17 +1508,15 @@ pub fn free_fixers(run: &Run, step: &str) -> Result<Vec<String>, String> {
     if found.entries.is_empty() && found.kept.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(larch_adapters::runtime::LarchRuntime::new()
-        .map_err(|error| error.to_string())?
-        .block_on(free(run, step, found)))
+    Ok(free(run, step, found))
 }
 
 /// Delete what was found of an open step, keeping what a running process works
 /// in. The last line is `freed <step> <bytes>`.
-async fn free(run: &Run, step: &str, found: Found) -> Vec<String> {
+fn free(run: &Run, step: &str, found: Found) -> Vec<String> {
     let mut pass = Pass::new(run, step);
     pass.lines = found.kept;
-    pass.remove_each(&found.entries).await;
+    pass.remove_each(&found.entries);
     pass.end()
 }
 

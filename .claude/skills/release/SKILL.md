@@ -555,7 +555,8 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh"
 On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and call no other tool between waits. On `BGJOB_STATUS=DONE`, read the full KV block and `$NOTES_DIR/bgjob/release-assets.result.env`. Continue only when `BGJOB_RC=0`.
 
 After the job succeeds, validate the uploaded draft against the exact
-tagged projection commit:
+tagged projection commit. This downloads every asset, so set Bash
+`timeout: 600000` on this fence:
 
 ```bash
 RELEASE_COMMIT=$(git rev-parse "v${NEW_VERSION}^{commit}")
@@ -583,9 +584,16 @@ is one. Run `git worktree remove --force` on the release worktree, then
 recovery record too. Before a new `/release`, also run
 `git checkout main`.
 
-If staging, `release build-assets`, or draft validation fails after merge, keep
-the merged PR, tag, and mutable draft for repair, and never cut a second
-version. For recovery, run the `## Driver source` fence. Then repeat the
+Each asset may take 10 minutes to download. If draft validation ends with
+`GitHub download of release asset <name> exceeded its limit of 10 minutes`, it
+has changed nothing, and the uploaded assets stay usable: repeat only the
+validate-draft fence. A connection that stalls fails sooner, after 30 seconds,
+with `GitHub transport failed`: repeat the same fence then too. If either error
+comes back, find a faster or steadier connection first.
+
+If staging, `release build-assets`, or draft validation fails in another way
+after merge, keep the merged PR, tag, and mutable draft for repair, and never
+cut a second version. For recovery, run the `## Driver source` fence. Then repeat the
 stage fence and all that follows it: reconciliation, the asset fence, its wait,
 and validate-draft. A repeated `release build-assets` replaces the earlier upload.
 It uploads the archive kept for this tagged commit again if that still passes
@@ -598,6 +606,8 @@ tag, follow the rollback sections of
 `$PWD/.claude/skills/release/references/first-projection-release-runbook.md`.
 
 ## Step 6 — Publish the immutable Release, promote Latest, and advance the content pin
+
+Set Bash `timeout: 600000` on this fence, because it downloads every asset again.
 
 ```bash
 RELEASE_COMMIT=$(git rev-parse "v${NEW_VERSION}^{commit}")
@@ -613,7 +623,7 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh"
 
 Last, it fast-forwards `refs/heads/stable` to the tagged commit and re-reads the remote branch to confirm it. That branch is what `.claude-plugin/marketplace.json` pins installed plugin content to, so this ordering guarantees an install never fetches content for a version whose verified binary does not exist yet. A pin failure fails the command: the release is published but no installer would receive it, so re-run Step 6 rather than continuing. `RELEASE_PIN_REF` and `RELEASE_PIN_OID` report the advanced pin on success. Re-running is safe; the command skips the push when the branch already names the tagged commit.
 
-If Step 6 fails after Step 5 merged the release PR, do **not** re-run full `/release`. Run the `## Driver source` fence, then only the Step 6 fence above, with the same version, PR, and source commit.
+If Step 6 fails after Step 5 merged the release PR, do **not** re-run full `/release`. Run the `## Driver source` fence, then only the Step 6 fence above, with the same version, PR, and source commit. That includes an asset download that stalled or exceeded its limit of 10 minutes, whether it failed before or after publication.
 
 That repeat never creates another tag or Release. If publication already succeeded, it verifies the same immutable release and resumes Latest promotion. Continue to Step 7 and Step 8 only after `IMMUTABLE_RELEASE_VALID=true` and `LATEST=true`.
 

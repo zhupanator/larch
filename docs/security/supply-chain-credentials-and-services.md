@@ -1165,8 +1165,11 @@ signed content host. Each redirect hop must stay HTTPS, carry no embedded
 credentials, never revisit a prior URL, and stay within the hop cap. The
 credential is withheld on every cross-origin hop. The streamed body is bounded
 by a per-asset byte cap, must advertise the binary octet-stream content type,
-and is rejected if it ends before its declared length. Downloads are
-deadline-bounded and cancellable.
+and is rejected if it ends before its declared length. A download is
+cancellable. All its hops together may take 10 minutes, not the ordinary 60
+seconds, and an error at that limit names the asset and the limit. The ordinary
+10-second connect and 30-second read deadlines still apply, so a dead or
+stalled connection fails sooner.
 
 ### Pull-request, review, and dependency operations
 

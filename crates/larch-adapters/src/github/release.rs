@@ -8,13 +8,12 @@
 //! and bounds the streamed body by a per-asset byte cap.
 
 use super::{
-    GitHubCompletionError, GitHubHostError, OctocrabGitHubService, build_public_client,
-    collect_bounded_response, octocrab_status, validate_approved_url,
+    BodyError, GitHubCompletionError, GitHubHostError, OctocrabGitHubService, build_public_client,
+    collect_bounded_response, collect_capped_response, octocrab_status, validate_approved_url,
 };
 use bytes::Bytes;
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName, LOCATION};
 use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Limited};
 use larch_core::{
     ASSET_MEDIA_TYPE, AssetStreamGuard, GitHubFailureInput, GitHubRateLimitInputs,
     GitHubRequestKind, GitHubRetryAction, GitHubTransportPolicy, ProcessCancellation,
@@ -111,6 +110,8 @@ pub enum ReleaseServiceError {
     UnexpectedStatus(u16),
     /// A download body exceeded the per-asset byte cap before completing.
     AssetTooLarge,
+    /// A named asset did not download in full within the overall limit.
+    AssetDownloadDeadline { name: String, limit: Duration },
     /// A mutation's transport outcome was ambiguous and must be reconciled.
     AmbiguousMutation,
     /// An ambiguous mutation reconciled to a lost effect that must not retry.
@@ -139,6 +140,11 @@ impl fmt::Display for ReleaseServiceError {
             Self::AssetTooLarge => {
                 formatter.write_str("GitHub asset download exceeded the per-asset byte cap")
             }
+            Self::AssetDownloadDeadline { name, limit } => write!(
+                formatter,
+                "GitHub download of release asset {name} exceeded its limit of {} minutes",
+                limit.as_secs() / 60
+            ),
             Self::AmbiguousMutation => formatter
                 .write_str("GitHub mutation outcome was ambiguous and awaits reconciliation"),
             Self::MutationLost => formatter
@@ -943,24 +949,35 @@ impl<'a, T: ReleaseTransport> ReleaseOperations<'a, T> {
     ///
     /// The start URL is constructed from the validated repository and asset id,
     /// never supplied by the caller. Each hop is size-, content-type-,
-    /// redirect-, origin-, and loop-bounded.
+    /// redirect-, origin-, and loop-bounded. All hops share the overall limit
+    /// of [`GitHubTransportPolicy::asset_download`].
     ///
     /// # Errors
     /// Fails on a transport error, an unsafe redirect, an over-cap or truncated
-    /// body, an unexpected content type, or a redirect loop or hop overrun.
+    /// body, an unexpected content type, a redirect loop or hop overrun, or the
+    /// overall limit.
     pub async fn download_asset(
         &self,
         repo: &RepoSlug,
-        asset_id: u64,
-        max_bytes: u64,
+        asset: &RemoteAsset,
     ) -> Result<Vec<u8>, ReleaseServiceError> {
-        download_asset_from(
+        let limit = GitHubTransportPolicy::asset_download().overall_timeout();
+        let download = download_asset_from(
             self.transport,
-            asset_download_url(repo, asset_id)?,
-            max_bytes,
+            asset_download_url(repo, asset.database_id())?,
+            asset.size(),
             false,
-        )
-        .await
+        );
+        match tokio::time::timeout(limit, download).await {
+            Err(_)
+            | Ok(Err(ReleaseServiceError::Completion(GitHubCompletionError::DeadlineExceeded))) => {
+                Err(ReleaseServiceError::AssetDownloadDeadline {
+                    name: asset.name().to_owned(),
+                    limit,
+                })
+            }
+            Ok(result) => result,
+        }
     }
 }
 
@@ -1162,11 +1179,14 @@ async fn collect_bounded(
     response: OctoResponse,
     max_bytes: usize,
 ) -> Result<Vec<u8>, ReleaseServiceError> {
-    Limited::new(response.into_body(), max_bytes)
-        .collect()
+    collect_capped_response(response, max_bytes)
         .await
-        .map(|collected| collected.to_bytes().to_vec())
-        .map_err(|_| ReleaseServiceError::AssetTooLarge)
+        .map_err(|error| match error {
+            BodyError::TooLarge => ReleaseServiceError::AssetTooLarge,
+            BodyError::Read => ReleaseServiceError::Transport(SafeText::from_untrusted(
+                "the response body could not be read",
+            )),
+        })
 }
 
 fn header_string(headers: &HeaderMap, name: &HeaderName) -> Option<String> {
@@ -1512,7 +1532,7 @@ impl ReleaseTransport for OctocrabReleaseTransport<'_> {
     fn fetch_asset_hop<'b>(&'b self, request: &FetchRequest) -> ReleaseFuture<'b, FetchOutcome> {
         let url = request.url.to_string();
         let max_bytes = request.max_bytes;
-        Box::pin(self.guard(async move {
+        let operation = async move {
             let http_request = http::Request::builder()
                 .method(http::Method::GET)
                 .uri(url)
@@ -1526,7 +1546,16 @@ impl ReleaseTransport for OctocrabReleaseTransport<'_> {
                 .await
                 .map_err(|error| self.transport_error(&error))?;
             self.fetch_outcome(response, max_bytes).await
-        }))
+        };
+        Box::pin(async move {
+            OctocrabGitHubService::guard_within(
+                GitHubTransportPolicy::asset_download(),
+                self.cancellation,
+                operation,
+            )
+            .await
+            .unwrap_or_else(|completion| Err(ReleaseServiceError::Completion(completion)))
+        })
     }
 }
 
@@ -1750,7 +1779,9 @@ mod release_tests {
     }
 
     fn download(transport: &FakeTransport, max_bytes: u64) -> Result<Vec<u8>, ReleaseServiceError> {
-        run(ReleaseOperations::new(transport).download_asset(&repo(), 42, max_bytes))
+        let asset =
+            RemoteAsset::new(42, "larch", max_bytes, DIGEST, "uploaded").expect("valid asset");
+        run(ReleaseOperations::new(transport).download_asset(&repo(), &asset))
     }
 
     #[test]
@@ -2198,9 +2229,10 @@ mod release_tests {
         ))]);
         assert_eq!(
             download(&timed_out, 1024),
-            Err(ReleaseServiceError::Completion(
-                GitHubCompletionError::DeadlineExceeded
-            ))
+            Err(ReleaseServiceError::AssetDownloadDeadline {
+                name: "larch".to_owned(),
+                limit: Duration::from_mins(10),
+            })
         );
 
         let throttled = FakeTransport {
@@ -2310,6 +2342,10 @@ mod release_tests {
             ReleaseServiceError::TooManyRedirects,
             ReleaseServiceError::UnexpectedStatus(503),
             ReleaseServiceError::AssetTooLarge,
+            ReleaseServiceError::AssetDownloadDeadline {
+                name: "larch".to_owned(),
+                limit: Duration::from_mins(10),
+            },
             ReleaseServiceError::AmbiguousMutation,
             ReleaseServiceError::MutationLost,
             ReleaseServiceError::RepositoryPolicyPermission,
@@ -2332,12 +2368,19 @@ mod release_tests {
 mod transport_tests {
     use super::*;
     use crate::runtime::Cancellation;
+    use http_body::{Body, Frame};
     use octocrab::Octocrab;
     use serde_json::json;
+    use std::collections::VecDeque;
+    use std::convert::Infallible;
     use std::fmt::Write as _;
     use std::io::{Read as _, Write as _};
     use std::net::TcpListener;
+    use std::sync::Mutex;
+    use std::task::{Context, Poll, ready};
     use std::thread;
+    use tokio::time::{Instant, Sleep, sleep};
+    use tower::service_fn;
 
     const DIGEST: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
 
@@ -2738,6 +2781,166 @@ mod transport_tests {
         }
 
         server.join().expect("stub completed");
+    }
+
+    const CHUNK_GAP: Duration = Duration::from_secs(20);
+
+    /// A body that yields one byte after each [`CHUNK_GAP`], then its end.
+    struct SlowBody {
+        gap: Option<Pin<Box<Sleep>>>,
+        /// Bytes left, or `None` for a body that never ends.
+        left: Option<usize>,
+        end: Option<&'static str>,
+    }
+
+    impl Body for SlowBody {
+        type Data = Bytes;
+        type Error = &'static str;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            context: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+            if self.left == Some(0) {
+                return Poll::Ready(self.end.take().map(Err));
+            }
+            let gap = self.gap.get_or_insert_with(|| Box::pin(sleep(CHUNK_GAP)));
+            ready!(gap.as_mut().poll(context));
+            self.gap = None;
+            self.left = self.left.map(|left| left - 1);
+            Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(b"x")))))
+        }
+    }
+
+    fn slow_reply(left: Option<usize>, end: Option<&'static str>) -> http::Response<SlowBody> {
+        http::Response::builder()
+            .header(CONTENT_TYPE, ASSET_MEDIA_TYPE)
+            .body(SlowBody {
+                gap: None,
+                left,
+                end,
+            })
+            .expect("slow reply")
+    }
+
+    /// A service on the test clock, whose replies each start after 45 seconds.
+    fn slow_service(replies: Vec<http::Response<SlowBody>>) -> OctocrabGitHubService {
+        let replies = Mutex::new(VecDeque::from(replies));
+        let client = octocrab::OctocrabBuilder::new_empty()
+            .with_service(service_fn(
+                move |_request: http::Request<octocrab::OctoBody>| {
+                    let reply = replies.lock().expect("replies").pop_front();
+                    async move {
+                        sleep(Duration::from_secs(45)).await;
+                        Ok::<_, Infallible>(reply.expect("scripted reply"))
+                    }
+                },
+            ))
+            .with_auth(octocrab::AuthState::None)
+            .build()
+            .expect("slow client");
+        OctocrabGitHubService::with_test_client(client)
+    }
+
+    fn slow_redirect() -> http::Response<SlowBody> {
+        let mut reply = slow_reply(Some(0), None);
+        reply.headers_mut().insert(
+            LOCATION,
+            http::HeaderValue::from_static("https://release-assets.githubusercontent.com/x"),
+        );
+        reply
+    }
+
+    async fn download_slowly(
+        replies: Vec<http::Response<SlowBody>>,
+        size: u64,
+    ) -> (Result<Vec<u8>, ReleaseServiceError>, Duration) {
+        let service = slow_service(replies);
+        let cancellation = Cancellation::new();
+        let transport = OctocrabReleaseTransport::new(&service, &cancellation);
+        let asset =
+            RemoteAsset::new(42, "larch-v1.tar.xz", size, DIGEST, "uploaded").expect("valid asset");
+        let started = Instant::now();
+        let result = ReleaseOperations::new(&transport)
+            .download_asset(&repo(), &asset)
+            .await;
+        (result, started.elapsed())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_asset_that_keeps_arriving_may_take_longer_than_a_minute() {
+        let replies = vec![slow_redirect(), slow_reply(Some(25), None)];
+
+        let (result, elapsed) = download_slowly(replies, 25).await;
+
+        assert_eq!(result, Ok(vec![b'x'; 25]));
+        assert_eq!(elapsed.as_secs(), 2 * 45 + 25 * 20);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_endless_asset_fails_at_the_limit_of_all_its_hops() {
+        let replies = vec![slow_redirect(), slow_reply(None, None)];
+
+        let (result, elapsed) = download_slowly(replies, 1024).await;
+
+        assert_eq!(
+            result.expect_err("an endless body must fail").to_string(),
+            "GitHub download of release asset larch-v1.tar.xz exceeded its limit of 10 minutes"
+        );
+        assert_eq!(elapsed.as_secs(), 600);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_broken_asset_body_is_not_reported_as_too_large() {
+        let replies = vec![slow_reply(Some(1), Some("read timed out"))];
+
+        let (result, _elapsed) = download_slowly(replies, 25).await;
+
+        assert_eq!(
+            result.expect_err("a broken body must fail").to_string(),
+            "GitHub transport failed: the response body could not be read"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn other_release_calls_keep_the_ordinary_limit() {
+        let service = slow_service(vec![slow_reply(None, None)]);
+        let cancellation = Cancellation::new();
+        let started = Instant::now();
+
+        let result = OctocrabReleaseTransport::new(&service, &cancellation)
+            .immutable_releases_enabled(&repo())
+            .await;
+
+        assert_eq!(
+            result,
+            Err(ReleaseServiceError::Completion(
+                GitHubCompletionError::DeadlineExceeded
+            ))
+        );
+        assert_eq!(started.elapsed().as_secs(), 60);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_download_under_way_stops_when_it_is_cancelled() {
+        let service = slow_service(vec![slow_reply(None, None)]);
+        let cancellation = Cancellation::new();
+        let transport = OctocrabReleaseTransport::new(&service, &cancellation);
+        let asset = RemoteAsset::new(42, "larch", 1024, DIGEST, "uploaded").expect("valid asset");
+        let operations = ReleaseOperations::new(&transport);
+        let repo = repo();
+
+        let (result, ()) = tokio::join!(operations.download_asset(&repo, &asset), async {
+            sleep(Duration::from_secs(90)).await;
+            cancellation.cancel();
+        });
+
+        assert_eq!(
+            result,
+            Err(ReleaseServiceError::Completion(
+                GitHubCompletionError::Cancelled
+            ))
+        );
     }
 
     #[tokio::test]

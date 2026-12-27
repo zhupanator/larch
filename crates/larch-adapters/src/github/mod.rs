@@ -286,10 +286,13 @@ impl OctocrabGitHubService {
             .map_err(|error| {
                 GitHubClientError::Configuration(redactor.safe_text(error.to_string()))
             })?;
-        let download_client = build_client(credential, policy, API_BASE, &Self::download_headers())
-            .map_err(|error| {
-                GitHubClientError::Configuration(redactor.safe_text(error.to_string()))
-            })?;
+        let download_client = build_client(
+            credential,
+            GitHubTransportPolicy::asset_download(),
+            API_BASE,
+            &Self::download_headers(),
+        )
+        .map_err(|error| GitHubClientError::Configuration(redactor.safe_text(error.to_string())))?;
         let upload_client =
             build_upload_client(credential, API_BASE, UPLOAD_BASE).map_err(|error| {
                 GitHubClientError::Configuration(redactor.safe_text(error.to_string()))
@@ -348,7 +351,7 @@ impl OctocrabGitHubService {
         .expect("test API base and token must construct the client");
         let download_client = build_client(
             &credential,
-            policy,
+            GitHubTransportPolicy::asset_download(),
             api_base.as_str(),
             &Self::download_headers(),
         )

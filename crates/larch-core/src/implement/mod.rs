@@ -63,8 +63,8 @@ pub use dispatch_manifest::{
     submodule_status_dirty, validate_manifest_paths, warning_bullet,
 };
 pub use helpers::{
-    RecoveryParse, load_digest_map, parse_porcelain_z, rel_under_tmp, resolve_tmpdir_path,
-    sha256_file, tmpdir_rel_in_repo, write_bytes_atomic, write_digest_map,
+    RecoveryParse, load_digest_map, parse_porcelain_z, rel_under_tmp, replace_file,
+    resolve_tmpdir_path, sha256_file, tmpdir_rel_in_repo, write_bytes_atomic, write_digest_map,
 };
 pub use identity::{
     BGJOB_RC_KEY, CHECKS_IDENTITY_INTEGRITY_FAILED_ACTION, CHECKS_INPUT_FP_SCHEMA_KEY,

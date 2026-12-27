@@ -483,7 +483,8 @@ fn collect_submodule_roots(root: &Path, prefix: &str, roots: &mut Vec<String>, d
 fn submodule_status_text(repo_root: &Path) -> String {
     let mut text = String::new();
     let tree = working_tree(repo_root);
-    let dirty_submodule = tree.as_ref().is_some_and(|tree| tree.submodule_modified);
+    // A failed probe is no proof of a clean submodule.
+    let dirty_submodule = tree.as_ref().is_none_or(|tree| tree.submodule_modified);
     for root in submodule_roots(repo_root) {
         let marker = if dirty_submodule { '+' } else { ' ' };
         text.push(marker);
@@ -1833,6 +1834,11 @@ mod impl_tests {
         let text = submodule_status_text(repo.path());
         assert!(text.starts_with(' '), "{text:?}");
         assert!(text.contains("vendor"));
+
+        // A status that can't be read is no proof of a clean submodule.
+        test_write_fixture(&repo.path().join(".git/index"), "not an index");
+        let text = submodule_status_text(repo.path());
+        assert!(text.starts_with('+'), "{text:?}");
     }
 
     #[test]

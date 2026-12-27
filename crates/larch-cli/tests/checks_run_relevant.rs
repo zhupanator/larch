@@ -8,7 +8,7 @@ use std::{fs, os::unix::fs::PermissionsExt as _, path::Path};
 use assert_cmd::Command as AssertCommand;
 use tempfile::TempDir;
 
-const RUN_RELEVANT_HELP: &str = "usage: cli.py checks run-relevant [-h] --site SITE [--tmpdir TMPDIR]\n                                  [--repo-root REPO_ROOT] [--allow-skip]\n\noptions:\n  -h, --help            show this help message and exit\n  --site SITE\n  --tmpdir TMPDIR\n  --repo-root REPO_ROOT\n  --allow-skip\n";
+const RUN_RELEVANT_HELP: &str = "usage: cli.py checks run-relevant [-h] --site SITE [--tmpdir TMPDIR]\n                                  [--repo-root REPO_ROOT] [--base BASE]\n                                  [--allow-skip]\n\noptions:\n  -h, --help            show this help message and exit\n  --site SITE\n  --tmpdir TMPDIR\n  --repo-root REPO_ROOT\n  --base BASE\n  --allow-skip\n";
 
 const CONTAINS_PINS_HELP: &str = "usage: cli.py checks contains-pins [-h] [--changed-files CHANGED_FILES]\n                                   [--repo-root REPO_ROOT]\n\noptions:\n  -h, --help            show this help message and exit\n  --changed-files CHANGED_FILES\n  --repo-root REPO_ROOT\n";
 

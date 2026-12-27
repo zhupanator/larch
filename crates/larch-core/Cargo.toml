@@ -22,6 +22,7 @@ num-bigint.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 tiktoken-rs.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
@@ -36,7 +37,6 @@ nix.workspace = true
 automod.workspace = true
 larch-test-support.workspace = true
 proptest.workspace = true
-tempfile.workspace = true
 
 [lints]
 workspace = true

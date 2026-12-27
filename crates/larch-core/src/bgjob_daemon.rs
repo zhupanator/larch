@@ -20,6 +20,8 @@ pub const BGJOB_STATUS_DEAD: &str = "DEAD";
 pub const BGJOB_RC_TIMEOUT: &str = "timeout";
 /// Result code recorded when the session owner is gone.
 pub const BGJOB_RC_ORPHANED: &str = "orphaned";
+/// Result code recorded when `bgjob stop` ended the job.
+pub const BGJOB_RC_STOPPED: &str = "stopped";
 /// Default foreground wait chunk, in seconds.
 ///
 /// Most skill steps use this short chunk under the Bash foreground timeout

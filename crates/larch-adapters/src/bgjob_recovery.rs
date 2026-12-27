@@ -1,14 +1,15 @@
 //! Shared durable background-job recovery for abandoned registry rows.
 
 use larch_core::{
-    BgjobError, JobStopRequest, ORDINARY_STOP_GRACE, ParseOptions, ProcessIdentityHost,
-    RecoveryClaim, RegistryEntry, RegistryRow, STOP_TIME_LIMIT, SlotLock, claim_recovery,
-    clear_completion_residue, completion_result_is_visible, ensure_under, entry_stop_grace,
-    epoch_now, finish_completion_transaction, is_same_job, job_groups, merge_rows, ordered_rows,
-    parse_single_kv_row, phase_barrier, prepare_completion_transaction,
+    BGJOB_RC_STOPPED, BgjobError, JobStopRequest, ORDINARY_STOP_GRACE, ParseOptions,
+    ProcessIdentityHost, RecoveryClaim, RegistryEntry, RegistryRow, STOP_TIME_LIMIT, SlotLock,
+    claim_recovery, clear_completion_residue, completion_result_is_visible, ensure_under,
+    entry_stop_grace, epoch_now, finish_completion_transaction, is_same_job, job_groups,
+    merge_rows, ordered_rows, parse_single_kv_row, phase_barrier, prepare_completion_transaction,
     read_completion_transaction, read_confined_regular_tail, read_confined_result_env,
     read_merge_result_env, read_row, recovery_claim_entry_path, release_recovery_claim,
-    render_rows, result_rows, startup_env_path, unlink_entry, worker_status_path,
+    render_rows, result_rows, startup_env_path, stop_is_requested, unlink_entry,
+    worker_status_path,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -267,7 +268,8 @@ fn recover_completed_worker(
     entry: &RegistryEntry,
     request: RecoveryRequest<'_>,
 ) -> Result<Option<BgjobRecoveryOutcome>, String> {
-    if !entry.recovery_inputs_recorded {
+    // What a job that was asked to stop recorded may be its answer to the TERM.
+    if !entry.recovery_inputs_recorded || is_stopped(entry)? {
         return Ok(None);
     }
     let Some(worker_rc) = read_worker_completion(entry)? else {
@@ -275,8 +277,31 @@ fn recover_completed_worker(
     };
     end_job(host, recovery_claim_entry_path(claim), entry, request)?;
     let merged = recovered_merge_rows(entry)?;
+    publish_result(entry, &worker_rc, &merged)?;
+    if let Ok(path) = worker_status_path(&entry.tmpdir, &entry.step) {
+        let _ = remove_result_residue(&path);
+    }
+    remove_startup_marker(entry)?;
+    Ok(Some(unlink_claimed_entry(
+        claim,
+        entry,
+        request.context,
+        true,
+    )))
+}
+
+fn is_stopped(entry: &RegistryEntry) -> Result<bool, String> {
+    stop_is_requested(entry).map_err(|error| format!("stop-request-{}", one_line(&error)))
+}
+
+/// Publish the result of a job whose end is proven.
+fn publish_result(
+    entry: &RegistryEntry,
+    rc: &str,
+    merged: &[(String, String)],
+) -> Result<(), String> {
     let elapsed_s = epoch_now().saturating_sub(entry.start_epoch).max(0);
-    let rows = result_rows(&entry.step, &worker_rc, elapsed_s, &merged)
+    let rows = result_rows(&entry.step, rc, elapsed_s, merged)
         .map_err(|error| format!("completion-result-{}", one_line(&error)))?;
     let transaction = prepare_completion_transaction(
         &entry.tmpdir,
@@ -290,16 +315,7 @@ fn recover_completed_worker(
     if read_completed_result(&entry.tmpdir, &entry.result_env, &entry.step).is_none() {
         return Err("completion-transaction-not-visible".to_owned());
     }
-    if let Ok(path) = worker_status_path(&entry.tmpdir, &entry.step) {
-        let _ = remove_result_residue(&path);
-    }
-    remove_startup_marker(entry)?;
-    Ok(Some(unlink_claimed_entry(
-        claim,
-        entry,
-        request.context,
-        true,
-    )))
+    Ok(())
 }
 
 fn read_worker_completion(entry: &RegistryEntry) -> Result<Option<String>, String> {
@@ -446,11 +462,21 @@ fn recover_without_completion_transaction(
             format!("partial-result-remove-{}", one_line(&error)),
         );
     }
-    if let Err(reason) = remove_startup_marker(entry) {
-        release_recovery_claim(claim);
-        return failed(entry, context, reason);
+    // A job that was asked to stop has a result that says so.
+    let stopped = is_stopped(entry).and_then(|stopped| {
+        if stopped {
+            publish_result(entry, BGJOB_RC_STOPPED, &[])?;
+        }
+        remove_startup_marker(entry)?;
+        Ok(stopped)
+    });
+    match stopped {
+        Ok(stopped) => unlink_claimed_entry(claim, entry, context, stopped),
+        Err(reason) => {
+            release_recovery_claim(claim);
+            failed(entry, context, reason)
+        }
     }
-    unlink_claimed_entry(claim, entry, context, false)
 }
 
 fn remove_startup_marker(entry: &RegistryEntry) -> Result<(), String> {

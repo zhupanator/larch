@@ -436,6 +436,44 @@ impl GixRepository {
             .transpose()
     }
 
+    /// Return every path that differs between two trees, by name only.
+    ///
+    /// [`RepositoryRead::tree_changes`] refuses a repository whose own
+    /// configuration names a diff driver, because its callers may need exact
+    /// diff semantics. No driver changes which names differ, so this reads the
+    /// two trees without one. A rename gives both of its names, and a changed
+    /// directory only the names of its files.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed hash, missing-object, object-type, or read failure.
+    pub fn tree_changed_names(
+        &self,
+        old_tree: &ObjectId,
+        new_tree: &ObjectId,
+    ) -> Result<Vec<GitPath>, RepositoryError> {
+        let repository = self.local()?;
+        let old = find_tree(&repository, old_tree)?;
+        let new = find_tree(&repository, new_tree)?;
+        let mut changes = Vec::new();
+        let mut platform = old
+            .changes()
+            .map_err(|_| error(RepositoryErrorKind::MalformedConfig))?;
+        platform.options(|options| {
+            options.track_rewrites(None);
+        });
+        platform
+            .for_each_to_obtain_tree(&new, |change| {
+                // Git's name-only list holds no directories.
+                if !change.entry_mode().is_tree() {
+                    changes.push(tree_change(change).path);
+                }
+                Ok(std::ops::ControlFlow::Continue(()))
+            })
+            .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?;
+        Ok(changes)
+    }
+
     fn status_with_policy(
         &self,
         options: &StatusOptions,
@@ -1010,18 +1048,8 @@ impl RepositoryRead for GixRepository {
     ) -> Result<ChangeSet, RepositoryError> {
         let repository = self.local()?;
         reject_external_diff_drivers(&repository)?;
-        let old = repository
-            .try_find_object(gix_id(old_tree, repository.object_hash())?)
-            .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?
-            .ok_or_else(|| error(RepositoryErrorKind::MissingObject))?
-            .try_into_tree()
-            .map_err(|_| error(RepositoryErrorKind::ObjectType))?;
-        let new = repository
-            .try_find_object(gix_id(new_tree, repository.object_hash())?)
-            .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?
-            .ok_or_else(|| error(RepositoryErrorKind::MissingObject))?
-            .try_into_tree()
-            .map_err(|_| error(RepositoryErrorKind::ObjectType))?;
+        let old = find_tree(&repository, old_tree)?;
+        let new = find_tree(&repository, new_tree)?;
         let mut changes = Vec::new();
         let mut configured = old
             .changes()
@@ -1101,7 +1129,7 @@ impl RepositoryRead for GixRepository {
     fn validate_ref_name(&self, name: &RefName, format: RefFormat) -> Result<(), RepositoryError> {
         let name = name.as_bytes().as_bstr();
         let valid = match format {
-            RefFormat::Full => gix::validate::reference::name(name).is_ok(),
+            RefFormat::Full => is_full_ref_name(name),
             RefFormat::Branch => gix::validate::reference::branch_name(name).is_ok(),
             RefFormat::Tag => gix::validate::tag::name(name).is_ok(),
         };
@@ -1111,6 +1139,12 @@ impl RepositoryRead for GixRepository {
             Err(error(RepositoryErrorKind::InvalidRef))
         }
     }
+}
+
+/// Return whether `name` is a complete, well-formed reference name.
+#[must_use]
+pub fn is_full_ref_name(name: &[u8]) -> bool {
+    gix::validate::reference::name(name.as_bstr()).is_ok()
 }
 
 fn commit_record(
@@ -1266,6 +1300,18 @@ fn merge_path_attribute_semantics(
         }
     }
     Ok(())
+}
+
+fn find_tree<'a>(
+    repository: &'a gix::Repository,
+    id: &ObjectId,
+) -> Result<gix::Tree<'a>, RepositoryError> {
+    repository
+        .try_find_object(gix_id(id, repository.object_hash())?)
+        .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?
+        .ok_or_else(|| error(RepositoryErrorKind::MissingObject))?
+        .try_into_tree()
+        .map_err(|_| error(RepositoryErrorKind::ObjectType))
 }
 
 fn reject_external_diff_drivers(repository: &gix::Repository) -> Result<(), RepositoryError> {

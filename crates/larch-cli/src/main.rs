@@ -38,6 +38,7 @@ mod blocker_commands;
 pub(crate) mod bootstrap_commands;
 mod bootstrap_support;
 mod calibration_commands;
+mod changed_files;
 mod checks_identity_commands;
 mod checks_lint_fix_commands;
 mod checks_run_relevant_commands;
@@ -670,6 +671,9 @@ enum BgjobCommand {
     /// Wait one bounded chunk for a background job to finish.
     #[command(disable_help_flag = true)]
     Wait(RawCompatibilityArguments),
+    /// Stop the background job of one step and all its processes.
+    #[command(disable_help_flag = true)]
+    Stop(RawCompatibilityArguments),
     /// Print one row per durable background-job registry entry.
     #[command(disable_help_flag = true)]
     Status(RawCompatibilityArguments),
@@ -2829,6 +2833,9 @@ fn run(
         }
         Domain::Bgjob(BgjobCommand::Wait(arguments)) => {
             Ok(bgjob_commands::wait(&arguments.arguments))
+        }
+        Domain::Bgjob(BgjobCommand::Stop(arguments)) => {
+            Ok(bgjob_commands::stop(&arguments.arguments))
         }
         Domain::Bgjob(BgjobCommand::Status(arguments)) => {
             Ok(bgjob_commands::status(&arguments.arguments))

@@ -38,6 +38,7 @@ Then inspect the configured accounts, which changes nothing:
 Then name the local patched copies, which changes nothing:
 
 ```bash
+# lint-consecutive-bash: ok each command's failure is reported on its own line
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" patch list
 ```
 

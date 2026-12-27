@@ -1868,11 +1868,15 @@ impl<'a> GitHubRunForge<'a> {
                 .iter()
                 .map(|annotation| text(annotation, "message"))
                 .collect();
-            let check = if default_branch {
+            let mut check = if default_branch {
                 default_job_check(&workflow, &job, &messages)
             } else {
                 job_check(&workflow, &job, &messages)
             };
+            // GitHub can give a job no page of its own.
+            if check.url.is_empty() {
+                check.url = text(&run, "html_url");
+            }
             if failed
                 && check.infra.is_none()
                 && let Some((steps, messages)) = gate_report(&job, &annotations)

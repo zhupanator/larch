@@ -1531,6 +1531,24 @@ pub fn rerun_held_line(check: &Check, refusal: &super::forge::Failure) -> String
     )
 }
 
+/// The page of the check that decided a settled `verdict`.
+///
+/// It stands for the pipeline's own page where the forge gives none (GitHub):
+/// the first failed check's for a red, the first one's that waits for an
+/// approval for a manual stop, else the first check's.
+#[must_use]
+pub fn verdict_page(verdict: CiVerdict, checks: &[Check]) -> &str {
+    let decided = |check: &&Check| match verdict {
+        CiVerdict::Red => check.failed(),
+        CiVerdict::Manual => check.state == CheckState::WaitingApproval,
+        _ => true,
+    };
+    checks
+        .iter()
+        .find(decided)
+        .map_or("-", |check| check.url.as_str())
+}
+
 /// The lines of a settled pipeline before its `tag` lines (rule 5): the
 /// `pipeline` line, then for a red each failed job's `failed` line and each
 /// `diagnosed` line, given as `(job id, what)`.

@@ -2956,6 +2956,52 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_job_without_a_page_has_its_own_runs() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(pageless_reads());
+    }
+
+    async fn pageless_reads() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let page =
+            |id: u64, url: Value| with(job_of(id, "build", "failure"), &json!({"html_url": url}));
+        let other = json!({"name": "lint", "workflow_id": 6});
+        let runs = [push_run(1, "failure"), with(push_run(2, "failure"), &other)];
+        let first = json!([job_of(10, "absent", "failure"), page(11, json!("job/11"))]);
+        let second = json!([page(20, json!("")), page(21, Value::Null)]);
+        let mut answers = head_answers(&runs, vec![(JOBS_1, first), (JOBS_2, second)]);
+        for notes in [
+            "/repos/o/r/check-runs/10/annotations",
+            "/repos/o/r/check-runs/11/annotations",
+            "/repos/o/r/check-runs/20/annotations",
+            "/repos/o/r/check-runs/21/annotations",
+        ] {
+            answers.push(("GET", notes, 200, json!([])));
+        }
+        let (service, _) = scripted(answers);
+        let read = GitHubRunForge::new(&service, &cancellation)
+            .default_branch_checks("o/r", "h1")
+            .await
+            .expect("read");
+        let mut pages: Vec<(&str, &str)> = read
+            .checks
+            .iter()
+            .map(|check| (check.job.as_str(), check.url.as_str()))
+            .collect();
+        pages.sort_unstable();
+        assert_eq!(
+            pages,
+            [
+                ("10", "run/1"),
+                ("11", "job/11"),
+                ("20", "run/2"),
+                ("21", "run/2")
+            ]
+        );
+    }
+
+    #[test]
     fn a_push_the_next_one_cancelled_is_superseded() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")

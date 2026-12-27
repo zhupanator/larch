@@ -99,6 +99,7 @@ pub mod holder;
 pub mod identity;
 pub mod inputs;
 pub mod installation;
+pub mod installation_move;
 pub mod landing;
 pub mod ledger;
 pub mod lift;

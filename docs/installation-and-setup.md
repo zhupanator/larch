@@ -192,7 +192,7 @@ Do this once, in a terminal. It registers the marketplace, installs the plugin f
   listed=$(claude plugin list --json) || { echo "claude plugin list failed, so larch can't be found; try again" >&2; exit 1; }
   root=$(printf '%s\n' "$listed" | jq -r '[.[] | select(.id == "larch@larch-local" and .scope == "user") | .installPath] | if length == 1 then .[0] else "" end') || root=
   version=${root##*/}
-  printf '%s\n' "$version" | grep -Eqx '(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}' || root=
+  printf '%s' "$version" | tr '\n' ' ' | grep -Eqx '(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}' || root=
   [ "$root" = "$plugins/cache/larch-local/larch/$version" ] || root=
   real=$(cd "$plugins" 2>/dev/null && pwd -P) || root=
   [ "$(cd "$root/scripts" 2>/dev/null && pwd -P)" = "$real/cache/larch-local/larch/$version/scripts" ] || root=

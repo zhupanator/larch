@@ -588,7 +588,7 @@ fn the_launchers_start_the_account_and_the_installed_larch() {
     let plugins = world.home.join(".claude/plugins");
     let root = plugins.join("cache/larch-local/larch/9.9.9");
     let entry = |scope: &str, path: &Path| {
-        format!(r#"{{"id":"larch@larch-local","scope":"{scope}","installPath":"{}"}}"#, path.display())
+        format!(r#"{{"id":"larch@larch-local","scope":"{scope}","installPath":"{}"}}"#, path.display().to_string().replace('\n', "\\n"))
     };
     let list = |entries: &[String]| world.write("list.json", &format!("[{}]", entries.join(",")));
     list(&[entry("project", Path::new("/other")), entry("user", &root)]);
@@ -663,9 +663,9 @@ fn the_launchers_start_the_account_and_the_installed_larch() {
     // And one whose name is no release's, or whose manifest is behind a link.
     fs::rename(cache.join("9.9.8"), cache.join("work")).expect("renamed");
     let manifest = cache.join("work/.claude-plugin");
-    for name in ["1", "1..2", "01.2.3", "1.2.3.4"] {
+    for name in ["1", "1..2", "01.2.3", "1.2.3.4", "1.2.3\nx", "x\n1.2.3"] {
         fs::rename(cache.join("work"), cache.join(name)).expect("renamed");
-        fs::write(cache.join(name).join(".claude-plugin/plugin.json"), format!(r#"{{"version":"{name}"}}"#)).expect("manifest");
+        fs::write(cache.join(name).join(".claude-plugin/plugin.json"), format!(r#"{{"version":"{}"}}"#, name.replace('\n', "\\n"))).expect("manifest");
         is_there(name);
         refused(missing);
         fs::rename(cache.join(name), cache.join("work")).expect("renamed");
@@ -865,6 +865,12 @@ fn a_replacement_signs_in_over_no_other_login() {
     assert!(refused.contains("holds something now"), "{refused}");
     fs::remove_dir_all(&own).expect("removed");
     fs::rename(world.home.join("moved"), &own).expect("back");
+    // It was left empty, so what is there since is someone else's.
+    world.write(".invented-corporate-6/who", "stranger");
+    let refused = world.login(&step(&failed), &NoBrowser).expect_err("a stranger's");
+    assert!(refused.contains("holds something now"), "{refused}");
+    assert_eq!(world.read(".invented-corporate-6/who"), "stranger");
+    fs::remove_file(own.join("who")).expect("free");
     let signed_in = world.sign_in(&failed, "fourth");
     assert_eq!(signed_in.signed_in, Some(true), "{signed_in:?}");
 }

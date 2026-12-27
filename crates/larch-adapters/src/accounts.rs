@@ -13,7 +13,7 @@ use larch_core::{
         AccountVendor, AccountsDocument, AccountsFault, CLAUDE_CONFIG_DIR_ENV, CLAUDE_HOST_ENV,
         DirectoryIdentity, LARCH_ACCOUNT_ENV, LARCH_ACCOUNTS_DOCUMENT_ENV, NO_ACCOUNTS_DOCUMENT,
         Operator, OptionSettings, SelectionError, VendorHome, managed_launch, parse_accounts,
-        select,
+        select, setup::FileIdentity,
     },
     codex_env_auth_from_key, env as env_names, external_auth_verdict, hex_lower, is_executable,
 };
@@ -975,6 +975,13 @@ fn read_document(context: AccountContext<'_>) -> Result<AccountsDocument, Accoun
 
 /// The text of the operator's file, `None` where there is none.
 pub(crate) fn read_source(user_home: &Path) -> Result<Option<String>, AccountError> {
+    Ok(read_source_file(user_home)?.map(|(source, _)| source))
+}
+
+/// [`read_source`], with the identity of the file it was read from.
+pub(crate) fn read_source_file(
+    user_home: &Path,
+) -> Result<Option<(String, FileIdentity)>, AccountError> {
     use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
     let refuse = |why: &str| AccountError::File(why.to_owned());
     let path = user_home.join(ACCOUNTS_FILE);
@@ -1010,7 +1017,7 @@ pub(crate) fn read_source(user_home: &Path) -> Result<Option<String>, AccountErr
     let bytes = read_bounded(file, ACCOUNTS_FILE_LIMIT)
         .map_err(|_| refuse("the file can't be read, or is over 1 MiB"))?;
     String::from_utf8(bytes)
-        .map(Some)
+        .map(|source| Some((source, (metadata.dev(), metadata.ino()))))
         .map_err(|_| refuse("the file is not UTF-8"))
 }
 

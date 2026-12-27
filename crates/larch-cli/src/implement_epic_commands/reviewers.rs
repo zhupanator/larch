@@ -143,7 +143,7 @@ impl StartPanel for EpicPanel<'_> {
 
     fn bind(&self, lock: &Path) -> Result<(), String> {
         self.account.bind_start(
-            &super::review_cli::call_environment().accounts,
+            || super::review_cli::call_environment().accounts,
             &self.admitted.borrow(),
             lock,
             &mut self.changes.borrow_mut(),

@@ -6,14 +6,15 @@
 //! file that changed since it was read is not replaced.
 
 use crate::{
-    TemporaryRoot,
+    ConfinedPath, PathIntent, TemporaryRoot,
     accounts::{ACCOUNTS_FILE, read_source},
-    atomic_write_utf8_in,
+    atomic_write_utf8,
+    file_io::{FileIoError, StagedFile},
 };
 use larch_core::{
     accounts::{
         AccountVendor, AccountsFault, LARCH_ACCOUNT_ENV, LARCH_ACCOUNTS_DOCUMENT_ENV,
-        edit::EditFault, parse_accounts,
+        edit::EditFault, parse_accounts, setup::FileIdentity,
     },
     hex_lower,
 };
@@ -47,90 +48,69 @@ pub(crate) fn private_directories(directory: &Path) -> io::Result<()> {
         .create(directory)
 }
 
-pub(crate) fn write_private(path: &Path, text: &str, mode: u32) -> Result<(), String> {
+/// `path` in its own directory, which is made where it is missing, by the
+/// rules of the shared writer.
+fn confined(path: &Path) -> Result<ConfinedPath, String> {
     let name = path.file_name().unwrap_or_default();
     let shown = name.to_string_lossy();
     let directory = path.parent().unwrap_or(path);
     private_directories(directory).map_err(|error| failed(&shown, &error.kind()))?;
     let root = TemporaryRoot::resolve(Some(directory)).map_err(|error| failed(&shown, &error))?;
-    atomic_write_utf8_in(&root, &root.path().join(name), text, true, mode)
+    root.confine(root.path().join(name), PathIntent::Write)
         .map_err(|error| failed(&shown, &error))
+}
+
+pub(crate) fn write_private(path: &Path, text: &str, mode: u32) -> Result<(), String> {
+    let shown = path.file_name().unwrap_or_default().to_string_lossy();
+    atomic_write_utf8(&confined(path)?, text, mode).map_err(|error| failed(&shown, &error))
 }
 
 /// Write `text` to `path` in place of `read`, what was there when the caller
 /// decided on it; `None` for no file. What was put there since stays.
 fn replace(path: &Path, read: Option<&str>, text: &str, mode: u32) -> Result<(), String> {
-    replace_after(path, read, text, mode, || ())
+    replace_after(path, read, text, mode, |_| Ok(()))
 }
 
-/// [`replace`], with `staged` called once the new text is on the disk beside
+/// [`replace`], with `staged` given the new file once it is on the disk beside
 /// `path`. Only then is what is there compared, right before it is replaced.
 fn replace_after(
     path: &Path,
     read: Option<&str>,
     text: &str,
     mode: u32,
-    staged: impl FnOnce(),
+    staged: impl FnOnce(FileIdentity) -> Result<(), String>,
 ) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt as _;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let changed = || format!("{name} was changed meanwhile, so it was left alone; try again");
-    let kind = |error: io::Error| failed(&name, &error.kind());
-    let directory = path.parent().unwrap_or(path);
-    let write = || {
-        private_directories(directory)?;
-        let mut file = tempfile::Builder::new()
-            .permissions(fs::Permissions::from_mode(mode))
-            .tempfile_in(directory)?;
-        file.write_all(text.as_bytes())?;
-        file.as_file()
-            .set_permissions(fs::Permissions::from_mode(mode))?;
-        file.as_file().sync_all()?;
-        Ok(file)
-    };
-    let file = write().map_err(kind)?;
-    staged();
-    let persisted = if let Some(read) = read {
-        let is_file = fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file());
-        if !is_file || !fs::read_to_string(path).is_ok_and(|now| now == read) {
-            return Err(changed());
-        }
-        file.persist(path)
+    let kind = |error: FileIoError| failed(&name, &error);
+    let path = confined(path)?;
+    let file =
+        StagedFile::write(&path, mode, |file| file.write_all(text.as_bytes())).map_err(kind)?;
+    staged(file.identity().map_err(kind)?)?;
+    if file.publish_over(read).map_err(kind)? {
+        Ok(())
     } else {
-        file.persist_noclobber(path)
-    };
-    match persisted {
-        Ok(_) => fs::File::open(directory)
-            .and_then(|directory| directory.sync_all())
-            .map_err(kind),
-        Err(error) if read.is_none() && error.error.kind() == io::ErrorKind::AlreadyExists => {
-            Err(changed())
-        }
-        Err(error) => Err(kind(error.error)),
+        Err(format!(
+            "{name} was changed meanwhile, so it was left alone; try again"
+        ))
     }
 }
 
 /// Change the operator's file by `edit`, when it still is `document`, and only
-/// to one whose accounts can be read again. `announce` is given the identity
-/// of the new file right before it is written.
+/// to one whose accounts can be read again. `announce` is given what names the
+/// new version, and the file it is in, right before that takes the old one's
+/// place.
 pub(crate) fn edit_document(
     user_home: &Path,
     document: &str,
     vendors: &[&'static dyn AccountVendor],
     edit: impl FnOnce(&str) -> Result<String, EditFault>,
-    announce: impl FnOnce(&str) -> Result<(), String>,
+    announce: impl FnOnce(&str, FileIdentity) -> Result<(), String>,
 ) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt as _;
-    let read = || read_source(user_home).map_err(|error| error.for_operator());
-    let unchanged = |source: &Option<String>| {
-        if identity(source.as_deref()) == document {
-            Ok(())
-        } else {
-            Err(format!("~/{ACCOUNTS_FILE} was changed; try again"))
-        }
-    };
-    let source = read()?;
-    unchanged(&source)?;
+    let source = read_source(user_home).map_err(|error| error.for_operator())?;
+    if identity(source.as_deref()) != document {
+        return Err(format!("~/{ACCOUNTS_FILE} was changed; try again"));
+    }
     let text = source.as_deref().unwrap_or_default();
     let edited = edit(text).map_err(|error| error.to_string())?;
     if edited == text {
@@ -145,9 +125,9 @@ pub(crate) fn edit_document(
     })?;
     let path = user_home.join(ACCOUNTS_FILE);
     let mode = fs::metadata(&path).map_or(0o600, |file| file.permissions().mode() & 0o777);
-    unchanged(&read()?)?;
-    announce(&identity(Some(&edited)))?;
-    replace(&path, source.as_deref(), &edited, mode)
+    replace_after(&path, source.as_deref(), &edited, mode, |file| {
+        announce(&identity(Some(&edited)), file)
+    })
 }
 
 /// What names a version of the operator's file; empty where there is none.
@@ -253,7 +233,7 @@ pub const INSTALLED_ROOT: &str = r#"plugins="$HOME/.claude/plugins"
 listed=$(claude plugin list --json) || { echo "claude plugin list failed, so larch can't be found; try again" >&2; exit 1; }
 root=$(printf '%s\n' "$listed" | jq -r '[.[] | select(.id == "larch@larch-local" and .scope == "user") | .installPath] | if length == 1 then .[0] else "" end') || root=
 version=${root##*/}
-printf '%s\n' "$version" | grep -Eqx '(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}' || root=
+printf '%s' "$version" | tr '\n' ' ' | grep -Eqx '(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}' || root=
 [ "$root" = "$plugins/cache/larch-local/larch/$version" ] || root=
 real=$(cd "$plugins" 2>/dev/null && pwd -P) || root=
 [ "$(cd "$root/scripts" 2>/dev/null && pwd -P)" = "$real/cache/larch-local/larch/$version/scripts" ] || root=
@@ -396,14 +376,56 @@ mod tests {
         replace(&path, Some("two"), "three", 0o600).expect_err("gone");
         // An edit while the new text is written.
         fs::write(&path, "two").expect("back");
-        let edit = || fs::write(&path, "edited").expect("edited");
+        let edit = |_| {
+            fs::write(&path, "edited").expect("edited");
+            Ok(())
+        };
         let refused = replace_after(&path, Some("two"), "three", 0o600, edit).expect_err("edited");
         assert!(refused.contains("was changed meanwhile"), "{refused}");
         assert_eq!(fs::read_to_string(&path).expect("read"), "edited");
         fs::remove_file(&path).expect("removed");
-        let put = || fs::write(&path, "put").expect("put");
+        let put = |_| {
+            fs::write(&path, "put").expect("put");
+            Ok(())
+        };
         replace_after(&path, None, "three", 0o600, put).expect_err("put there");
         assert_eq!(fs::read_to_string(&path).expect("read"), "put");
+    }
+
+    #[test]
+    fn a_file_with_another_name_or_in_another_directory_is_not_replaced() {
+        let root = tempfile::tempdir().expect("root");
+        let home = root.path().join("home");
+        let (path, other) = (home.join("settings.json"), root.path().join("other"));
+        private_directories(&home).expect("directory");
+        fs::write(&other, "{}").expect("other");
+        fs::hard_link(&other, &path).expect("hard link");
+        let refused = enable_larch(&home).expect_err("two names");
+        assert!(
+            refused.contains("settings.json can't be written"),
+            "{refused}"
+        );
+        fs::write(&path, "[]").expect("one file still");
+        assert_eq!(fs::read_to_string(&other).expect("read"), "[]");
+        fs::remove_file(&path).expect("removed");
+        // The second name is given while the new text is written.
+        fs::write(&path, "one").expect("file");
+        let link = |_| {
+            fs::hard_link(&path, home.join("second")).expect("hard link");
+            Ok(())
+        };
+        replace_after(&path, Some("one"), "two", 0o600, link).expect_err("two names");
+        assert_eq!(fs::read_to_string(&path).expect("read"), "one");
+        // As is a directory that is another one by then.
+        fs::remove_file(home.join("second")).expect("removed");
+        let swap = |_| {
+            fs::rename(&home, root.path().join("moved")).expect("moved");
+            fs::create_dir(&home).expect("another");
+            fs::write(&path, "one").expect("file");
+            Ok(())
+        };
+        replace_after(&path, Some("one"), "two", 0o600, swap).expect_err("another directory");
+        assert_eq!(fs::read_to_string(&path).expect("read"), "one");
     }
 
     #[test]
@@ -448,7 +470,7 @@ mod tests {
         let vendors = larch_core::account_vendors();
         let edit = |text: &str| {
             let text = text.to_owned();
-            edit_document(root.path(), "", &vendors, |_| Ok(text), |_| Ok(()))
+            edit_document(root.path(), "", &vendors, |_| Ok(text), |_, _| Ok(()))
         };
         let refused = edit("[accounts.one]\nclaude = \"/a/../b\"\n").expect_err("invalid");
         assert!(refused.contains("would make it invalid"), "{refused}");

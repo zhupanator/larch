@@ -88,6 +88,15 @@ pub enum LoginState {
     },
 }
 
+/// The directory an operation took for a login.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Taken {
+    pub directory: DirectoryIdentity,
+    /// Whether the last sign-in there failed and left nothing. What is in it
+    /// since then is another's.
+    pub left_empty: bool,
+}
+
 /// One vendor's login of one entry.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Login {
@@ -104,11 +113,14 @@ pub struct Login {
     pub own: bool,
     /// The directory this operation took for the login, just before it signed
     /// in there. No other one in its place is the login's.
-    pub taken: Option<DirectoryIdentity>,
+    pub taken: Option<Taken>,
     /// The identity the login must have, where the account already has one.
     pub authorized: Option<String>,
     pub state: LoginState,
 }
+
+/// A file's identity on its file system: device and inode.
+pub type FileIdentity = (u64, u64);
 
 /// How far an operation is with its change of the operator's file, so that
 /// what it did itself is told from what someone else did.
@@ -117,20 +129,26 @@ pub struct Login {
 pub enum Written {
     #[default]
     No,
-    /// The file is about to become the one `document` names.
+    /// The new text, which `document` names, is on the disk as `file` and is
+    /// about to take the place of the operator's file.
     Begun {
         document: String,
+        file: FileIdentity,
     },
     Done,
 }
 
 impl Written {
-    /// Whether the operation made the change, where the file is `document`.
+    /// Whether the operation made the change, where the operator's file is
+    /// `document` and `there`. Someone else's file may say the same.
     #[must_use]
-    pub fn is_made(&self, document: &str) -> bool {
+    pub fn is_made(&self, document: &str, there: Option<FileIdentity>) -> bool {
         match self {
             Self::No => false,
-            Self::Begun { document: written } => written == document,
+            Self::Begun {
+                document: written,
+                file,
+            } => written == document && there == Some(*file),
             Self::Done => true,
         }
     }

@@ -22,7 +22,7 @@ use crate::{
     },
     accounts::{
         PrivateRecord, check_before_login, check_home, check_private, check_settings,
-        directory_identity, find_on_path, read_source,
+        directory_identity, find_on_path, read_source_file,
     },
     filesystem::{PrivateFileLock, lock_private_file, try_lock_private_file},
     process::TokioProcessRunner,
@@ -36,8 +36,9 @@ use larch_core::{
         edit::{EditFault, spelled, with_entry, without_entry},
         home_of, judge, parse_accounts,
         setup::{
-            Answers, DIRECTORY, Found, Ground, Interface, Login, LoginState, Next, OFFER_LIMIT,
-            OFFERED_LABELS, Purpose, SETUP_SCHEMA, Setup, SetupFault, Stage, Written,
+            Answers, DIRECTORY, FileIdentity, Found, Ground, Interface, Login, LoginState, Next,
+            OFFER_LIMIT, OFFERED_LABELS, Purpose, SETUP_SCHEMA, Setup, SetupFault, Stage, Taken,
+            Written,
         },
     },
 };
@@ -128,6 +129,8 @@ pub struct SetupEngine<'a> {
 struct Document {
     entries: Vec<AccountEntry>,
     identity: String,
+    /// The file it was read from, where there is one.
+    file: Option<FileIdentity>,
 }
 
 impl Document {
@@ -293,7 +296,8 @@ impl SetupEngine<'_> {
     }
 
     fn document(&self) -> Result<Document, String> {
-        let source = read_source(self.user_home).map_err(|error| error.for_operator())?;
+        let read = read_source_file(self.user_home).map_err(|error| error.for_operator())?;
+        let (source, file) = read.unzip();
         let entries = match &source {
             None => Vec::new(),
             Some(source) => {
@@ -309,6 +313,7 @@ impl SetupEngine<'_> {
         Ok(Document {
             entries,
             identity: identity(source.as_deref()),
+            file,
         })
     }
 
@@ -1138,17 +1143,24 @@ impl SetupEngine<'_> {
     }
 
     /// Make the directory of a login ready. One that is neither the login's
-    /// already nor taken for it must hold nothing.
+    /// already nor taken for it must hold nothing, and so must one that a
+    /// failed sign-in left empty. No other one takes a taken one's place.
     fn ready(login: &Login) -> Result<(), String> {
         let home = &login.home;
-        let is_taken = login.taken.is_some() && login.taken == directory_identity(home);
-        if !login.own && !is_taken && !is_free(home) {
+        let there = directory_identity(home);
+        let is_ready = match login.taken.zip(there) {
+            Some((taken, there)) => {
+                taken.directory == there && (!taken.left_empty || is_free(home))
+            }
+            None => is_free(home),
+        };
+        if !login.own && !is_ready {
             return Err(
-                "the directory for the new sign-in holds something now; cancel this operation and start again"
+                "the directory for the new sign-in holds something now, or is another one; cancel this operation and start again"
                     .to_owned(),
             );
         }
-        if directory_identity(home).is_none() {
+        if there.is_none() {
             private_directories(home)
                 .map_err(|error| format!("the account's directory: {}", error.kind()))?;
         }
@@ -1169,10 +1181,32 @@ impl SetupEngine<'_> {
         let entry = &mut setup.logins[login];
         Self::ready(entry)?;
         if !entry.own {
-            entry.taken = directory_identity(&entry.home);
+            entry.taken = directory_identity(&entry.home).map(|directory| Taken {
+                directory,
+                left_empty: false,
+            });
             self.save(&setup)?;
         }
         Ok(setup)
+    }
+
+    /// The operation `id` after its sign-in at `login` failed, with a note of
+    /// a directory that was left empty. `None` when it was ended meanwhile.
+    fn after_failure(&self, id: &str, login: usize) -> Result<Option<Setup>, String> {
+        let Some(mut setup) = self.load()?.filter(|setup| setup.id == id) else {
+            return Ok(None);
+        };
+        if setup.stage == (Stage::Enter { login })
+            && let entry = &mut setup.logins[login]
+            && let Some(taken) = &mut entry.taken
+            && !taken.left_empty
+            && directory_identity(&entry.home) == Some(taken.directory)
+            && is_free(&entry.home)
+        {
+            taken.left_empty = true;
+            self.save(&setup)?;
+        }
+        Ok(Some(setup))
     }
 
     /// Run the login the operation waits for, and take who signed in.
@@ -1233,14 +1267,11 @@ impl SetupEngine<'_> {
         let seen = match entered {
             Ok(seen) => seen,
             Err(why) => {
+                let setup = self.after_failure(id, login)?;
                 let Ok(document) = document else {
                     return Err(why);
                 };
-                // Another command may have ended the operation meanwhile.
-                let setup = self
-                    .load()?
-                    .filter(|setup| setup.id == id)
-                    .ok_or_else(|| SetupFault::Stale.to_string())?;
+                let setup = setup.ok_or_else(|| SetupFault::Stale.to_string())?;
                 return self.report(&setup, &document, vec![why]).await;
             }
         };
@@ -1435,7 +1466,8 @@ impl SetupEngine<'_> {
         Ok(())
     }
 
-    /// Change the operator's file, and record that it was this operation.
+    /// Change the operator's file, and record that it was this operation. A
+    /// change that was refused is recorded as none.
     fn edit(
         &self,
         setup: &Setup,
@@ -1443,21 +1475,29 @@ impl SetupEngine<'_> {
         edit: impl FnOnce(&str) -> Result<String, EditFault>,
     ) -> Result<(), String> {
         let mut setup = setup.clone();
-        let written = |setup: &mut Setup, written| {
-            setup.written = written;
-            self.save(setup)
-        };
-        edit_document(
+        let edited = edit_document(
             self.user_home,
             &document.identity,
             self.vendors,
             edit,
-            |new| {
+            |new, file| {
                 let document = new.to_owned();
-                written(&mut setup, Written::Begun { document })
+                setup.written = Written::Begun { document, file };
+                self.save(&setup)
             },
-        )?;
-        written(&mut setup, Written::Done)
+        );
+        if edited.is_ok() {
+            setup.written = Written::Done;
+            self.save(&setup)?;
+        } else if let Ok(now) = read_source_file(self.user_home) {
+            let (source, file) = now.unzip();
+            // An error after the file took its place leaves the change made.
+            if !setup.written.is_made(&identity(source.as_deref()), file) {
+                setup.written = Written::No;
+                self.save(&setup)?;
+            }
+        }
+        edited
     }
 
     /// Take one account out, and the launcher larch wrote for it.
@@ -1494,7 +1534,7 @@ impl SetupEngine<'_> {
             let now = document.entry(label);
             // What this operation has done already is as it should be. The
             // same change by someone else is not.
-            let made = setup.written.is_made(&document.identity);
+            let made = setup.written.is_made(&document.identity, document.file);
             let expected = match setup.purpose {
                 Purpose::Remove => now.map_or(made, |now| now == setup.entry),
                 Purpose::Replace => {
@@ -1601,4 +1641,73 @@ fn is_free(home: &Path) -> bool {
 
 fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accounts::ACCOUNTS_FILE;
+
+    /// Someone else takes the entry out while larch does, to the same text.
+    #[test]
+    fn only_the_file_larch_put_there_counts_as_its_own_change() {
+        const BOTH: &str = "[accounts.one]\nclaude = \"/a/b\"\n[accounts.two]\nclaude = \"/c/d\"\n";
+        let root = tempfile::tempdir().expect("root");
+        let home = fs::canonicalize(root.path()).expect("home");
+        let vendors = larch_core::account_vendors();
+        let engine = SetupEngine {
+            vendors: &vendors,
+            user_home: &home,
+            variable: &|name| (name == "HOME").then(|| home.clone().into_os_string()),
+            interface: Interface::Terminal,
+            in_use: &|_| Ok(None),
+        };
+        let file = home.join(ACCOUNTS_FILE);
+        let state = engine.state().expect("state");
+        for directory in [file.parent().expect("parent"), &state] {
+            private_directories(directory).expect("directory");
+        }
+        // Put a new file there, as an editor does.
+        let put = |text: &str| {
+            fs::write(home.join("new"), text).expect("new");
+            fs::rename(home.join("new"), &file).expect("put");
+        };
+        put(BOTH);
+        let document = engine.document().expect("document");
+        let mut setup = engine.of_logins(&document, Purpose::Remove, Vec::new(), false);
+        setup.labels = vec!["two".to_owned()];
+        setup.entry = document.entry("two").expect("entry");
+        let without = |source: &str| without_entry(source, "two");
+        let kept = || engine.load().expect("read").expect("an operation");
+
+        let meanwhile = |source: &str| {
+            let text = without(source)?;
+            put(&text);
+            Ok(text)
+        };
+        let refused = engine
+            .edit(&setup, &document, meanwhile)
+            .expect_err("changed meanwhile");
+        assert!(refused.contains("was changed meanwhile"), "{refused}");
+        assert_eq!(kept().written, Written::No);
+        let now = engine.document().expect("document");
+        assert!(now.entry("two").is_none());
+        engine
+            .refuse_changed(&kept(), &now)
+            .expect_err("another's change");
+
+        // Interrupted once the new text was on the disk: larch's own file
+        // counts, and another one that says the same doesn't.
+        setup.written = Written::Begun {
+            document: now.identity.clone(),
+            file: now.file.expect("a file"),
+        };
+        engine.refuse_changed(&setup, &now).expect("its own");
+        fs::copy(&file, home.join("copy")).expect("copy");
+        fs::rename(home.join("copy"), &file).expect("put");
+        let now = engine.document().expect("document");
+        engine
+            .refuse_changed(&setup, &now)
+            .expect_err("another file");
+    }
 }

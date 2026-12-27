@@ -201,20 +201,22 @@ impl EpicAccount {
     }
 
     /// [`Self::bind`] and [`Self::bind_identities`] for a start that may still
-    /// fail, with the `lock` of its loop. Each fact is in `changes` before it is written, so that
-    /// [`Self::undo`] also finds what a failure among them left.
+    /// fail, with the `lock` of its loop. `accounts` is asked once the accounts
+    /// are locked, so that a pairing that was replaced before is refused. Each
+    /// fact is in `changes` before it is written, so that [`Self::undo`] also
+    /// finds what a failure among them left.
     ///
     /// # Errors
     /// As [`Self::bind`] and [`Self::bind_identities`].
     pub fn bind_start(
         &self,
-        accounts: &Decision,
+        accounts: impl FnOnce() -> Decision,
         admission: &AccountAdmission,
         lock: &Path,
         changes: &mut Vec<Change>,
     ) -> Result<(), String> {
         let _lock = self.lock()?;
-        let mut lacking = self.unbound(accounts)?;
+        let mut lacking = self.unbound(&accounts())?;
         lacking.extend(self.unbound_identities(admission)?);
         let lock = lock.to_string_lossy().into_owned();
         if self.read(LOOP)?.as_ref() != Some(&lock) {
@@ -754,7 +756,7 @@ mod tests {
         fs::create_dir_all(&record).expect("record");
         std::os::unix::fs::symlink("absent", record.join("identity-x")).expect("link");
         epic.bind_start(
-            &under(Some("work")),
+            || under(Some("work")),
             &signed_in(&["claude", "x/y"]),
             Path::new("/lock"),
             &mut changes,
@@ -782,7 +784,7 @@ mod tests {
         let earlier = facts();
         let mut changes = Vec::new();
         epic.bind_start(
-            &ordinary(AccountRoute::Login),
+            || ordinary(AccountRoute::Login),
             &signed_in(&["claude"]),
             Path::new("/lock"),
             &mut changes,
@@ -806,7 +808,7 @@ mod tests {
         };
         assert!(!in_use("work"));
         epic.bind_start(
-            &under(Some("work")),
+            || under(Some("work")),
             &AccountAdmission::default(),
             &lock,
             &mut Vec::new(),

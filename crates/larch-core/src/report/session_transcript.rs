@@ -90,11 +90,12 @@ static SYSTEM_REMINDER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)<system-reminder>.*?</system-reminder>")
         .expect("system-reminder expression is valid")
 });
-/// A whole message that is a slash command as a session records it. One that
-/// only quotes such text is what an operator said.
+/// A whole message that is a slash command as a session records it, and the
+/// command's name. The arguments come last and may quote anything. A message
+/// that only quotes such text is what an operator said.
 static COMMAND_RECORD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?s)^\s*(?:<command-(?:message>[^<]*</command-message|name>[^<]*</command-name|args>.*?</command-args)>\s*)+$",
+        r"(?s)^\s*(?:<command-message>[^<]*</command-message>\s*)?<command-name>([^<]*)</command-name>\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-args>.*</command-args>\s*)?$",
     )
     .expect("the command record pattern is valid")
 });
@@ -314,10 +315,11 @@ fn started_skill(record: &Value) -> Option<String> {
     let name = match content {
         Value::String(text) => {
             let text = SYSTEM_REMINDER.replace_all(text, "");
-            let is_command = role == Some("user") && COMMAND_RECORD.is_match(&text);
             // Anything that may be the private skill's start is taken for it.
             Some(capture(&COMMAND_NAME, &text))
-                .filter(|name| name.ends_with(PRIVATE_SKILL) || is_command && !name.is_empty())?
+                .filter(|name| name.ends_with(PRIVATE_SKILL))
+                .or_else(|| (role == Some("user")).then(|| capture(&COMMAND_RECORD, &text)))
+                .filter(|name| !name.is_empty())?
         }
         Value::Array(blocks) if role == Some("assistant") => blocks
             .iter()

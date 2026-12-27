@@ -1539,6 +1539,22 @@ pub fn write_entry(entry: &RegistryEntry) -> Result<PathBuf, BgjobError> {
 ///
 /// Returns an error when the entry cannot be validated or written safely.
 pub fn write_entry_at(entry: &RegistryEntry, root: Option<&Path>) -> Result<PathBuf, BgjobError> {
+    let text = entry_text(entry)?;
+    let path = registry_path(&entry.run_id, &entry.step, root)?;
+    write_row(&path, &text)?;
+    Ok(path)
+}
+
+/// Write the text of a row at `path`, in a registry that is there.
+fn write_row(path: &Path, text: &str) -> Result<(), BgjobError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| BgjobError::Invalid("registry path has no parent".to_owned()))?;
+    private_atomic_write(path, text, parent)
+}
+
+/// The text of an entry's row.
+fn entry_text(entry: &RegistryEntry) -> Result<String, BgjobError> {
     if !entry.recovery_inputs_recorded
         && (entry.merge_result_env.is_some()
             || entry.terminal_stdout_key.is_some()
@@ -1548,7 +1564,6 @@ pub fn write_entry_at(entry: &RegistryEntry, root: Option<&Path>) -> Result<Path
             "legacy registry entries cannot carry recovery inputs".to_owned(),
         ));
     }
-    let path = registry_path(&entry.run_id, &entry.step, root)?;
     let mut rows = vec![
         ("STEP".to_owned(), entry.step.clone()),
         ("RUN_ID".to_owned(), entry.run_id.clone()),
@@ -1623,12 +1638,7 @@ pub fn write_entry_at(entry: &RegistryEntry, root: Option<&Path>) -> Result<Path
         entry.child_allows_exec.to_string(),
     ));
     rows.extend(identity_rows("OWNER", entry.owner.as_ref()));
-    let text = render_rows(&rows)?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| BgjobError::Invalid("registry path has no parent".to_owned()))?;
-    private_atomic_write(&path, &text, parent)?;
-    Ok(path)
+    render_rows(&rows)
 }
 
 /// Decode one registry entry, returning `None` for malformed or unsafe rows.

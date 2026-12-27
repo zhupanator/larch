@@ -36,10 +36,10 @@ const KILL_ROUNDS: usize = 3;
 const UNVERIFIED_LOOKS: usize = 3;
 /// Why a stop its caller's time limit cut short is not over.
 pub const STOP_TIME_LIMIT: &str = "stop-time-limit";
-/// Why a look failed: the process table could not be read, or what the look
-/// learned could not be stored.
+/// Why a look failed: the process table could not be read.
 const TABLE_UNREADABLE: &str = "process-table-probe-error";
-const EVIDENCE_NOT_STORED: &str = "stop-evidence-not-stored";
+/// Why a stop failed whose evidence has no place: its registry may be gone.
+pub const EVIDENCE_NOT_STORED: &str = "stop-evidence-not-stored";
 
 /// One live process, as one `ps` answer and the kernel's session id give it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -114,7 +114,7 @@ pub struct JobGroups<'a> {
     asking: BTreeSet<i32>,
     /// The groups that had their TERM, by number.
     asked: BTreeSet<i32>,
-    /// The wall clock of the first TERM an earlier stop sent, in
+    /// The wall clock of the first TERM a stop of the job sent, in
     /// milliseconds.
     earlier_term_ms: Option<u64>,
     /// When the one grace ends, once it runs.
@@ -381,6 +381,7 @@ impl<'a> JobGroups<'a> {
         self.deadline
             .get_or_insert_with(|| host.monotonic_now().saturating_add(grace));
         let at_ms = wall_ms(host);
+        self.earlier_term_ms.get_or_insert(at_ms);
         let _ = self.evidence.store(&StopRecord::Term { pgid, at_ms });
     }
 
@@ -727,7 +728,7 @@ fn is_alive(
 
 #[cfg(test)]
 mod tests {
-    use super::{JobGroups, JobStopRequest, ProcessRow, STOP_TIME_LIMIT};
+    use super::{EVIDENCE_NOT_STORED, JobGroups, JobStopRequest, ProcessRow, STOP_TIME_LIMIT};
     use crate::{
         IdentityProbeOutput, ProcessBirthIdentity, ProcessBirthIdentityProbeOutput,
         ProcessIdentityHost, ProcessIdentityValidationPolicy, RecordedProcessIdentity,
@@ -1467,5 +1468,46 @@ mod tests {
         table.remove(&[SESSION, DAEMON, 40]);
         assert_eq!(table.stop(&worker, &daemon), "terminated");
         assert_eq!(table.signaled(), [(WORKER, Term), (CLI, Term)]);
+    }
+
+    /// The registry goes once the worker had its TERM. The second try knows
+    /// what the first asked and found, though nothing of it is stored (#10010).
+    #[test]
+    fn a_stop_that_lost_its_registry_goes_on_in_a_new_one() {
+        let table = job(Some(0), None);
+        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+        let registry = table.evidence_path();
+        let registry = registry.parent().expect("registry");
+        let mut groups = table.groups(&worker, &daemon);
+        let mut stop = |lose: bool| {
+            groups.stop(
+                &table,
+                &JobStopRequest {
+                    log_path: None,
+                    caller: "test",
+                    reason: "timeout",
+                    grace: GRACE,
+                    until: None,
+                },
+                &mut || {
+                    if lose && registry.exists() {
+                        std::fs::remove_dir_all(registry).expect("no registry");
+                    }
+                },
+            )
+        };
+        assert_eq!(stop(true), Err(EVIDENCE_NOT_STORED.to_owned()));
+        assert_eq!(table.signaled(), [(WORKER, TerminateSignal::Term)]);
+        std::fs::create_dir_all(registry).expect("a new registry");
+        assert_eq!(stop(false), Ok(()));
+        assert_eq!(
+            table.signaled(),
+            [
+                (WORKER, TerminateSignal::Term),
+                (CLI, TerminateSignal::Term),
+                (CLI, TerminateSignal::Kill),
+            ]
+        );
+        assert!(groups.confirm_absent(&table, None).terminated);
     }
 }

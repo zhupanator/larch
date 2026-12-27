@@ -10,13 +10,14 @@
 //!
 //! The [`LaunchGate`] is one lock for the whole registry: launches share it, and
 //! the removal of a session directory has it alone, so no job can start in a
-//! directory that is being checked and removed.
+//! directory that is being checked and removed. A daemon's supervisor shares it
+//! too for its last write, which the job's row no longer covers (#10010).
 
 use crate::HeldFile;
 
 use super::{
-    BgjobError, RegistryEntry, checked_opened_regular_metadata, private_registry_root, read_entry,
-    reject_unsafe_existing_file,
+    BgjobError, RegistryEntry, checked_opened_regular_metadata, entry_text, private_registry_root,
+    read_entry, reject_unsafe_existing_file, write_row,
 };
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
@@ -123,6 +124,18 @@ impl SlotLock {
         matches!(self.row(), RegistryRow::Present(current) if is_same_job(&current, entry))
     }
 
+    /// Write `entry` over the slot's row. It never makes a registry that is
+    /// gone again, and never writes into one made since: a job whose registry
+    /// was removed has to end, not to go on under a new one.
+    ///
+    /// # Errors
+    ///
+    /// The registry is gone or another one, or the row can't be written safely.
+    pub fn rewrite_row(&self, entry: &RegistryEntry) -> Result<(), BgjobError> {
+        self.check_file()?;
+        write_row(&self.registry, &entry_text(entry)?)
+    }
+
     fn open(registry: &Path) -> Result<Self, BgjobError> {
         let root = registry
             .parent()
@@ -135,12 +148,18 @@ impl SlotLock {
     }
 
     fn verified(self) -> Result<Self, BgjobError> {
+        self.check_file()?;
+        Ok(self)
+    }
+
+    /// Refuse a claim whose open file is not the one at the slot's lock path.
+    fn check_file(&self) -> Result<(), BgjobError> {
         checked_opened_regular_metadata(
             &self.file,
             &self.registry.with_extension("lock"),
             UNSAFE_LOCK,
-        )?;
-        Ok(self)
+        )
+        .map(|_| ())
     }
 }
 

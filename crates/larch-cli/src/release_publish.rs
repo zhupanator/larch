@@ -1008,10 +1008,9 @@ mod tests {
     #[test]
     fn an_incomplete_answer_about_the_pin_is_refused_before_any_write() {
         let reference = branch_reference(RELEASE_PIN_REF);
-        let row = format!("{PRIOR_PIN}\t{reference}\n");
         for (stdout, truncated, reason) in [
             (String::new(), true, "truncated"),
-            (row.clone(), true, "truncated"),
+            (format!("{PRIOR_PIN}\t{reference}\n"), true, "truncated"),
             (PRIOR_PIN.to_owned(), false, "malformed row"),
             (
                 format!("{PRIOR_PIN}\t{reference} extra\n"),

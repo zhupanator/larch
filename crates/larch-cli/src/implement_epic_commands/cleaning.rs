@@ -891,10 +891,15 @@ impl<'a> Pass<'a> {
     async fn remove_clones(&mut self, found: Found, heads: &[String]) {
         self.lines.extend(found.kept);
         for entry in &found.entries {
-            match own_work(&entry.clone, heads).await {
+            let mut own = own_work(&entry.clone, heads).await;
+            if matches!(own, Own::Work(_)) {
+                // Build output git doesn't ignore reads as untracked files.
+                self.remove_build(entry).await;
+                own = own_work(&entry.clone, heads).await;
+            }
+            match own {
                 Own::Nothing => self.remove(std::slice::from_ref(entry)).await,
                 Own::Work(why) => {
-                    self.remove_build(entry).await;
                     if let Err(kept) = self.save_and_remove(entry, &why).await {
                         self.lines.push(kept);
                     }

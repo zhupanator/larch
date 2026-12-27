@@ -2,9 +2,16 @@
 //! build output of an open step's ended agents (#9467).
 #[cfg(test)]
 mod cleanup_tests {
-    use super::super::{FakeWorkspace, World, block_on, check, lines, names};
+    use super::super::{
+        FakeWorkspace, World, block_on, check,
+        left_jobs::left_jobs_tests::leave_in,
+        lines,
+        loop_ledger::loop_ledger_tests::{Loop, finished, value},
+        names,
+    };
     use crate::implement_epic_commands::{
-        BriefArgs, CleanArgs, Run, StepOnlyArgs,
+        BriefArgs, COUNTED_FILE, CleanArgs, Run, StepOnlyArgs,
+        bindings::set_test_var,
         checkpoint::checkpoint,
         cleaning::{self, clean_step},
         clone::claim,
@@ -14,9 +21,13 @@ mod cleanup_tests {
     use larch_core::implement_epic::{
         ci::Conclusion,
         forge::{ChangeState, ForgeKind},
-        table::{StateTable, Step, StepKind, StepState},
+        table::{StateTable, Step, StepKind, StepState, render_list},
     };
-    use std::{fs, path::Path};
+    use std::{
+        collections::BTreeMap,
+        fs,
+        path::{Path, PathBuf},
+    };
 
     const RECORDS: [&str; 6] = [
         "log.md",
@@ -882,6 +893,25 @@ mod cleanup_tests {
         clone
     }
 
+    /// Leave a merge that conflicts open in `clone`, one of [`worked_in`].
+    fn conflict(clone: &Path) {
+        commit(clone, "mine");
+        git(clone, &["checkout", "-q", "-b", "other", "HEAD~1"]);
+        fs::write(clone.join("a.txt"), "theirs\n").expect("file");
+        commit(clone, "theirs");
+        git(clone, &["checkout", "-q", "-"]);
+        let merged = std::process::Command::new("git") // lint-subprocess-via-runner: ok test fixture leaves a conflict
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["merge", "-q", "other"])
+            .current_dir(clone)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("git runs");
+        assert!(!merged.status.success());
+        assert!(!told(clone, &["ls-files", "--unmerged"]).is_empty());
+    }
+
     /// All that tells the state of a clone's work.
     fn work(clone: &Path) -> Vec<String> {
         let mut told_all: Vec<String> = [
@@ -915,6 +945,9 @@ mod cleanup_tests {
         for number in 1..=2 {
             let clone = worked_in(&dir, "s1");
             fs::remove_dir_all(clone.join("target")).expect("target");
+            if number == 2 {
+                conflict(&clone);
+            }
             let before = work(&clone);
             build(&clone);
             let cleaned = lines(cleaning::clean(&args(&world)));
@@ -995,10 +1028,13 @@ mod cleanup_tests {
         fs::remove_file(&pipe).expect("pipe");
 
         // Nor what another repository holds a part of.
+        let lender = world.scratch().join("lender");
+        fs::create_dir(&lender).expect("lender");
+        git(&lender, &["init", "-q"]);
         let alternates = clone.join(".git/objects/info/alternates");
         fs::write(
             &alternates,
-            format!("{}\n", clone.join(".git/objects").display()),
+            format!("{}\n", lender.join(".git/objects").display()),
         )
         .expect("alternates");
         let kept = lines(cleaning::clean(&args(&world)));
@@ -1141,6 +1177,198 @@ mod cleanup_tests {
             fs::remove_dir_all(&clones).expect("clones");
             std::os::unix::fs::symlink(&outside, &clones).expect("link");
             assert!(ended()[0].starts_with("left 1 "));
+        }
+    }
+
+    /// A clone that a job the finished step's own agent left works in is freed
+    /// once that job is stopped. A dropped step's too.
+    #[test]
+    fn a_finished_steps_own_leftover_job_is_stopped_and_its_clone_goes() {
+        for state in [StepState::Merged, StepState::Dropped] {
+            let (world, pr) = world(ForgeKind::GitHub, state);
+            merge(&world, &pr);
+            let registry = world.scratch().join("registry");
+            set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
+            set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.2");
+            let dir = world.run.step_dir("s1").expect("dir");
+            let clone = repo_in(&dir, "s1");
+            let _left = leave_in(&dir, &registry, "ci", &clone);
+            let cleaned = lines(cleaning::clean(&args(&world)));
+            assert!(!clone.exists(), "{cleaned:?}");
+            assert_eq!(cleaned[0], "stopped s1 ci", "{cleaned:?}");
+        }
+    }
+
+    /// Every file under a run directory but those of its clones.
+    fn records(run: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut found = BTreeMap::new();
+        let mut pending = vec![run.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(&dir).expect("directory") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    if !path.ends_with("clones") {
+                        pending.push(path);
+                    }
+                } else {
+                    let text = fs::read(&path).expect("record");
+                    found.insert(path, text);
+                }
+            }
+        }
+        found
+    }
+
+    /// The state of a loop's run: `s1` on a PR merged on the forge, `s2`
+    /// dropped and `s3` as given.
+    fn save_steps(looped: &Loop, run: &Path, s1: StepState, s3: StepState) {
+        let n = names(looped.world.dyn_forge().kind());
+        let mut steps = Vec::new();
+        for (name, state) in [("s1", s1), ("s2", StepState::Dropped), ("s3", s3)] {
+            let mut step = Step::new(name, StepKind::Issue, None);
+            step.state = state;
+            if name == "s1" {
+                step.mr = vec![format!("{}{}7", n.app, n.change)];
+                step.head = vec!["abcdef1".to_owned()];
+            }
+            steps.push(step);
+        }
+        Run::open(run)
+            .and_then(|run| run.save_table(&StateTable::new(steps)))
+            .expect("table");
+    }
+
+    /// Start session `n` of the loop and give each step a clone in its run.
+    fn session(looped: &Loop, n: u32, limit: Option<&str>) -> (PathBuf, Vec<PathBuf>) {
+        let printed = looped
+            .start_limited(&looped.scratch(), Some("2"), &[], None, limit)
+            .expect("loop-start");
+        let limit = limit.map(|_| value(&printed, "limit"));
+        let run = looped.run_limited(n, value(&printed, "id"), limit).0;
+        let clones = ["s1", "s2", "s3"].map(|step| {
+            let dir = run.join("steps").join(step);
+            fs::create_dir_all(&dir).expect("step");
+            repo_in(&dir, step)
+        });
+        (run, clones.to_vec())
+    }
+
+    fn new_loop(kind: ForgeKind) -> Loop {
+        let looped = Loop::new(kind);
+        let n = names(kind);
+        looped.world.forge.add_project(n.app);
+        let pr = format!("{}{}7", n.app, n.change);
+        looped.world.forge.add_change(&pr, "feature", "abcdef1");
+        merge(&looped.world, &pr);
+        looped
+    }
+
+    fn continuation(run: &Path) -> String {
+        let file = run.join("continue.md");
+        let open = run.join("steps/s3");
+        fs::write(
+            &file,
+            format!(
+                "#### Where the run stands\ns3 is at work in {}\n#### First\nx\n#### Instructions\nx\n",
+                open.display()
+            ),
+        )
+        .expect("continuation");
+        file.display().to_string()
+    }
+
+    /// The lines of `loop-end` on what stays, which keeps every record.
+    fn end_keeping_records(looped: &Loop, runs: &[&Path]) -> (Vec<String>, Vec<String>) {
+        let before: Vec<_> = runs.iter().map(|run| records(run)).collect();
+        let ended = looped.end_as(false).expect("loop-end");
+        let after: Vec<_> = runs.iter().map(|run| records(run)).collect();
+        for (was, is) in before.iter().zip(&after) {
+            let changed: Vec<_> = (was.keys().chain(is.keys()))
+                .filter(|path| was.get(*path) != is.get(*path))
+                .collect();
+            assert!(changed.is_empty(), "{changed:?}: {ended:?}");
+        }
+        let (left, other) = ended
+            .into_iter()
+            .partition(|line| line.starts_with("left ") || line.starts_with("left-clone "));
+        (other, left)
+    }
+
+    /// Acceptance 6 of #9995: a whole epic over two sessions leaves no clone
+    /// and every record, whether or not its exit criteria were checked.
+    #[test]
+    fn a_done_epic_leaves_no_clone_in_any_sessions_run() {
+        for (kind, criteria) in [
+            (ForgeKind::GitHub, ""),
+            (ForgeKind::GitLab, ""),
+            (ForgeKind::GitHub, "## Exit criteria\n\n- [ ] Not checked\n"),
+            (ForgeKind::GitLab, "## Exit criteria\n\n- [ ] Not checked\n"),
+        ] {
+            let looped = new_loop(kind);
+            looped
+                .world
+                .forge
+                .state()
+                .issues
+                .get_mut(looped.epic)
+                .expect("epic")
+                .body
+                .push_str(criteria);
+            let (first, clones) = session(&looped, 1, None);
+            save_steps(&looped, &first, StepState::Merged, StepState::Doing);
+            looped.hand_back(1, "next", &first, &continuation(&first), "none");
+            let (ended, left) = end_keeping_records(&looped, &[&first]);
+            assert!(ended[0].starts_with("start\t"), "{ended:?}");
+            assert!(!clones[0].exists() && !clones[1].exists(), "{left:?}");
+            assert!(clones[2].join("target/debug/larch").is_file(), "{left:?}");
+            assert!(left[0].starts_with("left 1 "), "{left:?}");
+
+            // The newest run is the one started last.
+            let started = "2026-01-01T00:00:00Z";
+            let tsv = fs::read_to_string(first.join("run.tsv")).expect("run.tsv");
+            let tsv: Vec<String> = tsv
+                .lines()
+                .map(|line| match line.split_once('\t') {
+                    Some(("started", _)) => format!("started\t{started}"),
+                    _ => line.to_owned(),
+                })
+                .collect();
+            fs::write(first.join("run.tsv"), tsv.join("\n") + "\n").expect("run.tsv");
+            let (second, more) = session(&looped, 2, None);
+            save_steps(&looped, &second, StepState::Merged, StepState::Doing);
+            let summary = finished(&second).display().to_string();
+            save_steps(&looped, &second, StepState::Done, StepState::Done);
+            looped.hand_back(2, "done", &second, "none", &summary);
+            let (ended, left) = end_keeping_records(&looped, &[&first, &second]);
+            assert!(ended[0].starts_with("done"), "{ended:?}");
+            assert_eq!(left, ["left nothing"]);
+            for clone in clones.iter().chain(&more) {
+                assert!(!clone.exists(), "{}", clone.display());
+            }
+        }
+    }
+
+    /// Acceptance 7 of #9995: a loop that ends before the epic does keeps an
+    /// open step's clones and cleans the others.
+    #[test]
+    fn a_loop_that_ends_early_keeps_an_open_steps_clones() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            for (verdict, limit) in [("blocked", None), ("limit", Some("1"))] {
+                let looped = new_loop(kind);
+                let (run, clones) = session(&looped, 1, limit);
+                save_steps(&looped, &run, StepState::Merged, StepState::Doing);
+                if limit.is_some() {
+                    let counted = render_list(&["s1".to_owned()]);
+                    fs::write(run.join(COUNTED_FILE), counted).expect("counted");
+                }
+                looped.hand_back(1, verdict, &run, &continuation(&run), "none");
+                let (ended, left) = end_keeping_records(&looped, &[&run]);
+                assert!(ended[0].contains(verdict), "{ended:?}");
+                assert!(!clones[0].exists() && !clones[1].exists(), "{left:?}");
+                assert!(clones[2].join("target/debug/larch").is_file());
+                assert_eq!(left.len(), 2, "{left:?}");
+                assert!(left[1].ends_with("its step s3 is doing"), "{left:?}");
+            }
         }
     }
 }

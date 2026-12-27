@@ -70,6 +70,11 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
     /// `registry` as `bgjob start` registers it: a shell in its own process
     /// group that ignores TERM, so only the KILL after the grace ends it.
     pub fn leave(dir: &Path, registry: &Path, job: &str) -> Left {
+        leave_in(dir, registry, job, &env::current_dir().expect("cwd"))
+    }
+
+    /// [`leave`], the job working in `cwd`.
+    pub fn leave_in(dir: &Path, registry: &Path, job: &str, cwd: &Path) -> Left {
         let tmpdir = checked_dir(dir, "tmpdir", true).expect("tmpdir");
         let (log_dir, stdout_log, stderr_log) = log_paths(&tmpdir, None, job).expect("log dir");
         let ready = log_dir.join(format!("{job}.ready"));
@@ -82,6 +87,7 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
         let mut child = Command::new("/bin/sh") // lint-subprocess-via-runner: ok test-only job left running, as an owner leaves one
             .arg(&script)
             .arg(&ready)
+            .current_dir(cwd)
             .process_group(0)
             .spawn()
             .expect("job");

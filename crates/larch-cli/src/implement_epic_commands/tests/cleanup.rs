@@ -1743,12 +1743,10 @@ mod cleanup_tests {
         assert_kept(&cleaned, &clone, "another cleaning is at work on it");
         drop(other);
         let ended = hold_clones(&world.run, "s1", None);
-        let copies = ended.roots.values().map(|held| {
-            let held = held.as_ref().expect("held");
-            held.try_clone().expect("copy")
-        });
-        let copies: Vec<fs::File> = copies.collect();
-        assert_eq!(copies.len(), 1);
+        assert_eq!(ended.roots.len(), 1);
+        let (_, held) = ended.roots.first_key_value().expect("root");
+        let held = held.as_ref().expect("held");
+        let _forked_too = held.try_clone().expect("copy");
         drop(ended);
         // Its PR is not merged, which only the forge tells.
         let cleaned = clean(0);

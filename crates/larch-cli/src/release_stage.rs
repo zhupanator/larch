@@ -28,8 +28,8 @@ use larch_adapters::{
 use larch_core::{
     ArtifactAttestationRequest, AsyncClock, GitHubActionsService, GitHubMutationOutcome,
     GitHubRepositoryRef, GitPath, ReleaseAssetSubject, ReleaseSourceCommit, ReleaseState,
-    ReleaseTag, RepositoryErrorKind, RepositoryRead, Revision, SafeText, WorkflowDispatchRequest,
-    WorkflowRun, WorkflowRunFilters, emit_kv, resolve_tag_object_id,
+    ReleaseTag, RemoteAsset, RepositoryErrorKind, RepositoryRead, Revision, SafeText,
+    WorkflowDispatchRequest, WorkflowRun, WorkflowRunFilters, emit_kv, resolve_tag_object_id,
 };
 
 use crate::{
@@ -249,7 +249,7 @@ trait Services: release_common::PostMergeReleaseServices {
     ) -> Result<Vec<WorkflowRun>, String>;
     fn workflow_run(&self, repo: &GitHubRepositoryRef, id: u64) -> Result<WorkflowRun, String>;
     fn wait_for_asset_run_poll(&self, duration: Duration) -> Result<(), String>;
-    fn download_asset(&self, repo: &RepoSlug, asset_id: u64, size: u64) -> Result<Vec<u8>, String>;
+    fn download_asset(&self, repo: &RepoSlug, asset: &RemoteAsset) -> Result<Vec<u8>, String>;
     /// Verify every request, loading the trust root once.
     fn verify_artifacts(&self, requests: &[ArtifactAttestationRequest]) -> Result<(), String>;
 }
@@ -546,10 +546,10 @@ impl Services for ProductionServices {
         ))
     }
 
-    fn download_asset(&self, repo: &RepoSlug, asset_id: u64, size: u64) -> Result<Vec<u8>, String> {
+    fn download_asset(&self, repo: &RepoSlug, asset: &RemoteAsset) -> Result<Vec<u8>, String> {
         let transport = OctocrabReleaseTransport::new(&self.github, &self.cancellation);
         self.runtime
-            .block_on(ReleaseOperations::new(&transport).download_asset(repo, asset_id, size))
+            .block_on(ReleaseOperations::new(&transport).download_asset(repo, asset))
             .map_err(|error| error.to_string())
     }
 
@@ -1065,11 +1065,7 @@ fn validate_assets(
 ) -> Result<(), String> {
     let expected = release_assets::release_asset_names(version, tag, source_commit)?;
     let expected_set: BTreeSet<&str> = expected.iter().map(String::as_str).collect();
-    let actual_set: BTreeSet<&str> = release
-        .assets()
-        .iter()
-        .map(larch_core::RemoteAsset::name)
-        .collect();
+    let actual_set: BTreeSet<&str> = release.assets().iter().map(RemoteAsset::name).collect();
     if actual_set.len() != release.assets().len() || actual_set != expected_set {
         let missing: Vec<_> = expected_set.difference(&actual_set).copied().collect();
         let unexpected: Vec<_> = actual_set.difference(&expected_set).copied().collect();
@@ -1093,7 +1089,7 @@ fn validate_assets(
             .iter()
             .find(|asset| asset.name() == name)
             .expect("allowlist equality proves each expected asset exists");
-        let bytes = services.download_asset(repo, asset.database_id(), asset.size())?;
+        let bytes = services.download_asset(repo, asset)?;
         if bytes.len() as u64 != asset.size() {
             return Err(format!("release asset size mismatch: {name}"));
         }
@@ -1165,7 +1161,7 @@ mod tests {
         github::{ReleaseCandidatePullRequest, ReleaseCandidatePullRequestState},
         runtime::LarchRuntime,
     };
-    use larch_core::{MonotonicClock, RemoteAsset};
+    use larch_core::MonotonicClock;
     use larch_test_support::TestClock;
     use std::{
         cell::{Cell, RefCell},
@@ -1449,14 +1445,9 @@ mod tests {
             self.clock.advance(duration);
             Ok(())
         }
-        fn download_asset(
-            &self,
-            _repo: &RepoSlug,
-            asset_id: u64,
-            _size: u64,
-        ) -> Result<Vec<u8>, String> {
+        fn download_asset(&self, _repo: &RepoSlug, asset: &RemoteAsset) -> Result<Vec<u8>, String> {
             self.downloads
-                .get(&asset_id)
+                .get(&asset.database_id())
                 .cloned()
                 .ok_or_else(|| "missing download".to_owned())
         }

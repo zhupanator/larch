@@ -909,7 +909,7 @@ mod cleanup_tests {
             .output()
             .expect("git runs");
         assert!(!merged.status.success());
-        assert!(!told(clone, &["ls-files", "--unmerged"]).is_empty());
+        assert_ne!(told(clone, &["ls-files", "--unmerged"]), "");
     }
 
     /// All that tells the state of a clone's work.

@@ -29,6 +29,12 @@ optional `CODEX_PROBE_DETAIL`, plus model-pin keys `CURSOR_MODEL_PINS`,
 `RUN_LOG_STORAGE_REASON`, and `STORAGE_PREFLIGHT` from the shared lifecycle
 start.
 
+Then inspect the configured accounts, which changes nothing:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" accounts check
+```
+
 <!-- step:2 — Render and report -->
 
 Render a human-readable status report using the parsed values:
@@ -39,6 +45,7 @@ Render a human-readable status report using the parsed values:
 - **Cursor**: same translation using `CURSOR_STATE`
 - **Cursor model pins** (when `CURSOR_MODEL_PINS` is present): `ok` → `model pins: ok`; `unknown-id` → `model pin unknown: <CURSOR_MODEL_PIN_DETAIL>` (names the id and owning config constant); `list-failed` → `model list failed: <CURSOR_MODEL_PIN_DETAIL>`; `unparseable` → `model list unparseable`; `skipped` → omit (vendor probe was not `ok`)
 - **Codex model pins** (when `CODEX_MODEL_PINS` is present): `unverifiable` → `model pins: unverifiable (no model-list surface)`; `skipped` → omit; never treat silence as success
+- **Accounts**, from the `accounts` of the JSON report of `accounts check`: omit when it is empty. When every one is `usable` and none has `repair`, print `accounts: ok`. Otherwise print one line for each other login, `<label> <name>: <state>`, and `Run /larch-accounts to repair them.` If the command fails, print its message as the accounts' line. Never start a repair here.
 
 Model-pin non-ok states are soft health lines only: do not abort `/status` for them, and do not treat them as vendor `DEGRADED` by themselves.
 

@@ -4,6 +4,7 @@
 use larch_core::accounts::{
     AccountIdentity, AccountInspection, AccountReading, AccountRole, AccountRoute, AccountVendor,
     Operator,
+    signin::{OperatorAction, SignIn, SignInEvent, SignInFault, SignInSession},
 };
 use std::{
     ffi::OsString,
@@ -66,7 +67,19 @@ impl AccountVendor for Invented {
             timeout: Duration::from_secs(1),
         }
     }
+    fn sign_in(&self) -> SignIn {
+        SignIn {
+            arguments: vec!["enter"],
+            environment: Vec::new(),
+            browser_variable: None,
+            instruction: Some(INSTRUCTION),
+            session: Box::new(InventedSignIn(false)),
+        }
+    }
     fn read_inspection(&self, stdout: &str) -> AccountReading {
+        if stdout.is_empty() {
+            return AccountReading::signed_out();
+        }
         AccountReading {
             signed_in: Some(true),
             route: AccountRoute::Login,
@@ -77,6 +90,33 @@ impl AccountVendor for Invented {
             }),
             login_expires_at: None,
         }
+    }
+}
+
+const INSTRUCTION: &str = "Press the invented key.";
+
+/// The invented vendor's login: no browser, one instruction, and a word of its
+/// own when it is complete.
+#[derive(Debug)]
+struct InventedSignIn(bool);
+
+impl SignInSession for InventedSignIn {
+    fn line(&mut self, line: &str) -> Result<Vec<SignInEvent>, SignInFault> {
+        match (line, self.0) {
+            ("press", false) => {
+                self.0 = true;
+                Ok(vec![SignInEvent::Ask(OperatorAction::Instruction(
+                    INSTRUCTION,
+                ))])
+            }
+            ("welcome", true) => Ok(vec![SignInEvent::Completed]),
+            ("welcome", false) => Err(SignInFault::Mismatched),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    fn ended(&mut self, _success: bool) -> Result<(), SignInFault> {
+        Err(SignInFault::Incomplete)
     }
 }
 

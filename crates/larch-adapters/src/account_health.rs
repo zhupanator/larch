@@ -36,7 +36,7 @@ const OUTPUT_LIMIT: usize = 1024 * 1024;
 const ASKS: u32 = 3;
 
 /// Evidence of confirmed identities, by label and vendor key.
-type Identities = BTreeMap<String, BTreeMap<String, String>>;
+pub(crate) type Identities = BTreeMap<String, BTreeMap<String, String>>;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -87,6 +87,9 @@ impl AccountReport {
             }
             AccountHealth::IdentityMismatch => format!(
                 ": {name} is signed in as someone else than before; sign in as the same user and workspace"
+            ),
+            AccountHealth::Unconfirmed => format!(
+                ": {name} was signed in to anew and no one confirmed who that is; sign in to it by /larch-accounts and confirm it"
             ),
             AccountHealth::Unsupported => {
                 format!(": {name} is not signed in by its own login; sign in, or update {name}")
@@ -409,7 +412,8 @@ pub fn is_inspection(request: &ProcessRequest, program: VendorProgram) -> bool {
     })
 }
 
-/// Ask one login, or `None` when its command could not be run to an end.
+/// Ask one login, or `None` when its command could not be run to an end or its
+/// answer can't be trusted.
 async fn ask<R: ExternalProcessRunner>(
     runner: &R,
     program: VendorProgram,
@@ -419,7 +423,14 @@ async fn ask<R: ExternalProcessRunner>(
         .run(inspection_request(program)?, cancellation)
         .await
         .ok()?;
-    Some(String::from_utf8_lossy(output.stdout()).into_owned())
+    if output.stdout_truncated() {
+        return None;
+    }
+    let printed = String::from_utf8_lossy(output.stdout()).into_owned();
+    // A command may fail to say that no one is signed in, and never says by a
+    // failure that someone is.
+    let signed_in = account_vendor(program).read_inspection(&printed).signed_in;
+    (output.status().success() || signed_in != Some(true)).then_some(printed)
 }
 
 fn inspection_request(program: VendorProgram) -> Option<ProcessRequest> {
@@ -446,10 +457,22 @@ fn inspection_request(program: VendorProgram) -> Option<ProcessRequest> {
 }
 
 /// Take the lock over the evidence file, making its directory when needed.
-fn lock_evidence(path: &Path) -> Result<ProbeUpdateLock, String> {
+pub(crate) fn lock_evidence(path: &Path) -> Result<ProbeUpdateLock, String> {
+    lock_accounts(path.parent().unwrap_or(path))
+}
+
+/// Take the lock over the accounts whose evidence is in `directory`.
+///
+/// An account setup holds it from its last look at who works under an account to
+/// its change of that account, so whoever begins such work records it under
+/// this lock.
+///
+/// # Errors
+///
+/// Returns why it can't be taken.
+pub fn lock_accounts(directory: &Path) -> Result<ProbeUpdateLock, String> {
     let failed =
         |why: &str| format!("larch's private record of account identities can't be locked: {why}");
-    let directory = path.parent().ok_or_else(|| failed("no directory"))?;
     fs::create_dir_all(directory).map_err(|error| failed(&error.kind().to_string()))?;
     let root = TemporaryRoot::resolve(Some(directory)).map_err(|_| failed("unsafe directory"))?;
     let lock = root
@@ -458,7 +481,7 @@ fn lock_evidence(path: &Path) -> Result<ProbeUpdateLock, String> {
     ProbeUpdateLock::acquire(&lock).map_err(|_| failed("no lock"))
 }
 
-fn read_evidence(path: &Path) -> Result<Identities, String> {
+pub(crate) fn read_evidence(path: &Path) -> Result<Identities, String> {
     use std::os::unix::fs::MetadataExt as _;
     let refuse = || {
         "larch's private record of account identities is damaged or not private; remove accounts.json from larch's state directory to confirm the logins again".to_owned()
@@ -485,7 +508,19 @@ fn read_evidence(path: &Path) -> Result<Identities, String> {
     }
 }
 
-fn write_evidence(path: &Path, accounts: Identities) -> Result<(), String> {
+/// Change the confirmed identities, under their lock.
+pub(crate) fn change_evidence(
+    path: &Path,
+    change: impl FnOnce(&mut Identities),
+) -> Result<(), String> {
+    let _lock = lock_evidence(path)?;
+    let mut identities = read_evidence(path)?;
+    change(&mut identities);
+    identities.retain(|_, vendors| !vendors.is_empty());
+    write_evidence(path, identities)
+}
+
+pub(crate) fn write_evidence(path: &Path, accounts: Identities) -> Result<(), String> {
     let failed = |why: &dyn std::fmt::Display| {
         format!("larch's private record of account identities can't be written: {why}")
     };

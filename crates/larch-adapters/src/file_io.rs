@@ -10,6 +10,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
+use tempfile::NamedTempFile;
 
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -390,6 +391,84 @@ fn atomic_write_with(
     mode: u32,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> Result<(), FileIoError> {
+    StagedFile::write(path, mode, write)?.publish()
+}
+
+/// A complete, synced file beside the destination it is to replace.
+pub struct StagedFile<'a> {
+    path: &'a ConfinedPath,
+    file: NamedTempFile,
+}
+
+impl<'a> StagedFile<'a> {
+    pub(crate) fn write(
+        path: &'a ConfinedPath,
+        mode: u32,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> Result<Self, FileIoError> {
+        staged(path, mode, write).map(|file| Self { path, file })
+    }
+
+    /// The file's device and inode, which it keeps as the destination.
+    pub(crate) fn identity(&self) -> Result<(u64, u64), FileIoError> {
+        use std::os::unix::fs::MetadataExt as _;
+        let metadata = self.file.as_file().metadata();
+        metadata
+            .map(|metadata| (metadata.dev(), metadata.ino()))
+            .map_err(|error| io_error(self.path.path(), &error))
+    }
+
+    fn publish(self) -> Result<(), FileIoError> {
+        self.publish_if(|_| true, |file, path| Ok(file.persist(path).map(|_| true)?))
+            .map(drop)
+    }
+
+    /// Publish in place of `read`, `None` for no file. Returns whether that
+    /// was still there, which is looked at right before; else it stays.
+    pub(crate) fn publish_over(self, read: Option<&str>) -> Result<bool, FileIoError> {
+        let Some(read) = read else {
+            return self.publish_if(
+                |_| true,
+                |file, path| match file.persist_noclobber(path) {
+                    Ok(_) => Ok(true),
+                    Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+                    Err(error) => Err(error.error),
+                },
+            );
+        };
+        self.publish_if(
+            |path| fs::read(path).is_ok_and(|now| now == read.as_bytes()),
+            |file, path| Ok(file.persist(path).map(|_| true)?),
+        )
+    }
+
+    /// Returns whether the file took the destination's place.
+    fn publish_if(
+        self,
+        is_expected: impl FnOnce(&Path) -> bool,
+        persist: impl FnOnce(NamedTempFile, &Path) -> io::Result<bool>,
+    ) -> Result<bool, FileIoError> {
+        let raw_path = self.path.path();
+        let revalidate = || {
+            let valid = self.path.revalidate();
+            valid.map_err(|error| path_safety_error(raw_path, &error))
+        };
+        revalidate()?;
+        if !is_expected(raw_path)
+            || !persist(self.file, raw_path).map_err(|error| io_error(raw_path, &error))?
+        {
+            return Ok(false);
+        }
+        revalidate()?;
+        sync_parent(raw_path).map(|()| true)
+    }
+}
+
+fn staged(
+    path: &ConfinedPath,
+    mode: u32,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> Result<NamedTempFile, FileIoError> {
     let raw_path = require_intent(path, PathIntent::Write)?;
     validate_mode(raw_path, mode)?;
     let parent = raw_path.parent().ok_or_else(|| {
@@ -423,14 +502,7 @@ fn atomic_write_with(
         .as_file()
         .sync_all()
         .map_err(|error| io_error(raw_path, &error))?;
-    path.revalidate()
-        .map_err(|error| path_safety_error(raw_path, &error))?;
-    temporary
-        .persist(raw_path)
-        .map_err(|error| io_error(raw_path, &error.error))?;
-    path.revalidate()
-        .map_err(|error| path_safety_error(raw_path, &error))?;
-    sync_parent(raw_path)
+    Ok(temporary)
 }
 
 fn validate_mode(path: &Path, mode: u32) -> Result<(), FileIoError> {

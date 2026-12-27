@@ -505,6 +505,23 @@ pub fn lock_private_file(
     root: &TemporaryRoot,
     target: &Path,
 ) -> Result<PrivateFileLock, PrivateFileLockError> {
+    lock_private_file_by(root, target, File::lock)
+}
+
+/// [`lock_private_file`] without waiting: a lock someone holds is a lock
+/// failure.
+pub fn try_lock_private_file(
+    root: &TemporaryRoot,
+    target: &Path,
+) -> Result<PrivateFileLock, PrivateFileLockError> {
+    lock_private_file_by(root, target, |file| Ok(file.try_lock()?))
+}
+
+fn lock_private_file_by(
+    root: &TemporaryRoot,
+    target: &Path,
+    lock: impl FnOnce(&File) -> io::Result<()>,
+) -> Result<PrivateFileLock, PrivateFileLockError> {
     let confined = root
         .confine(target, PathIntent::Write)
         .map_err(|error| PrivateFileLockError::Unsafe(io::Error::other(error)))?;
@@ -532,7 +549,7 @@ pub fn lock_private_file(
         file.set_permissions(fs::Permissions::from_mode(0o600))
             .map_err(PrivateFileLockError::Unsafe)?;
     }
-    file.lock().map_err(PrivateFileLockError::Lock)?;
+    lock(&file).map_err(PrivateFileLockError::Lock)?;
     root.revalidate()
         .map_err(|error| PrivateFileLockError::Unsafe(io::Error::other(error)))?;
     confined

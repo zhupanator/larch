@@ -1,5 +1,9 @@
 //! The account adapters of the vendors larch ships with.
 
+use super::signin::{
+    LinkReturn, LinkRoute, LinkSession, LinkSource, OperatorAction, PrivateLink, SignIn,
+    SignInEvent, SignInFault, SignInSession,
+};
 use super::{
     AccountCapability, AccountIdentity, AccountInspection, AccountReading, AccountRole,
     AccountRoute, AccountVendor, CLAUDE_CONFIG_DIR_ENV, Operator, OptionSettings,
@@ -29,6 +33,16 @@ pub struct CodexAccounts;
 #[derive(Debug)]
 pub struct CursorAccounts;
 
+/// The name an operator knows a login by, with its team and plan where the
+/// vendor gives them.
+fn described(name: Option<String>, team: Option<String>, plan: Option<String>) -> Option<String> {
+    let plan = plan.map(|plan| format!("{plan} plan"));
+    name.map(|name| {
+        let parts: Vec<String> = [Some(name), team, plan].into_iter().flatten().collect();
+        parts.join(", ")
+    })
+}
+
 fn text(value: &Value, key: &str) -> Option<String> {
     value
         .get(key)?
@@ -40,6 +54,119 @@ fn text(value: &Value, key: &str) -> Option<String> {
 /// A vendor's identifier, which some report as a number.
 fn identifier(value: &Value, key: &str) -> Option<String> {
     text(value, key).or_else(|| value.get(key)?.as_i64().map(|number| number.to_string()))
+}
+
+const CLAUDE_RETURN: LinkReturn = LinkReturn::Loopback {
+    parameter: "redirect_uri",
+    path: "/callback",
+};
+const CLAUDE_PAGES: &[LinkRoute] = &[
+    LinkRoute {
+        host: "claude.com",
+        path: "/cai/oauth/authorize",
+        returns: CLAUDE_RETURN,
+    },
+    LinkRoute {
+        host: "claude.ai",
+        path: "/oauth/authorize",
+        returns: CLAUDE_RETURN,
+    },
+];
+const CODEX_PAGES: &[LinkRoute] = &[LinkRoute {
+    host: "auth.openai.com",
+    path: "/oauth/authorize",
+    returns: LinkReturn::Loopback {
+        parameter: "redirect_uri",
+        path: "/auth/callback",
+    },
+}];
+const CURSOR_PAGES: &[LinkRoute] = &[LinkRoute {
+    host: "cursor.com",
+    path: "/loginDeepControl",
+    returns: LinkReturn::Named {
+        parameter: "redirectTarget",
+        value: "cli",
+    },
+}];
+
+/// The requests larch starts Codex's app server and a login of it by.
+const CODEX_INITIALIZE_REQUEST: i64 = 0;
+const CODEX_LOGIN_REQUEST: i64 = 1;
+
+/// One login through Codex's app server. It takes the answer to its own
+/// request and the completion of the login that answer named, and no other.
+#[derive(Debug, Default)]
+struct CodexSignIn {
+    initialized: bool,
+    login: Option<String>,
+}
+
+impl CodexSignIn {
+    /// The server took the initialization, so the login may start.
+    fn initialized(&mut self, answer: &Value) -> Result<Vec<SignInEvent>, SignInFault> {
+        if self.initialized {
+            return Err(SignInFault::Repeated);
+        }
+        if !answer.get("result").is_some_and(Value::is_object) {
+            return Err(SignInFault::Refused);
+        }
+        self.initialized = true;
+        Ok([
+            r#"{"method":"initialized"}"#,
+            r#"{"id":1,"method":"account/login/start","params":{"type":"chatgpt"}}"#,
+        ]
+        .map(|line| SignInEvent::Send(line.to_owned()))
+        .into())
+    }
+}
+
+impl SignInSession for CodexSignIn {
+    fn begin(&mut self) -> Vec<String> {
+        vec![r#"{"id":0,"method":"initialize","params":{"clientInfo":{"name":"larch","title":null,"version":"0"}}}"#.to_owned()]
+    }
+
+    fn line(&mut self, line: &str) -> Result<Vec<SignInEvent>, SignInFault> {
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            return Ok(Vec::new());
+        };
+        let method = message.get("method").and_then(Value::as_str);
+        if method == Some("account/login/completed") {
+            let given = message.get("params").ok_or(SignInFault::Mismatched)?;
+            if self.login.is_none() || text(given, "loginId") != self.login {
+                return Err(SignInFault::Mismatched);
+            }
+            return if given.get("success").and_then(Value::as_bool) == Some(true) {
+                Ok(vec![SignInEvent::Completed])
+            } else {
+                Err(SignInFault::Refused)
+            };
+        }
+        let answers = message.get("result").or_else(|| message.get("error"));
+        if method.is_some() || answers.is_none() {
+            return Ok(Vec::new());
+        }
+        match message.get("id").and_then(Value::as_i64) {
+            Some(CODEX_INITIALIZE_REQUEST) => return self.initialized(&message),
+            Some(CODEX_LOGIN_REQUEST) if self.initialized => {}
+            _ => return Err(SignInFault::Mismatched),
+        }
+        if self.login.is_some() {
+            return Err(SignInFault::Repeated);
+        }
+        let answer = message.get("result").ok_or(SignInFault::Refused)?;
+        if text(answer, "type").as_deref() != Some("chatgpt") {
+            return Err(SignInFault::Mismatched);
+        }
+        let address = text(answer, "authUrl").ok_or(SignInFault::Link)?;
+        let page = PrivateLink::parse(&address, CODEX_PAGES)?;
+        self.login = Some(text(answer, "loginId").ok_or(SignInFault::Mismatched)?);
+        Ok(vec![SignInEvent::Ask(OperatorAction::PrivateBrowser(page))])
+    }
+
+    fn ended(&mut self, _success: bool) -> Result<(), SignInFault> {
+        // The server says itself when a login is complete.
+        Err(SignInFault::Incomplete)
+    }
 }
 
 impl AccountVendor for ClaudeAccounts {
@@ -174,6 +301,18 @@ impl AccountVendor for ClaudeAccounts {
         }
     }
 
+    fn sign_in(&self) -> SignIn {
+        SignIn {
+            arguments: vec!["auth", "login"],
+            environment: Vec::new(),
+            // The link it prints is for entering a code by hand. The one it
+            // gives the browser returns to the command itself.
+            browser_variable: Some("BROWSER"),
+            instruction: None,
+            session: Box::new(LinkSession::new(LinkSource::Browser, CLAUDE_PAGES)),
+        }
+    }
+
     fn read_inspection(&self, stdout: &str) -> AccountReading {
         let Ok(answer) = serde_json::from_str::<Value>(stdout) else {
             return AccountReading::unread();
@@ -195,7 +334,11 @@ impl AccountVendor for ClaudeAccounts {
             signed_in,
             route,
             identity: text(&answer, "email").map(|user| AccountIdentity {
-                shown: Some(user.clone()),
+                shown: described(
+                    Some(user.clone()),
+                    text(&answer, "orgName"),
+                    text(&answer, "subscriptionType"),
+                ),
                 user,
                 workspace: text(&answer, "orgId"),
             }),
@@ -335,6 +478,16 @@ impl AccountVendor for CodexAccounts {
         }
     }
 
+    fn sign_in(&self) -> SignIn {
+        SignIn {
+            arguments: vec!["app-server"],
+            environment: Vec::new(),
+            browser_variable: None,
+            instruction: None,
+            session: Box::new(CodexSignIn::default()),
+        }
+    }
+
     fn read_inspection(&self, stdout: &str) -> AccountReading {
         let answer = stdout
             .lines()
@@ -361,7 +514,11 @@ impl AccountVendor for CodexAccounts {
                 .or_else(|| text(account, "email"))
                 .map(|user| AccountIdentity {
                     user,
-                    shown: text(account, "email"),
+                    shown: described(
+                        text(account, "email"),
+                        text(account, "workspaceName"),
+                        text(account, "planType"),
+                    ),
                     workspace: result
                         .get("workspaceRouting")
                         .and_then(|routing| text(routing, "chatgptAccountId"))
@@ -497,6 +654,16 @@ impl AccountVendor for CursorAccounts {
         }
     }
 
+    fn sign_in(&self) -> SignIn {
+        SignIn {
+            arguments: vec!["login"],
+            environment: vec![("NO_OPEN_BROWSER", "1")],
+            browser_variable: None,
+            instruction: None,
+            session: Box::new(LinkSession::new(LinkSource::Output, CURSOR_PAGES)),
+        }
+    }
+
     fn read_inspection(&self, stdout: &str) -> AccountReading {
         let Ok(answer) = serde_json::from_str::<Value>(stdout) else {
             return AccountReading::unread();
@@ -562,7 +729,8 @@ fn codex_competing(table: &toml::Table) -> Option<&'static str> {
 mod tests {
     use super::{
         super::{AccountRoute, AccountVendor},
-        ClaudeAccounts, CodexAccounts, CursorAccounts,
+        ClaudeAccounts, CodexAccounts, CursorAccounts, OperatorAction, SignInEvent, SignInFault,
+        SignInSession,
     };
 
     #[test]
@@ -583,7 +751,111 @@ mod tests {
         let provider = r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"bedrock"}"#;
         assert_eq!(read(provider).route, AccountRoute::Unknown);
         assert_eq!(read(r#"{"loggedIn":false}"#).signed_in, Some(false));
+        let team = r#"{"loggedIn":true,"email":"a@b.c","orgId":"o","orgName":"Team","subscriptionType":"max"}"#;
+        assert_eq!(
+            read(team).identity.expect("identity").confirmation(),
+            "a@b.c, Team, max plan (workspace o)"
+        );
         assert_eq!(read("Error").signed_in, None);
+    }
+
+    fn asked(events: &Result<Vec<SignInEvent>, SignInFault>) -> bool {
+        matches!(
+            events.as_deref(),
+            Ok([SignInEvent::Ask(OperatorAction::PrivateBrowser(_))])
+        )
+    }
+
+    #[test]
+    fn claude_signs_in_by_the_link_its_browser_gets() {
+        let mut login = ClaudeAccounts.sign_in();
+        assert_eq!(login.browser_variable, Some("BROWSER"));
+        let page = "https://claude.com/cai/oauth/authorize?code=true&state=s&redirect_uri=";
+        let by_hand = format!("{page}https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback");
+        assert_eq!(login.session.line(&by_hand), Ok(Vec::new()), "ignored");
+        assert_eq!(login.session.browser(&by_hand), Err(SignInFault::Link));
+        let own = format!("{page}http%3A%2F%2Flocalhost%3A56939%2Fcallback");
+        assert!(asked(&login.session.browser(&own)));
+        assert_eq!(login.session.ended(true), Ok(()));
+    }
+
+    #[test]
+    fn cursor_signs_in_by_the_link_it_prints() {
+        let mut login = CursorAccounts.sign_in();
+        let line = "Open a browser and navigate to this link: https://cursor.com/loginDeepControl?challenge=c&uuid=u&mode=login&redirectTarget=cli";
+        assert!(asked(&login.session.line(line)));
+        assert_eq!(login.session.ended(false), Err(SignInFault::Refused));
+    }
+
+    #[test]
+    fn codex_takes_only_the_completion_of_its_own_login() {
+        let answer = r#"{"id":1,"result":{"type":"chatgpt","loginId":"one","authUrl":"https://auth.openai.com/oauth/authorize?state=s&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback"}}"#;
+        let completed = |id: &str, success: bool| {
+            format!(
+                r#"{{"method":"account/login/completed","params":{{"loginId":{id},"success":{success},"error":null}}}}"#
+            )
+        };
+        let mut session = codex_ready();
+        let stale = completed("\"one\"", true);
+        assert_eq!(session.line(&stale), Err(SignInFault::Mismatched));
+        assert_eq!(session.line("noise"), Ok(Vec::new()));
+        assert!(asked(&session.line(answer)));
+        assert_eq!(session.line(answer), Err(SignInFault::Repeated));
+        for other in ["\"two\"", "null"] {
+            let other = completed(other, true);
+            assert_eq!(session.line(&other), Err(SignInFault::Mismatched));
+        }
+        let failed = completed("\"one\"", false);
+        assert_eq!(session.line(&failed), Err(SignInFault::Refused));
+        assert_eq!(session.line(&stale), Ok(vec![SignInEvent::Completed]));
+        assert_eq!(session.ended(true), Err(SignInFault::Incomplete));
+        let device = r#"{"id":1,"result":{"type":"chatgptDeviceCode","loginId":"x","userCode":"c","verificationUrl":"https://auth.openai.com/d"}}"#;
+        assert_eq!(codex_ready().line(device), Err(SignInFault::Mismatched));
+    }
+
+    const INITIALIZED: &str = r#"{"id":0,"result":{"userAgent":"codex"}}"#;
+
+    /// A Codex session whose server took the initialization.
+    fn codex_ready() -> Box<dyn SignInSession> {
+        let mut session = CodexAccounts.sign_in().session;
+        let begun = session.begin();
+        assert!(begun.len() == 1 && begun[0].contains("initialize"));
+        let sent = session.line(INITIALIZED).expect("initialized");
+        let login = |event: &SignInEvent| matches!(event, SignInEvent::Send(line) if line.contains(r#"{"type":"chatgpt"}"#));
+        assert_eq!(
+            (sent.len(), sent.iter().filter(|event| login(event)).count()),
+            (2, 1)
+        );
+        session
+    }
+
+    #[test]
+    fn codex_starts_a_login_only_after_its_own_initialization() {
+        let login = r#"{"id":1,"result":{"type":"chatgpt","loginId":"one"}}"#;
+        for (answer, fault) in [
+            (
+                r#"{"id":0,"error":{"code":1,"message":"no"}}"#,
+                SignInFault::Refused,
+            ),
+            (r#"{"id":0,"result":null}"#, SignInFault::Refused),
+            (r#"{"id":7,"result":{}}"#, SignInFault::Mismatched),
+            (r#"{"id":null,"error":{}}"#, SignInFault::Mismatched),
+            (login, SignInFault::Mismatched),
+        ] {
+            let mut session = CodexAccounts.sign_in().session;
+            session.begin();
+            assert_eq!(
+                session.line(r#"{"method":"note","params":{}}"#),
+                Ok(Vec::new())
+            );
+            assert_eq!(session.line(answer), Err(fault), "{answer}");
+        }
+        assert_eq!(codex_ready().line(INITIALIZED), Err(SignInFault::Repeated));
+        assert_eq!(
+            codex_ready().aside(INITIALIZED),
+            Ok(Vec::new()),
+            "no protocol"
+        );
     }
 
     #[test]

@@ -36,7 +36,8 @@ const SCHEMA_VERSION: u32 = 3;
 /// Domains whose every Rust command needs an installed case, called or not.
 /// Rust code reaches many of these commands, and caller discovery does not read
 /// Rust. A domain with no command left needs no entry change here.
-const INSTALLED_CASE_DOMAINS: [&str; 58] = [
+const INSTALLED_CASE_DOMAINS: [&str; 59] = [
+    "accounts",
     "admission",
     "agent",
     "analyze-bugs",

@@ -215,18 +215,18 @@ The legacy `--codex-available true|false` knob is still accepted by the dispatch
 
 ## Accounts
 
-One larch installation can serve several accounts. The optional `[accounts]` table of `~/.config/larch/larch.toml` pairs each Claude configuration directory with the Codex and Cursor logins to use under it:
+One larch installation can serve several accounts. [`/larch-accounts`](installation-and-setup.md#set-up-accounts) sets them up and writes the file described here, so you need not edit it. The wizard changes only the entries of the accounts and keeps the rest of the file. The optional `[accounts]` table of `~/.config/larch/larch.toml` pairs each Claude configuration directory with the Codex and Cursor logins to use under it:
 
 ```toml
 [accounts.private]
 claude = "~/.claude-private"
 codex = { home = "~/.codex-private" }
-cursor = { home = "~/.local/share/larch/accounts/private/cursor" }
+cursor = { home = "~/.cursor-private" }
 
 [accounts.corporate]
 claude = "~/.claude"
 codex = { home = "~/.codex" }
-cursor = { home = "~/.local/share/larch/accounts/corporate/cursor" }
+cursor = { home = "~/.cursor-corporate" }
 ```
 
 The names are yours. Leave out `codex` or `cursor` where an account has no such login. Paths are absolute or start with `~/`. The file holds no credentials, and it must be a regular file that only you can write. No repository, issue or other setting can supply accounts.
@@ -239,9 +239,11 @@ The names are yours. Leave out `codex` or `cursor` where an account has no such 
 - **Cursor** gets a private `HOME` and keeps its login in `.cursor/auth.json` there, not in the macOS Keychain. That home can't be your own home, and the login file can't be your ordinary one or a link out of the home. Git and `gh` still use your settings: an exported `GIT_CONFIG_GLOBAL` or `GH_CONFIG_DIR`, else the usual files. larch first proves, without a service or model call, that the installed Cursor version keeps to that file. It proves it again for each new version and names the version it refuses. Under an account, a standalone `cursor-agent` or `agent` is enough.
 - **Claude** gets the account's `CLAUDE_CONFIG_DIR`. Plugin commands, such as those of `/upgrade-larch`, call no model: they work on the shared installation in `~/.claude`, with or without accounts.
 
-**Who is signed in.** `implement-epic reviewers` asks each login of the account who it is. So does the first launch after a login, its CLI or its home changed. Claude shows no file that tells of a new login, so it is asked before each launch. No model is called. larch keeps a digest of the first answer in `~/.local/state/larch/accounts.json`, or under `XDG_STATE_HOME`. A login that later belongs to another user or workspace is refused, and so is one login under two accounts of the file. When you rename an account, its earlier entry is dropped. To accept a replacement, remove that account's entry from the file. larch warns seven days before a login ends, when the vendor says when that is.
+**Who is signed in.** `implement-epic reviewers` asks each login of the account who it is. So does the first launch after a login, its CLI or its home changed. Claude shows no file that tells of a new login, so it is asked before each launch. No model is called. larch keeps a digest of the first answer in `~/.local/state/larch/accounts.json`, or under `XDG_STATE_HOME`. A login that later belongs to another user or workspace is refused, and so is one login under two accounts of the file. When you rename an account, its earlier entry is dropped. To accept a replacement, run `larch-accounts replace <label> <vendor>`. While a repair signs in, larch keeps a mark in place of the digest if it had none, and refuses the login until you confirm who signed in. larch warns seven days before a login ends, when the vendor says when that is.
 
-**An epic keeps its account.** Its first session records digests of the account's name and of each login's identity in larch's private state directory, before it is given its work. A start refused before that, for lack of a reviewer say, records nothing. The Claude login that pays for a session must say who it is, or the session isn't started. Every later session and call must have the same ones. Before a call, larch asks the login again if its credential or its CLI changed, or if a call failed to sign in. A login that can't be used stops the call before it starts, with the reason. One that fails during a call stops the step too, and what the call spent stays recorded. Sign in again as the same user, and the epic goes on with the same conversations. A conversation that isn't recorded as this account's, such as one found on the PR, is not resumed: a new one starts. To use another account on purpose, run `implement-epic reviewers --run <run> --replace-account`. If the account has the same name but another user signed in, remove its entry from `accounts.json` first. Each reviewer then starts a new conversation, and what was already spent stays recorded.
+**An epic keeps its account.** Its first session records digests of the account's name and of each login's identity in larch's private state directory, before it is given its work. A start refused before that, for lack of a reviewer say, records nothing. The Claude login that pays for a session must say who it is, or the session isn't started. Every later session and call must have the same ones. Before a call, larch asks the login again if its credential or its CLI changed, or if a call failed to sign in. A login that can't be used stops the call before it starts, with the reason. One that fails during a call stops the step too, and what the call spent stays recorded. Sign in again as the same user, and the epic goes on with the same conversations. A conversation that isn't recorded as this account's, such as one found on the PR, is not resumed: a new one starts. To use another account on purpose, run `implement-epic reviewers --run <run> --replace-account`. If the account keeps its name but another user is to sign in, run `larch-accounts replace` first. Each reviewer then starts a new conversation, and what was already spent stays recorded.
+
+**What larch keeps.** Beside `accounts.json` are the state of an account operation (`account-setup.json`, no names or addresses), digests of the launchers larch wrote (`account-launchers.json`), and, while a sign-in runs, its private files. The launchers `claude-<label>` and `larch-accounts` are in `~/.local/bin`. A launcher you changed is never overwritten or deleted.
 
 **Without the table**, larch signs in as before. Codex uses `CODEX_HOME` when it is set, or `~/.codex`, in every launch. An exported or stored Codex API key is billed as metered. An epic still keeps to the homes it began with, also one that isn't there yet, and to signing in by a login or by a key: after a change of either, use `--replace-account` as above. It keeps to the conversations recorded as its own too, so one begun before larch kept this record is replaced by a new one, once. A record that can't be written stops the command.
 

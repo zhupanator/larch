@@ -155,6 +155,12 @@ The enforceable owner registry is
 generic prompt owner for that boundary; the specialized code may stage richer
 artifacts but may not invoke a second archive publisher.
 
+A row with `no-run-record` is the one exception. Its skill starts no run,
+writes no run log and publishes nothing, because what it handles must stay
+out of every record. `/larch-accounts` is the only one. It therefore works
+without a repository, run-log storage or reviewers, and its operation is kept
+in larch's private state directory until it ends.
+
 Analysis skills synchronize the repository corpus at most once per invocation.
 They keep the returned cache path and use ordinary local reads for every later
 file and analysis wave. Mutable analyzer state stays in the XDG state tree. See

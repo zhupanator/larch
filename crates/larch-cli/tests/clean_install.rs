@@ -1371,6 +1371,13 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
     CleanInstallCase::new("clean-install-plan-review-teardown-loop-identity", "plan-review", "teardown-loop-identity"),
     CleanInstallCase::new("clean-install-plan-review-write-loop-identity", "plan-review", "write-loop-identity"),
     CleanInstallCase::new("clean-install-status-check", "status", "check"),
+    CleanInstallCase::new("clean-install-accounts-plan", "accounts", "plan"),
+    CleanInstallCase::new("clean-install-accounts-login", "accounts", "login"),
+    CleanInstallCase::new("clean-install-accounts-confirm", "accounts", "confirm"),
+    CleanInstallCase::new("clean-install-accounts-check", "accounts", "check"),
+    CleanInstallCase::new("clean-install-accounts-remove", "accounts", "remove"),
+    CleanInstallCase::new("clean-install-accounts-wizard", "accounts", "wizard"),
+    CleanInstallCase::new("clean-install-accounts-install-launcher", "accounts", "install-launcher"),
     CleanInstallCase::new("clean-install-plan-block-read", "plan-block", "read"),
     CleanInstallCase::new(
         "clean-install-plan-block-strip-body",

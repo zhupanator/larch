@@ -26,7 +26,7 @@ use std::{
 
 use regex::Regex;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 /// Committed chat-view schema version.
@@ -61,6 +61,22 @@ const HOUSEKEEPING_TYPES: [&str; 6] = [
     "system",
 ];
 
+/// The skill whose turns name who is signed in: no run log may hold them.
+const PRIVATE_SKILL: &str = "larch-accounts";
+
+/// Claude Code's own commands, which an operator may use in the middle of a
+/// skill's work without ending it.
+const INTERLUDES: [&str; 8] = [
+    "compact",
+    "context",
+    "cost",
+    "effort",
+    "help",
+    "model",
+    "permissions",
+    "usage",
+];
+
 /// Leading characters of a Bash body that classification inspects.
 const CLASSIFY_HEAD_CHARS: usize = 500;
 
@@ -73,6 +89,15 @@ const SKILL_REFERENCE_PARTS: usize = 4;
 static SYSTEM_REMINDER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)<system-reminder>.*?</system-reminder>")
         .expect("system-reminder expression is valid")
+});
+/// A whole message that is a slash command as a session records it, and the
+/// command's name. The arguments come last and may quote anything. A message
+/// that only quotes such text is what an operator said.
+static COMMAND_RECORD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?s)^\s*(?:<command-message>[^<]*</command-message>\s*)?<command-name>([^<]*)</command-name>\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-args>.*</command-args>\s*)?$",
+    )
+    .expect("the command record pattern is valid")
 });
 static COMMAND_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)<command-name>(.*?)</command-name>").expect("command-name expression is valid")
@@ -227,9 +252,10 @@ fn render_records(
     repo_root: Option<&Path>,
     warnings: TranscriptWarnings,
 ) -> RenderedTranscript {
+    let records = &without_private_turns(records);
     let (id_to_name, id_to_kept) = first_pass(records);
     let mut turns: Vec<Json> = Vec::new();
-    for record in records {
+    for &record in records {
         if record.get("isMeta").is_some_and(truthy) {
             continue;
         }
@@ -280,11 +306,96 @@ fn render_records(
     }
 }
 
+/// The skill a record starts, by a slash command or the Skill tool, without
+/// its plugin's name.
+fn started_skill(record: &Value) -> Option<String> {
+    let message = record.get("message")?;
+    let role = message.get("role").and_then(Value::as_str);
+    let content = message.get("content")?;
+    let name = match content {
+        Value::String(text) => {
+            let text = SYSTEM_REMINDER.replace_all(text, "");
+            // Anything that may be the private skill's start is taken for it.
+            Some(capture(&COMMAND_NAME, &text))
+                .filter(|name| name.ends_with(PRIVATE_SKILL))
+                .or_else(|| (role == Some("user")).then(|| capture(&COMMAND_RECORD, &text)))
+                .filter(|name| !name.is_empty())?
+        }
+        Value::Array(blocks) if role == Some("assistant") => blocks
+            .iter()
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+            .filter(|block| block.get("name").and_then(Value::as_str) == Some("Skill"))
+            .find_map(|block| block.get("input")?.get("skill")?.as_str())?
+            .to_owned(),
+        _other => return None,
+    };
+    let name = name.trim_start_matches('/');
+    Some(name.rsplit(':').next().unwrap_or(name).to_owned())
+}
+
+/// The ids of the tool calls `record` makes.
+fn tool_calls(record: &Value) -> impl Iterator<Item = &str> {
+    let blocks = record
+        .get("message")
+        .and_then(|message| message.get("content")?.as_array());
+    blocks
+        .into_iter()
+        .flatten()
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+        .filter_map(|block| block.get("id")?.as_str())
+        .filter(|id| !id.is_empty())
+}
+
+/// Whether `record` brings the result, or a notice, of one of the tool `calls`.
+fn is_result_of(record: &Value, calls: &HashSet<&str>) -> bool {
+    match record
+        .get("message")
+        .and_then(|message| message.get("content"))
+    {
+        Some(Value::String(text)) => calls.iter().any(|id| text.contains(id)),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter_map(|block| block.get("tool_use_id")?.as_str())
+            .any(|id| calls.contains(id)),
+        _other => false,
+    }
+}
+
+/// The records without those of [`PRIVATE_SKILL`]: from its start to the start
+/// of another skill, with every reply and result between them. The result of
+/// one of its tool calls may come later, and a later summary of the
+/// conversation may tell of them, so those are left out too.
+fn without_private_turns(records: &[Value]) -> Vec<&Value> {
+    let (mut private, mut seen) = (false, false);
+    let mut calls = HashSet::new();
+    records
+        .iter()
+        .filter(|record| {
+            match started_skill(record) {
+                Some(skill) if skill == PRIVATE_SKILL => (private, seen) = (true, true),
+                Some(skill) if private && !INTERLUDES.contains(&skill.as_str()) => {
+                    private = false;
+                    // What an assistant says as it starts a skill may still
+                    // be of the turns before.
+                    return record.get("type").and_then(Value::as_str) != Some("assistant");
+                }
+                _ => {}
+            }
+            if private {
+                calls.extend(tool_calls(record));
+                return false;
+            }
+            !(is_result_of(record, &calls)
+                || seen && record.get("isCompactSummary").is_some_and(truthy))
+        })
+        .collect()
+}
+
 /// Map every tool-use id to its tool name and to whether its result was kept.
-fn first_pass(records: &[Value]) -> (HashMap<String, String>, HashMap<String, bool>) {
+fn first_pass(records: &[&Value]) -> (HashMap<String, String>, HashMap<String, bool>) {
     let mut id_to_name: HashMap<String, String> = HashMap::new();
     let mut id_to_kept: HashMap<String, bool> = HashMap::new();
-    for record in records {
+    for &record in records {
         if record.get("isMeta").is_some_and(truthy) {
             continue;
         }

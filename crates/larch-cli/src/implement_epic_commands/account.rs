@@ -5,13 +5,19 @@
 //! directory, apart from the run directory and the forge. So a later session
 //! of the epic is held to them too, and nothing of an account is published.
 
-use super::{Run, bindings, ledger::remove_file, write_atomic};
+use super::{
+    Run, bindings,
+    ledger::remove_file,
+    locks::{LoopHolder, Processes, SystemProcesses, loop_holder, loop_line},
+    write_atomic,
+};
 use crate::child_process::ShutdownScope;
 use larch_adapters::{
     NoopProcessObserver, TokioProcessRunner,
-    account_health::{AccountAdmission, admit_accounts, evidence_path},
+    account_health::{AccountAdmission, admit_accounts, evidence_path, lock_accounts},
     accounts::{AccountError, evidence_scope},
     runtime::LarchRuntime,
+    vendor_auth::ProbeUpdateLock,
 };
 use larch_core::{
     account_vendor, account_vendors,
@@ -42,7 +48,14 @@ pub struct Change {
 /// line of the CLI's lost-session file.
 pub const ANOTHER_ACCOUNT: &str = "another account";
 
+const EPICS: &str = "epics";
+const AUDITS: &str = "audits";
+/// Before the process that calls a reviewer of an audit, in the name of the
+/// fact that says so.
+const RUNNING: &str = "running-";
 const SELECTION: &str = "selection";
+/// Names the lock that the epic's loop holds while it runs.
+const LOOP: &str = "loop";
 const UNCONFIGURED: &str = "unconfigured";
 
 /// An epic's private account record: one small file per fact, so that calls
@@ -76,7 +89,7 @@ impl EpicAccount {
     /// # Errors
     /// As [`Self::of`].
     pub fn of_epic(epic: &str) -> Result<Self, String> {
-        Self::under("epics", epic)
+        Self::under(EPICS, epic)
     }
 
     /// The record of the audit whose run directory is `run`.
@@ -84,7 +97,7 @@ impl EpicAccount {
     /// # Errors
     /// As [`Self::of`].
     pub fn of_audit(run: &Path) -> Result<Self, String> {
-        Self::under("audits", &run.to_string_lossy())
+        Self::under(AUDITS, &run.to_string_lossy())
     }
 
     fn under(kind: &str, name: &str) -> Result<Self, String> {
@@ -95,6 +108,61 @@ impl EpicAccount {
 
     pub const fn at(directory: PathBuf) -> Self {
         Self { directory }
+    }
+
+    /// Say that this process works under the account of `accounts`, until the
+    /// guard is dropped. Without configured accounts there is nothing to say.
+    ///
+    /// # Errors
+    /// Returns when it can't be recorded.
+    pub fn running(&self, accounts: &Decision) -> Result<Option<Running>, String> {
+        let decision = accounts.as_ref().map_err(ToString::to_string)?;
+        if !decision.is_managed() {
+            return Ok(None);
+        }
+        let _lock = self.lock()?;
+        let processes = SystemProcesses::new();
+        for (path, line) in self.runners()? {
+            // What a killed call left.
+            if !is_live(&line, &processes) {
+                remove_file(&path)?;
+            }
+        }
+        let own = std::process::id();
+        let start = processes.start_time(own);
+        let mark = selection(decision);
+        let line = loop_line(own, start.as_deref(), &self.directory, &mark);
+        let name = format!("{RUNNING}{own}");
+        self.write(&name, line.trim_end())?;
+        Ok(Some(Running(self.directory.join(name))))
+    }
+
+    /// Hold the lock of the accounts, so that a setup sees what is recorded
+    /// under it, or has changed the account before.
+    fn lock(&self) -> Result<ProbeUpdateLock, String> {
+        let state = self.directory.parent().and_then(Path::parent);
+        let state = state.ok_or("larch's state has no directory")?;
+        lock_accounts(state)
+    }
+
+    /// The facts of [`Self::running`]: each one's file and line.
+    fn runners(&self) -> Result<Vec<(PathBuf, String)>, String> {
+        let entries = match fs::read_dir(&self.directory) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries.map_err(|error| failed(&error))?,
+        };
+        let mut runners = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| failed(&error))?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            // One that ended meanwhile is none.
+            if name.starts_with(RUNNING)
+                && let Some(line) = self.read(&name)?
+            {
+                runners.push((entry.path(), line));
+            }
+        }
+        Ok(runners)
     }
 
     fn read(&self, name: &str) -> Result<Option<String>, String> {
@@ -133,19 +201,27 @@ impl EpicAccount {
     }
 
     /// [`Self::bind`] and [`Self::bind_identities`] for a start that may still
-    /// fail. Each fact is in `changes` before it is written, so that
-    /// [`Self::undo`] also finds what a failure among them left.
+    /// fail, with the `lock` of its loop. `accounts` is asked once the accounts
+    /// are locked, so that a pairing that was replaced before is refused. Each
+    /// fact is in `changes` before it is written, so that [`Self::undo`] also
+    /// finds what a failure among them left.
     ///
     /// # Errors
     /// As [`Self::bind`] and [`Self::bind_identities`].
     pub fn bind_start(
         &self,
-        accounts: &Decision,
+        accounts: impl FnOnce() -> Decision,
         admission: &AccountAdmission,
+        lock: &Path,
         changes: &mut Vec<Change>,
     ) -> Result<(), String> {
-        let mut lacking = self.unbound(accounts)?;
+        let _lock = self.lock()?;
+        let mut lacking = self.unbound(&accounts())?;
         lacking.extend(self.unbound_identities(admission)?);
+        let lock = lock.to_string_lossy().into_owned();
+        if self.read(LOOP)?.as_ref() != Some(&lock) {
+            lacking.push((LOOP.to_owned(), lock));
+        }
         for (name, written) in lacking {
             changes.push(Change {
                 before: self.read(&name)?,
@@ -310,7 +386,7 @@ impl EpicAccount {
             Ok(entries) => {
                 for entry in entries {
                     let entry = entry.map_err(|error| failed(&error))?;
-                    if entry.file_name() != SELECTION {
+                    if entry.file_name() != SELECTION && entry.file_name() != LOOP {
                         fs::remove_file(entry.path()).map_err(|error| failed(&error))?;
                     }
                 }
@@ -478,6 +554,95 @@ pub fn held_by_another(step_dir: &Path, cli: &str, id: &str) -> bool {
     })
 }
 
+/// Whether the process a loop's `line` names is another one that still runs.
+fn is_live(line: &str, processes: &dyn Processes) -> bool {
+    matches!(
+        loop_holder(Some(line), std::process::id(), processes),
+        LoopHolder::Live { .. }
+    )
+}
+
+/// Says, while it lives, that a process works under an account.
+#[must_use]
+pub struct Running(PathBuf);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // One that stays names a process that is gone, which counts for none.
+        let _ = remove_file(&self.0);
+    }
+}
+
+/// Why the logins of the account `label` must stay as they are: the loop of an
+/// epic under it runs, or a reviewer of an audit is called.
+///
+/// # Errors
+/// Returns when their records can't be read.
+pub fn in_use(label: &str) -> Result<Option<String>, String> {
+    let evidence = evidence_path(&bindings::env_os).ok_or("HOME is not set")?;
+    let state = evidence.parent().ok_or("HOME is not set")?;
+    // The setup asks from its own runtime, and reading a process needs another
+    // one, which can't run or end on the same thread.
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| in_use_at(state, label, &SystemProcesses::new()));
+        asked
+            .join()
+            .unwrap_or_else(|_| Err("the epics' loops could not be read".to_owned()))
+    })
+}
+
+fn records(state: &Path, kind: &str) -> Result<Vec<EpicAccount>, String> {
+    let entries = match fs::read_dir(state.join(kind)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.map_err(|error| failed(&error))?,
+    };
+    entries
+        .map(|entry| {
+            Ok(EpicAccount::at(
+                entry.map_err(|error| failed(&error))?.path(),
+            ))
+        })
+        .collect()
+}
+
+fn in_use_at(
+    state: &Path,
+    label: &str,
+    processes: &dyn Processes,
+) -> Result<Option<String>, String> {
+    let own = digest(label);
+    for audit in records(state, AUDITS)? {
+        for (_, line) in audit.runners()? {
+            if line.ends_with(&format!("\t{own}")) && is_live(&line, processes) {
+                return Ok(Some(format!(
+                    "a reviewer of an audit works under the {label} account; wait for it to end first"
+                )));
+            }
+        }
+    }
+    for epic in records(state, EPICS)? {
+        if epic.read(SELECTION)?.as_deref() != Some(&own) {
+            continue;
+        }
+        let Some(lock) = epic.read(LOOP)? else {
+            continue;
+        };
+        let line = match fs::read_to_string(lock) {
+            Ok(line) => Some(line),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(failed(&error)),
+        };
+        if let LoopHolder::Live { pid, .. } =
+            loop_holder(line.as_deref(), std::process::id(), processes)
+        {
+            return Ok(Some(format!(
+                "an epic's loop runs under the {label} account, in process {pid}; end it first"
+            )));
+        }
+    }
+    Ok(None)
+}
+
 fn selection(decision: &AccountDecision) -> String {
     decision
         .label
@@ -521,9 +686,12 @@ fn last_session(step_dir: &Path, cli: Cli) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AccountAdmission, Cli, Decision, EpicAccount, held_by_another};
+    use super::{
+        AUDITS, AccountAdmission, Cli, Decision, EPICS, EpicAccount, SystemProcesses,
+        held_by_another, in_use_at,
+    };
     use larch_core::accounts::{AccountDecision, AccountRoute, VendorAccount, VendorHome};
-    use std::{collections::BTreeMap, fs};
+    use std::{collections::BTreeMap, fs, path::Path};
 
     #[expect(
         clippy::unnecessary_wraps,
@@ -566,13 +734,14 @@ mod tests {
     #[test]
     fn a_failed_start_gives_back_what_it_bound() {
         let state = tempfile::tempdir().expect("state");
-        let epic = EpicAccount::at(state.path().join("epic"));
+        let record = state.path().join(EPICS).join("one");
+        let epic = EpicAccount::at(record.clone());
         let signed_in = |keys: &[&'static str]| AccountAdmission {
             identities: keys.iter().map(|key| (*key, "ada".to_owned())).collect(),
             ..AccountAdmission::default()
         };
         let facts = || {
-            let mut facts: Vec<_> = fs::read_dir(state.path().join("epic"))
+            let mut facts: Vec<_> = fs::read_dir(&record)
                 .expect("record")
                 .map(|entry| entry.expect("fact").path())
                 .filter(|path| path.is_file())
@@ -584,11 +753,12 @@ mod tests {
         let mut changes = Vec::new();
         // The second fact's directory is a link to nothing, so it isn't there
         // and can't be written.
-        fs::create_dir(state.path().join("epic")).expect("record");
-        std::os::unix::fs::symlink("absent", state.path().join("epic/identity-x")).expect("link");
+        fs::create_dir_all(&record).expect("record");
+        std::os::unix::fs::symlink("absent", record.join("identity-x")).expect("link");
         epic.bind_start(
-            &under(Some("work")),
+            || under(Some("work")),
             &signed_in(&["claude", "x/y"]),
+            Path::new("/lock"),
             &mut changes,
         )
         .expect_err("a failed write");
@@ -614,14 +784,78 @@ mod tests {
         let earlier = facts();
         let mut changes = Vec::new();
         epic.bind_start(
-            &ordinary(AccountRoute::Login),
+            || ordinary(AccountRoute::Login),
             &signed_in(&["claude"]),
+            Path::new("/lock"),
             &mut changes,
         )
         .expect("bound");
         assert_ne!(facts(), earlier);
         epic.undo(changes).expect("undone");
         assert_eq!(facts(), earlier);
+    }
+
+    #[test]
+    fn an_account_is_in_use_while_the_loop_of_its_epic_runs() {
+        let state = tempfile::tempdir().expect("state");
+        let lock = state.path().join("epic.loop");
+        let epics = state.path().join(EPICS);
+        let epic = EpicAccount::at(epics.join("one"));
+        let in_use = |label: &str| {
+            in_use_at(state.path(), label, &SystemProcesses::new())
+                .expect("told")
+                .is_some()
+        };
+        assert!(!in_use("work"));
+        epic.bind_start(
+            || under(Some("work")),
+            &AccountAdmission::default(),
+            &lock,
+            &mut Vec::new(),
+        )
+        .expect("bound");
+        assert!(!in_use("work"), "the loop holds no lock");
+        let parent = std::os::unix::process::parent_id();
+        let line = |start: &str| format!("{parent}\t{start}\t/loop\tmark\n");
+        fs::write(&lock, line("-")).expect("lock");
+        assert!(in_use("work") && !in_use("home"));
+        epic.replace(&under(Some("home"))).expect("replaced");
+        assert!(in_use("home") && !in_use("work"));
+        fs::write(&lock, "999999999\t-\t/loop\tmark\n").expect("lock");
+        assert!(!in_use("home"), "its process is gone");
+    }
+
+    #[test]
+    fn an_account_is_in_use_while_an_audits_reviewer_is_called() {
+        let state = tempfile::tempdir().expect("state");
+        let audit = EpicAccount::at(state.path().join(AUDITS).join("one"));
+        let in_use =
+            |label: &str| in_use_at(state.path(), label, &SystemProcesses::new()).expect("told");
+        assert!(audit.running(&under(None)).expect("told").is_none());
+        let running = audit.running(&under(Some("work"))).expect("recorded");
+        let (own, line) = audit.runners().expect("runners").remove(0);
+        // Another live process under the account, and one that is gone.
+        let parent = std::os::unix::process::parent_id();
+        let digest = line.rsplit('\t').next().expect("a mark");
+        audit
+            .write("running-1", &format!("{parent}\t-\t/run\t{digest}"))
+            .expect("another");
+        audit
+            .write("running-2", &format!("999999999\t-\t/run\t{digest}"))
+            .expect("a killed one");
+        let why = in_use("work").expect("in use");
+        assert!(why.contains("a reviewer of an audit"), "{why}");
+        assert!(in_use("home").is_none());
+        drop(running);
+        assert!(!own.exists());
+        let _again = audit.running(&under(Some("work"))).expect("recorded");
+        let left: Vec<_> = audit.runners().expect("runners");
+        assert!(
+            left.iter().all(|(path, _)| !path.ends_with("running-2")),
+            "{left:?}"
+        );
+        fs::remove_file(state.path().join(AUDITS).join("one/running-1")).expect("ended");
+        assert!(in_use("work").is_none());
     }
 
     #[test]

@@ -115,7 +115,9 @@ impl Host for Machine<'_> {
     fn free(&self, directory: &Path) -> Result<u64, String> {
         let stat = nix::sys::statvfs::statvfs(directory)
             .map_err(|error| format!("{}: {error}", directory.display()))?;
-        Ok(u64::from(stat.blocks_available()).saturating_mul(stat.fragment_size()))
+        // The block count is 32 bits wide on macOS and 64 on Linux.
+        let free = u128::from(stat.blocks_available()) * u128::from(stat.fragment_size());
+        Ok(u64::try_from(free).unwrap_or(u64::MAX))
     }
 
     fn compile(&self, worktree: &Path) -> Result<PathBuf, String> {

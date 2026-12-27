@@ -1,17 +1,16 @@
 ---
 # larch-run-lifecycle: shared-v1 skill=release
 name: release
-description: "Use when cutting a larch release: merge a version candidate, tag the projection commit built from the merged `main` commit, validate draft assets, publish immutable, and promote Latest."
+description: "Use when cutting a larch release: merge a version candidate, tag the projection commit built from the merged `main` commit, validate draft assets, publish immutable, and promote Latest. Starts only when the operator asks for a release or gives /release to another skill."
 argument-hint: "[--dry-run] [--skip-approve|-s] [--bump major|minor|patch] [--repo OWNER/REPO]"
 allowed-tools: AskUserQuestion, Bash
-disable-model-invocation: true
 ---
 
 # Release
 
 **MANDATORY: READ ENTIRE FILE before composing user-facing prose: `$PWD/skills/shared/readability-style.md`.**
 
-Operator-run release cut for `zhupanov/larch`. It merges the candidate through the protected merge path, builds and tags a projection commit from the merged `main` commit, then gates publication and Latest promotion on the complete asset and immutable-release verification for that projection commit. This dev-only skill lives under `.claude/skills/release/` and is not exported in the plugin package. All runtime script paths use `$PWD/.claude/skills/release/scripts/...` from the larch repo root.
+Release cut for `zhupanov/larch`, started by the operator or by a skill the operator gave `/release` to. Such a skill never adds `--skip-approve` or `-s` itself. It merges the candidate through the protected merge path, builds and tags a projection commit from the merged `main` commit, then gates publication and Latest promotion on the complete asset and immutable-release verification for that projection commit. This dev-only skill lives under `.claude/skills/release/` and is not exported in the plugin package. All runtime script paths use `$PWD/.claude/skills/release/scripts/...` from the larch repo root.
 
 ## First release after the projection cutover
 
@@ -36,8 +35,13 @@ Parse from `$ARGUMENTS` before any Bash helper runs. All boolean flags default t
 
 This is a dev-only checkout skill. Before starting the shared lifecycle:
 
-1. Parse and validate every flag from `$ARGUMENTS`. Reject retired or invalid
-   flags before running a command.
+1. When `$ARGUMENTS` leads with
+   `--lifecycle-parent-context <absolute-context-path>`, consume that one pair,
+   bind `LIFECYCLE_PARENT_CONTEXT` to the path, and remove the pair before the
+   flags are parsed. A root path, a duplicate, a missing value, or the flag in a
+   later place fails.
+2. Parse and validate every flag from the remaining `$ARGUMENTS`. Reject retired
+   or invalid flags before running a command.
 
    ```bash
    dry_run=false
@@ -47,6 +51,10 @@ This is a dev-only checkout skill. Before starting the shared lifecycle:
      case "$_release_arg" in
        --dry-run) dry_run=true ;;
        --skip-approve|-s) skip_approve=true ;;
+       --lifecycle-parent-context|--lifecycle-parent-context=*)
+         printf '%s\n' "**❌ /release: --lifecycle-parent-context must be the one leading pair.**" >&2
+         exit 2
+         ;;
        --approve|-a)
          printf '%s\n' "**❌ /release: --approve and -a are retired. Use --skip-approve or -s.**" >&2
          retired_flag=true
@@ -60,12 +68,12 @@ This is a dev-only checkout skill. Before starting the shared lifecycle:
    unset retired_flag
    ```
 
-2. Check the current branch with `git branch --show-current` and the tree with
+3. Check the current branch with `git branch --show-current` and the tree with
    `git status --porcelain`. Stop if the branch is not `main`. Stop if the tree
    is dirty, except that a `--dry-run` may continue only after the operator
    accepts inconsistent preview output. These are raw Git guards, not calls
    through the Rust driver.
-3. Build the exact current checkout, then immediately start the shared
+4. Build the exact current checkout, then immediately start the shared
    lifecycle through that driver:
 
    ```bash
@@ -74,7 +82,8 @@ This is a dev-only checkout skill. Before starting the shared lifecycle:
    make --silent release-driver
    CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" run-log lifecycle-start \
      --repo-root "${CLAUDE_PROJECT_DIR:-$PWD}" \
-     --skill "release"
+     --skill "release" \
+     ${LIFECYCLE_PARENT_CONTEXT:+--lifecycle-parent-context "$LIFECYCLE_PARENT_CONTEXT"}
    ```
 
 Flag parsing, the raw guard, and the build are the only actions before lifecycle

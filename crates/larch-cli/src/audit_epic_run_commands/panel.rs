@@ -438,7 +438,7 @@ fn stage(request: &Request, tree: &Tree, clone: &Path) -> Result<PathBuf, String
 }
 
 /// Write `files` into a fresh `<clone>/.git/scratch/<name>`.
-fn write_stage(clone: &Path, name: &str, files: &[(&str, &str)]) -> Result<PathBuf, String> {
+pub fn write_stage(clone: &Path, name: &str, files: &[(&str, &str)]) -> Result<PathBuf, String> {
     let stage = clone.join(".git/scratch").join(name);
     let failed = |path: &Path, error: io::Error| format!("{}: {error}", path.display());
     match fs::remove_dir_all(&stage) {
@@ -562,7 +562,7 @@ async fn call(request: &Request, tree: &Tree) -> Verb {
 
 /// Keep the call's tokens and billing mode beside its output, and a Codex
 /// thread's running total, the next call's baseline.
-fn record_usage(
+pub fn record_usage(
     dir: &Path,
     (role, round): (&str, usize),
     model: &str,

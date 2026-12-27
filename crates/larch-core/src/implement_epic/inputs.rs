@@ -759,7 +759,7 @@ pub fn of_issue(reference: &str, description: &str, issue: &str) -> bool {
     })
 }
 
-pub(super) fn digest(text: &str) -> String {
+pub(crate) fn digest(text: &str) -> String {
     let mut hex = crate::hex_lower(&Sha256::digest(text.as_bytes()));
     hex.truncate(12);
     hex

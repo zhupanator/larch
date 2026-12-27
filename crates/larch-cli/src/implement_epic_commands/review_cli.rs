@@ -2725,13 +2725,13 @@ fn highest_of(step_dir: &Path, round: u32, findings: &str) -> Result<u32, String
 
 /// The reviewer's clone, read through gix and changed through larch's git
 /// layer.
-struct ReviewClone {
+pub struct ReviewClone {
     dir: PathBuf,
     git: Git,
 }
 
 impl ReviewClone {
-    fn new(dir: &Path) -> Self {
+    pub fn new(dir: &Path) -> Self {
         Self {
             dir: dir.to_path_buf(),
             git: Git::new(dir)
@@ -2739,7 +2739,7 @@ impl ReviewClone {
         }
     }
 
-    fn repository(&self) -> Result<GixRepository, String> {
+    pub fn repository(&self) -> Result<GixRepository, String> {
         GixRepository::open(&self.dir)
             .map_err(|error| format!("{} is no git clone: {error}", self.dir.display()))
     }
@@ -2875,7 +2875,7 @@ impl ReviewClone {
     }
 
     /// `git diff <base> <head>`, limited to `paths` when given.
-    async fn diff(
+    pub async fn diff(
         &self,
         base: &str,
         head: &str,

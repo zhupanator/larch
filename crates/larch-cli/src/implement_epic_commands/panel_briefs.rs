@@ -19,7 +19,10 @@ use larch_core::implement_epic::{
     rounds,
     table::Step,
 };
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 /// What a protocol-2 reviewer's or fixer's brief adds to the built-ins.
 #[derive(Default)]
@@ -155,16 +158,40 @@ fn discussion_round(dir: &Path, number: u32) -> Result<u32, String> {
 /// before the brief.
 ///
 /// # Errors
-/// Refuses one not past the round of the findings checked.
+/// Refuses one not past the round of the findings checked, and says which
+/// mistake it is: no round reserved for the check, or `--number` naming the
+/// check's own round.
 fn check_round(names: &[String], number: u32) -> Result<u32, String> {
     let reserved = rounds::next_round_any(names.iter().map(String::as_str)).saturating_sub(1);
     if reserved > number {
-        Ok(reserved)
-    } else {
-        Err(format!(
-            "reserve the check's round with round-review before its brief: no round past {number} is reserved"
-        ))
+        return Ok(reserved);
     }
+    if names.contains(&format!("findings-{number}.md")) {
+        return Err(format!(
+            "reserve the check's round with round-review before its brief (with round, after agreement): no round past {number} is reserved"
+        ));
+    }
+    let checkable: BTreeSet<u32> = names
+        .iter()
+        .filter_map(|name| {
+            name.strip_prefix("findings-")?
+                .strip_suffix(".md")?
+                .parse()
+                .ok()
+        })
+        .collect();
+    Err(format!(
+        "--number is the round of the findings checked, not the check's own round: there is no findings-{number}.md, and findings are of round {}",
+        if checkable.is_empty() {
+            "none".to_owned()
+        } else {
+            checkable
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    ))
 }
 
 /// The step's issue's URL, read from the forge: protocol 2's owner brief's

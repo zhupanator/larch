@@ -2458,14 +2458,14 @@ What the operator says and what an agent reports reach the session by different 
 
 The words a command is given are compared with the text of each of the operator's turns, white space aside. They must be the whole turn: a part of one is refused.
 
-Claude Code puts a pair of marker lines around text the operator pastes: `<pasted_content id="901d">` before it and `</pasted_content id="901d">` after it, each alone on its line, with the same hexadecimal id. `loop-word`, `loop-hold` and `loop-answer` for an unbound question take such a message (#10027) in two forms:
+Claude Code puts a pair of marker lines around text the operator pastes: `<pasted_content id="901d">` before it and `</pasted_content id="901d">` after it, each alone on its line, with the same hexadecimal id. `loop-word`, `loop-hold` and `loop-answer` take such a typed message (#10027) in two forms:
 
 - with every marker, as the transcript holds it;
 - with no marker at all, the pastes and the operator's own words around them in their order.
 
-Markers prove nothing. Which turn is the operator's comes from the entry's origin alone, so a tool's result or an agent's message is refused with markers or without. Markers are left out only of the transcript's text, never of the words given: words in markers that the transcript does not hold there, or with another id, are refused. A marker inside a paste, one with no partner of its id and one of another form are text of the message, and the words must hold them too.
+Markers prove nothing. Which turn is the operator's comes from the entry's origin alone, so a tool's result or an agent's message is refused with markers or without. Markers are left out only of the transcript's text, never of the words given: words in markers that the transcript does not hold there, or with another id, are refused. A paste ends at the closing marker that balances its opening one, among the markers of its id. A marker inside a paste and one of another form are text of the message, and the words must hold them too. When a paste has no such end, or a closing marker stands outside every paste, the message is taken only with every marker. A marker line names no ref: a paste of `done` alone does not answer a step named `id`.
 
-An authority needs the exact text. `loop-grant` and the answer to a bound lift question are compared as the transcript holds them, so a pasted grant or lift gives none. The operator types the grant, or chooses the answer.
+An authority needs the exact text. `loop-grant`, and every command given an `AskUserQuestion` answer, compare the words with the text as the transcript holds it, markers included. So a pasted grant or lift gives none, and an answer with `post again` between markers is not the bare `post again` that lets a comment be sent a second time. The operator types the grant, or chooses the answer.
 
 `loop-word` records the turn as the transcript holds it, markers included, so the session sees which part was pasted.
 

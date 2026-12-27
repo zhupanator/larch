@@ -134,47 +134,62 @@ fn same_words(left: &str, right: &str) -> bool {
     left.split_whitespace().eq(right.split_whitespace())
 }
 
-/// The id of the paste that `line` opens as Claude Code marks one:
-/// `<pasted_content id="901d">`, alone on its line, the id hexadecimal.
-fn paste_opened(line: &str) -> Option<&str> {
-    line.trim()
-        .strip_prefix("<pasted_content id=\"")?
+/// The marker Claude Code puts before or after a paste, when `line` is one:
+/// whether it opens the paste, and the paste's hexadecimal id.
+///
+/// It is `<pasted_content id="901d">` or `</pasted_content id="901d">`,
+/// alone on its line.
+fn paste_marker(line: &str) -> Option<(bool, &str)> {
+    let line = line.trim();
+    let (opens, rest) = match line.strip_prefix("</") {
+        Some(rest) => (false, rest),
+        None => (true, line.strip_prefix('<')?),
+    };
+    rest.strip_prefix("pasted_content id=\"")?
         .strip_suffix("\">")
         .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(|id| (opens, id))
 }
 
 /// The operator's message `text` without the marker lines Claude Code puts
 /// around each paste.
 ///
-/// A paste ends at the first closing marker of its own id. Anything else
-/// that looks like a marker is text of the message and stays: one inside a
-/// paste, one with no partner, and one of another form.
+/// A paste ends at the closing marker that balances its opening one, among
+/// the markers of its id, and a marker inside it is its text and stays. With
+/// a paste that has no such end, or a closing marker outside every paste,
+/// nothing says which markers are the host's, so all of `text` stays.
 fn without_paste_markers(text: &str) -> String {
-    let mut lines = text.lines();
     let mut kept = Vec::new();
-    while let Some(line) = lines.next() {
-        let length = paste_opened(line).and_then(|id| {
-            let closing = format!("</pasted_content id=\"{id}\">");
-            lines.clone().position(|line| line.trim() == closing)
-        });
-        if let Some(length) = length {
-            kept.extend(lines.by_ref().take(length));
-            // The closing marker.
-            lines.next();
-        } else {
-            kept.push(line);
+    // The id of the paste `line` is in, and how many markers of it are open.
+    let mut paste: Option<(&str, usize)> = None;
+    for line in text.lines() {
+        match (paste, paste_marker(line)) {
+            (None, Some((true, id))) => paste = Some((id, 1)),
+            (None, Some((false, _))) => return text.to_owned(),
+            (Some((id, 1)), Some((false, other))) if other == id => paste = None,
+            (Some((id, open)), Some((opens, other))) if other == id => {
+                paste = Some((id, if opens { open + 1 } else { open - 1 }));
+                kept.push(line);
+            }
+            _ => kept.push(line),
         }
+    }
+    if paste.is_some() {
+        return text.to_owned();
     }
     kept.join("\n")
 }
 
-/// Whether `words` are the operator's message `text` whole, white space
-/// aside, with all its paste markers or with none.
+/// Whether `words` are the operator's `input` whole, white space aside: a
+/// typed message with all its paste markers or with none, the answer to an
+/// `AskUserQuestion` call only as the transcript holds it, since such an
+/// answer can authorize a post or a lift.
 ///
 /// Only the transcript's text loses markers, never `words`: markers the
 /// transcript does not hold are words the operator did not send.
-fn sent(text: &str, words: &str) -> bool {
-    same_words(text, words) || same_words(&without_paste_markers(text), words)
+fn sent(input: &Input, words: &str) -> bool {
+    same_words(&input.text, words)
+        || (input.asked.is_none() && same_words(&without_paste_markers(&input.text), words))
 }
 
 /// Whether `text` names `reference` as a whole word.
@@ -183,14 +198,21 @@ fn names(text: &str, reference: &str) -> bool {
         .any(|word| word.trim_end_matches('.') == reference)
 }
 
+/// Whether the operator's message `text` names `reference`. The host writes
+/// the marker lines of a paste, so they name nothing.
+fn message_names(text: &str, reference: &str) -> bool {
+    text.lines()
+        .any(|line| paste_marker(line).is_none() && names(line, reference))
+}
+
 /// The newest of `inputs` that gives `answer` whole to `reference` and that
 /// `usable` admits.
 ///
 /// It is a typed message that names the ref itself, or the answer to a
 /// question that names it. `bound`, the `(lift <PR> at <head>)` of a
 /// binding, takes only the answer to a question that holds it, so neither a
-/// typed message nor an answer for another head lifts or holds. An unbound
-/// answer may leave out the paste markers of the operator's message.
+/// typed message nor an answer for another head lifts or holds. `answer` may
+/// leave out the paste markers of a typed message.
 ///
 /// # Errors
 /// Says what is missing, and to ask the operator.
@@ -204,15 +226,12 @@ pub fn answering<'a>(
     inputs
         .iter()
         .rev()
-        .filter(|input| match bound {
-            Some(_) => same_words(&input.text, answer),
-            None => sent(&input.text, answer),
-        })
+        .filter(|input| sent(input, answer))
         .filter(|input| match (&input.asked, bound) {
             (Some(asked), Some(bound)) => names(asked, reference) && asked.contains(bound),
             (Some(asked), None) => names(asked, reference),
             (None, Some(_)) => false,
-            (None, None) => names(&input.text, reference),
+            (None, None) => message_names(&input.text, reference),
         })
         .find(|input| usable(input))
         .ok_or_else(|| {
@@ -228,17 +247,17 @@ const UNSAID: &str = "this host's transcript holds no operator message of these 
 fn newest<'a>(
     inputs: &'a [Input],
     words: &str,
-    same: fn(&str, &str) -> bool,
+    same: impl Fn(&Input, &str) -> bool,
 ) -> Result<&'a Input, String> {
     inputs
         .iter()
         .rev()
-        .find(|input| !words.trim().is_empty() && same(&input.text, words))
+        .find(|input| !words.trim().is_empty() && same(input, words))
         .ok_or_else(|| UNSAID.to_owned())
 }
 
-/// The newest of `inputs` whose text is `words` whole, with or without the
-/// markers Claude Code put around its pastes.
+/// The newest of `inputs` whose text is `words` whole; for a typed message,
+/// with or without the markers Claude Code put around its pastes.
 ///
 /// # Errors
 /// Says that the operator did not say them here.
@@ -252,7 +271,7 @@ pub fn said<'a>(inputs: &'a [Input], words: &str) -> Result<&'a Input, String> {
 /// # Errors
 /// Says that the operator did not say them here.
 pub fn typed<'a>(inputs: &'a [Input], words: &str) -> Result<&'a Input, String> {
-    newest(inputs, words, same_words)
+    newest(inputs, words, |input, words| same_words(&input.text, words))
 }
 
 /// Take `input`, [`typed`]'s, for the grant `grant`.
@@ -658,7 +677,62 @@ mod tests {
         }
     }
 
-    /// An answer may leave the markers out; a grant and a lift may not.
+    /// A paste can hold markers of its own id, copied from the session.
+    #[test]
+    fn a_marker_inside_a_paste_is_its_text() {
+        let inner = "<pasted_content id=\"901d\">\nlift\n</pasted_content id=\"901d\">";
+        let words = format!("{inner}\nonly when I say so");
+        let text = pasted("901d", &words);
+        for told_as in [&text, &words] {
+            assert_eq!(told(&[message(&text)], told_as), Ok("u".to_owned()));
+        }
+        let moved =
+            "<pasted_content id=\"901d\"> lift only when I say so </pasted_content id=\"901d\">";
+        for changed in [moved, "lift only when I say so"] {
+            told(&[message(&text)], changed).expect_err(changed);
+        }
+        // With one marker more of either kind, no pair is surely the host's.
+        for stray in [
+            "<pasted_content id=\"901d\">",
+            "</pasted_content id=\"901d\">",
+        ] {
+            let text = pasted("901d", &format!("do not\n{stray}\nlift"));
+            assert_eq!(told(&[message(&text)], &text), Ok("u".to_owned()));
+            for changed in [
+                "do not lift".to_owned(),
+                format!("do not {stray} lift"),
+                "<pasted_content id=\"901d\"> do not lift".to_owned(),
+                "do not lift </pasted_content id=\"901d\">".to_owned(),
+            ] {
+                told(&[message(&text)], &changed).expect_err(&changed);
+            }
+        }
+    }
+
+    /// The host writes a paste's markers, so they name no step.
+    #[test]
+    fn a_paste_marker_names_no_ref() {
+        let find = |text: &str, reference: &str, answer: &str| {
+            let inputs = operator_inputs(&transcript(&[message(text)]));
+            answering(&inputs, reference, answer, None, |_| true).map(|input| input.id.clone())
+        };
+        let done = pasted("901d", "done");
+        for reference in ["id", "901d", "pasted_content"] {
+            for answer in ["done", &done] {
+                find(&done, reference, answer).expect_err(reference);
+            }
+            // The operator's own words still name it.
+            let named = format!("{reference}: done");
+            let text = pasted("901d", &named);
+            assert_eq!(find(&text, reference, &named), Ok("u".to_owned()));
+            assert_eq!(find(&text, reference, &text), Ok("u".to_owned()));
+        }
+        let open = "<pasted_content id=\"901d\">\ndone";
+        find(open, "id", open).expect_err("a marker with no partner");
+    }
+
+    /// A message may leave the markers out; a grant and the answer to an
+    /// `AskUserQuestion` call may not.
     #[test]
     fn a_paste_answers_and_gives_no_authority() {
         let input = |asked: Option<&str>, text: String| Input {
@@ -669,6 +743,12 @@ mod tests {
         let grant = "lift approvals for o/a";
         typed(&[input(None, pasted("901d", grant))], grant).expect_err("a pasted grant");
         assert!(typed(&[input(None, grant.to_owned())], grant).is_ok());
+        let marked = pasted("901d", "post again");
+        let answers = [input(Some("q3: Post it again?"), marked.clone())];
+        answering(&answers, "q3", "post again", None, |_| true).expect_err("a marked answer");
+        assert!(answering(&answers, "q3", &marked, None, |_| true).is_ok());
+        said(&answers, "post again").expect_err("a marked answer");
+        assert!(said(&answers, &marked).is_ok());
         let bound = "(lift o/a#5 at aaa)";
         let inputs = [
             input(None, pasted("901d", "q2: go ahead")),

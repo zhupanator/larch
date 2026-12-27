@@ -14,7 +14,8 @@ mod round_files_tests {
         WaitingAddArgs,
         binding::{Pace, set_test_forge},
         bindings::set_test_var,
-        looping::record_answer,
+        looping::{record_answer, record_answer_from},
+        origins::answered_here,
         posting,
         publishing::establish,
         round_files::{
@@ -912,6 +913,26 @@ mod round_files_tests {
         }
     }
 
+    /// An answer that holds the words between a paste's markers is not the
+    /// bare words: it is recorded only as it stands, and allows no post.
+    #[test]
+    fn a_marked_answer_allows_no_other_post() {
+        let marked = "<pasted_content id=\"901d\">\npost again\n</pasted_content id=\"901d\">";
+        for kind in KINDS {
+            let asked = Asked::unanswered(kind, |_| {});
+            let dir = asked.looped.dir();
+            let inputs = answered_here(&dir, "q1", marked);
+            let record =
+                |words| record_answer_from(&dir, "q1", words, None, &inputs, &Pace::fake(0));
+            let why = record("post again").expect_err("a marked answer");
+            assert!(why.contains("no unused operator input"), "{why}");
+            record(marked).expect("the answer as it stands");
+            let why = asked.refused(&asked.args("s1", ANSWERS, true));
+            assert!(why.contains("is not `post again`"), "{why}");
+            assert_eq!(bodies(&asked.looped.world, &asked.pr), Vec::<String>::new());
+        }
+    }
+
     /// A step whose answers' post is unknown, the operator's answer to its
     /// question `q1` recorded.
     struct Asked {
@@ -963,6 +984,14 @@ mod round_files_tests {
             answer: &str,
             change: impl FnOnce(&mut serde_json::Value),
         ) -> Self {
+            let asked = Self::unanswered(kind, change);
+            let pace = Pace::fake(0);
+            record_answer(&asked.looped.dir(), "q1", answer, None, &pace).expect("answer");
+            asked
+        }
+
+        /// [`Asked::with_record`], the question asked and not answered yet.
+        fn unanswered(kind: ForgeKind, change: impl FnOnce(&mut serde_json::Value)) -> Self {
             let asked = Self::start(kind);
             let fails = ("post_comment".to_owned(), 1);
             let forge = &asked.looped.world.forge;
@@ -983,8 +1012,6 @@ mod round_files_tests {
             question = question.replace("step s1's", &format!("step {}'s", step_of(&rows[0])));
             fs::write(&record, rows.to_string()).expect("record");
             ask_once(&asked.run, &["s1".to_owned()], &question).expect("asked");
-            let pace = Pace::fake(0);
-            record_answer(&asked.looped.dir(), "q1", answer, None, &pace).expect("answer");
             asked
         }
 

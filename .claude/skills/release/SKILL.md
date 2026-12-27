@@ -106,12 +106,15 @@ Step 5 keeps a recovery record in
 - With both that branch and that file, restore the record before you resume.
   Copy the PR list to `PR_LIST_FILE`, and the notes beside it as both `notes.md`
   and `notes.redacted.md`. Do so even when those files still exist, because
-  reconciliation may already have changed them.
+  reconciliation may already have changed them. When the `.env` file has
+  `FIX_PR`, its last value is `PR_NUMBER`, and the release PR is only
+  `RELEASE_PR_NUMBER`.
 - Otherwise keep the files and values that you have. If a session restart lost
   them, look for the release PR on GitHub:
   - It is merged. Never start `/release` again: that could cut a second version.
     Resume with the same version and PR, and use the PR's merge commit as
-    `DRIVER_SOURCE`. Step 6 needs no notes. If Step 5 still needs them, stop and
+    `DRIVER_SOURCE`. When the tag exists and its first parent is another
+    commit, the PR that merged that commit is `PR_NUMBER`. Step 6 needs no notes. If Step 5 still needs them, stop and
     ask the operator.
   - It is open, or the branch exists. Stop and let the operator decide.
   - Neither exists. There is nothing to resume; run `/release` from the start.
@@ -369,7 +372,8 @@ to 40 minutes for it, and builds from scratch when it left nothing usable. That
 includes a merged commit whose files differ from the release branch because
 `main` moved.
 
-Record `PR_NUMBER` from `scripts/larch.sh pr create` stdout. First wait for the
+Record `PR_NUMBER` from `scripts/larch.sh pr create` stdout, and the same number
+as `RELEASE_PR_NUMBER`. First wait for the
 candidate's ordinary PR checks. `merge pr` uses the merge queue when enabled
 and otherwise requests a protected squash merge. Never pass `--admin` or a
 queue-bypass option. Strict branch protection makes the merged tree the one that
@@ -476,8 +480,9 @@ no other call between waits. On `BGJOB_STATUS=DONE`, read the full KV block and
 - A test fails for a real reason: stop until a fix PR is merged. `main` already
   has this version, so never start a new `/release`. Set `PR_NUMBER` to the fix
   PR and use it from here on, in both fences and every later step: its merge
-  commit becomes the released one. In the notes, add the fix and leave out the
-  release PR.
+  commit becomes the released one. Keep `RELEASE_PR_NUMBER`, so that
+  reconciliation adds the fix to the notes. Append `FIX_PR=<number>` to
+  `v<version>.env` in the recovery record, before you repeat the fences.
 
 Then stage the tag and draft from GitHub's exact
 merged commit. The stage verb verifies that commit's root `plugin.json`, emits
@@ -511,7 +516,7 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh"
   --baseline-tag "$BASELINE_TAG" \
   --source-commit "$SOURCE_COMMIT" \
   --pr-list "$PR_LIST_FILE" \
-  --exclude-pr "$PR_NUMBER" \
+  --exclude-pr "$RELEASE_PR_NUMBER" \
   --out-dir "$NOTES_DIR" > "$RECONCILE_ENV"
 cat "$RECONCILE_ENV"
 ```

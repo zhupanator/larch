@@ -732,13 +732,14 @@ mod tests {
     #[test]
     fn a_failed_start_gives_back_what_it_bound() {
         let state = tempfile::tempdir().expect("state");
-        let epic = EpicAccount::at(state.path().join("epic"));
+        let record = state.path().join(EPICS).join("one");
+        let epic = EpicAccount::at(record.clone());
         let signed_in = |keys: &[&'static str]| AccountAdmission {
             identities: keys.iter().map(|key| (*key, "ada".to_owned())).collect(),
             ..AccountAdmission::default()
         };
         let facts = || {
-            let mut facts: Vec<_> = fs::read_dir(state.path().join("epic"))
+            let mut facts: Vec<_> = fs::read_dir(&record)
                 .expect("record")
                 .map(|entry| entry.expect("fact").path())
                 .filter(|path| path.is_file())
@@ -750,8 +751,8 @@ mod tests {
         let mut changes = Vec::new();
         // The second fact's directory is a link to nothing, so it isn't there
         // and can't be written.
-        fs::create_dir(state.path().join("epic")).expect("record");
-        std::os::unix::fs::symlink("absent", state.path().join("epic/identity-x")).expect("link");
+        fs::create_dir_all(&record).expect("record");
+        std::os::unix::fs::symlink("absent", record.join("identity-x")).expect("link");
         epic.bind_start(
             &under(Some("work")),
             &signed_in(&["claude", "x/y"]),

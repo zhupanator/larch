@@ -113,7 +113,7 @@ While agents work, wait only with `watch --run $RUN` in the foreground (Bash `ti
 
 ## One step's hand-back
 
-Run `record --run $RUN --step <step>`, then `checkpoint --run $RUN`.
+Run `record --run $RUN --step <step>` as a long helper, since comparing what merged can fetch a whole history, then `checkpoint --run $RUN`. A record stops every job of the step's directory, so this one job, `record-<step>-<k>`, takes `$RUN` in place of `<step dir>` in both commands of a long helper, each time you run a `record`. Its exit code is `BGJOB_RC`, its lines are in `$RUN/bgjob/<job>.stdout.log` and a refusal in `$RUN/bgjob/<job>.stderr.log`. Start no second `record` while it runs.
 
 - **The call's return.** A hand-back, recorded or refused, doesn't show that its owner has stopped: it may still work in the step's clone. So start a successor, and land an `agreed` step, only after the owner's Agent call has returned: its result, or the notice of its end, has reached you. Until then, act on the other lines and `watch`.
   - No return after 10 minutes of `watch`: send the owner `stop: your hand-back is read: hand it back now`. None after 10 more: take the path of an owner late again (*Watch, and a late owner*). The return, or the operator's word that the owner stopped, settles that row (the return with `--withdrawn <why>`), and you act on the recorded hand-back, or on the refusal.

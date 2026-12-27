@@ -2438,8 +2438,6 @@ enum ReleaseCommand {
     ValidateAssets(ValidateAssetsArguments),
     /// Validate the candidate-bound draft and complete asset set.
     ValidateDraft(ValidateDraftArguments),
-    /// Wait until the macOS tests of one commit of `main` passed.
-    WaitTests(WaitTestsArguments),
 }
 
 #[derive(Subcommand)]
@@ -2527,18 +2525,6 @@ struct StageReleaseArguments {
     /// creating a draft.
     #[arg(long)]
     dry_run: bool,
-}
-
-#[derive(Args)]
-struct WaitTestsArguments {
-    #[arg(long = "repo")]
-    repository: String,
-    /// A commit of `main`.
-    #[arg(long, required_unless_present = "pr", conflicts_with = "pr")]
-    commit: Option<String>,
-    /// A merged pull request, for the commit that merged it.
-    #[arg(long)]
-    pr: Option<String>,
 }
 
 #[derive(Args)]
@@ -4037,15 +4023,6 @@ fn run_release(
             &arguments.source_commit,
         )),
         ReleaseCommand::Prebuild(arguments) => Ok(release_stage::prebuild(&arguments.commit)),
-        ReleaseCommand::WaitTests(arguments) => {
-            let commit = match (&arguments.commit, &arguments.pr) {
-                (Some(commit), _) => release_stage::TestedCommit::Commit(commit),
-                (None, pr) => release_stage::TestedCommit::MergedPullRequest(
-                    pr.as_deref().unwrap_or_default(),
-                ),
-            };
-            Ok(release_stage::wait_tests(&arguments.repository, &commit))
-        }
         ReleaseCommand::ClassifyBump(arguments) => Ok(release_prepare::classify_bump(
             &release_prepare::ClassifyArguments {
                 base: arguments.base,

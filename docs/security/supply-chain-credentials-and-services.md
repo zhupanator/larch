@@ -313,9 +313,9 @@ The release runs no test itself. CI tests the release PR on Linux, and the
 ruleset of `main` requires those checks on a branch that is up to date, with no
 bypass, so the merged tree is the tested one. After the merge, the
 `.github/workflows/macos-tests.yaml` workflow tests the commit on a Mac.
-`larch release stage` creates no tag unless that run, started by the push to
-`main` for exactly that commit, succeeded. That workflow has only
-`contents: read`, and uses no secret and no cache.
+That run is informational: `/release` neither waits for it nor reads its
+result. The workflow has only `contents: read`, and uses no secret and no
+cache.
 
 `larch release prebuild` can compile the release branch commit earlier, while
 its PR is in CI. It uses the same fixed environment and publishes

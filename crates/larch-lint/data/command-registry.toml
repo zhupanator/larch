@@ -4584,15 +4584,6 @@ migration_issue = 7751
 clean_install_test = "clean-install-release-validate-draft"
 
 [[commands]]
-domain = "release"
-verb = "wait-tests"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7674
-migration_issue = 7751
-clean_install_test = "clean-install-release-wait-tests"
-
-[[commands]]
 domain = "render"
 verb = "findings-view"
 machine_stdout = false
@@ -7205,7 +7196,7 @@ rust = ["rebalance-tests run"]
 [[callers]]
 path = ".claude/skills/release/SKILL.md"
 kind = "skill"
-rust = ["bgjob start", "bgjob wait", "ci wait", "gh resolve-repo", "kv get", "merge pr", "merge wait", "pr create", "push rebase", "redact secrets", "redact tmpdir-paths", "release build-assets", "release ensure-policy", "release finish", "release prebuild", "release prepare", "release promote", "release promote-latest", "release reconcile-notes", "release set-version", "release stage", "release validate-draft", "release wait-tests", "run-log lifecycle-start", "session local-cleanup", "upgrade-larch release-step7-root", "upgrade-larch run"]
+rust = ["bgjob start", "bgjob wait", "ci wait", "gh resolve-repo", "kv get", "merge pr", "merge wait", "pr create", "push rebase", "redact secrets", "redact tmpdir-paths", "release build-assets", "release ensure-policy", "release finish", "release prebuild", "release prepare", "release promote", "release promote-latest", "release reconcile-notes", "release set-version", "release stage", "release validate-draft", "run-log lifecycle-start", "session local-cleanup", "upgrade-larch release-step7-root", "upgrade-larch run"]
 
 [[callers]]
 path = ".claude/skills/release/references/first-projection-release-runbook.md"

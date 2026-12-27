@@ -630,7 +630,7 @@ mod scripted_session_tests {
         agent(&looped, "s", "session 1", None, Says::Ended);
         looped.hand_back(1, "next", &old.dir, &file, "none");
         let ended = looped.end();
-        assert!(ended[0].starts_with("start\t"), "{ended:?}");
+        assert_eq!(ended[0], format!("start\t{file}"), "{ended:?}");
         let run = next_session(&looped, kind, 2);
         agent(&looped, "s2", "session 2", None, Says::Working);
         let path = run.dir.display().to_string();
@@ -682,14 +682,40 @@ mod scripted_session_tests {
         assert_eq!(ok(&sweep), Vec::<String>::new());
     }
 
-    /// A hand-back refused, then a log that can't be read, then one recorded
-    /// and replayed: while its fixer may work each says so, and a log not
-    /// read records and refuses nothing.
-    fn each_record_names_the_fixer(kind: ForgeKind) {
+    /// `start-run` run again makes a newer run of the session: a sweep from the
+    /// older one leaves the newer owner's job, one from the newer stops the
+    /// older's, and one that can't tell which runs are earlier stops nothing.
+    fn sweep_before_a_newer_run(kind: ForgeKind) {
+        let (looped, old, old_dir) = fixing(kind, 3_600);
+        let id = read_pairs(&old.dir.join(RUN_TSV)).remove("id").expect("id");
+        let newer = looped.run(1, &id);
+        let dir = newer.join("steps/s1");
+        fs::create_dir_all(&dir).expect("step");
+        let registry = looped.scratch().join("registry");
+        let _old_job = leave(&old_dir, &registry, "landing-1");
+        let _job = leave(&dir, &registry, "landing-2");
+        let (old_path, path) = (old.dir.display().to_string(), newer.display().to_string());
+        let sweep = |run| ["stop-jobs", "--run", run, "--step", "s1"];
+
+        let ledger = looped.dir().join("sessions.tsv");
+        let kept = fs::read_to_string(&ledger).expect("ledger");
+        fs::write(&ledger, "").expect("ledger");
+        let why = refused(&sweep(&path));
+        assert!(why.contains("no line of this session"), "{why}");
+        fs::write(&ledger, kept).expect("ledger");
+
+        assert_eq!(ok(&sweep(&old_path)), ["stopped s1 landing-1"]);
+        assert_eq!(ok(&sweep(&path)), ["stopped s1 landing-2"]);
+        let _old_job = leave(&old_dir, &registry, "landing-3");
+        assert_eq!(ok(&sweep(&path)), ["stopped s1 landing-3"]);
+    }
+
+    /// `s1` in review, its owner's hand-back refused for want of a review and
+    /// its call returned, while its fixer of round 2 works.
+    fn refused_over_a_fixer(kind: ForgeKind) -> (Loop, Run, std::path::PathBuf) {
         let (looped, run, dir) = fixing(kind, 3_600);
         let path = run.dir.display().to_string();
         let pr = format!("{}{}51", names(kind).app, names(kind).change);
-        let fixer = "fixer s1 fix 2 may run".to_owned();
         agent(&looped, "f", "s1 fix 2", Some("o"), Says::Working);
         agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
         looped.world.forge.add_change(&pr, "leaf", HEAD);
@@ -701,7 +727,82 @@ mod scripted_session_tests {
             .map(drop)
             .expect_err("no review");
         assert!(refusal.contains("no review of "), "{refusal}");
-        assert!(beside.contains(&fixer), "{beside:?}");
+        assert!(
+            beside.contains(&"fixer s1 fix 2 may run".to_owned()),
+            "{beside:?}"
+        );
+        (looped, run, dir)
+    }
+
+    /// A refused hand-back's step is given up while its fixer works: the
+    /// question row the `fixer` line calls for holds it, alone, until the
+    /// recheck finds the fixer ended. Then its successor is a review owner.
+    fn refused_and_given_up_over_a_fixer(kind: ForgeKind) {
+        let (looped, run, dir) = refused_over_a_fixer(kind);
+        let path = run.dir.display().to_string();
+        let next = || ok(&["next", "--run", &path]);
+        let review = "review s1".to_owned();
+        let said = bullet("- `fixer <step> fix <n> may run`");
+        for word in [
+            "At once, before any `give-up` of the step, add the question row",
+            "a `blocked` verdict ends nothing yet: `watch` on",
+        ] {
+            assert!(said.contains(word), "{word}: {said}");
+        }
+        let refused = bullet("- Exit 1 is a refusal.");
+        let order = "A `fixer` line beside it gets its question row before anything else. `blocked no review";
+        assert!(refused.contains(order), "{refused}");
+        let recheck = bullet("- `stopped <step>`");
+        let when = "for each step such a row holds, given up or an earlier session's, at each scheduler pass, every 10 minutes while you watch, and before you end";
+        assert!(recheck.contains(when), "{recheck}");
+
+        let why = "Stop s1 fix 2 and say when it has.";
+        ok(&[
+            "waiting-add",
+            "--run",
+            &path,
+            "--kind",
+            "question",
+            "--holds",
+            "s1",
+            "--why",
+            why,
+        ]);
+        ok(&["step", "--run", &path, "give-up", "s1"]);
+        assert_eq!(watch_now(&run).lines, ["watch: waiting"]);
+        // The recheck of each pass, up to the hour's end and past it.
+        for (ago, says) in [(0, "stop s1 "), (700, "fixer s1 "), (3_601, "over s1: ")] {
+            if ago > 0 {
+                asked(&dir, ago);
+            }
+            let line = late(&run);
+            assert!(line.starts_with(says), "{line}");
+            let next = next();
+            assert!(!next.contains(&review), "{next:?}");
+            assert!(next.contains(&"start s2 issue".to_owned()), "{next:?}");
+        }
+        agent(&looped, "f", "s1 fix 2", Some("o"), Says::Ended);
+        assert_eq!(late(&run), "stopped s1");
+        ok(&[
+            "waiting-settle",
+            "--run",
+            &path,
+            "--reference",
+            "q1",
+            "--withdrawn",
+            "its agents have ended",
+        ]);
+        let next = next();
+        assert!(next.contains(&review), "{next:?}");
+    }
+
+    /// A hand-back refused, then a log that can't be read, then one recorded
+    /// and replayed: while its fixer may work each says so, and a log not
+    /// read records and refuses nothing.
+    fn each_record_names_the_fixer(kind: ForgeKind) {
+        let (looped, run, dir) = refused_over_a_fixer(kind);
+        let path = run.dir.display().to_string();
+        let fixer = "fixer s1 fix 2 may run".to_owned();
         // The refusal's successor waits for the fixer.
         let said = bullet("- `fixer <step> fix <n> may run`");
         assert!(said.contains("recorded, replayed or refused"), "{said}");
@@ -751,6 +852,8 @@ mod scripted_session_tests {
             refused_and_still_running(kind);
             handed_back_after_the_session(kind);
             job_left_after_the_session(kind);
+            sweep_before_a_newer_run(kind);
+            refused_and_given_up_over_a_fixer(kind);
             each_record_names_the_fixer(kind);
         }
     }

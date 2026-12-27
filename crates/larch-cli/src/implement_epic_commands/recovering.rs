@@ -501,6 +501,23 @@ fn all_holds(run: &Run) -> Result<Vec<Hold>, String> {
     Ok(holds)
 }
 
+/// The lines of the loop's ledger in `dir` up to that of this run's session,
+/// the last.
+///
+/// # Errors
+/// Names a ledger that can't be read, or that has no line of the session: which
+/// sessions are earlier ones is then not known.
+fn rows_to_own(run: &Run, dir: &Path) -> Result<Vec<LedgerRow>, String> {
+    let (_, key) = run.session();
+    let mut rows = ledger(dir)?;
+    let own = rows
+        .iter()
+        .position(|row| row.id == key)
+        .ok_or("the loop's ledger has no line of this session")?;
+    rows.truncate(own + 1);
+    Ok(rows)
+}
+
 /// What may still act on `step`, of this run's own session and of each
 /// earlier one that worked on it: every agent not read as ended, and every
 /// brief whose agent is not read. None is the proof that all have ended; a
@@ -510,15 +527,11 @@ fn all_holds(run: &Run) -> Result<Vec<Hold>, String> {
 /// Names a run of no loop, or a loop or run file that can't be read.
 pub fn may_act(run: &Run, step: &str) -> Result<Vec<String>, String> {
     let dir = loop_of(run).ok_or("the run is no loop's")?;
-    let (_, key) = run.session();
-    let rows = ledger(&dir)?;
-    let own = rows
-        .iter()
-        .position(|row| row.id == key)
-        .ok_or("the loop's ledger has no line of this session")?;
+    let rows = rows_to_own(run, &dir)?;
+    let own = rows.len() - 1;
     let confirmed = settled(&dir)?;
     let mut left = Vec::new();
-    for (at, row) in rows[..=own].iter().enumerate() {
+    for (at, row) in rows.iter().enumerate() {
         let session = Broken::read(run, &dir, row)?;
         let worked = |old: &Run| old.dir.join("steps").join(step).is_dir();
         if at != own && !session.runs.iter().any(worked) {
@@ -538,31 +551,35 @@ pub fn may_act(run: &Run, step: &str) -> Result<Vec<String>, String> {
     Ok(left)
 }
 
-/// The directory of `step` in each other run of the loop's sessions up to this
-/// run's own; none for a run of no loop.
+/// The directory of `step` in each run of the loop made before this one, of an
+/// earlier session or of its own; none for a run of no loop. A later run may
+/// have a newer owner of the step at work.
 ///
 /// # Errors
-/// Names a loop file or run root that can't be read.
+/// Names a loop file or run root that can't be read, or a loop that does not
+/// show which of its runs are earlier.
 pub fn earlier_dirs(run: &Run, step: &str) -> Result<Vec<PathBuf>, String> {
     let Some(dir) = loop_of(run) else {
         return Ok(Vec::new());
     };
-    let (_, key) = run.session();
-    let real = |path: &Path| fs::canonicalize(path).ok();
-    let own = real(&run.dir);
+    let own =
+        fs::canonicalize(&run.dir).map_err(|error| format!("{}: {error}", run.dir.display()))?;
     let mut dirs = Vec::new();
-    for row in ledger(&dir)? {
+    for row in rows_to_own(run, &dir)? {
         for old in session_runs(&dir, &run.epic(), row.session, &row.id)? {
+            if fs::canonicalize(&old).is_ok_and(|old| old == own) {
+                return Ok(dirs);
+            }
             let of_step = old.join("steps").join(step);
-            if real(&old) != own && of_step.is_dir() {
+            if of_step.is_dir() {
                 dirs.push(of_step);
             }
         }
-        if row.id == key {
-            break;
-        }
     }
-    Ok(dirs)
+    Err(format!(
+        "{} is not among the runs of its loop's session",
+        run.dir.display()
+    ))
 }
 
 /// Whether an owner of `step` was started, or about to be, in the run `of`

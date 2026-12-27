@@ -30,6 +30,22 @@ use std::{
 };
 use tempfile::TempDir;
 
+/// What each scripted login does once it asked: it goes on after the operator
+/// acted, however long larch takes to put the question before them. A login
+/// that ends within half a second of its question waited for no one (#10022).
+/// It gives up after a minute, so none outlives a test that was killed.
+/// `$root` is the operator's home, which holds the scripts in `bin`.
+const AWAIT: &str = r#"root="${0%/bin/*}"
+await_operator() {
+  looks=0
+  until [ -e "$root/acted" ]; do
+    looks=$((looks + 1))
+    [ "$looks" -le 1200 ] || exit 1
+    sleep 0.05
+  done
+  rm "$root/acted"
+}
+"#;
 /// Signs in whoever `next` names, and counts the logins.
 const CLAUDE: &str = r#"#!/bin/sh
 home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
@@ -44,7 +60,7 @@ case "$*" in
   "auth login")
     echo claude >> "$HOME/logins"
     "$BROWSER" 'https://claude.com/cai/oauth/authorize?state=s&redirect_uri=http%3A%2F%2Flocalhost%3A4100%2Fcallback'
-    sleep 1
+    await_operator
     cp "$HOME/next" "$home/who" ;;
 esac
 "#;
@@ -56,7 +72,7 @@ case "$1" in
   enter)
     echo invented >> "$HOME/logins"
     echo press
-    sleep 1
+    await_operator
     [ ! -e "$HOME/waits" ] || exec sleep 60
     [ -s "$HOME/next" ] || exit 1
     cp "$HOME/next" "$INVENTED_HOME/who"
@@ -65,8 +81,7 @@ case "$1" in
 esac
 "#;
 
-/// Codex's app server, which signs in as `CLAUDE` does. `ROOT` is the
-/// operator's home.
+/// Codex's app server, which signs in as `CLAUDE` does.
 const CODEX: &str = r#"#!/bin/sh
 read -r line
 echo '{"id":0,"result":{}}'
@@ -80,10 +95,10 @@ while read -r line; do case "$line" in
     fi
     exit 0 ;;
   *login/start*)
-    echo codex >> "ROOT/logins"
+    echo codex >> "$root/logins"
     echo '{"id":1,"result":{"type":"chatgpt","loginId":"one","authUrl":"https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback"}}'
-    sleep 1
-    cp "ROOT/next" "$CODEX_HOME/who"
+    await_operator
+    cp "$root/next" "$CODEX_HOME/who"
     echo '{"auth_mode":"chatgpt","tokens":{"refresh_token":"r"}}' > "$CODEX_HOME/auth.json"
     echo '{"method":"account/login/completed","params":{"loginId":"one","success":true}}' ;;
 esac; done
@@ -101,19 +116,21 @@ case "$*" in
       echo '{"isAuthenticated":false}'
     fi ;;
   login)
-    echo cursor >> "ROOT/logins"
+    echo cursor >> "$root/logins"
     echo 'Open this link: https://cursor.com/loginDeepControl?uuid=u&redirectTarget=cli'
-    sleep 1
+    await_operator
     mkdir -p "$login"
-    cp "ROOT/next" "$login/who"
+    cp "$root/next" "$login/who"
     echo '{"refreshToken":"r"}' > "$login/auth.json" ;;
 esac
 "#;
 
-struct NoBrowser;
+/// Does at once what the login asks for.
+struct Prompt<'a>(&'a World);
 
-impl OperatorPort for NoBrowser {
+impl OperatorPort for Prompt<'_> {
     fn act(&self, _: &OperatorAction, _: &LoginRecord) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
+        self.0.write("acted", "");
         Ok(Box::new(Told))
     }
 }
@@ -133,9 +150,10 @@ struct Twice<'a> {
 impl OperatorPort for Twice<'_> {
     fn act(&self, _: &OperatorAction, _: &LoginRecord) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
         std::thread::scope(|scope| {
-            let second = scope.spawn(|| self.world.login(&self.step, &NoBrowser));
+            let second = scope.spawn(|| self.world.login(&self.step, &Prompt(self.world)));
             *self.second.lock().expect("second") = second.join().expect("joined").err();
         });
+        self.world.write("acted", "");
         Ok(Box::new(Told))
     }
 }
@@ -155,22 +173,35 @@ impl World {
             home,
             runtime: LarchRuntime::new().expect("runtime"),
         };
-        world.script("bin/claude", CLAUDE);
-        world.script("bin/invented", INVENTED);
+        world.vendor("claude", CLAUDE);
+        world.vendor("invented", INVENTED);
         world
     }
 
+    /// Install a command. Another process writes it: a file this one has open
+    /// for writing may be open in a child of another test too, and Linux
+    /// starts no command that is ("Text file busy").
     fn script(&self, name: &str, text: &str) {
-        self.write(name, text);
-        let mode = fs::Permissions::from_mode(0o755);
-        fs::set_permissions(self.home.join(name), mode).expect("mode");
+        self.write(&format!("{name}.text"), text);
+        let file = self.home.join(name);
+        let copied = Command::new("/bin/sh") // lint-subprocess-via-runner: ok test-only writer of a script
+            .args(["-c", r#"rm -f "$1" && cat "$1.text" > "$1" && chmod 755 "$1" && rm "$1.text""#, "sh"])
+            .arg(file)
+            .status()
+            .expect("sh");
+        assert!(copied.success(), "{name}");
+    }
+
+    /// Install the scripted command of a vendor, which signs in by [`AWAIT`].
+    fn vendor(&self, name: &str, script: &str) {
+        let script = script.replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{AWAIT}"), 1);
+        self.script(&format!("bin/{name}"), &script);
     }
 
     /// Add Codex and Cursor to the vendors that are installed.
     fn with_codex_and_cursor(self) -> Self {
-        let root = self.home.display().to_string();
-        self.script("bin/codex", &CODEX.replace("ROOT", &root));
-        self.script("bin/cursor-agent", &CURSOR.replace("ROOT", &root));
+        self.vendor("codex", CODEX);
+        self.vendor("cursor-agent", CURSOR);
         self
     }
 
@@ -224,8 +255,28 @@ impl World {
 
     /// Sign in as `user` at the login `report` waits for.
     fn sign_in(&self, report: &SetupReport, user: &str) -> SetupReport {
+        let report = self.enter(Interface::Terminal, report, user);
+        assert_eq!(report.signed_in, Some(true), "{report:?}");
+        report
+    }
+
+    /// Try to sign in as `user` where that fails: larch reports it, and the
+    /// operation still waits for its login.
+    fn fail_to_sign_in(&self, interface: Interface, report: &SetupReport, user: &str) -> SetupReport {
+        let report = self.enter(interface, report, user);
+        assert_eq!(report.signed_in, Some(false), "{report:?}");
+        assert!(matches!(report.next, Next::Login { .. }), "{report:?}");
+        report
+    }
+
+    fn enter(&self, interface: Interface, report: &SetupReport, user: &str) -> SetupReport {
+        let (operation, revision) = step(report);
         self.write("next", user);
-        self.login(&step(report), &NoBrowser).expect("login")
+        self.with(interface, |engine| {
+            let (operator, cancellation) = (Prompt(self), Cancellation::new());
+            let login = engine.login(&operation, &revision, &operator, &cancellation);
+            self.runtime.block_on(login).expect("login")
+        })
     }
 
     fn state_of(&self, label: &str, vendor: &str) -> &'static str {
@@ -243,7 +294,7 @@ impl World {
     }
 
     /// Go on from `report` as the operator who gives `answers` by question
-    /// id, and signs in as each of `users` in turn.
+    /// id, and signs in as each of `users` in turn. Every login must succeed.
     fn go_on(
         &self,
         interface: Interface,
@@ -277,12 +328,10 @@ impl World {
                     let Some(user) = users.next() else {
                         return report;
                     };
-                    self.write("next", user);
-                    self.with(interface, |engine| {
-                        let cancellation = Cancellation::new();
-                        let login = engine.login(&id, &revision, &NoBrowser, &cancellation);
-                        self.runtime.block_on(login).expect("login")
-                    })
+                    let entered = self.enter(interface, &report, user);
+                    // Else the steps after it would run without this login.
+                    assert_eq!(entered.signed_in, Some(true), "{entered:?}");
+                    entered
                 }
                 Next::Ask { questions } => {
                     let given: Answers = questions
@@ -380,8 +429,8 @@ fn a_repair_takes_the_same_user_alone_and_a_replacement_another() {
     assert_eq!(offered.accounts.iter().filter(|state| state.repair).count(), 1);
     let answers: &[(&str, &[&str])] =
         &[("repair", &["corporate/invented"]), ("disclose", &["here"])];
-    let refused = world.go_on(Interface::Session, offered, answers, &["other"]);
-    assert!(matches!(refused.next, Next::Login { .. }));
+    let waiting = world.go_on(Interface::Session, offered, answers, &[]);
+    let refused = world.fail_to_sign_in(Interface::Session, &waiting, "other");
     assert!(refused.notes[0].contains("another user"), "{refused:?}");
     // The operation goes on after a new command, with the right user.
     let resumed = world.plan(Interface::Session, Begin::Continue).expect("resumed");
@@ -397,8 +446,8 @@ fn a_repair_takes_the_same_user_alone_and_a_replacement_another() {
     let before = world.read(file);
     let started = world.plan(Interface::Terminal, replace()).expect("started");
     // The login fails, so the earlier one stays the account's.
-    let failed = world.go_on(Interface::Terminal, started, &[], &[""]);
-    assert!(matches!(failed.next, Next::Login { .. }), "{failed:?}");
+    let waiting = world.go_on(Interface::Terminal, started, &[], &[]);
+    world.fail_to_sign_in(Interface::Terminal, &waiting, "");
     assert_eq!(world.read(file), before);
     let resumed = world.plan(Interface::Terminal, replace()).expect("resumed");
     world.go_on(Interface::Terminal, resumed, &[], &["new"]);
@@ -487,7 +536,7 @@ fn a_second_login_at_once_is_refused_and_the_first_one_counts() {
     assert!(matches!(first.next, Next::Ask { .. }), "{first:?}");
     assert_eq!(world.read("logins"), "invented\n");
     // The step the login was for is over, so it can't be run again.
-    assert!(world.login(&twice.step, &NoBrowser).is_err());
+    assert!(world.login(&twice.step, &Prompt(&world)).is_err());
 }
 
 #[test]
@@ -521,7 +570,7 @@ fn a_cursor_that_keeps_no_login_apart_is_reported_and_not_signed_in() {
     };
     let waiting = world.plan(Interface::Terminal, repair).expect("planned");
     let waiting = world.go_on(Interface::Terminal, waiting, &[], &[]);
-    let refused = world.login(&step(&waiting), &NoBrowser).expect("reported");
+    let refused = world.login(&step(&waiting), &Prompt(&world)).expect("reported");
     assert!(refused.notes[0].contains("update Cursor"), "{refused:?}");
     assert!(matches!(refused.next, Next::Login { .. }));
 }
@@ -535,7 +584,7 @@ fn a_vendor_without_its_command_is_named_before_and_at_its_login() {
     let missing = "the Invented command isn't installed";
     assert!(first.notes[0].contains(missing), "{first:?}");
     let waiting = world.go_on(Interface::Terminal, first, ONE_INVENTED, &[]);
-    let refused = world.login(&step(&waiting), &NoBrowser).expect("reported");
+    let refused = world.login(&step(&waiting), &Prompt(&world)).expect("reported");
     assert!(refused.notes[0].contains(missing), "{refused:?}");
 }
 
@@ -559,7 +608,7 @@ fn a_session_is_given_the_invented_vendor_and_no_hidden_text() {
     assert!(instruction.contains("Press the invented key.") && !instruction.contains("browser"));
     assert!(instruction.contains("Sign in to Private Invented"), "{instruction}");
     world.write("next", "\u{1b}[31mme\u{202e}\u{7} `rm`");
-    let asked = world.login(&step(&waiting), &NoBrowser).expect("signed in");
+    let asked = world.login(&step(&waiting), &Prompt(&world)).expect("signed in");
     let shown = json(&world.plan(Interface::Terminal, Begin::Continue).expect("asked"));
     let text = shown["next"]["questions"][0]["text"].as_str().expect("text");
     assert!(text.contains("[31mme `rm`"), "{text}");
@@ -726,7 +775,8 @@ fn codex_and_cursor_are_set_up_for_both_accounts() {
     // Codex and Cursor are repaired by the same user alone.
     fs::remove_file(world.home.join(".cursor-corporate/.cursor/auth.json")).expect("ended");
     let offered = world.plan(session, Begin::Continue).expect("offered");
-    let refused = world.go_on(session, offered, answers, &["other"]);
+    let waiting = world.go_on(session, offered, answers, &[]);
+    let refused = world.fail_to_sign_in(session, &waiting, "other");
     assert!(refused.notes[0].contains("another user"), "{refused:?}");
     let resumed = world.plan(session, Begin::Continue).expect("resumed");
     world.go_on(session, resumed, answers, &["work"]);
@@ -838,7 +888,7 @@ fn a_replacement_signs_in_over_no_other_login() {
     let started = world.plan(Interface::Terminal, of_corporate(replace)).expect("started");
     let waiting = world.go_on(Interface::Terminal, started, &[], &[]);
     world.write(".invented-corporate-5/who", "stranger");
-    let refused = world.login(&step(&waiting), &NoBrowser).expect_err("taken");
+    let refused = world.login(&step(&waiting), &Prompt(&world)).expect_err("taken");
     assert!(refused.contains("holds something now"), "{refused}");
     // Nor is one free again after a login that never began there, or one that
     // was put in the place of the operation's own.
@@ -848,26 +898,26 @@ fn a_replacement_signs_in_over_no_other_login() {
     let own = world.home.join(".invented-corporate-6");
     fs::create_dir(&own).expect("directory");
     fs::set_permissions(&own, fs::Permissions::from_mode(0o777)).expect("mode");
-    let failed = world.login(&step(&waiting), &NoBrowser).expect("reported");
+    let failed = world.login(&step(&waiting), &Prompt(&world)).expect("reported");
     assert!(failed.notes[0].contains("no one else may write to it"), "{failed:?}");
     assert_eq!(failed.signed_in, Some(false));
     fs::set_permissions(&own, fs::Permissions::from_mode(0o700)).expect("mode");
     world.write(".invented-corporate-6/who", "stranger");
-    let refused = world.login(&step(&failed), &NoBrowser).expect_err("another's");
+    let refused = world.login(&step(&failed), &Prompt(&world)).expect_err("another's");
     assert!(refused.contains("holds something now"), "{refused}");
     fs::remove_file(own.join("who")).expect("free");
     world.write("next", "");
-    let failed = world.login(&step(&failed), &NoBrowser).expect("no one signed in");
+    let failed = world.login(&step(&failed), &Prompt(&world)).expect("no one signed in");
     assert_eq!(failed.signed_in, Some(false), "{failed:?}");
     fs::rename(&own, world.home.join("moved")).expect("moved");
     world.write(".invented-corporate-6/who", "stranger");
-    let refused = world.login(&step(&failed), &NoBrowser).expect_err("another one");
+    let refused = world.login(&step(&failed), &Prompt(&world)).expect_err("another one");
     assert!(refused.contains("holds something now"), "{refused}");
     fs::remove_dir_all(&own).expect("removed");
     fs::rename(world.home.join("moved"), &own).expect("back");
     // It was left empty, so what is there since is someone else's.
     world.write(".invented-corporate-6/who", "stranger");
-    let refused = world.login(&step(&failed), &NoBrowser).expect_err("a stranger's");
+    let refused = world.login(&step(&failed), &Prompt(&world)).expect_err("a stranger's");
     assert!(refused.contains("holds something now"), "{refused}");
     assert_eq!(world.read(".invented-corporate-6/who"), "stranger");
     fs::remove_file(own.join("who")).expect("free");
@@ -882,7 +932,7 @@ fn work_that_begins_during_the_last_look_stops_the_change() {
     let file = ".config/larch/larch.toml";
     let before = (world.read(file), world.read(EVIDENCE));
     let command = INVENTED.replace("whoami)", "whoami)\n    touch \"$HOME/works\"");
-    world.script("bin/invented", &command);
+    world.vendor("invented", &command);
     let started = world.plan(Interface::Terminal, of_corporate(replace)).expect("started");
     world.until(Interface::Terminal, started, &[], &["new"], &Next::Apply);
     fs::remove_file(world.home.join("works")).expect("looked at before");
@@ -994,7 +1044,7 @@ fn a_check_judges_by_what_is_recorded_after_its_look() {
     // The command stands for a repair that marks and signs in meanwhile.
     let marks = format!("mv \"$HOME/marked\" \"$HOME/{EVIDENCE}\"; echo new > \"$INVENTED_HOME/who\"");
     let command = format!("whoami)\n    [ ! -e \"$HOME/marked\" ] || {{ {marks}; }}");
-    world.script("bin/invented", &INVENTED.replace("whoami)", &command));
+    world.vendor("invented", &INVENTED.replace("whoami)", &command));
     // The first run of a new command may outlast an inspection.
     let first = (0..20)
         .map(|_| world.state_of("work", "invented"))
@@ -1143,6 +1193,7 @@ impl OperatorPort for Looks<'_> {
             let states = scope.spawn(|| [admission(self.0).health.as_str(), self.0.state_of("work", "invented")]);
             self.1.lock().expect("seen").extend(states.join().expect("looked"));
         });
+        self.0.write("acted", "");
         Ok(Box::new(Told))
     }
 }
@@ -1188,7 +1239,7 @@ fn a_login_no_one_confirmed_is_refused_until_someone_does() {
     let planned = world.plan(terminal, begin()).expect("planned");
     let waiting = world.go_on(terminal, planned, &[], &[]);
     world.write("next", "");
-    let failed = world.login(&step(&waiting), &NoBrowser).expect("reported");
+    let failed = world.login(&step(&waiting), &Prompt(&world)).expect("reported");
     assert!(matches!(failed.next, Next::Login { .. }), "{failed:?}");
     unconfirmed(&world);
     // Setup asks for it anew too, in place of keeping it.
@@ -1205,7 +1256,8 @@ fn a_repair_as_someone_else_leaves_the_account_refused() {
     assert!(admission(&world).is_usable(), "the first look keeps the identity");
     let begin = repair("work".to_owned(), "invented".to_owned());
     let planned = world.plan(Interface::Terminal, begin).expect("planned");
-    let refused = world.go_on(Interface::Terminal, planned, &[], &["other"]);
+    let waiting = world.go_on(Interface::Terminal, planned, &[], &[]);
+    let refused = world.fail_to_sign_in(Interface::Terminal, &waiting, "other");
     assert!(refused.notes[0].contains("another user"), "{refused:?}");
     world.plan(Interface::Terminal, Begin::Cancel).expect("cancelled");
     for _ in 0..2 {
@@ -1221,7 +1273,7 @@ fn no_login_starts_in_a_directory_no_launch_would_use() {
     let refused = |begin: Begin, why: &str| {
         let planned = world.plan(Interface::Terminal, begin).expect("planned");
         let waiting = world.go_on(Interface::Terminal, planned, &[], &[]);
-        let refused = world.login(&step(&waiting), &NoBrowser).expect("reported");
+        let refused = world.login(&step(&waiting), &Prompt(&world)).expect("reported");
         assert!(refused.notes[0].contains(why), "{refused:?}");
         assert_eq!(world.read("logins"), "", "the vendor was started");
         world.plan(Interface::Terminal, Begin::Cancel).expect("cancelled");
@@ -1326,7 +1378,7 @@ fn a_cancellation_ends_the_login_under_way_first() {
     world.write("waits", "");
     let started = Instant::now();
     std::thread::scope(|scope| {
-        let login = scope.spawn(|| world.login(&step(&waiting), &NoBrowser));
+        let login = scope.spawn(|| world.login(&step(&waiting), &Prompt(&world)));
         while world.read("logins").is_empty() {
             assert!(started.elapsed() < Duration::from_secs(20), "no login");
             std::thread::sleep(Duration::from_millis(50));

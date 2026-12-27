@@ -537,8 +537,9 @@ Continue only when the asset bgjob launch prints
 asset set. It builds the tagged commit on this Mac in a clean checkout, uploads
 the archive to the draft, dispatches the asset workflow at the tag to sign it, and waits for that run. It needs an Apple
 Silicon Mac. It first waits for a running early build, then finishes in that
-build's worktree. Without a usable early build it starts from scratch in a
-temporary one. The job log shows how long each phase took, in lines that start
+build's worktree. Without usable compiled work it starts from scratch in a new
+worktree in the same place. The job log shows how long each phase took, and which
+worktree the build continues from or why it starts afresh, in lines that start
 with `release build:`.
 
 Wait for it only through this command, with Bash `timeout: 330000`:
@@ -574,7 +575,7 @@ queue.
 
 On candidate CI or merge failure, stop before staging a tag or draft. An
 early build then stays in `${XDG_CACHE_HOME:-$HOME/.cache}/larch/release-build`
-until the next one replaces it. The release worktree and branch stay too.
+until the next build there replaces it. The release worktree and branch stay too.
 
 **Abandon a candidate** only while its PR is not merged, and only a candidate of
 this run or one that the operator named. Close the PR if there
@@ -589,9 +590,14 @@ version. For recovery, run the `## Driver source` fence. Then repeat the
 stage fence and all that follows it: reconciliation, the asset fence, its wait,
 and validate-draft. A repeated `release build-assets` replaces the earlier upload.
 It uploads the archive kept for this tagged commit again if that still passes
-validation, and otherwise rebuilds from the tag. The finished archive is kept in
+validation, and otherwise builds from the tag. After a build that failed or was
+stopped, it continues from that build's compiled work, if the tagged commit is
+still the same and the work passes every check. Work with a bad executable is
+not kept. The finished archive is kept in
 `${XDG_CACHE_HOME:-$HOME/.cache}/larch/release-build/archive-$RELEASE_COMMIT`
-until it is signed; delete that directory to force a new build. Asset replacement is
+until it is signed, and the compiled work in the `build-*` directory next to it
+until that archive is kept or signed, or another commit is built. Delete both directories to
+force a new build. Asset replacement is
 allowed only while the Release remains a draft. To discard a bad draft and
 tag before publication, or to repair a `stable` tip that disagrees with the
 tag, follow the rollback sections of

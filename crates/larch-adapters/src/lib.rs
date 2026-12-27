@@ -75,7 +75,7 @@ pub use git::{
     RangeDiffRequest, RebaseRequest, RemoteMutationRequest, ResetMode, ResetRequest,
     RestoreRequest, RmRequest, SparseCheckoutRequest, StashRequest, SubmoduleCheckout,
     SubmoduleRequest, TagMutationRequest, VersionRequest, WordDiffRequest, WorktreePath,
-    WorktreeRequest, classify_process_error, unified_blob_diff,
+    WorktreeRequest, classify_process_error, is_full_ref_name, unified_blob_diff,
 };
 pub use process::{
     NoopProcessObserver, OpenFileHolderStatus, ProcessFileRouting, ProcessOutputRouting,

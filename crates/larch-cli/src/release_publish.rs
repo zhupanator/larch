@@ -2,7 +2,10 @@
 
 use std::process::ExitCode;
 
-use larch_adapters::github::{AttestationOperations, OctocrabAttestationTransport, RepoSlug};
+use larch_adapters::{
+    github::{AttestationOperations, OctocrabAttestationTransport, RepoSlug},
+    is_full_ref_name,
+};
 use larch_core::{
     ImmutableReleaseAttestationRequest, ReleaseAssetSubject, ReleaseSourceCommit, ReleaseState,
     ReleaseTag, emit_kv,
@@ -218,9 +221,10 @@ fn branch_reference(branch: &str) -> String {
 ///
 /// A branch has no peeled form, so a second row for the same name means the
 /// remote answered ambiguously and the caller must not act on either value. A
-/// malformed row may be the one asked for, so it never reads as a missing branch.
+/// malformed row may be the one asked for, so it never reads as a missing branch:
+/// both fields of every row are checked before any row is skipped by its name.
 fn sole_remote_commit(output: &str, reference: &str) -> Result<Option<String>, String> {
-    let mut commit: Option<&str> = None;
+    let mut commit = None;
     for line in output.lines() {
         let mut fields = line.split_ascii_whitespace();
         let (Some(oid), Some(name), None) = (fields.next(), fields.next(), fields.next()) else {
@@ -228,21 +232,22 @@ fn sole_remote_commit(output: &str, reference: &str) -> Result<Option<String>, S
                 "remote reported a malformed row while reading {reference}"
             ));
         };
+        let oid = ReleaseSourceCommit::parse(oid)
+            .map_err(|_| format!("remote reported an invalid commit while reading {reference}"))?;
+        if !is_full_ref_name(name.as_bytes()) {
+            return Err(format!(
+                "remote reported an invalid ref name while reading {reference}"
+            ));
+        }
         if name != reference {
             continue;
         }
         if commit.is_some() {
             return Err(format!("remote reported {reference} more than once"));
         }
-        commit = Some(oid);
+        commit = Some(oid.as_str().to_owned());
     }
-    commit
-        .map(|oid| {
-            ReleaseSourceCommit::parse(oid)
-                .map(|parsed| parsed.as_str().to_owned())
-                .map_err(|_| format!("remote reported an invalid commit for {reference}"))
-        })
-        .transpose()
+    Ok(commit)
 }
 
 fn immutable_release_request(
@@ -1016,6 +1021,14 @@ mod tests {
                 format!("{PRIOR_PIN}\t{reference} extra\n"),
                 false,
                 "malformed row",
+            ),
+            (format!("{reference}\tbad\n"), false, "invalid commit"),
+            (format!("bad\t{reference}-notes\n"), false, "invalid commit"),
+            (format!("{PRIOR_PIN}\tbad\n"), false, "invalid ref name"),
+            (
+                format!("{PRIOR_PIN}\t{reference}~\n"),
+                false,
+                "invalid ref name",
             ),
         ] {
             for candidate in [published(), state(7, true, false, false, "v1.2.3")] {

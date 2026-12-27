@@ -1352,6 +1352,41 @@ fn owner_start(dir: &Path) -> i64 {
     }
 }
 
+/// `deadline --late`: `handback <step>`; `stopped <step>` once the harness's
+/// records show that every agent of the step has ended; `stop <step> <time>`,
+/// once an owner; `fixer <step> <time>` while its fixer may work, within
+/// the limit; else `over <step>: <what may still act>`.
+fn late_owner(run: &Run, step: &str, dir: &Path) -> Verb {
+    let given = given_deadline(dir);
+    let handback = super::watching::mtime(&dir.join("handback.md"));
+    if given.is_some_and(|given| given.handed_back(handback)) {
+        return Ok(Outcome::ok(vec![format!("handback {step}")]));
+    }
+    let left = match super::recovering::may_act(run, step) {
+        Ok(left) if left.is_empty() => {
+            return Ok(Outcome::ok(vec![format!("stopped {step}")]));
+        }
+        Ok(left) => left.join("; "),
+        Err(why) => format!("its agents can't be read: {}", one_line(&why)),
+    };
+    let fixer = !super::replying::open_fixers(dir, step)?.is_empty();
+    let late = given.map_or(watch::LateStep::Over, |given| {
+        given.late(Pace::real().now(), fixer)
+    });
+    let (word, next) = match late {
+        watch::LateStep::Stop(next) => ("stop", next),
+        watch::LateStep::Fixer(next) => ("fixer", next),
+        watch::LateStep::Over => {
+            return Ok(Outcome::ok(vec![format!("over {step}: {left}")]));
+        }
+    };
+    super::write_atomic(&dir.join("deadline"), &next.text())?;
+    Ok(Outcome::ok(vec![format!(
+        "{word} {step} {}",
+        larch_core::implement_epic::utc_seconds(next.due)
+    )]))
+}
+
 /// `deadline`: a new owner's first deadline, or more time for the owner under
 /// way, whose hand-back written since its start is named instead, by the
 /// watcher's own test.
@@ -1359,6 +1394,9 @@ pub fn deadline(args: &DeadlineArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let minutes = watch::deadline_minutes(args.minutes, args.ci);
     let dir = run.step_dir(&args.step)?;
+    if args.late {
+        return late_owner(&run, &args.step, &dir);
+    }
     let next = match given_deadline(&dir) {
         Some(given) if given.handed_back(super::watching::mtime(&dir.join("handback.md"))) => {
             return Ok(Outcome::ok(vec![format!("handback {}", args.step)]));

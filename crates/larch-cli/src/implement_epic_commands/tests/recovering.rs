@@ -1,7 +1,7 @@
 //! A broken session's steps, held until its agents, jobs and hand-backs are
 //! accounted for (#9777), on both fake forges.
 #[cfg(test)]
-mod recovering_tests {
+pub(in crate::implement_epic_commands::tests) mod recovering_tests {
     use super::super::{
         World,
         left_jobs::left_jobs_tests::leave,
@@ -36,7 +36,7 @@ mod recovering_tests {
 
     /// What an agent's `.meta.json` and the age of its files say of its end.
     #[derive(Clone, Copy)]
-    enum Says {
+    pub(in super::super) enum Says {
         Ended,
         Working,
         /// No end mark, and quiet for `QUIET_SECONDS`.
@@ -48,7 +48,7 @@ mod recovering_tests {
     }
 
     /// Set when `file` was last written, `seconds` ago.
-    fn aged(file: &Path, seconds: u64) {
+    pub(in super::super) fn aged(file: &Path, seconds: u64) {
         fs::File::options()
             .write(true)
             .open(file)
@@ -56,7 +56,13 @@ mod recovering_tests {
             .expect("age");
     }
 
-    fn agent(looped: &Loop, id: &str, description: &str, parent: Option<&str>, says: Says) {
+    pub(in super::super) fn agent(
+        looped: &Loop,
+        id: &str,
+        description: &str,
+        parent: Option<&str>,
+        says: Says,
+    ) {
         let dir = looped.transcript.with_extension("").join("subagents");
         fs::create_dir_all(&dir).expect("subagents");
         let age = Duration::from_secs(if matches!(says, Says::Quiet) { 900 } else { 0 });
@@ -104,7 +110,7 @@ mod recovering_tests {
     }
 
     /// A first session with a run, and its registry of jobs set for this thread.
-    fn first(kind: ForgeKind) -> (Loop, Run) {
+    pub(in super::super) fn first(kind: ForgeKind) -> (Loop, Run) {
         first_with(kind).0
     }
 

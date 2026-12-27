@@ -258,6 +258,12 @@ pub(super) fn attempt_brief(dir: &Path, round: u32, attempt: u32) -> PathBuf {
     dir.join(brief_name(round, attempt, &format!("brief-fix-{round}.md")))
 }
 
+/// The newest fixer brief of round `round` in the step directory `dir`.
+pub(super) fn newest_brief(dir: &Path, round: u32) -> Option<PathBuf> {
+    let newest = u32::try_from(fixer_briefs(dir, round)).ok()?;
+    (newest > 0).then(|| attempt_brief(dir, round, newest))
+}
+
 /// How many fixer briefs round `round` has in the step directory `dir`.
 fn fixer_briefs(dir: &Path, round: u32) -> usize {
     (1..=FIXERS_A_ROUND)

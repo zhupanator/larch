@@ -12,6 +12,8 @@
 #[cfg(test)]
 mod scripted_session_tests {
     use super::super::approvals_restore::approvals_restore_tests::killed_lift;
+    use super::super::loop_ledger::loop_ledger_tests::Loop;
+    use super::super::recovering::recovering_tests::{Says, aged, agent, first};
     use super::super::{World, block_on, names, reviewed_for};
     use crate::implement_epic_commands::{
         COUNTED_FILE, ImplementEpicCommand, LIMIT_FILE, Outcome, Run, allowance,
@@ -312,7 +314,7 @@ mod scripted_session_tests {
         // has returned. The brief must say so.
         let stop = session_brief()
             .lines()
-            .find(|line| line.starts_with("- On `deadline <step> <time>`, send the owner"))
+            .find(|line| line.starts_with("- `stop <step> <time>`: send the owner"))
             .expect("the late-owner stop")
             .to_owned();
         for said in [
@@ -323,16 +325,8 @@ mod scripted_session_tests {
             assert!(stop.contains(said), "{said}: {stop}");
         }
         assert!(!session.dir("s4").join("handback.md").exists());
-        let more = ok(&[
-            "deadline",
-            "--run",
-            &session.run,
-            "--step",
-            "s4",
-            "--minutes",
-            "10",
-        ]);
-        assert!(more[0].starts_with("deadline s4 "), "{more:?}");
+        let more = ok(&["deadline", "--run", &session.run, "--step", "s4", "--late"]);
+        assert!(more[0].starts_with("stop s4 "), "{more:?}");
         // No successor while the first owner's call runs.
         assert_eq!(session.next(), ["wait"]);
         assert!(!session.dir("s4").join("brief-own-2.md").exists());
@@ -357,6 +351,160 @@ mod scripted_session_tests {
     fn a_late_owner_is_asked_to_stop_and_its_more_recorded_on_both_forges() {
         for kind in KINDS {
             late_owner(kind);
+        }
+    }
+
+    /// `s1` of a loop's first session, its owner started by the brief's
+    /// commands and its fixer of round 2 briefed and logged, both `ago`
+    /// seconds before now, the owner's deadline past.
+    fn fixing(kind: ForgeKind, ago: i64) -> (Loop, Run, std::path::PathBuf) {
+        let (looped, run) = first(kind);
+        let path = run.dir.display().to_string();
+        let dir = run.dir.join("steps/s1");
+        run.write("running", "s1\n").expect("running");
+        for name in ["brief-own.md", "brief-fix-2.md"] {
+            fs::write(dir.join(name), "brief\n").expect("brief");
+        }
+        ok(&[
+            "log", "--run", &path, "--step", "s1", "--phase", "start", "--text", "s1 fix 2",
+        ]);
+        let start = jiff::Timestamp::now().as_second() - ago;
+        fs::write(
+            dir.join("deadline"),
+            format!("{} 30 {start} {start}\n", start + 1_800),
+        )
+        .expect("deadline");
+        for entry in fs::read_dir(&dir).expect("dir").flatten() {
+            aged(&entry.path(), ago.unsigned_abs());
+        }
+        agent(&looped, "s", "session 1", None, Says::Working);
+        agent(&looped, "o", "s1 own", Some("s"), Says::Working);
+        (looped, run, dir)
+    }
+
+    /// `deadline --late` for `s1`: its one line.
+    fn late(run: &Run) -> String {
+        let path = run.dir.display().to_string();
+        let lines = ok(&["deadline", "--run", &path, "--step", "s1", "--late"]);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        lines[0].clone()
+    }
+
+    fn watch_now(run: &Run) -> Outcome {
+        let _ = fs::remove_file(run.dir.join("last-wake"));
+        let settings = Settings {
+            await_seconds: 0,
+            ..Settings::default()
+        };
+        block_on(watch_once(run, &Pace::real(), &settings, None, true)).expect("watch")
+    }
+
+    /// The request to stop made `ago` seconds ago, the deadline it gave past.
+    fn asked(dir: &Path, ago: i64) {
+        let text = fs::read_to_string(dir.join("deadline")).expect("deadline");
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let now = jiff::Timestamp::now().as_second();
+        fs::write(
+            dir.join("deadline"),
+            format!("{} 10 {} {now} {}\n", now - 1, words[2], now - ago),
+        )
+        .expect("deadline");
+    }
+
+    /// #10029 acceptance 1: a fixer's work moves its owner's deadline, and a
+    /// late owner asked to stop gets time for its fixer.
+    fn late_with_a_fixer_at_work(kind: ForgeKind) {
+        let (looped, run, dir) = fixing(kind, 3_600);
+        // The fixer's transcript still grows: the owner is not late.
+        agent(&looped, "f", "s1 fix 2", Some("o"), Says::Working);
+        assert_eq!(watch_now(&run).lines, ["watch: waiting"]);
+
+        // Quiet since its brief, or past the limit: late.
+        let (looped, run, late_dir) = fixing(kind, 3 * 3_600);
+        agent(&looped, "f", "s1 fix 2", Some("o"), Says::Working);
+        let first = watch_now(&run);
+        // The capped time counts once, and moves no further.
+        assert_eq!(first.lines, ["watch: waiting"]);
+        let text = fs::read_to_string(late_dir.join("deadline")).expect("deadline");
+        let due: i64 = text.split(' ').next().expect("due").parse().expect("time");
+        fs::write(
+            late_dir.join("deadline"),
+            text.replacen(&due.to_string(), "1", 1),
+        )
+        .expect("deadline");
+        let watched = watch_now(&run);
+        assert_eq!(watched.code, EXIT_LATE, "{:?}", watched.lines);
+
+        // Asked to stop once, then given time for the fixer.
+        assert!(late(&run).starts_with("stop s1 "));
+        asked(&late_dir, 700);
+        assert!(late(&run).starts_with("fixer s1 "));
+        assert!(late(&run).starts_with("fixer s1 "));
+        assert!(!late_dir.join("brief-own-2.md").exists());
+        // The fixer hands back, and then the owner: it is recorded.
+        fs::write(late_dir.join("handback.md"), Session::more("s1")).expect("handback");
+        assert_eq!(late(&run), "handback s1");
+        assert!(dir.exists());
+    }
+
+    #[test]
+    fn a_late_owner_waits_out_a_fixer_at_work_on_both_forges() {
+        for kind in KINDS {
+            late_with_a_fixer_at_work(kind);
+        }
+    }
+
+    /// #10029 acceptances 1 and 2: a fixer that never ends uses up the limit;
+    /// its step stays held, the others go on, and only the harness's record
+    /// that both agents ended frees it.
+    fn late_with_a_fixer_that_never_ends(kind: ForgeKind) {
+        let (looped, run, dir) = fixing(kind, 4 * 3_600);
+        let path = run.dir.display().to_string();
+        agent(&looped, "f", "s1 fix 2", Some("o"), Says::Quiet);
+        assert!(late(&run).starts_with("stop s1 "));
+        asked(&dir, 3_601);
+        let over = late(&run);
+        assert!(over.starts_with("over s1: "), "{over}");
+        assert!(
+            over.contains("`s1 own`") && over.contains("`s1 fix 2`"),
+            "{over}"
+        );
+        ok(&[
+            "waiting-add",
+            "--run",
+            &path,
+            "--kind",
+            "question",
+            "--holds",
+            "s1",
+            "--why",
+            "Stop s1 own and s1 fix 2 and say when each has.",
+        ]);
+        let next = ok(&["next", "--run", &path]);
+        assert!(next.contains(&"start s2 issue".to_owned()), "{next:?}");
+        assert!(!next.contains(&"start s1 issue".to_owned()), "{next:?}");
+
+        // One of the two may still push: no proof, however quiet it is.
+        agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
+        let over = late(&run);
+        assert!(
+            over.starts_with("over s1: ") && over.contains("`s1 fix 2`"),
+            "{over}"
+        );
+        // A fixer whose files are gone is no ended one.
+        let files = looped.transcript.with_extension("").join("subagents");
+        for name in ["agent-f.meta.json", "agent-f.jsonl"] {
+            fs::remove_file(files.join(name)).expect("fixer");
+        }
+        assert!(late(&run).starts_with("over s1: "));
+        agent(&looped, "f", "s1 fix 2", Some("o"), Says::Ended);
+        assert_eq!(late(&run), "stopped s1");
+    }
+
+    #[test]
+    fn a_fixer_that_never_ends_holds_its_step_alone_on_both_forges() {
+        for kind in KINDS {
+            late_with_a_fixer_that_never_ends(kind);
         }
     }
 
@@ -657,7 +805,7 @@ mod scripted_session_tests {
         );
         let trip = bullet("- Exit 3 or 4 from `watch` or `checkpoint`");
         assert!(trip.contains("end early (*Ending early*)"), "{trip}");
-        let late = bullet("- Late again with no hand-back");
+        let late = bullet("- `over <step>: <what may still act>`");
         assert!(
             late.contains("While ending early, start none: give the step up (*Ending early*)"),
             "{late}"

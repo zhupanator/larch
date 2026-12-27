@@ -497,6 +497,43 @@ fn all_holds(run: &Run) -> Result<Vec<Hold>, String> {
     Ok(holds)
 }
 
+/// What may still act on `step`, of this run's own session and of each
+/// earlier one that worked on it: every agent not read as ended, and every
+/// brief whose agent is not read. None is the proof that all have ended; a
+/// quiet agent is none. The session agent itself, which asks, is left out.
+///
+/// # Errors
+/// Names a run of no loop, or a loop or run file that can't be read.
+pub fn may_act(run: &Run, step: &str) -> Result<Vec<String>, String> {
+    let dir = loop_of(run).ok_or("the run is no loop's")?;
+    let (_, key) = run.session();
+    let rows = ledger(&dir)?;
+    let own = rows
+        .iter()
+        .position(|row| row.id == key)
+        .ok_or("the loop's ledger has no line of this session")?;
+    let confirmed = settled(&dir)?;
+    let mut left = Vec::new();
+    for (at, row) in rows[..=own].iter().enumerate() {
+        let session = Broken::read(run, &dir, row)?;
+        let worked = |old: &Run| old.dir.join("steps").join(step).is_dir();
+        if at != own && !session.runs.iter().any(worked) {
+            continue;
+        }
+        let asking = format!("`session {}` ", row.session);
+        left.extend(
+            session
+                .agent_holds()?
+                .into_iter()
+                .filter(|hold| hold.all_steps().iter().any(|name| name == step))
+                .filter(|hold| at != own || !hold.what.starts_with(&asking))
+                .filter(|hold| !confirmed.contains(&(hold.id.clone(), hold.who.clone())))
+                .map(|hold| format!("{} {}", hold.who, hold.what)),
+        );
+    }
+    Ok(left)
+}
+
 /// The steps held for a broken session's work, and their `recovering` lines.
 ///
 /// # Errors

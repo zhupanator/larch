@@ -16,12 +16,15 @@ use larch_adapters::{
     AddRequest, BranchMutationRequest, CommitMessage, CommitRequest, GitCli, GitCliError,
     GitCliPolicy, GitCliResult, GitFilePath, GitPath, GitRef, GitRemote, GixRepository,
     InterpretTrailersRequest, LsRemoteRequest, NoopProcessObserver, OpenFileHolderStatus,
-    TokioProcessRunner, probe_open_file_holder, runtime::Cancellation, runtime::LarchRuntime,
+    TokioProcessRunner, probe_open_file_holder, probe_open_file_holder_in_kernel,
+    runtime::Cancellation, runtime::LarchRuntime,
 };
 use larch_core::{
     GIT_COMMIT_CO_AUTHORED_BY_TRAILER, Head, ObjectId, ProcessErrorKind, RefName, RepositoryRead,
     Revision, SafeText, emit_kv,
 };
+
+use crate::analysis_state::same_state_metadata;
 
 const CURRENT_BRANCH_DETACHED: &str =
     "git-current-branch.sh: not on a named branch (detached HEAD or not a git repo)";
@@ -769,7 +772,20 @@ async fn try_remove_stale_index_lock(
         }
         HolderState::Absent => {}
     }
-    if let Err(error) = fs::remove_file(&lock_path) {
+    remove_unchanged_lock(&lock_path, &metadata, &label)
+}
+
+/// Remove the lock that `checked` describes. Another Git process may have put
+/// its own lock there during the search for holders, and that one stays.
+fn remove_unchanged_lock(lock_path: &Path, checked: &fs::Metadata, label: &str) -> LockRemoval {
+    if !fs::symlink_metadata(lock_path)
+        .is_ok_and(|now| now.is_file() && same_state_metadata(checked, &now))
+    {
+        return LockRemoval::NotRemoved(format!(
+            "larch: stale .git/index.lock not removed: lock changed during the check; {label}"
+        ));
+    }
+    if let Err(error) = fs::remove_file(lock_path) {
         return LockRemoval::NotRemoved(format!(
             "larch: stale .git/index.lock not removed: unlink failed: {error}; {label}"
         ));
@@ -860,11 +876,17 @@ async fn index_lock_holder_state(
     match lock_held_by_procfs(lock_path) {
         Some(true) => HolderState::Held,
         Some(false) => HolderState::Absent,
-        None => match probe_open_file_holder(runner, lock_path, cwd, cancellation).await {
-            OpenFileHolderStatus::Held => HolderState::Held,
-            OpenFileHolderStatus::Absent => HolderState::Absent,
-            OpenFileHolderStatus::Unverifiable => HolderState::Unverifiable,
-        },
+        None => {
+            let status = match probe_open_file_holder_in_kernel(lock_path, cancellation).await {
+                Some(status) => status,
+                None => probe_open_file_holder(runner, lock_path, cwd, cancellation).await,
+            };
+            match status {
+                OpenFileHolderStatus::Held => HolderState::Held,
+                OpenFileHolderStatus::Absent => HolderState::Absent,
+                OpenFileHolderStatus::Unverifiable => HolderState::Unverifiable,
+            }
+        }
     }
 }
 
@@ -1298,4 +1320,34 @@ pub fn is_transient_net(content: &str) -> bool {
     ]
     .iter()
     .any(|needle| lower.contains(needle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_replaced_after_the_first_look_stays() {
+        let temp = tempfile::tempdir().expect("temp");
+        let lock = temp.path().join("index.lock");
+        let other = temp.path().join("other.lock");
+        fs::write(&lock, b"").expect("stale lock");
+        let checked = fs::symlink_metadata(&lock).expect("first look");
+        fs::write(&other, b"").expect("other lock");
+        fs::rename(&other, &lock).expect("replace");
+
+        let LockRemoval::NotRemoved(diagnostic) = remove_unchanged_lock(&lock, &checked, "lock")
+        else {
+            panic!("the other lock was removed");
+        };
+        assert!(diagnostic.contains("lock changed during the check"));
+        assert!(lock.exists());
+
+        let checked = fs::symlink_metadata(&lock).expect("new look");
+        assert!(matches!(
+            remove_unchanged_lock(&lock, &checked, "lock"),
+            LockRemoval::Removed(_)
+        ));
+        assert!(!lock.exists());
+    }
 }

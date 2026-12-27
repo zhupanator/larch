@@ -1,4 +1,4 @@
-//! `larch audit-epic-run panel` (#9237) against fake `codex`, `cursor` and
+//! `larch audit-epic-run panel` (#9237) against fake `codex` and
 //! `claude` programs first on `PATH`, no real one reachable, on a GitHub and
 //! a GitLab run directory. `gh` and `glab` are stubs there too, and a call of
 //! either fails the test that made it. A round's votes (#9239) are at the end.
@@ -6,7 +6,7 @@
 
 use larch_core::audit_epic_run::RunFacts;
 use larch_test_support::{
-    AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD as THREAD, CURSOR_CHAT as CHAT, codex_answers,
+    AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD as THREAD, codex_answers,
 };
 use std::{
     fs,
@@ -18,7 +18,7 @@ use std::{
 use tempfile::TempDir;
 
 const OTHER: &str = "0199a213-81c0-7800-8aa1-000000000000";
-const REVIEWERS: [&str; 4] = ["codex", "cursor", "opus", "fable"];
+const REVIEWERS: [&str; 4] = ["codex", "sonnet", "opus", "fable"];
 /// The commonest arguments: Codex's review.
 const CODEX: [&str; 6] = ["--reviewer", "codex", "--role", "review", "--round", "1"];
 
@@ -323,33 +323,41 @@ fn a_codex_review_is_staged_called_kept_and_written_once() {
 }
 
 #[test]
-fn a_cursor_review_with_no_finding_is_the_head_line_alone() {
+fn a_sonnet_review_with_no_finding_is_the_head_line_alone() {
     for forge in ["github", "gitlab"] {
         let world = World::on(forge);
         world.answer(NO_FINDING);
-        world.wrote("cursor");
+        world.wrote("sonnet");
         assert_eq!(
-            world.read("run/review-cursor.md"),
+            world.read("run/review-sonnet.md"),
             format!("head: {}\n", world.head)
         );
-        assert_eq!(world.read("run/panel/session-cursor"), format!("{CHAT}\n"));
+        assert_eq!(
+            world.read("run/panel/session-sonnet"),
+            format!("{CLAUDE_SESSION}\n")
+        );
         let argv = world.argv();
         for pair in [
-            ["--resume", CHAT],
-            ["--mode", "ask"],
-            ["--model", "composer-2.5"],
+            ["--tools", "Read,Grep,Glob"],
+            ["--model", "claude-sonnet-5-6"],
+            ["--effort", "high"],
         ] {
             assert!(argv.windows(2).any(|two| two == pair), "{pair:?}: {argv:?}");
         }
-        assert!(argv.contains(&world.prompt("cursor")), "{argv:?}");
+        assert!(!argv.iter().any(|given| given == "--resume"), "{argv:?}");
+        assert!(!world.calls().contains("cursor"), "no Cursor is needed");
     }
 }
 
 #[test]
-fn opus_and_fable_are_claude_with_read_only_tools_and_their_own_pins() {
+fn the_claude_reviewers_are_claude_with_read_only_tools_and_their_own_pins() {
     for forge in ["github", "gitlab"] {
         let world = World::on(forge);
-        for (reviewer, model) in [("opus", "claude-opus-5-6"), ("fable", "claude-fable-5-2")] {
+        for (reviewer, model, effort) in [
+            ("sonnet", "claude-sonnet-5-6", "high"),
+            ("opus", "claude-opus-5-6", "medium"),
+            ("fable", "claude-fable-5-2", "high"),
+        ] {
             world.wrote(reviewer);
             assert_eq!(
                 world.read(&format!("run/review-{reviewer}.md")),
@@ -369,7 +377,7 @@ fn opus_and_fable_are_claude_with_read_only_tools_and_their_own_pins() {
                     "--model",
                     model,
                     "--effort",
-                    "high",
+                    effort,
                     "--restricted",
                     "--strict-mcp-config",
                     "--tools",
@@ -715,6 +723,7 @@ fn every_refusal_is_said_with_no_cli_called() {
         let world = World::on(forge);
         for (args, why) in [
             (["gemini", "review", "1"], "`gemini` is no reviewer"),
+            (["cursor", "review", "1"], "`cursor` is no reviewer"),
             (["codex", "check", "1"], "`check` is no role"),
             (["codex", "review", "2"], "a review's round is always 1"),
             (["codex", "review", "-1"], "`-1`: a review's round is always 1"),
@@ -739,7 +748,6 @@ fn every_refusal_is_said_with_no_cli_called() {
 
         let pins = world.path("pins.tsv").display().to_string();
         let table = [("LARCH_IMPLEMENT_EPIC_REVIEWERS", pins.as_str())];
-        let cursor = ["--reviewer", "cursor", "--role", "review", "--round", "1"];
         let header = "role\tcli\tmodel\teffort\n";
         for (rows, args, why) in [
             ("review\tcodex\nreview\n", &CODEX, "; line 3: "),
@@ -748,11 +756,6 @@ fn every_refusal_is_said_with_no_cli_called() {
                 "review\tcursor\tcomposer-2.5\t-\n",
                 &CODEX,
                 "pins no model for review codex",
-            ),
-            (
-                "review\tcursor\tcomposer-2.5\thigh\n",
-                &cursor,
-                "Cursor's models take none",
             ),
         ] {
             world.write("pins.tsv", &format!("{header}{rows}"));
@@ -837,7 +840,7 @@ fn a_vote_resumes_the_session_its_review_kept() {
         let earlier = world.calls().lines().count();
         for (reviewer, session, resumes) in [
             ("codex", THREAD, ["resume", THREAD]),
-            ("cursor", CHAT, ["--resume", CHAT]),
+            ("sonnet", CLAUDE_SESSION, ["--resume", CLAUDE_SESSION]),
             ("opus", CLAUDE_SESSION, ["--resume", CLAUDE_SESSION]),
             ("fable", CLAUDE_SESSION, ["--resume", CLAUDE_SESSION]),
         ] {
@@ -848,12 +851,6 @@ fn a_vote_resumes_the_session_its_review_kept() {
             let argv = world.argv();
             for word in resumes {
                 assert!(argv.iter().any(|given| given == word), "{word}: {argv:?}");
-            }
-            if reviewer == "cursor" {
-                assert!(
-                    argv.windows(2).any(|two| two == ["--mode", "ask"]),
-                    "{argv:?}"
-                );
             }
             let stage = format!("run/panel/{reviewer}/clone/.git/scratch/vote-2");
             let staged = |name: &str| world.read(&format!("{stage}/{name}"));

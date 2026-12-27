@@ -12,7 +12,7 @@ why: the skill says so
 fix: say it once
 findings: 2
 AUDIT-EPIC-RUN-ANSWER>>>
-=== cursor-review-1
+=== sonnet-review-1
 I read it.
 <<<AUDIT-EPIC-RUN-ANSWER
 head: @HEAD@
@@ -41,7 +41,7 @@ fix: Drain at 190k, once two sessions show it
 ## 3. against: a name costs nothing
 for: 1   against: 1   amend: 1
 AUDIT-EPIC-RUN-ANSWER>>>
-=== cursor-vote-1
+=== sonnet-vote-1
 I read it.
 <<<AUDIT-EPIC-RUN-ANSWER
 head: @HEAD@
@@ -81,7 +81,7 @@ head: @HEAD@
 ## 2. for b: two sessions show it
 for: 1   against: 0   amend: 0
 AUDIT-EPIC-RUN-ANSWER>>>
-=== cursor-vote-2
+=== sonnet-vote-2
 I read it.
 <<<AUDIT-EPIC-RUN-ANSWER
 head: @HEAD@

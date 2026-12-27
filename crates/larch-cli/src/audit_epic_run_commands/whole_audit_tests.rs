@@ -37,7 +37,7 @@ mod whole_audit {
         implement_epic::forge::{AccessTier, Account, Comment, ForgeKind, RunForge},
     };
     use larch_test_support::{
-        AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD, CURSOR_CHAT, FakeRunForge, run_account,
+        AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD, FakeRunForge, run_account,
     };
     use std::{
         collections::BTreeMap,
@@ -54,7 +54,7 @@ mod whole_audit {
     }
 
     const FORGES: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
-    const REVIEWERS: [&str; 4] = ["codex", "cursor", "opus", "fable"];
+    const REVIEWERS: [&str; 4] = ["codex", "sonnet", "opus", "fable"];
     const EPIC: &str = fixture!("three-sessions.epic.txt");
     const FORGED_COSTS: &str = fixture!("forged-costs.txt");
     const FABLE_SESSION: &str = "7a1c2a3b-5d6e-4f70-8a9b-0c1d2e3f4a5b";
@@ -73,7 +73,7 @@ mod whole_audit {
 
     /// What the run directory holds after the vote: `run.tsv`, what `read`'s
     /// documentation names, and each later step's files.
-    const RUN_FILES: &str = "accounts.tsv agents.tsv anomalies.md anomalies.tsv bugs.tsv checkpoints.tsv compactions.tsv contexts.tsv decisions.md drains.tsv drivers.tsv evidence.tsv faults.tsv figures.md figures.tsv followups.tsv found.tsv ignored.tsv list.md loop-requests.tsv loop-turns.tsv merges.tsv messages.tsv moved.tsv notices.tsv owner-contexts.tsv owner-gaps.tsv panel plan.md proposal.md review-codex.md review-cursor.md review-opus.md rounds run.tsv sessions sessions.tsv skill-commits.tsv skill-handoffs.tsv skill-issues.tsv skill-marks.tsv skill-reports.tsv skill-steps.tsv skills.tsv state.md state.tsv tally-1.md tally-2.md thread-1.md thread-2.md timeline.tsv vote-1-codex.md vote-1-cursor.md vote-1-fable.md vote-1-opus.md vote-1-session.md vote-2-codex.md vote-2-cursor.md vote-2-fable.md vote-2-opus.md vote-2-session.md voted.md waiting.tsv";
+    const RUN_FILES: &str = "accounts.tsv agents.tsv anomalies.md anomalies.tsv bugs.tsv checkpoints.tsv compactions.tsv contexts.tsv decisions.md drains.tsv drivers.tsv evidence.tsv faults.tsv figures.md figures.tsv followups.tsv found.tsv ignored.tsv list.md loop-requests.tsv loop-turns.tsv merges.tsv messages.tsv moved.tsv notices.tsv owner-contexts.tsv owner-gaps.tsv panel plan.md proposal.md review-codex.md review-opus.md review-sonnet.md rounds run.tsv sessions sessions.tsv skill-commits.tsv skill-handoffs.tsv skill-issues.tsv skill-marks.tsv skill-reports.tsv skill-steps.tsv skills.tsv state.md state.tsv tally-1.md tally-2.md thread-1.md thread-2.md timeline.tsv vote-1-codex.md vote-1-fable.md vote-1-opus.md vote-1-session.md vote-1-sonnet.md vote-2-codex.md vote-2-fable.md vote-2-opus.md vote-2-session.md vote-2-sonnet.md voted.md waiting.tsv";
 
     /// What the model wrote for one epic.
     struct Script {
@@ -618,7 +618,6 @@ mod whole_audit {
             let argv = self.argv(call);
             let limit = match reviewer {
                 "codex" => "read-only",
-                "cursor" => "--mode ask",
                 _ => "--tools Read,Grep,Glob --permission-mode dontAsk",
             };
             assert!(argv.contains(limit), "{call}: {argv}");
@@ -631,12 +630,12 @@ mod whole_audit {
             );
         }
 
-        /// The four reviews: Codex finds two things, Cursor none, Opus answers
+        /// The four reviews: Codex finds two things, Sonnet none, Opus answers
         /// at its second call, and Fable never.
         fn reviews(&mut self) {
             for (reviewer, attempts) in [
                 ("codex", &["wrote"][..]),
-                ("cursor", &["wrote"]),
+                ("sonnet", &["wrote"]),
                 ("opus", &["failed malformed answer", "wrote"]),
                 ("fable", &["failed timed out", "failed timed out"]),
             ] {
@@ -652,7 +651,7 @@ mod whole_audit {
             );
             let review = |reviewer: &str| self.read(&format!("review-{reviewer}.md"));
             assert_eq!(review("codex").matches("\n## ").count(), 2);
-            assert_eq!(review("cursor"), format!("head: {}\n", self.head));
+            assert_eq!(review("sonnet"), format!("head: {}\n", self.head));
             assert_eq!(review("opus").matches("\n## ").count(), 1);
             assert!(!self.run.join("review-fable.md").exists());
             let failed = |reviewer: &str| self.read(&format!("panel/{reviewer}/review-1.failed"));
@@ -699,16 +698,12 @@ mod whole_audit {
                 );
                 let session = match reviewer {
                     "codex" => CODEX_THREAD,
-                    "cursor" => CURSOR_CHAT,
-                    "opus" => CLAUDE_SESSION,
+                    "opus" | "sonnet" => CLAUDE_SESSION,
                     _ => FABLE_SESSION,
                 };
                 assert_eq!(self.read(&kept), format!("{session}\n"));
-                // Cursor's chat is made before its first call, and named in it.
-                if reviewer != "cursor" {
-                    let argv = self.argv(&format!("{reviewer}-vote-{round}-1"));
-                    assert_eq!(argv.contains(session), had, "{argv}");
-                }
+                let argv = self.argv(&format!("{reviewer}-vote-{round}-1"));
+                assert_eq!(argv.contains(session), had, "{argv}");
             }
             let mut faults = Vec::new();
             let verb = tally(
@@ -751,7 +746,7 @@ mod whole_audit {
                 self.vote(1),
                 ["1 included form a", "2 open", "3 discarded", "due vote 2"]
             );
-            let added = "form b (codex, cursor, session, round 1): Drain at 190k, once two sessions show it\n";
+            let added = "form b (codex, sonnet, session, round 1): Drain at 190k, once two sessions show it\n";
             assert!(self.read("list.md").contains(added));
             assert_eq!(self.thread(2), ["wrote <run>/thread-2.md", "items 1"]);
             assert_eq!(

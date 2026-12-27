@@ -37,8 +37,9 @@ use std::{
 
 /// More local commits than any set of adapted fixes needs.
 const MOST_COMMITS: usize = 200;
-/// What a build from scratch and the copy need, with room to spare.
-const BUILD_BYTES: u64 = 6 << 30;
+/// What a build from scratch (2 GiB measured) and the copy (130 MiB) need, with
+/// room to spare.
+const BUILD_BYTES: u64 = 4 << 30;
 const COPY_BYTES: u64 = 512 << 20;
 /// `git cherry-pick -x` writes this line.
 const PICKED: &str = "(cherry picked from commit ";

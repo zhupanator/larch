@@ -484,7 +484,7 @@ cache still holds it, with the executable that release published. Otherwise it r
 
 When a larch bug blocks your work, its fix is merged and no release has it yet, this machine can go on with a copy of the installed release that has the fix in it. [`/run-and-debug`](skills.md#run-and-debug) does this itself. The installed release doesn't change, and other sessions go on using it.
 
-You need an Apple Silicon Mac, Rust, the Xcode command line tools and about 6 GB of free disk for the build. A copy takes about 100 MB.
+You need an Apple Silicon Mac, Rust, the Xcode command line tools and 4 GiB of free disk for the build. A copy takes about 130 MB, and each larch command run from it starts about 0.15 seconds later, because its executable is checked first.
 
 **Build.** In a separate clone of larch, check out the installed release's tag and adapt each merged fix to it. Every commit needs both lines below in its message. `-x` writes the second. For a later fix, start from the source of the earlier copy, and name every fix the new copy holds.
 

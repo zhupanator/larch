@@ -3360,6 +3360,7 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
     CleanInstallCase::new("clean-install-release-promote-latest", "release", "promote-latest"),
     CleanInstallCase::new("clean-install-release-stage", "release", "stage"),
     CleanInstallCase::new("clean-install-release-validate-draft", "release", "validate-draft"),
+    CleanInstallCase::new("clean-install-release-wait-tests", "release", "wait-tests"),
 ];
 
 #[test]

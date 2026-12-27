@@ -53,7 +53,8 @@ saving it. This prevents either a false publisher miss from requesting an
 artifact that a cache-hit validation run correctly did not stage or a
 path-distinct save that validation cannot restore.
 The `CI` workflow handles pull requests, merge groups, and manual diagnosis.
-It is read-only for production caches. A normal push to `main` runs only
+It is read-only for production caches. A normal push to `main` runs
+`.github/workflows/macos-tests.yaml`, which uses no cache, and
 `.github/workflows/main-cache-publication.yaml`, whose admission job refuses
 any event or ref other than `push` or `workflow_dispatch` on
 `refs/heads/main`.
@@ -301,20 +302,24 @@ both the selection and handoff boundaries.
 the Rust asset workflow signs it. The command checks out the exact tagged
 projection commit in its own worktree, new or prepared as described below. It
 requires the tag, `.claude-plugin/plugin.json`, and Cargo workspace version to
-agree, and it tests and builds the only supported target, `aarch64-apple-darwin`. The build
+agree, and it builds the only supported target, `aarch64-apple-darwin`. The build
 gets a fixed environment: a short allowlist of ambient variables, with no
 credential, compiler flag, or larch variable. The command refuses an executable
 that has the wrong architecture, version, or minimum macOS version, or that
 embeds a local path. It packages only `larch` and `LICENSE` with normalized
 archive metadata and uploads the archive to the draft Release.
 
-With `--skip-tests` the command doesn't test the commit again on the Mac. The
-operator then relies on the CI of the merged release PR, which tests on Linux.
-The command doesn't check that CI itself. Every other check stays.
+The release runs no test itself. CI tests the release PR on Linux, and the
+ruleset of `main` requires those checks on a branch that is up to date, with no
+bypass, so the merged tree is the tested one. After the merge, the
+`.github/workflows/macos-tests.yaml` workflow tests the commit on a Mac.
+`larch release stage` creates no tag unless that run, started by the push to
+`main` for exactly that commit, succeeded. That workflow has only
+`contents: read`, and uses no secret and no cache.
 
 `larch release prebuild` can compile the release branch commit earlier, while
-its PR is in CI. It uses the same fixed environment, runs no tests, and
-publishes nothing. Its worktree lives in a mode-`0700` directory under the
+its PR is in CI. It uses the same fixed environment and publishes
+nothing. Its worktree lives in a mode-`0700` directory under the
 user's cache, `larch/release-build`. Every early build gets a new path there,
 and an exclusive system lock allows one at a time.
 

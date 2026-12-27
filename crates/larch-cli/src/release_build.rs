@@ -1,9 +1,10 @@
-//! Build, test, and package one tagged release on the operator's Mac.
+//! Build and package one tagged release on the operator's Mac.
 //!
 //! The release workflow signs this archive but does not compile it, so every
-//! check that needs a Mac runs here. The build sees a fixed environment: no
-//! ambient compiler flag, credential, or larch variable reaches it, and local
-//! paths are remapped out of the executable.
+//! check of the executable runs here. The tests of the commit ran in CI. The
+//! build sees a fixed environment: no ambient compiler flag, credential, or
+//! larch variable reaches it, and local paths are remapped out of the
+//! executable.
 
 use std::{
     env,
@@ -56,7 +57,7 @@ pub struct BuiltArchive {
     pub fragment: String,
 }
 
-/// Compile in `worktree` the tests and the release executable, and run nothing.
+/// Compile the release executable in `worktree`, and run nothing.
 ///
 /// Cargo reuses this work when [`build`] runs in the same directory with the
 /// same environment, so both take them from the same functions. The early build
@@ -76,7 +77,7 @@ pub fn compile(
 ) -> Result<(), String> {
     require_apple_silicon()?;
     let ambient = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
-    let mut environment = base_environment(ambient);
+    let environment = base_environment(ambient);
     let roots = local_roots(worktree, ambient)?;
     if let Some(identity) = identity {
         release_assets::verify_candidate_checkout(
@@ -85,21 +86,32 @@ pub fn compile(
             identity.projection_commit,
         )?;
     }
-    let mut tests = test_arguments();
-    tests.push("--no-run");
-    cargo(
-        "early build: test compile",
+    compile_release(
+        "early build: release compile",
         worktree,
-        &tests,
+        identity,
         &environment,
+        &roots,
         cancellation,
-    )?;
-    environment.extend(remap_environment(&roots));
+    )
+}
+
+/// Compile the release executable, the only `cargo` call a release makes.
+fn compile_release(
+    phase: &str,
+    worktree: &Path,
+    identity: Option<&BuildIdentity<'_>>,
+    environment: &[(OsString, OsString)],
+    roots: &[(String, &'static str)],
+    cancellation: &Cancellation,
+) -> Result<(), String> {
+    let mut environment = environment.to_vec();
+    environment.extend(remap_environment(roots));
     if let Some(identity) = identity {
         environment.extend(commit_environment(identity));
     }
     cargo(
-        "early build: release compile",
+        phase,
         worktree,
         &build_arguments(),
         &environment,
@@ -119,12 +131,11 @@ fn require_apple_silicon() -> Result<(), String> {
 ///
 /// # Errors
 /// Returns a message when the host is not an Apple Silicon Mac, the checkout is
-/// not the tagged commit, `cancellation` fires, or any test, build, or executable
-/// check fails.
+/// not the tagged commit, `cancellation` fires, or the build or any check of the
+/// executable fails.
 pub fn build(
     worktree: &Path,
     identity: &BuildIdentity<'_>,
-    skip_tests: bool,
     cancellation: &Cancellation,
 ) -> Result<BuiltArchive, String> {
     require_apple_silicon()?;
@@ -133,41 +144,18 @@ pub fn build(
     let environment = base_environment(ambient);
     let roots = local_roots(worktree, ambient)?;
 
-    run_tests(worktree, skip_tests, &environment, cancellation)?;
-    let mut build_environment = environment.clone();
-    build_environment.extend(remap_environment(&roots));
-    build_environment.extend(commit_environment(identity));
-    cargo(
+    compile_release(
         "release compile",
         worktree,
-        &build_arguments(),
-        &build_environment,
+        Some(identity),
+        &environment,
+        &roots,
         cancellation,
     )?;
 
     timed("executable checks and packaging", || {
         check_and_package(worktree, identity, &environment, &roots)
     })
-}
-
-/// Test the tagged commit, unless the operator said to `skip` it.
-fn run_tests(
-    worktree: &Path,
-    skip: bool,
-    environment: &[(OsString, OsString)],
-    cancellation: &Cancellation,
-) -> Result<(), String> {
-    if skip {
-        say("tests: skipped by --skip-tests");
-        return Ok(());
-    }
-    cargo(
-        "tests",
-        worktree,
-        &test_arguments(),
-        environment,
-        cancellation,
-    )
 }
 
 /// Check the compiled release executable, sign it for this Mac, and package it.
@@ -313,21 +301,6 @@ fn package(
         archive,
         fragment,
     })
-}
-
-fn test_arguments() -> Vec<&'static str> {
-    vec![
-        "test",
-        "--locked",
-        "--package",
-        "larch-test-support",
-        "--package",
-        "larch-adapters",
-        "--package",
-        "larch-cli",
-        "--target",
-        TARGET,
-    ]
 }
 
 fn build_arguments() -> Vec<&'static str> {
@@ -599,14 +572,22 @@ mod tests {
         let seen = directory.path().join("seen");
         let environment = fake_cargo(directory.path(), "/usr/bin/env > seen; exit $(cat code)");
         let cancellation = Cancellation::new();
-        let call = || cargo("tests", directory.path(), &[], &environment, &cancellation);
+        let call = || {
+            cargo(
+                "compile",
+                directory.path(),
+                &[],
+                &environment,
+                &cancellation,
+            )
+        };
         fs::write(directory.path().join("code"), "0").expect("code");
         assert_eq!(call(), Ok(()));
         let names = fs::read_to_string(&seen).expect("environment");
         assert!(names.contains("PATH=") && !names.contains("HOME="));
 
         fs::write(directory.path().join("code"), "3").expect("code");
-        assert_eq!(call(), Err("tests failed: exit status: 3".to_owned()));
+        assert_eq!(call(), Err("compile failed: exit status: 3".to_owned()));
 
         fs::remove_file(&seen).expect("remove");
         cancellation.cancel();
@@ -615,17 +596,26 @@ mod tests {
     }
 
     #[test]
-    fn the_tests_run_unless_the_operator_skips_them() {
+    fn a_release_compiles_the_executable_and_starts_no_test() {
         let directory = tempfile::tempdir().expect("directory");
-        let environment = fake_cargo(directory.path(), "echo \"$1\" > ran; exit 3");
-        let ran = directory.path().join("ran");
-        let tests = |skip| run_tests(directory.path(), skip, &environment, &Cancellation::new());
-
-        assert_eq!(tests(true), Ok(()));
-        assert!(!ran.exists());
-
-        assert_eq!(tests(false), Err("tests failed: exit status: 3".to_owned()));
-        assert_eq!(fs::read_to_string(&ran).expect("ran"), "test\n");
+        let environment = fake_cargo(directory.path(), "echo \"$*\" >> ran");
+        let roots = [("/Users/someone".to_owned(), "/build/home")];
+        // The early build has no identity yet; the build of the tag has one.
+        for identity in [None, Some(&IDENTITY)] {
+            compile_release(
+                "release compile",
+                directory.path(),
+                identity,
+                &environment,
+                &roots,
+                &Cancellation::new(),
+            )
+            .expect("compile");
+        }
+        assert_eq!(
+            fs::read_to_string(directory.path().join("ran")).expect("ran"),
+            format!("build --locked --release --package larch-cli --target {TARGET}\n").repeat(2)
+        );
     }
 
     #[test]
@@ -649,7 +639,13 @@ mod tests {
                 }
                 cancellation.cancel();
             });
-            cargo("tests", directory.path(), &[], &environment, &cancellation)
+            cargo(
+                "compile",
+                directory.path(),
+                &[],
+                &environment,
+                &cancellation,
+            )
         });
         assert_eq!(result, Err("the build was cancelled".to_owned()));
         let groups = fs::read_to_string(directory.path().join("groups")).expect("groups");
@@ -778,7 +774,7 @@ mod tests {
         // A failed build keeps nothing.
         forget_kept(&root, &IDENTITY);
         kept_or_built(&root, &IDENTITY, b"license\n", || {
-            Err("cargo test failed".to_owned())
+            Err("cargo build failed".to_owned())
         })
         .err()
         .expect("failure");

@@ -372,7 +372,8 @@ includes a merged commit whose files differ from the release branch because
 Record `PR_NUMBER` from `scripts/larch.sh pr create` stdout. First wait for the
 candidate's ordinary PR checks. `merge pr` uses the merge queue when enabled
 and otherwise requests a protected squash merge. Never pass `--admin` or a
-queue-bypass option. With a merge queue, ordinary `origin/main` advancement
+queue-bypass option. Strict branch protection makes the merged tree the one that
+this CI tested. With a merge queue, ordinary `origin/main` advancement
 does not require rebasing the release branch. Without a queue, update the
 branch and rerun checks when strict branch protection requires it. A competing
 release that changes `plugin.json` on main requires a new version decision.
@@ -435,7 +436,41 @@ and call no other tool between waits. On `BGJOB_STATUS=DONE`, read the full KV
 block and `$NOTES_DIR/bgjob/release-merge-queue.result.env`. Continue only when
 `BGJOB_RC=0`; `merge wait` returns zero only after an observed `MERGED` state.
 
-After the PR is observably merged, stage the tag and draft from GitHub's exact
+**macOS tests.** CI tests on Linux. The `macOS tests` workflow tests each commit
+of `main` on a Mac, and `release stage` refuses a commit whose run did not pass.
+After the PR is observably merged, wait for that run:
+
+```bash
+NOTES_DIR="$(dirname "$PR_LIST_FILE")"
+WORKTREE_LARCH="$PWD/target/release/larch"
+LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob start \
+  --step release-macos-tests \
+  --tmpdir "$NOTES_DIR" \
+  --budget-s 7800 \
+  -- \
+  "$PWD/scripts/larch.sh" release wait-tests --repo "$REPO" --pr "$PR_NUMBER"
+```
+
+Continue only when the launch prints `BGJOB_STATUS=STARTED STEP=release-macos-tests`.
+Wait for it only through this command, with Bash `timeout: 330000`:
+
+```bash
+NOTES_DIR="$(dirname "$PR_LIST_FILE")"
+WORKTREE_LARCH="$PWD/target/release/larch"
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob wait \
+  --step release-macos-tests \
+  --tmpdir "$NOTES_DIR" \
+  --max-wait-s 270
+```
+
+On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately, with no prose and
+no other call between waits. Continue only when `BGJOB_RC=0`. On a failure the
+job log names the run. Show the operator which tests failed. An intermittent
+failure: the operator re-runs the failed job on GitHub, then repeat these two
+fences. A real one: nothing is tagged yet, so stop; the fix goes to `main`, and
+a new `/release` cuts the next version.
+
+Then stage the tag and draft from GitHub's exact
 merged commit. The stage verb verifies that commit's root `plugin.json`, emits
 it as `SOURCE_COMMIT`, builds the tagged projection commit, and emits that as
 `RELEASE_COMMIT`. Then reconcile the PR list against `baseline..SOURCE_COMMIT`
@@ -533,18 +568,12 @@ Continue only when the asset bgjob launch prints
 `BGJOB_STATUS=STARTED STEP=release-assets`.
 
 `release build-assets` owns everything between the draft and a complete signed
-asset set. It tests and builds the tagged commit on this Mac in a clean
-checkout, uploads the archive to the draft, dispatches the asset
-workflow at the tag to sign it, and waits for that run. It needs an Apple
+asset set. It builds the tagged commit on this Mac in a clean checkout, uploads
+the archive to the draft, dispatches the asset workflow at the tag to sign it, and waits for that run. It needs an Apple
 Silicon Mac. It first waits for a running early build, then finishes in that
 build's worktree. Without a usable early build it starts from scratch in a
 temporary one. The job log shows how long each phase took, in lines that start
 with `release build:`.
-
-`--skip-tests` builds without testing the commit on this Mac again. Add it to
-the asset fence only when the operator asks for that in this release, and only
-when the release PR passed CI. Every other check stays. Say in the final report
-that the tests were skipped.
 
 Wait for it only through this command, with Bash `timeout: 330000`:
 
@@ -771,10 +800,11 @@ Runtime helpers:
 - `"$PWD/scripts/larch.sh" release prepare`: fetch once unless `--no-fetch` is set for a dry run, pin `RELEASE_SHA`, write PR list (larch-logs housekeeping PRs excluded; count reported as `IGNORED_LARCHLOG_PR_COUNT`), aggregate bump KV
 - `"$PWD/scripts/larch.sh" release set-version`: synchronized plugin, Cargo workspace, internal path dependency, and lockfile version write
 - `"$PWD/scripts/larch.sh" release ensure-policy`: read and verify immutable-release policy without mutating repository configuration
-- `"$PWD/scripts/larch.sh" release prebuild`: compile the release branch commit on this Mac while its PR is in CI, so that `release build-assets` starts warm; it tests and publishes nothing
-- `"$PWD/scripts/larch.sh" release stage`: resolve the merged PR commit, build and tag its projection commit, and create or verify its draft Release; `--dry-run` builds and proves the projection only, with no tag, push, or draft
+- `"$PWD/scripts/larch.sh" release prebuild`: compile the release branch commit on this Mac while its PR is in CI, so that `release build-assets` starts warm; it publishes nothing
+- `"$PWD/scripts/larch.sh" release wait-tests`: wait until the `macOS tests` run of the merged release commit passed
+- `"$PWD/scripts/larch.sh" release stage`: resolve the merged PR commit, require its macOS tests, build and tag its projection commit, and create or verify its draft Release; `--dry-run` builds and proves the projection only, with no tag, push, or draft
 - `"$PWD/scripts/larch.sh" release reconcile-notes`: recompute `baseline..SOURCE_COMMIT` PRs, write additions vs prepare's list, and surface `ADDED_PR_COUNT`
-- `"$PWD/scripts/larch.sh" release build-assets`: build and test the tagged commit on this Mac, upload the archive to the draft, and wait for the asset workflow to sign it
+- `"$PWD/scripts/larch.sh" release build-assets`: build the tagged commit on this Mac, upload the archive to the draft, and wait for the asset workflow to sign it
 - `"$PWD/scripts/larch.sh" release validate-draft`: verify the projection-tag-bound draft and complete asset set before publication
 - `"$PWD/scripts/larch.sh" release finish`: revalidate, publish immutable, verify release attestations, promote Latest, and fast-forward the marketplace-pinned `stable` branch to the tagged commit
 - `"$PWD/scripts/larch.sh" release promote`: promote a specific release after `finish`, or during promote-only recovery

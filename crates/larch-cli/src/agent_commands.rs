@@ -25,7 +25,7 @@ use larch_adapters::{
     ExactDiffRequest, GitCli, GitCliError, GitCliPolicy, GitPath as GitCliPath, GitRef,
     GixRepository, NoopProcessObserver, PathIntent, PluginRoot, TemporaryRoot, TokioProcessRunner,
     account_health::{AccountAdmission, admit_accounts, evidence_path},
-    accounts::{AccountContext, decide_once, evidence_scope, process_account_decision},
+    accounts::{AccountContext, decide_once, evidence_scope, key_under, process_account_decision},
     atomic_write_bytes, check_reviewers, read_optional_utf8_lossy, read_utf8,
     run_cursor_model_list,
     runtime::{Cancellation, LarchRuntime},
@@ -530,8 +530,16 @@ pub fn with_reviewer_probe<T>(
     let text = |name: &str| variable(name).and_then(|value| value.into_string().ok());
     let path_env = text(env_names::PATH);
     let user = text(env_names::USER);
-    let openai_api_key = larch_adapters::accounts::exported_key(larch_core::VendorProgram::Codex);
-    let cursor_api_key = larch_adapters::accounts::exported_key(larch_core::VendorProgram::Cursor);
+    // `prepare_launch` says why there is no decision; such a launch has no key.
+    let decision = decide_once(AccountContext {
+        vendors: &account_vendors(),
+        user_home: &home,
+        variable: &variable,
+    })
+    .ok();
+    let key = |program| key_under(decision.as_ref()?, program, &variable);
+    let openai_api_key = key(VendorProgram::Codex);
+    let cursor_api_key = key(VendorProgram::Cursor);
     let admission = admission(&runtime, &variable);
     // The labels are for the operator's terminal alone.
     if let Some(why) = &admission.for_operator {

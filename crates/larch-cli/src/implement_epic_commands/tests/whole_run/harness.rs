@@ -18,6 +18,7 @@ use crate::implement_epic_commands::{
     binding::{Pace, normalize_epic, set_test_checkout},
     bindings::{self, set_test_var},
     cleaning::CLONES,
+    debugging::from_debugger,
     dispatch_verb,
     fixing::await_file_paced,
     ledger::v2_loop_dir,
@@ -121,6 +122,8 @@ pub struct Harness {
     /// check of #9212, as version 58 had none, so a test can leave a
     /// version-58 loop as version 58 left it.
     pub v58: Cell<bool>,
+    /// `loop-start` runs under `/run-and-debug` (#9915).
+    debugged: Cell<bool>,
     pub transcript: PathBuf,
     verbs: RefCell<Vec<String>>,
     agents: RefCell<Vec<AgentCall>>,
@@ -160,6 +163,7 @@ impl Harness {
             panel,
             protocol: None,
             v58: Cell::new(false),
+            debugged: Cell::new(false),
             transcript,
             verbs: RefCell::new(Vec::new()),
             agents: RefCell::new(Vec::new()),
@@ -382,6 +386,12 @@ impl Harness {
         self.start_loop_as(self.epic, limit)
     }
 
+    /// `loop-start --parent-context context` (#9915).
+    pub fn loop_start_under(&self, context: &Path) -> Result<Vec<String>, String> {
+        self.debugged.set(from_debugger(Some(context))?);
+        self.loop_start(None)
+    }
+
     /// Rule 9: `loop-start` given the epic by its bare number, resolved
     /// through the checkout's `[larch-epics]` table: `epic_repo` on GitHub,
     /// `epic_group_url` on GitLab.
@@ -433,6 +443,7 @@ impl Harness {
                 root: &root,
                 workdir: &scratch,
                 limit,
+                debugged: self.debugged.get(),
             },
             None,
             &|| Ok(self.transcript.clone()),

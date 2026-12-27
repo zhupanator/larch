@@ -571,9 +571,10 @@ pub struct SessionStart<'a> {
     pub template: &'a str,
     pub panel: (Vec<String>, String),
     pub skill: &'a dyn Fn(bool) -> Result<String, String>,
-    /// Records the installation of the loop id it is given, and binds the
-    /// epic to its account, before the session is in the ledger.
-    pub keep: &'a dyn Fn(&str) -> Result<(), String>,
+    /// Records the installation of the loop id it is given, notes the session
+    /// id for a debugger (#9915), and binds the epic to its account, before
+    /// the session is in the ledger.
+    pub keep: &'a dyn Fn(&str, &str) -> Result<(), String>,
     /// Undoes the account that `keep` bound the epic to, when the start fails.
     pub unkeep: &'a dyn Fn() -> Result<(), String>,
     /// Whether a signal asks the start to stop.
@@ -746,7 +747,7 @@ pub fn start_session(
             );
         }
         keep_limit(dir, start, session, issued.limit.as_ref())?;
-        (start.keep)(&issued.loop_id)?;
+        (start.keep)(&issued.loop_id, &issued.id)?;
         rows.push(LedgerRow {
             session,
             id: issued.id.clone(),

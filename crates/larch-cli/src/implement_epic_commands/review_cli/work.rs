@@ -277,6 +277,11 @@ async fn answer<F: Future<Output = ()>>(
         write(request, answered, id, &mut refused)
     });
     let status = end.status(staged);
+    lines.extend(crate::implement_epic_commands::debugging::from_reviewer(
+        &target.dir,
+        &request.reporter(),
+        &ended.called.result.answer,
+    ));
     let recorded = unrecorded(&target.dir, request, ended, status).is_none_or(|line| {
         let kept = keep_unrecorded(&target.dir, request, &line);
         lines.push(line);

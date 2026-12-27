@@ -18,6 +18,7 @@ use super::{
     scenario_f::scenario_f,
     scenario_g::scenario_g,
     scenario_h::scenario_h,
+    scenario_i::scenario_i,
     switch::across_the_switch,
 };
 use larch_core::implement_epic::{brief::verbs_named, forge::ForgeKind};
@@ -45,6 +46,7 @@ const SCENARIOS: &[Scenario] = &[
     ("f. a limited run", scenario_f),
     ("g. owners in trouble", scenario_g),
     ("h. work outside steps", scenario_h),
+    ("i. under the debugger", scenario_i),
     ("child issues", children),
     ("6. the body cap's worst case", body_cap),
     ("7. the finished v58 epic", finished),

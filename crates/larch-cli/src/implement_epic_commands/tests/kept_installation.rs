@@ -117,6 +117,7 @@ mod kept_installation_tests {
                     root,
                     workdir: scratch,
                     limit,
+                    debugged: false,
                 },
                 given,
                 &|| Ok(scratch.join("driver.jsonl")),

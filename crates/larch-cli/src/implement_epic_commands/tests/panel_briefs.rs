@@ -7,7 +7,7 @@
 //! cargo test -p larch-cli --bin larch brief` in the checkout writes them again.
 #[cfg(test)]
 mod panel_brief_tests {
-    use super::super::{World, lines, names};
+    use super::super::{World, lines, names, writes_golden_briefs};
     use crate::implement_epic_commands::{BriefArgs, steps};
     use larch_core::implement_epic::{
         agreement::RECHECK_FILE,
@@ -286,7 +286,7 @@ mod panel_brief_tests {
             assert!(!text.contains("${CLAUDE_PLUGIN_ROOT}"), "{role}: {text}");
             assert_eq!(brief::lint_filled(&text), Vec::<String>::new(), "{role}");
             let golden = golden_dir.join(format!("{}.md", role.trim_end_matches("er")));
-            if std::env::var_os("LARCH_WRITE_V2_BRIEFS").is_some() {
+            if writes_golden_briefs() {
                 fs::create_dir_all(&golden_dir).expect("golden dir");
                 fs::write(&golden, &text).expect("golden");
             }

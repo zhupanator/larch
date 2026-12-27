@@ -951,6 +951,36 @@ fn zero_byte_index_lock_is_removed_and_the_stage_retries_once() {
     );
 }
 
+/// On a loaded Mac `lsof` ran past its time limit, so the stale lock stayed
+/// (#10028).
+#[test]
+#[cfg(target_os = "macos")]
+fn a_stale_index_lock_is_removed_without_lsof() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temp = TempDir::new().expect("tempdir");
+    let repo = init_repo(temp.path());
+    fs::write(repo.join("file.txt"), "changed\n").expect("write");
+    let lock = repo.join(".git/index.lock");
+    fs::write(&lock, b"").expect("stale lock");
+    let bin = temp.path().join("bin");
+    fs::create_dir(&bin).expect("bin");
+    let lsof = bin.join("lsof");
+    fs::write(&lsof, "#!/bin/sh\necho 'no answer' >&2\nexit 1\n").expect("lsof");
+    fs::set_permissions(&lsof, fs::Permissions::from_mode(0o755)).expect("mode");
+    let path = std::env::var("PATH").expect("PATH");
+
+    larch()
+        .args(["git", "stage", "file.txt"])
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .current_dir(&repo)
+        .assert()
+        .success()
+        .stderr(predicates::str::contains("removed stale .git/index.lock"));
+
+    assert!(!lock.exists());
+}
+
 #[test]
 fn nonempty_index_lock_is_never_removed() {
     let temp = TempDir::new().expect("tempdir");

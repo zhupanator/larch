@@ -3504,7 +3504,7 @@ pub async fn post_merge(
         CiVerdict::Manual => "manual",
         CiVerdict::None | CiVerdict::Conflict => "-",
     };
-    let url = checks.first().map_or("-", |check| check.url.as_str());
+    let url = ci::verdict_page(verdict, &checks);
     let mut lines = vec![format!("pipeline {} {status} {url}", verdict.as_str())];
     let tags = forge
         .commit_tags(project, commit)
@@ -3765,7 +3765,7 @@ pub(super) async fn post_merge_retry(
 }
 
 /// The `pipeline` line's status and page: the pipeline's own (GitLab), else
-/// the verdict's word and the first check's page (GitHub).
+/// the verdict's word and the page of a check that decided it (GitHub).
 fn status_and_url(verdict: CiVerdict, read: &DefaultCi) -> (&str, &str) {
     let status = if read.status.is_empty() {
         match verdict {
@@ -3778,7 +3778,7 @@ fn status_and_url(verdict: CiVerdict, read: &DefaultCi) -> (&str, &str) {
         read.status.as_str()
     };
     let url = if read.url.is_empty() {
-        read.checks.first().map_or("-", |check| check.url.as_str())
+        ci::verdict_page(verdict, &read.checks)
     } else {
         read.url.as_str()
     };

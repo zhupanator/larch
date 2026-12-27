@@ -20,6 +20,7 @@ mod sorting_tests {
         ChildEnvironment,
         implement_epic::{
             forge::ForgeKind,
+            inputs,
             panel_pins::{Cli, PanelPins},
             settings::cli_limits,
             sorting::{Route, record},
@@ -31,6 +32,7 @@ mod sorting_tests {
         ffi::OsString,
         fs,
         future::{Future, pending, ready},
+        os::unix::fs::{PermissionsExt as _, symlink},
         path::{Path, PathBuf},
         sync::{Barrier, Mutex},
     };
@@ -652,6 +654,68 @@ mod sorting_tests {
         assert!(record.contains("sorted: claims 2 keep 2 "), "{record}");
     }
 
+    /// An older answer that a failed retry dropped is no answer, as the
+    /// agreement has it, wherever that call is recorded: with Sonnet out too,
+    /// Fable's alone owes Opus' before anything is sorted.
+    #[test]
+    fn an_answer_a_failed_retry_dropped_does_not_keep_opus_out() {
+        const LATER: &str = "2099-01-01T00:00:00Z";
+        for in_table in [false, true] {
+            let setup = setup(ForgeKind::GitHub);
+            setup.log("note", "its review panel: codex sonnet fable");
+            let clones = [setup.clone(), setup.clone()];
+            let clean = format!("{}\nresult: none\nfindings: 0", setup.heads_line());
+            setup.answer(&clean);
+            let codex = setup.outcome(&setup.args(&clones[0], "review", "1"));
+            assert_eq!(codex.code, 0, "{:?}", codex.lines);
+            if in_table {
+                let table = read(&setup.dir(), "cli-usage.tsv");
+                let mut row: Vec<&str> = table.lines().last().expect("a row").split('\t').collect();
+                (row[4], row[12], row[13], row[14]) = ("2", LATER, LATER, "failed");
+                setup.step_file("cli-usage.tsv", &format!("{table}{}\n", row.join("\t")));
+            } else {
+                let record = read(&setup.dir(), "inputs-1.md");
+                let (name, text) = inputs::ended_call(
+                    &record,
+                    (1, "codex"),
+                    ("codex", 2),
+                    (LATER, LATER),
+                    "failed",
+                );
+                setup.step_file(&name, &text);
+            }
+            let found = reviews(&format!(
+                "{}\n## 1. wrong\nsrc/a.rs:1\nfindings: 1",
+                setup.heads_line()
+            ));
+            let failed = "exit 1\n".to_owned();
+            setup.claude_steps(&[
+                failed.clone(),
+                failed,
+                found,
+                reviews(&clean),
+                answers(KEPT),
+            ]);
+            let calls = [("sonnet", &*clones[0]), ("fable", &*clones[1])];
+            let first = panel(&setup, &round_of(&setup, "review", 1, &calls));
+            assert_eq!(
+                (first.code, last(&first)),
+                (2, "unanswered 1 ran fable failed codex,sonnet missing opus"),
+                "{:?}",
+                first.lines
+            );
+            // Nor does Fable alone, called again, end the round.
+            let again = panel(&setup, &round_of(&setup, "review", 1, &calls[1..]));
+            assert_eq!(last(&again), last(&first));
+            assert_eq!(setup.sorting_files(), Vec::<String>::new());
+
+            let opus = round_of(&setup, "review", 1, &[("opus", &clones[0])]);
+            let then = panel(&setup, &opus);
+            assert_eq!(then.code, 0, "{:?}", then.lines);
+            assert_eq!(last(&then), "answered 1 ran fable,opus failed codex,sonnet");
+        }
+    }
+
     /// A review leaves out no reviewer of its panel: not a call the owner
     /// forgot, nor a panel no one recorded or that can't be read.
     #[test]
@@ -829,15 +893,23 @@ mod sorting_tests {
     }
 
     /// The judge's clone holds nothing of who raised what: no reviewer's
-    /// assignment or answer, and no earlier judge's.
+    /// assignment or answer, an older larch's among them, and no earlier
+    /// judge's. What is no call's stays, whatever it is called.
     #[test]
     fn the_judge_finds_no_other_calls_files() {
         let setup = setup(ForgeKind::GitHub);
         let clone = setup.clone();
         setup.one_claim(&clone);
         let scratch = clone.join(".git/scratch");
-        let own = scratch.join("review-notes");
-        fs::create_dir_all(&own).expect("a directory of another form");
+        for own in ["review-notes", "review-review-personal-notes-call1"] {
+            fs::create_dir_all(scratch.join(own)).expect("a directory of another form");
+        }
+        for older in ["review-review-1-codex-1", "review-check-1-opus-2-for-codex"] {
+            let output = scratch.join(format!("{older}.out"));
+            fs::create_dir_all(scratch.join(older)).expect("stage");
+            fs::create_dir_all(&output).expect("output");
+            fs::write(output.join("answer.md"), "codex said so\n").expect("answer");
+        }
         assert!(scratch.join("review-review-1-codex-1-call1.out").is_dir());
         let listed = setup.record.with_extension("listed");
         let list = format!("ls '{}' >> '{}'\n", scratch.display(), listed.display());
@@ -853,13 +925,59 @@ mod sorting_tests {
                 .collect::<Vec<_>>(),
             [
                 "review-notes",
+                "review-review-personal-notes-call1",
                 "review-sort-1-opus-1-call1",
                 "review-sort-1-opus-1-call1.out",
                 "review-notes",
+                "review-review-personal-notes-call1",
                 "review-sort-1-opus-2-call1",
                 "review-sort-1-opus-2-call1.out",
             ]
         );
+    }
+
+    /// A scratch that can't be listed whole, one a link leads out of the clone,
+    /// and a call's name that is no directory: nothing is removed, and no judge
+    /// is asked beside what may be left.
+    #[test]
+    fn a_scratch_that_is_not_surely_cleared_asks_no_judge() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        setup.one_claim(&clone);
+        setup.claude_steps(&[answers(KEPT)]);
+        let scratch = clone.join(".git/scratch");
+        let stage = "review-review-1-codex-1-call1";
+        let refused = |what: &str| {
+            let why = setup
+                .sort_as(&setup.sorting_args(&clone), None, pending())
+                .map(|outcome| outcome.lines)
+                .expect_err(what);
+            assert_eq!(setup.claude_calls(), Vec::<String>::new(), "{what}");
+            assert_eq!(setup.sorting_files(), Vec::<String>::new(), "{what}");
+            why
+        };
+        let mode = |mode| fs::set_permissions(&scratch, fs::Permissions::from_mode(mode));
+        mode(0o300).expect("no listing");
+        let why = refused("unreadable");
+        mode(0o700).expect("a listing");
+        assert!(why.contains(".git/scratch: "), "{why}");
+        assert!(scratch.join(stage).is_dir());
+
+        let outside = setup.world.scratch().join("elsewhere");
+        fs::rename(&scratch, &outside).expect("moved");
+        symlink(&outside, &scratch).expect("a link");
+        let why = refused("linked");
+        assert!(why.contains("leads out of its clone by a link"), "{why}");
+        assert!(outside.join(stage).is_dir());
+        fs::remove_file(&scratch).expect("the link");
+        fs::rename(&outside, &scratch).expect("back");
+
+        let linked = scratch.join("review-check-9-opus-1-call1");
+        symlink(&outside, &linked).expect("a link");
+        let why = refused("a stage that is a link");
+        assert!(why.contains("is no directory"), "{why}");
+        fs::remove_file(&linked).expect("the link");
+        assert_eq!(setup.sort(&clone).lines[0], "call opus 1 ok");
     }
 
     /// #9990 item 10: a stop, a refusal such as a login that ended, and an

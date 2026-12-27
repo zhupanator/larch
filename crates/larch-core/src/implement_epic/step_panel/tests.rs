@@ -19,6 +19,19 @@ mod step_panel_tests {
     }
 
     #[test]
+    fn opus_is_owed_only_where_no_ordinary_reviewer_gave_the_review() {
+        let given = ["codex", "sonnet", "fable"];
+        assert_eq!(
+            unread_ordinary(&given, |name| name == "fable"),
+            Some(vec!["codex", "sonnet"])
+        );
+        assert_eq!(unread_ordinary(&given, |name| name == "sonnet"), None);
+        let earlier = unread_ordinary(&["cursor", "codex"], |_| false);
+        assert_eq!(earlier, Some(vec!["codex", "cursor"]));
+        assert_eq!(unread_ordinary(&["fable"], |_| false), None);
+    }
+
+    #[test]
     fn an_added_reviewer_is_one_the_pins_list() {
         let pins = PanelPins::shipped().expect("the shipped pins");
         for name in ["gemini", "cursor"] {

@@ -864,8 +864,11 @@ fn combine(round: u32, into: u32, shares: &[Share], files: &Files) -> Result<Mer
         lines.push(format!("raised by: {}", checkers.join(", ")));
         lines.extend(section.lines[1..].iter().map(|line| (*line).to_owned()));
     }
-    let first = highest_before(files, into) + 1;
-    for (number, claim) in (first..).zip(new_claims(into, shares, &checks, files)) {
+    let mut number = highest_before(files, into);
+    for claim in new_claims(into, shares, &checks, files) {
+        number = number.checked_add(1).ok_or_else(|| {
+            format!("the step's findings go up to {number}: no number is left for round {into}'s new ones")
+        })?;
         count(claim.section);
         let (_, rest) = claim.section.lines[0].split_once(". ").unwrap_or_default();
         lines.push(format!("## {number}. {rest}"));

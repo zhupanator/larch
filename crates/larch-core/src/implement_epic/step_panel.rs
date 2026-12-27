@@ -15,6 +15,18 @@ use super::{
 /// them, and Opus stands in for a review neither gave.
 pub const ORDINARY: [Cli; 2] = [Cli::Codex, Cli::Sonnet];
 
+/// The ordinary reviewers a review was `given` to, an earlier run's Cursor
+/// among them, when `read` says that none of them gave it: once each is out,
+/// Opus stands in. `None` when one gave it or none was asked.
+pub fn unread_ordinary<'a>(given: &[&'a str], read: impl Fn(&str) -> bool) -> Option<Vec<&'a str>> {
+    let mut ordinary = Vec::new();
+    for cli in ORDINARY.into_iter().chain([Cli::Cursor]) {
+        ordinary.extend(given.iter().copied().find(|name| *name == cli.as_str()));
+    }
+    let unread = !ordinary.is_empty() && !ordinary.iter().any(|name| read(name));
+    unread.then_some(ordinary)
+}
+
 /// The reviewers an `--add` names, each one the pins file lists.
 ///
 /// # Errors

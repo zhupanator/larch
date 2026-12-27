@@ -11,14 +11,14 @@ use super::{
     BUSY_EXIT, FAILED_EXIT, Outcome, Request, Staged, Target, UNCONFIRMED_EXIT, Verb, file_names,
     read_file,
 };
-use crate::implement_epic_commands::{Run, cleaning, locks};
+use crate::implement_epic_commands::{Run, all_file_names, cleaning, locks, real_dir};
 use larch_core::{
     HeldFile, hex_lower,
     implement_epic::{
         panel_pins::Cli,
         panel_sessions,
         settings::ProbeLimits,
-        staging::{invocation_name, is_invocation, legacy_stage_cli, output_name},
+        staging::{invocation_name, is_stage, legacy_stage_cli, output_name},
     },
 };
 use sha2::{Digest as _, Sha256};
@@ -162,8 +162,9 @@ impl Apart {
     }
 
     /// Wait out a call of an older larch, which holds no lock, in `clone`
-    /// or in `cli`'s conversation of the step, in any run of the epic.
-    pub(super) async fn legacy(&self, clone: &Path, cli: Cli) -> Result<(), Unheld> {
+    /// or in `cli`'s conversation of the step, in any run of the epic; in the
+    /// clone alone with no `cli`, for a call that resumes no conversation.
+    pub(super) async fn legacy(&self, clone: &Path, cli: Option<Cli>) -> Result<(), Unheld> {
         while let Some(stage) = self.legacy_call(clone, cli) {
             self.wait(|| format!("a call of an older larch runs in {}", stage.display()))
                 .await?;
@@ -174,11 +175,12 @@ impl Apart {
     /// The staging directory of an older larch's call that may still run:
     /// its CLI's `answer.md` is not there, and its job's budget, which no
     /// setting of this call says, is not over.
-    fn legacy_call(&self, clone: &Path, cli: Cli) -> Option<PathBuf> {
-        let others = self.clones.iter().flat_map(|clones| {
+    fn legacy_call(&self, clone: &Path, cli: Option<Cli>) -> Option<PathBuf> {
+        let clones = self.clones.iter().filter(|_| cli.is_some());
+        let others = clones.flat_map(|clones| {
             file_names(clones)
                 .into_iter()
-                .map(|name| (clones.join(name), Some(cli)))
+                .map(|name| (clones.join(name), cli))
         });
         std::iter::once((clone.to_path_buf(), None))
             .chain(others)
@@ -217,14 +219,40 @@ impl Apart {
     }
 }
 
-/// Remove from `parent` what the ended calls of a held clone left there: a
-/// reader of the clone would find who raised what, and an earlier judge's word.
+/// Remove from the scratch directory `parent` of a held clone what its ended
+/// calls left there, an older larch's too: a reader of the clone would find
+/// who raised what, and an earlier judge's word. Only what [`is_stage`] names
+/// goes, and only from the clone itself.
+///
+/// # Errors
+/// A `parent` that a link leads out of the clone, a listing that is not whole,
+/// and a stage that is no directory or can't be removed: any of them may leave
+/// a call's files in sight.
 pub(super) fn clear_stages(parent: &Path) -> Result<(), String> {
-    for name in file_names(parent) {
-        let path = parent.join(&name);
-        if is_invocation(&name) {
-            fs::remove_dir_all(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let failed = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
+    match fs::symlink_metadata(parent) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(failed(parent, error)),
+        // The clone's own path is a real one, so a link is below it.
+        Ok(_) if real_dir(parent)? != parent => {
+            return Err(format!(
+                "{} leads out of its clone by a link: nothing was removed",
+                parent.display()
+            ));
         }
+        Ok(_) => {}
+    }
+    let names = all_file_names(parent).map_err(|error| failed(parent, error))?;
+    for name in names.into_iter().filter(|name| is_stage(name)) {
+        let path = parent.join(name);
+        let kind = fs::symlink_metadata(&path).map_err(|error| failed(&path, error))?;
+        if !kind.is_dir() {
+            return Err(format!(
+                "{} has a call's name and is no directory: move it out of the clone",
+                path.display()
+            ));
+        }
+        fs::remove_dir_all(&path).map_err(|error| failed(&path, error))?;
     }
     Ok(())
 }

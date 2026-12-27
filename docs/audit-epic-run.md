@@ -1268,7 +1268,7 @@ done included 0 discarded 0 undecided 0
 
 ## The ballots
 
-Each voter of round `k` has one file, `vote-<k>-<voter>.md`. The voters are `codex`, `sonnet`, `opus`, `fable` and `session`, in that order everywhere. The audit's session writes its own file first, before it reads another ballot, so its vote is its own. Then the four reviewers [vote](#a-reviewers-vote). A round has one second seat: a round of an earlier audit with a `cursor` ballot and no `sonnet` one is counted and named with `cursor` in that seat, and where both are there, the one of the two that reviewed votes, else `sonnet`.
+Each voter of round `k` has one file, `vote-<k>-<voter>.md`. The voters are `codex`, `sonnet`, `opus`, `fable` and `session`, in that order everywhere. The audit's session writes its own file first, before it reads another ballot, so its vote is its own. Then the four reviewers [vote](#a-reviewers-vote). A round has one second seat, and the audit's reviews say whose: `cursor`'s in an earlier audit that `cursor` reviewed or failed to and `sonnet` did not, else `sonnet`'s. Its ballot is the one due, counted and named, and the other's counts for nothing. Where both were asked for a review, a round that `cursor` alone voted in is `cursor`'s.
 
 ```text
 ## <m>. for <form>: <reason, with the figure, line or decision that shows it>

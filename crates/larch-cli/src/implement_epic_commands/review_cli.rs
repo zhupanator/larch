@@ -779,7 +779,7 @@ async fn hold_session(
     dir: &Path,
     request: &Request,
 ) -> Result<(Session, Option<Held>), Unheld> {
-    apart.legacy(&request.clone, request.cli).await?;
+    apart.legacy(&request.clone, Some(request.cli)).await?;
     loop {
         let session = Session::of(dir, request).map_err(Unheld::Failed)?;
         let Some(id) = &session.held else {

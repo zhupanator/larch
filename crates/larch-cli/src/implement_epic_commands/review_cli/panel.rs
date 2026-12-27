@@ -9,16 +9,17 @@
 use super::{BUSY_EXIT, FAILED_EXIT, STOPPED_EXIT, review_cli_verb, sorting::sort_findings_verb};
 use crate::implement_epic_commands::{
     Outcome, ReviewCliArgs, ReviewPanelArgs, Run, SortFindingsArgs, Verb,
-    posting::UNCONFIRMED_EXIT, round_inputs,
+    posting::UNCONFIRMED_EXIT, round_inputs, work::usage_rows,
 };
 use larch_core::implement_epic::{
     calls::Calls,
-    checks::Files,
+    checks::{Files, checked_by},
+    cost::cli::UsageRow,
     inputs::{self, Inputs},
     panel_answer,
     panel_pins::{Cli, Role},
     sorting::{Route, record},
-    step_panel::ORDINARY,
+    step_panel::unread_ordinary,
 };
 use std::{
     path::{Path, PathBuf},
@@ -187,6 +188,47 @@ pub fn in_turn(
         .collect()
 }
 
+/// A round's evidence, as the agreement reads it: its files with no stray
+/// addition, and the step's usage rows.
+struct Evidence {
+    files: Files,
+    rows: Vec<UsageRow>,
+    round: u32,
+}
+
+impl Evidence {
+    fn read(dir: &Path, step: &str, round: u32) -> Result<Self, String> {
+        let mut files = round_inputs::trusted(dir)?;
+        inputs::drop_strays(step, &mut files);
+        Ok(Self {
+            files,
+            rows: usage_rows(dir)?,
+            round,
+        })
+    }
+
+    /// The round's ended calls: a review's in the usage table too, which names
+    /// no reviewer a check's substitute stood in for.
+    fn calls(&self, check: bool) -> Calls<'_> {
+        let calls = Calls::ended(&self.files, self.round);
+        if check {
+            calls
+        } else {
+            calls.with_reviews(&self.rows, self.round)
+        }
+    }
+
+    /// Whether `reviewer`'s part has its answer: its file, and no newer call
+    /// of the one who gave it that failed.
+    fn answered(&self, calls: &Calls<'_>, reviewer: &str) -> bool {
+        let name = panel_answer::file_name(Role::Review, &self.round.to_string(), reviewer);
+        self.files.get(&name).is_some_and(|text| {
+            let by = checked_by(text).unwrap_or(reviewer);
+            calls.answered(reviewer, by) != Some(false)
+        })
+    }
+}
+
 /// Who took part in the round, and who still has to.
 struct Took {
     /// The reviewers whose answer is there.
@@ -194,7 +236,7 @@ struct Took {
     /// Those of the panel who failed their retry.
     failed: Vec<String>,
     /// Those with neither, or for a check with no answer. Opus is one in a
-    /// review that no ordinary reviewer answered: it stands in for them.
+    /// review whose ordinary reviewers are all out: it stands in for them.
     missing: Vec<String>,
 }
 
@@ -205,52 +247,44 @@ struct Took {
 /// As [`round_inputs::review_panel`].
 fn left_out(args: &ReviewPanelArgs, dir: &Path, parts: &[Part]) -> Result<Vec<String>, String> {
     let mut panel = round_inputs::review_panel(dir, &args.step, args.round)?;
-    let files = round_inputs::trusted(dir)?;
-    let calls = Calls::ended(&files, args.round);
+    let evidence = Evidence::read(dir, &args.step, args.round)?;
+    let calls = evidence.calls(false);
     panel.retain(|name| {
-        !answered_by(&files, args.round, name)
+        !evidence.answered(&calls, name)
             && calls.failed(name, name).is_none()
             && parts.iter().all(|part| part.reviewer.as_str() != name)
     });
     Ok(panel)
 }
 
-/// Whether `reviewer`'s part of round `round` has its answer.
-fn answered_by(files: &Files, round: u32, reviewer: &str) -> bool {
-    files.contains_key(&panel_answer::file_name(
-        Role::Review,
-        &round.to_string(),
-        reviewer,
-    ))
-}
-
-/// Who took part in round `round`, by its record and its files.
-fn took(files: &Files, round: u32, parts: &[Part]) -> Result<Took, String> {
+/// Who took part in the round of `evidence`, by its record, its files and its
+/// calls.
+fn took(evidence: &Evidence, parts: &[Part]) -> Result<Took, String> {
+    let (files, round) = (&evidence.files, evidence.round);
     let bound = inputs::of_round(files, round)?
         .ok_or_else(|| format!("round {round} has no {}", Inputs::file(round)))?;
-    let calls = Calls::ended(files, round);
-    let there = |name: &str| answered_by(files, round, name);
     let check = !bound.plan.is_empty();
-    let mut asked = if check {
+    let calls = evidence.calls(check);
+    let there = |name: &str| evidence.answered(&calls, name);
+    let mut asked: Vec<String> = if check {
         bound.plan.into_iter().map(|share| share.reviewer).collect()
     } else {
         bound.panel
     };
-    for part in parts {
-        let name = part.reviewer.as_str().to_owned();
-        if !asked.contains(&name) {
-            asked.push(name);
+    let recorded = inputs::parts(files, round).map(|(reviewer, _)| reviewer);
+    for name in recorded.chain(parts.iter().map(|part| part.reviewer.as_str())) {
+        if !asked.iter().any(|one| one == name) {
+            asked.push(name.to_owned());
         }
     }
-    let opus = Cli::Opus.as_str().to_owned();
-    if !check
-        && !ORDINARY.iter().any(|cli| there(cli.as_str()))
-        && ORDINARY
-            .iter()
-            .all(|cli| calls.failed(cli.as_str(), cli.as_str()).is_some())
-        && !asked.contains(&opus)
-    {
-        asked.push(opus);
+    let given: Vec<&str> = asked.iter().map(String::as_str).collect();
+    let opus = Cli::Opus.as_str();
+    let stands_in = !check
+        && !given.contains(&opus)
+        && unread_ordinary(&given, there)
+            .is_some_and(|out| out.iter().all(|name| calls.failed(name, name).is_some()));
+    if stands_in {
+        asked.push(opus.to_owned());
     }
     let mut took = Took {
         ran: Vec::new(),
@@ -377,7 +411,7 @@ pub fn review_panel(
             return Ok(Outcome::with_code(lines, code));
         }
     }
-    let took = took(&round_inputs::trusted(&dir)?, args.round, &parts)?;
+    let took = took(&Evidence::read(&dir, &args.step, args.round)?, &parts)?;
     let who = format!("ran {} failed {}", named(&took.ran), named(&took.failed));
     if !took.missing.is_empty() || took.ran.is_empty() {
         lines.push(format!(

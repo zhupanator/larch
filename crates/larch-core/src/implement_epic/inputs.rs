@@ -375,6 +375,16 @@ pub fn asks_sorting(files: &Files, round: u32) -> bool {
         .is_some_and(|text| text.lines().any(|line| line == SORTING))
 }
 
+/// The role of the calls of a round whose record is `record`; `None` of a
+/// round only votes ran in.
+#[must_use]
+pub fn calls_role(record: &str) -> Option<Role> {
+    match value(record, "role")? {
+        "after" => Some(Role::Check),
+        role => Role::parse(role),
+    }
+}
+
 /// Whether round `round` checked fixes and reviewed nothing, by its mark, its
 /// record's role or a reviewer's file.
 fn checked(files: &Files, round: u32) -> bool {
@@ -870,10 +880,7 @@ pub fn all_ended(files: &Files) -> impl Iterator<Item = (u32, Call<'_>)> {
             .get(&Inputs::file(round))
             .filter(|record| value(text, "inputs") == Some(digest(record).as_str()));
         let call = Call {
-            role: record.and_then(|record| match value(record, "role")? {
-                "after" => Some(Role::Check),
-                role => Role::parse(role),
-            }),
+            role: record.and_then(|record| calls_role(record)),
             reviewer: value(text, "reviewer")?,
             by: value(text, "by")?,
             attempt: value(text, "attempt")?,

@@ -109,6 +109,55 @@ mod measure_tests {
         assert!(shown[3].ends_with(" ≥ 3.50 0.30 ?"), "{shown:?}");
     }
 
+    /// A review and a check that every reviewer and the stand-in failed count
+    /// their charges beside an answered round; a record alone counts nothing.
+    #[test]
+    fn a_round_no_one_answered_is_charged_too() {
+        let mut files = triaged(sorted_review(Ok(ANSWER)), "codex-1, sonnet-2");
+        let record = |round: u32, role: &str| {
+            format!("step: s1\nround: {round}\nrole: {role}\nsort: required\n")
+        };
+        for (round, role) in [(5, "review"), (6, "after"), (7, "review")] {
+            files.insert(format!("inputs-{round}.md"), record(round, role));
+        }
+        let mut rows = rows();
+        for (role, round, by) in [
+            ("review", 5, "codex"),
+            ("review", 5, "sonnet"),
+            ("review", 5, "opus"),
+            ("check", 6, "codex"),
+        ] {
+            for attempt in [1, 2] {
+                let mut row = row(role, by, 10_000);
+                row.key = format!("cli:s1:{role}:{round}:{by}:{attempt}:failed");
+                rows.push(row);
+            }
+        }
+        assert_eq!(
+            figures(&files, &rows),
+            [
+                "review codex 2 1 0 1 0 1 0 0.50 3.00 0.15 3.15",
+                "review opus 0 0 0 0 0 0 0 - 2.00 0.00 -",
+                "review sonnet 2 1 1 0 0 1 0 0.50 2.50 0.15 2.65",
+                "review panel 3 1 1 1 0 1 0 0.33 7.50 0.30 7.80",
+                "check codex 0 0 0 0 0 0 0 - 2.00 0.00 -",
+                "check panel 0 0 0 0 0 0 0 - 2.00 0.00 -",
+            ]
+        );
+        // A failed call whose charge is nowhere leaves the sum a floor.
+        let (name, text) = inputs::ended_call(
+            &record(7, "review"),
+            (7, "fable"),
+            ("fable", 2),
+            ("2026-01-01T00:00:05Z", "2026-01-01T00:00:06Z"),
+            "failed",
+        );
+        files.insert(name, text);
+        let shown = figures(&files, &rows);
+        assert_eq!(shown[1], "review fable 0 0 0 0 0 0 0 - ? 0.00 -");
+        assert!(shown[4].ends_with(" ≥ 7.50 0.30 ?"), "{shown:?}");
+    }
+
     /// Two kept claims of one title at two places, one fixed and the other
     /// withdrawn: one survivor, its own finder's.
     #[test]

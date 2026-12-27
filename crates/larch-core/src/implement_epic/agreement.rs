@@ -18,6 +18,7 @@ use super::panel_pins::Role;
 use super::reformat::rechecks;
 use super::reviewed::{Step, heads_of, list_round, numbered_file, reviewer_file};
 use super::rounds::{after_of, finding_heading, is_check, round_of_any};
+use super::step_panel::unread_ordinary;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The step directory's record of its scripted reformat's rechecks.
@@ -185,12 +186,8 @@ impl<'a> Round<'a> {
                 "round {number} was given to {reviewer}, and neither its review nor a call that failed after its retry is recorded: `round-fetch`, or call it again with `review-cli`; once a PR has moved, run a full review in a new round"
             )));
         }
-        let ordinary: Vec<&str> = ["codex", "sonnet", "cursor"]
-            .into_iter()
-            .filter(|name| given.contains(name))
-            .collect();
-        let left = ordinary.is_empty() || ordinary.iter().any(|reviewer| self.read_by(reviewer));
-        Ok((!left && missing(&"opus")).then(|| {
+        let unread = unread_ordinary(&given, |reviewer| self.read_by(reviewer));
+        Ok(unread.filter(|_| missing(&"opus")).map(|ordinary| {
             format!(
                 "round {number} has no {} left, and neither opus's review in their place nor its call that failed after its retry is recorded: call opus with `review-cli`",
                 ordinary.join(" and no ")

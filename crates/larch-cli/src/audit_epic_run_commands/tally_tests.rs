@@ -175,6 +175,9 @@ form a: Name it in the refusal
             let ballot = world.text("vote-1-sonnet.md").expect("ballot");
             world.vote(1, "cursor", &ballot);
             world.remove("vote-1-sonnet.md");
+            let review = world.text("review-sonnet.md").expect("review");
+            world.write("review-cursor.md", &review);
+            world.remove("review-sonnet.md");
             assert_eq!(
                 world.counted("1", "", 0).last().expect("line"),
                 "due vote 2"
@@ -218,6 +221,42 @@ form a: Name it in the refusal
             let voters = format!("5 voters (codex, {voter}, opus, fable, session)");
             assert!(tally.contains(&voters), "{reviewed:?}: {tally}");
         }
+    }
+
+    /// The recorded reviews say which ballot is due: another's ballot there
+    /// neither counts nor takes its place.
+    #[test]
+    fn a_foreign_ballot_takes_no_ones_seat() {
+        for (reviewed, foreign) in [("sonnet", "cursor"), ("cursor", "sonnet")] {
+            let world = World::first_round(KINDS[0]);
+            let ballot = world.text("vote-1-sonnet.md").expect("ballot");
+            let review = world.text("review-sonnet.md").expect("review");
+            world.remove("vote-1-sonnet.md");
+            world.remove("review-sonnet.md");
+            world.write(&format!("review-{reviewed}.md"), &review);
+            world.vote(1, foreign, &ballot);
+            let due = [format!("due vote 1 {reviewed}")];
+            assert_eq!(world.counted("1", "", 0), due);
+            world.vote(1, reviewed, &ballot);
+            world.counted("1", "", 0);
+            let tally = world.text("tally-1.md").expect("tally");
+            let voters = format!("5 voters (codex, {reviewed}, opus, fable, session)");
+            assert!(tally.contains(&voters), "{tally}");
+        }
+    }
+
+    /// An audit both reviewed: a round only Cursor voted in stays Cursor's.
+    #[test]
+    fn a_round_cursor_voted_in_before_sonnet_reviewed_is_cursors() {
+        let world = World::first_round(KINDS[0]);
+        let ballot = world.text("vote-1-sonnet.md").expect("ballot");
+        world.remove("vote-1-sonnet.md");
+        world.write("review-cursor.md", "no findings\n");
+        assert_eq!(world.counted("1", "", 0), ["due vote 1 sonnet"]);
+        world.vote(1, "cursor", &ballot);
+        world.counted("1", "", 0);
+        let tally = world.text("tally-1.md").expect("tally");
+        assert!(tally.contains("5 voters (codex, cursor, opus,"), "{tally}");
     }
 
     #[test]

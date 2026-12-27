@@ -66,9 +66,11 @@ pub struct Measured {
     round: u32,
     /// Its role, [`Role::Review`] or [`Role::Check`].
     role: Role,
-    /// Everyone who answered, those with no finding among them. Who was charged
-    /// is the usage rows' to tell.
+    /// Everyone who answered, those with no finding among them.
     reviewers: BTreeSet<String>,
+    /// Everyone whose CLI the round's ended-call files say ran, whatever came of
+    /// it. Who was charged is the usage rows' to tell.
+    called: BTreeSet<String>,
     /// `None` when its record cannot be read.
     claims: Option<Vec<Judged>>,
     confirmed: Vec<Confirmed>,
@@ -76,13 +78,14 @@ pub struct Measured {
     settled: bool,
 }
 
-/// The sorted rounds of a step's `files`. An earlier larch's rounds, which
-/// nothing sorted, are none of them.
+/// The sorted rounds of a step's `files`, by their records: one that no
+/// reviewer answered is there too, for its calls' charges. An earlier larch's
+/// rounds, which nothing sorted, are none of them.
 #[must_use]
 pub fn rounds_of(files: &Files, migrated: bool) -> Vec<Measured> {
     let numbers: BTreeSet<u32> = files
         .keys()
-        .filter_map(|name| Some(reviewer_file(name)?.0))
+        .filter_map(|name| numbered_file(name, "inputs"))
         .filter(|round| inputs::asks_sorting(files, *round))
         .collect();
     numbers
@@ -92,7 +95,10 @@ pub fn rounds_of(files: &Files, migrated: bool) -> Vec<Measured> {
 }
 
 fn measured(files: &Files, round: u32, migrated: bool) -> Measured {
-    let mut role = Role::Review;
+    let mut role = files
+        .get(&inputs::Inputs::file(round))
+        .and_then(|record| inputs::calls_role(record))
+        .unwrap_or(Role::Review);
     // A checker that stood in found what the file of another's share holds.
     let mut by: BTreeMap<&str, String> = BTreeMap::new();
     for (name, text) in files {
@@ -106,10 +112,15 @@ fn measured(files: &Files, round: u32, migrated: bool) -> Measured {
         by.insert(reviewer, finder.to_owned());
     }
     let reviewers = by.values().cloned().collect();
+    let called = inputs::ended(files, round)
+        .filter(|call| !call.ran_none)
+        .map(|call| call.by.to_owned())
+        .collect();
     let mut out = Measured {
         round,
         role,
         reviewers,
+        called,
         claims: None,
         confirmed: Vec::new(),
         settled: false,
@@ -404,6 +415,13 @@ pub fn table(steps: &[(&[Measured], Vec<&CostRow>)], lacking: bool) -> Vec<Vec<S
         let mut any = false;
         for (measured, rows) in steps {
             for one in measured.iter().filter(|one| one.role == role) {
+                if one.reviewers.is_empty()
+                    && one.called.is_empty()
+                    && callers(rows, one.round, role).is_empty()
+                {
+                    // Its record is there, and no call of it ended.
+                    continue;
+                }
                 any = true;
                 add(one, rows, &mut by, &mut panel);
             }
@@ -445,9 +463,9 @@ fn add<'a>(
     panel: &mut Figures,
 ) {
     let parts = |amount: Amount| amount.map(|sum| sum * PARTS);
-    // An answer with no charge at all is one whose charge is unknown.
+    // A call with no charge at all is one whose charge is unknown.
     let mut found_by = callers(rows, one.round, one.role);
-    found_by.extend(one.reviewers.iter().map(String::as_str));
+    found_by.extend(one.reviewers.iter().chain(&one.called).map(String::as_str));
     for name in found_by {
         let cost = parts(charged(rows, one.round, one.role, Some(name)));
         let figures = by.entry(name).or_insert(Figures::ZERO);

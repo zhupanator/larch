@@ -105,7 +105,10 @@ pub async fn sort_findings(
             // The round first: whoever sorts it may hold another clone.
             let both = async {
                 let sorting = apart.sorting(&dir, args.round).await?;
-                Ok((sorting, apart.clone(&request.clone).await?))
+                let clone = apart.clone(&request.clone).await?;
+                // Its files go before the judge's are staged.
+                apart.legacy(&request.clone, None).await?;
+                Ok((sorting, clone))
             };
             match both.await {
                 // Another call may have sorted while this one waited.

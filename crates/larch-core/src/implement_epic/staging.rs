@@ -77,16 +77,31 @@ pub fn output_name(stage: &str) -> String {
     format!("{stage}.out")
 }
 
-/// Whether `name` is an [`invocation_name`] or its [`output_name`].
+/// Whether `name` is a call's [`invocation_name`], the [`stage_name`] an older
+/// larch staged in, or the [`output_name`] of either: every part in its form,
+/// so a directory with another's name is none.
 #[must_use]
-pub fn is_invocation(name: &str) -> bool {
+pub fn is_stage(name: &str) -> bool {
     let stage = name.strip_suffix(".out").unwrap_or(name);
-    let role = stage.strip_prefix("review-").and_then(|rest| {
-        let (rest, call) = rest.rsplit_once("-call")?;
-        call.parse::<u32>().ok()?;
-        rest.split_once('-')
-    });
-    role.is_some_and(|(role, _)| Role::parse(role).is_some())
+    let stage = match stage.rsplit_once("-call") {
+        Some((stage, call)) if parse_round(Role::Sort, call).is_ok() => stage,
+        Some(_) => return false,
+        None => stage,
+    };
+    let parts = || {
+        let (stage, reviewer) = match stage.split_once("-for-") {
+            Some((stage, reviewer)) => (stage, Some(Cli::parse(reviewer)?)),
+            None => (stage, None),
+        };
+        let (role, rest) = stage.strip_prefix("review-")?.split_once('-')?;
+        let (rest, attempt) = rest.rsplit_once('-')?;
+        let (round, cli) = rest.rsplit_once('-')?;
+        let role = Role::parse(role)?;
+        parse_round(role, round).ok()?;
+        let attempt = attempt.parse().ok().filter(|n| matches!(n, 1 | 2))?;
+        Some(stage_name(role, round, Cli::parse(cli)?, attempt, reviewer))
+    };
+    parts().is_some_and(|written| written == stage)
 }
 
 /// A full commit id: 40 or 64 lowercase hexadecimal digits.
@@ -537,6 +552,31 @@ mod tests {
             output_name("review-check-3-opus-1"),
             "review-check-3-opus-1.out"
         );
+        for stage in [
+            "review-discuss-2-1-codex-2",
+            "review-sort-4-opus-1",
+            &substitute,
+        ] {
+            for name in [stage.to_owned(), invocation_name(stage, 12)] {
+                assert!(is_stage(&name) && is_stage(&output_name(&name)), "{name}");
+            }
+        }
+        for other in [
+            "review-review-personal-notes-call1",
+            "review-notes-1-codex-1-call1",
+            "review-review-01-codex-1-call1",
+            "review-review-1-codex-3-call1",
+            "review-review-1-codex-01-call1",
+            "review-review-1-codex-1-call0",
+            "review-review-1-codex-1-call",
+            "review-review-1-codex-1-for-me-call1",
+            "review-review-1-codex-1-call1.out.old",
+            "my-review-review-1-codex-1-call1",
+            "review-review-1",
+            "",
+        ] {
+            assert!(!is_stage(other), "{other}");
+        }
         assert!(is_full_id(&"a".repeat(40)));
         assert!(is_full_id(&"0".repeat(64)));
         assert!(!is_full_id(&"a".repeat(39)));

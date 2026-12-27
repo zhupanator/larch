@@ -153,28 +153,21 @@ fn vote_begun(run: &Path, round: usize) -> Result<bool, String> {
     Ok(false)
 }
 
-/// The panel of `round`: its second seat is Cursor's in an earlier audit's
-/// round, and each round has one. The ballots tell whose it is; where both
-/// voted, the one that reviewed.
+/// The panel of `round`, its second seat Cursor's in an earlier audit. The
+/// audit's reviews tell whose it is, a failed one among them, whatever ballots
+/// are there. Only where both were asked, in an audit that a later larch went
+/// on with, a round that Cursor alone voted in is Cursor's.
 pub(super) fn round_roster(run: &Path, round: usize) -> Result<[Cli; 4], String> {
-    let only = |found: [bool; 2]| match found {
-        [true, false] => Some(Cli::Cursor),
-        [false, true] => Some(Cli::Sonnet),
-        _ => None,
-    };
     let there = |path: PathBuf| read(&path).map(|text| text.is_some());
-    let seat = [Cli::Cursor, Cli::Sonnet].map(Cli::as_str);
-    let [cursor, sonnet] = seat.map(|name| there(run.join(vote_file(round, name))));
-    let voted = [cursor?, sonnet?];
-    if voted == [true, true] {
-        let [cursor, sonnet] = seat.map(|name| {
-            let failed = run.join("panel").join(name).join("review-1.failed");
-            Ok::<_, String>(there(run.join(format!("review-{name}.md")))? || there(failed)?)
-        });
-        return Ok(roster_with(only([cursor?, sonnet?]).unwrap_or(Cli::Sonnet)));
-    }
-    // A ballot still due is one that can be asked for.
-    Ok(roster_with(only(voted).unwrap_or(Cli::Sonnet)))
+    let reviewed = |cli: Cli| {
+        let name = cli.as_str();
+        let failed = run.join("panel").join(name).join("review-1.failed");
+        Ok::<_, String>(there(run.join(format!("review-{name}.md")))? || there(failed)?)
+    };
+    let voted = |cli: Cli| there(run.join(vote_file(round, cli.as_str())));
+    let cursors = reviewed(Cli::Cursor)?
+        && (!reviewed(Cli::Sonnet)? || (voted(Cli::Cursor)? && !voted(Cli::Sonnet)?));
+    Ok(roster_with(if cursors { Cli::Cursor } else { Cli::Sonnet }))
 }
 
 /// The vote files there are of `round`'s own voters.

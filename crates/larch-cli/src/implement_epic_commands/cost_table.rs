@@ -204,10 +204,11 @@ pub fn table_lines(run: &Run, all: bool) -> Result<Vec<String>, String> {
 fn measure(run: &Run, state: &StateTable, inputs: &mut Inputs) {
     for step in &state.steps {
         let files = trusted(&run.dir.join("steps").join(&step.name)).unwrap_or_default();
-        if step.rounds > 0 && !files.keys().any(|name| reviewer_file(name).is_some()) {
+        let measured = rounds_of(&files, migrated(run, &step.name));
+        let read = !measured.is_empty() || files.keys().any(|name| reviewer_file(name).is_some());
+        if step.rounds > 0 && !read {
             inputs.unmeasured.push(step.name.clone());
         }
-        let measured = rounds_of(&files, migrated(run, &step.name));
         inputs.measured.push((step.name.clone(), measured));
     }
 }

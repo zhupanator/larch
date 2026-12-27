@@ -1,0 +1,262 @@
+//! No test reaches the accounts, the settings or the vendor CLIs of the person
+//! who runs it. `.cargo/config.toml` names the runner that ensures it.
+
+use larch_adapters::accounts::process_account_decision;
+use larch_core::{VendorProgram, account_vendor};
+use std::{
+    env, fs,
+    os::unix::fs::PermissionsExt as _,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+/// The suites that launch vendors in the test's own process.
+const SUITES: [&str; 3] = ["panel_call::", "vendor_auth::", "vendor_reviewers::"];
+const VENDORS: [VendorProgram; 3] = [
+    VendorProgram::Claude,
+    VendorProgram::Codex,
+    VendorProgram::Cursor,
+];
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("a workspace")
+        .to_path_buf()
+}
+
+/// `program` as Cargo starts it: by the configured runner, or by itself where
+/// none is configured.
+fn as_cargo_starts(program: &Path) -> Command {
+    let configuration =
+        fs::read_to_string(repository().join(".cargo/config.toml")).expect("Cargo's configuration");
+    let runner = configuration
+        .lines()
+        .find_map(|line| line.strip_prefix("runner = \"")?.strip_suffix('"'));
+    let Some(runner) = runner else {
+        return Command::new(program);
+    };
+    let mut command = Command::new(repository().join(runner));
+    command.arg(program);
+    command
+}
+
+fn executable(path: &Path, script: &str) {
+    fs::write(path, script).expect("script");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("mode");
+}
+
+/// A developer's home, whose accounts and CLIs record that they were used.
+struct Developer {
+    home: tempfile::TempDir,
+}
+
+impl Developer {
+    fn new() -> Self {
+        let home = tempfile::tempdir().expect("home");
+        let root = home.path();
+        for directory in [
+            ".config/larch",
+            ".local/bin",
+            "claude",
+            "codex",
+            "cursor/.cursor",
+        ] {
+            fs::create_dir_all(root.join(directory)).expect("directory");
+        }
+        fs::write(
+            root.join(".config/larch/larch.toml"),
+            "[accounts.own]\nclaude = \"~/claude\"\ncodex = { home = \"~/codex\" }\ncursor = { home = \"~/cursor\" }\n",
+        )
+        .expect("accounts");
+        fs::write(
+            root.join("codex/auth.json"),
+            r#"{"auth_mode":"chatgpt","tokens":{"refresh_token":"own"}}"#,
+        )
+        .expect("login");
+        fs::write(
+            root.join("cursor/.cursor/auth.json"),
+            r#"{"refreshToken":"own"}"#,
+        )
+        .expect("login");
+        let developer = Self { home };
+        let script = format!(
+            "#!/bin/sh\necho \"$0 $*\" >> '{}'\nexit 1\n",
+            developer.started_file().display()
+        );
+        for name in VENDORS
+            .map(|vendor| account_vendor(vendor).executables())
+            .concat()
+        {
+            executable(
+                &developer.home.path().join(".local/bin").join(name),
+                &script,
+            );
+        }
+        developer
+    }
+
+    fn started_file(&self) -> PathBuf {
+        self.home.path().join("started")
+    }
+
+    fn started(&self) -> String {
+        fs::read_to_string(self.started_file()).unwrap_or_default()
+    }
+
+    /// Run `command` in this developer's terminal.
+    fn runs(&self, command: &mut Command) -> Output {
+        let path = env::var("PATH").expect("PATH");
+        command
+            .env("HOME", self.home.path())
+            .env(
+                "PATH",
+                format!("{}:{path}", self.home.path().join(".local/bin").display()),
+            )
+            .env("LARCH_ACCOUNT", "own")
+            .env("USER", "own")
+            .env("LOGNAME", "own")
+            .env("CODEX_HOME", self.home.path().join("codex"))
+            .env("OPENAI_API_KEY", "own")
+            .env("LARCH_GH_TOKEN", "own")
+            .output()
+            .expect("a run")
+    }
+}
+
+fn text(output: &Output) -> String {
+    format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+#[test]
+fn a_developers_accounts_change_no_vendor_suite_and_are_not_used() {
+    let developer = Developer::new();
+    let program = env::current_exe().expect("test");
+    let output = developer.runs(as_cargo_starts(&program).args(SUITES));
+    assert_eq!(developer.started(), "", "{}", text(&output));
+    assert!(output.status.success(), "{}", text(&output));
+    let passed = text(&output);
+    assert!(!passed.contains(" 0 passed"), "no test ran: {passed}");
+}
+
+#[test]
+fn a_test_gets_no_setting_of_the_developer() {
+    let developer = Developer::new();
+    let output = developer.runs(as_cargo_starts(Path::new("/usr/bin/env")).env("LARCH_NEW", "own"));
+    let environment = text(&output);
+    assert!(output.status.success(), "{environment}");
+    let home = format!("HOME={}", developer.home.path().display());
+    for line in environment.lines() {
+        assert!(!line.ends_with("=own"), "{line}");
+        assert!(line != home && !line.starts_with("CODEX_HOME="), "{line}");
+    }
+}
+
+/// The startup lock of the vendors is in `/tmp`, by the user's name.
+#[test]
+fn a_test_has_a_user_name_of_its_own_process() {
+    let script = "echo \"$USER $LOGNAME larch-test-$$\"";
+    let output =
+        Developer::new().runs(as_cargo_starts(Path::new("/bin/sh")).args(["-c", script]));
+    assert!(output.status.success(), "{}", text(&output));
+    let names = String::from_utf8(output.stdout).expect("names");
+    let [user, logname, own] = names.split_whitespace().collect::<Vec<_>>()[..] else {
+        panic!("three names: {names}");
+    };
+    assert_eq!((user, logname), (own, own));
+}
+
+/// A checkout with the runner alone, and the root of its homes.
+fn checkout_with_runner() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let checkout = tempfile::tempdir().expect("checkout");
+    let isolation = "crates/larch-test-support/isolation";
+    fs::create_dir_all(checkout.path().join(isolation)).expect("directory");
+    fs::create_dir(checkout.path().join("target")).expect("directory");
+    let runner = checkout.path().join(isolation).join("run-test.sh");
+    fs::copy(repository().join(isolation).join("run-test.sh"), &runner).expect("runner");
+    let homes = checkout.path().join("target/test-home");
+    (checkout, runner, homes)
+}
+
+/// No process has this pid, so the runner takes its home for an ended one's.
+const ENDED: &str = "999999999";
+
+#[test]
+fn the_cleanup_follows_no_symlinked_root() {
+    let (checkout, runner, homes) = checkout_with_runner();
+    let elsewhere = checkout.path().join("elsewhere");
+    let file = elsewhere.join(ENDED).join("file");
+    fs::create_dir_all(elsewhere.join(ENDED)).expect("directory");
+    fs::write(&file, "kept").expect("file");
+    std::os::unix::fs::symlink(&elsewhere, &homes).expect("symlink");
+    let output = Command::new(&runner)
+        .arg("/usr/bin/true")
+        .output()
+        .expect("a run");
+    assert!(!output.status.success(), "{}", text(&output));
+    assert!(text(&output).contains("must be a directory"));
+    assert_eq!(fs::read_to_string(&file).expect("the file"), "kept");
+    assert_eq!(fs::read_dir(&elsewhere).expect("entries").count(), 1);
+
+    fs::remove_file(&homes).expect("the symlink");
+    fs::write(&homes, "kept").expect("file");
+    let output = Command::new(&runner)
+        .arg("/usr/bin/true")
+        .output()
+        .expect("a run");
+    assert!(!output.status.success(), "{}", text(&output));
+    assert_eq!(fs::read_to_string(&homes).expect("the file"), "kept");
+}
+
+#[test]
+fn the_cleanup_removes_only_the_homes_of_ended_processes() {
+    let (_checkout, runner, homes) = checkout_with_runner();
+    let ended = homes.join(ENDED);
+    let kept = ["notes", "999999998x"].map(|name| homes.join(name));
+    for directory in kept.iter().chain([&ended]) {
+        fs::create_dir_all(directory).expect("directory");
+    }
+    let file = homes.join("999999997");
+    fs::write(&file, "kept").expect("file");
+    let output = Command::new(&runner)
+        .arg("/usr/bin/true")
+        .output()
+        .expect("a run");
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(!ended.exists());
+    assert!(file.exists());
+    for directory in kept {
+        assert!(directory.exists(), "{}", directory.display());
+    }
+}
+
+#[test]
+fn a_vendor_no_test_made_refuses_to_start() {
+    let developer = Developer::new();
+    for vendor in VENDORS {
+        for name in account_vendor(vendor).executables() {
+            let shell = format!("{name} anything; exit $?");
+            let output = developer.runs(as_cargo_starts(Path::new("/bin/sh")).args(["-c", &shell]));
+            assert_eq!(output.status.code(), Some(97), "{name}: {}", text(&output));
+        }
+    }
+    assert_eq!(developer.started(), "");
+}
+
+/// Fails in a run that went around the runner, such as a test binary started by
+/// hand. Cargo started outside the checkout builds no test at all.
+#[test]
+fn this_test_process_has_a_home_of_its_own_and_no_account() {
+    let home = fs::canonicalize(env::var_os("HOME").expect("HOME")).expect("a home");
+    let checkout = fs::canonicalize(repository()).expect("the checkout");
+    assert!(
+        home.starts_with(checkout.join("target/test-home")),
+        "start the tests with Cargo from inside the checkout (docs/rust-testing.md)"
+    );
+    assert!(!process_account_decision().expect("a decision").is_managed());
+}

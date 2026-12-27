@@ -1930,10 +1930,17 @@ mod tests {
         }
     }
 
+    /// A cache root the guard doesn't take for scratch space, wherever the
+    /// checkout is.
+    #[cfg(unix)]
+    fn cache_outside_tmp() -> TempDir {
+        TempDir::new_in("/var/tmp").expect("non-tmp cache root")
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_fresh_audit_epic_run_sentinel_denies_a_write_outside_the_scratch_roots() {
-        let cache = TempDir::new_in(env!("CARGO_MANIFEST_DIR")).expect("non-tmp cache root");
+        let cache = cache_outside_tmp();
         let session = cache.path().join("larch/sessions/session-a");
         let activation = cache.path().join("larch/deny-edit-write-active");
         fs::create_dir_all(&session).expect("session directory");
@@ -1962,7 +1969,7 @@ mod tests {
     fn active_edit_guard_allows_only_canonical_scratch_roots() {
         use std::os::unix::fs::symlink;
 
-        let cache = TempDir::new_in(env!("CARGO_MANIFEST_DIR")).expect("non-tmp cache root");
+        let cache = cache_outside_tmp();
         let sessions = cache.path().join("larch/sessions");
         fs::create_dir_all(sessions.join("session-a")).expect("sessions root");
         let tmp = TempDir::new_in("/tmp").expect("/tmp scratch");

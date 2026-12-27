@@ -42,6 +42,7 @@ pub mod phase_detail;
 pub mod progress_state;
 pub mod run_log_manifest;
 mod session_env;
+pub mod session_jobs;
 mod session_lifecycle;
 pub mod stall_recovery;
 pub mod statusline;

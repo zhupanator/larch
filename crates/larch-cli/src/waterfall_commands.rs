@@ -12,6 +12,7 @@
 //! selects `scripts/larch.sh` from the validated plugin root, and the shared
 //! process runner owns the process group, the deadline, and the teardown.
 
+use crate::child_process::{ShutdownScope, shutdown_exit_code};
 use std::{
     collections::BTreeMap,
     env,
@@ -29,7 +30,7 @@ use std::{
 use larch_adapters::{
     NoopProcessObserver, PathIntent, ProcessFileRouting, TemporaryRoot, TokioProcessRunner,
     atomic_write_utf8_in,
-    runtime::{Cancellation, LarchRuntime, cancel_on_shutdown_signal},
+    runtime::{Cancellation, LarchRuntime},
     vendor_diagnostics::write_failure_diag,
 };
 use larch_core::{
@@ -99,10 +100,6 @@ const LAUNCH_SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 /// The launcher enforces the real deadline; this only bounds a wedged child so
 /// one slot cannot hold the dispatcher open forever.
 const LAUNCH_TIMEOUT_MARGIN: Duration = Duration::from_secs(600);
-/// Longest wait for slot teardown after an operating-system shutdown signal.
-const SHUTDOWN_DRAIN: Duration = Duration::from_secs(5);
-/// Exit code a terminated dispatch reports, matching the retired signal handler.
-const SHUTDOWN_EXIT_CODE: u8 = 143;
 /// Exit code recorded for a slot child the dispatcher terminated.
 const TERMINATED_EXIT_CODE: i32 = -15;
 /// Bounded capture for one collector invocation's standard streams.
@@ -322,23 +319,23 @@ pub fn dispatch_for_review(arguments: &[OsString]) -> Result<WaterfallDispatchOu
             return Err(format!("{PROG}: unknown option: {option}"));
         }
     };
-    let registry = LaunchRegistry::create();
+    let registry = LaunchRegistry::default();
     let outcome = dispatch(&options, &registry);
     registry.terminate_all();
-    if registry.is_cancelled() {
+    if shutdown_exit_code().is_some() {
         return Err("dispatch-with-waterfall.sh: dispatch cancelled".to_owned());
     }
     outcome
 }
 
 fn run_dispatch(options: &Options) -> ExitCode {
-    let registry = LaunchRegistry::create();
+    let registry = LaunchRegistry::default();
     let outcome = dispatch(options, &registry);
     registry.terminate_all();
-    if registry.is_cancelled() {
+    if let Some(exit_code) = shutdown_exit_code() {
         // A shutdown signal reached this dispatch. Report the terminated exit
-        // here rather than racing the watchdog's own drain-then-exit.
-        return ExitCode::from(SHUTDOWN_EXIT_CODE);
+        // here rather than racing the watcher's own drain-then-exit.
+        return ExitCode::from(exit_code);
     }
     match outcome {
         Ok(outcome) => {
@@ -854,23 +851,14 @@ impl Launch {
     }
 }
 
-/// Every launch this process started, so a shutdown signal reaches all of them.
+/// Every launch of this dispatch, so its end leaves none. A shutdown signal
+/// reaches each through its [`ShutdownScope`].
+#[derive(Default)]
 struct LaunchRegistry {
-    root: Cancellation,
     launches: Mutex<Vec<Arc<Launch>>>,
 }
 
 impl LaunchRegistry {
-    /// Create the registry and arm the shutdown watchdog that drains it.
-    fn create() -> Arc<Self> {
-        let registry = Arc::new(Self {
-            root: Cancellation::new(),
-            launches: Mutex::new(Vec::new()),
-        });
-        spawn_shutdown_watchdog(Arc::clone(&registry));
-        registry
-    }
-
     fn register(&self, launch: &Arc<Launch>) {
         self.launches
             .lock()
@@ -887,35 +875,6 @@ impl LaunchRegistry {
             launch.terminate();
         }
     }
-
-    fn is_cancelled(&self) -> bool {
-        self.root.is_cancelled()
-    }
-}
-
-/// Cancel every live slot child when the operating system asks us to stop.
-///
-/// The retired dispatcher installed a `SIGTERM` handler plus an exit hook so an
-/// interrupted dispatch left no orphan. The shared runtime already owns signal
-/// registration, so this waits on it and drains the registry before exiting.
-fn spawn_shutdown_watchdog(registry: Arc<LaunchRegistry>) {
-    let _worker = thread::spawn(move || {
-        let Ok(runtime) = LarchRuntime::current_thread() else {
-            return;
-        };
-        if runtime
-            .block_on(cancel_on_shutdown_signal(&registry.root))
-            .is_err()
-        {
-            return;
-        }
-        let launches = registry.take_all();
-        let deadline = Instant::now() + SHUTDOWN_DRAIN;
-        while Instant::now() < deadline && launches.iter().any(|launch| launch.poll().is_none()) {
-            thread::sleep(REAP_POLL_INTERVAL);
-        }
-        std::process::exit(i32::from(SHUTDOWN_EXIT_CODE));
-    });
 }
 
 fn prompt_file_for_tool(slot: &Slot, tool: LaunchTool) -> Option<&str> {
@@ -1160,6 +1119,7 @@ pub fn inherited_child_rows() -> Vec<(ChildEnvironment, OsString)> {
         ChildEnvironment::SessionEnvPath,
         ChildEnvironment::SessionTmpdir,
         ChildEnvironment::XdgConfigHome,
+        ChildEnvironment::XdgStateHome,
     ]
     .into_iter()
     .filter_map(|key| env::var_os(key.name()).map(|value| (key, value)))
@@ -1190,14 +1150,10 @@ fn start_launch(plan: &LaunchPlan<'_>, registry: &LaunchRegistry) -> Result<Arc<
         .ok_or_else(|| format!("{PROG}: slot output is not writable: {}", plan.output))?;
     let request = build_launch_request(plan)?;
     let routing = build_launch_routing(&root, &plan.output)?;
-    let cancellation = registry.root.child();
+    let scope = ShutdownScope::enter();
+    let cancellation = scope.cancellation().clone();
     let exit_code = Arc::new(Mutex::new(None));
-    let handle = spawn_launch_worker(
-        request,
-        routing,
-        cancellation.clone(),
-        Arc::clone(&exit_code),
-    );
+    let handle = spawn_launch_worker(request, routing, scope, Arc::clone(&exit_code));
     let launch = Arc::new(Launch {
         index: plan.index,
         output: plan.output.clone(),
@@ -1281,13 +1237,13 @@ fn build_launch_routing(root: &TemporaryRoot, output: &str) -> Result<ProcessFil
 fn spawn_launch_worker(
     request: ProcessRequest,
     routing: ProcessFileRouting,
-    cancellation: Cancellation,
+    scope: ShutdownScope,
     exit_code: Arc<Mutex<Option<i32>>>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let resolved = LarchRuntime::current_thread().map_or(127, |runtime| {
             let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
-            match runtime.block_on(runner.run_with_files(request, &cancellation, routing)) {
+            match runtime.block_on(runner.run_with_files(request, scope.cancellation(), routing)) {
                 Ok(output) => output.status().code().unwrap_or(TERMINATED_EXIT_CODE),
                 Err(error) => error
                     .output()
@@ -1296,6 +1252,7 @@ fn spawn_launch_worker(
             }
         });
         *exit_code.lock().unwrap_or_else(PoisonError::into_inner) = Some(resolved);
+        drop(scope);
     })
 }
 
@@ -1992,7 +1949,7 @@ fn dispatch(
         &mut phase_outputs,
         &mut status,
     )?;
-    if registry.is_cancelled() {
+    if shutdown_exit_code().is_some() {
         // A terminated dispatch publishes no envelope: its slots were cut, so a
         // success-shaped key-value block would misreport the round.
         return Ok(WaterfallDispatchOutcome::default());
@@ -2338,7 +2295,97 @@ fn fallback_warn_threshold() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_dispatch_kv;
+    use super::{dispatch_waterfall, parse_dispatch_kv};
+    use crate::{agent_commands::AgentRawArguments, child_process::run_host_utility};
+    use larch_core::HostUtilityProgram;
+    use std::{
+        env,
+        fs,
+        os::unix::fs::PermissionsExt as _,
+        path::Path,
+        process::Command, // lint-subprocess-via-runner: ok a test starts itself again to signal a whole process
+        time::{Duration, Instant},
+    };
+
+    /// Names the fixture to the process that the shutdown test signals.
+    const SHUTDOWN_FIXTURE: &str = "LARCH_TEST_WATERFALL_SHUTDOWN_FIXTURE";
+    /// It takes a moment to end on the TERM and says when it has.
+    const SLOW_TO_END: &str = r#"#!/bin/sh
+root="$(dirname "$0")/../.."
+trap 'sleep 0.4; : >"$root/ended"; exit 0' TERM
+: >"$root/ready"
+while :; do sleep 0.1; done
+"#;
+
+    /// A bounded child has armed the process-wide watcher before the launch
+    /// starts, and nothing else answers the signal: it waits for the launch.
+    #[test]
+    fn a_shutdown_after_a_bounded_child_waits_for_a_launch() {
+        if let Some(root) = env::var_os(SHUTDOWN_FIXTURE) {
+            let root = Path::new(&root);
+            run_host_utility(
+                HostUtilityProgram::Ps,
+                ["-p".into(), std::process::id().to_string().into()],
+                Duration::from_secs(5),
+            )
+            .expect("a bounded child");
+            let slots = root.join("slots.ndjson").display().to_string();
+            let _ = dispatch_waterfall(&AgentRawArguments {
+                arguments: [
+                    "--slots-file",
+                    &slots,
+                    "--codex-present",
+                    "true",
+                    "--cursor-present",
+                    "true",
+                    "--mode",
+                    "description",
+                    "--timeout",
+                    "60",
+                ]
+                .map(Into::into)
+                .to_vec(),
+            });
+            // The watcher ends the process: a return here is no answer.
+            std::thread::sleep(Duration::from_secs(20));
+            return;
+        }
+        // The plugin-root check refuses characters that `TMPDIR` can have.
+        let root = tempfile::tempdir_in("/tmp").expect("fixture");
+        let launcher = root.path().join("plugin/scripts/larch.sh");
+        fs::create_dir_all(launcher.parent().expect("scripts")).expect("scripts");
+        fs::write(&launcher, SLOW_TO_END).expect("launcher");
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).expect("executable");
+        let prompt = root.path().join("prompt.txt");
+        fs::write(&prompt, "prompt\n").expect("prompt");
+        let slot = format!(
+            "{{\"slot\":\"slow\",\"tool\":\"codex\",\"output\":\"{}\",\"prompt_file\":\"{}\"}}\n",
+            root.path().join("slow.txt").display(),
+            prompt.display()
+        );
+        fs::write(root.path().join("slots.ndjson"), slot).expect("slots");
+        let name = std::thread::current().name().expect("test name").to_owned();
+        let mut process = Command::new(env::current_exe().expect("test binary")) // lint-subprocess-via-runner: ok the test signals this process, so it holds its handle
+            .args(["--exact", &name, "--nocapture"])
+            .env(SHUTDOWN_FIXTURE, root.path())
+            .env("CLAUDE_PLUGIN_ROOT", root.path().join("plugin"))
+            .current_dir(root.path())
+            .spawn()
+            .expect("a process of its own");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !root.path().join("ready").is_file() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(root.path().join("ready").is_file(), "the launch never ran");
+        let pid = nix::unistd::Pid::from_raw(i32::try_from(process.id()).expect("pid"));
+        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).expect("TERM");
+        let status = process.wait().expect("the process");
+        assert!(
+            root.path().join("ended").is_file(),
+            "{status} before its launch"
+        );
+        assert_eq!(status.code(), Some(143));
+    }
 
     #[test]
     fn dispatch_parser_keeps_legacy_last_value_and_malformed_line_behavior() {

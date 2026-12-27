@@ -63,6 +63,19 @@ impl Failure {
     }
 }
 
+/// A child that failed, and whether it can have changed anything.
+struct ChildFailure {
+    failure: Failure,
+    /// The child never ran, so it changed nothing.
+    never_started: bool,
+}
+
+impl From<ChildFailure> for Failure {
+    fn from(child: ChildFailure) -> Self {
+        child.failure
+    }
+}
+
 /// The scope Claude Code records for the install the driver manages.
 ///
 /// `claude plugin install|update` defaults to `--scope user`, and that entry is
@@ -101,17 +114,17 @@ struct Identity {
     version: Option<String>,
 }
 
-struct Context {
+struct Context<'a> {
     runtime: LarchRuntime,
-    runner: TokioProcessRunner,
-    cancellation: Cancellation,
+    runner: Box<dyn ExternalProcessRunner>,
+    cancellation: &'a Cancellation,
     cwd: PathBuf,
     home: PathBuf,
     plugin_data: Option<PathBuf>,
 }
 
-impl Context {
-    fn load() -> Result<Self, Failure> {
+impl<'a> Context<'a> {
+    fn load(cancellation: &'a Cancellation) -> Result<Self, Failure> {
         let cwd = process_env::current_dir().map_err(|error| {
             Failure::new(1, format!("Unable to resolve current directory: {error}"))
         })?;
@@ -124,8 +137,8 @@ impl Context {
             .map_err(|error| Failure::new(1, format!("Unable to initialize runtime: {error}")))?;
         Ok(Self {
             runtime,
-            runner: TokioProcessRunner::default(),
-            cancellation: Cancellation::new(),
+            runner: Box::new(TokioProcessRunner::default()),
+            cancellation,
             cwd,
             home,
             plugin_data,
@@ -139,7 +152,7 @@ impl Context {
         timeout: Duration,
         plugin_root: Option<&Path>,
         bootstrap_environment: bool,
-    ) -> Result<ProcessOutput, Failure> {
+    ) -> Result<ProcessOutput, ChildFailure> {
         let mut request = ProcessRequest::new(
             program,
             arguments,
@@ -148,7 +161,10 @@ impl Context {
             Duration::from_secs(5),
             NonZeroUsize::new(4 * 1024 * 1024).expect("fixed output limit is non-zero"),
         )
-        .map_err(|error| Failure::new(1, error.to_string()))?;
+        .map_err(|error| ChildFailure {
+            failure: Failure::new(1, error.to_string()),
+            never_started: true,
+        })?;
         if let Some(plugin_data) = &self.plugin_data {
             request = request
                 .with_environment(ChildEnvironment::ClaudePluginData, plugin_data.as_os_str());
@@ -168,11 +184,18 @@ impl Context {
             }
         }
         self.runtime
-            .block_on(self.runner.run(request, &self.cancellation))
-            .map_err(|error| Failure::new(1, error.to_string()))
+            .block_on(self.runner.run(request, self.cancellation))
+            .map_err(|error| ChildFailure {
+                failure: Failure::new(1, error.to_string()),
+                never_started: error.never_started(),
+            })
     }
 
     fn claude(&self, arguments: &[&str]) -> Result<ProcessOutput, Failure> {
+        self.claude_child(arguments).map_err(Failure::from)
+    }
+
+    fn claude_child(&self, arguments: &[&str]) -> Result<ProcessOutput, ChildFailure> {
         self.process(
             ExternalProgram::Vendor(VendorProgram::Claude),
             arguments,
@@ -317,6 +340,7 @@ impl Context {
             Some(root),
             true,
         )
+        .map_err(Failure::from)
     }
 
     fn bootstrap_installed_root(&self, root: &Path, version: &str) -> bool {
@@ -510,8 +534,11 @@ pub fn sparse_dirs() {
 ///
 /// # Errors
 /// Returns a failure when the environment or installed metadata does not name one safe root.
-pub fn release_step7_root(current_version: Option<&str>) -> Result<(), Failure> {
-    let context = Context::load()?;
+pub fn release_step7_root(
+    current_version: Option<&str>,
+    cancellation: &Cancellation,
+) -> Result<(), Failure> {
+    let context = Context::load(cancellation)?;
     let active = process_env::var_os(env::CLAUDE_PLUGIN_ROOT).map(PathBuf::from);
     if let Some(root) = active.filter(|root| cache_shaped(root, &context.cache_parent())) {
         println!("RESOLVED_ROOT={}", root.display());
@@ -539,10 +566,14 @@ pub fn release_step7_root(current_version: Option<&str>) -> Result<(), Failure> 
 
 /// Upgrade the installed plugin and executable to the verified stable release.
 ///
+/// `cancellation` ends the child that runs and lets no other start. When the
+/// install has already moved the active root by then, the registry still gets
+/// its prior content back, which takes no child.
+///
 /// # Errors
 /// Returns a classified command failure when a required precondition, child, or postcondition fails.
-pub fn run(plugin_root: Option<&Path>) -> Result<(), Failure> {
-    let context = Context::load()?;
+pub fn run(plugin_root: Option<&Path>, cancellation: &Cancellation) -> Result<(), Failure> {
+    let context = Context::load(cancellation)?;
     let plugin_root = plugin_root.map_or_else(
         || {
             process_env::var_os(env::CLAUDE_PLUGIN_ROOT)
@@ -662,7 +693,7 @@ pub fn run(plugin_root: Option<&Path>) -> Result<(), Failure> {
 /// through `recover_active_root` so new sessions never stay on a root whose
 /// `bin/larch` never materialized.
 fn install_and_verify(
-    context: &Context,
+    context: &Context<'_>,
     mode: RefreshMode,
     current: &str,
     latest: &str,
@@ -678,29 +709,38 @@ fn install_and_verify(
     // Capture the registry first so a post-flip failure can put the pointer
     // back instead of stranding new sessions on a root with no executable.
     let registry_snapshot = context.installed_registry_snapshot();
-    let install = match context.claude(&["plugin", verb, LARCH_ID]) {
-        Ok(output) => output,
-        Err(error) => {
-            recovery();
-            return Err(error);
+    let failure = match context.claude_child(&["plugin", verb, LARCH_ID]) {
+        Ok(output) => {
+            relay(&output);
+            (!output.status().success()).then(|| ChildFailure {
+                failure: Failure::new(exit_code(&output), "Plugin install failed."),
+                never_started: false,
+            })
         }
+        Err(child) => Some(child),
     };
-    relay(&install);
     let post_flip_registry = context.installed_registry_snapshot();
     let roots = RecoveryRoots {
         prior: context.cache_parent().join(current),
         new: context.cache_parent().join(latest),
     };
-    if !install.status().success() {
-        // A non-zero exit can still follow the registry rewrite, which is the
-        // same stranded state as a failed binary materialization.
-        let moved = registry_snapshot
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.moved_to(post_flip_registry.as_ref()));
+    if let Some(ChildFailure {
+        failure,
+        never_started,
+    }) = failure
+    {
+        // An install that never started wrote nothing, so a registry that
+        // changed meanwhile holds another process's write, which stays. Any
+        // other failed install can still have rewritten the registry, which is
+        // the same stranded state as a failed binary materialization.
+        let moved = !never_started
+            && registry_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.moved_to(post_flip_registry.as_ref()));
         if !moved {
             eprintln!("Plugin install failed. The prior cache root was not modified.");
             recovery();
-            return Err(Failure::new(exit_code(&install), "Plugin install failed."));
+            return Err(failure);
         }
         eprintln!("Plugin install failed after it rewrote the plugin registry.");
         let outcome = recover_active_root(
@@ -712,7 +752,7 @@ fn install_and_verify(
         return Err(report_active_root_recovery(
             &outcome,
             "Plugin install failed",
-            exit_code(&install),
+            failure.code,
             &roots,
         ));
     }
@@ -795,7 +835,7 @@ fn upgrade_disposition(
     classify_upgrade(version, marketplace, active_root)
 }
 
-fn repair_no_op(context: &Context, current: &str) -> Result<(), Failure> {
+fn repair_no_op(context: &Context<'_>, current: &str) -> Result<(), Failure> {
     let root = context.resolve_installed_root(current);
     if root
         .as_deref()
@@ -811,7 +851,7 @@ fn repair_no_op(context: &Context, current: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-fn expected_or_latest(context: &Context, root: &Path) -> Result<String, Failure> {
+fn expected_or_latest(context: &Context<'_>, root: &Path) -> Result<String, Failure> {
     if let Ok(version) = process_env::var(env::LARCH_EXPECTED_STABLE_VERSION)
         && safe_version(&version)
     {
@@ -849,7 +889,7 @@ fn expected_or_latest(context: &Context, root: &Path) -> Result<String, Failure>
 /// tagged commit. Requiring the pin proof here, rather than after
 /// `claude plugin install`, keeps a content-and-binary mismatch from ever
 /// becoming the active installation.
-fn preflight(context: &Context, root: &Path, version: &str) -> Result<(), Failure> {
+fn preflight(context: &Context<'_>, root: &Path, version: &str) -> Result<(), Failure> {
     eprintln!("Preflighting immutable larch release v{version}...");
     let output = match context.bootstrap(
         root,
@@ -890,7 +930,7 @@ enum RefreshMode {
     Update,
 }
 
-fn refresh_marketplace(context: &Context, reconcile: bool) -> Result<RefreshMode, Failure> {
+fn refresh_marketplace(context: &Context<'_>, reconcile: bool) -> Result<RefreshMode, Failure> {
     if !reconcile {
         eprintln!("Refreshing the runtime-only larch marketplace...");
         let output = match context.claude(&["plugin", "marketplace", "update", "larch-local"]) {
@@ -1104,7 +1144,7 @@ fn recovery() {
 /// same-surface check the upgrade uses: `claude plugin list --json` must name
 /// `prior` again and that root's executable must pass its bootstrap self-check.
 fn recover_active_root(
-    context: &Context,
+    context: &Context<'_>,
     snapshot: Option<&RegistrySnapshot>,
     post_flip: Option<&RegistrySnapshot>,
     prior: &str,
@@ -1209,5 +1249,78 @@ fn unix_mode(metadata: &fs::Metadata) -> u32 {
     {
         let _ = metadata;
         0o600
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use larch_core::{ProcessCancellation, ProcessError, ProcessErrorKind, ProcessFuture};
+    use larch_test_support::ProcessOutputBuilder;
+
+    const BEFORE: &[u8] = b"before the install";
+    const DURING: &[u8] = b"written during the install";
+
+    /// The registry changes while the install is tried, which ends in `end`.
+    struct WriteDuringInstall {
+        registry: PathBuf,
+        end: ProcessError,
+    }
+
+    impl ExternalProcessRunner for WriteDuringInstall {
+        fn run<'a>(
+            &'a self,
+            request: ProcessRequest,
+            _cancellation: &'a dyn ProcessCancellation,
+        ) -> ProcessFuture<'a> {
+            if request.arguments() == ["plugin", "update", LARCH_ID] {
+                fs::write(&self.registry, DURING).expect("registry write");
+            }
+            Box::pin(async { Err(self.end.clone()) })
+        }
+    }
+
+    /// The registry after an install that ended in `kind`.
+    fn registry_after(kind: ProcessErrorKind, output: Option<ProcessOutput>) -> Vec<u8> {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = fs::canonicalize(temp.path()).expect("canonical home");
+        let registry = home.join(INSTALLED_REGISTRY_RELATIVE);
+        fs::create_dir_all(registry.parent().expect("registry parent")).expect("registry parent");
+        fs::write(&registry, BEFORE).expect("registry");
+        let context = Context {
+            runtime: LarchRuntime::new().expect("runtime"),
+            runner: Box::new(WriteDuringInstall {
+                registry: registry.clone(),
+                end: ProcessError::new(kind, "the install ended", output),
+            }),
+            cancellation: &Cancellation::new(),
+            cwd: home.clone(),
+            home,
+            plugin_data: None,
+        };
+        install_and_verify(&context, RefreshMode::Update, "1.0.0", "2.0.0")
+            .expect_err("the install failed");
+        fs::read(&registry).expect("registry")
+    }
+
+    #[test]
+    fn an_install_that_never_started_leaves_another_process_registry_write() {
+        for kind in [ProcessErrorKind::Spawn, ProcessErrorKind::Cancelled] {
+            assert_eq!(registry_after(kind, None), DURING, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn an_interrupted_install_that_started_is_rolled_back() {
+        let output = || Some(ProcessOutputBuilder::failure(1).build());
+        for (kind, output) in [
+            (ProcessErrorKind::Cancelled, output()),
+            (ProcessErrorKind::TimedOut, output()),
+            (ProcessErrorKind::TimedOut, None),
+            (ProcessErrorKind::Wait, None),
+            (ProcessErrorKind::Termination, None),
+        ] {
+            assert_eq!(registry_after(kind, output), BEFORE, "{kind:?}");
+        }
     }
 }

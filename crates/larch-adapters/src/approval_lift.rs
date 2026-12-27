@@ -4,6 +4,7 @@
 
 use crate::SystemProcessIdentityHost;
 use crate::process_identity::probe_system_process_birth_identity;
+use crate::runtime::ShutdownOwner;
 use larch_core::ProcessBirthIdentityProbeOutput;
 use larch_core::implement_epic::{holder, lift::alive};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +16,7 @@ pub struct Stops {
     #[cfg(unix)]
     signals: std::sync::Mutex<Vec<tokio::signal::unix::Signal>>,
     seen: AtomicBool,
+    owner: ShutdownOwner,
 }
 
 impl Stops {
@@ -36,12 +38,14 @@ impl Stops {
             Some(Self {
                 signals: std::sync::Mutex::new(signals),
                 seen: AtomicBool::new(false),
+                owner: ShutdownOwner::claim(),
             })
         }
         #[cfg(not(unix))]
         {
             Some(Self {
                 seen: AtomicBool::new(false),
+                owner: ShutdownOwner::claim(),
             })
         }
     }
@@ -56,8 +60,8 @@ impl Stops {
                     .iter_mut()
                     .any(|signal| signal.poll_recv(&mut context).is_ready())
             });
-            if arrived {
-                self.seen.store(true, Ordering::SeqCst);
+            if arrived && !self.seen.swap(true, Ordering::SeqCst) {
+                self.owner.answered();
             }
         }
         self.seen.load(Ordering::SeqCst)

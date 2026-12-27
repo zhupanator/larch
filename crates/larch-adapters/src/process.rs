@@ -1452,8 +1452,9 @@ async fn join_capture(
 }
 
 fn missing_pipe(stream: &str) -> ProcessError {
+    // The child runs by now, so this is no failed launch.
     ProcessError::new(
-        ProcessErrorKind::Spawn,
+        ProcessErrorKind::Capture,
         format!("external process {stream} pipe is unavailable"),
         None,
     )
@@ -1541,6 +1542,7 @@ mod tests {
             .expect_err("cancelled request should fail");
         assert_eq!(error.kind(), ProcessErrorKind::Cancelled);
         assert!(error.output().is_none());
+        assert!(error.never_started());
     }
 
     #[test]

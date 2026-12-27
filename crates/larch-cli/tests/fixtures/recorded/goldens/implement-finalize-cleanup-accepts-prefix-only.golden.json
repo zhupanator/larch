@@ -1,6 +1,10 @@
 {
   "exit_code": 0,
-  "files": {},
+  "files": {
+    ".home/.cache/larch/daemons/.launch.lock": {
+      "text": ""
+    }
+  },
   "side_effects": {},
   "stderr": {
     "text": ""

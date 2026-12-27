@@ -378,7 +378,11 @@ pub fn materialize_manifest(arguments: &[OsString]) -> ExitCode {
 
 /// Read the per-run cap, refusing every spelling that is not a positive count.
 pub fn issue_cap_value() -> Result<usize, String> {
-    issue_cap_from(env::var("OOS_ISSUES_PER_RUN_CAP").ok().as_deref())
+    issue_cap_from(
+        env::var(larch_core::env::OOS_ISSUES_PER_RUN_CAP)
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// Resolve the per-run cap from the knob's value, or from its absence.
@@ -446,7 +450,7 @@ fn run_issue_cap(input: &Path, output: Option<&Path>, cap: Result<usize, String>
     }) {
         Ok(()) => return ExitCode::SUCCESS,
         Err(message) => (
-            if message.starts_with("OOS_ISSUES_PER_RUN_CAP") {
+            if message.starts_with(larch_core::env::OOS_ISSUES_PER_RUN_CAP) {
                 VALIDATION_FAILED_RC
             } else {
                 1
@@ -473,10 +477,23 @@ fn clear_stale_output(input: &Path, output: Option<&Path>) {
 // ---------------------------------------------------------------------------
 
 /// Read one positive cap knob, naming the knob in its refusal.
-pub fn conflict_cap(name: &str, default: usize) -> Result<usize, String> {
+fn conflict_cap(name: &str, default: usize) -> Result<usize, String> {
     let raw = env::var(name).unwrap_or_else(|_missing| default.to_string());
     parse_conflict_cap(&raw)
         .ok_or_else(|| format!("ERROR: {name} must be a positive integer (got: '{raw}')"))
+}
+
+/// Read the per-cluster and per-batch caps of the file-conflict edges.
+pub fn conflict_caps() -> Result<(usize, usize), String> {
+    let cluster = conflict_cap(
+        larch_core::env::OOS_FILE_CONFLICT_CLUSTER_CAP,
+        FILE_CONFLICT_DEFAULT_CLUSTER_CAP,
+    )?;
+    let global = conflict_cap(
+        larch_core::env::OOS_FILE_CONFLICT_GLOBAL_CAP,
+        FILE_CONFLICT_DEFAULT_GLOBAL_CAP,
+    )?;
+    Ok((cluster, global))
 }
 
 /// Print the hand-rolled usage this verb has always printed.
@@ -560,17 +577,7 @@ pub fn write_conflict_deps(
 
 /// Run `oos file-conflict-deps`.
 pub fn file_conflict_deps(arguments: &[OsString]) -> ExitCode {
-    let caps = conflict_cap(
-        "OOS_FILE_CONFLICT_CLUSTER_CAP",
-        FILE_CONFLICT_DEFAULT_CLUSTER_CAP,
-    )
-    .and_then(|cluster| {
-        conflict_cap(
-            "OOS_FILE_CONFLICT_GLOBAL_CAP",
-            FILE_CONFLICT_DEFAULT_GLOBAL_CAP,
-        )
-        .map(|global| (cluster, global))
-    });
+    let caps = conflict_caps();
     let (cluster_cap, global_cap) = match caps {
         Ok(caps) => caps,
         Err(message) => {

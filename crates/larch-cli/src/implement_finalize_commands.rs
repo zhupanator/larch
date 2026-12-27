@@ -27,7 +27,7 @@ use larch_adapters::{
 use larch_core::{
     DuplicateInputPolicy, DuplicatePolicy, GitHubIssueState, KeyPolicy, KvDocument, KvRow,
     ParseOptions, ProcessOutput, RepositoryRead as _, Revision, StatusOptions,
-    allowed_session_roots, has_live_entry, kill_session_background_processes, private_atomic_write,
+    allowed_session_roots, has_live_entry, private_atomic_write,
     timestamp::{self, SecondsFormat},
     validate_progress_run_id,
 };
@@ -40,6 +40,7 @@ use crate::{
         has_persisted_coverage, persisted_repo_root, teardown_disposition,
     },
     issue_commands::read_issue_live,
+    kill_background::end_session_jobs,
     tracking_issue_commands::rename_finalize_live,
 };
 
@@ -343,9 +344,13 @@ pub fn cleanup(arguments: &[OsString]) -> ExitCode {
     let state = load_state_lenient(&tmpdir.join("finalize-state.sh"));
     let context = cleanup_context(&state, &tmpdir);
     if tmpdir.exists() && cleanup_target_ok(&context, &tmpdir) {
-        if remove_session_tmpdir(&tmpdir).is_ok() && !tmpdir.exists() {
-            println!("CLEANED=true");
-            return ExitCode::SUCCESS;
+        match remove_session_tmpdir(&tmpdir) {
+            Ok(()) if !tmpdir.exists() => {
+                println!("CLEANED=true");
+                return ExitCode::SUCCESS;
+            }
+            Ok(()) => {}
+            Err(error) => eprintln!("{CLEANUP_PROGRAM}: {error}"),
         }
         println!("CLEANED=false\nERROR=cleanup-tmpdir failed");
         return ExitCode::FAILURE;
@@ -798,8 +803,12 @@ fn teardown(context: &Context, stderr: &mut String) -> Result<FinalizeResult, St
         return Ok(result);
     }
     let removed = if context.tmpdir.exists() && cleanup_target_ok(context, &context.tmpdir) {
-        let _ = kill_session_background_processes(&host, &context.tmpdir.to_string_lossy());
-        let _ = remove_session_tmpdir(&context.tmpdir);
+        for note in end_session_jobs(&context.tmpdir).notes {
+            let _ = writeln!(stderr, "teardown: {note}");
+        }
+        if let Err(error) = remove_session_tmpdir(&context.tmpdir) {
+            let _ = writeln!(stderr, "teardown: {error}");
+        }
         !context.tmpdir.exists()
     } else {
         false

@@ -7,9 +7,10 @@ use super::{
     read_file,
 };
 use crate::agent_commands::with_reviewer_probe;
+use crate::child_process::ShutdownScope;
 use larch_adapters::{
     NoopProcessObserver, PanelProbeContext, TokioProcessRunner, account_health::AccountAdmission,
-    probe_panel, runtime::Cancellation,
+    probe_panel,
 };
 use larch_core::implement_epic::{
     panel_pins::{PanelPins, ReviewerProbe, report_lines},
@@ -197,12 +198,12 @@ pub fn probe(
                 refused: &admission.refused,
             };
             let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
-            let cancellation = Cancellation::new();
+            let scope = ShutdownScope::enter();
             for line in &admission.warnings {
                 eprintln!("{line}");
             }
             admit(admission)?;
-            Ok(runtime.block_on(probe_panel(&runner, pins, context, &cancellation)))
+            Ok(runtime.block_on(probe_panel(&runner, pins, context, scope.cancellation())))
         },
     )?
 }

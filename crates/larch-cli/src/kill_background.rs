@@ -1,7 +1,11 @@
 //! `session kill-background-processes` command boundary.
 
-use larch_adapters::SystemProcessIdentityHost;
-use larch_core::{cleanup_cache_sessions_root, kill_session_background_processes};
+use crate::bgjob_commands::{JobStop, is_own_job, stop_jobs_under};
+use larch_adapters::{SystemProcessIdentityHost, session_jobs::registered_in};
+use larch_core::{
+    IMPLEMENT_TMPDIR_PREFIX, cleanup_cache_sessions_root, daemon_liveness, processes_naming,
+    registry_root,
+};
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -9,7 +13,79 @@ use std::{
     io::Write as _,
     path::{Component, Path, PathBuf},
     process::ExitCode,
+    thread,
+    time::{Duration, Instant},
 };
+
+const STOP_CALLER: &str = "session kill-background-processes";
+const STOP_REASON: &str = "session-cleanup";
+/// How long a stopped job's daemon may take to record the end and drop its row.
+const DAEMON_END_WAIT: Duration = Duration::from_secs(15);
+const DAEMON_END_POLL: Duration = Duration::from_millis(100);
+
+/// What each kind of session directory has: a name prefix and, with it, one of
+/// the regular files its setup writes.
+const DESIGN_MARKERS: &[&str] = &["source-env.sh"];
+const IMPLEMENT_MARKERS: &[&str] = &["session-id", ".larch-keepalive"];
+
+/// What ending a session's background jobs came to.
+pub struct SessionJobsEnd {
+    /// Whether a job of the session was running and is gone now.
+    pub stopped: bool,
+    /// What was left alone or could not be shown, for the operator. A process
+    /// is named by its PID alone, since its arguments may hold anything.
+    pub notes: Vec<String>,
+}
+
+/// Stop the registered jobs of the session directory `tmpdir` and wait for
+/// their daemons to record it. Every other process that names the directory is
+/// reported and left running (#9936).
+pub fn end_session_jobs(tmpdir: &Path) -> SessionJobsEnd {
+    let mut end = SessionJobsEnd {
+        stopped: false,
+        notes: Vec::new(),
+    };
+    let host = SystemProcessIdentityHost::new();
+    match registry_root() {
+        Err(error) => end.notes.push(error.to_string()),
+        Ok(registry) => {
+            for (step, stop) in stop_jobs_under(tmpdir, &registry, None, STOP_CALLER, STOP_REASON) {
+                match stop {
+                    JobStop::Stopped => end.stopped = true,
+                    JobStop::Unanswered(group) => end.notes.push(format!(
+                        "background job {step}: process group {group} is not proven gone"
+                    )),
+                    JobStop::NotAsked(why) => end
+                        .notes
+                        .push(format!("background job {step}: not signaled: {why}")),
+                }
+            }
+            let deadline = Instant::now() + DAEMON_END_WAIT;
+            while registered_in(tmpdir, &registry)
+                .iter()
+                .any(|(_, entry)| !is_own_job(entry) && !daemon_liveness(&host, entry).gone)
+                && Instant::now() < deadline
+            {
+                thread::sleep(DAEMON_END_POLL);
+            }
+        }
+    }
+    match processes_naming(&host, &tmpdir.to_string_lossy()) {
+        None => end.notes.push(
+            "the process scan was incomplete, so other processes may name the session directory"
+                .to_owned(),
+        ),
+        Some(others) if !others.is_empty() => {
+            let others: Vec<String> = others.iter().map(ToString::to_string).collect();
+            end.notes.push(format!(
+                "not signaled, since larch did not register them: processes {} name the session directory",
+                others.join(" ")
+            ));
+        }
+        Some(_) => {}
+    }
+    end
+}
 
 /// Run the Rust-owned `session kill-background-processes` command.
 pub fn kill_background_processes(arguments: &[OsString]) -> ExitCode {
@@ -26,26 +102,17 @@ pub fn kill_background_processes(arguments: &[OsString]) -> ExitCode {
                 Ok(path) => path,
                 Err(message) => return error(&message),
             };
-            if kind == TmpdirKind::Design {
-                if !resolved
-                    .file_name()
-                    .and_then(OsStr::to_str)
-                    .is_some_and(|name| name.starts_with("claude-design-"))
-                {
-                    return error("design-tmpdir basename must start with claude-design-");
-                }
-                let marker = resolved.join("source-env.sh");
-                match fs::symlink_metadata(&marker) {
-                    Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
-                    _ => return error("design-tmpdir missing regular source-env.sh marker"),
-                }
+            if let Err(message) = validate_session_directory(&resolved, kind) {
+                return error(&message);
             }
-            let host = SystemProcessIdentityHost::new();
-            let killed = kill_session_background_processes(&host, &resolved.display().to_string());
+            let end = end_session_jobs(&resolved);
+            for note in &end.notes {
+                eprintln!("{STOP_CALLER}: {note}");
+            }
             if writeln!(
                 std::io::stdout(),
                 "KILLED={}",
-                if killed { "true" } else { "false" }
+                if end.stopped { "true" } else { "false" }
             )
             .is_err()
             {
@@ -157,6 +224,53 @@ fn validate_kill_tmpdir_path(raw: &str, kind: TmpdirKind) -> Result<PathBuf, Str
     Ok(resolved)
 }
 
+/// Refuse a directory that is no session's own, a shared temporary root above
+/// all: it must have the name and a marker of its kind.
+fn validate_session_directory(resolved: &Path, kind: TmpdirKind) -> Result<(), String> {
+    let (label, prefix, markers) = match kind {
+        TmpdirKind::Design => ("design-tmpdir", "claude-design-", DESIGN_MARKERS),
+        TmpdirKind::Implement => (
+            "implement-tmpdir",
+            IMPLEMENT_TMPDIR_PREFIX,
+            IMPLEMENT_MARKERS,
+        ),
+    };
+    if allowed_prefixes().contains(&canonical_prefix(resolved)) {
+        return Err(format!("{label} must not be a shared root"));
+    }
+    if !resolved
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name.starts_with(prefix))
+    {
+        return Err(format!("{label} basename must start with {prefix}"));
+    }
+    // `symlink_metadata` calls a link no file.
+    let is_marked = markers.iter().any(|marker| {
+        fs::symlink_metadata(resolved.join(marker)).is_ok_and(|metadata| metadata.is_file())
+    });
+    if is_marked {
+        Ok(())
+    } else {
+        Err(format!(
+            "{label} missing regular {} marker",
+            markers.join(" or ")
+        ))
+    }
+}
+
+/// The roots that session directories lie in, each ending in a slash.
+fn allowed_prefixes() -> [String; 3] {
+    [
+        canonical_prefix(&cleanup_cache_sessions_root(
+            env::var_os("XDG_CACHE_HOME").as_deref(),
+            env::var_os("HOME").as_deref(),
+        )),
+        env::var_os("TMPDIR").map_or_default(|value| canonical_prefix(Path::new(&value))),
+        canonical_prefix(Path::new("/tmp")),
+    ]
+}
+
 fn validate_design_tmpdir_allowlist(candidate: &str, label: &str) -> Result<(), String> {
     if candidate.contains('\n') || candidate.contains('\r') {
         return Err(format!(
@@ -211,14 +325,7 @@ fn validate_design_tmpdir_allowlist(candidate: &str, label: &str) -> Result<(), 
             resolved_ancestor.join(tail)
         }
     };
-    let allow = [
-        canonical_prefix(&cleanup_cache_sessions_root(
-            env::var_os("XDG_CACHE_HOME").as_deref(),
-            env::var_os("HOME").as_deref(),
-        )),
-        env::var_os("TMPDIR").map_or_default(|value| canonical_prefix(Path::new(&value))),
-        canonical_prefix(Path::new("/tmp")),
-    ];
+    let allow = allowed_prefixes();
     let resolved_cmp = format!("{}/", resolved.display().to_string().trim_end_matches('/'));
     if !allow
         .iter()
@@ -252,4 +359,19 @@ fn canonical_prefix(path: &Path) -> String {
 fn error(message: &str) -> ExitCode {
     let _ = writeln!(std::io::stderr(), "ERROR={message}");
     ExitCode::from(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TmpdirKind, validate_session_directory};
+    use std::{fs, path::Path};
+
+    #[test]
+    fn the_shared_tmp_root_is_no_session_directory() {
+        let shared = fs::canonicalize("/tmp").expect("/tmp");
+        for kind in [TmpdirKind::Design, TmpdirKind::Implement] {
+            let refused = validate_session_directory(Path::new(&shared), kind);
+            assert!(refused.is_err_and(|error| error.ends_with("must not be a shared root")));
+        }
+    }
 }

@@ -596,17 +596,21 @@ untouched and prints retry commands.
 before the new root's `bin/larch` exists, and no Claude command moves it back.
 The driver therefore snapshots `~/.claude/plugins/installed_plugins.json`
 through a no-follow confined read immediately before that command, and again
-right after it. When the command exits non-zero after rewriting the registry,
-or the new root's executable fails to materialize or verify, and the registry
-bytes changed, the driver restores the byte-identical snapshot through the
+right after it. When the command exits non-zero, times out or is cancelled after
+rewriting the registry, or the new root's executable fails to materialize or
+verify, and the registry bytes changed, the driver restores the byte-identical snapshot through the
 confined atomic writer with the original file mode, then re-reads
 `claude plugin list --json` and re-verifies the prior root's executable before
-it reports the rollback. Movement is decided from the registry file itself,
-because that file is what new sessions read. The driver never edits registry
+it reports the rollback. A shutdown signal to the driver cancels the child it
+runs and starts no other, so the driver then restores the registry without that
+re-check, says so, and exits with the signal's code. Movement is decided from
+the registry file itself, because that file is what new sessions read. The driver never edits registry
 content, so the restore is whole-file, not scope-aware: a change another Claude
 process made to any entry, project scope included, while
 `claude plugin install|update` itself was running is part of the post-install
-content and is reverted with it. The driver reads user scope only when it
+content and is reverted with it. When that command never started, because its
+launch failed or a cancellation came first, the driver leaves the registry as it
+is: any change since the snapshot is another process's. The driver reads user scope only when it
 decides and verifies; it does not preserve unrelated entries during a restore. It skips the restore when the registry is unchanged or no regular
 snapshot exists, and it refuses the restore when the registry no longer matches
 what the install wrote, because another process then owns the newer content.
@@ -836,9 +840,12 @@ A nested larch composition child (for example the Step 0 bootstrap
 its own process environment, so the selectors the parent shell sets are
 forwarded to it through the verified-larch child allowlist: the AWS profile,
 config-file and shared-credentials-file overrides, static and session keys,
-region selectors, the R2 account ID and endpoint, vendor API keys
-(`CURSOR_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`), and `LARCH_*` model
-and probe overrides. They are scoped to nested larch children and never join
+region selectors, the R2 account ID and endpoint, the
+`GOOGLE_APPLICATION_CREDENTIALS` path, the `LARCH_STORAGE_BASE_URI` override,
+the retired `LARCH_LOGS_URI` (so the child refuses it too), `XDG_STATE_HOME`,
+vendor API keys (`CURSOR_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`),
+`LARCH_*` model and probe overrides, the three `OOS_*` cap settings, and
+`LARCH_BGJOB_CAFFEINATE`. They are scoped to nested larch children and never join
 the generic child-inheritance list used by `gh` or vendor reviewer CLIs.
 
 Repository-root `tools-config.toml` may select a credential-free storage base.

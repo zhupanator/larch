@@ -11,11 +11,12 @@ use super::{
     locks::{LoopHolder, Processes, SystemProcesses, loop_holder, loop_line},
     write_atomic,
 };
+use crate::child_process::ShutdownScope;
 use larch_adapters::{
     NoopProcessObserver, TokioProcessRunner,
     account_health::{AccountAdmission, admit_accounts, evidence_path, lock_accounts},
     accounts::{AccountError, evidence_scope},
-    runtime::{Cancellation, LarchRuntime},
+    runtime::LarchRuntime,
     vendor_auth::ProbeUpdateLock,
 };
 use larch_core::{
@@ -481,7 +482,7 @@ fn ask(accounts: &Decision, cli: Cli) -> Result<AccountAdmission, String> {
         accounts,
         &[cli.program()],
         evidence_path(&bindings::env_os).as_deref(),
-        &Cancellation::new(),
+        ShutdownScope::enter().cancellation(),
     ));
     let refused = admission.refused.values().next().cloned();
     refused.map_or(Ok(admission), Err)

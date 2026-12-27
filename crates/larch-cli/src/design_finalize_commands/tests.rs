@@ -837,6 +837,8 @@ mod design_finalize_commands_tests {
         for processes in [vec![], vec![(daemon, Recycled), (child, Recycled)]] {
             assert_eq!(in_flight(&processes), (false, false), "{processes:?}");
         }
+        // Both are gone and a process group of the job is left.
+        assert_eq!(in_flight(&[(4242, Live)]), (false, true));
     }
 
     #[test]

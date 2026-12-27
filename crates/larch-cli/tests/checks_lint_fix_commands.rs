@@ -566,6 +566,7 @@ fn repair_loop_bgjob_plugin(root: &std::path::Path) -> std::path::PathBuf {
 set -eu
 capture=$(dirname "$0")/../bgjob-argv
 printf '%s\n' "$@" > "$capture"
+printf '%s\n' "${LARCH_BGJOB_CAFFEINATE-unset}" > "$(dirname "$0")/../bgjob-caffeinate"
 printf 'BGJOB_STATUS=STARTED STEP=implement-step3-repair PGID=123\n'
 "#,
     )
@@ -583,6 +584,7 @@ fn repair_loop_bgjob_launch_uses_the_verified_entrypoint_and_site_slug() {
     larch()
         .env("XDG_CACHE_HOME", cache.path())
         .env("CLAUDE_PLUGIN_ROOT", &fixture_plugin)
+        .env("LARCH_BGJOB_CAFFEINATE", "true")
         .args([
             "checks",
             "repair-loop",
@@ -600,6 +602,11 @@ fn repair_loop_bgjob_launch_uses_the_verified_entrypoint_and_site_slug() {
         .assert()
         .success()
         .stdout("BGJOB_STATUS=STARTED STEP=implement-step3-repair PGID=123\n");
+    assert_eq!(
+        fs::read_to_string(fixture_plugin.join("bgjob-caffeinate")).expect("captured setting"),
+        "true\n",
+        "the nested job start sees the idle-sleep setting"
+    );
 
     let capture =
         fs::read_to_string(fixture_plugin.join("bgjob-argv")).expect("captured bgjob argv");

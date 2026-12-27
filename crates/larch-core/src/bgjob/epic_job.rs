@@ -6,6 +6,8 @@ use std::{env, path::Path, time::Duration};
 
 /// The seconds an epic job has between its TERM and the KILL of what is left.
 const EPIC_STOP_GRACE_S: f64 = 60.0;
+/// The time every other job has between its TERM and the KILL.
+pub const ORDINARY_STOP_GRACE: Duration = crate::TERMINATE_ESCALATION_SLEEP;
 /// A test's shorter grace.
 pub const ENV_TEST_STOP_GRACE_S: &str = "LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S";
 
@@ -72,8 +74,10 @@ pub fn entry_stop_grace(entry: &RegistryEntry) -> Result<Option<Duration>, Strin
 }
 
 /// Whether a worker's recorded command line, `<larch> bgjob start <command>`,
-/// runs an epic job. Its words are parted by spaces alone, so a program with a
-/// space in its path counts only when it is a file.
+/// runs an epic job. Its words are parted by spaces alone, so what stands before
+/// the verb may be a program with a space in its path or another program with
+/// arguments. It is the second only when a file shows it: a path an upgrade
+/// removed can't be told, and then the job has an epic job's stop.
 fn is_epic_worker(signature: &str) -> bool {
     let Some((_, command)) = signature.split_once(" bgjob start ") else {
         return false;
@@ -83,7 +87,13 @@ fn is_epic_worker(signature: &str) -> bool {
     };
     is_larch(program)
         && arguments.split(' ').next().is_some_and(is_epic_verb)
-        && (!program.contains(' ') || Path::new(program).is_file())
+        && (Path::new(program).is_file() || !is_program_with_arguments(program))
+}
+
+/// Whether a part of `text` before one of its spaces is a program's file.
+fn is_program_with_arguments(text: &str) -> bool {
+    text.match_indices(' ')
+        .any(|(end, _)| Path::new(&text[..end]).is_file())
 }
 
 #[cfg(test)]
@@ -111,14 +121,14 @@ mod tests {
     }
 
     #[test]
-    fn an_older_worker_under_a_path_with_a_space_is_known_by_its_file() {
+    fn an_older_worker_under_a_path_with_a_space_is_known_without_its_file() {
         let root = tempfile::tempdir().expect("root");
         let program = root.path().join("a b/larch.sh");
         let worker = format!(
             "larch bgjob start {} implement-epic land --run r",
             program.display()
         );
-        assert!(!is_epic_worker(&worker));
+        assert!(is_epic_worker(&worker), "the upgrade removed the path");
         std::fs::create_dir(root.path().join("a b")).expect("directory");
         std::fs::write(&program, "").expect("program");
         assert!(is_epic_worker(&worker));

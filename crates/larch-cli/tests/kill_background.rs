@@ -186,6 +186,7 @@ fn implement_tmpdir_path_is_accepted() {
     let mut perms = fs::metadata(&implement).expect("meta").permissions();
     perms.set_mode(0o700);
     fs::set_permissions(&implement, perms).expect("mode");
+    fs::write(implement.join("session-id"), "S1\n").expect("marker");
     larch()
         .env("TMPDIR", &env_tmpdir)
         .args([

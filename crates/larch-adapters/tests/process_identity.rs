@@ -4,7 +4,7 @@ use larch_adapters::SystemProcessIdentityHost;
 use larch_core::{
     IdentityProbeOutput, KillLogEvent, ProcessBirthIdentity, ProcessBirthIdentityProbeOutput,
     ProcessIdentityHost, ProcessIdentityValidationPolicy, RecordedProcessIdentity, TerminateSignal,
-    append_kill_log, kill_session_background_processes, read_identity_record,
+    append_kill_log, processes_naming, read_identity_record,
     read_process_identity, validate_process_identity_with_policy, write_identity_record,
 };
 use std::{
@@ -26,7 +26,6 @@ fn system_host_probes_the_current_process() {
         other => panic!("unexpected probe result: {other:?}"),
     }
     assert!(host.parent_of(process_id).is_some());
-    assert_ne!(host.list_processes(), [] as [(i32, std::string::String); 0]);
     assert_eq!(host.current_pid(), process_id);
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     assert!(
@@ -161,16 +160,32 @@ fn system_host_round_trips_identity_and_kill_log() {
 }
 
 #[test]
-fn system_host_kill_session_is_safe_for_empty_and_isolated_tmpdir() {
+fn system_host_reports_the_processes_of_a_whole_scan_only() {
     let host = SystemProcessIdentityHost::default();
-    assert!(!kill_session_background_processes(&host, ""));
+    assert_eq!(processes_naming(&host, ""), Some(Vec::new()));
     let root = TempDir::new().expect("tmpdir");
     let needle = root.path().join("unique-larch-kill-needle-8061");
     fs::create_dir_all(&needle).expect("dir");
-    assert!(!kill_session_background_processes(
-        &host,
-        needle.to_str().expect("utf8")
-    ));
+    let needle = needle.to_str().expect("utf8");
+    assert_eq!(processes_naming(&host, needle), Some(Vec::new()));
+    // The arguments of these pass the limit of what is read of `ps`, so a row
+    // behind them would be missing (#9936).
+    let long = "x".repeat(60_000);
+    let mut many: Vec<_> = (0..16)
+        .map(|_| {
+            process::Command::new("/bin/sh")
+                .args(["-c", "read _", needle, &long, &long])
+                .stdin(process::Stdio::piped())
+                .spawn()
+                .expect("a process with long arguments")
+        })
+        .collect();
+    let scan = processes_naming(&host, needle);
+    for child in &mut many {
+        child.kill().expect("end the process");
+        child.wait().expect("reap the process");
+    }
+    assert_eq!(scan, None);
     let _ = read_process_identity(&host, -1, "");
     assert_eq!(host.pgrep_children(-1), [] as [i32; 0]);
     assert_eq!(host.pgrep_group(-1), [] as [i32; 0]);

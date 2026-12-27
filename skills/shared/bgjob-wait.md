@@ -27,18 +27,18 @@ repeat the documented wait command to refresh its lease after resume.
 ## Teardown limits
 
 On budget expiry or a lost owner the daemon sends TERM, then KILL to what is
-left. Most jobs have two seconds between the two. An `implement-epic land` or
-`implement-epic review-cli` job has 60 seconds, once for the whole job and
-every process group it started, and ends as soon as they are all gone. Until
-then `bgjob wait` prints `WAIT`. When the daemon itself is dead, the wait does
+left, in every process group the job started. Most jobs have two seconds
+between the two. An `implement-epic land` or `implement-epic review-cli` job has
+60 seconds. The time counts once for the whole job, which ends as soon as all
+its groups are gone. Until then `bgjob wait` prints `WAIT`. When the daemon itself is dead, the wait does
 that stop within its own `--max-wait-s`; the next wait goes on with what is
-left of the same 60 seconds. A wait that finds the daemon dead beside a result
-of such a job prints `DONE` only once its processes are confirmed gone.
+left of the same time. A wait that finds the daemon dead beside a result prints `DONE` only once its processes are confirmed gone.
 
 `BGJOB_RC=timeout` and `BGJOB_RC=orphaned` mean the processes were confirmed
 gone, not that their cleanup succeeded. If that cannot be confirmed, there is
 no result: the registry row and the kill log stay, and `bgjob wait` prints
-`WAIT` with `BGJOB_RECOVERY=retryable`. Never start a replacement for a job in
+`WAIT` with `BGJOB_RECOVERY=retryable`. It prints the same while the registry
+row can't be read. Never start a replacement for a job in
 that state.
 
 ## Wrapper launch example
@@ -100,4 +100,4 @@ Do not apply the generic `BGJOB_RC=0` success gate to `ship route-exit`. Step 8 
 
 ## Parallel external lanes
 
-Every concurrent external lane must use a unique `--step` slug, such as `review-codex-1` and `review-cursor-1`. Shared slugs clobber registry rows, stdout/stderr logs, and `$TMPDIR/bgjob/<step>.result.env`.
+Every concurrent external lane must use a unique `--step` slug, such as `review-codex-1` and `review-cursor-1`. One run and step is one slot. While its job runs, a second `bgjob start` with the same slug fails with `BGJOB_ERROR=slot-occupied` and leaves the job, its logs and its result alone. `slot-unverifiable` means that an earlier job is not proven gone, and `slot-clear-failed` that its registry row could not be removed. Treat each as a failed launch, and never start the work another way.

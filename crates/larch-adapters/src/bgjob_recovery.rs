@@ -1,15 +1,14 @@
 //! Shared durable background-job recovery for abandoned registry rows.
 
 use larch_core::{
-    BgjobError, JobStopRequest, ParseOptions, ProcessIdentityHost, RecoveryClaim, RegistryEntry,
-    STOP_TIME_LIMIT, child_identity_policy, claim_recovery, clear_completion_residue,
-    completion_result_is_visible, confirm_process_group_absent_by, ensure_under, entry_stop_grace,
-    epoch_now, finish_completion_transaction, job_groups, merge_rows, ordered_rows,
+    BgjobError, JobStopRequest, ORDINARY_STOP_GRACE, ParseOptions, ProcessIdentityHost,
+    RecoveryClaim, RegistryEntry, RegistryRow, STOP_TIME_LIMIT, SlotLock, claim_recovery,
+    clear_completion_residue, completion_result_is_visible, ensure_under, entry_stop_grace,
+    epoch_now, finish_completion_transaction, is_same_job, job_groups, merge_rows, ordered_rows,
     parse_single_kv_row, phase_barrier, prepare_completion_transaction,
-    read_completion_transaction, read_confined_regular_tail, read_confined_result_env, read_entry,
-    read_merge_result_env, recovery_claim_entry_path, release_recovery_claim, render_rows,
-    result_rows, startup_env_path, terminate_validated_process_group_and_confirm_by, unlink_entry,
-    worker_status_path,
+    read_completion_transaction, read_confined_regular_tail, read_confined_result_env,
+    read_merge_result_env, read_row, recovery_claim_entry_path, release_recovery_claim,
+    render_rows, result_rows, startup_env_path, unlink_entry, worker_status_path,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -44,10 +43,8 @@ pub struct RecoveryRequest<'a> {
     pub caller: &'a str,
     pub context: &'a str,
     /// When the caller's time ends, on the host's monotonic clock. Every probe
-    /// ends by then and nothing is signaled past it, but for the KILL that
-    /// follows an ordinary job's TERM: its probes have about a second more. The
-    /// row then stays for a later attempt, which for an epic job goes on with
-    /// the same grace.
+    /// ends by then and nothing is signaled past it. The row then stays for a
+    /// later attempt, which goes on with the same grace.
     pub until: Option<Duration>,
 }
 
@@ -61,6 +58,26 @@ pub fn recover_abandoned_entry(
     observed: &RegistryEntry,
     request: RecoveryRequest<'_>,
 ) -> BgjobRecoveryOutcome {
+    let slot = match SlotLock::try_acquire(registry) {
+        Ok(Some(slot)) => slot,
+        // A start, a daemon or another recovery is changing the slot.
+        Ok(None) => return BgjobRecoveryOutcome::Busy,
+        Err(error) => {
+            return BgjobRecoveryOutcome::Failed(format!("recovery-slot-{}", one_line(&error)));
+        }
+    };
+    recover_claimed_slot(host, &slot, observed, request)
+}
+
+/// [`recover_abandoned_entry`] for a caller that has the slot's claim.
+#[must_use]
+pub fn recover_claimed_slot(
+    host: &dyn ProcessIdentityHost,
+    slot: &SlotLock,
+    observed: &RegistryEntry,
+    request: RecoveryRequest<'_>,
+) -> BgjobRecoveryOutcome {
+    let registry = slot.registry();
     let Some(until) = request.until else {
         return recover_entry(host, registry, observed, request);
     };
@@ -99,10 +116,22 @@ fn recover_entry(
             return failed(observed, context, reason);
         }
     };
-    let Some(entry) = read_entry(recovery_claim_entry_path(&claim)) else {
-        release_recovery_claim(&claim);
-        return BgjobRecoveryOutcome::Gone;
+    let entry = match read_row(recovery_claim_entry_path(&claim)) {
+        RegistryRow::Present(entry) => *entry,
+        RegistryRow::Missing => {
+            release_recovery_claim(&claim);
+            return BgjobRecoveryOutcome::Gone;
+        }
+        RegistryRow::Unreadable => {
+            release_recovery_claim(&claim);
+            return failed(observed, context, "registry-row-unreadable".to_owned());
+        }
     };
+    if !is_same_job(&entry, observed) {
+        // The slot is another job's by now: the caller looks again.
+        release_recovery_claim(&claim);
+        return BgjobRecoveryOutcome::Busy;
+    }
     let daemon = larch_core::daemon_liveness(host, &entry);
     if !daemon.gone {
         release_recovery_claim(&claim);
@@ -114,23 +143,12 @@ fn recover_entry(
     }
     if read_completed_result(&entry.tmpdir, &entry.result_env, &entry.step).is_some() {
         // A result is terminal only after group absence is independently proven.
-        let absence = entry_stop_grace(&entry).and_then(|grace| {
-            let confirmation = if grace.is_some() {
-                job_groups(&entry, registry).confirm_absent(host, request.until)
-            } else {
-                confirm_process_group_absent_by(
-                    host,
-                    &entry.child,
-                    child_identity_policy(&entry),
-                    request.until,
-                )
-            };
-            if confirmation.terminated {
-                Ok(())
-            } else {
-                Err(confirmation.reason)
-            }
-        });
+        let confirmation = job_groups(&entry, registry).confirm_absent(host, request.until);
+        let absence = if confirmation.terminated {
+            Ok(())
+        } else {
+            Err(confirmation.reason)
+        };
         let Err(reason) = absence else {
             if let Err(reason) = remove_startup_marker(&entry) {
                 release_recovery_claim(&claim);
@@ -191,8 +209,8 @@ fn recover_entry(
     recover_without_completion_transaction(host, &claim, &entry, request)
 }
 
-/// Stop the job of `entry` and prove it gone: for an epic job every process
-/// group of it, within its grace, and for every other its worker's group.
+/// Stop every process group of the job of `entry` within its grace, and prove
+/// them gone.
 ///
 /// # Errors
 ///
@@ -210,35 +228,24 @@ fn end_job(
         context,
         until,
     } = request;
-    let termination = if let Some(grace) = entry_stop_grace(entry)? {
-        let mut job = job_groups(entry, registry);
-        let stop = job.stop(
-            host,
-            &JobStopRequest {
-                log_path: Some(&kill_log),
-                caller,
-                reason: context,
-                grace,
-                until,
-            },
-            &mut || {},
-        );
-        if stop.as_ref().is_err_and(|reason| reason == STOP_TIME_LIMIT) {
-            return stop;
-        }
-        // A worker that could not be signaled is not absent here either.
-        job.confirm_absent(host, until)
-    } else {
-        terminate_validated_process_group_and_confirm_by(
-            host,
-            &entry.child,
-            child_identity_policy(entry),
-            Some(&kill_log),
+    let grace = entry_stop_grace(entry)?.unwrap_or(ORDINARY_STOP_GRACE);
+    let mut job = job_groups(entry, registry);
+    let stop = job.stop(
+        host,
+        &JobStopRequest {
+            log_path: Some(&kill_log),
             caller,
-            context,
+            reason: context,
+            grace,
             until,
-        )
-    };
+        },
+        &mut || {},
+    );
+    if stop.as_ref().is_err_and(|reason| reason == STOP_TIME_LIMIT) {
+        return stop;
+    }
+    // A worker that could not be signaled is not absent here either.
+    let termination = job.confirm_absent(host, until);
     if termination.terminated {
         Ok(())
     } else {

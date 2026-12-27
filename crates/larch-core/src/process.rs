@@ -550,6 +550,12 @@ pub enum ChildEnvironment {
     LarchR2AccountId,
     /// Cloudflare R2 endpoint override forwarded to nested larch storage children.
     LarchR2Endpoint,
+    /// Base storage URI override forwarded to nested larch children.
+    LarchStorageBaseUri,
+    /// Retired storage setting, forwarded so that a nested larch child refuses it.
+    LarchLogsUri,
+    /// Google credentials file forwarded to nested larch storage children only.
+    GoogleApplicationCredentials,
     OpenAiApiKey,
     CursorApiKey,
     CursorConfigDir,
@@ -685,6 +691,16 @@ pub enum ChildEnvironment {
     /// XDG cache root used by nested session setup.
     XdgCacheHome,
     XdgConfigHome,
+    /// XDG state root that holds run contexts, analysis state and login evidence.
+    XdgStateHome,
+    /// Per-run cap on filed out-of-scope issues.
+    OosIssuesPerRunCap,
+    /// Per-cluster cap of the out-of-scope file-conflict edges.
+    OosFileConflictClusterCap,
+    /// Per-batch cap of the out-of-scope file-conflict edges.
+    OosFileConflictGlobalCap,
+    /// Idle-sleep prevention for background jobs on macOS.
+    LarchBgjobCaffeinate,
     /// Pre-commit hook-skip selector passed to a bounded `pre-commit run`.
     PrecommitSkip,
     /// Non-incremental Cargo build selector for the bounded Rust Clippy hook.
@@ -735,6 +751,9 @@ impl ChildEnvironment {
             Self::AwsDefaultRegion => env::AWS_DEFAULT_REGION,
             Self::LarchR2AccountId => env::LARCH_R2_ACCOUNT_ID,
             Self::LarchR2Endpoint => env::LARCH_R2_ENDPOINT,
+            Self::LarchStorageBaseUri => env::LARCH_STORAGE_BASE_URI,
+            Self::LarchLogsUri => env::LARCH_LOGS_URI,
+            Self::GoogleApplicationCredentials => env::GOOGLE_APPLICATION_CREDENTIALS,
             Self::OpenAiApiKey => env::OPENAI_API_KEY,
             Self::CursorApiKey => env::CURSOR_API_KEY,
             Self::CursorConfigDir => env::CURSOR_CONFIG_DIR,
@@ -809,6 +828,11 @@ impl ChildEnvironment {
             Self::GlabConfigDir => env::GLAB_CONFIG_DIR,
             Self::XdgCacheHome => env::XDG_CACHE_HOME,
             Self::XdgConfigHome => env::XDG_CONFIG_HOME,
+            Self::XdgStateHome => env::XDG_STATE_HOME,
+            Self::OosIssuesPerRunCap => env::OOS_ISSUES_PER_RUN_CAP,
+            Self::OosFileConflictClusterCap => env::OOS_FILE_CONFLICT_CLUSTER_CAP,
+            Self::OosFileConflictGlobalCap => env::OOS_FILE_CONFLICT_GLOBAL_CAP,
+            Self::LarchBgjobCaffeinate => crate::ENV_BGJOB_CAFFEINATE,
             Self::PrecommitSkip => "SKIP",
             Self::CargoIncremental => "CARGO_INCREMENTAL",
             Self::CargoProfileDevDebug => "CARGO_PROFILE_DEV_DEBUG",
@@ -1231,6 +1255,25 @@ impl ProcessError {
     #[must_use]
     pub const fn output(&self) -> Option<&ProcessOutput> {
         self.output.as_ref()
+    }
+
+    /// Whether the program never ran: its launch failed, or a cancellation came
+    /// before it.
+    ///
+    /// A cancelled child that did start always carries its output. No other
+    /// kind proves this by a missing output, since a started child can end as
+    /// `TimedOut`, `Wait` or `Termination` without one.
+    #[must_use]
+    pub const fn never_started(&self) -> bool {
+        match self.kind {
+            ProcessErrorKind::Spawn => true,
+            ProcessErrorKind::Cancelled => self.output.is_none(),
+            ProcessErrorKind::Input
+            | ProcessErrorKind::Wait
+            | ProcessErrorKind::Capture
+            | ProcessErrorKind::TimedOut
+            | ProcessErrorKind::Termination => false,
+        }
     }
 }
 

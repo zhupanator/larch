@@ -16,6 +16,11 @@ Inspect recent first-parent `main` merges for possible new, unfiled bugs. This
 is separate from `/analyze-bugs`: it does not fetch `[BUG]` issues, run
 bug-fix triage or deep verification, or execute fix-SHA runtime checks.
 
+A merge is a merge commit, or a single-parent commit that landed a pull request
+by squash or rebase. `prepare` asks GitHub about every single-parent commit in
+the window, because a `(#N)` in a subject does not prove that a PR landed.
+A failed lookup fails `prepare`, so the watermark never passes an unread change.
+
 ## Bounds and state
 
 Parse `$ARGUMENTS` before any command or Task dispatch.

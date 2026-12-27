@@ -574,10 +574,10 @@ pub fn remove_result_residue(path: &Path) -> Result<(), String> {
         .map_err(|error| one_line(&error))
 }
 
-/// Append a durable teardown diagnostic to one bgjob stderr log.
+/// Append a durable teardown diagnostic to one bgjob stderr log. The job's
+/// start made `log_dir`: one that is gone is not made again (#10010).
 pub fn append_teardown_diagnostic_at(log_dir: &Path, step: &str, context: &str, reason: &str) {
     let stderr_log = log_dir.join(format!("{step}.stderr.log"));
-    let _ = fs::create_dir_all(log_dir);
     let text = render_rows(&[
         ("BGJOB_TEARDOWN_CONTEXT".to_owned(), context.to_owned()),
         ("BGJOB_TEARDOWN_REASON".to_owned(), reason.to_owned()),

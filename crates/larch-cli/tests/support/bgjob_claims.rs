@@ -285,16 +285,21 @@ fn a_displaced_daemon_ends_its_job_and_leaves_the_slot_as_it_is() {
 
 #[test]
 fn a_job_whose_registry_is_gone_ends_with_its_daemon() {
-    // Where the daemon stands when the registry goes, and whether its session
-    // goes too.
-    let check = |phase: &str, session_too: bool| {
+    // Where the daemon stands when the registry goes, whether its session goes
+    // too, and the job's budget.
+    let check = |phase: &str, session_too: bool, budget_s: &str| {
         let sandbox = Sandbox::new();
         let step = "no-registry";
         let tmpdir = sandbox.session(step);
         let barriers = sandbox.session("barriers");
         fs::write(barriers.join(format!("{phase}.armed")), "").expect("arm barrier");
+        // This one holds nothing: it tells who the supervisor is.
+        for end in ["armed", "release"] {
+            let barrier = barriers.join(format!("before-daemon-termination.{end}"));
+            fs::write(barrier, "").expect("open barrier");
+        }
         let script = format!("{NESTED} sleep 60");
-        let mut start = start_script(&sandbox, step, &tmpdir, "60", own_pid(), &script);
+        let mut start = start_script(&sandbox, step, &tmpdir, budget_s, own_pid(), &script);
         start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
         assert_started(start);
         let entry = read_entry(&registry_row(&sandbox, step)).expect("row");
@@ -310,18 +315,62 @@ fn a_job_whose_registry_is_gone_ends_with_its_daemon() {
         wait_until_ended(nested);
         assert_group_gone(entry.child.pgid, "a daemon without its registry");
         wait_until_ended(entry.daemon.pid);
+        let reached = barriers.join("before-daemon-termination.reached");
+        wait_for_file(&reached, "the supervisor's end");
+        wait_until_ended(phase_process_pid(&reached));
         assert!(!entry.result_env.exists(), "a job without its row published");
+        assert_eq!(tmpdir.exists(), !session_too, "the session came back");
     };
     std::thread::scope(|scope| {
-        for (phase, session_too) in [
-            ("heartbeat-claimed", false),
-            ("heartbeat-checked", false),
-            ("before-worker-reap", false),
-            ("before-worker-reap", true),
+        for (phase, session_too, budget_s) in [
+            ("heartbeat-claimed", false, "60"),
+            ("heartbeat-checked", false, "60"),
+            ("before-worker-reap", false, "60"),
+            ("before-worker-reap", true, "60"),
+            // A stop for the budget, after its look at the registry.
+            ("before-stop", false, "1"),
+            ("before-stop", true, "1"),
         ] {
-            scope.spawn(move || check(phase, session_too));
+            scope.spawn(move || check(phase, session_too, budget_s));
         }
     });
+}
+
+/// The registry is replaced between a heartbeat's look at its row and the
+/// write. The daemon's claim is on the old one, so another job's row in the new
+/// one stays as it is.
+#[test]
+fn a_heartbeat_writes_nothing_into_a_registry_that_replaced_its_own() {
+    let mut sandbox = Sandbox::new();
+    let step = "replaced";
+    let tmpdir = sandbox.session(step);
+    let barriers = sandbox.session("barriers");
+    fs::write(barriers.join("heartbeat-checked.armed"), "").expect("arm barrier");
+    let mut start = start_script(&sandbox, step, &tmpdir, "60", own_pid(), "sleep 60");
+    start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
+    assert_started(start);
+    let row = registry_row(&sandbox, step);
+    let first = read_entry(&row).expect("row");
+    wait_for_file(&barriers.join("heartbeat-checked.reached"), "a heartbeat");
+    fs::rename(sandbox.registry(), sandbox.root.path().join("gone")).expect("no registry");
+
+    let owner = sandbox.sleeper();
+    wait_for_program(owner, "sleep");
+    let daemon = read_process_identity(&SystemProcessIdentityHost::new(), owner, "");
+    let other = RegistryEntry {
+        daemon: daemon.expect("identity"),
+        ..first.clone()
+    };
+    let registry = sandbox.registry();
+    drop(SlotLock::acquire(&row).expect("a claim in the new registry"));
+    write_entry_at(&other, Some(&registry)).expect("another job's row");
+    let before = fs::read(&row).expect("row");
+    fs::write(barriers.join("heartbeat-checked.release"), "").expect("release barrier");
+
+    assert_group_gone(first.child.pgid, "a daemon whose registry was replaced");
+    wait_until_ended(first.daemon.pid);
+    assert_eq!(fs::read(&row).expect("row"), before);
+    assert!(!first.result_env.exists(), "a displaced daemon published");
 }
 
 #[test]

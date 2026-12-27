@@ -308,11 +308,9 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
         )
     }
 
+    /// The log's directory is its caller's. One that was removed is not made
+    /// again, since a session directory would come back with it (#10010).
     fn append_kill_log_line(&self, path: &Path, line: &str) {
-        let Some(parent) = path.parent() else {
-            return;
-        };
-        let _ = fs::create_dir_all(parent);
         let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) else {
             return;
         };

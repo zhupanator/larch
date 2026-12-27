@@ -672,15 +672,18 @@ heartbeat, publication and row removal checks under the claim that the row is
 still the daemon's own. A daemon that lost its row ends its job and touches
 neither the row nor the results. One that can't write its heartbeat ends its job
 too, since a job whose registry is gone could never be recovered. A heartbeat
-never makes a registry that is gone again; the end of a job does, since a stop
-stores its evidence there before it signals. When the daemon can't prove that
+never makes a registry that is gone again, nor writes into one that replaced the
+one it claimed its slot in; the end of a job does make one, since a stop stores
+its evidence there before it signals. A stop that fails because the registry went
+meanwhile is tried once more in a new one. When the daemon can't prove that
 end, it leaves the row for a later recovery.
 
 A session directory is removed only while no launch is under way and no job in it
 has a row. The daemon's supervisor writes how the daemon ended after that row is
 gone, so it shares the launch gate for that write. A removal therefore either
 finds the finished file or has removed the directory before, and nothing is
-written back into it (#10010).
+written back into it (#10010). The logs of a job's end never make the directory
+again either.
 
 `stop` works by step, never by a process number. Under the slot's claim it reads
 the row and refuses one that can't be read, one of another run, step or session

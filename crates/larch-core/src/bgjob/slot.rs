@@ -125,13 +125,14 @@ impl SlotLock {
     }
 
     /// Write `entry` over the slot's row. It never makes a registry that is
-    /// gone again: a job whose registry was removed has to end, not to go on
-    /// under a new one.
+    /// gone again, and never writes into one made since: a job whose registry
+    /// was removed has to end, not to go on under a new one.
     ///
     /// # Errors
     ///
-    /// The registry is gone, or the row can't be written safely.
+    /// The registry is gone or another one, or the row can't be written safely.
     pub fn rewrite_row(&self, entry: &RegistryEntry) -> Result<(), BgjobError> {
+        self.check_file()?;
         write_row(&self.registry, &entry_text(entry)?)
     }
 
@@ -147,12 +148,18 @@ impl SlotLock {
     }
 
     fn verified(self) -> Result<Self, BgjobError> {
+        self.check_file()?;
+        Ok(self)
+    }
+
+    /// Refuse a claim whose open file is not the one at the slot's lock path.
+    fn check_file(&self) -> Result<(), BgjobError> {
         checked_opened_regular_metadata(
             &self.file,
             &self.registry.with_extension("lock"),
             UNSAFE_LOCK,
-        )?;
-        Ok(self)
+        )
+        .map(|_| ())
     }
 }
 

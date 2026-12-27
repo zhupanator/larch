@@ -126,8 +126,13 @@ Step 5 keeps a recovery record in
   - Neither exists. There is nothing to resume; run `/release` from the start.
 
 A new session makes a new directory and points `PR_LIST_FILE` into it, even
-without a record, because Steps 7 and 8 share their restart state there. After
-`DRIVER_READY`, it starts its own lifecycle with the bootstrap's start command.
+without a record, because Steps 7 and 8 share their restart state there.
+
+A session that resumes a run which has not ended keeps that run's lifecycle:
+after `DRIVER_READY` it goes on with the kept `CONTEXT_FILE`, its `RUN_ID`, and
+its repository root, and starts no other. It starts a lifecycle of its own, with
+the bootstrap's start command, only when that run has ended or its context file
+is lost.
 
 Set Bash `timeout: 600000` on this fence.
 

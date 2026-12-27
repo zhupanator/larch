@@ -1673,6 +1673,9 @@ mod scripted_session_tests {
         for part in [
             "one whose adoption failed too",
             "The repair stays with that issue",
+            "the larch issue of a `todo` step on which nothing has started",
+            "Never do this with a private entry, or with one that blocks a step",
+            "Every other bug is the debugger's to file",
             "When the send failed, leave it unmarked",
             "run `anomaly --run $RUN --open` and put each line it prints into the report",
         ] {

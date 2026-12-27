@@ -7699,6 +7699,11 @@ kind = "skill"
 rust = ["implement-epic anomaly"]
 
 [[callers]]
+path = "skills/implement-epic/references/v2/debugged.md"
+kind = "skill"
+rust = ["tracking-issue append-comment"]
+
+[[callers]]
 path = "skills/implement-epic/references/v2/fix.md"
 kind = "skill"
 rust = ["bgjob start", "bgjob wait", "implement-epic check-worker", "implement-epic log"]
@@ -8126,7 +8131,7 @@ rust = ["review emit-tally"]
 [[callers]]
 path = "skills/run-and-debug/SKILL.md"
 kind = "skill"
-rust = ["run-and-debug resolve", "run-and-debug review"]
+rust = ["run-and-debug resolve", "run-and-debug review", "tracking-issue append-comment"]
 
 [[callers]]
 path = "skills/run-and-debug/references/patch.md"

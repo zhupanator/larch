@@ -1001,7 +1001,7 @@ mod tests {
         let repo = repo_with_a_committed_deletion("main");
         let root = repo.path();
         let output = Command::new("git") // lint-subprocess-via-runner: ok test fixture reads a throwaway repo
-            .args(["rev-parse", "main^{tree}"])
+            .args(["rev-parse", "main:"])
             .current_dir(root)
             .output()
             .expect("git runs");

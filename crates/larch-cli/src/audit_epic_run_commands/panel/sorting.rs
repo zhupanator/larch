@@ -8,21 +8,15 @@
 
 use super::{
     super::thread::{reviews, sort_files},
-    CallOutcome, FAILED_EXIT, make_dir, record_usage, set_aside, snapshot, write_stage,
+    FAILED_EXIT,
+    alone::{self, judged, signed_in},
+    make_dir, record_usage, set_aside, snapshot, write_stage,
 };
 use crate::implement_epic_commands::{
-    Outcome, Verb,
-    account::{EpicAccount, owner},
-    bindings,
-    locks::link_whole,
-    real_dir,
-    review_cli::{Stop, call_environment, run_call, stop_signal, transport_reason},
-    reviewers::read_pins,
+    Outcome, Verb, bindings, locks::link_whole, real_dir, review_cli::pinned, reviewers::read_pins,
 };
 use clap::Args;
-use larch_adapters::{
-    accounts::require_vendor, runtime::LarchRuntime, vendor_reviewers::PanelCall,
-};
+use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
     audit_epic_run::{
         panel::{
@@ -41,7 +35,6 @@ use larch_core::{
         },
         table::one_line,
     },
-    reviewer_panel::{PanelUsage, check_request},
 };
 use std::{
     io,
@@ -154,22 +147,9 @@ impl Judge<'_> {
     /// Make the due call and save how it ended; false when it was stopped,
     /// which spends no call.
     fn call(&self, (cli, attempt): (Cli, u8), lines: &mut Vec<String>) -> Result<bool, String> {
-        let pin = self
-            .pins
-            .pin(Role::Sort, cli)
-            .ok_or_else(|| format!("reviewers.tsv pins no model for sort {}", cli.as_str()))?;
-        check_request(cli, &pin.model, None).map_err(|error| error.to_string())?;
+        let pin = pinned(&self.pins, Role::Sort, cli)?;
         let dir = make_dir(self.run, &format!("sort-{}", cli.as_str()))?;
-        let account = EpicAccount::of_audit(self.run)?;
-        // Until this call has ended, its login must stay the account's.
-        let before = call_environment().accounts;
-        let _running = match before {
-            Ok(_) => account.running(&before)?,
-            Err(_) => None,
-        };
-        let given = call_environment();
-        owner(&given.accounts, cli)?;
-        require_vendor(&given.accounts, cli.program())?;
+        let (given, _running) = signed_in(self.run, cli)?;
         let name = format!("sort-{attempt}");
         let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
         let called = runtime.block_on(async {
@@ -192,39 +172,15 @@ impl Judge<'_> {
                 ],
             )?;
             set_aside(&dir)?;
-            let mut stop = Stop::new(stop_signal());
-            // The first look catches the signals.
-            let _ = stop.arrived().await;
-            run_call(
-                &PanelCall {
-                    cli,
-                    model: &pin.model,
-                    effort: pin.effort.as_deref().unwrap_or("-"),
-                    workdir: &clone,
-                    prompt: &sort_prompt(&stage, &clone),
-                    session: None,
-                    limits: &self.limits,
-                    output_dir: &dir,
-                    environment: &given.variables,
-                    codex_env_key: given.codex_env_key,
-                    codex_route: given.codex_route,
-                    codex_baseline: PanelUsage::default(),
-                },
-                &mut stop,
-            )
-            .await
+            let prompt = sort_prompt(&stage, &clone);
+            alone::call(pin, &given, &self.limits, (&clone, &prompt, &dir)).await
         })?;
         if let Err(why) = record_usage(&dir, ("sort", usize::from(attempt)), &pin.model, &called) {
             lines.push(format!("unrecorded {}", one_line(&why)));
         }
         let setting = format!("{ENV_PREFIX}{REVIEW_SECONDS_SETTING}");
-        let result = match &called.result.outcome {
-            CallOutcome::Answered => Ok(called.result.answer.clone()),
-            CallOutcome::Stopped => return Ok(false),
-            CallOutcome::NotLoggedIn => {
-                return Err(transport_reason(&called.result, cli, &setting));
-            }
-            _ => Err(transport_reason(&called.result, cli, &setting)),
+        let Some(result) = judged(&called, cli, &setting)? else {
+            return Ok(false);
         };
         let text = self.batch.call_text((&called.start, &called.end), &result);
         let status = match (

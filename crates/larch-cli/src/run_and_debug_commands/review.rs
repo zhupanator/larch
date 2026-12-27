@@ -4,23 +4,20 @@
 //! goes on where a stopped one ended and repeats no answered call.
 
 use crate::{
-    audit_epic_run_commands::panel::{record_usage, write_stage},
+    audit_epic_run_commands::panel::{
+        alone::{self, judged, signed_in},
+        record_usage, write_stage,
+    },
     implement_epic_commands::{
-        Outcome, Verb,
-        account::{EpicAccount, owner},
-        bindings,
+        Outcome, Verb, bindings,
         locks::link_whole,
         real_dir,
-        review_cli::{
-            Called, ReviewClone, Stop, call_environment, run_call, stop_signal, transport_reason,
-        },
+        review_cli::{Called, ReviewClone, pinned, real_clone, transport_reason},
         reviewers::read_pins,
     },
 };
 use clap::Args;
-use larch_adapters::{
-    accounts::require_vendor, runtime::LarchRuntime, vendor_reviewers::PanelCall,
-};
+use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
     RepositoryRead as _, Revision, StatusOptions,
     implement_epic::{
@@ -35,7 +32,7 @@ use larch_core::{
         },
         table::one_line,
     },
-    reviewer_panel::{Outcome as CallOutcome, PanelUsage, check_request},
+    reviewer_panel::Outcome as CallOutcome,
     run_and_debug::{
         REVIEWER, answered, brief, head_of, highest, inputs, judge_brief, numbers, older,
         older_file, open_file, open_list, role,
@@ -95,7 +92,7 @@ fn files(dir: &Path) -> Result<Files, String> {
     for entry in fs::read_dir(dir).map_err(failed)? {
         let entry = entry.map_err(failed)?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".md") {
+        if Path::new(&name).extension().is_some_and(|end| end == "md") {
             files.insert(name, read(&entry.path())?);
         }
     }
@@ -157,10 +154,7 @@ pub fn review(args: &ReviewArgs) -> Verb {
     if args.round == 0 {
         return Err("--round starts at 1".to_owned());
     }
-    let clone = real_dir(&args.clone)?;
-    if !clone.join(".git").is_dir() {
-        return Err(format!("{} is no clone of its own", clone.display()));
-    }
+    let clone = real_clone(&args.clone)?;
     fs::create_dir_all(&args.dir).map_err(|error| format!("{}: {error}", args.dir.display()))?;
     let dir = real_dir(&args.dir)?;
     if dir.starts_with(&clone) {
@@ -336,14 +330,8 @@ impl Round<'_> {
                 &judge_brief(&batch, change),
                 lines,
             )?;
-            let result = match called.result.outcome {
-                CallOutcome::Answered => Ok(called.result.answer.clone()),
-                CallOutcome::Stopped => return Ok(false),
-                // A login that ended spends no call.
-                CallOutcome::NotLoggedIn => {
-                    return Err(transport_reason(&called.result, cli, LIMIT_SETTING));
-                }
-                _ => Err(transport_reason(&called.result, cli, LIMIT_SETTING)),
+            let Some(result) = judged(&called, cli, LIMIT_SETTING)? else {
+                return Ok(false);
             };
             let text = batch.call_text((&called.start, &called.end), &result);
             keep(self.dir, &batch.call_file((cli, attempt)), &text)?;
@@ -358,25 +346,9 @@ impl Round<'_> {
         brief: &str,
         lines: &mut Vec<String>,
     ) -> Result<Called, String> {
-        let pin = self.pins.pin(role, cli).ok_or_else(|| {
-            format!(
-                "reviewers.tsv pins no model for {} {}",
-                role.as_str(),
-                cli.as_str()
-            )
-        })?;
-        check_request(cli, &pin.model, None).map_err(|error| error.to_string())?;
-        let account = EpicAccount::of_audit(self.dir)?;
-        // Until this call has ended, its login must stay the account's.
-        let before = call_environment().accounts;
-        let _running = match before {
-            Ok(_) => account.running(&before)?,
-            Err(_) => None,
-        };
-        let given = call_environment();
-        owner(&given.accounts, cli)?;
-        require_vendor(&given.accounts, cli.program())?;
-        let output = (1..)
+        let pin = pinned(&self.pins, role, cli)?;
+        let (given, _running) = signed_in(self.dir, cli)?;
+        let output = (1..=99)
             .map(|call| {
                 self.dir.join(format!(
                     "call-{}-{}-{attempt}-{call}",
@@ -395,29 +367,12 @@ impl Round<'_> {
             stage.display(),
             self.clone.display()
         );
-        let called = runtime.block_on(async {
-            let mut stop = Stop::new(stop_signal());
-            // The first look catches the signals.
-            let _ = stop.arrived().await;
-            run_call(
-                &PanelCall {
-                    cli,
-                    model: &pin.model,
-                    effort: pin.effort.as_deref().unwrap_or("-"),
-                    workdir: self.clone,
-                    prompt: &prompt,
-                    session: None,
-                    limits: &self.limits,
-                    output_dir: &output,
-                    environment: &given.variables,
-                    codex_env_key: given.codex_env_key,
-                    codex_route: given.codex_route,
-                    codex_baseline: PanelUsage::default(),
-                },
-                &mut stop,
-            )
-            .await
-        });
+        let called = runtime.block_on(alone::call(
+            pin,
+            &given,
+            &self.limits,
+            (self.clone, &prompt, &output),
+        ));
         fs::remove_dir_all(&stage).map_err(|error| format!("{}: {error}", stage.display()))?;
         let called = called?;
         let usage = (role.as_str(), usize::from(attempt));

@@ -11,6 +11,7 @@
 //! The command makes no forge call, and each invocation is one attempt: the
 //! retry is the skill's.
 
+pub mod alone;
 mod snapshot;
 pub mod sorting;
 

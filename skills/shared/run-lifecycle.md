@@ -97,3 +97,13 @@ Skill tool, pass the parsed `CONTEXT_FILE` as the target's leading internal
 `--lifecycle-parent-context` argument before all target arguments, so the target
 starts with a distinct child ID and immutable parent metadata. Apply the same
 handoff to every other child Skill call.
+
+One exception: a skill that files a bug in another repository, as
+`/run-and-debug` does for a larch bug met elsewhere, has its repair agent start
+`/larch:issue` as an independent invocation from the repair clone. That
+invocation resolves the clone as its own repository root and gets no
+`--lifecycle-parent-context`: the client's context never enters the clone.
+
+After a compaction, or in a later session, do not start a second run. Read the
+kept `CONTEXT_FILE` and go on with its `RUN_ID` and repository root. A parent
+keeps its own three values apart from each child's, and ends its own run once.

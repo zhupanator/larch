@@ -14,7 +14,7 @@ use crate::implement_epic::{
     panel_pins::{Cli, Role},
     rounds::finding_heading,
     sorting::{
-        CHANGE_BRIEF, Route,
+        CHANGE_BRIEF, Route, Verdict,
         record::{Batch, Sorted},
     },
 };
@@ -187,8 +187,7 @@ pub fn older(sorted: &Sorted) -> Option<String> {
             .iter()
             .flatten()
             .find(|verdict| verdict.id == claim.id)
-            .map(|verdict| verdict.line())
-            .unwrap_or_default();
+            .map_or_else(String::new, Verdict::line);
         let _ = writeln!(
             text,
             "## {}\n\n{}\n\n{line}\n",

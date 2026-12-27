@@ -157,7 +157,7 @@ impl World {
 
     /// How many calls the fake `cli` was given.
     fn called(&self, cli: &str) -> usize {
-        (1..)
+        (1..9)
             .take_while(|n| self.path(&format!("home/seen/{cli}-{n}")).exists())
             .count()
     }
@@ -193,12 +193,12 @@ fn only_a_kept_finding_stays_open_and_its_fix_settles_it() {
     // A finding without an answer starts no call.
     world.ends("2", Some(""), 1, "finding 1 is open and has no answer");
     assert_eq!(world.called("codex"), 1);
-    let head = world.commit("[ \"${count:-0}\" -gt 0 ] || exit 0\necho $((sum / count))\n");
+    let head = world.commit("[ \"0$count\" -gt 0 ] || exit 0\necho $((sum / count))\n");
     world.answers("codex-2", "heads: @HEAD@\nsettled: 1\nlater: none\nopen: 0   new: 0");
     world.ends("2", Some("## 1. fixed in the last commit\n"), 0, &format!("agreed {head}"));
     assert_eq!(world.called("claude"), 1, "no new claim, no judge");
     assert_eq!(world.read("home/seen/codex-2/highest"), "2\n");
-    assert!(world.read("home/seen/codex-2/fix.patch").contains(":-0"));
+    assert!(world.read("home/seen/codex-2/fix.patch").contains("0$count"));
 }
 
 #[test]

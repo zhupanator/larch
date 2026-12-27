@@ -1077,7 +1077,8 @@ pub(super) fn failed_lines(output: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Check that `output` is a red's: a CI wait's starts with its `red` line, and
-/// a landing's (`attempt`, `failed`, approvals and `head` lines) ends with it.
+/// a landing's (`attempt`, `failed`, approvals and `head` lines) ends with it,
+/// whole and on the PR of the last `head` line.
 fn check_red(output: &str) -> Result<(), String> {
     let first = output
         .lines()
@@ -1088,7 +1089,25 @@ fn check_red(output: &str) -> Result<(), String> {
     }
     let last = super::last_line(output);
     match Landing::parse(last) {
-        Some(Landing::Red { .. }) => Ok(()),
+        Some(Landing::Red { pr, status, url }) => {
+            if [&pr, &status, &url]
+                .iter()
+                .any(|word| word.trim().is_empty())
+            {
+                return Err(format!("the landing's last line is cut short: `{last}`"));
+            }
+            let head = output
+                .lines()
+                .rev()
+                .find_map(|line| line.strip_prefix("head ")?.split(' ').next());
+            if head != Some(pr.as_str()) {
+                return Err(format!(
+                    "the landing's red names {pr}, not the PR of its last head line, {}",
+                    head.unwrap_or("none")
+                ));
+            }
+            Ok(())
+        }
         Some(_) if last != first => Err(format!("the landing's output is no red: `{last}`")),
         _ => Err(format!("the CI wait's output is no red: `{first}`")),
     }
@@ -1103,13 +1122,11 @@ fn check_red(output: &str) -> Result<(), String> {
 /// that URL.
 ///
 /// # Errors
-/// Refuses output that is no red, a `failed` line of another form, and a red
-/// with no failed job.
+/// Refuses output that is no red, a landing's `red` line that is cut short or
+/// names another PR than its last `head` line, a `failed` line of another
+/// form, and a red with no failed job, an all-infrastructure one too.
 pub fn red(output: &str) -> Result<Red, String> {
     check_red(output)?;
-    if let Some(url) = output.lines().find_map(|line| line.strip_prefix("infra ")) {
-        return Ok(Red::Infra(url.trim().to_owned()));
-    }
     let mut text = String::new();
     let mut jobs = 0;
     for line in failed_lines(output) {
@@ -1123,6 +1140,9 @@ pub fn red(output: &str) -> Result<Red, String> {
     }
     if jobs == 0 {
         return Err("the red names no failed job".to_owned());
+    }
+    if let Some(url) = output.lines().find_map(|line| line.strip_prefix("infra ")) {
+        return Ok(Red::Infra(url.trim().to_owned()));
     }
     Ok(Red::Findings { text, jobs })
 }

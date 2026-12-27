@@ -361,6 +361,15 @@ mod checks_after_tests {
             red("red failed u 1\n"),
             Err("the red names no failed job".to_owned())
         );
+        // An `infra` line spares neither refusal.
+        assert_eq!(
+            red("red failed u 1\nfailed 1 ci/test\ninfra u\n"),
+            Err("`failed 1 ci/test` is no `failed <job> <name> <reason> <url>` line".to_owned())
+        );
+        assert_eq!(
+            red("red failed u 1\ninfra u\n"),
+            Err("the red names no failed job".to_owned())
+        );
         assert_eq!(
             red("red failed u 1\nfailed 7 status/deploy failure\n"),
             Ok(Red::Findings {
@@ -406,6 +415,30 @@ mod checks_after_tests {
             (
                 format!("attempt s1 1.0a1b\nhead acme/w#2 bbbb -\n{RED}"),
                 "the red names no failed job",
+            ),
+            (
+                format!("attempt s1 1.0a1b\ninfra u\nhead acme/w#2 bbbb -\n{RED}"),
+                "the red names no failed job",
+            ),
+            (
+                format!("{LANDING}red"),
+                "the landing's last line is cut short: `red`",
+            ),
+            (
+                format!("{LANDING}red acme/w#2"),
+                "the landing's last line is cut short: `red acme/w#2`",
+            ),
+            (
+                format!("{LANDING}red acme/w#2 failed "),
+                "the landing's last line is cut short: `red acme/w#2 failed `",
+            ),
+            (
+                format!("{LANDING}red acme/w#1 failed u\n"),
+                "the landing's red names acme/w#1, not the PR of its last head line, acme/w#2",
+            ),
+            (
+                format!("attempt s1 1.0a1b\nfailed 1 ci/test failure u\n{RED}"),
+                "the landing's red names acme/w#2, not the PR of its last head line, none",
             ),
         ] {
             assert_eq!(red(&output), Err(why.to_owned()));

@@ -1288,6 +1288,16 @@ fn outcomes(tally: &Tally<'_>) -> Vec<Tallied> {
         .collect()
 }
 
+/// How an item settled, as `settle` prints it and a compiled list's
+/// `settled:` line gives it: `agreed <k>` reads `agreed in round <k>`.
+#[must_use]
+pub fn how_text(how: &str) -> String {
+    how.strip_prefix("agreed ").map_or_else(
+        || how.to_owned(),
+        |round| format!("agreed in round {round}"),
+    )
+}
+
 fn report(items: &[Tallied], outages: &[String], due: Option<u32>) -> Vec<String> {
     let mut lines = Vec::new();
     let mut counts = Settled {
@@ -1320,8 +1330,9 @@ fn report(items: &[Tallied], outages: &[String], due: Option<u32>) -> Vec<String
             _ => counts.agreed += 1,
         }
         lines.push(format!(
-            "item\t{}\t{outcome}\t{id}\t{severity}\t{how}",
-            item.number
+            "item\t{}\t{outcome}\t{id}\t{severity}\t{}",
+            item.number,
+            how_text(how)
         ));
     }
     lines.extend(outages.iter().cloned());

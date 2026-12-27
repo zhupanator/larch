@@ -28,6 +28,7 @@ mod scripted_driver_tests {
         steps::{settle_two, waiting_add},
         watching::{driver_transcript, fixers_ended, session_dir_of, watch_once},
     };
+    use crate::oos_commands::write_faults;
     use clap::Parser;
     use larch_adapters::run_lifecycle::{
         FinishRequest, LifecycleHomes, StartRequest, finish, start,
@@ -512,13 +513,8 @@ mod scripted_driver_tests {
                         text: "hold it all".to_owned(),
                     }];
                     let hold = || end_all_from(&dir, "hold it all", &turn, &pace);
-                    // A directory where a write stages its text fails it.
-                    let block = |name: &str| {
-                        fs::create_dir(dir.join(format!("{name}.tmp"))).expect("in the way");
-                    };
-                    let clear = |name: &str| {
-                        fs::remove_dir(dir.join(format!("{name}.tmp"))).expect("out of the way");
-                    };
+                    let block = |name: &str| write_faults::fail(&dir.join(name));
+                    let clear = |name: &str| write_faults::mend(&dir.join(name));
                     if name == "inputs.tsv" {
                         // The row is there, so only its last write fails.
                         block("grants.tsv");
@@ -556,7 +552,7 @@ mod scripted_driver_tests {
             let looped = Loop::new(kind);
             looped.start();
             let dir = looped.dir();
-            fs::create_dir(dir.join("inputs.tsv.tmp")).expect("in the way");
+            write_faults::fail(&dir.join("inputs.tsv"));
             let turn = [Input {
                 id: "h".to_owned(),
                 asked: None,

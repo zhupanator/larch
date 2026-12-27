@@ -2116,7 +2116,7 @@ mod tests {
         run_issue_batch,
     };
     use crate::{
-        oos_commands::{GateGit, checkpoint_with, issue_cap_from},
+        oos_commands::{GateGit, checkpoint_with, issue_cap_from, write_faults},
         oos_filing_journal::{Intent, Journal},
     };
     use larch_core::{
@@ -3165,13 +3165,13 @@ mod tests {
     fn an_unsaved_rollback_closes_nothing() {
         let tmpdir = TempDir::new().expect("session directory");
         write_accepted(&tmpdir, TWO_BLOCKS);
-        let blocker = tmpdir.path().join("oos-filing-journal.json.tmp");
-        let blocks = blocker.clone();
+        let journal = tmpdir.path().join("oos-filing-journal.json");
+        let failing = journal.clone();
         let gateway = FakeGateway {
             create_fails_at: Some(2),
             on_create: Some(Box::new(move |position| {
                 if position == 2 {
-                    fs::create_dir(&blocks).expect("block the journal");
+                    write_faults::fail(&failing);
                 }
             })),
             ..FakeGateway::default()
@@ -3183,7 +3183,7 @@ mod tests {
             fs::read_to_string(tmpdir.path().join("execution-issues.md")).expect("ledger written");
         assert!(ledger.contains("oos-filing-journal.json cannot be written"));
 
-        fs::remove_dir(&blocker).expect("free the journal");
+        write_faults::mend(&journal);
         let gateway = FakeGateway {
             on_create: None,
             create_fails_at: None,
@@ -3660,14 +3660,13 @@ mod tests {
         }
         let tmpdir = TempDir::new().expect("session directory");
         write_accepted(&tmpdir, TWO_BLOCKS);
-        let blockers = ["oos-issues-created.md.tmp", "oos-issues-new.ndjson"]
-            .map(|name| tmpdir.path().join(name));
-        let blocked = blockers.clone();
+        let record = tmpdir.path().join("oos-issues-created.md");
+        let rows = tmpdir.path().join("oos-issues-new.ndjson");
+        let blocked = (record.clone(), rows.clone());
         let mut gateway = FakeGateway {
             on_create: Some(Box::new(move |_position| {
-                for path in &blocked {
-                    fs::create_dir(path).expect("blocker");
-                }
+                write_faults::fail(&blocked.0);
+                fs::create_dir(&blocked.1).expect("blocker");
             })),
             ..FakeGateway::default()
         };
@@ -3679,9 +3678,8 @@ mod tests {
             assert!(reason.contains(name), "{reason}");
         }
         gateway.on_create = None;
-        for path in &blockers {
-            fs::remove_dir(path).expect("free the record");
-        }
+        write_faults::mend(&record);
+        fs::remove_dir(&rows).expect("free the rows");
         let (code, payload) = drive(&run_for(&tmpdir), &gateway);
         assert_eq!((code, payload.urls), (0, vec![URL_ONE.to_owned()]));
         assert_eq!(gateway.created.borrow().len(), 1);

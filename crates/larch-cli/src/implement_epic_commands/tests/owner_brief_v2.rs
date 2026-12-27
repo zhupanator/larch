@@ -4,11 +4,11 @@
 //! the version-58 fixture; and every brief under `references/v2/` names only
 //! verbs that `larch implement-epic --help` lists. Golden files of each
 //! filled owner brief on both fake forges live in
-//! `tests/fixtures/implement-epic/v2-briefs/`; `LARCH_WRITE_V2_BRIEFS=1`
-//! writes them again.
+//! `tests/fixtures/implement-epic/v2-briefs/`; `LARCH_WRITE_V2_BRIEFS=1
+//! cargo test -p larch-cli --bin larch brief` in the checkout writes them again.
 #[cfg(test)]
 mod owner_brief_v2_tests {
-    use super::super::{World, lines, names};
+    use super::super::{World, lines, names, writes_golden_briefs};
     use crate::implement_epic_commands::{BriefArgs, ImplementEpicCommand, Run, steps};
     use clap::Subcommand as _;
     use larch_core::implement_epic::{
@@ -40,7 +40,7 @@ mod owner_brief_v2_tests {
             .join("tests/fixtures/implement-epic/v2-briefs")
             .join(kind_name(kind))
             .join(name);
-        if std::env::var_os("LARCH_WRITE_V2_BRIEFS").is_some() {
+        if writes_golden_briefs() {
             fs::write(&path, text).expect("golden");
         }
         let want = fs::read_to_string(&path).expect("golden file");

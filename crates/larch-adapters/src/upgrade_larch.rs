@@ -1258,8 +1258,10 @@ mod tests {
     use larch_core::{ProcessCancellation, ProcessError, ProcessErrorKind, ProcessFuture};
     use larch_test_support::ProcessOutputBuilder;
 
-    const BEFORE: &[u8] = b"before the install";
-    const DURING: &[u8] = b"written during the install";
+    const BEFORE: &[u8] =
+        br#"{"plugins":{"larch@larch-local":[{"scope":"user","version":"1.0.0"}]}}"#;
+    const DURING: &[u8] =
+        br#"{"plugins":{"larch@larch-local":[{"scope":"user","version":"2.0.0"}]}}"#;
 
     /// The registry changes while the install is tried, which ends in `end`.
     struct WriteDuringInstall {

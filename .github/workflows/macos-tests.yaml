@@ -1,0 +1,54 @@
+name: macOS tests
+
+# Larch ships only for macOS, and the `CI` workflow tests on Linux. This runs
+# the tests of the crates that hold macOS code on a Mac, once for each commit on
+# `main` and never on a pull request. `larch release stage` tags a commit only
+# after its run here passed.
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+# No concurrency group: a later merge must not cancel the run of the commit that
+# a release waits for.
+jobs:
+  macos-tests:
+    name: macos-tests
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_NEXTEST_VERSION: "0.9.137"
+      CARGO_NEXTEST_ARCHIVE_SHA256: "94e89c20b233c29c042683e885131d76abf95e795c355a4fe7d64d4b128b90be"
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+      - name: Install pre-commit for relevant-checks tests
+        run: python -m pip install --requirement .github/workflows/requirements-lint.txt
+      - name: Install the pinned test runner
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/cargo-nextest.tar.gz"
+          curl --fail --silent --show-error --location --retry 5 --output "$archive" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${CARGO_NEXTEST_VERSION}/cargo-nextest-${CARGO_NEXTEST_VERSION}-universal-apple-darwin.tar.gz"
+          printf '%s  %s\n' "$CARGO_NEXTEST_ARCHIVE_SHA256" "$archive" | shasum -a 256 --check --strict
+          tar -xzf "$archive" -C "$HOME/.cargo/bin" cargo-nextest
+      - name: Compile the tests
+        run: >-
+          cargo nextest run --no-run --locked --package larch-test-support
+          --package larch-adapters --package larch-cli
+      - name: Run the tests
+        run: >-
+          cargo nextest run --no-fail-fast --locked --package larch-test-support
+          --package larch-adapters --package larch-cli

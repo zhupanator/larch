@@ -596,8 +596,8 @@ mod tests {
             .expect("claim")
             .expect("usable early build");
         assert_eq!(
-            claimed.finish(|_| Err::<(), _>("cargo test failed".to_owned())),
-            Err("cargo test failed".to_owned())
+            claimed.finish(|_| Err::<(), _>("cargo build failed".to_owned())),
+            Err("cargo build failed".to_owned())
         );
         fixture.assert_nothing_left();
     }

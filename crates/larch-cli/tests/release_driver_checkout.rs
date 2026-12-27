@@ -224,6 +224,7 @@ impl Fixture {
             .env("NEW_VERSION", NEW)
             .env("REPO", "zhupanov/larch")
             .env("PR_NUMBER", "7")
+            .env("RELEASE_PR_NUMBER", "7")
             .env("RELEASE_SHA", &self.release_sha)
             .env("DRIVER_SOURCE", driver_source)
             .env("CHECKOUT_ROOT", &self.checkout)

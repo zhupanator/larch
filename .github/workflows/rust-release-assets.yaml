@@ -1,6 +1,6 @@
 name: Rust release assets
 
-# `larch release build-assets` compiles and tests the macOS archive on the
+# `larch release build-assets` compiles the macOS archive on the
 # operator's Mac, uploads it to the draft Release, and dispatches this workflow
 # at the tag. The workflow never compiles the shipped executable. It accepts
 # only the archive whose digest the dispatch names, then attests it.

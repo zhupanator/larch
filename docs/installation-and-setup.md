@@ -480,6 +480,43 @@ release it was started by, when the epic's cost records name it and the plugin
 cache still holds it, with the executable that release published. Otherwise it resumes the same way. See
 [The installation a run keeps](implement-epic.md#the-installation-a-run-keeps).
 
+### Local patched copies
+
+When a larch bug blocks your work, its fix is merged and no release has it yet, this machine can go on with a copy of the installed release that has the fix in it. [`/run-and-debug`](skills.md#run-and-debug) does this itself. The installed release doesn't change, and other sessions go on using it.
+
+You need an Apple Silicon Mac, Rust, the Xcode command line tools and about 6 GB of free disk for the build. A copy takes about 100 MB.
+
+**Build.** In a separate clone of larch, check out the installed release's tag and adapt each merged fix to it. Every commit needs both lines below in its message. `-x` writes the second. For a later fix, start from the source of the earlier copy, and name every fix the new copy holds.
+
+```text
+Regression-test: <what to run>
+(cherry picked from commit <merged commit>)
+```
+
+```bash
+git fetch origin --tags
+git checkout --detach v<installed version>
+git cherry-pick -x <merged commit>
+git commit --amend
+"$CLAUDE_PLUGIN_ROOT/scripts/larch.sh" patch build --source "$PWD" --fix <merged commit>
+```
+
+`CLAUDE_PLUGIN_ROOT` is the installed release's directory. The build compiles larch from scratch, which takes several minutes. It refuses a source with uncommitted files, another base, or a commit that no `--fix` explains, and a refused or failed build leaves no copy. It ends by printing the copy's `folder`, below `patches/` in larch's state directory: `$XDG_STATE_HOME/larch`, or `~/.local/state/larch`.
+
+**Use.** `patch use <folder>` checks every file of the copy. It then prints the exact start of each larch command (`run`) and the changed files to read (`read`).
+
+**Restart.** Claude Code loads hooks, agents and the skill list only at its start. When a fix changes one of those, `patch use` prints a `restart` line. End the session and start the new one with that command:
+
+```bash
+claude --plugin-dir <folder>
+```
+
+Check with `/status` that the session runs the copy.
+
+**Leave.** Start Claude Code without `--plugin-dir`, or call the installed release's `scripts/larch.sh` again. After an upgrade, `/upgrade-larch` and `/status` list the copies. `included` means that the release has the fix. For `unknown`, run the regression test named there on the new release first. larch never removes a copy. Delete its `patch-<id>` directory yourself once no session or run uses it.
+
+An `/implement-epic` run can't move to a copy: it keeps the installation it started with. See the [security contract of a copy](security/supply-chain-credentials-and-services.md#local-patched-copies).
+
 ### Moving from character-ai/larch
 
 An installation from `character-ai/larch` still checks that repository for

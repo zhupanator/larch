@@ -236,8 +236,8 @@ mod compiled_tests {
             "finding 1 has two `settled:` lines",
         );
         with(
-            &list().replace("settled: agreed in round 1", "settled: agreed 1"),
-            "finding 3 is `settled: agreed 1`, but settle says `agreed in round 1`",
+            &list().replace("settled: agreed in round 1", "settled: agreed 2"),
+            "finding 3 is `settled: agreed 2`, but settle says `agreed in round 1`",
         );
     }
 

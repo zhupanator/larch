@@ -5239,7 +5239,7 @@ fi
             assert_eq!(
                 settled,
                 [
-                    "item\t1\tfix\t1a\tblocking\tagreed 1",
+                    "item\t1\tfix\t1a\tblocking\tagreed in round 1",
                     "settled accepted 0 agreed 1 majority 0 tie 0 dropped 0 open 0",
                     "due compile"
                 ]
@@ -5365,7 +5365,7 @@ fi
             assert_eq!(
                 setup.settle().expect("settle"),
                 [
-                    "item\t1\tfix\t1.1.codex\tblocking\tagreed 2",
+                    "item\t1\tfix\t1.1.codex\tblocking\tagreed in round 2",
                     "settled accepted 0 agreed 1 majority 0 tie 0 dropped 0 open 0",
                     "due compile"
                 ]
@@ -5417,7 +5417,7 @@ fi
             assert_eq!(
                 setup.settle().expect("settle"),
                 [
-                    "item\t1\tfix\t1a\tblocking\tagreed 1",
+                    "item\t1\tfix\t1a\tblocking\tagreed in round 1",
                     "outage 1 opus voted",
                     "settled accepted 0 agreed 1 majority 0 tie 0 dropped 0 open 0",
                     "due compile"

@@ -1,13 +1,73 @@
 //! Recovery-path porcelain filtering contracts.
 
-use std::{collections::BTreeMap, fs};
+use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt as _, sync::Barrier};
 
 use larch_core::{
     RecoveryPorcelainInputs, compute_recovery_paths, load_digest_map, parse_porcelain_z,
-    rel_under_tmp, resolve_tmpdir_path, sha256_file, tmpdir_rel_in_repo, write_bytes_atomic,
+    rel_under_tmp, replace_file, resolve_tmpdir_path, sha256_file, tmpdir_rel_in_repo, write_bytes_atomic,
     write_digest_map,
 };
 use tempfile::TempDir;
+
+/// Writers of one file at once (#9998).
+#[test]
+fn every_writer_of_one_file_at_once_succeeds() {
+    const WRITERS: usize = 8;
+    for write in [replace_file, write_bytes_atomic] {
+        let root = TempDir::new().expect("temp");
+        let target = root.path().join("record");
+        let texts: Vec<String> = (0..WRITERS)
+            .map(|writer| format!("{writer}\n").repeat(5_000))
+            .collect();
+        let barrier = Barrier::new(WRITERS);
+        std::thread::scope(|scope| {
+            for text in &texts {
+                scope.spawn(|| {
+                    barrier.wait();
+                    for _ in 0..20 {
+                        write(&target, text.as_bytes()).expect("a write");
+                        let now = fs::read_to_string(&target).expect("the target");
+                        assert!(texts.contains(&now), "a partial text");
+                    }
+                });
+            }
+        });
+        let names: Vec<_> = fs::read_dir(root.path())
+            .expect("directory")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(names, ["record"]);
+    }
+}
+
+/// The temporary file's name is no longer than the target's may be.
+#[test]
+fn a_file_with_the_longest_name_is_replaced() {
+    let root = TempDir::new().expect("temp");
+    let target = root.path().join("n".repeat(255));
+    for (write, text) in [(replace_file as fn(&_, &_) -> _, "one"), (write_bytes_atomic, "two")] {
+        write(&target, text.as_bytes()).expect("a write");
+        assert_eq!(fs::read_to_string(&target).expect("the target"), text);
+    }
+}
+
+#[test]
+fn a_replaced_file_has_an_ordinary_mode_and_a_failed_write_leaves_nothing() {
+    let root = TempDir::new().expect("temp");
+    let plain = root.path().join("plain");
+    fs::write(&plain, "").expect("plain");
+    let mode = |path: &std::path::Path| fs::metadata(path).expect("metadata").permissions().mode();
+    let directory = root.path().join("directory");
+    for write in [replace_file, write_bytes_atomic] {
+        let target = root.path().join("record");
+        write(&target, b"text").expect("write");
+        assert_eq!(mode(&target), mode(&plain));
+        fs::remove_file(&target).expect("remove");
+        fs::create_dir_all(&directory).expect("directory");
+        write(&directory, b"text").expect_err("a directory");
+        assert_eq!(fs::read_dir(root.path()).expect("directory").count(), 2);
+    }
+}
 
 #[test]
 fn resolve_tmpdir_path_rebases_absolute_outside_tmpdir() {

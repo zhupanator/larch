@@ -60,7 +60,7 @@ use larch_core::{
     codex_env_auth_from_key,
     implement_epic::{
         calls::Calls,
-        checks::checked_by,
+        checks::answered_by,
         clone::parse_prs,
         conflict_round::path_list,
         cost::cli::{LOST, USAGE_FILE, baseline, token_cells, total_file_name, total_line},
@@ -95,6 +95,8 @@ use std::{
 };
 
 mod apart;
+pub mod panel;
+pub mod sorting;
 mod work;
 
 use apart::{Apart, Held, Unheld};
@@ -131,22 +133,27 @@ enum Unconfirmed {
 
 pub fn review_cli_verb(args: &ReviewCliArgs) -> Verb {
     let run = Run::open(required(args.run.as_ref(), "run")?)?;
+    with_setup(&run, args, |setup| {
+        with_forge(&run.epic(), async |forge, _| {
+            review_cli(forge, &run, args, setup, stop_signal()).await
+        })
+    })
+}
+
+/// Make `call` of `args.cli` with the shipped setup, under the epic's account.
+fn with_setup(run: &Run, args: &ReviewCliArgs, call: impl FnOnce(&CallSetup<'_>) -> Verb) -> Verb {
     let lookup = |name: &str| bindings::env(name);
     let limits = cli_limits(lookup)?;
     let pins = read_pins(reviewers_setting(lookup))?;
     let given = call_environment();
-    let cli = cli_of(args)?;
-    under_account(&run, args, cli, &given.accounts, |account| {
-        let setup = CallSetup {
+    under_account(run, args, cli_of(args)?, &given.accounts, |account| {
+        call(&CallSetup {
             pins: &pins,
             limits: &limits,
             environment: &given.variables,
             codex_env_key: given.codex_env_key,
             codex_route: given.codex_route,
             account: Some(account),
-        };
-        with_forge(&run.epic(), async |forge, _| {
-            review_cli(forge, &run, args, &setup, stop_signal()).await
         })
     })
 }
@@ -164,9 +171,7 @@ pub fn under_account(
     accounts: &Result<AccountDecision, AccountError>,
     call: impl FnOnce(&EpicAccount) -> Verb,
 ) -> Verb {
-    require_vendor(accounts, cli.program())?;
-    let account = EpicAccount::of(run)?;
-    account.bind(accounts)?;
+    let account = bound_account(run, cli, accounts)?;
     account.recheck(accounts, cli)?;
     // A skill step's conversations are in its work's directory.
     let directory = match (&args.step, &args.work) {
@@ -178,6 +183,35 @@ pub fn under_account(
         account.retire_conversation(directory, cli)?;
     }
     call(&account)
+}
+
+/// The epic's account, held to `accounts`, which must have `cli`'s vendor.
+fn bound_account(
+    run: &Run,
+    cli: Cli,
+    accounts: &Result<AccountDecision, AccountError>,
+) -> Result<EpicAccount, String> {
+    require_vendor(accounts, cli.program())?;
+    let account = EpicAccount::of(run)?;
+    account.bind(accounts)?;
+    Ok(account)
+}
+
+/// Whether `cli` may be called now, some time after [`under_account`] asked:
+/// its account and login are asked again.
+///
+/// # Errors
+/// As [`under_account`].
+pub fn still_admitted(run: &Run, cli: Cli) -> Result<(), String> {
+    let accounts = call_environment().accounts;
+    let account = bound_account(run, cli, &accounts)?;
+    // The question runs in a runtime of its own, which can't start in another.
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| account.recheck(&accounts, cli));
+        asked
+            .join()
+            .unwrap_or_else(|_| Err("the login's question ended without an answer".to_owned()))
+    })
 }
 
 /// What a call takes beyond its arguments: the pins, the time limits, and
@@ -353,7 +387,8 @@ impl Request {
 /// Refuses a missing one and one that is no CLI.
 fn cli_of(args: &ReviewCliArgs) -> Result<Cli, String> {
     let text = required(args.cli.as_ref(), "cli")?;
-    Cli::parse(text).ok_or_else(|| format!("--cli `{text}` is no CLI (codex, cursor, opus, fable)"))
+    Cli::parse(text)
+        .ok_or_else(|| format!("--cli `{text}` is no CLI (codex, sonnet, cursor, opus, fable)"))
 }
 
 /// `--attempt`: 1, or 2 for the one retry.
@@ -408,6 +443,7 @@ fn check_args(
     let cli = cli_of(args)?;
     let role_text = text(args.role.as_ref(), "role")?;
     let role = Role::parse(&role_text)
+        .filter(|role| *role != Role::Sort)
         .ok_or_else(|| format!("--role `{role_text}` is no role (review, discuss, check)"))?;
     let round_text = text(args.round.as_ref(), "round")?;
     let round = parse_round(role, &round_text)?;
@@ -424,8 +460,9 @@ fn check_args(
         .for_cli
         .as_deref()
         .map(|name| {
-            Cli::parse(name)
-                .ok_or_else(|| format!("--for `{name}` names no CLI (codex, cursor, opus, fable)"))
+            Cli::parse(name).ok_or_else(|| {
+                format!("--for `{name}` names no CLI (codex, sonnet, cursor, opus, fable)")
+            })
         })
         .transpose()?;
     let check = role == Role::Check;
@@ -463,13 +500,7 @@ fn check_args(
     if let (Some(findings), Some(only)) = (&findings, &only) {
         filter_findings(findings, Some(only))?;
     }
-    let clone = real_dir(required(args.clone.as_ref(), "clone")?)?;
-    if !clone.join(".git").is_dir() {
-        return Err(format!(
-            "{} is no clone with a .git directory of its own",
-            clone.display()
-        ));
-    }
+    let clone = real_clone(required(args.clone.as_ref(), "clone")?)?;
     Ok(Request {
         step,
         cli,
@@ -492,6 +523,18 @@ fn check_args(
         model: pin.model.clone(),
         effort: pin.effort.clone().unwrap_or_else(|| "-".to_owned()),
     })
+}
+
+/// The real path of a clone with a `.git` directory of its own.
+fn real_clone(path: &Path) -> Result<PathBuf, String> {
+    let clone = real_dir(path)?;
+    if clone.join(".git").is_dir() {
+        return Ok(clone);
+    }
+    Err(format!(
+        "{} is no clone with a .git directory of its own",
+        clone.display()
+    ))
 }
 
 /// Stage a step for one reviewer call, move the clone to the staged head,
@@ -736,7 +779,7 @@ async fn hold_session(
     dir: &Path,
     request: &Request,
 ) -> Result<(Session, Option<Held>), Unheld> {
-    apart.legacy(&request.clone, request.cli).await?;
+    apart.legacy(&request.clone, Some(request.cli)).await?;
     loop {
         let session = Session::of(dir, request).map_err(Unheld::Failed)?;
         let Some(id) = &session.held else {
@@ -1140,7 +1183,7 @@ pub fn vendor_handle(cli: Cli, file: &str, id: &str) -> Result<VendorSessionHand
     let vendor = match cli {
         Cli::Codex => "codex",
         Cli::Cursor => "cursor",
-        Cli::Opus | Cli::Fable => "claude",
+        Cli::Sonnet | Cli::Opus | Cli::Fable => "claude",
     };
     VendorSessionHandle::create(vendor, id)
         .map_err(|error| format!("{file} holds `{id}`, no {vendor} session: {error}"))
@@ -2166,7 +2209,7 @@ fn record_kept(target: &Target, request: &Request) -> Option<String> {
         };
         let by_caller = files
             .get(&target.file)
-            .is_some_and(|text| checked_by(text).unwrap_or(reviewer) == by);
+            .is_some_and(|text| answered_by(request.role, reviewer, text) == by);
         let Some(inputs) = files.get(&inputs::Inputs::file(round)) else {
             return Ok(());
         };
@@ -2332,13 +2375,17 @@ fn call_inputs<'a>(
         Role::Review => "review",
         Role::Check if dir.join(format!("after-{}.md", request.round)).is_file() => "after",
         Role::Check => "check",
-        Role::Discuss => inputs::PANEL,
+        // Neither has a role or start of its own in the round's record.
+        Role::Sort | Role::Discuss => inputs::PANEL,
     };
     let findings = request.only.clone().unwrap_or_else(|| {
         let text = request.findings.as_deref().unwrap_or_default();
         finding_numbers(text)
     });
-    let mut panel = round_inputs::panel(dir);
+    let mut panel = match request.role {
+        Role::Review => round_inputs::review_panel(dir, &request.step, request.round)?,
+        _ => round_inputs::panel(dir).unwrap_or_default(),
+    };
     let plan = match source {
         Some(source) => {
             let files = round_inputs::trusted(dir)?;
@@ -2372,9 +2419,51 @@ fn call_inputs<'a>(
                 })
                 .collect(),
         },
-        part: (request.role != Role::Discuss).then(|| (request.reviewer().as_str(), findings)),
+        part: (!matches!(request.role, Role::Discuss | Role::Sort))
+            .then(|| (request.reviewer().as_str(), findings)),
         pr: request.first(),
     })
+}
+
+/// A commit for each PR of a call, in order; none for a merged one.
+type Commits = Vec<Option<String>>;
+
+/// The request's clone, checked for its PRs, with their heads and the bases
+/// their diffs are taken from.
+fn checked_clone(
+    request: &Request,
+    changes: &[ChangeRequest],
+) -> Result<(ReviewClone, Commits, Commits), String> {
+    let heads = staged_heads(changes)?;
+    let bases = diff_bases(changes, &heads)?;
+    let clone = ReviewClone::new(&request.clone);
+    clone.check(changes, &heads, &bases, request.before.as_deref())?;
+    let bases = clone.stacked_bases(changes, &heads, bases)?;
+    Ok((clone, heads, bases))
+}
+
+/// The staged files every call reads: the issue, the heads, the brief and
+/// each PR.
+fn step_texts(request: &Request, read: &StepRead, heads: &[Option<String>]) -> Files {
+    let issue = &read.issue;
+    let mut files = vec![
+        (
+            "issue.md".to_owned(),
+            issue_text(&issue.url, &issue.title, &issue.body, &read.comments),
+        ),
+        ("heads".to_owned(), heads_text(heads)),
+        ("brief.md".to_owned(), request.brief.clone()),
+    ];
+    for (index, change) in read.changes.iter().enumerate() {
+        files.push((format!("pr-{}.md", index + 1), pr_text(change)));
+    }
+    files
+}
+
+/// The last open PR's head, which the clone is moved to.
+fn last_head(heads: &[Option<String>]) -> Result<String, String> {
+    let last = heads.iter().rev().flatten().next();
+    Ok(last.ok_or("no open PR")?.clone())
 }
 
 /// Check the heads, bases and clone, write the staging directory, and move
@@ -2388,11 +2477,7 @@ async fn stage(
     source: Option<u32>,
 ) -> Result<Staged, String> {
     let changes = &read.changes;
-    let heads = staged_heads(changes)?;
-    let bases = diff_bases(changes, &heads)?;
-    let clone = ReviewClone::new(&request.clone);
-    clone.check(changes, &heads, &bases, request.before.as_deref())?;
-    let bases = clone.stacked_bases(changes, &heads, bases)?;
+    let (clone, heads, bases) = checked_clone(request, changes)?;
     let dir = run.step_dir(&request.step)?;
     if let Some(paths) = &request.paths {
         let limited = Limited {
@@ -2410,22 +2495,7 @@ async fn stage(
     let tips = round_inputs::tips(forge, changes).await?;
     let call = call_inputs(&dir, request, changes, &heads, &bases, &tips, source)?;
     let inputs = round_inputs::bind(forge, run, &call, changes).await?;
-    let mut files = vec![
-        (
-            "issue.md".to_owned(),
-            issue_text(
-                &read.issue.url,
-                &read.issue.title,
-                &read.issue.body,
-                &read.comments,
-            ),
-        ),
-        ("heads".to_owned(), heads_text(&heads)),
-        ("brief.md".to_owned(), request.brief.clone()),
-    ];
-    for (index, change) in changes.iter().enumerate() {
-        files.push((format!("pr-{}.md", index + 1), pr_text(change)));
-    }
+    let mut files = step_texts(request, read, &heads);
     files.extend(clone.stage_texts(request, &heads, &bases).await?);
     let (check_texts, check) = check_files(run, request)?;
     files.extend(check_texts);
@@ -2440,13 +2510,7 @@ async fn stage(
         request.for_cli,
     );
     let scratch = request.clone.join(".git").join("scratch");
-    let last = heads
-        .iter()
-        .rev()
-        .flatten()
-        .next()
-        .ok_or("no open PR")?
-        .clone();
+    let last = last_head(&heads)?;
     let assignment = apart::assignment(&files, |name| {
         matches!(
             name,

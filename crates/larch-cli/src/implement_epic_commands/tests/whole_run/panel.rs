@@ -1,4 +1,5 @@
-//! The fake panel (#9210 rule 3): `codex`, `cursor` and `claude` programs
+//! The fake panel (#9210 rule 3): `codex` and `claude` programs, the last
+//! one Sonnet's and Opus's,
 //! first on the run's `PATH`, no real one reachable, each driven by the
 //! scenario's script. Each records its calls in `panel/calls` and reads its
 //! mode from `panel/<program>.mode`; its models are the shipped
@@ -31,18 +32,11 @@ use std::{
     sync::Arc,
 };
 
-/// A credential no secret rule matches, so Cursor's preflight needs no keychain.
-const CURSOR_KEY: &str = "fixture-cursor-credential";
-
 /// The directories no real CLI may be found in: the rest of the fake `PATH`.
 const SYSTEM_PATH: [&str; 2] = ["/usr/bin", "/bin"];
 
 /// The programs, their probe branches and the line each answers.
-const PROGRAMS: [(&str, &str); 3] = [
-    ("codex", "login status"),
-    ("cursor", "agent status"),
-    ("claude", "auth status"),
-];
+const PROGRAMS: [(&str, &str); 2] = [("codex", "login status"), ("claude", "auth status")];
 
 /// The review call every fake program runs.
 const REVIEW: &str = include_str!("fixtures/review.sh");
@@ -99,7 +93,8 @@ impl FakePanel {
         panel
     }
 
-    /// `program`'s next review calls, after any still scripted.
+    /// `program`'s next review calls, after any still scripted: `codex`,
+    /// `sonnet`, or `claude` for any other Claude model.
     pub fn script(&self, program: &str, calls: &[Call<'_>]) {
         let dir = self.dir("panel");
         let path = dir.join(format!("{program}.script"));
@@ -198,20 +193,6 @@ impl FakePanel {
                     ),
                 )),
             ),
-            "cursor" => (
-                "echo 'Logged in as fixture'".to_owned(),
-                "echo 'Not logged in'; exit 1".to_owned(),
-                Some((
-                    "agent models",
-                    format!(
-                        "printf 'Available models\\n\\n{}'",
-                        models.iter().fold(String::new(), |mut text, model| {
-                            let _ = write!(text, "{model} - {model}\\n");
-                            text
-                        })
-                    ),
-                )),
-            ),
             _ => (
                 r#"echo '{"loggedIn": true, "authMethod": "claude.ai"}'"#.to_owned(),
                 r#"echo '{"loggedIn": false}'; exit 1"#.to_owned(),
@@ -263,7 +244,7 @@ impl FakePanel {
                 path_env: Some(&path),
                 user: None,
                 openai_api_key: None,
-                cursor_api_key: Some(CURSOR_KEY),
+                cursor_api_key: None,
                 platform: platform_name(),
                 env_map: &env_map,
             },

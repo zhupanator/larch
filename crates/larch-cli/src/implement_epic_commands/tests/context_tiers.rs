@@ -418,7 +418,12 @@ mod context_tier_tests {
                 std::slice::from_ref(&pr),
                 &[HEAD.to_owned()],
             );
-        assert_eq!(text, format!("s4 own: {expected}\n"));
+        // No file of the step tells its rounds' kinds here.
+        let named = |line: &str| {
+            let line = line.replace("at round 2,", "at round 2 (its kind is unknown),");
+            line.replace("at round 3,", "at round 3 (its kind is unknown),")
+        };
+        assert_eq!(text, format!("s4 own: {}\n", named(&expected)));
         assert!(expected.starts_with("The step is in review, at round 2, its fix next"));
         assert_eq!(
             notes(&world.run, "s4", "own "),
@@ -440,7 +445,7 @@ mod context_tier_tests {
                 &[HEAD.to_owned()],
             );
             assert!(
-                text.ends_with(&format!(": {expected}\n")),
+                text.ends_with(&format!(": {}\n", named(&expected))),
                 "{phase}: {text}"
             );
         }
@@ -458,7 +463,9 @@ mod context_tier_tests {
         age(&dir.join("next-phase"), 3_600);
         let stale = brief(&world, Some("stale"), &[]).expect("stale");
         assert!(
-            stale.ends_with(": In review at round 1: continue at that round.\n"),
+            stale.ends_with(
+                ": In review at round 1 (its kind is unknown): continue at that round.\n"
+            ),
             "{stale}"
         );
         keep(&world, "implement the tests");
@@ -472,7 +479,9 @@ mod context_tier_tests {
         // Any other reason reads the state.
         let other = brief(&world, Some("conflict"), &[]).expect("conflict");
         assert!(
-            other.ends_with(": In review at round 1: continue at that round.\n"),
+            other.ends_with(
+                ": In review at round 1 (its kind is unknown): continue at that round.\n"
+            ),
             "{other}"
         );
 

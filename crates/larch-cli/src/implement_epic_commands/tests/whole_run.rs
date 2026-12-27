@@ -29,6 +29,8 @@ mod records;
 #[cfg(test)]
 mod review_calls;
 #[cfg(test)]
+mod round_kinds;
+#[cfg(test)]
 mod rounds;
 #[cfg(test)]
 mod scenario_a;

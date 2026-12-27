@@ -12,8 +12,12 @@
 //! a red pipeline's round of its failed jobs. All are pure: they read only the
 //! step directory's files, or the CI wait's output, they are given.
 
-use super::{calls::Calls, finding_origin, inputs, panel_answer, reviewed, rounds};
+use super::{
+    calls::Calls, finding_origin, inputs, panel_answer, panel_pins::Role, reviewed, rounds,
+    sorting::record,
+};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
 };
@@ -291,6 +295,19 @@ pub fn checked_by(text: &str) -> Option<&str> {
         .take_while(|line| numbered(line).is_none())
         .find_map(|line| line.strip_prefix("checked by:"))
         .map(str::trim)
+}
+
+/// Who gave the answer `text` to `reviewer`'s part of a round of `role`: its
+/// `checked by:` reviewer in a check alone. An ordinary review has no
+/// substitute, and such a line in it is the answer's own text.
+#[must_use]
+pub fn answered_by<'a>(role: Role, reviewer: &'a str, text: &'a str) -> &'a str {
+    let substitute = if role == Role::Check {
+        checked_by(text)
+    } else {
+        None
+    };
+    substitute.unwrap_or(reviewer)
 }
 
 fn parse_check<'a>(name: String, reviewer: &str, text: &'a str) -> Result<CheckFile<'a>, String> {
@@ -593,9 +610,10 @@ pub fn verify(into: u32, files: &Files) -> Result<(), String> {
 /// none holds open; then each finding any checker holds open, with the first
 /// one's text; then each new
 /// finding, numbered past the step's highest before round `into`, in the
-/// reviewers' order, then each file's. Under every heading, `raised by:`
-/// names the open finding's checkers or the new finding's reviewer (a
-/// substitute's file's `checked by:` reviewer). The check after agreement
+/// reviewers' order, then each file's. New findings that sorting merged into
+/// one claim get one number, with each checker's own text. Under every heading,
+/// `raised by:` names the open finding's checkers or the new finding's
+/// reviewers (a substitute's file's `checked by:` reviewer). The check after agreement
 /// (an `after-<into>.md` there) gets an `after: <round>` line after the heads.
 ///
 /// # Errors
@@ -720,6 +738,79 @@ fn stands_in(
     false
 }
 
+/// Each planned reviewer's file name and text, its new findings those that
+/// sorting kept.
+fn settled_texts<'a>(
+    into: u32,
+    shares: &[Share],
+    files: &'a Files,
+) -> Result<Vec<(String, Cow<'a, str>)>, String> {
+    shares
+        .iter()
+        .map(|share| {
+            let name = format!("findings-{into}-{}.md", share.reviewer);
+            let text = files
+                .get(&name)
+                .ok_or_else(|| format!("planned reviewer {} has no {name}", share.reviewer))?;
+            let text = record::retained(files, into, &share.reviewer, text)?;
+            Ok((name, text))
+        })
+        .collect()
+}
+
+/// A new finding of a check round, with each checker that raised it.
+struct NewClaim<'a> {
+    section: &'a Section<'a>,
+    checkers: Vec<&'a str>,
+    /// Their different texts, each once.
+    texts: Vec<String>,
+}
+
+/// The new findings of `checks`, those that sorting merged as one.
+fn new_claims<'a>(
+    into: u32,
+    shares: &[Share],
+    checks: &'a [CheckFile<'a>],
+    files: &Files,
+) -> Vec<NewClaim<'a>> {
+    let merged = record::merged(files, into).unwrap_or_default();
+    let claim_of = |reviewer: &str, number: u32| {
+        merged.claims.iter().position(|claim| {
+            let mut from = claim.from.iter();
+            from.any(|(who, of)| who == reviewer && *of == number)
+        })
+    };
+    let mut claims: Vec<NewClaim<'a>> = Vec::new();
+    let mut places: BTreeMap<usize, usize> = BTreeMap::new();
+    for (share, file) in shares.iter().zip(checks) {
+        for section in file.sections.iter().filter(|section| section.new) {
+            let text = Some(section.lines[1..].join("\n")).filter(|text| !text.is_empty());
+            let of = claim_of(&share.reviewer, section.number);
+            if let Some(claim) = of
+                .and_then(|of| places.get(&of))
+                .and_then(|at| claims.get_mut(*at))
+            {
+                if !claim.checkers.contains(&file.checker.as_str()) {
+                    claim.checkers.push(&file.checker);
+                }
+                claim
+                    .texts
+                    .extend(text.filter(|text| !claim.texts.contains(text)));
+                continue;
+            }
+            if let Some(of) = of {
+                places.insert(of, claims.len());
+            }
+            claims.push(NewClaim {
+                section,
+                checkers: vec![&file.checker],
+                texts: text.into_iter().collect(),
+            });
+        }
+    }
+    claims
+}
+
 /// [`merge`] of the files of `shares`, whatever `findings-<into>.md` is there.
 fn combine(round: u32, into: u32, shares: &[Share], files: &Files) -> Result<Merged, String> {
     if let Some(extra) = present(files, into)
@@ -730,14 +821,12 @@ fn combine(round: u32, into: u32, shares: &[Share], files: &Files) -> Result<Mer
             "findings-{into}-{extra}.md is of a reviewer `checks plan` gave no finding"
         ));
     }
-    let mut checks = Vec::with_capacity(shares.len());
-    for share in shares {
-        let name = format!("findings-{into}-{}.md", share.reviewer);
-        let text = files
-            .get(&name)
-            .ok_or_else(|| format!("planned reviewer {} has no {name}", share.reviewer))?;
-        checks.push(parse_check(name, &share.reviewer, text)?);
-    }
+    let texts = settled_texts(into, shares, files)?;
+    let checks = shares
+        .iter()
+        .zip(&texts)
+        .map(|(share, (name, text))| parse_check(name.clone(), &share.reviewer, text))
+        .collect::<Result<Vec<_>, _>>()?;
     let source = files.get(&format!("findings-{round}.md"));
     check_files(shares, &checks, source.map_or("", String::as_str))?;
     check_parties(into, &checks, files)?;
@@ -789,15 +878,17 @@ fn combine(round: u32, into: u32, shares: &[Share], files: &Files) -> Result<Mer
         lines.push(format!("raised by: {}", checkers.join(", ")));
         lines.extend(section.lines[1..].iter().map(|line| (*line).to_owned()));
     }
-    let mut next = highest_before(files, into);
-    for file in &checks {
-        for section in file.sections.iter().filter(|section| section.new) {
-            count(section);
-            next += 1;
-            let (_, rest) = section.lines[0].split_once(". ").unwrap_or_default();
-            lines.push(format!("## {next}. {rest}"));
-            lines.push(format!("raised by: {}", file.checker));
-            lines.extend(section.lines[1..].iter().map(|line| (*line).to_owned()));
+    let mut number = highest_before(files, into);
+    for claim in new_claims(into, shares, &checks, files) {
+        number = number.checked_add(1).ok_or_else(|| {
+            format!("the step's findings go up to {number}: no number is left for round {into}'s new ones")
+        })?;
+        count(claim.section);
+        let (_, rest) = claim.section.lines[0].split_once(". ").unwrap_or_default();
+        lines.push(format!("## {number}. {rest}"));
+        lines.push(format!("raised by: {}", claim.checkers.join(", ")));
+        if !claim.texts.is_empty() {
+            lines.push(claim.texts.join("\n\n"));
         }
     }
     if let Some(mark) = files.get(&format!("after-{into}.md")) {

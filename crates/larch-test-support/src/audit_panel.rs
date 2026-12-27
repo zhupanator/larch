@@ -1,4 +1,4 @@
-//! Fake `codex`, `cursor` and `claude` programs for `audit-epic-run panel`,
+//! Fake `codex` and `claude` programs for `audit-epic-run panel`,
 //! shared by its own tests and the whole-audit ones, with stubs of `gh` and
 //! `glab` that record each call and fail it.
 
@@ -10,9 +10,7 @@ use std::{
 
 /// The session a fake Codex starts by default.
 pub const CODEX_THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
-/// The chat a fake Cursor creates.
-pub const CURSOR_CHAT: &str = "62455177-16ee-4324-b2cf-32e9af7a640a";
-/// The session a fake Claude starts by default.
+/// The session a fake Claude starts by default, whichever reviewer it is.
 pub const CLAUDE_SESSION: &str = "4f1c2a3b-5d6e-4f70-8a9b-0c1d2e3f4a5b";
 
 /// Before each call's own script: the call recorded, whole as the last one
@@ -22,12 +20,13 @@ pub const CLAUDE_SESSION: &str = "4f1c2a3b-5d6e-4f70-8a9b-0c1d2e3f4a5b";
 /// another may write.
 const RECORD: &str = r#"
 printf '%s\n' "$@" > "$HOME/argv"
-if [ "$name" = cursor ]; then prompt="$*"; else prompt=$(cat); printf '%s\n' "$prompt" > "$HOME/stdin"; fi
+prompt=$(cat)
+printf '%s\n' "$prompt" > "$HOME/stdin"
 pwd -P > "$HOME/cwd"
 task=$(printf '%s\n' "$prompt" | sed -n 's|.*/\.git/scratch/\([a-z]*-[0-9]*\)/brief\.md.*|\1|p' | head -n 1)
 reviewer=$name
 if [ "$name" = claude ]; then
-  case " $* " in *" claude-fable"*) reviewer=fable;; *) reviewer=opus;; esac
+  case " $* " in *" claude-fable"*) reviewer=fable;; *" claude-sonnet"*) reviewer=sonnet;; *) reviewer=opus;; esac
 fi
 attempt=1
 while [ -e "$HOME/log/$reviewer-$task-$attempt.argv" ]; do attempt=$((attempt + 1)); done
@@ -41,7 +40,7 @@ answer() {
   done
   sed "s|@HEAD@|$(cat ".git/scratch/$task/head")|" "$from"
 }
-json() { printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","usage":{"input_tokens":5,"inputTokens":9,"output_tokens":2,"outputTokens":2},"result":"%s"}\n' "$1" "$(answer | awk '{printf "%s\\n", $0}')"; }
+json() { printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","usage":{"input_tokens":5,"output_tokens":2},"result":"%s"}\n' "$1" "$(answer | awk '{printf "%s\\n", $0}')"; }
 thread() {
   while [ $# -gt 1 ]; do [ "$1" = --output-last-message ] && out="$2"; last="$2"; shift; done
   answer > "$out"
@@ -70,14 +69,6 @@ impl AuditPanelClis {
 "debug models") echo '{"models":[{"slug":"gpt-6.3-astra"}]}';;"#,
         );
         clis.fake(
-            "cursor",
-            &format!(
-                r#""agent status") echo 'Logged in as fixture';;
-"agent models") echo 'composer-2.5 - Composer 2.5';;
-"agent create-chat") echo {CURSOR_CHAT};;"#
-            ),
-        );
-        clis.fake(
             "claude",
             r#""auth status") echo '{"loggedIn": true, "authMethod": "claude.ai"}';;"#,
         );
@@ -92,7 +83,6 @@ impl AuditPanelClis {
             );
         }
         clis.script("codex", &codex_answers(CODEX_THREAD));
-        clis.script("cursor", &format!("json {CURSOR_CHAT}"));
         clis.script("claude", &format!("json {CLAUDE_SESSION}"));
         clis
     }

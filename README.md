@@ -145,13 +145,13 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
       <td><a href="docs/skills.md#implement-epic"><code>/implement-epic</code></a></td>
       <td><code>&lt;owner/repo#N | N | #N | &amp;IID | group&amp;IID | epic URL&gt; [&lt;continuation file&gt;] [--limit &lt;n&gt;]</code></td>
     </tr>
-    <tr><td colspan="2">Drive one epic's plan of steps (children possibly cross-repo, on GitHub or GitLab) to merged PRs as a DAG, up to 12 steps at a time, across a chain of fresh sessions that each start from the epic alone. Each step's owner writes its code, and a panel of reviewer CLIs reviews every PR except pure formatter output to agreement. Each session's cost is recorded in the epic, a cost tripwire stops the run, and <code>--limit</code> caps its steps. See <a href="docs/implement-epic.md">docs/implement-epic.md</a>.</td></tr>
+    <tr><td colspan="2">Drive one epic's plan of steps (children possibly cross-repo, on GitHub or GitLab) to merged PRs as a DAG, up to 12 steps at a time, across a chain of fresh sessions that each start from the epic alone. Each step's owner writes its code, and a panel of reviewer CLIs reviews every PR except pure formatter output to agreement, an independent judge first dropping its mistaken and minor findings. Each session's cost is recorded in the epic, a cost tripwire stops the run, and <code>--limit</code> caps its steps. See <a href="docs/implement-epic.md">docs/implement-epic.md</a>.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
       <td><a href="docs/skills.md#audit-epic-run"><code>/audit-epic-run</code></a></td>
       <td><code>&lt;epic&gt; [--dry-run]</code></td>
     </tr>
-    <tr><td colspan="2">Audit how <code>/implement-epic</code> ran on one epic, open or closed, on GitHub or GitLab. Commands read what every session recorded and compute the figures, cost beside quality. The model proposes changes to the skills; Opus, Fable, Codex and Cursor review them, and the four and the session vote on one merged list. It files the voted list only on your word, at the configured destination, and edits no skill. <code>--dry-run</code> files nothing. See <a href="docs/audit-epic-run.md">docs/audit-epic-run.md</a>.</td></tr>
+    <tr><td colspan="2">Audit how <code>/implement-epic</code> ran on one epic, open or closed, on GitHub or GitLab. Commands read what every session recorded and compute the figures, cost beside quality. The model proposes changes to the skills; Opus, Fable, Codex and Sonnet review them, an independent judge drops their mistaken and minor bugs, and the four and the session vote on one merged list. It files the voted list only on your word, at the configured destination, and edits no skill. <code>--dry-run</code> files nothing. See <a href="docs/audit-epic-run.md">docs/audit-epic-run.md</a>.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
       <td><a href="docs/skills.md#epic"><code>/epic</code></a></td>

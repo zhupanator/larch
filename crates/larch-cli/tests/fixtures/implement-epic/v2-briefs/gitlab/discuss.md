@@ -6,7 +6,7 @@
 
 **When to load**: Filled by `implement-epic brief --role discuss` under protocol 2 and staged as `brief.md`.
 
-You vote in discussion round 1-1 of step s1 of epic g&1. The PRs implement issue g/app#5 of g/app (<https://forge.test/g/app#5>):
+You vote in discussion 1 of the findings of review 1 of 3 (round 1), of step s1 of epic g&1. The PRs implement issue g/app#5 of g/app (<https://forge.test/g/app#5>):
 
 - g/app!11: branch `s1-upper` into `s1-lower` at 2222222222222222222222222222222222222222
 
@@ -29,7 +29,7 @@ Vote on every item on its merits. The owner's reasons weigh as any other party's
 
 A fix id is one the thread lists under that item: `<m>a`, `<m>b`, and so on from the triage, `<m>.<k>.owner` for the owner's own fix of this round, and in the second round `<m>.1.<party>` for a party's fix of the first. For any other fix, vote `amend new`.
 
-Every ballot has a `severity:` line, `blocking` or `not blocking`: how the finding should count if it is kept. This vote is the only way a severity its raiser gave is lowered.
+Every ballot has a `severity:` line, `blocking` or `not blocking`: how the finding should count if it is kept. A review's finding comes to you as `blocking`, and this vote is the only way to lower that.
 
 ## Your answer
 

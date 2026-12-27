@@ -1,5 +1,5 @@
-//! `larch implement-epic reviewers` (#9176) against fake `codex`, `cursor`
-//! and `claude` programs first on `PATH`, no real one reachable.
+//! `larch implement-epic reviewers` (#9176) against fake `codex`,
+//! `claude` and (for an earlier pins file) `cursor` programs first on `PATH`, no real one reachable.
 #![cfg(unix)]
 
 use assert_cmd::Command as AssertCommand;
@@ -23,13 +23,27 @@ const CLAUDE_OK: &str = r#"echo '{"loggedIn": true, "authMethod": "claude.ai"}'"
 
 const ALL_OK: [&str; 8] = [
     "reviewer codex ok gpt-6.3-astra",
-    "reviewer cursor ok composer-2.5",
+    "reviewer sonnet ok claude-sonnet-5-6",
     "reviewer opus ok claude-opus-5-6",
     "reviewer fable ok claude-fable-5-2",
     "billing codex subscription",
-    "billing cursor subscription",
+    "billing sonnet metered",
     "billing opus metered",
     "billing fable metered",
+];
+
+/// [`ALL_OK`] with the pins of [`Panel::cursor_pinned`].
+const CURSOR_PINNED_OK: [&str; 10] = [
+    ALL_OK[0],
+    ALL_OK[1],
+    "reviewer cursor ok composer-2.5",
+    ALL_OK[2],
+    ALL_OK[3],
+    ALL_OK[4],
+    ALL_OK[5],
+    "billing cursor subscription",
+    ALL_OK[6],
+    ALL_OK[7],
 ];
 
 /// A sandbox: fake CLIs in `bin`, an empty `home`, a private `tmp`.
@@ -64,8 +78,9 @@ impl Panel {
     /// call is recorded in `home/calls`, and the names of its variables in
     /// `home/variables`.
     fn fake(&self, name: &str, branches: &[(&str, &str)]) {
-        let mut body =
-            format!("#!/bin/sh\necho \"{name} $*\" >> \"$HOME/calls\"\necho \"{name}\" $(env | cut -d= -f1 | sort) >> \"$HOME/variables\"\ncase \"$1 $2\" in\n");
+        let mut body = format!(
+            "#!/bin/sh\necho \"{name} $*\" >> \"$HOME/calls\"\necho \"{name}\" $(env | cut -d= -f1 | sort) >> \"$HOME/variables\"\ncase \"$1 $2\" in\n"
+        );
         for (arguments, script) in branches {
             let _ = write!(body, "\"{arguments}\")\n{script}\n;;\n");
         }
@@ -87,6 +102,21 @@ impl Panel {
             "cursor",
             &[("agent status", status), ("agent models", models)],
         );
+    }
+
+    /// Run with pins that still name Cursor, as those before #9990 did.
+    fn cursor_pinned(&self, settings: &[(&str, &str)]) -> (i32, Vec<String>, String) {
+        let table = self.path("cursor.tsv");
+        let shipped = include_str!("../../../skills/implement-epic/reviewers.tsv");
+        fs::write(
+            &table,
+            format!("{shipped}review\tcursor\tcomposer-2.5\t-\n"),
+        )
+        .expect("table");
+        let table = table.display().to_string();
+        let mut settings = settings.to_vec();
+        settings.push(("LARCH_IMPLEMENT_EPIC_REVIEWERS", &table));
+        self.run(&settings)
     }
 
     fn claude(&self, status: &str) {
@@ -165,6 +195,15 @@ fn with(lines: &[&str], index: usize, line: &str) -> Vec<String> {
     lines
 }
 
+/// [`ALL_OK`] with each Claude reviewer unavailable, and why.
+fn without_claude(why: &str) -> Vec<String> {
+    let mut lines = ALL_OK.map(str::to_owned).to_vec();
+    for (index, cli) in [(1, "sonnet"), (2, "opus"), (3, "fable")] {
+        lines[index] = format!("reviewer {cli} unavailable {why}");
+    }
+    lines
+}
+
 #[test]
 fn every_cli_installed_logged_in_and_listed_is_ok() {
     let panel = Panel::new();
@@ -178,13 +217,13 @@ fn every_cli_installed_logged_in_and_listed_is_ok() {
     for call in [
         "codex login status",
         "codex debug models",
-        "cursor agent status",
-        "cursor agent models",
         "claude auth status",
     ] {
         assert!(calls.contains(call), "{call}: {calls}");
     }
-    // Opus and Fable are one claude, asked once.
+    // The shipped pins name no Cursor, so it is never asked.
+    assert!(!calls.contains("cursor"), "{calls}");
+    // Sonnet, Opus and Fable are one claude, asked once.
     assert_eq!(calls.matches("claude auth status").count(), 1, "{calls}");
 }
 
@@ -208,9 +247,16 @@ fn a_probe_has_only_the_allowed_variables_and_its_own_login() {
     ];
     for (openai, codex_calls) in [(" ", 2), ("sentinel-openai", 1)] {
         let panel = Panel::new();
-        let settings: Vec<_> = ambient.into_iter().chain([("OPENAI_API_KEY", openai)]).collect();
-        let (code, lines, stderr) = panel.run(&settings);
-        assert_eq!((code, &lines[..4]), (0, &ALL_OK.map(str::to_owned)[..4]), "{stderr}");
+        let settings: Vec<_> = ambient
+            .into_iter()
+            .chain([("OPENAI_API_KEY", openai)])
+            .collect();
+        let (code, lines, stderr) = panel.cursor_pinned(&settings);
+        assert_eq!(
+            (code, &lines[..5]),
+            (0, &CURSOR_PINNED_OK.map(str::to_owned)[..5]),
+            "{stderr}"
+        );
         let recorded = fs::read_to_string(panel.path("home").join("variables")).expect("calls");
         for (name, own, calls) in [
             ("codex", &["CODEX_HOME"][..], codex_calls),
@@ -221,7 +267,9 @@ fn a_probe_has_only_the_allowed_variables_and_its_own_login() {
             ),
             ("claude", &[], 1),
         ] {
-            let mut want = vec!["HOME", "LANG", "LC_ALL", "LOGNAME", "PATH", "TMPDIR", "USER"];
+            let mut want = vec![
+                "HOME", "LANG", "LC_ALL", "LOGNAME", "PATH", "TMPDIR", "USER",
+            ];
             want.extend(own);
             want.sort_unstable();
             let had: Vec<Vec<&str>> = recorded
@@ -247,22 +295,21 @@ fn a_probe_has_only_the_allowed_variables_and_its_own_login() {
 
 #[test]
 fn a_cli_not_installed_is_unavailable_and_the_others_ok() {
-    for (name, index) in [("codex", 0), ("cursor", 1)] {
+    for (name, index) in [("codex", 0), ("cursor", 2)] {
         let panel = Panel::new();
         panel.remove(name);
-        let (code, lines, stderr) = panel.run(&[]);
+        let (code, lines, stderr) = panel.cursor_pinned(&[]);
         let line = format!("reviewer {name} unavailable not installed: no {name} on PATH");
-        assert_eq!((code, lines), (0, with(&ALL_OK, index, &line)), "{stderr}");
+        assert_eq!(
+            (code, lines),
+            (0, with(&CURSOR_PINNED_OK, index, &line)),
+            "{stderr}"
+        );
     }
     let panel = Panel::new();
     panel.remove("claude");
     let (code, lines, _) = panel.run(&[]);
-    let mut expected = with(
-        &ALL_OK,
-        2,
-        "reviewer opus unavailable not installed: no claude on PATH",
-    );
-    expected[3] = "reviewer fable unavailable not installed: no claude on PATH".to_owned();
+    let expected = without_claude("not installed: no claude on PATH");
     assert_eq!((code, lines), (0, expected));
 }
 
@@ -283,9 +330,9 @@ fn a_cli_not_logged_in_says_why_in_its_own_words() {
         "printf '\\n\\033[31mNot logged in\\033[0m\\nRun cursor agent login\\n'",
         CURSOR_MODELS,
     );
-    let (code, lines, _) = panel.run(&[("LARCH_EXTERNAL_AUTH_RETRIES", "1")]);
+    let (code, lines, _) = panel.cursor_pinned(&[("LARCH_EXTERNAL_AUTH_RETRIES", "1")]);
     let line = "reviewer cursor unavailable not logged in (cursor agent status): Not logged in";
-    assert_eq!((code, lines), (0, with(&ALL_OK, 1, line)));
+    assert_eq!((code, lines), (0, with(&CURSOR_PINNED_OK, 2, line)));
     assert_eq!(panel.calls().matches("cursor agent status").count(), 1);
 
     // A failing Cursor status.
@@ -294,20 +341,15 @@ fn a_cli_not_logged_in_says_why_in_its_own_words() {
         "echo 'Error: authentication required' >&2; exit 1",
         CURSOR_MODELS,
     );
-    let (code, lines, _) = panel.run(&[]);
+    let (code, lines, _) = panel.cursor_pinned(&[]);
     let line = "reviewer cursor unavailable not logged in (cursor agent status): \
                 Error: authentication required";
-    assert_eq!((code, lines), (0, with(&ALL_OK, 1, line)));
+    assert_eq!((code, lines), (0, with(&CURSOR_PINNED_OK, 2, line)));
 
     let panel = Panel::new();
     panel.claude(r#"echo '{"loggedIn": false}'; exit 1"#);
     let (code, lines, _) = panel.run(&[]);
-    let mut expected = with(
-        &ALL_OK,
-        2,
-        r#"reviewer opus unavailable not logged in (claude auth status): {"loggedIn": false}"#,
-    );
-    expected[3] = expected[2].replace("opus", "fable");
+    let expected = without_claude(r#"not logged in (claude auth status): {"loggedIn": false}"#);
     assert_eq!((code, lines), (0, expected));
 
     // A first line longer than 160 characters is cut.
@@ -331,10 +373,10 @@ fn a_pinned_model_missing_from_the_list_makes_its_cli_unavailable() {
         CURSOR_OK,
         "printf '\\033[1mAvailable models\\033[0m\\n\\033[32mcomposer-2.5-fast\\033[0m - Fast\\n\\033[32mcomposer-3\\033[0m - Next\\n'",
     );
-    let (code, lines, _) = panel.run(&[]);
+    let (code, lines, _) = panel.cursor_pinned(&[]);
     let line =
         "reviewer cursor unavailable the pinned composer-2.5 is not listed by cursor agent models";
-    assert_eq!((code, lines), (0, with(&ALL_OK, 1, line)));
+    assert_eq!((code, lines), (0, with(&CURSOR_PINNED_OK, 2, line)));
 
     let panel = Panel::new();
     panel.codex(CODEX_OK, r#"echo '{"models":[{"slug":"gpt-6.2-astra"}]}'"#);
@@ -638,8 +680,8 @@ fn a_broken_table_or_setting_is_refused_with_nothing_probed() {
             table.to_str().expect("path"),
         )],
         None,
-        "`vote` is no role (review, discuss, check); line 2: `gemini` is no CLI \
-         (codex, cursor, opus, fable); line 2: `composer-2.5-fast` is a dearer -fast mode",
+        "`vote` is no role (review, discuss, check, sort); line 2: `gemini` is no CLI \
+         (codex, sonnet, cursor, opus, fable); line 2: `composer-2.5-fast` is a dearer -fast mode",
     );
     for value in ["0", "abc"] {
         refused(
@@ -681,7 +723,7 @@ fn a_cli_the_table_does_not_pin_is_unavailable_unprobed() {
     let table = panel.path("reviewers.tsv");
     fs::write(
         &table,
-        "role\tcli\tmodel\teffort\nreview\tcursor\tcomposer-2.5\t-\nreview\topus\tclaude-opus-5-6\thigh\n",
+        "role\tcli\tmodel\teffort\nreview\tsonnet\tclaude-sonnet-5-6\thigh\nreview\topus\tclaude-opus-5-6\tmedium\n",
     )
     .expect("table");
     let (code, lines, _) = panel.run(&[(

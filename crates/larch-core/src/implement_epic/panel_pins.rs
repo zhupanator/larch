@@ -32,10 +32,12 @@ pub enum Role {
     Review,
     Discuss,
     Check,
+    /// The independent filter of new findings (#9990): no panel member.
+    Sort,
 }
 
 impl Role {
-    pub const ALL: [Self; 3] = [Self::Review, Self::Discuss, Self::Check];
+    pub const ALL: [Self; 4] = [Self::Review, Self::Discuss, Self::Check, Self::Sort];
 
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -43,6 +45,7 @@ impl Role {
             Self::Review => "review",
             Self::Discuss => "discuss",
             Self::Check => "check",
+            Self::Sort => "sort",
         }
     }
 
@@ -56,6 +59,8 @@ impl Role {
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Cli {
     Codex,
+    Sonnet,
+    /// No role pins it since #9990: kept for the records of earlier runs.
     Cursor,
     Opus,
     Fable,
@@ -63,12 +68,19 @@ pub enum Cli {
 
 impl Cli {
     /// Every CLI, in probe order.
-    pub const ALL: [Self; 4] = [Self::Codex, Self::Cursor, Self::Opus, Self::Fable];
+    pub const ALL: [Self; 5] = [
+        Self::Codex,
+        Self::Sonnet,
+        Self::Cursor,
+        Self::Opus,
+        Self::Fable,
+    ];
 
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Codex => "codex",
+            Self::Sonnet => "sonnet",
             Self::Cursor => "cursor",
             Self::Opus => "opus",
             Self::Fable => "fable",
@@ -86,7 +98,7 @@ impl Cli {
         match self {
             Self::Codex => "codex",
             Self::Cursor => "cursor",
-            Self::Opus | Self::Fable => "claude",
+            Self::Sonnet | Self::Opus | Self::Fable => "claude",
         }
     }
 
@@ -96,7 +108,7 @@ impl Cli {
         match self {
             Self::Codex => &["login", "status"],
             Self::Cursor => &["agent", "status"],
-            Self::Opus | Self::Fable => &["auth", "status"],
+            Self::Sonnet | Self::Opus | Self::Fable => &["auth", "status"],
         }
     }
 
@@ -106,7 +118,7 @@ impl Cli {
         match self {
             Self::Codex => Some(&["debug", "models"]),
             Self::Cursor => Some(&crate::CURSOR_MODEL_LIST_ARGV),
-            Self::Opus | Self::Fable => None,
+            Self::Sonnet | Self::Opus | Self::Fable => None,
         }
     }
 
@@ -122,7 +134,7 @@ impl Cli {
         match self {
             Self::Codex => VendorProgram::Codex,
             Self::Cursor => VendorProgram::Cursor,
-            Self::Opus | Self::Fable => VendorProgram::Claude,
+            Self::Sonnet | Self::Opus | Self::Fable => VendorProgram::Claude,
         }
     }
 
@@ -188,14 +200,14 @@ impl PanelPins {
             let role = Role::parse(cells[0]);
             if role.is_none() {
                 faults.push(format!(
-                    "line {number}: `{}` is no role (review, discuss, check)",
+                    "line {number}: `{}` is no role (review, discuss, check, sort)",
                     cells[0]
                 ));
             }
             let cli = Cli::parse(cells[1]);
             if cli.is_none() {
                 faults.push(format!(
-                    "line {number}: `{}` is no CLI (codex, cursor, opus, fable)",
+                    "line {number}: `{}` is no CLI (codex, sonnet, cursor, opus, fable)",
                     cells[1]
                 ));
             }
@@ -370,8 +382,8 @@ pub fn claude_logged_in(stdout: &str) -> Option<bool> {
 /// on exit 0), else the probe's own class of the exit.
 #[must_use]
 pub fn status_attempt_rc(cli: Cli, exit_code: i32, stdout: &str, stderr: &str) -> i32 {
-    let claude_out =
-        matches!(cli, Cli::Opus | Cli::Fable) && claude_logged_in(stdout) == Some(false);
+    let claude_out = matches!(cli, Cli::Sonnet | Cli::Opus | Cli::Fable)
+        && claude_logged_in(stdout) == Some(false);
     let logged_out = claude_out
         || LOGGED_OUT.is_match(&strip_terminal_codes(stdout))
         || LOGGED_OUT.is_match(&strip_terminal_codes(stderr));

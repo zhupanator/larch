@@ -154,10 +154,10 @@ fn gives_way(file: &str) -> bool {
 }
 
 /// Whether only `review-cli` posts `file`: a reviewer's answer or vote, or a
-/// round's record.
+/// round's record or sorting.
 fn by_review_cli(file: &str) -> bool {
     match Kind::of(file) {
-        Some(Kind::Reviewer(..) | Kind::Inputs(_)) => true,
+        Some(Kind::Reviewer(..) | Kind::Inputs(_) | Kind::Sort(_)) => true,
         Some(Kind::Vote(..)) => !file.ends_with("-owner.md"),
         _ => false,
     }
@@ -371,7 +371,7 @@ pub(super) async fn publish(
 ) -> Result<Confirmed, Unposted> {
     let (step, pr) = (to.step.as_str(), to.pr.as_str());
     let composed = content.and_then(|content| {
-        let what = what.map_or_else(|| rounds::describe(file), str::to_owned);
+        let what = what.map_or_else(|| to.describe(file, content), str::to_owned);
         let body = rounds::compose_protocol_two_comment(step, file, &what, content)?;
         let body = redact_issue_text_outbound(&body).map_err(|error| error.to_string())?;
         Ok((body, digest(content)))

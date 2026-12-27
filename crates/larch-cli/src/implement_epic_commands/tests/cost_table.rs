@@ -371,11 +371,11 @@ mod cost_table_tests {
 
     /// The expected table, `%` for the forge's change separator.
     const TABLE: &str = "\
-Step                            Issue  PRs            Kind      Lines  Dollars  Own   Fix   Review-opus  Discuss-opus  Other  Rounds/3  Blocking  Not blocking  Capped  Alone  Peak k  Over 150k  Over 200k  Fixer rounds  Codex k in/cached/out  Cursor k in/cached/out
-s1                              app#2  app%11,lib%12  hard      50     11.30    9.00  1.50  0.80         0.00          0.00   2         1         3             0       0      210     -          1          1             40/100/6               1/0/1
-s2                              app#3  app%13         -         -      2.00     2.00  0.00  0.00         0.00          0.00   1         0         0             0       0      90      0          0          0             -                      -
-s3                              app#4  app%14         reformat  4      -        -     -     -            -             -      0         0         0             0       0      -       -          -          -             -                      -
-s4                              app#5  -              moderate  -      4.00     4.00  0.00  0.00         0.00          0.00   1         0         0             0       0      160     3          1          0             -                      -
+Step                            Issue  PRs            Kind      Lines  Dollars  Own   Fix   Review-opus  Discuss-opus  Other  Rounds/3  Blocking  Not blocking  Capped  Alone  Peak k  Over 150k  Over 200k  Fixer rounds  Codex k in/cached/out  Sonnet k in/cached/out  Cursor k in/cached/out
+s1                              app#2  app%11,lib%12  hard      50     11.30    9.00  1.50  0.80         0.00          0.00   2         1         3             0       0      210     -          1          1             40/100/6               -                       1/0/1
+s2                              app#3  app%13         -         -      2.00     2.00  0.00  0.00         0.00          0.00   1         0         0             0       0      90      0          0          0             -                      -                       -
+s3                              app#4  app%14         reformat  4      -        -     -     -            -             -      0         0         0             0       0      -       -          -          -             -                      -                       -
+s4                              app#5  -              moderate  -      4.00     4.00  0.00  0.00         0.00          0.00   1         0         0             0       0      160     3          1          0             -                      -                       -
 shared: the session agents                                             7.50
 shared: the loop driver                                                3.00
 shared: charged to no step                                             1.00

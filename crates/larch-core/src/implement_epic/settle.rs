@@ -8,7 +8,7 @@
 //! owner never counts votes. It reads only the files it is given; the CLI
 //! reads them from the step directory in one scan.
 
-use super::{caps, finding_origin, inputs, rounds, timeline::Settled};
+use super::{caps, finding_origin, inputs, rounds, sorting::record, timeline::Settled};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The owner's party name.
@@ -18,11 +18,11 @@ pub const OWNER: &str = "owner";
 pub const STAND_IN: &str = "opus";
 
 /// Whether `settle` reads a file of this name: a findings, check, triage,
-/// or vote file, or a round's record.
+/// vote or sorting file, or a round's record.
 #[must_use]
 pub fn reads(name: &str) -> bool {
     rounds::is_round_file_name(name)
-        && (["findings-", "after-", "triage-", "vote-"]
+        && (["findings-", "after-", "triage-", "vote-", "sort-"]
             .iter()
             .any(|prefix| name.starts_with(prefix))
             || (name.starts_with("inputs-") && rounds::round_of_any(name).is_some()))
@@ -348,7 +348,14 @@ fn check_findings(
         for reviewer in &triage.reviewers {
             match present.get(reviewer.as_str()) {
                 Some(text) => {
-                    for (number, blocking) in findings(text) {
+                    let text = match record::retained(files, round, reviewer, text) {
+                        Ok(text) => text,
+                        Err(why) => {
+                            faults.push(why);
+                            continue;
+                        }
+                    };
+                    for (number, blocking) in findings(&text) {
                         known.insert(format!("{reviewer}-{number}"), true);
                         severities.insert(format!("{reviewer}-{number}"), blocking);
                     }

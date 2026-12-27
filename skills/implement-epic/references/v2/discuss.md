@@ -6,7 +6,7 @@
 
 **When to load**: Filled by `implement-epic brief --role discuss` under protocol 2 and staged as `brief.md`.
 
-You vote in discussion round {{round}} of step {{step}} of epic {{epic}}. The PRs implement issue {{issue}} of {{repo}} (<{{issue_url}}>):
+You vote in discussion {{vote}} of the findings of {{round_name}}, of step {{step}} of epic {{epic}}. The PRs implement issue {{issue}} of {{repo}} (<{{issue_url}}>):
 
 {{pr_lines}}{{note_line}}
 
@@ -27,7 +27,7 @@ Vote on every item on its merits. The owner's reasons weigh as any other party's
 
 A fix id is one the thread lists under that item: `<m>a`, `<m>b`, and so on from the triage, `<m>.<k>.owner` for the owner's own fix of this round, and in the second round `<m>.1.<party>` for a party's fix of the first. For any other fix, vote `amend new`.
 
-Every ballot has a `severity:` line, `blocking` or `not blocking`: how the finding should count if it is kept. This vote is the only way a severity its raiser gave is lowered.
+Every ballot has a `severity:` line, `blocking` or `not blocking`: how the finding should count if it is kept. A review's finding comes to you as `blocking`, and this vote is the only way to lower that.
 
 ## Your answer
 

@@ -1,5 +1,5 @@
 //! Scenario b's step of every review round (#9210 rule 5b): a hard step
-//! reviewed by Codex, Cursor and Opus. A contested finding stays open after
+//! reviewed by Codex, Sonnet and Opus. A contested finding stays open after
 //! the first discussion round and is dropped in the second; a fix is checked
 //! and settled; a finding still open after its 2 check rounds, with the
 //! step at its 3 review rounds, goes once to the panel, which keeps it. Its
@@ -15,12 +15,12 @@ use serde_json::json;
 use std::{fmt::Write as _, fs, path::Path};
 
 /// The review's reviewers, in the panel's order.
-const PANEL: [&str; 3] = ["codex", "cursor", "opus"];
+const PANEL: [&str; 3] = ["codex", "sonnet", "opus"];
 
 /// Codex's review: two blocking findings.
 const CODEX_REVIEW: &str = "## 1. blocking: the parser drops a line\nb4.txt:1\nit drops the last line\nFix: keep the last line\n## 2. blocking: the count is off by one\nb4.txt:1\nit counts from 0\nFix: count from 1\nblocking: 2   not blocking: 0";
-/// Cursor's review: one finding that does not block.
-const CURSOR_REVIEW: &str = "## 1. not blocking: name it Y\nb4.txt:1\nY is clearer\nFix: rename X to Y\nblocking: 0   not blocking: 1";
+/// Sonnet's review: one finding that does not block.
+const SONNET_REVIEW: &str = "## 1. not blocking: name it Y\nb4.txt:1\nY is clearer\nFix: rename X to Y\nblocking: 0   not blocking: 1";
 /// The open finding a check holds short after round `round`.
 fn still_short(round: u32) -> String {
     format!(
@@ -29,7 +29,7 @@ fn still_short(round: u32) -> String {
 }
 
 /// One ballot on item `m`, `not blocking` unless `blocking`, its counts line.
-fn ballot(m: u32, choice: &str, blocking: bool) -> String {
+pub fn ballot(m: u32, choice: &str, blocking: bool) -> String {
     let severity = if blocking { "blocking" } else { "not blocking" };
     let (keep, drop) = if choice == "keep" { (1, 0) } else { (0, 1) };
     format!(
@@ -52,12 +52,12 @@ fn dir(owner: &Owner) -> String {
     owner.session.step_dir(owner.step).display().to_string()
 }
 
-fn write(owner: &Owner, name: &str, text: &str) {
+pub fn write(owner: &Owner, name: &str, text: &str) {
     fs::write(owner.session.step_dir(owner.step).join(name), text).expect(name);
 }
 
 /// `round-review` or `round`: the round reserved.
-fn reserve(owner: &Owner, verb: &str) -> String {
+pub fn reserve(owner: &Owner, verb: &str) -> String {
     let reserved = owner.verb(verb, &["--prs", owner.pr]);
     reserved
         .last()
@@ -67,7 +67,7 @@ fn reserve(owner: &Owner, verb: &str) -> String {
 }
 
 /// `settle` of `round`: its lines.
-fn settle(owner: &Owner, round: &str) -> Vec<String> {
+pub fn settle(owner: &Owner, round: &str) -> Vec<String> {
     owner
         .session
         .harness
@@ -76,7 +76,7 @@ fn settle(owner: &Owner, round: &str) -> Vec<String> {
 
 /// Discussion `k` of `round` on its one contested item `m`: the thread,
 /// the owner's vote first, then each reviewer's. What `settle` printed.
-fn discuss(
+pub fn discuss(
     owner: &Owner,
     (round, k): (&str, u32),
     m: u32,
@@ -100,13 +100,13 @@ fn discuss(
     }
     owner.log(
         "discuss",
-        &format!("{call} parties owner,codex,cursor,opus"),
+        &format!("{call} parties owner,codex,sonnet,opus"),
     );
     settle(owner, round)
 }
 
 /// The compiled list of `round` written, checked and posted.
-fn compile(owner: &Owner, round: &str, text: &str, counts: &str) {
+pub fn compile(owner: &Owner, round: &str, text: &str, counts: &str) {
     let name = format!("findings-{round}.md");
     write(owner, &name, text);
     let checked = owner.session.harness.ok(&[
@@ -153,7 +153,7 @@ fn answer(owner: &Owner, round: &str, numbers: &[u32], head: &str) {
 }
 
 /// A fix of round `round` in `clone`, pushed, answered and green: its head.
-fn fix(owner: &Owner, clone: &Path, round: &str, numbers: &[u32], text: &str) -> String {
+pub fn fix(owner: &Owner, clone: &Path, round: &str, numbers: &[u32], text: &str) -> String {
     commit(clone, &format!("{}.txt", owner.step), text);
     let head = push(owner.session.harness, clone, owner.pr);
     owner.log("note", &format!("pushed {head}: round {round}'s fixes"));
@@ -164,7 +164,7 @@ fn fix(owner: &Owner, clone: &Path, round: &str, numbers: &[u32], text: &str) ->
 
 /// Codex's check of round `round`'s findings `only` in check round
 /// `round-review` reserves, from `before`: the round, merged and posted.
-fn check(owner: &Owner, round: &str, only: &str, before: &str, says: &str) -> String {
+pub fn check(owner: &Owner, round: &str, only: &str, before: &str, says: &str) -> String {
     let reserved = owner.verb("round-review", &["--prs", owner.pr]);
     let next = reserved
         .last()
@@ -175,7 +175,7 @@ fn check(owner: &Owner, round: &str, only: &str, before: &str, says: &str) -> St
     let dir = dir.as_str();
     let harness = owner.session.harness;
     let planned = harness.ok(&[
-        "checks", "plan", "--dir", dir, "--round", round, "codex", "cursor", "opus",
+        "checks", "plan", "--dir", dir, "--round", round, "codex", "sonnet", "opus",
     ]);
     assert_eq!(planned, [format!("codex {only}")]);
     harness.panel.script("codex", &[Call::Says(says)]);
@@ -183,10 +183,10 @@ fn check(owner: &Owner, round: &str, only: &str, before: &str, says: &str) -> St
         at(owner, &format!("findings-{round}.md")),
         at(owner, &format!("answers-{round}.md")),
     );
-    let wrote = owner.call_as(
-        "codex",
+    let end = owner.panel(
         "check",
         (round, &next),
+        &[&format!("codex:{only}")],
         &[
             "--findings",
             &findings,
@@ -194,11 +194,9 @@ fn check(owner: &Owner, round: &str, only: &str, before: &str, says: &str) -> St
             &answers,
             "--before",
             before,
-            "--only",
-            only,
         ],
     );
-    assert_eq!(wrote, Some(format!("findings-{next}-codex.md")));
+    assert_eq!(end, format!("answered {next} ran codex failed -"));
     let merged = harness.ok(&[
         "checks", "merge", "--dir", dir, "--round", round, "--into", &next, "codex",
     ]);
@@ -344,8 +342,10 @@ pub fn every_round(owner: &Owner, issue: &str) -> (String, Counts) {
         &format!("Closes #{number}.\n\n## What is left\n\nnone\n"),
     );
     owner.green(&first);
-    owner.log("risk", "hard the parser's count");
-    assert_eq!(owner.verb("panel", &[]), ["panel codex cursor opus"]);
+    assert_eq!(
+        owner.verb("panel", &["--add", "opus"]),
+        ["panel codex sonnet opus"]
+    );
     first_round(owner, &first);
     let third = checks_to_the_cap(owner, &clone, &first);
     the_panel(owner, &third);
@@ -376,8 +376,8 @@ pub fn every_round(owner: &Owner, issue: &str) -> (String, Counts) {
     (
         last,
         Counts {
-            risk: "hard the parser's count".to_owned(),
-            reviewers: "review 1 codex cursor opus; check 2 codex; check 3 codex; panel 4 codex cursor opus; check 6 codex".to_owned(),
+            risk: "-".to_owned(),
+            reviewers: "review 1 codex sonnet opus; check 2 codex; check 3 codex; panel 4 codex sonnet opus; check 6 codex".to_owned(),
             contested: 2,
             settled: "accepted 2 agreed 2 majority 0 tie 0 dropped 1".to_owned(),
             rounds: 3,
@@ -421,33 +421,37 @@ fn resolved_by_hand(owner: &Owner, clone: &Path, fix: &str) -> String {
 }
 
 /// Round 1 at `first`, to its compiled list: Codex finds two blocking
-/// things, accepted; Cursor one that does not block, contested, open after
+/// things, accepted; Sonnet one that does not block, contested, open after
 /// the first discussion round and dropped in the second; Opus none.
 fn first_round(owner: &Owner, first: &str) {
-    // Round 1: Codex finds two blocking things, Cursor one that does not
+    // Round 1: Codex finds two blocking things, Sonnet one that does not
     // block, Opus none.
     let panel = &owner.session.harness.panel;
     panel.script("codex", &[Call::Says(CODEX_REVIEW)]);
-    panel.script("cursor", &[Call::Says(CURSOR_REVIEW)]);
+    panel.script("sonnet", &[Call::Says(SONNET_REVIEW)]);
     panel.script(
         "claude",
         &[Call::Says("result: none\nblocking: 0   not blocking: 0")],
     );
     assert_eq!(reserve(owner, "round-review"), "1");
-    for cli in PANEL {
-        assert_eq!(
-            owner.call_as(cli, "review", ("1", "1"), &[]),
-            Some(format!("findings-1-{cli}.md"))
-        );
-    }
-    owner.log("review", "1 ran codex,cursor,opus failed -");
+    assert_eq!(
+        owner.panel("review", ("1", "1"), &PANEL, &[]),
+        "answered 1 ran codex,sonnet,opus failed -"
+    );
+    // Every reviewer answered, which is not enough: the judge sorted too.
+    let sorted = fs::read_to_string(at(owner, "sort-1.md")).expect("the round's sorting");
+    assert!(
+        sorted.contains("sorted: claims 3 keep 3 file 0 discard 0 unfiltered 0\n"),
+        "{sorted}"
+    );
+    owner.log("review", "1 ran codex,sonnet,opus failed -");
 
-    // Triage: Codex's two accepted, Cursor's contested.
+    // Triage: Codex's two accepted, Sonnet's contested.
     write(
         owner,
         "triage-1.md",
         &format!(
-            "heads: {first}\nreviewers: codex cursor opus\n## 1. accepted: the parser drops a line\nraised: codex-1\nseverity: blocking\nfix 1a (codex-1): keep the last line\nwhy: it drops a line\n## 2. accepted: the count is off by one\nraised: codex-2\nseverity: blocking\nfix 2a (codex-2): count from 1\nwhy: it counts from 0\n## 3. contested: name it Y\nraised: cursor-1\nseverity: not blocking\nfix 3a (cursor-1): rename X to Y\nwhy: X is the issue's word\n"
+            "heads: {first}\nreviewers: codex sonnet opus\n## 1. accepted: the parser drops a line\nraised: codex-1\nseverity: blocking\nfix 1a (codex-1): keep the last line\nwhy: it drops a line\n## 2. accepted: the count is off by one\nraised: codex-2\nseverity: blocking\nfix 2a (codex-2): count from 1\nwhy: it counts from 0\n## 3. contested: name it Y\nraised: sonnet-1\nseverity: not blocking\nfix 3a (sonnet-1): rename X to Y\nwhy: X is the issue's word\n"
         ),
     );
     owner.post("triage-1.md");
@@ -458,11 +462,11 @@ fn first_round(owner: &Owner, first: &str) {
     );
 
     // Discussion 1 splits two to two; discussion 2 drops item 3.
-    let thread = "## 3. name it Y\nfix 3a (cursor-1): rename X to Y\n> owner, triage: X is the issue's word\n";
+    let thread = "## 3. name it Y\nfix 3a (sonnet-1): rename X to Y\n> owner, triage: X is the issue's word\n";
     let mine =
         format!("heads: {first}\n## 3. drop: X is the issue's word\nseverity: not blocking\n");
     panel.script("codex", &[Call::Says(&ballot(3, "keep", false))]);
-    panel.script("cursor", &[Call::Says(&ballot(3, "keep", false))]);
+    panel.script("sonnet", &[Call::Says(&ballot(3, "keep", false))]);
     panel.script("claude", &[Call::Says(&ballot(3, "drop", false))]);
     let settled = discuss(owner, ("1", 1), 3, thread, &mine);
     assert_eq!(
@@ -471,9 +475,9 @@ fn first_round(owner: &Owner, first: &str) {
         "{settled:?}"
     );
     let thread =
-        format!("{thread}> codex, round 1: keep\n> cursor, round 1: keep\n> opus, round 1: drop\n");
+        format!("{thread}> codex, round 1: keep\n> sonnet, round 1: keep\n> opus, round 1: drop\n");
     panel.script("codex", &[Call::Says(&ballot(3, "drop", false))]);
-    panel.script("cursor", &[Call::Says(&ballot(3, "keep", false))]);
+    panel.script("sonnet", &[Call::Says(&ballot(3, "keep", false))]);
     panel.script("claude", &[Call::Says(&ballot(3, "drop", false))]);
     let settled = discuss(owner, ("1", 2), 3, &thread, &mine);
     assert_eq!(
@@ -527,7 +531,7 @@ fn the_panel(owner: &Owner, third: &str) {
         owner,
         "triage-4.md",
         &format!(
-            "heads: {third}\nreviewers: codex cursor opus\n## 2. contested: the count still skips the header\nraised: check-2\nseverity: blocking\nfix 2a (check-2): count from 1\nwhy: the owner counts the header on purpose; Codex holds it short twice\n"
+            "heads: {third}\nreviewers: codex sonnet opus\n## 2. contested: the count still skips the header\nraised: check-2\nseverity: blocking\nfix 2a (check-2): count from 1\nwhy: the owner counts the header on purpose; Codex holds it short twice\n"
         ),
     );
     owner.post("triage-4.md");
@@ -539,7 +543,7 @@ fn the_panel(owner: &Owner, third: &str) {
     let thread = "## 2. the count still skips the header\nfix 2a (check-2): count from 1\n> owner, triage: the header counts on purpose\n";
     let mine =
         format!("heads: {third}\n## 2. drop: the header counts on purpose\nseverity: blocking\n");
-    for program in ["codex", "cursor", "claude"] {
+    for program in ["codex", "sonnet", "claude"] {
         owner
             .session
             .harness

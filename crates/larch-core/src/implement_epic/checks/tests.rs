@@ -146,6 +146,36 @@ mod checks_tests {
         assert_eq!(again.text, merged.text);
     }
 
+    /// A number is taken only for a new finding: a clean check merges past the
+    /// highest there can be, and one with a finding is refused.
+    #[test]
+    fn a_check_past_the_last_number_merges_only_with_no_new_finding() {
+        let merged = |highest: &str, new: &str| {
+            let step = files(&[
+                (
+                    "triage-1.md",
+                    "reviewers: codex\n## 1. accepted: a\nraised: codex-1\n",
+                ),
+                ("findings-1.md", "## 1. blocking: a\n"),
+                (
+                    "findings-1-codex.md",
+                    &format!("heads: a\n## {highest}. blocking: a\n"),
+                ),
+                (
+                    "findings-2-codex.md",
+                    &format!("{H}\nsettled: 1\nlater: none\n{new}"),
+                ),
+            ]);
+            merge(1, 2, &names(&["codex"]), &step).map(|merged| merged.text)
+        };
+        let new = "## 4294967295. blocking: n (new)\n";
+        merged("4294967295", "").expect("a clean check");
+        let last = merged("4294967294", new).expect("the last number");
+        assert!(last.contains(new), "{last}");
+        let why = merged("4294967295", new).expect_err("none left");
+        assert!(why.contains("no number is left"), "{why}");
+    }
+
     /// Two checkers holding one finding open with different text: the first
     /// one's text, both named.
     #[test]

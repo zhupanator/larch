@@ -9,10 +9,12 @@ use clap::Args;
 use larch_core::{
     audit_epic_run::{
         decisions::{DECISIONS_FILE, above_zero, counted_items},
+        panel::sorted::batch,
         read_run,
         vote::{
-            LIST_FILE, NOTHING_VOTED, VOTED_FILE,
+            LIST_FILE, NOTHING_VOTED, ROSTER, VOTED_FILE,
             list::{List, change_ids, finding_ids},
+            roster_with,
             thread::{
                 Votes, is_vote_of, item_count, open_items, render, tally_file, thread_file,
                 vote_file,
@@ -20,9 +22,16 @@ use larch_core::{
             voters,
         },
     },
-    implement_epic::panel_pins::Cli,
+    implement_epic::{
+        panel_pins::Cli,
+        sorting::{
+            Route,
+            record::{Batch, CALLS},
+        },
+    },
 };
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -61,9 +70,10 @@ pub(super) fn read_filled(path: &Path) -> Result<String, String> {
 
 /// The reviews there are. In round 1 each reviewer must be done: its review
 /// is written, or its call failed twice.
-fn reviews(run: &Path, round: usize) -> Result<Vec<(Cli, String)>, String> {
+pub(super) fn reviews(run: &Path, round: usize) -> Result<Vec<(Cli, String)>, String> {
     let mut written = Vec::new();
     let mut pending = Vec::new();
+    // An earlier audit's Cursor review still reads; only the roster owes one.
     for reviewer in Cli::ALL {
         let name = reviewer.as_str();
         if let Some(text) = read(&run.join(format!("review-{name}.md")))? {
@@ -76,7 +86,7 @@ fn reviews(run: &Path, round: usize) -> Result<Vec<(Cli, String)>, String> {
             .flat_map(|text| text.lines())
             .filter(|line| !line.trim().is_empty())
             .count();
-        if failures < OUT_AFTER {
+        if failures < OUT_AFTER && ROSTER.contains(&reviewer) {
             pending.push(name);
         }
     }
@@ -95,6 +105,42 @@ fn reviews(run: &Path, round: usize) -> Result<Vec<(Cli, String)>, String> {
     Ok(written)
 }
 
+/// The bug findings the judge discarded, by their ids. A round past the first
+/// of a vote that has no sorting at all is an earlier larch's.
+fn sorted(run: &Path, round: usize, reviews: &[(Cli, String)]) -> Result<Vec<String>, String> {
+    let Some(batch) = batch(reviews) else {
+        return Ok(Vec::new());
+    };
+    let files = sort_files(run, &batch)?;
+    if round > 1 && files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sorted = batch.read(
+        &files,
+        "the reviews' bugs are not sorted: run larch audit-epic-run sort first",
+    )?;
+    Ok(sorted
+        .routed(Route::Discard)
+        .flat_map(|claim| &claim.from)
+        .map(|(reviewer, number)| format!("{reviewer}-{number}"))
+        .collect())
+}
+
+/// The files `batch`'s sorting has left in the run directory.
+pub(super) fn sort_files(run: &Path, batch: &Batch) -> Result<BTreeMap<String, String>, String> {
+    let mut files = BTreeMap::new();
+    for name in CALLS
+        .map(|call| batch.call_file(call))
+        .into_iter()
+        .chain([batch.file()])
+    {
+        if let Some(text) = read(&run.join(&name))? {
+            files.insert(name, text);
+        }
+    }
+    Ok(files)
+}
+
 /// Whether any ballot of `round` is written.
 fn vote_begun(run: &Path, round: usize) -> Result<bool, String> {
     let failed = |error: io::Error| format!("{}: {error}", run.display());
@@ -107,10 +153,27 @@ fn vote_begun(run: &Path, round: usize) -> Result<bool, String> {
     Ok(false)
 }
 
-/// The vote files of `round` there are.
+/// The panel of `round`, its second seat Cursor's in an earlier audit. The
+/// audit's reviews tell whose it is, a failed one among them, whatever ballots
+/// are there. Only where both were asked, in an audit that a later larch went
+/// on with, a round that Cursor alone voted in is Cursor's.
+pub(super) fn round_roster(run: &Path, round: usize) -> Result<[Cli; 4], String> {
+    let there = |path: PathBuf| read(&path).map(|text| text.is_some());
+    let reviewed = |cli: Cli| {
+        let name = cli.as_str();
+        let failed = run.join("panel").join(name).join("review-1.failed");
+        Ok::<_, String>(there(run.join(format!("review-{name}.md")))? || there(failed)?)
+    };
+    let voted = |cli: Cli| there(run.join(vote_file(round, cli.as_str())));
+    let cursors = reviewed(Cli::Cursor)?
+        && (!reviewed(Cli::Sonnet)? || (voted(Cli::Cursor)? && !voted(Cli::Sonnet)?));
+    Ok(roster_with(if cursors { Cli::Cursor } else { Cli::Sonnet }))
+}
+
+/// The vote files there are of `round`'s own voters.
 pub(super) fn round_votes(run: &Path, round: usize) -> Result<Votes, String> {
     let mut files = Vec::new();
-    for voter in voters() {
+    for voter in voters(round_roster(run, round)?) {
         if let Some(text) = read(&run.join(vote_file(round, voter)))? {
             files.push((voter, text));
         }
@@ -142,10 +205,14 @@ pub fn thread(args: &ThreadArgs, errors: &mut impl Write) -> Verb {
     let mut ids = change_ids(&read_filled(&proposal)?)
         .map_err(|why| format!("{} {why}", proposal.display()))?;
     let decisions = read_filled(&run.join(DECISIONS_FILE))?;
-    for (reviewer, text) in reviews(run, round)? {
+    let reviews = reviews(run, round)?;
+    let sorted = sorted(run, round, &reviews)?;
+    for (reviewer, text) in &reviews {
         ids.extend(
-            finding_ids(reviewer, &text)
-                .map_err(|why| format!("review-{}.md {why}", reviewer.as_str()))?,
+            finding_ids(*reviewer, text)
+                .map_err(|why| format!("review-{}.md {why}", reviewer.as_str()))?
+                .into_iter()
+                .filter(|id| !sorted.contains(id)),
         );
     }
 

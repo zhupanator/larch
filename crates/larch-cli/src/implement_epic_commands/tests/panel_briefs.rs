@@ -71,6 +71,9 @@ mod panel_brief_tests {
         world
     }
 
+    /// A reviewer's file of a review with one finding.
+    const REVIEWED: &str = "heads: a\n## 1. blocking: a\n";
+
     fn dir(world: &World) -> PathBuf {
         world.run.step_dir("s1").expect("step dir")
     }
@@ -235,6 +238,7 @@ mod panel_brief_tests {
             ),
             ForgeKind::GitLab => (fell_back(kind, "reformat paths: src/a.rs"), None),
         };
+        put(&world, "findings-1-codex.md", REVIEWED);
         let golden_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/implement-epic/v2-briefs")
             .join(kind_name(kind));
@@ -490,7 +494,7 @@ mod panel_brief_tests {
             );
             assert_eq!(
                 refused(&Call::new("review", "v2/review.md", Some("gpt"))),
-                "--reviewer `gpt` is none of codex, cursor, opus and fable"
+                "--reviewer `gpt` is none of codex, sonnet, cursor, opus and fable"
             );
             let mut call = Call::new("check", "v2/check.md", Some("codex"));
             call.number = None;
@@ -521,6 +525,7 @@ mod panel_brief_tests {
             // The second discussion round once its thread is written.
             put(&world, "discuss-1-1.md", "## 1. a\n");
             put(&world, "discuss-1-2.md", "## 1. a\n");
+            put(&world, "findings-1-codex.md", REVIEWED);
             let (lines, text) = brief(
                 &world,
                 &Call::new("discuss", "v2/discuss.md", Some("codex")),
@@ -530,12 +535,63 @@ mod panel_brief_tests {
                 lines[0].ends_with("brief-discuss-codex-1-2.md"),
                 "{lines:?}"
             );
-            assert!(text.contains("discussion round 1-2 of step s1"), "{text}");
+            assert!(
+                text.contains(
+                    "in discussion 2 of the findings of review 1 of 3 (round 1), of step s1"
+                ),
+                "{text}"
+            );
         }
     }
 
     // Acceptance 6: protocol 1's briefs went with it (#9212): a run pinned
     // to 1 is refused any brief, protocol 2's flags or not.
+    /// #9990 item 7: after a CI failure took round 1, the prose tells round 2 as
+    /// the first review and round 3 as the second, and no bare round.
+    #[test]
+    fn a_briefs_prose_names_a_round_by_its_kind() {
+        let world = ready(ForgeKind::GitHub, "");
+        put(
+            &world,
+            "findings-1.md",
+            "heads: a\n## 1. blocking: the job tests failed\nwhy\nFix: x\n",
+        );
+        let intro = |role: &str, template: &str, reviewer, number| {
+            let mut call = Call::new(role, template, reviewer);
+            call.number = Some(number);
+            let (_, text) = brief(&world, &call).expect(role);
+            let line = text.lines().find(|line| line.starts_with("You "));
+            line.expect("the introduction").to_owned()
+        };
+        let codex = Some("codex");
+        let review = intro("review", "v2/review.md", codex, 2);
+        assert!(
+            review.contains("in review 1 of 3 (round 2) of step s1"),
+            "{review}"
+        );
+        let fix = intro("fixer", "v2/fix.md", None, 1);
+        assert!(
+            fix.starts_with("You fix the findings of CI failure (round 1) of step s1"),
+            "{fix}"
+        );
+
+        put(&world, "findings-2-codex.md", REVIEWED);
+        put(&world, "findings-2.md", FINDINGS);
+        put(&world, "discuss-2-1.md", "## 1. a\n");
+        put(&world, "round-3", "");
+        let vote = intro("discuss", "v2/discuss.md", codex, 2);
+        assert!(
+            vote.contains("in discussion 1 of the findings of review 1 of 3 (round 2), of step"),
+            "{vote}"
+        );
+        let check = intro("check", "v2/check.md", codex, 2);
+        assert!(
+            check.starts_with("You check the fixes of review 1 of 3 (round 2) of step s1")
+                && check.contains(", in review 2 of 3 (round 3)."),
+            "{check}"
+        );
+    }
+
     #[test]
     fn protocol_one_refuses_every_brief() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {

@@ -72,13 +72,15 @@ mod timeline_tests {
         }
 
         world.run.write("protocol", "2\n").expect("protocol");
-        for phase in PHASES_2 {
+        // Only earlier logs hold a risk (#9990).
+        assert!(log(&world, "risk", &valid("risk")).is_err());
+        for phase in PHASES_2.into_iter().filter(|phase| *phase != "risk") {
             assert_eq!(log(&world, phase, &valid(phase)), Ok(()), "{phase}");
         }
         let error = log(&world, "deploy", "x").expect_err("deploy");
         assert!(
             error.starts_with(
-                "unknown phase `deploy`: the phases are start handback wait pipeline risk"
+                "unknown phase `deploy`: the phases are start handback wait pipeline review"
             ),
             "{error}"
         );
@@ -91,7 +93,13 @@ mod timeline_tests {
         let written = fs::read_to_string(world.run.dir.join("steps/s1/log.md")).expect("log");
         let (entries, bad) = parse_timeline(&format!("### s1\n{written}"));
         assert!(bad.is_empty(), "{bad:?}");
-        assert_eq!(entries.len(), 4 + PHASES_2.len() + 1);
+        let named: Vec<&str> = entries
+            .iter()
+            .filter_map(|entry| entry.text.strip_prefix("round name: "))
+            .collect();
+        let unknown = [1, 3].map(|round| format!("round {round} (its kind is unknown)"));
+        assert_eq!(named, unknown);
+        assert_eq!(entries.len(), 4 + (PHASES_2.len() - 1) + 1 + named.len());
         assert!(!written.contains("deploy") && !written.contains("abc123"));
     }
 

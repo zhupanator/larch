@@ -59,7 +59,7 @@ pub const fn session_vendor(cli: Cli) -> VendorSessionVendor {
     match cli {
         Cli::Codex => VendorSessionVendor::Codex,
         Cli::Cursor => VendorSessionVendor::Cursor,
-        Cli::Opus | Cli::Fable => VendorSessionVendor::Claude,
+        Cli::Sonnet | Cli::Opus | Cli::Fable => VendorSessionVendor::Claude,
     }
 }
 
@@ -211,7 +211,7 @@ impl PanelEnvironment {
                 .map_or((PanelAuth::Login, None), |key| {
                     (PanelAuth::CursorKey, Some(key.expose().to_owned()))
                 }),
-            Cli::Codex | Cli::Opus | Cli::Fable => (PanelAuth::Login, None),
+            Cli::Codex | Cli::Sonnet | Cli::Opus | Cli::Fable => (PanelAuth::Login, None),
         };
         let mut entries = panel_variables(given);
         // An unconfigured session's own Codex home. A managed launch gets the

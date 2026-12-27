@@ -464,10 +464,10 @@ pub(super) fn place_holding(dir: &Path, root: &Path, file: &Path) -> Option<Path
 }
 
 /// What the panel probe says for `loop-start`: the `panel` lines of the
-/// Codex and Cursor that are down, and the brief's `{{panel}}` value.
+/// ordinary reviewers that are down, and the brief's `{{panel}}` value.
 ///
 /// # Errors
-/// At a `new_loop`, refuses when neither Codex nor Cursor can review.
+/// At a `new_loop`, refuses when neither Codex nor Sonnet can review.
 pub fn admit(probes: &[ReviewerProbe], new_loop: bool) -> Result<(Vec<String>, String), String> {
     let why = |cli: Cli| {
         probes.iter().find(|probe| probe.cli == cli).map_or_else(
@@ -475,13 +475,13 @@ pub fn admit(probes: &[ReviewerProbe], new_loop: bool) -> Result<(Vec<String>, S
             |probe| probe.unavailable.clone(),
         )
     };
-    let down: Vec<(Cli, String)> = [Cli::Codex, Cli::Cursor]
+    let down: Vec<(Cli, String)> = larch_core::implement_epic::step_panel::ORDINARY
         .into_iter()
         .filter_map(|cli| why(cli).map(|why| (cli, why)))
         .collect();
     if new_loop && down.len() == 2 {
         return Err(format!(
-            "neither Codex nor Cursor can review: codex {}; cursor {}",
+            "neither Codex nor Sonnet can review: codex {}; sonnet {}",
             down[0].1, down[1].1
         ));
     }

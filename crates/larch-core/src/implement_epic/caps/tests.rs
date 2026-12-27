@@ -316,4 +316,121 @@ mod caps_tests {
             Vec::<String>::new()
         );
     }
+
+    /// #9990 acceptance 10: a step's one sequence of rounds, each by its kind and
+    /// a review by its place in the cap. What no file tells is no review.
+    #[test]
+    fn a_round_is_named_by_its_kind_and_its_place() {
+        let reviewed = "heads: a\n## 1. blocking: x\n";
+        let files: Files = [
+            (
+                "findings-1.md",
+                "heads: a\n## 1. blocking: the job tests failed\n",
+            ),
+            ("findings-2-codex.md", reviewed),
+            (
+                "findings-3.md",
+                "heads: a\n## 1. blocking: a conflict with main\n",
+            ),
+            ("findings-4-codex.md", reviewed),
+            ("findings-5-codex.md", reviewed),
+            ("triage-6.md", "heads: a\n"),
+            ("after-7.md", "after: 5\n"),
+            ("findings-8.md", "heads: a\n"),
+            (
+                "findings-10.md",
+                "## 1. blocking: CI failed after agreement\n",
+            ),
+        ]
+        .into_iter()
+        .map(|(name, text)| (name.to_owned(), text.to_owned()))
+        .collect();
+        let names: Vec<String> = (1..=10)
+            .map(|round| round_name(&files, false, round))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "CI failure (round 1)",
+                "review 1 of 3 (round 2)",
+                "conflict (round 3)",
+                "review 2 of 3 (round 4)",
+                "review 3 of 3 (round 5)",
+                "vote after review 3 of 3 (round 6)",
+                "check after agreement (round 7)",
+                "round 8 (its kind is unknown)",
+                "round 9 (its kind is unknown)",
+                "CI failure (round 10)",
+            ]
+        );
+    }
+
+    /// A round no file but its record tells is a review by a review's or a
+    /// check's record alone.
+    #[test]
+    fn a_bound_round_is_a_review_by_its_role_alone() {
+        let review = "review 1 of 3 (round 2)";
+        let unknown = "round 2 (its kind is unknown)";
+        for (role, name) in [
+            ("review", review),
+            ("check", review),
+            ("panel", unknown),
+            ("after", unknown),
+        ] {
+            let pr = inputs::PrInput {
+                reference: "o/r#7".to_owned(),
+                head: "h".to_owned(),
+                base: "b".to_owned(),
+                source_project: "o/r".to_owned(),
+                source_branch: "s".to_owned(),
+                target: "main".to_owned(),
+                target_revision: "-".to_owned(),
+                merge_commit: "-".to_owned(),
+                merged: false,
+            };
+            let record = inputs::Inputs {
+                step: "s1".to_owned(),
+                round: 2,
+                role: role.to_owned(),
+                prs: vec![pr],
+                ..inputs::Inputs::default()
+            };
+            let files = Files::from([(inputs::Inputs::file(2), record.text())]);
+            assert_eq!(round_name(&files, false, 2), name, "{role}");
+            assert_eq!(asked_round_name(&files, false, 2), name, "{role}");
+        }
+        assert_eq!(
+            asked_round_name(&Files::new(), false, 1),
+            "review 1 of 3 (round 1)"
+        );
+        assert_eq!(
+            asked_round_name(&step(), false, 3),
+            round_name(&step(), false, 3)
+        );
+    }
+
+    #[test]
+    fn a_text_names_the_rounds_it_speaks_of_and_nothing_else() {
+        let named = |text: &str| name_rounds(text, |n| format!("review 1 of 3 (round {n})"));
+        for (text, want) in [
+            ("round 2 was asked", "review 1 of 3 (round 2) was asked"),
+            (
+                "in round 2, not round 12's",
+                "in review 1 of 3 (round 2), not review 1 of 3 (round 12)'s",
+            ),
+        ] {
+            assert_eq!(named(text), want);
+        }
+        for kept in [
+            "conflict (round 3)",
+            "round 4 (its kind is unknown)",
+            "discussion round 1",
+            "after round 2 of 3",
+            "short (open after round 2)",
+            "run `checks red --round 2` or `round 2 fix`",
+            "a round of its own, around 3, --round 2",
+        ] {
+            assert_eq!(named(kept), kept);
+        }
+    }
 }

@@ -364,6 +364,8 @@ mod elsewhere_tests {
     fn git(clone: &Path, args: &[&str]) {
         let done = std::process::Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
             .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+            // A detached maintenance would still work in the clone being cleaned.
+            .args(["-c", "maintenance.auto=false"])
             .args(args)
             .current_dir(clone)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")

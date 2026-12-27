@@ -8,11 +8,15 @@ pub mod thread_verb_tests {
     };
     use crate::implement_epic_commands::{Verb, binding::set_test_forge};
     use larch_core::{
-        audit_epic_run::{Destination, RUN_FILE, RunFacts},
-        implement_epic::forge::{AccessTier, Account, ForgeKind, RunForge},
+        audit_epic_run::{Destination, RUN_FILE, RunFacts, panel::sorted::batch},
+        implement_epic::{
+            forge::{AccessTier, Account, ForgeKind, RunForge},
+            panel_pins::Cli,
+            sorting::record::{CALLS, State},
+        },
     };
     use larch_test_support::FakeRunForge;
-    use std::{fs, sync::Arc};
+    use std::{collections::BTreeMap, fs, sync::Arc};
 
     const PLACE: &str = "acme/audits";
     pub const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -68,7 +72,7 @@ prior: REF: not taken: Drain early; new since: two sessions
 form a: Drain at 180k
 
 ## 3. Name the setting
-from: cursor-1
+from: sonnet-1
 prior: none
 form a: Name it in the refusal
 ";
@@ -132,7 +136,7 @@ form a: Name it in the refusal
                 "head: 0123456\n## 1. cost: it polls\nwhere: a.rs:1\n",
             );
             world.write(
-                "review-cursor.md",
+                "review-sonnet.md",
                 "head: 0123456\n## 1. bug: it stalls\nwhere: b.rs:2\n",
             );
             world.write(
@@ -141,7 +145,25 @@ form a: Name it in the refusal
             );
             world.fail("fable", 2);
             world.list(LIST);
+            world.sort("B001 | KEEP | harm | b.rs:2 waits for ever");
             world
+        }
+
+        /// What `sort` leaves when its judge answers `answer`.
+        fn sort(&self, answer: &str) {
+            let reviews: Vec<(Cli, String)> = Cli::ALL
+                .into_iter()
+                .filter_map(|cli| Some((cli, self.text(&format!("review-{}.md", cli.as_str()))?)))
+                .collect();
+            let batch = batch(&reviews).expect("a bug");
+            let call = batch.call_file(CALLS[0]);
+            let text = batch.call_text(("s", "e"), &Ok(answer.to_owned()));
+            self.write(&call, &text);
+            let State::Ended(sorted) = batch.state(&BTreeMap::from([(call, text)])).expect("state")
+            else {
+                panic!("sorted");
+            };
+            self.write(&batch.file(), &sorted.text);
         }
 
         /// `decisions.md`, read from an audit item that has one counted
@@ -312,31 +334,31 @@ form a: Name it in the refusal
                 ),
                 ("codex-1\n", "\n", &["codex-1 is in no item's from: line"]),
                 (
-                    "from: cursor-1",
-                    "from: cursor-1, codex-1",
+                    "from: sonnet-1",
+                    "from: sonnet-1, codex-1",
                     &["codex-1 is in item 1 and item 3"],
                 ),
                 (
-                    "from: cursor-1",
-                    "from: cursor-1, codex-2",
+                    "from: sonnet-1",
+                    "from: sonnet-1, codex-2",
                     &[
-                        "item 3: from: codex-2, which is no change of the proposal and no finding of a review",
+                        "item 3: from: codex-2, which is no change of the proposal and no finding of a review that is left to vote on",
                     ],
                 ),
                 (
-                    "from: cursor-1",
-                    "from: cursor-1, proposal-9",
+                    "from: sonnet-1",
+                    "from: sonnet-1, proposal-9",
                     &[
-                        "item 3: from: proposal-9, which is no change of the proposal and no finding of a review",
+                        "item 3: from: proposal-9, which is no change of the proposal and no finding of a review that is left to vote on",
                     ],
                 ),
                 (
-                    "from: cursor-1",
-                    "from: cursor-1, proposal-8, proposal-7, proposal-6",
+                    "from: sonnet-1",
+                    "from: sonnet-1, proposal-8, proposal-7, proposal-6",
                     &[
-                        "item 3: from: proposal-8, which is no change of the proposal and no finding of a review",
-                        "item 3: from: proposal-7, which is no change of the proposal and no finding of a review",
-                        "item 3: from: proposal-6, which is no change of the proposal and no finding of a review",
+                        "item 3: from: proposal-8, which is no change of the proposal and no finding of a review that is left to vote on",
+                        "item 3: from: proposal-7, which is no change of the proposal and no finding of a review that is left to vote on",
+                        "item 3: from: proposal-6, which is no change of the proposal and no finding of a review that is left to vote on",
                     ],
                 ),
             ];
@@ -356,24 +378,24 @@ form a: Name it in the refusal
                 format!("item 2: prior: {other}, which decisions.md lists no decision of");
             let cases: &[Case] = &[
                 (
-                    "from: cursor-1",
-                    "from: cursor-1\nfrom: cursor-1",
+                    "from: sonnet-1",
+                    "from: sonnet-1\nfrom: sonnet-1",
                     &["item 3: 2 from: lines, want one"],
                 ),
                 (
-                    "from: cursor-1\n",
+                    "from: sonnet-1\n",
                     "",
                     &[
                         "item 3: 0 from: lines, want one",
-                        "cursor-1 is in no item's from: line",
+                        "sonnet-1 is in no item's from: line",
                     ],
                 ),
                 (
-                    "from: cursor-1",
+                    "from: sonnet-1",
                     "from: ,",
                     &[
                         "item 3: from: names nothing",
-                        "cursor-1 is in no item's from: line",
+                        "sonnet-1 is in no item's from: line",
                     ],
                 ),
                 (
@@ -474,7 +496,7 @@ form a: Name it in the refusal
         world.list(&LIST.replace(
             after,
             &format!(
-                "{after}form b (codex, cursor, round 1): 180k (at most): no more\nform c (session, round 1): 160k\nform d (session, combining b and c, round 1): 170k\nform e (session, combining b, c and d, round 2): 175k\nform is a word a note may begin with\n"
+                "{after}form b (codex, sonnet, round 1): 180k (at most): no more\nform c (session, round 1): 160k\nform d (session, combining b and c, round 1): 170k\nform e (session, combining b, c and d, round 2): 175k\nform is a word a note may begin with\n"
             ),
         ));
         assert_eq!(world.lines("1"), ["wrote thread-1.md", "items 3"]);
@@ -488,7 +510,7 @@ form a: Name it in the refusal
         }
         world.lines("1");
         world.write("proposal.md", NO_CHANGE);
-        for reviewer in ["codex", "cursor", "opus"] {
+        for reviewer in ["codex", "sonnet", "opus"] {
             world.write(&format!("review-{reviewer}.md"), NO_REVIEW);
         }
         world.write("list.md", "");
@@ -539,8 +561,8 @@ form a: Name it in the refusal
     fn a_vote_waits_for_every_review() {
         for kind in KINDS {
             let world = World::new(kind);
-            world.fail("cursor", 1);
-            assert_eq!(world.refused("1"), "the reviews of cursor are not done");
+            world.fail("sonnet", 1);
+            assert_eq!(world.refused("1"), "the reviews of sonnet are not done");
             // Nothing proposed and nothing found so far is still no vote.
             world.write("proposal.md", NO_CHANGE);
             world.write("review-codex.md", NO_REVIEW);
@@ -548,9 +570,9 @@ form a: Name it in the refusal
             world.remove("list.md");
             assert_eq!(
                 world.refused("1"),
-                "the reviews of cursor, opus are not done"
+                "the reviews of sonnet, opus are not done"
             );
-            for reviewer in ["codex", "cursor", "opus"] {
+            for reviewer in ["codex", "sonnet", "opus"] {
                 world.fail(reviewer, 2);
             }
             assert_eq!(
@@ -566,7 +588,7 @@ form a: Name it in the refusal
             let world = World::new(kind);
             world.write("proposal.md", NO_CHANGE);
             world.write("review-codex.md", NO_REVIEW);
-            world.write("review-cursor.md", NO_REVIEW);
+            world.write("review-sonnet.md", NO_REVIEW);
             world.fail("opus", 2);
             for list in [None, Some(""), Some("# The list\n\nNone.\n")] {
                 world.remove("list.md");
@@ -584,7 +606,7 @@ form a: Name it in the refusal
                 assert_eq!(
                     world.text("voted.md").as_deref(),
                     Some(
-                        "# The voted list\n\nNone: the proposal proposes no change, and no review found anything.\n"
+                        "# The voted list\n\nNone: the proposal proposes no change, and no finding of a review is left to vote on.\n"
                     )
                 );
                 assert_eq!(world.text("thread-1.md"), None);
@@ -592,6 +614,7 @@ form a: Name it in the refusal
                 world.write("list.md", "");
             }
             world.write("review-codex.md", "head: 0123456\n## 1. bug: it stalls\n");
+            world.sort("B001 | KEEP | harm | a.rs:1 waits for ever");
             assert_eq!(
                 world.refused("1"),
                 "no list.md, or it is empty: the session writes it"
@@ -599,11 +622,47 @@ form a: Name it in the refusal
         }
     }
 
+    /// A discarded bug is in no item, and the list is refused until the bugs
+    /// are sorted and while their record is not what its calls make.
+    #[test]
+    fn only_a_bug_the_judge_kept_reaches_the_ballot() {
+        let world = World::new(ForgeKind::GitHub);
+        world.sort("B001 | DISCARD | minor | b.rs:2 is stopped by a rerun");
+        let (verb, faults) = world.thread("1");
+        assert_eq!(verb, Err("list.md: 1 fault(s)".to_owned()));
+        assert_eq!(
+            faults,
+            [
+                "item 3: from: sonnet-1, which is no change of the proposal and no finding of a review that is left to vote on"
+            ]
+        );
+        let kept = LIST.split("## 3.").next().expect("two items");
+        world.list(kept);
+        assert_eq!(world.lines("1"), ["wrote thread-1.md", "items 2"]);
+
+        let record = world.text("sort.md").expect("record");
+        world.write("sort.md", &record.replace("minor", "false"));
+        assert_eq!(
+            world.refused("1"),
+            "sort.md is not what its calls' files make"
+        );
+        world.remove("sort.md");
+        assert_eq!(
+            world.refused("1"),
+            "there is no sort.md: the reviews' bugs are not sorted: run larch audit-epic-run sort first"
+        );
+        world.remove("sort-opus-1.md");
+        assert_eq!(
+            world.refused("1"),
+            "the reviews' bugs are not sorted: run larch audit-epic-run sort first"
+        );
+    }
+
     /// Round 1's ballots leave item 2 open; `list.md` has the forms since.
     fn after_round_one(world: &World) {
         world.write(
             "tally-1.md",
-            "# Round 1 of the vote: 4 voters (codex, cursor, opus, session), 3 for one form to include, 2 against to discard\n\n## 1. included form a: Cut the poll\nfor: a 4   against: 0   amend: 0\n\n## 2. open: Drain at 180k\nfor: a 1   against: 1   amend: 2\n\n## 3. discarded: open: Name the setting\nfor: none   against: 4   amend: 0\n",
+            "# Round 1 of the vote: 4 voters (codex, sonnet, opus, session), 3 for one form to include, 2 against to discard\n\n## 1. included form a: Cut the poll\nfor: a 4   against: 0   amend: 0\n\n## 2. open: Drain at 180k\nfor: a 1   against: 1   amend: 2\n\n## 3. discarded: open: Name the setting\nfor: none   against: 4   amend: 0\n",
         );
         for (voter, vote) in [
             (
@@ -611,7 +670,7 @@ form a: Name it in the refusal
                 "head: 0123456\n## 1. for a: yes\n## 2. amend: too low\r\nprior: runs drained at 190k\r\nfix: Drain at 200k\r\n## 3. against: no\n",
             ),
             (
-                "cursor",
+                "sonnet",
                 "## 1. for a: yes\n\n## 2. for a: it held\n\nform a: held in 3 of 3 sessions\n\n## 3. against: no\n",
             ),
             (
@@ -653,7 +712,7 @@ ballots in round 1:
 - codex: amend: too low
   prior: runs drained at 190k
   fix: Drain at 200k
-- cursor: for a: it held
+- sonnet: for a: it held
   form a: held in 3 of 3 sessions
 - opus: against: no figure
 - fable: timed out after 900s (no vote)
@@ -711,7 +770,7 @@ ballots in round 1:
 
             // Nor does a vote that has begun turn into nothing to vote on.
             world.write("proposal.md", NO_CHANGE);
-            for reviewer in ["codex", "cursor", "opus"] {
+            for reviewer in ["codex", "sonnet", "opus"] {
                 world.write(&format!("review-{reviewer}.md"), NO_REVIEW);
             }
             assert_eq!(world.refused("1"), no_list);

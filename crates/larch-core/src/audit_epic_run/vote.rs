@@ -43,16 +43,31 @@ pub fn round_cap(lookup: impl Fn(&str) -> Option<String>) -> Result<usize, Strin
 }
 
 /// `voted.md` when there was nothing to vote on.
-pub const NOTHING_VOTED: &str =
-    "# The voted list\n\nNone: the proposal proposes no change, and no review found anything.\n";
+pub const NOTHING_VOTED: &str = "# The voted list\n\nNone: the proposal proposes no change, and no finding of a review is left to vote on.\n";
 
-/// Every voter, in the order they are shown everywhere.
-pub fn voters() -> impl Iterator<Item = &'static str> {
+/// The panel an audit asks to review and to vote. A reader takes every
+/// [`Cli`], so an earlier audit's Cursor evidence still reads.
+pub const ROSTER: [Cli; 4] = [Cli::Codex, Cli::Sonnet, Cli::Opus, Cli::Fable];
+
+/// The panel of a round whose second seat is `second`'s: [`ROSTER`], or an
+/// earlier audit's with Cursor.
+#[must_use]
+pub fn roster_with(second: Cli) -> [Cli; 4] {
+    ROSTER.map(|cli| if cli == Cli::Sonnet { second } else { cli })
+}
+
+/// Every voter of a round of `roster`, in the order they are shown everywhere.
+pub fn voters(roster: [Cli; 4]) -> impl Iterator<Item = &'static str> {
+    roster.into_iter().map(Cli::as_str).chain([SESSION])
+}
+
+/// Every voter a file may name: today's [`voters`], and an earlier audit's.
+pub fn known_voters() -> impl Iterator<Item = &'static str> {
     Cli::ALL.into_iter().map(Cli::as_str).chain([SESSION])
 }
 
 /// The number and text of a heading `<mark><n>. <text>`, its text not empty.
-fn numbered<'a>(line: &'a str, mark: &str) -> Option<(u32, &'a str)> {
+pub(super) fn numbered<'a>(line: &'a str, mark: &str) -> Option<(u32, &'a str)> {
     let (number, text) = line.strip_prefix(mark)?.split_once(". ")?;
     let text = text.trim();
     let digits = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());

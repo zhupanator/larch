@@ -1,7 +1,7 @@
 ---
 # larch-run-lifecycle: shared-v1 skill=audit-epic-run
 name: audit-epic-run
-description: "Use when asked to audit an epic's /implement-epic runs: figures, then skill changes that Opus, Fable, Codex, Cursor and the session vote on. Files only on the person's word; edits no skill."
+description: "Use when asked to audit an epic's /implement-epic runs: figures, then skill changes that Opus, Fable, Codex, Sonnet and the session vote on. Files only on the person's word; edits no skill."
 argument-hint: "<epic> [--dry-run]"
 allowed-tools: Bash, Read, Write
 hooks:
@@ -19,7 +19,7 @@ hooks:
 
 **MANDATORY: READ ENTIRE FILE before composing user-facing prose: `${CLAUDE_PLUGIN_ROOT}/skills/shared/readability-style.md`.**
 
-Audit the `/implement-epic` runs of one epic, open or closed: read what they recorded, compute the figures, propose changes to `/implement-epic` and to this skill, have a panel review and vote on them, and file the result when the person says so. Opus, Fable, Codex and Cursor review both skills. You merge the proposal and their findings into one list. The four and this session vote on it, and a command tallies. Each command's contract, and why the audit works as it does, is in `${CLAUDE_PLUGIN_ROOT}/docs/audit-epic-run.md`.
+Audit the `/implement-epic` runs of one epic, open or closed: read what they recorded, compute the figures, propose changes to `/implement-epic` and to this skill, have a panel review and vote on them, and file the result when the person says so. Opus, Fable, Codex and Sonnet review both skills. An independent judge drops their mistaken and minor bugs, and you merge the proposal and the findings that are left into one list. The four and this session vote on it, and a command tallies. Each command's contract, and why the audit works as it does, is in `${CLAUDE_PLUGIN_ROOT}/docs/audit-epic-run.md`.
 
 ## The rules
 
@@ -98,7 +98,7 @@ It prints `run <dir>`, `audit <id>`, `epic <ref> <github|gitlab> <open|closed>`,
 
 ## Step 1: Read
 
-`read` can take minutes, so it runs as a background job, as the calls of Steps 4, 6 and 8 do. Each attempt is a new job with a name of its own, here `read-<attempt>`:
+`read` can take minutes, so it runs as a background job, as the calls of Steps 4, 5, 6 and 8 do. Each attempt is a new job with a name of its own, here `read-<attempt>`:
 
 ```bash
 LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start \
@@ -164,7 +164,7 @@ First read what the person decided on earlier audits, which writes `decisions.md
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" audit-epic-run decisions --run "$RUN_DIR"
 ```
 
-Then have `opus`, `fable`, `codex` and `cursor` review both skills, all four at once. Each call is its own background job, as in Step 1, named `review-<reviewer>-<attempt>`:
+Then have `opus`, `fable`, `codex` and `sonnet` review both skills, all four at once. Each call is its own background job, as in Step 1, named `review-<reviewer>-<attempt>`:
 
 ```bash
 LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start \
@@ -186,7 +186,17 @@ With no review written, stop: a hard failure that reports each reviewer's reason
 
 ## Step 5: The list
 
-Read `decisions.md` and every `review-<reviewer>.md`. Merge the proposal's changes and the findings into `$RUN_DIR/list.md`, so that every change and every finding is in exactly one item, and duplicates share one:
+Have the reviews' bugs filtered, as a background job as in Step 1, named `sort-<attempt>`:
+
+```bash
+LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start \
+  --step "<job>" --tmpdir "$AUDIT_TMPDIR" --budget-s 14700 -- \
+  "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" audit-epic-run sort --run "$RUN_DIR"
+```
+
+`BGJOB_RC=0` means it is done. When it was cut off or ended with `BGJOB_RC=2`, run it again as a new job, at most twice more; it goes on where it stopped. Past that it is a hard failure. Leave each finding of a `discarded <reviewer>-<i>` line out of the list, and mention only their number in Step 7. After `unfiltered`, tell the person there that the bugs went to the vote unfiltered.
+
+Read `decisions.md` and every `review-<reviewer>.md`. Merge the proposal's changes and the findings that are left into `$RUN_DIR/list.md`, so that each is in exactly one item, and duplicates share one:
 
 ```text
 ## <m>. <the item, in a line>

@@ -6,9 +6,8 @@
 
 use super::super::{
     brief::NextPhase,
-    risk,
     table::{StateTable, Step, StepState, is_change_ref},
-    timeline::{Risk, is_full_sha},
+    timeline::{Form as _, Risk, is_full_sha},
 };
 use super::{OwnerHandback, Verdict, check_landing, refs, split_keys, step_verdict};
 
@@ -247,9 +246,10 @@ pub fn parse_owner_v2(text: &str, step: &str) -> Result<OwnerHandbackV2, String>
     let (done_pr, done_why) = done_by(get("done_by"), verdict)?;
     let risk = match get("risk") {
         "-" => None,
-        text => {
-            Some(risk::check(text, "").map_err(|want| format!("\"risk: {text}\": {want}, or -"))?)
-        }
+        text => Some(
+            Risk::parse(text)
+                .ok_or_else(|| format!("\"risk: {text}\": want {}, or -", Risk::FORM))?,
+        ),
     };
     let owner = OwnerHandback {
         step: step.to_owned(),
@@ -306,11 +306,6 @@ fn check(handback: &OwnerHandbackV2) -> Result<(), String> {
             if !owner.escalate.is_empty() {
                 return Err(format!("{verdict} carries an escalation"));
             }
-            if handback.risk.is_none() {
-                return Err(format!(
-                    "{verdict} needs a level of risk: want risk: <easy|moderate|hard|risky> <reason>"
-                ));
-            }
             check_landing(owner, "merged needs one merge commit per PR, none -")
         }
         Verdict::Escalate if owner.escalate.is_empty() => {
@@ -332,8 +327,7 @@ fn check(handback: &OwnerHandbackV2) -> Result<(), String> {
 /// give it with each head `-` replaced by the row's head of that PR.
 ///
 /// Protocol 2's rules: `blocking: -` on a landed verdict only for a step
-/// already in `review`; a `left` only for a step with an issue; a `risk` no
-/// lower than the step's note forces; a head `-` keeping the row's head of
+/// already in `review`; a `left` only for a step with an issue; a head `-` keeping the row's head of
 /// that PR. [`super::recording`] then makes its moves.
 ///
 /// # Errors
@@ -353,10 +347,6 @@ pub fn prepare(table: &StateTable, handback: &OwnerHandbackV2) -> Result<OwnerHa
     }
     if handback.left.is_some() && step.issue.is_none() && handback.owner.verdict != Verdict::More {
         return Err(format!("`{name}` has no issue: give `left: none`"));
-    }
-    if let Some(given) = &handback.risk {
-        let text = given.to_string();
-        risk::check(&text, &step.note).map_err(|fault| format!("\"risk: {text}\": {fault}"))?;
     }
     let mut prepared = handback.clone();
     prepared.owner.head = kept_heads(&handback.owner, step)?;

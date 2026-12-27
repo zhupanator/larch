@@ -8,7 +8,9 @@ The agent that owns a step writes its code and its fixes itself. An owner that o
 
 ## Why a panel of other vendors
 
-Each PR is reviewed by command-line reviewers from other vendors (Codex and Cursor, with Claude Opus on a hard or risky step and Fable where a rule of the run adds it), never by agents of the owner's own model alone. A model reviewing its own vendor's code tends to share that code's blind spots: the same habits that wrote a fault read past it. Reviewers trained apart miss different things, so their union finds more, and their agreement means more.
+Each PR is reviewed by two command-line reviewers, Codex and Claude Sonnet, each in a context of its own and never by an agent that shares the owner's. A model reviewing its own work tends to read past the faults its habits wrote. Codex comes from another vendor, so its blind spots differ from the owner's. Sonnet is a different model from the owner's, though of the same vendor. It replaced Cursor on a measurement: on six PRs, Codex with its earlier search and Sonnet with the new one found 27 defects that passed an independent filter and were confirmed, for $29.64 with the filtering. With the new search for both it was 29.5 for $53.44, and with the earlier one for both 24 for $22.30.
+
+An independent judge filters new findings before the owner sees them. The search asks for every suspected bug, because a missed one costs more than a mistaken report. Without a filter each mistaken or minor report would cost triage, discussion and perhaps a round. The judge neither wrote the change nor raised a finding, and is not told who did, so no name decides. When no judge answers, every finding goes on unfiltered, because a missing answer is no decision.
 
 ## Why one session a member a step
 

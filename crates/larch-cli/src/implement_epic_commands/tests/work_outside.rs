@@ -19,7 +19,7 @@ mod work_outside_tests {
         implement_epic::{
             cost::{AGENTS_HEADER, cli},
             forge::ForgeKind,
-            panel_pins::{PanelPins, Role},
+            panel_pins::Role,
             settings::cli_limits,
             table::{StateTable, Step, StepKind, WaitingKind, WaitingRow},
         },
@@ -226,7 +226,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             args: &ReviewCliArgs,
             stop: impl Future<Output = ()> + Send,
         ) -> Result<Outcome, String> {
-            let pins = PanelPins::shipped().expect("pins");
+            let pins = super::super::spied_clis::known_pins();
             let limits = cli_limits(|_| None).expect("limits");
             let path = format!("{}:/usr/bin:/bin", self.bin.display());
             let environment = [(ChildEnvironment::Path, OsString::from(path))];

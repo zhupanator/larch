@@ -11,6 +11,7 @@ use super::{
     finding, named_step, read_file, read_optional_file,
     recording::{StateLock, keep_line},
     recovering::refuse_hiding,
+    round_names,
     version::Identity,
 };
 use larch_core::implement_epic::{
@@ -25,7 +26,7 @@ use larch_core::implement_epic::{
     limit,
     operator_answers::answerable,
     ops::{ChildStatus, Effect, Op, add_step, apply, give_up, set_field, shared_status},
-    reports, risk, rounds, scheduler, settle as tally, skill_step,
+    reports, rounds, scheduler, settle as tally, skill_step, step_panel,
     sync::NotChild,
     table::{
         FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, list,
@@ -828,7 +829,10 @@ fn builtins(
             format!("**The step's note**: {note}{context_line}"),
         ),
         ("context_line", context_line),
-        ("start_line", start_line(step, next, fix_round(dir))),
+        (
+            "start_line",
+            round_names::in_text(run, &step.name, &start_line(step, next, fix_round(dir))),
+        ),
         ("land_line", land_line(run, step)),
     ]
 }
@@ -1162,6 +1166,8 @@ fn owner_number(
             ));
         }
         if template.contains("{{start_line}}") {
+            let run = Run::open(&args.run)?;
+            let start = round_names::in_text(&run, &step.name, &start);
             values.insert("start_line".to_owned(), start);
         }
     }
@@ -1261,25 +1267,30 @@ pub fn keep_next_phase(
 pub fn log(args: &LogArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let protocol = run.protocol()?;
-    if protocol == 2 && args.phase == "risk" {
-        let table = run.table()?;
-        let note = table.get(&args.step).map_or("", |step| step.note.as_str());
-        risk::check(&args.text, note)?;
+    // Only the records of earlier runs hold a risk (#9990).
+    if args.phase == "risk" {
+        return Err("unknown phase `risk`".to_owned());
     }
     timeline::check(protocol, &args.phase, &args.text)?;
     run.log(
         &args.step,
         &waiting::log_line(&utc_now(), &args.phase, &args.text),
     )?;
+    // These phases' texts start with their round's bare number.
+    if protocol == 2
+        && ["review", "triage", "discuss", "decided"].contains(&args.phase.as_str())
+        && let Some(Ok(round)) = args.text.split([' ', '-']).next().map(str::parse)
+    {
+        round_names::note(&run, &args.step, round)?;
+    }
     Ok(Outcome::ok(Vec::new()))
 }
 
-/// Print a step's review panel: by the last risk line of its log, then each
-/// `--add` reviewer once.
+/// Print a step's review panel and record it: the panel recorded before, else
+/// the two ordinary reviewers, then each `--add` reviewer once.
 ///
 /// # Errors
-/// Refuses a reviewer the pins file does not list, a step with no risk
-/// line, and a log that exists but cannot be read.
+/// Refuses a reviewer the pins file does not list, and a log that exists but cannot be read.
 pub fn panel(args: &PanelArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let added = if args.add.is_empty() {
@@ -1288,25 +1299,22 @@ pub fn panel(args: &PanelArgs) -> Verb {
         let pins = super::reviewers::read_pins(
             larch_core::implement_epic::settings::reviewers_setting(super::bindings::env),
         )?;
-        risk::reviewers(&args.add, &pins)?
+        step_panel::reviewers(&args.add, &pins)?
     };
     if !larch_core::implement_epic::is_token(&args.step) {
         return Err(format!("`{}` is not a step name", args.step));
     }
-    // A step with no log has no risk; any other read failure is
-    // an error, not an absent risk.
+    // A step with no log has no panel yet; any other read failure is an
+    // error, not an absent record.
     let path = run.dir.join("steps").join(&args.step).join("log.md");
-    let log = read_optional_file(&path)?;
-    let level = risk::last_risk(&log)
-        .ok_or_else(|| risk::no_risk(&args.step))?
-        .level;
-    let panel = risk::panel(level, &added);
+    let recorded = step_panel::last_panel(&read_optional_file(&path)?);
+    let panel = step_panel::panel(recorded.clone(), &added);
     // A round's record names the panel the step was given.
-    if risk::last_panel(&log).as_ref() != Some(&panel) {
-        let line = waiting::log_line(&utc_now(), "note", &risk::panel_note(&panel));
+    if recorded.as_ref() != Some(&panel) {
+        let line = waiting::log_line(&utc_now(), "note", &step_panel::panel_note(&panel));
         run.log(&args.step, &line)?;
     }
-    Ok(Outcome::ok(vec![risk::panel_line(&panel)]))
+    Ok(Outcome::ok(vec![step_panel::panel_line(&panel)]))
 }
 
 /// The deadline the step's newest agent was given, `None` before its first:

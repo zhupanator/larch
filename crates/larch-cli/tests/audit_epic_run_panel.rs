@@ -1,4 +1,4 @@
-//! `larch audit-epic-run panel` (#9237) against fake `codex`, `cursor` and
+//! `larch audit-epic-run panel` (#9237) against fake `codex` and
 //! `claude` programs first on `PATH`, no real one reachable, on a GitHub and
 //! a GitLab run directory. `gh` and `glab` are stubs there too, and a call of
 //! either fails the test that made it. A round's votes (#9239) are at the end.
@@ -6,7 +6,7 @@
 
 use larch_core::audit_epic_run::RunFacts;
 use larch_test_support::{
-    AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD as THREAD, CURSOR_CHAT as CHAT, codex_answers,
+    AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD as THREAD, codex_answers,
 };
 use std::{
     fs,
@@ -18,7 +18,7 @@ use std::{
 use tempfile::TempDir;
 
 const OTHER: &str = "0199a213-81c0-7800-8aa1-000000000000";
-const REVIEWERS: [&str; 4] = ["codex", "cursor", "opus", "fable"];
+const REVIEWERS: [&str; 4] = ["codex", "sonnet", "opus", "fable"];
 /// The commonest arguments: Codex's review.
 const CODEX: [&str; 6] = ["--reviewer", "codex", "--role", "review", "--round", "1"];
 
@@ -122,6 +122,10 @@ impl World {
     }
 
     fn command(&self, args: &[&str], settings: &[(&str, &str)]) -> Command {
+        self.verb("panel", args, settings)
+    }
+
+    fn verb(&self, verb: &str, args: &[&str], settings: &[(&str, &str)]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_larch"));
         command
             .env_clear()
@@ -134,7 +138,7 @@ impl World {
             .env("LARCH_IMPLEMENT_EPIC_GRACE_SECONDS", "0.2")
             .envs(settings.iter().copied())
             .current_dir(self.path("cwd"))
-            .args(["audit-epic-run", "panel", "--run"])
+            .args(["audit-epic-run", verb, "--run"])
             .arg(self.path("run"))
             .args(args)
             .stdin(Stdio::null())
@@ -323,33 +327,41 @@ fn a_codex_review_is_staged_called_kept_and_written_once() {
 }
 
 #[test]
-fn a_cursor_review_with_no_finding_is_the_head_line_alone() {
+fn a_sonnet_review_with_no_finding_is_the_head_line_alone() {
     for forge in ["github", "gitlab"] {
         let world = World::on(forge);
         world.answer(NO_FINDING);
-        world.wrote("cursor");
+        world.wrote("sonnet");
         assert_eq!(
-            world.read("run/review-cursor.md"),
+            world.read("run/review-sonnet.md"),
             format!("head: {}\n", world.head)
         );
-        assert_eq!(world.read("run/panel/session-cursor"), format!("{CHAT}\n"));
+        assert_eq!(
+            world.read("run/panel/session-sonnet"),
+            format!("{CLAUDE_SESSION}\n")
+        );
         let argv = world.argv();
         for pair in [
-            ["--resume", CHAT],
-            ["--mode", "ask"],
-            ["--model", "composer-2.5"],
+            ["--tools", "Read,Grep,Glob"],
+            ["--model", "claude-sonnet-5-6"],
+            ["--effort", "high"],
         ] {
             assert!(argv.windows(2).any(|two| two == pair), "{pair:?}: {argv:?}");
         }
-        assert!(argv.contains(&world.prompt("cursor")), "{argv:?}");
+        assert!(!argv.iter().any(|given| given == "--resume"), "{argv:?}");
+        assert!(!world.calls().contains("cursor"), "no Cursor is needed");
     }
 }
 
 #[test]
-fn opus_and_fable_are_claude_with_read_only_tools_and_their_own_pins() {
+fn the_claude_reviewers_are_claude_with_read_only_tools_and_their_own_pins() {
     for forge in ["github", "gitlab"] {
         let world = World::on(forge);
-        for (reviewer, model) in [("opus", "claude-opus-5-6"), ("fable", "claude-fable-5-2")] {
+        for (reviewer, model, effort) in [
+            ("sonnet", "claude-sonnet-5-6", "high"),
+            ("opus", "claude-opus-5-6", "medium"),
+            ("fable", "claude-fable-5-2", "high"),
+        ] {
             world.wrote(reviewer);
             assert_eq!(
                 world.read(&format!("run/review-{reviewer}.md")),
@@ -369,7 +381,7 @@ fn opus_and_fable_are_claude_with_read_only_tools_and_their_own_pins() {
                     "--model",
                     model,
                     "--effort",
-                    "high",
+                    effort,
                     "--restricted",
                     "--strict-mcp-config",
                     "--tools",
@@ -715,6 +727,7 @@ fn every_refusal_is_said_with_no_cli_called() {
         let world = World::on(forge);
         for (args, why) in [
             (["gemini", "review", "1"], "`gemini` is no reviewer"),
+            (["cursor", "review", "1"], "`cursor` is no reviewer"),
             (["codex", "check", "1"], "`check` is no role"),
             (["codex", "review", "2"], "a review's round is always 1"),
             (["codex", "review", "-1"], "`-1`: a review's round is always 1"),
@@ -739,7 +752,6 @@ fn every_refusal_is_said_with_no_cli_called() {
 
         let pins = world.path("pins.tsv").display().to_string();
         let table = [("LARCH_IMPLEMENT_EPIC_REVIEWERS", pins.as_str())];
-        let cursor = ["--reviewer", "cursor", "--role", "review", "--round", "1"];
         let header = "role\tcli\tmodel\teffort\n";
         for (rows, args, why) in [
             ("review\tcodex\nreview\n", &CODEX, "; line 3: "),
@@ -748,11 +760,6 @@ fn every_refusal_is_said_with_no_cli_called() {
                 "review\tcursor\tcomposer-2.5\t-\n",
                 &CODEX,
                 "pins no model for review codex",
-            ),
-            (
-                "review\tcursor\tcomposer-2.5\thigh\n",
-                &cursor,
-                "Cursor's models take none",
             ),
         ] {
             world.write("pins.tsv", &format!("{header}{rows}"));
@@ -837,7 +844,7 @@ fn a_vote_resumes_the_session_its_review_kept() {
         let earlier = world.calls().lines().count();
         for (reviewer, session, resumes) in [
             ("codex", THREAD, ["resume", THREAD]),
-            ("cursor", CHAT, ["--resume", CHAT]),
+            ("sonnet", CLAUDE_SESSION, ["--resume", CLAUDE_SESSION]),
             ("opus", CLAUDE_SESSION, ["--resume", CLAUDE_SESSION]),
             ("fable", CLAUDE_SESSION, ["--resume", CLAUDE_SESSION]),
         ] {
@@ -848,12 +855,6 @@ fn a_vote_resumes_the_session_its_review_kept() {
             let argv = world.argv();
             for word in resumes {
                 assert!(argv.iter().any(|given| given == word), "{word}: {argv:?}");
-            }
-            if reviewer == "cursor" {
-                assert!(
-                    argv.windows(2).any(|two| two == ["--mode", "ask"]),
-                    "{argv:?}"
-                );
             }
             let stage = format!("run/panel/{reviewer}/clone/.git/scratch/vote-2");
             let staged = |name: &str| world.read(&format!("{stage}/{name}"));
@@ -1019,4 +1020,131 @@ fn a_vote_is_refused_with_no_thread_or_no_list() {
         refused("2", "run/list.md, or it is empty");
         assert_eq!(world.calls(), "");
     }
+}
+
+/// The reviews a sorting reads: two finders of one bug, a bug of another, a
+/// cost, and one reviewer out.
+fn reviewed(world: &World) {
+    let finding = |number: u32, kind: &str| {
+        format!("## {number}. {kind}\nwhere: a.rs:1\nwhy: no wait\nfix: wait")
+    };
+    for (reviewer, findings) in [
+        ("codex", vec!["bug: it stalls", "cost: a poll"]),
+        ("sonnet", vec!["bug: it stalls"]),
+        ("opus", vec!["bug: a typo"]),
+    ] {
+        let count = findings.len();
+        let findings: Vec<String> = (1..)
+            .zip(findings)
+            .map(|(number, kind)| finding(number, kind))
+            .collect();
+        world.clis.answer_to(
+            &format!("{reviewer}-review-1"),
+            &format!(
+                "<<<AUDIT-EPIC-RUN-ANSWER\nhead: @HEAD@\n{}\nfindings: {count}\nAUDIT-EPIC-RUN-ANSWER>>>\n",
+                findings.join("\n")
+            ),
+        );
+        world.wrote(reviewer);
+    }
+    world.write("run/panel/fable/review-1.failed", "timed out\ntimed out\n");
+}
+
+/// `sort`'s exit code, its lines with the run directory left out, and stderr.
+fn sort(world: &World) -> (i32, Vec<String>, String) {
+    let (code, stdout, stderr) = ended(
+        &world
+            .verb("sort", &[], &[])
+            .output()
+            .expect("run sort"),
+    );
+    let run = format!("{}/", world.path("run").display());
+    let lines = stdout.lines().map(|line| line.replace(&run, "")).collect();
+    (code, lines, stderr)
+}
+
+const DECIDED: &str =
+    "B001 | KEEP | harm | a.rs:1 loses the wait\nB002 | DISCARD | minor | docs only, a.rs:1\n";
+
+#[test]
+fn a_judge_sorts_the_reviews_bugs_once_before_the_vote() {
+    for forge in ["github", "gitlab"] {
+        let world = World::on(forge);
+        reviewed(&world);
+        world.clis.answer_to("opus-sort-1", DECIDED);
+        assert_eq!(
+            sort(&world),
+            (
+                0,
+                vec![
+                    "call opus 1 ok".to_owned(),
+                    "discarded opus-1".to_owned(),
+                    "sorted sort.md: keep 1 discard 1".to_owned(),
+                ],
+                String::new()
+            )
+        );
+        let argv = world.read("home/log/opus-sort-1-1.argv");
+        assert!(argv.contains("claude-opus-5-6") && argv.contains("medium"), "{argv}");
+        assert!(!argv.contains("--resume"), "{argv}");
+        let brief = world.read("run/panel/sort-opus/clone/.git/scratch/sort-1/brief.md");
+        assert!(brief.contains("## B001 it stalls") && brief.contains("## B002 a typo"));
+        for hidden in ["codex", "sonnet", "a poll", "For a linter"] {
+            assert!(!brief.contains(hidden), "{hidden}: {brief}");
+        }
+        assert!(world.read("run/sort.md").contains("raised B001: codex-1, sonnet-1\n"));
+        // The same command again asks no one, and an altered record is refused.
+        let calls = world.calls();
+        assert_eq!(sort(&world).1.len(), 2);
+        assert_eq!(world.calls(), calls);
+        let altered = world.read("run/sort.md").replace("DISCARD", "KEEP");
+        world.write("run/sort.md", &altered);
+        let (code, _, why) = sort(&world);
+        assert_eq!(code, 1);
+        assert!(why.contains("sort.md is not what its calls' files make"), "{why}");
+        assert_eq!(world.clis.forge_calls(), "");
+    }
+}
+
+#[test]
+fn a_malformed_answer_gets_a_retry_and_a_substitute_and_then_goes_on_unfiltered() {
+    let world = World::on("github");
+    reviewed(&world);
+    world.clis.answer_to("opus-sort-1", "B001 | FILE | older | not here\n");
+    world.clis.answer_to("opus-sort-2", "I kept them all.\n");
+    world.clis.answer_to("sonnet-sort-1", DECIDED);
+    let (code, lines, _) = sort(&world);
+    assert_eq!(code, 0);
+    assert_eq!(
+        lines[..3],
+        ["call opus 1 failed", "call opus 2 failed", "call sonnet 1 ok"]
+    );
+    let model = world.read("home/log/sonnet-sort-1-1.argv");
+    assert!(model.contains("claude-sonnet-5-6") && model.contains("high"), "{model}");
+
+    let world = World::on("github");
+    reviewed(&world);
+    world.clis.answer("no line");
+    let (code, lines, _) = sort(&world);
+    assert_eq!(code, 0);
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some("unfiltered sort.md: keep 2 discard 0")
+    );
+    let usage = world.read("run/panel/sort-opus/usage.tsv");
+    assert_eq!(usage.lines().count(), 3, "a header and a row a call: {usage}");
+}
+
+#[test]
+fn sort_waits_for_the_reviews_and_has_nothing_to_do_without_a_bug() {
+    let world = World::on("github");
+    let (code, _, why) = sort(&world);
+    assert_eq!(code, 1);
+    assert!(why.contains("are not done"), "{why}");
+    world.answer(NO_FINDING);
+    for reviewer in REVIEWERS {
+        world.wrote(reviewer);
+    }
+    assert_eq!(sort(&world), (0, vec!["clean".to_owned()], String::new()));
+    assert!(!world.has("run/sort.md"));
 }

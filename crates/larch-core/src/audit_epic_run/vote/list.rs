@@ -12,7 +12,7 @@
 //! Merging is where work gets lost, so [`List::faults`] wants every change and
 //! every finding in exactly one item. Every other line is ignored.
 
-use super::{numbered, voters};
+use super::{known_voters, numbered};
 use crate::{
     audit_epic_run::decisions::above_zero, implement_epic::panel_pins::Cli, text::fence_marker,
 };
@@ -163,7 +163,7 @@ impl Form {
         let attributed = who.strip_prefix("session, combining ").map_or_else(
             || {
                 who.split(", ")
-                    .all(|name| voters().any(|voter| voter == name))
+                    .all(|name| known_voters().any(|voter| voter == name))
             },
             is_combination,
         );
@@ -392,7 +392,7 @@ impl List {
             for id in sources {
                 if !ids.iter().any(|known| known == id) {
                     faults.push(format!(
-                        "item {number}: from: {id}, which is no change of the proposal and no finding of a review"
+                        "item {number}: from: {id}, which is no change of the proposal and no finding of a review that is left to vote on"
                     ));
                 } else if let Some(other) = owners.insert(id, number) {
                     faults.push(format!("{id} is in item {other} and item {number}"));

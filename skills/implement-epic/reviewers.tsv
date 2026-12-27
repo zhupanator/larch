@@ -1,20 +1,24 @@
-# /implement-epic reviewer pins: one row per panel role and CLI (docs/implement-epic.md, "Reviewers").
-# Codex, Cursor and Fable pins read 2026-12-14, the Opus pin 2026-12-21. One pin per role and CLI keeps every session of a run on the same models.
+# /implement-epic reviewer pins: one row per role and CLI (docs/implement-epic.md, "Reviewers").
+# Codex and Fable pins read 2026-12-14, the Opus and Sonnet pins 2026-12-27. One pin per role and CLI keeps every session of a run on the same models.
 # codex gpt-6.3-astra high: the operator's choice on 2026-12-14, the newest astra model `codex debug models` listed.
-# cursor composer-2.5: Cursor's own model, at the standard mode; composer-2.5-fast is a dearer mode of it, and a `-fast` pin is refused.
-# opus claude-opus-5-6 high: the operator's choice on 2026-12-21, for every use of Opus in larch.
-# fable claude-fable-5-2 high. Both are the Claude reviewers, effort given here so that no caller's setting (CLAUDE_EFFORT) changes it.
+# sonnet claude-sonnet-5-6 high: every step's second reviewer, in Cursor's place since #9990.
+# opus claude-opus-5-6 medium: the stand-in when neither Codex nor Sonnet can review, and the first judge of the sort.
+# fable claude-fable-5-2 high: only where the operator adds it.
+# Sonnet, Opus and Fable are the Claude reviewers, effort given here so that no caller's setting (CLAUDE_EFFORT) changes it.
+# The sort rows are no panel members and have no vote: opus filters a review's new findings, sonnet is its substitute.
 # effort is the reasoning effort passed to the CLI, or - for a model that takes none.
 role	cli	model	effort
 review	codex	gpt-6.3-astra	high
-review	cursor	composer-2.5	-
-discuss	codex	gpt-6.3-astra	high
-discuss	cursor	composer-2.5	-
-check	codex	gpt-6.3-astra	high
-check	cursor	composer-2.5	-
-review	opus	claude-opus-5-6	high
+review	sonnet	claude-sonnet-5-6	high
+review	opus	claude-opus-5-6	medium
 review	fable	claude-fable-5-2	high
-discuss	opus	claude-opus-5-6	high
+discuss	codex	gpt-6.3-astra	high
+discuss	sonnet	claude-sonnet-5-6	high
+discuss	opus	claude-opus-5-6	medium
 discuss	fable	claude-fable-5-2	high
-check	opus	claude-opus-5-6	high
+check	codex	gpt-6.3-astra	high
+check	sonnet	claude-sonnet-5-6	high
+check	opus	claude-opus-5-6	medium
 check	fable	claude-fable-5-2	high
+sort	opus	claude-opus-5-6	medium
+sort	sonnet	claude-sonnet-5-6	high

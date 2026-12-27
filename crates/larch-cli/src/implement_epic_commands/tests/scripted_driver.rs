@@ -242,7 +242,7 @@ mod scripted_driver_tests {
             let looped = Loop::new(kind);
             let Act::Go(printed) = act(
                 "loop-start",
-                looped.start_limited(&looped.scratch(), None, &["cursor"], None, None),
+                looped.start_limited(&looped.scratch(), None, &["codex"], None, None),
             ) else {
                 panic!("loop-start refused");
             };
@@ -251,7 +251,7 @@ mod scripted_driver_tests {
                 .into_iter()
                 .map(|key| format!("{key}\t{}", value(&printed, key)))
                 .chain(std::iter::once(
-                    "panel\tcursor\tunavailable\tcursor is down".to_owned(),
+                    "panel\tcodex\tunavailable\tcodex is down".to_owned(),
                 ))
                 .collect();
             assert_eq!(report(&printed), expected, "{printed:?}");

@@ -1274,10 +1274,14 @@ pub fn log(args: &LogArgs) -> Verb {
     if args.phase == "risk" {
         return Err("unknown phase `risk`".to_owned());
     }
-    timeline::check(protocol, &args.phase, &args.text)?;
+    // A review's seats may be given apart by blanks: the log gets the form.
+    let text = match timeline::check(protocol, &args.phase, &args.text)? {
+        Some(timeline::Text::Review(review)) => review.to_string(),
+        _ => args.text.clone(),
+    };
     run.log(
         &args.step,
-        &waiting::log_line(&utc_now(), &args.phase, &args.text),
+        &waiting::log_line(&utc_now(), &args.phase, &text),
     )?;
     // These phases' texts start with their round's bare number.
     if protocol == 2
@@ -1730,12 +1734,38 @@ pub(super) fn settle_files(dir: &Path) -> Result<BTreeMap<String, String>, Strin
 /// `settle` (#9185): read the round's triage, findings and vote files in
 /// one scan of the step directory, then tally them. A step the run's
 /// migration line names counts its version-58 rounds toward its cap (#9141).
+/// Its `settled` line goes to the step's log.
 pub fn settle(args: &SettleArgs) -> Verb {
-    let migrated =
-        step_of(&args.dir).is_ok_and(|(run, step)| super::checkpoint::migrated(&run, &step));
-    tally::settle(args.round, &settle_files(&args.dir)?, migrated)
-        .map(Outcome::ok)
-        .map_err(|faults| faults.join("; "))
+    let step = step_of(&args.dir).ok();
+    let migrated = step
+        .as_ref()
+        .is_some_and(|(run, step)| super::checkpoint::migrated(run, step));
+    let lines = tally::settle(args.round, &settle_files(&args.dir)?, migrated)
+        .map_err(|faults| faults.join("; "))?;
+    if let Some((run, step)) = &step
+        && run.protocol()? == 2
+    {
+        for line in lines.iter().filter(|line| line.starts_with("settled ")) {
+            log_settled(run, step, line)?;
+        }
+    }
+    Ok(Outcome::ok(lines))
+}
+
+/// Log `settle`'s `settled` line, unless a call before it logged the same
+/// line and no review, triage or discussion was logged since.
+fn log_settled(run: &Run, step: &str, line: &str) -> Result<(), String> {
+    let log = read_optional_file(&run.step_dir(step)?.join("log.md"))?;
+    let (entries, _) = timeline::parse_timeline(&format!("### {step}\n{log}"));
+    let logged = entries
+        .iter()
+        .rev()
+        .find(|entry| ["settled", "review", "triage", "discuss"].contains(&entry.phase.as_str()))
+        .is_some_and(|entry| entry.phase == "settled" && entry.text == line);
+    if logged {
+        return Ok(());
+    }
+    run.log(step, &waiting::log_line(&utc_now(), "settled", line))
 }
 
 pub(super) fn log_anomaly(

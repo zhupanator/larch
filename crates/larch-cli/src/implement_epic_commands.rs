@@ -790,7 +790,8 @@ pub struct BriefArgs {
     /// Why a step with a predecessor gets a new owner.
     #[arg(long)]
     why: Option<String>,
-    /// A round number for a fixer or checker, or a successor's number.
+    /// A round number for a fixer or checker, or a successor's number. A
+    /// checker's is the round of the findings checked, not the check's own.
     #[arg(long)]
     number: Option<u32>,
     /// A file whose text fills `{{context}}`, or the context line of
@@ -1175,6 +1176,10 @@ pub struct CiWaitArgs {
     /// pipeline (protocol 2 only).
     #[arg(long)]
     start: bool,
+    /// Log the wait's `wait` and `pipeline` lines in this step's log
+    /// (protocol 2 only).
+    #[arg(long)]
+    step: Option<String>,
 }
 
 #[derive(Args)]

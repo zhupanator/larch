@@ -400,10 +400,44 @@ pub fn ci_wait_verb(args: &CiWaitArgs) -> Verb {
     if args.start && protocol != 2 {
         return Err("--start needs a protocol-2 run; this run is protocol 1".to_owned());
     }
+    if args.step.is_some() && protocol != 2 {
+        return Err("--step needs a protocol-2 run; this run is protocol 1".to_owned());
+    }
+    let log = |phase: &str, text: &str| {
+        args.step.as_ref().map_or(Ok(()), |step| {
+            timeline::check(protocol, phase, text)?;
+            run.log(step, &waiting::log_line(&utc_now(), phase, text))
+        })
+    };
+    let wait = timeline::Wait {
+        pr: args.pr.clone(),
+        head: args.head.clone(),
+    };
+    log("wait", &wait.to_string())?;
     with_forge(&run.epic(), async |forge, pace| {
         let result = ci_wait_for(forge, pace, protocol, &args.pr, &args.head, args.start).await?;
-        Ok(Outcome::ok(result.lines))
+        let text = pipeline_text(&result, &args.head);
+        let mut lines = result.lines;
+        // The wait is over: a line that can't be logged never loses its answer.
+        if let Some(text) = text
+            && let Err(why) = log("pipeline", &text)
+        {
+            lines.push(format!("unlogged pipeline {text}: {why}"));
+        }
+        Ok(Outcome::ok(lines))
     })
+}
+
+/// The `pipeline` log text of a CI wait on `head`: its first line, then the
+/// head. `None` for a conflict, which ran no pipeline.
+fn pipeline_text(result: &CiResult, head: &str) -> Option<String> {
+    match result.verdict {
+        CiVerdict::Conflict => None,
+        CiVerdict::None => Some(format!("none - - - {head}")),
+        CiVerdict::Green | CiVerdict::Red | CiVerdict::Manual => {
+            Some(format!("{} {head}", result.lines.first()?))
+        }
+    }
 }
 
 /// Hold the machine-wide lock of one repository under protocol 1, logging
@@ -3470,7 +3504,7 @@ pub async fn post_merge(
         CiVerdict::Manual => "manual",
         CiVerdict::None | CiVerdict::Conflict => "-",
     };
-    let url = checks.first().map_or("-", |check| check.url.as_str());
+    let url = ci::verdict_page(verdict, &checks);
     let mut lines = vec![format!("pipeline {} {status} {url}", verdict.as_str())];
     let tags = forge
         .commit_tags(project, commit)
@@ -3731,7 +3765,7 @@ pub(super) async fn post_merge_retry(
 }
 
 /// The `pipeline` line's status and page: the pipeline's own (GitLab), else
-/// the verdict's word and the first check's page (GitHub).
+/// the verdict's word and the page of a check that decided it (GitHub).
 fn status_and_url(verdict: CiVerdict, read: &DefaultCi) -> (&str, &str) {
     let status = if read.status.is_empty() {
         match verdict {
@@ -3744,7 +3778,7 @@ fn status_and_url(verdict: CiVerdict, read: &DefaultCi) -> (&str, &str) {
         read.status.as_str()
     };
     let url = if read.url.is_empty() {
-        read.checks.first().map_or("-", |check| check.url.as_str())
+        ci::verdict_page(verdict, &read.checks)
     } else {
         read.url.as_str()
     };

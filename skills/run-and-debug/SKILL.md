@@ -50,7 +50,7 @@ Keep independent work moving. Attend to running agents, deadlines and questions 
 
 ## When nothing can continue safely
 
-For larch, keep the target's continuation, finish the repair and explain the blocker. For a repository skill, bring the merged fix into the checkout that supplies the failing code. Check worktrees and clones the target actually uses. Ask before changing the operator's branch or disturbing local work. Respect the target's rules for changing a working copy.
+For larch, keep the target's continuation and finish the repair. If the bug still blocks the target and has no safe workaround, read `${CLAUDE_PLUGIN_ROOT}/skills/run-and-debug/references/patch.md` and continue on a local patched copy. If that fails, explain the blocker. For a repository skill, bring the merged fix into the checkout that supplies the failing code. Check worktrees and clones the target actually uses. Ask before changing the operator's branch or disturbing local work. Respect the target's rules for changing a working copy.
 
 Read changed instructions directly. Reinvoking a skill can give you cached text. Verify the fix where the failure occurred. Reconcile outside effects before resuming from the target's own continuation.
 

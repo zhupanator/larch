@@ -580,6 +580,50 @@ checks is checked by the newer script at the loop driver's commands, not at the
 commands its agents run. Restoring approvals, holding a grant and
 stopping jobs stay available under every installation.
 
+### Local patched copies
+
+`larch patch build` makes a copy of the installed release with merged fixes in
+it. The copy is a local build, never a release: it has no attestation, its
+executable holds no release commits, and its `--version` and self-check still
+name the base release. `patch.json` records the base version, the projection
+and source commits, the local source commit, the merged fixes with the local
+commits that adapt them, the target, and the mode and digest of every file.
+The copy's identifier derives from that manifest.
+
+- **Source.** The build starts from the projection commit stamped into the
+  running release. It takes only a clean clone whose commits after it are linear
+  and each name, with `git cherry-pick -x`, a commit merged into larch's default
+  branch that a `--fix` gives. It proves that mapping. It can't prove that an
+  adapted commit does what the merged one does, so an independent reviewer judges
+  a substantive difference first. The clone's `origin` must be `zhupanov/larch`
+  on GitHub, and GitHub's own history of that repository, not a ref of the clone,
+  proves that a fix is merged. No answer is a refusal. A file that Git is told not
+  to check, or a local commit that changes the generated `plugin/`, is refused.
+- **Build.** It compiles with `--locked` in a temporary worktree, with the
+  environment and the executable checks of a release build, and generates the
+  plugin files from the same commit. That worktree must be exactly the commit
+  before the compile and again before the plugin files are generated. The
+  executable must give the base's version and self-check for this target.
+- **Publication.** Plugin files, executable, manifest and receipt appear with one
+  rename at `<state>/larch/patches/<id>/`, a private directory outside the plugin
+  cache. Nothing replaces a copy there. A failure leaves none.
+- **Each call.** `scripts/larch.sh` knows a copy by its place or its manifest.
+  Before it runs anything there, it requires that its own root and
+  `CLAUDE_PLUGIN_ROOT` are the same copy, in this machine's own directory, and
+  that `LARCH_BINARY` is unset. The receipt must have mode 600 and be, byte for
+  byte, the one of that place and of the digests of the manifest and the
+  executable. Then the usual version and target checks run. A release's script
+  also refuses a `LARCH_BINARY` in a copy. It never downloads or installs into a
+  copy. A refusal in hook mode is status 97, with the hook's own fallback.
+- **`patch use`** also compares every other file's mode and digest, and refuses a
+  missing or extra file and any link. The launcher doesn't repeat that on each
+  call.
+- **A pinned epic run** refuses a copy: it is another installation at another
+  place.
+
+A copy detects changes and mistakes. It does not protect against a process of the
+same user that can rewrite the copy and its receipt.
+
 ### Upgrade and rollback boundaries
 
 One lock beside the plugin registry lets one `/upgrade-larch` at a time change
@@ -1396,7 +1440,11 @@ paths reject absolute paths, parent traversal, options, and NUL bytes.
 
 Index-lock recovery is narrow. Larch removes only a regular, zero-byte
 `.git/index.lock` after the repository's trusted Git directory is resolved and
-no holder is found by `/proc` or the typed, bounded `lsof` host-utility probe. It
+no holder is found by `/proc`, by the macOS kernel, or, where neither can tell,
+by the typed, bounded `lsof` host-utility probe. The kernel search has the time
+limit of the `lsof` probe, and a search that failed, was cancelled, or ran past
+the limit leaves the lock unverifiable. Right before the unlink, Larch compares
+the path with the file it first checked, and a lock replaced meanwhile stays. It
 verifies removal, retries the failed Git operation once, and reports the
 decision. Non-empty, held, unreadable, symlink, or unverifiable locks remain
 untouched. Branch-write protection is checked before staging or committing,
@@ -1475,7 +1523,8 @@ duplicating their operation ledgers:
 
 | Boundary | Implementation and verification pointers |
 | --- | --- |
-| Release, attestations, bootstrap, upgrade | `.github/workflows/rust-release-assets.yaml`, `scripts/larch.sh`, `crates/larch-cli/src/release_plugin_runtime.rs`, `crates/larch-adapters/src/github/attestation.rs`, `crates/larch-cli/tests/release_assets.rs`, and the clean-install cases in `crates/larch-cli/tests/parity.rs` |
+| Release, attestations, bootstrap, upgrade | `.github/workflows/rust-release-assets.yaml`, `scripts/larch.sh`, `crates/larch-cli/src/release_plugin_runtime.rs`, `crates/larch-adapters/src/github/attestation.rs`, `crates/larch-cli/tests/release_assets.rs`, and the clean-install cases in `crates/larch-cli/tests/clean_install.rs` |
+| Local patched copies | `scripts/larch.sh` (`check_patch`), `crates/larch-cli/src/patch_commands.rs`, and its `copy` and `tests` modules |
 | GitHub credentials and operations | `crates/larch-adapters/src/github/`, `crates/larch-adapters/src/github_actions.rs`, the [GitHub service inventory](../github-service-inventory.md), and the `service-ownership` rule and tests in `crates/larch-lint/` |
 | GitLab credentials and operations | `crates/larch-core/src/gitlab/`, `crates/larch-adapters/src/gitlab/`, forge selection in `crates/larch-core/src/forge.rs`, `crates/larch-adapters/src/forge.rs`, and `crates/larch-cli/src/forge_guard.rs`, the [GitLab service inventory](../gitlab-service-inventory.md), and the `service-ownership` rule and tests in `crates/larch-lint/` |
 | Google ADC | `crates/larch-adapters/src/google_auth.rs`, the [Google service inventory](../google-service-inventory.md), and the `service-ownership` rule and tests in `crates/larch-lint/` |

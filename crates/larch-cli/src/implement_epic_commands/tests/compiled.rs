@@ -2,14 +2,14 @@
 //! against the tally, its counts printed and its records written into the
 //! step's log once; refused under protocol 1 as an unknown kind.
 #[cfg(test)]
-mod compiled_tests {
+pub(super) mod compiled_tests {
     use super::super::World;
     use crate::implement_epic_commands::{CheckWorkerArgs, steps};
     use clap::{CommandFactory as _, Parser};
     use larch_core::implement_epic::forge::ForgeKind;
     use std::{fs, path::Path};
 
-    fn compiled(dir: &Path, round: u32) -> Result<Vec<String>, String> {
+    pub(in super::super) fn compiled(dir: &Path, round: u32) -> Result<Vec<String>, String> {
         steps::check_worker(&CheckWorkerArgs {
             prs: None,
             file: None,

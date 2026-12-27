@@ -998,6 +998,27 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
         lines(dispatch(line.verb))
     }
 
+    /// The operator pastes a rule, and the driver gives it without the
+    /// markers (#10027): the session reads it with them.
+    #[test]
+    fn a_pasted_word_reaches_the_session_as_it_was_sent() {
+        let looped = Loop::new(KINDS[0]);
+        let run = session(&looped, 1, &looped.start());
+        let marked = "<pasted_content id=\"901d\"> keep g3 small </pasted_content id=\"901d\">";
+        let inputs = [Input {
+            id: "u".to_owned(),
+            asked: None,
+            text: marked.replace("> ", ">\n").replace(" </", "\n</"),
+        }];
+        let pace = Pace::fake(0);
+        for words in ["keep g3 small", marked] {
+            let recorded = record_word(&looped.dir(), words, &inputs, &pace).expect("loop-word");
+            assert_eq!(recorded, ["word w1"]);
+        }
+        let shown = read_inbox(&Run::open(&run).expect("run"), &[], &pace).expect("inbox");
+        assert_eq!(shown, [format!("word\tw1\tword\t{marked}")]);
+    }
+
     /// An operator's message that starts with a hyphen is words, no flag.
     #[test]
     fn words_may_start_with_a_hyphen() {

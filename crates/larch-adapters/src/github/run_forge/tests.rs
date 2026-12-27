@@ -262,10 +262,16 @@ mod github_run_forge_tests {
         );
         assert_eq!(default_job_check("ci", &code, &[]).cause, None);
         let unacquired = ["The job was not acquired by Runner of type hosted".to_owned()];
-        assert_eq!(
-            default_job_check("ci", &code, &unacquired).infra.as_deref(),
-            Some("system-failure")
-        );
+        for check in [
+            job_check("ci", &code, &unacquired),
+            default_job_check("ci", &code, &unacquired),
+        ] {
+            assert_eq!(
+                (check.infra, check.cause),
+                (None, None),
+                "a job with a step had a runner"
+            );
+        }
         let timed_out = json!({"id": 2, "name": "t", "status": "completed", "conclusion": "timed_out", "steps": [
             {"name": "Set up job", "conclusion": "failure"}
         ]});
@@ -2956,6 +2962,52 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_job_without_a_page_has_its_own_runs() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(pageless_reads());
+    }
+
+    async fn pageless_reads() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let page =
+            |id: u64, url: Value| with(job_of(id, "build", "failure"), &json!({"html_url": url}));
+        let other = json!({"name": "lint", "workflow_id": 6});
+        let runs = [push_run(1, "failure"), with(push_run(2, "failure"), &other)];
+        let first = json!([job_of(10, "absent", "failure"), page(11, json!("job/11"))]);
+        let second = json!([page(20, json!("")), page(21, Value::Null)]);
+        let mut answers = head_answers(&runs, vec![(JOBS_1, first), (JOBS_2, second)]);
+        for notes in [
+            "/repos/o/r/check-runs/10/annotations",
+            "/repos/o/r/check-runs/11/annotations",
+            "/repos/o/r/check-runs/20/annotations",
+            "/repos/o/r/check-runs/21/annotations",
+        ] {
+            answers.push(("GET", notes, 200, json!([])));
+        }
+        let (service, _) = scripted(answers);
+        let read = GitHubRunForge::new(&service, &cancellation)
+            .default_branch_checks("o/r", "h1")
+            .await
+            .expect("read");
+        let mut pages: Vec<(&str, &str)> = read
+            .checks
+            .iter()
+            .map(|check| (check.job.as_str(), check.url.as_str()))
+            .collect();
+        pages.sort_unstable();
+        assert_eq!(
+            pages,
+            [
+                ("10", "run/1"),
+                ("11", "job/11"),
+                ("20", "run/2"),
+                ("21", "run/2")
+            ]
+        );
+    }
+
+    #[test]
     fn a_push_the_next_one_cancelled_is_superseded() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")
@@ -3592,6 +3644,148 @@ mod github_run_forge_tests {
             .collect();
         let default = default_job_check("ci", &job, &messages);
         assert_eq!(default.infra.is_some(), infra, "{why}");
+    }
+
+    #[test]
+    fn a_job_no_runner_took_is_told_from_a_cancelled_one() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(unacquired_reads());
+    }
+
+    #[test]
+    fn a_job_no_runner_took_explains_its_gate_and_no_newer_push_explains_it() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(unacquired_neighbour_reads());
+    }
+
+    const NOTES_10: &str = "/repos/o/r/check-runs/10/annotations";
+
+    fn note(level: &str, message: &str) -> Value {
+        json!({"annotation_level": level, "message": message})
+    }
+
+    /// zhupanov/larch's Actions job 161252724560, which ended `cancelled` with
+    /// no step, and its annotations.
+    fn unacquired_job() -> (Value, Value) {
+        let job = with(
+            job_of(10, "mac", "cancelled"),
+            &json!({"steps": [], "runner_id": 0}),
+        );
+        let notes = json!([
+            note(
+                "failure",
+                "The job was not acquired by Runner of type hosted even after multiple attempts"
+            ),
+            note(
+                "notice",
+                "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+            )
+        ]);
+        (job, notes)
+    }
+
+    /// A job no runner took, beside a job a person cancelled and one that
+    /// failed, read on a PR and on the default branch.
+    async fn unacquired_reads() {
+        use larch_core::implement_epic::ci::{CiVerdict, Decision, decide};
+        let (waiting, unacquired) = unacquired_job();
+        let hosted = note("failure", "The hosted runner encountered an error.");
+        let hosted_first = json!([hosted, unacquired[0]]);
+        let hosted_last = json!([unacquired[0], hosted]);
+        let person = json!([note("failure", "The operation was canceled.")]);
+        let stepped = json!({"steps": [{"name": "Run tests", "conclusion": "cancelled"}]});
+        let refused = with(waiting.clone(), &json!({"conclusion": "failure"}));
+        let running = with(job_of(10, "mac", "cancelled"), &stepped);
+        let failed = with(
+            job_of(10, "mac", "failure"),
+            &json!({"steps": [{"name": "Run tests", "conclusion": "failure"}]}),
+        );
+        let exit = json!([note("failure", "Process completed with exit code 1.")]);
+        for (job, notes, infra, line) in [
+            (&waiting, &unacquired, Some("no-runner"), "no-runner"),
+            (&waiting, &hosted_first, Some("no-runner"), "no-runner"),
+            (&waiting, &hosted_last, Some("no-runner"), "no-runner"),
+            (&refused, &unacquired, Some("no-runner"), "no-runner"),
+            (&refused, &hosted_first, Some("no-runner"), "no-runner"),
+            (&refused, &hosted_last, Some("no-runner"), "no-runner"),
+            (&waiting, &person, None, "cancelled"),
+            (&running, &unacquired, None, "cancelled"),
+            (&failed, &unacquired, None, "failure"),
+            (&failed, &exit, None, "failure"),
+        ] {
+            let cancellation = crate::runtime::Cancellation::new();
+            let answers = || {
+                let run = push_run(1, "failure");
+                let mut answers = head_answers(&[run], vec![(JOBS_1, json!([job]))]);
+                answers.push(("GET", NOTES_10, 200, notes.clone()));
+                answers
+            };
+            let (service, _) = scripted(answers());
+            let pull = GitHubRunForge::new(&service, &cancellation)
+                .all_checks("o/r", "h1")
+                .await
+                .expect("checks");
+            let (service, _) = scripted(answers());
+            let default = GitHubRunForge::new(&service, &cancellation)
+                .default_ci("o/r", "h1", "main", None)
+                .await
+                .expect("read")
+                .expect("CI")
+                .checks;
+            for checks in [pull, default] {
+                assert_eq!(checks.len(), 1, "{line}");
+                assert_eq!(checks[0].infra.as_deref(), infra, "{line}");
+                assert_eq!(
+                    decide(&checks, &BTreeMap::new(), 100, false),
+                    Decision::Final(CiVerdict::Red),
+                    "none is started again"
+                );
+                let lines = larch_core::implement_epic::ci::post_merge_lines(
+                    CiVerdict::Red,
+                    "failed",
+                    "U",
+                    &checks,
+                    &[],
+                );
+                assert!(lines[1].starts_with(&format!("failed 10 ci/mac {line} ")));
+            }
+        }
+    }
+
+    async fn unacquired_neighbour_reads() {
+        let (waiting, unacquired) = unacquired_job();
+        // A gate that names the job takes its cause.
+        let read = checks_behind_a_gate(
+            &with(waiting.clone(), &json!({"name": "gitleaks"})),
+            &unacquired,
+        )
+        .await;
+        let reasons: Vec<Option<&str>> = read.iter().map(|check| check.infra.as_deref()).collect();
+        assert_eq!(reasons, [Some("no-runner"), Some("needs-failed")]);
+        // A newer push explains only the job it cancelled.
+        let cancelled = job_of(12, "publish", "cancelled");
+        let jobs = json!([waiting, cancelled]);
+        let later = listed(
+            "workflow_runs",
+            &json!([with(push_run(3, "success"), &json!({"head_sha": "h2"}))]),
+        );
+        let cancellation = crate::runtime::Cancellation::new();
+        let mut answers = head_answers(&[push_run(1, "cancelled")], vec![(JOBS_1, jobs)]);
+        answers.push(("GET", NOTES_10, 200, unacquired));
+        answers.push(("GET", "/repos/o/r/actions/workflows/5/runs", 200, later));
+        let (service, _) = scripted(answers);
+        let read = GitHubRunForge::new(&service, &cancellation)
+            .default_ci("o/r", "h1", "main", None)
+            .await
+            .expect("read")
+            .expect("CI");
+        let names = |checks: &[Check]| -> Vec<String> {
+            checks.iter().map(|check| check.name.clone()).collect()
+        };
+        assert_eq!(names(&read.superseded), ["publish"]);
+        assert_eq!(names(&read.checks), ["mac"]);
     }
 
     #[test]

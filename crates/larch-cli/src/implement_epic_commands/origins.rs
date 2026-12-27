@@ -125,7 +125,8 @@ pub fn word(args: &LoopWordArgs) -> Verb {
     )?))
 }
 
-/// `loop-word`: record the operator's `words` for the session.
+/// `loop-word`: record the operator's `words` for the session, as the
+/// transcript holds them, so the markers of a paste stay.
 ///
 /// # Errors
 /// Refuses words `inputs` does not hold as the operator's, no protocol-2
@@ -140,7 +141,7 @@ pub fn record_word(
     let refused = |why: String| format!("loop-word refused: {why}; nothing recorded");
     let _lock = hold_ledger(pace, dir).map_err(refused)?;
     let input = said(inputs, words).map_err(refused)?;
-    let word = add_word(dir, "word", &input.id, words).map_err(refused)?;
+    let word = add_word(dir, "word", &input.id, &input.text).map_err(refused)?;
     Ok(vec![format!("word {word}")])
 }
 

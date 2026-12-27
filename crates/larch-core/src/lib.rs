@@ -790,11 +790,13 @@ impl BuildMetadata {
 /// Render the machine-readable identity checked by the installation shim.
 #[must_use]
 pub fn bootstrap_self_check(metadata: BuildMetadata) -> String {
-    format!(
-        "{{\"schema_version\":1,\"version\":\"{}\",\"target\":\"{}\"}}",
-        metadata.version(),
-        metadata.target()
-    )
+    bootstrap_self_check_of(metadata.version(), metadata.target())
+}
+
+/// The answer that an executable of `version` for `target` must give.
+#[must_use]
+pub fn bootstrap_self_check_of(version: &str, target: &str) -> String {
+    format!("{{\"schema_version\":1,\"version\":\"{version}\",\"target\":\"{target}\"}}")
 }
 
 /// Non-production use cases that prove command dispatch and library wiring.

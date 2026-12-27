@@ -2561,22 +2561,22 @@ mod tests {
         );
     }
 
-    /// #9436: the owner brief's examples of `ci-wait --pr` and of a `wait`
-    /// log text write the PR with its project, and a copy that writes `<PR>`
+    /// #9436: the owner brief's examples of `ci-wait --pr`, and a `wait`
+    /// log text, write the PR with its project, and a copy that writes `<PR>`
     /// or a bare number in any of them fails the v2 lint, as `ci-wait` and
     /// `log` refuse it.
     #[test]
     fn the_pr_form_check_fails_a_bare_pr_in_ci_wait_or_a_wait_text() {
         assert_eq!(check_pr_forms(OWNER), Vec::<String>::new());
-        let ci = "ci-wait --run {{run}} --pr <owner>/<repo>#<n> --head <full SHA>";
+        let ci = "ci-wait --run {{run}} --step {{step}} --pr <owner>/<repo>#<n> --head <full SHA>";
         let logged = "`wait <owner>/<repo>#<n> <head>`";
         let listed = "`wait` (`<owner>/<repo>#<n> <head>`)";
-        for span in [ci, logged, listed] {
-            assert!(OWNER.contains(span), "{span}");
-        }
+        assert!(OWNER.contains(ci), "{ci}");
+        // The brief gives no `wait` text of its own since `ci-wait` logs it.
+        let owner = format!("{OWNER}\n{logged}\n{listed}\n");
         for bad in ["<PR>", "9435"] {
             for span in [ci, logged, listed] {
-                let copy = OWNER.replacen(span, &span.replace("<owner>/<repo>#<n>", bad), 1);
+                let copy = owner.replacen(span, &span.replace("<owner>/<repo>#<n>", bad), 1);
                 let problems = lint_v2(Role::Owner, &copy);
                 assert_eq!(problems.len(), 1, "{span} with {bad}: {problems:?}");
             }

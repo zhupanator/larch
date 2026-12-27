@@ -396,7 +396,8 @@ impl GixRepository {
     /// [`RepositoryRead::tree_changes`] refuses a repository whose own
     /// configuration names a diff driver, because its callers may need exact
     /// diff semantics. No driver changes which names differ, so this reads the
-    /// two trees without one. A rename gives both of its names.
+    /// two trees without one. A rename gives both of its names, and a changed
+    /// directory only the names of its files.
     ///
     /// # Errors
     ///
@@ -418,7 +419,10 @@ impl GixRepository {
         });
         platform
             .for_each_to_obtain_tree(&new, |change| {
-                changes.push(tree_change(change).path);
+                // Git's name-only list holds no directories.
+                if !change.entry_mode().is_tree() {
+                    changes.push(tree_change(change).path);
+                }
                 Ok(std::ops::ControlFlow::Continue(()))
             })
             .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?;

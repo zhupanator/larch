@@ -8,13 +8,15 @@ use std::{collections::BTreeSet, fmt};
 
 use larch_adapters::GixRepository;
 use larch_core::{
-    GitPath, Head, ObjectId, RepositoryErrorKind, RepositoryRead, RepositoryStatus, Revision,
-    StatusOptions,
+    GitPath, Head, ObjectId, RepositoryRead, RepositoryStatus, Revision, StatusOptions,
 };
 
 const RECORDED_DEFAULT: &str = "refs/remotes/origin/HEAD";
-/// Tried in order when the clone records no default branch.
-const UNRECORDED_DEFAULTS: [&str; 2] = ["refs/remotes/origin/main", "refs/heads/main"];
+const ORIGIN_REFS: &str = "refs/remotes/origin/";
+/// The default branch of a clone that records none.
+const ORIGIN_MAIN: &str = "refs/remotes/origin/main";
+/// The default branch of a repository that knows no branch of `origin`.
+const LOCAL_MAIN: &str = "refs/heads/main";
 
 /// Why the list of changed files is unknown.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -33,6 +35,8 @@ pub enum ChangedFilesError {
     TreeComparison,
     /// The state of the working tree can't be read.
     Status,
+    /// A changed file has this name, given lossily, which isn't UTF-8.
+    NameNotUtf8(String),
 }
 
 impl ChangedFilesError {
@@ -47,6 +51,7 @@ impl ChangedFilesError {
             Self::NoMergeBase(_) => "changed-files-no-merge-base",
             Self::TreeComparison => "changed-files-tree-comparison-failed",
             Self::Status => "changed-files-status-unreadable",
+            Self::NameNotUtf8(_) => "changed-files-name-not-utf8",
         }
     }
 }
@@ -76,6 +81,10 @@ impl fmt::Display for ChangedFilesError {
             Self::Status => formatter.write_str(
                 "the working tree's status can't be read. Run `git status` and repair what it reports; a sparse index needs `git sparse-checkout reapply --no-sparse-index`.",
             ),
+            Self::NameNotUtf8(name) => write!(
+                formatter,
+                "the file name {name:?} isn't UTF-8. Rename the file."
+            ),
         }
     }
 }
@@ -93,8 +102,8 @@ pub fn all_changed_paths(
     // the trees for an index that can't be read.
     let status = worktree_status(repository)?;
     let mut paths = committed_names(repository, base)?;
-    paths.extend(tracked_names(&status));
-    paths.extend(status.untracked.iter().map(text));
+    paths.extend(tracked_names(&status)?);
+    paths.extend(names(&status.untracked)?);
     Ok(paths.into_iter().collect())
 }
 
@@ -117,14 +126,26 @@ pub fn tracked_worktree_paths(
     repository: &GixRepository,
 ) -> Result<Vec<String>, ChangedFilesError> {
     let status = worktree_status(repository)?;
-    Ok(tracked_names(&status)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect())
+    Ok(tracked_names(&status)?.into_iter().collect())
 }
 
-fn text(path: &GitPath) -> String {
-    String::from_utf8_lossy(path.as_bytes()).into_owned()
+/// The paths as text. A replaced name would name no file, so one that isn't
+/// UTF-8 is refused.
+fn names<'a>(
+    paths: impl IntoIterator<Item = &'a GitPath>,
+) -> Result<BTreeSet<String>, ChangedFilesError> {
+    paths
+        .into_iter()
+        .map(|path| {
+            std::str::from_utf8(path.as_bytes())
+                .map(str::to_owned)
+                .map_err(|_| {
+                    ChangedFilesError::NameNotUtf8(
+                        String::from_utf8_lossy(path.as_bytes()).into_owned(),
+                    )
+                })
+        })
+        .collect()
 }
 
 fn worktree_status(repository: &GixRepository) -> Result<RepositoryStatus, ChangedFilesError> {
@@ -138,13 +159,18 @@ fn worktree_status(repository: &GixRepository) -> Result<RepositoryStatus, Chang
         .map_err(|_| ChangedFilesError::Status)
 }
 
-fn tracked_names(status: &RepositoryStatus) -> impl Iterator<Item = String> + '_ {
-    status
+fn tracked_names(status: &RepositoryStatus) -> Result<BTreeSet<String>, ChangedFilesError> {
+    let entries = status
         .tree_to_index
-        .paths()
-        .chain(status.index_to_worktree.paths())
-        .chain(status.unmerged.iter().map(|entry| &entry.path))
-        .map(text)
+        .entries()
+        .iter()
+        .chain(status.index_to_worktree.entries());
+    names(
+        entries
+            // A rename changes its old path too.
+            .flat_map(|entry| entry.source_path.iter().chain([&entry.path]))
+            .chain(status.unmerged.iter().map(|entry| &entry.path)),
+    )
 }
 
 fn committed_names(
@@ -153,8 +179,15 @@ fn committed_names(
 ) -> Result<BTreeSet<String>, ChangedFilesError> {
     let head = match repository.head().map_err(|_| ChangedFilesError::Head)? {
         Head::Symbolic { target, .. } | Head::Detached { target } => target,
-        // No commit yet, so none beyond any base.
-        Head::Unborn { .. } => return Ok(BTreeSet::new()),
+        // No commit yet. A given base must exist, and shares no commit with it.
+        Head::Unborn { .. } => {
+            return if base.is_some() {
+                let (base_name, _) = resolve_base(repository, base)?;
+                Err(ChangedFilesError::NoMergeBase(base_name))
+            } else {
+                Ok(BTreeSet::new())
+            };
+        }
     };
     let (base_name, base_id) = resolve_base(repository, base)?;
     let merge_base = repository
@@ -162,15 +195,10 @@ fn committed_names(
         .map_err(|_| ChangedFilesError::NoMergeBase(base_name))?;
     let old = commit_tree(repository, &merge_base)?;
     let new = commit_tree(repository, &head)?;
-    match repository.tree_changes(&old, &new) {
-        Ok(changes) => Ok(changes.paths().map(text).collect()),
-        // The repository configures a diff driver. The names don't need it.
-        Err(error) if error.kind() == RepositoryErrorKind::UnsupportedSemantics => repository
-            .tree_changed_names(&old, &new)
-            .map(|names| names.iter().map(text).collect())
-            .map_err(|_| ChangedFilesError::TreeComparison),
-        Err(_) => Err(ChangedFilesError::TreeComparison),
-    }
+    let changed = repository
+        .tree_changed_names(&old, &new)
+        .map_err(|_| ChangedFilesError::TreeComparison)?;
+    names(&changed)
 }
 
 fn commit_tree(
@@ -201,18 +229,29 @@ fn resolve_base(
     }
     // A record that leads nowhere says the default branch isn't known here, so
     // no other branch may stand in for it.
-    let recorded = repository
+    let references = repository
         .references()
-        .map_err(|_| ChangedFilesError::DefaultBranchUnknown)?
+        .map_err(|_| ChangedFilesError::DefaultBranchUnknown)?;
+    let recorded = references
         .iter()
         .any(|reference| reference.name.as_bytes() == RECORDED_DEFAULT.as_bytes());
     if recorded {
         return Err(ChangedFilesError::DefaultBranchUnknown);
     }
-    UNRECORDED_DEFAULTS
-        .iter()
-        .find_map(|name| resolve(name).ok())
-        .ok_or(ChangedFilesError::DefaultBranchUnknown)
+    // The local `main` says nothing about an `origin` whose branches are known
+    // and hold no `main`.
+    let knows_origin = references.iter().any(|reference| {
+        reference
+            .name
+            .as_bytes()
+            .starts_with(ORIGIN_REFS.as_bytes())
+    });
+    let unrecorded = if knows_origin {
+        ORIGIN_MAIN
+    } else {
+        LOCAL_MAIN
+    };
+    resolve(unrecorded).map_err(|_| ChangedFilesError::DefaultBranchUnknown)
 }
 
 #[cfg(test)]
@@ -342,5 +381,89 @@ mod tests {
             all(root, None),
             Err(ChangedFilesError::DefaultBranchUnknown)
         );
+    }
+
+    #[test]
+    fn a_local_main_does_not_stand_in_for_an_origin_without_one() {
+        let repo = feature_repo();
+        let root = repo.path();
+        git(root, &["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
+        commit(root, "committed.txt", "c\n");
+        git(root, &["branch", "-f", "main", "HEAD"]);
+        assert_eq!(
+            all(root, None),
+            Err(ChangedFilesError::DefaultBranchUnknown)
+        );
+        // With no record, `origin/main` still serves.
+        git(root, &["update-ref", "refs/remotes/origin/main", "HEAD~1"]);
+        assert_eq!(all(root, None).expect("list"), ["committed.txt"]);
+    }
+
+    #[test]
+    fn a_given_base_is_checked_before_the_first_commit() {
+        let repo = feature_repo();
+        let root = repo.path();
+        git(root, &["checkout", "-q", "--orphan", "unborn"]);
+        assert_eq!(
+            all(root, Some("absent")),
+            Err(ChangedFilesError::BaseNotFound("absent".to_owned()))
+        );
+        assert_eq!(
+            all(root, Some("main")),
+            Err(ChangedFilesError::NoMergeBase("main".to_owned()))
+        );
+        assert_eq!(all(root, None).expect("list"), ["base.txt"]);
+    }
+
+    #[test]
+    fn a_rename_gives_both_of_its_names() {
+        let repo = feature_repo();
+        let root = repo.path();
+        fs::create_dir_all(root.join("crates/old/src")).expect("directory");
+        commit(root, "crates/old/src/lib.rs", "pub fn moved() {}\n");
+        git(root, &["branch", "-f", "main", "HEAD"]);
+        fs::create_dir(root.join("moved")).expect("directory");
+        git(root, &["mv", "crates/old/src/lib.rs", "moved/lib.rs"]);
+
+        let both = ["crates/old/src/lib.rs", "moved/lib.rs"];
+        let repository = GixRepository::discover(root).expect("repository");
+        assert_eq!(tracked_worktree_paths(&repository).expect("list"), both);
+        assert_eq!(all(root, None).expect("list"), both);
+
+        git(root, &["commit", "-q", "-m", "move"]);
+        assert_eq!(committed_paths(&repository, None).expect("list"), both);
+        assert_eq!(all(root, None).expect("list"), both);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_not_utf8_is_refused() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+
+        let repo = feature_repo();
+        let root = repo.path();
+        let refused = Err(ChangedFilesError::NameNotUtf8("bad-\u{fffd}.rs".to_owned()));
+
+        // Not every file system takes such a name. The index and a commit do.
+        if fs::write(root.join(OsStr::from_bytes(b"bad-\xff.rs")), "x\n").is_ok() {
+            assert_eq!(all(root, None), refused);
+            fs::remove_file(root.join(OsStr::from_bytes(b"bad-\xff.rs"))).expect("remove");
+        }
+        let added = Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
+            .args(["update-index", "--add", "--cacheinfo"])
+            .arg(OsStr::from_bytes(
+                b"100644,df967b96a579e45a18b8251732d16804b2e56a55,bad-\xff.rs",
+            ))
+            .current_dir(root)
+            .status()
+            .expect("git runs");
+        assert!(added.success(), "index entry");
+        let repository = GixRepository::discover(root).expect("repository");
+        assert_eq!(tracked_worktree_paths(&repository), refused);
+
+        git(root, &["commit", "-q", "-m", "bad name"]);
+        assert_eq!(committed_paths(&repository, Some("main")), refused);
+        let message = refused.expect_err("refused").to_string();
+        assert!(message.contains("Rename the file"), "{message}");
     }
 }

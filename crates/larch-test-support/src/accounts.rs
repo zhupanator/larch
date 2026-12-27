@@ -64,7 +64,8 @@ impl AccountVendor for Invented {
             arguments: vec!["whoami"],
             stdin: "",
             stdin_open: Duration::ZERO,
-            timeout: Duration::from_secs(1),
+            // Tests wait it out, and a busy machine takes half a second to answer.
+            timeout: Duration::from_secs(5),
         }
     }
     fn sign_in(&self) -> SignIn {

@@ -264,7 +264,7 @@ mod github_run_forge_tests {
         let unacquired = ["The job was not acquired by Runner of type hosted".to_owned()];
         assert_eq!(
             default_job_check("ci", &code, &unacquired).infra.as_deref(),
-            Some("system-failure")
+            Some("no-runner")
         );
         let timed_out = json!({"id": 2, "name": "t", "status": "completed", "conclusion": "timed_out", "steps": [
             {"name": "Set up job", "conclusion": "failure"}
@@ -3638,6 +3638,118 @@ mod github_run_forge_tests {
             .collect();
         let default = default_job_check("ci", &job, &messages);
         assert_eq!(default.infra.is_some(), infra, "{why}");
+    }
+
+    #[test]
+    fn a_job_no_runner_took_is_told_from_a_cancelled_one() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(unacquired_reads());
+    }
+
+    /// The annotations of zhupanov/larch's Actions job 161252724560, which
+    /// ended `cancelled` with no step, beside a job a person cancelled and one
+    /// that failed, read on a PR and on the default branch.
+    async fn unacquired_reads() {
+        use larch_core::implement_epic::ci::{CiVerdict, Decision, decide};
+        const NOTES: &str = "/repos/o/r/check-runs/10/annotations";
+        let note =
+            |level: &str, message: &str| json!({"annotation_level": level, "message": message});
+        let unacquired = json!([
+            note(
+                "failure",
+                "The job was not acquired by Runner of type hosted even after multiple attempts"
+            ),
+            note(
+                "notice",
+                "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+            )
+        ]);
+        let person = json!([note("failure", "The operation was canceled.")]);
+        let stepped = json!({"steps": [{"name": "Run tests", "conclusion": "cancelled"}]});
+        let waiting = with(
+            job_of(10, "mac", "cancelled"),
+            &json!({"steps": [], "runner_id": 0}),
+        );
+        let running = with(job_of(10, "mac", "cancelled"), &stepped);
+        let failed = with(
+            job_of(10, "mac", "failure"),
+            &json!({"steps": [{"name": "Run tests", "conclusion": "failure"}]}),
+        );
+        let exit = json!([note("failure", "Process completed with exit code 1.")]);
+        for (job, notes, infra, line) in [
+            (&waiting, &unacquired, Some("no-runner"), "no-runner"),
+            (&waiting, &person, None, "cancelled"),
+            (&running, &unacquired, None, "cancelled"),
+            (&failed, &exit, None, "failure"),
+        ] {
+            let cancellation = crate::runtime::Cancellation::new();
+            let answers = || {
+                let run = push_run(1, "failure");
+                let mut answers = head_answers(&[run], vec![(JOBS_1, json!([job]))]);
+                answers.push(("GET", NOTES, 200, notes.clone()));
+                answers
+            };
+            let (service, _) = scripted(answers());
+            let pull = GitHubRunForge::new(&service, &cancellation)
+                .all_checks("o/r", "h1")
+                .await
+                .expect("checks");
+            let (service, _) = scripted(answers());
+            let default = GitHubRunForge::new(&service, &cancellation)
+                .default_ci("o/r", "h1", "main", None)
+                .await
+                .expect("read")
+                .expect("CI")
+                .checks;
+            for checks in [pull, default] {
+                assert_eq!(checks.len(), 1, "{line}");
+                assert_eq!(checks[0].infra.as_deref(), infra, "{line}");
+                assert_eq!(
+                    decide(&checks, &BTreeMap::new(), 100, false),
+                    Decision::Final(CiVerdict::Red),
+                    "none is started again"
+                );
+                let lines = larch_core::implement_epic::ci::post_merge_lines(
+                    CiVerdict::Red,
+                    "failed",
+                    "U",
+                    &checks,
+                    &[],
+                );
+                assert!(lines[1].starts_with(&format!("failed 10 ci/mac {line} ")));
+            }
+        }
+        // A gate that names the job takes its cause.
+        let read = checks_behind_a_gate(
+            &with(waiting.clone(), &json!({"name": "gitleaks"})),
+            &unacquired,
+        )
+        .await;
+        let reasons: Vec<Option<&str>> = read.iter().map(|check| check.infra.as_deref()).collect();
+        assert_eq!(reasons, [Some("no-runner"), Some("needs-failed")]);
+        // A newer push explains only the job it cancelled.
+        let cancelled = job_of(12, "publish", "cancelled");
+        let jobs = json!([waiting, cancelled]);
+        let later = listed(
+            "workflow_runs",
+            &json!([with(push_run(3, "success"), &json!({"head_sha": "h2"}))]),
+        );
+        let cancellation = crate::runtime::Cancellation::new();
+        let mut answers = head_answers(&[push_run(1, "cancelled")], vec![(JOBS_1, jobs)]);
+        answers.push(("GET", NOTES, 200, unacquired));
+        answers.push(("GET", "/repos/o/r/actions/workflows/5/runs", 200, later));
+        let (service, _) = scripted(answers);
+        let read = GitHubRunForge::new(&service, &cancellation)
+            .default_ci("o/r", "h1", "main", None)
+            .await
+            .expect("read")
+            .expect("CI");
+        let names = |checks: &[Check]| -> Vec<String> {
+            checks.iter().map(|check| check.name.clone()).collect()
+        };
+        assert_eq!(names(&read.superseded), ["publish"]);
+        assert_eq!(names(&read.checks), ["mac"]);
     }
 
     #[test]

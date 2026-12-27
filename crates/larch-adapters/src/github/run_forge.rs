@@ -22,11 +22,11 @@ use larch_core::{
             self, ClassicProtection, GitHubBranch, GitHubChange, MergeStatus, PrState, Ruleset,
         },
         ci::{
-            ChangedFile, Check, CheckState, Conclusion, Optional, Producer, RequiredCheck,
-            github_action_build, github_cancelled_needs, github_checkout_error,
+            ChangedFile, Check, CheckState, Conclusion, NO_RUNNER, Optional, Producer,
+            RequiredCheck, github_action_build, github_cancelled_needs, github_checkout_error,
             github_checkout_step, github_default_infra, github_gate_step, github_infra,
-            github_reported_needs, github_time_limit, inherit_infra, landed_change, mark_required,
-            missing_check, require, unexplained, wall_seconds,
+            github_not_acquired, github_reported_needs, github_time_limit, inherit_infra,
+            landed_change, mark_required, missing_check, require, unexplained, wall_seconds,
         },
         ci_absence::Evidence,
         first_parents::FirstParents,
@@ -840,6 +840,16 @@ fn cancelled_checkout(job: &Value) -> Option<usize> {
         .then_some(stopped)
 }
 
+/// Whether a `cancelled` job ran no step: GitHub ends one no runner took
+/// so, and one cancelled while it still waited.
+fn cancelled_unstarted(job: &Value) -> bool {
+    text(job, "conclusion") == "cancelled"
+        && job
+            .get("steps")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+}
+
 /// Map one Actions job to a check, classifying an infrastructure failure.
 #[must_use]
 pub fn job_check(workflow: &str, job: &Value, messages: &[String]) -> Check {
@@ -929,14 +939,13 @@ fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    // A checkout the job's own time limit stopped counts as a failed one. Any
-    // other cancelled job is judged without its messages.
+    // A checkout the job's own time limit stopped counts as a failed one, and
+    // a job no runner took is judged by the message that says so. Any other
+    // cancelled job is judged without its messages.
+    let unacquired = cancelled_unstarted(job) && github_not_acquired(messages);
     let limited = cancelled_checkout(job).filter(|_| github_time_limit(messages));
-    let messages: &[String] = if conclusion == Some(Conclusion::Cancelled) && limited.is_none() {
-        &[]
-    } else {
-        messages
-    };
+    let judged = conclusion != Some(Conclusion::Cancelled) || limited.is_some() || unacquired;
+    let messages: &[String] = if judged { messages } else { &[] };
     // In a cancelled job only the step that stopped it can be the failed one,
     // never a cleanup that failed after a cancelled step.
     let failed = limited.or_else(|| {
@@ -1859,11 +1868,12 @@ impl<'a> GitHubRunForge<'a> {
         let mut gates = BTreeMap::new();
         for job in self.run_jobs(repository, &run).await? {
             let failed = text(&job, "conclusion") == "failure";
-            let annotations = if failed || cancelled_checkout(&job).is_some() {
-                self.annotations(repository, &job).await?
-            } else {
-                Vec::new()
-            };
+            let annotations =
+                if failed || cancelled_checkout(&job).is_some() || cancelled_unstarted(&job) {
+                    self.annotations(repository, &job).await?
+                } else {
+                    Vec::new()
+                };
             let messages: Vec<String> = annotations
                 .iter()
                 .map(|annotation| text(annotation, "message"))
@@ -1906,10 +1916,14 @@ impl<'a> GitHubRunForge<'a> {
         {
             checks.push(own.clone());
         }
+        // No cancellation ended a job no runner took.
         cancelled.extend(
             checks
                 .iter()
-                .filter(|check| check.state == CheckState::Done(Conclusion::Cancelled))
+                .filter(|check| {
+                    check.state == CheckState::Done(Conclusion::Cancelled)
+                        && check.infra.as_deref() != Some(NO_RUNNER)
+                })
                 .map(|check| check.job.clone()),
         );
         Ok(RunChecks {

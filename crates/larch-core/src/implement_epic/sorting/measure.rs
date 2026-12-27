@@ -6,7 +6,8 @@
 use super::{Route, key, record};
 use crate::implement_epic::{
     answers,
-    checks::Files,
+    calls::Calls,
+    checks::{Files, answered_by},
     cost::{
         Amount,
         cli::{CallKey, STATUSES},
@@ -68,9 +69,12 @@ pub struct Measured {
     role: Role,
     /// Everyone who answered, those with no finding among them.
     reviewers: BTreeSet<String>,
-    /// Everyone whose CLI the round's ended-call files say ran, whatever came of
-    /// it. Who was charged is the usage rows' to tell.
+    /// Everyone whose CLI the round's own ended-call files say ran, whatever
+    /// came of it. Who was charged is the usage rows' to tell.
     called: BTreeSet<String>,
+    /// Those of them who answered a part whose answer is not there: nobody can
+    /// say what it held.
+    lost: BTreeSet<String>,
     /// `None` when its record cannot be read.
     claims: Option<Vec<Judged>>,
     confirmed: Vec<Confirmed>,
@@ -95,32 +99,41 @@ pub fn rounds_of(files: &Files, migrated: bool) -> Vec<Measured> {
 }
 
 fn measured(files: &Files, round: u32, migrated: bool) -> Measured {
-    let mut role = files
-        .get(&inputs::Inputs::file(round))
-        .and_then(|record| inputs::calls_role(record))
-        .unwrap_or(Role::Review);
+    let answers: BTreeMap<&str, &String> = files
+        .iter()
+        .filter_map(|(name, text)| {
+            let (_, reviewer) = reviewer_file(name).filter(|(of, _)| *of == round)?;
+            Some((reviewer, text))
+        })
+        .collect();
+    let role = if answers.values().any(|text| rounds::is_check(text)) {
+        Role::Check
+    } else {
+        files
+            .get(&inputs::Inputs::file(round))
+            .and_then(|record| inputs::calls_role(record))
+            .unwrap_or(Role::Review)
+    };
     // A checker that stood in found what the file of another's share holds.
-    let mut by: BTreeMap<&str, String> = BTreeMap::new();
-    for (name, text) in files {
-        let Some((_, reviewer)) = reviewer_file(name).filter(|(of, _)| *of == round) else {
-            continue;
-        };
-        if rounds::is_check(text) {
-            role = Role::Check;
-        }
-        let finder = crate::implement_epic::checks::checked_by(text).unwrap_or(reviewer);
-        by.insert(reviewer, finder.to_owned());
-    }
+    let by: BTreeMap<&str, String> = answers
+        .iter()
+        .map(|(reviewer, text)| (*reviewer, answered_by(role, reviewer, text).to_owned()))
+        .collect();
     let reviewers = by.values().cloned().collect();
-    let called = inputs::ended(files, round)
-        .filter(|call| !call.ran_none)
-        .map(|call| call.by.to_owned())
+    let calls = Calls::bound(files, round);
+    let called = calls.ran().into_iter().map(str::to_owned).collect();
+    let lost = calls
+        .answered_parts()
+        .into_iter()
+        .filter(|(reviewer, _)| !by.contains_key(reviewer))
+        .map(|(_, by)| by.to_owned())
         .collect();
     let mut out = Measured {
         round,
         role,
         reviewers,
         called,
+        lost,
         claims: None,
         confirmed: Vec::new(),
         settled: false,
@@ -335,7 +348,8 @@ impl Figures {
         *of = of.plus(Amount::Known(1));
     }
 
-    /// No record tells its claims.
+    /// No record or answer tells its claims, so neither what they came to nor
+    /// its share of the sorting.
     fn unread(&mut self) {
         for of in [
             &mut self.claims,
@@ -346,6 +360,8 @@ impl Figures {
         ] {
             *of = of.lacking();
         }
+        self.unsettled();
+        self.sorting = self.sorting.lacking();
     }
 
     const fn unsettled(&mut self) {
@@ -455,6 +471,27 @@ fn callers(rows: &[&CostRow], round: u32, role: Role) -> BTreeSet<&'static str> 
         .collect()
 }
 
+/// Who was charged for a call of `role` in one step's round whose last attempt
+/// gave an answer.
+fn answerers(rows: &[&CostRow], round: u32, role: Role) -> BTreeSet<&'static str> {
+    let mut last: BTreeMap<&str, (u32, bool)> = BTreeMap::new();
+    for call in rows
+        .iter()
+        .filter_map(|row| CallKey::parse(&row.key))
+        .filter(|call| call.role == role && call.round.parse() == Ok(round))
+    {
+        let Ok(attempt) = call.attempt.parse() else {
+            continue;
+        };
+        let ended = (attempt, matches!(call.status, "ok" | "kept"));
+        let newest = last.entry(call.reviewer.as_str()).or_insert(ended);
+        *newest = (*newest).max(ended);
+    }
+    last.into_iter()
+        .filter_map(|(name, (_, answered))| answered.then_some(name))
+        .collect()
+}
+
 /// Add one round to its reviewers' figures and the panel's.
 fn add<'a>(
     one: &'a Measured,
@@ -472,16 +509,20 @@ fn add<'a>(
         figures.found = figures.found.plus(cost);
         panel.found = panel.found.plus(cost);
     }
-    let Some(claims) = &one.claims else {
+    // An answer that a call gave and that is gone is no answer without findings.
+    let mut unread = answerers(rows, one.round, one.role);
+    unread.retain(|name| !one.reviewers.contains(*name));
+    unread.extend(one.lost.iter().map(String::as_str));
+    if one.claims.is_none() {
+        unread.extend(one.reviewers.iter().map(String::as_str));
+    }
+    if one.claims.is_none() || !unread.is_empty() {
         panel.unread();
-        panel.unsettled();
-        panel.sorting = panel.sorting.lacking();
-        for name in &one.reviewers {
-            let figures = by.entry(name).or_insert(Figures::ZERO);
-            figures.unread();
-            figures.unsettled();
-            figures.sorting = figures.sorting.lacking();
-        }
+    }
+    for name in unread {
+        by.entry(name).or_insert(Figures::ZERO).unread();
+    }
+    let Some(claims) = &one.claims else {
         return;
     };
     if !claims.is_empty() {

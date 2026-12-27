@@ -158,6 +158,109 @@ mod measure_tests {
         assert!(shown[4].ends_with(" ≥ 7.50 0.30 ?"), "{shown:?}");
     }
 
+    fn ended(record: &str, reviewer: &str, by: (&str, u8), result: &str) -> (String, String) {
+        let at = ("2026-01-01T00:00:05Z", "2026-01-01T00:00:06Z");
+        inputs::ended_call(record, (4, reviewer), by, at, result)
+    }
+
+    /// A call that answered and whose answer is gone leaves what its reviewer
+    /// and the panel found unknown, by its usage row or its ended-call file and
+    /// beside another's answer too; its charge counts. One that failed found
+    /// nothing.
+    #[test]
+    fn an_answer_that_is_gone_is_unknown_and_a_failed_call_is_none() {
+        let record = "step: s1\nround: 4\nrole: review\nsort: required\n";
+        let clean = ("findings-4-codex.md", "heads: h\nresult: none\n");
+        let of = |files: &[(&str, &str)]| -> Files {
+            let all = std::iter::once(("inputs-4.md", record)).chain(files.to_vec());
+            all.map(|(name, text)| (name.to_owned(), text.to_owned()))
+                .collect()
+        };
+        let codex = row("review", "codex", 10_000);
+        let sonnet = row("review", "sonnet", 5_000);
+        let mut failed = sonnet.clone();
+        failed.key = "cli:s1:review:4:sonnet:2:failed".to_owned();
+        let gone = "review sonnet ? ? ? ? ? ? ? ? 0.50 ? ?";
+        assert_eq!(
+            figures(&of(&[]), std::slice::from_ref(&sonnet)),
+            [gone, "review panel ? ? ? ? ? ? ? ? 0.50 ? ?"]
+        );
+        assert_eq!(
+            figures(&of(&[clean]), &[codex.clone(), sonnet.clone()]),
+            [
+                "review codex 0 0 0 0 0 0 0 - 1.00 0.00 -",
+                gone,
+                "review panel ? ? ? ? ? ? ? ? 1.50 ? ?"
+            ]
+        );
+        assert_eq!(
+            figures(&of(&[clean]), &[codex.clone(), sonnet, failed]),
+            [
+                "review codex 0 0 0 0 0 0 0 - 1.00 0.00 -",
+                "review sonnet 0 0 0 0 0 0 0 - 1.00 0.00 -",
+                "review panel 0 0 0 0 0 0 0 - 2.00 0.00 -"
+            ]
+        );
+        // The ended-call file alone tells it too.
+        for (result, shown) in [
+            ("ok", "review sonnet ? ? ? ? ? ? ? ? ? ? ?"),
+            ("failed", "review sonnet 0 0 0 0 0 0 0 - ? 0.00 -"),
+        ] {
+            let mut files = of(&[clean]);
+            files.extend([ended(record, "sonnet", ("sonnet", 1), result)]);
+            assert_eq!(figures(&files, std::slice::from_ref(&codex))[1], shown);
+        }
+    }
+
+    /// In a check the part tells it, where the checker's own answer is there.
+    #[test]
+    fn a_substitutes_answer_that_is_gone_is_unknown() {
+        let record = "step: s1\nround: 4\nrole: check\nsort: required\n";
+        let clean = "heads: h\nsettled: 1\nlater: none\n".to_owned();
+        let mut files: Files = [
+            ("inputs-4.md".to_owned(), record.to_owned()),
+            ("findings-4-opus.md".to_owned(), clean.clone()),
+            ended(record, "opus", ("opus", 1), "ok"),
+            ended(record, "codex", ("opus", 1), "ok"),
+        ]
+        .into_iter()
+        .collect();
+        let rows = [row("check", "opus", 10_000)];
+        assert_eq!(
+            figures(&files, &rows)[0],
+            "check opus ? ? ? ? ? ? ? ? 1.00 ? ?"
+        );
+        let stood = clean.replace("settled:", "checked by: opus\nsettled:");
+        files.insert("findings-4-codex.md".to_owned(), stood);
+        assert_eq!(
+            figures(&files, &rows)[0],
+            "check opus 0 0 0 0 0 0 0 - 1.00 0.00 -"
+        );
+    }
+
+    /// An ended call bound to another record of the same round is none of this
+    /// one: it adds no reviewer and no charge.
+    #[test]
+    fn an_ended_call_of_another_record_is_not_measured() {
+        let mut files = triaged(sorted_review(Ok(ANSWER)), "codex-1, sonnet-2");
+        let whole = figures(&files, &rows());
+        for result in ["failed", "ok"] {
+            files.extend([ended("another record\n", "fable", ("fable", 2), result)]);
+        }
+        assert_eq!(figures(&files, &rows()), whole);
+    }
+
+    /// An ordinary review is its own reviewer's, whatever a line of it says.
+    #[test]
+    fn a_review_that_names_a_checker_is_its_own_reviewers() {
+        let files = triaged(sorted_review(Ok(ANSWER)), "codex-1, sonnet-2");
+        let whole = figures(&files, &rows());
+        let mut named = files;
+        let answer = named.get_mut("findings-4-codex.md").expect("an answer");
+        *answer = answer.replacen("heads: h\n", "heads: h\nchecked by: fable\n", 1);
+        assert_eq!(figures(&named, &rows()), whole);
+    }
+
     /// Two kept claims of one title at two places, one fixed and the other
     /// withdrawn: one survivor, its own finder's.
     #[test]

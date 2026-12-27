@@ -656,18 +656,25 @@ mod sorting_tests {
 
     /// An older answer that a failed retry dropped is no answer, as the
     /// agreement has it, wherever that call is recorded: with Sonnet out too,
-    /// Fable's alone owes Opus' before anything is sorted.
+    /// Fable's alone owes Opus' before anything is sorted. A `checked by:` line
+    /// of the answer's own makes it no other's.
     #[test]
     fn an_answer_a_failed_retry_dropped_does_not_keep_opus_out() {
         const LATER: &str = "2099-01-01T00:00:00Z";
-        for in_table in [false, true] {
+        for (in_table, line) in [
+            (false, ""),
+            (true, ""),
+            (false, "checked by: fable\n"),
+            (true, "checked by: fable\n"),
+        ] {
             let setup = setup(ForgeKind::GitHub);
             setup.log("note", "its review panel: codex sonnet fable");
             let clones = [setup.clone(), setup.clone()];
             let clean = format!("{}\nresult: none\nfindings: 0", setup.heads_line());
-            setup.answer(&clean);
+            setup.answer(&clean.replace("result:", &format!("{line}result:")));
             let codex = setup.outcome(&setup.args(&clones[0], "review", "1"));
             assert_eq!(codex.code, 0, "{:?}", codex.lines);
+            assert!(read(&setup.dir(), "findings-1-codex.md").contains(line));
             if in_table {
                 let table = read(&setup.dir(), "cli-usage.tsv");
                 let mut row: Vec<&str> = table.lines().last().expect("a row").split('\t').collect();
@@ -901,8 +908,14 @@ mod sorting_tests {
         let clone = setup.clone();
         setup.one_claim(&clone);
         let scratch = clone.join(".git/scratch");
-        for own in ["review-notes", "review-review-personal-notes-call1"] {
+        let others = [
+            "review-notes",
+            "review-review-1-codex-1-for-fable",
+            "review-review-personal-notes-call1",
+        ];
+        for own in others {
             fs::create_dir_all(scratch.join(own)).expect("a directory of another form");
+            fs::write(scratch.join(own).join("notes"), "mine\n").expect("notes");
         }
         for older in ["review-review-1-codex-1", "review-check-1-opus-2-for-codex"] {
             let output = scratch.join(format!("{older}.out"));
@@ -924,21 +937,76 @@ mod sorting_tests {
                 .lines()
                 .collect::<Vec<_>>(),
             [
-                "review-notes",
-                "review-review-personal-notes-call1",
-                "review-sort-1-opus-1-call1",
-                "review-sort-1-opus-1-call1.out",
-                "review-notes",
-                "review-review-personal-notes-call1",
-                "review-sort-1-opus-2-call1",
-                "review-sort-1-opus-2-call1.out",
+                &others[..],
+                &[
+                    "review-sort-1-opus-1-call1",
+                    "review-sort-1-opus-1-call1.out",
+                ],
+                &others[..],
+                &[
+                    "review-sort-1-opus-2-call1",
+                    "review-sort-1-opus-2-call1.out",
+                ],
             ]
+            .concat()
         );
+        for own in others {
+            let notes = fs::read_to_string(scratch.join(own).join("notes"));
+            assert_eq!(notes.expect("kept"), "mine\n", "{own}");
+        }
+    }
+
+    /// An older larch's substitute that may still run in the judge's clone, no
+    /// answer of it there: the sorting is `busy`, no judge is asked, and the
+    /// substitute's files stay until it answered.
+    #[test]
+    fn a_running_substitute_of_an_older_larch_keeps_its_files() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        setup.one_claim(&clone);
+        setup.claude_steps(&[answers(KEPT)]);
+        let stage = clone.join(".git/scratch/review-check-1-opus-2-for-codex");
+        let output = stage.with_extension("out");
+        for dir in [&stage, &output] {
+            fs::create_dir_all(dir).expect("a legacy directory");
+        }
+        // No time is left to wait.
+        let limits = cli_limits(|name| name.ends_with("CLI_SECONDS").then(|| "7000".to_owned()))
+            .expect("limits");
+        let path = format!("{}:/usr/bin:/bin", setup.bin.display());
+        let environment = [(ChildEnvironment::Path, OsString::from(path))];
+        let call = CallSetup {
+            pins: &PanelPins::shipped().expect("shipped pins"),
+            limits: &limits,
+            environment: &environment,
+            codex_env_key: false,
+            codex_route: larch_core::accounts::AccountRoute::Login,
+            account: None,
+        };
+        let busy = block_on(sort_findings(
+            setup.world.dyn_forge(),
+            &setup.run,
+            &setup.sorting_args(&clone),
+            (&call, &|_| Ok(())),
+            pending(),
+        ))
+        .expect("busy");
+        assert_eq!(busy.code, 1, "{:?}", busy.lines);
+        assert!(
+            last(&busy).starts_with("busy a call of an older larch runs in "),
+            "{:?}",
+            busy.lines
+        );
+        assert!(stage.is_dir() && output.is_dir());
+        assert_eq!(setup.claude_calls(), Vec::<String>::new());
+        fs::write(output.join("answer.md"), "").expect("answered");
+        assert_eq!(setup.sort(&clone).lines[0], "call opus 1 ok");
+        assert!(!stage.exists() && !output.exists());
     }
 
     /// A scratch that can't be listed whole, one a link leads out of the clone,
-    /// and a call's name that is no directory: nothing is removed, and no judge
-    /// is asked beside what may be left.
+    /// and a call's name that is no directory, or one with a file no call
+    /// writes: nothing is removed, and no judge is asked beside what may be left.
     #[test]
     fn a_scratch_that_is_not_surely_cleared_asks_no_judge() {
         let setup = setup(ForgeKind::GitHub);
@@ -977,6 +1045,19 @@ mod sorting_tests {
         let why = refused("a stage that is a link");
         assert!(why.contains("is no directory"), "{why}");
         fs::remove_file(&linked).expect("the link");
+
+        let own = scratch.join("review-check-9-opus-1-call1");
+        fs::create_dir_all(&own).expect("a directory of the user's");
+        fs::write(own.join("heads"), "").expect("a call's file");
+        fs::write(own.join("notes.md"), "mine\n").expect("notes");
+        let why = refused("a directory of another's");
+        assert!(why.contains("notes.md is in a directory with"), "{why}");
+        assert_eq!(
+            fs::read_to_string(own.join("notes.md")).expect("kept"),
+            "mine\n"
+        );
+        assert!(scratch.join(stage).is_dir());
+        fs::remove_dir_all(&own).expect("moved out");
         assert_eq!(setup.sort(&clone).lines[0], "call opus 1 ok");
     }
 

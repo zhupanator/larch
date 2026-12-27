@@ -13,7 +13,7 @@ use crate::implement_epic_commands::{
 };
 use larch_core::implement_epic::{
     calls::Calls,
-    checks::{Files, checked_by},
+    checks::{Files, answered_by},
     cost::cli::UsageRow,
     inputs::{self, Inputs},
     panel_answer,
@@ -209,22 +209,21 @@ impl Evidence {
 
     /// The round's ended calls: a review's in the usage table too, which names
     /// no reviewer a check's substitute stood in for.
-    fn calls(&self, check: bool) -> Calls<'_> {
+    fn calls(&self, role: Role) -> Calls<'_> {
         let calls = Calls::ended(&self.files, self.round);
-        if check {
+        if role == Role::Check {
             calls
         } else {
             calls.with_reviews(&self.rows, self.round)
         }
     }
 
-    /// Whether `reviewer`'s part has its answer: its file, and no newer call
-    /// of the one who gave it that failed.
-    fn answered(&self, calls: &Calls<'_>, reviewer: &str) -> bool {
+    /// Whether `reviewer`'s part of the round, of `role`, has its answer: its
+    /// file, and no newer call of the one who gave it that failed.
+    fn answered(&self, calls: &Calls<'_>, role: Role, reviewer: &str) -> bool {
         let name = panel_answer::file_name(Role::Review, &self.round.to_string(), reviewer);
         self.files.get(&name).is_some_and(|text| {
-            let by = checked_by(text).unwrap_or(reviewer);
-            calls.answered(reviewer, by) != Some(false)
+            calls.answered(reviewer, answered_by(role, reviewer, text)) != Some(false)
         })
     }
 }
@@ -248,9 +247,9 @@ struct Took {
 fn left_out(args: &ReviewPanelArgs, dir: &Path, parts: &[Part]) -> Result<Vec<String>, String> {
     let mut panel = round_inputs::review_panel(dir, &args.step, args.round)?;
     let evidence = Evidence::read(dir, &args.step, args.round)?;
-    let calls = evidence.calls(false);
+    let calls = evidence.calls(Role::Review);
     panel.retain(|name| {
-        !evidence.answered(&calls, name)
+        !evidence.answered(&calls, Role::Review, name)
             && calls.failed(name, name).is_none()
             && parts.iter().all(|part| part.reviewer.as_str() != name)
     });
@@ -264,8 +263,9 @@ fn took(evidence: &Evidence, parts: &[Part]) -> Result<Took, String> {
     let bound = inputs::of_round(files, round)?
         .ok_or_else(|| format!("round {round} has no {}", Inputs::file(round)))?;
     let check = !bound.plan.is_empty();
-    let calls = evidence.calls(check);
-    let there = |name: &str| evidence.answered(&calls, name);
+    let role = if check { Role::Check } else { Role::Review };
+    let calls = evidence.calls(role);
+    let there = |name: &str| evidence.answered(&calls, role, name);
     let mut asked: Vec<String> = if check {
         bound.plan.into_iter().map(|share| share.reviewer).collect()
     } else {

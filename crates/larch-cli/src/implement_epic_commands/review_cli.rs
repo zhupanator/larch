@@ -60,7 +60,7 @@ use larch_core::{
     codex_env_auth_from_key,
     implement_epic::{
         calls::Calls,
-        checks::checked_by,
+        checks::answered_by,
         clone::parse_prs,
         conflict_round::path_list,
         cost::cli::{LOST, USAGE_FILE, baseline, token_cells, total_file_name, total_line},
@@ -2209,7 +2209,7 @@ fn record_kept(target: &Target, request: &Request) -> Option<String> {
         };
         let by_caller = files
             .get(&target.file)
-            .is_some_and(|text| checked_by(text).unwrap_or(reviewer) == by);
+            .is_some_and(|text| answered_by(request.role, reviewer, text) == by);
         let Some(inputs) = files.get(&inputs::Inputs::file(round)) else {
             return Ok(());
         };

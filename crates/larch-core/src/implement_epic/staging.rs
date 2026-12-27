@@ -61,13 +61,47 @@ pub fn invocation_name(name: &str, call: u32) -> String {
     format!("{name}-call{call}")
 }
 
-/// The CLI of a staging directory an older larch made,
-/// `review-<role>-<round>-<cli>-<attempt>`, whose call takes no lock.
+/// What the name of a call's staging directory says.
+struct StageCall {
+    /// The CLI that runs, a substitute's own for a substitute.
+    cli: Cli,
+    /// Whether it is an [`invocation_name`], and not the [`stage_name`] alone
+    /// that an older larch staged in.
+    invocation: bool,
+}
+
+/// Read a staging directory's name, every part of it in its form: a name no
+/// call has is none, such as a substitute's outside a check.
+fn stage_call(name: &str) -> Option<StageCall> {
+    let (stage, invocation) = match name.rsplit_once("-call") {
+        Some((stage, call)) => {
+            parse_round(Role::Sort, call).ok()?;
+            (stage, true)
+        }
+        None => (name, false),
+    };
+    let (own, reviewer) = match stage.split_once("-for-") {
+        Some((own, reviewer)) => (own, Some(Cli::parse(reviewer)?)),
+        None => (stage, None),
+    };
+    let (role, rest) = own.strip_prefix("review-")?.split_once('-')?;
+    let (rest, attempt) = rest.rsplit_once('-')?;
+    let (round, cli) = rest.rsplit_once('-')?;
+    let (role, cli) = (Role::parse(role)?, Cli::parse(cli)?);
+    parse_round(role, round).ok()?;
+    let attempt = attempt.parse().ok().filter(|n| matches!(n, 1 | 2))?;
+    let whole = (reviewer.is_none() || role == Role::Check)
+        && stage_name(role, round, cli, attempt, reviewer) == stage;
+    whole.then_some(StageCall { cli, invocation })
+}
+
+/// The CLI that runs in a staging directory an older larch made, a
+/// [`stage_name`] alone, whose call takes no lock.
 #[must_use]
 pub fn legacy_stage_cli(name: &str) -> Option<Cli> {
-    let (rest, attempt) = name.strip_prefix("review-")?.rsplit_once('-')?;
-    let (_, cli) = rest.rsplit_once('-')?;
-    matches!(attempt, "1" | "2").then(|| Cli::parse(cli))?
+    stage_call(name)
+        .filter(|call| !call.invocation)
+        .map(|call| call.cli)
 }
 
 /// The name of the directory beside the staging directory that holds the
@@ -78,30 +112,36 @@ pub fn output_name(stage: &str) -> String {
 }
 
 /// Whether `name` is a call's [`invocation_name`], the [`stage_name`] an older
-/// larch staged in, or the [`output_name`] of either: every part in its form,
-/// so a directory with another's name is none.
+/// larch staged in, or the [`output_name`] of either.
 #[must_use]
 pub fn is_stage(name: &str) -> bool {
-    let stage = name.strip_suffix(".out").unwrap_or(name);
-    let stage = match stage.rsplit_once("-call") {
-        Some((stage, call)) if parse_round(Role::Sort, call).is_ok() => stage,
-        Some(_) => return false,
-        None => stage,
+    stage_call(name.strip_suffix(".out").unwrap_or(name)).is_some()
+}
+
+/// Whether a call's directory `stage`, as [`is_stage`] names one, may hold the
+/// file `name`: a staged text, or in its [`output_name`] what its CLI said.
+#[must_use]
+pub fn holds(stage: &str, name: &str) -> bool {
+    if stage.strip_suffix(".out").is_some() {
+        return matches!(name, "answer.md" | "last-message.txt")
+            || matches!(
+                name.rsplit_once('.'),
+                Some(("call" | "create-chat", "stdout" | "stderr"))
+            );
+    }
+    let of_pr = |(stem, kind): (&str, &str)| {
+        stem.rsplit_once('-').is_some_and(|(what, number)| {
+            parse_round(Role::Sort, number).is_ok()
+                && matches!(
+                    (what, kind),
+                    ("pr", "md") | ("diff" | "fix" | "resolution", "patch") | ("diff", "stat")
+                )
+        })
     };
-    let parts = || {
-        let (stage, reviewer) = match stage.split_once("-for-") {
-            Some((stage, reviewer)) => (stage, Some(Cli::parse(reviewer)?)),
-            None => (stage, None),
-        };
-        let (role, rest) = stage.strip_prefix("review-")?.split_once('-')?;
-        let (rest, attempt) = rest.rsplit_once('-')?;
-        let (round, cli) = rest.rsplit_once('-')?;
-        let role = Role::parse(role)?;
-        parse_round(role, round).ok()?;
-        let attempt = attempt.parse().ok().filter(|n| matches!(n, 1 | 2))?;
-        Some(stage_name(role, round, Cli::parse(cli)?, attempt, reviewer))
-    };
-    parts().is_some_and(|written| written == stage)
+    matches!(
+        name,
+        "issue.md" | "heads" | "brief.md" | "findings.md" | "answers.md" | "highest" | "thread.md"
+    ) || name.rsplit_once('.').is_some_and(of_pr)
 }
 
 /// A full commit id: 40 or 64 lowercase hexadecimal digits.
@@ -519,6 +559,27 @@ mod tests {
         }
     }
 
+    /// Only a call's own files are known in its two directories.
+    #[test]
+    fn a_calls_directories_hold_its_files_alone() {
+        let substitute = stage_name(Role::Check, "3", Cli::Codex, 1, Some(Cli::Cursor));
+        assert_eq!(legacy_stage_cli(&substitute), Some(Cli::Codex));
+        let output = output_name(&substitute);
+        for (dir, file, held) in [
+            (&substitute, "resolution-2.patch", true),
+            (&substitute, "diff-1.stat", true),
+            (&substitute, "fix-1.stat", false),
+            (&substitute, "diff-01.patch", false),
+            (&substitute, "answer.md", false),
+            (&output, "answer.md", true),
+            (&output, "create-chat.stderr", true),
+            (&output, "notes.stdout", false),
+            (&output, "heads", false),
+        ] {
+            assert_eq!(holds(dir, file), held, "{dir} {file}");
+        }
+    }
+
     #[test]
     fn rounds_names_and_ids() {
         assert_eq!(parse_round(Role::Review, "3"), Ok(3));
@@ -570,12 +631,16 @@ mod tests {
             "review-review-1-codex-1-call0",
             "review-review-1-codex-1-call",
             "review-review-1-codex-1-for-me-call1",
+            "review-review-1-codex-1-for-fable",
+            "review-discuss-2-1-codex-1-for-fable-call1",
+            "review-sort-4-opus-1-for-codex-call1",
             "review-review-1-codex-1-call1.out.old",
             "my-review-review-1-codex-1-call1",
             "review-review-1",
             "",
         ] {
             assert!(!is_stage(other), "{other}");
+            assert_eq!(legacy_stage_cli(other), None, "{other}");
         }
         assert!(is_full_id(&"a".repeat(40)));
         assert!(is_full_id(&"0".repeat(64)));

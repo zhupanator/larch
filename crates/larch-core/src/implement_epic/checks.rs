@@ -13,7 +13,8 @@
 //! step directory's files, or the CI wait's output, they are given.
 
 use super::{
-    calls::Calls, finding_origin, inputs, panel_answer, reviewed, rounds, sorting::record,
+    calls::Calls, finding_origin, inputs, panel_answer, panel_pins::Role, reviewed, rounds,
+    sorting::record,
 };
 use std::{
     borrow::Cow,
@@ -294,6 +295,19 @@ pub fn checked_by(text: &str) -> Option<&str> {
         .take_while(|line| numbered(line).is_none())
         .find_map(|line| line.strip_prefix("checked by:"))
         .map(str::trim)
+}
+
+/// Who gave the answer `text` to `reviewer`'s part of a round of `role`: its
+/// `checked by:` reviewer in a check alone. An ordinary review has no
+/// substitute, and such a line in it is the answer's own text.
+#[must_use]
+pub fn answered_by<'a>(role: Role, reviewer: &'a str, text: &'a str) -> &'a str {
+    let substitute = if role == Role::Check {
+        checked_by(text)
+    } else {
+        None
+    };
+    substitute.unwrap_or(reviewer)
 }
 
 fn parse_check<'a>(name: String, reviewer: &str, text: &'a str) -> Result<CheckFile<'a>, String> {

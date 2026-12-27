@@ -18,7 +18,7 @@ use larch_core::{
         panel_pins::Cli,
         panel_sessions,
         settings::ProbeLimits,
-        staging::{invocation_name, is_stage, legacy_stage_cli, output_name},
+        staging::{holds, invocation_name, is_stage, legacy_stage_cli, output_name},
     },
 };
 use sha2::{Digest as _, Sha256};
@@ -222,12 +222,14 @@ impl Apart {
 /// Remove from the scratch directory `parent` of a held clone what its ended
 /// calls left there, an older larch's too: a reader of the clone would find
 /// who raised what, and an earlier judge's word. Only what [`is_stage`] names
-/// goes, and only from the clone itself.
+/// goes, only from the clone itself, and only when all in it is a call's
+/// ([`holds`]).
 ///
 /// # Errors
 /// A `parent` that a link leads out of the clone, a listing that is not whole,
-/// and a stage that is no directory or can't be removed: any of them may leave
-/// a call's files in sight.
+/// a stage that is no directory or holds what no call writes, each with
+/// nothing removed, and one that can't be removed: any of them may leave a
+/// call's files in sight.
 pub(super) fn clear_stages(parent: &Path) -> Result<(), String> {
     let failed = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
     match fs::symlink_metadata(parent) {
@@ -243,8 +245,9 @@ pub(super) fn clear_stages(parent: &Path) -> Result<(), String> {
         Ok(_) => {}
     }
     let names = all_file_names(parent).map_err(|error| failed(parent, error))?;
+    let mut stages = Vec::new();
     for name in names.into_iter().filter(|name| is_stage(name)) {
-        let path = parent.join(name);
+        let path = parent.join(&name);
         let kind = fs::symlink_metadata(&path).map_err(|error| failed(&path, error))?;
         if !kind.is_dir() {
             return Err(format!(
@@ -252,6 +255,19 @@ pub(super) fn clear_stages(parent: &Path) -> Result<(), String> {
                 path.display()
             ));
         }
+        for file in all_file_names(&path).map_err(|error| failed(&path, error))? {
+            let held = path.join(&file);
+            let kind = fs::symlink_metadata(&held).map_err(|error| failed(&held, error))?;
+            if !kind.is_file() || !holds(&name, &file) {
+                return Err(format!(
+                    "{} is in a directory with a call's name, and no call writes it: move that directory out of the clone",
+                    held.display()
+                ));
+            }
+        }
+        stages.push(path);
+    }
+    for path in stages {
         fs::remove_dir_all(&path).map_err(|error| failed(&path, error))?;
     }
     Ok(())
@@ -259,12 +275,21 @@ pub(super) fn clear_stages(parent: &Path) -> Result<(), String> {
 
 /// Make one invocation's staging and output directories in `parent`, private
 /// to the user, and write the staged files: the two directories.
+///
+/// # Errors
+/// A write that fails, and in a stage that [`clear_stages`] may remove a file
+/// that [`holds`] does not know, which would keep it from being cleared.
 pub(super) fn write_stage(
     parent: &Path,
     name: &str,
     files: &[(String, String)],
 ) -> Result<(PathBuf, PathBuf), String> {
     let failed = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
+    if is_stage(name)
+        && let Some((file, _)) = files.iter().find(|(file, _)| !holds(name, file))
+    {
+        return Err(format!("{name}: `{file}` is no file a call stages"));
+    }
     fs::create_dir_all(parent).map_err(|error| failed(parent, error))?;
     let make = |dir: &Path| match fs::DirBuilder::new().mode(0o700).create(dir) {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),

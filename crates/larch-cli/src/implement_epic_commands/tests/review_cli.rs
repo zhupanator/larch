@@ -3328,6 +3328,34 @@ fi
         }
     }
 
+    /// A review has no substitute: an answer whose own text has a `checked by:`
+    /// line is still the reviewer's, and its kept call brings it back.
+    #[test]
+    fn a_kept_review_that_names_a_checker_is_its_reviewers() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        let args = setup.args(&clone, "review", "1");
+        setup.answer(&format!(
+            "{}\nchecked by: cursor\nresult: none\nfindings: 0",
+            setup.heads_line()
+        ));
+        assert_eq!(last(&setup.outcome(&args)), "wrote findings-1-codex.md");
+        let (name, text) = inputs::ended_call(
+            &read(&setup.dir(), "inputs-1.md"),
+            (1, "codex"),
+            ("codex", 2),
+            ("2099-01-01T00:00:00Z", "2099-01-01T00:00:01Z"),
+            "failed",
+        );
+        setup.step_file(&name, &text);
+        assert_eq!(last(&setup.outcome(&args)), "kept findings-1-codex.md");
+        let kept = listed(&setup.dir())
+            .into_iter()
+            .filter(|name| name.starts_with("inputs-1-codex-codex-"))
+            .filter(|name| read(&setup.dir(), name).contains("result: kept\n"));
+        assert_eq!(kept.count(), 1);
+    }
+
     /// A check's record holds the panel the step was given, `--add` included,
     /// and each planned part, so a successor after one of three calls asks the
     /// others for theirs and nothing else.

@@ -129,6 +129,8 @@ pub struct CallKey<'a> {
     pub role: Role,
     pub round: &'a str,
     pub reviewer: Cli,
+    /// A whole number.
+    pub attempt: &'a str,
     /// One of [`STATUSES`].
     pub status: &'a str,
 }
@@ -146,6 +148,7 @@ impl<'a> CallKey<'a> {
             role: Role::parse(role)?,
             round,
             reviewer: Cli::parse(reviewer)?,
+            attempt,
             status,
         };
         (is_step(step) && is_round(round) && is_number(attempt) && STATUSES.contains(&status))

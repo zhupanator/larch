@@ -19,9 +19,10 @@ use larch_core::implement_epic::{
     panel_pins::{Cli, Role},
     sorting::{Route, record},
 };
-use std::path::{Path, PathBuf};
-#[cfg(not(test))]
-use std::thread;
+use std::{
+    path::{Path, PathBuf},
+    thread,
+};
 
 /// One `--call`: who answers whose part, for which findings, with what.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -131,18 +132,23 @@ fn answered(
     }
 }
 
-/// Every part's calls, at once. Each has its own thread, since a call waits
-/// for the round's lock without giving way to another.
-#[cfg(not(test))]
+/// Every part's calls by `call`, at once. Each has its own thread, since a
+/// call waits for the round's lock without giving way to another.
 #[expect(
     clippy::needless_collect,
     reason = "every call starts before the first is waited for"
 )]
-fn all(args: &ReviewPanelArgs, dir: &Path, parts: &[Part]) -> Vec<Ended> {
+pub fn at_once(
+    call: impl Fn(&ReviewCliArgs) -> Verb + Sync,
+    args: &ReviewPanelArgs,
+    dir: &Path,
+    parts: &[Part],
+) -> Vec<Ended> {
+    let call = &call;
     thread::scope(|scope| {
         let calls: Vec<_> = parts
             .iter()
-            .map(|part| scope.spawn(move || answered(review_cli_verb, args, dir, part)))
+            .map(|part| scope.spawn(move || answered(call, args, dir, part)))
             .collect();
         calls
             .into_iter()
@@ -169,11 +175,6 @@ pub fn in_turn(
         .iter()
         .map(|part| answered(&call, args, dir, part))
         .collect()
-}
-
-#[cfg(test)]
-fn all(args: &ReviewPanelArgs, dir: &Path, parts: &[Part]) -> Vec<Ended> {
-    in_turn(review_cli_verb, args, dir, parts)
 }
 
 /// Who took part in the round, and who still has to.
@@ -257,7 +258,11 @@ fn named(names: &[String]) -> String {
 }
 
 pub fn review_panel_verb(args: &ReviewPanelArgs) -> Verb {
-    review_panel(args, all, sort_findings_verb)
+    review_panel(
+        args,
+        |args, dir, parts| at_once(review_cli_verb, args, dir, parts),
+        sort_findings_verb,
+    )
 }
 
 /// Run the round, its calls by `all` and its sorting by `sort`.

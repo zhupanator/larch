@@ -125,8 +125,9 @@ fn self_contained(clone: &Path, items: &[Item]) -> Result<(), String> {
             Err(error) => return Err(at(&path)(error)),
         };
         if text.lines().any(|line| {
-            line.split_once('=')
-                .is_some_and(|(key, _)| key.trim() == "worktree")
+            line.trim_start()
+                .strip_prefix("worktree")
+                .is_some_and(|rest| rest.trim_start().starts_with('='))
         }) {
             return Err("its git configuration names another worktree".to_owned());
         }

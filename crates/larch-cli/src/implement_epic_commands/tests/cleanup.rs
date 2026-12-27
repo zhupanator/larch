@@ -975,6 +975,7 @@ mod cleanup_tests {
 
         // A pipe can't be saved.
         merge(&world, &pr);
+        let before = work(&clone);
         build(&clone);
         let pipe = clone.join("pipe");
         let made = std::process::Command::new("mkfifo") // lint-subprocess-via-runner: ok test fixture makes a pipe
@@ -982,7 +983,6 @@ mod cleanup_tests {
             .status()
             .expect("mkfifo runs");
         assert!(made.success());
-        let before = work(&clone);
         let kept = lines(cleaning::clean(&args(&world)));
         let why = format!(
             "kept {} uncommitted changes, which can't be saved: {} is no file",

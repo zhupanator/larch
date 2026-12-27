@@ -1305,15 +1305,16 @@ pub struct AnomalyArgs {
     /// evidence.
     #[arg(long)]
     private: bool,
-    /// The entry `A<n>` or `P<n>` whose issue `--filed` names.
-    #[arg(long, requires = "filed", conflicts_with_all = ["what", "open"])]
+    /// The entry `A<n>` or `P<n>` whose issue `--filed` names. No option of
+    /// a report goes with it: the entry's kind says whether it is published.
+    #[arg(long, requires = "filed", conflicts_with_all = ["what", "place", "instead", "by", "step", "blocking", "private", "open"])]
     entry: Option<String>,
     /// Its issue `<owner>/<repo>#<n>`, the entry it repeats, or
     /// `none: <why>` when it was no bug of larch.
     #[arg(long, requires = "entry")]
     filed: Option<String>,
     /// List the notices with no issue yet.
-    #[arg(long, conflicts_with = "what")]
+    #[arg(long, conflicts_with_all = ["what", "place", "instead", "by", "step", "blocking", "private"])]
     open: bool,
 }
 

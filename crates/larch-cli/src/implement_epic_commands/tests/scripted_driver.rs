@@ -1374,6 +1374,46 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
         }
     }
 
+    /// The settlement of a public entry is published, so with `--private`, or
+    /// any other option of a report, it is refused and writes nothing.
+    #[test]
+    fn a_settlement_takes_no_option_of_a_report() {
+        let parent = Invocation::of("run-and-debug", false);
+        let looped = Loop::new(KINDS[0]);
+        set_test_var("CLAUDE_PLUGIN_ROOT", &looped.root().display().to_string());
+        looped.set_parent(Some(&parent.context));
+        let run = session(&looped, 1, &looped.start());
+        let at = run.display().to_string();
+        let call = |argv: &[&str]| {
+            let line = ["implement-epic", "anomaly", "--run", &at];
+            Line::try_parse_from(line.iter().chain(argv))
+                .map_err(|error| error.to_string())
+                .and_then(|line| dispatch(line.verb))
+        };
+        let report = ["--what", "x", "--where", "land", "--instead", "y"];
+        lines(call(&[&report[..], &["--by", "s1 own"]].concat()));
+        let kept = || fs::read_to_string(run.join("anomalies.md")).expect("entries");
+        let before = kept();
+        let settled = ["--entry", "A1", "--filed", "none: the token is t"];
+        for verb in [&settled[..], &["--open"]] {
+            for option in [
+                &["--private"][..],
+                &["--blocking"],
+                &["--by", "s1 own"],
+                &["--step", "s1"],
+                &report[..2],
+                &report[2..4],
+                &report[4..],
+            ] {
+                call(&[verb, option].concat()).expect_err("an option of a report");
+            }
+        }
+        assert_eq!(kept(), before);
+        assert!(!run.join("private-anomalies.md").exists());
+        lines(call(&settled));
+        assert_ne!(kept(), before);
+    }
+
     /// Acceptances 1, 2, 3 and 7: the debugger repairs a bug while the
     /// session works; the same notice again, the same bug from another step
     /// and the hand-back's repeat give no second repair; a lost notice

@@ -192,7 +192,8 @@ fn rewrite(run: &Run, file: &str, entries: &[Anomaly]) -> Result<(), String> {
 /// of an earlier debugged session of the loop.
 struct Home {
     run: Run,
-    /// The session's number, `<n>-<k>` for its `k`th run past the first.
+    /// The session's number, `<n>-<k>` for its `k`th run past the first, the
+    /// same in every session that names it.
     session: String,
     own: bool,
 }
@@ -243,22 +244,25 @@ fn homes(run: &Run) -> Result<(Vec<Home>, BTreeSet<String>), String> {
         }
     }
     let mut homes = Vec::new();
+    let mut label = n.to_string();
     let last = rows.iter().position(|row| row.id == own);
     for row in rows.iter().take(last.map_or(rows.len(), |at| at + 1)) {
         let mut of = runs.remove(&row.id).unwrap_or_default();
         of.sort();
         for (k, (_, path)) in of.into_iter().enumerate() {
             let home = Run::open(&path)?;
+            let session = if k == 0 {
+                row.session.to_string()
+            } else {
+                format!("{}-{}", row.session, k + 1)
+            };
             if home.dir == run.dir {
+                label = session;
                 continue;
             }
             homes.push(Home {
                 run: home,
-                session: if k == 0 {
-                    row.session.to_string()
-                } else {
-                    format!("{}-{}", row.session, k + 1)
-                },
+                session,
                 own: false,
             });
         }
@@ -267,7 +271,7 @@ fn homes(run: &Run) -> Result<(Vec<Home>, BTreeSet<String>), String> {
         run: Run {
             dir: run.dir.clone(),
         },
-        session: n.to_string(),
+        session: label,
         own: true,
     });
     Ok((homes, ended))
@@ -393,7 +397,8 @@ impl Report<'_> {
 
 /// Log `report` once: a second one with the same words is the first one's.
 /// One that newly blocks makes that entry blocking and adds who met it and
-/// what they did instead.
+/// what they did instead. The line of a known private one leaves out what it
+/// is filed as, whose reason may hold the evidence.
 ///
 /// # Errors
 /// Fails when the run's records can't be locked, read or written.
@@ -409,7 +414,11 @@ pub fn log(run: &Run, report: &Report<'_>) -> Result<String, String> {
         .iter_mut()
         .find(|entry| entry.what == what && told_place(&entry.place) == Some(&place))
     {
-        let line = format!("anomaly {} known {}", known.entry, known.filed);
+        let line = if report.private {
+            format!("anomaly {} known", known.entry)
+        } else {
+            format!("anomaly {} known {}", known.entry, known.filed)
+        };
         if report.blocking && !blocks(known) {
             let met = known.place.strip_suffix(']').unwrap_or(&known.place);
             known.place = format!("{met}; {}]", report.met());
@@ -898,6 +907,48 @@ mod tests {
         assert_eq!(watched(&three), Ok(vec!["notice 2.A2".to_owned()]));
     }
 
+    /// Two runs of one session have an `A1` each: their notices name different
+    /// ones, the same in the next session as in their own.
+    #[test]
+    fn two_runs_of_one_session_keep_different_notice_names() {
+        let (_temp, base) = run("key-9");
+        let one = session(&base, 1, &["-"]);
+        let dir = base.dir.with_file_name("run-1-2");
+        fs::create_dir_all(&dir).expect("run");
+        for file in ["epic", "session"] {
+            fs::copy(one.dir.join(file), dir.join(file)).expect("copied");
+        }
+        let pairs = one.read(RUN_TSV).replace("started\t1\n", "started\t2\n");
+        let again = Run::open(&dir).expect("run");
+        again.write(RUN_TSV, &pairs).expect("run.tsv");
+        bug(&one, "land fails", "s1 own", false);
+        bug(&again, "watch fails", "s1 own", false);
+        let first = "larch bug A1 of session 1: land fails;";
+        let second = "larch bug A1 of session 1-2: watch fails;";
+        let two = session(&base, 2, &["broken", "-"]);
+        for (run, names) in [
+            (&one, ["A1", "1-2.A1"]),
+            (&again, ["1.A1", "A1"]),
+            (&two, ["1.A1", "1-2.A1"]),
+        ] {
+            let told: Vec<String> = notices(run)
+                .expect("notices")
+                .iter()
+                .map(|notice| format!("{} {}", notice.name, notice.text))
+                .collect();
+            assert_eq!(told.len(), 2, "{told:?}");
+            for start in [
+                format!("{} {first}", names[0]),
+                format!("{} {second}", names[1]),
+            ] {
+                assert!(told.iter().any(|line| line.starts_with(&start)), "{told:?}");
+            }
+        }
+        // One that repeats the other run's says which run that is.
+        settle(&again, "1.A1", "A1").expect("a repeat");
+        assert!(one.read(PUBLIC).contains("Filed as: - A1 of session 1-2\n"));
+    }
+
     /// Acceptance 2, 3 and 5: the same bug from two agents is one entry and
     /// one notice; passed on, it stays open until it names its issue.
     #[test]
@@ -982,6 +1033,10 @@ mod tests {
         assert!(run.read(PRIVATE).contains("a token leaks"));
         assert!(!run.read(PUBLIC).contains("token"));
         assert!(!inbox_lines(&run).expect("inbox").concat().contains("token"));
+        // Nor does the line of a repeat, whatever the entry is filed as.
+        settle(&run, "P1", "none: the token was a test's").expect("settled");
+        let told = from_reviewer(&dir, "review opus", answer);
+        assert_eq!(told, ["anomaly P1 known"]);
         // Nor does a write that fails say it.
         fs::remove_file(run.dir.join(PRIVATE)).expect("removed");
         fs::create_dir(run.dir.join(PRIVATE)).expect("in its place");

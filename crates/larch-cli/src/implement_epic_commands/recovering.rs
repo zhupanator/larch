@@ -538,6 +538,33 @@ pub fn may_act(run: &Run, step: &str) -> Result<Vec<String>, String> {
     Ok(left)
 }
 
+/// The directory of `step` in each other run of the loop's sessions up to this
+/// run's own; none for a run of no loop.
+///
+/// # Errors
+/// Names a loop file or run root that can't be read.
+pub fn earlier_dirs(run: &Run, step: &str) -> Result<Vec<PathBuf>, String> {
+    let Some(dir) = loop_of(run) else {
+        return Ok(Vec::new());
+    };
+    let (_, key) = run.session();
+    let real = |path: &Path| fs::canonicalize(path).ok();
+    let own = real(&run.dir);
+    let mut dirs = Vec::new();
+    for row in ledger(&dir)? {
+        for old in session_runs(&dir, &run.epic(), row.session, &row.id)? {
+            let of_step = old.join("steps").join(step);
+            if real(&old) != own && of_step.is_dir() {
+                dirs.push(of_step);
+            }
+        }
+        if row.id == key {
+            break;
+        }
+    }
+    Ok(dirs)
+}
+
 /// Whether an owner of `step` was started, or about to be, in the run `of`
 /// itself: it has an owner's or a skill agent's brief that was not carried in.
 fn began(of: &Run, step: &str) -> bool {

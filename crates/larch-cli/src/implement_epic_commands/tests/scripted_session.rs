@@ -24,6 +24,7 @@ mod scripted_session_tests {
         bindings::set_test_var,
         dispatch,
         ledger::{RUN_TSV, read_pairs},
+        recording::record_beside,
         steps,
         watching::{EXIT_LATE, watch_once},
     };
@@ -575,7 +576,7 @@ mod scripted_session_tests {
         agent(&looped, "f", "s1 fix 2", Some("o"), Says::Ended);
         assert_eq!(late(&run), "stopped s1");
         let said = bullet("- `stopped <step>`");
-        let order = "run `stop-jobs --run $RUN --step <step>` again until it prints no `unanswered` line, and only then start a successor";
+        let order = "run `stop-jobs --run $RUN --step <step>`, which stops an earlier session's too, again until it prints no `unanswered` line, and only then start a successor";
         assert!(said.contains(order), "{said}");
         let lines = ok(&["stop-jobs", "--run", &path, "--step", "s1"]);
         assert_eq!(lines[0], "stopped s1 landing-1", "{lines:?}");
@@ -608,28 +609,137 @@ mod scripted_session_tests {
         assert_eq!(late(&run), "handback s1");
     }
 
-    /// An owner held since an earlier session, which ended in order, hands
-    /// back after the next one read its continuation: that is recorded before
-    /// the step is free.
-    fn handed_back_after_the_session(kind: ForgeKind) {
+    /// `s1` of a first session that ended in order while its owner was held:
+    /// given up, named in the continuation, and that read by the second
+    /// session. Gives the old run's step directory and the second run.
+    fn held_since_the_session(kind: ForgeKind) -> (Loop, std::path::PathBuf, Run) {
         let (looped, old, dir) = fixing(kind, 3_600);
-        agent(&looped, "s", "session 1", None, Says::Ended);
         agent(&looped, "f", "s1 fix 2", Some("o"), Says::Ended);
-        let file = old.dir.join("continue.md");
-        fs::write(&file, "## First\n\nnothing\n").expect("continuation");
-        looped.hand_back(1, "next", &old.dir, &file.display().to_string(), "none");
-        looped.end();
+        let old_path = old.dir.display().to_string();
+        ok(&["step", "--run", &old_path, "give-up", "s1"]);
+        let file = old.dir.join("continue.md").display().to_string();
+        fs::write(
+            &file,
+            format!(
+                "#### Where the run stands\ns1 is held in {}.\n#### First\nLook at s1.\n#### Instructions\nnone.\n",
+                dir.display()
+            ),
+        )
+        .expect("continuation");
+        ok(&["continuation", "--run", &old_path, "--file", &file]);
+        agent(&looped, "s", "session 1", None, Says::Ended);
+        looped.hand_back(1, "next", &old.dir, &file, "none");
+        let ended = looped.end();
+        assert!(ended[0].starts_with("start\t"), "{ended:?}");
         let run = next_session(&looped, kind, 2);
         agent(&looped, "s2", "session 2", None, Says::Working);
         let path = run.dir.display().to_string();
+        let read = ok(&["continuation-read", "--run", &path, "--file", &file]);
+        assert!(
+            read.iter().any(|line| line.starts_with("carried ")),
+            "{read:?}"
+        );
+        assert!(run.dir.join("steps/s1/brief-own.md").exists());
         assert!(late(&run).starts_with("over s1: "));
+        (looped, dir, run)
+    }
+
+    /// An owner held since an earlier session, which ended in order, hands
+    /// back after the next one read its continuation: that is recorded, once,
+    /// before the step is free.
+    fn handed_back_after_the_session(kind: ForgeKind) {
+        let (looped, dir, run) = held_since_the_session(kind);
+        let path = run.dir.display().to_string();
         fs::write(dir.join("handback.md"), Session::more("s1")).expect("handback");
         agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
         let lines = ok(&["deadline", "--run", &path, "--step", "s1", "--late"]);
         assert!(lines[0].starts_with("carried "), "{lines:?}");
         assert_eq!(lines.last().map(String::as_str), Some("handback s1"));
         assert_eq!(late(&run), "handback s1");
-        ok(&["record", "--run", &path, "--step", "s1"]);
+        // Its job is in the directory of its own session.
+        let _job = leave(&dir, &looped.scratch().join("registry"), "landing-1");
+        let lines = ok(&["record", "--run", &path, "--step", "s1"]);
+        for line in ["next more", "stopped s1 landing-1"] {
+            assert!(lines.contains(&line.to_owned()), "{line}: {lines:?}");
+        }
+        assert_eq!(late(&run), "stopped s1");
+        let again = ok(&["record", "--run", &path, "--step", "s1"]);
+        assert!(again[0].starts_with("replay s1: "), "{again:?}");
+        let recorded = fs::read_to_string(run.dir.join("steps/s1/recorded.tsv")).expect("records");
+        assert_eq!(recorded.lines().count(), 1, "{recorded}");
+    }
+
+    /// A job that an owner held since an earlier session started after that
+    /// session's sweep: `stop-jobs` ends it once both agents have.
+    fn job_left_after_the_session(kind: ForgeKind) {
+        let (looped, dir, run) = held_since_the_session(kind);
+        let path = run.dir.display().to_string();
+        let _job = leave(&dir, &looped.scratch().join("registry"), "landing-1");
+        agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
+        assert_eq!(late(&run), "stopped s1");
+        let sweep = ["stop-jobs", "--run", &path, "--step", "s1"];
+        assert_eq!(ok(&sweep), ["stopped s1 landing-1"]);
+        assert_eq!(ok(&sweep), Vec::<String>::new());
+    }
+
+    /// A hand-back refused, then a log that can't be read, then one recorded
+    /// and replayed: while its fixer may work each says so, and a log not
+    /// read records and refuses nothing.
+    fn each_record_names_the_fixer(kind: ForgeKind) {
+        let (looped, run, dir) = fixing(kind, 3_600);
+        let path = run.dir.display().to_string();
+        let pr = format!("{}{}51", names(kind).app, names(kind).change);
+        let fixer = "fixer s1 fix 2 may run".to_owned();
+        agent(&looped, "f", "s1 fix 2", Some("o"), Says::Working);
+        agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
+        looped.world.forge.add_change(&pr, "leaf", HEAD);
+        let text = Session::handback("s1", "agreed", &[("mr", &pr), ("head", HEAD)]);
+        fs::write(dir.join("handback.md"), text).expect("handback");
+        ok(&["step", "--run", &path, "review", "s1"]);
+        let mut beside = Vec::new();
+        let refusal = record_beside(&run, "s1", &dir, &mut beside)
+            .map(drop)
+            .expect_err("no review");
+        assert!(refusal.contains("no review of "), "{refusal}");
+        assert!(beside.contains(&fixer), "{beside:?}");
+        // The refusal's successor waits for the fixer.
+        let said = bullet("- `fixer <step> fix <n> may run`");
+        assert!(said.contains("recorded, replayed or refused"), "{said}");
+        let refused = bullet("- Exit 1 is a refusal.");
+        assert!(
+            refused.contains("and no `fixer` line holds the step"),
+            "{refused}"
+        );
+        assert!(late(&run).starts_with("stop s1 "));
+        asked(&dir, 700);
+        assert!(late(&run).starts_with("fixer s1 "));
+
+        fs::write(dir.join("handback.md"), Session::more("s1")).expect("handback");
+        let before = fs::read_to_string(dir.join("refused")).expect("refused");
+        let log = fs::read(dir.join("log.md")).expect("log");
+        fs::write(dir.join("log.md"), b"\xff\n").expect("log");
+        let mut beside = Vec::new();
+        record_beside(&run, "s1", &dir, &mut beside)
+            .map(drop)
+            .expect_err("an unreadable log");
+        assert!(dir.join("deadline").exists() && !dir.join("recorded.tsv").exists());
+        assert!(!dir.join("recording.json").exists());
+        let after = fs::read_to_string(dir.join("refused")).expect("refused");
+        assert_eq!(before, after);
+        fs::write(dir.join("log.md"), log).expect("log");
+        let argv = ["record", "--run", &path, "--step", "s1"];
+        let lines = ok(&argv);
+        assert!(
+            lines.contains(&fixer) && lines.contains(&"next more".to_owned()),
+            "{lines:?}"
+        );
+        let again = ok(&argv);
+        assert!(
+            again[0].starts_with("replay s1: ") && again.contains(&fixer),
+            "{again:?}"
+        );
+        assert!(late(&run).starts_with("over s1: "));
+        agent(&looped, "f", "s1 fix 2", Some("o"), Says::Ended);
         assert_eq!(late(&run), "stopped s1");
     }
 
@@ -640,6 +750,8 @@ mod scripted_session_tests {
             stopped_with_a_job_left(kind);
             refused_and_still_running(kind);
             handed_back_after_the_session(kind);
+            job_left_after_the_session(kind);
+            each_record_names_the_fixer(kind);
         }
     }
 

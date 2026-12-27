@@ -12,8 +12,8 @@ use larch_adapters::{
 };
 use larch_core::{
     LifecycleOutcome, RunLogStorageMode, RunLogStorageReason, RunLogStorageResolution,
-    format_preflight_stdout, local_namespace_id, repository_leaf_from_remote,
-    resolve_run_log_storage,
+    StorageConfigurationError, format_preflight_stdout, local_namespace_id,
+    repository_leaf_from_remote, resolve_run_log_storage,
 };
 
 use crate::run_log_commands::{
@@ -68,6 +68,17 @@ pub fn start(arguments: &LifecycleStartArguments) -> ExitCode {
 }
 
 fn start_captured(arguments: &LifecycleStartArguments) -> (u8, String, String) {
+    try_start(arguments).unwrap_or_else(|(code, error)| {
+        (
+            code,
+            String::new(),
+            format!("run lifecycle start failed: {error}\n"),
+        )
+    })
+}
+
+/// The exit code, stdout and stderr of a start, or the code and text of its failure.
+fn try_start(arguments: &LifecycleStartArguments) -> Result<(u8, String, String), (u8, String)> {
     let adopt_existing = arguments.adopt_existing || arguments.rehydrate;
     if arguments.rehydrate
         && (arguments.run_id.is_none()
@@ -77,12 +88,10 @@ fn start_captured(arguments: &LifecycleStartArguments) -> (u8, String, String) {
             || arguments.lifecycle_parent_context.is_some()
             || !arguments.issue.is_empty())
     {
-        return (
+        return Err((
             1,
-            String::new(),
-            "run lifecycle start failed: --rehydrate requires only --repo-root, --skill, and --run-id\n"
-                .to_owned(),
-        );
+            "--rehydrate requires only --repo-root, --skill, and --run-id".to_owned(),
+        ));
     }
     let persisted = if adopt_existing {
         arguments
@@ -92,19 +101,10 @@ fn start_captured(arguments: &LifecycleStartArguments) -> (u8, String, String) {
     } else {
         None
     };
-    let (repo_root, resolution, local, environment, homes) =
-        match resolve(&arguments.repo_root, persisted) {
-            Ok(value) => value,
-            Err((code, error)) => {
-                return (
-                    code,
-                    String::new(),
-                    format!("run lifecycle start failed: {error}\n"),
-                );
-            }
-        };
+    let (repo_root, resolution, local, configured, environment, homes) =
+        resolve(&arguments.repo_root, persisted)?;
     if arguments.rehydrate {
-        return match run_lifecycle::load(
+        let started = run_lifecycle::load(
             &repo_root,
             &arguments.skill,
             arguments
@@ -114,28 +114,27 @@ fn start_captured(arguments: &LifecycleStartArguments) -> (u8, String, String) {
             &resolution,
             &local,
             &homes,
-        ) {
-            Ok(started) => captured_start_success(&started, false),
-            Err(error) => (
-                1,
-                String::new(),
-                format!("run lifecycle start failed: {error}\n"),
-            ),
-        };
+        )
+        .map_err(|error| (1, error.to_string()))?;
+        return Ok(captured_start_success(&started, Some("skipped-rehydrate")));
     }
-    if let Some(storage) = resolution.storage()
-        && let Err(error) = preflight_enabled_storage(storage, &environment)
-    {
-        return (
-            1,
-            String::new(),
-            format!("run lifecycle start failed: {}\n", preflight_message(error)),
-        );
-    }
-    match run_lifecycle::start(&StartRequest {
+    // A backup that can't be made never stops the work it would back up.
+    let unreachable = resolution.storage().and_then(|storage| {
+        preflight_enabled_storage(storage, &environment)
+            .err()
+            .map(preflight_message)
+    });
+    let own = if unreachable.is_some() {
+        without_backup(arguments, &repo_root, &resolution, &local, &homes)
+            .map_err(|error| (1, error))?
+    } else {
+        resolution
+    };
+    let started = run_lifecycle::start(&StartRequest {
         repo_root: &repo_root,
-        resolution: &resolution,
+        resolution: &own,
         local_resolution: &local,
+        parent_resolution: &configured,
         homes: &homes,
         environment: &environment,
         skill: &arguments.skill,
@@ -146,26 +145,56 @@ fn start_captured(arguments: &LifecycleStartArguments) -> (u8, String, String) {
         parent_context: arguments.lifecycle_parent_context.as_deref(),
         issue: &arguments.issue,
         adopt_existing: arguments.adopt_existing,
-    }) {
-        Ok(started) => captured_start_success(&started, !arguments.rehydrate),
-        Err(error) => (
-            1,
-            String::new(),
-            format!("run lifecycle start failed: {error}\n"),
-        ),
-    }
+    })
+    .map_err(|error| (1, error.to_string()))?;
+    let checked = unreachable.is_some().then_some("unreachable");
+    let (code, stdout, said) = captured_start_success(&started, checked);
+    let warning = unreachable.map_or_default(|why| {
+        if started.resolution.mode() == RunLogStorageMode::Enabled {
+            format!(
+                "**⚠ The run-log bucket can't be reached now: {why}. This run still uploads its logs when it ends.**\n"
+            )
+        } else {
+            format!("**⚠ Run-log backup is off for this run: {why}.**\n")
+        }
+    });
+    Ok((code, stdout, warning + &said))
 }
 
-fn captured_start_success(started: &StartedRun, preflight_performed: bool) -> (u8, String, String) {
+/// The storage of a run whose bucket is out of reach: this machine's, except for
+/// a run that is adopted and started with a backup. That one keeps it, and its
+/// end uploads, or keeps the archive to retry.
+fn without_backup(
+    arguments: &LifecycleStartArguments,
+    repo_root: &std::path::Path,
+    configured: &RunLogStorageResolution,
+    local: &RunLogStorageResolution,
+    homes: &LifecycleHomes,
+) -> Result<RunLogStorageResolution, String> {
+    if let (true, Some(run_id)) = (arguments.adopt_existing, arguments.run_id.as_deref())
+        && run_lifecycle::has_persisted_context(homes, configured, local, &arguments.skill, run_id)
+            .map_err(|error| error.to_string())?
+    {
+        return Ok(configured.clone());
+    }
+    local_resolution(
+        repo_root,
+        configured.client_repo(),
+        RunLogStorageReason::StorageUnreachable,
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn captured_start_success(started: &StartedRun, unproved: Option<&str>) -> (u8, String, String) {
     let stderr = if started.resolution.mode() == RunLogStorageMode::Disabled {
         format!(
-            "**⚠ Run-log publication is disabled ({}). This skill will run, but no remote run-log archive or synchronized cache entry will be created.**\n",
+            "Run logs stay on this machine ({}): nothing is uploaded.\n",
             started.resolution.reason()
         )
     } else {
         String::new()
     };
-    (0, render_start(started, preflight_performed), stderr)
+    (0, render_start(started, unproved), stderr)
 }
 
 /// Execute one of the four terminal lifecycle commands.
@@ -176,7 +205,7 @@ pub fn terminal(
 ) -> ExitCode {
     let print_terminal_failure =
         |action: &str, error: &str| print_terminal_failure(action, outcome, error);
-    let (repo_root, active, local, environment, homes) = match resolve(
+    let (repo_root, active, local, _, environment, homes) = match resolve(
         &arguments.repo_root,
         Some((&arguments.skill, &arguments.run_id)),
     ) {
@@ -264,8 +293,11 @@ fn finish_with_store(
     }
 }
 
+/// The repository, then three resolutions: the run's own, the local one, and the
+/// configured one, which a run with a local context may have a parent in.
 type Resolved = (
     PathBuf,
+    RunLogStorageResolution,
     RunLogStorageResolution,
     RunLogStorageResolution,
     HashMap<String, String>,
@@ -281,12 +313,10 @@ fn resolve(
     let repo_root = std::fs::canonicalize(repo_root).map_err(|error| (2, error.to_string()))?;
     let client_repo =
         repository_leaf_from_remote(&origin).map_err(|error| (2, error.to_string()))?;
-    let local = RunLogStorageResolution::new(
-        RunLogStorageMode::Disabled,
-        RunLogStorageReason::ConfigFileMissing,
-        None,
-        client_repo,
-        Some(local_namespace_id(&repo_root).map_err(|error| (2, error.to_string()))?),
+    let local = local_resolution(
+        &repo_root,
+        &client_repo,
+        RunLogStorageReason::EnvironmentUnset,
     )
     .map_err(|error| (2, error.to_string()))?;
     let homes =
@@ -295,11 +325,35 @@ fn resolve(
         && run_lifecycle::has_persisted_context(&homes, &local, &local, skill, run_id)
             .map_err(|error| (1, error.to_string()))?
     {
-        return Ok((repo_root, local.clone(), local, environment, homes));
+        let configured = resolve_run_log_storage(&repo_root, &environment, &origin)
+            .unwrap_or_else(|_| local.clone());
+        return Ok((
+            repo_root,
+            local.clone(),
+            local,
+            configured,
+            environment,
+            homes,
+        ));
     }
     let active = resolve_run_log_storage(&repo_root, &environment, &origin)
         .map_err(|error| (2, preflight_message(PreflightFailure::Configuration(error))))?;
-    Ok((repo_root, active, local, environment, homes))
+    Ok((repo_root, active.clone(), local, active, environment, homes))
+}
+
+/// A run of `repo_root` that keeps its logs on this machine, for `reason`.
+fn local_resolution(
+    repo_root: &std::path::Path,
+    client_repo: &str,
+    reason: RunLogStorageReason,
+) -> Result<RunLogStorageResolution, StorageConfigurationError> {
+    RunLogStorageResolution::new(
+        RunLogStorageMode::Disabled,
+        reason,
+        None,
+        client_repo,
+        Some(local_namespace_id(repo_root)?),
+    )
 }
 
 fn preflight_message(error: PreflightFailure) -> String {
@@ -309,7 +363,8 @@ fn preflight_message(error: PreflightFailure) -> String {
     }
 }
 
-fn render_start(started: &StartedRun, preflight_performed: bool) -> String {
+/// The start's output. `unproved` says why an enabled backup was not reached.
+fn render_start(started: &StartedRun, unproved: Option<&str>) -> String {
     let mut output = String::new();
     let _ = writeln!(output, "RUN_ID={}", started.context.run_id);
     let _ = writeln!(output, "SKILL={}", started.context.skill);
@@ -317,11 +372,11 @@ fn render_start(started: &StartedRun, preflight_performed: bool) -> String {
     let _ = writeln!(output, "RUN_DIR={}", started.context.run_dir.display());
     let _ = writeln!(output, "CONTEXT_FILE={}", started.context_file.display());
     let mut preflight = format_preflight_stdout(&started.resolution);
-    if !preflight_performed && started.resolution.mode() == RunLogStorageMode::Enabled {
+    if let (Some(why), RunLogStorageMode::Enabled) = (unproved, started.resolution.mode()) {
         preflight = preflight
             .replace(
                 "STORAGE_PREFLIGHT=ok\n",
-                "STORAGE_PREFLIGHT=skipped-rehydrate\n",
+                &format!("STORAGE_PREFLIGHT={why}\n"),
             )
             .replace("PREFLIGHT_OK=true\n", "PREFLIGHT_OK=false\n");
     }
@@ -332,11 +387,8 @@ fn render_start(started: &StartedRun, preflight_performed: bool) -> String {
 
 fn print_terminal(result: &TerminalResult, skill: &str, run_id: &str) {
     print!("{}", render_terminal(result, skill, run_id));
-    if result.publication.is_none() {
-        eprintln!(
-            "**⚠ Run-log publication skipped because storage was disabled at lifecycle start ({}).**",
-            result.resolution.reason()
-        );
+    if let Some(kept) = &result.kept_dir {
+        eprintln!("Run logs kept in {}.", kept.display());
     }
 }
 
@@ -355,17 +407,25 @@ fn render_terminal(result: &TerminalResult, skill: &str, run_id: &str) -> String
         let _ = writeln!(output, "REMOTE_KEY={}", publication.remote_key);
         let _ = writeln!(output, "ARCHIVE_SHA256={}", publication.archive_sha256);
         let _ = writeln!(output, "CACHE_DIR={}", publication.cache_dir.display());
-        let _ = writeln!(
-            output,
-            "SECRET_SCRUB_VIOLATIONS={}",
-            result.secret_scrub_violations
-        );
+        write_scrub_count(&mut output, result);
         output.push_str("RUN_LOG_PUBLICATION=published\nLIFECYCLE_FLUSHED=true\n");
     } else {
+        if let Some(kept) = &result.kept_dir {
+            let _ = writeln!(output, "KEPT_LOG_DIR={}", kept.display());
+        }
+        write_scrub_count(&mut output, result);
         output.push_str("RUN_LOG_PUBLICATION=skipped-disabled\nLIFECYCLE_FLUSHED=false\n");
     }
     output.push_str("LIFECYCLE_TERMINALIZED=true\n");
     output
+}
+
+fn write_scrub_count(output: &mut String, result: &TerminalResult) {
+    let _ = writeln!(
+        output,
+        "SECRET_SCRUB_VIOLATIONS={}",
+        result.secret_scrub_violations
+    );
 }
 
 fn print_scrub_warning(violations: u64, files: u64, directory: &std::path::Path) {
@@ -427,7 +487,7 @@ mod tests {
     fn disabled() -> RunLogStorageResolution {
         RunLogStorageResolution::new(
             RunLogStorageMode::Disabled,
-            RunLogStorageReason::ConfigFileMissing,
+            RunLogStorageReason::EnvironmentUnset,
             None,
             "client",
             Some("local-id".to_owned()),
@@ -442,7 +502,7 @@ mod tests {
             "client",
         )));
         assert_eq!(
-            render_start(&enabled, true),
+            render_start(&enabled, None),
             "RUN_ID=run-1\nSKILL=review\nLOG_ROOT=/logs\nRUN_DIR=/logs/review/run-1\n\
              CONTEXT_FILE=/state/context.json\nRUN_LOG_STORAGE=enabled\n\
              RUN_LOG_STORAGE_REASON=injected-storage\nSTORAGE_BASE_URI=gs://bucket\n\
@@ -451,10 +511,10 @@ mod tests {
              PREFLIGHT_OK=true\nLIFECYCLE_STARTED=true\n"
         );
         let local = started(disabled());
-        let output = render_start(&local, true);
+        let output = render_start(&local, None);
         for line in [
             "RUN_LOG_STORAGE=disabled",
-            "RUN_LOG_STORAGE_REASON=config-file-missing",
+            "RUN_LOG_STORAGE_REASON=environment-unset",
             "STORAGE_BASE_URI=",
             "TOOL_REPO_URI=",
             "RUN_LOGS_URI=",
@@ -481,6 +541,7 @@ mod tests {
                 remote_status: RemotePublicationStatus::Created,
                 cache_status: CachePublicationStatus::Promoted,
             }),
+            kept_dir: None,
             secret_scrub_violations: 2,
             files_scrubbed: 1,
             breadcrumb_warning: None,
@@ -504,15 +565,18 @@ mod tests {
             outcome: LifecycleOutcome::Cancelled,
             resolution: disabled(),
             publication: None,
-            secret_scrub_violations: 0,
-            files_scrubbed: 0,
+            kept_dir: Some(PathBuf::from("/state/kept/run-2")),
+            secret_scrub_violations: 3,
+            files_scrubbed: 1,
             breadcrumb_warning: None,
         };
         let output = render_terminal(&skipped, "review", "run-2");
         assert!(output.contains("RUN_LOG_PUBLICATION=skipped-disabled\n"));
         assert!(output.contains("LIFECYCLE_FLUSHED=false\n"));
         assert!(output.contains("LIFECYCLE_TERMINALIZED=true\n"));
+        assert!(output.contains("KEPT_LOG_DIR=/state/kept/run-2\nSECRET_SCRUB_VIOLATIONS=3\n"));
         assert!(!output.contains("REMOTE_KEY="));
+        assert!(!output.contains("CACHE_DIR="));
         assert_eq!(
             terminal_failure_stdout(LifecycleOutcome::Cancelled),
             "OUTCOME=cancelled\nRUN_LOG_PUBLICATION=failed\nLIFECYCLE_FLUSHED=false\nLIFECYCLE_TERMINALIZED=false\n"

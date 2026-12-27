@@ -251,32 +251,41 @@ The names are yours. Leave out `codex` or `cursor` where an account has no such 
 
 ### Run-log object storage
 
-Remote run-log publication is optional. A consumer repository may provide a
-root `tools-config.toml` with the larch storage base:
+Every run writes logs. Copying them to a bucket is optional, and off by
+default. One environment variable turns it on:
 
-```toml
-[larch]
-storage_base_uri = "s3://zhupanov"
+```bash
+export LARCH_STORAGE_BASE_URI="s3://my-bucket"
 ```
 
-The file is shared by independently configured tools. Each tool owns one table
-named for the tool and ignores unrelated tool tables. There is no global
-version and no configured `client_repo`. Resolution applies this order:
+| At the start of a run | What happens |
+|---|---|
+| The variable is unset or empty | No backup, reason `environment-unset`. The logs stay on this machine |
+| It is set, and the bucket answers | The run's archive is uploaded when the run ends |
+| It is set, and the bucket can't be reached | One warning, reason `storage-unreachable`. The run goes on, and its logs stay on this machine |
+| It is set to an invalid value | The run stops, naming the value |
+
+No file turns the backup on. Resolution applies this order:
 
 1. Reject a non-empty `LARCH_LOGS_URI` with migration guidance.
-2. If `tools-config.toml` exists, require a regular, non-symlinked, readable,
-   valid TOML file. Require `[larch]`, when present, to be a table with no
-   unknown keys. A present `storage_base_uri` must be a strict non-empty
-   string.
-3. A non-empty `LARCH_STORAGE_BASE_URI` enables storage and overrides a valid
-   file value. It does not hide invalid present configuration. Nested larch
-   commands receive this override and `LARCH_LOGS_URI`, so they resolve or
-   refuse storage as the outer command does.
-4. Without an override, a missing file, missing `[larch]`, or omitted
-   `storage_base_uri` disables publication with reason
-   `config-file-missing`, `larch-table-missing`, or
-   `storage-base-uri-omitted`. A valid field enables publication with reason
-   `repository-config`.
+2. If the repository has a root `tools-config.toml`, require a regular,
+   non-symlinked, readable, valid TOML file. Each tool owns one table named for
+   the tool and ignores the others. `[larch]`, when present, must be a table
+   with no unknown keys. Its `storage_base_uri`, which turned the backup on in
+   earlier versions, is still accepted and checked, but no longer does.
+3. A non-empty `LARCH_STORAGE_BASE_URI` turns the backup on. It does not hide
+   an invalid file. Nested larch commands receive it and `LARCH_LOGS_URI`, so
+   they resolve or refuse storage as the outer command does.
+
+Without a backup, a run's redacted logs are kept at:
+
+```text
+${XDG_STATE_HOME:-~/.local/state}/larch/run-logs-local/v1/<client-repo>/<repository-id>/<skill>/<run-id>/
+```
+
+The end of the run prints that directory as `KEPT_LOG_DIR`. Larch never deletes
+these logs: remove the ones you no longer need. To analyze them, pass
+`--log-root` with the directory above `<skill>` to a command that takes it.
 
 Larch always derives and validates the client repository from
 `remote.origin.url`. Disabled storage does not relax Git-root or repository
@@ -292,10 +301,7 @@ derives:
 ```
 
 Accepted schemes are `gs://`, `s3://`, and `r2://`. The value must not contain
-credentials. Invalid present configuration fails before run work starts.
-Missing configuration disables remote publication. Skills warn, retain local
-staging and bookkeeping during the invocation, then terminalize without a
-remote archive, synchronized cache, or pending publication.
+credentials. An invalid value or file fails before run work starts.
 
 The Rust-owned lifecycle, standalone publish/sync, and preflight paths use the
 official AWS SDK's non-process credential chain. R2 also requires a 32-character lowercase hexadecimal
@@ -312,13 +318,6 @@ provider inputs. Larch has no credential file or repository trust registry.
 
 The full URI, provider, archive, cache, sync, and error rules live in
 [Run-log storage contracts](run-log-archive.md).
-
-This repository's `tools-config.toml` contains only:
-
-```toml
-[larch]
-storage_base_uri = "s3://zhupanov"
-```
 
 The one-time migration to the current storage layout completed on 2026-07-24 and
 needs no operator action. The
@@ -340,7 +339,7 @@ epic_group_url = "https://gitlab.example.com/acme/tools"
 
 Both keys are optional. The table is separate from `[larch]` because every
 released larch refuses unknown `[larch]` keys, while it ignores tables it
-does not own. The file follows the same rules as for run-log storage: a
+does not own. The file must be a
 regular, non-symlinked, readable, valid TOML file. A missing file or table
 leaves both keys unset.
 

@@ -361,7 +361,7 @@ fn terminal_log_publish_reads_the_run_below_the_selected_state_root() {
 /// Run `design log-publish` through an entrypoint that keeps what its nested
 /// commands reported and the credential path they received. Return the outer
 /// stderr and that record.
-fn nested_lifecycle_failure(config: Option<&str>, settings: &[(&str, &str)]) -> (String, String) {
+fn nested_lifecycle_failure(settings: &[(&str, &str)]) -> (String, String) {
     use std::os::unix::fs::PermissionsExt as _;
 
     let temp = TempDir::new().expect("tempdir");
@@ -381,9 +381,6 @@ fn nested_lifecycle_failure(config: Option<&str>, settings: &[(&str, &str)]) -> 
             "https://github.com/acme/client.git",
         ],
     );
-    if let Some(config) = config {
-        fs::write(consumer.join("tools-config.toml"), config).expect("storage configuration");
-    }
     let entrypoint = plugin.join("scripts/larch.sh");
     fs::write(
         &entrypoint,
@@ -423,8 +420,8 @@ fn nested_lifecycle_failure(config: Option<&str>, settings: &[(&str, &str)]) -> 
     )
 }
 
-fn assert_nested_lifecycle(config: Option<&str>, setting: (&str, &str), expected: &str) {
-    let (outer, nested) = nested_lifecycle_failure(config, &[setting]);
+fn assert_nested_lifecycle(settings: &[(&str, &str)], expected: &str) {
+    let (outer, nested) = nested_lifecycle_failure(settings);
     assert!(
         nested.contains(expected),
         "nested: {nested}\nouter: {outer}"
@@ -434,10 +431,9 @@ fn assert_nested_lifecycle(config: Option<&str>, setting: (&str, &str), expected
 
 #[test]
 fn nested_lifecycle_start_uses_the_storage_override() {
-    // The override alone enables storage, so the run is looked for below it.
+    // The variable alone enables storage, so the run is looked for below it.
     assert_nested_lifecycle(
-        None,
-        ("LARCH_STORAGE_BASE_URI", "s3://b"),
+        &[("LARCH_STORAGE_BASE_URI", "s3://b")],
         "/client/storage-origins/",
     );
 }
@@ -445,8 +441,7 @@ fn nested_lifecycle_start_uses_the_storage_override() {
 #[test]
 fn nested_lifecycle_start_refuses_the_retired_storage_setting() {
     assert_nested_lifecycle(
-        None,
-        ("LARCH_LOGS_URI", "s3://old-bucket"),
+        &[("LARCH_LOGS_URI", "s3://old-bucket")],
         "LARCH_LOGS_URI is no longer supported",
     );
 }
@@ -454,8 +449,10 @@ fn nested_lifecycle_start_refuses_the_retired_storage_setting() {
 #[test]
 fn nested_lifecycle_start_receives_the_google_credential_path() {
     assert_nested_lifecycle(
-        Some("[larch]\nstorage_base_uri = \"gs://bucket\"\n"),
-        ("GOOGLE_APPLICATION_CREDENTIALS", "/key.json"),
+        &[
+            ("LARCH_STORAGE_BASE_URI", "gs://bucket"),
+            ("GOOGLE_APPLICATION_CREDENTIALS", "/key.json"),
+        ],
         "credentials=/key.json\n",
     );
 }

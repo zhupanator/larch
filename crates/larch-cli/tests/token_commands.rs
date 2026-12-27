@@ -99,11 +99,6 @@ impl MeasurementFixture {
         run_git(&root, &["config", "user.name", "Larch Test"]);
         fs::write(root.join("README.md"), "").expect("fixture readme");
         fs::write(root.join("docs/guide.md"), "").expect("fixture guide");
-        fs::write(
-            root.join("tools-config.toml"),
-            "[larch]\nstorage_base_uri = \"s3://fixture-bucket/larch-tests\"\n",
-        )
-        .expect("fixture storage configuration");
         run_git(&root, &["add", "."]);
         run_git(&root, &["commit", "-m", "fixture"]);
         run_git(
@@ -123,22 +118,18 @@ impl MeasurementFixture {
         }
     }
 
-    fn run(&self, verb: &str) -> Output {
+    fn run(&self, verb: &str, storage: &str) -> Output {
         let mut command = AssertCommand::cargo_bin("larch").expect("larch binary should build");
         command
             .current_dir(&self.root)
             .env("HOME", &self.home)
             .env("XDG_STATE_HOME", &self.state)
+            .env("LARCH_STORAGE_BASE_URI", storage)
             .env("LARCH_MEASURE_DATE", "fixture")
             .env_remove("CLAUDE_PROJECT_DIR")
             .env_remove("LARCH_LOGS_URI")
-            .env_remove("LARCH_STORAGE_BASE_URI")
             .args(["token", verb]);
         command.output().expect("measurement command should launch")
-    }
-
-    fn disable_storage(&self) {
-        fs::remove_file(self.root.join("tools-config.toml")).expect("remove storage config");
     }
 }
 
@@ -456,7 +447,7 @@ fn append_record_tolerates_absent_sidecar() {
 #[test]
 fn measurement_source_commands_preserve_black_box_wires() {
     let fixture = MeasurementFixture::new();
-    let markdown = fixture.run("measure-md-cost");
+    let markdown = fixture.run("measure-md-cost", "s3://fixture-bucket/larch-tests");
     assert_eq!(markdown.status.code(), Some(0));
     assert_eq!(stderr(&markdown), "");
     let markdown_path = wrote_path(&markdown);
@@ -471,7 +462,7 @@ docs/guide.md\ttier-3-doc\t0\t0\t0\t0\n\
 README.md\ttier-3-other\t0\t0\t0\t0\n"
     );
 
-    let ngram = fixture.run("measure-ngram-duplication");
+    let ngram = fixture.run("measure-ngram-duplication", "s3://fixture-bucket/larch-tests");
     assert_eq!(ngram.status.code(), Some(0));
     assert_eq!(stderr(&ngram), "");
     let ngram_path = wrote_path(&ngram);
@@ -635,8 +626,7 @@ fn report_preserves_fail_open_unavailable_envelope() {
 #[test]
 fn corpus_measurements_preserve_disabled_storage_refusal() {
     let fixture = MeasurementFixture::new();
-    fixture.disable_storage();
-    let refusal = "run-log storage is disabled; configure [larch].storage_base_uri or set LARCH_STORAGE_BASE_URI\n";
+    let refusal = "run-log storage is disabled; set LARCH_STORAGE_BASE_URI to the bucket's base URI\n";
     for verb in [
         "measure-cache-efficiency",
         "measure-checks-digest-savings",
@@ -644,7 +634,7 @@ fn corpus_measurements_preserve_disabled_storage_refusal() {
         "measure-realized-cost",
         "measure-references-heatmap",
     ] {
-        let output = fixture.run(verb);
+        let output = fixture.run(verb, "");
         assert_eq!(output.status.code(), Some(4), "{verb}");
         assert_eq!(stdout(&output), "", "{verb}");
         let prefix = if verb == "measure-cache-efficiency" {

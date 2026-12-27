@@ -77,7 +77,7 @@ Success must be one of:
 - `RUN_LOG_PUBLICATION=published`, `LIFECYCLE_FLUSHED=true`, and verified remote
   and cache fields;
 - `RUN_LOG_PUBLICATION=skipped-disabled`,
-  `LIFECYCLE_FLUSHED=false`, and no remote fields; or
+  `LIFECYCLE_FLUSHED=false`, `KEPT_LOG_DIR`, and no remote fields; or
 - explicit operator suppression with
   `RUN_LOG_PUBLICATION=skipped-suppressed` and
   `RUN_LOG_PUBLISH_SKIPPED=no-logs-commit`.

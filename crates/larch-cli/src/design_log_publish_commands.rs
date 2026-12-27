@@ -438,9 +438,7 @@ fn publish_design_logs(
             }
             // Forward non-empty lifecycle stderr (breadcrumb warnings) like Python.
             let stderr = stderr.trim();
-            if !stderr.is_empty()
-                && !stderr.contains("publication skipped because storage was disabled")
-            {
+            if !stderr.is_empty() {
                 eprintln!("{stderr}");
             }
             stdout
@@ -461,10 +459,6 @@ fn publish_design_logs(
         scrub
     };
     if kv_last(&terminal, "RUN_LOG_PUBLICATION") == "skipped-disabled" {
-        let reason = kv_last(&terminal, "RUN_LOG_STORAGE_REASON");
-        eprintln!(
-            "**⚠ Run-log publication skipped because storage was disabled at lifecycle start ({reason}).**"
-        );
         return Ok(local_publication(PublicationStatus::Complete, scrub));
     }
     if kv_last(&terminal, "RUN_LOG_PUBLICATION") != "published" {

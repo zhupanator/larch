@@ -701,6 +701,7 @@ mod scripted_driver_tests {
                 repo_root: &repo,
                 resolution: &resolution,
                 local_resolution: &resolution,
+                parent_resolution: &resolution,
                 homes: &homes,
                 environment: &invocation.environment,
                 skill: "implement-epic",

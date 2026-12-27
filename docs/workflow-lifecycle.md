@@ -123,11 +123,10 @@ Certain steps in the workflow depend on configuration prerequisites and are skip
 ## Run-log lifecycle
 
 Every shipped skill derives the client repository from local
-`remote.origin.url` and resolves run-log storage once. Valid
-`tools-config.toml` or `LARCH_STORAGE_BASE_URI` enables storage and a
-prefix-scoped provider preflight. Missing configuration disables remote
-publication without blocking run work; invalid present configuration and
-configured provider failures still fail closed. Each invocation pins mode,
+`remote.origin.url` and resolves run-log storage once.
+`LARCH_STORAGE_BASE_URI` enables storage and a prefix-scoped provider
+preflight. Without it, or when that preflight fails, the run goes on with
+remote publication disabled; an invalid value or file still fails closed. Each invocation pins mode,
 reason, client repository, and either canonical storage identity or a local
 repository namespace digest in its durable context. Specialized design,
 implement, and review owners adopt their rich staging trees into that same
@@ -139,7 +138,7 @@ create-only object at
 requires a validated unpacked cache directory. Failure returns nonzero and
 keeps a content-pinned pending archive for retry. Disabled terminal paths write
 universal terminal artifacts, skip archive, provider, cache, and pending-state
-operations, then clean staging. No run-log path creates a Git
+operations, keep the redacted logs on this machine, then clean staging. No run-log path creates a Git
 branch, commit, push, pull request, or merge.
 
 `/implement` exposes this boundary as two distinct steps. Step 18, `logs flush`,

@@ -46,12 +46,6 @@ use crate::{
 const VERB_TIMEOUT: Duration = Duration::from_secs(300);
 /// Lifecycle manifest schema version that can pin disabled publication.
 const DISABLED_LIFECYCLE_SCHEMA_VERSION: i64 = 3;
-/// Storage-resolution reasons that mean publication was disabled.
-const DISABLED_STORAGE_REASONS: [&str; 3] = [
-    "config-file-missing",
-    "larch-table-missing",
-    "storage-base-uri-omitted",
-];
 /// Execution-issue category the needs-user ship handoff records under.
 const NEEDS_USER_CATEGORY: &str = "Tool Failures";
 /// Rate-override environment names `--cost-overrides-json` may set.
@@ -804,7 +798,8 @@ fn pins_disabled_publication(manifest: &Map<String, Value>, run_id: &str) -> boo
         .and_then(Value::as_i64)
         != Some(DISABLED_LIFECYCLE_SCHEMA_VERSION)
         || text("publication_mode") != "disabled"
-        || !DISABLED_STORAGE_REASONS.contains(&text("storage_resolution_reason"))
+        || !crate::run_log_commands::DISABLED_STORAGE_REASONS
+            .contains(&text("storage_resolution_reason"))
         || text("skill") != "implement"
         || text("run_id") != run_id
     {

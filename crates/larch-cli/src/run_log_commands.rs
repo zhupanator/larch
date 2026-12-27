@@ -519,7 +519,9 @@ pub fn resolve_repository_environment_path(
 }
 
 /// Storage-resolution reasons a disabled-publication manifest may carry.
-pub const DISABLED_STORAGE_REASONS: [&str; 3] = [
+pub const DISABLED_STORAGE_REASONS: [&str; 5] = [
+    "environment-unset",
+    "storage-unreachable",
     "config-file-missing",
     "larch-table-missing",
     "storage-base-uri-omitted",

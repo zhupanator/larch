@@ -294,7 +294,10 @@ mod tests {
         .expect("write");
         let resolution = crate::resolve_run_log_storage(
             dir.path(),
-            &std::collections::HashMap::new(),
+            &std::collections::HashMap::from([(
+                "LARCH_STORAGE_BASE_URI".to_owned(),
+                "s3://zhupanov".to_owned(),
+            )]),
             "git@github.com:org/repo.git",
         )
         .expect("storage");

@@ -35,8 +35,8 @@ Batch names are relative to the lifecycle-owned staging tree. They never select
 or reconstruct remote storage. With storage enabled, the shared lifecycle
 routes the terminal archive to
 `<base>/larch/<client-repo>/run-logs/<skill>/<run-id>.tar.gz`. With storage
-disabled, writers continue to use the same local batches during the run, then
-successful terminalization removes staging without an archive, synchronized
+disabled, writers use the same local batches, and successful terminalization
+keeps the redacted tree on this machine, without an archive, synchronized
 cache, or pending publication. Analyzers use an explicit local `--log-root` or
 the storage-origin-bound corpus root returned by the shared synchronizer. They
 never treat disabled storage as an empty corpus.

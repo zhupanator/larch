@@ -129,7 +129,7 @@ pub mod env {
     pub const LARCH_R2_ENDPOINT: &str = "LARCH_R2_ENDPOINT";
     /// Canonical run identifier.
     pub const LARCH_RUN_ID: &str = "LARCH_RUN_ID";
-    /// Base object-storage URI override for run-log publication.
+    /// Base object-storage URI that turns on the run-log backup.
     pub const LARCH_STORAGE_BASE_URI: &str = "LARCH_STORAGE_BASE_URI";
     /// Optional byte ceiling for a composed vendor failure diagnostic.
     pub const LARCH_VENDOR_FAILURE_DIAG_BYTES: &str = "LARCH_VENDOR_FAILURE_DIAG_BYTES";

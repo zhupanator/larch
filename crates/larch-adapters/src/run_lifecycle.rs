@@ -33,6 +33,7 @@ use regex::Regex;
 use crate::{
     PathIntent, TemporaryRoot, atomic_write_bytes, ensure_directory_chain,
     run_log_manifest::{ManifestStore, utc_now},
+    session_lifecycle::split_ancestor_tail,
 };
 
 /// Integrity manifest stored beside every materialized run archive.
@@ -100,6 +101,9 @@ pub struct StartRequest<'a> {
     pub repo_root: &'a Path,
     pub resolution: &'a RunLogStorageResolution,
     pub local_resolution: &'a RunLogStorageResolution,
+    /// The configured storage a parent run may have started with, also when this
+    /// run falls back to `local_resolution`.
+    pub parent_resolution: &'a RunLogStorageResolution,
     pub homes: &'a LifecycleHomes,
     pub environment: &'a HashMap<String, String>,
     pub skill: &'a str,
@@ -203,6 +207,8 @@ pub struct TerminalResult {
     pub outcome: LifecycleOutcome,
     pub resolution: RunLogStorageResolution,
     pub publication: Option<PublicationResult>,
+    /// Where a run that was not uploaded keeps its logs.
+    pub kept_dir: Option<PathBuf>,
     pub secret_scrub_violations: u64,
     pub files_scrubbed: u64,
     pub breadcrumb_warning: Option<String>,
@@ -442,12 +448,12 @@ pub fn promote_staging_run_directory(
 /// # Errors
 /// Returns a lifecycle error before exposing a partial success envelope.
 pub fn start(request: &StartRequest<'_>) -> Result<StartedRun, LifecycleError> {
-    validate_identity(request.skill, request.run_id.unwrap_or("generated"))?;
+    validate_publication_identity(request.skill, request.run_id.unwrap_or("generated"))?;
     let parent = resolve_parent(request)?;
     let run_id = request
         .run_id
         .map_or_else(|| Uuid::new_v4().to_string(), str::to_owned);
-    validate_identity(request.skill, &run_id)?;
+    validate_publication_identity(request.skill, &run_id)?;
     if !request.issue.is_empty() && !request.issue.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(LifecycleError::new(format!(
             "invalid issue: {}",
@@ -504,6 +510,12 @@ pub fn start(request: &StartRequest<'_>) -> Result<StartedRun, LifecycleError> {
         run_id,
         log_root,
     );
+    // The end of a local run moves its logs there, and then deletes its staging.
+    if overlap(&context.run_dir, &kept_log_root(request.homes)) {
+        return Err(LifecycleError::new(
+            "lifecycle log root overlaps the run logs kept on this machine",
+        ));
+    }
     prepare_manifest(request, &context, parent.as_ref(), request.resolution, true)?;
     ensure_execution_issues(&context)?;
     let context_file = context_path(
@@ -565,7 +577,7 @@ fn resolve_parent(request: &StartRequest<'_>) -> Result<Option<(String, String)>
         request.repo_root,
         &raw.skill,
         &raw.run_id,
-        request.resolution,
+        request.parent_resolution,
         request.local_resolution,
         request.homes,
     )?;
@@ -732,28 +744,6 @@ pub async fn finish(
         ],
         &now(),
     )?;
-    if started.resolution.mode() == RunLogStorageMode::Disabled {
-        remove_tree_strict(
-            started
-                .context_file
-                .parent()
-                .ok_or_else(|| LifecycleError::new("lifecycle context parent is missing"))?,
-        )?;
-        remove_tree_strict(&started.context.run_dir)?;
-        return Ok(TerminalResult {
-            outcome: request.outcome,
-            resolution: started.resolution,
-            publication: None,
-            secret_scrub_violations: request.pre_scrub_violations,
-            files_scrubbed: 0,
-            breadcrumb_warning: None,
-        });
-    }
-    let storage = started
-        .resolution
-        .storage()
-        .ok_or_else(|| LifecycleError::new("enabled lifecycle storage is missing"))?;
-    let store = store.ok_or_else(|| LifecycleError::new("enabled object store is missing"))?;
     let breadcrumb_warning = publish_run_breadcrumbs(
         &started.context.log_root,
         &started.context.run_dir,
@@ -761,11 +751,31 @@ pub async fn finish(
     )
     .err()
     .map(|error| error.to_string());
-    let (scrubbed, files_scrubbed) = scrub_tree(&started.context.run_dir)?;
+    let (scrubbed, files_scrubbed) = scrub_tree(&started.context.run_dir, Unreadable::Skip)?;
     let secret_scrub_violations = request
         .pre_scrub_violations
         .checked_add(scrubbed)
         .ok_or_else(|| LifecycleError::new("secret scrub violation count overflowed"))?;
+    if started.resolution.mode() == RunLogStorageMode::Disabled {
+        let (kept, late) = keep_local_run(request.homes, &started)?;
+        let secret_scrub_violations = secret_scrub_violations
+            .checked_add(late)
+            .ok_or_else(|| LifecycleError::new("secret scrub violation count overflowed"))?;
+        return Ok(TerminalResult {
+            outcome: request.outcome,
+            resolution: started.resolution,
+            publication: None,
+            kept_dir: Some(kept),
+            secret_scrub_violations,
+            files_scrubbed,
+            breadcrumb_warning,
+        });
+    }
+    let storage = started
+        .resolution
+        .storage()
+        .ok_or_else(|| LifecycleError::new("enabled lifecycle storage is missing"))?;
+    let store = store.ok_or_else(|| LifecycleError::new("enabled object store is missing"))?;
     let publication = publish(request.homes, storage, &started.context, store).await?;
     if let Some(parent) = started.context_file.parent() {
         let _ = fs::remove_dir_all(parent);
@@ -774,10 +784,117 @@ pub async fn finish(
         outcome: request.outcome,
         resolution: started.resolution,
         publication: Some(publication),
+        kept_dir: None,
         secret_scrub_violations,
         files_scrubbed,
         breadcrumb_warning,
     })
+}
+
+/// Keep the logs of a run that is not uploaded, then delete its staging.
+fn keep_local_run(
+    homes: &LifecycleHomes,
+    started: &StartedRun,
+) -> Result<(PathBuf, u64), LifecycleError> {
+    let context = &started.context;
+    let kept = kept_run_directory(homes, &started.resolution, &context.skill, &context.run_id);
+    let kept = keep_run(homes, &context.run_dir, &kept)?;
+    remove_tree_strict(
+        started
+            .context_file
+            .parent()
+            .ok_or_else(|| LifecycleError::new("lifecycle context parent is missing"))?,
+    )?;
+    remove_tree_strict(&context.run_dir)?;
+    Ok(kept)
+}
+
+/// Where a run that is not uploaded keeps its logs.
+///
+/// The directory above the skill's is a log root, as the analyzers' `--log-root`
+/// takes it.
+#[must_use]
+pub fn kept_run_directory(
+    homes: &LifecycleHomes,
+    resolution: &RunLogStorageResolution,
+    skill: &str,
+    run_id: &str,
+) -> PathBuf {
+    kept_log_root(homes)
+        .join("v1")
+        .join(resolution.client_repo())
+        .join(resolution.local_namespace_id().unwrap_or_default())
+        .join(skill)
+        .join(run_id)
+}
+
+fn kept_log_root(homes: &LifecycleHomes) -> PathBuf {
+    homes.state.join("larch/run-logs-local")
+}
+
+/// Whether one of two absolute paths holds the other, by any spelling that
+/// reaches the same directory: a link, or other letter case.
+fn overlap(left: &Path, right: &Path) -> bool {
+    let real = |path: &Path| {
+        let (existing, missing) = split_ancestor_tail(&path.to_string_lossy());
+        let existing = fs::canonicalize(&existing).unwrap_or(existing);
+        PathBuf::from(existing.join(missing).to_string_lossy().to_lowercase())
+    };
+    let (left, right) = (real(left), real(right));
+    left.starts_with(&right) || right.starts_with(&left)
+}
+
+/// Keep a whole, redacted copy of `staging`, and return where it is with the
+/// number of secrets that only the copy held.
+///
+/// Logs already kept are never changed: a run whose directory is taken, because
+/// its ID was used again or its end was interrupted after this copy, gets the
+/// next free `<run-id>-<n>`. The copy is made and scrubbed outside the
+/// directories that analyzers read, and appears there complete.
+fn keep_run(
+    homes: &LifecycleHomes,
+    staging: &Path,
+    kept: &Path,
+) -> Result<(PathBuf, u64), LifecycleError> {
+    let (Some(parent), Some(name)) = (kept.parent(), kept.file_name()) else {
+        return Err(LifecycleError::new("kept run-log directory is invalid"));
+    };
+    let incoming = kept_log_root(homes).join("incoming");
+    ensure_safe_directory(&incoming)?;
+    ensure_safe_directory(parent)?;
+    let temporary = materialization_temporary_path(&incoming, kept, "keep");
+    let result = (|| {
+        create_private_directory(&temporary)?;
+        copy_tree(staging, &temporary)?;
+        // A process that outlived the run can write between the first scrub and
+        // the copy, so what is kept is what gets checked.
+        let (late, _) = scrub_tree(&temporary, Unreadable::Refuse)?;
+        set_path_mode(&temporary, 0o700)?;
+        let mut target = kept.to_path_buf();
+        let mut taken = 1_u32;
+        loop {
+            if fs::symlink_metadata(&target).is_err() {
+                // A rename never replaces a directory that holds something.
+                match fs::rename(&temporary, &target) {
+                    Ok(()) => break,
+                    Err(error) if fs::symlink_metadata(&target).is_err() => {
+                        return Err(io_error(error));
+                    }
+                    Err(_) => {}
+                }
+            }
+            taken += 1;
+            let mut next = name.to_owned();
+            next.push(format!("-{taken}"));
+            target = parent.join(next);
+        }
+        sync_directory(parent)?;
+        Ok((target, late))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&temporary);
+    }
+    result
 }
 
 /// Finalize, verify, and redact a staged run before standalone publication.
@@ -816,7 +933,7 @@ pub fn prepare_run_for_publication<S: BuildHasher>(
     let breadcrumb_warning = publish_run_breadcrumbs(&root, &run_dir, environment)
         .err()
         .map(|error| error.to_string());
-    let (scrubbed, files_scrubbed) = scrub_tree(&run_dir)?;
+    let (scrubbed, files_scrubbed) = scrub_tree(&run_dir, Unreadable::Skip)?;
     let secret_scrub_violations = pre_scrub_violations
         .checked_add(scrubbed)
         .ok_or_else(|| LifecycleError::new("secret scrub violation count overflowed"))?;
@@ -841,7 +958,7 @@ pub fn prepare_run_for_publication<S: BuildHasher>(
 pub fn scrub_run_for_publication(staging_root: &Path) -> Result<(u64, u64), LifecycleError> {
     let staging = invocation_path(staging_root)?;
     ensure_existing_safe_directory(&staging)?;
-    scrub_tree(&staging)
+    scrub_tree(&staging, Unreadable::Skip)
 }
 
 fn context_json(context: &LifecycleContext) -> Result<Vec<u8>, LifecycleError> {
@@ -1650,15 +1767,35 @@ fn breadcrumb_source_confined<S: BuildHasher>(
     Ok(roots.iter().any(|root| source.starts_with(root)))
 }
 
-fn scrub_tree(root: &Path) -> Result<(u64, u64), LifecycleError> {
+/// What scrubbing does with a file it can't read whole.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unreadable {
+    /// A live staging tree can lose or change a file at any time.
+    Skip,
+    /// Nothing else writes to this tree, so nothing in it may go unchecked.
+    Refuse,
+}
+
+fn scrub_tree(root: &Path, unreadable: Unreadable) -> Result<(u64, u64), LifecycleError> {
     let mut violations = 0_u64;
     let mut files_scrubbed = 0_u64;
     for path in tree_files(root)? {
-        let Ok((bytes, metadata)) = read_stable_regular_file(&path) else {
-            continue;
+        let (bytes, metadata) = match read_stable_regular_file(&path) {
+            Ok(read) => read,
+            Err(_) if unreadable == Unreadable::Skip => continue,
+            Err(error) => return Err(error),
         };
-        let Ok(original) = String::from_utf8(bytes) else {
-            continue;
+        let original = match String::from_utf8(bytes) {
+            Ok(text) => text,
+            // One invalid byte must not hide the secrets around it. A file with
+            // nothing to redact keeps its exact bytes.
+            Err(error) => {
+                let text = String::from_utf8_lossy(error.as_bytes()).into_owned();
+                if redact(&text).text() == text {
+                    continue;
+                }
+                text
+            }
         };
         let result = redact(&original);
         let discovered = u64::try_from(result.findings().values().sum::<usize>())

@@ -5505,6 +5505,8 @@ fn clean_install_command(
         .env("CLEAN_INSTALL_EVENTS", &fixture.events)
         // Progress verbs write clone-scoped cache state; confine it to the fixture.
         .env("LARCH_TEST_CACHE_HOME", &fixture.root)
+        // The token reports read synchronized logs, so they need a bucket's name.
+        .env("LARCH_STORAGE_BASE_URI", "s3://fixture-bucket/larch-tests")
         .env("CLEAN_INSTALL_FAILURE", failure.unwrap_or_default());
     if let Some(root) = manifest_root {
         command.env("IMPLEMENT_TMPDIR", root);

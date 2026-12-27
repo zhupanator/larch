@@ -815,13 +815,15 @@ fn resolve_probe_directory(path: &Path) -> Result<Option<PathBuf>, ProbeError> {
     }
 }
 
+/// The path that Git's bytes name on this system.
 #[cfg(unix)]
-fn repository_path(path: &larch_core::GitPath) -> PathBuf {
+pub fn repository_path(path: &larch_core::GitPath) -> PathBuf {
     PathBuf::from(OsString::from_vec(path.as_bytes().to_vec()))
 }
 
+/// The path that Git's bytes name on this system.
 #[cfg(not(unix))]
-fn repository_path(path: &larch_core::GitPath) -> PathBuf {
+pub fn repository_path(path: &larch_core::GitPath) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(path.as_bytes()).into_owned())
 }
 

@@ -2,7 +2,7 @@
 //! directories that stay while a job needs them (#9936).
 
 use super::*;
-use larch_core::SlotLock;
+use larch_core::{LaunchGate, SlotLock};
 use std::process::Output;
 
 const FINALIZE_STATE: &str = "BRANCH_NAME=feature\nPR_NUMBER=\nPR_TITLE=T\nPR_URL=\nISSUE_NUMBER=\nREPO=\nDRAFT=false\nMERGE=false\nDEFERRED=false\nREPO_UNAVAILABLE=true\nPR_CLOSED=false\nDESIGN_ONLY_DONE=false\nBAIL_NEEDS_USER_INPUT=false\nSTALL_TRACKING=false\nDONE_RENAME_APPLIED=false\nEXPECTED_SESSION_ID=owned\nEXPECTED_TMPDIR_BASENAME_PREFIX=other-\n";
@@ -285,25 +285,43 @@ fn a_displaced_daemon_ends_its_job_and_leaves_the_slot_as_it_is() {
 
 #[test]
 fn a_job_whose_registry_is_gone_ends_with_its_daemon() {
-    for session_too in [false, true] {
+    // Where the daemon stands when the registry goes, and whether its session
+    // goes too.
+    let check = |phase: &str, session_too: bool| {
         let sandbox = Sandbox::new();
         let step = "no-registry";
         let tmpdir = sandbox.session(step);
+        let barriers = sandbox.session("barriers");
+        fs::write(barriers.join(format!("{phase}.armed")), "").expect("arm barrier");
         let script = format!("{NESTED} sleep 60");
-        assert_started(start_script(&sandbox, step, &tmpdir, "60", own_pid(), &script));
+        let mut start = start_script(&sandbox, step, &tmpdir, "60", own_pid(), &script);
+        start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
+        assert_started(start);
         let entry = read_entry(&registry_row(&sandbox, step)).expect("row");
         let nested = written_pid(&tmpdir.join("written"));
+        wait_for_file(&barriers.join(format!("{phase}.reached")), phase);
         let gone = sandbox.root.path().join("gone");
         fs::rename(sandbox.root.path().join("registry"), &gone).expect("no registry");
         if session_too {
             fs::rename(&tmpdir, sandbox.root.path().join("no-session")).expect("no session");
         }
+        fs::write(barriers.join(format!("{phase}.release")), "").expect("release barrier");
 
         wait_until_ended(nested);
         assert_group_gone(entry.child.pgid, "a daemon without its registry");
         wait_until_ended(entry.daemon.pid);
         assert!(!entry.result_env.exists(), "a job without its row published");
-    }
+    };
+    std::thread::scope(|scope| {
+        for (phase, session_too) in [
+            ("heartbeat-claimed", false),
+            ("heartbeat-checked", false),
+            ("before-worker-reap", false),
+            ("before-worker-reap", true),
+        ] {
+            scope.spawn(move || check(phase, session_too));
+        }
+    });
 }
 
 #[test]
@@ -393,6 +411,55 @@ fn every_direct_cleanup_keeps_the_directory_of_a_registered_job() {
         let removed = clean();
         assert!(removed.status.success(), "{removed:?}");
         assert!(!tmpdir.exists(), "{direct} kept a directory without a job");
+    }
+}
+
+/// The job's row is gone and its supervisor has yet to write how the daemon
+/// ended (#10010).
+#[test]
+fn a_supervisors_last_write_and_a_removal_exclude_each_other() {
+    for under_way in [false, true] {
+        let sandbox = Sandbox::new();
+        let step = "last-write";
+        let tmpdir = owned_session(&sandbox, "claude-implement-last-write");
+        let barriers = sandbox.session("barriers");
+        fs::write(barriers.join("before-daemon-termination.armed"), "").expect("arm barrier");
+        let mut start = start_script(&sandbox, step, &tmpdir, "60", own_pid(), "exit 0");
+        start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
+        assert_started(start);
+        let reached = barriers.join("before-daemon-termination.reached");
+        wait_for_file(&reached, "the supervisor's last write");
+        let supervisor = phase_process_pid(&reached);
+        assert!(!has_job_row(&sandbox.registry()), "the job still has its row");
+        let release = || {
+            fs::write(barriers.join("before-daemon-termination.release"), "")
+                .expect("release barrier");
+        };
+        if under_way {
+            // A removal that has made its checks and begins to delete.
+            let removal = LaunchGate::removal(&sandbox.registry(), DEADLINE)
+                .expect("gate")
+                .expect("no launch");
+            release();
+            sleep(Duration::from_secs(1));
+            let status = tmpdir.join(format!("bgjob/{step}.daemon-status.env"));
+            let status = fs::read_to_string(status).expect("daemon status");
+            assert!(status.contains("DAEMON_STATE=PENDING"), "{status}");
+            assert!(runs(supervisor), "the supervisor did not wait");
+            fs::remove_dir_all(&tmpdir).expect("remove the session");
+            drop(removal);
+        } else {
+            let removed = raw_larch(&sandbox)
+                .env("HOME", sandbox.session("home"))
+                .args(["session", "cleanup-tmpdir", "--dir"])
+                .arg(&tmpdir)
+                .output()
+                .expect("cleanup-tmpdir");
+            assert!(removed.status.success(), "{removed:?}");
+            release();
+        }
+        wait_until_ended(supervisor);
+        assert!(!tmpdir.exists(), "a file was written back");
     }
 }
 

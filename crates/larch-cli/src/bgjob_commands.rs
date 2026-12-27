@@ -40,7 +40,7 @@ use larch_core::{
     startup_env_path, startup_in_progress, startup_rows, stop_is_requested, unlink_entry,
     validate_merge_result_env, validate_run_id, validate_slug, validate_terminal_stdout_key,
     validate_timing_overrides, wait_lease_is_fresh_at, worker_status_path, write_entry,
-    write_entry_at, write_merge_result_env as write_merge_result_env_file,
+    write_merge_result_env as write_merge_result_env_file,
 };
 use nix::{
     sys::signal::{Signal, killpg},
@@ -797,7 +797,9 @@ fn launch(parsed: &StartArguments) -> Result<String, String> {
 /// Keep every session directory from being removed while the result is held.
 ///
 /// A launch takes it before it looks at a path of its session or makes one, so
-/// a directory that is gone by then is refused and not made again.
+/// a directory that is gone by then is refused and not made again. A daemon's
+/// supervisor takes it for its last write, which comes after the job's row is
+/// gone.
 ///
 /// # Errors
 ///
@@ -1368,6 +1370,13 @@ fn write_daemon_termination(
         },
         _ => return Err("daemon-monitor-termination-unavailable".to_owned()),
     };
+    phase_barrier("before-daemon-termination").map_err(|error| one_line(&error))?;
+    if !root.is_dir() {
+        return Ok(());
+    }
+    // The monitor has removed the row by now unless it failed, so only the gate
+    // keeps a removal of the session directory from running at the same time.
+    let _gate = enter_launch()?;
     private_atomic_write(
         path,
         &render_rows(&daemon_status_rows(DaemonStatus::Terminated(termination))),
@@ -1871,12 +1880,7 @@ fn monitor(
         match refresh_registry_heartbeat(entry, registry, step.wall_time_s) {
             Ok(true) => {}
             Ok(false) => break (MonitorTerminal::Displaced, elapsed),
-            Err(reason) => {
-                // With the registry gone no recovery would ever find the job,
-                // and a stop stores its evidence there before it signals.
-                let _ = registry_root();
-                break (MonitorTerminal::Failed("heartbeat-failed", reason), elapsed);
-            }
+            Err(reason) => break (MonitorTerminal::Failed("heartbeat-failed", reason), elapsed),
         }
         // Test-only phase barriers can stop the daemon after its worker
         // becomes a zombie but before this direct parent reaps it. That is
@@ -1980,17 +1984,13 @@ fn refresh_registry_heartbeat(
     let Some(slot) = SlotLock::try_acquire(registry).map_err(|error| one_line(&error))? else {
         return Ok(true);
     };
+    phase_barrier("heartbeat-claimed").map_err(|error| one_line(&error))?;
     if !slot.is_held_by(entry) {
         return Ok(false);
     }
+    phase_barrier("heartbeat-checked").map_err(|error| one_line(&error))?;
     entry.heartbeat_epoch = wall_epoch(wall_time_s)?;
-    let root = registry
-        .parent()
-        .ok_or_else(|| "registry-path-has-no-parent".to_owned())?;
-    let written = write_entry_at(entry, Some(root)).map_err(|error| one_line(&error))?;
-    if written != registry {
-        return Err("registry-heartbeat-path-mismatch".to_owned());
-    }
+    slot.rewrite_row(entry).map_err(|error| one_line(&error))?;
     Ok(true)
 }
 
@@ -2034,6 +2034,10 @@ fn end_job(
         .log_dir
         .join(format!("{}.kill.log.jsonl", request.step));
     let grace = stop_grace(entry);
+    // A stop stores its evidence in the registry before it signals. With the
+    // registry gone it would signal nothing, and no recovery would ever find
+    // the job.
+    let _ = registry_root();
     let mut row = entry.clone();
     let mut job = job_groups(entry, registry);
     job.stop(

@@ -501,7 +501,7 @@ git commit --amend
 "$CLAUDE_PLUGIN_ROOT/scripts/larch.sh" patch build --source "$PWD" --fix <merged commit>
 ```
 
-`CLAUDE_PLUGIN_ROOT` is the installed release's directory. The build compiles larch from scratch, which takes several minutes. It asks GitHub whether each fix is on larch's default branch. It refuses a source with uncommitted files, another base, or a commit that no `--fix` explains. While an earlier copy is damaged, it names that copy for you to remove first. A refused or failed build leaves no copy. It ends by printing the copy's `folder`, below `patches/` in larch's state directory: `$XDG_STATE_HOME/larch`, or `~/.local/state/larch`.
+`CLAUDE_PLUGIN_ROOT` is the installed release's directory. The build compiles larch from scratch, which takes several minutes. It asks GitHub whether each fix is on larch's default branch. It refuses a source with uncommitted files, another base, or a commit that no `--fix` explains. It never replaces a copy: when a damaged one was made from the same source, it names that copy for you to remove first. A refused or failed build leaves no copy. It ends by printing the copy's `folder`, below `patches/` in larch's state directory: `$XDG_STATE_HOME/larch`, or `~/.local/state/larch`.
 
 **Use.** `patch use <folder>` checks every file of the copy. It then prints the exact start of each larch command (`run`) and the changed files to read (`read`), what a session loads only at its start (`loaded-at-start`), and the command that starts a session on the copy (`restart`).
 

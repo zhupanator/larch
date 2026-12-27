@@ -20,7 +20,7 @@ mod patch_commands_tests {
         missing: Option<String>,
         free: u64,
         fails: bool,
-        /// What the executable's self-check gives, if not the right answer.
+        /// What the executable's self-check prints, if not the right answer.
         self_check: Option<Result<String, String>>,
         /// A tracked file that the compile changes.
         changes: Option<&'static str>,
@@ -85,13 +85,17 @@ mod patch_commands_tests {
             Ok(path)
         }
 
-        fn reported(&self, _executable: &Path, arguments: &[&str]) -> Result<String, String> {
+        fn reported(&self, executable: &Path, arguments: &[&str]) -> Result<String, String> {
             match arguments {
                 ["--version"] => Ok(format!("larch {VERSION}")),
-                ["bootstrap", "self-check"] => self
-                    .self_check
-                    .clone()
-                    .unwrap_or_else(|| Ok(self_check(larch_adapters::build_metadata().target()))),
+                ["bootstrap", "self-check"] => {
+                    let printed = self.self_check.clone().unwrap_or_else(|| {
+                        Ok(self_check(larch_adapters::build_metadata().target()))
+                    })?;
+                    let program = executable.with_file_name("self-check");
+                    write_program(&program, &format!("#!/bin/sh\necho '{printed}'\n"));
+                    release_build::reported(&program, arguments)
+                }
                 _ => Err(format!("unexpected call {arguments:?}")),
             }
         }
@@ -454,6 +458,9 @@ mod patch_commands_tests {
         for url in [
             "https://github.com/someone/larch.git",
             "https://example.invalid/zhupanov/larch.git",
+            "https://example.invalid/mirror@github.com/zhupanov/larch.git",
+            "https://example.invalid?@github.com/zhupanov/larch.git",
+            "https://example.invalid#@github.com/zhupanov/larch.git",
         ] {
             git(&repo, &["remote", "set-url", "origin", url]);
             fixture.refused(one, &host, "`origin` is not zhupanov/larch");
@@ -516,8 +523,11 @@ mod patch_commands_tests {
     fn an_executable_that_fails_its_self_check_is_not_published() {
         let fixture = Fixture::new();
         fixture.adapt(&fixture.fixes[0], "one half\n");
+        // The launcher compares all but the final newlines.
+        let spaced = self_check(larch_adapters::build_metadata().target()) + " ";
         for (answer, why) in [
             (Ok(self_check("another-target")), "another-target"),
+            (Ok(spaced), "answers `bootstrap self-check` with"),
             (Err("self-check failed: 1".to_owned()), "self-check failed"),
         ] {
             let host = Scripted {
@@ -546,6 +556,33 @@ mod patch_commands_tests {
         assert_eq!(host.compiled.get(), 0);
         fs::remove_dir_all(copy.folder.parent().expect("folder")).expect("remove");
         fixture.build(&fixture.fixes[..1], &host).expect("a copy");
+    }
+
+    #[test]
+    fn an_unusable_copy_of_another_source_stays_and_blocks_no_build() {
+        let fixture = Fixture::new();
+        let damaged = fixture.one_fix();
+        fs::remove_file(damaged.folder.join("LICENSE")).expect("damage");
+        fixture.adapt(&fixture.fixes[1], "both halves\n");
+        let host = Scripted::default();
+        let copy = fixture.build(&fixture.fixes, &host).expect("a copy");
+        assert_eq!(host.compiled.get(), 1);
+        assert_ne!(copy.folder, damaged.folder);
+        assert!(damaged.folder.join(MANIFEST).is_file());
+        in_place(&copy.folder, &fixture.patches()).expect("in its place");
+    }
+
+    #[test]
+    fn a_copy_that_no_longer_says_its_source_is_never_replaced() {
+        let fixture = Fixture::new();
+        let damaged = fixture.one_fix();
+        fs::remove_file(damaged.folder.join(MANIFEST)).expect("damage");
+        let error = fixture
+            .build(&fixture.fixes[..1], &Scripted::default())
+            .expect_err("refused");
+        assert!(error.contains("is never replaced"), "{error}");
+        assert!(damaged.folder.join("LICENSE").is_file());
+        assert!(!damaged.folder.join(MANIFEST).exists());
     }
 
     #[test]

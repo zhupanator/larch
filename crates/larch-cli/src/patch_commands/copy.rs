@@ -171,6 +171,17 @@ pub fn inventory(root: &Path) -> Result<(BTreeMap<String, RuntimeFile>, BTreeSet
     Ok((files, directories))
 }
 
+/// Whether the manifest at `folder`, which proves nothing, says that the copy
+/// was made from `base` and `source`.
+pub fn claims(folder: &Path, base: &Base, source: &str) -> bool {
+    let path = folder.join(MANIFEST);
+    fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file())
+        && fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok())
+            .is_some_and(|manifest| manifest.base == *base && manifest.source == source)
+}
+
 /// Prove that the copy at `actual` is complete, unchanged and meant for
 /// `folder`, which is the same place once it is published.
 pub fn verify(actual: &Path, folder: &Path) -> Result<Copy, String> {

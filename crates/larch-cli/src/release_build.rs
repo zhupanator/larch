@@ -238,7 +238,8 @@ pub fn missing_tool() -> Option<String> {
         .map(|name| format!("`{name}` is not on PATH; run `xcode-select --install`"))
 }
 
-/// What `executable` prints when called with `arguments`, without its line end.
+/// What `executable` prints when called with `arguments`, without its final
+/// newlines only, as the launcher's command substitution reads it.
 pub fn reported(executable: &Path, arguments: &[&str]) -> Result<String, String> {
     let program = executable
         .to_str()
@@ -246,7 +247,7 @@ pub fn reported(executable: &Path, arguments: &[&str]) -> Result<String, String>
     let ambient = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
     let directory = executable.parent().unwrap_or_else(|| Path::new("/"));
     capture(directory, program, arguments, &base_environment(ambient))
-        .map(|text| text.trim_end().to_owned())
+        .map(|text| text.trim_end_matches('\n').to_owned())
         .map_err(|failure| failure.message)
 }
 

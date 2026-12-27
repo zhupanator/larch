@@ -404,22 +404,20 @@ fn build(
     let (source, fixes) = mapped(&repository, &base, fixes, host)?;
     require_private(patches)?;
     let patches = fs::canonicalize(patches).map_err(|error| error.to_string())?;
-    let mut unusable = Vec::new();
     for (name, copy) in kept(&patches)? {
         match copy {
             Ok(copy) if copy.manifest.base == base && copy.manifest.source == source => {
                 return Ok(copy);
             }
-            Ok(_) => {}
-            Err(error) => unusable.push(format!("{} ({error})", patches.join(name).display())),
+            // The new copy would get its identifier, and never replaces it.
+            Err(error) if copy::claims(&patches.join(&name).join(RUNTIME), &base, &source) => {
+                return Err(format!(
+                    "the operator must first remove the unusable copy {} ({error})",
+                    patches.join(name).display()
+                ));
+            }
+            Ok(_) | Err(_) => {}
         }
-    }
-    // The new copy may get the identifier of one of these, and never replaces it.
-    if !unusable.is_empty() {
-        return Err(format!(
-            "the operator must first remove each unusable copy: {}",
-            unusable.join(", ")
-        ));
     }
     if let Some(missing) = host.missing() {
         return Err(missing);
@@ -534,7 +532,7 @@ fn publish(
     let published = patches.join(&copy.manifest.id);
     if fs::symlink_metadata(&published).is_ok() {
         return Err(format!(
-            "{} is there already and is never replaced",
+            "{} is there already and is never replaced; if `patch list` calls it unusable, the operator must first remove it",
             published.display()
         ));
     }

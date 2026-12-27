@@ -302,7 +302,9 @@ fn has_profiles(path: &Path) -> io::Result<bool> {
         return Ok(false);
     }
     for name in leftover::names_in(path)? {
-        if is_dir(&path.join(&name).join(".fingerprint"))? {
+        let child = path.join(&name);
+        // Never what a link there leads to.
+        if is_dir(&child)? && is_dir(&child.join(".fingerprint"))? {
             return Ok(true);
         }
     }
@@ -860,7 +862,8 @@ fn lock_held(clone: &Path) -> Result<Option<String>, String> {
     let mut dirs = vec![target.clone()];
     for top in dirs_in(&target)? {
         // A profile's own directories hold no lock, and one can be huge.
-        if !may_exist(&top.join(".fingerprint")) {
+        let profile = top.join(".fingerprint");
+        if !is_dir(&profile).map_err(|error| unread(&profile, error))? {
             dirs.extend(dirs_in(&top)?);
         }
         dirs.push(top);

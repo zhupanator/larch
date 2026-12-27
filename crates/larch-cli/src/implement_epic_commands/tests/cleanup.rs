@@ -1166,6 +1166,7 @@ mod cleanup_tests {
     fn run_of(root: &Path, epic: &str, n: u32, started: &str) {
         fs::create_dir_all(root).expect("run");
         fs::write(root.join("epic"), format!("{epic}\n")).expect("epic");
+        fs::write(root.join("session"), format!("{n} id-{n}\n")).expect("session");
         fs::write(
             root.join("run.tsv"),
             format!("epic\t{epic}\nsession\t{n}\nid\tid-{n}\nstarted\t{started}\n"),
@@ -1347,8 +1348,9 @@ mod cleanup_tests {
     }
 
     /// With no hand-back, a run that may be a newer one of the session keeps
-    /// every clone: one that lost what tells its session or its time, or that
-    /// the session's own record names and nothing shows.
+    /// every clone: one that lost what tells its session or its time, whose
+    /// records contradict each other, or that the session's own record names and
+    /// nothing shows.
     #[test]
     fn the_loops_end_takes_no_older_run_for_one_that_lost_its_records() {
         let (world, _) = merged_world();
@@ -1370,9 +1372,11 @@ mod cleanup_tests {
             Some(whole.replace("session\t2", "session\t1")),
             Some(whole.replace("id-2", "")),
             Some(whole.replace(&epic, "o/other#9")),
+            Some(whole.replace("id-2", "id-")),
+            Some(format!("{whole}id\tid-9\n")),
+            Some(format!("{whole}started\t2026-01-01T00:00:00Z\n")),
         ] {
             run_of(&newer, &epic, 2, start);
-            fs::write(newer.join("session"), "2 id-2\n").expect("session");
             match &tsv {
                 Some(tsv) => fs::write(newer.join("run.tsv"), tsv).expect("run.tsv"),
                 None => fs::remove_file(newer.join("run.tsv")).expect("run.tsv"),
@@ -1551,6 +1555,30 @@ mod cleanup_tests {
         assert!(!triple.join("target").exists(), "{cleaned:?}");
     }
 
+    /// A link to a directory with a profile's files makes the directory it is in
+    /// no target triple's: what is beside the link stays.
+    #[test]
+    fn a_link_to_a_profile_shows_no_build_output_beside_it() {
+        let (world, _) = world(ForgeKind::GitHub, StepState::Agreed);
+        let dir = world.run.step_dir("s1").expect("dir");
+        let clone = repo_in(&dir, "s1");
+        let outside = world.scratch().join("outside");
+        fs::create_dir_all(outside.join(".fingerprint")).expect("profile");
+        let mine = clone.join("target/mine");
+        let notes = mine.join("debug/notes.md");
+        fs::create_dir_all(mine.join("debug")).expect("debug");
+        fs::write(&notes, "mine\n").expect("notes");
+        std::os::unix::fs::symlink(&outside, mine.join("link")).expect("link");
+        put_aged(&dir, "brief-own.md", "brief\n", 30);
+        fs::write(dir.join("handback.md"), handback("escalate")).expect("handback");
+        let cleaned = checkpoint_cleaning(&world);
+        let kept = format!("kept {} nothing shows that cargo made it", mine.display());
+        assert!(cleaned.contains(&kept), "{cleaned:?}");
+        assert!(notes.is_file(), "{cleaned:?}");
+        assert!(!clone.join("target/debug").exists(), "{cleaned:?}");
+        assert!(outside.join(".fingerprint").is_dir());
+    }
+
     /// A clone another worktree depends on stays, with nothing of its own too.
     #[test]
     fn a_clean_clone_with_a_linked_worktree_keeps_its_repository() {
@@ -1660,6 +1688,25 @@ mod cleanup_tests {
             mode(0o755).expect("mode");
             fs::remove_file(&lock).expect("lock");
         }
+        let cleaned = lines(cleaning::clean(&args(&world)));
+        assert_removed(&cleaned, &clone);
+    }
+
+    /// Only a directory of that name shows a profile: beside a file `.fingerprint`
+    /// the build lock of a target triple's profile is still seen.
+    #[test]
+    fn a_held_build_lock_beside_a_file_named_fingerprint_keeps_the_clone() {
+        let (world, dir) = merged_world();
+        let clone = pushed_in(&dir, "s1");
+        let triple = clone.join("target/triple");
+        fs::create_dir_all(triple.join("debug")).expect("triple");
+        fs::write(triple.join(".fingerprint"), "").expect("file");
+        let held = fs::File::create(triple.join("debug/.cargo-lock")).expect("lock");
+        held.lock().expect("held");
+        let cleaned = lines(cleaning::clean(&args(&world)));
+        assert_kept(&cleaned, &clone, "a build may be under way: ");
+        drop(held);
+        fs::remove_dir_all(&triple).expect("triple");
         let cleaned = lines(cleaning::clean(&args(&world)));
         assert_removed(&cleaned, &clone);
     }

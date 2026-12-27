@@ -1256,8 +1256,8 @@ pub(super) fn concluded_run(
 /// for another session's.
 ///
 /// # Errors
-/// What of its records is missing or malformed, so that it may be a newer run
-/// of the session.
+/// What of its records is missing or malformed, or contradicts another, so that
+/// it may be a newer run of the session.
 fn started_in(root: &Path, epic: &str, n: u32, id: &str) -> Result<Option<i64>, String> {
     let file = root.join(RUN_TSV);
     let unsure = |why: &dyn std::fmt::Display| Err(format!("{}: {why}", file.display()));
@@ -1279,6 +1279,17 @@ fn started_in(root: &Path, epic: &str, n: u32, id: &str) -> Result<Option<i64>, 
             };
         }
     };
+    for key in ["epic", "session", "id", "started"] {
+        let mut values = text
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .filter(|(name, _)| *name == key)
+            .map(|(_, value)| value.trim());
+        let first = values.next();
+        if values.any(|value| Some(value) != first) {
+            return unsure(&format!("it has more than one `{key}`"));
+        }
+    }
     let pairs = pairs_of(&text);
     let field = |key| pairs.get(key).map_or("", |value| value.trim());
     let Ok(session) = field("session").parse::<u32>() else {
@@ -1286,6 +1297,12 @@ fn started_in(root: &Path, epic: &str, n: u32, id: &str) -> Result<Option<i64>, 
     };
     if field("epic") != epic || field("id").is_empty() || (session != n && field("id") == id) {
         return unsure(&"it does not tell whose run it is");
+    }
+    match fs::read_to_string(root.join("session")) {
+        Ok(own) if own.split_whitespace().eq([field("session"), field("id")]) => {}
+        Ok(_) => return unsure(&"its `session` file names another session"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return unsure(&format!("its `session` file: {error}")),
     }
     if field("id") != id {
         return Ok(None);

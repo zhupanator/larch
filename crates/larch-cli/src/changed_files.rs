@@ -462,8 +462,9 @@ mod tests {
         assert_eq!(tracked_worktree_paths(&repository), refused);
 
         git(root, &["commit", "-q", "-m", "bad name"]);
-        assert_eq!(committed_paths(&repository, Some("main")), refused);
-        let message = refused.expect_err("refused").to_string();
+        let committed = committed_paths(&repository, Some("main"));
+        assert_eq!(committed, refused);
+        let message = committed.expect_err("refused").to_string();
         assert!(message.contains("Rename the file"), "{message}");
     }
 }

@@ -40,5 +40,7 @@ disabled_rules = [
   "AS-021",     # SKILL.md body exceeds the recommended 5000 tokens
 
   # Intentional for this repository
+  "CC-SK-006",  # /release may be started by a skill the operator gave it to (#9914);
+                # its approval question and flags stay the operator's
   "CC-SK-007",  # Unrestricted Bash is intentional — all larch skills need full shell access
 ]

@@ -27,7 +27,7 @@ use larch_core::implement_epic::{
     forge::{Comment, RunForge},
     records::{Costs, gather, is_session_key, parse_costs},
     utc_now,
-    version::parse_skill_line,
+    version::{parse_patch_line, parse_skill_line},
 };
 use std::path::{Path, PathBuf};
 
@@ -197,6 +197,7 @@ fn compose(
             parse_context_line(line).is_some()
                 || parse_trip_line(line).is_some()
                 || parse_skill_line(line).is_some()
+                || parse_patch_line(line).is_some()
         })
         .map(str::to_owned);
     let tagged = priced

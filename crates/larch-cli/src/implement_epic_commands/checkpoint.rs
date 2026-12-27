@@ -1162,6 +1162,13 @@ fn protocol_two_text(
         context_line(&point.context.to_string(), over),
         identity.line(),
     ]);
+    // Every verb of a run is admitted by its installation's files first, so a
+    // copy that can't be read here changed since.
+    match crate::patch_commands::running_copy() {
+        Ok(copy) => tagged
+            .extend(copy.map(|copy| larch_core::implement_epic::version::patch_line(&copy.id))),
+        Err(why) => eprintln!("the costs record names no patched copy: {why}"),
+    }
     let binding = protocol_two_costs(run, &key, rows, pricing, &found.dir, &mut tagged);
     tagged.extend(lines.iter().skip(1).cloned());
     let mut points: Vec<CheckpointLine> = run

@@ -553,9 +553,16 @@ stopping jobs stay available under every installation.
 
 ### Upgrade and rollback boundaries
 
+One lock beside the plugin registry lets one `/upgrade-larch` at a time change
+the installation that every account shares. A second one waits before it reads
+what is installed. A rollback puts the earlier registry back only when nothing
+but larch's user-scope entry differs from it, and nothing changed after the
+install. One that waited installs nothing when the release is already there.
+
 `/upgrade-larch` never writes install stamps or recursively deletes, prunes, or
-edits Claude-managed plugin version directories. Its one write outside its own
-staging is the byte-identical registry rollback described below. Claude Code owns orphan
+edits Claude-managed plugin version directories. Outside its own staging it
+writes only its lock file and the byte-identical registry rollback described
+below. Claude Code owns orphan
 retention so active sessions keep their original roots. The installed Rust
 driver invokes only Claude, validated larch executables, and the bounded
 `scripts/larch.sh` bootstrap exception. Only bootstrap children inherit the
@@ -711,6 +718,9 @@ per command.
 - **Codex.** A private Codex home links the account's `auth.json`, so a renewed login reaches the account's own file. An API key stored there is refused, and so is a `config.toml`, profile or override that names another provider, base URL, sign-in method or credential store. A `config.toml` that is a link must lead to a file that the operator owns and no one else can write, in a private home, a direct launch and an inspection alike.
 - **Cursor.** The child gets the account's private `HOME` and the file credential store. A home that is the operator's own, and a login file that is the ordinary one or a link out of the home, are refused. For each new executable or version, larch first proves the store in two empty homes with a made-up token and a closed local port. The version must be a line of its own, with at most a build's name after it. A version command that fails or is cut short, or whose answer names no version or more than one, is refused, and the proof holds for its whole answer. The check shows that the file is used and no other login is found, not that the Keychain is never read. An executable that fails is never called for work.
 - **Identity.** larch keeps digests of each login's user and workspace in its state directory, in files only the operator can read, and changes them under a lock. Before a launch it asks the login again when the credential, the executable or an earlier failure changed what it last confirmed; a login that no file shows is always asked. When one of these changes while the login is asked, it is asked again, and refused when it keeps changing. A changed identity, or one identity under two names, is refused.
+- **Signing in.** `/larch-accounts` and `larch-accounts` run the vendor's own login under the account's directory and take no key or code. The link comes from the vendor's process through a private file or its protocol. larch opens it only when its host, path and callback are the vendor's own, and a completion counts only for the login that was started and only after its link was opened. Before a sign-in, larch checks its directory and its command as a launch does. A command replaced after that check isn't run. Vendor output is bounded, never run and never shown. The browser is a separate process with an empty profile, and larch stops only that process, after it checks that the number still belongs to it. Each login's files are in a private directory that the next command clears if the login was killed.
+- **Enrollment.** An operator starts setup, repair, replacement and removal, and confirms each identity. An answer names the operation and its state, and is refused when either changed. Each identity is read again when it is confirmed and before the files are written. A repair as another user is refused. A login that can't be read, or whose answer was cut off or failed, proves nothing. One user can't be enrolled under two accounts.
+- **Files larch writes.** It changes only account entries of `larch.toml`, only at the version it read, and enables larch in a Claude directory whose settings don't say otherwise. A file that changed since larch read it stays as it is. A launcher that isn't as larch wrote it is left alone. It starts larch only from a whole release's own directory in larch's cache. A launcher holds paths and no credential, and unsets the vendors' keys.
 - **Enforcement.** The `codex-exec-auth` lint rejects a vendor launch or a vendor credential variable outside these owners. It reads both lists from the registered vendors.
 
 ### Vendor credential preflight and the reviewer-probe cache

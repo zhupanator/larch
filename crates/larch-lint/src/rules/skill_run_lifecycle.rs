@@ -28,6 +28,9 @@ const MARKER_TEMPLATE: &str = "# larch-run-lifecycle: shared-v1 skill=";
 const OWNER_HEADER: &str = "skill\tstart_owner\tterminal_owner\tno_archive_exception";
 const LIFECYCLE_INSTRUCTION_PREFIX: &str = "**MANDATORY: Follow the complete shared lifecycle contract in `${CLAUDE_PLUGIN_ROOT}/skills/shared/run-lifecycle.md` with declared skill `";
 const LIFECYCLE_INSTRUCTION_SUFFIX: &str = "`.**";
+/// The exception of a skill whose owner keeps no run record, so that nothing of
+/// it can be published.
+const NO_RUN_RECORD: &str = "no-run-record";
 const CHILD_CONTEXT_PREFIX: &str = "--lifecycle-parent-context \"$CONTEXT_FILE\" ";
 const SKILL_ROOTS: [&str; 2] = ["skills", ".claude/skills"];
 const TERMINAL_VERBS: [&str; 4] = [
@@ -305,11 +308,16 @@ fn check_prompt(prompt: &Prompt, ownership: &BTreeMap<String, Ownership>) -> Vec
             format!("shared lifecycle declaration must reference {SHARED_REFERENCE} exactly once"),
         );
     }
-    let externally_owned = ownership
+    let row = ownership
         .get(&prompt.skill)
-        .or_else(|| ownership.get("*"))
-        .is_some_and(|row| has_external_owner(prompt, row));
-    let instruction = if externally_owned {
+        .or_else(|| ownership.get("*"));
+    let externally_owned = row.is_some_and(|row| has_external_owner(prompt, row));
+    let instruction = if row.is_some_and(|row| row.exception == NO_RUN_RECORD) {
+        format!(
+            "**MANDATORY: `{0}` keeps no run record (`skills/shared/run-lifecycle-ownership.tsv`). Skip the run lifecycle (`${{CLAUDE_PLUGIN_ROOT}}/skills/shared/run-lifecycle.md`), and keep everything of this skill out of run logs.**",
+            prompt.skill
+        )
+    } else if externally_owned {
         format!(
             "**MANDATORY: `{0}`: Rust owns lifecycle start/finish (`skills/shared/run-lifecycle-ownership.tsv`). Never run the generic lifecycle (`${{CLAUDE_PLUGIN_ROOT}}/skills/shared/run-lifecycle.md`). Send `--lifecycle-parent-context` only to Step 0.**",
             prompt.skill
@@ -377,7 +385,7 @@ fn check_prompt_ownership(
         ));
     };
     let mut findings = Vec::new();
-    if !matches!(row.exception.as_str(), "-" | "no-logs-commit") {
+    if !matches!(row.exception.as_str(), "-" | "no-logs-commit" | NO_RUN_RECORD) {
         findings.push(Finding::new(
             OWNERSHIP_REGISTRY,
             row.line,
@@ -387,6 +395,10 @@ fn check_prompt_ownership(
             ),
         ));
     }
+    if row.exception == NO_RUN_RECORD {
+        findings.extend(check_no_record(repository, &prompt.skill, row));
+        return Ok(findings);
+    }
     findings.extend(check_owner(repository, &prompt.skill, "start", &row.start)?);
     findings.extend(check_owner(
         repository,
@@ -395,6 +407,30 @@ fn check_prompt_ownership(
         &row.terminal,
     )?);
     Ok(findings)
+}
+
+/// An owner that keeps no run record is one Rust source, which reaches no run
+/// log and no run lifecycle.
+fn check_no_record(repository: &Repository, skill: &str, row: &Ownership) -> Vec<Finding> {
+    let display = row.start.to_string_lossy();
+    let text = fs::read_to_string(repository.root().join(&row.start)).unwrap_or_default();
+    let why = if row.start != row.terminal {
+        "names two owners"
+    } else if text.is_empty() {
+        "has a missing or unreadable owner"
+    } else if ["run_log", "run_lifecycle", "lifecycle-"]
+        .iter()
+        .any(|word| text.contains(word))
+    {
+        "has an owner that reaches a run log"
+    } else {
+        return Vec::new();
+    };
+    vec![Finding::new(
+        OWNERSHIP_REGISTRY,
+        row.line,
+        format!("{skill} keeps no run record but {why}: {display}"),
+    )]
 }
 
 fn check_owner(

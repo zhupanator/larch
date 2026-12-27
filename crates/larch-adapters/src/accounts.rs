@@ -13,7 +13,7 @@ use larch_core::{
         AccountVendor, AccountsDocument, AccountsFault, CLAUDE_CONFIG_DIR_ENV, CLAUDE_HOST_ENV,
         DirectoryIdentity, LARCH_ACCOUNT_ENV, LARCH_ACCOUNTS_DOCUMENT_ENV, NO_ACCOUNTS_DOCUMENT,
         Operator, OptionSettings, SelectionError, VendorHome, managed_launch, parse_accounts,
-        select,
+        select, setup::FileIdentity,
     },
     codex_env_auth_from_key, env as env_names, external_auth_verdict, hex_lower, is_executable,
 };
@@ -668,7 +668,7 @@ fn find_executable(vendor: &dyn AccountVendor, context: AccountContext<'_>) -> O
     find_on_path(vendor, &path)
 }
 
-fn find_on_path(vendor: &dyn AccountVendor, path: &OsStr) -> Option<PathBuf> {
+pub(crate) fn find_on_path(vendor: &dyn AccountVendor, path: &OsStr) -> Option<PathBuf> {
     vendor.executables().iter().find_map(|name| {
         env::split_paths(path)
             .filter(|directory| directory.is_absolute())
@@ -677,9 +677,8 @@ fn find_on_path(vendor: &dyn AccountVendor, path: &OsStr) -> Option<PathBuf> {
     })
 }
 
-/// Refuse a managed home that isn't there, is open to others or holds no
-/// login of the kind larch manages.
-fn check_home(vendor: &dyn AccountVendor, home: &Path) -> Result<(), String> {
+/// Refuse a managed home that isn't there or is open to others.
+fn check_directory(vendor: &dyn AccountVendor, home: &Path) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt as _;
     let name = vendor.display_name();
     let metadata = fs::metadata(home).map_err(|_| {
@@ -693,6 +692,70 @@ fn check_home(vendor: &dyn AccountVendor, home: &Path) -> Result<(), String> {
             "this account's {name} directory must be yours, and no one else may write to it"
         ));
     }
+    Ok(())
+}
+
+/// Refuse a home that is the operator's own.
+fn check_own(vendor: &dyn AccountVendor, home: &Path, user_home: &Path) -> Result<(), String> {
+    let name = vendor.display_name();
+    let own = directory_identity(home);
+    if own == directory_identity(user_home)
+        || own == directory_identity(&vendor.default_home(user_home))
+    {
+        return Err(format!(
+            "this account's {name} directory is your own home; give the account a directory of its own and sign in to {name} there"
+        ));
+    }
+    Ok(())
+}
+
+fn linked_login(vendor: &dyn AccountVendor) -> String {
+    let name = vendor.display_name();
+    format!(
+        "this account's {name} login is a link to one outside its directory; remove the link and sign in to {name} there"
+    )
+}
+
+/// Refuse to start `vendor`'s login in a home that no managed launch would
+/// take, or where the login would be written outside it. The login itself may
+/// be missing.
+pub(crate) fn check_before_login(
+    vendor: &dyn AccountVendor,
+    home: &Path,
+    user_home: &Path,
+) -> Result<(), String> {
+    if vendor.role() != AccountRole::External {
+        return Ok(());
+    }
+    check_directory(vendor, home)?;
+    if vendor.needs_private_home() {
+        check_own(vendor, home, user_home)?;
+    }
+    let Some(login) = vendor.credential_file(home) else {
+        return Ok(());
+    };
+    let inside = |path: &Path| {
+        fs::canonicalize(home)
+            .and_then(|home| Ok(fs::canonicalize(path)?.starts_with(home)))
+            .unwrap_or(false)
+    };
+    // From the file up to the home: what is there must lead nowhere else.
+    let there = login
+        .ancestors()
+        .take_while(|path| *path != home)
+        .find(|path| fs::symlink_metadata(path).is_ok());
+    if there.is_none_or(inside) && !shares_ordinary(vendor, &login, user_home) {
+        Ok(())
+    } else {
+        Err(linked_login(vendor))
+    }
+}
+
+/// Refuse a managed home that isn't there, is open to others or holds no
+/// login of the kind larch manages.
+pub(crate) fn check_home(vendor: &dyn AccountVendor, home: &Path) -> Result<(), String> {
+    check_directory(vendor, home)?;
+    let name = vendor.display_name();
     match stored_route(vendor, home) {
         AccountRoute::Login => Ok(()),
         AccountRoute::ApiKey => Err(format!(
@@ -706,30 +769,31 @@ fn check_home(vendor: &dyn AccountVendor, home: &Path) -> Result<(), String> {
 
 /// Refuse a home that is the operator's own, or whose login is not a file of
 /// its own: a managed call would read or renew the ordinary login.
-fn check_private(vendor: &dyn AccountVendor, home: &Path, user_home: &Path) -> Result<(), String> {
-    let name = vendor.display_name();
-    let ordinary = vendor.default_home(user_home);
-    let own = directory_identity(home);
-    if own == directory_identity(user_home) || own == directory_identity(&ordinary) {
-        return Err(format!(
-            "this account's {name} directory is your own home; give the account a directory of its own and sign in to {name} there"
-        ));
-    }
+pub(crate) fn check_private(
+    vendor: &dyn AccountVendor,
+    home: &Path,
+    user_home: &Path,
+) -> Result<(), String> {
+    check_own(vendor, home, user_home)?;
     let Some(login) = vendor.credential_file(home) else {
         return Ok(());
     };
-    let shared = vendor
-        .credential_file(&ordinary)
-        .is_some_and(|ordinary| same_file(&login, &ordinary));
     let inside = fs::canonicalize(home)
         .and_then(|home| Ok(fs::canonicalize(&login)?.starts_with(home)))
         .unwrap_or(false);
-    if shared || !inside {
-        return Err(format!(
-            "this account's {name} login is a link to one outside its directory; remove the link and sign in to {name} there"
-        ));
+    if !inside || shares_ordinary(vendor, &login, user_home) {
+        return Err(linked_login(vendor));
     }
     Ok(())
+}
+
+/// Whether `login`, in a home of its own, is the operator's ordinary login by
+/// another name, as a hard link is.
+fn shares_ordinary(vendor: &dyn AccountVendor, login: &Path, user_home: &Path) -> bool {
+    vendor.needs_private_home()
+        && vendor
+            .credential_file(&vendor.default_home(user_home))
+            .is_some_and(|ordinary| same_file(login, &ordinary))
 }
 
 fn same_file(one: &Path, other: &Path) -> bool {
@@ -793,7 +857,7 @@ pub(crate) fn open_settings(path: &Path, or_roots: bool) -> io::Result<SettingsF
 /// Refuse a launch whose settings sign in by something else than the selected
 /// login. `home` is the one the child reads its settings from. The operator's
 /// settings are never changed or switched off.
-fn check_settings(
+pub(crate) fn check_settings(
     vendor: &dyn AccountVendor,
     home: &Path,
     arguments: &[OsString],
@@ -889,7 +953,7 @@ fn read_bounded(file: File, limit: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn directory_identity(path: &Path) -> Option<DirectoryIdentity> {
+pub(crate) fn directory_identity(path: &Path) -> Option<DirectoryIdentity> {
     use std::os::unix::fs::MetadataExt as _;
     fs::metadata(path)
         .ok()
@@ -900,9 +964,27 @@ fn directory_identity(path: &Path) -> Option<DirectoryIdentity> {
 /// Read the operator's file once, from a handle whose owner and mode were
 /// checked, so that what was checked is what is read.
 fn read_document(context: AccountContext<'_>) -> Result<AccountsDocument, AccountError> {
+    read_source(context.user_home)?.map_or_else(
+        || Ok(AccountsDocument::default()),
+        |source| {
+            parse_accounts(&source, context.user_home, context.vendors)
+                .map_err(AccountError::Faults)
+        },
+    )
+}
+
+/// The text of the operator's file, `None` where there is none.
+pub(crate) fn read_source(user_home: &Path) -> Result<Option<String>, AccountError> {
+    Ok(read_source_file(user_home)?.map(|(source, _)| source))
+}
+
+/// [`read_source`], with the identity of the file it was read from.
+pub(crate) fn read_source_file(
+    user_home: &Path,
+) -> Result<Option<(String, FileIdentity)>, AccountError> {
     use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
     let refuse = |why: &str| AccountError::File(why.to_owned());
-    let path = context.user_home.join(ACCOUNTS_FILE);
+    let path = user_home.join(ACCOUNTS_FILE);
     let file = match File::options()
         .read(true)
         .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
@@ -913,7 +995,7 @@ fn read_document(context: AccountContext<'_>) -> Result<AccountsDocument, Accoun
             return if fs::symlink_metadata(&path).is_ok() {
                 Err(refuse("the file must not be a symbolic link"))
             } else {
-                Ok(AccountsDocument::default())
+                Ok(None)
             };
         }
         Err(error) if error.raw_os_error() == Some(nix::libc::ELOOP) => {
@@ -934,8 +1016,9 @@ fn read_document(context: AccountContext<'_>) -> Result<AccountsDocument, Accoun
     }
     let bytes = read_bounded(file, ACCOUNTS_FILE_LIMIT)
         .map_err(|_| refuse("the file can't be read, or is over 1 MiB"))?;
-    let source = String::from_utf8(bytes).map_err(|_| refuse("the file is not UTF-8"))?;
-    parse_accounts(&source, context.user_home, context.vendors).map_err(AccountError::Faults)
+    String::from_utf8(bytes)
+        .map(|source| Some((source, (metadata.dev(), metadata.ino()))))
+        .map_err(|_| refuse("the file is not UTF-8"))
 }
 
 /// Identify an executable so that an update of it, or another in its place,

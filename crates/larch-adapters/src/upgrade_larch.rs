@@ -1,7 +1,10 @@
 use crate::{
     TokioProcessRunner,
     file_io::{atomic_write_bytes, open_confined_read},
-    filesystem::{PathIntent, PluginRoot},
+    filesystem::{
+        PathIntent, PluginRoot, PrivateFileLock, TemporaryRoot, lock_private_file,
+        try_lock_private_file,
+    },
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
@@ -36,7 +39,10 @@ const MARKETPLACE_RELATIVE: &str = ".claude/plugins/marketplaces/larch-local";
 /// rollback in `recover_active_root` restores a byte-identical pre-flip snapshot.
 const INSTALLED_REGISTRY_RELATIVE: &str = ".claude/plugins/installed_plugins.json";
 const INSTALLED_REGISTRY_NAME: &str = "installed_plugins.json";
+/// Beside the registry, since every account's sessions share that directory.
+const UPGRADE_LOCK_NAME: &str = ".larch-upgrade.lock";
 const LARCH_ID: &str = "larch@larch-local";
+const RESTART: &str = "Restart every open Claude Code session, under any account, to apply the new version. A running /implement-epic run keeps the release it started with; start its session again when the run has ended.";
 /// The bootstrap's proof that the branch `.claude-plugin/marketplace.json` pins
 /// installed plugin content to is at the same commit as the release being
 /// installed. Written by `verify_release_pin` in `scripts/larch.sh`.
@@ -382,6 +388,32 @@ impl<'a> Context<'a> {
         PluginRoot::resolve(Some(plugins)).map_err(|error| error.to_string())
     }
 
+    /// Let one upgrade at a time change the installation every account shares.
+    /// A second one waits here, before it reads what is installed, and is told
+    /// that it waited.
+    fn lock_installation(&self) -> Result<(PrivateFileLock, bool), Failure> {
+        let unusable = |error: String| {
+            Failure::new(
+                1,
+                format!("Cannot lock the larch installation for an upgrade: {error}"),
+            )
+        };
+        let registry = self.installed_registry();
+        let plugins = registry.parent().unwrap_or(&registry);
+        fs::create_dir_all(plugins).map_err(|error| unusable(error.to_string()))?;
+        let root =
+            TemporaryRoot::resolve(Some(plugins)).map_err(|error| unusable(error.to_string()))?;
+        let path = root.path().join(UPGRADE_LOCK_NAME);
+        match try_lock_private_file(&root, &path) {
+            Err(error) if error.is_lock_failure() => {
+                eprintln!("Another larch upgrade is under way. Waiting for it to finish...");
+                lock_private_file(&root, &path).map(|lock| (lock, true))
+            }
+            locked => locked.map(|lock| (lock, false)),
+        }
+        .map_err(|error| unusable(error.to_string()))
+    }
+
     /// Capture the install registry as one no-follow read. `None` means there
     /// is nothing to restore or compare: the registry is absent, or it is not
     /// a regular file this driver may rewrite.
@@ -413,14 +445,26 @@ impl<'a> Context<'a> {
         snapshot: &RegistrySnapshot,
         post_flip: Option<&RegistrySnapshot>,
     ) -> Result<(), String> {
+        let Some(post_flip) = post_flip else {
+            return Err(format!(
+                "{} can't be read after the plugin install, so what else changed in it is unknown",
+                self.installed_registry().display()
+            ));
+        };
         let root = self.installed_registry_root()?;
         let confined = root
             .confine(INSTALLED_REGISTRY_NAME, PathIntent::Write)
             .map_err(|error| error.to_string())?;
         let live = self.installed_registry_snapshot();
-        if live.as_ref().map(|state| &state.bytes) != post_flip.map(|state| &state.bytes) {
+        if live.is_none_or(|state| state.bytes != post_flip.bytes) {
             return Err(format!(
                 "{} changed after the plugin install; another process owns the newer content",
+                self.installed_registry().display()
+            ));
+        }
+        if !snapshot.differs_in_user_row_alone(post_flip) {
+            return Err(format!(
+                "{} changed in more than larch's user-scope entry during the plugin install; restoring it would discard that change",
                 self.installed_registry().display()
             ));
         }
@@ -438,6 +482,30 @@ impl RegistrySnapshot {
     /// Whether `claude plugin install|update` rewrote the registry new sessions read.
     fn moved_to(&self, post_flip: Option<&Self>) -> bool {
         post_flip.is_none_or(|state| state.bytes != self.bytes)
+    }
+
+    /// Whether everything but larch's user-scope row, which alone an upgrade
+    /// owns, is the same in `other`. Rows without any scope are of that scope,
+    /// as in [`Context::installed_entries`]. A registry that can't be read as
+    /// one proves nothing.
+    fn differs_in_user_row_alone(&self, other: &Self) -> bool {
+        let others = |state: &Self| {
+            let mut registry: serde_json::Value = serde_json::from_slice(&state.bytes).ok()?;
+            let plugins = registry.get_mut("plugins")?.as_object_mut()?;
+            if let Some(rows) = plugins.get_mut(LARCH_ID) {
+                let rows = rows.as_array_mut()?;
+                let scoped = rows.iter().any(|row| row.get("scope").is_some());
+                rows.retain(|row| {
+                    scoped
+                        && row.get("scope").and_then(serde_json::Value::as_str) != Some(USER_SCOPE)
+                });
+                if rows.is_empty() {
+                    plugins.remove(LARCH_ID);
+                }
+            }
+            Some(registry)
+        };
+        others(self).is_some_and(|mine| others(other) == Some(mine))
     }
 }
 
@@ -529,6 +597,7 @@ pub fn run(plugin_root: Option<&Path>, cancellation: &Cancellation) -> Result<()
         .and_then(|value| value.to_str())
         .unwrap_or_default()
         .to_owned();
+    let (_upgrade, waited) = context.lock_installation()?;
     // A failed registry read is not an absent install: refusing here keeps a
     // transient `claude plugin list` failure from bypassing the conflict check
     // below or hiding a real user-scope version behind the root-name fallback.
@@ -563,6 +632,20 @@ pub fn run(plugin_root: Option<&Path>, cancellation: &Cancellation) -> Result<()
     );
     if disposition == UpgradeDisposition::NoOpRepair {
         return repair_no_op(&context, &current);
+    }
+    if waited
+        && disposition == UpgradeDisposition::ActiveOldSession
+        && context
+            .resolve_installed_root(&current)
+            .is_some_and(|root| context.bootstrap_installed_root(&root, &current))
+    {
+        // The upgrade this one waited for did the whole work.
+        eprintln!("LARCH_RESTART_REQUIRED=true");
+        eprintln!();
+        eprintln!("Installed larch plugin version (user scope): {current}");
+        eprintln!("The upgrade that was under way installed it. Nothing was installed again.");
+        eprintln!("{RESTART}");
+        return Ok(());
     }
     if disposition == UpgradeDisposition::ActiveOldSession {
         eprintln!();
@@ -600,7 +683,7 @@ pub fn run(plugin_root: Option<&Path>, cancellation: &Cancellation) -> Result<()
         relay(&listed);
     }
     eprintln!();
-    eprintln!("Upgrade complete. Restart Claude Code to apply the new version.");
+    eprintln!("Upgrade complete. {RESTART}");
     Ok(())
 }
 
@@ -1175,8 +1258,10 @@ mod tests {
     use larch_core::{ProcessCancellation, ProcessError, ProcessErrorKind, ProcessFuture};
     use larch_test_support::ProcessOutputBuilder;
 
-    const BEFORE: &[u8] = b"before the install";
-    const DURING: &[u8] = b"written during the install";
+    const BEFORE: &[u8] =
+        br#"{"plugins":{"larch@larch-local":[{"scope":"user","version":"1.0.0"}]}}"#;
+    const DURING: &[u8] =
+        br#"{"plugins":{"larch@larch-local":[{"scope":"user","version":"2.0.0"}]}}"#;
 
     /// The registry changes while the install is tried, which ends in `end`.
     struct WriteDuringInstall {

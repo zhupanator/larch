@@ -4,6 +4,10 @@ use super::AccountRoute;
 use sha2::{Digest as _, Sha256};
 use std::{fmt, time::Duration};
 
+/// Kept in place of a confirmed identity's evidence while a login that larch
+/// started in the account's own directory is not confirmed yet.
+pub const UNCONFIRMED: &str = "unconfirmed";
+
 /// How long before a known login expiry larch warns.
 pub const LOGIN_EXPIRY_WARNING: Duration = Duration::from_hours(7 * 24);
 
@@ -27,9 +31,12 @@ impl AccountIdentity {
     /// or a model's context.
     #[must_use]
     pub fn confirmation(&self) -> String {
+        // Marks that turn the direction of a text change what one reads.
+        let turns =
+            |character| matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
         let bounded = |text: &str| -> String {
             text.chars()
-                .filter(|character| !character.is_control())
+                .filter(|character| !character.is_control() && !turns(*character))
                 .take(SHOWN_LIMIT)
                 .collect()
         };
@@ -104,6 +111,9 @@ pub enum AccountHealth {
     SignedOut,
     /// Signed in as someone other than the confirmed identity.
     IdentityMismatch,
+    /// Signed in by larch, and the operator has not said that it is the right
+    /// account: see [`UNCONFIRMED`].
+    Unconfirmed,
     /// The installed version can't isolate or report the login, or the home
     /// holds something other than a login.
     Unsupported,
@@ -114,6 +124,21 @@ pub enum AccountHealth {
 }
 
 impl AccountHealth {
+    /// Whether another sign-in would repair it. A login the evidence says
+    /// nothing of, or whose program is unsupported, needs something else.
+    #[must_use]
+    pub const fn is_repaired_by_sign_in(self) -> bool {
+        match self {
+            Self::Expiring { .. }
+            | Self::SignedOut
+            | Self::IdentityMismatch
+            | Self::Unconfirmed => true,
+            Self::Healthy { .. } | Self::Unsupported | Self::Unavailable | Self::Indeterminate => {
+                false
+            }
+        }
+    }
+
     /// Whether work may start on this login.
     #[must_use]
     pub const fn is_usable(self) -> bool {
@@ -121,6 +146,7 @@ impl AccountHealth {
             Self::Healthy { .. } | Self::Expiring { .. } => true,
             Self::SignedOut
             | Self::IdentityMismatch
+            | Self::Unconfirmed
             | Self::Unsupported
             | Self::Unavailable
             | Self::Indeterminate => false,
@@ -135,6 +161,7 @@ impl AccountHealth {
             Self::Expiring { .. } => "expiring",
             Self::SignedOut => "signed-out",
             Self::IdentityMismatch => "identity-mismatch",
+            Self::Unconfirmed => "unconfirmed",
             Self::Unsupported => "unsupported",
             Self::Unavailable => "unavailable",
             Self::Indeterminate => "indeterminate",
@@ -159,6 +186,9 @@ pub fn judge(reading: &AccountReading, confirmed: Option<&str>, now: u64) -> Acc
     let Some(identity) = &reading.identity else {
         return AccountHealth::Indeterminate;
     };
+    if confirmed == Some(UNCONFIRMED) {
+        return AccountHealth::Unconfirmed;
+    }
     if confirmed.is_some_and(|confirmed| confirmed != identity.evidence()) {
         return AccountHealth::IdentityMismatch;
     }
@@ -174,7 +204,7 @@ pub fn judge(reading: &AccountReading, confirmed: Option<&str>, now: u64) -> Acc
 
 #[cfg(test)]
 mod tests {
-    use super::{AccountHealth, AccountIdentity, AccountReading, AccountRoute, judge};
+    use super::{AccountHealth, AccountIdentity, AccountReading, AccountRoute, UNCONFIRMED, judge};
 
     const NOW: u64 = 1_800_000_000;
     const DAY: u64 = 86_400;
@@ -218,6 +248,9 @@ mod tests {
             AccountHealth::IdentityMismatch
         );
         assert!(judge(&reading("one", None), confirmed.as_deref(), NOW).is_usable());
+        let unconfirmed = judge(&reading("one", None), Some(UNCONFIRMED), NOW);
+        assert_eq!(unconfirmed, AccountHealth::Unconfirmed);
+        assert!(!unconfirmed.is_usable() && unconfirmed.is_repaired_by_sign_in());
     }
 
     #[test]

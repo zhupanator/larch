@@ -89,6 +89,34 @@ fn admission_asks_each_vendor_the_account_has_and_no_model() {
     );
 }
 
+#[test]
+fn an_answer_cut_off_or_of_a_failed_command_admits_no_one() {
+    let state = tempfile::tempdir().expect("state");
+    let admit = |output: ProcessOutputBuilder| {
+        let runner = FakeProcessRunner::new([Ok(output.build())]);
+        LarchRuntime::current_thread()
+            .expect("runtime")
+            .block_on(admit_accounts(
+                &runner,
+                &Ok(decision("one")),
+                &[VendorProgram::Cursor],
+                Some(&state.path().join("accounts.json")),
+                &Cancellation::new(),
+            ))
+    };
+    for output in [
+        ProcessOutputBuilder::success().truncated(true, false),
+        ProcessOutputBuilder::failure(1),
+    ] {
+        let admission = admit(output.stdout(user(1).into_bytes()));
+        assert!(admission.refused["cursor"].contains("unavailable"), "{admission:?}");
+        assert!(admission.identities.is_empty());
+    }
+    let out = br#"{"isAuthenticated":false}"#;
+    let admission = admit(ProcessOutputBuilder::failure(1).stdout(out.as_slice()));
+    assert!(admission.refused["cursor"].contains("signed-out"), "{admission:?}");
+}
+
 /// Two admissions whose vendors answer at the same moment, each label's login
 /// as `who` says.
 fn at_once(evidence: &Path, who: [&'static str; 2]) -> [AccountAdmission; 2] {

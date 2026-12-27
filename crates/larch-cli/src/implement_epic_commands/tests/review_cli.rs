@@ -27,7 +27,7 @@ mod review_cli_tests {
             watching::{CliCosts, cli_costs, driver_transcript},
         },
     };
-    use larch_adapters::forge::GitLabOrigin;
+    use larch_adapters::{account_health::lock_accounts, forge::GitLabOrigin};
     use larch_core::{
         ChildEnvironment,
         gitlab::{GitLabHost, GitLabProjectPath},
@@ -7394,6 +7394,36 @@ exit 1
         driver_transcript(None).expect_err("another pairing");
     }
 
+    /// #9834: a replacement that holds the accounts' lock as the epic is bound
+    /// changes the pairing the panel was admitted by.
+    #[test]
+    fn a_pairing_replaced_before_the_first_binding_binds_nothing() {
+        const HERE: &str = "a_pairing_replaced_before_the_first_binding_binds_nothing";
+        let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
+            again_with_an_account(HERE);
+            return;
+        };
+        let (_looped, account) = loop_of_two(&home);
+        set_test_var("LARCH_ACCOUNT", "work");
+        let panel = EpicPanel::new(&account, &shipped);
+        panel.probe().expect("admitted");
+        let config = home.join(".config/larch/larch.toml");
+        let paired = fs::read_to_string(&config).expect("accounts");
+        let state = home.join(".local/state/larch");
+        let replacement = lock_accounts(&state).expect("the replacement's");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // Long enough for the start to wait for the lock.
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                fs::write(&config, paired.replace("~/claude", "~/moved")).expect("accounts");
+                drop(replacement);
+            });
+            let why = panel.bind(Path::new("/lock")).expect_err("another pairing");
+            assert!(why.contains("changed after this command"), "{why}");
+        });
+        assert!(!state.join("epics").exists(), "nothing is recorded");
+    }
+
     /// A loop's epic in `home`, whose accounts are `work` and `home`, with a
     /// Claude signed in as its directory's `who`.
     fn loop_of_two(home: &Path) -> (Loop, EpicAccount) {
@@ -7453,8 +7483,8 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
             self.epic.probe().map(|_| panel(self.down))
         }
 
-        fn bind(&self) -> Result<(), String> {
-            self.epic.bind()?;
+        fn bind(&self, lock: &Path) -> Result<(), String> {
+            self.epic.bind(lock)?;
             (self.bound)()
         }
 

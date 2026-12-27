@@ -751,6 +751,83 @@ fn rollback_refuses_to_clobber_a_registry_another_process_rewrote() {
     );
 }
 
+/// Another plugin's entry that arrived while the install ran is in the
+/// registry the install left, and not in the snapshot taken before it.
+#[test]
+fn a_failed_upgrade_keeps_another_plugins_change() {
+    let harness = Harness::new();
+    harness.flag("fail_bootstrap_2.0.0");
+    harness.flag("foreign_entry");
+    harness
+        .command()
+        .arg("upgrade-larch")
+        .arg("run")
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("changed in more than larch's user-scope entry")
+                .and(predicate::str::contains("scripts/larch.sh --version")),
+        );
+    let registry = fs::read_to_string(&harness.registry).expect("registry");
+    assert!(registry.contains("other@market"), "{registry}");
+}
+
+/// A project's row of larch that arrived while the install ran isn't the
+/// upgrade's to take back.
+#[test]
+fn a_failed_upgrade_keeps_a_projects_own_larch_row() {
+    let harness = Harness::new();
+    harness.flag("fail_bootstrap_2.0.0");
+    harness.flag("project_row");
+    harness
+        .command()
+        .args(["upgrade-larch", "run"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "changed in more than larch's user-scope entry",
+        ));
+    let registry = fs::read_to_string(&harness.registry).expect("registry");
+    assert!(registry.contains("/a-project"), "{registry}");
+}
+
+#[test]
+fn a_registry_that_cannot_be_read_after_the_install_is_not_rolled_back() {
+    let harness = Harness::new();
+    harness.flag("fail_bootstrap_2.0.0");
+    harness.flag("registry_linked");
+    harness
+        .command()
+        .args(["upgrade-larch", "run"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("can't be read after the plugin install"));
+    assert_eq!(harness.installed_version(), "2.0.0");
+}
+
+#[test]
+fn two_upgrades_at_once_install_once() {
+    let harness = Harness::new();
+    harness.flag("slow_install");
+    std::thread::scope(|scope| {
+        for account in ["one", "two"] {
+            let mut command = harness.command();
+            command.env("CLAUDE_CONFIG_DIR", harness.home.join(account));
+            scope.spawn(move || {
+                command
+                    .args(["upgrade-larch", "run"])
+                    .assert()
+                    .success()
+                    .stderr(predicate::str::contains("LARCH_RESTART_REQUIRED=true"))
+            });
+        }
+    });
+    assert_eq!(harness.installed_version(), "2.0.0");
+    let log = fs::read_to_string(&harness.log).expect("log");
+    assert!(!log.contains("overlap"), "{log}");
+    assert_eq!(log.matches("claude plugin update").count(), 1, "{log}");
+}
+
 #[test]
 fn same_version_reinstall_failure_does_not_restore_the_registry() {
     let harness = Harness::new();
@@ -947,9 +1024,19 @@ case "$*" in
   'plugin marketplace add {source}') printf remote > '{state}/marketplace' ;;
   'plugin update larch@larch-local'|'plugin install larch@larch-local')
     [ ! -f '{state}/fail_install' ] || exit 7
+    /bin/mkdir '{state}/installing' || printf 'overlap\n' >> '{log}'
+    [ ! -f '{state}/slow_install' ] || /bin/sleep 1
+    /bin/rmdir '{state}/installing'
     desired="$(/bin/cat '{state}/desired')"
+    other=''
+    [ ! -f '{state}/foreign_entry' ] || other='"other@market":[],'
+    row=''
+    [ ! -f '{state}/project_row' ] || row='{{"scope":"project","projectPath":"/a-project","version":"1.0.0"}},'
     if [ "$desired" = 2.0.0 ]; then root='{new_root}'; else root='{old_root}'; fi
-    printf '{{"version":2,"plugins":{{"larch@larch-local":[{{"scope":"user","installPath":"%s","version":"%s"}}]}}}}' "$root" "$desired" > '{registry}'
+    printf '{{"version":2,"plugins":{{%s"larch@larch-local":[%s{{"scope":"user","installPath":"%s","version":"%s"}}]}}}}' "$other" "$row" "$root" "$desired" > '{registry}'
+    if [ -f '{state}/registry_linked' ]; then
+      /bin/mv '{registry}' '{state}/registry' && /bin/ln -s '{state}/registry' '{registry}'
+    fi
     [ ! -f '{state}/fail_install_after_write' ] || exit 7
     if [ -f '{state}/hold_install_after_write' ]; then
       echo $$ > '{state}/held.tmp'

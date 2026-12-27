@@ -68,6 +68,7 @@ tar = { version = "0.4.46", default-features = false }
 tokio = { version = "1.54.1", default-features = false, features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
+toml_edit = "0.25.21"
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 tree-sitter = { version = "0.27.2", default-features = false, features = ["std"] }
 tree-sitter-bash = { version = "0.25.1", default-features = false }

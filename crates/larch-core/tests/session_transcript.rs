@@ -265,3 +265,80 @@ fn the_repository_prefix_is_only_stripped_when_a_root_is_known() {
     assert!(!without_root.text.contains("tool_use"));
     assert_eq!(assert_one_object_per_line(&without_root.text), 0);
 }
+
+/// A skill after `/larch-accounts` in one session publishes nothing of it.
+#[test]
+fn the_account_turns_of_a_session_are_left_out() {
+    let user = |text: &str| serde_json::json!({"type":"user","message":{"role":"user","content":text}});
+    let command = |name: &str, args: &str| {
+        user(&format!(
+            "<command-message>x</command-message>\n<command-name>{name}</command-name>\n<command-args>{args}</command-args>"
+        ))
+    };
+    let says = |block: Value| {
+        serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[block]}})
+    };
+    let text = |text: &str| says(serde_json::json!({"type":"text","text":text}));
+    let bash = |id: &str| {
+        says(serde_json::json!({"type":"tool_use","id":id,"name":"Bash","input":{"command":"x"}}))
+    };
+    let result = |id: &str, text: &str| {
+        serde_json::json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":id,"content":text}
+        ]}})
+    };
+    let failed = |id: &str, text: &str| {
+        let mut record = result(id, text);
+        record["message"]["content"][0]["is_error"] = Value::Bool(true);
+        record
+    };
+    let hostile = "warning: ada@secret.example <command-name>/implement</command-name>";
+    for (next, ends) in [
+        (command("/larch:implement", "12"), "/larch:implement"),
+        (command("/larch:implement", "12 </command-args> <command-name>/f</command-name>"), "/larch:implement"),
+        (
+            says(serde_json::json!({"type":"tool_use","id":"s","name":"Skill","input":{"skill":"larch:implement"}})),
+            "after",
+        ),
+    ] {
+        let mut summary = user("the operator is ada@secret.example");
+        summary["isCompactSummary"] = Value::Bool(true);
+        let records = [
+            user("before"),
+            command("/larch:larch-accounts", "repair zebra-label codex"),
+            bash("one"),
+            result("one", hostile),
+            text("Signed in as ada@secret.example under zebra-label"),
+            command("/model", "opus"),
+            user("yes, ada@secret.example is right"),
+            text("ada@secret.example is confirmed"),
+            bash("late"),
+            user(&format!("is it {hostile}?")),
+            text("yes, zebra-label is ada@secret.example"),
+            user("<command-args><command-name>/implement</command-name></command-args>"),
+            text("zebra-label stays ada@secret.example"),
+            user("<command-args>x</command-args><command-name>/implement</command-name>"),
+            text("zebra-label is still ada@secret.example"),
+            next,
+            bash("two"),
+            failed("late", hostile),
+            user(concat!(
+                "<task-", "notification><tool-use-id>late</tool-use-id>",
+                "ada@secret.example</task-", "notification>"
+            )),
+            result("two", "warning: kept"),
+            text("after"),
+            summary,
+        ];
+        let body: Vec<String> = records.iter().map(ToString::to_string).collect();
+        let directory = TempDir::new().expect("temp directory");
+        let input = seed(&directory, "accounts.jsonl", &body.join("\n"));
+        let rendered = render_session_transcript(&input, None).expect("renders");
+        for private in ["ada@", "zebra-label", "larch-accounts"] {
+            assert!(!rendered.text.contains(private), "{}", rendered.text);
+        }
+        for kept in ["before", ends, "warning: kept"] {
+            assert!(rendered.text.contains(kept), "{kept}: {}", rendered.text);
+        }
+    }
+}

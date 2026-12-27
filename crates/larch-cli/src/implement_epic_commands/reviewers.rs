@@ -86,10 +86,11 @@ pub trait StartPanel {
     fn probe(&self) -> Result<Vec<ReviewerProbe>, String>;
 
     /// Hold the epic to the account, before a session is given its work.
+    /// `lock` is what the epic's loop holds while it runs.
     ///
     /// # Errors
     /// Says why it can't be held to it.
-    fn bind(&self) -> Result<(), String> {
+    fn bind(&self, _lock: &Path) -> Result<(), String> {
         Ok(())
     }
 
@@ -140,10 +141,11 @@ impl StartPanel for EpicPanel<'_> {
         Ok(probes)
     }
 
-    fn bind(&self) -> Result<(), String> {
+    fn bind(&self, lock: &Path) -> Result<(), String> {
         self.account.bind_start(
-            &super::review_cli::call_environment().accounts,
+            || super::review_cli::call_environment().accounts,
             &self.admitted.borrow(),
+            lock,
             &mut self.changes.borrow_mut(),
         )
     }

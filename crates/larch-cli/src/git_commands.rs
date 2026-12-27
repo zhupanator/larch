@@ -16,7 +16,8 @@ use larch_adapters::{
     AddRequest, BranchMutationRequest, CommitMessage, CommitRequest, GitCli, GitCliError,
     GitCliPolicy, GitCliResult, GitFilePath, GitPath, GitRef, GitRemote, GixRepository,
     InterpretTrailersRequest, LsRemoteRequest, NoopProcessObserver, OpenFileHolderStatus,
-    TokioProcessRunner, probe_open_file_holder, runtime::Cancellation, runtime::LarchRuntime,
+    TokioProcessRunner, probe_open_file_holder, probe_open_file_holder_in_kernel,
+    runtime::Cancellation, runtime::LarchRuntime,
 };
 use larch_core::{
     GIT_COMMIT_CO_AUTHORED_BY_TRAILER, Head, ObjectId, ProcessErrorKind, RefName, RepositoryRead,
@@ -860,11 +861,17 @@ async fn index_lock_holder_state(
     match lock_held_by_procfs(lock_path) {
         Some(true) => HolderState::Held,
         Some(false) => HolderState::Absent,
-        None => match probe_open_file_holder(runner, lock_path, cwd, cancellation).await {
-            OpenFileHolderStatus::Held => HolderState::Held,
-            OpenFileHolderStatus::Absent => HolderState::Absent,
-            OpenFileHolderStatus::Unverifiable => HolderState::Unverifiable,
-        },
+        None => {
+            let status = match probe_open_file_holder_in_kernel(lock_path) {
+                Some(status) => status,
+                None => probe_open_file_holder(runner, lock_path, cwd, cancellation).await,
+            };
+            match status {
+                OpenFileHolderStatus::Held => HolderState::Held,
+                OpenFileHolderStatus::Absent => HolderState::Absent,
+                OpenFileHolderStatus::Unverifiable => HolderState::Unverifiable,
+            }
+        }
     }
 }
 

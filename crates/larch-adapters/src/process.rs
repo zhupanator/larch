@@ -714,6 +714,44 @@ pub async fn probe_open_file_holder<R: ExternalProcessRunner>(
     }
 }
 
+/// Determine from the kernel alone whether another process has `path` open.
+///
+/// `None` where only [`probe_open_file_holder`] can tell. On macOS the answer
+/// is final: `lsof` reads all that each process has open, and on a loaded host
+/// took over a minute for one file, far past its time limit. As with `lsof`, a
+/// process of another account is left out.
+#[must_use]
+pub fn probe_open_file_holder_in_kernel(path: &Path) -> Option<OpenFileHolderStatus> {
+    #[cfg(target_os = "macos")]
+    let status = Some(darwin_open_file_holder(path));
+    #[cfg(not(target_os = "macos"))]
+    let status = {
+        let _ = path;
+        None
+    };
+    status
+}
+
+/// This process holds the file open during the search, so a search that did not
+/// find this process is no search.
+#[cfg(target_os = "macos")]
+fn darwin_open_file_holder(path: &Path) -> OpenFileHolderStatus {
+    let Ok(_open) = std::fs::File::open(path) else {
+        return OpenFileHolderStatus::Unverifiable;
+    };
+    let Ok(holders) = libproc::processes::pids_by_path(path, false, false) else {
+        return OpenFileHolderStatus::Unverifiable;
+    };
+    let own = std::process::id();
+    if holders.iter().any(|pid| *pid != own) {
+        OpenFileHolderStatus::Held
+    } else if holders.contains(&own) {
+        OpenFileHolderStatus::Absent
+    } else {
+        OpenFileHolderStatus::Unverifiable
+    }
+}
+
 /// The working directory of every other process this account can see.
 ///
 /// Read from the kernel on macOS and from `/proc` elsewhere. `None` when they
@@ -1667,6 +1705,27 @@ mod tests {
         let requests = runner.requests();
         assert_eq!(requests[0].program().operation(), "host.open-file-probe");
         assert_eq!(requests[0].arguments()[..2], ["-t", "--"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_kernel_tells_whether_another_process_has_a_file_open() {
+        let temp = tempfile::tempdir().expect("temp");
+        let path = temp.path().join("index.lock");
+        let probe = || probe_open_file_holder_in_kernel(&path);
+        assert_eq!(probe(), Some(OpenFileHolderStatus::Unverifiable));
+        let file = std::fs::File::create(&path).expect("file");
+        assert_eq!(probe(), Some(OpenFileHolderStatus::Absent));
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("600")
+            .stdin(file)
+            .spawn()
+            .expect("sleep");
+        let held = probe();
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+        assert_eq!(held, Some(OpenFileHolderStatus::Held));
+        assert_eq!(probe(), Some(OpenFileHolderStatus::Absent));
     }
 
     #[test]

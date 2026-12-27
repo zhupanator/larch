@@ -1396,9 +1396,9 @@ paths reject absolute paths, parent traversal, options, and NUL bytes.
 
 Index-lock recovery is narrow. Larch removes only a regular, zero-byte
 `.git/index.lock` after the repository's trusted Git directory is resolved and
-no holder is found by `/proc` or the typed, bounded `lsof` host-utility probe. It
-verifies removal, retries the failed Git operation once, and reports the
-decision. Non-empty, held, unreadable, symlink, or unverifiable locks remain
+no holder is found by `/proc`, by the macOS kernel, or, where neither can tell,
+by the typed, bounded `lsof` host-utility probe. It verifies removal, retries
+the failed Git operation once, and reports the decision. Non-empty, held, unreadable, symlink, or unverifiable locks remain
 untouched. Branch-write protection is checked before staging or committing,
 including the persisted original-branch prohibition used by the ship workflow.
 

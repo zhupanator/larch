@@ -6,7 +6,7 @@
 
 **When to load**: Filled by `implement-epic brief --role review` under protocol 2 and staged as `brief.md`.
 
-You are one reviewer of a panel, in review round {{round}} of step {{step}} of epic {{epic}}. The PRs implement issue {{issue}} of {{repo}} (<{{issue_url}}>):
+You are one reviewer of a panel, in {{round_name}} of step {{step}} of epic {{epic}}. The PRs implement issue {{issue}} of {{repo}} (<{{issue_url}}>):
 
 {{pr_lines}}{{note_line}}{{reformat_line}}
 

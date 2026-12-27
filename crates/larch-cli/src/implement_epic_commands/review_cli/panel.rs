@@ -18,6 +18,7 @@ use larch_core::implement_epic::{
     panel_answer,
     panel_pins::{Cli, Role},
     sorting::{Route, record},
+    step_panel::ORDINARY,
 };
 use std::{
     path::{Path, PathBuf},
@@ -63,7 +64,8 @@ pub struct Ended {
     code: u8,
 }
 
-/// Make `part`'s call, and its one retry when it failed.
+/// Make `part`'s call, and its one retry when it failed: two calls at most,
+/// also where a failed one left no file of its end.
 fn answered(
     call: impl Fn(&ReviewCliArgs) -> Verb,
     args: &ReviewPanelArgs,
@@ -72,6 +74,7 @@ fn answered(
 ) -> Ended {
     let name = part.cli.as_str();
     let mut lines = Vec::new();
+    let mut retry = false;
     loop {
         let due = round_inputs::trusted(dir).map(|files| {
             let of = part.reviewer.as_str();
@@ -83,7 +86,13 @@ fn answered(
                 .or_else(|| files.contains_key(&answer).then_some(2))
         });
         let attempt = match due {
-            Ok(Some(attempt)) => attempt,
+            Ok(Some(attempt)) => {
+                if retry {
+                    2
+                } else {
+                    attempt
+                }
+            }
             Ok(None) => {
                 lines.push(format!("{name}: out after its retry"));
                 return Ended {
@@ -129,6 +138,7 @@ fn answered(
                 code: outcome.code,
             };
         }
+        retry = true;
     }
 }
 
@@ -183,8 +193,35 @@ struct Took {
     ran: Vec<String>,
     /// Those of the panel who failed their retry.
     failed: Vec<String>,
-    /// Those with neither, or for a check with no answer.
+    /// Those with neither, or for a check with no answer. Opus is one in a
+    /// review that no ordinary reviewer answered: it stands in for them.
     missing: Vec<String>,
+}
+
+/// The reviewers a review's `parts` leave out: each of the round's panel with
+/// no answer, no call here and calls left.
+///
+/// # Errors
+/// As [`round_inputs::review_panel`].
+fn left_out(args: &ReviewPanelArgs, dir: &Path, parts: &[Part]) -> Result<Vec<String>, String> {
+    let mut panel = round_inputs::review_panel(dir, &args.step, args.round)?;
+    let files = round_inputs::trusted(dir)?;
+    let calls = Calls::ended(&files, args.round);
+    panel.retain(|name| {
+        !answered_by(&files, args.round, name)
+            && calls.failed(name, name).is_none()
+            && parts.iter().all(|part| part.reviewer.as_str() != name)
+    });
+    Ok(panel)
+}
+
+/// Whether `reviewer`'s part of round `round` has its answer.
+fn answered_by(files: &Files, round: u32, reviewer: &str) -> bool {
+    files.contains_key(&panel_answer::file_name(
+        Role::Review,
+        &round.to_string(),
+        reviewer,
+    ))
 }
 
 /// Who took part in round `round`, by its record and its files.
@@ -192,13 +229,7 @@ fn took(files: &Files, round: u32, parts: &[Part]) -> Result<Took, String> {
     let bound = inputs::of_round(files, round)?
         .ok_or_else(|| format!("round {round} has no {}", Inputs::file(round)))?;
     let calls = Calls::ended(files, round);
-    let there = |name: &str| {
-        files.contains_key(&panel_answer::file_name(
-            Role::Review,
-            &round.to_string(),
-            name,
-        ))
-    };
+    let there = |name: &str| answered_by(files, round, name);
     let check = !bound.plan.is_empty();
     let mut asked = if check {
         bound.plan.into_iter().map(|share| share.reviewer).collect()
@@ -210,6 +241,16 @@ fn took(files: &Files, round: u32, parts: &[Part]) -> Result<Took, String> {
         if !asked.contains(&name) {
             asked.push(name);
         }
+    }
+    let opus = Cli::Opus.as_str().to_owned();
+    if !check
+        && !ORDINARY.iter().any(|cli| there(cli.as_str()))
+        && ORDINARY
+            .iter()
+            .all(|cli| calls.failed(cli.as_str(), cli.as_str()).is_some())
+        && !asked.contains(&opus)
+    {
+        asked.push(opus);
     }
     let mut took = Took {
         ran: Vec::new(),
@@ -273,7 +314,8 @@ pub fn review_panel_verb(args: &ReviewPanelArgs) -> Verb {
 ///
 /// # Errors
 /// Refuses, before a call, another role, no `--call`, one not in its form,
-/// and two of one clone or one reviewer's part.
+/// two of one clone or one reviewer's part, and a review whose step has no
+/// recorded panel or one of whose reviewers is left out.
 pub fn review_panel(
     args: &ReviewPanelArgs,
     all: impl FnOnce(&ReviewPanelArgs, &Path, &[Part]) -> Vec<Ended>,
@@ -301,6 +343,16 @@ pub fn review_panel(
             return Err(format!(
                 "two --call have one clone, or answer {}'s part",
                 one.reviewer.as_str()
+            ));
+        }
+    }
+    if Role::parse(&args.role) == Some(Role::Review) {
+        let left = left_out(args, &dir, &parts)?;
+        if !left.is_empty() {
+            return Err(format!(
+                "round {} is owed by {}, with no `--call` here: give every reviewer of the panel one",
+                args.round,
+                left.join(",")
             ));
         }
     }

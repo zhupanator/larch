@@ -365,6 +365,50 @@ mod caps_tests {
         );
     }
 
+    /// A round no file but its record tells is a review by a review's or a
+    /// check's record alone.
+    #[test]
+    fn a_bound_round_is_a_review_by_its_role_alone() {
+        let review = "review 1 of 3 (round 2)";
+        let unknown = "round 2 (its kind is unknown)";
+        for (role, name) in [
+            ("review", review),
+            ("check", review),
+            ("panel", unknown),
+            ("after", unknown),
+        ] {
+            let pr = inputs::PrInput {
+                reference: "o/r#7".to_owned(),
+                head: "h".to_owned(),
+                base: "b".to_owned(),
+                source_project: "o/r".to_owned(),
+                source_branch: "s".to_owned(),
+                target: "main".to_owned(),
+                target_revision: "-".to_owned(),
+                merge_commit: "-".to_owned(),
+                merged: false,
+            };
+            let record = inputs::Inputs {
+                step: "s1".to_owned(),
+                round: 2,
+                role: role.to_owned(),
+                prs: vec![pr],
+                ..inputs::Inputs::default()
+            };
+            let files = Files::from([(inputs::Inputs::file(2), record.text())]);
+            assert_eq!(round_name(&files, false, 2), name, "{role}");
+            assert_eq!(asked_round_name(&files, false, 2), name, "{role}");
+        }
+        assert_eq!(
+            asked_round_name(&Files::new(), false, 1),
+            "review 1 of 3 (round 1)"
+        );
+        assert_eq!(
+            asked_round_name(&step(), false, 3),
+            round_name(&step(), false, 3)
+        );
+    }
+
     #[test]
     fn a_text_names_the_rounds_it_speaks_of_and_nothing_else() {
         let named = |text: &str| name_rounds(text, |n| format!("review 1 of 3 (round {n})"));

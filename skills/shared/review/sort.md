@@ -1,6 +1,6 @@
 # Sort: a change's new findings
 
-**Consumer**: The judge that filters a review's or a check's new findings, called by `implement-epic review` and `review-cli`.
+**Consumer**: The judge that filters a review's or a check's new findings, called by `implement-epic sort-findings`, which `review-panel` runs.
 
 **Contract**: Decide each claim once, one line a claim. The command appends the subject and the claims.
 

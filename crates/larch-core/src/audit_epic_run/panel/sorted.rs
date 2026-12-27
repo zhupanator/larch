@@ -85,7 +85,7 @@ mod tests {
     use crate::implement_epic::panel_pins::Cli;
 
     const FIRST: &str = "head: abc\n## 1. bug: The poll never ends\nwhere: a.rs:3\nwhy: no limit\nfix: add one\n## 2. cost: Two reads\nwhere: b.md\nwhy: twice\nfix: once\nfindings: 2\n";
-    const SECOND: &str = "head: abc\n## 1. quality: A vague rule\nwhere: c.md\n## 2. bug: the poll never ends.\nwhere: a.rs:3\nwhy: it loops\nfix: stop it\nfindings: 2\n";
+    const SECOND: &str = "head: abc\n## 1. quality: A vague rule\nwhere: c.md\n## 2. bug: the poll  never ends\nwhere: a.rs:3\nwhy: it loops\nfix: stop it\nfindings: 2\n";
 
     #[test]
     fn only_bugs_are_claims_and_equal_ones_merge() {

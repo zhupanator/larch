@@ -12,12 +12,14 @@ use larch_core::{
         panel::sorted::batch,
         read_run,
         vote::{
-            LIST_FILE, NOTHING_VOTED, ROSTER, VOTED_FILE, known_voters,
+            LIST_FILE, NOTHING_VOTED, ROSTER, VOTED_FILE,
             list::{List, change_ids, finding_ids},
+            roster_with,
             thread::{
                 Votes, is_vote_of, item_count, open_items, render, tally_file, thread_file,
                 vote_file,
             },
+            voters,
         },
     },
     implement_epic::{
@@ -151,10 +153,34 @@ fn vote_begun(run: &Path, round: usize) -> Result<bool, String> {
     Ok(false)
 }
 
-/// The vote files of `round` there are.
+/// The panel of `round`: its second seat is Cursor's in an earlier audit's
+/// round, and each round has one. The ballots tell whose it is; where both
+/// voted, the one that reviewed.
+pub(super) fn round_roster(run: &Path, round: usize) -> Result<[Cli; 4], String> {
+    let only = |found: [bool; 2]| match found {
+        [true, false] => Some(Cli::Cursor),
+        [false, true] => Some(Cli::Sonnet),
+        _ => None,
+    };
+    let there = |path: PathBuf| read(&path).map(|text| text.is_some());
+    let seat = [Cli::Cursor, Cli::Sonnet].map(Cli::as_str);
+    let [cursor, sonnet] = seat.map(|name| there(run.join(vote_file(round, name))));
+    let voted = [cursor?, sonnet?];
+    if voted == [true, true] {
+        let [cursor, sonnet] = seat.map(|name| {
+            let failed = run.join("panel").join(name).join("review-1.failed");
+            Ok::<_, String>(there(run.join(format!("review-{name}.md")))? || there(failed)?)
+        });
+        return Ok(roster_with(only([cursor?, sonnet?]).unwrap_or(Cli::Sonnet)));
+    }
+    // A ballot still due is one that can be asked for.
+    Ok(roster_with(only(voted).unwrap_or(Cli::Sonnet)))
+}
+
+/// The vote files there are of `round`'s own voters.
 pub(super) fn round_votes(run: &Path, round: usize) -> Result<Votes, String> {
     let mut files = Vec::new();
-    for voter in known_voters() {
+    for voter in voters(round_roster(run, round)?) {
         if let Some(text) = read(&run.join(vote_file(round, voter)))? {
             files.push((voter, text));
         }

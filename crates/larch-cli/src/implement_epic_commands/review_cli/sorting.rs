@@ -9,8 +9,8 @@
 
 use super::{
     Apart, CallOutcome, CallSetup, Held, Request, STOPPED_EXIT, Staged, Stop, Unheld, apart,
-    call_inputs, checked_clone, last_head, read_step, real_clone, run_cli, step_texts, stop_signal,
-    transport_reason, usage_row, with_setup,
+    call_inputs, checked_clone, last_head, read_step, real_clone, run_cli, step_texts,
+    still_admitted, stop_signal, transport_reason, usage_row, with_setup,
 };
 use crate::implement_epic_commands::{
     Outcome, ReviewCliArgs, Run, SortFindingsArgs, Verb,
@@ -29,7 +29,7 @@ use larch_core::implement_epic::{
     panel_pins::{Cli, Role},
     sorting::{
         CHANGE_BRIEF, Route,
-        record::{self, State},
+        record::{self, Batch, State},
     },
     staging::stage_name,
 };
@@ -45,13 +45,19 @@ pub fn sort_findings_verb(args: &SortFindingsArgs) -> Verb {
     };
     with_setup(&run, &of, |setup| {
         with_forge(&run.epic(), async |forge, _| {
-            sort_findings(forge, &run, args, setup, stop_signal()).await
+            let admitted = |cli| still_admitted(&run, cli);
+            sort_findings(forge, &run, args, (setup, &admitted), stop_signal()).await
         })
     })
 }
 
+/// Whether this judge's account and login may be used now, else why not.
+pub type Admitted<'a> = dyn Fn(Cli) -> Result<(), String> + Sync + 'a;
+
 /// Sort round `args.round`'s new findings to the end, and post the record.
 /// The last line is `sorted …`, or `clean` when there is nothing to sort.
+/// `admitted` is asked before each call whether that judge's login still
+/// serves; a refusal ends the command and spends no call.
 ///
 /// # Errors
 /// Refuses, before a call, what `review-cli` refuses of a step, its PRs and
@@ -61,7 +67,7 @@ pub async fn sort_findings(
     forge: &dyn RunForge,
     run: &Run,
     args: &SortFindingsArgs,
-    setup: &CallSetup<'_>,
+    (setup, admitted): (&CallSetup<'_>, &Admitted<'_>),
     stop: impl Future<Output = ()> + Send,
 ) -> Verb {
     if run.protocol()? != 2 {
@@ -75,33 +81,44 @@ pub async fn sort_findings(
     let to = establish(forge, run, &args.step, first, Some(args.round)).await?;
     let mut lines = Vec::new();
     let mut stop = Stop::new(stop);
-    let mut held: Option<Held> = None;
+    let mut held: Option<(Held, Held)> = None;
     loop {
         let files = round_inputs::trusted(&dir)?;
-        let (cli, attempt) = match record::state(&files, args.round)? {
-            State::Empty => {
-                lines.push("clean".to_owned());
-                return Ok(Outcome::ok(lines));
-            }
-            State::Ended(sorted) => {
+        let found = Batch::of_round(&files, args.round)?;
+        let state = found
+            .as_ref()
+            .map_or(Ok(State::Empty), |batch| batch.state(&files))?;
+        let (batch, (cli, attempt)) = match (found, state) {
+            (Some(batch), State::Due(cli, attempt)) => (batch, (cli, attempt)),
+            (_, State::Ended(sorted)) => {
                 keep(&dir, &record::file(args.round), &sorted.text)?;
                 return publish(forge, &to, &dir, args.round, &sorted, lines).await;
             }
-            State::Due(cli, attempt) => (cli, attempt),
+            _ => {
+                lines.push("clean".to_owned());
+                return Ok(Outcome::ok(lines));
+            }
         };
-        let request = request(args, setup, &prs, &files, (cli, attempt))?;
+        let request = request(args, setup, &prs, (&files, &batch), (cli, attempt))?;
         if held.is_none() {
-            match Apart::new(run, &request, setup.limits)?
-                .clone(&request.clone)
-                .await
-            {
+            let apart = Apart::new(run, &request, setup.limits)?;
+            // The round first: whoever sorts it may hold another clone.
+            let both = async {
+                let sorting = apart.sorting(&dir, args.round).await?;
+                Ok((sorting, apart.clone(&request.clone).await?))
+            };
+            match both.await {
                 // Another call may have sorted while this one waited.
-                Ok(clone) => {
-                    held = Some(clone);
+                Ok(both) => {
+                    held = Some(both);
                     continue;
                 }
                 Err(why) => return Unheld::end(why, lines),
             }
+        }
+        if let Err(why) = admitted(cli) {
+            lines.push(why);
+            return Ok(Outcome::with_code(lines, super::BUSY_EXIT));
         }
         let staged = stage(forge, run, &request, &files).await?;
         if stop.arrived().await {
@@ -110,7 +127,7 @@ pub async fn sort_findings(
             return Ok(Outcome::with_code(lines, STOPPED_EXIT));
         }
         if let Some(end) = judge(
-            (&dir, args.round),
+            (&dir, &batch),
             &request,
             setup,
             &staged,
@@ -124,10 +141,11 @@ pub async fn sort_findings(
     }
 }
 
-/// Make the due call and save how it ended. `Some` when the command ends
+/// Make the due call and save how it ended for the claims it was asked of,
+/// whatever the reviewers' files say by then. `Some` when the command ends
 /// with it: a stop, or a login that failed, neither of which spends the call.
 async fn judge<F: Future<Output = ()>>(
-    (dir, round): (&Path, u32),
+    (dir, batch): (&Path, &Batch),
     request: &Request,
     setup: &CallSetup<'_>,
     staged: &Staged,
@@ -149,9 +167,8 @@ async fn judge<F: Future<Output = ()>>(
     };
     let saved = match &result {
         Some(result) => {
-            let files = round_inputs::trusted(dir)?;
-            let text = record::call_text(&files, round, (&called.start, &called.end), result)?;
-            let name = record::call_file(round, (request.cli, request.attempt));
+            let text = batch.call_text((&called.start, &called.end), result);
+            let name = batch.call_file((request.cli, request.attempt));
             Some((text.contains("\nresult: ok\n"), save(dir, &name, &text)))
         }
         None => None,
@@ -265,7 +282,7 @@ fn request(
     args: &SortFindingsArgs,
     setup: &CallSetup<'_>,
     prs: &[String],
-    files: &Files,
+    (files, batch): (&Files, &Batch),
     (cli, attempt): (Cli, u8),
 ) -> Result<Request, String> {
     let pin = setup
@@ -282,7 +299,7 @@ fn request(
         round: args.round,
         attempt,
         prs: prs.to_vec(),
-        brief: brief(&record::inventory(files, args.round).blinded(), &bound.prs),
+        brief: brief(&batch.inventory.blinded(), &bound.prs),
         clone: real_clone(&args.clone)?,
         findings: None,
         answers: None,
@@ -318,8 +335,8 @@ fn brief(claims: &str, prs: &[larch_core::implement_epic::inputs::PrInput]) -> S
     text
 }
 
-/// Stage what the judge reads and move the clone to the round's head. The
-/// round's record must still be of these heads and bases.
+/// Stage what the judge reads, alone in the clone's scratch, and move the clone
+/// to the round's head. The round's record must still be of these heads and bases.
 async fn stage(
     forge: &dyn RunForge,
     run: &Run,
@@ -349,6 +366,7 @@ async fn stage(
     );
     let scratch = request.clone.join(".git").join("scratch");
     let assignment = apart::assignment(&staged, |name| matches!(name, "heads" | "brief.md"));
+    apart::clear_stages(&scratch)?;
     let (stage_dir, output_dir) = apart::write_stage(&scratch, &name, &staged)?;
     let staged = Staged {
         prompt: format!(

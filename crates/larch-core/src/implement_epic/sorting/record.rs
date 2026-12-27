@@ -131,10 +131,22 @@ impl Batch {
     }
 
     /// Round `round`'s, bound to its record; `None` with no new finding.
-    fn of_round(files: &Files, round: u32) -> Result<Option<Self>, String> {
+    ///
+    /// # Errors
+    /// Claims with no record of the round, and a sorting's file with no claim
+    /// left: a reviewer's file changed after it.
+    pub fn of_round(files: &Files, round: u32) -> Result<Option<Self>, String> {
         let inventory = inventory(files, round);
         if inventory.claims.is_empty() {
-            return Ok(None);
+            let names = CALLS.map(|call| call_file(round, call)).into_iter();
+            return names
+                .chain([file(round)])
+                .find(|name| files.contains_key(name))
+                .map_or(Ok(None), |name| {
+                    Err(format!(
+                        "{name} sorted new findings, and round {round}'s reviewers' files hold none: `round-fetch` them, or take a new review round"
+                    ))
+                });
         }
         let name = Inputs::file(round);
         let record = files.get(&name).ok_or_else(|| {
@@ -215,14 +227,23 @@ impl Batch {
     /// Where their sorting is, by its calls' files alone.
     ///
     /// # Errors
-    /// A call's file in another form or of other claims.
+    /// A call's file in another form or of other claims, and a file of theirs
+    /// with one before it missing: that call was made, so it is not due.
     pub fn state(&self, files: &Files) -> Result<State, String> {
         let mut calls = String::new();
         let mut verdicts = None;
-        for (cli, attempt) in CALLS {
+        for (at, (cli, attempt)) in CALLS.into_iter().enumerate() {
             let name = self.call_file((cli, attempt));
             let Some(text) = files.get(&name) else {
-                return Ok(State::Due(cli, attempt));
+                let later = CALLS[at + 1..].iter().map(|call| self.call_file(*call));
+                return later
+                    .chain([self.file()])
+                    .find(|later| files.contains_key(later))
+                    .map_or(Ok(State::Due(cli, attempt)), |later| {
+                        Err(format!(
+                            "{later} is there and {name}, of a call before it, is missing: restore {name}"
+                        ))
+                    });
             };
             let read = self.read_call(&name, text)?;
             let result = read
@@ -277,21 +298,6 @@ impl Batch {
             },
         }
     }
-}
-
-/// The file of an ended call of round `round`, as [`Batch::call_text`].
-///
-/// # Errors
-/// The round has no record, or no claim.
-pub fn call_text(
-    files: &Files,
-    round: u32,
-    times: (&str, &str),
-    result: &Result<String, String>,
-) -> Result<String, String> {
-    let batch = Batch::of_round(files, round)?
-        .ok_or_else(|| format!("round {round} has no new finding to sort"))?;
-    Ok(batch.call_text(times, result))
 }
 
 /// What became of a round's claims.
@@ -479,6 +485,12 @@ pub fn retained<'a>(
         kept.push_str("result: none\n");
     }
     Ok(Cow::Owned(kept))
+}
+
+/// The merged new claims of round `round`, `None` for one whose record asks for
+/// no sorting: an earlier larch's, whose findings each stay apart.
+pub(crate) fn merged(files: &Files, round: u32) -> Option<Inventory> {
+    inputs::asks_sorting(files, round).then(|| inventory(files, round))
 }
 
 /// Whether `text` alone has the form of a sorting file.

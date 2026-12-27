@@ -171,9 +171,7 @@ pub fn under_account(
     accounts: &Result<AccountDecision, AccountError>,
     call: impl FnOnce(&EpicAccount) -> Verb,
 ) -> Verb {
-    require_vendor(accounts, cli.program())?;
-    let account = EpicAccount::of(run)?;
-    account.bind(accounts)?;
+    let account = bound_account(run, cli, accounts)?;
     account.recheck(accounts, cli)?;
     // A skill step's conversations are in its work's directory.
     let directory = match (&args.step, &args.work) {
@@ -185,6 +183,35 @@ pub fn under_account(
         account.retire_conversation(directory, cli)?;
     }
     call(&account)
+}
+
+/// The epic's account, held to `accounts`, which must have `cli`'s vendor.
+fn bound_account(
+    run: &Run,
+    cli: Cli,
+    accounts: &Result<AccountDecision, AccountError>,
+) -> Result<EpicAccount, String> {
+    require_vendor(accounts, cli.program())?;
+    let account = EpicAccount::of(run)?;
+    account.bind(accounts)?;
+    Ok(account)
+}
+
+/// Whether `cli` may be called now, some time after [`under_account`] asked:
+/// its account and login are asked again.
+///
+/// # Errors
+/// As [`under_account`].
+pub fn still_admitted(run: &Run, cli: Cli) -> Result<(), String> {
+    let accounts = call_environment().accounts;
+    let account = bound_account(run, cli, &accounts)?;
+    // The question runs in a runtime of its own, which can't start in another.
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| account.recheck(&accounts, cli));
+        asked
+            .join()
+            .unwrap_or_else(|_| Err("the login's question ended without an answer".to_owned()))
+    })
 }
 
 /// What a call takes beyond its arguments: the pins, the time limits, and
@@ -2355,7 +2382,10 @@ fn call_inputs<'a>(
         let text = request.findings.as_deref().unwrap_or_default();
         finding_numbers(text)
     });
-    let mut panel = round_inputs::panel(dir);
+    let mut panel = match request.role {
+        Role::Review => round_inputs::review_panel(dir, &request.step, request.round)?,
+        _ => round_inputs::panel(dir).unwrap_or_default(),
+    };
     let plan = match source {
         Some(source) => {
             let files = round_inputs::trusted(dir)?;

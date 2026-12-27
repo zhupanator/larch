@@ -11,6 +11,7 @@ use crate::implement_epic_commands::{
 };
 use larch_core::{
     implement_epic::{
+        checks::Files,
         forge::RunForge,
         found::{AGAINST_NONE, FoundKind},
         inputs,
@@ -68,6 +69,12 @@ pub fn due_lines(dir: &Path, name: &str) -> Vec<String> {
     lines
 }
 
+/// The record of round `round`.
+fn bound_to(files: &Files, round: u32) -> Result<inputs::Inputs, String> {
+    inputs::of_round(files, round)?
+        .ok_or_else(|| format!("round {round} has no record of its inputs"))
+}
+
 /// File each older defect of step `name` in the project of its round's first
 /// PR, where the round's files are posted, against no merged step.
 ///
@@ -75,7 +82,8 @@ pub fn due_lines(dir: &Path, name: &str) -> Vec<String> {
 /// the claim's marker, by which `found` knows it.
 ///
 /// # Errors
-/// What `found` refuses; what was filed before stays recorded.
+/// A round's record of another step, before anything is filed, and what
+/// `found` refuses; what was filed before stays recorded.
 pub async fn file_sorted(forge: &dyn RunForge, run: &Run, name: &str) -> Verb {
     if run.protocol()? != 2 {
         return Err("found-sorted is protocol 2's; this run is protocol 1".to_owned());
@@ -86,6 +94,17 @@ pub async fn file_sorted(forge: &dyn RunForge, run: &Run, name: &str) -> Verb {
     let path = dir.join(ROWS_FILE);
     let (all, unread) = record::older(&files);
     let mut lines: Vec<String> = unread.iter().map(|why| format!("unread {why}")).collect();
+    // Before anything is filed: another step's files would file in its project.
+    for older in &all {
+        let bound = bound_to(&files, older.round)?;
+        if bound.step != name {
+            return Err(format!(
+                "{} is of step {}, not of {name}: nothing was filed",
+                inputs::Inputs::file(older.round),
+                bound.step
+            ));
+        }
+    }
     for older in all {
         let mut rows = read_optional_file(&path)?;
         let id = &older.claim.id;
@@ -93,8 +112,7 @@ pub async fn file_sorted(forge: &dyn RunForge, run: &Run, name: &str) -> Verb {
             lines.push(format!("kept {} {id} {issue}", older.round));
             continue;
         }
-        let bound = inputs::of_round(&files, older.round)?
-            .ok_or_else(|| format!("round {} has no record of its inputs", older.round))?;
+        let bound = bound_to(&files, older.round)?;
         let pr = &bound.prs.first().ok_or("the round names no PR")?.reference;
         let project = project_of(pr).ok_or_else(|| format!("`{pr}` names no project"))?;
         let marker = older.marker(&run.epic(), name);

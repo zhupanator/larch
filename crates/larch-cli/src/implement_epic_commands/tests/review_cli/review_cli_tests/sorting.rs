@@ -2,7 +2,7 @@
 //! round (#9990), with a fake Claude whose calls are scripted one by one.
 #[cfg(test)]
 mod sorting_tests {
-    use super::super::{SONNET_SESSION, Setup, block_on, last, read, setup, stop_when};
+    use super::super::{SONNET_SESSION, Setup, THREAD, block_on, last, read, setup, stop_when};
     use crate::implement_epic_commands::{
         Outcome, ReviewCliArgs, ReviewPanelArgs, ReviewedArgs, SortFindingsArgs, Verb,
         account::EpicAccount,
@@ -11,7 +11,7 @@ mod sorting_tests {
         review_cli::{
             CallSetup,
             panel::{at_once, in_turn, review_panel},
-            sorting::sort_findings,
+            sorting::{Admitted, sort_findings},
         },
         reviewing::reviewed,
         round_inputs,
@@ -20,18 +20,19 @@ mod sorting_tests {
         ChildEnvironment,
         implement_epic::{
             forge::ForgeKind,
-            panel_pins::PanelPins,
+            panel_pins::{Cli, PanelPins},
             settings::cli_limits,
             sorting::{Route, record},
         },
     };
     use serde_json::json;
     use std::{
+        cell::RefCell,
         ffi::OsString,
         fs,
         future::{Future, pending, ready},
         path::{Path, PathBuf},
-        sync::Barrier,
+        sync::{Barrier, Mutex},
     };
 
     /// The usage rows' role, CLI, attempt and status, in order.
@@ -91,6 +92,17 @@ mod sorting_tests {
             account: Option<&EpicAccount>,
             stop: impl Future<Output = ()> + Send,
         ) -> Verb {
+            self.sort_admitted(args, account, &|_| Ok(()), stop)
+        }
+
+        /// [`Self::sort_as`], each call asking `admitted` first.
+        fn sort_admitted(
+            &self,
+            args: &SortFindingsArgs,
+            account: Option<&EpicAccount>,
+            admitted: &Admitted<'_>,
+            stop: impl Future<Output = ()> + Send,
+        ) -> Verb {
             let limits = cli_limits(|_| None).expect("limits");
             let path = format!("{}:/usr/bin:/bin", self.bin.display());
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
@@ -106,7 +118,7 @@ mod sorting_tests {
                 self.world.dyn_forge(),
                 &self.run,
                 args,
-                &call,
+                (&call, admitted),
                 stop,
             ))
         }
@@ -512,7 +524,6 @@ mod sorting_tests {
     #[test]
     fn only_a_sorted_round_is_clean() {
         let setup = setup(ForgeKind::GitHub);
-        setup.log("note", "its review panel: codex sonnet");
         let clones = [setup.clone(), setup.clone()];
         let text = format!(
             "{}\n## 1. small\nsrc/a.rs:1\nfindings: 1",
@@ -566,21 +577,289 @@ mod sorting_tests {
         blocked("lost");
     }
 
-    /// #9990: with every reviewer out the round is unanswered, never clean.
+    /// A fake Codex whose every call fails.
+    fn no_codex(setup: &Setup) {
+        fs::write(
+            setup.bin.join("codex"),
+            "#!/bin/sh\ncat >/dev/null\nexit 1\n",
+        )
+        .expect("codex");
+    }
+
+    /// #9990: with every reviewer out the round is unanswered, never clean, and
+    /// Opus is owed: with it out too no one is left to ask.
     #[test]
     fn a_round_no_one_answered_is_not_clean() {
         let setup = setup(ForgeKind::GitHub);
-        let clone = setup.clone();
+        let clones = [setup.clone(), setup.clone()];
+        no_codex(&setup);
         setup.claude_steps(&[]);
-        let args = round_of(&setup, "review", 1, &[("sonnet", &clone)]);
-        let outcome = panel(&setup, &args);
-        assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
-        assert!(
-            last(&outcome).starts_with("unanswered 1 ran - failed sonnet"),
-            "{:?}",
-            outcome.lines
+        let ordinary = [("codex", &*clones[0]), ("sonnet", &*clones[1])];
+        for (calls, end) in [
+            (&ordinary[..], "ran - failed codex,sonnet missing opus"),
+            (
+                &[("opus", &*clones[0])],
+                "ran - failed codex,sonnet,opus missing -",
+            ),
+        ] {
+            let outcome = panel(&setup, &round_of(&setup, "review", 1, calls));
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert_eq!(last(&outcome), format!("unanswered 1 {end}"));
+            assert_eq!(setup.sorting_files(), Vec::<String>::new());
+        }
+    }
+
+    /// An operator's Fable that answered does not take Opus' place when both
+    /// ordinary reviewers are out: what it found is sorted once, with Opus'.
+    #[test]
+    fn opus_stands_in_beside_an_added_reviewer_before_the_sorting() {
+        let setup = setup(ForgeKind::GitHub);
+        setup.log("note", "its review panel: codex sonnet fable");
+        let clones = [setup.clone(), setup.clone(), setup.clone()];
+        no_codex(&setup);
+        let found = |title: &str| {
+            reviews(&format!(
+                "{}\n## 1. {title}\nsrc/a.rs:1\nfindings: 1",
+                setup.heads_line()
+            ))
+        };
+        let failed = "exit 1\n".to_owned();
+        setup.claude_steps(&[
+            failed.clone(),
+            failed,
+            found("of fable"),
+            found("of opus"),
+            answers("B001 | KEEP | harm | a\nB002 | KEEP | harm | b"),
+        ]);
+        let calls = [
+            ("codex", &*clones[0]),
+            ("sonnet", &*clones[1]),
+            ("fable", &*clones[2]),
+        ];
+        let first = panel(&setup, &round_of(&setup, "review", 1, &calls));
+        assert_eq!(first.code, 2, "{:?}", first.lines);
+        assert_eq!(
+            last(&first),
+            "unanswered 1 ran fable failed codex,sonnet missing opus"
         );
         assert_eq!(setup.sorting_files(), Vec::<String>::new());
+
+        let opus = round_of(&setup, "review", 1, &[("opus", &clones[0])]);
+        let then = panel(&setup, &opus);
+        assert_eq!(then.code, 0, "{:?}", then.lines);
+        assert_eq!(last(&then), "answered 1 ran fable,opus failed codex,sonnet");
+        let record = read(&setup.dir(), "sort-1.md");
+        assert!(record.contains("sorted: claims 2 keep 2 "), "{record}");
+    }
+
+    /// A review leaves out no reviewer of its panel: not a call the owner
+    /// forgot, nor a panel no one recorded or that can't be read.
+    #[test]
+    fn a_review_owes_a_call_to_each_reviewer_of_its_panel() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        let refused = |calls: &[(&str, &Path)]| {
+            review_panel(
+                &round_of(&setup, "review", 1, calls),
+                |_, _, _| panic!("no call"),
+                |_| panic!("no sorting"),
+            )
+            .map(|outcome| outcome.lines)
+            .expect_err("refused")
+        };
+        let why = refused(&[("codex", &clone)]);
+        assert!(why.contains("round 1 is owed by sonnet"), "{why}");
+
+        let log = setup.dir().join("log.md");
+        for lost in [Some(b"".as_slice()), Some(b"\xff\xfe"), None] {
+            match lost {
+                Some(bytes) => fs::write(&log, bytes).expect("log"),
+                None => fs::remove_file(&log).expect("log"),
+            }
+            let why = refused(&[("codex", &clone), ("sonnet", &clone.join("other"))]);
+            assert!(why.contains("run `panel --step s1`"), "{why}");
+            let one = setup
+                .call(&setup.args(&clone, "review", "1"))
+                .expect_err("no panel");
+            assert!(one.contains("run `panel --step s1`"), "{one}");
+        }
+        assert!(!setup.started());
+    }
+
+    /// A failed first call that leaves no file of its end has its one retry
+    /// here, never a third call.
+    #[test]
+    fn a_call_that_fails_with_no_file_is_made_twice_at_most() {
+        let setup = setup(ForgeKind::GitHub);
+        let clones = [setup.clone(), setup.clone()];
+        let pr = setup.prs[0].clone();
+        setup.step_file("session-codex.md", &format!("{THREAD}\n"));
+        setup.own_comment(&pr, "session-codex.md", "abcd1234\n");
+        setup.claude_steps(&[]);
+        let args = round_of(
+            &setup,
+            "review",
+            1,
+            &[("codex", &clones[0]), ("sonnet", &clones[1])],
+        );
+        let pins = PanelPins::shipped().expect("shipped pins");
+        let attempts = RefCell::new(Vec::new());
+        let ended = panel_by(&setup, &args, |call| {
+            if call.cli.as_deref() == Some("codex") {
+                attempts.borrow_mut().extend(call.attempt.clone());
+                assert!(attempts.borrow().len() < 3, "a third call");
+            }
+            setup.outcome_with(call, &pins)
+        });
+        assert_eq!(attempts.into_inner(), ["1", "2"]);
+        assert_eq!(ended.code, 2, "{:?}", ended.lines);
+        assert!(
+            last(&ended).starts_with("unanswered 1 "),
+            "{:?}",
+            ended.lines
+        );
+        assert!(!setup.started());
+    }
+
+    /// A reviewer's file that changes while the judge reads its claims: the
+    /// answer is charged and kept as the asked claims', and sorts no others.
+    #[test]
+    fn an_answer_is_bound_to_the_claims_the_judge_was_asked() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        setup.one_claim(&clone);
+        let file = setup.dir().join("findings-1-codex.md");
+        let text = fs::read_to_string(&file).expect("findings");
+        setup.claude_steps(&[format!(
+            "sed 's/wrong/another defect/' '{0}' > '{0}.new'\nmv '{0}.new' '{0}'\n{1}",
+            file.display(),
+            answers(KEPT)
+        )]);
+        let why = setup
+            .sort_as(&setup.sorting_args(&clone), None, pending())
+            .map(|outcome| outcome.lines)
+            .expect_err("other claims");
+        assert!(
+            why.contains("sort-1-opus-1.md sorted other claims"),
+            "{why}"
+        );
+        assert_eq!(charged(&setup)[2..], ["sort opus 1 ok"]);
+        assert_eq!(setup.sorting_files(), ["sort-1-opus-1.md"]);
+
+        fs::write(&file, text).expect("restored");
+        assert_eq!(
+            setup.sort(&clone).lines,
+            ["sorted sort-1.md: keep 1 file 0 discard 0"]
+        );
+        assert_eq!(setup.claude_calls().len(), 1);
+    }
+
+    /// Two processes that sort one round with a clone each make one call.
+    #[test]
+    fn a_round_is_sorted_by_one_process_at_a_time() {
+        let setup = setup(ForgeKind::GitHub);
+        let clones = [setup.clone(), setup.clone()];
+        setup.one_claim(&clones[0]);
+        setup.claude_steps(&[format!("sleep 1\n{}", answers(KEPT))]);
+        let limits = cli_limits(|_| None).expect("limits");
+        let path = format!("{}:/usr/bin:/bin", setup.bin.display());
+        let environment = [(ChildEnvironment::Path, OsString::from(path))];
+        let call = CallSetup {
+            pins: &PanelPins::shipped().expect("shipped pins"),
+            limits: &limits,
+            environment: &environment,
+            codex_env_key: false,
+            codex_route: larch_core::accounts::AccountRoute::Login,
+            account: None,
+        };
+        let args = [
+            setup.sorting_args(&clones[0]),
+            setup.sorting_args(&clones[1]),
+        ];
+        let one = |args| {
+            let forge = setup.world.dyn_forge();
+            sort_findings(forge, &setup.run, args, (&call, &|_| Ok(())), pending())
+        };
+        let (first, second) = block_on(async { tokio::join!(one(&args[0]), one(&args[1])) });
+        for ended in <[Verb; 2]>::from((first, second)) {
+            assert_eq!(
+                last(&ended.expect("sorted")),
+                "sorted sort-1.md: keep 1 file 0 discard 0"
+            );
+        }
+        assert_eq!(setup.claude_calls().len(), 1);
+        assert_eq!(charged(&setup)[2..], ["sort opus 1 ok"]);
+    }
+
+    /// A login lost after the first call stops the next one before it starts:
+    /// nothing is spent, and the sorting goes on from there.
+    #[test]
+    fn each_judge_is_called_only_while_its_login_serves() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        setup.one_claim(&clone);
+        setup.claude_steps(&["exit 1\n".to_owned(), answers(KEPT)]);
+        let asked = Mutex::new(Vec::new());
+        let admitted = |cli: Cli| {
+            let count = {
+                let mut asked = asked.lock().expect("asked");
+                asked.push(cli);
+                asked.len()
+            };
+            if count == 2 {
+                return Err("infrastructure: account claude signed-out".to_owned());
+            }
+            Ok(())
+        };
+        let ended = setup
+            .sort_admitted(&setup.sorting_args(&clone), None, &admitted, pending())
+            .expect("ended");
+        assert_eq!(ended.code, 1);
+        assert_eq!(
+            ended.lines,
+            [
+                "call opus 1 failed",
+                "infrastructure: account claude signed-out"
+            ]
+        );
+        assert_eq!(asked.into_inner().expect("asked"), [Cli::Opus, Cli::Opus]);
+        assert_eq!(setup.claude_calls().len(), 1);
+        assert_eq!(setup.sorting_files(), ["sort-1-opus-1.md"]);
+        assert_eq!(setup.sort(&clone).lines[0], "call opus 2 ok");
+    }
+
+    /// The judge's clone holds nothing of who raised what: no reviewer's
+    /// assignment or answer, and no earlier judge's.
+    #[test]
+    fn the_judge_finds_no_other_calls_files() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        setup.one_claim(&clone);
+        let scratch = clone.join(".git/scratch");
+        let own = scratch.join("review-notes");
+        fs::create_dir_all(&own).expect("a directory of another form");
+        assert!(scratch.join("review-review-1-codex-1-call1.out").is_dir());
+        let listed = setup.record.with_extension("listed");
+        let list = format!("ls '{}' >> '{}'\n", scratch.display(), listed.display());
+        setup.claude_steps(&[
+            format!("{list}exit 1\n"),
+            format!("{list}{}", answers(KEPT)),
+        ]);
+        setup.sort(&clone);
+        assert_eq!(
+            fs::read_to_string(&listed)
+                .expect("listed")
+                .lines()
+                .collect::<Vec<_>>(),
+            [
+                "review-notes",
+                "review-sort-1-opus-1-call1",
+                "review-sort-1-opus-1-call1.out",
+                "review-notes",
+                "review-sort-1-opus-2-call1",
+                "review-sort-1-opus-2-call1.out",
+            ]
+        );
     }
 
     /// #9990 item 10: a stop, a refusal such as a login that ended, and an
@@ -628,7 +907,6 @@ mod sorting_tests {
     #[test]
     fn a_check_waits_for_each_checker_or_its_substitute() {
         let setup = setup(ForgeKind::GitHub);
-        setup.log("note", "its review panel: codex sonnet");
         let clones = [setup.clone(), setup.clone()];
         let heads = setup.heads_line();
         for (cli, title) in [("codex", "one"), ("sonnet", "two")] {
@@ -731,12 +1009,22 @@ mod sorting_tests {
         let dir = setup.dir();
         let files = || round_inputs::trusted(&dir).expect("files");
         let line = "B001 | FILE | older | a.rs:1 leaked before".to_owned();
-        let call = record::call_text(&files(), 1, ("s", "e"), &Ok(line.clone())).expect("call");
-        fs::write(dir.join(record::call_file(1, record::CALLS[0])), call).expect("call");
-        let record::State::Ended(sorted) = record::state(&files(), 1).expect("state") else {
-            panic!("not sorted");
+        // The judge's one call and its record, of the claims as they are.
+        let sort = || {
+            for name in [record::call_file(1, record::CALLS[0]), record::file(1)] {
+                let _ = fs::remove_file(dir.join(name));
+            }
+            let batch = record::Batch::of_round(&files(), 1)
+                .expect("read")
+                .expect("claims");
+            let call = batch.call_text(("s", "e"), &Ok(line.clone()));
+            fs::write(dir.join(record::call_file(1, record::CALLS[0])), call).expect("call");
+            let record::State::Ended(sorted) = record::state(&files(), 1).expect("state") else {
+                panic!("not sorted");
+            };
+            fs::write(dir.join(record::file(1)), &sorted.text).expect("record");
         };
-        fs::write(dir.join(record::file(1)), &sorted.text).expect("record");
+        sort();
         assert_eq!(
             due_lines(&dir, "s1"),
             ["older 1: file them with found-sorted --step s1"]
@@ -754,7 +1042,24 @@ mod sorting_tests {
         assert_eq!(due_lines(&dir, "s1"), Vec::<String>::new());
         assert_eq!(send().lines, [format!("kept 1 B001 {issue}")]);
 
+        // Another step's round files, whole: they file nothing here.
+        let bound = dir.join("inputs-1.md");
+        let record = fs::read_to_string(&bound).expect("record");
+        let other = record.replace("step: s1\n", "step: s2\n");
+        assert_ne!(other, record);
+        fs::write(&bound, &other).expect("another's");
+        sort();
+        fs::remove_file(dir.join("sorted.tsv")).expect("no row");
+        let why = block_on(file_sorted(setup.world.dyn_forge(), &setup.run, "s1"))
+            .map(|outcome| outcome.lines)
+            .expect_err("another step's");
+        assert!(why.contains("is of step s2, not of s1"), "{why}");
+        assert!(!dir.join("sorted.tsv").exists());
+        fs::write(&bound, &record).expect("own");
+        sort();
+
         // Stopped before the row was written.
+        send();
         fs::remove_file(dir.join("sorted.tsv")).expect("no row");
         let again = send();
         assert!(

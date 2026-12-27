@@ -6,7 +6,7 @@
 
 **When to load**: Filled by `implement-epic brief --role fixer --number <n>` under protocol 2.
 
-You fix round {{round}} of step {{step}} of epic {{epic}}. The PRs implement issue {{issue}} of {{repo}} (<{{issue_url}}>):
+You fix the findings of {{round_name}} of step {{step}} of epic {{epic}}. The PRs implement issue {{issue}} of {{repo}} (<{{issue_url}}>):
 
 {{pr_lines}}{{note_line}}{{reformat_line}}
 

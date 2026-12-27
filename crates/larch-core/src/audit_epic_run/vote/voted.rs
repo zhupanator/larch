@@ -5,7 +5,6 @@
 //! list has it, the last round's amendments among its forms.
 
 use super::{
-    ROSTER,
     list::{Item, List},
     tally::Outcome,
 };
@@ -27,6 +26,8 @@ pub struct Voted<'a> {
     /// Every counted round, from the first.
     pub rounds: &'a [Round],
     pub list: &'a List,
+    /// The panel of the last round.
+    pub roster: [Cli; 4],
     /// The most rounds the vote takes.
     pub cap: usize,
     /// Whether the panel read the shipped skill text, not the source.
@@ -91,7 +92,7 @@ impl Voted<'_> {
         }
         let mut text = format!(
             "# The voted list\n\nVoted by {} and the audit's session, through round {} of {} at most: included at every voter but one for a form (3 at least), discarded at 2 against.\n",
-            ROSTER.map(Cli::as_str).join(", "),
+            self.roster.map(Cli::as_str).join(", "),
             self.rounds.len(),
             self.cap
         );

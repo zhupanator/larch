@@ -6,7 +6,7 @@
 
 **When to load**: Filled by `implement-epic brief --role fixer --number <n>` under protocol 2.
 
-You fix round 1 of step s1 of epic g&1. The PRs implement issue g/app#5 of g/app (<https://forge.test/g/app#5>):
+You fix the findings of review 1 of 3 (round 1) of step s1 of epic g&1. The PRs implement issue g/app#5 of g/app (<https://forge.test/g/app#5>):
 
 - g/app!11: branch `s1-upper` into `s1-lower` at 2222222222222222222222222222222222222222
 

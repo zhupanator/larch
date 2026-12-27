@@ -6,7 +6,7 @@
 
 **When to load**: Filled by `implement-epic brief --role check` under protocol 2 and staged as `brief.md`.
 
-You check the fixes of round 1 of step s1 of epic g&1, in check round 2. The PRs implement issue g/app#5 of g/app (<https://forge.test/g/app#5>):
+You check the fixes of review 1 of 3 (round 1) of step s1 of epic g&1, in review 2 of 3 (round 2). The PRs implement issue g/app#5 of g/app (<https://forge.test/g/app#5>):
 
 - g/app!11: branch `s1-upper` into `s1-lower` at 2222222222222222222222222222222222222222
 

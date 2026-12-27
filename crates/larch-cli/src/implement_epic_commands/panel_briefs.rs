@@ -7,8 +7,10 @@
 //! issue's URL and one line per PR (branch, target branch and head, `-` for
 //! a merged one) from the forge, the step's note line, left out with no note
 //! and no context, and under a path limit a recheck proved the paths rule.
+//! Its prose names a round by its kind; a bare number is for a file or an
+//! argument.
 
-use super::{BriefArgs, Run, binding::with_forge, restricting};
+use super::{BriefArgs, Run, binding::with_forge, restricting, round_names::Rounds};
 use larch_core::implement_epic::{
     brief::{self, Role},
     clone::parse_prs,
@@ -62,6 +64,7 @@ pub(super) fn panel(
         return Ok(Panel::default());
     }
     let mut values = BTreeMap::new();
+    let rounds = Rounds::of(run, &step.name);
     let (description, file) = if role.is_panel() {
         let word = role.word();
         let reviewer = args
@@ -78,15 +81,23 @@ pub(super) fn panel(
             .ok_or_else(|| format!("a protocol-2 {word} brief needs --number <round>"))?;
         let (round, file_round) = match role {
             Role::Discuss => {
-                let round = format!("{number}-{}", discussion_round(dir, number)?);
+                let vote = discussion_round(dir, number)?;
+                let round = format!("{number}-{vote}");
+                values.insert("vote", vote.to_string());
+                values.insert("round_name", rounds.name(number));
                 (round.clone(), round)
             }
             Role::Checker => {
                 let next = check_round(names, number)?;
                 values.insert("next", next.to_string());
+                values.insert("next_name", rounds.asked(next));
+                values.insert("round_name", rounds.name(number));
                 (number.to_string(), next.to_string())
             }
-            _ => (number.to_string(), number.to_string()),
+            _ => {
+                values.insert("round_name", rounds.asked(number));
+                (number.to_string(), number.to_string())
+            }
         };
         values.insert("round", round);
         values.insert("search", brief::search(cli));
@@ -95,6 +106,7 @@ pub(super) fn panel(
             Some(format!("brief-{word}-{reviewer}-{file_round}.md")),
         )
     } else {
+        values.insert("round_name", rounds.name(args.number.unwrap_or(1)));
         (None, None)
     };
     values.insert("note_line", brief::panel_note_line(&step.note, context));

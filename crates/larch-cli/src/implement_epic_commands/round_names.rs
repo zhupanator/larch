@@ -15,13 +15,13 @@ fn phase_and_text(line: &str) -> Option<(&str, &str)> {
 }
 
 /// A step's round files as the namer reads them, `None` when they cannot be read.
-struct Rounds {
+pub(super) struct Rounds {
     files: Option<Files>,
     migrated: bool,
 }
 
 impl Rounds {
-    fn of(run: &Run, step: &str) -> Self {
+    pub(super) fn of(run: &Run, step: &str) -> Self {
         let dir = run.dir.join("steps").join(step);
         Self {
             files: round_inputs::trusted(&dir).ok(),
@@ -29,10 +29,18 @@ impl Rounds {
         }
     }
 
-    fn name(&self, round: u32) -> String {
+    pub(super) fn name(&self, round: u32) -> String {
         self.files.as_ref().map_or_else(
             || caps::unknown_round(round),
             |files| caps::round_name(files, self.migrated, round),
+        )
+    }
+
+    /// The name of a round whose reviewers are about to be asked.
+    pub(super) fn asked(&self, round: u32) -> String {
+        self.files.as_ref().map_or_else(
+            || caps::unknown_round(round),
+            |files| caps::asked_round_name(files, self.migrated, round),
         )
     }
 }

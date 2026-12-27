@@ -77,6 +77,18 @@ pub fn output_name(stage: &str) -> String {
     format!("{stage}.out")
 }
 
+/// Whether `name` is an [`invocation_name`] or its [`output_name`].
+#[must_use]
+pub fn is_invocation(name: &str) -> bool {
+    let stage = name.strip_suffix(".out").unwrap_or(name);
+    let role = stage.strip_prefix("review-").and_then(|rest| {
+        let (rest, call) = rest.rsplit_once("-call")?;
+        call.parse::<u32>().ok()?;
+        rest.split_once('-')
+    });
+    role.is_some_and(|(role, _)| Role::parse(role).is_some())
+}
+
 /// A full commit id: 40 or 64 lowercase hexadecimal digits.
 #[must_use]
 pub fn is_full_id(text: &str) -> bool {

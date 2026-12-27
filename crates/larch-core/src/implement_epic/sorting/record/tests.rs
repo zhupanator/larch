@@ -29,7 +29,8 @@ mod record_tests {
 
     fn save(files: &mut Files, call: (Cli, u8), result: Result<&str, &str>) {
         let result = result.map(str::to_owned).map_err(str::to_owned);
-        let text = call_text(files, 4, ("s", "e"), &result).expect("a call");
+        let batch = Batch::of_round(files, 4).expect("read").expect("claims");
+        let text = batch.call_text(("s", "e"), &result);
         files.insert(call_file(4, call), text);
     }
 
@@ -144,6 +145,106 @@ mod record_tests {
             let text = moved[name].replace(from, to);
             moved.insert(name.to_owned(), text);
             assert!(unread(&moved).contains("sorted other claims"), "{name}");
+        }
+    }
+
+    /// A call that a later file shows was made is never due again.
+    #[test]
+    fn a_missing_earlier_attempt_is_refused_by_name() {
+        let mut files = reviewed();
+        save(&mut files, (Cli::Opus, 1), Err("timed out"));
+        save(&mut files, (Cli::Opus, 2), Ok(ANSWER));
+        finish(&mut files);
+        for kept in [
+            &["sort-4-opus-2.md", "sort-4.md"][..],
+            &["sort-4.md"],
+            &["sort-4-opus-2.md"],
+        ] {
+            let mut lost = files.clone();
+            lost.retain(|name, _| !name.starts_with("sort-") || kept.contains(&name.as_str()));
+            let why = state(&lost, 4).expect_err("not due");
+            assert!(
+                why.contains("sort-4-opus-1.md") && why.contains("is missing"),
+                "{why}"
+            );
+            assert_eq!(read(&lost, 4).map(|_| ()), Err(why));
+        }
+    }
+
+    /// The last claim gone after a completed sorting is no clean round.
+    #[test]
+    fn a_sorting_with_no_claim_left_is_refused() {
+        let mut files = reviewed();
+        save(&mut files, (Cli::Opus, 1), Ok(ANSWER));
+        finish(&mut files);
+        for name in ["findings-4-codex.md", "findings-4-sonnet.md"] {
+            files.insert(name.to_owned(), "heads: h\n\nresult: none\n".to_owned());
+        }
+        for left in [
+            &["sort-4-opus-1.md", "sort-4.md"][..],
+            &["sort-4.md"],
+            &["sort-4-opus-1.md"],
+        ] {
+            let mut files = files.clone();
+            files.retain(|name, _| !name.starts_with("sort-") || left.contains(&name.as_str()));
+            let why = state(&files, 4).expect_err("not clean");
+            assert!(why.contains(left[0]), "{why}");
+            assert_eq!(read(&files, 4).map(|_| ()), Err(why.clone()));
+            let text = &files["findings-4-codex.md"];
+            assert_eq!(retained(&files, 4, "codex", text).map(|_| ()), Err(why));
+        }
+    }
+
+    /// A regression two checkers raised is one finding, with both their texts,
+    /// whether the judge kept it or none answered.
+    #[test]
+    fn a_merged_new_claim_of_a_check_gets_one_number() {
+        let record = Inputs {
+            step: "6".to_owned(),
+            round: 4,
+            role: "check".to_owned(),
+            source: Some(3),
+            prs: vec![
+                inputs::PrInput::parse("o/r#7\topen\th\tb\to/r\ts\tmain\t-\t-").expect("a PR"),
+            ],
+            ..Inputs::default()
+        };
+        let check = |own: u32, title: &str, why: &str| {
+            format!(
+                "heads: h\nsettled: {own}\nlater: none\n\n## 7. blocking: {title} (new)\nsrc/a.rs:1\n{why}\n"
+            )
+        };
+        let (codex, sonnet) = (
+            check(1, "Lost row", "It drops."),
+            check(2, "lost row", "Gone."),
+        );
+        let apart = format!("{sonnet}\n## 8. blocking: Lost row (new)\nsrc/b.rs:1\n");
+        let mut files = files(&[
+            (
+                "findings-3.md",
+                "heads: g\n## 1. blocking: a\nraised by: codex\n## 2. blocking: b\nraised by: sonnet\n",
+            ),
+            ("inputs-4.md", &record.text()),
+            ("findings-4-codex.md", &codex),
+            ("findings-4-sonnet.md", &apart),
+        ]);
+        let panel = ["codex".to_owned(), "sonnet".to_owned()];
+        let want = "heads: h\nsettled: 1,2\nlater: none\n## 3. blocking: Lost row (new)\nraised by: codex, sonnet\nsrc/a.rs:1\nIt drops.\n\nsrc/a.rs:1\nGone.\n## 4. blocking: Lost row (new)\nraised by: sonnet\nsrc/b.rs:1\n";
+        let mut kept = files.clone();
+        save(
+            &mut kept,
+            (Cli::Opus, 1),
+            Ok("B001 | KEEP | harm | x\nB002 | KEEP | harm | x"),
+        );
+        finish(&mut kept);
+        for call in CALLS {
+            save(&mut files, call, Err("no answer"));
+        }
+        finish(&mut files);
+        for files in [kept, files] {
+            let merged = checks::merge(3, 4, &panel, &files).expect("merged");
+            assert_eq!(merged.text, want);
+            assert_eq!(merged.blocking, 2);
         }
     }
 

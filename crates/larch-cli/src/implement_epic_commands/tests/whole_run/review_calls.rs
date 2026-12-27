@@ -119,6 +119,7 @@ pub fn review_calls(kind: ForgeKind) -> Harness {
     let pr = format!("{}{}7", n.app, n.change);
     let (_, head) = open_pr(&harness, &run, "s1", &pr, "x.txt", "X\n", "Closes #5.\n");
 
+    harness.ok(&["panel", "--run", &run, "--step", "s1"]);
     let reviewers = Reviewers {
         harness: &harness,
         run: &run,

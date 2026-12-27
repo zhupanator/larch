@@ -15,7 +15,7 @@ mod sorting_tests {
         Inventory::collect(&[
             raised("codex", 1, "The lock leaks", "a.rs:3\nIt is never freed."),
             raised("codex", 2, "The count is off", "a.rs:3\nIt starts at 1."),
-            raised("sonnet", 4, "the lock leaks.", "a.rs:3\nNo path frees it."),
+            raised("sonnet", 4, " the  lock leaks", "a.rs:3\nNo path frees it."),
         ])
     }
 
@@ -33,6 +33,25 @@ mod sorting_tests {
         );
         assert_eq!(claims[0].texts.len(), 2);
         assert_eq!(claims[1].id, "B002");
+    }
+
+    /// Two guards at one place that differ only in an operator are two defects.
+    #[test]
+    fn titles_that_differ_in_an_operator_stay_apart() {
+        let claims = Inventory::collect(&[
+            raised("codex", 1, "`x < 0` accepted", "a.rs:3\nThe lower guard."),
+            raised("sonnet", 1, "`x > 0` accepted", "a.rs:3\nThe upper guard."),
+            raised("fable", 1, "`X < 0`  Accepted", "a.rs:3\nNo lower guard."),
+        ])
+        .claims;
+        let from: Vec<&[(String, u32)]> = claims.iter().map(|claim| &claim.from[..]).collect();
+        assert_eq!(
+            from,
+            [
+                &[("codex".to_owned(), 1), ("fable".to_owned(), 1)][..],
+                &[("sonnet".to_owned(), 1)][..]
+            ]
+        );
     }
 
     #[test]

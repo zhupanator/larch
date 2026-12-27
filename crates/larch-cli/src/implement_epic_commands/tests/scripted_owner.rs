@@ -303,7 +303,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                                     self.world.dyn_forge(),
                                     &self.world.run,
                                     sort,
-                                    setup,
+                                    (setup, &|_| Ok(())),
                                     std::future::pending(),
                                 ))
                             })
@@ -1045,6 +1045,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         handback(&owner, "more", &values);
         let older = "older 1: file them with found-sorted --step s1";
         assert_eq!(owner.s1("record", &[]), [older, "next more"]);
+        // A session that stopped before it filed them records it again.
+        let again = owner.s1("record", &[]);
+        assert!(again[0].starts_with("replay s1: "), "{again:?}");
+        assert_eq!(again[1..], [older]);
         let template = references("v2/owner.md");
         let printed = owner.s1(
             "brief",

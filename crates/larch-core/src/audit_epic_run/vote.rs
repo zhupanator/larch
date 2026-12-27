@@ -49,12 +49,19 @@ pub const NOTHING_VOTED: &str = "# The voted list\n\nNone: the proposal proposes
 /// [`Cli`], so an earlier audit's Cursor evidence still reads.
 pub const ROSTER: [Cli; 4] = [Cli::Codex, Cli::Sonnet, Cli::Opus, Cli::Fable];
 
-/// Every voter an audit asks, in the order they are shown everywhere.
-pub fn voters() -> impl Iterator<Item = &'static str> {
-    ROSTER.into_iter().map(Cli::as_str).chain([SESSION])
+/// The panel of a round whose second seat is `second`'s: [`ROSTER`], or an
+/// earlier audit's with Cursor.
+#[must_use]
+pub fn roster_with(second: Cli) -> [Cli; 4] {
+    ROSTER.map(|cli| if cli == Cli::Sonnet { second } else { cli })
 }
 
-/// Every voter a file may name: those of [`voters`], and an earlier audit's.
+/// Every voter of a round of `roster`, in the order they are shown everywhere.
+pub fn voters(roster: [Cli; 4]) -> impl Iterator<Item = &'static str> {
+    roster.into_iter().map(Cli::as_str).chain([SESSION])
+}
+
+/// Every voter a file may name: today's [`voters`], and an earlier audit's.
 pub fn known_voters() -> impl Iterator<Item = &'static str> {
     Cli::ALL.into_iter().map(Cli::as_str).chain([SESSION])
 }

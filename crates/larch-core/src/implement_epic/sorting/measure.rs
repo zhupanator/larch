@@ -3,7 +3,7 @@
 //! Reviews and repair checks are measured apart. A figure some record or
 //! charge is missing for says so ([`Amount`]); none is guessed.
 
-use super::{Raised, Route, key, record};
+use super::{Route, key, record};
 use crate::implement_epic::{
     answers,
     checks::Files,
@@ -66,7 +66,8 @@ pub struct Measured {
     round: u32,
     /// Its role, [`Role::Review`] or [`Role::Check`].
     role: Role,
-    /// Everyone who answered, those with no finding among them.
+    /// Everyone who answered, those with no finding among them. Who was charged
+    /// is the usage rows' to tell.
     reviewers: BTreeSet<String>,
     /// `None` when its record cannot be read.
     claims: Option<Vec<Judged>>,
@@ -197,43 +198,38 @@ fn confirmed_in_check(
     round: u32,
     open: &[(&super::Claim, &Judged)],
 ) -> Option<Vec<Confirmed>> {
-    let list = files.get(&format!("findings-{round}.md"))?;
-    let titled: Vec<(u32, String)> = list
-        .lines()
-        .filter_map(|line| {
-            let (number, _) = rounds::finding_heading(line)?;
-            let title = line.split_once("blocking: ")?.1.trim_end();
-            Some((number, words(title.strip_suffix("(new)")?)))
-        })
-        .collect();
+    let numbers = given_numbers(files.get(&format!("findings-{round}.md"))?);
     let mut confirmed = Vec::new();
     for (claim, judged) in open {
-        let title = words(&claim.title);
-        let mut numbers = titled
-            .iter()
-            .filter(|(_, had)| *had == title)
-            .map(|(number, _)| *number)
-            .peekable();
-        numbers.peek()?;
-        let fixed: Vec<bool> = numbers
-            .map(|number| fixed_after(files, round, number))
-            .collect::<Option<_>>()?;
-        if fixed.contains(&true) {
+        let number = numbers.get(&key(&claim.title, claim.texts.first()?))?;
+        if fixed_after(files, round, *number)? {
             confirmed.extend(together(&[judged]));
         }
     }
     Some(confirmed)
 }
 
-/// A title's words, as equal claims share them.
-fn words(title: &str) -> String {
-    let raised = Raised {
-        finder: String::new(),
-        number: 0,
-        title: title.to_owned(),
-        text: String::new(),
-    };
-    key(&raised).1
+/// The number `checks merge` gave each new claim of a check's `list`, by what
+/// makes two findings equal.
+fn given_numbers(list: &str) -> BTreeMap<(String, String), u32> {
+    let mut sections: Vec<(u32, Option<&str>, String)> = Vec::new();
+    for line in list.lines() {
+        if let Some((number, _)) = rounds::finding_heading(line) {
+            let title = line
+                .split_once("blocking: ")
+                .and_then(|(_, title)| title.trim_end().strip_suffix("(new)"));
+            sections.push((number, title, String::new()));
+        } else if let Some((_, _, text)) = sections.last_mut()
+            && !line.starts_with("raised by:")
+        {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    sections
+        .into_iter()
+        .filter_map(|(number, title, text)| Some((key(title?, &text), number)))
+        .collect()
 }
 
 /// Whether finding `number` of check `round` was fixed, by the answers to it
@@ -431,6 +427,16 @@ pub fn table(steps: &[(&[Measured], Vec<&CostRow>)], lacking: bool) -> Vec<Vec<S
     table
 }
 
+/// Who was charged for a call of `role` in one step's round, whether it gave an
+/// answer that counts or not.
+fn callers(rows: &[&CostRow], round: u32, role: Role) -> BTreeSet<&'static str> {
+    rows.iter()
+        .filter_map(|row| CallKey::parse(&row.key))
+        .filter(|call| call.role == role && call.round.parse() == Ok(round))
+        .map(|call| call.reviewer.as_str())
+        .collect()
+}
+
 /// Add one round to its reviewers' figures and the panel's.
 fn add<'a>(
     one: &'a Measured,
@@ -439,7 +445,10 @@ fn add<'a>(
     panel: &mut Figures,
 ) {
     let parts = |amount: Amount| amount.map(|sum| sum * PARTS);
-    for name in &one.reviewers {
+    // An answer with no charge at all is one whose charge is unknown.
+    let mut found_by = callers(rows, one.round, one.role);
+    found_by.extend(one.reviewers.iter().map(String::as_str));
+    for name in found_by {
         let cost = parts(charged(rows, one.round, one.role, Some(name)));
         let figures = by.entry(name).or_insert(Figures::ZERO);
         figures.found = figures.found.plus(cost);

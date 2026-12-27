@@ -190,6 +190,8 @@ pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
             unfinished::end(dir)?;
         }
         let mut lines = vec![replay_line(step, &resolved, &last)];
+        // A session that stopped after the receipt has not filed these yet.
+        lines.extend(due_lines(dir, step));
         lines.extend(replay_remainder(run, step, dir, &bytes)?);
         return Ok(Outcome::ok(lines));
     }

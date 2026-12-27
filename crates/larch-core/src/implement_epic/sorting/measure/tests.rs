@@ -35,7 +35,10 @@ mod measure_tests {
         .collect();
         for call in [(Cli::Opus, 1), (Cli::Opus, 2), (Cli::Sonnet, 1)] {
             let result = answer.map(str::to_owned).map_err(str::to_owned);
-            let text = record::call_text(&files, 4, ("s", "e"), &result).expect("a call");
+            let batch = record::Batch::of_round(&files, 4)
+                .expect("read")
+                .expect("claims");
+            let text = batch.call_text(("s", "e"), &result);
             files.insert(record::call_file(4, call), text);
             if answer.is_ok() {
                 break;
@@ -84,6 +87,72 @@ mod measure_tests {
                 "review panel 3 1 1 1 0 1 0 0.33 1.50 0.30 1.80",
             ]
         );
+    }
+
+    /// Every charge of the round counts, whether its call gave an answer or not.
+    #[test]
+    fn a_reviewer_without_an_answer_is_charged_too() {
+        let files = triaged(sorted_review(Ok(ANSWER)), "codex-1, sonnet-2");
+        let mut rows = rows();
+        for (attempt, cost) in [(1, Amount::Known(20_000)), (2, Amount::Known(10_000))] {
+            let mut row = row("review", "fable", 0);
+            row.key = format!("cli:s1:review:4:fable:{attempt}:failed");
+            row.cost = cost;
+            rows.push(row);
+        }
+        let shown = figures(&files, &rows);
+        assert_eq!(shown[1], "review fable 0 0 0 0 0 0 0 - 3.00 0.00 -");
+        assert_eq!(shown[3], "review panel 3 1 1 1 0 1 0 0.33 4.50 0.30 4.80");
+        rows.last_mut().expect("a row").cost = Amount::Unknown;
+        let shown = figures(&files, &rows);
+        assert_eq!(shown[1], "review fable 0 0 0 0 0 0 0 - ≥ 2.00 0.00 -");
+        assert!(shown[3].ends_with(" ≥ 3.50 0.30 ?"), "{shown:?}");
+    }
+
+    /// Two kept claims of one title at two places, one fixed and the other
+    /// withdrawn: one survivor, its own finder's.
+    #[test]
+    fn claims_of_one_title_are_settled_each_by_its_own_number() {
+        let sha = "a".repeat(40);
+        let mut files: Files = [
+            ("inputs-4.md", "step: s1\nround: 4\nrole: check\nsort: required\n"),
+            (
+                "findings-4-codex.md",
+                "heads: h\nsettled: 1\nlater: none\n## 7. blocking: Lost row (new)\nsrc/a.rs:3\n",
+            ),
+            (
+                "findings-4-sonnet.md",
+                "heads: h\nsettled: 2\nlater: none\n## 7. blocking: Lost row (new)\nsrc/b.rs:9\n",
+            ),
+            (
+                "findings-4.md",
+                "heads: h\nsettled: 1,2\nlater: none\n## 3. blocking: Lost row (new)\nraised by: codex\nsrc/a.rs:3\n## 4. blocking: Lost row (new)\nraised by: sonnet\nsrc/b.rs:9\n",
+            ),
+            ("findings-5.md", "heads: i\nsettled: 3,4\nlater: none\n"),
+        ]
+        .into_iter()
+        .map(|(name, text)| (name.to_owned(), text.to_owned()))
+        .collect();
+        files.insert(
+            "answers-4.md".to_owned(),
+            format!("## 3. fixed in {sha}\nx\n## 4. disputed: no\nx\n"),
+        );
+        let batch = record::Batch::of_round(&files, 4)
+            .expect("read")
+            .expect("claims");
+        let answer = "B001 | KEEP | harm | x\nB002 | KEEP | harm | x".to_owned();
+        let text = batch.call_text(("s", "e"), &Ok(answer));
+        files.insert(record::call_file(4, record::CALLS[0]), text);
+        let record::State::Ended(sorted) = record::state(&files, 4).expect("a state") else {
+            panic!("not ended");
+        };
+        files.insert(record::file(4), sorted.text);
+        let survivors: Vec<Vec<String>> = rounds_of(&files, false)[0]
+            .confirmed
+            .iter()
+            .map(|one| one.finders.iter().cloned().collect())
+            .collect();
+        assert_eq!(survivors, [["codex"]]);
     }
 
     #[test]

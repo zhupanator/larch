@@ -213,6 +213,7 @@ mod review_cli_tests {
         setup.add(0, "low", "main");
         setup.add(1, "up", "low");
         setup.fake_codex();
+        setup.log("note", "its review panel: codex sonnet");
         setup
     }
 
@@ -3165,6 +3166,11 @@ fi
     fn a_kept_answer_clears_the_round_a_newer_failed_call_blocked() {
         for kind in KINDS {
             let setup = setup(kind);
+            // Codex alone, so that the gate rests on its two calls.
+            setup.step_file(
+                "log.md",
+                "- 2026-01-01T00:00:00Z note: its review panel: codex\n",
+            );
             let (one, two) = (setup.clone(), setup.clone());
             let file = setup.dir().join("findings-1-codex.md");
             let started = setup.record.with_extension("started");
@@ -3329,6 +3335,7 @@ fi
     fn a_successor_asks_each_planned_checker_for_its_own_findings() {
         for kind in KINDS {
             let setup = setup(kind);
+            fs::remove_file(setup.dir().join("log.md")).expect("log");
             setup.log("note", "its review panel: codex cursor fable");
             let clone = setup.clone();
             let pr = setup.prs[0].clone();
@@ -6025,6 +6032,12 @@ fi
 
             // Run C fetches both and counts a third call past the higher.
             let run_c = setup.successor("run-c");
+            let panel = PanelArgs {
+                run: run_c.dir.clone(),
+                step: "s1".to_owned(),
+                add: Vec::new(),
+            };
+            assert_eq!(lines(steps::panel(&panel)), ["panel codex sonnet"]);
             let fetched = setup.fetch_into(&run_c);
             for name in [&second, &repeated] {
                 assert!(fetched.contains(&format!("fetched {name}")), "{fetched:?}");

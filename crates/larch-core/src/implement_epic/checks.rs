@@ -596,9 +596,10 @@ pub fn verify(into: u32, files: &Files) -> Result<(), String> {
 /// none holds open; then each finding any checker holds open, with the first
 /// one's text; then each new
 /// finding, numbered past the step's highest before round `into`, in the
-/// reviewers' order, then each file's. Under every heading, `raised by:`
-/// names the open finding's checkers or the new finding's reviewer (a
-/// substitute's file's `checked by:` reviewer). The check after agreement
+/// reviewers' order, then each file's. New findings that sorting merged into
+/// one claim get one number, with each checker's own text. Under every heading,
+/// `raised by:` names the open finding's checkers or the new finding's
+/// reviewers (a substitute's file's `checked by:` reviewer). The check after agreement
 /// (an `after-<into>.md` there) gets an `after: <round>` line after the heads.
 ///
 /// # Errors
@@ -743,6 +744,59 @@ fn settled_texts<'a>(
         .collect()
 }
 
+/// A new finding of a check round, with each checker that raised it.
+struct NewClaim<'a> {
+    section: &'a Section<'a>,
+    checkers: Vec<&'a str>,
+    /// Their different texts, each once.
+    texts: Vec<String>,
+}
+
+/// The new findings of `checks`, those that sorting merged as one.
+fn new_claims<'a>(
+    into: u32,
+    shares: &[Share],
+    checks: &'a [CheckFile<'a>],
+    files: &Files,
+) -> Vec<NewClaim<'a>> {
+    let merged = record::merged(files, into).unwrap_or_default();
+    let claim_of = |reviewer: &str, number: u32| {
+        merged.claims.iter().position(|claim| {
+            let mut from = claim.from.iter();
+            from.any(|(who, of)| who == reviewer && *of == number)
+        })
+    };
+    let mut claims: Vec<NewClaim<'a>> = Vec::new();
+    let mut places: BTreeMap<usize, usize> = BTreeMap::new();
+    for (share, file) in shares.iter().zip(checks) {
+        for section in file.sections.iter().filter(|section| section.new) {
+            let text = Some(section.lines[1..].join("\n")).filter(|text| !text.is_empty());
+            let of = claim_of(&share.reviewer, section.number);
+            if let Some(claim) = of
+                .and_then(|of| places.get(&of))
+                .and_then(|at| claims.get_mut(*at))
+            {
+                if !claim.checkers.contains(&file.checker.as_str()) {
+                    claim.checkers.push(&file.checker);
+                }
+                claim
+                    .texts
+                    .extend(text.filter(|text| !claim.texts.contains(text)));
+                continue;
+            }
+            if let Some(of) = of {
+                places.insert(of, claims.len());
+            }
+            claims.push(NewClaim {
+                section,
+                checkers: vec![&file.checker],
+                texts: text.into_iter().collect(),
+            });
+        }
+    }
+    claims
+}
+
 /// [`merge`] of the files of `shares`, whatever `findings-<into>.md` is there.
 fn combine(round: u32, into: u32, shares: &[Share], files: &Files) -> Result<Merged, String> {
     if let Some(extra) = present(files, into)
@@ -810,15 +864,14 @@ fn combine(round: u32, into: u32, shares: &[Share], files: &Files) -> Result<Mer
         lines.push(format!("raised by: {}", checkers.join(", ")));
         lines.extend(section.lines[1..].iter().map(|line| (*line).to_owned()));
     }
-    let mut next = highest_before(files, into);
-    for file in &checks {
-        for section in file.sections.iter().filter(|section| section.new) {
-            count(section);
-            next += 1;
-            let (_, rest) = section.lines[0].split_once(". ").unwrap_or_default();
-            lines.push(format!("## {next}. {rest}"));
-            lines.push(format!("raised by: {}", file.checker));
-            lines.extend(section.lines[1..].iter().map(|line| (*line).to_owned()));
+    let first = highest_before(files, into) + 1;
+    for (number, claim) in (first..).zip(new_claims(into, shares, &checks, files)) {
+        count(claim.section);
+        let (_, rest) = claim.section.lines[0].split_once(". ").unwrap_or_default();
+        lines.push(format!("## {number}. {rest}"));
+        lines.push(format!("raised by: {}", claim.checkers.join(", ")));
+        if !claim.texts.is_empty() {
+            lines.push(claim.texts.join("\n\n"));
         }
     }
     if let Some(mark) = files.get(&format!("after-{into}.md")) {

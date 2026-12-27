@@ -243,7 +243,7 @@ impl<'a> Acts<'a> {
             step,
             pr: &prs,
         };
-        let counts = Counts::clean(owner.review_clean(&heads));
+        let counts = Counts::clean(owner.first_review_clean(&heads));
         if brief.contains("The session agent lands this step") {
             owner.agree(&heads, &counts);
         } else {

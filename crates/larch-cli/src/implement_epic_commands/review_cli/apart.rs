@@ -18,7 +18,7 @@ use larch_core::{
         panel_pins::Cli,
         panel_sessions,
         settings::ProbeLimits,
-        staging::{invocation_name, legacy_stage_cli, output_name},
+        staging::{invocation_name, is_invocation, legacy_stage_cli, output_name},
     },
 };
 use sha2::{Digest as _, Sha256};
@@ -124,6 +124,14 @@ impl Apart {
         self.hold("clone", &dir.to_string_lossy(), &what).await
     }
 
+    /// Hold the sorting of round `round` in the step's directory `dir`, which
+    /// another process may ask for with a clone of its own.
+    pub(super) async fn sorting(&self, dir: &Path, round: u32) -> Result<Held, Unheld> {
+        let what = format!("the sorting of round {round}");
+        let key = format!("{} {round}", dir.display());
+        self.hold("sorting", &key, &what).await
+    }
+
     async fn hold(&self, kind: &str, key: &str, what: &str) -> Result<Held, Unheld> {
         let name = format!("review-{kind}-{}", hex_lower(&Sha256::digest(key)));
         let path = self.locks.join(name);
@@ -207,6 +215,18 @@ impl Apart {
         tokio::time::sleep(POLL).await;
         Ok(())
     }
+}
+
+/// Remove from `parent` what the ended calls of a held clone left there: a
+/// reader of the clone would find who raised what, and an earlier judge's word.
+pub(super) fn clear_stages(parent: &Path) -> Result<(), String> {
+    for name in file_names(parent) {
+        let path = parent.join(&name);
+        if is_invocation(&name) {
+            fs::remove_dir_all(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Make one invocation's staging and output directories in `parent`, private

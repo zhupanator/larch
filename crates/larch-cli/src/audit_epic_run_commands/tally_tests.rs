@@ -166,6 +166,60 @@ form a: Name it in the refusal
         }
     }
 
+    /// An earlier audit's round is Cursor's: no ballot of Sonnet's is due, and
+    /// `voted.md` names who voted.
+    #[test]
+    fn an_older_round_counts_with_cursor_in_the_second_seat() {
+        for kind in KINDS {
+            let world = World::first_round(kind);
+            let ballot = world.text("vote-1-sonnet.md").expect("ballot");
+            world.vote(1, "cursor", &ballot);
+            world.remove("vote-1-sonnet.md");
+            assert_eq!(
+                world.counted("1", "", 0).last().expect("line"),
+                "due vote 2"
+            );
+            let voted = world.text("voted.md").expect("voted");
+            assert!(
+                voted.contains("Voted by codex, cursor, opus, fable and"),
+                "{voted}"
+            );
+            let tally = world.text("tally-1.md").expect("tally");
+            assert!(
+                tally.contains("5 voters (codex, cursor, opus, fable, session)"),
+                "{tally}"
+            );
+        }
+    }
+
+    /// A directory with both names' ballots has five voters: the one of the two
+    /// that reviewed, else Sonnet.
+    #[test]
+    fn both_names_in_one_round_are_one_seat() {
+        for reviewed in [&[][..], &["cursor"], &["cursor", "sonnet"]] {
+            let world = World::first_round(KINDS[0]);
+            let ballot = world.text("vote-1-sonnet.md").expect("ballot");
+            world.vote(1, "cursor", &ballot);
+            for name in ["cursor", "sonnet"] {
+                let review = format!("review-{name}.md");
+                if !reviewed.contains(&name) && world.text(&review).is_some() {
+                    world.remove(&review);
+                } else if reviewed.contains(&name) && world.text(&review).is_none() {
+                    world.write(&review, "no findings\n");
+                }
+            }
+            world.counted("1", "", 0);
+            let voter = if reviewed == ["cursor"] {
+                "cursor"
+            } else {
+                "sonnet"
+            };
+            let tally = world.text("tally-1.md").expect("tally");
+            let voters = format!("5 voters (codex, {voter}, opus, fable, session)");
+            assert!(tally.contains(&voters), "{reviewed:?}: {tally}");
+        }
+    }
+
     #[test]
     fn a_later_round_counts_without_the_voter_that_is_out() {
         for kind in KINDS {

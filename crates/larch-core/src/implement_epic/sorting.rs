@@ -41,23 +41,18 @@ pub struct Inventory {
     pub claims: Vec<Claim>,
 }
 
-/// What makes two findings equal: the same place and the same words in the
-/// title. Different words may be a different failure mechanism, so they stay
-/// two claims, and the owner's triage still groups what survives.
-fn key(raised: &Raised) -> (String, String) {
-    let place = raised
-        .text
+/// What makes two findings equal: the same place and the same title, only its
+/// case and spaces evened out. `x < 0` and `x > 0` are two defects, and
+/// different words may be a different failure mechanism, so they stay two
+/// claims, and the owner's triage still groups what survives.
+fn key(title: &str, text: &str) -> (String, String) {
+    let place = text
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
         .unwrap_or_default();
-    let words: Vec<String> = raised
-        .title
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
-        .collect();
-    (place.to_owned(), words.join(" "))
+    let title: Vec<String> = title.split_whitespace().map(str::to_lowercase).collect();
+    (place.to_owned(), title.join(" "))
 }
 
 impl Inventory {
@@ -69,7 +64,9 @@ impl Inventory {
         for finding in raised {
             let from = (finding.finder.clone(), finding.number);
             let text = finding.text.trim().to_owned();
-            let at = *places.entry(key(finding)).or_insert(claims.len());
+            let at = *places
+                .entry(key(&finding.title, &finding.text))
+                .or_insert(claims.len());
             if let Some(claim) = claims.get_mut(at) {
                 claim.from.push(from);
                 if !claim.texts.contains(&text) {

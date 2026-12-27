@@ -40,20 +40,46 @@ pub(super) fn cap_rounds(files: &Files, migrated: bool) -> Vec<u32> {
 /// to be of an unknown one, never a review.
 #[must_use]
 pub fn round_name(files: &Files, migrated: bool, round: u32) -> String {
+    known_name(files, migrated, round).unwrap_or_else(|| unknown_round(round))
+}
+
+/// [`round_name`] of a round whose review or check is about to be asked for:
+/// one that no file tells yet is the step's next review.
+#[must_use]
+pub fn asked_round_name(files: &Files, migrated: bool, round: u32) -> String {
+    let unasked = matches!(inputs::of_round(files, round), Ok(None));
+    known_name(files, migrated, round)
+        .or_else(|| next_review(&cap_rounds(files, migrated), round).filter(|_| unasked))
+        .unwrap_or_else(|| unknown_round(round))
+}
+
+/// Round `round` as the review after those that `ran`.
+fn next_review(ran: &[u32], round: u32) -> Option<String> {
+    (ran.len() < REVIEW_CAP && ran.iter().all(|ran| *ran < round))
+        .then(|| format!("review {} of {REVIEW_CAP} (round {round})", ran.len() + 1))
+}
+
+/// The name that the files of round `round` tell.
+fn known_name(files: &Files, migrated: bool, round: u32) -> Option<String> {
     let ran = cap_rounds(files, migrated);
     let before = ran.iter().filter(|ran| **ran < round).count();
     if ran.contains(&round) {
-        return format!("review {} of {REVIEW_CAP} (round {round})", before + 1);
+        return Some(format!(
+            "review {} of {REVIEW_CAP} (round {round})",
+            before + 1
+        ));
     }
     let list = files.get(&format!("findings-{round}.md"));
     if files.contains_key(&format!("after-{round}.md"))
         || files.contains_key(&format!("exhausted-{round}.md"))
         || list.is_some_and(|text| rounds::after_of(text).is_some())
     {
-        return format!("check after agreement (round {round})");
+        return Some(format!("check after agreement (round {round})"));
     }
     if is_panel(files, round) {
-        return format!("vote after review {before} of {REVIEW_CAP} (round {round})");
+        return Some(format!(
+            "vote after review {before} of {REVIEW_CAP} (round {round})"
+        ));
     }
     let heading = list.and_then(|text| {
         let mut lines = text.lines();
@@ -61,23 +87,19 @@ pub fn round_name(files: &Files, migrated: bool, round: u32) -> String {
     });
     if let Some((_, title)) = heading.and_then(|line| line.split_once("blocking: ")) {
         if title.starts_with("a conflict with ") {
-            return format!("conflict (round {round})");
+            return Some(format!("conflict (round {round})"));
         }
         if title.starts_with("the job ") && title.ends_with(" failed")
             || title == "CI failed after agreement"
         {
-            return format!("CI failure (round {round})");
+            return Some(format!("CI failure (round {round})"));
         }
     }
-    // A review whose first call has bound it, and none has ended.
+    // A review or check whose first call has bound it, and none has ended.
     let bound = inputs::of_round(files, round).ok().flatten();
-    if bound.is_some_and(|bound| bound.role != "discuss")
-        && before < REVIEW_CAP
-        && ran.iter().all(|ran| *ran < round)
-    {
-        return format!("review {} of {REVIEW_CAP} (round {round})", before + 1);
-    }
-    unknown_round(round)
+    bound
+        .filter(|bound| matches!(bound.role.as_str(), inputs::REVIEW | "check"))
+        .and_then(|_| next_review(&ran, round))
 }
 
 /// [`round_name`] where the step's files could not be read.

@@ -308,6 +308,10 @@ that has the wrong architecture, version, or minimum macOS version, or that
 embeds a local path. It packages only `larch` and `LICENSE` with normalized
 archive metadata and uploads the archive to the draft Release.
 
+With `--skip-tests` the command doesn't test the commit again on the Mac. The
+operator then relies on the CI of the merged release PR, which tests on Linux.
+The command doesn't check that CI itself. Every other check stays.
+
 `larch release prebuild` can compile the release branch commit earlier, while
 its PR is in CI. It uses the same fixed environment, runs no tests, and
 publishes nothing. Its worktree lives in a mode-`0700` directory under the

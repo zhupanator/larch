@@ -124,6 +124,7 @@ fn require_apple_silicon() -> Result<(), String> {
 pub fn build(
     worktree: &Path,
     identity: &BuildIdentity<'_>,
+    skip_tests: bool,
     cancellation: &Cancellation,
 ) -> Result<BuiltArchive, String> {
     require_apple_silicon()?;
@@ -132,13 +133,7 @@ pub fn build(
     let environment = base_environment(ambient);
     let roots = local_roots(worktree, ambient)?;
 
-    cargo(
-        "tests",
-        worktree,
-        &test_arguments(),
-        &environment,
-        cancellation,
-    )?;
+    run_tests(worktree, skip_tests, &environment, cancellation)?;
     let mut build_environment = environment.clone();
     build_environment.extend(remap_environment(&roots));
     build_environment.extend(commit_environment(identity));
@@ -153,6 +148,26 @@ pub fn build(
     timed("executable checks and packaging", || {
         check_and_package(worktree, identity, &environment, &roots)
     })
+}
+
+/// Test the tagged commit, unless the operator said to `skip` it.
+fn run_tests(
+    worktree: &Path,
+    skip: bool,
+    environment: &[(OsString, OsString)],
+    cancellation: &Cancellation,
+) -> Result<(), String> {
+    if skip {
+        say("tests: skipped by --skip-tests");
+        return Ok(());
+    }
+    cargo(
+        "tests",
+        worktree,
+        &test_arguments(),
+        environment,
+        cancellation,
+    )
 }
 
 /// Check the compiled release executable, sign it for this Mac, and package it.
@@ -597,6 +612,20 @@ mod tests {
         cancellation.cancel();
         assert_eq!(call(), Err("the build was cancelled".to_owned()));
         assert!(!seen.exists());
+    }
+
+    #[test]
+    fn the_tests_run_unless_the_operator_skips_them() {
+        let directory = tempfile::tempdir().expect("directory");
+        let environment = fake_cargo(directory.path(), "echo \"$1\" > ran; exit 3");
+        let ran = directory.path().join("ran");
+        let tests = |skip| run_tests(directory.path(), skip, &environment, &Cancellation::new());
+
+        assert_eq!(tests(true), Ok(()));
+        assert!(!ran.exists());
+
+        assert_eq!(tests(false), Err("tests failed: exit status: 3".to_owned()));
+        assert_eq!(fs::read_to_string(&ran).expect("ran"), "test\n");
     }
 
     #[test]

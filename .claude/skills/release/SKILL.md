@@ -540,6 +540,12 @@ Silicon Mac. It first waits for a running early build, then finishes in that
 build's worktree. Without a usable early build it starts from scratch in a
 temporary one. The job log shows how long each phase took, in lines that start
 with `release build:`.
+
+`--skip-tests` builds without testing the commit on this Mac again. Add it to
+the asset fence only when the operator asks for that in this release, and only
+when the release PR passed CI. Every other check stays. Say in the final report
+that the tests were skipped.
+
 Wait for it only through this command, with Bash `timeout: 330000`:
 
 ```bash

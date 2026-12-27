@@ -139,13 +139,13 @@ fn stop_on_signal(runtime: &LarchRuntime, cancellation: &Cancellation) -> Result
     Ok(())
 }
 
-pub fn build_assets(version: &str, repo: &str, source_commit: &str) -> ExitCode {
+pub fn build_assets(version: &str, repo: &str, source_commit: &str, skip_tests: bool) -> ExitCode {
     release_common::command(
         ProductionServices::new(),
         |services| {
             stop_on_signal(&services.runtime, &services.cancellation)?;
             release_build::timed("all of build-assets", || {
-                build_assets_with(services, version, repo, source_commit)
+                build_assets_with(services, version, repo, source_commit, skip_tests)
             })
         },
         |run| {
@@ -231,6 +231,7 @@ trait Services: release_common::PostMergeReleaseServices {
     fn build_archive(
         &self,
         identity: &release_build::BuildIdentity<'_>,
+        skip_tests: bool,
     ) -> Result<release_build::BuiltArchive, String>;
     /// Delete the finished archive, which is signed and published to the draft.
     fn forget_archive(&self, identity: &release_build::BuildIdentity<'_>);
@@ -467,6 +468,7 @@ impl Services for ProductionServices {
     fn build_archive(
         &self,
         identity: &release_build::BuildIdentity<'_>,
+        skip_tests: bool,
     ) -> Result<release_build::BuiltArchive, String> {
         let license = self.candidate_license(identity.projection_commit)?;
         let root = release_cache_root();
@@ -481,8 +483,9 @@ impl Services for ProductionServices {
                 tagged: identity.projection_commit,
                 merged: identity.merged_commit,
             };
-            let build =
-                |worktree: &Path| release_build::build(worktree, identity, &self.cancellation);
+            let build = |worktree: &Path| {
+                release_build::build(worktree, identity, skip_tests, &self.cancellation)
+            };
             let early = EarlyBuild::claim(
                 &root,
                 &worktrees,
@@ -870,6 +873,7 @@ fn build_assets_with(
     version: &str,
     repo: &str,
     source_commit: &str,
+    skip_tests: bool,
 ) -> Result<WorkflowRun, String> {
     let tag = release_tag(version)?;
     if !release_assets::is_commit(source_commit) {
@@ -891,7 +895,7 @@ fn build_assets_with(
         projection_commit: source_commit,
         merged_commit,
     };
-    let built = services.build_archive(&identity)?;
+    let built = services.build_archive(&identity, skip_tests)?;
     // The build takes minutes, so read the draft again before changing it.
     let release = mutable_draft(services, &slug, &tag)?;
     release_build::timed("upload", || {
@@ -1391,6 +1395,7 @@ mod tests {
         fn build_archive(
             &self,
             identity: &release_build::BuildIdentity<'_>,
+            _skip_tests: bool,
         ) -> Result<release_build::BuiltArchive, String> {
             self.events.borrow_mut().push(format!(
                 "build {} {} {}",
@@ -1518,7 +1523,7 @@ mod tests {
     }
 
     fn build_assets(services: &FakeServices) -> Result<WorkflowRun, String> {
-        build_assets_with(services, "1.2.3", "character-ai/larch", PROJECTION)
+        build_assets_with(services, "1.2.3", "character-ai/larch", PROJECTION, false)
     }
 
     fn notes() -> tempfile::NamedTempFile {
@@ -2462,7 +2467,8 @@ mod tests {
                 &FakeServices::default(),
                 "1.2.3",
                 "character-ai/larch",
-                "bad"
+                "bad",
+                false
             ),
             Err("invalid source commit".to_owned())
         );

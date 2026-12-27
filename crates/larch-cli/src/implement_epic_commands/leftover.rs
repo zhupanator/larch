@@ -38,7 +38,7 @@ pub(super) struct Item {
     mode: u32,
     len: u64,
     changed: (i64, i64),
-    inode: u64,
+    pub(super) inode: u64,
 }
 
 /// A checked archive that has not taken its place yet. Dropped before
@@ -46,11 +46,31 @@ pub(super) struct Item {
 pub(super) struct Saved {
     partial: PathBuf,
     name: std::ffi::OsString,
-    listing: Vec<Item>,
+    pub(super) listing: Vec<Item>,
 }
 
 fn at<E: std::fmt::Display>(path: &Path) -> impl Fn(E) -> String + '_ {
     move |error| format!("{}: {error}", path.display())
+}
+
+/// What stands at `path`, following no link: `None` only when it is sure that
+/// nothing does.
+///
+/// # Errors
+/// Why it can't be told.
+pub(super) fn kind_at(path: &Path) -> io::Result<Option<fs::FileType>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta.file_type())),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The names in `dir`, in order.
@@ -101,6 +121,18 @@ pub(super) fn listing(clone: &Path) -> Result<Vec<Item>, String> {
     Ok(items)
 }
 
+/// Refuse a clone that is not as `seen` lists it.
+///
+/// # Errors
+/// That refusal, or why the clone can't be read.
+pub(super) fn same(clone: &Path, seen: &[Item]) -> Result<(), String> {
+    if listing(clone)? == seen {
+        Ok(())
+    } else {
+        Err("it changed meanwhile".to_owned())
+    }
+}
+
 /// Refuse a clone whose repository is not whole in its own directory: a copy
 /// of the directory would not give it back, and another worktree may need it.
 ///
@@ -108,7 +140,10 @@ pub(super) fn listing(clone: &Path) -> Result<Vec<Item>, String> {
 /// That refusal, or why the repository can't be read.
 pub(super) fn self_contained(clone: &Path) -> Result<(), String> {
     let git = clone.join(".git");
-    if !fs::symlink_metadata(&git).is_ok_and(|meta| meta.file_type().is_dir()) {
+    if !kind_at(&git)
+        .map_err(at(&git))?
+        .is_some_and(|kind| kind.is_dir())
+    {
         return Err("its `.git` is no directory".to_owned());
     }
     for item in listing(&git)? {
@@ -276,11 +311,7 @@ impl Saved {
     /// # Errors
     /// That refusal, or why the clone can't be read.
     pub(super) fn unchanged(&self, clone: &Path) -> Result<(), String> {
-        if listing(clone)? == self.listing {
-            Ok(())
-        } else {
-            Err("it changed while it was saved".to_owned())
-        }
+        same(clone, &self.listing)
     }
 
     /// Give the archive its place, `leftover/<clone>`, or with an earlier one
@@ -289,7 +320,7 @@ impl Saved {
     ///
     /// # Errors
     /// Names a place that can't be taken.
-    pub(super) fn keep(self) -> Result<PathBuf, String> {
+    pub(super) fn keep(&self) -> Result<PathBuf, String> {
         let dir = self.partial.parent().unwrap_or(&self.partial);
         let sync = |path: &Path| fs::File::open(path).and_then(|open| open.sync_all());
         sync(&self.partial).map_err(at(&self.partial))?;
@@ -299,7 +330,7 @@ impl Saved {
                 name.push(format!(".{number}"));
             }
             let place = dir.join(name);
-            if fs::symlink_metadata(&place).is_ok() {
+            if kind_at(&place).map_err(at(&place))?.is_some() {
                 continue;
             }
             match fs::rename(&self.partial, &place) {

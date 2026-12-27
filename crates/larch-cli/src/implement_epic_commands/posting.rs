@@ -154,10 +154,10 @@ fn gives_way(file: &str) -> bool {
 }
 
 /// Whether only `review-cli` posts `file`: a reviewer's answer or vote, or a
-/// round's record.
+/// round's record or sorting.
 fn by_review_cli(file: &str) -> bool {
     match Kind::of(file) {
-        Some(Kind::Reviewer(..) | Kind::Inputs(_)) => true,
+        Some(Kind::Reviewer(..) | Kind::Inputs(_) | Kind::Sort(_)) => true,
         Some(Kind::Vote(..)) => !file.ends_with("-owner.md"),
         _ => false,
     }

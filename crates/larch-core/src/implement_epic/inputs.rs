@@ -26,6 +26,10 @@ pub const PANEL: &str = "panel";
 /// raisers' severity (#9766): the rule binds the step's triages from it on.
 const SEVERITY_HELD: &str = "severity: held";
 
+/// The line of a record whose round's new findings an independent judge sorts
+/// before anyone settles them (#9990).
+pub const SORTING: &str = "sort: required";
+
 /// The role of a round whose reviewers read the change.
 pub const REVIEW: &str = "review";
 
@@ -358,6 +362,14 @@ pub fn holds_severity(files: &Files, round: u32) -> bool {
     (1..=round)
         .filter_map(|round| files.get(&Inputs::file(round)))
         .any(|text| text.lines().any(|line| line == SEVERITY_HELD))
+}
+
+/// Whether round `round`'s record asks for its new findings to be sorted.
+#[must_use]
+pub fn asks_sorting(files: &Files, round: u32) -> bool {
+    files
+        .get(&Inputs::file(round))
+        .is_some_and(|text| text.lines().any(|line| line == SORTING))
 }
 
 /// Whether round `round` checked fixes and reviewed nothing, by its mark, its
@@ -734,7 +746,7 @@ pub fn of_issue(reference: &str, description: &str, issue: &str) -> bool {
     })
 }
 
-fn digest(text: &str) -> String {
+pub(super) fn digest(text: &str) -> String {
     let mut hex = crate::hex_lower(&Sha256::digest(text.as_bytes()));
     hex.truncate(12);
     hex

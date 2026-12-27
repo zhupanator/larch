@@ -1,0 +1,366 @@
+//! The disposition record of a round's new findings (#9990): the judge's
+//! calls as they are saved, the record made of them, and the findings it
+//! leaves for the triage and the check's list.
+//!
+//! Each call that ended leaves one file, `sort-<n>-<cli>-<attempt>.md`, and
+//! `sort-<n>.md` is made of those alone, so a reader makes it again and
+//! compares. Both name the round's record, which holds the step, bases and
+//! heads, and the claims, by digests.
+
+use super::{Claim, Inventory, Raised, Route, Subject, Verdict, read_answer};
+use crate::implement_epic::{
+    inputs::{self, Inputs, digest},
+    panel_pins::Cli,
+    reviewed::reviewer_file,
+    rounds,
+};
+use std::{borrow::Cow, collections::BTreeMap, fmt::Write as _};
+
+type Files = BTreeMap<String, String>;
+
+/// The judge's calls in order: its one retry, then one of the substitute.
+pub const CALLS: [(Cli, u8); 3] = [(Cli::Opus, 1), (Cli::Opus, 2), (Cli::Sonnet, 1)];
+
+/// The name of round `round`'s record.
+#[must_use]
+pub fn file(round: u32) -> String {
+    format!("sort-{round}.md")
+}
+
+/// The name of one ended call's file.
+#[must_use]
+pub fn call_file(round: u32, (cli, attempt): (Cli, u8)) -> String {
+    format!("sort-{round}-{}-{attempt}.md", cli.as_str())
+}
+
+/// A new finding's heading in a reviewer's file: its number and title. In a
+/// check only a `(new)` one is new.
+fn new_finding(line: &str, check: bool) -> Option<(u32, &str)> {
+    let (number, _) = rounds::finding_heading(line)?;
+    let (_, title) = line.split_once("blocking: ")?;
+    let title = title.trim();
+    if check {
+        title
+            .strip_suffix("(new)")
+            .map(|title| (number, title.trim_end()))
+    } else {
+        Some((number, title))
+    }
+}
+
+/// The new findings of `finder`'s file.
+fn raised_in(finder: &str, text: &str) -> Vec<Raised> {
+    let check = rounds::is_check(text);
+    let mut raised: Vec<Raised> = Vec::new();
+    let mut inside = false;
+    for line in text.lines() {
+        if rounds::finding_heading(line).is_some() {
+            let new = new_finding(line, check);
+            inside = new.is_some();
+            raised.extend(new.map(|(number, title)| Raised {
+                finder: finder.to_owned(),
+                number,
+                title: title.to_owned(),
+                text: String::new(),
+            }));
+        } else if inside && let Some(last) = raised.last_mut() {
+            last.text.push_str(line);
+            last.text.push('\n');
+        }
+    }
+    raised
+}
+
+/// The claims of round `round`: every reviewer's new findings, merged.
+#[must_use]
+pub fn inventory(files: &Files, round: u32) -> Inventory {
+    let raised: Vec<Raised> = files
+        .iter()
+        .filter_map(|(name, text)| Some((reviewer_file(name)?, text)))
+        .filter(|((of, _), _)| *of == round)
+        .flat_map(|((_, finder), text)| raised_in(finder, text))
+        .collect();
+    Inventory::collect(&raised)
+}
+
+/// A finding as a file names it.
+fn sources(claim: &Claim) -> String {
+    claim
+        .from
+        .iter()
+        .map(|(finder, number)| format!("{finder}-{number}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What a round's files are bound to: its record and its claims.
+fn binding(files: &Files, round: u32, inventory: &Inventory) -> Result<String, String> {
+    let name = Inputs::file(round);
+    let record = files
+        .get(&name)
+        .ok_or_else(|| format!("round {round} has no {name}: its claims are bound to nothing"))?;
+    let mut claims = inventory.blinded();
+    for claim in &inventory.claims {
+        let _ = writeln!(claims, "{}: {}", claim.id, sources(claim));
+    }
+    Ok(format!(
+        "inputs: {}\nclaims: {}\n",
+        digest(record),
+        digest(&claims)
+    ))
+}
+
+/// The file of an ended call: `result` is the judge's whole answer, or why
+/// there is none that counts. An answer with a fault is a failed call.
+///
+/// # Errors
+/// The round has no record.
+pub fn call_text(
+    files: &Files,
+    round: u32,
+    (start, end): (&str, &str),
+    result: &Result<String, String>,
+) -> Result<String, String> {
+    let inventory = inventory(files, round);
+    let mut text = binding(files, round, &inventory)?;
+    let _ = write!(text, "start: {start}\nend: {end}\n");
+    let read = result
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|answer| read_answer(&inventory, Subject::Change, answer));
+    match read {
+        Ok(verdicts) => {
+            text.push_str("result: ok\n");
+            for verdict in verdicts {
+                let _ = writeln!(text, "{}", verdict.line());
+            }
+        }
+        Err(why) => {
+            let why: Vec<&str> = why.split_whitespace().collect();
+            let _ = writeln!(text, "result: failed {}", why.join(" "));
+        }
+    }
+    Ok(text)
+}
+
+/// An ended call as its file tells it.
+fn read_call(
+    name: &str,
+    text: &str,
+    bound: &str,
+    inventory: &Inventory,
+) -> Result<Result<Vec<Verdict>, String>, String> {
+    let rest = text.strip_prefix(bound).ok_or_else(|| {
+        format!("{name} sorted other claims or another round's inputs: take a new review round")
+    })?;
+    let mut lines = rest.lines();
+    let mut next = |key: &str| {
+        lines
+            .next()
+            .and_then(|line| line.strip_prefix(key))
+            .ok_or_else(|| format!("{name} is not in its form: no `{key}` line in its place"))
+    };
+    next("start: ")?;
+    next("end: ")?;
+    let result = next("result: ")?;
+    if let Some(why) = result.strip_prefix("failed ") {
+        return Ok(Err(why.to_owned()));
+    }
+    if result != "ok" {
+        return Err(format!("{name} has the unknown result `{result}`"));
+    }
+    let answer: Vec<&str> = lines.collect();
+    read_answer(inventory, Subject::Change, &answer.join("\n"))
+        .map(Ok)
+        .map_err(|why| format!("{name} holds no whole answer: {why}"))
+}
+
+/// What became of a round's claims.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Sorted {
+    pub inventory: Inventory,
+    /// A decision a claim, in their order; `None` when every call failed and
+    /// the claims go on unfiltered.
+    pub verdicts: Option<Vec<Verdict>>,
+    /// The record's text.
+    pub text: String,
+}
+
+/// How far a round's sorting is.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum State {
+    /// No new finding: nothing to sort, and no record.
+    Empty,
+    /// This call is next.
+    Due(Cli, u8),
+    Ended(Sorted),
+}
+
+/// Where round `round`'s sorting is, by its calls' files alone.
+///
+/// # Errors
+/// A round with claims and no record, and a call's file in another form or of
+/// other claims.
+pub fn state(files: &Files, round: u32) -> Result<State, String> {
+    let inventory = inventory(files, round);
+    if inventory.claims.is_empty() {
+        return Ok(State::Empty);
+    }
+    let bound = binding(files, round, &inventory)?;
+    let mut calls = String::new();
+    let mut verdicts = None;
+    for (cli, attempt) in CALLS {
+        let name = call_file(round, (cli, attempt));
+        let Some(text) = files.get(&name) else {
+            return Ok(State::Due(cli, attempt));
+        };
+        let read = read_call(&name, text, &bound, &inventory)?;
+        let result = read
+            .as_ref()
+            .map_or_else(|why| format!("failed {why}"), |_| "ok".to_owned());
+        let _ = writeln!(calls, "call: {} {attempt} {result}", cli.as_str());
+        if let Ok(read) = read {
+            verdicts = Some(read);
+            break;
+        }
+    }
+    let count = |route| {
+        verdicts.iter().flatten().fold(0, |sum, verdict: &Verdict| {
+            sum + u32::from(verdict.decision.route() == route)
+        })
+    };
+    let all = inventory.claims.len();
+    let mut text = format!(
+        "{bound}{calls}sorted: claims {all} keep {} file {} discard {} unfiltered {}\n",
+        count(Route::Keep),
+        count(Route::File),
+        count(Route::Discard),
+        if verdicts.is_none() { all } else { 0 },
+    );
+    for verdict in verdicts.iter().flatten() {
+        let _ = writeln!(text, "{}", verdict.line());
+    }
+    for claim in &inventory.claims {
+        let _ = writeln!(text, "raised {}: {}", claim.id, sources(claim));
+    }
+    Ok(State::Ended(Sorted {
+        inventory,
+        verdicts,
+        text,
+    }))
+}
+
+/// Round `round`'s record, held to its calls; `None` for a round with no new
+/// finding.
+///
+/// # Errors
+/// Claims not sorted to the end, and a record missing or altered.
+pub fn read(files: &Files, round: u32) -> Result<Option<Sorted>, String> {
+    let name = file(round);
+    let again = format!("run the review command of round {round} again");
+    match state(files, round)? {
+        State::Empty => Ok(None),
+        State::Due(..) => Err(format!(
+            "round {round}'s new findings are not sorted: {again}"
+        )),
+        State::Ended(sorted) => match files.get(&name) {
+            Some(text) if *text == sorted.text => Ok(Some(sorted)),
+            Some(_) => Err(format!("{name} is not what its calls' files make")),
+            None => Err(format!("round {round} has no {name}: {again}")),
+        },
+    }
+}
+
+impl Sorted {
+    /// The claims that go `route`; an unfiltered one is kept by no decision.
+    pub fn routed(&self, route: Route) -> impl Iterator<Item = &Claim> {
+        self.inventory
+            .claims
+            .iter()
+            .enumerate()
+            .filter_map(move |(at, claim)| {
+                let to = match &self.verdicts {
+                    Some(verdicts) => verdicts.get(at)?.decision.route(),
+                    None => Route::Keep,
+                };
+                (to == route).then_some(claim)
+            })
+    }
+
+    /// Whether `finder`'s finding `number` stays for settlement.
+    fn retains(&self, finder: &str, number: u32) -> bool {
+        self.routed(Route::Keep).any(|claim| {
+            claim
+                .from
+                .iter()
+                .any(|(who, of)| who == finder && *of == number)
+        })
+    }
+}
+
+/// `finder`'s file of round `round` as the triage and the check's list read
+/// it: of its new findings those that stay, each `blocking`, and a review with
+/// none left `result: none`. A round whose record does not ask for sorting is
+/// an earlier larch's, and its file reads as it is.
+///
+/// # Errors
+/// As [`read`]: claims not sorted are never taken for none.
+pub fn retained<'a>(
+    files: &Files,
+    round: u32,
+    finder: &str,
+    text: &'a str,
+) -> Result<Cow<'a, str>, String> {
+    if !inputs::asks_sorting(files, round) {
+        return Ok(Cow::Borrowed(text));
+    }
+    let Some(sorted) = read(files, round)? else {
+        return Ok(Cow::Borrowed(text));
+    };
+    let check = rounds::is_check(text);
+    let mut kept = String::new();
+    let (mut keeping, mut findings) = (true, 0);
+    for line in text.lines() {
+        if rounds::finding_heading(line).is_some() {
+            let new = new_finding(line, check);
+            keeping = new.is_none_or(|(number, _)| sorted.retains(finder, number));
+            findings += u32::from(keeping);
+            if let (true, Some((number, title))) = (keeping, new) {
+                let ending = if check { " (new)" } else { "" };
+                let _ = writeln!(kept, "## {number}. blocking: {title}{ending}");
+                continue;
+            }
+        }
+        if keeping {
+            let _ = writeln!(kept, "{line}");
+        }
+    }
+    if !check && findings == 0 && !kept.lines().any(|line| line.trim() == "result: none") {
+        kept.push_str("result: none\n");
+    }
+    Ok(Cow::Owned(kept))
+}
+
+/// Whether `text` alone has the form of a sorting file.
+pub(crate) fn in_form(text: &str) -> bool {
+    let mut lines = text.lines();
+    let mut starts = |key| lines.next().is_some_and(|line| line.starts_with(key));
+    starts("inputs: ") && starts("claims: ")
+}
+
+/// Whether the file `name` among `files` is what round `round`'s sorting made.
+pub(crate) fn bears_out(files: &Files, round: u32, name: &str) -> bool {
+    if name == file(round) {
+        return read(files, round).is_ok_and(|sorted| sorted.is_some());
+    }
+    let inventory = inventory(files, round);
+    CALLS.into_iter().any(|call| call_file(round, call) == name)
+        && binding(files, round, &inventory).is_ok_and(|bound| {
+            files
+                .get(name)
+                .is_some_and(|text| read_call(name, text, &bound, &inventory).is_ok())
+        })
+}
+
+#[cfg(test)]
+mod tests;

@@ -12,7 +12,9 @@
 //! a red pipeline's round of its failed jobs. All are pure: they read only the
 //! step directory's files, or the CI wait's output, they are given.
 
-use super::{calls::Calls, finding_origin, inputs, panel_answer, reviewed, rounds};
+use super::{
+    calls::Calls, finding_origin, inputs, panel_answer, reviewed, rounds, sorting::record,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -730,14 +732,19 @@ fn combine(round: u32, into: u32, shares: &[Share], files: &Files) -> Result<Mer
             "findings-{into}-{extra}.md is of a reviewer `checks plan` gave no finding"
         ));
     }
-    let mut checks = Vec::with_capacity(shares.len());
+    let mut texts = Vec::with_capacity(shares.len());
     for share in shares {
         let name = format!("findings-{into}-{}.md", share.reviewer);
         let text = files
             .get(&name)
             .ok_or_else(|| format!("planned reviewer {} has no {name}", share.reviewer))?;
-        checks.push(parse_check(name, &share.reviewer, text)?);
+        texts.push((name, record::retained(files, into, &share.reviewer, text)?));
     }
+    let checks = shares
+        .iter()
+        .zip(&texts)
+        .map(|(share, (name, text))| parse_check(name.clone(), &share.reviewer, text))
+        .collect::<Result<Vec<_>, _>>()?;
     let source = files.get(&format!("findings-{round}.md"));
     check_files(shares, &checks, source.map_or("", String::as_str))?;
     check_parties(into, &checks, files)?;

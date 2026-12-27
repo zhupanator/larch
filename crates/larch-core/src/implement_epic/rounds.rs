@@ -292,6 +292,7 @@ pub fn round_of_any(name: &str) -> Option<u32> {
             | "after"
             | "exhausted"
             | "inputs"
+            | "sort"
     ) {
         return None;
     }
@@ -558,6 +559,8 @@ pub fn describe(name: &str) -> String {
         ["inputs", n, reviewer, by, attempt, ..] => {
             format!("Call {attempt} of {by} for {reviewer} in round {n}")
         }
+        ["sort", n] => format!("What became of round {n}'s new findings"),
+        ["sort", n, by, attempt] => format!("Sorting call {attempt} of {by} in round {n}"),
         ["session", rest @ ..] => format!("Reviewer session {}", rest.join("-")),
         ["usage", ..] => "A Codex thread's total".to_owned(),
         _ => format!("Round file {name}"),

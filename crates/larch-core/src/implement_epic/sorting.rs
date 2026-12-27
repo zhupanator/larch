@@ -5,6 +5,8 @@
 //! which finding, stays in the [`Inventory`], which the caller never puts in
 //! the judge's brief: [`Inventory::blinded`] is all of it a judge may see.
 
+pub mod record;
+
 use std::collections::BTreeMap;
 
 /// The instruction for the new findings of a change.

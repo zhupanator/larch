@@ -1617,15 +1617,16 @@ fn fixer_work(dir: &Path, step: &str, transcripts: Option<&Path>) -> Option<i64>
             if description_of(&meta).0 != wanted {
                 continue;
             }
-            let Some(stem) = meta
+            let Some(agent) = meta
                 .file_name()
                 .and_then(|name| name.to_str())
                 .and_then(|name| name.strip_suffix(".meta.json"))
             else {
                 continue;
             };
-            let own = started_at(transcripts, stem).is_ok_and(|start| start.as_second() >= briefed);
-            let written = mtime(&meta.with_file_name(format!("{stem}.jsonl")));
+            let own =
+                started_at(transcripts, agent).is_ok_and(|start| start.as_second() >= briefed);
+            let written = mtime(&meta.with_file_name(format!("{agent}.jsonl")));
             if own {
                 newest =
                     newest.max(written.map(|time| time.min(briefed + limits::FIXER_WORK_SECONDS)));

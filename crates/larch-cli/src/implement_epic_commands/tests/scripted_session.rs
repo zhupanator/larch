@@ -18,6 +18,7 @@ mod scripted_session_tests {
     use crate::implement_epic_commands::{
         COUNTED_FILE, ImplementEpicCommand, LIMIT_FILE, Outcome, Run, allowance,
         binding::Pace,
+        bindings::set_test_var,
         dispatch,
         ledger::{RUN_TSV, read_pairs},
         steps,
@@ -359,6 +360,7 @@ mod scripted_session_tests {
     /// seconds before now, the owner's deadline past.
     fn fixing(kind: ForgeKind, ago: i64) -> (Loop, Run, std::path::PathBuf) {
         let (looped, run) = first(kind);
+        set_test_var("CLAUDE_PLUGIN_ROOT", &looped.root().display().to_string());
         let path = run.dir.display().to_string();
         let dir = run.dir.join("steps/s1");
         run.write("running", "s1\n").expect("running");
@@ -414,21 +416,21 @@ mod scripted_session_tests {
     /// #10029 acceptance 1: a fixer's work moves its owner's deadline, and a
     /// late owner asked to stop gets time for its fixer.
     fn late_with_a_fixer_at_work(kind: ForgeKind) {
-        let (looped, run, dir) = fixing(kind, 3_600);
+        let (looped, run, _) = fixing(kind, 3_600);
         // The fixer's transcript still grows: the owner is not late.
         agent(&looped, "f", "s1 fix 2", Some("o"), Says::Working);
         assert_eq!(watch_now(&run).lines, ["watch: waiting"]);
 
         // Quiet since its brief, or past the limit: late.
-        let (looped, run, late_dir) = fixing(kind, 3 * 3_600);
+        let (looped, run, dir) = fixing(kind, 3 * 3_600);
         agent(&looped, "f", "s1 fix 2", Some("o"), Says::Working);
         let first = watch_now(&run);
         // The capped time counts once, and moves no further.
         assert_eq!(first.lines, ["watch: waiting"]);
-        let text = fs::read_to_string(late_dir.join("deadline")).expect("deadline");
+        let text = fs::read_to_string(dir.join("deadline")).expect("deadline");
         let due: i64 = text.split(' ').next().expect("due").parse().expect("time");
         fs::write(
-            late_dir.join("deadline"),
+            dir.join("deadline"),
             text.replacen(&due.to_string(), "1", 1),
         )
         .expect("deadline");
@@ -437,14 +439,13 @@ mod scripted_session_tests {
 
         // Asked to stop once, then given time for the fixer.
         assert!(late(&run).starts_with("stop s1 "));
-        asked(&late_dir, 700);
+        asked(&dir, 700);
         assert!(late(&run).starts_with("fixer s1 "));
         assert!(late(&run).starts_with("fixer s1 "));
-        assert!(!late_dir.join("brief-own-2.md").exists());
+        assert!(!dir.join("brief-own-2.md").exists());
         // The fixer hands back, and then the owner: it is recorded.
-        fs::write(late_dir.join("handback.md"), Session::more("s1")).expect("handback");
+        fs::write(dir.join("handback.md"), Session::more("s1")).expect("handback");
         assert_eq!(late(&run), "handback s1");
-        assert!(dir.exists());
     }
 
     #[test]

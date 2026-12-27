@@ -24,12 +24,12 @@ use larch_core::{
     BGJOB_STATUS_KEY, BGJOB_STATUS_STARTED, BGJOB_STATUS_WAIT, BGJOB_STDERR_TAIL_KEY,
     BGJOB_STDOUT_TAIL_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S, BGJOB_WAIT_HARD_DEADLINE_GRACE_S,
     BGJOB_WAIT_LEASE_TTL_S, BGJOB_WAIT_MAX_CHUNK_S, BgjobError, DaemonStatus, DaemonTermination,
-    ENV_BGJOB_CAFFEINATE, JobSpec, JobStopRequest, LaunchGate, MonitorLivenessState,
-    ORDINARY_STOP_GRACE, OwnerIdentity, ParseOptions, ProcessBirthIdentity, ProcessIdentityHost,
-    RecordedProcessIdentity, RegistryEntry, RegistryRow, SlotLock, ValidationResult, bgjob_dir,
-    check_monitor_liveness, checked_dir, child_liveness, clear_completion_residue,
-    collect_process_group_members_checked, daemon_liveness, daemon_poll_interval_s,
-    daemon_status_path, daemon_status_rows, ensure_under, entry_stop_grace,
+    ENV_BGJOB_CAFFEINATE, EVIDENCE_NOT_STORED, JobSpec, JobStopRequest, LaunchGate,
+    MonitorLivenessState, ORDINARY_STOP_GRACE, OwnerIdentity, ParseOptions, ProcessBirthIdentity,
+    ProcessIdentityHost, RecordedProcessIdentity, RegistryEntry, RegistryRow, SlotLock,
+    ValidationResult, bgjob_dir, check_monitor_liveness, checked_dir, child_liveness,
+    clear_completion_residue, collect_process_group_members_checked, daemon_liveness,
+    daemon_poll_interval_s, daemon_status_path, daemon_status_rows, ensure_under, entry_stop_grace,
     epic_stop_grace_from_env, epoch_now, finish_completion_transaction, is_epic_command,
     is_same_job, iter_entries, job_groups, log_paths, log_tail_bytes, merge_rows, ordered_rows,
     orphan_diagnostic, owner_grace_s, owner_pid_candidate, parse_daemon_status,
@@ -40,7 +40,7 @@ use larch_core::{
     startup_env_path, startup_in_progress, startup_rows, stop_is_requested, unlink_entry,
     validate_merge_result_env, validate_run_id, validate_slug, validate_terminal_stdout_key,
     validate_timing_overrides, wait_lease_is_fresh_at, worker_status_path, write_entry,
-    write_entry_at, write_merge_result_env as write_merge_result_env_file,
+    write_merge_result_env as write_merge_result_env_file,
 };
 use nix::{
     sys::signal::{Signal, killpg},
@@ -797,7 +797,9 @@ fn launch(parsed: &StartArguments) -> Result<String, String> {
 /// Keep every session directory from being removed while the result is held.
 ///
 /// A launch takes it before it looks at a path of its session or makes one, so
-/// a directory that is gone by then is refused and not made again.
+/// a directory that is gone by then is refused and not made again. A daemon's
+/// supervisor takes it for its last write, which comes after the job's row is
+/// gone.
 ///
 /// # Errors
 ///
@@ -1368,6 +1370,13 @@ fn write_daemon_termination(
         },
         _ => return Err("daemon-monitor-termination-unavailable".to_owned()),
     };
+    phase_barrier("before-daemon-termination").map_err(|error| one_line(&error))?;
+    if !root.is_dir() {
+        return Ok(());
+    }
+    // The monitor has removed the row by now unless it failed, so only the gate
+    // keeps a removal of the session directory from running at the same time.
+    let _gate = enter_launch()?;
     private_atomic_write(
         path,
         &render_rows(&daemon_status_rows(DaemonStatus::Terminated(termination))),
@@ -1871,12 +1880,7 @@ fn monitor(
         match refresh_registry_heartbeat(entry, registry, step.wall_time_s) {
             Ok(true) => {}
             Ok(false) => break (MonitorTerminal::Displaced, elapsed),
-            Err(reason) => {
-                // With the registry gone no recovery would ever find the job,
-                // and a stop stores its evidence there before it signals.
-                let _ = registry_root();
-                break (MonitorTerminal::Failed("heartbeat-failed", reason), elapsed);
-            }
+            Err(reason) => break (MonitorTerminal::Failed("heartbeat-failed", reason), elapsed),
         }
         // Test-only phase barriers can stop the daemon after its worker
         // becomes a zombie but before this direct parent reaps it. That is
@@ -1980,17 +1984,13 @@ fn refresh_registry_heartbeat(
     let Some(slot) = SlotLock::try_acquire(registry).map_err(|error| one_line(&error))? else {
         return Ok(true);
     };
+    phase_barrier("heartbeat-claimed").map_err(|error| one_line(&error))?;
     if !slot.is_held_by(entry) {
         return Ok(false);
     }
+    phase_barrier("heartbeat-checked").map_err(|error| one_line(&error))?;
     entry.heartbeat_epoch = wall_epoch(wall_time_s)?;
-    let root = registry
-        .parent()
-        .ok_or_else(|| "registry-path-has-no-parent".to_owned())?;
-    let written = write_entry_at(entry, Some(root)).map_err(|error| one_line(&error))?;
-    if written != registry {
-        return Err("registry-heartbeat-path-mismatch".to_owned());
-    }
+    slot.rewrite_row(entry).map_err(|error| one_line(&error))?;
     Ok(true)
 }
 
@@ -2034,29 +2034,46 @@ fn end_job(
         .log_dir
         .join(format!("{}.kill.log.jsonl", request.step));
     let grace = stop_grace(entry);
+    // A stop stores its evidence in the registry before it signals. With the
+    // registry gone it would signal nothing, and no recovery would ever find
+    // the job.
+    let _ = registry_root();
     let mut row = entry.clone();
     let mut job = job_groups(entry, registry);
-    job.stop(
-        host,
-        &JobStopRequest {
-            log_path: Some(&kill_log),
-            caller: request.caller,
-            reason: request.reason,
-            grace,
-            until: None,
-        },
-        &mut || {
-            let _ = refresh_registry_heartbeat(&mut row, registry, host.wall_time_secs());
-            // Lets a test end this daemon between its TERM and its KILL.
-            let _ = phase_barrier("after-term");
-        },
-    )?;
-    reap_child(child, CHILD_REAP_TIMEOUT);
-    let confirmation = job.confirm_absent(host, None);
-    if confirmation.terminated {
-        Ok(())
-    } else {
-        Err(confirmation.reason)
+    // Lets a test take the registry away after the look above.
+    let _ = phase_barrier("before-stop");
+    let mut end = || {
+        job.stop(
+            host,
+            &JobStopRequest {
+                log_path: Some(&kill_log),
+                caller: request.caller,
+                reason: request.reason,
+                grace,
+                until: None,
+            },
+            &mut || {
+                let _ = refresh_registry_heartbeat(&mut row, registry, host.wall_time_secs());
+                // Lets a test end this daemon between its TERM and its KILL.
+                let _ = phase_barrier("after-term");
+            },
+        )?;
+        reap_child(child, CHILD_REAP_TIMEOUT);
+        let confirmation = job.confirm_absent(host, None);
+        if confirmation.terminated {
+            Ok(())
+        } else {
+            Err(confirmation.reason)
+        }
+    };
+    match end() {
+        // The registry went since the look above. The same groups go on with
+        // what they learned and whom they asked.
+        Err(reason) if reason == EVIDENCE_NOT_STORED => {
+            registry_root().map_err(|error| one_line(&error))?;
+            end()
+        }
+        ended => ended,
     }
 }
 
@@ -2111,7 +2128,6 @@ fn read_merge_text(path: &Path, tmpdir: &Path) -> Result<String, String> {
 
 fn append_orphan_diagnostic(spec: &JobSpec, validation: &ValidationResult, failure_count: u32) {
     let stderr_log = spec.log_dir.join(format!("{}.stderr.log", spec.step));
-    let _ = fs::create_dir_all(&spec.log_dir);
     let text = orphan_diagnostic(spec.owner.recorded.as_ref(), validation, failure_count);
     if let Ok(mut handle) = open_verified_log(&stderr_log, &spec.log_dir) {
         let _ = handle.write_all(text.as_bytes());

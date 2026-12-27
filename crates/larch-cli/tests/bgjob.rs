@@ -2756,13 +2756,17 @@ fn reap_retains_an_expired_row_when_nothing_proves_its_child_gone() {
 fn a_cancelled_wait_leaves_the_daemon_and_its_result_intact() {
     let sandbox = Sandbox::new();
     let tmpdir = sandbox.session("cancel-wait");
+    // The job runs until the test ends it, however slow the machine is.
+    let end = tmpdir.join("end");
+    let end_text = end.display().to_string();
+    let script = r#"while [ ! -e "$1" ]; do sleep 0.1; done"#;
     let stdout = start(
         &sandbox,
         "cancel-wait",
         &tmpdir,
         "60",
         std::process::id().try_into().expect("pid"),
-        &["/bin/sh", "-c", "sleep 2"],
+        &["/bin/sh", "-c", script, "sh", &end_text],
     );
     assert!(started_pgid(&stdout, "cancel-wait") > 0);
     let row = registry_row(&sandbox, "cancel-wait");
@@ -2780,6 +2784,7 @@ fn a_cancelled_wait_leaves_the_daemon_and_its_result_intact() {
     sleep(POLL);
     waiter.kill().expect("cancel the wait");
     waiter.wait().expect("reap the cancelled wait");
+    fs::write(&end, "").expect("end the job");
 
     // The daemon owns completion, so the cancelled wait leaves no partial
     // result behind and the next wait still observes the whole envelope.
@@ -2789,6 +2794,11 @@ fn a_cancelled_wait_leaves_the_daemon_and_its_result_intact() {
     let result =
         fs::read_to_string(tmpdir.join("bgjob/cancel-wait.result.env")).expect("result env");
     assert!(result.ends_with("STEP=cancel-wait\n"), "{result:?}");
+    // The row goes after the result is there.
+    let deadline = Instant::now() + DEADLINE;
+    while row.exists() && Instant::now() < deadline {
+        sleep(POLL);
+    }
     assert!(
         !row.exists(),
         "the finished daemon left its registry row behind"

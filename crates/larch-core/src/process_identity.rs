@@ -15,7 +15,7 @@ use std::{
 
 mod job_groups;
 mod stop_evidence;
-pub use job_groups::{JobGroups, JobStopRequest, ProcessRow, STOP_TIME_LIMIT};
+pub use job_groups::{EVIDENCE_NOT_STORED, JobGroups, JobStopRequest, ProcessRow, STOP_TIME_LIMIT};
 
 /// Field count for `ps -o lstart=` (weekday month day time year).
 pub const PS_LSTART_FIELD_COUNT: usize = 5;

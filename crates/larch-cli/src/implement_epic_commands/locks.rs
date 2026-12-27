@@ -14,7 +14,7 @@ use larch_core::implement_epic::{
     holder, lift,
     settings::{Settings, limits},
 };
-use larch_core::{IdentityProbeOutput, ProcessIdentityHost as _, parse_ps_identity};
+use larch_core::{HeldFile, IdentityProbeOutput, ProcessIdentityHost as _, parse_ps_identity};
 use sha2::{Digest as _, Sha256};
 use std::{
     fmt::Write as _,
@@ -156,30 +156,30 @@ pub(super) fn take_over(
     let mut name = path.as_os_str().to_owned();
     name.push(".takeover");
     let marker_path = PathBuf::from(name);
-    let marker = fs::OpenOptions::new()
+    let mut marker = fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
         .open(&marker_path)
         .map_err(|error| format!("{}: {error}", marker_path.display()))?;
-    // A child started between fork and exec shares the marker for a moment,
-    // so another take-over is waited for a little before this one gives way.
+    // Another take-over is waited for a little before this one gives way.
     let start = std::time::Instant::now();
-    loop {
-        match marker.try_lock() {
-            Ok(()) => break,
-            Err(fs::TryLockError::WouldBlock) => {
+    let held = loop {
+        match HeldFile::try_lock(marker) {
+            Ok(held) => break held,
+            Err((again, fs::TryLockError::WouldBlock)) => {
                 let left = wait.saturating_sub(start.elapsed());
                 if left.is_zero() {
                     return Ok(Taken::No);
                 }
+                marker = again;
                 std::thread::sleep(left.min(std::time::Duration::from_millis(10)));
             }
-            Err(fs::TryLockError::Error(error)) => {
+            Err((_, fs::TryLockError::Error(error))) => {
                 return Err(format!("{}: {error}", marker_path.display()));
             }
         }
-    }
+    };
     let taken = match fs::read_to_string(path) {
         Ok(now) if now == read => {
             replace(path, line)?;
@@ -194,7 +194,7 @@ pub(super) fn take_over(
         }
         _ => Taken::No,
     };
-    drop(marker);
+    drop(held);
     Ok(taken)
 }
 

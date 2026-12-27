@@ -22,7 +22,7 @@ use larch_adapters::{
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
-    IndexFlags, RepositoryRead as _, Revision, StatusOptions, cleanup_cache_sessions_root,
+    HeldFile, IndexFlags, RepositoryRead as _, Revision, StatusOptions, cleanup_cache_sessions_root,
 };
 
 use crate::release_build::{BuildFailure, timed};
@@ -206,7 +206,7 @@ pub struct KeptWorktree<'a> {
     /// The commit that the checkout is at, or that a move to the tagged commit
     /// starts from.
     commit: String,
-    lock: fs::File,
+    lock: HeldFile,
 }
 
 impl<'a> KeptWorktree<'a> {
@@ -353,7 +353,7 @@ impl<'a> KeptWorktree<'a> {
         root: &'a Path,
         worktrees: &'a Worktrees<'a>,
         commit: &str,
-        lock: fs::File,
+        lock: HeldFile,
     ) -> Result<Self, String> {
         discard_all(root, worktrees)?;
         let directory = tempfile::Builder::new()
@@ -427,15 +427,15 @@ fn failed(path: &Path, error: &io::Error) -> String {
 }
 
 /// Try briefly to lock `root`. `None` means another process holds it.
-fn lock(root: &Path) -> Result<Option<fs::File>, String> {
+fn lock(root: &Path) -> Result<Option<HeldFile>, String> {
     lock_within(root, LOCK_WAIT)
 }
 
 /// Try to lock `root` until `limit` has passed, and at least once.
-fn lock_within(root: &Path, limit: Duration) -> Result<Option<fs::File>, String> {
+fn lock_within(root: &Path, limit: Duration) -> Result<Option<HeldFile>, String> {
     require_private(root)?;
     let path = root.join("lock");
-    let lock = fs::OpenOptions::new()
+    let mut file = fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
@@ -443,13 +443,14 @@ fn lock_within(root: &Path, limit: Duration) -> Result<Option<fs::File>, String>
         .map_err(|error| failed(&path, &error))?;
     let start = Instant::now();
     loop {
-        match lock.try_lock() {
-            Ok(()) => return Ok(Some(lock)),
-            Err(fs::TryLockError::WouldBlock) if start.elapsed() < limit => {
+        match HeldFile::try_lock(file) {
+            Ok(held) => return Ok(Some(held)),
+            Err((again, fs::TryLockError::WouldBlock)) if start.elapsed() < limit => {
+                file = again;
                 thread::sleep(Duration::from_millis(10));
             }
-            Err(fs::TryLockError::WouldBlock) => return Ok(None),
-            Err(fs::TryLockError::Error(error)) => return Err(failed(&path, &error)),
+            Err((_, fs::TryLockError::WouldBlock)) => return Ok(None),
+            Err((_, fs::TryLockError::Error(error))) => return Err(failed(&path, &error)),
         }
     }
 }

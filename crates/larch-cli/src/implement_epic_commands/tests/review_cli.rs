@@ -7556,7 +7556,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
         fs::write(&claude, script.replace("ROOT", &home.display().to_string())).expect("claude");
         fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).expect("mode");
         let accounts = call_environment().accounts;
-        let account = EpicAccount::at(home.join("epic"));
+        let account = EpicAccount::at(home.join("epics/one"));
         account.bind(&accounts).expect("bound");
         let sign_in = |who| fs::write(home.join("who"), who).expect("who");
         sign_in("ada@example.com");

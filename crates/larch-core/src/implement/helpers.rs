@@ -8,6 +8,7 @@ use std::{
 };
 
 use sha2::{Digest as _, Sha256};
+use tempfile::NamedTempFile;
 
 /// Parsed git porcelain `-z` stream used by recovery-path filtering.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -142,7 +143,40 @@ pub fn sha256_file(repo_root: &Path, rel: &str) -> String {
     )
 }
 
-/// Atomically replace `path` with `data` via a sibling `.tmp` file.
+/// `data` in a new temporary file beside `path`, to be renamed over it.
+///
+/// Its name is this write's alone, so that writers of one `path` at once never
+/// share, truncate or remove each other's file. It leaves out `path`'s own name,
+/// which may be as long as a name can be. Dropping the file removes it. Its mode
+/// is the one [`fs::write`] gives a new file.
+fn staged_beside(path: &Path, data: &[u8]) -> std::io::Result<NamedTempFile> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".larch-").suffix(".tmp");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut file = builder.tempfile_in(parent)?;
+    file.write_all(data)?;
+    Ok(file)
+}
+
+/// Atomically replace `path` with `data`, in a directory that exists. Of
+/// several writers at once each succeeds, and one's whole data stays.
+///
+/// # Errors
+/// Returns an I/O error when the write or the rename fails.
+pub fn replace_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    staged_beside(path, data)?.persist(path)?;
+    Ok(())
+}
+
+/// [`replace_file`] that first creates the directory and syncs the data.
 ///
 /// # Errors
 /// Returns an I/O error when directory creation or the write/rename fails.
@@ -150,16 +184,8 @@ pub fn write_bytes_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_file_name(format!(
-        "{}.tmp",
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("artifact")
-    ));
-    {
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(data)?;
-        file.sync_all()?;
-    }
-    fs::rename(tmp, path)
+    let file = staged_beside(path, data)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
 }

@@ -12,16 +12,14 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     ffi::OsString,
     io::Write as _,
-    num::NonZeroUsize,
     path::{Path, PathBuf},
     process::{Command, ExitCode, ExitStatus},
 };
 
 use cargo_metadata::{Metadata, MetadataCommand};
-use larch_adapters::{ExactDiffRequest, GitRef, GixRepository};
-use larch_core::{Head, ObjectId, ObjectKind, RepositoryRead, Revision, StatusOptions};
+use larch_adapters::GixRepository;
 
-use crate::git_command_runtime::GitCommandRuntime;
+use crate::changed_files;
 
 const CARGO_CLI: &str = "cargo";
 const WORKSPACE_INPUTS: &[&str] = &[
@@ -31,7 +29,6 @@ const WORKSPACE_INPUTS: &[&str] = &[
     "rust-toolchain.toml",
 ];
 const TARGET_KINDS: &[&str] = &["bin", "test", "example", "bench"];
-const DIFF_CAPTURE_LIMIT: usize = 8 * 1024 * 1024;
 const HELP: &str =
     "usage: cli.py checks rust-clippy --repo-root REPO_ROOT [--changed-from-git] [paths ...]";
 
@@ -701,80 +698,11 @@ fn resolve_repo_root(raw: &Path) -> ClippyResult<PathBuf> {
         .map_err(|_| ClippyError::new("repository root is not a Git work tree"))
 }
 
-fn git_name_only(runtime: &GitCommandRuntime, base: Option<&str>, cached: bool) -> Vec<String> {
-    let base = match base {
-        Some(reference) => match GitRef::new(reference.to_owned()) {
-            Ok(reference) => Some(reference),
-            Err(_) => return Vec::new(),
-        },
-        None => None,
-    };
-    let head = if base.is_some() {
-        match GitRef::new("HEAD") {
-            Ok(reference) => Some(reference),
-            Err(_) => return Vec::new(),
-        }
-    } else {
-        None
-    };
-    let result = runtime.runtime.block_on(runtime.git_cli().exact_diff(
-        ExactDiffRequest {
-            cached,
-            ..crate::git_command_runtime::exact_name_only_request(base, head)
-        },
-        &runtime.cancellation,
-    ));
-    match result {
-        Ok(result) if !result.truncated() => String::from_utf8_lossy(result.output().stdout())
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(ToOwned::to_owned)
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn branch_merge_base(repository: &GixRepository) -> Option<ObjectId> {
-    let head = match repository.head().ok()? {
-        Head::Detached { target } | Head::Symbolic { target, .. } => target,
-        Head::Unborn { .. } => return None,
-    };
-    for candidate in ["origin/main", "main"] {
-        if let Ok(reference) =
-            repository.resolve_revision(&Revision::new(candidate.as_bytes().to_vec()))
-            && matches!(repository.object(&reference), Ok(Some(object)) if object.kind == ObjectKind::Commit)
-            && let Ok(base) = repository.merge_base(&reference, &head)
-        {
-            return Some(base);
-        }
-    }
-    None
-}
-
 fn changed_paths_from_git(repo_root: &Path) -> ClippyResult<Vec<String>> {
     let repository = GixRepository::discover(repo_root)
         .map_err(|_| ClippyError::new("repository root is not a Git work tree"))?;
-    let mut runtime = GitCommandRuntime::for_repository(repo_root)
-        .map_err(|_| ClippyError::new("repository root is not a Git work tree"))?;
-    runtime.policy = runtime.policy.clone().with_output_limit(
-        NonZeroUsize::new(DIFF_CAPTURE_LIMIT).expect("non-zero diff capture limit"),
-    );
-    let mut changed: BTreeSet<String> = BTreeSet::new();
-    if let Some(base) = branch_merge_base(&repository) {
-        changed.extend(git_name_only(&runtime, Some(&base.to_hex()), false));
-    }
-    changed.extend(git_name_only(&runtime, None, true));
-    changed.extend(git_name_only(&runtime, None, false));
-    if let Ok(status) = repository.local_status(&StatusOptions {
-        include_untracked: true,
-        ..StatusOptions::default()
-    }) {
-        for path in &status.untracked {
-            changed.insert(String::from_utf8_lossy(path.as_bytes()).into_owned());
-        }
-    }
-    Ok(changed.into_iter().collect())
+    changed_files::all_changed_paths(&repository, None)
+        .map_err(|error| ClippyError::new(error.to_string()))
 }
 
 /// `checks rust-clippy` compatibility command.
@@ -1077,7 +1005,7 @@ mod tests {
 
     fn init_repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("repo");
-        git(dir.path(), &["init", "--quiet"]);
+        git(dir.path(), &["init", "--quiet", "--initial-branch", "main"]);
         git(dir.path(), &["config", "user.email", "t@example.invalid"]);
         git(dir.path(), &["config", "user.name", "T"]);
         dir
@@ -1125,9 +1053,7 @@ mod tests {
     }
 
     #[test]
-    fn git_discovery_without_a_branch_base_uses_only_the_working_tree() {
-        // A single-commit repo with neither origin/main nor a second commit
-        // exercises the no-branch-base path (branch_merge_base returns None).
+    fn git_discovery_without_a_commit_beyond_the_base_uses_only_the_working_tree() {
         let repo = init_repo();
         let root = repo.path();
         write(root, "crates/demo/src/lib.rs", "pub fn a() {}\n");
@@ -1142,6 +1068,27 @@ mod tests {
         assert!(changed.contains(&"crates/demo/src/worktree.rs".to_owned()));
         assert!(changed.contains(&"crates/demo/src/untracked.rs".to_owned()));
         assert!(!changed.contains(&"crates/demo/src/lib.rs".to_owned()));
+    }
+
+    #[test]
+    fn git_discovery_without_a_known_base_is_refused() {
+        let repo = init_repo();
+        let root = repo.path();
+        git(root, &["checkout", "--quiet", "-b", "trunk"]);
+        write(root, "crates/demo/src/lib.rs", "pub fn a() {}\n");
+        git(root, &["add", "--all"]);
+        git(root, &["commit", "--quiet", "-m", "base"]);
+        let resolved = super::resolve_repo_root(root).expect("resolve");
+        let error = super::changed_paths_from_git(&resolved).expect_err("unknown base");
+        assert!(error.0.contains("the default branch"), "{}", error.0);
+        assert_eq!(
+            super::rust_clippy(&[
+                "--repo-root".into(),
+                root.into(),
+                "--changed-from-git".into(),
+            ]),
+            std::process::ExitCode::from(2)
+        );
     }
 
     #[test]

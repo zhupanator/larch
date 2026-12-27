@@ -29,7 +29,7 @@ use std::{
 
 use larch_adapters::GixRepository;
 use larch_core::{
-    DIAGRAMS_COMMENT_MARKER, ProcessOutput, RepositoryRead as _, Revision, code_flow_reject_reason,
+    DIAGRAMS_COMMENT_MARKER, ProcessOutput, code_flow_reject_reason,
     design::extract_diagram_sections,
     emit_kv,
     mermaid::inspect_mermaid,
@@ -40,6 +40,7 @@ use regex::Regex;
 
 use crate::{
     argparse_compat::{ParsedCommandLine, parse_required_with_help, parse_with_flags},
+    changed_files::{self, ChangedFilesError},
     github_repository_resolution::valid_git_label,
     launcher_support::read_confined_bytes_checked,
     runtime_entrypoint::run_verified_larch,
@@ -657,7 +658,20 @@ pub fn generate_code_flow_diagram(
     let launch_stderr = tmpdir.join("code-flow-launch.err");
     let sanitizer_log = tmpdir.join("code-flow-sanitizer.failure.log");
 
-    let changed = resolve_changed_files(base_remote, base_ref);
+    let changed = match committed_changed_files(base_remote, base_ref) {
+        Ok(changed) => changed,
+        Err(error) => {
+            // An empty list would tell the model that nothing changed.
+            let reason = format!("{}: {error}", error.token());
+            let _ = fs::write(&failure_log, format!("{reason}\n"));
+            return CodeFlowDiagramResult {
+                exit_code: 1,
+                status: "failed".to_owned(),
+                diagram_file: String::new(),
+                reason,
+            };
+        }
+    };
     let mut prompt_lines = vec![
         "Generate a concise Mermaid code-flow diagram for the committed implementation diff."
             .to_owned(),
@@ -990,46 +1004,16 @@ fn file_has_bytes(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
 }
 
-/// Resolve the committed changed-file list for the prompt (Python git merge-base + diff).
-fn resolve_changed_files(base_remote: &str, base_ref: &str) -> Vec<String> {
-    let Ok(cwd) = env::current_dir() else {
-        return Vec::new();
-    };
-    let Ok(repository) = GixRepository::discover(&cwd) else {
-        return Vec::new();
-    };
-    let head = repository.resolve_revision(&Revision::new(b"HEAD".to_vec()));
-    let base_target = format!("{base_remote}/{base_ref}");
-    let merge_ref = repository
-        .resolve_revision(&Revision::new(base_target.into_bytes()))
+/// Read the committed changed-file list for the prompt.
+fn committed_changed_files(
+    base_remote: &str,
+    base_ref: &str,
+) -> Result<Vec<String>, ChangedFilesError> {
+    let repository = env::current_dir()
         .ok()
-        .zip(head.as_ref().ok())
-        .and_then(|(base, head)| repository.merge_base(&base, head).ok())
-        .map(|oid| oid.to_hex())
-        .or_else(|| {
-            repository
-                .resolve_revision(&Revision::new(b"HEAD~1".to_vec()))
-                .ok()
-                .map(|oid| oid.to_hex())
-        })
-        .unwrap_or_else(|| "HEAD".to_owned());
-    diff_names(&repository, &merge_ref, "HEAD").unwrap_or_default()
-}
-
-/// Ported `git diff --name-only <base>..<head>` over resolved commit trees.
-fn diff_names(repository: &GixRepository, base: &str, head: &str) -> Result<Vec<String>, ()> {
-    let tree = |revision: &str| {
-        repository
-            .resolve_revision(&Revision::new(format!("{revision}^{{tree}}").into_bytes()))
-            .map_err(|_error| ())
-    };
-    let changes = repository
-        .tree_changes(&tree(base)?, &tree(head)?)
-        .map_err(|_error| ())?;
-    Ok(changes
-        .paths()
-        .map(|path| String::from_utf8_lossy(path.as_bytes()).into_owned())
-        .collect())
+        .and_then(|cwd| GixRepository::discover(cwd).ok())
+        .ok_or(ChangedFilesError::Repository)?;
+    changed_files::committed_paths(&repository, Some(&format!("{base_remote}/{base_ref}")))
 }
 
 #[cfg(test)]

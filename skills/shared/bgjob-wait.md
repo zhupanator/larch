@@ -7,7 +7,7 @@ Use this contract for long-running larch helpers that have migrated off Claude b
 3. Then call `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob wait --step <step> --tmpdir "$TMPDIR" --max-wait-s 270` with tool timeout `330000`. Only wait after the matching launch printed `BGJOB_STATUS=STARTED STEP=<step> PGID=<n>`; if the launch did not print that marker, route directly to the step's failure or stall handling instead of waiting. Each wait poll refreshes a session-local wait lease; while that lease is fresh, the daemon will not orphan the child solely because the start-time owner PID exited (#8639).
 4. If wait prints `BGJOB_STATUS=WAIT`, including `BGJOB_RECOVERY=retryable`, the next action is another identical `bgjob wait`. A retryable recovery retains its durable registry record and is not terminal `DEAD`. Do not emit prose, read task output, use Monitor, call TaskOutput, or sleep between waits.
 5. If wait prints `BGJOB_STATUS=DEAD`, route through the step's existing failure or stall handling.
-6. If wait prints `BGJOB_STATUS=DONE`, read the full KV block and the result env at `$TMPDIR/bgjob/<step>.result.env` before continuing. The result env is the completion source of truth. Continue normal branch handling only when `BGJOB_RC=0` and the step's required KVs are present in the final wait output and/or result env. Treat `BGJOB_RC=timeout`, `BGJOB_RC=orphaned`, any other non-zero `BGJOB_RC`, or missing required KVs as step failure or stall.
+6. If wait prints `BGJOB_STATUS=DONE`, read the full KV block and the result env at `$TMPDIR/bgjob/<step>.result.env` before continuing. The result env is the completion source of truth. Continue normal branch handling only when `BGJOB_RC=0` and the step's required KVs are present in the final wait output and/or result env. Treat `BGJOB_RC=timeout`, `BGJOB_RC=orphaned`, `BGJOB_RC=stopped`, any other non-zero `BGJOB_RC`, or missing required KVs as step failure or stall.
 
 Never treat the `bgjob wait` shell exit code, `BGJOB_STATUS=DONE` alone, launcher stdout, wrapper stdout, or compatibility sidecars as sufficient for continuation.
 
@@ -24,9 +24,41 @@ before it may orphan the child. Advancing the wall clock without advancing the
 monotonic clock never spends the runtime budget. A foreground waiter must still
 repeat the documented wait command to refresh its lease after resume.
 
+## Stopping a job
+
+To give up a running job, stop it by its step. Never signal its processes by a
+number, a name or a pattern:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob stop --step <step> --tmpdir "$TMPDIR"
+```
+
+Use tool timeout `330000`. It first checks the job's recorded identity, and
+signals nothing that it can't verify. Then it ends all the job's processes within
+the limits below, and returns once they are confirmed gone.
+
+- `BGJOB_STATUS=STOPPED` with `BGJOB_RC=stopped`: the job was stopped. A
+  `bgjob wait` on it, also one that was already running, prints `DONE` with
+  `BGJOB_RC=stopped`, which is never a success.
+- `BGJOB_STATUS=ENDED`: the job had ended by itself, or did so before the stop
+  reached it. Its own result, if it has one, follows and stays as it was.
+- `BGJOB_ERROR=stop-unconfirmed`: the stop was asked for, but the end isn't
+  proven. Repeat the stop, or wait as usual. Never start a replacement before one
+  of them reports the end.
+- Any other `BGJOB_ERROR` (exit 2): nothing was signaled. `no-such-job` means that
+  this step has neither a job nor a result, and `job-unverifiable` that the
+  recorded process could not be confirmed.
+
+## Logs of each start
+
+A job writes to `$TMPDIR/bgjob/<step>.stdout.log` and `<step>.stderr.log`, or to
+the same names under its `--log-dir`. Each start begins both empty. The logs of
+the start before it move to `<step>.stdout.<n>.log` and `<step>.stderr.<n>.log`,
+where `1` is the oldest start.
+
 ## Teardown limits
 
-On budget expiry or a lost owner the daemon sends TERM, then KILL to what is
+On budget expiry, a lost owner or a `bgjob stop` the daemon sends TERM, then KILL to what is
 left, in every process group the job started. Most jobs have two seconds
 between the two. An `implement-epic land` or `implement-epic review-cli` job has
 60 seconds. The time counts once for the whole job, which ends as soon as all
@@ -34,7 +66,7 @@ its groups are gone. Until then `bgjob wait` prints `WAIT`. When the daemon itse
 that stop within its own `--max-wait-s`; the next wait goes on with what is
 left of the same time. A wait that finds the daemon dead beside a result prints `DONE` only once its processes are confirmed gone.
 
-`BGJOB_RC=timeout` and `BGJOB_RC=orphaned` mean the processes were confirmed
+`BGJOB_RC=timeout`, `BGJOB_RC=orphaned` and `BGJOB_RC=stopped` mean the processes were confirmed
 gone, not that their cleanup succeeded. If that cannot be confirmed, there is
 no result: the registry row and the kill log stay, and `bgjob wait` prints
 `WAIT` with `BGJOB_RECOVERY=retryable`. It prints the same while the registry

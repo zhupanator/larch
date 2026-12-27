@@ -19,27 +19,28 @@ use larch_adapters::{
     session_jobs::{canonical, registered_in, unread_under},
 };
 use larch_core::{
-    BGJOB_DAEMON_EXIT_KEY, BGJOB_DAEMON_SIGNAL_KEY, BGJOB_LOG_TAIL_BYTES, BGJOB_RC_ORPHANED,
-    BGJOB_RC_TIMEOUT, BGJOB_STATUS_DEAD, BGJOB_STATUS_DONE, BGJOB_STATUS_KEY, BGJOB_STATUS_STARTED,
-    BGJOB_STATUS_WAIT, BGJOB_STDERR_TAIL_KEY, BGJOB_STDOUT_TAIL_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S,
-    BGJOB_WAIT_HARD_DEADLINE_GRACE_S, BGJOB_WAIT_LEASE_TTL_S, BGJOB_WAIT_MAX_CHUNK_S, BgjobError,
-    DaemonStatus, DaemonTermination, ENV_BGJOB_CAFFEINATE, JobSpec, JobStopRequest, LaunchGate,
-    MonitorLivenessState, ORDINARY_STOP_GRACE, OwnerIdentity, ParseOptions, ProcessBirthIdentity,
-    ProcessIdentityHost, RecordedProcessIdentity, RegistryEntry, RegistryRow, SlotLock,
-    ValidationResult, bgjob_dir, check_monitor_liveness, checked_dir, child_liveness,
-    clear_completion_residue, collect_process_group_members_checked, daemon_liveness,
-    daemon_poll_interval_s, daemon_status_path, daemon_status_rows, ensure_under, entry_stop_grace,
+    BGJOB_DAEMON_EXIT_KEY, BGJOB_DAEMON_SIGNAL_KEY, BGJOB_LOG_TAIL_BYTES, BGJOB_RC_KEY,
+    BGJOB_RC_ORPHANED, BGJOB_RC_STOPPED, BGJOB_RC_TIMEOUT, BGJOB_STATUS_DEAD, BGJOB_STATUS_DONE,
+    BGJOB_STATUS_KEY, BGJOB_STATUS_STARTED, BGJOB_STATUS_WAIT, BGJOB_STDERR_TAIL_KEY,
+    BGJOB_STDOUT_TAIL_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S, BGJOB_WAIT_HARD_DEADLINE_GRACE_S,
+    BGJOB_WAIT_LEASE_TTL_S, BGJOB_WAIT_MAX_CHUNK_S, BgjobError, DaemonStatus, DaemonTermination,
+    ENV_BGJOB_CAFFEINATE, JobSpec, JobStopRequest, LaunchGate, MonitorLivenessState,
+    ORDINARY_STOP_GRACE, OwnerIdentity, ParseOptions, ProcessBirthIdentity, ProcessIdentityHost,
+    RecordedProcessIdentity, RegistryEntry, RegistryRow, SlotLock, ValidationResult, bgjob_dir,
+    check_monitor_liveness, checked_dir, child_liveness, clear_completion_residue,
+    collect_process_group_members_checked, daemon_liveness, daemon_poll_interval_s,
+    daemon_status_path, daemon_status_rows, ensure_under, entry_stop_grace,
     epic_stop_grace_from_env, epoch_now, finish_completion_transaction, is_epic_command,
-    iter_entries, job_groups, log_paths, log_tail_bytes, merge_rows, ordered_rows,
+    is_same_job, iter_entries, job_groups, log_paths, log_tail_bytes, merge_rows, ordered_rows,
     orphan_diagnostic, owner_grace_s, owner_pid_candidate, parse_daemon_status,
     parse_single_kv_row, phase_barrier, prepare_completion_transaction, private_atomic_write,
     read_confined_regular_tail, read_confined_result_env, read_for_at, read_merge_result_env,
     read_process_identity, read_row, refresh_wait_lease, registry_path, registry_root, render_rows,
-    resolve_run_id, result_env_path, result_rows, startup_ack_timeout_s, startup_env_path,
-    startup_in_progress, startup_rows, unlink_entry, validate_merge_result_env, validate_run_id,
-    validate_slug, validate_terminal_stdout_key, validate_timing_overrides, wait_lease_is_fresh_at,
-    worker_status_path, write_entry, write_entry_at,
-    write_merge_result_env as write_merge_result_env_file,
+    request_stop, resolve_run_id, result_env_path, result_rows, startup_ack_timeout_s,
+    startup_env_path, startup_in_progress, startup_rows, stop_is_requested, unlink_entry,
+    validate_merge_result_env, validate_run_id, validate_slug, validate_terminal_stdout_key,
+    validate_timing_overrides, wait_lease_is_fresh_at, worker_status_path, write_entry,
+    write_entry_at, write_merge_result_env as write_merge_result_env_file,
 };
 use nix::{
     sys::signal::{Signal, killpg},
@@ -86,9 +87,18 @@ const CHILD_REAP_TIMEOUT: Duration = Duration::from_secs(5);
 const DAEMON_STATUS_READ_GRACE: Duration = Duration::from_secs(1);
 const DAEMON_STATUS_READ_POLL: Duration = Duration::from_millis(10);
 const MIN_POLL_SLEEP: f64 = 0.05;
+const STOP_POLL: Duration = Duration::from_millis(100);
 const DAEMON_CALLER: &str = "bgjob-daemon";
 const REAP_CALLER: &str = "bgjob-reap";
 const RECOVERY_CALLER: &str = "bgjob-recovery";
+const STOP_CALLER: &str = "bgjob-stop";
+/// What a stop waits beyond the job's grace, for the look at the slot and the
+/// proof that the job is gone.
+const STOP_CONFIRM_TIME: Duration = Duration::from_secs(30);
+/// How long a stop looks again at a job it could not verify.
+const STOP_VERIFY_TIME: Duration = Duration::from_secs(10);
+const STATUS_STOPPED: &str = "STOPPED";
+const STATUS_ENDED: &str = "ENDED";
 const WORKER_GATE: &str = "START\n";
 const DAEMON_GATE: &str = "START\n";
 /// Why a daemon that lost its slot ends its job and publishes nothing.
@@ -144,6 +154,13 @@ struct WaitArguments {
     run_id: String,
     max_wait_s: i64,
     poll_interval_s: f64,
+}
+
+#[derive(Clone, Debug, Default)]
+struct StopArguments {
+    step: String,
+    tmpdir: String,
+    run_id: String,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -311,6 +328,136 @@ fn write_merge_result_env_body(arguments: &WriteMergeResultEnvArguments) -> Resu
 }
 
 /// Print one row per durable registry entry with its child liveness.
+/// Stop the job of one step and wait for its end.
+///
+/// `STOPPED` and `ENDED` both exit 0 and mean that the job is gone; `ENDED`
+/// says that it ended by itself. Any other end is an error with exit 2.
+pub fn stop(arguments: &[OsString]) -> ExitCode {
+    if requests_help(arguments) {
+        return help("usage: bgjob stop --step STEP [--tmpdir PATH] [--run-id ID]");
+    }
+    let stopped = parse_stop(arguments)
+        .map_err(ToOwned::to_owned)
+        .and_then(|parsed| stop_once(&SystemProcessIdentityHost::new(), &parsed));
+    match stopped {
+        Ok(output) => {
+            print!("{output}");
+            ExitCode::SUCCESS
+        }
+        Err(message) => error(&message),
+    }
+}
+
+/// Ask for the stop, then see it through.
+///
+/// A live daemon ends its own job, so its result and its row stay the work of
+/// one process. Only when the daemon is dead is the job ended from here, by the
+/// recovery a wait would run.
+fn stop_once(host: &dyn ProcessIdentityHost, parsed: &StopArguments) -> Result<String, String> {
+    let step = validate_slug(&parsed.step, "step").map_err(|error| one_line(&error))?;
+    let run_id = match parsed.run_id.as_str() {
+        "" => None,
+        raw => Some(validate_run_id(raw).map_err(|error| one_line(&error))?),
+    };
+    let tmpdir = PathBuf::from(&parsed.tmpdir);
+    let (registry, _) =
+        read_for_at(&tmpdir, &step, run_id.as_deref(), None).map_err(|error| one_line(&error))?;
+    let mut deadline = Instant::now() + STOP_CONFIRM_TIME;
+    // A start under way holds the slot until its row is written.
+    let slot = loop {
+        match SlotLock::try_acquire(&registry).map_err(|error| one_line(&error))? {
+            Some(slot) => break slot,
+            None if Instant::now() >= deadline => return Err("slot-busy".to_owned()),
+            None => thread::sleep(STOP_POLL),
+        }
+    };
+    let result = result_env_path(&tmpdir, &step).map_err(|error| one_line(&error))?;
+    let entry = match slot.row() {
+        RegistryRow::Present(entry) => entry,
+        RegistryRow::Missing => {
+            return read_completed_result(&tmpdir, &result, &step)
+                .map(|rows| ended_rows(&step, &rows))
+                .ok_or_else(|| "no-such-job".to_owned());
+        }
+        RegistryRow::Unreadable => return Err("job-unverifiable".to_owned()),
+    };
+    // One run id can serve several session directories.
+    if canonical(&entry.tmpdir) != canonical(&tmpdir) {
+        return Err("job-of-another-tmpdir".to_owned());
+    }
+    if is_own_job(&entry) {
+        return Err("own-job".to_owned());
+    }
+    let verified_by = Instant::now() + STOP_VERIFY_TIME;
+    loop {
+        let child = child_liveness(host, &entry);
+        if child.live {
+            break;
+        }
+        if child.gone && !job_groups(&entry, &registry).may_survive(host) {
+            let rows = read_completed_result(&tmpdir, &result, &step).unwrap_or_default();
+            return Ok(ended_rows(&step, &rows));
+        }
+        // A failed probe says nothing about the job, so look again.
+        if Instant::now() >= verified_by {
+            return Err("job-unverifiable".to_owned());
+        }
+        thread::sleep(STOP_POLL);
+    }
+    let grace = entry_stop_grace(&entry)?.unwrap_or(ORDINARY_STOP_GRACE);
+    request_stop(&entry).map_err(|error| one_line(&error))?;
+    drop(slot);
+    deadline = Instant::now() + grace + STOP_CONFIRM_TIME;
+    let mut unproven = "time-limit".to_owned();
+    loop {
+        match read_row(&registry) {
+            RegistryRow::Present(current) if is_same_job(&current, &entry) => {}
+            RegistryRow::Unreadable => {}
+            // The row goes last, so the result is there by now.
+            RegistryRow::Missing | RegistryRow::Present(_) => {
+                return read_completed_result(&tmpdir, &result, &step)
+                    .map(|rows| ended_rows(&step, &rows))
+                    .ok_or_else(|| "stop-unconfirmed REASON=no-result".to_owned());
+            }
+        }
+        if daemon_liveness(host, &entry).gone {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let request = RecoveryRequest {
+                caller: STOP_CALLER,
+                context: BGJOB_RC_STOPPED,
+                until: Some(host.monotonic_now().saturating_add(left)),
+            };
+            if let BgjobRecoveryOutcome::Failed(reason) =
+                recover_abandoned_entry(host, &registry, &entry, request)
+            {
+                unproven = recovery_diag(&reason);
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("stop-unconfirmed REASON={unproven}"));
+        }
+        thread::sleep(STOP_POLL);
+    }
+}
+
+/// What a stop prints for a job that is gone, with the job's own result rows.
+fn ended_rows(step: &str, rows: &[(String, String)]) -> String {
+    let stopped = rows
+        .iter()
+        .any(|(key, value)| key == BGJOB_RC_KEY && value == BGJOB_RC_STOPPED);
+    let status = if stopped {
+        STATUS_STOPPED
+    } else {
+        STATUS_ENDED
+    };
+    let mut out = vec![(BGJOB_STATUS_KEY.to_owned(), status.to_owned())];
+    if rows.is_empty() {
+        out.push(("STEP".to_owned(), step.to_owned()));
+    }
+    out.extend(rows.iter().cloned());
+    render_rows(&out)
+}
+
 pub fn status(arguments: &[OsString]) -> ExitCode {
     if requests_help(arguments) {
         return help("usage: bgjob status");
@@ -978,6 +1125,33 @@ fn parse_wait(arguments: &[OsString]) -> Result<WaitArguments, &'static str> {
     Ok(parsed)
 }
 
+fn parse_stop(arguments: &[OsString]) -> Result<StopArguments, &'static str> {
+    let values = utf8_arguments(arguments, "invalid-argument-encoding")?;
+    let mut parsed = StopArguments::default();
+    let mut index = 0;
+    while index < values.len() {
+        let (name, inline) = split_inline_option(&values[index]);
+        let target = match name {
+            "--step" => &mut parsed.step,
+            "--tmpdir" => &mut parsed.tmpdir,
+            "--run-id" => &mut parsed.run_id,
+            _ => return Err("unrecognized-argument"),
+        };
+        *target = take_option_value(&values, &mut index, inline, "missing-option-argument")?;
+        index += 1;
+    }
+    if parsed.step.is_empty() {
+        return Err("missing-step");
+    }
+    if parsed.tmpdir.is_empty() {
+        parsed.tmpdir = env_string(ENV_IMPLEMENT_TMPDIR);
+    }
+    if parsed.tmpdir.is_empty() {
+        return Err("missing-tmpdir");
+    }
+    Ok(parsed)
+}
+
 fn parse_write_merge_result_env(
     arguments: &[OsString],
 ) -> Result<WriteMergeResultEnvArguments, &'static str> {
@@ -1202,6 +1376,7 @@ fn daemon_body(spec: &JobSpec, gate: LaunchGate) -> Result<(), String> {
     let _ = remove_result_residue(&worker_status);
     let stdout_log = spec.log_dir.join(format!("{}.stdout.log", spec.step));
     let stderr_log = spec.log_dir.join(format!("{}.stderr.log", spec.step));
+    set_aside_logs(&spec.log_dir, &spec.step).map_err(|error| one_line(&error))?;
     let stdout_handle =
         open_verified_log(&stdout_log, &spec.log_dir).map_err(|error| one_line(&error))?;
     let stderr_handle =
@@ -1278,6 +1453,34 @@ fn daemon_body(spec: &JobSpec, gate: LaunchGate) -> Result<(), String> {
             Err(message)
         }
     }
+}
+
+/// Move the logs of the step's last start to `<step>.<stream>.<n>.log`, with the
+/// first `n` that neither stream has, so that this start begins empty ones.
+///
+/// Only a regular file is moved: anything else is refused when the log opens.
+fn set_aside_logs(log_dir: &Path, step: &str) -> std::io::Result<()> {
+    const STREAMS: [&str; 2] = ["stdout", "stderr"];
+    let last: Vec<_> = STREAMS
+        .into_iter()
+        .map(|stream| (stream, log_dir.join(format!("{step}.{stream}.log"))))
+        .filter(|(_, path)| fs::symlink_metadata(path).is_ok_and(|found| found.is_file()))
+        .collect();
+    if last.is_empty() {
+        return Ok(());
+    }
+    let mut number = 1_u64;
+    let kept = |stream: &str, number: u64| log_dir.join(format!("{step}.{stream}.{number}.log"));
+    while STREAMS
+        .iter()
+        .any(|stream| fs::symlink_metadata(kept(stream, number)).is_ok())
+    {
+        number += 1;
+    }
+    for (stream, path) in last {
+        fs::rename(path, kept(stream, number))?;
+    }
+    Ok(())
 }
 
 /// The stop grace a job's row records: an epic landing has cleanup to finish
@@ -1678,6 +1881,16 @@ fn monitor(
             Err(error) => {
                 break (
                     MonitorTerminal::Failed("child-wait-error", one_line(&error)),
+                    elapsed,
+                );
+            }
+        }
+        match stop_is_requested(entry) {
+            Ok(false) => {}
+            Ok(true) => break (MonitorTerminal::Teardown(BGJOB_RC_STOPPED), elapsed),
+            Err(error) => {
+                break (
+                    MonitorTerminal::Failed("stop-request-unreadable", one_line(&error)),
                     elapsed,
                 );
             }

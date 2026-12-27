@@ -554,6 +554,23 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh"
 
 On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and call no other tool between waits. On `BGJOB_STATUS=DONE`, read the full KV block and `$NOTES_DIR/bgjob/release-assets.result.env`. Continue only when `BGJOB_RC=0`.
 
+To give up a running build, for example one whose log already shows a failure,
+stop it with Bash `timeout: 330000`. Never signal its processes yourself:
+
+```bash
+NOTES_DIR="$(dirname "$PR_LIST_FILE")"
+WORKTREE_LARCH="$PWD/target/release/larch"
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob stop \
+  --step release-assets \
+  --tmpdir "$NOTES_DIR"
+```
+
+`BGJOB_STATUS=STOPPED` or `BGJOB_STATUS=ENDED` means that no process of the build
+is left; only then may the build start again. After `ENDED` read its result as
+above. Each start has its own log: `$NOTES_DIR/bgjob/release-assets.stderr.log`
+holds the last one, and `release-assets.stderr.<n>.log` the `n`th earlier one,
+counted from the first.
+
 After the job succeeds, validate the uploaded draft against the exact
 tagged projection commit:
 
@@ -780,7 +797,7 @@ Runtime helpers:
 Repo-root helpers referenced from steps above:
 
 - `git fetch origin main` — Step 1 advisory fetch only; do not fast-forward local `main`. Prepare pins `RELEASE_SHA` from the fetched tip.
-- `scripts/larch.sh gh resolve-repo`, `scripts/larch.sh redact {tmpdir-paths,secrets}`, `scripts/larch.sh pr create`, `scripts/larch.sh ci wait`, `scripts/larch.sh merge {pr,wait}`, and `scripts/larch.sh bgjob {start,wait}`
+- `scripts/larch.sh gh resolve-repo`, `scripts/larch.sh redact {tmpdir-paths,secrets}`, `scripts/larch.sh pr create`, `scripts/larch.sh ci wait`, `scripts/larch.sh merge {pr,wait}`, and `scripts/larch.sh bgjob {start,wait,stop}`
 - `scripts/larch.sh session local-cleanup` (Rust `session local-cleanup` contract) — post-merge local teardown
 
 Bump classification (relocated from `.claude/skills/bump-version/` in Phase 5):

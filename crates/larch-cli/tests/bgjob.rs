@@ -1,4 +1,5 @@
-//! Real-process regression harness for `bgjob start`, `wait`, `status`, and `reap`.
+//! Real-process regression harness for `bgjob start`, `wait`, `stop`, `status`,
+//! and `reap`.
 //!
 //! Replaces the retired `scripts/test-bgjob.sh` shell harness: the commands are
 //! Rust-owned after #8063, so their transport coverage runs where the verified
@@ -2792,4 +2793,202 @@ fn a_cancelled_wait_leaves_the_daemon_and_its_result_intact() {
         !row.exists(),
         "the finished daemon left its registry row behind"
     );
+}
+
+fn stop(sandbox: &Sandbox, step: &str, tmpdir: &Path) -> AssertCommand {
+    let mut command = sandbox.larch();
+    command
+        .args(["bgjob", "stop", "--step", step, "--tmpdir"])
+        .arg(tmpdir);
+    command
+}
+
+/// Start a job whose shell and child both ignore a TERM, and return its group
+/// and that child once it runs.
+fn start_term_resistant(
+    sandbox: &Sandbox,
+    step: &str,
+    tmpdir: &Path,
+    owner: i32,
+) -> (i32, i32) {
+    let script = "trap '' TERM; /bin/sleep 60 & echo $! > \"$1.new\"; mv \"$1.new\" \"$1\"; wait";
+    let pid_file = tmpdir.join("nested.pid");
+    let stdout = start(
+        sandbox,
+        step,
+        tmpdir,
+        "60",
+        owner,
+        &["/bin/sh", "-c", script, "sh", pid_file.to_str().expect("utf8")],
+    );
+    let pgid = started_pgid(&stdout, step);
+    wait_for_file(&pid_file, "the job's child");
+    (pgid, written_pid(&pid_file))
+}
+
+#[test]
+fn stop_ends_a_term_resistant_job_and_a_running_wait_says_stopped() {
+    let mut sandbox = Sandbox::new();
+    let tmpdir = sandbox.session("stop-live");
+    let owner = sandbox.sleeper();
+    let (pgid, nested) = start_term_resistant(&sandbox, "stop-live", &tmpdir, owner);
+    let running = raw_larch(&sandbox)
+        .args(["bgjob", "wait", "--step", "stop-live", "--tmpdir"])
+        .arg(&tmpdir)
+        .args(["--max-wait-s", "20", "--poll-interval-s", "0.1"])
+        .spawn()
+        .expect("running wait");
+    wait_for_file(
+        &tmpdir.join("bgjob/stop-live.wait-lease.env"),
+        "the running wait",
+    );
+
+    stop(&sandbox, "stop-live", &tmpdir)
+        .assert()
+        .success()
+        .stdout(predicates::str::starts_with(
+            "BGJOB_STATUS=STOPPED\nBGJOB_RC=stopped\n",
+        ));
+
+    assert_group_gone(pgid, "a stopped job");
+    assert!(!pid_is_live(nested), "a child outlived the stop");
+    assert!(!has_job_row(&sandbox.registry()));
+    let seen = running.wait_with_output().expect("wait output");
+    let seen = String::from_utf8(seen.stdout).expect("utf8 wait");
+    assert!(
+        seen.starts_with("BGJOB_STATUS=DONE\nBGJOB_RC=stopped\n"),
+        "{seen}"
+    );
+
+    let result = result_env_path(&tmpdir, "stop-live").expect("result path");
+    let before = fs::read(&result).expect("result");
+    stop(&sandbox, "stop-live", &tmpdir).assert().success();
+    assert_eq!(fs::read(&result).expect("result"), before);
+}
+
+#[test]
+fn stop_ends_the_job_of_a_dead_daemon_with_a_stopped_result() {
+    let mut sandbox = Sandbox::new();
+    let tmpdir = sandbox.session("stop-dead");
+    let owner = sandbox.sleeper();
+    let (pgid, nested) = start_term_resistant(&sandbox, "stop-dead", &tmpdir, owner);
+    let entry = read_entry(&registry_row(&sandbox, "stop-dead")).expect("row");
+    kill_daemon(&entry);
+
+    stop(&sandbox, "stop-dead", &tmpdir)
+        .assert()
+        .success()
+        .stdout(predicates::str::starts_with(
+            "BGJOB_STATUS=STOPPED\nBGJOB_RC=stopped\n",
+        ));
+
+    assert_group_gone(pgid, "a stopped job without a daemon");
+    assert!(!pid_is_live(nested), "a child outlived the stop");
+    let seen = wait_once(&sandbox, "stop-dead", &tmpdir, "1");
+    assert!(
+        seen.starts_with("BGJOB_STATUS=DONE\nBGJOB_RC=stopped\n"),
+        "{seen}"
+    );
+}
+
+#[test]
+fn stop_of_an_ended_job_changes_nothing_and_an_unknown_one_is_refused() {
+    let mut sandbox = Sandbox::new();
+    let tmpdir = sandbox.session("stop-ended");
+    let owner = sandbox.sleeper();
+    start(&sandbox, "stop-ended", &tmpdir, "60", owner, &["/usr/bin/true"]);
+    wait_until_settled(&sandbox, "stop-ended", &tmpdir);
+    let result = result_env_path(&tmpdir, "stop-ended").expect("result path");
+    let before = fs::read(&result).expect("result");
+
+    stop(&sandbox, "stop-ended", &tmpdir)
+        .assert()
+        .success()
+        .stdout(predicates::str::starts_with(
+            "BGJOB_STATUS=ENDED\nBGJOB_RC=0\n",
+        ));
+    assert_eq!(fs::read(&result).expect("result"), before);
+
+    stop(&sandbox, "never-started", &tmpdir)
+        .assert()
+        .code(2)
+        .stdout("BGJOB_ERROR=no-such-job\n");
+}
+
+#[test]
+fn stop_signals_no_process_that_is_not_the_recorded_one() {
+    let mut sandbox = Sandbox::new();
+    let tmpdir = sandbox.session("stop-reused");
+    let owner = sandbox.sleeper();
+    let (pgid, nested) = start_term_resistant(&sandbox, "stop-reused", &tmpdir, owner);
+    let row = registry_row(&sandbox, "stop-reused");
+    let mut entry = read_entry(&row).expect("row");
+    kill_daemon(&entry);
+    let real = entry.child.clone();
+    // The recorded number now belongs to a process born at another time.
+    entry.child = with_another_birth(real.clone());
+    write_entry_at(&entry, row.parent()).expect("reused row");
+
+    let output = stop(&sandbox, "stop-reused", &tmpdir)
+        .output()
+        .expect("stop");
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("STOPPED"),
+        "{output:?}"
+    );
+    assert!(group_is_live(pgid) && pid_is_live(nested), "it was signaled");
+    assert!(!tmpdir.join("bgjob/stop-reused.stop-request.env").exists());
+
+    entry.child = real;
+    write_entry_at(&entry, row.parent()).expect("true row");
+    stop(&sandbox, "stop-reused", &tmpdir).assert().success();
+    assert_group_gone(pgid, "the job under its true row");
+}
+
+#[test]
+fn stop_refuses_a_job_of_another_session_directory() {
+    let mut sandbox = Sandbox::new();
+    let (tmpdir, other) = (sandbox.session("stop-mine"), sandbox.session("stop-other"));
+    let owner = sandbox.sleeper();
+    let (pgid, _) = start_term_resistant(&sandbox, "shared", &tmpdir, owner);
+    let run_id = read_entry(&registry_row(&sandbox, "shared")).expect("row").run_id;
+
+    stop(&sandbox, "shared", &other)
+        .args(["--run-id", &run_id])
+        .assert()
+        .code(2)
+        .stdout("BGJOB_ERROR=job-of-another-tmpdir\n");
+    assert!(group_is_live(pgid));
+    stop(&sandbox, "shared", &tmpdir).assert().success();
+}
+
+#[test]
+fn each_start_begins_empty_logs_and_keeps_the_earlier_ones() {
+    let mut sandbox = Sandbox::new();
+    let tmpdir = sandbox.session("fresh-logs");
+    let owner = sandbox.sleeper();
+    for attempt in ["first", "second", "third"] {
+        let script = format!("echo {attempt}-out; echo {attempt}-err >&2");
+        start(
+            &sandbox,
+            "fresh-logs",
+            &tmpdir,
+            "60",
+            owner,
+            &["/bin/sh", "-c", &script],
+        );
+        wait_until_settled(&sandbox, "fresh-logs", &tmpdir);
+    }
+    for (name, attempt) in [("1.", "first"), ("2.", "second"), ("", "third")] {
+        for (stream, short) in [("stdout", "out"), ("stderr", "err")] {
+            let log = tmpdir.join(format!("bgjob/fresh-logs.{stream}.{name}log"));
+            let text = fs::read_to_string(&log).expect("log");
+            // A daemon may add why it could not prove an end on a busy machine.
+            let lines: Vec<_> = text
+                .lines()
+                .filter(|line| !line.starts_with("BGJOB_TEARDOWN_"))
+                .collect();
+            assert_eq!(lines, [format!("{attempt}-{short}")], "{}", log.display());
+        }
+    }
 }

@@ -385,6 +385,7 @@ fn route_exit_rejects_incomplete_or_inconsistent_results() {
         "STEP=wrong\nBGJOB_RC=0\noutcome=OK\n",
         "STEP=implement-step8-ship\nBGJOB_RC=timeout\noutcome=STALLED\n",
         "STEP=implement-step8-ship\nBGJOB_RC=orphaned\noutcome=STALLED\n",
+        "STEP=implement-step8-ship\nBGJOB_RC=stopped\noutcome=OK\n",
         "STEP=implement-step8-ship\nBGJOB_RC=invalid\noutcome=OK\n",
         "STEP=implement-step8-ship\nBGJOB_RC=0\n",
         "STEP=implement-step8-ship\nBGJOB_RC=1\noutcome=OK\n",

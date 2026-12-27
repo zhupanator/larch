@@ -1010,6 +1010,15 @@ clean_install_test = "clean-install-bgjob-status"
 
 [[commands]]
 domain = "bgjob"
+verb = "stop"
+machine_stdout = true
+owner = "rust"
+planning_issue = 10002
+migration_issue = 10002
+clean_install_test = "clean-install-bgjob-stop"
+
+[[commands]]
+domain = "bgjob"
 verb = "wait"
 machine_stdout = true
 owner = "rust"

@@ -40,10 +40,9 @@ fn bug(session: &Session, step: &str, what: &str, extra: &[&str]) -> Vec<String>
 
 /// Everything the epic publishes: its description and comments.
 fn published(harness: &Harness) -> String {
-    let state = harness.world.forge.state();
-    let epic = &state.issues[harness.epic];
-    let comments = epic.comments.iter().map(|comment| comment.body.as_str());
-    std::iter::once(epic.body.as_str())
+    let epic = harness.world.forge.state().issues[harness.epic].clone();
+    let comments = epic.comments.into_iter().map(|comment| comment.body);
+    std::iter::once(epic.body)
         .chain(comments)
         .collect::<Vec<_>>()
         .join("\n")

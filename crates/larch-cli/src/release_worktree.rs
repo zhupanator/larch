@@ -428,6 +428,11 @@ fn failed(path: &Path, error: &io::Error) -> String {
 
 /// Try briefly to lock `root`. `None` means another process holds it.
 fn lock(root: &Path) -> Result<Option<fs::File>, String> {
+    lock_within(root, LOCK_WAIT)
+}
+
+/// Try to lock `root` until `limit` has passed, and at least once.
+fn lock_within(root: &Path, limit: Duration) -> Result<Option<fs::File>, String> {
     require_private(root)?;
     let path = root.join("lock");
     let lock = fs::OpenOptions::new()
@@ -440,7 +445,7 @@ fn lock(root: &Path) -> Result<Option<fs::File>, String> {
     loop {
         match lock.try_lock() {
             Ok(()) => return Ok(Some(lock)),
-            Err(fs::TryLockError::WouldBlock) if start.elapsed() < LOCK_WAIT => {
+            Err(fs::TryLockError::WouldBlock) if start.elapsed() < limit => {
                 thread::sleep(Duration::from_millis(10));
             }
             Err(fs::TryLockError::WouldBlock) => return Ok(None),
@@ -509,6 +514,9 @@ fn discard_build(directory: &Path, worktrees: &Worktrees<'_>) -> Result<(), Stri
 /// Remove the worktree kept for the `tagged` commit, which is published, and any
 /// that a killed command left. One that is ready for another commit stays.
 ///
+/// This tries the lock only once. A build that ends during a longer try could
+/// leave its worktree ready just in time to lose it here.
+///
 /// # Errors
 /// Returns a message when a removal fails, or when another process is using the
 /// kept worktree. Then nothing is removed.
@@ -517,7 +525,8 @@ pub fn discard_finished(
     worktrees: &Worktrees<'_>,
     tagged: &str,
 ) -> Result<(), String> {
-    let _lock = lock(root)?.ok_or_else(|| "another process is using it".to_owned())?;
+    let _lock = lock_within(root, Duration::ZERO)?
+        .ok_or_else(|| "another process is using it".to_owned())?;
     for directory in builds(root)? {
         let ready = directory.join(READY);
         if !ready.is_file()
@@ -646,6 +655,12 @@ pub mod tests {
                 cancellation: &self.cancellation,
                 runner: &self.runner,
             }
+        }
+
+        /// Wait until no child that another test just started shares the released
+        /// lock, because [`discard_finished`] does not wait for that.
+        pub fn wait_until_unlocked(&self) {
+            assert!(lock(&self.root()).expect("lock").is_some());
         }
 
         /// Only the root's `lock` file and the main worktree are left.
@@ -870,7 +885,11 @@ pub mod tests {
         let fixture = Fixture::new();
         let (repo, root) = (fixture.repo(), fixture.root());
         let worktrees = fixture.worktrees(&repo);
-        let finish = || discard_finished(&root, &worktrees, &fixture.tagged);
+        let finish_now = || discard_finished(&root, &worktrees, &fixture.tagged);
+        let finish = || {
+            fixture.wait_until_unlocked();
+            finish_now()
+        };
         finish().expect("nothing to remove");
 
         // A stop between keeping the archive and removing the worktree.
@@ -882,7 +901,14 @@ pub mod tests {
 
         fail_after_compile(&fixture);
         let held = lock(&root).expect("lock");
-        finish().expect_err("held");
+        assert!(held.is_some());
+        // A retried lock takes at least `LOCK_WAIT` every time. One slow call on a
+        // busy machine proves nothing.
+        assert!((0..5).any(|_| {
+            let start = Instant::now();
+            finish_now().expect_err("held");
+            start.elapsed() < LOCK_WAIT
+        }));
         assert!(fixture.worktree().exists());
         drop(held);
         finish().expect("ready");

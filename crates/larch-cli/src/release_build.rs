@@ -11,8 +11,9 @@ use std::{
     ffi::OsString,
     fs,
     io::{self, Write as _},
+    os::unix::process::ExitStatusExt as _,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
@@ -20,6 +21,7 @@ use larch_adapters::{
     runtime::{Cancellation, ChildProcess as _, LarchRuntime, shutdown_child},
     spawn_release_cargo,
 };
+use nix::sys::signal::Signal;
 
 use crate::{
     release_assets,
@@ -624,8 +626,22 @@ fn run(
     }
 }
 
+/// Whether a signal that asks a process to stop ended this one. A crash signal
+/// does not count: a damaged input can cause it.
+fn was_stopped(status: ExitStatus) -> bool {
+    matches!(
+        status.signal().map(Signal::try_from),
+        Some(Ok(Signal::SIGHUP
+            | Signal::SIGINT
+            | Signal::SIGQUIT
+            | Signal::SIGTERM
+            | Signal::SIGKILL))
+    )
+}
+
 /// Run one tool that reads the executable, and return what it prints. When the
-/// tool refuses the file, the compiled work is unusable.
+/// tool refuses the file, the compiled work is unusable. A tool that was stopped
+/// says nothing about the file.
 fn capture(
     worktree: &Path,
     program: &str,
@@ -637,10 +653,10 @@ fn capture(
         .output()
         .map_err(|error| format!("{program} could not start: {error}"))?;
     if !output.status.success() {
-        return Err(BuildFailure::unusable(format!(
-            "{program} failed: {}",
-            output.status
-        )));
+        return Err(BuildFailure {
+            message: format!("{program} failed: {}", output.status),
+            reusable: was_stopped(output.status),
+        });
     }
     String::from_utf8(output.stdout)
         .map_err(|_| BuildFailure::unusable(format!("{program} output is not UTF-8")))
@@ -971,6 +987,7 @@ mod tests {
 
         // The archive is all that a success leaves.
         assert!(kept_directory(&root, &identity).exists());
+        fixture.wait_until_unlocked();
         forget(&root, &worktrees, &identity);
         fixture.assert_nothing_left();
 
@@ -986,6 +1003,7 @@ mod tests {
         drop(held);
 
         // The publication of that release removes what a failed archive write left.
+        fixture.wait_until_unlocked();
         forget(&root, &worktrees, &identity);
         fixture.assert_nothing_left();
     }
@@ -1017,7 +1035,8 @@ mod tests {
         fake_tool(
             tools,
             "otool",
-            "echo cmd LC_BUILD_VERSION; echo minos $(sed -n 2p \"$2\")",
+            "signal=\"$(dirname \"$0\")/signal\"; test -e \"$signal\" && kill -s \"$(cat \"$signal\")\" $$; \
+             echo cmd LC_BUILD_VERSION; echo minos $(sed -n 2p \"$2\")",
         );
         fake_tool(tools, "codesign", "exit 1");
         let roots = [("/Users/someone".to_owned(), "/build/home")];
@@ -1059,10 +1078,29 @@ mod tests {
             fixture.assert_nothing_left();
         }
 
+        // A tool that crashed on the executable counts as a refusal.
         fs::write(tools.join("executable"), "arm64\n11.0\n").expect("executable");
+        fs::write(tools.join("signal"), "SEGV").expect("signal");
+        let message = call();
+        assert!(message.contains("otool failed: signal"), "{message}");
+        fixture.assert_nothing_left();
+
+        // A tool that was stopped does not, and a retry uses the same work.
+        // The tests may run with an interrupt ignored, so none is sent here.
+        assert!(was_stopped(ExitStatus::from_raw(Signal::SIGINT as i32)));
+        let mut stopped = None;
+        for signal in ["TERM", "KILL"] {
+            fs::write(tools.join("signal"), signal).expect("signal");
+            let message = call();
+            assert!(message.contains("otool failed: signal"), "{message}");
+            let worktree = fixture.worktree();
+            assert_eq!(*stopped.get_or_insert_with(|| worktree.clone()), worktree);
+        }
+        fs::remove_file(tools.join("signal")).expect("remove");
         let message = call();
         assert!(message.contains("codesign --force failed"), "{message}");
         let worktree = fixture.worktree();
+        assert_eq!(stopped.as_ref(), Some(&worktree));
         assert!(worktree.with_file_name("ready").is_file());
 
         // A tool that cannot start says nothing about the executable either.

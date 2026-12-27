@@ -1010,6 +1010,15 @@ clean_install_test = "clean-install-bgjob-status"
 
 [[commands]]
 domain = "bgjob"
+verb = "stop"
+machine_stdout = true
+owner = "rust"
+planning_issue = 10002
+migration_issue = 10002
+clean_install_test = "clean-install-bgjob-stop"
+
+[[commands]]
+domain = "bgjob"
 verb = "wait"
 machine_stdout = true
 owner = "rust"
@@ -7196,7 +7205,7 @@ rust = ["rebalance-tests run"]
 [[callers]]
 path = ".claude/skills/release/SKILL.md"
 kind = "skill"
-rust = ["bgjob start", "bgjob wait", "ci wait", "gh resolve-repo", "kv get", "merge pr", "merge wait", "pr create", "push rebase", "redact secrets", "redact tmpdir-paths", "release build-assets", "release ensure-policy", "release finish", "release prebuild", "release prepare", "release promote", "release promote-latest", "release reconcile-notes", "release set-version", "release stage", "release validate-draft", "run-log lifecycle-start", "session local-cleanup", "upgrade-larch release-step7-root", "upgrade-larch run"]
+rust = ["bgjob start", "bgjob stop", "bgjob wait", "ci wait", "gh resolve-repo", "kv get", "merge pr", "merge wait", "pr create", "push rebase", "redact secrets", "redact tmpdir-paths", "release build-assets", "release ensure-policy", "release finish", "release prebuild", "release prepare", "release promote", "release promote-latest", "release reconcile-notes", "release set-version", "release stage", "release validate-draft", "run-log lifecycle-start", "session local-cleanup", "upgrade-larch release-step7-root", "upgrade-larch run"]
 
 [[callers]]
 path = ".claude/skills/release/references/first-projection-release-runbook.md"
@@ -8036,7 +8045,7 @@ rust = ["forked-repo setup"]
 [[callers]]
 path = "skills/shared/bgjob-wait.md"
 kind = "skill"
-rust = ["bgjob start", "bgjob wait"]
+rust = ["bgjob start", "bgjob stop", "bgjob wait"]
 
 [[callers]]
 path = "skills/shared/external-reviewers.md"

@@ -11,8 +11,9 @@ use std::{
     ffi::OsString,
     fs,
     io::{self, Write as _},
+    os::unix::process::ExitStatusExt as _,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
@@ -20,8 +21,14 @@ use larch_adapters::{
     runtime::{Cancellation, ChildProcess as _, LarchRuntime, shutdown_child},
     spawn_release_cargo,
 };
+use nix::sys::signal::Signal;
 
-use crate::{release_assets, release_worktree::require_private};
+use crate::{
+    release_assets,
+    release_worktree::{
+        KeptWorktree, ReleaseCommits, Worktrees, discard_finished, require_private,
+    },
+};
 
 const TARGET: &str = "aarch64-apple-darwin";
 const DEPLOYMENT_TARGET: &str = "11.0";
@@ -57,6 +64,34 @@ pub struct BuiltArchive {
     pub fragment: String,
 }
 
+/// Why a build ended without a result.
+#[derive(Debug, Eq, PartialEq)]
+pub struct BuildFailure {
+    pub message: String,
+    /// The next call may continue from the compiled work. Not when a process of
+    /// the build may have outlived it and still write there, and not when the
+    /// executable itself is bad: Cargo would not build it again.
+    pub reusable: bool,
+}
+
+impl From<String> for BuildFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            reusable: true,
+        }
+    }
+}
+
+impl BuildFailure {
+    const fn unusable(message: String) -> Self {
+        Self {
+            message,
+            reusable: false,
+        }
+    }
+}
+
 /// Compile the release executable in `worktree`, and run nothing.
 ///
 /// Cargo reuses this work when [`build`] runs in the same directory with the
@@ -64,7 +99,7 @@ pub struct BuiltArchive {
 /// has no `identity`, because the release commits do not exist yet. Only
 /// `larch-cli` reads them, so only that crate has to be compiled again once they
 /// do. With an `identity`, this compiles everything `build` will need, and so
-/// proves that work from an early build is usable.
+/// proves that work from an earlier build is usable.
 ///
 /// # Errors
 /// Returns a message when the host is not an Apple Silicon Mac, a compile fails,
@@ -74,7 +109,7 @@ pub fn compile(
     worktree: &Path,
     identity: Option<&BuildIdentity<'_>>,
     cancellation: &Cancellation,
-) -> Result<(), String> {
+) -> Result<(), BuildFailure> {
     require_apple_silicon()?;
     let ambient = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
     let environment = base_environment(ambient);
@@ -86,8 +121,13 @@ pub fn compile(
             identity.projection_commit,
         )?;
     }
+    let phase = if identity.is_some() {
+        "kept worktree: release compile"
+    } else {
+        "early build: release compile"
+    };
     compile_release(
-        "early build: release compile",
+        phase,
         worktree,
         identity,
         &environment,
@@ -104,7 +144,7 @@ fn compile_release(
     environment: &[(OsString, OsString)],
     roots: &[(String, &'static str)],
     cancellation: &Cancellation,
-) -> Result<(), String> {
+) -> Result<(), BuildFailure> {
     let mut environment = environment.to_vec();
     environment.extend(remap_environment(roots));
     if let Some(identity) = identity {
@@ -137,7 +177,7 @@ pub fn build(
     worktree: &Path,
     identity: &BuildIdentity<'_>,
     cancellation: &Cancellation,
-) -> Result<BuiltArchive, String> {
+) -> Result<BuiltArchive, BuildFailure> {
     require_apple_silicon()?;
     release_assets::verify_candidate_checkout(worktree, identity.tag, identity.projection_commit)?;
     let ambient = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
@@ -159,32 +199,36 @@ pub fn build(
 }
 
 /// Check the compiled release executable, sign it for this Mac, and package it.
+///
+/// An executable whose content fails a check makes the compiled work unusable.
 fn check_and_package(
     worktree: &Path,
     identity: &BuildIdentity<'_>,
     environment: &[(OsString, OsString)],
     roots: &[(String, &'static str)],
-) -> Result<BuiltArchive, String> {
+) -> Result<BuiltArchive, BuildFailure> {
     let binary = worktree.join("target").join(TARGET).join("release/larch");
     let path = binary
         .to_str()
         .ok_or_else(|| "release worktree path is not UTF-8".to_owned())?;
     let architectures = capture(worktree, "lipo", &["-archs", path], environment)?;
     if architectures.trim() != "arm64" {
-        return Err(format!(
+        return Err(BuildFailure::unusable(format!(
             "release executable architecture is {}, not arm64",
             architectures.trim()
-        ));
+        )));
     }
     let load_commands = capture(worktree, "otool", &["-l", path], environment)?;
     if minimum_macos(&load_commands) != Some(DEPLOYMENT_TARGET) {
-        return Err(format!(
+        return Err(BuildFailure::unusable(format!(
             "release executable does not target macOS {DEPLOYMENT_TARGET}"
-        ));
+        )));
     }
     let bytes = fs::read(&binary).map_err(|error| error.to_string())?;
     if let Some(root) = embedded_root(&bytes, roots) {
-        return Err(format!("release executable embeds the local path {root}"));
+        return Err(BuildFailure::unusable(format!(
+            "release executable embeds the local path {root}"
+        )));
     }
     run(
         worktree,
@@ -198,11 +242,57 @@ fn check_and_package(
         &["--verify", "--verbose=2", path],
         environment,
     )?;
-    package(worktree, &binary, identity)
+    Ok(package(worktree, &binary, identity)?)
+}
+
+/// Return the archive of this release, from the work kept below `root` as far as
+/// that is usable.
+///
+/// A finished archive is returned as it is. Otherwise `build` runs in the kept
+/// worktree, after `compile` proved any compiled work there usable, or in a
+/// temporary worktree when the kept one cannot be had. A success removes the kept
+/// worktree once the archive is kept. An archive that could not be kept, a stop,
+/// or a failure that says nothing against the compiled work leaves it for the next
+/// call. [`forget`] then removes it after the publication.
+///
+/// # Errors
+/// Returns an error from `build` or `wait`, or a failure to make the worktree.
+pub fn archive(
+    root: &Path,
+    worktrees: &Worktrees<'_>,
+    identity: &BuildIdentity<'_>,
+    license: &[u8],
+    compile: impl FnOnce(&Path) -> Result<(), BuildFailure>,
+    build: impl FnOnce(&Path) -> Result<BuiltArchive, BuildFailure>,
+    wait: impl FnMut(Duration) -> Result<(), String>,
+) -> Result<BuiltArchive, String> {
+    let commits = ReleaseCommits {
+        tagged: identity.projection_commit,
+        merged: identity.merged_commit,
+    };
+    let mut used = None;
+    let (archive, kept) = kept_or_built(root, identity, license, || {
+        match KeptWorktree::claim(root, worktrees, commits, compile, wait)? {
+            Some(claimed) => used.insert(claimed).run(build),
+            None => worktrees.with_temporary(commits.tagged, "larch-release-build-", |worktree| {
+                build(worktree).map_err(|failure| failure.message)
+            }),
+        }
+    })?;
+    if let Some(used) = used {
+        if kept {
+            // Removing gigabytes takes a while. The archive is kept by now, so a
+            // stop here costs nothing.
+            used.discard();
+        } else {
+            used.leave_ready();
+        }
+    }
+    Ok(archive)
 }
 
 /// Return the archive kept below `root` for exactly this release, or `build` one
-/// and keep it.
+/// and keep it. Also returns whether the archive is kept now.
 ///
 /// A kept archive must pass every check that needs no build: identity, target,
 /// size, digest, archive layout, and license.
@@ -210,12 +300,12 @@ fn check_and_package(
 /// # Errors
 /// Returns only an error from `build`. An archive that cannot be kept is a
 /// warning.
-pub fn kept_or_built(
+fn kept_or_built(
     root: &Path,
     identity: &BuildIdentity<'_>,
     license: &[u8],
     build: impl FnOnce() -> Result<BuiltArchive, String>,
-) -> Result<BuiltArchive, String> {
+) -> Result<(BuiltArchive, bool), String> {
     let directory = kept_directory(root, identity);
     if directory.exists() {
         let kept = require_private(root).and_then(|()| {
@@ -231,20 +321,22 @@ pub fn kept_or_built(
         match kept {
             Ok((name, archive, fragment)) => {
                 eprintln!("release build: using the archive finished earlier for this commit");
-                return Ok(BuiltArchive {
+                let archive = BuiltArchive {
                     name,
                     archive,
                     fragment,
-                });
+                };
+                return Ok((archive, true));
             }
             Err(error) => eprintln!("release build: cannot use the kept archive: {error}"),
         }
     }
     let finished = build()?;
-    if let Err(error) = keep(root, &directory, &finished) {
+    let kept = keep(root, &directory, &finished);
+    if let Err(error) = &kept {
         eprintln!("release build: the finished archive was not kept: {error}");
     }
-    Ok(finished)
+    Ok((finished, kept.is_ok()))
 }
 
 /// Each tagged commit has its own directory, so one release never replaces or
@@ -269,8 +361,17 @@ fn keep(root: &Path, directory: &Path, finished: &BuiltArchive) -> Result<(), St
     fs::rename(new.path(), directory).map_err(|error| error.to_string())
 }
 
+/// Delete what is kept below `root` for this published release: its archive, and
+/// a worktree that a failed archive write or a stop during its removal left.
+pub fn forget(root: &Path, worktrees: &Worktrees<'_>, identity: &BuildIdentity<'_>) {
+    forget_kept(root, identity);
+    if let Err(error) = discard_finished(root, worktrees, identity.projection_commit) {
+        eprintln!("release build: the kept worktree was not removed: {error}");
+    }
+}
+
 /// Delete the archive kept below `root` for this release, if any.
-pub fn forget_kept(root: &Path, identity: &BuildIdentity<'_>) {
+fn forget_kept(root: &Path, identity: &BuildIdentity<'_>) {
     let directory = kept_directory(root, identity);
     if directory.exists()
         && let Err(error) = require_private(root)
@@ -447,7 +548,7 @@ fn command(
 }
 
 /// Run `operate` and report how long it took.
-pub fn timed<T>(label: &str, operate: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub fn timed<T, E>(label: &str, operate: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
     let start = Instant::now();
     let result = operate();
     let outcome = if result.is_ok() { "done" } else { "failed" };
@@ -465,15 +566,18 @@ fn say(line: &str) {
 ///
 /// A failure or `cancellation` stops the call with every process below it. After
 /// a cancellation, no call starts.
+///
+/// A call that a signal ended did not wait for its compilers. Those in process
+/// groups of their own can no longer be found then, so its work is not reusable.
 fn cargo(
     label: &str,
     worktree: &Path,
     arguments: &[&str],
     environment: &[(OsString, OsString)],
     cancellation: &Cancellation,
-) -> Result<(), String> {
+) -> Result<(), BuildFailure> {
     if cancellation.is_cancelled() {
-        return Err("the build was cancelled".to_owned());
+        return Err("the build was cancelled".to_owned().into());
     }
     say(&format!("{label}: started"));
     let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
@@ -481,18 +585,22 @@ fn cargo(
         runtime.block_on(async {
             let mut child = spawn_release_cargo(worktree, arguments, environment)
                 .map_err(|error| format!("{label} could not start: {error}"))?;
-            let failure = tokio::select! {
+            let (message, reusable) = tokio::select! {
                 biased;
                 status = child.wait() => match status {
                     Ok(status) if status.success() => return Ok(()),
-                    Ok(status) => format!("{label} failed: {status}"),
-                    Err(error) => format!("{label} failed: {error}"),
+                    Ok(status) => {
+                        (format!("{label} failed: {status}"), status.code().is_some())
+                    }
+                    Err(error) => (format!("{label} failed: {error}"), false),
                 },
-                () = cancellation.cancelled() => "the build was cancelled".to_owned(),
+                () = cancellation.cancelled() => ("the build was cancelled".to_owned(), true),
             };
             Err(match shutdown_child(&mut child, STOP_GRACE).await {
-                Ok(_) => failure,
-                Err(error) => format!("{failure}; {label} may still be running: {error}"),
+                Ok(_) => BuildFailure { message, reusable },
+                Err(error) => BuildFailure::unusable(format!(
+                    "{message}; {label} may still be running: {error}"
+                )),
             })
         })
     })
@@ -518,25 +626,46 @@ fn run(
     }
 }
 
+/// Whether a signal that asks a process to stop ended this one. A crash signal
+/// does not count: a damaged input can cause it.
+fn was_stopped(status: ExitStatus) -> bool {
+    matches!(
+        status.signal().map(Signal::try_from),
+        Some(Ok(Signal::SIGHUP
+            | Signal::SIGINT
+            | Signal::SIGQUIT
+            | Signal::SIGTERM
+            | Signal::SIGKILL))
+    )
+}
+
+/// Run one tool that reads the executable, and return what it prints. When the
+/// tool refuses the file, the compiled work is unusable. A tool that was stopped
+/// says nothing about the file.
 fn capture(
     worktree: &Path,
     program: &str,
     arguments: &[&str],
     environment: &[(OsString, OsString)],
-) -> Result<String, String> {
+) -> Result<String, BuildFailure> {
     let output = command(worktree, program, arguments, environment)
         .stderr(Stdio::inherit())
         .output()
         .map_err(|error| format!("{program} could not start: {error}"))?;
     if !output.status.success() {
-        return Err(format!("{program} failed: {}", output.status));
+        return Err(BuildFailure {
+            message: format!("{program} failed: {}", output.status),
+            reusable: was_stopped(output.status),
+        });
     }
-    String::from_utf8(output.stdout).map_err(|_| format!("{program} output is not UTF-8"))
+    String::from_utf8(output.stdout)
+        .map_err(|_| BuildFailure::unusable(format!("{program} output is not UTF-8")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::release_worktree::tests::Fixture;
     use std::{
         cell::Cell,
         os::unix::fs::{PermissionsExt as _, symlink},
@@ -556,11 +685,15 @@ mod tests {
             .and_then(|(_, value)| value.to_str())
     }
 
+    fn fake_tool(directory: &Path, name: &str, script: &str) {
+        let tool = directory.join(name);
+        fs::write(&tool, format!("#!/bin/bash\n{script}\n")).expect("tool");
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+
     /// Make a `cargo` of this script and return an environment that finds it.
     fn fake_cargo(directory: &Path, script: &str) -> Vec<(OsString, OsString)> {
-        let cargo = directory.join("cargo");
-        fs::write(&cargo, format!("#!/bin/bash\n{script}\n")).expect("cargo");
-        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("mode");
+        fake_tool(directory, "cargo", script);
         let mut path = directory.as_os_str().to_owned();
         path.push(":/usr/bin:/bin");
         vec![("PATH".into(), path)]
@@ -580,6 +713,7 @@ mod tests {
                 &environment,
                 &cancellation,
             )
+            .map_err(|failure| failure.message)
         };
         fs::write(directory.path().join("code"), "0").expect("code");
         assert_eq!(call(), Ok(()));
@@ -647,7 +781,7 @@ mod tests {
                 &cancellation,
             )
         });
-        assert_eq!(result, Err("the build was cancelled".to_owned()));
+        assert_eq!(result, Err("the build was cancelled".to_owned().into()));
         let groups = fs::read_to_string(directory.path().join("groups")).expect("groups");
         let groups: Vec<_> = groups.split_whitespace().collect();
         assert!(groups.len() == 2 && groups[0] != groups[1], "{groups:?}");
@@ -744,7 +878,8 @@ mod tests {
                 builds.set(builds.get() + 1);
                 package(directory.path(), &binary, identity)
             })
-            .expect("archive");
+            .expect("archive")
+            .0;
             (built.name, built.archive, built.fragment)
         };
         let first = get(&IDENTITY);
@@ -782,6 +917,219 @@ mod tests {
     }
 
     #[test]
+    fn a_build_that_fails_after_the_compile_is_continued_by_the_next_call() {
+        let fixture = Fixture::new();
+        let (repo, root) = (fixture.repo(), fixture.root());
+        let worktrees = fixture.worktrees(&repo);
+        let identity = BuildIdentity {
+            projection_commit: &fixture.tagged,
+            merged_commit: &fixture.merged,
+            ..IDENTITY
+        };
+        // This `cargo` compiles only what is not there, as the real one does.
+        let environment = fake_cargo(
+            fixture.directory.path(),
+            "test -e target/larch && exit; mkdir -p target && \
+             printf '#!/bin/sh\\nprintf \"larch 1.2.3\\\\n\"\\n' > target/larch && \
+             chmod 755 target/larch && pwd -P >> \"$(dirname \"$0\")/compiled\"",
+        );
+        let cargo = |worktree: &Path| {
+            compile_release(
+                "release compile",
+                worktree,
+                Some(&identity),
+                &environment,
+                &[],
+                &fixture.cancellation,
+            )
+        };
+        let compiled = || {
+            fs::read_to_string(fixture.directory.path().join("compiled"))
+                .expect("compiled")
+                .lines()
+                .map(PathBuf::from)
+                .collect::<Vec<_>>()
+        };
+        let call = |check: Result<(), String>| {
+            archive(
+                &root,
+                &worktrees,
+                &identity,
+                b"license\n",
+                cargo,
+                |worktree| {
+                    cargo(worktree)?;
+                    check?;
+                    Ok(package(
+                        worktree,
+                        &worktree.join("target/larch"),
+                        &identity,
+                    )?)
+                },
+                |_| Err("nothing else builds".to_owned()),
+            )
+        };
+
+        let failure = || Err("codesign failed".to_owned());
+        assert_eq!(call(failure()).err(), Some("codesign failed".to_owned()));
+        let kept = fixture.worktree().canonicalize().expect("kept worktree");
+        assert_eq!(call(failure()).err(), Some("codesign failed".to_owned()));
+
+        // An archive that cannot be kept leaves the compiled work for the next call.
+        let obstacle = kept_directory(&root, &identity);
+        fs::write(&obstacle, "not a directory").expect("obstacle");
+        call(Ok(())).expect("archive");
+        assert!(kept.exists());
+        fs::remove_file(&obstacle).expect("remove");
+        call(Ok(())).expect("archive");
+        assert_eq!(compiled(), std::slice::from_ref(&kept));
+        assert!(!kept.exists());
+
+        // The archive is all that a success leaves.
+        assert!(kept_directory(&root, &identity).exists());
+        fixture.wait_until_unlocked();
+        forget(&root, &worktrees, &identity);
+        fixture.assert_nothing_left();
+
+        // A kept worktree that another process holds is never shared.
+        call(failure()).err().expect("failure");
+        let held = fs::File::open(root.join("lock")).expect("lock");
+        held.lock().expect("held");
+        let refused = call(Ok(())).err();
+        assert_eq!(refused, Some("nothing else builds".to_owned()));
+        assert_eq!(compiled().len(), 2);
+        forget(&root, &worktrees, &identity);
+        assert!(fixture.worktree().exists());
+        drop(held);
+
+        // The publication of that release removes what a failed archive write left.
+        fixture.wait_until_unlocked();
+        forget(&root, &worktrees, &identity);
+        fixture.assert_nothing_left();
+    }
+
+    #[test]
+    fn only_a_failure_that_says_nothing_against_the_executable_keeps_the_work() {
+        let fixture = Fixture::new();
+        let (repo, root) = (fixture.repo(), fixture.root());
+        let worktrees = fixture.worktrees(&repo);
+        let identity = BuildIdentity {
+            projection_commit: &fixture.tagged,
+            merged_commit: &fixture.merged,
+            ..IDENTITY
+        };
+        let tools = fixture.directory.path();
+        // This `cargo` succeeds without replacing an executable that is there.
+        let environment = fake_cargo(
+            tools,
+            &format!(
+                "mkdir -p target/{TARGET}/release && cd target/{TARGET}/release && \
+                 test -e larch || cp \"$(dirname \"$0\")/executable\" larch"
+            ),
+        );
+        fake_tool(
+            tools,
+            "lipo",
+            "read -r kind < \"$2\"; test \"$kind\" != damaged && echo \"$kind\"",
+        );
+        fake_tool(
+            tools,
+            "otool",
+            "signal=\"$(dirname \"$0\")/signal\"; test -e \"$signal\" && kill -s \"$(cat \"$signal\")\" $$; \
+             echo cmd LC_BUILD_VERSION; echo minos $(sed -n 2p \"$2\")",
+        );
+        fake_tool(tools, "codesign", "exit 1");
+        let roots = [("/Users/someone".to_owned(), "/build/home")];
+        let compile = |worktree: &Path| {
+            compile_release(
+                "release compile",
+                worktree,
+                Some(&identity),
+                &environment,
+                &roots,
+                &fixture.cancellation,
+            )
+        };
+        let call = || {
+            archive(
+                &root,
+                &worktrees,
+                &identity,
+                b"license\n",
+                compile,
+                |worktree| {
+                    compile(worktree)?;
+                    check_and_package(worktree, &identity, &environment, &roots)
+                },
+                |_| Err("nothing else builds".to_owned()),
+            )
+            .err()
+            .expect("failure")
+        };
+        for (executable, failure) in [
+            ("damaged\n11.0\n", "lipo failed"),
+            ("x86_64\n11.0\n", "architecture is x86_64"),
+            ("arm64\n12.0\n", "does not target macOS"),
+            ("arm64\n11.0\n/Users/someone/src\n", "embeds the local path"),
+        ] {
+            fs::write(tools.join("executable"), executable).expect("executable");
+            let message = call();
+            assert!(message.contains(failure), "{message}");
+            fixture.assert_nothing_left();
+        }
+
+        // A tool that crashed on the executable counts as a refusal.
+        fs::write(tools.join("executable"), "arm64\n11.0\n").expect("executable");
+        fs::write(tools.join("signal"), "SEGV").expect("signal");
+        let message = call();
+        assert!(message.contains("otool failed: signal"), "{message}");
+        fixture.assert_nothing_left();
+
+        // A tool that was stopped does not, and a retry uses the same work.
+        // The tests may run with an interrupt ignored, so none is sent here.
+        assert!(was_stopped(ExitStatus::from_raw(Signal::SIGINT as i32)));
+        let mut stopped = None;
+        for signal in ["TERM", "KILL"] {
+            fs::write(tools.join("signal"), signal).expect("signal");
+            let message = call();
+            assert!(message.contains("otool failed: signal"), "{message}");
+            let worktree = fixture.worktree();
+            assert_eq!(*stopped.get_or_insert_with(|| worktree.clone()), worktree);
+        }
+        fs::remove_file(tools.join("signal")).expect("remove");
+        let message = call();
+        assert!(message.contains("codesign --force failed"), "{message}");
+        let worktree = fixture.worktree();
+        assert_eq!(stopped.as_ref(), Some(&worktree));
+        assert!(worktree.with_file_name("ready").is_file());
+
+        // A tool that cannot start says nothing about the executable either.
+        let no_tools = [("PATH".into(), worktree.join("target").into())];
+        let failure = check_and_package(&worktree, &identity, &no_tools, &roots)
+            .err()
+            .expect("failure");
+        assert!(failure.message.contains("lipo could not start"));
+        assert!(failure.reusable);
+    }
+
+    #[test]
+    fn a_cargo_call_that_kills_itself_leaves_no_work_for_the_next_call() {
+        let directory = tempfile::tempdir().expect("directory");
+        for (script, reusable) in [("kill -KILL $$", false), ("exit 101", true)] {
+            let environment = fake_cargo(directory.path(), script);
+            let failure = cargo(
+                "compile",
+                directory.path(),
+                &[],
+                &environment,
+                &Cancellation::new(),
+            )
+            .expect_err("failure");
+            assert_eq!(failure.reusable, reusable, "{script}: {}", failure.message);
+        }
+    }
+
+    #[test]
     fn nothing_is_read_written_or_deleted_through_a_linked_cache_directory() {
         let directory = tempfile::tempdir().expect("directory");
         let elsewhere = directory.path().join("elsewhere");
@@ -798,7 +1146,9 @@ mod tests {
                 fragment: "fragment".to_owned(),
             })
         });
-        assert_eq!(archive.expect("archive").archive, b"archive");
+        let (archive, kept) = archive.expect("archive");
+        assert_eq!(archive.archive, b"archive");
+        assert!(!kept);
         forget_kept(&root, &IDENTITY);
         assert_eq!(fs::read(&foreign).expect("foreign file"), b"foreign");
         assert_eq!(fs::read_dir(&elsewhere).expect("directory").count(), 1);

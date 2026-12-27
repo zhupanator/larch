@@ -122,8 +122,9 @@ mod deadlines_tests {
         let cutoff = seen[0].deadline.cutoff;
         assert!(cutoff > now && cutoff <= Pace::real().now(), "{cutoff}");
         assert_eq!(look(&seen, cutoff, None, 600).0, Event::Waiting);
-        // The successor's own, however quick, is found.
-        fs::write(&handback, "step: s1\n").expect("write");
+        // The successor's own, however quick, is found. Its time is set, since a
+        // file system may stamp a write some milliseconds behind the clock.
+        write_at(&handback, "step: s1\n", cutoff);
         assert_eq!(
             look(&owners(&world.run), cutoff, None, 600).0,
             Event::Handback("s1".to_owned())

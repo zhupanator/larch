@@ -537,8 +537,9 @@ Continue only when the asset bgjob launch prints
 asset set. It builds the tagged commit on this Mac in a clean checkout, uploads
 the archive to the draft, dispatches the asset workflow at the tag to sign it, and waits for that run. It needs an Apple
 Silicon Mac. It first waits for a running early build, then finishes in that
-build's worktree. Without a usable early build it starts from scratch in a
-temporary one. The job log shows how long each phase took, in lines that start
+build's worktree. Without usable compiled work it starts from scratch in a new
+worktree in the same place. The job log shows how long each phase took, and which
+worktree the build continues from or why it starts afresh, in lines that start
 with `release build:`.
 
 Wait for it only through this command, with Bash `timeout: 330000`:
@@ -553,6 +554,23 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh"
 ```
 
 On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and call no other tool between waits. On `BGJOB_STATUS=DONE`, read the full KV block and `$NOTES_DIR/bgjob/release-assets.result.env`. Continue only when `BGJOB_RC=0`.
+
+To give up a running build, for example one whose log already shows a failure,
+stop it with Bash `timeout: 330000`. Never signal its processes yourself:
+
+```bash
+NOTES_DIR="$(dirname "$PR_LIST_FILE")"
+WORKTREE_LARCH="$PWD/target/release/larch"
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob stop \
+  --step release-assets \
+  --tmpdir "$NOTES_DIR"
+```
+
+`BGJOB_STATUS=STOPPED` or `BGJOB_STATUS=ENDED` means that no process of the build
+is left; only then may the build start again. After `ENDED` read its result as
+above. Each start has its own log: `$NOTES_DIR/bgjob/release-assets.stderr.log`
+holds the last one, and `release-assets.stderr.<n>.log` the `n`th earlier one,
+counted from the first.
 
 After the job succeeds, validate the uploaded draft against the exact
 tagged projection commit. This downloads three assets one after the other, and
@@ -597,7 +615,7 @@ queue.
 
 On candidate CI or merge failure, stop before staging a tag or draft. An
 early build then stays in `${XDG_CACHE_HOME:-$HOME/.cache}/larch/release-build`
-until the next one replaces it. The release worktree and branch stay too.
+until the next build there replaces it. The release worktree and branch stay too.
 
 **Abandon a candidate** only while its PR is not merged, and only a candidate of
 this run or one that the operator named. Close the PR if there
@@ -619,9 +637,14 @@ cut a second version. For recovery, run the `## Driver source` fence. Then repea
 stage fence and all that follows it: reconciliation, the asset fence, its wait,
 the validate-draft fence, and its wait. A repeated `release build-assets` replaces the earlier upload.
 It uploads the archive kept for this tagged commit again if that still passes
-validation, and otherwise rebuilds from the tag. The finished archive is kept in
+validation, and otherwise builds from the tag. After a build that failed or was
+stopped, it continues from that build's compiled work, if the tagged commit is
+still the same and the work passes every check. Work with a bad executable is
+not kept. The finished archive is kept in
 `${XDG_CACHE_HOME:-$HOME/.cache}/larch/release-build/archive-$RELEASE_COMMIT`
-until it is signed; delete that directory to force a new build. Asset replacement is
+until it is signed, and the compiled work in the `build-*` directory next to it
+until that archive is kept or signed, or another commit is built. Delete both directories to
+force a new build. Asset replacement is
 allowed only while the Release remains a draft. To discard a bad draft and
 tag before publication, or to repair a `stable` tip that disagrees with the
 tag, follow the rollback sections of
@@ -670,7 +693,15 @@ Last, it fast-forwards `refs/heads/stable` to the tagged commit and re-reads the
 
 If Step 6 fails after Step 5 merged the release PR, do **not** re-run full `/release`. Run the `## Driver source` fence, then only the two Step 6 fences above, the start and its wait, with the same version, PR, and source commit. That includes an asset download that stalled or exceeded its limit of 10 minutes, whether it failed before or after publication.
 
-That repeat never creates another tag or Release. If publication already succeeded, it verifies the same immutable release and resumes Latest promotion. Continue to Step 7 and Step 8 only after `IMMUTABLE_RELEASE_VALID=true` and `LATEST=true`.
+That repeat never creates another tag or Release. If publication already succeeded, it verifies the same immutable release and resumes Latest promotion.
+
+**When it refuses because of another release.** Right before it publishes, and again right before it promotes, `release finish` reads Latest and `stable`. It goes on only when Latest names no newer version and `stable` is missing, names the tagged commit, or can fast-forward to it. Otherwise it changes neither Latest nor `stable`, and the error ends with `v<version> stays as it is`. A refusal at the first check leaves a draft a draft. A refusal before the promotion can follow this run's own publication: the release is then published and immutable, but not Latest. So confirm its state with `gh release view "v${NEW_VERSION}" --repo "$REPO" --json isDraft` before any draft rollback. Act on the reason the error gives:
+
+- `a newer release is current`: this version can't become current any more. Stop here, skip Step 7 for it, and don't run `release promote`, which would make Latest and `stable` name different releases. If `/upgrade-larch` reports such a mismatch for the newer version, that release's own Step 6 was interrupted: re-run the fence with the newer version, PR, and source commit.
+- `has diverged`: `stable` holds a commit that the tagged commit doesn't descend from. Follow the section on refusals in `$PWD/.claude/skills/release/references/first-projection-release-runbook.md`. Never force-push `stable`.
+- `could not be read`, `cannot be fetched`, or `cannot compare Latest`: the check had no answer, so it refused. Fix the cause, then re-run Step 6.
+
+Continue to Step 7 and Step 8 only after `IMMUTABLE_RELEASE_VALID=true` and `LATEST=true`.
 
 ## Step 7 — Upgrade local install
 
@@ -826,7 +857,7 @@ Runtime helpers:
 - `"$PWD/scripts/larch.sh" release reconcile-notes`: recompute `baseline..SOURCE_COMMIT` PRs, write additions vs prepare's list, and surface `ADDED_PR_COUNT`
 - `"$PWD/scripts/larch.sh" release build-assets`: build the tagged commit on this Mac, upload the archive to the draft, and wait for the asset workflow to sign it
 - `"$PWD/scripts/larch.sh" release validate-draft`: verify the projection-tag-bound draft and complete asset set before publication
-- `"$PWD/scripts/larch.sh" release finish`: revalidate, publish immutable, verify release attestations, promote Latest, and fast-forward the marketplace-pinned `stable` branch to the tagged commit
+- `"$PWD/scripts/larch.sh" release finish`: revalidate, refuse a version that can no longer become current, publish immutable, verify release attestations, promote Latest, and fast-forward the marketplace-pinned `stable` branch to the tagged commit
 - `"$PWD/scripts/larch.sh" release promote`: promote a specific release after `finish`, or during promote-only recovery
 - `"$PWD/scripts/larch.sh" release promote-latest`: one-off Latest promotion for the most recently published non-draft release
 
@@ -835,7 +866,7 @@ Runtime helpers:
 Repo-root helpers referenced from steps above:
 
 - `git fetch origin main` — Step 1 advisory fetch only; do not fast-forward local `main`. Prepare pins `RELEASE_SHA` from the fetched tip.
-- `scripts/larch.sh gh resolve-repo`, `scripts/larch.sh redact {tmpdir-paths,secrets}`, `scripts/larch.sh pr create`, `scripts/larch.sh ci wait`, `scripts/larch.sh merge {pr,wait}`, and `scripts/larch.sh bgjob {start,wait}`
+- `scripts/larch.sh gh resolve-repo`, `scripts/larch.sh redact {tmpdir-paths,secrets}`, `scripts/larch.sh pr create`, `scripts/larch.sh ci wait`, `scripts/larch.sh merge {pr,wait}`, and `scripts/larch.sh bgjob {start,wait,stop}`
 - `scripts/larch.sh session local-cleanup` (Rust `session local-cleanup` contract) — post-merge local teardown
 
 Bump classification (relocated from `.claude/skills/bump-version/` in Phase 5):

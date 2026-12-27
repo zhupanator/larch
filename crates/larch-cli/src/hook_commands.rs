@@ -13,20 +13,17 @@ use std::{
 use jiff::Timestamp;
 use larch_adapters::{GixRepository, bgjob_registry::find_entry_for_clone, read_first_raw_key};
 use larch_core::{
-    Head, ReferenceKind, ReferenceTarget, RepositoryRead as _, StatusOptions, binary_on_path,
-    implement_session_roots, timestamp,
+    Head, HeldFile, ReferenceKind, ReferenceTarget, RepositoryRead as _, StatusOptions,
+    binary_on_path, implement_session_roots, timestamp,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
 #[cfg(unix)]
-#[allow(deprecated)]
-use nix::fcntl::flock;
-#[cfg(unix)]
 use nix::{
     errno::Errno,
-    fcntl::{AtFlags, FlockArg, OFlag, open, openat, renameat},
+    fcntl::{AtFlags, OFlag, open, openat, renameat},
     sys::stat::{Mode, SFlag, fchmod, fstat, fstatat, mkdirat},
     unistd::{UnlinkatFlags, unlinkat},
 };
@@ -34,8 +31,8 @@ use nix::{
 use std::os::unix::ffi::OsStringExt as _;
 #[cfg(unix)]
 use std::{
-    fs::File,
-    os::fd::{AsRawFd as _, OwnedFd},
+    fs::{File, TryLockError},
+    os::fd::OwnedFd,
     thread,
     time::Instant,
 };
@@ -1474,7 +1471,7 @@ impl StateDirectory {
         Ok(())
     }
 
-    fn lock(&self, state_name: &str) -> Result<OwnedFd, ()> {
+    fn lock(&self, state_name: &str) -> Result<HeldFile, ()> {
         self.verify_current()?;
         let lock_name = format!(".{state_name}.lock");
         match fstatat(
@@ -1486,7 +1483,7 @@ impl StateDirectory {
             Err(Errno::ENOENT) => {}
             Ok(_) | Err(_) => return Err(()),
         }
-        let lock = openat(
+        let mut lock = openat(
             &self.directory,
             lock_name.as_str(),
             OFlag::O_RDWR
@@ -1496,6 +1493,7 @@ impl StateDirectory {
                 | OFlag::O_CLOEXEC,
             STATE_FILE_MODE,
         )
+        .map(File::from)
         .map_err(|_| ())?;
         let opened = fstat(&lock).map_err(|_| ())?;
         let visible = fstatat(
@@ -1514,20 +1512,20 @@ impl StateDirectory {
         assert_current_regular_entry(self, lock_name.as_str(), &opened)?;
         let deadline = Instant::now() + LOCK_WAIT;
         loop {
-            #[allow(deprecated)] // `flock` is the portable BSD/Linux advisory lock primitive.
-            match flock(lock.as_raw_fd(), FlockArg::LockExclusiveNonblock) {
-                Ok(()) => {
+            match HeldFile::try_lock(lock) {
+                Ok(held) => {
                     assert_current_regular_entry(self, lock_name.as_str(), &opened)?;
                     self.verify_current()?;
-                    return Ok(lock);
+                    return Ok(held);
                 }
-                Err(error) if error == Errno::EWOULDBLOCK || error == Errno::EAGAIN => {
+                Err((again, TryLockError::WouldBlock)) => {
                     if Instant::now() >= deadline {
                         return Err(());
                     }
+                    lock = again;
                     thread::yield_now();
                 }
-                Err(_) => return Err(()),
+                Err((_, TryLockError::Error(_))) => return Err(()),
             }
         }
     }

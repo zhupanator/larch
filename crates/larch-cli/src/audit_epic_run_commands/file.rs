@@ -10,6 +10,7 @@ use super::with_recorded_forge;
 use crate::implement_epic_commands::{Outcome, Verb, write_atomic};
 use clap::Args;
 use larch_core::{
+    HeldFile,
     audit_epic_run::{
         RUN_FILE, RunFacts,
         filing::{
@@ -157,27 +158,17 @@ fn line(write: Write, done: &Done) -> String {
     format!("{what}\t{}\t{}", done.reference, done.url)
 }
 
-/// The run directory's lock. Dropping it unlocks: closing the file alone would
-/// leave the lock with a child process forked while it was open.
-struct Held(fs::File);
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
-}
-
 /// Hold the run directory's filing until the lock returned is dropped, or
 /// this process ends.
-fn hold(run: &Path) -> Result<Held, String> {
-    let held = fs::File::open(run).map_err(|error| format!("{}: {error}", run.display()))?;
-    match held.try_lock() {
-        Ok(()) => Ok(Held(held)),
-        Err(fs::TryLockError::WouldBlock) => Err(format!(
+fn hold(run: &Path) -> Result<HeldFile, String> {
+    let file = fs::File::open(run).map_err(|error| format!("{}: {error}", run.display()))?;
+    match HeldFile::try_lock(file) {
+        Ok(held) => Ok(held),
+        Err((_, fs::TryLockError::WouldBlock)) => Err(format!(
             "another `file` of {} is at work: run this again once it ends",
             run.display()
         )),
-        Err(fs::TryLockError::Error(error)) => Err(format!("{}: {error}", run.display())),
+        Err((_, fs::TryLockError::Error(error))) => Err(format!("{}: {error}", run.display())),
     }
 }
 

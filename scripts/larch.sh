@@ -26,6 +26,8 @@ sha_command=""
 # What `check_run_pins` reads and finds of an `implement-epic` command.
 epic_run="" epic_loop="" epic_scratch="" epic_epic="" epic_continuation="" epic_limit=""
 held_dir="" held_loop="" held_how="" kept_root=""
+# Whether the plugin root is a verified local patched copy.
+patched=false
 
 retry_hint() {
     printf '%s\n' "Retry the command after correcting the reported problem. No existing larch binary was changed before verified installation." >&2
@@ -1104,6 +1106,63 @@ resolve_plugin_root_from_script() {
     printf '%s\n' "$candidate"
 }
 
+# Whether the plugin root $1 is, or says it is, a local patched copy: `larch
+# patch build` puts one at <state>/larch/patches/<id>/runtime, with its receipt
+# beside it. A copy that lost its manifest or was put elsewhere counts too.
+is_patch_root() {
+    case "$1" in
+        */larch/patches/*/runtime) return 0 ;;
+    esac
+    [ -e "$1/patch.json" ] || [ -L "$1/patch.json" ]
+}
+
+refuse_patch() {
+    [ "${LARCH_BOOTSTRAP_NO_INSTALL:-}" != 1 ] || exit "$LARCH_NO_INSTALL_EXIT"
+    die "refused the local patched copy: $1. Use the installed release, or build the copy again"
+}
+
+# Prove a patched copy's place, manifest and executable by its receipt, before
+# anything in it runs. Its receipt holds exactly the lines written here, by
+# `receipt` in crates/larch-cli/src/patch_commands/copy.rs. `larch patch use`
+# checks every other file.
+check_patch() {
+    local script_root="${BASH_SOURCE[0]:-$0}" override="${LARCH_BINARY:-}"
+    local state="${XDG_STATE_HOME:-}" copy="" receipt="" part="" digests=""
+    case "$script_root" in
+        /*) script_root="${script_root%/*}"; script_root="${script_root%/scripts}" ;;
+        *) script_root="$(resolve_plugin_root_from_script)" ;;
+    esac
+    # An installed release's script may get an override that lies in a copy.
+    if [ -n "$override" ] && is_patch_root "${override%/*/*}"; then
+        refuse_patch "LARCH_BINARY must be unset"
+    fi
+    is_patch_root "$plugin_root" || is_patch_root "$script_root" || return 0
+    script_root="$(resolve_plugin_root_from_script)"
+    [ "$script_root" = "$plugin_root" ] || refuse_patch "its scripts/larch.sh and CLAUDE_PLUGIN_ROOT must be of the same copy"
+    [ -z "$override" ] || refuse_patch "LARCH_BINARY must be unset"
+    case "$state" in /*) ;; *) state="${HOME:-}/.local/state" ;; esac
+    state="$(real_directory "$state/larch/patches")"
+    copy="${plugin_root%/runtime}"
+    [ -n "$state" ] && [ "$copy" != "$plugin_root" ] && [ "${copy%/*}" = "$state" ] \
+        || refuse_patch "it is not in this machine's own patches directory"
+    receipt="$copy/receipt"
+    for part in "$receipt" "$plugin_root/patch.json" "$plugin_root/bin/larch"; do
+        [ -f "$part" ] && [ ! -L "$part" ] && [ -O "$part" ] || refuse_patch "${part##*/} is missing or is no plain file of yours"
+    done
+    [ ! -L "$plugin_root/bin" ] || refuse_patch "its bin is a link"
+    find_sha_command
+    if [ "$sha_command" = sha256sum ]; then
+        digests="$(cd -- "$plugin_root" && sha256sum patch.json bin/larch)" || refuse_patch "its files cannot be read"
+    else
+        digests="$(cd -- "$plugin_root" && shasum -a 256 patch.json bin/larch)" || refuse_patch "its files cannot be read"
+    fi
+    # Byte for byte: a command substitution would drop line ends.
+    printf 'larch-patch-receipt 1\nroot %s\n%s\n' "$plugin_root" "$digests" | cmp -s - "$receipt" \
+        || refuse_patch "its receipt, manifest or executable has changed"
+    [ -n "$(find "$receipt" -prune -perm 600)" ] || refuse_patch "its receipt is not private (mode 600)"
+    patched=true
+}
+
 main() {
     local version=""
     local target=""
@@ -1138,6 +1197,7 @@ main() {
     # Export the validated root so the exec'd binary and children see the same
     # value when the shim derived it (or stripped trailing slashes).
     export CLAUDE_PLUGIN_ROOT="$plugin_root"
+    check_patch
     check_run_pins "${override:-$plugin_root/bin/larch}" "$@"
     if [ -n "$kept_root" ]; then
         if [ "$2" = loop-start ]; then
@@ -1179,6 +1239,8 @@ main() {
             && binary_passes_self_check "$binary_path" "$version" "$target"; then
             run_binary "$binary_path" "$@"
         fi
+        # Nothing is ever installed into a patched copy.
+        [ "$patched" = false ] || refuse_patch "its executable does not run as larch $version for $target"
         [ "$no_install" = "1" ] && exit "$LARCH_NO_INSTALL_EXIT"
         [ -f "$binary_path" ] && [ ! -L "$binary_path" ] || die "existing larch binary is not a regular file"
     fi

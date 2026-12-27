@@ -89,20 +89,27 @@ pub fn bgjob_registry_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/dev/null"))
 }
 
-/// larch's `implement-epic` state directory on this machine:
-/// `$XDG_STATE_HOME/larch/implement-epic` when `XDG_STATE_HOME` is set and
-/// absolute, else `$HOME/.local/state/larch/implement-epic`.
+/// larch's state directory on this machine: `$XDG_STATE_HOME/larch` when
+/// `XDG_STATE_HOME` is set and absolute, else `$HOME/.local/state/larch`.
 ///
 /// # Errors
 /// Fails when neither an absolute `XDG_STATE_HOME` nor `HOME` is set.
-pub fn state_dir() -> Result<PathBuf, String> {
+pub fn larch_state_dir() -> Result<PathBuf, String> {
     if let Some(dir) = env("XDG_STATE_HOME").filter(|dir| Path::new(dir).is_absolute()) {
-        return Ok(Path::new(&dir).join("larch/implement-epic"));
+        return Ok(Path::new(&dir).join("larch"));
     }
     let home = env("HOME")
         .filter(|home| !home.is_empty())
         .ok_or_else(|| "HOME is unset".to_owned())?;
-    Ok(Path::new(&home).join(".local/state/larch/implement-epic"))
+    Ok(Path::new(&home).join(".local/state/larch"))
+}
+
+/// The `implement-epic` directory of [`larch_state_dir`].
+///
+/// # Errors
+/// As [`larch_state_dir`].
+pub fn state_dir() -> Result<PathBuf, String> {
+    Ok(larch_state_dir()?.join("implement-epic"))
 }
 
 /// The directory binding files live in.

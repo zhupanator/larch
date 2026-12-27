@@ -126,7 +126,7 @@ fn prebuild_at(commit: &str) -> Result<(), String> {
 ///
 /// Build steps lead their own process groups, so an interrupt from the terminal
 /// reaches only this process, which must stop them.
-fn stop_on_signal(runtime: &LarchRuntime, cancellation: &Cancellation) -> Result<(), String> {
+pub fn stop_on_signal(runtime: &LarchRuntime, cancellation: &Cancellation) -> Result<(), String> {
     let cancellation = cancellation.clone();
     let mut watch =
         Box::pin(async move { cancel_on_shutdown_signal(&cancellation).await.map(|_| ()) });

@@ -65,6 +65,11 @@ pub fn check(arguments: &[OsString]) -> ExitCode {
     };
 
     emit("LARCH_PLUGIN_VERSION", &plugin_version());
+    match crate::patch_commands::running_copy() {
+        Ok(None) => {}
+        Ok(Some(copy)) => emit("LARCH_PATCH_ID", &copy.id),
+        Err(error) => eprintln!("local patched copy: {error}"),
+    }
     emit("CODEX_BINARY_FOUND", &codex_binary);
     emit("CURSOR_BINARY_FOUND", &cursor_binary);
     emit("CODEX_PRESENT", &codex_present);

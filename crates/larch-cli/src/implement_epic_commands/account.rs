@@ -189,7 +189,7 @@ impl EpicAccount {
     /// # Errors
     /// Refuses another account than the epic's, or a record that can't be kept.
     pub fn bind(&self, accounts: &Decision) -> Result<(), String> {
-        self.keep(self.unbound(accounts)?)
+        self.keep(|| self.unbound(accounts))
     }
 
     /// Refuse what [`Self::bind`] refuses, and record nothing.
@@ -255,8 +255,15 @@ impl EpicAccount {
         undone
     }
 
-    fn keep(&self, facts: Vec<Fact>) -> Result<(), String> {
-        facts
+    /// Record the facts `lacking` names. It is asked again under the accounts'
+    /// lock, so that of two first calls at once the later one is held to what
+    /// the earlier one recorded.
+    fn keep(&self, lacking: impl Fn() -> Result<Vec<Fact>, String>) -> Result<(), String> {
+        if lacking()?.is_empty() {
+            return Ok(());
+        }
+        let _lock = self.lock()?;
+        lacking()?
             .into_iter()
             .try_for_each(|(name, text)| self.write(&name, &text))
     }
@@ -345,7 +352,7 @@ impl EpicAccount {
     /// Names a vendor signed in as someone else, or a record that can't be
     /// kept.
     pub fn bind_identities(&self, admission: &AccountAdmission) -> Result<(), String> {
-        self.keep(self.unbound_identities(admission)?)
+        self.keep(|| self.unbound_identities(admission))
     }
 
     /// Refuse what [`Self::bind_identities`] refuses, and record nothing.
@@ -691,7 +698,7 @@ mod tests {
         held_by_another, in_use_at,
     };
     use larch_core::accounts::{AccountDecision, AccountRoute, VendorAccount, VendorHome};
-    use std::{collections::BTreeMap, fs, path::Path};
+    use std::{collections::BTreeMap, fs, path::Path, sync::Barrier};
 
     #[expect(
         clippy::unnecessary_wraps,
@@ -707,13 +714,13 @@ mod tests {
     #[test]
     fn an_epic_goes_on_only_under_the_account_and_identity_it_began_with() {
         let state = tempfile::tempdir().expect("state");
-        let epic = EpicAccount::at(state.path().join("epic"));
+        let epic = EpicAccount::at(state.path().join(EPICS).join("one"));
         epic.bind(&under(Some("work"))).expect("the first call");
         epic.bind(&under(Some("work"))).expect("the same account");
         epic.bind(&under(Some("home")))
             .expect_err("another account");
         epic.bind(&under(None)).expect_err("no account");
-        let kept = fs::read_to_string(state.path().join("epic/selection")).expect("record");
+        let kept = fs::read_to_string(state.path().join("epics/one/selection")).expect("record");
         assert!(!kept.contains("work"));
 
         let signed_in = |identity: &str| AccountAdmission {
@@ -727,6 +734,43 @@ mod tests {
         epic.bind(&under(Some("home"))).expect("replaced");
         epic.bind_identities(&signed_in("two")).expect("replaced");
         epic.bind(&under(Some("work"))).expect_err("the earlier");
+    }
+
+    /// First calls of two accounts at once: the epic is one's, and each call of
+    /// the other is refused, also by the identity of a login (#9998).
+    #[test]
+    fn of_two_accounts_first_calls_at_once_one_is_refused() {
+        for _ in 0..50 {
+            let state = tempfile::tempdir().expect("state");
+            let epic = EpicAccount::at(state.path().join(EPICS).join("one"));
+            let barrier = Barrier::new(8);
+            let bound = std::thread::scope(|scope| {
+                let calls = [0, 1, 0, 1, 0, 1, 0, 1].map(|own| {
+                    let (epic, barrier) = (&epic, &barrier);
+                    scope.spawn(move || {
+                        let label = ["work", "home"][own];
+                        let admission = AccountAdmission {
+                            identities: BTreeMap::from([("codex", label.to_owned())]),
+                            ..AccountAdmission::default()
+                        };
+                        barrier.wait();
+                        let selected = epic.bind(&under(Some(label))).is_ok();
+                        (own, selected, epic.bind_identities(&admission).is_ok())
+                    })
+                });
+                calls.map(|call| call.join().expect("a call"))
+            });
+            for kept in [
+                bound.map(|(own, selected, _)| (own, selected)),
+                bound.map(|(own, _, identified)| (own, identified)),
+            ] {
+                let holder = kept.iter().find(|(_, held)| *held).expect("one's").0;
+                assert!(
+                    kept.iter().all(|(own, held)| *held == (*own == holder)),
+                    "{kept:?}"
+                );
+            }
+        }
     }
 
     /// A start that fails leaves the record as it found it, also when it fails
@@ -862,7 +906,7 @@ mod tests {
     fn a_replaced_account_leaves_its_conversations_behind() {
         let state = tempfile::tempdir().expect("state");
         let step = tempfile::tempdir().expect("step");
-        let epic = EpicAccount::at(state.path().join("epic"));
+        let epic = EpicAccount::at(state.path().join(EPICS).join("one"));
         let (old, new) = (
             "0198a5e4-0000-7000-8000-000000000001",
             "0198a5e4-0000-7000-8000-000000000002",
@@ -893,7 +937,7 @@ mod tests {
     fn an_epic_without_accounts_goes_on_only_under_the_login_it_began_with() {
         let state = tempfile::tempdir().expect("state");
         let homes = tempfile::tempdir().expect("homes");
-        let epic = EpicAccount::at(state.path().join("epic"));
+        let epic = EpicAccount::at(state.path().join(EPICS).join("one"));
         let ordinary = |home: &str, route| -> Decision {
             let home = homes.path().join(home);
             fs::create_dir_all(&home).expect("home");
@@ -930,11 +974,11 @@ mod tests {
             .expect("replaced");
         epic.bind(&ordinary("one", AccountRoute::Login))
             .expect_err("the earlier");
-        let kept = fs::read_to_string(state.path().join("epic/ordinary-codex")).expect("record");
+        let kept = fs::read_to_string(state.path().join("epics/one/ordinary-codex")).expect("record");
         assert!(!kept.contains("two"), "{kept}");
 
         // A home that isn't there yet is a home, and so is its key a way.
-        let epic = EpicAccount::at(state.path().join("another"));
+        let epic = EpicAccount::at(state.path().join(EPICS).join("another"));
         epic.check(&ordinary("one", AccountRoute::Login))
             .expect("free");
         assert!(!state.path().join("another").exists(), "nothing is kept");
@@ -947,7 +991,7 @@ mod tests {
         };
         epic.bind(&absent(AccountRoute::ApiKey))
             .expect_err("another home and a key");
-        let epic = EpicAccount::at(state.path().join("third"));
+        let epic = EpicAccount::at(state.path().join(EPICS).join("third"));
         epic.bind(&absent(AccountRoute::ApiKey)).expect("the first");
         epic.bind(&absent(AccountRoute::Login))
             .expect_err("another way");

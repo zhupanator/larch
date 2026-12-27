@@ -316,9 +316,10 @@ pub use implement::{
     clear_external_scout_paths, code_flow_reject_reason, compose_pr_summary, compose_ship_pr_body,
     compose_tracking_metadata, compute_recovery_paths, load_digest_map,
     manifest_legacy_fingerprint, parse_porcelain_z, path_under_submodule, public_args_for_site,
-    redact_pr_body, rel_under_tmp, resolve_step_and_budget, resolve_step_name, resolve_tmpdir_path,
-    sha256_file, ship_pr_title, state_file_has_kv, tmpdir_rel_in_repo, tmpdir_under_allowed_root,
-    validate_ship_result_env, write_bytes_atomic, write_digest_map, write_initial_state,
+    redact_pr_body, rel_under_tmp, replace_file, resolve_step_and_budget, resolve_step_name,
+    resolve_tmpdir_path, sha256_file, ship_pr_title, state_file_has_kv, tmpdir_rel_in_repo,
+    tmpdir_under_allowed_root, validate_ship_result_env, write_bytes_atomic, write_digest_map,
+    write_initial_state,
 };
 pub use issue::{
     ACCEPTED_OOS_FILENAMES, BatchCreateItem, BatchCreatePlan, BatchCreatePlanError,

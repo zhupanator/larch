@@ -369,4 +369,46 @@ mod checks_after_tests {
             })
         );
     }
+
+    const LANDING: &str = "attempt s1 1.0a1b\nfailed 101 ci/test failure https://ci.example/job/101\nfailed 102 ci/lint failure https://ci.example/job/102\nretried 101 ci/test failure https://ci.example/job/100\nhead acme/w#1 aaaa cccc\nhead acme/w#2 bbbb -\n";
+
+    /// #10025: a landing prints its `red` line last. The refusals are those of
+    /// a CI wait's output.
+    #[test]
+    fn a_landings_output_is_taken_unchanged() {
+        const RED: &str = "red acme/w#2 failed https://ci.example/run/7\n";
+        assert_eq!(
+            red(&format!("{LANDING}{RED}")),
+            Ok(Red::Findings {
+                text: "## 1. blocking: the job ci/test failed\nhttps://ci.example/job/101\n## 2. blocking: the job ci/lint failed\nhttps://ci.example/job/102\n".to_owned(),
+                jobs: 2
+            })
+        );
+        assert_eq!(
+            red(&format!(
+                "attempt s1 1.0a1b\nfailed 103 ci/test runner_system_failure u\ninfra https://ci.example/run/8\nhead acme/w#2 bbbb -\n{RED}"
+            )),
+            Ok(Red::Infra("https://ci.example/run/8".to_owned()))
+        );
+        for (output, why) in [
+            (
+                format!("{LANDING}merged s1\n"),
+                "the landing's output is no red: `merged s1`",
+            ),
+            (
+                LANDING.to_owned(),
+                "the CI wait's output is no red: `attempt s1 1.0a1b`",
+            ),
+            (
+                format!("attempt s1 1.0a1b\nfailed 1 ci/test\nhead acme/w#2 bbbb -\n{RED}"),
+                "`failed 1 ci/test` is no `failed <job> <name> <reason> <url>` line",
+            ),
+            (
+                format!("attempt s1 1.0a1b\nhead acme/w#2 bbbb -\n{RED}"),
+                "the red names no failed job",
+            ),
+        ] {
+            assert_eq!(red(&output), Err(why.to_owned()));
+        }
+    }
 }

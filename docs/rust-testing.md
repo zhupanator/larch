@@ -9,6 +9,9 @@ crate-local tests where the dependency graph permits it.
 - `TestWorkspace` owns a temporary root. It rejects absolute paths and dot
   segments, rejects symlink traversal, creates parents, and removes the root
   on drop.
+- `write_program` writes an executable script by way of another process, so no
+  child that a parallel test forks can hold it open and make Linux refuse to run
+  it (`Text file busy`).
 - `TestEnvironment` builds a complete child environment without changing the
   test process. Call `env_clear` before applying its iterator to a command.
 - `TestClock` implements the core wall, monotonic, and async clock ports.

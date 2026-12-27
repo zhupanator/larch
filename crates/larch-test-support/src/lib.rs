@@ -40,6 +40,8 @@ pub use design::{
 pub use environment::TestEnvironment;
 pub use epic_forge::{EpicScenarioWorld, FakeEpicForge, run_epic_forge_scenarios};
 pub use filesystem::TestWorkspace;
+#[cfg(unix)]
+pub use filesystem::write_program;
 pub use git::{
     BoundedBytes, ExecutionSnapshot, ExitClass, FixtureCapability, FixtureSkip, GitCommandOutput,
     GitFixture, GitFixtureError, GitObjectFormat, GitRepository, GitRepositoryBuilder,

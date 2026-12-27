@@ -10,11 +10,12 @@
 //! [`after`] marks its round so it counts as no review round, and
 //! [`exhausted`] records a check no reviewer's call could make. [`red`] makes
 //! a red pipeline's round of its failed jobs. All are pure: they read only the
-//! step directory's files, or the CI wait's output, they are given.
+//! step directory's files, or the output of a CI wait or a landing, they are
+//! given.
 
 use super::{
-    calls::Calls, finding_origin, inputs, panel_answer, panel_pins::Role, reviewed, rounds,
-    sorting::record,
+    calls::Calls, finding_origin, inputs, landing::Outcome as Landing, panel_answer,
+    panel_pins::Role, reviewed, rounds, sorting::record,
 };
 use std::{
     borrow::Cow,
@@ -1044,7 +1045,7 @@ pub fn exhausted(round: u32, into: u32, files: &Files) -> Result<(String, bool),
     Ok((text, kept))
 }
 
-/// What a red pipeline's CI wait output makes.
+/// What the output of a red CI wait or landing makes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Red {
     /// The round's findings: one blocking finding per failed job.
@@ -1066,7 +1067,35 @@ pub fn failed_job(line: &str) -> Option<(&str, &str)> {
     Some((words[2], words.get(4).copied().unwrap_or("-")))
 }
 
-/// `checks red`: a red pipeline's round of its CI wait's output.
+/// The `failed` lines of a CI wait's or a landing's output: a landing prints
+/// them before its `head` lines.
+pub(super) fn failed_lines(output: &str) -> impl Iterator<Item = &str> {
+    output
+        .lines()
+        .take_while(|line| !line.starts_with("head "))
+        .filter(|line| line.split_whitespace().next() == Some("failed"))
+}
+
+/// Check that `output` is a red's: a CI wait's starts with its `red` line, and
+/// a landing's (`attempt`, `failed`, approvals and `head` lines) ends with it.
+fn check_red(output: &str) -> Result<(), String> {
+    let first = output
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .ok_or_else(|| "the CI wait's output is empty".to_owned())?;
+    if first.starts_with("red ") {
+        return Ok(());
+    }
+    let last = super::last_line(output);
+    match Landing::parse(last) {
+        Some(Landing::Red { .. }) => Ok(()),
+        Some(_) if last != first => Err(format!("the landing's output is no red: `{last}`")),
+        _ => Err(format!("the CI wait's output is no red: `{first}`")),
+    }
+}
+
+/// `checks red`: a red pipeline's round of its CI wait's output, or of the
+/// output of the landing that ended red, either one unchanged.
 ///
 /// Each `failed <job> <name> <reason> <url>` line is a finding `## <i>.
 /// blocking: the job <name> failed` with the job's log URL under it,
@@ -1076,23 +1105,14 @@ pub fn failed_job(line: &str) -> Option<(&str, &str)> {
 /// # Errors
 /// Refuses output that is no red, a `failed` line of another form, and a red
 /// with no failed job.
-pub fn red(ci: &str) -> Result<Red, String> {
-    let first = ci
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .ok_or_else(|| "the CI wait's output is empty".to_owned())?;
-    if !first.starts_with("red ") {
-        return Err(format!("the CI wait's output is no red: `{first}`"));
-    }
-    if let Some(url) = ci.lines().find_map(|line| line.strip_prefix("infra ")) {
+pub fn red(output: &str) -> Result<Red, String> {
+    check_red(output)?;
+    if let Some(url) = output.lines().find_map(|line| line.strip_prefix("infra ")) {
         return Ok(Red::Infra(url.trim().to_owned()));
     }
     let mut text = String::new();
     let mut jobs = 0;
-    for line in ci.lines() {
-        if line.split_whitespace().next() != Some("failed") {
-            continue;
-        }
+    for line in failed_lines(output) {
         let Some((name, url)) = failed_job(line) else {
             return Err(format!(
                 "`{line}` is no `failed <job> <name> <reason> <url>` line"

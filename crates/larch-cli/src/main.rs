@@ -2469,6 +2469,9 @@ struct BuildAssetsArguments {
     repository: String,
     #[arg(long)]
     source_commit: String,
+    /// Don't test the tagged commit again on this Mac. Only for source that passed CI.
+    #[arg(long)]
+    skip_tests: bool,
 }
 
 #[derive(Args)]
@@ -4021,6 +4024,7 @@ fn run_release(
             &arguments.version,
             &arguments.repository,
             &arguments.source_commit,
+            arguments.skip_tests,
         )),
         ReleaseCommand::Prebuild(arguments) => Ok(release_stage::prebuild(&arguments.commit)),
         ReleaseCommand::ClassifyBump(arguments) => Ok(release_prepare::classify_bump(

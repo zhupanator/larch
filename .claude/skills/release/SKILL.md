@@ -459,6 +459,7 @@ Continue only when the launch prints `BGJOB_STATUS=STARTED STEP=release-macos-te
 Wait for it only through this command, with Bash `timeout: 330000`:
 
 ```bash
+# lint-consecutive-bash: ok the start must print its marker before the wait
 NOTES_DIR="$(dirname "$PR_LIST_FILE")"
 WORKTREE_LARCH="$PWD/target/release/larch"
 CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob wait \

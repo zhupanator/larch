@@ -431,8 +431,7 @@ impl Owner<'_> {
             .split_once(" failed ")
             .and_then(|(_, rest)| rest.split_whitespace().next())
             .filter(|names| *names != "-")
-            .map(|names| names.split(',').map(str::to_owned).collect())
-            .unwrap_or_default();
+            .map_or_default(|names| names.split(',').map(str::to_owned).collect());
         if end.starts_with("unanswered ") {
             // Opus stands in.
             end = self.panel("review", (&round, &round), &["opus"], &[]);

@@ -142,29 +142,18 @@ mod cost_table_tests {
                 "-"
             ]
         );
-        assert_eq!(
-            cells("shared: the session agents"),
-            ["shared: the session agents", "2.00"]
-        );
-        assert_eq!(
-            cells("shared: the loop driver"),
-            ["shared: the loop driver", "1.00"]
-        );
-        assert_eq!(
-            cells("shared: charged to no step"),
-            ["shared: charged to no step", "0.10"]
-        );
-        assert_eq!(cells("shared, in all"), ["shared, in all", "3.10"]);
-        assert_eq!(cells("shared, a step"), ["shared, a step", "1.55"]);
-        assert_eq!(
-            cells("mean, the shared in"),
-            ["mean, the shared in", "5.05"]
-        );
-        assert_eq!(cells("per 1,000 lines"), ["per 1,000 lines", "35.00"]);
-        assert_eq!(
-            cells("per 1,000 lines, the shared in"),
-            ["per 1,000 lines, the shared in", "50.50"]
-        );
+        for (label, dollars) in [
+            ("shared: the session agents", "2.00"),
+            ("shared: the loop driver", "1.00"),
+            ("shared: charged to no step", "0.10"),
+            ("shared, in all", "3.10"),
+            ("shared, a step", "1.55"),
+            ("mean, the shared in", "5.05"),
+            ("per 1,000 lines", "35.00"),
+            ("per 1,000 lines, the shared in", "50.50"),
+        ] {
+            assert_eq!(cells(label), [label, dollars]);
+        }
     }
 
     /// Work outside steps (#9184) gets its own row, `@<qref>`, after the

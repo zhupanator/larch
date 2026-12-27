@@ -8,17 +8,16 @@
 //! one stopped, and a decision once saved is never asked for again.
 
 use super::{
-    Apart, CallOutcome, CallSetup, Held, Request, ReviewClone, STOPPED_EXIT, Staged, Stop, Unheld,
-    apart, call_environment, call_inputs, diff_bases, read_step, real_clone, run_cli, staged_heads,
-    stop_signal, transport_reason, under_account, usage_row,
+    Apart, CallOutcome, CallSetup, Held, Request, STOPPED_EXIT, Staged, Stop, Unheld, apart,
+    call_inputs, checked_clone, last_head, read_step, real_clone, run_cli, step_texts, stop_signal,
+    transport_reason, usage_row, with_setup,
 };
 use crate::implement_epic_commands::{
     Outcome, ReviewCliArgs, Run, SortFindingsArgs, Verb,
     account::login_stop,
     binding::with_forge,
-    bindings, locks, named_step,
+    locks, named_step,
     publishing::{Destination, establish},
-    reviewers::read_pins,
     round_inputs,
 };
 use larch_core::implement_epic::{
@@ -28,37 +27,25 @@ use larch_core::implement_epic::{
     cost::cli::USAGE_FILE,
     forge::RunForge,
     panel_pins::{Cli, Role},
-    settings::{cli_limits, reviewers_setting},
     sorting::{
         CHANGE_BRIEF, Route,
         record::{self, State},
     },
-    staging::{heads_text, issue_text, pr_text, stage_name},
+    staging::stage_name,
 };
 use std::{fmt::Write as _, future::Future, path::Path};
 
 pub fn sort_findings_verb(args: &SortFindingsArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    let lookup = |name: &str| bindings::env(name);
-    let limits = cli_limits(lookup)?;
-    let pins = read_pins(reviewers_setting(lookup))?;
-    let given = call_environment();
     // Both judges sign in through the one Claude account.
     let of = ReviewCliArgs {
         step: Some(args.step.clone()),
+        cli: Some(Cli::Opus.as_str().to_owned()),
         ..ReviewCliArgs::default()
     };
-    under_account(&run, &of, Cli::Opus, &given.accounts, |account| {
-        let setup = CallSetup {
-            pins: &pins,
-            limits: &limits,
-            environment: &given.variables,
-            codex_env_key: given.codex_env_key,
-            codex_route: given.codex_route,
-            account: Some(account),
-        };
+    with_setup(&run, &of, |setup| {
         with_forge(&run.epic(), async |forge, _| {
-            sort_findings(forge, &run, args, &setup, stop_signal()).await
+            sort_findings(forge, &run, args, setup, stop_signal()).await
         })
     })
 }
@@ -341,11 +328,7 @@ async fn stage(
 ) -> Result<Staged, String> {
     let read = read_step(forge, run, request).await?;
     let changes = &read.changes;
-    let heads = staged_heads(changes)?;
-    let bases = diff_bases(changes, &heads)?;
-    let clone = ReviewClone::new(&request.clone);
-    clone.check(changes, &heads, &bases, None)?;
-    let bases = clone.stacked_bases(changes, &heads, bases)?;
+    let (clone, heads, bases) = checked_clone(request, changes)?;
     let tips = round_inputs::tips(forge, changes).await?;
     let dir = run.step_dir(&request.step)?;
     let now = call_inputs(&dir, request, changes, &heads, &bases, &tips, None)?.inputs;
@@ -354,30 +337,9 @@ async fn stage(
     {
         return Err(format!("round {} was asked of {why}", request.round));
     }
-    let mut staged = vec![
-        (
-            "issue.md".to_owned(),
-            issue_text(
-                &read.issue.url,
-                &read.issue.title,
-                &read.issue.body,
-                &read.comments,
-            ),
-        ),
-        ("heads".to_owned(), heads_text(&heads)),
-        ("brief.md".to_owned(), request.brief.clone()),
-    ];
-    for (index, change) in changes.iter().enumerate() {
-        staged.push((format!("pr-{}.md", index + 1), pr_text(change)));
-    }
+    let mut staged = step_texts(request, &read, &heads);
     staged.extend(clone.stage_texts(request, &heads, &bases).await?);
-    let last = heads
-        .iter()
-        .rev()
-        .flatten()
-        .next()
-        .ok_or("no open PR")?
-        .clone();
+    let last = last_head(&heads)?;
     let name = stage_name(
         Role::Sort,
         &request.round_text,

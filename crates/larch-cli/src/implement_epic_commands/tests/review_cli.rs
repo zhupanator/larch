@@ -5480,7 +5480,12 @@ fi
             );
             let line = "1 ran opus for codex,opus for sonnet failed codex,sonnet";
             setup.log("review", line);
-            assert_eq!(setup.last_log(), format!("review: {line}"));
+            assert_eq!(
+                setup.last_log(),
+                "note: round name: review 1 of 3 (round 1)"
+            );
+            let log = read(&setup.dir(), "log.md");
+            assert!(log.contains(&format!(" review: {line}\n")), "{log}");
 
             setup.claude_script("echo 'API Error: 500 Internal server error' >&2\nexit 1\n");
             for cli in ["codex", "sonnet", "opus"] {

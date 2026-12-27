@@ -89,8 +89,7 @@ mod panel_answer_tests {
             ),
             (&["## 1. x"], "not `findings: <n>`"),
         ] {
-            let lines: Vec<&str> = ["heads: aaaaaaa,bbbbbbb"]
-                .into_iter()
+            let lines: Vec<&str> = std::iter::once("heads: aaaaaaa,bbbbbbb")
                 .chain(body.iter().copied())
                 .collect();
             let why = review(&lines).expect_err(fault);

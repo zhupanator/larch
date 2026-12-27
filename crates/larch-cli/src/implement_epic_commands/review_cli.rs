@@ -133,22 +133,27 @@ enum Unconfirmed {
 
 pub fn review_cli_verb(args: &ReviewCliArgs) -> Verb {
     let run = Run::open(required(args.run.as_ref(), "run")?)?;
+    with_setup(&run, args, |setup| {
+        with_forge(&run.epic(), async |forge, _| {
+            review_cli(forge, &run, args, setup, stop_signal()).await
+        })
+    })
+}
+
+/// Make `call` of `args.cli` with the shipped setup, under the epic's account.
+fn with_setup(run: &Run, args: &ReviewCliArgs, call: impl FnOnce(&CallSetup<'_>) -> Verb) -> Verb {
     let lookup = |name: &str| bindings::env(name);
     let limits = cli_limits(lookup)?;
     let pins = read_pins(reviewers_setting(lookup))?;
     let given = call_environment();
-    let cli = cli_of(args)?;
-    under_account(&run, args, cli, &given.accounts, |account| {
-        let setup = CallSetup {
+    under_account(run, args, cli_of(args)?, &given.accounts, |account| {
+        call(&CallSetup {
             pins: &pins,
             limits: &limits,
             environment: &given.variables,
             codex_env_key: given.codex_env_key,
             codex_route: given.codex_route,
             account: Some(account),
-        };
-        with_forge(&run.epic(), async |forge, _| {
-            review_cli(forge, &run, args, &setup, stop_signal()).await
         })
     })
 }
@@ -2390,6 +2395,47 @@ fn call_inputs<'a>(
     })
 }
 
+/// A commit for each PR of a call, in order; none for a merged one.
+type Commits = Vec<Option<String>>;
+
+/// The request's clone, checked for its PRs, with their heads and the bases
+/// their diffs are taken from.
+fn checked_clone(
+    request: &Request,
+    changes: &[ChangeRequest],
+) -> Result<(ReviewClone, Commits, Commits), String> {
+    let heads = staged_heads(changes)?;
+    let bases = diff_bases(changes, &heads)?;
+    let clone = ReviewClone::new(&request.clone);
+    clone.check(changes, &heads, &bases, request.before.as_deref())?;
+    let bases = clone.stacked_bases(changes, &heads, bases)?;
+    Ok((clone, heads, bases))
+}
+
+/// The staged files every call reads: the issue, the heads, the brief and
+/// each PR.
+fn step_texts(request: &Request, read: &StepRead, heads: &[Option<String>]) -> Files {
+    let issue = &read.issue;
+    let mut files = vec![
+        (
+            "issue.md".to_owned(),
+            issue_text(&issue.url, &issue.title, &issue.body, &read.comments),
+        ),
+        ("heads".to_owned(), heads_text(heads)),
+        ("brief.md".to_owned(), request.brief.clone()),
+    ];
+    for (index, change) in read.changes.iter().enumerate() {
+        files.push((format!("pr-{}.md", index + 1), pr_text(change)));
+    }
+    files
+}
+
+/// The last open PR's head, which the clone is moved to.
+fn last_head(heads: &[Option<String>]) -> Result<String, String> {
+    let last = heads.iter().rev().flatten().next();
+    Ok(last.ok_or("no open PR")?.clone())
+}
+
 /// Check the heads, bases and clone, write the staging directory, and move
 /// the clone to the last open head; a refused checkout removes what was
 /// staged.
@@ -2401,11 +2447,7 @@ async fn stage(
     source: Option<u32>,
 ) -> Result<Staged, String> {
     let changes = &read.changes;
-    let heads = staged_heads(changes)?;
-    let bases = diff_bases(changes, &heads)?;
-    let clone = ReviewClone::new(&request.clone);
-    clone.check(changes, &heads, &bases, request.before.as_deref())?;
-    let bases = clone.stacked_bases(changes, &heads, bases)?;
+    let (clone, heads, bases) = checked_clone(request, changes)?;
     let dir = run.step_dir(&request.step)?;
     if let Some(paths) = &request.paths {
         let limited = Limited {
@@ -2423,22 +2465,7 @@ async fn stage(
     let tips = round_inputs::tips(forge, changes).await?;
     let call = call_inputs(&dir, request, changes, &heads, &bases, &tips, source)?;
     let inputs = round_inputs::bind(forge, run, &call, changes).await?;
-    let mut files = vec![
-        (
-            "issue.md".to_owned(),
-            issue_text(
-                &read.issue.url,
-                &read.issue.title,
-                &read.issue.body,
-                &read.comments,
-            ),
-        ),
-        ("heads".to_owned(), heads_text(&heads)),
-        ("brief.md".to_owned(), request.brief.clone()),
-    ];
-    for (index, change) in changes.iter().enumerate() {
-        files.push((format!("pr-{}.md", index + 1), pr_text(change)));
-    }
+    let mut files = step_texts(request, read, &heads);
     files.extend(clone.stage_texts(request, &heads, &bases).await?);
     let (check_texts, check) = check_files(run, request)?;
     files.extend(check_texts);
@@ -2453,13 +2480,7 @@ async fn stage(
         request.for_cli,
     );
     let scratch = request.clone.join(".git").join("scratch");
-    let last = heads
-        .iter()
-        .rev()
-        .flatten()
-        .next()
-        .ok_or("no open PR")?
-        .clone();
+    let last = last_head(&heads)?;
     let assignment = apart::assignment(&files, |name| {
         matches!(
             name,

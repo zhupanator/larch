@@ -63,7 +63,9 @@ pub fn round_name(files: &Files, migrated: bool, round: u32) -> String {
         if title.starts_with("a conflict with ") {
             return format!("conflict (round {round})");
         }
-        if title.starts_with("the job ") && title.ends_with(" failed") {
+        if title.starts_with("the job ") && title.ends_with(" failed")
+            || title == "CI failed after agreement"
+        {
             return format!("CI failure (round {round})");
         }
     }

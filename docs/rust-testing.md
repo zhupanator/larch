@@ -303,13 +303,23 @@ it starts, gets:
   it, so a test that reads its home makes one and passes it to what it tests;
 - only the variables the runner lists. Your accounts, keys, tokens and `LARCH_*`
   settings aren't among them. A new switch for tests must be added there;
+- a `USER` and `LOGNAME` of its own process, since larch names locks and caches
+  in `/tmp` by the user;
 - a `PATH` on which refusing stand-ins for `claude`, `codex` and Cursor's
   executables come first. They exit with 97.
 
 Cargo reads that configuration only in the checkout, so start Cargo there, not
-with `--manifest-path` from elsewhere, and don't start a test binary yourself.
-`test_isolation::this_test_process_has_a_home_of_its_own_and_no_account` fails in a
-run that went around the runner. `cargo run` isn't changed.
+with `--manifest-path` from elsewhere. Elsewhere the tests don't build:
+`larch-test-support` requires a variable that the same file sets. So every crate
+whose tests can launch a vendor must have `larch-test-support` as a
+dev-dependency. That refusal is checked by hand, since a test of it would build
+`larch-core` again in a target directory of its own: from another directory,
+with `RUSTUP_TOOLCHAIN` set to the channel of `rust-toolchain.toml`,
+`cargo check --manifest-path <checkout>/crates/larch-test-support/Cargo.toml`
+must fail and say to start Cargo inside the checkout.
+
+A test binary you start by hand is outside this promise: it runs in your own
+environment. Don't start one. `cargo run` isn't changed.
 
 A live-smoke test keeps your own environment when it runs with `--ignored` and
 its `LARCH_LIVE_…=1` switch.

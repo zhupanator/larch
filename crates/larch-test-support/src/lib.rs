@@ -1,5 +1,12 @@
 //! Shared, deterministic fixtures for Rust tests in the larch workspace.
 
+/// Refuses to build the tests where Cargo doesn't read `.cargo/config.toml`,
+/// which names the runner that isolates them and sets this variable.
+const _: &str = env!(
+    "LARCH_TEST_RUNNER_CONFIGURED",
+    "start Cargo inside the larch checkout: elsewhere it doesn't read .cargo/config.toml, and the tests could use your accounts and vendor CLIs (docs/rust-testing.md)"
+);
+
 #[cfg(unix)]
 mod accounts;
 mod audit_panel;

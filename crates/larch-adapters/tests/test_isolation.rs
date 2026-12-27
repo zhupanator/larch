@@ -115,6 +115,8 @@ impl Developer {
                 format!("{}:{path}", self.home.path().join(".local/bin").display()),
             )
             .env("LARCH_ACCOUNT", "own")
+            .env("USER", "own")
+            .env("LOGNAME", "own")
             .env("CODEX_HOME", self.home.path().join("codex"))
             .env("OPENAI_API_KEY", "own")
             .env("LARCH_GH_TOKEN", "own")
@@ -155,6 +157,84 @@ fn a_test_gets_no_setting_of_the_developer() {
     }
 }
 
+/// The startup lock of the vendors is in `/tmp`, by the user's name.
+#[test]
+fn a_test_has_a_user_name_of_its_own_process() {
+    let script = "echo \"$USER $LOGNAME larch-test-$$\"";
+    let output =
+        Developer::new().runs(as_cargo_starts(Path::new("/bin/sh")).args(["-c", script]));
+    assert!(output.status.success(), "{}", text(&output));
+    let names = String::from_utf8(output.stdout).expect("names");
+    let [user, logname, own] = names.split_whitespace().collect::<Vec<_>>()[..] else {
+        panic!("three names: {names}");
+    };
+    assert_eq!((user, logname), (own, own));
+}
+
+/// A checkout with the runner alone, and the root of its homes.
+fn checkout_with_runner() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let checkout = tempfile::tempdir().expect("checkout");
+    let isolation = "crates/larch-test-support/isolation";
+    fs::create_dir_all(checkout.path().join(isolation)).expect("directory");
+    fs::create_dir(checkout.path().join("target")).expect("directory");
+    let runner = checkout.path().join(isolation).join("run-test.sh");
+    fs::copy(repository().join(isolation).join("run-test.sh"), &runner).expect("runner");
+    let homes = checkout.path().join("target/test-home");
+    (checkout, runner, homes)
+}
+
+/// No process has this pid, so the runner takes its home for an ended one's.
+const ENDED: &str = "999999999";
+
+#[test]
+fn the_cleanup_follows_no_symlinked_root() {
+    let (checkout, runner, homes) = checkout_with_runner();
+    let elsewhere = checkout.path().join("elsewhere");
+    let file = elsewhere.join(ENDED).join("file");
+    fs::create_dir_all(elsewhere.join(ENDED)).expect("directory");
+    fs::write(&file, "kept").expect("file");
+    std::os::unix::fs::symlink(&elsewhere, &homes).expect("symlink");
+    let output = Command::new(&runner)
+        .arg("/usr/bin/true")
+        .output()
+        .expect("a run");
+    assert!(!output.status.success(), "{}", text(&output));
+    assert!(text(&output).contains("must be a directory"));
+    assert_eq!(fs::read_to_string(&file).expect("the file"), "kept");
+    assert_eq!(fs::read_dir(&elsewhere).expect("entries").count(), 1);
+
+    fs::remove_file(&homes).expect("the symlink");
+    fs::write(&homes, "kept").expect("file");
+    let output = Command::new(&runner)
+        .arg("/usr/bin/true")
+        .output()
+        .expect("a run");
+    assert!(!output.status.success(), "{}", text(&output));
+    assert_eq!(fs::read_to_string(&homes).expect("the file"), "kept");
+}
+
+#[test]
+fn the_cleanup_removes_only_the_homes_of_ended_processes() {
+    let (_checkout, runner, homes) = checkout_with_runner();
+    let ended = homes.join(ENDED);
+    let kept = ["notes", "999999998x"].map(|name| homes.join(name));
+    for directory in kept.iter().chain([&ended]) {
+        fs::create_dir_all(directory).expect("directory");
+    }
+    let file = homes.join("999999997");
+    fs::write(&file, "kept").expect("file");
+    let output = Command::new(&runner)
+        .arg("/usr/bin/true")
+        .output()
+        .expect("a run");
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(!ended.exists());
+    assert!(file.exists());
+    for directory in kept {
+        assert!(directory.exists(), "{}", directory.display());
+    }
+}
+
 #[test]
 fn a_vendor_no_test_made_refuses_to_start() {
     let developer = Developer::new();
@@ -168,8 +248,8 @@ fn a_vendor_no_test_made_refuses_to_start() {
     assert_eq!(developer.started(), "");
 }
 
-/// Fails in a run that went around the runner, such as one Cargo started
-/// outside the checkout, where it doesn't read the checkout's configuration.
+/// Fails in a run that went around the runner, such as a test binary started by
+/// hand. Cargo started outside the checkout builds no test at all.
 #[test]
 fn this_test_process_has_a_home_of_its_own_and_no_account() {
     let home = fs::canonicalize(env::var_os("HOME").expect("HOME")).expect("a home");

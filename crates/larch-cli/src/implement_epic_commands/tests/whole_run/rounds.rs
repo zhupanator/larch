@@ -183,10 +183,10 @@ fn check(owner: &Owner, round: &str, only: &str, before: &str, says: &str) -> St
         at(owner, &format!("findings-{round}.md")),
         at(owner, &format!("answers-{round}.md")),
     );
-    let wrote = owner.call_as(
-        "codex",
+    let end = owner.panel(
         "check",
         (round, &next),
+        &[&format!("codex:{only}")],
         &[
             "--findings",
             &findings,
@@ -194,11 +194,9 @@ fn check(owner: &Owner, round: &str, only: &str, before: &str, says: &str) -> St
             &answers,
             "--before",
             before,
-            "--only",
-            only,
         ],
     );
-    assert_eq!(wrote, Some(format!("findings-{next}-codex.md")));
+    assert_eq!(end, format!("answered {next} ran codex failed -"));
     let merged = harness.ok(&[
         "checks", "merge", "--dir", dir, "--round", round, "--into", &next, "codex",
     ]);
@@ -436,12 +434,16 @@ fn first_round(owner: &Owner, first: &str) {
         &[Call::Says("result: none\nblocking: 0   not blocking: 0")],
     );
     assert_eq!(reserve(owner, "round-review"), "1");
-    for cli in PANEL {
-        assert_eq!(
-            owner.call_as(cli, "review", ("1", "1"), &[]),
-            Some(format!("findings-1-{cli}.md"))
-        );
-    }
+    assert_eq!(
+        owner.panel("review", ("1", "1"), &PANEL, &[]),
+        "answered 1 ran codex,sonnet,opus failed -"
+    );
+    // Every reviewer answered, which is not enough: the judge sorted too.
+    let sorted = fs::read_to_string(at(owner, "sort-1.md")).expect("the round's sorting");
+    assert!(
+        sorted.contains("sorted: claims 3 keep 3 file 0 discard 0 unfiltered 0\n"),
+        "{sorted}"
+    );
     owner.log("review", "1 ran codex,sonnet,opus failed -");
 
     // Triage: Codex's two accepted, Sonnet's contested.

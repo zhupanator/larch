@@ -1590,7 +1590,7 @@ fi
             step: "s1".to_owned(),
             round: 1,
             prs: setup.prs.join(","),
-            clone: clone.clone(),
+            clone,
         };
         let sort = || {
             let limits = cli_limits(|_| None).expect("limits");

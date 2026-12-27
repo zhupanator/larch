@@ -215,6 +215,16 @@ pub enum ImplementEpicCommand {
     /// Stage a step for one reviewer call and call it (#9179).
     #[command(name = "review-cli")]
     ReviewCli(ReviewCliArgs),
+    /// Run a review or check round to its list of findings (#9990).
+    ///
+    /// Makes every `--call` at once, each with its one retry, and has the
+    /// new findings sorted. Prints each call's lines after its reviewer's
+    /// name, `sort-findings`' lines, `## <finding>, …: blocking: <title>`
+    /// and its text for each finding left to settle, and last
+    /// `answered <n> ran <reviewers> failed <reviewers or ->`. Any other last
+    /// line is of a round that is not done; the same command goes on with it.
+    #[command(name = "review-panel")]
+    ReviewPanel(ReviewPanelArgs),
     /// Have an independent judge sort a round's new findings (#9990).
     ///
     /// Prints `call <cli> <attempt> <status>` for each call,
@@ -1045,6 +1055,40 @@ pub struct SortFindingsArgs {
     clone: PathBuf,
 }
 
+#[derive(Args, Clone, Debug)]
+pub struct ReviewPanelArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// review or check.
+    #[arg(long)]
+    role: String,
+    #[arg(long)]
+    round: u32,
+    /// The step's PRs in order, comma-separated.
+    #[arg(long)]
+    prs: String,
+    /// One reviewer's call, given once for each: `<cli>`, or for a check
+    /// `<cli>:<findings>` as `checks plan` prints them and
+    /// `<substitute>/<reviewer>:<findings>`; its filled-in brief; its own
+    /// clone.
+    #[arg(long, num_args = 3, value_names = ["REVIEWER", "BRIEF", "CLONE"], required = true)]
+    call: Vec<String>,
+    /// A check's findings file.
+    #[arg(long)]
+    findings: Option<PathBuf>,
+    /// A check's answers file.
+    #[arg(long)]
+    answers: Option<PathBuf>,
+    /// A check's heads the fix started from, one per PR, `-` for a merged PR.
+    #[arg(long)]
+    before: Option<String>,
+    /// As `review-cli` takes it.
+    #[arg(long)]
+    paths: Option<String>,
+}
+
 /// `review-cli`'s options, every one checked by the command itself so a
 /// malformed or missing one is a refusal (exit 1), never clap's exit 2.
 #[derive(Args, Clone, Debug, Default)]
@@ -1680,6 +1724,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Resolution(ResolutionArgs { run, .. })
         | C::Panel(PanelArgs { run, .. })
         | C::SortFindings(SortFindingsArgs { run, .. })
+        | C::ReviewPanel(ReviewPanelArgs { run, .. })
         | C::WorkRound(WorkRoundArgs { run, .. })
         | C::Table(TableArgs { run, .. }) => Some(run),
         C::LiftCarry(args) => Some(&args.run),
@@ -1748,6 +1793,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Reviewed(args) => reviewing::reviewed(&args),
         C::Clone(args) => clone::clone_verb(&args),
         C::ReviewCli(args) => review_cli::review_cli_verb(&args),
+        C::ReviewPanel(args) => review_cli::panel::review_panel_verb(&args),
         C::SortFindings(args) => review_cli::sorting::sort_findings_verb(&args),
         C::CiWait(args) => landing::ci_wait_verb(&args),
         C::Approvals(ApprovalsCommand::Read(args)) => approvals::approvals_read(&args),

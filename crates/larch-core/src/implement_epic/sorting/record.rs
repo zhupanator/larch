@@ -83,8 +83,9 @@ pub fn inventory(files: &Files, round: u32) -> Inventory {
     Inventory::collect(&raised)
 }
 
-/// A finding as a file names it.
-fn sources(claim: &Claim) -> String {
+/// A claim's findings as the triage's `raised:` names them.
+#[must_use]
+pub fn sources(claim: &Claim) -> String {
     claim
         .from
         .iter()

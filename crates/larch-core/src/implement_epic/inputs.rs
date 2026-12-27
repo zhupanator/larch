@@ -209,6 +209,9 @@ impl Inputs {
             listed(&self.paths),
             listed(&self.before),
         );
+        if self.role != PANEL {
+            let _ = writeln!(text, "{SORTING}");
+        }
         for pr in &self.prs {
             let _ = writeln!(text, "pr: {}", pr.line());
         }

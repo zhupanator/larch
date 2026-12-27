@@ -130,7 +130,11 @@ mod settle_tests {
         files.insert("inputs-1.md".to_owned(), "round: 1\n".to_owned());
         assert!(settle(1, &files, false).is_ok());
         // From this larch's first record on, no answer and no round frees one.
-        let held = inputs::Inputs::default().text();
+        let held = inputs::Inputs {
+            role: inputs::PANEL.to_owned(),
+            ..inputs::Inputs::default()
+        }
+        .text();
         files.insert("inputs-1.md".to_owned(), held);
         refused(&files, 1, want);
         files.insert("answers-1.md".to_owned(), String::new());

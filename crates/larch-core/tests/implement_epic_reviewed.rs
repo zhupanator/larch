@@ -742,7 +742,9 @@ fn asked(world: &mut World, prs: &[(&str, &str)]) {
         prs: prs.iter().enumerate().map(of).collect(),
         ..Inputs::default()
     };
-    world.file("inputs-1.md", &inputs.text());
+    // These worlds are of rounds before new findings were sorted (#9990).
+    let sorting = format!("{}\n", larch_core::implement_epic::inputs::SORTING);
+    world.file("inputs-1.md", &inputs.text().replace(&sorting, ""));
     for (reference, (_, base)) in world.prs.iter().zip(prs) {
         let mut state = world.forge.state();
         state.changes.get_mut(reference).expect("change").merge_base = Some((*base).to_owned());

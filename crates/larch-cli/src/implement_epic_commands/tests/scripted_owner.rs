@@ -8,9 +8,14 @@
 mod scripted_owner_tests {
     use super::super::{World, check, names};
     use crate::implement_epic_commands::{
-        ImplementEpicCommand, Outcome, dispatch,
+        ImplementEpicCommand, Outcome, ReviewCliArgs, Verb, dispatch,
         fixing::await_file_paced,
-        review_cli::{CallSetup, review_cli},
+        review_cli::{
+            CallSetup,
+            panel::{in_turn, review_panel},
+            review_cli,
+            sorting::sort_findings,
+        },
         round_files::is_counted,
         steps,
     };
@@ -232,14 +237,52 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 "session_id": CHAT});
             let answer = self.bin.join("sonnet.json");
             fs::write(&answer, result.to_string()).expect("sonnet answer");
-            let script = format!("#!/bin/sh\ncat > /dev/null\ncat '{}'\n", answer.display());
+            // Opus is the judge, which keeps the round's two claims.
+            let judged = json!({"type": "result", "subtype": "success", "is_error": false,
+                "result": "B001 | KEEP | harm | x.txt:1\nB002 | KEEP | ordinary | x.txt:1",
+                "session_id": CHAT});
+            let judge = self.bin.join("opus.json");
+            fs::write(&judge, judged.to_string()).expect("the judge's answer");
+            let script = format!(
+                "#!/bin/sh\ncat > /dev/null\ncase \"$*\" in *claude-opus-*) cat '{}' ;; *) cat '{}' ;; esac\n",
+                judge.display(),
+                answer.display()
+            );
             let path = self.bin.join("claude");
             fs::write(&path, script).expect("fake claude");
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
         }
 
-        /// Run one command line: `brief` with the plugin root, `review-cli`
-        /// with the fake CLIs, every other verb as the binary dispatches it.
+        /// `call` with the fake CLIs.
+        fn with_clis(&self, call: impl FnOnce(&CallSetup<'_>) -> Verb) -> Verb {
+            let limits = cli_limits(|_| None).expect("limits");
+            let path = format!("{}:/usr/bin:/bin", self.bin.display());
+            let environment = [(ChildEnvironment::Path, OsString::from(path))];
+            let pins = PanelPins::shipped().expect("pins");
+            call(&CallSetup {
+                pins: &pins,
+                limits: &limits,
+                environment: &environment,
+                codex_env_key: false,
+                codex_route: larch_core::accounts::AccountRoute::Login,
+                account: None,
+            })
+        }
+
+        fn review_cli(&self, call: &ReviewCliArgs) -> Verb {
+            self.with_clis(|setup| {
+                super::super::block_on(review_cli(
+                    self.world.dyn_forge(),
+                    &self.world.run,
+                    call,
+                    setup,
+                    std::future::pending(),
+                ))
+            })
+        }
+
+        /// Run one command line: `brief` with the plugin root, a reviewer's or
+        /// the judge's call with the fake CLIs, every other verb as the binary dispatches it.
         fn verb(&self, argv: &[&str]) -> Outcome {
             let line =
                 Line::try_parse_from(std::iter::once("implement-epic").chain(argv.iter().copied()))
@@ -247,27 +290,22 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let result =
                 match line.verb {
                     ImplementEpicCommand::Brief(brief) => steps::brief_at(&brief, Some(ROOT)),
-                    ImplementEpicCommand::ReviewCli(call) => {
-                        let limits = cli_limits(|_| None).expect("limits");
-                        let path = format!("{}:/usr/bin:/bin", self.bin.display());
-                        let environment = [(ChildEnvironment::Path, OsString::from(path))];
-                        let pins = PanelPins::shipped().expect("pins");
-                        let setup = CallSetup {
-                            pins: &pins,
-                            limits: &limits,
-                            environment: &environment,
-                            codex_env_key: false,
-                            codex_route: larch_core::accounts::AccountRoute::Login,
-                            account: None,
-                        };
-                        super::super::block_on(review_cli(
-                            self.world.dyn_forge(),
-                            &self.world.run,
-                            &call,
-                            &setup,
-                            std::future::pending(),
-                        ))
-                    }
+                    ImplementEpicCommand::ReviewCli(call) => self.review_cli(&call),
+                    ImplementEpicCommand::ReviewPanel(panel) => review_panel(
+                        &panel,
+                        |args, dir, parts| in_turn(|call| self.review_cli(call), args, dir, parts),
+                        |sort| {
+                            self.with_clis(|setup| {
+                                super::super::block_on(sort_findings(
+                                    self.world.dyn_forge(),
+                                    &self.world.run,
+                                    sort,
+                                    setup,
+                                    std::future::pending(),
+                                ))
+                            })
+                        },
+                    ),
                     ImplementEpicCommand::AwaitFile(wait) => super::super::block_on(
                         await_file_paced(&wait, &self.world.pace, &Settings::default(), || {}),
                     ),
@@ -468,6 +506,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         ));
         let template = references("v2/review.md");
         let prs = format!("prs={}", owner.pr);
+        let mut calls = Vec::new();
         for cli in ["codex", "sonnet"] {
             let printed = owner.s1(
                 "brief",
@@ -486,33 +525,20 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             );
             let brief = printed[0].strip_prefix("brief ").expect("brief");
             let clone = owner.reviewer_clone();
-            let lines = owner.s1(
-                "review-cli",
-                &[
-                    "--cli",
-                    cli,
-                    "--role",
-                    "review",
-                    "--round",
-                    "1",
-                    "--attempt",
-                    "1",
-                    "--brief",
-                    brief,
-                    "--clone",
-                    &clone,
-                    "--prs",
-                    &owner.pr,
-                    "--post",
-                    &owner.pr,
-                ],
-            );
-            assert_eq!(
-                last(&lines),
-                format!("wrote findings-1-{cli}.md"),
-                "{lines:?}"
-            );
+            calls.push([cli.to_owned(), brief.to_owned(), clone]);
         }
+        let mut argv = vec!["--role", "review", "--round", "1", "--prs", &owner.pr];
+        for call in &calls {
+            argv.push("--call");
+            argv.extend(call.iter().map(String::as_str));
+        }
+        let lines = owner.s1("review-panel", &argv);
+        assert_eq!(
+            last(&lines),
+            "answered 1 ran codex,sonnet failed -",
+            "{lines:?}"
+        );
+        assert!(owner.dir.join("sort-1.md").is_file(), "{lines:?}");
         owner.log("review", "1 ran codex,sonnet failed -");
     }
 
@@ -671,19 +697,15 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         ));
         let (findings, answers) = (owner.at("findings-1.md"), owner.at("answers-1.md"));
         let lines = owner.s1(
-            "review-cli",
+            "review-panel",
             &[
-                "--cli",
-                "codex",
                 "--role",
                 "check",
                 "--round",
                 "2",
-                "--attempt",
-                "1",
-                "--brief",
+                "--call",
+                "codex:1",
                 brief,
-                "--clone",
                 &clone,
                 "--prs",
                 &owner.pr,
@@ -693,13 +715,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 &answers,
                 "--before",
                 before,
-                "--only",
-                "1",
-                "--post",
-                &owner.pr,
             ],
         );
-        assert_eq!(last(&lines), "wrote findings-2-codex.md", "{lines:?}");
+        assert_eq!(last(&lines), "answered 2 ran codex failed -", "{lines:?}");
         let merged = owner.ok(&[
             "checks", "merge", "--dir", &dir, "--round", "1", "--into", "2", "codex",
         ]);

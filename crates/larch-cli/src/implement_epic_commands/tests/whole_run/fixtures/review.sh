@@ -141,6 +141,18 @@ blocking: 0   not blocking: 0"
     done
     body="${body}keep: $kept   drop: 0   amend: 0"
     ;;
+  */review-sort-*)
+    # The judge keeps every claim of its brief.
+    body=
+    while IFS= read -r line; do
+      case "$line" in
+      "## B"[0-9]*)
+        line=${line#"## "}
+        body="$body${body:+$nl}${line%% *} | KEEP | harm | the fake judge keeps it"
+        ;;
+      esac
+    done < "$stage/brief.md"
+    ;;
   */review-review-*)
     body="result: none
 blocking: 0   not blocking: 0"
@@ -152,12 +164,17 @@ blocking: 0   not blocking: 0"
   ;;
 esac
 heads=
-if [ -f "$stage/heads" ] && [ "${body#heads:}" = "$body" ]; then
+case "$stage" in */review-sort-*) judge=1 ;; *) judge= ;; esac
+if [ -z "$judge" ] && [ -f "$stage/heads" ] && [ "${body#heads:}" = "$body" ]; then
   load "$stage/heads"
   for head in $text; do heads="$heads${heads:+,}$head"; done
   heads="heads: $heads$nl"
 fi
-answer=$(printf '<<<IMPLEMENT-EPIC-ANSWER\n%s%s\nIMPLEMENT-EPIC-ANSWER>>>' "$heads" "$body")
+if [ -n "$judge" ]; then
+  answer=$body
+else
+  answer=$(printf '<<<IMPLEMENT-EPIC-ANSWER\n%s%s\nIMPLEMENT-EPIC-ANSWER>>>' "$heads" "$body")
+fi
 case "$program" in
 codex)
   # A thread's usage is its running total: one turn's more at each call.

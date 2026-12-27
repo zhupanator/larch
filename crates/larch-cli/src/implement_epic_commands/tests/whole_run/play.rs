@@ -352,12 +352,67 @@ impl Owner<'_> {
         None
     }
 
-    /// One reviewer's review call in `round`: whether it wrote its
-    /// findings.
-    fn call(&self, cli: &str, round: &str) -> bool {
-        self.call_as(cli, "review", (round, round), &[])
-            .inspect(|wrote| assert_eq!(*wrote, format!("findings-{round}-{cli}.md")))
-            .is_some()
+    /// `review-panel` of `round`, one `--call` for each of `who`, their
+    /// briefs filled for round `number`. The last line.
+    pub fn panel(
+        &self,
+        role: &str,
+        (number, round): (&str, &str),
+        who: &[&str],
+        extra: &[&str],
+    ) -> String {
+        let prs = format!("prs={}", self.pr);
+        let template = reference(&format!("v2/{role}.md"));
+        let mut calls = Vec::new();
+        for who in who {
+            let cli = who.split([':', '/']).next().unwrap_or(who);
+            let printed = self.verb(
+                "brief",
+                &[
+                    "--role",
+                    role,
+                    "--reviewer",
+                    cli,
+                    "--number",
+                    number,
+                    "--template",
+                    &template,
+                    "--set",
+                    &prs,
+                ],
+            );
+            let brief = printed[0].strip_prefix("brief ").expect("brief").to_owned();
+            let cloned = self.verb("clone", &["--prs", self.pr]);
+            let clone = cloned[0].split('\t').nth(1).expect("clone").to_owned();
+            calls.push([(*who).to_owned(), brief, clone]);
+        }
+        let mut argv = vec![
+            "review-panel",
+            "--run",
+            &self.session.run,
+            "--step",
+            self.step,
+            "--role",
+            role,
+            "--round",
+            round,
+            "--prs",
+            self.pr,
+        ];
+        for call in &calls {
+            argv.push("--call");
+            argv.extend(call.iter().map(String::as_str));
+        }
+        argv.extend_from_slice(extra);
+        let outcome = self
+            .session
+            .harness
+            .run(&argv)
+            .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
+        let last = outcome.lines.last().expect("a last line").clone();
+        let done = if last.starts_with("answered ") { 0 } else { 2 };
+        assert_eq!(outcome.code, done, "{:?}", outcome.lines);
+        last
     }
 
     /// A review round at `head` with no finding: the round reserved, each
@@ -371,18 +426,25 @@ impl Owner<'_> {
             .and_then(|line| line.strip_prefix("round "))
             .unwrap_or_else(|| panic!("{reserved:?}"))
             .to_owned();
-        let (mut ran, mut failed) = (Vec::new(), Vec::new());
-        for cli in ["codex", "sonnet"] {
-            if self.call(cli, &round) {
-                ran.push(cli);
-            } else {
-                failed.push(cli);
-            }
+        let mut end = self.panel("review", (&round, &round), &["codex", "sonnet"], &[]);
+        let failed: Vec<String> = end
+            .split_once(" failed ")
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .filter(|names| *names != "-")
+            .map(|names| names.split(',').map(str::to_owned).collect())
+            .unwrap_or_default();
+        if end.starts_with("unanswered ") {
+            // Opus stands in.
+            end = self.panel("review", (&round, &round), &["opus"], &[]);
         }
-        if ran.is_empty() {
-            assert!(self.call("opus", &round), "Opus stands in");
-            ran.push("opus");
-        }
+        let ran: Vec<String> = end
+            .strip_prefix(&format!("answered {round} ran "))
+            .and_then(|rest| rest.split_once(" failed "))
+            .unwrap_or_else(|| panic!("{end}"))
+            .0
+            .split(',')
+            .map(str::to_owned)
+            .collect();
         let failed_text = if failed.is_empty() {
             "-".to_owned()
         } else {
@@ -596,10 +658,10 @@ impl Owner<'_> {
                 .display()
                 .to_string(),
         );
-        let wrote = self.call_as(
-            "codex",
+        let end = self.panel(
             "check",
             (round, &next),
+            &["codex:1"],
             &[
                 "--findings",
                 &findings,
@@ -607,11 +669,9 @@ impl Owner<'_> {
                 &answers,
                 "--before",
                 agreed,
-                "--only",
-                "1",
             ],
         );
-        assert_eq!(wrote, Some(format!("findings-{next}-codex.md")));
+        assert_eq!(end, format!("answered {next} ran codex failed -"));
         let merged = harness.ok(&[
             "checks", "merge", "--dir", &dir_text, "--round", round, "--into", &next, "codex",
         ]);

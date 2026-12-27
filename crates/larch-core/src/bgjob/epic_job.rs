@@ -53,7 +53,10 @@ fn is_larch(program: &str) -> bool {
 }
 
 fn is_epic_verb(verb: &str) -> bool {
-    matches!(verb, "land" | "review-cli")
+    matches!(
+        verb,
+        "land" | "review-cli" | "review-panel" | "sort-findings"
+    )
 }
 
 /// The grace a stop gives the whole job of `entry`: the recorded one, or for
@@ -105,6 +108,8 @@ mod tests {
         for (command, epic) in [
             ("/p/scripts/larch.sh implement-epic land --run r", true),
             ("/p/bin/larch implement-epic review-cli --run r", true),
+            ("/p/bin/larch implement-epic review-panel --run r", true),
+            ("/p/bin/larch implement-epic sort-findings --run r", true),
             ("/p/scripts/larch.sh implement-epic record --run r", false),
             ("/p/scripts/larch.sh bgjob wait implement-epic land", false),
             ("/bin/sh -c true implement-epic land", false),

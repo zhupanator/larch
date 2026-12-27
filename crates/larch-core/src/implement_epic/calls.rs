@@ -139,6 +139,22 @@ impl<'a> Calls<'a> {
             .map(|call| call.end.unwrap_or(call.start))
     }
 
+    /// The attempt that `by`'s next call for `reviewer`'s part is: a call that
+    /// was stopped spent none. `None` once its retry ended.
+    #[must_use]
+    pub fn due(&self, reviewer: &str, by: &str) -> Option<u8> {
+        let spent = self
+            .of(reviewer, by)
+            .filter(|call| call.status != "stopped")
+            .filter_map(|call| call.attempt.parse::<u8>().ok())
+            .max();
+        match spent {
+            None => Some(1),
+            Some(1) => Some(2),
+            Some(_) => None,
+        }
+    }
+
     /// The reviewers whose own newest call answered.
     #[must_use]
     pub fn answering(&self) -> BTreeSet<&'a str> {

@@ -484,7 +484,7 @@ When Git can't tell what changed, the command never reports success. It prints `
 | `changed-files-tree-comparison-failed` | Run `git fsck`, then `git fetch` for a missing object. |
 | `changed-files-status-unreadable` | Run `git status` and repair what it reports. For a sparse index run `git sparse-checkout reapply --no-sparse-index`. |
 | `changed-files-head-unreadable` | Run `git fsck` and repair what it reports. |
-| `changed-files-name-not-utf8` | Rename the file that stderr names. |
+| `changed-files-name-not-utf8` | Rename the file that stderr names, and commit the rename if `HEAD` holds the file. A name that the change has already removed from `HEAD`, the index, and the working tree is not refused. |
 | `changed-files-no-repository` | Run it inside a Git work tree. |
 
 ### Changed-path Rust Clippy selector

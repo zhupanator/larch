@@ -4,12 +4,14 @@
 //! error with its reason and its remedy, so that no caller can take "unknown"
 //! for "nothing changed".
 
-use std::{collections::BTreeSet, fmt};
+use std::{collections::BTreeSet, fmt, fs, io};
 
 use larch_adapters::GixRepository;
 use larch_core::{
     GitPath, Head, ObjectId, RepositoryRead, RepositoryStatus, Revision, StatusOptions,
 };
+
+use crate::hook_commands::repository_path;
 
 const RECORDED_DEFAULT: &str = "refs/remotes/origin/HEAD";
 const ORIGIN_REFS: &str = "refs/remotes/origin/";
@@ -35,7 +37,8 @@ pub enum ChangedFilesError {
     TreeComparison,
     /// The state of the working tree can't be read.
     Status,
-    /// A changed file has this name, given lossily, which isn't UTF-8.
+    /// A changed file that is still there has this name, given lossily, which
+    /// isn't UTF-8.
     NameNotUtf8(String),
 }
 
@@ -83,7 +86,7 @@ impl fmt::Display for ChangedFilesError {
             ),
             Self::NameNotUtf8(name) => write!(
                 formatter,
-                "the file name {name:?} isn't UTF-8. Rename the file."
+                "the file name {name:?} isn't UTF-8. Rename the file, and commit the rename if HEAD holds the file."
             ),
         }
     }
@@ -102,8 +105,8 @@ pub fn all_changed_paths(
     // the trees for an index that can't be read.
     let status = worktree_status(repository)?;
     let mut paths = committed_names(repository, base)?;
-    paths.extend(tracked_names(&status)?);
-    paths.extend(names(&status.untracked)?);
+    paths.extend(tracked_names(repository, &status)?);
+    paths.extend(names(repository, &status.untracked)?);
     Ok(paths.into_iter().collect())
 }
 
@@ -126,26 +129,51 @@ pub fn tracked_worktree_paths(
     repository: &GixRepository,
 ) -> Result<Vec<String>, ChangedFilesError> {
     let status = worktree_status(repository)?;
-    Ok(tracked_names(&status)?.into_iter().collect())
+    Ok(tracked_names(repository, &status)?.into_iter().collect())
 }
 
 /// The paths as text. A replaced name would name no file, so one that isn't
-/// UTF-8 is refused.
+/// UTF-8 is refused while its file is still there. Once the change has removed
+/// the file, none is left to skip, and the replaced name is listed.
 fn names<'a>(
+    repository: &GixRepository,
     paths: impl IntoIterator<Item = &'a GitPath>,
 ) -> Result<BTreeSet<String>, ChangedFilesError> {
     paths
         .into_iter()
         .map(|path| {
-            std::str::from_utf8(path.as_bytes())
-                .map(str::to_owned)
-                .map_err(|_| {
-                    ChangedFilesError::NameNotUtf8(
-                        String::from_utf8_lossy(path.as_bytes()).into_owned(),
-                    )
-                })
+            let name = String::from_utf8_lossy(path.as_bytes()).into_owned();
+            if std::str::from_utf8(path.as_bytes()).is_err() && still_there(repository, path) {
+                return Err(ChangedFilesError::NameNotUtf8(name));
+            }
+            Ok(name)
         })
         .collect()
+}
+
+/// Whether `HEAD`, the index or the working tree may hold `path`: only its
+/// absence from all three, told for sure, is a no.
+fn still_there(repository: &GixRepository, path: &GitPath) -> bool {
+    let in_head = match repository.head() {
+        Ok(Head::Symbolic { target, .. } | Head::Detached { target }) => {
+            !matches!(repository.blob_id_at_commit(&target, path), Ok(None))
+        }
+        Ok(Head::Unborn { .. }) => false,
+        Err(_) => true,
+    };
+    in_head
+        || repository
+            .tracked_paths()
+            .map_or(true, |tracked| tracked.contains(path))
+        || repository.location().work_dir.is_some_and(|root| {
+            !matches!(
+                fs::symlink_metadata(repository_path(&root).join(repository_path(path))),
+                Err(error) if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                )
+            )
+        })
 }
 
 fn worktree_status(repository: &GixRepository) -> Result<RepositoryStatus, ChangedFilesError> {
@@ -159,13 +187,17 @@ fn worktree_status(repository: &GixRepository) -> Result<RepositoryStatus, Chang
         .map_err(|_| ChangedFilesError::Status)
 }
 
-fn tracked_names(status: &RepositoryStatus) -> Result<BTreeSet<String>, ChangedFilesError> {
+fn tracked_names(
+    repository: &GixRepository,
+    status: &RepositoryStatus,
+) -> Result<BTreeSet<String>, ChangedFilesError> {
     let entries = status
         .tree_to_index
         .entries()
         .iter()
         .chain(status.index_to_worktree.entries());
     names(
+        repository,
         entries
             // A rename changes its old path too.
             .flat_map(|entry| entry.source_path.iter().chain([&entry.path]))
@@ -198,7 +230,7 @@ fn committed_names(
     let changed = repository
         .tree_changed_names(&old, &new)
         .map_err(|_| ChangedFilesError::TreeComparison)?;
-    names(&changed)
+    names(repository, &changed)
 }
 
 fn commit_tree(
@@ -437,7 +469,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_name_that_is_not_utf8_is_refused() {
+    fn a_name_that_is_not_utf8_is_refused_until_its_file_is_gone() {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
 
         let repo = feature_repo();
@@ -466,5 +498,22 @@ mod tests {
         assert_eq!(committed, refused);
         let message = committed.expect_err("refused").to_string();
         assert!(message.contains("Rename the file"), "{message}");
+
+        // The branch renames the file that its base holds.
+        git(root, &["branch", "-f", "main", "HEAD"]);
+        git(root, &["rm", "-q", "--cached", "--", "bad-*"]);
+        fs::write(root.join("good.rs"), "x\n").expect("write");
+        git(root, &["add", "good.rs"]);
+        assert_eq!(tracked_worktree_paths(&repository), refused, "in HEAD");
+        git(root, &["commit", "-q", "-m", "rename"]);
+        assert_eq!(
+            all(root, None).expect("list"),
+            ["bad-\u{fffd}.rs", "good.rs"]
+        );
+        if fs::write(root.join(OsStr::from_bytes(b"bad-\xff.rs")), "x\n").is_ok() {
+            assert_eq!(all(root, None), refused);
+            let committed = committed_paths(&repository, None);
+            assert_eq!(committed, refused, "in the working tree");
+        }
     }
 }

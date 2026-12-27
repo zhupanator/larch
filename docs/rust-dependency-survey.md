@@ -138,3 +138,14 @@ The bespoke rule normalizes production token streams (comments and formatting
 dropped by lexing, `use` / `extern crate` skipped, generated markers and test
 paths / `#[cfg(test)]` / `#[test]` skipped), reports exact cross-module clone
 families at a fixed token threshold, and carries no baseline.
+
+## Skill frontmatter (issue #9914)
+
+`run-and-debug resolve` decides from a skill's frontmatter which name it answers
+to and who may start it, so it must read what Claude Code reads: comments,
+quotes, escapes and CRLF included. The survey checked crates.io metadata on
+2026-12-27.
+
+| Need | Candidates | Maintenance, license, and fit check | Selection |
+|------|------------|-------------------------------------|-----------|
+| YAML | [`yaml-rust2` 0.13.2](https://crates.io/crates/yaml-rust2/0.13.2), [`saphyr` 0.5.0](https://crates.io/crates/saphyr/0.5.0), [`serde_yaml_ng` 0.10.0](https://crates.io/crates/serde_yaml_ng/0.10.0), a handwritten subset | The first two are MIT OR Apache-2.0 and were released in 2026. `serde_yaml_ng` is MIT, was last released in 2024, and carries a C library translated to unsafe Rust. A subset misreads valid YAML, which was the bug. | Use `yaml-rust2` without default features, only in `larch-core`. It has no unsafe code of its own, refuses a duplicate key, and adds two small crates, `arraydeque` and `hashlink`, and no second version of any crate. `saphyr` also needs `ordered-float`, and its release was a day old. |

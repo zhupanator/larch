@@ -8,11 +8,15 @@
 
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
+use yaml_rust2::{Yaml, YamlLoader};
 
 /// Skills the debugger never runs, under any name.
 const REFUSED: [&str; 2] = ["run-and-debug", "upgrade-larch"];
+/// The frontmatter line that declares the shared lifecycle, before the
+/// skill's name.
+const LIFECYCLE: &str = "# larch-run-lifecycle: shared-v1 skill=";
 
 /// Where skills load from.
 pub struct Places<'a> {
@@ -40,13 +44,68 @@ pub struct Target {
     pub lifecycle: bool,
 }
 
-/// The value of `key` in a skill's frontmatter.
-fn field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-    text.strip_prefix("---\n")?
-        .lines()
-        .take_while(|line| *line != "---")
-        .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
-        .map(|value| value.trim().trim_matches(['"', '\'']))
+/// What a skill's frontmatter says.
+#[derive(Default)]
+struct Front {
+    name: Option<String>,
+    operator_only: bool,
+    /// The skill its lifecycle marker names, a comment to YAML.
+    lifecycle: Option<String>,
+}
+
+/// Read the frontmatter of the skill `file`, as YAML.
+///
+/// # Errors
+/// Refuses one that can't be read, whose skill may answer to any name.
+fn front(file: &Path) -> Result<Front, String> {
+    let text = fs::read_to_string(file).map_err(|error| format!("{}: {error}", file.display()))?;
+    parsed(&text).map_err(|why| {
+        format!(
+            "the frontmatter of {} can't be read, so what it loads as is uncertain: {why}",
+            file.display()
+        )
+    })
+}
+
+fn parsed(text: &str) -> Result<Front, String> {
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    if lines.next().map(str::trim_end) != Some("---") {
+        return Ok(Front::default());
+    }
+    let lines: Vec<&str> = lines.map(str::trim_end).collect();
+    let end = lines
+        .iter()
+        .position(|line| *line == "---")
+        .ok_or("it has no closing `---`")?;
+    let lines = &lines[..end];
+    let documents =
+        YamlLoader::load_from_str(&lines.join("\n")).map_err(|error| error.to_string())?;
+    let fields = match documents.as_slice() {
+        [] | [Yaml::Null] => None,
+        [Yaml::Hash(fields)] => Some(fields),
+        _ => return Err("it is no list of fields".to_owned()),
+    };
+    let field = |key: &str| fields?.get(&Yaml::String(key.to_owned()));
+    Ok(Front {
+        name: match field("name") {
+            None | Some(Yaml::Null) => None,
+            Some(Yaml::String(name)) => Some(name.clone()),
+            Some(_) => return Err("its `name` is no text".to_owned()),
+        },
+        operator_only: match field("disable-model-invocation") {
+            None | Some(Yaml::Null | Yaml::Boolean(false)) => false,
+            Some(Yaml::Boolean(true)) => true,
+            Some(Yaml::String(text)) if text == "true" => true,
+            Some(Yaml::String(text)) if text == "false" => false,
+            Some(_) => {
+                return Err("its `disable-model-invocation` is neither true nor false".to_owned());
+            }
+        },
+        lifecycle: lines
+            .iter()
+            .find_map(|line| line.strip_prefix(LIFECYCLE))
+            .map(str::to_owned),
+    })
 }
 
 /// The files under `claude` that answer to `name`: a skill by its folder or
@@ -65,9 +124,8 @@ fn answering(claude: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
         if !file.is_file() {
             continue;
         }
-        let text =
-            fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
-        if entry.file_name() == name || field(&text, "name") == Some(name) {
+        let front = front(&file)?;
+        if entry.file_name() == name || front.name.as_deref() == Some(name) {
             found.push(file);
         }
     }
@@ -151,41 +209,60 @@ pub fn resolve(
     let real = file
         .canonicalize()
         .map_err(|error| format!("{}: {error}", file.display()))?;
-    let inside = real
-        .strip_prefix(places.root)
-        .map_err(|_| format!("{} leads out of this checkout", file.display()))?;
-    if !file.ends_with("SKILL.md") || !tracked(inside)? {
+    let inside = |file: &Path| {
+        file.strip_prefix(places.root)
+            .map(Path::to_path_buf)
+            .map_err(|_| format!("{} leads out of this checkout", file.display()))
+    };
+    let (found, loaded) = (inside(&file)?, inside(&real)?);
+    // A link is tracked by its own path, and what it loads by another.
+    if !file.ends_with("SKILL.md")
+        || !among_skills(&loaded)
+        || !tracked(&found)?
+        || !tracked(&loaded)?
+    {
         return Err(format!(
             "{} is no tracked skill of this checkout",
             file.display()
         ));
     }
-    let target = read(name.to_owned(), file, false)?;
-    let text = fs::read_to_string(&real).map_err(|error| error.to_string())?;
+    let own = front(&file)?.name;
     let folder = real.parent().and_then(Path::file_name);
     if refused(name)
-        || field(&text, "name").is_some_and(refused)
+        || own.as_deref().is_some_and(refused)
         || folder.is_some_and(|folder| folder.to_str().is_some_and(refused))
     {
         return Err(format!("`{name}` is not run by the debugger"));
     }
-    Ok(target)
+    read(name.to_owned(), file, false)
+}
+
+/// Whether `file` is below a `.claude/skills` directory.
+fn among_skills(file: &Path) -> bool {
+    let folders: Vec<_> = file.components().map(Component::as_os_str).collect();
+    folders
+        .windows(2)
+        .any(|pair| pair[0] == ".claude" && pair[1] == "skills")
 }
 
 fn read(skill: String, file: PathBuf, larch: bool) -> Result<Target, String> {
-    let text = fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let front = front(&file)?;
+    let folder = file.parent().and_then(Path::file_name);
     Ok(Target {
         skill,
         larch,
-        operator_only: field(&text, "disable-model-invocation") == Some("true"),
-        lifecycle: text.contains("\n# larch-run-lifecycle: shared-v1 skill="),
+        operator_only: front.operator_only,
+        lifecycle: front.lifecycle.is_some_and(|declared| {
+            front.name.as_ref() == Some(&declared)
+                || folder.is_some_and(|folder| folder == declared.as_str())
+        }),
         file,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Places, resolve};
+    use super::{Places, Target, parsed, resolve};
     use std::{fs, path::Path};
 
     fn skill(claude: &Path, folder: &str, front: &str) {
@@ -251,6 +328,156 @@ mod tests {
         ] {
             let refusal = find(name).expect_err(name);
             assert!(refusal.contains(why), "{name}: {refusal}");
+        }
+    }
+
+    /// `/deploy` of a checkout whose own `deploy` is `text`, with the personal
+    /// skill `other` beside it. Every file is tracked but those of `loose`.
+    fn deploy(text: &str, personal: Option<&str>) -> Result<Target, String> {
+        let dir = tempfile::tempdir().expect("dir");
+        let base = dir.path().canonicalize().expect("base");
+        let (root, home) = (base.join("repo"), base.join("home"));
+        for (claude, folder, text) in [
+            (root.join(".claude"), "deploy", Some(text)),
+            (home.clone(), "other", personal),
+        ] {
+            let dir = claude.join("skills").join(folder);
+            fs::create_dir_all(&dir).expect("dir");
+            if let Some(text) = text {
+                fs::write(dir.join("SKILL.md"), text).expect("skill");
+            }
+        }
+        let places = Places {
+            plugin: &base,
+            project: vec![root.join(".claude")],
+            root: &root,
+            personal: vec![home],
+        };
+        resolve("/deploy", &places, |_| Ok(true))
+    }
+
+    #[test]
+    fn frontmatter_is_read_as_yaml() {
+        const PLAIN: &str = "---\nname: deploy\n---\n";
+        for name in [
+            "name: deploy # local",
+            "name: \"deploy\" # local",
+            "'name': 'deploy'",
+            "name:\n  deploy",
+            "name: \"de\\x70loy\"",
+        ] {
+            for text in [
+                format!("---\n{name}\n---\nbody\n"),
+                format!("\u{feff}---\r\n{name}\r\n---\r\nbody\r\n"),
+            ] {
+                let refusal = deploy(PLAIN, Some(&text)).expect_err(&text);
+                assert!(refusal.contains("loads in its place"), "{text}: {refusal}");
+            }
+        }
+        for (value, only) in [
+            ("true # operator only", true),
+            ("\"true\"", true),
+            ("True\r", true),
+            ("false # anyone", false),
+            ("", false),
+        ] {
+            let text = format!("---\ndisable-model-invocation: {value}\n---\n");
+            let target = deploy(&text, None).expect(&text);
+            assert_eq!(target.operator_only, only, "{text}");
+        }
+        // One that can't be read may answer to any name, or be the operator's.
+        for text in [
+            "---\nname: [deploy\n---\n",
+            "---\nname: other\nname: deploy\n---\n",
+            "---\nname: other\n",
+            "---\nname: [deploy]\n---\n",
+            "---\ndeploy\n---\n",
+            "---\ndisable-model-invocation: maybe\n---\n",
+        ] {
+            for given in [deploy(PLAIN, Some(text)), deploy(text, None)] {
+                let refusal = given.expect_err(text);
+                assert!(refusal.contains("can't be read"), "{text}: {refusal}");
+            }
+        }
+        assert!(deploy(PLAIN, Some("no frontmatter\n---\nname: deploy\n")).is_ok());
+    }
+
+    #[test]
+    fn only_a_skills_own_frontmatter_line_declares_the_lifecycle() {
+        let marker = "# larch-run-lifecycle: shared-v1 skill=";
+        for (text, declared) in [
+            (format!("---\n{marker}deploy\nname: deploy\n---\n"), true),
+            (format!("---\r\n{marker}deploy\r\n---\r\n"), true),
+            (format!("---\n{marker}other\nname: deploy\n---\n"), false),
+            (
+                format!("---\nname: deploy\n---\n```yaml\n---\n{marker}deploy\n---\n```\n"),
+                false,
+            ),
+            (
+                format!("---\ndescription: |\n  {marker}deploy\n---\n"),
+                false,
+            ),
+        ] {
+            let target = deploy(&text, None).expect(&text);
+            assert_eq!(target.lifecycle, declared, "{text}");
+        }
+    }
+
+    #[test]
+    fn larchs_own_skills_can_all_be_read() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut read = 0;
+        for skills in ["skills", ".claude/skills"] {
+            for entry in fs::read_dir(root.join(skills)).expect("skills") {
+                let file = entry.expect("entry").path().join("SKILL.md");
+                if let Ok(text) = fs::read_to_string(&file) {
+                    let front =
+                        parsed(&text).unwrap_or_else(|why| panic!("{}: {why}", file.display()));
+                    assert!(front.name.is_some(), "{}", file.display());
+                    read += 1;
+                }
+            }
+        }
+        assert!(read > 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_must_be_tracked_and_stay_among_the_skills() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path().canonicalize().expect("root");
+        let claude = root.join(".claude");
+        skill(&claude, "real", "name: real");
+        fs::create_dir_all(root.join("examples")).expect("dir");
+        fs::write(root.join("examples/deploy.md"), "body\n").expect("file");
+        for (folder, to) in [
+            ("loose", "../../../examples/deploy.md"),
+            ("outside", "../../../examples/deploy.md"),
+            ("loose-inside", "../real/SKILL.md"),
+            ("inside", "../real/SKILL.md"),
+        ] {
+            let dir = claude.join("skills").join(folder);
+            fs::create_dir_all(&dir).expect("dir");
+            std::os::unix::fs::symlink(to, dir.join("SKILL.md")).expect("link");
+        }
+        let places = Places {
+            plugin: &root.join("no-plugin"),
+            project: vec![claude],
+            root: &root,
+            personal: vec![],
+        };
+        for (name, runs) in [
+            ("loose", false),
+            ("outside", false),
+            ("loose-inside", false),
+            ("inside", true),
+            ("real", false),
+        ] {
+            let found = resolve(name, &places, |file| {
+                assert!(file.is_relative(), "{}", file.display());
+                Ok(!file.to_string_lossy().contains("loose"))
+            });
+            assert_eq!(found.is_ok(), runs, "{name}: {found:?}");
         }
     }
 }

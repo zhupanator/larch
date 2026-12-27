@@ -371,7 +371,7 @@ pub(super) async fn publish(
 ) -> Result<Confirmed, Unposted> {
     let (step, pr) = (to.step.as_str(), to.pr.as_str());
     let composed = content.and_then(|content| {
-        let what = what.map_or_else(|| rounds::describe(file), str::to_owned);
+        let what = what.map_or_else(|| to.describe(file, content), str::to_owned);
         let body = rounds::compose_protocol_two_comment(step, file, &what, content)?;
         let body = redact_issue_text_outbound(&body).map_err(|error| error.to_string())?;
         Ok((body, digest(content)))

@@ -202,7 +202,7 @@ mod round_files_tests {
             assert_eq!(posted.len(), 3, "{posted:?}");
             assert!(
                 posted[0].starts_with(
-                    "<!-- implement-epic:s1:findings-1.md -->\nFindings of round 1\n\n``````text\n"
+                    "<!-- implement-epic:s1:findings-1.md -->\nFindings of CI failure (round 1)\n\n``````text\n"
                 ),
                 "{}",
                 posted[0]
@@ -539,7 +539,7 @@ mod round_files_tests {
                 let written = larch_core::implement_epic::rounds::compose_protocol_two_comment(
                     "s1",
                     file,
-                    &larch_core::implement_epic::rounds::describe(file),
+                    landed.lines().nth(1).expect("what it is"),
                     &text,
                 )
                 .expect("comment");

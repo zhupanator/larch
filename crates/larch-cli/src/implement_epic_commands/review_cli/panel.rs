@@ -260,6 +260,10 @@ fn named(names: &[String]) -> String {
 pub fn review_panel_verb(args: &ReviewPanelArgs) -> Verb {
     review_panel(
         args,
+        // A test's forge is its own thread's.
+        #[cfg(test)]
+        |args, dir, parts| in_turn(review_cli_verb, args, dir, parts),
+        #[cfg(not(test))]
         |args, dir, parts| at_once(review_cli_verb, args, dir, parts),
         sort_findings_verb,
     )

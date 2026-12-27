@@ -317,3 +317,46 @@ mod caps_tests {
         );
     }
 }
+
+/// #9990 acceptance 10: a step's one sequence of rounds, each by its kind and
+/// a review by its place in the cap. What no file tells is no review.
+#[test]
+fn a_round_is_named_by_its_kind_and_its_place() {
+    let reviewed = "heads: a\n## 1. blocking: x\n";
+    let files: super::Files = [
+        (
+            "findings-1.md",
+            "heads: a\n## 1. blocking: the job tests failed\n",
+        ),
+        ("findings-2-codex.md", reviewed),
+        (
+            "findings-3.md",
+            "heads: a\n## 1. blocking: a conflict with main\n",
+        ),
+        ("findings-4-codex.md", reviewed),
+        ("findings-5-codex.md", reviewed),
+        ("triage-6.md", "heads: a\n"),
+        ("after-7.md", "after: 5\n"),
+        ("findings-8.md", "heads: a\n"),
+    ]
+    .into_iter()
+    .map(|(name, text)| (name.to_owned(), text.to_owned()))
+    .collect();
+    let names: Vec<String> = (1..=9)
+        .map(|round| super::round_name(&files, false, round))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "CI failure (round 1)",
+            "review 1 of 3 (round 2)",
+            "conflict (round 3)",
+            "review 2 of 3 (round 4)",
+            "review 3 of 3 (round 5)",
+            "vote after review 3 of 3 (round 6)",
+            "check after agreement (round 7)",
+            "round 8 (its kind is unknown)",
+            "round 9 (its kind is unknown)",
+        ]
+    );
+}

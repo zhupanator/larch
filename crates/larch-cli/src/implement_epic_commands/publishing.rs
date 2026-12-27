@@ -10,11 +10,12 @@ use super::{
 };
 use larch_adapters::{PathIntent, TemporaryRoot, read_utf8};
 use larch_core::implement_epic::{
+    caps,
     checks::Files,
     forge::{ChangeRequest, RunForge},
     inputs::{self, Inputs},
     publishing::{self, Kind},
-    read_evidence,
+    read_evidence, rounds,
     table::project_of,
 };
 use std::{collections::BTreeSet, fs, path::Path, path::PathBuf};
@@ -210,6 +211,21 @@ pub(super) async fn hold_prs(
 }
 
 impl Destination {
+    /// What a person reads above `text`, posted as `file`: its round is named
+    /// by the step's files and it.
+    pub(super) fn describe(&self, file: &str, text: &str) -> String {
+        let files = trusted(&self.dir).ok().map(|mut files| {
+            files.insert(file.to_owned(), text.to_owned());
+            files
+        });
+        rounds::describe(file, |round| {
+            files.as_ref().map_or_else(
+                || caps::unknown_round(round),
+                |files| caps::round_name(files, self.migrated, round),
+            )
+        })
+    }
+
     /// Whether `text` may be posted as the step's `file`, by the step's files
     /// and it: a post is judged as it will stand among them.
     pub(super) fn check(&self, file: &str, text: &str) -> Result<(), String> {

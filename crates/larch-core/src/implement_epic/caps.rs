@@ -35,6 +35,55 @@ pub(super) fn cap_rounds(files: &Files, migrated: bool) -> Vec<u32> {
     rounds::cap_rounds(&names, |name| files.get(name).cloned(), migrated)
 }
 
+/// What a person reads round `round` as (#9990): its kind, for a review its
+/// place in the cap, and its number. A round whose files tell no kind is said
+/// to be of an unknown one, never a review.
+#[must_use]
+pub fn round_name(files: &Files, migrated: bool, round: u32) -> String {
+    let ran = cap_rounds(files, migrated);
+    let before = ran.iter().filter(|ran| **ran < round).count();
+    if ran.contains(&round) {
+        return format!("review {} of {REVIEW_CAP} (round {round})", before + 1);
+    }
+    let list = files.get(&format!("findings-{round}.md"));
+    if files.contains_key(&format!("after-{round}.md"))
+        || files.contains_key(&format!("exhausted-{round}.md"))
+        || list.is_some_and(|text| rounds::after_of(text).is_some())
+    {
+        return format!("check after agreement (round {round})");
+    }
+    if is_panel(files, round) {
+        return format!("vote after review {before} of {REVIEW_CAP} (round {round})");
+    }
+    let heading = list.and_then(|text| {
+        let mut lines = text.lines();
+        lines.find(|line| rounds::finding_heading(line).is_some())
+    });
+    if let Some((_, title)) = heading.and_then(|line| line.split_once("blocking: ")) {
+        if title.starts_with("a conflict with ") {
+            return format!("conflict (round {round})");
+        }
+        if title.starts_with("the job ") && title.ends_with(" failed") {
+            return format!("CI failure (round {round})");
+        }
+    }
+    // A review whose first call has bound it, and none has ended.
+    let bound = inputs::of_round(files, round).ok().flatten();
+    if bound.is_some_and(|bound| bound.role != "discuss")
+        && before < REVIEW_CAP
+        && ran.iter().all(|ran| *ran < round)
+    {
+        return format!("review {} of {REVIEW_CAP} (round {round})", before + 1);
+    }
+    unknown_round(round)
+}
+
+/// [`round_name`] where the step's files could not be read.
+#[must_use]
+pub fn unknown_round(round: u32) -> String {
+    format!("round {round} (its kind is unknown)")
+}
+
 /// Whether a findings file holds finding `number` under a heading.
 fn holds(text: &str, number: u32) -> bool {
     text.lines()

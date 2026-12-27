@@ -237,9 +237,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 "session_id": CHAT});
             let answer = self.bin.join("sonnet.json");
             fs::write(&answer, result.to_string()).expect("sonnet answer");
-            // Opus is the judge, which keeps the round's two claims.
+            // Opus is the judge, which keeps two of the round's claims,
+            // files the third and discards the fourth.
             let judged = json!({"type": "result", "subtype": "success", "is_error": false,
-                "result": "B001 | KEEP | harm | x.txt:1\nB002 | KEEP | ordinary | x.txt:1",
+                "result": "B001 | KEEP | harm | x.txt:1\nB002 | KEEP | ordinary | x.txt:1\nB003 | FILE | older | y.txt:1\nB004 | DISCARD | minor | y.txt:2",
                 "session_id": CHAT});
             let judge = self.bin.join("opus.json");
             fs::write(&judge, judged.to_string()).expect("the judge's answer");
@@ -494,15 +495,16 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     }
 
     /// Step 4's first review at `head`: both reviewers' briefs and calls,
-    /// Codex finding two things and Sonnet none.
+    /// Codex finding four things and Sonnet one of them. Two are left to
+    /// settle; the filed and the discarded one need nothing up to the landing.
     fn first_review(owner: &Owner, head: &str) {
         let reserved = owner.s1("round-review", &["--prs", &owner.pr]);
         assert!(reserved.ends_with(&["review 1 of 3".to_owned(), "round 1".to_owned()]));
         owner.codex_says(&format!(
-            "heads: {head}\n## 1. blocking: X loses its last line\nx.txt:1\n## 2. not blocking: name it Y\nx.txt:1\nblocking: 1   not blocking: 1"
+            "heads: {head}\n## 1. blocking: X loses its last line\nx.txt:1\n## 2. not blocking: name it Y\nx.txt:1\n## 3. blocking: an old leak\ny.txt:1\n## 4. blocking: a wish\ny.txt:2\nblocking: 3   not blocking: 1"
         ));
         owner.sonnet_says(&format!(
-            "heads: {head}\nresult: none\nblocking: 0   not blocking: 0"
+            "heads: {head}\n## 1. an old leak\ny.txt:1\nfindings: 1"
         ));
         let template = references("v2/review.md");
         let prs = format!("prs={}", owner.pr);
@@ -538,7 +540,22 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             "answered 1 ran codex,sonnet failed -",
             "{lines:?}"
         );
-        assert!(owner.dir.join("sort-1.md").is_file(), "{lines:?}");
+        let left: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.starts_with("## "))
+            .collect();
+        assert_eq!(
+            left,
+            [
+                "## codex-1: blocking: X loses its last line",
+                "## codex-2: blocking: name it Y"
+            ]
+        );
+        assert!(
+            owner
+                .read("sort-1.md")
+                .contains("raised B003: codex-3, sonnet-1\n")
+        );
         owner.log("review", "1 ran codex,sonnet failed -");
     }
 
@@ -999,7 +1016,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         ];
         values.extend(COUNTS);
         handback(&owner, "more", &values);
-        assert_eq!(owner.s1("record", &[]), ["next more"]);
+        let older = "older 1: file them with found-sorted --step s1";
+        assert_eq!(owner.s1("record", &[]), [older, "next more"]);
         let template = references("v2/owner.md");
         let printed = owner.s1(
             "brief",

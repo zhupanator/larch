@@ -3,14 +3,16 @@
 
 use super::{SONNET_SESSION, Setup, block_on, last, read, setup, stop_when};
 use crate::implement_epic_commands::{
-    Outcome, ReviewCliArgs, ReviewPanelArgs, SortFindingsArgs, Verb,
+    Outcome, ReviewCliArgs, ReviewPanelArgs, ReviewedArgs, SortFindingsArgs, Verb,
     account::EpicAccount,
+    binding::set_test_forge,
     finding::sorted::{due_lines, file_sorted},
     review_cli::{
         CallSetup,
         panel::{at_once, in_turn, review_panel},
         sorting::sort_findings,
     },
+    reviewing::reviewed,
     round_inputs,
 };
 use larch_core::{
@@ -485,6 +487,81 @@ fn a_round_goes_on_without_a_reviewer_that_failed_twice() {
     let again = panel(&setup, &args);
     assert_eq!(last(&again), last(&outcome));
     assert_eq!(setup.claude_calls().len(), 3);
+}
+
+/// The landing gate's verdict on the step at its heads now.
+fn gate(setup: &Setup) -> Outcome {
+    set_test_forge(Some(setup.world.forge.clone()));
+    let verdict = reviewed(&ReviewedArgs {
+        run: setup.run.dir.clone(),
+        step: "s1".to_owned(),
+        prs: setup.prs.to_vec(),
+        heads: vec![setup.head("low"), setup.head("up")],
+        merged: Vec::new(),
+        fetch: false,
+    });
+    set_test_forge(None);
+    verdict.expect("a verdict")
+}
+
+/// #9990 acceptance 11 and 13: with both reviewers' answers there and the
+/// sorting left out, the command and the gate refuse. Sorted with every claim discarded, the round is clean, and an
+/// altered or lost record of it is not.
+#[test]
+fn only_a_sorted_round_is_clean() {
+    let setup = setup(ForgeKind::GitHub);
+    setup.log("note", "its review panel: codex sonnet");
+    let clones = [setup.clone(), setup.clone()];
+    let text = format!(
+        "{}\n## 1. small\nsrc/a.rs:1\nfindings: 1",
+        setup.heads_line()
+    );
+    setup.answer(&text);
+    setup.claude_steps(&[reviews(&text), answers("B001 | DISCARD | minor | a")]);
+    let args = round_of(
+        &setup,
+        "review",
+        1,
+        &[("codex", &clones[0]), ("sonnet", &clones[1])],
+    );
+    let pins = PanelPins::shipped().expect("shipped pins");
+    let unsorted = review_panel(
+        &args,
+        |args, dir, parts| in_turn(|call| setup.outcome_with(call, &pins), args, dir, parts),
+        |_| Ok(Outcome::ok(Vec::new())),
+    )
+    .map(|outcome| outcome.lines)
+    .expect_err("not sorted");
+    assert!(unsorted.contains("are not sorted"), "{unsorted}");
+    let heads = setup.heads_line();
+    setup.step_file(
+        "triage-1.md",
+        &format!("{heads}\nreviewers: codex sonnet\n"),
+    );
+    setup.step_file("findings-1.md", &format!("{heads}\n"));
+    let blocked = |what: &str| {
+        let verdict = gate(&setup);
+        assert_ne!(verdict.code, 0, "{what}: {:?}", verdict.lines);
+        verdict.lines.concat()
+    };
+    let unsorted = blocked("unsorted");
+    assert!(unsorted.contains("are not sorted"), "{unsorted}");
+    let sorted = panel(&setup, &args);
+    assert_eq!(
+        sorted.lines[sorted.lines.len() - 2..],
+        [
+            "sorted sort-1.md: keep 0 file 0 discard 1",
+            "answered 1 ran codex,sonnet failed -"
+        ]
+    );
+    let clean = gate(&setup);
+    assert_eq!(clean.code, 0, "{:?}", clean.lines);
+
+    let record = read(&setup.dir(), "sort-1.md");
+    setup.step_file("sort-1.md", &record.replace("| minor |", "| false |"));
+    blocked("altered");
+    fs::remove_file(setup.dir().join("sort-1.md")).expect("record");
+    blocked("lost");
 }
 
 /// #9990: with every reviewer out the round is unanswered, never clean.

@@ -5422,7 +5422,7 @@ fi
                 .find(|body| body.contains("outage-1-1.md"))
                 .expect("the outage comment");
             assert!(
-                body.contains("Panel outage in discussion 1 of round 1")
+                body.contains("Panel outage in discussion 1 of review 1 of 3 (round 1)")
                     && body.contains("items: 1")
                     && body.contains("opus: opus failed twice"),
                 "{body}"

@@ -11,11 +11,12 @@ use crate::implement_epic::{
     brief::{CHECK_FORM, REVIEW_FORM, search, shared_text},
     checks::Files,
     inputs::{Inputs, SORTING, digest},
-    panel_pins::{Cli, Role},
+    panel_answer::{CheckGround, Grammar, file_name, reread},
+    panel_pins::{Cli, Pin, Role},
     rounds::finding_heading,
     sorting::{
         CHANGE_BRIEF, Route, Verdict,
-        record::{Batch, Sorted},
+        record::{Batch, Sorted, retained},
     },
 };
 use std::{collections::BTreeSet, fmt::Write as _};
@@ -24,6 +25,10 @@ const REVIEW: &str = include_str!("../../../skills/shared/review/repair.md");
 const CHECK: &str = include_str!("../../../skills/shared/review/repair-check.md");
 /// The one reviewer of a repair.
 pub const REVIEWER: Cli = Cli::Codex;
+/// The reviewer's model and effort, agreed for every repair (#9914): no
+/// setting of `/implement-epic` changes them.
+const MODEL: &str = "gpt-6.3-astra";
+const EFFORT: &str = "high";
 
 /// The file of what round `round` leaves open.
 #[must_use]
@@ -47,6 +52,38 @@ pub const fn role(round: u32) -> Role {
     }
 }
 
+/// What round `round`'s reviewer runs as.
+#[must_use]
+pub fn reviewer_pin(round: u32) -> Pin {
+    Pin {
+        role: role(round),
+        cli: REVIEWER,
+        model: MODEL.to_owned(),
+        effort: Some(EFFORT.to_owned()),
+    }
+}
+
+/// The file of round `round`'s answer.
+#[must_use]
+pub fn answer_file(round: u32) -> String {
+    file_name(role(round), &round.to_string(), REVIEWER.as_str())
+}
+
+/// What round `round`'s answer is checked against: `open`, what the round
+/// before left open, and `highest`, the highest number before it.
+#[must_use]
+pub const fn grammar(round: u32, open: &str, highest: u32) -> Grammar<'_> {
+    if round == 1 {
+        Grammar::Review
+    } else {
+        Grammar::Check(CheckGround {
+            findings: open,
+            highest,
+            checked_by: None,
+        })
+    }
+}
+
 /// The record round `round` is bound to: the change, the report and the
 /// answers it was asked of (I-Stale-1).
 #[must_use]
@@ -66,6 +103,85 @@ pub fn head_of(files: &Files, round: u32) -> Option<&str> {
         .get(&Inputs::file(round))?
         .lines()
         .find_map(|line| line.strip_prefix("head: "))
+}
+
+/// The files round `round` made, by name.
+#[must_use]
+pub fn made_by(files: &Files, round: u32) -> Vec<&str> {
+    let named = [
+        Inputs::file(round),
+        answer_file(round),
+        older_file(round),
+        open_file(round),
+        format!("sort-{round}.md"),
+    ];
+    let call = format!("sort-{round}-");
+    files
+        .keys()
+        .filter(|name| named.contains(name) || name.starts_with(&call))
+        .map(String::as_str)
+        .collect()
+}
+
+/// Round `round`'s saved answer, held to `head` and to its grammar again.
+fn saved(files: &Files, round: u32, head: &str) -> Result<(), String> {
+    let name = answer_file(round);
+    let text = files.get(&name).ok_or_else(|| format!("no {name}"))?;
+    let open = files
+        .get(&open_file(round.saturating_sub(1)))
+        .map_or("", String::as_str);
+    let grammar = grammar(round, open, highest(files, round));
+    reread(text, &[Some(head.to_owned())], &grammar).map_err(|why| format!("{name}: {why}"))
+}
+
+/// Why nothing round `round` saved may be used for `bound`, its record now,
+/// at `head`; `None` when all of it may, or there is nothing (I-Stale-1).
+#[must_use]
+pub fn unusable(files: &Files, round: u32, (bound, head): (&str, &str)) -> Option<String> {
+    let record = Inputs::file(round);
+    let made = made_by(files, round);
+    match files.get(&record) {
+        None if made.is_empty() => None,
+        None => Some(format!("no {record} says what they answer")),
+        Some(kept) if kept != bound => Some("another head, report or answers".to_owned()),
+        Some(_) if made.len() == 1 => None,
+        Some(_) => saved(files, round, head).err(),
+    }
+}
+
+/// What round `round` left open, held to the round's own record, answer and
+/// sorting.
+///
+/// # Errors
+/// A round that has not ended, and a list its files do not make.
+pub fn ended(files: &Files, round: u32) -> Result<&str, String> {
+    let name = open_file(round);
+    let open = files
+        .get(&name)
+        .ok_or_else(|| format!("round {round} has not ended: no {name}"))?;
+    let made = || {
+        let head = head_of(files, round).ok_or_else(|| format!("no {}", Inputs::file(round)))?;
+        saved(files, round, head)?;
+        left_open(files, round)
+    };
+    let why = match made() {
+        Ok(made) if made == *open => return Ok(open),
+        Ok(_) => "it holds another list".to_owned(),
+        Err(why) => why,
+    };
+    Err(format!(
+        "{name} is not what round {round}'s files make: {why}. Restore them, or review from round 1 in a new --dir"
+    ))
+}
+
+/// The list of what round `round`'s answer leaves open once it is sorted.
+///
+/// # Errors
+/// No answer, or one not sorted to its end.
+pub fn left_open(files: &Files, round: u32) -> Result<String, String> {
+    let name = answer_file(round);
+    let text = files.get(&name).ok_or_else(|| format!("no {name}"))?;
+    retained(files, round, REVIEWER.as_str(), text).map(|text| open_list(&text))
 }
 
 /// The reviewer's brief for round `round`.
@@ -140,7 +256,7 @@ pub fn numbers(list: &str) -> BTreeSet<u32> {
 #[must_use]
 pub fn highest(files: &Files, round: u32) -> u32 {
     (1..round)
-        .filter_map(|of| files.get(&format!("findings-{of}-{}.md", REVIEWER.as_str())))
+        .filter_map(|of| files.get(&answer_file(of)))
         .flat_map(|text| numbers(text))
         .max()
         .unwrap_or(0)

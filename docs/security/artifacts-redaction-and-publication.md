@@ -756,7 +756,7 @@ responsible repository's disclosure policy.
 Codex, and the claims to the judge's Claude model. The caller keeps client
 material out of the report. The files of the rounds, the raw output and the token
 counts stay in the directory given with `--dir`, which must be outside the clone.
-The files staged under the clone's `.git/scratch/` are removed after each call.
+The files staged under the clone's `.git/scratch/`, in a directory of each call's own, are removed after the call.
 Nothing of these is published.
 
 ## Vendor accounts

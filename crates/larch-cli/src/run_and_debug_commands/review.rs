@@ -1,7 +1,9 @@
 //! `run-and-debug review`: one round of a repair's review, to its end.
 //!
 //! Every file of a round is linked into place once, so the same command again
-//! goes on where a stopped one ended and repeats no answered call.
+//! goes on where a stopped one ended and repeats no answered call. A round
+//! asked of something else before its end sets its files aside and starts
+//! again, so nothing saved is used for inputs it does not answer.
 
 use crate::{
     audit_epic_run_commands::panel::{
@@ -23,19 +25,20 @@ use larch_core::{
     implement_epic::{
         checks::Files,
         inputs::Inputs,
-        panel_answer::{CheckGround, Grammar, file_name, file_text},
-        panel_pins::{Cli, PanelPins, Role},
+        panel_answer::{Grammar, file_text},
+        panel_pins::{PanelPins, Pin, Role},
         settings::{ProbeLimits, cli_limits, reviewers_setting},
         sorting::{
             Route,
-            record::{Batch, State, retained},
+            record::{Batch, State},
         },
         table::one_line,
     },
     reviewer_panel::Outcome as CallOutcome,
     run_and_debug::{
-        REVIEWER, answered, brief, head_of, highest, inputs, judge_brief, numbers, older,
-        older_file, open_file, open_list, role,
+        REVIEWER, answer_file, answered, brief, ended, grammar, head_of, highest, inputs,
+        judge_brief, left_open, made_by, numbers, older, older_file, open_file, reviewer_pin,
+        unusable,
     },
 };
 use std::{
@@ -62,7 +65,8 @@ pub struct ReviewArgs {
     /// The bug report with its fix plan, free of client material.
     #[arg(long)]
     pub report: PathBuf,
-    /// 1 for the review, then one more for each check.
+    /// 1 for the review, then one more for each check. A round that had not
+    /// ended when the clone moved is run again under its own number.
     #[arg(long)]
     pub round: u32,
     /// From round 2: the answers to what the last round left open.
@@ -99,6 +103,60 @@ fn files(dir: &Path) -> Result<Files, String> {
     Ok(files)
 }
 
+/// Hold the review directory: one review at a time works in it. The lock goes
+/// with the file, also when the process is killed.
+fn held(dir: &Path) -> Result<fs::File, String> {
+    let path = dir.join(".lock");
+    let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+    let file = fs::File::create(&path).map_err(|error| failed(&error))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => {
+            Err(format!("another review is running in {}", dir.display()))
+        }
+        Err(fs::TryLockError::Error(error)) => Err(failed(&error)),
+    }
+}
+
+/// Set aside what round `round` saved when it does not answer `asked`, the
+/// round's record now and its head. Returns the line that says so.
+///
+/// # Errors
+/// Refuses a round that has ended: its result stands.
+fn set_aside(
+    dir: &Path,
+    files: &Files,
+    round: u32,
+    asked: (&str, &str),
+) -> Result<Option<String>, String> {
+    let Some(why) = unusable(files, round, asked) else {
+        return Ok(None);
+    };
+    let open = open_file(round);
+    if files.contains_key(&open) {
+        ended(files, round)?;
+        return Err(format!(
+            "round {round} has ended, and {open} is its result for {why}: take the next round"
+        ));
+    }
+    for number in 1..=u32::MAX {
+        let to = dir.join(format!("aside-{round}-{number}"));
+        match fs::create_dir(&to) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            made => made.map_err(|error| format!("{}: {error}", to.display()))?,
+        }
+        for name in made_by(files, round) {
+            fs::rename(dir.join(name), to.join(name))
+                .map_err(|error| format!("{name} to {}: {error}", to.display()))?;
+        }
+        return Ok(Some(format!("aside {}: {why}", to.display())));
+    }
+    Err(format!(
+        "{}: no free name to set files aside",
+        dir.display()
+    ))
+}
+
 /// Link `text` into place as `name`. The first stands: one there with another
 /// text is refused.
 fn keep(dir: &Path, name: &str, text: &str) -> Result<(), String> {
@@ -110,7 +168,7 @@ fn keep(dir: &Path, name: &str, text: &str) -> Result<(), String> {
                 Ok(())
             } else {
                 Err(format!(
-                    "{} was made of something else: take the next round",
+                    "{} was changed since this round made it: restore it, or review from round 1 in a new --dir",
                     path.display()
                 ))
             }
@@ -160,27 +218,25 @@ pub fn review(args: &ReviewArgs) -> Verb {
     if dir.starts_with(&clone) {
         return Err("--dir is inside the clone, where the judge would read it".to_owned());
     }
+    let _held = held(&dir)?;
     let report = read(&args.report)?;
     let before = files(&dir)?;
     let mut answers = String::new();
-    let mut open = String::new();
+    let mut open = "";
     if args.round > 1 {
-        let last = open_file(args.round - 1);
-        open.clone_from(
-            before
-                .get(&last)
-                .ok_or_else(|| format!("round {} has not ended: no {last}", args.round - 1))?,
-        );
+        open = ended(&before, args.round - 1)?;
         if let Some(path) = &args.answers {
             answers = read(path)?;
         }
-        answered(&open, &answers)?;
+        answered(open, &answers)?;
     } else if args.answers.is_some() {
         return Err("round 1 has no findings to answer".to_owned());
     }
     let read_clone = ReviewClone::new(&clone);
     let (base, head) = revisions(&read_clone, &args.base)?;
     let bound = inputs(args.round, (&base, &head), &report, &answers);
+    let mut lines = Vec::new();
+    lines.extend(set_aside(&dir, &before, args.round, (&bound, &head))?);
     keep(&dir, &Inputs::file(args.round), &bound)?;
     let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
     let diff = |from: &str| {
@@ -203,21 +259,12 @@ pub fn review(args: &ReviewArgs) -> Verb {
         let last = head_of(&before, args.round - 1).ok_or("the last round has no record")?;
         round.given.extend([
             ("fix.patch", diff(last)?),
-            ("findings.md", open.clone()),
+            ("findings.md", open.to_owned()),
             ("answers.md", answers),
             ("highest", format!("{top}\n")),
         ]);
     }
-    let grammar = if args.round == 1 {
-        Grammar::Review
-    } else {
-        Grammar::Check(CheckGround {
-            findings: &open,
-            highest: top,
-            checked_by: None,
-        })
-    };
-    let mut lines = Vec::new();
+    let grammar = grammar(args.round, open, top);
     if let Some(why) = round.reviewed(&runtime, (&head, &grammar), &mut lines)? {
         lines.push(format!("failed {why}"));
         return Ok(Outcome::with_code(lines, FAILED_EXIT));
@@ -228,12 +275,12 @@ pub fn review(args: &ReviewArgs) -> Verb {
         return Ok(Outcome::with_code(lines, FAILED_EXIT));
     }
     if revisions(&read_clone, &args.base)? != (base, head.clone()) {
-        return Err("the clone moved during the review: take the next round".to_owned());
+        return Err(format!(
+            "the clone moved during the review: run round {} again to review its new head",
+            args.round
+        ));
     }
-    let now = files(&dir)?;
-    let answer = file_name(role(args.round), &args.round.to_string(), REVIEWER.as_str());
-    let text = now.get(&answer).ok_or_else(|| format!("no {answer}"))?;
-    let left = open_list(&retained(&now, args.round, REVIEWER.as_str(), text)?);
+    let left = left_open(&files(&dir)?, args.round)?;
     let name = open_file(args.round);
     keep(&dir, &name, &left)?;
     let count = numbers(&left).len();
@@ -253,8 +300,8 @@ impl Round<'_> {
         (head, grammar): (&str, &Grammar<'_>),
         lines: &mut Vec<String>,
     ) -> Result<Option<String>, String> {
-        let role = role(self.number);
-        let name = file_name(role, &self.number.to_string(), REVIEWER.as_str());
+        let name = answer_file(self.number);
+        // One that does not answer this round's record was set aside.
         if self.dir.join(&name).is_file() {
             return Ok(None);
         }
@@ -262,7 +309,7 @@ impl Round<'_> {
         for attempt in 1..=2 {
             let called = self.call(
                 runtime,
-                (role, REVIEWER, attempt),
+                (&reviewer_pin(self.number), attempt),
                 &brief(self.number),
                 lines,
             )?;
@@ -326,7 +373,7 @@ impl Round<'_> {
             };
             let called = self.call(
                 runtime,
-                (Role::Sort, cli, attempt),
+                (pinned(&self.pins, Role::Sort, cli)?, attempt),
                 &judge_brief(&batch, change),
                 lines,
             )?;
@@ -342,11 +389,11 @@ impl Round<'_> {
     fn call(
         &self,
         runtime: &LarchRuntime,
-        (role, cli, attempt): (Role, Cli, u8),
+        (pin, attempt): (&Pin, u8),
         brief: &str,
         lines: &mut Vec<String>,
     ) -> Result<Called, String> {
-        let pin = pinned(&self.pins, role, cli)?;
+        let cli = pin.cli;
         let (given, _running) = signed_in(self.dir, cli)?;
         let output = (1..=99)
             .map(|call| {
@@ -361,7 +408,9 @@ impl Round<'_> {
         fs::create_dir(&output).map_err(|error| format!("{}: {error}", output.display()))?;
         let mut staged = vec![("brief.md", brief)];
         staged.extend(self.given.iter().map(|(name, text)| (*name, text.as_str())));
-        let stage = write_stage(self.clone, "repair-review", &staged)?;
+        // Another review may run in the same clone, of another report.
+        let name = format!("repair-review-{}", uuid::Uuid::new_v4().simple());
+        let stage = write_stage(self.clone, &name, &staged)?;
         let prompt = format!(
             "Read {0}/brief.md first, and do what it says. What it names is in {0}/, beside it, and the code is the clone, {1}: read only those, write no file, and run no gh or glab. End with the answer it asks for.",
             stage.display(),
@@ -375,7 +424,7 @@ impl Round<'_> {
         ));
         fs::remove_dir_all(&stage).map_err(|error| format!("{}: {error}", stage.display()))?;
         let called = called?;
-        let usage = (role.as_str(), usize::from(attempt));
+        let usage = (pin.role.as_str(), usize::from(attempt));
         if let Err(why) = record_usage(self.dir, usage, &pin.model, &called) {
             lines.push(format!("unrecorded {}", one_line(&why)));
         }

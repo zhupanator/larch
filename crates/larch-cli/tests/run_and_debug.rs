@@ -13,17 +13,18 @@ use tempfile::TempDir;
 
 /// The fakes' script: this CLI's `n`th call prints its `n`th answer, with the
 /// staged head for `@HEAD@`, after `home/<cli>-<n>.do`. Without an answer the
-/// call fails. The staged files of each call are kept in `home/seen`.
+/// call fails. The staged files of each call, `$stage`, are kept in
+/// `home/seen`.
 const SCRIPT: &str = r#"
-cat > "$HOME/stdin"
+stage=$({ cat; printf '%s\n' "$@"; } | sed -n 's|^Read \(.*\)/brief.md first.*|\1|p' | head -n 1)
 n=1
-while [ -e "$HOME/seen/$name-$n" ]; do n=$((n + 1)); done
-mkdir -p "$HOME/seen/$name-$n"
-cp .git/scratch/repair-review/* "$HOME/seen/$name-$n/"
+mkdir -p "$HOME/seen"
+while ! mkdir "$HOME/seen/$name-$n" 2> "$HOME/mkdir.err"; do n=$((n + 1)); done
+cp "$stage"/* "$HOME/seen/$name-$n/"
 printf '%s\n' "$@" > "$HOME/seen/$name-$n/argv"
 [ -e "$HOME/$name-$n.do" ] && . "$HOME/$name-$n.do"
 [ -e "$HOME/$name-$n.answer" ] || { echo "fixture failure" >&2; exit 1; }
-answer() { sed "s|@HEAD@|$(cat .git/scratch/repair-review/heads)|" "$HOME/$name-$n.answer"; }
+answer() { sed "s|@HEAD@|$(cat "$stage/heads")|" "$HOME/$name-$n.answer"; }
 "#;
 const CLAUDE: &str = r#"printf '{"type":"result","subtype":"success","is_error":false,"session_id":"4f1c2a3b-5d6e-4f70-8a9b-0c1d2e3f4a5b","usage":{"input_tokens":5,"output_tokens":2},"result":"%s"}\n' "$(answer | awk '{printf "%s\\n", $0}')""#;
 
@@ -79,8 +80,12 @@ impl World {
     }
 
     fn git(&self, args: &[&str]) -> String {
+        self.git_in("clone", args)
+    }
+
+    fn git_in(&self, dir: &str, args: &[&str]) -> String {
         let output = Command::new("git")
-            .current_dir(self.path("clone"))
+            .current_dir(self.path(dir))
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(args)
             .output()
@@ -107,8 +112,8 @@ impl World {
         self.write(&format!("home/{call}.answer"), &text);
     }
 
-    /// The exit code and the output, both streams, of round `round`.
-    fn review(&self, round: &str, answers: Option<&str>) -> (i32, String) {
+    /// The command of round `round`, its directory and report by name.
+    fn command(&self, round: &str, dir: &str, report: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_larch"));
         command
             .env_clear()
@@ -121,12 +126,28 @@ impl World {
             .current_dir(self.root.path())
             .args(["run-and-debug", "review", "--base", &self.base])
             .args(["--round", round, "--dir"])
-            .arg(self.path("review"))
+            .arg(self.path(dir))
             .arg("--clone")
             .arg(self.path("clone"))
             .arg("--report")
-            .arg(self.path("report.md"))
+            .arg(self.path(report))
             .stdin(Stdio::null());
+        command
+    }
+
+    /// The exit code and the output, both streams, of round `round`.
+    fn review(&self, round: &str, answers: Option<&str>) -> (i32, String) {
+        self.review_with(round, answers, &[])
+    }
+
+    fn review_with(
+        &self,
+        round: &str,
+        answers: Option<&str>,
+        variables: &[(&str, &str)],
+    ) -> (i32, String) {
+        let mut command = self.command(round, "review", "report.md");
+        command.envs(variables.iter().copied());
         if let Some(text) = answers {
             self.write("answers.md", text);
             command.arg("--answers").arg(self.path("answers.md"));
@@ -151,8 +172,13 @@ impl World {
             "no `{end}` last: {said}"
         );
         assert_eq!(self.clis.forge_calls(), "");
-        assert!(!self.path("clone/.git/scratch/repair-review").exists());
+        assert_eq!(self.stages(), 0, "{said}");
         said
+    }
+
+    /// How many staging directories the clone holds.
+    fn stages(&self) -> usize {
+        fs::read_dir(self.path("clone/.git/scratch")).map_or(0, Iterator::count)
     }
 
     /// How many calls the fake `cli` was given.
@@ -270,23 +296,207 @@ fn a_login_that_ended_is_asked_once() {
     assert!(!world.path("review/open-1.md").exists());
 }
 
+const MOVES: &str =
+    "git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved\n";
+
 #[test]
-fn a_moved_head_or_open_work_is_never_agreed() {
+fn a_head_that_moved_in_round_1_is_reviewed_again_to_agreement() {
     let world = World::new();
     world.answers("codex-1", CLEAN);
-    world.write(
-        "home/codex-1.do",
-        "git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved\n",
-    );
-    world.ends("1", None, 1, "the clone moved during the review");
-    // The round is bound to the head it was asked of.
-    world.ends("1", None, 1, "take the next round");
-    assert_eq!(world.called("codex"), 1);
+    world.write("home/codex-1.do", MOVES);
+    world.ends("1", None, 1, "run round 1 again");
+    assert!(!world.path("review/open-1.md").exists());
 
+    world.answers("codex-2", CLEAN);
+    let agreed = format!("agreed {}", world.git(&["rev-parse", "HEAD"]));
+    let said = world.ends("1", None, 0, &agreed);
+    assert!(said.contains("aside-1-1: another head"), "{said}");
+    assert!(world.path("review/aside-1-1/findings-1-codex.md").exists());
+    assert_eq!(world.called("codex"), 2);
+
+    // An ended round's result stands: a later commit takes the next round.
+    let head = world.commit("exit 0\n");
+    world.ends("1", None, 1, "take the next round");
+    world.answers("codex-3", "heads: @HEAD@\nsettled: none\nlater: none\nopen: 0   new: 0");
+    world.ends("2", None, 0, &format!("agreed {head}"));
+}
+
+#[test]
+fn a_head_that_moved_in_a_check_is_checked_again_to_agreement() {
+    let world = World::new();
+    world.answers("codex-1", TWO);
+    world.answers(
+        "claude-1",
+        "B001 | KEEP | ordinary | total.sh:2\nB002 | DISCARD | minor | a taste",
+    );
+    world.ends("1", None, 0, "open-1.md: 1");
+    world.commit("[ \"0$count\" -gt 0 ] || exit 0\necho $((sum / count))\n");
+    let settled = "heads: @HEAD@\nsettled: 1\nlater: none\nopen: 0   new: 0";
+    world.answers("codex-2", settled);
+    world.write("home/codex-2.do", MOVES);
+    let answers = Some("## 1. fixed in the last commit\n");
+    world.ends("2", answers, 1, "run round 2 again");
+
+    // A review that failed leaves its round open to the next commit too.
+    let head = world.commit("[ \"0$count\" -gt 0 ] || exit 0\necho \"$((sum / count))\"\n");
+    world.ends("2", answers, 2, "failed ");
+    let calls = world.called("codex");
+    world.answers(&format!("codex-{}", calls + 1), settled);
+    world.ends("2", answers, 0, &format!("agreed {head}"));
+    // It is still the check of round 1's list.
+    assert!(world.read(&format!("home/seen/codex-{}/findings.md", calls + 1)).starts_with("## 1. "));
+}
+
+#[test]
+fn open_work_is_never_agreed() {
     let world = World::new();
     world.write("clone/new.sh", "true\n");
     world.ends("1", None, 1, "commit it first");
     assert_eq!(world.called("codex"), 0);
+}
+
+/// A saved answer counts only for the inputs that produced it (I-Stale-1).
+#[test]
+fn a_saved_answer_that_is_not_this_rounds_is_asked_again() {
+    let world = World::new();
+    let head = world.git(&["rev-parse", "HEAD"]);
+    let clean = |head: &str| format!("heads: {head}\nread: total.sh\nresult: none\n");
+    // No record says what these answer.
+    for (at, orphan) in [String::new(), clean(&head)].iter().enumerate() {
+        world.write("review/findings-1-codex.md", orphan);
+        let _open = fs::remove_file(world.path("review/open-1.md"));
+        let _record = fs::remove_file(world.path("review/inputs-1.md"));
+        world.answers(&format!("codex-{}", at + 1), CLEAN);
+        let said = world.ends("1", None, 0, "agreed ");
+        assert!(said.contains("no inputs-1.md says"), "{said}");
+        assert_eq!(world.called("codex"), at + 1);
+    }
+    // The record is there, and the answer is empty, or of another head.
+    for (at, stale) in [String::new(), clean(&world.base)].iter().enumerate() {
+        fs::remove_file(world.path("review/open-1.md")).expect("not ended");
+        world.write("review/findings-1-codex.md", stale);
+        world.answers(&format!("codex-{}", at + 3), CLEAN);
+        let said = world.ends("1", None, 0, "agreed ");
+        assert!(said.contains("findings-1-codex.md: "), "{said}");
+        assert_eq!(world.called("codex"), at + 3);
+    }
+    // A round that has ended is never quietly redone, nor its list believed.
+    world.write("review/findings-1-codex.md", "");
+    world.ends("1", None, 1, "is not what round 1's files make");
+    world.ends("2", None, 1, "is not what round 1's files make");
+    assert_eq!(world.called("codex"), 4);
+}
+
+#[test]
+fn a_check_refuses_a_list_its_last_round_did_not_make() {
+    let world = World::new();
+    world.answers("codex-1", TWO);
+    world.answers(
+        "claude-1",
+        "B001 | KEEP | ordinary | total.sh:2\nB002 | DISCARD | minor | a taste",
+    );
+    world.ends("1", None, 0, "open-1.md: 1");
+    let open = world.read("review/open-1.md");
+    world.write("review/open-1.md", "");
+    world.ends("2", None, 1, "it holds another list");
+    world.write("review/open-1.md", &open);
+    fs::remove_file(world.path("review/inputs-1.md")).expect("record");
+    world.ends("2", Some("## 1. fixed\n"), 1, "no inputs-1.md");
+    assert_eq!(world.called("codex"), 1);
+}
+
+#[test]
+fn no_setting_changes_the_repairs_reviewer() {
+    let world = World::new();
+    world.write(
+        "pins.tsv",
+        "role\tcli\tmodel\teffort\nreview\tcodex\tgpt-5-other\tlow\ncheck\tcodex\tgpt-5-other\tlow\nsort\topus\tclaude-opus-5-6\tmedium\nsort\tsonnet\tclaude-sonnet-5-6\thigh\n",
+    );
+    let pins = world.path("pins.tsv");
+    let setting = [(
+        "LARCH_IMPLEMENT_EPIC_REVIEWERS",
+        pins.to_str().expect("path"),
+    )];
+    world.answers("codex-1", CLEAN);
+    let (code, said) = world.review_with("1", None, &setting);
+    assert_eq!(code, 0, "{said}");
+    world.commit("exit 0\n");
+    world.answers("codex-2", "heads: @HEAD@\nsettled: none\nlater: none\nopen: 0   new: 0");
+    let (code, said) = world.review_with("2", None, &setting);
+    assert_eq!(code, 0, "{said}");
+    for call in ["codex-1", "codex-2"] {
+        let argv = world.read(&format!("home/seen/{call}/argv"));
+        assert!(
+            argv.contains("gpt-6.3-astra") && argv.contains("high") && !argv.contains("other"),
+            "{argv}"
+        );
+    }
+}
+
+#[test]
+fn two_reviews_in_one_clone_each_read_their_own_report() {
+    let world = World::new();
+    world.write("other.md", "Another bug.\n");
+    for call in ["codex-1", "codex-2"] {
+        world.answers(call, CLEAN);
+        // Each call reads its files again once both have staged theirs.
+        world.write(
+            &format!("home/{call}.do"),
+            "t=0; while [ ! -e \"$HOME/seen/codex-2/argv\" ] && [ $t -lt 300 ]; do sleep 0.1; t=$((t + 1)); done\nsleep 0.3\ncp \"$stage/report.md\" \"$HOME/seen/$name-$n/later.md\"\n",
+        );
+    }
+    let reviews = [("review", "report.md"), ("review-2", "other.md")].map(|(dir, report)| {
+        let mut command = world.command("1", dir, report);
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        command.spawn().expect("review")
+    });
+    for mut review in reviews {
+        assert!(review.wait().expect("ended").success());
+    }
+    let mut read: Vec<String> = ["codex-1", "codex-2"]
+        .map(|call| {
+            let later = world.read(&format!("home/seen/{call}/later.md"));
+            assert_eq!(later, world.read(&format!("home/seen/{call}/report.md")));
+            later
+        })
+        .into();
+    read.sort();
+    assert_eq!(read, [world.read("other.md"), world.read("report.md")]);
+    assert_eq!(world.stages(), 0);
+}
+
+#[test]
+fn a_second_review_in_one_directory_is_refused() {
+    let world = World::new();
+    world.answers("codex-1", CLEAN);
+    world.write(
+        "home/codex-1.do",
+        "t=0; while [ ! -e \"$HOME/go\" ] && [ $t -lt 300 ]; do sleep 0.1; t=$((t + 1)); done\n",
+    );
+    let mut first = world.command("1", "review", "report.md");
+    let mut first = first.stdout(Stdio::null()).spawn().expect("review");
+    while world.called("codex") == 0 {
+        assert!(first.try_wait().expect("running").is_none());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let (code, said) = world.review("1", None);
+    world.write("home/go", "");
+    assert!(first.wait().expect("ended").success());
+    assert!(code == 1 && said.contains("another review is running"), "{said}");
+    assert_eq!(world.called("codex"), 1);
+}
+
+#[test]
+fn a_linked_scratch_directory_is_refused() {
+    let world = World::new();
+    world.write("elsewhere/kept", "text\n");
+    std::os::unix::fs::symlink(world.path("elsewhere"), world.path("clone/.git/scratch"))
+        .expect("link");
+    let (code, said) = world.review("1", None);
+    assert!(code == 1 && said.contains("leads out of its clone by a link"), "{said}");
+    assert_eq!(world.called("codex"), 0);
+    let left = fs::read_dir(world.path("elsewhere")).expect("dir").count();
+    assert_eq!(left, 1);
 }
 
 #[test]
@@ -308,70 +518,94 @@ fn a_stopped_review_goes_on_without_a_second_paid_call() {
     assert_eq!((world.called("codex"), world.called("claude")), (1, 2));
 }
 
-/// The mechanical half of the seeded-bug trial (#9914): the skill stops after
-/// its one outside effect, the repair is reviewed to agreement, and the skill
-/// goes on from its own continuation. Filing and merging are the session's
-/// work, which no scripted reply can show.
-#[test]
-fn a_seeded_bug_is_repaired_and_its_skill_ends_with_one_outside_effect() {
-    const SEEDED: &str = include_str!("fixtures/run-and-debug/average");
-    let mut world = World::new();
-    let program = "clone/.claude/skills/average/average";
-    world.write(
-        "clone/.claude/skills/average/SKILL.md",
-        include_str!("fixtures/run-and-debug/SKILL.md"),
-    );
-    world.write(program, SEEDED);
-    world.git(&["add", "-A"]);
-    world.git(&["commit", "-qm", "the skill"]);
-    world.base = world.git(&["rev-parse", "HEAD"]);
+/// The seeded skill, in the operator's checkout and in the repair's clone.
+const PROGRAM: &str = ".claude/skills/average/average";
+const SEEDED: &str = include_str!("fixtures/run-and-debug/average");
 
-    let resolved = |name: &str| {
+impl World {
+    /// Give the skill to `origin.git`, with `checkout` the operator's clone of
+    /// it and `clone` the repair's, on a branch of its own.
+    fn seed(&mut self) {
+        self.write(
+            "clone/.claude/skills/average/SKILL.md",
+            include_str!("fixtures/run-and-debug/SKILL.md"),
+        );
+        self.write(&format!("clone/{PROGRAM}"), SEEDED);
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", "the skill"]);
+        self.base = self.git(&["rev-parse", "HEAD"]);
+        self.git_in(".", &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        self.git(&["remote", "add", "origin", "../origin.git"]);
+        self.git(&["push", "-q", "origin", "main"]);
+        self.git_in(".", &["clone", "-q", "origin.git", "checkout"]);
+        self.git(&["checkout", "-q", "-b", "repair"]);
+    }
+
+    /// Whether the operator's checkout may run `name`, and what is said.
+    fn resolved(&self, name: &str) -> (bool, String) {
         let output = Command::new(env!("CARGO_BIN_EXE_larch"))
             .env_clear()
-            .env("PATH", world.clis.path())
-            .env("HOME", world.path("home"))
-            .env("CLAUDE_PLUGIN_ROOT", world.path("plugin"))
+            .env("PATH", self.clis.path())
+            .env("HOME", self.path("home"))
+            .env("CLAUDE_PLUGIN_ROOT", self.path("plugin"))
             .args(["run-and-debug", "resolve", "--skill", name])
             .arg("--project-dir")
-            .arg(world.path("clone"))
+            .arg(self.path("checkout"))
             .output()
             .expect("resolve");
         (
             output.status.success(),
             String::from_utf8_lossy(&output.stdout).into_owned(),
         )
-    };
-    let (ran, said) = resolved("/average");
-    assert!(ran && said.contains("skill: average\n"), "{said}");
-    assert!(said.contains("parent-context: no"), "{said}");
-    // A personal skill that would load in its place stops the debugger.
-    world.write("home/.claude/skills/average/SKILL.md", "---\nname: average\n---\n");
-    assert!(!resolved("/average").0);
-    fs::remove_dir_all(world.path("home/.claude")).expect("personal skill");
+    }
 
-    let average = |arguments: &[&str]| {
+    /// Run the operator's own copy of the skill.
+    fn average(&self, arguments: &[&str]) -> (bool, String) {
         let output = Command::new("/bin/sh")
-            .arg(world.path(program))
+            .arg(self.path("checkout").join(PROGRAM))
             .args(arguments)
-            .current_dir(world.root.path())
+            .current_dir(self.root.path())
             .output()
             .expect("average");
         (
             output.status.success(),
             String::from_utf8_lossy(&output.stdout).into_owned(),
         )
-    };
+    }
+
+    /// Commit the skill with `guard` before its division, and push it.
+    fn repair(&self, guard: &str) -> String {
+        let text = SEEDED.replace("echo \"average", &format!("{guard}\necho \"average"));
+        self.write(&format!("clone/{PROGRAM}"), &text);
+        self.git(&["commit", "-qam", "repair"]);
+        self.git(&["push", "-q", "origin", "repair"]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+}
+
+/// The mechanical half of the seeded-bug trial (#9914): the skill stops after
+/// its one outside effect, the repair is reviewed to agreement in a clone of
+/// its own and merged at the agreed head, and the skill goes on from its own
+/// continuation once the merge is in the checkout. What is filed, and whether
+/// CI and approvals allow the merge, is the session's work, which no scripted
+/// reply can show.
+#[test]
+fn a_seeded_bug_is_repaired_and_its_skill_ends_with_one_outside_effect() {
+    let mut world = World::new();
+    world.seed();
+    let (ran, said) = world.resolved("/average");
+    assert!(ran && said.contains("skill: average\n"), "{said}");
+    assert!(said.contains("parent-context: no"), "{said}");
+    // A personal skill that would load in its place stops the debugger.
+    world.write("home/.claude/skills/average/SKILL.md", "---\nname: average\n---\n");
+    assert!(!world.resolved("/average").0);
+    fs::remove_dir_all(world.path("home/.claude")).expect("personal skill");
+
     world.write("numbers", "");
-    assert!(!average(&["ledger", "numbers"]).0, "the seeded bug");
+    assert!(!world.average(&["ledger", "numbers"]).0, "the seeded bug");
     assert_eq!(world.read("ledger"), "announced numbers\n");
 
-    let fix = |guard: &str| SEEDED.replace("echo \"average", &format!("{guard}\necho \"average"));
-    let push = |text: &str| {
-        world.write(program, text);
-        world.git(&["commit", "-qam", "repair"]);
-    };
-    push(&fix("[ \"$count\" -gt 1 ] || { echo 'no numbers'; exit 0; }"));
+    let refused = world.repair("[ \"$count\" -gt 1 ] || { echo 'no numbers'; exit 0; }");
     world.answers("codex-1", "heads: @HEAD@\nread: average\n## 1. One number is taken for none\n.claude/skills/average/average:14\nThe guard is -gt 1.\nFix: -gt 0\n## 2. The announcement is made twice\n.claude/skills/average/average:6\nA rerun announces.\nFix: a lock\nfindings: 2");
     world.answers(
         "claude-1",
@@ -380,16 +614,32 @@ fn a_seeded_bug_is_repaired_and_its_skill_ends_with_one_outside_effect() {
     world.ends("1", None, 0, "open-1.md: 1");
     assert!(!world.read("review/open-1.md").contains("twice"));
 
-    push(&fix("[ \"$count\" -gt 0 ] || { echo 'no numbers'; exit 0; }"));
+    let head = world.repair("[ \"$count\" -gt 0 ] || { echo 'no numbers'; exit 0; }");
     world.answers(
         "codex-2",
         "heads: @HEAD@\nsettled: 1\nlater: none\nopen: 0   new: 0",
     );
-    world.ends("2", Some("## 1. fixed in the last commit\n"), 0, "agreed ");
+    let said = world.ends("2", Some("## 1. fixed in the last commit\n"), 0, "agreed ");
+    let agreed = said
+        .lines()
+        .last()
+        .and_then(|line| line.strip_prefix("agreed "))
+        .expect("the agreed head");
+    assert!(agreed == head && agreed != refused);
 
-    let ended = average(&["--resume", "ledger", "numbers"]);
-    assert_eq!(ended, (true, "no numbers\n".to_owned()));
+    // Nothing is merged before the agreement, and then exactly its head.
+    let merged = || world.git_in("origin.git", &["rev-parse", "main"]);
+    assert_eq!(merged(), world.base);
+    world.git(&["push", "-q", "origin", &format!("{agreed}:refs/heads/main")]);
+    assert_eq!(merged(), head);
+
+    // The checkout still has the bug until the merge is brought in.
+    let resume = ["--resume", "ledger", "numbers"];
+    assert!(!world.average(&resume).0, "the merge alone repairs no checkout");
+    world.git_in("checkout", &["pull", "-q", "--ff-only"]);
+    assert_eq!(world.git_in("checkout", &["rev-parse", "HEAD"]), head);
+    assert_eq!(world.average(&resume), (true, "no numbers\n".to_owned()));
     assert_eq!(world.read("ledger"), "announced numbers\n", "made once");
     world.write("numbers", "4\n");
-    assert_eq!(average(&["--resume", "ledger", "numbers"]).1, "average 4\n");
+    assert_eq!(world.average(&resume).1, "average 4\n");
 }

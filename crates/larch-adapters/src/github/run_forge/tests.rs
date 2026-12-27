@@ -2874,6 +2874,13 @@ mod github_run_forge_tests {
                 "green",
             ),
             ("failure", &failed, 2, failing.clone(), "its own failure"),
+            (
+                "",
+                &failed,
+                3,
+                failing.clone(),
+                "red, with the next job not listed yet",
+            ),
             ("", &json!([]), 1, Decision::Wait, "no job yet"),
             ("", &green, 3, Decision::Wait, "the next job not listed yet"),
             (

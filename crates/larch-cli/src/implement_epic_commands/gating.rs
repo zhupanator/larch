@@ -19,6 +19,16 @@ use larch_core::implement_epic::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+/// How a protocol-2 wait goes.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct How {
+    /// Start the CI a configured head lacks.
+    pub start: bool,
+    /// End a red only once no check runs any more, not at the first failure
+    /// that decides it (#10044).
+    pub ended: bool,
+}
+
 /// One protocol-2 wait's state.
 struct Waiter<'a> {
     forge: &'a dyn RunForge,
@@ -28,7 +38,7 @@ struct Waiter<'a> {
     project: String,
     /// The change's number, for the merged-results ref.
     iid: String,
-    start: bool,
+    how: How,
     began: i64,
     notes: &'a mut Vec<String>,
     retries: BTreeMap<String, u32>,
@@ -257,6 +267,14 @@ impl<'a> Waiter<'a> {
         let elapsed = self.elapsed();
         let requires_checks = !settings.merge_without_checks;
         match ci::decide(checks, &self.retries, elapsed, requires_checks) {
+            // Past the limit the red is given as it is.
+            Decision::Final(CiVerdict::Red)
+                if self.how.ended
+                    && elapsed < limits::CI_LIMIT_SECONDS
+                    && checks.iter().any(Check::running) =>
+            {
+                Ok(None)
+            }
             Decision::Final(verdict) => {
                 let base = if verdict == CiVerdict::Green {
                     self.forge
@@ -272,7 +290,7 @@ impl<'a> Waiter<'a> {
                     .await
                     .unwrap_or_default();
                 let fetch_changed = diff.keys().any(|path| fetch_related(path));
-                let lines = ci::render_timed(
+                let mut lines = ci::render_timed(
                     verdict,
                     checks,
                     &self.rerun,
@@ -281,6 +299,9 @@ impl<'a> Waiter<'a> {
                     fetch_changed,
                     seconds,
                 );
+                if verdict == CiVerdict::Red {
+                    lines.extend(ci::running_lines(checks));
+                }
                 Ok(Some(self.result(verdict, lines)))
             }
             Decision::Retry(jobs) => {
@@ -387,8 +408,10 @@ impl<'a> Waiter<'a> {
         unshown: Option<&Unshown>,
     ) -> Result<Option<CiResult>, CiStop> {
         let elapsed = self.elapsed();
-        let due =
-            open && self.start && self.first_try.is_none() && elapsed >= limits::CI_START_SECONDS;
+        let due = open
+            && self.how.start
+            && self.first_try.is_none()
+            && elapsed >= limits::CI_START_SECONDS;
         if self.forge.kind() == ForgeKind::GitHub {
             if due {
                 self.try_start().await?;
@@ -534,6 +557,9 @@ fn none_line() -> String {
 /// forge holds back because the job's run is still going (no retry spent),
 /// is said on stderr and kept in `notes`.
 ///
+/// A red ends the wait at the first failure that decides it, and names the
+/// jobs that still run; [`How::ended`] waits for those too.
+///
 /// # Errors
 /// Fails when `head` is no full SHA or no longer the PR's head, the PR is
 /// closed, a read fails 5 times, the forge refuses a start or a retry for
@@ -551,11 +577,15 @@ pub async fn gated_wait(
     start: bool,
     notes: &mut Vec<String>,
 ) -> Result<CiResult, CiStop> {
-    gated_wait_after(forge, pace, (pr, head), start, None, notes).await
+    let how = How {
+        start,
+        ended: false,
+    };
+    gated_wait_after(forge, pace, (pr, head), how, None, notes).await
 }
 
-/// [`gated_wait`], with the evidence an earlier wait of the same landing found
-/// no CI by.
+/// [`gated_wait`] as `how` says, with the evidence an earlier wait of the same
+/// landing found no CI by.
 ///
 /// # Errors
 /// As [`gated_wait`].
@@ -563,7 +593,7 @@ pub(super) async fn gated_wait_after(
     forge: &dyn RunForge,
     pace: &Pace,
     (pr, head): (&str, &str),
-    start: bool,
+    how: How,
     prior: Option<&Evidence>,
     notes: &mut Vec<String>,
 ) -> Result<CiResult, CiStop> {
@@ -584,7 +614,7 @@ pub(super) async fn gated_wait_after(
         head,
         project,
         iid,
-        start,
+        how,
         began: pace.now(),
         notes,
         retries: BTreeMap::new(),

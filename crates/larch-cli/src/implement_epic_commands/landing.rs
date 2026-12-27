@@ -5,7 +5,7 @@ use super::{
     CiWaitArgs, LandArgs, LandRecordArgs, Outcome, PostMergeArgs, Run, Verb,
     authorizing::{Authorized, authorize},
     binding::{Pace, with_forge},
-    gating::{gated_wait, gated_wait_after},
+    gating::{How, gated_wait, gated_wait_after},
     land_check::{check_one, ci_line},
     locks::{self, Taken, lock_dir, started, take, try_lock, unlock},
     read_file,
@@ -400,8 +400,20 @@ pub fn ci_wait_verb(args: &CiWaitArgs) -> Verb {
     if args.start && protocol != 2 {
         return Err("--start needs a protocol-2 run; this run is protocol 1".to_owned());
     }
+    if args.ended && protocol != 2 {
+        return Err("--ended needs a protocol-2 run; this run is protocol 1".to_owned());
+    }
     with_forge(&run.epic(), async |forge, pace| {
-        let result = ci_wait_for(forge, pace, protocol, &args.pr, &args.head, args.start).await?;
+        let (pr, head) = (args.pr.as_str(), args.head.as_str());
+        let result = if args.ended {
+            let how = How {
+                start: args.start,
+                ended: true,
+            };
+            gated_wait_after(forge, pace, (pr, head), how, None, &mut Vec::new()).await?
+        } else {
+            ci_wait_for(forge, pace, protocol, pr, head, args.start).await?
+        };
         Ok(Outcome::ok(result.lines))
     })
 }
@@ -1130,7 +1142,11 @@ impl Lander<'_> {
         let result = if protocol == 2 {
             let prior = attempt.absence.as_ref();
             let notes = &mut Vec::new();
-            gated_wait_after(self.forge, self.pace, (pr, head), true, prior, notes).await
+            let how = How {
+                start: true,
+                ended: false,
+            };
+            gated_wait_after(self.forge, self.pace, (pr, head), how, prior, notes).await
         } else {
             ci_wait(self.forge, self.pace, pr, head).await
         };

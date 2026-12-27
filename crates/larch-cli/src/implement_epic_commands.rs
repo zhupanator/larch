@@ -1174,6 +1174,10 @@ pub struct CiWaitArgs {
     /// pipeline (protocol 2 only).
     #[arg(long)]
     start: bool,
+    /// End a red only once no job runs any more, so that it names every
+    /// failed one (protocol 2 only).
+    #[arg(long)]
+    ended: bool,
 }
 
 #[derive(Args)]

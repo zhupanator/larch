@@ -104,6 +104,17 @@ mod conflict_round_tests {
         );
         let record = Record::parse(&text).expect("record");
         assert_eq!((record.heads, record.target), (vec![A.to_owned()], None));
+        let early = red_findings(
+            &[A.to_owned()],
+            &output.replace("head acme", "running 7 ci/shard u\nhead acme"),
+        )
+        .expect("red findings");
+        assert_eq!(
+            early.strip_prefix(&text),
+            Some(
+                "Still running at this red, so not judged: ci/shard. `ci-wait --ended` at the same head gives the whole red.\n"
+            )
+        );
         assert_eq!(
             red_findings(&[A.to_owned()], "red acme/w#1 failed u\n"),
             None

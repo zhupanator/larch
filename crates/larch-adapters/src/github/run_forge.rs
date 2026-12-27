@@ -67,7 +67,8 @@ mod producers;
 use producers::{ACTIONS_APP, JudgedRuns, classic_checks, other_checks, ruleset_checks, unnamed};
 mod workflow_runs;
 use workflow_runs::{
-    RunChecks, newer_push, newest_runs, only_pull, run_check, run_id, unlisted_head, unlisted_heads,
+    RunChecks, newer_push, newest_runs, only_pull, run_check, run_id, unlisted_head,
+    unlisted_heads, unlisted_work,
 };
 
 /// What the edit history of an issue or a comment is read from.
@@ -1902,7 +1903,7 @@ impl<'a> GitHubRunForge<'a> {
                 });
             }
         } else if let Some(own) = &own
-            && unexplained(&checks, own.state)
+            && (unexplained(&checks, own.state) || unlisted_work(&checks, own))
         {
             checks.push(own.clone());
         }

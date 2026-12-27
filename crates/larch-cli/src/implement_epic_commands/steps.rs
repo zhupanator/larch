@@ -1352,19 +1352,30 @@ fn owner_start(dir: &Path) -> i64 {
     }
 }
 
-/// `deadline --late`: `handback <step>`; `stopped <step>` once the harness's
+/// `deadline --late`: `handback <step>` for one no `record` has read, an
+/// earlier session's too, carried here; `stopped <step>` once the harness's
 /// records show that every agent of the step has ended; `stop <step> <time>`,
 /// once an owner; `fixer <step> <time>` while its fixer may work, within
 /// the limit; else `over <step>: <what may still act>`.
 fn late_owner(run: &Run, step: &str, dir: &Path) -> Verb {
     let given = given_deadline(dir);
     let handback = super::watching::mtime(&dir.join("handback.md"));
-    if given.is_some_and(|given| given.handed_back(handback)) {
+    if given.is_some_and(|given| given.handed_back(handback))
+        && !super::carrying::was_read(run, step)?
+    {
         return Ok(Outcome::ok(vec![format!("handback {step}")]));
     }
     let left = match super::recovering::may_act(run, step) {
         Ok(left) if left.is_empty() => {
-            return Ok(Outcome::ok(vec![format!("stopped {step}")]));
+            let carried = super::recovering::late_handback(run, step)?;
+            let word = if carried.is_some() {
+                "handback"
+            } else {
+                "stopped"
+            };
+            let mut lines = carried.unwrap_or_default();
+            lines.push(format!("{word} {step}"));
+            return Ok(Outcome::ok(lines));
         }
         Ok(left) => left.join("; "),
         Err(why) => format!("its agents can't be read: {}", one_line(&why)),

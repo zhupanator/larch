@@ -136,11 +136,15 @@ impl Deadline {
     }
 
     /// The same owner's next deadline, from `now`, progress up to `seen`
-    /// counted.
+    /// counted. Once it was asked to stop, no later than
+    /// `LATE_FIXER_SECONDS` after that.
     #[must_use]
     pub fn renewed(self, now: i64, minutes: u64, seen: i64) -> Self {
+        let last = self.asked.map_or(i64::MAX, |asked| {
+            asked.saturating_add(limits::LATE_FIXER_SECONDS)
+        });
         Self {
-            due: due(now, minutes),
+            due: due(now, minutes).min(last),
             minutes,
             seen,
             ..self
@@ -194,8 +198,13 @@ pub fn look(
     let mut late = Vec::new();
     for owner in owners {
         let deadline = owner.deadline;
-        if let Some(newest) = owner.newest.filter(|time| *time > deadline.seen) {
-            let next = deadline.renewed(now, deadline.minutes, newest);
+        let renewed = owner
+            .newest
+            .filter(|time| *time > deadline.seen)
+            .map(|newest| deadline.renewed(now, deadline.minutes, newest))
+            // Past its last hour, progress gives an owner no more time.
+            .filter(|next| next.due >= now);
+        if let Some(next) = renewed {
             renew.push((owner.step.clone(), next));
         } else if now > deadline.due {
             late.push((owner.step.clone(), owner.last_log.clone()));
@@ -303,8 +312,20 @@ mod tests {
         assert_eq!((more.due, more.asked), (3_300, Some(2_000)));
         // Progress renews the deadline and never the hour.
         let renewed = more.renewed(5_000, 10, 5_000);
-        assert!(matches!(renewed.late(5_599, true), LateStep::Fixer(_)));
+        assert_eq!(renewed.due, 5_600);
+        let LateStep::Fixer(last) = renewed.late(5_599, true) else {
+            panic!("no time for the fixer");
+        };
+        assert_eq!(last.due, 5_600);
         assert_eq!(renewed.late(5_600, true), LateStep::Over);
+        let mut working = owner("a");
+        working.deadline = last;
+        working.newest = Some(5_600);
+        let (event, renewals) = look(&[working.clone()], 5_600, None, 600);
+        assert_eq!((event, renewals.len()), (Event::Waiting, 1));
+        working.newest = Some(5_601);
+        let (event, renewals) = look(&[working], 5_601, None, 600);
+        assert!(matches!(event, Event::Late(_)) && renewals.is_empty());
     }
 
     #[test]

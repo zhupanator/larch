@@ -88,7 +88,7 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
     }
 
     /// Start session `n` and make its run, `s1` doing and `s2` to do.
-    fn session(looped: &Loop, kind: ForgeKind, n: u32) -> Run {
+    pub(in super::super) fn session(looped: &Loop, kind: ForgeKind, n: u32) -> Run {
         let id = value(&looped.start(), "id").to_owned();
         let run = Run {
             dir: looped.run(n, &id),

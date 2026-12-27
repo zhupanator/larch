@@ -139,18 +139,22 @@ pub(super) fn open_fixers(dir: &Path, step: &str) -> Result<Vec<u32>, String> {
     }))
 }
 
+/// A `fixer <step> fix <n> may run` line for each of [`open_fixers`].
+pub(super) fn fixer_lines(dir: &Path, step: &str) -> Result<Vec<String>, String> {
+    Ok(open_fixers(dir, step)?
+        .iter()
+        .map(|number| format!("fixer {step} fix {number} may run"))
+        .collect())
+}
+
 /// A reply out of form: the fixers that may still run, or else the owner's
 /// jobs stopped, the deadline off, the anomaly, and a successor now, or none
 /// while a job of the owner's may still run.
 fn no_handback(run: &Run, step: &str, dir: &Path, owner: &str, why: &str) -> Verb {
     let mut lines = vec![format!("no-handback {step}: {why}")];
-    let fixers = open_fixers(dir, step)?;
+    let fixers = fixer_lines(dir, step)?;
     if !fixers.is_empty() {
-        lines.extend(
-            fixers
-                .iter()
-                .map(|number| format!("fixer {step} fix {number} may run")),
-        );
+        lines.extend(fixers);
         return Ok(Outcome::ok(lines));
     }
     let stopped = stop_step_jobs(

@@ -63,6 +63,8 @@ use std::{
 pub const RECORDED: &str = "recorded.tsv";
 /// A step's mark of a `record` a forge failure stopped: its line.
 pub const UNRECORDED: &str = "unrecorded";
+/// A step's mark of the last hand-back `record` refused: its digest and time.
+pub const REFUSED: &str = "refused";
 const RECORD_LOCK: &str = "record.lock";
 /// The run's lock around each read, change and save of its state (#9790) and
 /// of its waiting list (#9773), by every command.
@@ -195,7 +197,12 @@ pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
         lines.extend(replay_remainder(run, step, dir, &bytes)?);
         return Ok(Outcome::ok(lines));
     }
-    let recorded = record_anew(run, step, dir, bytes, &resolved, &digest);
+    let recorded = record_anew(run, step, dir, bytes, &resolved, &digest).map_err(|why| {
+        match super::carrying::keep_refused(&file, &digest) {
+            Ok(()) => why,
+            Err(also) => format!("{why}; {also}"),
+        }
+    });
     // The owner has handed back, refused or not: no job it left running may
     // outlive it.
     let stopped = stop_step_jobs(
@@ -846,6 +853,11 @@ impl Walk<'_> {
         larch_adapters::remove_file_if_present(&self.dir.join(UNRECORDED))?;
         self.lines
             .extend(due_lines(self.dir, &self.handback.owner.step));
+        // A hand-back doesn't show that the step's fixer has stopped.
+        if !matches!(owner.verdict, Verdict::Merged | Verdict::AlreadyDone) {
+            self.lines
+                .extend(super::replying::fixer_lines(self.dir, &owner.step)?);
+        }
         self.lines.extend(lines);
         // The MRs that merged while a project's approval rules were down go
         // into the session's report (#9200).

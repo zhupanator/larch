@@ -12,8 +12,11 @@
 #[cfg(test)]
 mod scripted_session_tests {
     use super::super::approvals_restore::approvals_restore_tests::killed_lift;
+    use super::super::left_jobs::left_jobs_tests::leave;
     use super::super::loop_ledger::loop_ledger_tests::Loop;
-    use super::super::recovering::recovering_tests::{Says, aged, agent, first};
+    use super::super::recovering::recovering_tests::{
+        Says, aged, agent, first, session as next_session,
+    };
     use super::super::{World, block_on, names, reviewed_for};
     use crate::implement_epic_commands::{
         COUNTED_FILE, ImplementEpicCommand, LIMIT_FILE, Outcome, Run, allowance,
@@ -413,6 +416,24 @@ mod scripted_session_tests {
         .expect("deadline");
     }
 
+    /// The hour after the stop, seen by the watcher.
+    fn late_past_the_hour(kind: ForgeKind) {
+        // Within the hour after the stop its work still counts, to the hour's
+        // end at most; past it, fresh progress keeps no owner from being late.
+        for (ago, code) in [(3_300, 0), (3_601, EXIT_LATE)] {
+            let (looped, run, dir) = fixing(kind, 3_600);
+            agent(&looped, "f", "s1 fix 2", Some("o"), Says::Working);
+            let now = jiff::Timestamp::now().as_second();
+            let (start, asked) = (now - 3_600, now - ago);
+            let line = format!("{} 10 {start} {start} {asked}\n", now - 1);
+            fs::write(dir.join("deadline"), line).expect("deadline");
+            assert_eq!(watch_now(&run).code, code, "{ago}");
+            let text = fs::read_to_string(dir.join("deadline")).expect("deadline");
+            let due = if code == 0 { asked + 3_600 } else { now - 1 };
+            assert!(text.starts_with(&format!("{due} ")), "{text}");
+        }
+    }
+
     /// #10029 acceptance 1: a fixer's work moves its owner's deadline, and a
     /// late owner asked to stop gets time for its fixer.
     fn late_with_a_fixer_at_work(kind: ForgeKind) {
@@ -452,6 +473,7 @@ mod scripted_session_tests {
     fn a_late_owner_waits_out_a_fixer_at_work_on_both_forges() {
         for kind in KINDS {
             late_with_a_fixer_at_work(kind);
+            late_past_the_hour(kind);
         }
     }
 
@@ -460,6 +482,8 @@ mod scripted_session_tests {
     /// that both agents ended frees it.
     fn late_with_a_fixer_that_never_ends(kind: ForgeKind) {
         let (looped, run, dir) = fixing(kind, 4 * 3_600);
+        // One slot for agents: the held step must not keep it.
+        set_test_var("LARCH_IMPLEMENT_EPIC_AGENTS", "1");
         let path = run.dir.display().to_string();
         agent(&looped, "f", "s1 fix 2", Some("o"), Says::Quiet);
         assert!(late(&run).starts_with("stop s1 "));
@@ -482,6 +506,14 @@ mod scripted_session_tests {
             "Stop s1 own and s1 fix 2 and say when each has.",
         ]);
         let next = ok(&["next", "--run", &path]);
+        assert!(!next.contains(&"start s2 issue".to_owned()), "{next:?}");
+        let brief = bullet("- `over <step>: <what may still act>`");
+        assert!(
+            brief.contains("give the step up with `step --run $RUN give-up <step>`"),
+            "{brief}"
+        );
+        ok(&["step", "--run", &path, "give-up", "s1"]);
+        let next = ok(&["next", "--run", &path]);
         assert!(next.contains(&"start s2 issue".to_owned()), "{next:?}");
         assert!(!next.contains(&"start s1 issue".to_owned()), "{next:?}");
 
@@ -498,8 +530,117 @@ mod scripted_session_tests {
             fs::remove_file(files.join(name)).expect("fixer");
         }
         assert!(late(&run).starts_with("over s1: "));
+        // Nor does its hand-back file, newer than its brief, show its end.
+        fs::write(dir.join("fixer-2.md"), "anything\n").expect("file");
+        let over = late(&run);
+        assert!(over.contains("`s1 fix 2` has a brief, and no"), "{over}");
         agent(&looped, "f", "s1 fix 2", Some("o"), Says::Ended);
         assert_eq!(late(&run), "stopped s1");
+        set_test_var("LARCH_IMPLEMENT_EPIC_AGENTS", "");
+    }
+
+    /// An owner that hands back and ends while its fixer works: its hand-back
+    /// is recorded, and no successor starts before the fixer has ended.
+    fn handed_back_over_a_fixer(kind: ForgeKind) {
+        let (looped, run, dir) = fixing(kind, 3_600);
+        let path = run.dir.display().to_string();
+        agent(&looped, "f", "s1 fix 2", Some("o"), Says::Working);
+        fs::write(dir.join("handback.md"), Session::more("s1")).expect("handback");
+        let lines = ok(&["record", "--run", &path, "--step", "s1"]);
+        assert!(
+            lines.contains(&"fixer s1 fix 2 may run".to_owned()),
+            "{lines:?}"
+        );
+        let said = bullet("- `fixer <step> fix <n> may run`");
+        for word in ["no successor", "--late", "`stopped <step>`"] {
+            assert!(said.contains(word), "{word}: {said}");
+        }
+        agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
+        let over = late(&run);
+        assert!(
+            over.starts_with("over s1: ") && over.contains("`s1 fix 2`"),
+            "{over}"
+        );
+        agent(&looped, "f", "s1 fix 2", Some("o"), Says::Ended);
+        assert_eq!(late(&run), "stopped s1");
+    }
+
+    /// `stopped` speaks of agents alone: a job one of them left still runs,
+    /// so the brief stops the step's jobs before a successor.
+    fn stopped_with_a_job_left(kind: ForgeKind) {
+        let (looped, run, dir) = fixing(kind, 3_600);
+        let path = run.dir.display().to_string();
+        let _job = leave(&dir, &looped.scratch().join("registry"), "landing-1");
+        agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
+        agent(&looped, "f", "s1 fix 2", Some("o"), Says::Ended);
+        assert_eq!(late(&run), "stopped s1");
+        let said = bullet("- `stopped <step>`");
+        let order = "run `stop-jobs --run $RUN --step <step>` again until it prints no `unanswered` line, and only then start a successor";
+        assert!(said.contains(order), "{said}");
+        let lines = ok(&["stop-jobs", "--run", &path, "--step", "s1"]);
+        assert_eq!(lines[0], "stopped s1 landing-1", "{lines:?}");
+    }
+
+    /// A refused hand-back is named once: its owner still running makes the
+    /// step `over`, and its end `stopped`. A changed one is named again.
+    fn refused_and_still_running(kind: ForgeKind) {
+        let (looped, run, dir) = fixing(kind, 3_600);
+        let path = run.dir.display().to_string();
+        let pr = format!("{}{}51", names(kind).app, names(kind).change);
+        agent(&looped, "f", "s1 fix 2", Some("o"), Says::Ended);
+        let text = Session::handback("s1", "agreed", &[("mr", &pr), ("head", HEAD)]);
+        fs::write(dir.join("handback.md"), text).expect("handback");
+        assert_eq!(late(&run), "handback s1");
+        refused(&["record", "--run", &path, "--step", "s1"]);
+        assert!(dir.join("deadline").exists());
+        ok(&["step", "--run", &path, "give-up", "s1"]);
+        let over = late(&run);
+        assert!(!over.starts_with("handback"), "{over}");
+        asked(&dir, 3_601);
+        let over = late(&run);
+        assert!(
+            over.starts_with("over s1: ") && over.contains("`s1 own`"),
+            "{over}"
+        );
+        agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
+        assert_eq!(late(&run), "stopped s1");
+        fs::write(dir.join("handback.md"), Session::more("s1")).expect("handback");
+        assert_eq!(late(&run), "handback s1");
+    }
+
+    /// An owner held since an earlier session, which ended in order, hands
+    /// back after the next one read its continuation: that is recorded before
+    /// the step is free.
+    fn handed_back_after_the_session(kind: ForgeKind) {
+        let (looped, old, dir) = fixing(kind, 3_600);
+        agent(&looped, "s", "session 1", None, Says::Ended);
+        agent(&looped, "f", "s1 fix 2", Some("o"), Says::Ended);
+        let file = old.dir.join("continue.md");
+        fs::write(&file, "## First\n\nnothing\n").expect("continuation");
+        looped.hand_back(1, "next", &old.dir, &file.display().to_string(), "none");
+        looped.end();
+        let run = next_session(&looped, kind, 2);
+        agent(&looped, "s2", "session 2", None, Says::Working);
+        let path = run.dir.display().to_string();
+        assert!(late(&run).starts_with("over s1: "));
+        fs::write(dir.join("handback.md"), Session::more("s1")).expect("handback");
+        agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
+        let lines = ok(&["deadline", "--run", &path, "--step", "s1", "--late"]);
+        assert!(lines[0].starts_with("carried "), "{lines:?}");
+        assert_eq!(lines.last().map(String::as_str), Some("handback s1"));
+        assert_eq!(late(&run), "handback s1");
+        ok(&["record", "--run", &path, "--step", "s1"]);
+        assert_eq!(late(&run), "stopped s1");
+    }
+
+    #[test]
+    fn a_successor_waits_for_every_agent_and_job_of_a_late_owner_on_both_forges() {
+        for kind in KINDS {
+            handed_back_over_a_fixer(kind);
+            stopped_with_a_job_left(kind);
+            refused_and_still_running(kind);
+            handed_back_after_the_session(kind);
+        }
     }
 
     #[test]

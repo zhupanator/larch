@@ -3972,12 +3972,18 @@ fn run(
                     .current_version
                     .as_deref()
                     .or(arguments.positional_current_version.as_deref());
-                larch_adapters::upgrade_larch::release_step7_root(version)
+                let scope = child_process::ShutdownScope::enter();
+                larch_adapters::upgrade_larch::release_step7_root(version, scope.cancellation())
                     .map(|()| ExitCode::SUCCESS)
             }
             UpgradeLarchCommand::Run(arguments) => {
-                larch_adapters::upgrade_larch::run(arguments.plugin_root.as_deref())
-                    .map(|()| ExitCode::SUCCESS)
+                // Held to the end, so that the exit waits for a rollback.
+                let scope = child_process::ShutdownScope::enter();
+                larch_adapters::upgrade_larch::run(
+                    arguments.plugin_root.as_deref(),
+                    scope.cancellation(),
+                )
+                .map(|()| ExitCode::SUCCESS)
             }
             UpgradeLarchCommand::SparseDirs => {
                 larch_adapters::upgrade_larch::sparse_dirs();
@@ -4963,7 +4969,7 @@ fn main() -> ExitCode {
         eprintln!("ERROR={error}");
         return ExitCode::FAILURE;
     }
-    match run(cli, metadata) {
+    let exit_code = match run(cli, metadata) {
         Ok(exit_code) => exit_code,
         Err(error) => {
             if !error.message.is_empty() {
@@ -4971,5 +4977,8 @@ fn main() -> ExitCode {
             }
             ExitCode::from(error.code)
         }
-    }
+    };
+    // A command whose child a shutdown signal ended may return before the
+    // watcher exits, with a code that names only the lost child.
+    child_process::shutdown_exit_code().map_or(exit_code, ExitCode::from)
 }

@@ -1,5 +1,6 @@
 //! Vendor-agent commands composed over typed core and adapter boundaries.
 
+use crate::child_process::ShutdownScope;
 use std::{
     collections::BTreeMap,
     env,
@@ -488,7 +489,7 @@ pub fn check_reviewers_with_environment(
                 &runner,
                 config,
                 context,
-                &Cancellation::new(),
+                ShutdownScope::enter().cancellation(),
             ))
         },
     )
@@ -614,7 +615,7 @@ fn admission(
         &decision,
         &programs,
         evidence_path(variable).as_deref(),
-        &Cancellation::new(),
+        ShutdownScope::enter().cancellation(),
     ))
 }
 
@@ -712,7 +713,7 @@ fn resolve_model_pins_command(arguments: &ResolveModelPinsArguments) -> ExitCode
                 caller,
             },
             timeout,
-            &Cancellation::new(),
+            ShutdownScope::enter().cancellation(),
         )))
     } else {
         None

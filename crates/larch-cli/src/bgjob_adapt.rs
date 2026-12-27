@@ -16,13 +16,13 @@ use larch_adapters::{
 use larch_core::{
     BGJOB_INPUT_FP_SUFFIX, BGJOB_RC_KEY, BGJOB_STATUS_DONE, BGJOB_STATUS_KEY, BGJOB_STATUS_STARTED,
     BgjobError, JobSpec, KvDocument, LivenessVerdict, MalformedLinePolicy, OwnerIdentity,
-    ParseOptions, RecordedProcessIdentity, RegistryEntry, bgjob_dir, checked_dir, child_liveness,
-    cleanup_cache_sessions_root, clear_completion_residue, completion_result_is_visible,
-    daemon_liveness, ensure_under, entry_expired, kv_row_value, log_paths,
-    parse_allowlisted_env_line, parse_single_kv_row, private_atomic_write, read_entry,
-    read_process_identity, registry_path, registry_root, resolve_run_id, result_env_path,
-    shell_quote, validate_initial_merge_rows, validate_merge_result_env, validate_run_id,
-    validate_slug,
+    ParseOptions, RecordedProcessIdentity, RegistryEntry, SlotLock, bgjob_dir, checked_dir,
+    child_liveness, cleanup_cache_sessions_root, clear_completion_residue,
+    completion_result_is_visible, daemon_liveness, ensure_under, entry_expired, job_groups,
+    kv_row_value, log_paths, parse_allowlisted_env_line, parse_single_kv_row, phase_barrier,
+    private_atomic_write, read_entry, read_process_identity, registry_path, registry_root,
+    resolve_run_id, result_env_path, shell_quote, validate_initial_merge_rows,
+    validate_merge_result_env, validate_slug,
 };
 use std::{
     collections::BTreeMap,
@@ -37,19 +37,12 @@ use std::{
 #[cfg(unix)]
 use nix::{
     errno::Errno,
-    fcntl::{AtFlags, FlockArg, OFlag, open, openat},
-    sys::stat::{Mode, SFlag, fchmod, fstat, fstatat},
+    fcntl::{AtFlags, OFlag, open},
+    sys::stat::{Mode, SFlag, fstat, fstatat},
     unistd::{UnlinkatFlags, unlinkat},
 };
 #[cfg(unix)]
-use std::os::{
-    fd::{AsRawFd as _, OwnedFd},
-    unix::fs::MetadataExt as _,
-};
-
-#[cfg(unix)]
-#[allow(deprecated)]
-use nix::fcntl::flock;
+use std::os::unix::fs::MetadataExt as _;
 
 const DESIGN_SESSION_ENV_KEYS: &[&str] = &[
     "DESIGN_TMPDIR",
@@ -175,16 +168,22 @@ pub fn adapt(arguments: &[OsString]) -> ExitCode {
         Ok(parsed) => parsed,
         Err(token) => return error(&token),
     };
-    let result = build_request(parsed).and_then(|(spec, options, session_values, owner_pid)| {
+    let decide = || {
         let root = registry_root().map_err(|_| DecisionError::token("registry-failed"))?;
+        // Held over the whole decision and its launch, from before the first
+        // look at the session's paths.
+        let _gate =
+            bgjob_commands::enter_launch().map_err(|_| DecisionError::token("registry-failed"))?;
+        let (spec, options, session_values, owner_pid) = build_request(parsed)?;
+        phase_barrier("launch-preparation").map_err(|_| DecisionError::token("invalid-input"))?;
         let cwd = env::current_dir()
             .and_then(fs::canonicalize)
             .map_err(|_| DecisionError::token("invalid-input"))?;
         let host = SystemAdapterHost::new();
         let owner_pid = host.validated_owner_pid(&owner_pid)?;
         run_with_host(&host, &root, &cwd, spec, options, session_values, owner_pid)
-    });
-    match result {
+    };
+    match decide() {
         Ok(output) => write_stdout(&output),
         Err(decision_error) => error(decision_error.token),
     }
@@ -544,7 +543,7 @@ trait AdapterHost {
     fn daemon_liveness(&self, entry: &RegistryEntry) -> LivenessVerdict;
     fn child_liveness(&self, entry: &RegistryEntry) -> LivenessVerdict;
     fn plugin_root(&self, tmpdir: &Path) -> DecisionResult<PathBuf>;
-    fn start(&self, request: &StartRequest) -> DecisionResult<String>;
+    fn start(&self, request: &StartRequest, slot: &SlotLock) -> DecisionResult<String>;
 }
 
 struct SystemAdapterHost {
@@ -596,14 +595,24 @@ impl AdapterHost for SystemAdapterHost {
     }
 
     fn child_liveness(&self, entry: &RegistryEntry) -> LivenessVerdict {
-        child_liveness(&self.identity_host, entry)
+        let mut verdict = child_liveness(&self.identity_host, entry);
+        // A worker that is gone may have left a group of its job behind.
+        if verdict.gone
+            && registry_path(&entry.run_id, &entry.step, None).map_or(true, |registry| {
+                job_groups(entry, &registry).may_survive(&self.identity_host)
+            })
+        {
+            verdict.gone = false;
+            "job-group-may-survive".clone_into(&mut verdict.reason);
+        }
+        verdict
     }
 
     fn plugin_root(&self, tmpdir: &Path) -> DecisionResult<PathBuf> {
         rehydrate_plugin_root(tmpdir)
     }
 
-    fn start(&self, request: &StartRequest) -> DecisionResult<String> {
+    fn start(&self, request: &StartRequest, slot: &SlotLock) -> DecisionResult<String> {
         let mut spec = request.spec.clone();
         spec.owner = OwnerIdentity {
             recorded: Some(self.captured_owner(&request.owner_pid)?),
@@ -613,7 +622,7 @@ impl AdapterHost for SystemAdapterHost {
             "CLAUDE_PLUGIN_ROOT".to_owned(),
             request.plugin_root.display().to_string(),
         ));
-        let stdout = bgjob_commands::spawn_daemon(&spec, &environment)
+        let stdout = bgjob_commands::spawn_daemon(&spec, &environment, slot)
             .map_err(|_| DecisionError::token("daemon-start-exception"))?;
         validate_started_stdout(stdout, &request.spec.step)
     }
@@ -638,6 +647,7 @@ struct StartRequest {
 
 struct Adapter<'a, Host: AdapterHost> {
     host: &'a Host,
+    slot: &'a SlotLock,
     registry_root: &'a Path,
     cwd: &'a Path,
     spec: JobSpec,
@@ -655,9 +665,13 @@ fn run_with_host<Host: AdapterHost>(
     session_values: SessionValues,
     owner_pid: String,
 ) -> DecisionResult<String> {
-    let _lock = DecisionLock::open(registry_root, &spec.run_id, &spec.step)?;
+    let lock_failed = |_| DecisionError::token("lock-failed");
+    let registry =
+        registry_path(&spec.run_id, &spec.step, Some(registry_root)).map_err(lock_failed)?;
+    let slot = &SlotLock::acquire(&registry).map_err(lock_failed)?;
     let adapter = Adapter {
         host,
+        slot,
         registry_root,
         cwd,
         spec,
@@ -678,6 +692,7 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
     fn decide(&self) -> DecisionResult<String> {
         let mut completed = self.read_completed_result()?;
         if completed.is_some() && !self.options.replace_completed_result {
+            self.require_ended_job()?;
             if self.completed_is_stale()?
                 || (!self.options.input_fingerprint.is_empty()
                     && completed
@@ -713,6 +728,36 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
             return self.handle_expired(&snapshot, daemon_state, child_state);
         }
         self.handle_active(&snapshot, &entry, daemon_state, child_state)
+    }
+
+    /// Refuse a result while its job may still run. A daemon ends its job
+    /// before it publishes, but one of an older larch did not see every group
+    /// of it, so a row left without a live daemon must be of a job that is
+    /// proven gone.
+    fn require_ended_job(&self) -> DecisionResult<()> {
+        let mut snapshot = self.snapshot_registry()?;
+        if snapshot.invalid {
+            // A daemon that just finished took its row away during the look.
+            snapshot = self.snapshot_registry()?;
+        }
+        if snapshot.invalid {
+            return Err(DecisionError::token("registry-invalid"));
+        }
+        let Some(entry) = &snapshot.entry else {
+            return Ok(());
+        };
+        let daemon_state = process_state(&self.host.daemon_liveness(entry));
+        if daemon_state.live {
+            return Ok(());
+        }
+        let child_state = process_state(&self.host.child_liveness(entry));
+        if child_state.live {
+            return Err(DecisionError::token("registry-ownership-lost"));
+        }
+        if !daemon_state.proven_dead || !child_state.proven_dead {
+            return Err(DecisionError::token("registry-identity-unverifiable"));
+        }
+        Ok(())
     }
 
     fn read_completed_result(&self) -> DecisionResult<Option<String>> {
@@ -991,7 +1036,7 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
             session_values: self.session_values.clone(),
             owner_pid: self.owner_pid.clone(),
         };
-        match self.host.start(&request) {
+        match self.host.start(&request, self.slot) {
             Ok(output) => Ok(output),
             Err(error) => {
                 self.restore_cleared_path(cleared)?;
@@ -1075,8 +1120,11 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
     }
 
     fn raise_if_result(&self) -> DecisionResult<()> {
-        self.read_completed_result()?
-            .map_or(Ok(()), |output| Err(DecisionError::done(output)))
+        let Some(output) = self.read_completed_result()? else {
+            return Ok(());
+        };
+        self.require_ended_job()?;
+        Err(DecisionError::done(output))
     }
 }
 
@@ -1281,86 +1329,6 @@ fn expand_home_path(path: &Path) -> PathBuf {
 }
 
 #[cfg(unix)]
-struct DecisionLock {
-    _root: OwnedFd,
-    _lock: OwnedFd,
-}
-
-#[cfg(unix)]
-impl DecisionLock {
-    fn open(root: &Path, run_id: &str, step: &str) -> DecisionResult<Self> {
-        let run_id = validate_run_id(run_id).map_err(|_| DecisionError::token("lock-failed"))?;
-        let step = validate_slug(step, "step").map_err(|_| DecisionError::token("lock-failed"))?;
-        let root_fd = open(
-            root,
-            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|error| lock_failure("open-root", error))?;
-        let opened_root = fstat(&root_fd).map_err(|error| lock_failure("fstat-root", error))?;
-        let current_root =
-            fs::symlink_metadata(root).map_err(|error| lock_failure("stat-root", error))?;
-        if !same_file_stat_metadata(&opened_root, &current_root) {
-            return Err(DecisionError::token("lock-failed"));
-        }
-        let name = format!("{run_id}-{step}.lock");
-        let lock_fd =
-            open_lock_file(&root_fd, &name).map_err(|error| lock_failure("open-lock", error))?;
-        let opened_lock = fstat(&lock_fd).map_err(|error| lock_failure("fstat-lock", error))?;
-        let visible_lock = fstatat(&root_fd, name.as_str(), AtFlags::AT_SYMLINK_NOFOLLOW)
-            .map_err(|error| lock_failure("fstatat-lock", error))?;
-        if file_type(&opened_lock) != SFlag::S_IFREG
-            || opened_lock.st_dev != visible_lock.st_dev
-            || opened_lock.st_ino != visible_lock.st_ino
-        {
-            return Err(DecisionError::token("unsafe-path"));
-        }
-        fchmod(&lock_fd, Mode::from_bits_truncate(0o600))
-            .map_err(|error| lock_failure("chmod-lock", error))?;
-        // `O_CLOEXEC` ensures the retained Python daemon start process cannot
-        // inherit this lock across its fork/exec boundary.
-        #[allow(deprecated)]
-        flock(lock_fd.as_raw_fd(), FlockArg::LockExclusive)
-            .map_err(|error| lock_failure("flock", error))?;
-        Ok(Self {
-            _root: root_fd,
-            _lock: lock_fd,
-        })
-    }
-}
-
-#[cfg(unix)]
-fn open_lock_file(root: &OwnedFd, name: &str) -> nix::Result<OwnedFd> {
-    let flags = OFlag::O_RDWR | OFlag::O_CREAT | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
-    let mode = Mode::from_bits_truncate(0o600);
-    let mut retries = 0;
-    loop {
-        match openat(root, name, flags, mode) {
-            Err(Errno::ENOENT) if retries < 8 => {
-                retries += 1;
-                std::thread::yield_now();
-            }
-            result => return result,
-        }
-    }
-}
-
-#[cfg(unix)]
-fn lock_failure(_stage: &str, _error: impl std::fmt::Display) -> DecisionError {
-    DecisionError::token("lock-failed")
-}
-
-#[cfg(not(unix))]
-struct DecisionLock;
-
-#[cfg(not(unix))]
-impl DecisionLock {
-    fn open(_root: &Path, _run_id: &str, _step: &str) -> DecisionResult<Self> {
-        Err(DecisionError::token("lock-failed"))
-    }
-}
-
-#[cfg(unix)]
 const fn file_type(stat: &nix::sys::stat::FileStat) -> SFlag {
     SFlag::from_bits_truncate(stat.st_mode)
 }
@@ -1414,9 +1382,9 @@ fn unlink_regular_under(path: &Path, root: &Path, failure: &'static str) -> Deci
 #[cfg(test)]
 mod tests {
     use super::{
-        AdaptOptions, Adapter, AdapterHost, DecisionLock, DecisionResult, JobSpec, LivenessVerdict,
-        OwnerIdentity, RegistryEntry, SessionValues, StartRequest, SystemAdapterHost, adapt,
-        build_request, format_done, has_top_level_option, log_paths, parse_arguments,
+        AdaptOptions, Adapter, AdapterHost, DecisionResult, JobSpec, LivenessVerdict,
+        OwnerIdentity, RegistryEntry, SessionValues, SlotLock, StartRequest, SystemAdapterHost,
+        adapt, build_request, format_done, has_top_level_option, log_paths, parse_arguments,
         parse_completed_rows, parse_resolver_arguments, parse_single_kv_row, plugin_root_from_file,
         process_state, read_trusted_regular, rehydrate_plugin_root_from, resolve_run_id,
         resolve_session_env, resolve_session_env_argv, resolve_tmpdir, result_env_path,
@@ -1473,7 +1441,7 @@ mod tests {
             Ok(self.plugin_root.clone())
         }
 
-        fn start(&self, request: &StartRequest) -> DecisionResult<String> {
+        fn start(&self, request: &StartRequest, _slot: &SlotLock) -> DecisionResult<String> {
             self.starts.fetch_add(1, Ordering::SeqCst);
             let entry = RegistryEntry {
                 step: request.spec.step.clone(),
@@ -1562,7 +1530,7 @@ mod tests {
             Ok(self.plugin_root.clone())
         }
 
-        fn start(&self, request: &StartRequest) -> DecisionResult<String> {
+        fn start(&self, request: &StartRequest, _slot: &SlotLock) -> DecisionResult<String> {
             self.starts.fetch_add(1, Ordering::SeqCst);
             *self.captured.lock().expect("captured request") = Some(request.clone());
             if let Some(token) = self.start_error {
@@ -2100,8 +2068,10 @@ mod tests {
             dead_verdict("missing-pid"),
         );
         let cwd = current_dir();
+        let slot = SlotLock::acquire(&registry.join("test-slot.env")).expect("claim");
         let adapter = Adapter {
             host: &host,
+            slot: &slot,
             registry_root: &registry,
             cwd: &cwd,
             spec: job.clone(),
@@ -2200,8 +2170,10 @@ mod tests {
         let job = spec(sandbox.path());
         let host = ScenarioHost::new(sandbox.path().to_path_buf(), verdict(true), verdict(true));
         let cwd = current_dir();
+        let slot = SlotLock::acquire(&registry.join("test-slot.env")).expect("claim");
         let adapter = Adapter {
             host: &host,
+            slot: &slot,
             registry_root: &registry,
             cwd: &cwd,
             spec: job.clone(),
@@ -2294,8 +2266,10 @@ mod tests {
         symlink(&fingerprint_target, &fingerprint).expect("fingerprint symlink");
         let clear_target = job.tmpdir.join("clear.env");
         symlink(&fingerprint_target, &clear_target).expect("clear symlink");
+        let slot = SlotLock::acquire(&registry.join("test-slot.env")).expect("claim");
         let adapter = Adapter {
             host: &host,
+            slot: &slot,
             registry_root: &registry,
             cwd: &cwd,
             spec: job,
@@ -2347,8 +2321,10 @@ mod tests {
             dead_verdict("missing-pid"),
         );
         let cwd = current_dir();
+        let slot = SlotLock::acquire(&registry.join("test-slot.env")).expect("claim");
         let adapter = Adapter {
             host: &host,
+            slot: &slot,
             registry_root: &registry,
             cwd: &cwd,
             spec: job,
@@ -2791,11 +2767,10 @@ mod tests {
         assert!(unlink_regular_under(&registry, &registry, "unlink-failed").is_err());
         assert!(stat_fingerprint(&registry).is_err());
         assert!(read_trusted_regular(&registry, &registry).is_err());
-        let Err(error) = DecisionLock::open(&registry, "bad/run", "demo-step") else {
-            panic!("unsafe lock name must fail");
-        };
-        assert_eq!(error.token, "lock-failed");
-        let _lock = DecisionLock::open(&registry, "run-1", "demo-step").expect("decision lock");
+        assert!(larch_core::registry_path("bad/run", "demo-step", Some(&registry)).is_err());
+        assert!(SlotLock::acquire(&registry.join("absent/run-1-demo-step.env")).is_err());
+        let _lock =
+            SlotLock::acquire(&registry.join("run-1-demo-step.env")).expect("decision lock");
     }
 
     #[test]
@@ -2905,21 +2880,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn decision_lock_is_close_on_exec() {
-        use nix::{
-            fcntl::{FcntlArg, FdFlag, OFlag, fcntl, open},
-            sys::stat::Mode,
-        };
+        use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 
         let tempdir = tempfile::tempdir().expect("tempdir");
-        let registry = tempdir.path().join("registry");
-        fs::create_dir_all(&registry).expect("registry");
-        let root = open(
-            &registry,
-            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-            Mode::empty(),
-        )
-        .expect("registry root");
-        let lock = super::open_lock_file(&root, "run-1-demo-step.lock").expect("lock");
+        let lock = SlotLock::acquire(&tempdir.path().join("run-1-demo-step.env"))
+            .expect("lock")
+            .share()
+            .expect("copy");
         let flags = fcntl(&lock, FcntlArg::F_GETFD).expect("fcntl flags");
 
         assert!(FdFlag::from_bits_truncate(flags).contains(FdFlag::FD_CLOEXEC));

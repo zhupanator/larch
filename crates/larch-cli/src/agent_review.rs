@@ -8,6 +8,7 @@
 use crate::{
     agent_commands::AgentRawArguments,
     argparse_compat::split_inline_option,
+    child_process::ShutdownScope,
     claude_commands::{panel_artifact_path, panel_slot_kind, parse_uint},
     dirty_tree_commands,
     external_agent::{ExternalAgentLaunch, ExternalAgentRouting, run_external_agent_launch},
@@ -68,7 +69,7 @@ use std::os::{
     unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
 };
 
-use larch_adapters::runtime::{Cancellation, LarchRuntime};
+use larch_adapters::runtime::LarchRuntime;
 
 const REVIEW_USAGE: &str = concat!(
     "usage: cli.py agent launch-review [-h] --tool {codex,cursor} --output OUTPUT --timeout TIMEOUT\n",
@@ -1263,7 +1264,7 @@ fn launch_cursor(
         "agent launch-review",
     );
     let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
-    let cancellation = Cancellation::new();
+    let scope = ShutdownScope::enter();
     let Ok(runtime) = LarchRuntime::current_thread() else {
         preflight_failure(
             args,
@@ -1285,7 +1286,7 @@ fn launch_cursor(
         &runner,
         &config,
         context,
-        &cancellation,
+        scope.cancellation(),
     ));
     if !verdict.ok {
         eprintln!("{}", verdict.message);
@@ -1307,7 +1308,7 @@ fn launch_cursor(
         &runner,
         &config,
         context,
-        &cancellation,
+        scope.cancellation(),
     ));
     let credential = match preread {
         CursorTokenPreread::Proceed(credential) => credential,

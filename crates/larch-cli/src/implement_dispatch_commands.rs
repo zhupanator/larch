@@ -21,7 +21,7 @@ use larch_core::{
         classify_completed_result, classify_live_seed, identities_match, parse_porcelain_z,
         session_repo_root, sha256_file,
     },
-    job_is_gone, log_paths, owner_pid_candidate, private_atomic_write, read_for, resolve_run_id,
+    job_is_gone, owner_pid_candidate, private_atomic_write, read_for, resolve_run_id,
     resolve_step_and_budget, resolve_tmpdir_path, result_env_path, validate_merge_result_env,
     write_bytes_atomic,
 };
@@ -499,7 +499,8 @@ pub fn run_bgjob_adapt_with_owner(
     let entry = root.join("scripts").join("larch.sh");
     let clone = env::current_dir().map_err(|e| e.to_string())?;
     let run_id = resolve_run_id("", tmpdir, &clone);
-    let (log_dir, _, _) = log_paths(tmpdir, None, step).map_err(|e| e.to_string())?;
+    // Only named here: the adapter makes it, once no removal can come between.
+    let log_dir = bgjob_dir(tmpdir).map_err(|e| e.to_string())?;
     let owner_pid = explicit_owner_pid.map_or_else(owner_pid_string, str::to_owned);
     let mut argv: Vec<OsString> = vec![
         "bgjob".into(),

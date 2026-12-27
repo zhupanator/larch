@@ -17,12 +17,13 @@ use std::{
 use larch_adapters::SystemProcessIdentityHost;
 use larch_core::{
     KvDocument, PUBLISH_RESULT_ENV_ALLOW, ParseOptions, ProcessIdentityHost, RegistryEntry,
+    SlotLock,
     design::{
         OPTIONAL_SIZE_TRAILER_KEYS, OVERSIZE_OVERRIDE_OPERATOR, match_trailer_line,
         parse_final_trailers, validate_plan_facets,
     },
-    has_live_entry, job_is_gone, parse_allowlisted_env_line, private_atomic_write, read_for,
-    redact_run_log_payload, result_env_path, unlink_entry, validate_merge_result_env,
+    has_live_entry, job_groups, job_is_gone, parse_allowlisted_env_line, private_atomic_write,
+    read_for, redact_run_log_payload, result_env_path, unlink_entry, validate_merge_result_env,
 };
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
@@ -1561,13 +1562,21 @@ fn step6_in_flight(design_tmpdir: Option<&Path>) -> bool {
 }
 
 /// Whether the job of the row at `path` may still run. The row is dropped
-/// only when both of its processes are proven gone.
+/// only when both of its processes and every group of it are proven gone.
 fn entry_in_flight(host: &dyn ProcessIdentityHost, path: &Path, entry: &RegistryEntry) -> bool {
-    if job_is_gone(host, entry) {
-        unlink_entry(path);
-        return false;
+    if !job_is_gone(host, entry) {
+        return true;
     }
-    true
+    // A slot that another process holds, or that is another job's by now,
+    // keeps its row. So does a job of which a group may be left: the removal
+    // of the directory recovers it or refuses.
+    if let Ok(Some(slot)) = SlotLock::try_acquire(path)
+        && slot.is_held_by(entry)
+        && !job_groups(entry, path).may_survive(host)
+    {
+        unlink_entry(path);
+    }
+    false
 }
 
 fn pause_if_requested(

@@ -21,7 +21,7 @@ use super::{
     watching::{driver_transcript, price_table},
     write_atomic,
 };
-use larch_adapters::runtime::LarchRuntime;
+use larch_adapters::runtime::{LarchRuntime, ShutdownOwner};
 use larch_core::implement_epic::{
     authority::session_comments,
     blocks, brief,
@@ -182,12 +182,14 @@ pub(super) fn stop_signals() -> Option<impl Future<Output = ()>> {
     ) else {
         return None;
     };
+    let owner = ShutdownOwner::claim();
     Some(async move {
         tokio::select! {
             _ = terminate.recv() => {}
             _ = interrupt.recv() => {}
             _ = hangup.recv() => {}
         }
+        owner.answered();
     })
 }
 

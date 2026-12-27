@@ -13,6 +13,10 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 use tempfile::TempDir;
 
+#[cfg(unix)]
+#[path = "support/vendor_end.rs"]
+mod vendor_end;
+
 fn larch() -> Command {
     Command::cargo_bin("larch").expect("larch binary should build")
 }
@@ -113,6 +117,36 @@ fn subprocess_promotes_json_result_and_writes_legacy_artifacts() {
         )
     );
     assert!(!PathBuf::from(format!("{}.stderr", output.display())).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_terminated_subprocess_launcher_ends_its_claude() {
+    let fixture = TempDir::new().expect("fixture");
+    claude_fixture(
+        fixture.path(),
+        "#!/bin/sh\necho $$ >vendor.tmp\nmv vendor.tmp vendor.pid\nexec sleep 60\n",
+    );
+    let prompt = fixture.path().join("prompt.txt");
+    write(&prompt, "Please review.\n");
+    let path = env::join_paths(
+        std::iter::once(fixture.path().join("bin"))
+            .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
+    )
+    .expect("fixture PATH");
+    let mut launcher = std::process::Command::new(assert_cmd::cargo::cargo_bin("larch"))
+        .current_dir(fixture.path())
+        .env("PATH", path)
+        .env("CLAUDE_PLUGIN_ROOT", fixture.path())
+        .args(["agent", "launch-claude-subprocess", "--prompt-file"])
+        .arg(&prompt)
+        .arg("--output-file")
+        .arg(fixture.path().join("review.out"))
+        .args(["--timeout", "60"])
+        .spawn()
+        .expect("launcher");
+    let written = fixture.path().join("vendor.pid");
+    vendor_end::assert_term_ends_vendor(&mut launcher, &written);
 }
 
 #[cfg(unix)]

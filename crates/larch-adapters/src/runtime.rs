@@ -1,7 +1,17 @@
 //! Shared asynchronous runtime, cancellation, and task-ownership primitives.
 
 use std::{
-    error::Error, fmt, future::Future, io, num::NonZeroUsize, pin::Pin, sync::Arc, time::Duration,
+    error::Error,
+    fmt,
+    future::Future,
+    io,
+    num::NonZeroUsize,
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
 
 use tokio::{
@@ -410,38 +420,110 @@ pub enum ShutdownSignal {
     Hangup,
 }
 
-/// Wait for SIGINT or, on Unix, SIGTERM or SIGHUP.
+/// The shutdown signals of this process, caught from [`Self::catch`] on.
+pub struct ShutdownSignals {
+    #[cfg(unix)]
+    interrupt: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    terminate: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    hangup: tokio::signal::unix::Signal,
+}
+
+impl ShutdownSignals {
+    /// Catch SIGINT and, on Unix, SIGTERM and SIGHUP, inside a runtime.
+    ///
+    /// # Errors
+    ///
+    /// Returns an operating-system error when signal registration fails.
+    pub fn catch() -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            Ok(Self {
+                interrupt: signal(SignalKind::interrupt())?,
+                terminate: signal(SignalKind::terminate())?,
+                hangup: signal(SignalKind::hangup())?,
+            })
+        }
+        #[cfg(not(unix))]
+        Ok(Self {})
+    }
+
+    /// Wait for the next of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the registered signal stream closes.
+    pub async fn next(&mut self) -> io::Result<ShutdownSignal> {
+        #[cfg(unix)]
+        {
+            let (received, signal) = tokio::select! {
+                received = self.interrupt.recv() => (received, ShutdownSignal::Interrupt),
+                received = self.terminate.recv() => (received, ShutdownSignal::Terminate),
+                received = self.hangup.recv() => (received, ShutdownSignal::Hangup),
+            };
+            received
+                .map(|()| signal)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "signal stream closed"))
+        }
+        #[cfg(not(unix))]
+        {
+            tokio::signal::ctrl_c()
+                .await
+                .map(|()| ShutdownSignal::Interrupt)
+        }
+    }
+}
+
+/// Who answers a shutdown signal in this process now.
+static SHUTDOWN_OWNERS: AtomicUsize = AtomicUsize::new(0);
+
+/// A handler that ends its own work on a shutdown signal and then the process.
+///
+/// Every handler of a process gets each signal. While one of these is held,
+/// the process-wide watcher that exits for a command without a handler of its
+/// own leaves the signal to it.
+pub struct ShutdownOwner(());
+
+impl ShutdownOwner {
+    /// Take over the answer to a shutdown signal until this is dropped.
+    #[must_use]
+    pub fn claim() -> Self {
+        SHUTDOWN_OWNERS.fetch_add(1, Ordering::SeqCst);
+        Self(())
+    }
+
+    /// Whether some handler has taken it over.
+    #[must_use]
+    pub fn is_claimed() -> bool {
+        SHUTDOWN_OWNERS.load(Ordering::SeqCst) > 0
+    }
+
+    /// Say that a signal came and is answered here, which stays so for the
+    /// rest of the process.
+    pub fn answered(&self) {
+        SHUTDOWN_OWNERS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl Drop for ShutdownOwner {
+    fn drop(&mut self) {
+        SHUTDOWN_OWNERS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Wait for SIGINT or, on Unix, SIGTERM or SIGHUP, as its [`ShutdownOwner`].
 ///
 /// # Errors
 ///
 /// Returns an operating-system error when signal registration fails or the
 /// registered signal stream closes.
 pub async fn wait_for_shutdown_signal() -> io::Result<ShutdownSignal> {
-    #[cfg(unix)]
-    {
-        let mut terminate =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
-        tokio::select! {
-            result = tokio::signal::ctrl_c() => {
-                result.map(|()| ShutdownSignal::Interrupt)
-            }
-            signal = terminate.recv() => signal.map_or_else(
-                || Err(io::Error::new(io::ErrorKind::BrokenPipe, "SIGTERM stream closed")),
-                |()| Ok(ShutdownSignal::Terminate),
-            ),
-            signal = hangup.recv() => signal.map_or_else(
-                || Err(io::Error::new(io::ErrorKind::BrokenPipe, "SIGHUP stream closed")),
-                |()| Ok(ShutdownSignal::Hangup),
-            )
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        tokio::signal::ctrl_c()
-            .await
-            .map(|()| ShutdownSignal::Interrupt)
-    }
+    let owner = ShutdownOwner::claim();
+    let signal = ShutdownSignals::catch()?.next().await?;
+    owner.answered();
+    Ok(signal)
 }
 
 /// Wait for a shutdown signal and propagate it through `cancellation`.
@@ -458,13 +540,7 @@ pub async fn cancel_on_shutdown_signal(cancellation: &Cancellation) -> io::Resul
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        future,
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        },
-    };
+    use std::future;
 
     use super::*;
 

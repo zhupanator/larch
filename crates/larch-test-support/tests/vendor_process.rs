@@ -143,6 +143,7 @@ fn replays_cancellation(harness: &VendorProcessHarness, vendor: VendorProgram) {
     let request = harness.request(&script).expect("cancellation request");
     let error = cut_off(request, &DelayedCancellation(LIMIT));
     assert_eq!(error.kind(), ProcessErrorKind::Cancelled, "{vendor:?}");
+    assert!(!error.never_started(), "{vendor:?}");
     let output = error.output().expect("cancellation partial output");
     assert_eq!(output.stderr(), partial.as_bytes(), "{vendor:?}");
 }
@@ -436,5 +437,6 @@ fn missing_fake_fails_instead_of_searching_the_ambient_path() {
             .block_on(runner.run(request, &NeverCancelled))
             .expect_err("ambient vendor executable must stay unreachable");
         assert_eq!(error.kind(), ProcessErrorKind::Spawn, "{vendor:?}");
+        assert!(error.never_started(), "{vendor:?}");
     }
 }

@@ -272,14 +272,13 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
         })
     }
 
-    fn list_processes(&self) -> Vec<(i32, String)> {
-        let Ok((_, stdout)) = self.run_host_utility(
+    fn list_processes(&self) -> Option<Vec<(i32, String)>> {
+        let answer = self.host_utility_output(
             HostUtilityProgram::Ps,
             &["-A", "-o", "pid=", "-o", "args="],
             Duration::from_secs(30),
-        ) else {
-            return Vec::new();
-        };
+        );
+        let stdout = whole_stdout(&answer.ok()?)?;
         let mut rows = Vec::new();
         for line in stdout.lines() {
             let trimmed = line.trim();
@@ -299,7 +298,7 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
             let command = parts.next().unwrap_or("").trim_start().to_owned();
             rows.push((process_id, command));
         }
-        rows
+        Some(rows)
     }
 
     fn resolve_path(&self, path: &str) -> String {

@@ -6,8 +6,12 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    process::Stdio,
 };
 use tempfile::TempDir;
+
+#[path = "support/vendor_end.rs"]
+mod vendor_end;
 
 const SOURCE: &str =
     "https://raw.githubusercontent.com/zhupanov/larch/main/.claude-plugin/marketplace.json";
@@ -85,8 +89,12 @@ impl Harness {
     }
 
     fn command(&self) -> Command {
+        Command::from_std(self.std_command())
+    }
+
+    fn std_command(&self) -> std::process::Command {
         let coverage_profile = std::env::var_os("LLVM_PROFILE_FILE");
-        let mut command = Command::cargo_bin("larch").expect("larch binary");
+        let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("larch"));
         command
             .env_clear()
             .env("HOME", &self.home)
@@ -790,6 +798,32 @@ fn install_that_fails_after_rewriting_the_registry_rolls_back() {
     assert!(harness.old_root.join("bin/larch").is_file());
 }
 
+/// A shutdown signal ends the child of an upgrade that already moved the
+/// active root. Neither may stay: the child could write the registry later, and
+/// new sessions would resolve a root whose executable never verified.
+#[test]
+fn a_terminated_upgrade_ends_its_child_and_restores_the_registry() {
+    for hold in ["hold_install_after_write", "hold_bootstrap_2.0.0"] {
+        let harness = Harness::new();
+        harness.flag(hold);
+        let before = fs::read(&harness.registry).expect("registry");
+        let mut upgrade = harness
+            .std_command()
+            .args(["upgrade-larch", "run"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("upgrade");
+        let written = harness.state.join("held.pid");
+        vendor_end::assert_term_ends_vendor(&mut upgrade, &written);
+        assert_eq!(
+            fs::read(&harness.registry).expect("registry"),
+            before,
+            "{hold}"
+        );
+    }
+}
+
 fn install_root(root: &Path, version: &str, state: &Path, registry: &Path, log: &Path) {
     fs::create_dir_all(root.join(".claude-plugin")).expect("manifest dir");
     fs::create_dir_all(root.join("scripts")).expect("scripts dir");
@@ -838,6 +872,11 @@ case "${{1:-}}" in
   bootstrap)
     [ ! -f '{state}/registry_drift_{version}' ] || printf '\n' >> '{registry}'
     [ ! -f '{state}/fail_bootstrap_{version}' ] || exit 1
+    if [ -f '{state}/hold_bootstrap_{version}' ]; then
+      echo $$ > '{state}/held.tmp'
+      /bin/mv '{state}/held.tmp' '{state}/held.pid'
+      exec /bin/sleep 60
+    fi
     if [ ! -x '{root}/bin/larch' ]; then
       /bin/cp '{root}/bin-template' '{root}/bin/larch'
       /bin/chmod 755 '{root}/bin/larch'
@@ -912,6 +951,11 @@ case "$*" in
     if [ "$desired" = 2.0.0 ]; then root='{new_root}'; else root='{old_root}'; fi
     printf '{{"version":2,"plugins":{{"larch@larch-local":[{{"scope":"user","installPath":"%s","version":"%s"}}]}}}}' "$root" "$desired" > '{registry}'
     [ ! -f '{state}/fail_install_after_write' ] || exit 7
+    if [ -f '{state}/hold_install_after_write' ]; then
+      echo $$ > '{state}/held.tmp'
+      /bin/mv '{state}/held.tmp' '{state}/held.pid'
+      exec /bin/sleep 60
+    fi
     ;;
   'plugin list') printf 'larch@larch-local %s\n' "$installed" ;;
 esac

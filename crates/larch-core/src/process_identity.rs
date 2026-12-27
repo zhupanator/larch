@@ -51,8 +51,6 @@ pub const IMPLEMENT_STEP5_LOOP_IDENTITY_FILE: &str = ".step5-loop-identity.json"
 pub const IMPLEMENT_STEP5_WRAPPER_DETACHED_FILE: &str = ".step5-wrapper-detached";
 /// Implement Step 5 kill-log basename.
 pub const IMPLEMENT_STEP5_KILL_LOG_FILE: &str = "implement-step5-kill.log.jsonl";
-/// Finalize tmpdir-scoped kill-log basename.
-pub const FINALIZE_KILL_LOG_FILE: &str = "finalize-kill.log.jsonl";
 
 /// Persisted identity of a process that may later be signaled.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -351,8 +349,9 @@ pub trait ProcessIdentityHost {
     fn process_table(&self) -> Option<Vec<ProcessRow>> {
         None
     }
-    /// Full process table as `(pid, command)` rows.
-    fn list_processes(&self) -> Vec<(i32, String)>;
+    /// Full process table as `(pid, command)` rows, or `None` when it could not
+    /// be read whole.
+    fn list_processes(&self) -> Option<Vec<(i32, String)>>;
     /// Resolve a path the same way as Python `Path.resolve(strict=False)`.
     fn resolve_path(&self, path: &str) -> String;
     /// Append one UTF-8 line to a kill log, creating parents when needed.
@@ -1731,11 +1730,15 @@ fn collect_ancestor_pids(host: &dyn ProcessIdentityHost, pid: i32, max_depth: us
     ancestors
 }
 
-/// Kill processes whose command line mentions the session tmpdir.
+/// The processes whose command line names the session tmpdir, without this
+/// process and its ancestors; `None` when the process scan was incomplete.
+///
+/// They are for a report alone: naming a directory shows no owner, so none of
+/// them may be signaled for it (#9936).
 #[must_use]
-pub fn kill_session_background_processes(host: &dyn ProcessIdentityHost, tmpdir: &str) -> bool {
+pub fn processes_naming(host: &dyn ProcessIdentityHost, tmpdir: &str) -> Option<Vec<i32>> {
     if tmpdir.is_empty() {
-        return false;
+        return Some(Vec::new());
     }
     let mut skip = BTreeSet::new();
     let current_pid = host.current_pid();
@@ -1754,37 +1757,17 @@ pub fn kill_session_background_processes(host: &dyn ProcessIdentityHost, tmpdir:
         }
     }
     let physical = host.resolve_path(tmpdir);
-    let mut killed = false;
-    for (pid, command) in host.list_processes() {
-        if pid <= 0 || skip.contains(&pid) {
-            continue;
-        }
-        let mentions_tmpdir = command.contains(tmpdir)
-            || (!physical.is_empty() && physical != tmpdir && command.contains(&physical));
-        if !mentions_tmpdir {
-            continue;
-        }
-        append_kill_log(
-            host,
-            Some(&PathBuf::from(tmpdir).join(FINALIZE_KILL_LOG_FILE)),
-            &KillLogEvent {
-                event: "signal".to_owned(),
-                signal: "SIGTERM".to_owned(),
-                pid,
-                pgid: 0,
-                command,
-                caller: "session kill-background-processes".to_owned(),
-                reason: "tmpdir-scoped-background-cleanup".to_owned(),
-                descendants: Vec::new(),
-                tmpdir_needle: tmpdir.to_owned(),
-                physical_needle: physical.clone(),
-            },
-        );
-        if host.signal_process(pid, TerminateSignal::Term) {
-            killed = true;
-        }
-    }
-    killed
+    let names_tmpdir = |command: &str| {
+        command.contains(tmpdir)
+            || (!physical.is_empty() && physical != tmpdir && command.contains(&physical))
+    };
+    let named = host
+        .list_processes()?
+        .into_iter()
+        .filter(|(pid, command)| *pid > 0 && !skip.contains(pid) && names_tmpdir(command))
+        .map(|(pid, _)| pid)
+        .collect();
+    Some(named)
 }
 
 #[cfg(test)]
@@ -1807,7 +1790,7 @@ mod tests {
         children: HashMap<i32, Vec<i32>>,
         groups: HashMap<i32, Vec<i32>>,
         parents: HashMap<i32, i32>,
-        processes: Vec<(i32, String)>,
+        processes: Option<Vec<(i32, String)>>,
         signals: RefCell<Vec<(i32, TerminateSignal, bool)>>,
         files: RefCell<HashMap<PathBuf, String>>,
         mtimes: RefCell<HashMap<PathBuf, u64>>,
@@ -1888,7 +1871,7 @@ mod tests {
         fn parent_of(&self, pid: i32) -> Option<i32> {
             self.parents.get(&pid).copied()
         }
-        fn list_processes(&self) -> Vec<(i32, String)> {
+        fn list_processes(&self) -> Option<Vec<(i32, String)>> {
             self.processes.clone()
         }
         fn resolve_path(&self, path: &str) -> String {
@@ -2370,7 +2353,7 @@ mod tests {
     }
 
     #[test]
-    fn kill_session_background_processes_skips_ancestors_and_logs() {
+    fn processes_naming_a_session_are_reported_and_never_signaled() {
         let mut host = FakeHost {
             current_pid: 200,
             parent_pid: 100,
@@ -2379,16 +2362,17 @@ mod tests {
         host.parents.insert(200, 100);
         host.parents.insert(100, 50);
         host.parents.insert(50, 1);
-        host.processes = vec![
-            (50, "ancestor".to_owned()),
-            (999, "/tmp/session-dir worker".to_owned()),
-        ];
-        assert!(kill_session_background_processes(&host, "/tmp/session-dir"));
-        let signals = host.signals.borrow().clone();
-        assert_eq!(signals, vec![(999, TerminateSignal::Term, false)]);
-        let log = PathBuf::from("/tmp/session-dir").join(FINALIZE_KILL_LOG_FILE);
-        let text = host.files.borrow().get(&log).cloned().unwrap();
-        assert!(text.contains("\"pid\":999"));
+        host.processes = Some(vec![
+            (50, "ancestor of /tmp/session-dir".to_owned()),
+            (999, "tail -f /tmp/session-dir/x.log".to_owned()),
+            (1000, "tail -f /tmp/other/x.log".to_owned()),
+        ]);
+        assert_eq!(processes_naming(&host, "/tmp/session-dir"), Some(vec![999]));
+        assert_eq!(processes_naming(&host, ""), Some(Vec::new()));
+        host.processes = None;
+        assert_eq!(processes_naming(&host, "/tmp/session-dir"), None);
+        assert_eq!(host.signals.borrow().as_slice(), []);
+        assert!(host.files.borrow().is_empty());
     }
 
     #[test]

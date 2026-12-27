@@ -1,6 +1,7 @@
 //! Rust-owned Claude launchers with legacy-compatible artifacts and diagnostics.
 
 use crate::agent_commands::AgentRawArguments;
+use crate::child_process::ShutdownScope;
 use crate::external_agent::{
     read_external_agent_text, read_external_agent_text_tail, remove_external_agent_stale,
     spawn_error_exit_code,
@@ -1224,12 +1225,12 @@ fn execute_claude(
     let request = claude_request(command, working_directory, timeout)?;
     let routing =
         ProcessFileRouting::separate(output, stderr).with_stdin(ProcessStdinRouting::File(prompt));
-    let cancellation = Cancellation::new();
+    let scope = ShutdownScope::enter();
     let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
     let (result, fast_auth_failure) = runtime.block_on(run_with_auth_watch(
         &runner,
         request,
-        &cancellation,
+        scope.cancellation(),
         routing,
         &prepared.root,
         &stderr_path,

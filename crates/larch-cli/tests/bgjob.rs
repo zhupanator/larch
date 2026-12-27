@@ -25,6 +25,9 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[path = "support/bgjob_claims.rs"]
+mod claims;
+
 const POLL: Duration = Duration::from_millis(100);
 const DEADLINE: Duration = Duration::from_secs(20);
 
@@ -885,16 +888,25 @@ fn direct_start_revalidates_raced_merge_result_env() {
         .expect("direct raced start");
     assert!(started.status.success(), "{started:?}");
     wait_for_file(&ready, "merge writer readiness");
+    let row = registry_row(&sandbox, "direct-raced");
+    let daemon = read_entry(&row).expect("row").daemon.pid;
     fs::remove_file(&raced_merge).expect("replace merge leaf");
     let raced_target = outside.path().join("raced-target.env");
     fs::write(&raced_target, "CUSTOM=outside\n").expect("raced target");
     symlink(&raced_target, &raced_merge).expect("replace merge with symlink");
     fs::write(&release, "").expect("release merge child");
 
-    let settled = wait_until_settled(&sandbox, "direct-raced", &tmpdir);
+    // The replacement makes the row one that can't be read, which shows no end.
+    let deadline = Instant::now() + DEADLINE;
+    while pid_is_live(daemon) && Instant::now() < deadline {
+        sleep(POLL);
+    }
+    let waited = wait_once(&sandbox, "direct-raced", &tmpdir, "1");
     assert!(
-        settled.contains("BGJOB_STATUS=DEAD"),
-        "unsafe merge replacement became terminal: {settled:?}"
+        waited.contains("BGJOB_STATUS=WAIT")
+            && waited.contains("BGJOB_RECOVERY=retryable")
+            && waited.contains("BGJOB_DIAG=registry-row-unreadable"),
+        "unsafe merge replacement became terminal: {waited:?}"
     );
     assert!(
         !tmpdir.join("bgjob/direct-raced.result.env").exists(),
@@ -2643,7 +2655,7 @@ fn with_another_birth(mut identity: RecordedProcessIdentity) -> RecordedProcessI
 }
 
 #[test]
-fn reap_retains_an_expired_row_when_its_child_birth_identity_is_stale() {
+fn reap_retains_an_expired_row_when_nothing_proves_its_child_gone() {
     let mut sandbox = Sandbox::new();
     let tmpdir = sandbox.session("reap-recycled");
     let log_dir = tmpdir.join("bgjob");
@@ -2661,7 +2673,11 @@ fn reap_retains_an_expired_row_when_its_child_birth_identity_is_stale() {
             sleep(POLL);
         }
     };
-    let stale_child = with_another_birth(capture(recycled_pid));
+    // An older larch recorded no birth identity, so a process at the same PID
+    // that differs in anything else proves nothing.
+    let mut stale_child = capture(recycled_pid);
+    stale_child.birth_identity = None;
+    "/bin/another program".clone_into(&mut stale_child.command_signature);
     let stale_daemon = with_another_birth(capture(daemon_pid));
 
     let entry = RegistryEntry {
@@ -2705,8 +2721,8 @@ fn reap_retains_an_expired_row_when_its_child_birth_identity_is_stale() {
     );
     let diagnostic = fs::read_to_string(&entry.stderr_log).expect("teardown diagnostic");
     assert!(
-        diagnostic.contains("BGJOB_TEARDOWN_REASON=process-birth-identity-mismatch"),
-        "reap did not retain a useful stale-identity diagnostic: {diagnostic:?}"
+        diagnostic.contains("BGJOB_TEARDOWN_REASON=missing-process-birth-identity"),
+        "reap did not say what is missing: {diagnostic:?}"
     );
     let waited = wait_with_run_id(&sandbox, "reap-recycled", &entry.tmpdir, "reap-run");
     assert!(waited.contains("BGJOB_STATUS=WAIT"), "{waited:?}");

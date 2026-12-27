@@ -505,6 +505,7 @@ enum Stops {
         hangup: tokio::signal::unix::Signal,
         interrupt: tokio::signal::unix::Signal,
         terminate: tokio::signal::unix::Signal,
+        owner: larch_adapters::runtime::ShutdownOwner,
     },
     #[cfg(test)]
     Test(std::sync::Arc<std::sync::Mutex<Option<&'static str>>>),
@@ -533,6 +534,7 @@ impl Stops {
                     hangup,
                     interrupt,
                     terminate,
+                    owner: larch_adapters::runtime::ShutdownOwner::claim(),
                 },
                 _ => Self::Never,
             }
@@ -547,12 +549,15 @@ impl Stops {
                 hangup,
                 interrupt,
                 terminate,
+                owner,
             } => {
-                tokio::select! {
+                let signal = tokio::select! {
                     _ = hangup.recv() => "HUP",
                     _ = interrupt.recv() => "INT",
                     _ = terminate.recv() => "TERM",
-                }
+                };
+                owner.answered();
+                signal
             }
             #[cfg(test)]
             Self::Test(stop) => {

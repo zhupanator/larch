@@ -583,6 +583,28 @@ Teardown records signal intent, revalidates the PID, PGID, start time, command,
 and kernel birth identity immediately before group signaling, and retains the
 identity sidecar until the process-group absence probe succeeds. This shared
 boundary is the sole process-identity and kill-log implementation.
+
+`session kill-background-processes` and the final `/implement` teardown stop a
+session's jobs through their registry rows alone (#9936). Another process whose
+command line names the session directory is reported by PID, never signaled and
+never shown with its arguments. A process table that was cut short or could not
+be read is reported as an incomplete scan. The command refuses a shared
+temporary root, and it requires the name prefix and a regular marker file of the
+session kind: `source-env.sh` for `/design`, `session-id` or `.larch-keepalive`
+for `/implement`.
+
+Every removal of a session directory goes through `remove_session_tmpdir`:
+teardown, `implement cleanup`, `session cleanup-tmpdir`, `/design` Step 6, the
+age-based sweep and the recovery of an abandoned setup. It first recovers the
+directory's abandoned jobs, then excludes new launches with a lock on the
+registry while it checks and removes. A launch holds the same lock from before
+it looks at a path of the session until its row is written, so it creates
+nothing in a directory that is gone. The directory stays while a row of it, or
+of a directory inside it, is left. It also stays while the registry is not
+private or can't be read whole: a registration that is no regular file, or that
+can't be read or shown to be of another directory, refuses the removal
+(`crates/larch-adapters/src/session_jobs.rs`).
+
 Before a stall clear removes or rewrites anything, it preflights every fixed
 state layer and derived classification or issue artifact below the validated
 temporary root, and it completes the required abandoned-bgjob recovery proof.
@@ -637,9 +659,31 @@ daemon `start`, `wait`, `status`, and `reap` surfaces, and
 `bgjob write-merge-result-env`
 (`crates/larch-core/src/bgjob.rs`, `crates/larch-core/src/bgjob_daemon.rs`,
 `crates/larch-cli/src/bgjob_adapt.rs`, and
-`crates/larch-cli/src/bgjob_commands.rs`). The adapter confines its state files
-and holds a pinned decision lock before it reattaches or launches. `start`
-and `adapt` reject a bare worker program unless it resolves to an executable on
+`crates/larch-cli/src/bgjob_commands.rs`). The adapter confines its state files.
+
+`start` and `adapt` claim the slot of one run and step before they look at it
+(`crates/larch-core/src/bgjob/slot.rs`). The claim is a lock on an open file that
+the daemon inherits and drops only after its acknowledgement, so it also outlives
+a launcher that dies. `start` removes a row whose job is proven gone. It refuses
+a live job with `slot-occupied`, a row that can't be read or a job that is not
+proven gone with `slot-unverifiable`, and a row it could not remove with
+`slot-clear-failed`. A missing row is a free slot; an unreadable one is not. Each
+heartbeat, publication and row removal checks under the claim that the row is
+still the daemon's own. A daemon that lost its row ends its job and touches
+neither the row nor the results. One that can't write its heartbeat ends its job
+too, since a job whose registry is gone could never be recovered. When it can't
+prove that end, it leaves the row for a later recovery.
+
+The registry root must be a directory of the current user that no other user can
+write; otherwise no row or stop journal in it is trusted. Each row and stop
+journal must itself be a regular file of the current user that no other user can
+write, and one that is not counts as unreadable. While a row is unreadable,
+`wait` reports neither `DONE` nor `DEAD`: it prints `WAIT` with
+`BGJOB_RECOVERY=retryable`. `adapt` returns or clears a published result only
+once the job of a row without a live daemon is proven gone. Without `HOME` and
+without an explicit root, larch refuses instead of using a shared path.
+
+`start` and `adapt` reject a bare worker program unless it resolves to an executable on
 `PATH`. Path-bearing programs remain subject to the worker's spawn check. A
 spawn failure writes the operating-system error to the confined step stderr log
 before recording exit 2. For an input-fingerprinted job, the next matching
@@ -670,9 +714,9 @@ Before it reports `STARTED`, the monitor creates a private-gated persistent
 worker as the process-group leader, captures its and the monitor's identities,
 and atomically publishes the complete registry record. It then writes the
 identity-bearing `registry-published` startup marker, releases the worker gate,
-and acknowledges the launcher. The adapter retains its decision lock through
-that acknowledgement, so another adapter sees the one durable launch rather
-than starting a duplicate. A bounded launcher acknowledgement timeout, closed
+and acknowledges the launcher. The slot stays claimed through that
+acknowledgement, so another `start` or `adapt` sees the one durable launch
+rather than starting a duplicate. A bounded launcher acknowledgement timeout, closed
 pipe, or malformed acknowledgement terminates the detached supervisor group and
 enters the same durable recovery path. Recovery either proves the worker group
 absent or leaves the registry record retryable.
@@ -705,14 +749,21 @@ wrapper can exit while its descendants remain owned. During TERM-to-KILL
 escalation, larch captures and revalidates a live non-leader group member before
 using it as a one-call escalation anchor. If neither the leader nor such a
 validated anchor remains, larch retains the record instead of signaling a bare,
-possibly recycled numeric group. A caller with a time limit gets no TERM unless
-the two seconds to the KILL end within it. Once the TERM is sent, the
-escalation is finished while its anchors are known, up to a second past that
-limit.
+possibly recycled numeric group. A stop that a caller's time limit cuts short after
+its TERM is finished by a later one, from the evidence stored before that TERM.
 
-An `implement-epic land` or `review-cli` job that larch's own entry point runs,
-and every job an explicit `implement-epic` sweep stops, is accounted for by all
-its process groups (#9775). The supervisor's `setsid` gives the job a session no other process can
+Every job is accounted for by all its process groups (#9775, #9936). An
+`implement-epic land` or `review-cli` job that larch's own entry point runs has
+60 seconds between TERM and KILL, every other job two. A larch command that runs
+a vendor CLI, a reviewer panel or another bounded child cancels it when it gets a
+shutdown signal, and exits once the child is gone or after ten seconds. A command
+with a signal handler of its own, such as a landing, answers the signal itself.
+`upgrade-larch` cancels its `claude plugin` or bootstrap child too. When the
+install had already moved the active root, it restores the earlier plugin
+registry before it exits.
+Git and forge calls with a short limit of their own are not cancelled.
+
+The supervisor's `setsid` gives the job a session no other process can
 join. While a process with a recorded birth identity is still in that session,
 its groups are the job's, even after the wrapper that started one has exited. A
 descendant that left the session is found through its live parent. Before each

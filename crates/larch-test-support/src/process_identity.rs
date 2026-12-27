@@ -176,6 +176,23 @@ impl ProcessIdentityHost for FakeProcessHost {
         self.process(pgid).map(|_| pgid).into_iter().collect()
     }
 
+    /// Every process leads its own group, and each but the caller is in the
+    /// session of the daemon.
+    fn process_table(&self) -> Option<Vec<larch_core::ProcessRow>> {
+        let row = |(pid, process): (&i32, &FakeProcess)| larch_core::ProcessRow {
+            pid: *pid,
+            ppid: 1,
+            pgid: *pid,
+            sid: match process {
+                _ if *pid == CURRENT_PID => CURRENT_PID,
+                // It came after the job, so it is in no session of the job's.
+                FakeProcess::Recycled | FakeProcess::RecycledOnce => 1,
+                FakeProcess::Live | FakeProcess::Unanswered => FAKE_DAEMON_PID,
+            },
+        };
+        Some(self.processes.borrow().iter().map(row).collect())
+    }
+
     fn signal_process(&self, _pid: i32, _signal: TerminateSignal) -> bool {
         false
     }
@@ -213,8 +230,8 @@ impl ProcessIdentityHost for FakeProcessHost {
         None
     }
 
-    fn list_processes(&self) -> Vec<(i32, String)> {
-        Vec::new()
+    fn list_processes(&self) -> Option<Vec<(i32, String)>> {
+        None
     }
 
     fn resolve_path(&self, path: &str) -> String {

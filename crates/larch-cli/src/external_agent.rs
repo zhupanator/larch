@@ -6,6 +6,7 @@
 //! and a bounded stderr tail plus failure diagnostic on failure. This module is
 //! the sole owner of that behavior so no launcher re-derives it.
 
+use crate::child_process::ShutdownScope;
 use std::{
     env,
     ffi::OsString,
@@ -249,8 +250,8 @@ pub fn run_bare_vendor(run: &BareVendorRun<'_>) -> Result<i32, (i32, String)> {
             .map_or(ProcessStdinRouting::Null, ProcessStdinRouting::File),
     );
     let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
-    let cancellation = Cancellation::new();
-    match runtime.block_on(runner.run_with_files(request, &cancellation, routing)) {
+    let scope = ShutdownScope::enter();
+    match runtime.block_on(runner.run_with_files(request, scope.cancellation(), routing)) {
         Ok(output) => Ok(output.status().code().unwrap_or(1)),
         Err(error) if error.kind() == ProcessErrorKind::TimedOut => Ok(124),
         Err(error) => Err((spawn_error_exit_code(&error), error.message().to_owned())),
@@ -374,6 +375,7 @@ pub fn cursor_preflight_verdict(caller: &str) -> ReviewAuthVerdict {
         ));
     };
     let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let scope = ShutdownScope::enter();
     runtime.block_on(cursor_auth_preflight(
         &runner,
         &config,
@@ -382,7 +384,7 @@ pub fn cursor_preflight_verdict(caller: &str) -> ReviewAuthVerdict {
             startup_lock: &startup_lock,
             working_directory: &working_directory,
         },
-        &Cancellation::new(),
+        scope.cancellation(),
     ))
 }
 
@@ -604,12 +606,12 @@ fn run_prepared_external_agent(
         }
     };
     let (routing, policy_watch) = external_agent_file_routing(launch, prepared);
-    let cancellation = Cancellation::new();
+    let shutdown = ShutdownScope::enter();
     let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
     let (result, policy_excerpt, stalled) = runtime.block_on(run_file_routed_external_agent(
         &runner,
         request,
-        &cancellation,
+        shutdown.cancellation(),
         routing,
         WatchedLaunch {
             root: &prepared.root,

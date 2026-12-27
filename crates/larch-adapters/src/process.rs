@@ -723,7 +723,7 @@ pub fn probe_working_directories() -> Option<Vec<std::path::PathBuf>> {
     #[cfg(target_os = "macos")]
     let paths = darwin_working_directories(darwin_working_directory);
     #[cfg(not(target_os = "macos"))]
-    let paths = procfs_working_directories(Path::new("/proc"));
+    let paths = procfs_working_directories(Path::new("/proc"), |link| std::fs::read_link(link));
     paths
 }
 
@@ -808,11 +808,14 @@ fn darwin_working_directories(
     Some(paths)
 }
 
-/// Read `<procfs>/<pid>/cwd` of every other process. A process that exited, or
-/// one of another account (permission denied), is skipped. `None` when `procfs`
-/// doesn't show this process, as an unmounted one.
+/// Read `<procfs>/<pid>/cwd` of every other process with `read`. A process that
+/// exited, or one of another account (permission denied), is skipped. `None`
+/// when `procfs` doesn't show this process, as an unmounted one.
 #[cfg(any(test, not(target_os = "macos")))]
-fn procfs_working_directories(procfs: &Path) -> Option<Vec<std::path::PathBuf>> {
+fn procfs_working_directories(
+    procfs: &Path,
+    read: impl Fn(&Path) -> io::Result<std::path::PathBuf>,
+) -> Option<Vec<std::path::PathBuf>> {
     let own = std::fs::read_link(procfs.join("self")).ok()?;
     std::fs::read_link(procfs.join("self/cwd")).ok()?;
     let mut paths = Vec::new();
@@ -821,13 +824,14 @@ fn procfs_working_directories(procfs: &Path) -> Option<Vec<std::path::PathBuf>> 
         if own.as_os_str() == name || !name.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
             continue;
         }
-        match std::fs::read_link(procfs.join(&name).join("cwd")) {
+        match read(&procfs.join(&name).join("cwd")) {
             Ok(path) => paths.push(path),
+            // A process that ends while its path is looked up gives `ESRCH`.
             Err(error)
                 if matches!(
                     error.kind(),
                     io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                ) => {}
+                ) || error.raw_os_error() == Some(nix::libc::ESRCH) => {}
             Err(_) => return None,
         }
     }
@@ -1723,18 +1727,48 @@ mod tests {
     fn a_procfs_that_does_not_show_this_process_is_not_read() {
         let temp = tempfile::tempdir().expect("temp");
         let procfs = temp.path();
-        assert_eq!(procfs_working_directories(procfs), None);
+        assert_eq!(
+            procfs_working_directories(procfs, |link| std::fs::read_link(link)),
+            None
+        );
 
         for (pid, cwd) in [("7", "/mine"), ("8", "/other")] {
             std::fs::create_dir(procfs.join(pid)).expect("process");
             std::os::unix::fs::symlink(cwd, procfs.join(pid).join("cwd")).expect("cwd");
         }
-        assert_eq!(procfs_working_directories(procfs), None);
+        assert_eq!(
+            procfs_working_directories(procfs, |link| std::fs::read_link(link)),
+            None
+        );
         std::os::unix::fs::symlink("7", procfs.join("self")).expect("self");
         assert_eq!(
-            procfs_working_directories(procfs),
+            procfs_working_directories(procfs, |link| std::fs::read_link(link)),
             Some(vec!["/other".into()])
         );
+    }
+
+    #[test]
+    fn a_process_that_ends_during_the_scan_of_procfs_is_skipped() {
+        let temp = tempfile::tempdir().expect("temp");
+        let procfs = temp.path();
+        for (pid, cwd) in [("7", "/mine"), ("8", "/ended"), ("9", "/other")] {
+            std::fs::create_dir(procfs.join(pid)).expect("process");
+            std::os::unix::fs::symlink(cwd, procfs.join(pid).join("cwd")).expect("cwd");
+        }
+        std::os::unix::fs::symlink("7", procfs.join("self")).expect("self");
+        // The scan when the read of process 8 fails with `errno`.
+        let scan = |errno| {
+            procfs_working_directories(procfs, |link| {
+                if link == procfs.join("8/cwd") {
+                    return Err(std::io::Error::from_raw_os_error(errno));
+                }
+                std::fs::read_link(link)
+            })
+        };
+        for skipped in [nix::libc::ESRCH, nix::libc::ENOENT, nix::libc::EACCES] {
+            assert_eq!(scan(skipped), Some(vec!["/other".into()]), "{skipped}");
+        }
+        assert_eq!(scan(nix::libc::EIO), None);
     }
 
     #[test]

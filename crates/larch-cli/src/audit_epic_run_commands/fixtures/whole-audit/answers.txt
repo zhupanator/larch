@@ -31,6 +31,8 @@ why: the skill says so
 fix: say it once
 findings: 1
 AUDIT-EPIC-RUN-ANSWER>>>
+=== opus-sort-1
+B001 | KEEP | ordinary | skills/implement-epic/SKILL.md:1 says it twice
 === codex-vote-1
 I read it.
 <<<AUDIT-EPIC-RUN-ANSWER

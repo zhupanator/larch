@@ -95,6 +95,8 @@ pub enum AuditEpicRunCommand {
     Check(CheckArgs),
     /// Call one reviewer of the audit's panel.
     Panel(panel::PanelArgs),
+    /// Have an independent judge filter the reviews' bug claims.
+    Sort(panel::sorting::SortArgs),
     /// Check the merged list and write the thread of one round of the vote.
     Thread(thread::ThreadArgs),
     /// Count one round of the vote and write what it decided.
@@ -208,6 +210,7 @@ pub fn run(command: AuditEpicRunCommand) -> ExitCode {
         AuditEpicRunCommand::Decisions(args) => read_decisions(&args, |name| env::var(name).ok()),
         AuditEpicRunCommand::File(args) => file::file(&args),
         AuditEpicRunCommand::Panel(args) => panel::panel(&args),
+        AuditEpicRunCommand::Sort(args) => panel::sorting::sort(&args),
         AuditEpicRunCommand::Thread(args) => thread::thread(&args, &mut io::stderr()),
         AuditEpicRunCommand::Tally(args) => {
             tally::tally(&args, |name| env::var(name).ok(), &mut io::stderr())

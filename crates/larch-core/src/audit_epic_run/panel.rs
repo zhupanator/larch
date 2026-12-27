@@ -7,6 +7,7 @@
 
 pub mod answer;
 pub mod shipped;
+pub mod sorted;
 
 use crate::{
     audit_epic_run::settings,
@@ -153,9 +154,23 @@ fn seconds(
 /// The one-line prompt of a call staged in `stage` of `clone`.
 #[must_use]
 pub fn prompt(stage: &Path, clone: &Path) -> String {
+    asked(
+        stage,
+        clone,
+        "give your answer between the markers the brief gives",
+    )
+}
+
+/// The one-line prompt of the judge's call.
+#[must_use]
+pub fn sort_prompt(stage: &Path, clone: &Path) -> String {
+    asked(stage, clone, "answer with the claims' lines alone")
+}
+
+fn asked(stage: &Path, clone: &Path, answer: &str) -> String {
     let (stage, clone) = (stage.display(), clone.display());
     format!(
-        "Read {stage}/brief.md first, and do what it says. What it names is in {stage}/, beside it, and the code is the clone, {clone}: read only those, write no file, run no forge CLI, and give your answer between the markers the brief gives."
+        "Read {stage}/brief.md first, and do what it says. What it names is in {stage}/, beside it, and the code is the clone, {clone}: read only those, write no file, run no forge CLI, and {answer}."
     )
 }
 

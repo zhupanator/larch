@@ -8,11 +8,15 @@ pub mod thread_verb_tests {
     };
     use crate::implement_epic_commands::{Verb, binding::set_test_forge};
     use larch_core::{
-        audit_epic_run::{Destination, RUN_FILE, RunFacts},
-        implement_epic::forge::{AccessTier, Account, ForgeKind, RunForge},
+        audit_epic_run::{Destination, RUN_FILE, RunFacts, panel::sorted::batch},
+        implement_epic::{
+            forge::{AccessTier, Account, ForgeKind, RunForge},
+            panel_pins::Cli,
+            sorting::record::{CALLS, State},
+        },
     };
     use larch_test_support::FakeRunForge;
-    use std::{fs, sync::Arc};
+    use std::{collections::BTreeMap, fs, sync::Arc};
 
     const PLACE: &str = "acme/audits";
     pub const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -141,7 +145,25 @@ form a: Name it in the refusal
             );
             world.fail("fable", 2);
             world.list(LIST);
+            world.sort("B001 | KEEP | harm | b.rs:2 waits for ever");
             world
+        }
+
+        /// What `sort` leaves when its judge answers `answer`.
+        fn sort(&self, answer: &str) {
+            let reviews: Vec<(Cli, String)> = Cli::ALL
+                .into_iter()
+                .filter_map(|cli| Some((cli, self.text(&format!("review-{}.md", cli.as_str()))?)))
+                .collect();
+            let batch = batch(&reviews).expect("a bug");
+            let call = batch.call_file(CALLS[0]);
+            let text = batch.call_text(("s", "e"), &Ok(answer.to_owned()));
+            self.write(&call, &text);
+            let State::Ended(sorted) = batch.state(&BTreeMap::from([(call, text)])).expect("state")
+            else {
+                panic!("sorted");
+            };
+            self.write(&batch.file(), &sorted.text);
         }
 
         /// `decisions.md`, read from an audit item that has one counted
@@ -320,23 +342,23 @@ form a: Name it in the refusal
                     "from: sonnet-1",
                     "from: sonnet-1, codex-2",
                     &[
-                        "item 3: from: codex-2, which is no change of the proposal and no finding of a review",
+                        "item 3: from: codex-2, which is no change of the proposal and no finding of a review that is left to vote on",
                     ],
                 ),
                 (
                     "from: sonnet-1",
                     "from: sonnet-1, proposal-9",
                     &[
-                        "item 3: from: proposal-9, which is no change of the proposal and no finding of a review",
+                        "item 3: from: proposal-9, which is no change of the proposal and no finding of a review that is left to vote on",
                     ],
                 ),
                 (
                     "from: sonnet-1",
                     "from: sonnet-1, proposal-8, proposal-7, proposal-6",
                     &[
-                        "item 3: from: proposal-8, which is no change of the proposal and no finding of a review",
-                        "item 3: from: proposal-7, which is no change of the proposal and no finding of a review",
-                        "item 3: from: proposal-6, which is no change of the proposal and no finding of a review",
+                        "item 3: from: proposal-8, which is no change of the proposal and no finding of a review that is left to vote on",
+                        "item 3: from: proposal-7, which is no change of the proposal and no finding of a review that is left to vote on",
+                        "item 3: from: proposal-6, which is no change of the proposal and no finding of a review that is left to vote on",
                     ],
                 ),
             ];
@@ -584,7 +606,7 @@ form a: Name it in the refusal
                 assert_eq!(
                     world.text("voted.md").as_deref(),
                     Some(
-                        "# The voted list\n\nNone: the proposal proposes no change, and no review found anything.\n"
+                        "# The voted list\n\nNone: the proposal proposes no change, and no finding of a review is left to vote on.\n"
                     )
                 );
                 assert_eq!(world.text("thread-1.md"), None);
@@ -592,11 +614,48 @@ form a: Name it in the refusal
                 world.write("list.md", "");
             }
             world.write("review-codex.md", "head: 0123456\n## 1. bug: it stalls\n");
+            world.sort("B001 | KEEP | harm | a.rs:1 waits for ever");
             assert_eq!(
                 world.refused("1"),
                 "no list.md, or it is empty: the session writes it"
             );
         }
+    }
+
+    /// A discarded bug is in no item, and the list is refused until the bugs
+    /// are sorted and while their record is not what its calls make.
+    #[test]
+    fn only_a_bug_the_judge_kept_reaches_the_ballot() {
+        let world = World::new(ForgeKind::GitHub);
+        world.sort("B001 | DISCARD | minor | b.rs:2 is stopped by a rerun");
+        let (verb, faults) = world.thread("1");
+        assert_eq!(verb, Err("list.md: 1 fault(s)".to_owned()));
+        assert_eq!(
+            faults,
+            [
+                "item 3: from: sonnet-1, which is no change of the proposal and no finding of a review that is left to vote on"
+            ]
+        );
+        let kept = LIST.split("## 3.").next().expect("two items");
+        world.list(kept);
+        assert_eq!(world.lines("1"), ["wrote thread-1.md", "items 2"]);
+
+        let record = world.text("sort.md").expect("record");
+        world.write("sort.md", &record.replace("minor", "false"));
+        assert_eq!(
+            world.refused("1"),
+            "sort.md is not what its calls' files make"
+        );
+        world.remove("sort.md");
+        assert_eq!(
+            world.refused("1"),
+            "there is no sort.md: the reviews' bugs are not sorted: run larch audit-epic-run sort first"
+        );
+        world.remove("sort-opus-1.md");
+        assert_eq!(
+            world.refused("1"),
+            "the reviews' bugs are not sorted: run larch audit-epic-run sort first"
+        );
     }
 
     /// Round 1's ballots leave item 2 open; `list.md` has the forms since.

@@ -564,7 +564,7 @@ One row for each issue of the found list but a skill step's follow-ups. *Worked 
 
 #### *By reviewer*
 
-What each reviewer of the panel found and what it cost, a row for each and a row `all`. A reviewer is named by its CLI: `codex`, `cursor`, `opus`, `fable`, then any other name a record gives, in the order first seen.
+What each reviewer of the panel found and what it cost, a row for each and a row `all`. A reviewer is named as its pin is: `codex`, `cursor` in an earlier larch's records, `sonnet`, `opus`, `fable`, then any other name a record gives, in the order first seen.
 
 The findings come from the [round records](implement-epic.md#timeline) that `/implement-epic` logs in a step's timeline: the `findings`, `checked` and `panel` notes. They are read by the parser that writes them, and only from a protocol-2 session's lines: a protocol-1 session logged none, and its notes may say anything. Of the records of one form for a step and round, only the last counts, since a round's record is compiled again when its triage changes.
 
@@ -1087,11 +1087,11 @@ It says `None.` when nothing counts. `## Not counted` is there only when a secti
 ## `panel`
 
 ```text
-larch audit-epic-run panel --run <dir> --reviewer <codex|cursor|opus|fable> --role review --round 1
-larch audit-epic-run panel --run <dir> --reviewer <codex|cursor|opus|fable> --role vote --round <k>
+larch audit-epic-run panel --run <dir> --reviewer <codex|sonnet|opus|fable> --role review --round 1
+larch audit-epic-run panel --run <dir> --reviewer <codex|sonnet|opus|fable> --role vote --round <k>
 ```
 
-`panel` makes one reviewer's call. Four models, Codex, Cursor, Claude Opus and Claude Fable, each review `/implement-epic` and `/audit-epic-run` for bugs, quality and cost, beside the audit's proposal, figures and earlier decisions. The figures show what the runs cost and how their quality held; the reviews look for what no run has hit yet. A review's round is always 1. With `--role vote` the same reviewer votes in one round, in [the session of its review](#a-reviewers-vote). All four calls may run at once.
+`panel` makes one reviewer's call. Four models, Codex, Claude Sonnet, Claude Opus and Claude Fable, each review `/implement-epic` and `/audit-epic-run` for bugs, quality and cost, beside the audit's proposal, figures and earlier decisions. The figures show what the runs cost and how their quality held; the reviews look for what no run has hit yet. A review's round is always 1. With `--role vote` the same reviewer votes in one round, in [the session of its review](#a-reviewers-vote). All four calls may run at once.
 
 The command makes no forge call, and tells the reviewers to make none, so it is the same on GitHub and GitLab. It prints one of these lines last:
 
@@ -1103,7 +1103,7 @@ The command makes no forge call, and tells the reviewers to make none, so it is 
 
 `unrecorded <why>` before it says that the call's usage could not be kept. The answer stands.
 
-A refusal prints `refused <why>` on stderr and exits 1. These come before any CLI is called: a reviewer, role or round that is none of the above; a run directory with no `run.tsv`; for a review, a `proposal.md` or `decisions.md` that is missing or empty; for a vote, a `thread-<k>.md` or `list.md` that is missing or empty; a broken pins table, or one with no row for the reviewer; an effort given for Cursor, whose models take none; a malformed time limit; and a `<run>/panel` or `<run>/panel/<reviewer>` that is a symlink, which could lead a write or a removal out of the run directory.
+A refusal prints `refused <why>` on stderr and exits 1. These come before any CLI is called: a reviewer, role or round that is none of the above; a run directory with no `run.tsv`; for a review, a `proposal.md` or `decisions.md` that is missing or empty; for a vote, a `thread-<k>.md` or `list.md` that is missing or empty; a broken pins table, or one with no row for the reviewer; a malformed time limit; and a `<run>/panel` or `<run>/panel/<reviewer>` that is a symlink, which could lead a write or a removal out of the run directory.
 
 ### The reviewers
 
@@ -1128,7 +1128,7 @@ snapshot shipped <version> <why>
 - `upstream`: the commit was fetched by its full id from the repository `LARCH_AUDIT_EPIC_RUN_UPSTREAM` names.
 - `shipped`: no commit was to be had, for the reason given. The reviewers read a copy of the installed plugin's `skills/` and `docs/` instead. Each review then has the line `read: the shipped skill text; the Rust was not read` after its first.
 
-Each reviewer has a clone of its own at `<run>/panel/<reviewer>/clone`, and every call checks that it is still at the snapshot. The snapshot is what is reviewed, not what the audited sessions ran: [*Skill since*](#skill-since) reports those.
+Each reviewer has a clone of its own at `<run>/panel/<reviewer>/clone`, as each [judge](#sort) has at `<run>/panel/sort-<judge>/clone`, and every call checks that it is still at the snapshot. The snapshot is what is reviewed, not what the audited sessions ran: [*Skill since*](#skill-since) reports those.
 
 What a call reads is staged in the clone's `.git/scratch/review-1/`, inside the CLI's workspace and outside the work tree: `brief.md` ([`skills/audit-epic-run/references/review.md`](../skills/audit-epic-run/references/review.md)), `head`, `proposal.md`, `decisions.md`, and `figures.md` when the run has one. `head` is the commit, or `shipped:<version>:<sha256 of the tree>`.
 
@@ -1151,6 +1151,32 @@ The call uses the review's snapshot and clone. Its files are staged in the clone
 The answer has the staged head first, then [ballots](#the-ballots), then the counts of all items together, `for: <a>   against: <b>   amend: <c>`. An answer with a ballot's fault, or with counts that aren't the ballots', is `failed malformed answer: <each fault>`. The vote file holds the head line and the ballots, with no counts.
 
 A failed vote is run once more, and one whose job is killed with no outcome recorded at most twice more. A vote file that is there is never replaced. Past either bound a voter with none is out of the round, and the session writes its file, `none: <why>`.
+
+## `sort`
+
+```text
+larch audit-epic-run sort --run <dir>
+```
+
+`sort` has an independent judge filter the reviews' `bug` findings before the vote, so a mistaken or minor one costs no ballot. The `quality` and `cost` findings and the proposal's changes are not sorted. It needs what `thread` needs of the reviews in round 1: each written, or out.
+
+It merges bugs that name the same place in the same words, and keeps every finder. The judge gets the claims under ids of their own, with no reviewer named, the brief `skills/shared/review/sort-existing.md` without its paragraph for linters, and a clone at the reviewed revision. It starts a fresh session with the reviewers' read-only tools, and decides each claim once:
+
+- `KEEP`, for `harm` or `ordinary`: the finding goes to the list.
+- `DISCARD`, as `false` or `minor`: the finding ends there. It is in no item of the list.
+
+An answer counts only when it has exactly one valid line for each claim and no other line. The calls are the `sort` rows of the pins: Opus, its one retry, then one of Sonnet. When all three fail, the bugs go on unfiltered, and the record says so. Each ended call is saved as `sort-<judge>-<attempt>.md` before the next starts, and `sort.md` is made of those files alone, so the same command again goes on where the last one stopped and never asks twice for a decision. `sort.md` holds the counts, the judge's lines and which findings each claim came from. All of them are bound to the reviews, whose first lines name the revision.
+
+It prints `call <judge> <attempt> <ok|failed|kept>` for each call it made and `discarded <reviewer>-<i>` for each finding left out, then one of these lines last:
+
+| Line | Exit | Meaning |
+|---|---|---|
+| `sorted <file>: keep <n> discard <n>` | 0 | the counts are of claims |
+| `unfiltered <file>: keep <n> discard 0` | 0 | no judge answered; every bug goes to the list |
+| `clean` | 0 | no review raised a bug, so there is no call and no record |
+| `stopped` | 2 | a signal ended the call, which is not counted: run it again |
+
+A refusal exits 1: a review not done, a login that ended, which spends no call, a file of other claims, or a record that is not what its calls' files make. What a judge's CLI printed and its `usage.tsv` are in `<run>/panel/sort-<judge>/`.
 
 ## The list
 
@@ -1191,6 +1217,7 @@ A refusal prints `refused <why>` on stderr, exits 1, and writes nothing.
 
 - `proposal.md` with its `## Proposed changes` heading, and `decisions.md`.
 - In round 1, every review done: `review-<reviewer>.md` is there, or `panel/<reviewer>/review-1.failed` has two lines. At least one review must be there. So a list made while a review still runs never reaches a vote.
+- In round 1, the reviews' bugs [sorted](#sort): `sort.md` is there and is what its calls' files make. A later round holds a record that is there to the same. It takes a vote with none as one an earlier larch began, and then wants every bug in the list.
 - In a later round, the tally before it, `tally-<k-1>.md`, with an item still open.
 
 ### The check of the list
@@ -1201,8 +1228,8 @@ Every new thread is preceded by this check. Each fault is a line on stderr, befo
 - a form after `a` that is not `form <letter> (<who>, round <k>): <text>`, where `<who>` is voters, or `session, combining <letters>`;
 - a level-2 heading that is no item, or no item at all;
 - an item without exactly one `from:` and one `prior:` line, with an empty one, or with no `form a:`;
-- a `from:` id that is no change and no finding;
-- a change or a finding that is in two items, or in none;
+- a `from:` id that is no change and no finding, or a bug the judge discarded;
+- a change or a finding that is in two items, or one still to vote on that is in none;
 - a `prior:` that names no audit item `decisions.md` lists as counted.
 
 ### The thread
@@ -1223,7 +1250,7 @@ ballots in round <j>:
 - <voter>: <why> (no vote)
 ```
 
-After round 1, each item shows the ballots of every earlier round, in the order `codex`, `cursor`, `opus`, `fable`, `session`. `(no vote)` is a voter that was out, whose vote file is one `none: <why>` line.
+After round 1, each item shows the ballots of every earlier round, in the order `codex`, `sonnet`, `opus`, `fable`, `session`. `(no vote)` is a voter that was out, whose vote file is one `none: <why>` line.
 
 ### A thread is frozen once its vote begins
 
@@ -1231,7 +1258,7 @@ Until a `vote-<k>-<voter>.md` exists, `thread` writes the thread again from the 
 
 ### Nothing to vote on
 
-When the proposal proposes no change, no review found anything, and the list has no item, round 1 needs no vote. `thread` writes `voted.md`, which says so, and no thread. It prints:
+When the proposal proposes no change, no finding of a review is left to vote on, and the list has no item, round 1 needs no vote. `thread` writes `voted.md`, which says so, and no thread. It prints:
 
 ```text
 wrote <run>/voted.md
@@ -1241,7 +1268,7 @@ done included 0 discarded 0 undecided 0
 
 ## The ballots
 
-Each voter of round `k` has one file, `vote-<k>-<voter>.md`. The voters are `codex`, `cursor`, `opus`, `fable` and `session`, in that order everywhere. The audit's session writes its own file first, before it reads another ballot, so its vote is its own. Then the four reviewers [vote](#a-reviewers-vote).
+Each voter of round `k` has one file, `vote-<k>-<voter>.md`. The voters are `codex`, `sonnet`, `opus`, `fable` and `session`, in that order everywhere. The audit's session writes its own file first, before it reads another ballot, so its vote is its own. Then the four reviewers [vote](#a-reviewers-vote). An earlier audit's `cursor` ballots still read.
 
 ```text
 ## <m>. for <form>: <reason, with the figure, line or decision that shows it>
@@ -1320,7 +1347,7 @@ The forms are in the order first voted for, and `for: none` says that no ballot 
 ```text
 # The voted list
 
-Voted by codex, cursor, opus, fable and the audit's session, through round <k> of <cap> at most: included at every voter but one for a form (3 at least), discarded at 2 against.
+Voted by codex, sonnet, opus, fable and the audit's session, through round <k> of <cap> at most: included at every voter but one for a form (3 at least), discarded at 2 against.
 
 ## Included
 ### <m>. <the item>

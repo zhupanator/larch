@@ -9,6 +9,7 @@ use clap::Args;
 use larch_core::{
     audit_epic_run::{
         decisions::{DECISIONS_FILE, above_zero, counted_items},
+        panel::sorted::batch,
         read_run,
         vote::{
             LIST_FILE, NOTHING_VOTED, ROSTER, VOTED_FILE, known_voters,
@@ -19,9 +20,16 @@ use larch_core::{
             },
         },
     },
-    implement_epic::panel_pins::Cli,
+    implement_epic::{
+        panel_pins::Cli,
+        sorting::{
+            Route,
+            record::{Batch, CALLS},
+        },
+    },
 };
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -60,7 +68,7 @@ pub(super) fn read_filled(path: &Path) -> Result<String, String> {
 
 /// The reviews there are. In round 1 each reviewer must be done: its review
 /// is written, or its call failed twice.
-fn reviews(run: &Path, round: usize) -> Result<Vec<(Cli, String)>, String> {
+pub(super) fn reviews(run: &Path, round: usize) -> Result<Vec<(Cli, String)>, String> {
     let mut written = Vec::new();
     let mut pending = Vec::new();
     // An earlier audit's Cursor review still reads; only the roster owes one.
@@ -93,6 +101,42 @@ fn reviews(run: &Path, round: usize) -> Result<Vec<(Cli, String)>, String> {
         return Err("no review written: every reviewer failed twice".to_owned());
     }
     Ok(written)
+}
+
+/// The bug findings the judge discarded, by their ids. A round past the first
+/// of a vote that has no sorting at all is an earlier larch's.
+fn sorted(run: &Path, round: usize, reviews: &[(Cli, String)]) -> Result<Vec<String>, String> {
+    let Some(batch) = batch(reviews) else {
+        return Ok(Vec::new());
+    };
+    let files = sort_files(run, &batch)?;
+    if round > 1 && files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sorted = batch.read(
+        &files,
+        "the reviews' bugs are not sorted: run larch audit-epic-run sort first",
+    )?;
+    Ok(sorted
+        .routed(Route::Discard)
+        .flat_map(|claim| &claim.from)
+        .map(|(reviewer, number)| format!("{reviewer}-{number}"))
+        .collect())
+}
+
+/// The files `batch`'s sorting has left in the run directory.
+pub(super) fn sort_files(run: &Path, batch: &Batch) -> Result<BTreeMap<String, String>, String> {
+    let mut files = BTreeMap::new();
+    for name in CALLS
+        .map(|call| batch.call_file(call))
+        .into_iter()
+        .chain([batch.file()])
+    {
+        if let Some(text) = read(&run.join(&name))? {
+            files.insert(name, text);
+        }
+    }
+    Ok(files)
 }
 
 /// Whether any ballot of `round` is written.
@@ -142,10 +186,14 @@ pub fn thread(args: &ThreadArgs, errors: &mut impl Write) -> Verb {
     let mut ids = change_ids(&read_filled(&proposal)?)
         .map_err(|why| format!("{} {why}", proposal.display()))?;
     let decisions = read_filled(&run.join(DECISIONS_FILE))?;
-    for (reviewer, text) in reviews(run, round)? {
+    let reviews = reviews(run, round)?;
+    let sorted = sorted(run, round, &reviews)?;
+    for (reviewer, text) in &reviews {
         ids.extend(
-            finding_ids(reviewer, &text)
-                .map_err(|why| format!("review-{}.md {why}", reviewer.as_str()))?,
+            finding_ids(*reviewer, text)
+                .map_err(|why| format!("review-{}.md {why}", reviewer.as_str()))?
+                .into_iter()
+                .filter(|id| !sorted.contains(id)),
         );
     }
 

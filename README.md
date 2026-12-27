@@ -151,7 +151,7 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
       <td><a href="docs/skills.md#audit-epic-run"><code>/audit-epic-run</code></a></td>
       <td><code>&lt;epic&gt; [--dry-run]</code></td>
     </tr>
-    <tr><td colspan="2">Audit how <code>/implement-epic</code> ran on one epic, open or closed, on GitHub or GitLab. Commands read what every session recorded and compute the figures, cost beside quality. The model proposes changes to the skills; Opus, Fable, Codex and Cursor review them, and the four and the session vote on one merged list. It files the voted list only on your word, at the configured destination, and edits no skill. <code>--dry-run</code> files nothing. See <a href="docs/audit-epic-run.md">docs/audit-epic-run.md</a>.</td></tr>
+    <tr><td colspan="2">Audit how <code>/implement-epic</code> ran on one epic, open or closed, on GitHub or GitLab. Commands read what every session recorded and compute the figures, cost beside quality. The model proposes changes to the skills; Opus, Fable, Codex and Sonnet review them, an independent judge drops their mistaken and minor bugs, and the four and the session vote on one merged list. It files the voted list only on your word, at the configured destination, and edits no skill. <code>--dry-run</code> files nothing. See <a href="docs/audit-epic-run.md">docs/audit-epic-run.md</a>.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
       <td><a href="docs/skills.md#epic"><code>/epic</code></a></td>

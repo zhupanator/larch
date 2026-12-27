@@ -126,7 +126,7 @@ fn missing_or_altered_evidence_never_reads_as_no_finding() {
     let mut files = reviewed();
     assert!(unread(&files).contains("are not sorted"));
     save(&mut files, (Cli::Opus, 1), Ok(ANSWER));
-    assert!(unread(&files).contains("has no sort-4.md"));
+    assert!(unread(&files).contains("there is no sort-4.md"));
     finish(&mut files);
     let mut altered = files.clone();
     let text = altered[&file(4)].replace("DISCARD", "KEEP");

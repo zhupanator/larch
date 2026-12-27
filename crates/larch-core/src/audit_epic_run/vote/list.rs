@@ -392,7 +392,7 @@ impl List {
             for id in sources {
                 if !ids.iter().any(|known| known == id) {
                     faults.push(format!(
-                        "item {number}: from: {id}, which is no change of the proposal and no finding of a review"
+                        "item {number}: from: {id}, which is no change of the proposal and no finding of a review that is left to vote on"
                     ));
                 } else if let Some(other) = owners.insert(id, number) {
                     faults.push(format!("{id} is in item {other} and item {number}"));

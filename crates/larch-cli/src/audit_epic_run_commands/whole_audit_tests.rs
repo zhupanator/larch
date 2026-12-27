@@ -15,7 +15,10 @@ mod whole_audit {
         CheckArgs, DecisionsArgs, FiguresArgs, ReadArgs, RoundsArgs, StartArgs, check,
         figures_tests::audit_epic_run_figures_tests::{PROTOCOL_1, prices},
         file::{FileArgs, file},
-        panel::{PanelArgs, panel},
+        panel::{
+            PanelArgs, panel,
+            sorting::{SortArgs, sort},
+        },
         read, read_decisions,
         read_tests::audit_epic_run_read_tests::{LARCH, SKILL, upstream},
         rounds, stage, start,
@@ -73,7 +76,7 @@ mod whole_audit {
 
     /// What the run directory holds after the vote: `run.tsv`, what `read`'s
     /// documentation names, and each later step's files.
-    const RUN_FILES: &str = "accounts.tsv agents.tsv anomalies.md anomalies.tsv bugs.tsv checkpoints.tsv compactions.tsv contexts.tsv decisions.md drains.tsv drivers.tsv evidence.tsv faults.tsv figures.md figures.tsv followups.tsv found.tsv ignored.tsv list.md loop-requests.tsv loop-turns.tsv merges.tsv messages.tsv moved.tsv notices.tsv owner-contexts.tsv owner-gaps.tsv panel plan.md proposal.md review-codex.md review-opus.md review-sonnet.md rounds run.tsv sessions sessions.tsv skill-commits.tsv skill-handoffs.tsv skill-issues.tsv skill-marks.tsv skill-reports.tsv skill-steps.tsv skills.tsv state.md state.tsv tally-1.md tally-2.md thread-1.md thread-2.md timeline.tsv vote-1-codex.md vote-1-fable.md vote-1-opus.md vote-1-session.md vote-1-sonnet.md vote-2-codex.md vote-2-fable.md vote-2-opus.md vote-2-session.md vote-2-sonnet.md voted.md waiting.tsv";
+    const RUN_FILES: &str = "accounts.tsv agents.tsv anomalies.md anomalies.tsv bugs.tsv checkpoints.tsv compactions.tsv contexts.tsv decisions.md drains.tsv drivers.tsv evidence.tsv faults.tsv figures.md figures.tsv followups.tsv found.tsv ignored.tsv list.md loop-requests.tsv loop-turns.tsv merges.tsv messages.tsv moved.tsv notices.tsv owner-contexts.tsv owner-gaps.tsv panel plan.md proposal.md review-codex.md review-opus.md review-sonnet.md rounds run.tsv sessions sessions.tsv skill-commits.tsv skill-handoffs.tsv skill-issues.tsv skill-marks.tsv skill-reports.tsv skill-steps.tsv skills.tsv sort-opus-1.md sort.md state.md state.tsv tally-1.md tally-2.md thread-1.md thread-2.md timeline.tsv vote-1-codex.md vote-1-fable.md vote-1-opus.md vote-1-session.md vote-1-sonnet.md vote-2-codex.md vote-2-fable.md vote-2-opus.md vote-2-session.md vote-2-sonnet.md voted.md waiting.tsv";
 
     /// What the model wrote for one epic.
     struct Script {
@@ -666,6 +669,21 @@ mod whole_audit {
             assert!(!self.run.join("panel/session-fable").exists());
         }
 
+        /// The judge of the one bug, with no Cursor pin and no session.
+        fn sort(&mut self) {
+            set_test_var("LARCH_AUDIT_EPIC_RUN_REVIEW_SECONDS", "");
+            let verb = sort(&SortArgs {
+                run: self.run.clone(),
+            });
+            assert_eq!(
+                self.lines("sort", verb),
+                ["call opus 1 ok", "sorted <run>/sort.md: keep 1 discard 0"]
+            );
+            let argv = self.argv("opus-sort-1-1");
+            assert!(argv.contains("--tools Read,Grep,Glob --permission-mode dontAsk"));
+            assert!(!argv.contains("--resume"));
+        }
+
         fn thread(&mut self, round: usize) -> Vec<String> {
             let mut faults = Vec::new();
             let verb = thread(
@@ -740,6 +758,7 @@ mod whole_audit {
         /// The steps from the checked proposal to the voted list.
         fn panel_and_vote(&mut self, list: &str) {
             self.reviews();
+            self.sort();
             self.write("list.md", list);
             assert_eq!(self.thread(1), ["wrote <run>/thread-1.md", "items 3"]);
             assert_eq!(

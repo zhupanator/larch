@@ -94,86 +94,204 @@ pub fn sources(claim: &Claim) -> String {
         .join(", ")
 }
 
-/// What a round's files are bound to: its record and its claims.
-fn binding(files: &Files, round: u32, inventory: &Inventory) -> Result<String, String> {
-    let name = Inputs::file(round);
-    let record = files
-        .get(&name)
-        .ok_or_else(|| format!("round {round} has no {name}: its claims are bound to nothing"))?;
-    let mut claims = inventory.blinded();
-    for claim in &inventory.claims {
-        let _ = writeln!(claims, "{}: {}", claim.id, sources(claim));
-    }
-    Ok(format!(
-        "inputs: {}\nclaims: {}\n",
-        digest(record),
-        digest(&claims)
-    ))
+/// Claims one judge decides, with what they are bound to and the names of
+/// their files: a round's, or an audit's.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Batch {
+    pub inventory: Inventory,
+    subject: Subject,
+    /// The digests every file of theirs starts with.
+    bound: String,
+    /// What their files' names start with.
+    stem: String,
+    /// What to do when a file sorted other claims.
+    stale: &'static str,
 }
 
-/// The file of an ended call: `result` is the judge's whole answer, or why
-/// there is none that counts. An answer with a fault is a failed call.
+impl Batch {
+    /// Claims read from `inputs`, the text that holds them and their revision.
+    pub(crate) fn new(
+        inventory: Inventory,
+        subject: Subject,
+        inputs: &str,
+        stem: String,
+        stale: &'static str,
+    ) -> Self {
+        let mut claims = inventory.blinded();
+        for claim in &inventory.claims {
+            let _ = writeln!(claims, "{}: {}", claim.id, sources(claim));
+        }
+        Self {
+            inventory,
+            subject,
+            bound: format!("inputs: {}\nclaims: {}\n", digest(inputs), digest(&claims)),
+            stem,
+            stale,
+        }
+    }
+
+    /// Round `round`'s, bound to its record; `None` with no new finding.
+    fn of_round(files: &Files, round: u32) -> Result<Option<Self>, String> {
+        let inventory = inventory(files, round);
+        if inventory.claims.is_empty() {
+            return Ok(None);
+        }
+        let name = Inputs::file(round);
+        let record = files.get(&name).ok_or_else(|| {
+            format!("round {round} has no {name}: its claims are bound to nothing")
+        })?;
+        Ok(Some(Self::new(
+            inventory,
+            Subject::Change,
+            record,
+            format!("sort-{round}"),
+            "sorted other claims or another round's inputs: take a new review round",
+        )))
+    }
+
+    /// The name of their record.
+    #[must_use]
+    pub fn file(&self) -> String {
+        format!("{}.md", self.stem)
+    }
+
+    /// The name of one ended call's file.
+    #[must_use]
+    pub fn call_file(&self, (cli, attempt): (Cli, u8)) -> String {
+        format!("{}-{}-{attempt}.md", self.stem, cli.as_str())
+    }
+
+    /// The file of an ended call: `result` is the judge's whole answer, or why
+    /// there is none that counts. An answer with a fault is a failed call.
+    #[must_use]
+    pub fn call_text(&self, (start, end): (&str, &str), result: &Result<String, String>) -> String {
+        let mut text = format!("{}start: {start}\nend: {end}\n", self.bound);
+        let read = result
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|answer| read_answer(&self.inventory, self.subject, answer));
+        match read {
+            Ok(verdicts) => {
+                text.push_str("result: ok\n");
+                for verdict in verdicts {
+                    let _ = writeln!(text, "{}", verdict.line());
+                }
+            }
+            Err(why) => {
+                let why: Vec<&str> = why.split_whitespace().collect();
+                let _ = writeln!(text, "result: failed {}", why.join(" "));
+            }
+        }
+        text
+    }
+
+    /// An ended call as its file tells it.
+    fn read_call(&self, name: &str, text: &str) -> Result<Result<Vec<Verdict>, String>, String> {
+        let rest = text
+            .strip_prefix(&self.bound)
+            .ok_or_else(|| format!("{name} {}", self.stale))?;
+        let mut lines = rest.lines();
+        let mut next = |key: &str| {
+            lines
+                .next()
+                .and_then(|line| line.strip_prefix(key))
+                .ok_or_else(|| format!("{name} is not in its form: no `{key}` line in its place"))
+        };
+        next("start: ")?;
+        next("end: ")?;
+        let result = next("result: ")?;
+        if let Some(why) = result.strip_prefix("failed ") {
+            return Ok(Err(why.to_owned()));
+        }
+        if result != "ok" {
+            return Err(format!("{name} has the unknown result `{result}`"));
+        }
+        let answer: Vec<&str> = lines.collect();
+        read_answer(&self.inventory, self.subject, &answer.join("\n"))
+            .map(Ok)
+            .map_err(|why| format!("{name} holds no whole answer: {why}"))
+    }
+
+    /// Where their sorting is, by its calls' files alone.
+    ///
+    /// # Errors
+    /// A call's file in another form or of other claims.
+    pub fn state(&self, files: &Files) -> Result<State, String> {
+        let mut calls = String::new();
+        let mut verdicts = None;
+        for (cli, attempt) in CALLS {
+            let name = self.call_file((cli, attempt));
+            let Some(text) = files.get(&name) else {
+                return Ok(State::Due(cli, attempt));
+            };
+            let read = self.read_call(&name, text)?;
+            let result = read
+                .as_ref()
+                .map_or_else(|why| format!("failed {why}"), |_| "ok".to_owned());
+            let _ = writeln!(calls, "call: {} {attempt} {result}", cli.as_str());
+            if let Ok(read) = read {
+                verdicts = Some(read);
+                break;
+            }
+        }
+        let count = |route| {
+            verdicts.iter().flatten().fold(0, |sum, verdict: &Verdict| {
+                sum + u32::from(verdict.decision.route() == route)
+            })
+        };
+        let all = self.inventory.claims.len();
+        let mut text = format!(
+            "{}{calls}sorted: claims {all} keep {} file {} discard {} unfiltered {}\n",
+            self.bound,
+            count(Route::Keep),
+            count(Route::File),
+            count(Route::Discard),
+            if verdicts.is_none() { all } else { 0 },
+        );
+        for verdict in verdicts.iter().flatten() {
+            let _ = writeln!(text, "{}", verdict.line());
+        }
+        for claim in &self.inventory.claims {
+            let _ = writeln!(text, "raised {}: {}", claim.id, sources(claim));
+        }
+        Ok(State::Ended(Sorted {
+            inventory: self.inventory.clone(),
+            verdicts,
+            text,
+        }))
+    }
+
+    /// Their record, held to its calls.
+    ///
+    /// # Errors
+    /// Claims not sorted to the end, which `unsorted` says, and a record
+    /// missing or altered.
+    pub fn read(&self, files: &Files, unsorted: &str) -> Result<Sorted, String> {
+        let name = self.file();
+        match self.state(files)? {
+            State::Empty | State::Due(..) => Err(unsorted.to_owned()),
+            State::Ended(sorted) => match files.get(&name) {
+                Some(text) if *text == sorted.text => Ok(sorted),
+                Some(_) => Err(format!("{name} is not what its calls' files make")),
+                None => Err(format!("there is no {name}: {unsorted}")),
+            },
+        }
+    }
+}
+
+/// The file of an ended call of round `round`, as [`Batch::call_text`].
 ///
 /// # Errors
-/// The round has no record.
+/// The round has no record, or no claim.
 pub fn call_text(
     files: &Files,
     round: u32,
-    (start, end): (&str, &str),
+    times: (&str, &str),
     result: &Result<String, String>,
 ) -> Result<String, String> {
-    let inventory = inventory(files, round);
-    let mut text = binding(files, round, &inventory)?;
-    let _ = write!(text, "start: {start}\nend: {end}\n");
-    let read = result
-        .as_ref()
-        .map_err(Clone::clone)
-        .and_then(|answer| read_answer(&inventory, Subject::Change, answer));
-    match read {
-        Ok(verdicts) => {
-            text.push_str("result: ok\n");
-            for verdict in verdicts {
-                let _ = writeln!(text, "{}", verdict.line());
-            }
-        }
-        Err(why) => {
-            let why: Vec<&str> = why.split_whitespace().collect();
-            let _ = writeln!(text, "result: failed {}", why.join(" "));
-        }
-    }
-    Ok(text)
-}
-
-/// An ended call as its file tells it.
-fn read_call(
-    name: &str,
-    text: &str,
-    bound: &str,
-    inventory: &Inventory,
-) -> Result<Result<Vec<Verdict>, String>, String> {
-    let rest = text.strip_prefix(bound).ok_or_else(|| {
-        format!("{name} sorted other claims or another round's inputs: take a new review round")
-    })?;
-    let mut lines = rest.lines();
-    let mut next = |key: &str| {
-        lines
-            .next()
-            .and_then(|line| line.strip_prefix(key))
-            .ok_or_else(|| format!("{name} is not in its form: no `{key}` line in its place"))
-    };
-    next("start: ")?;
-    next("end: ")?;
-    let result = next("result: ")?;
-    if let Some(why) = result.strip_prefix("failed ") {
-        return Ok(Err(why.to_owned()));
-    }
-    if result != "ok" {
-        return Err(format!("{name} has the unknown result `{result}`"));
-    }
-    let answer: Vec<&str> = lines.collect();
-    read_answer(inventory, Subject::Change, &answer.join("\n"))
-        .map(Ok)
-        .map_err(|why| format!("{name} holds no whole answer: {why}"))
+    let batch = Batch::of_round(files, round)?
+        .ok_or_else(|| format!("round {round} has no new finding to sort"))?;
+    Ok(batch.call_text(times, result))
 }
 
 /// What became of a round's claims.
@@ -203,52 +321,7 @@ pub enum State {
 /// A round with claims and no record, and a call's file in another form or of
 /// other claims.
 pub fn state(files: &Files, round: u32) -> Result<State, String> {
-    let inventory = inventory(files, round);
-    if inventory.claims.is_empty() {
-        return Ok(State::Empty);
-    }
-    let bound = binding(files, round, &inventory)?;
-    let mut calls = String::new();
-    let mut verdicts = None;
-    for (cli, attempt) in CALLS {
-        let name = call_file(round, (cli, attempt));
-        let Some(text) = files.get(&name) else {
-            return Ok(State::Due(cli, attempt));
-        };
-        let read = read_call(&name, text, &bound, &inventory)?;
-        let result = read
-            .as_ref()
-            .map_or_else(|why| format!("failed {why}"), |_| "ok".to_owned());
-        let _ = writeln!(calls, "call: {} {attempt} {result}", cli.as_str());
-        if let Ok(read) = read {
-            verdicts = Some(read);
-            break;
-        }
-    }
-    let count = |route| {
-        verdicts.iter().flatten().fold(0, |sum, verdict: &Verdict| {
-            sum + u32::from(verdict.decision.route() == route)
-        })
-    };
-    let all = inventory.claims.len();
-    let mut text = format!(
-        "{bound}{calls}sorted: claims {all} keep {} file {} discard {} unfiltered {}\n",
-        count(Route::Keep),
-        count(Route::File),
-        count(Route::Discard),
-        if verdicts.is_none() { all } else { 0 },
-    );
-    for verdict in verdicts.iter().flatten() {
-        let _ = writeln!(text, "{}", verdict.line());
-    }
-    for claim in &inventory.claims {
-        let _ = writeln!(text, "raised {}: {}", claim.id, sources(claim));
-    }
-    Ok(State::Ended(Sorted {
-        inventory,
-        verdicts,
-        text,
-    }))
+    Batch::of_round(files, round)?.map_or(Ok(State::Empty), |batch| batch.state(files))
 }
 
 /// Round `round`'s record, held to its calls; `None` for a round with no new
@@ -257,19 +330,12 @@ pub fn state(files: &Files, round: u32) -> Result<State, String> {
 /// # Errors
 /// Claims not sorted to the end, and a record missing or altered.
 pub fn read(files: &Files, round: u32) -> Result<Option<Sorted>, String> {
-    let name = file(round);
-    let again = format!("run the review command of round {round} again");
-    match state(files, round)? {
-        State::Empty => Ok(None),
-        State::Due(..) => Err(format!(
-            "round {round}'s new findings are not sorted: {again}"
-        )),
-        State::Ended(sorted) => match files.get(&name) {
-            Some(text) if *text == sorted.text => Ok(Some(sorted)),
-            Some(_) => Err(format!("{name} is not what its calls' files make")),
-            None => Err(format!("round {round} has no {name}: {again}")),
-        },
-    }
+    let unsorted = format!(
+        "round {round}'s new findings are not sorted: run the review command of round {round} again"
+    );
+    Batch::of_round(files, round)?
+        .map(|batch| batch.read(files, &unsorted))
+        .transpose()
 }
 
 impl Sorted {
@@ -289,7 +355,8 @@ impl Sorted {
     }
 
     /// Whether `finder`'s finding `number` stays for settlement.
-    fn retains(&self, finder: &str, number: u32) -> bool {
+    #[must_use]
+    pub fn retains(&self, finder: &str, number: u32) -> bool {
         self.routed(Route::Keep).any(|claim| {
             claim
                 .from
@@ -426,13 +493,14 @@ pub(crate) fn bears_out(files: &Files, round: u32, name: &str) -> bool {
     if name == file(round) {
         return read(files, round).is_ok_and(|sorted| sorted.is_some());
     }
-    let inventory = inventory(files, round);
-    CALLS.into_iter().any(|call| call_file(round, call) == name)
-        && binding(files, round, &inventory).is_ok_and(|bound| {
-            files
-                .get(name)
-                .is_some_and(|text| read_call(name, text, &bound, &inventory).is_ok())
+    Batch::of_round(files, round).is_ok_and(|batch| {
+        batch.is_some_and(|batch| {
+            CALLS.into_iter().any(|call| batch.call_file(call) == name)
+                && files
+                    .get(name)
+                    .is_some_and(|text| batch.read_call(name, text).is_ok())
         })
+    })
 }
 
 #[cfg(test)]

@@ -43,8 +43,7 @@ pub fn round_cap(lookup: impl Fn(&str) -> Option<String>) -> Result<usize, Strin
 }
 
 /// `voted.md` when there was nothing to vote on.
-pub const NOTHING_VOTED: &str =
-    "# The voted list\n\nNone: the proposal proposes no change, and no review found anything.\n";
+pub const NOTHING_VOTED: &str = "# The voted list\n\nNone: the proposal proposes no change, and no finding of a review is left to vote on.\n";
 
 /// The panel an audit asks to review and to vote. A reader takes every
 /// [`Cli`], so an earlier audit's Cursor evidence still reads.
@@ -61,7 +60,7 @@ pub fn known_voters() -> impl Iterator<Item = &'static str> {
 }
 
 /// The number and text of a heading `<mark><n>. <text>`, its text not empty.
-fn numbered<'a>(line: &'a str, mark: &str) -> Option<(u32, &'a str)> {
+pub(super) fn numbered<'a>(line: &'a str, mark: &str) -> Option<(u32, &'a str)> {
     let (number, text) = line.strip_prefix(mark)?.split_once(". ")?;
     let text = text.trim();
     let digits = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());

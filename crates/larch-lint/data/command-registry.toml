@@ -803,6 +803,15 @@ clean_install_test = "clean-install-audit-epic-run-panel"
 
 [[commands]]
 domain = "audit-epic-run"
+verb = "sort"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9913
+migration_issue = 9990
+clean_install_test = "clean-install-audit-epic-run-sort"
+
+[[commands]]
+domain = "audit-epic-run"
 verb = "start"
 machine_stdout = true
 owner = "rust"

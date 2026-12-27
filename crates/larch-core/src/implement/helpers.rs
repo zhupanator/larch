@@ -2,7 +2,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::OsString,
     fs,
     io::Write as _,
     path::{Component, Path, PathBuf},
@@ -147,18 +146,16 @@ pub fn sha256_file(repo_root: &Path, rel: &str) -> String {
 /// `data` in a new temporary file beside `path`, to be renamed over it.
 ///
 /// Its name is this write's alone, so that writers of one `path` at once never
-/// share, truncate or remove each other's file. Dropping it removes it. Its
-/// mode is the one [`fs::write`] gives a new file.
+/// share, truncate or remove each other's file. It leaves out `path`'s own name,
+/// which may be as long as a name can be. Dropping the file removes it. Its mode
+/// is the one [`fs::write`] gives a new file.
 fn staged_beside(path: &Path, data: &[u8]) -> std::io::Result<NamedTempFile> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let mut prefix = OsString::from(".");
-    prefix.push(path.file_name().unwrap_or_default());
-    prefix.push(".");
     let mut builder = tempfile::Builder::new();
-    builder.prefix(&prefix).suffix(".tmp");
+    builder.prefix(".larch-").suffix(".tmp");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;

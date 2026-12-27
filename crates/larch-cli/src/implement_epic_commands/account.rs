@@ -982,7 +982,7 @@ mod tests {
         let epic = EpicAccount::at(state.path().join(EPICS).join("another"));
         epic.check(&ordinary("one", AccountRoute::Login))
             .expect("free");
-        assert!(!state.path().join("another").exists(), "nothing is kept");
+        assert!(!epic.directory.exists(), "nothing is kept");
         epic.bind(&ordinary("one", AccountRoute::Login))
             .expect("the first");
         let absent = |route| -> Decision {

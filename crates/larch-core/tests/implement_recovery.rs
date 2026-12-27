@@ -40,6 +40,17 @@ fn every_writer_of_one_file_at_once_succeeds() {
     }
 }
 
+/// The temporary file's name is no longer than the target's may be.
+#[test]
+fn a_file_with_the_longest_name_is_replaced() {
+    let root = TempDir::new().expect("temp");
+    let target = root.path().join("n".repeat(255));
+    for (write, text) in [(replace_file as fn(&_, &_) -> _, "one"), (write_bytes_atomic, "two")] {
+        write(&target, text.as_bytes()).expect("a write");
+        assert_eq!(fs::read_to_string(&target).expect("the target"), text);
+    }
+}
+
 #[test]
 fn a_replaced_file_has_an_ordinary_mode_and_a_failed_write_leaves_nothing() {
     let root = TempDir::new().expect("temp");

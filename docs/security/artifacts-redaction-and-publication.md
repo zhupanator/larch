@@ -762,8 +762,14 @@ Nothing of these is published.
 Under `/run-and-debug`, the agents of an epic run log larch's bugs in the
 run's `anomalies.md`, which `checkpoint` publishes in the epic after its usual
 checks (#9915). An entry logged with `--private` goes into the run's
-`private-anomalies.md` instead. No checkpoint reads that file, and its notice
-and hand-back line name only the file and the entry.
+`private-anomalies.md` instead, and so does a reviewer CLI's
+`larch-bug-private:` line. No checkpoint reads that file, and its notice,
+the hand-back line and what `review-cli` prints name at most the file and the
+entry. A run stays debugged after a later session starts. `--private` is
+refused before any write where nothing would keep the text private: without
+`--by`, and in a run with no debugger. When the note of who is debugged can't
+be read, `anomaly` fails and publishes nothing. A reviewer CLI's raw answer,
+with both lines, stays in its call's staging directory on this machine.
 
 ## Vendor accounts
 

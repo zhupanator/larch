@@ -941,7 +941,8 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         owner_values(run, step, &template, &mut values)?;
     }
     let filled = brief::fill(&template, &values, &["context", "findings"])?;
-    let part = super::debugging::brief_part(run, (&args.step, role, &description), root)?;
+    let part =
+        super::debugging::brief_part(run, (&args.step, role.is_panel(), &description), root)?;
     let filled = filled + &part;
     let suffix = if number > 1 {
         format!("-{number}")
@@ -2149,8 +2150,15 @@ pub fn move_out(args: &MoveArgs) -> Verb {
 pub fn anomaly(args: &AnomalyArgs) -> Verb {
     let run = Run::open(&args.run)?;
     // The debugger files and repairs its bugs, not `SKILL_BUGS_REPO`.
-    if super::debugging::debugged(&run) {
+    if super::debugging::debugged(&run)? {
         return super::debugging::anomaly(&run, args);
+    }
+    // What follows is published.
+    if super::debugging::reports(args) {
+        return Err(
+            "anomaly --by, --step, --blocking and --private are for a run under /run-and-debug; nothing written"
+                .to_owned(),
+        );
     }
     let (Some(what), Some(place), Some(instead)) = (&args.what, &args.place, &args.instead) else {
         return Err("anomaly --entry and --open are for a run under /run-and-debug".to_owned());

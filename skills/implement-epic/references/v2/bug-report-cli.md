@@ -10,4 +10,8 @@ A debugger follows this run and repairs larch, the tool that called you. When so
 
 `larch-bug: <what was wrong> | <the file or instruction> | <what you did instead>`
 
-Only what you hit in this call goes there, never a finding about the PRs, even when they change larch. Name no client code or path in it. With nothing to report, write no such line. Your answer's form stays as it is.
+That line is published in the epic: name no client code or path in it. For a suspected security problem, or where the evidence is private, write this form, which stays on this machine:
+
+`larch-bug-private: <what was wrong> | <the file or instruction> | <what you did instead>`
+
+Your saved answer and the round's files hold neither line, as long as both stand before the marker. Only what you hit in this call goes there, never a finding about the PRs, even when they change larch. With nothing to report, write no such line. Your answer's form stays as it is.

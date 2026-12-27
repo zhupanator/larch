@@ -375,6 +375,11 @@ impl Request {
         self.for_cli.unwrap_or(self.cli)
     }
 
+    /// Who reports a bug of larch that the call met (#9915).
+    fn reporter(&self) -> String {
+        format!("{} {}", self.role.as_str(), self.cli.as_str())
+    }
+
     /// The step's first PR, which holds each round's record.
     fn first(&self) -> &str {
         self.prs.first().map_or("", String::as_str)
@@ -1886,7 +1891,7 @@ async fn answer<F: Future<Output = ()>>(
     let status = end.status(staged);
     lines.extend(super::debugging::from_reviewer(
         &target.dir,
-        &format!("{} {}", request.role.as_str(), request.cli.as_str()),
+        &request.reporter(),
         &result.answer,
     ));
     lines.extend(unrecorded(&target.dir, request, ended, status));

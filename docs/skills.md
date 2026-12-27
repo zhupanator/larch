@@ -228,7 +228,7 @@ The arguments reach the skill unchanged, and its questions, safeguards and limit
 - **Review.** `larch run-and-debug review` has Codex review the change, and an independent judge drop the mistaken and minor findings, as in `/implement-epic`. Both sides must agree on the final commit. Without a review there is no agreement.
 - **Merging.** Required CI must be green at the reviewed commit. On GitHub `--admin` replaces a missing approval and nothing else, and merge queues are honored. On GitLab the operator is asked for a required approval.
 
-It asks nothing before it files, fixes and merges such a bug. It stops and asks after three failed fixes of one bug, and when it can't tell whether repeating an outside effect is safe. An outage, a wrong argument, an intended refusal and a defect of the project itself are not bugs of the skill. When a larch bug leaves nothing that can safely go on, it finishes the repair, keeps the skill's continuation and says what blocks it.
+It asks nothing before it files, fixes and merges such a bug. After three failed fixes of one bug, counted across sessions, it leaves the issue open with what was learned and goes on with the work that doesn't need the fix. Then it asks you if you are there. If not, it leaves the rest blocked and reports it. It also stops and asks when it can't tell whether repeating an outside effect is safe. An outage, a wrong argument, an intended refusal and a defect of the project itself are not bugs of the skill. When a larch bug leaves nothing that can safely go on, it finishes the repair, keeps the skill's continuation and says what blocks it.
 
 ### `/issue`
 

@@ -12,13 +12,12 @@
 #[cfg(test)]
 mod scripted_session_tests {
     use super::super::approvals_restore::approvals_restore_tests::killed_lift;
-    use super::super::scripted_driver::scripted_driver_tests::Invocation;
     use super::super::{World, block_on, names, reviewed_for};
     use crate::implement_epic_commands::{
         COUNTED_FILE, ImplementEpicCommand, LIMIT_FILE, Outcome, Run, allowance,
         binding::Pace,
         bindings::set_test_var,
-        debugging::started,
+        debugging::note_session,
         dispatch,
         ledger::{RUN_TSV, read_pairs},
         steps,
@@ -1491,13 +1490,11 @@ mod scripted_session_tests {
             let run = &session.world.run;
             session.world.forge.add_project(names(kind).lib);
             set_test_var("LARCH_IMPLEMENT_EPIC_SKILL_BUGS_REPO", names(kind).lib);
-            let parent = Invocation::of("run-and-debug", false);
             let looped = session.world.scratch().join("loop");
             fs::create_dir_all(&looped).expect("loop");
-            let named = format!("loop\t{}", looped.display());
-            run.write(RUN_TSV, &format!("{named}\n")).expect("run.tsv");
-            let id = format!("id\t{}", run.session().1);
-            started(Some(&parent.context), || Ok(vec![named, id])).expect("a debugger's session");
+            run.write(RUN_TSV, &format!("loop\t{}\n", looped.display()))
+                .expect("run.tsv");
+            note_session(&looped, &run.session().1).expect("a debugger's session");
             (session, looped)
         }
 
@@ -1520,6 +1517,12 @@ mod scripted_session_tests {
                 "--instead",
                 "ran it again",
             ])
+        }
+
+        /// `anomaly` with `option` added is refused.
+        fn refused_anomaly(&self, option: &[&str]) {
+            let report = ["--what", "w", "--where", "land", "--instead", "i"];
+            refused(&[&["anomaly", "--run", &self.run], &report[..], option].concat());
         }
 
         /// `found` for a bug of the epic's project; the issue it filed.
@@ -1601,10 +1604,23 @@ mod scripted_session_tests {
             assert!(line.ends_with(&format!("; issue: {issue}")), "{told:?}");
             assert!(!line.contains(&project), "{told:?}");
         }
-        ok(&["inbox", "--run", &session.run, "--done", "A1,A2,A3"]);
+        // The send of the last one failed: `watch` goes on, and the hand-back
+        // has it with its issue, beside the one with none.
+        let again = ok(&["inbox", "--run", &session.run, "--done", "A1,A2"]);
+        assert_eq!(again, [told[2].clone()]);
         let watched = session.watch(0).lines;
         assert!(!watched[0].starts_with("notice"), "told once: {watched:?}");
+        let left = session.anomaly(&["--open"]);
+        assert_eq!(left.len(), 2, "{left:?}");
+        assert!(left[1].ends_with(&format!("; issue: {unadopted}")));
+        ok(&["inbox", "--run", &session.run, "--done", "A3"]);
         assert_eq!(session.anomaly(&["--open"]).len(), 1);
+        // A report's options with nobody named would be published.
+        let kept = session.world.run.read("anomalies.md");
+        for option in [&["--private"][..], &["--blocking"], &["--step", "s1"]] {
+            session.refused_anomaly(option);
+        }
+        assert_eq!(session.world.run.read("anomalies.md"), kept);
         assert_eq!(
             (session.filed_in(n.app), session.filed_in(n.lib)),
             (before + 3, 0)
@@ -1618,6 +1634,17 @@ mod scripted_session_tests {
         for kind in KINDS {
             let (session, looped) = Session::under_debugger(kind);
             fs::write(looped.join("debugged"), "another\n").expect("note");
+            for option in [
+                &["--by", "s1 own", "--private"][..],
+                &["--by", "s1 own"],
+                &["--private"],
+                &["--blocking"],
+                &["--step", "s1"],
+            ] {
+                session.refused_anomaly(option);
+            }
+            assert_eq!(session.world.run.read("anomalies.md"), "");
+            assert_eq!(session.filed_in(names(kind).lib), 0);
             let filed = session.anomaly(&[
                 "--what",
                 "land fails",
@@ -1646,7 +1673,7 @@ mod scripted_session_tests {
         for part in [
             "one whose adoption failed too",
             "The repair stays with that issue",
-            "also when the send failed",
+            "When the send failed, leave it unmarked",
             "run `anomaly --run $RUN --open` and put each line it prints into the report",
         ] {
             assert!(shipped.contains(part), "{part}");

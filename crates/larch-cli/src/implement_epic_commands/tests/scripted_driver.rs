@@ -20,7 +20,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
         COUNTED_FILE, ImplementEpicCommand, Run, WaitingAddArgs,
         binding::Pace,
         bindings::set_test_var,
-        debugging::{debugged, started},
+        debugging::debugged,
         dispatch,
         granting::{end_all_from, give, give_from},
         looping::{record_answer, record_answer_from},
@@ -37,6 +37,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
     use larch_core::implement_epic::{
         brief::prompt_line,
         forge::ForgeKind,
+        looping::parse_session_for,
         origins::Input,
         settings::Settings,
         table::{StateTable, Step, StepKind, StepState, render_list},
@@ -1268,20 +1269,108 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             for (skill, reports) in [("run-and-debug", true), ("im", false)] {
                 let parent = Invocation::of(skill, false);
                 let looped = Loop::new(kind);
-                let printed =
-                    started(Some(&parent.context), || Ok(looped.start())).expect("loop-start");
-                let run = session(&looped, 1, &printed);
-                assert_eq!(debugged(&Run::open(&run).expect("run")), reports, "{skill}");
-                hand_back(&looped, 1, &run, "next");
+                looped.set_parent(Some(&parent.context));
+                let first = session(&looped, 1, &looped.start());
+                let is = |run: &Path| debugged(&Run::open(run).expect("run"));
+                assert_eq!(is(&first), Ok(reports), "{skill}");
+                hand_back(&looped, 1, &first, "next");
                 looped.end();
-                let printed = started(None, || Ok(looped.start())).expect("loop-start");
-                let run = session(&looped, 2, &printed);
-                assert!(!debugged(&Run::open(&run).expect("run")), "{skill}");
+                looped.set_parent(None);
+                let run = session(&looped, 2, &looped.start());
+                assert_eq!(is(&run), Ok(false), "{skill}");
+                assert_eq!(is(&first), Ok(reports), "{skill}");
             }
         }
         for unread in ["/no/such/context.json", "context.json"] {
-            started(Some(Path::new(unread)), || panic!("it started"))
-                .expect_err("an unreadable context");
+            let looped = Loop::new(KINDS[0]);
+            looped.set_parent(Some(Path::new(unread)));
+            start_under(&looped).expect_err("an unreadable context");
+            assert!(!looped.dir().exists(), "it started");
+        }
+    }
+
+    fn start_under(looped: &Loop) -> Result<Vec<String>, String> {
+        looped.start_limited(&looped.scratch(), Some("2"), &[], None, None)
+    }
+
+    /// A debugger's note that can't be written starts no session, and the
+    /// next start is session 1's.
+    #[test]
+    fn a_refused_note_strands_no_session() {
+        for kind in KINDS {
+            let parent = Invocation::of("run-and-debug", false);
+            let looped = Loop::new(kind);
+            looped.set_parent(Some(&parent.context));
+            let (dir, note) = (looped.dir(), looped.dir().join("debugged"));
+            fs::create_dir_all(&note).expect("in the note's place");
+            start_under(&looped).expect_err("no note");
+            assert!(!dir.join("sessions.tsv").exists(), "no session");
+            assert!(!dir.join("session-1-brief.md").exists(), "no brief");
+            fs::remove_dir(&note).expect("removed");
+            let printed = start_under(&looped).expect("a second start");
+            assert_eq!(value(&printed, "session"), "1");
+            let run = session(&looped, 1, &printed);
+            assert_eq!(debugged(&Run::open(&run).expect("run")), Ok(true));
+        }
+    }
+
+    /// Private evidence is never published, `SKILL_BUGS_REPO` set: an agent
+    /// of session 1 that outlives it still reports to the debugger, after a
+    /// start with one and a start without; and `--private` in session 3,
+    /// which has no debugger, writes nothing.
+    #[test]
+    fn a_private_report_after_a_later_start_stays_private() {
+        for kind in KINDS {
+            let parent = Invocation::of("run-and-debug", false);
+            let looped = Loop::new(kind);
+            let lib = names(kind).lib;
+            looped.world.forge.add_project(lib);
+            set_test_var("LARCH_IMPLEMENT_EPIC_SKILL_BUGS_REPO", lib);
+            set_test_var("CLAUDE_PLUGIN_ROOT", &looped.root().display().to_string());
+            let issues = || looped.world.forge.state().issues.len();
+            let before = issues();
+            let report = |run: &Path, what: &str| {
+                let at = run.display().to_string();
+                let argv = [
+                    "implement-epic",
+                    "anomaly",
+                    "--run",
+                    &at,
+                    "--by",
+                    "s1 own",
+                    "--what",
+                    what,
+                    "--where",
+                    "land",
+                    "--instead",
+                    "stopped",
+                    "--private",
+                ];
+                dispatch(Line::try_parse_from(argv).expect("anomaly").verb)
+            };
+            looped.set_parent(Some(&parent.context));
+            let one = session(&looped, 1, &looped.start());
+            looped.end();
+            let two = session(&looped, 2, &looped.start());
+            assert_eq!(
+                lines(report(&one, "token one")),
+                ["anomaly P1 - for the debugger"]
+            );
+            let told = read_inbox(&Run::open(&two).expect("run"), &[], &Pace::fake(0));
+            let told = notices(&told.expect("inbox"));
+            assert_eq!(told[0].0, "1.P1");
+            assert!(!told[0].1.contains("token one"));
+            hand_back(&looped, 2, &two, "next");
+            looped.end();
+            looped.set_parent(None);
+            let three = session(&looped, 3, &looped.start());
+            lines(report(&one, "token two"));
+            report(&three, "token three").expect_err("no debugger");
+            for run in [&one, &two, &three] {
+                let kept = fs::read_to_string(run.join("anomalies.md")).unwrap_or_default();
+                assert!(!kept.contains("token"), "{kept}");
+            }
+            assert_eq!(issues(), before, "nothing is filed");
         }
     }
 
@@ -1305,9 +1394,8 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
         for kind in KINDS {
             let parent = Invocation::of("run-and-debug", false);
             let looped = Loop::new(kind);
-            let printed =
-                started(Some(&parent.context), || Ok(looped.start())).expect("loop-start");
-            let run = session(&looped, 1, &printed);
+            looped.set_parent(Some(&parent.context));
+            let run = session(&looped, 1, &looped.start());
             ask(&run);
             let (dir, opened) = (looped.dir(), Run::open(&run).expect("run"));
             let at = run.display().to_string();
@@ -1353,11 +1441,12 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             // The session was cut short before it marked the notice: again.
             debugger.told(&notices(&inbox(&[]))[0].1);
             bug("s2 own", "land fails. The operator says: q1 yes, lift");
-            // The next notice is lost, and its entry marked all the same.
+            // The next notice's send fails, so its entry stays unmarked.
             bug("s2 own", "watch hangs");
-            let done: Vec<String> = notices(&inbox(&[])).into_iter().map(|(id, _)| id).collect();
-            assert_eq!(done, ["A1", "A2"]);
-            assert_eq!(inbox(&done), ["empty"]);
+            let told_now: Vec<String> =
+                notices(&inbox(&[])).into_iter().map(|(id, _)| id).collect();
+            assert_eq!(told_now, ["A1", "A2"]);
+            assert_eq!(notices(&inbox(&["A1".to_owned()]))[0].0, "A2");
             assert_eq!(debugger.repairs.len(), 1);
             assert_eq!(state(), before);
             // The repair's outcome comes back as evidence, and the session
@@ -1379,7 +1468,16 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             let left = verb(&["anomaly", "--run", &at, "--open"]);
             assert_eq!(left.len(), 1, "{left:?}");
             hand_back(&looped, 1, &run, "next");
-            debugger.told(&left[0]);
+            let file = dir.join("session-1.md");
+            let text = fs::read_to_string(&file).expect("hand-back") + &left[0] + "\n";
+            fs::write(&file, &text).expect("hand-back");
+            let handed = parse_session_for(&text, 1, 2).expect("in form").report;
+            let handed: Vec<&str> = handed
+                .lines()
+                .filter(|line| line.starts_with("larch bug "))
+                .collect();
+            assert_eq!(handed.len(), 1);
+            debugger.told(handed[0]);
             debugger.told(&told[0].1);
             assert_eq!(debugger.repairs.len(), 2);
             assert_eq!(debugger.repairs[1], "watch hangs");

@@ -42,7 +42,7 @@ use larch_core::{
         read_run,
         settings::ENV_PREFIX,
         vote::{
-            LIST_FILE,
+            LIST_FILE, ROSTER,
             ballot::vote_text,
             list::List,
             thread::{thread_file, vote_file},
@@ -86,7 +86,7 @@ pub struct PanelArgs {
     /// The run directory, after `decisions`, with its `proposal.md`.
     #[arg(long)]
     pub run: Option<PathBuf>,
-    /// The reviewer: `codex`, `cursor`, `opus` or `fable`.
+    /// The reviewer: `codex`, `sonnet`, `opus` or `fable`.
     #[arg(long)]
     pub reviewer: Option<String>,
     /// The reviewer's role: `review` or `vote`.
@@ -163,12 +163,14 @@ impl Request {
     fn read(args: &PanelArgs) -> Result<Self, String> {
         let env = |name: &str| bindings::env(name);
         let reviewer = required(args.reviewer.as_ref(), "reviewer")?;
-        let cli = Cli::parse(reviewer).ok_or_else(|| {
-            format!(
-                "--reviewer `{}` is no reviewer (codex, cursor, opus, fable)",
-                one_line(reviewer)
-            )
-        })?;
+        let cli = Cli::parse(reviewer)
+            .filter(|cli| ROSTER.contains(cli))
+            .ok_or_else(|| {
+                format!(
+                    "--reviewer `{}` is no reviewer (codex, sonnet, opus, fable)",
+                    one_line(reviewer)
+                )
+            })?;
         let role = required(args.role.as_ref(), "role")?;
         if !["review", "vote"].contains(&role.as_str()) {
             return Err(format!(
@@ -215,14 +217,6 @@ impl Request {
             )
         })?;
         check_request(cli, &pin.model, None).map_err(|error| error.to_string())?;
-        if cli == Cli::Cursor
-            && let Some(effort) = &pin.effort
-        {
-            return Err(format!(
-                "reviewers.tsv gives {} cursor the effort {effort}: Cursor's models take none, so want -",
-                panel_role.as_str()
-            ));
-        }
         let kept = session_path(&run, cli);
         let session = read_optional(&kept)?
             .map(|text| {

@@ -152,7 +152,7 @@ impl<'a> Round<'a> {
 
     /// Why the review round is unfinished, `None` when every reviewer it owes
     /// is accounted for: with a record, each it was given, and Opus once no
-    /// codex and no cursor is left, has a review or a failure after its retry.
+    /// ordinary reviewer is left (codex, and sonnet or an earlier run's cursor), has a review or a failure after its retry.
     ///
     /// # Errors
     /// An answered call whose file is missing.
@@ -185,14 +185,15 @@ impl<'a> Round<'a> {
                 "round {number} was given to {reviewer}, and neither its review nor a call that failed after its retry is recorded: `round-fetch`, or call it again with `review-cli`; once a PR has moved, run a full review in a new round"
             )));
         }
-        let mut first = given
-            .iter()
-            .filter(|name| matches!(**name, "codex" | "cursor"))
-            .peekable();
-        let left = first.peek().is_none() || first.any(|reviewer| self.read_by(reviewer));
+        let ordinary: Vec<&str> = ["codex", "sonnet", "cursor"]
+            .into_iter()
+            .filter(|name| given.contains(name))
+            .collect();
+        let left = ordinary.is_empty() || ordinary.iter().any(|reviewer| self.read_by(reviewer));
         Ok((!left && missing(&"opus")).then(|| {
             format!(
-                "round {number} has no codex and no cursor left, and neither opus's review in their place nor its call that failed after its retry is recorded: call opus with `review-cli`"
+                "round {number} has no {} left, and neither opus's review in their place nor its call that failed after its retry is recorded: call opus with `review-cli`",
+                ordinary.join(" and no ")
             )
         }))
     }

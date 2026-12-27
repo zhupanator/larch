@@ -353,7 +353,8 @@ impl Request {
 /// Refuses a missing one and one that is no CLI.
 fn cli_of(args: &ReviewCliArgs) -> Result<Cli, String> {
     let text = required(args.cli.as_ref(), "cli")?;
-    Cli::parse(text).ok_or_else(|| format!("--cli `{text}` is no CLI (codex, cursor, opus, fable)"))
+    Cli::parse(text)
+        .ok_or_else(|| format!("--cli `{text}` is no CLI (codex, sonnet, cursor, opus, fable)"))
 }
 
 /// `--attempt`: 1, or 2 for the one retry.
@@ -408,6 +409,7 @@ fn check_args(
     let cli = cli_of(args)?;
     let role_text = text(args.role.as_ref(), "role")?;
     let role = Role::parse(&role_text)
+        .filter(|role| *role != Role::Sort)
         .ok_or_else(|| format!("--role `{role_text}` is no role (review, discuss, check)"))?;
     let round_text = text(args.round.as_ref(), "round")?;
     let round = parse_round(role, &round_text)?;
@@ -424,8 +426,9 @@ fn check_args(
         .for_cli
         .as_deref()
         .map(|name| {
-            Cli::parse(name)
-                .ok_or_else(|| format!("--for `{name}` names no CLI (codex, cursor, opus, fable)"))
+            Cli::parse(name).ok_or_else(|| {
+                format!("--for `{name}` names no CLI (codex, sonnet, cursor, opus, fable)")
+            })
         })
         .transpose()?;
     let check = role == Role::Check;
@@ -1140,7 +1143,7 @@ pub fn vendor_handle(cli: Cli, file: &str, id: &str) -> Result<VendorSessionHand
     let vendor = match cli {
         Cli::Codex => "codex",
         Cli::Cursor => "cursor",
-        Cli::Opus | Cli::Fable => "claude",
+        Cli::Sonnet | Cli::Opus | Cli::Fable => "claude",
     };
     VendorSessionHandle::create(vendor, id)
         .map_err(|error| format!("{file} holds `{id}`, no {vendor} session: {error}"))
@@ -2332,6 +2335,7 @@ fn call_inputs<'a>(
         Role::Review => "review",
         Role::Check if dir.join(format!("after-{}.md", request.round)).is_file() => "after",
         Role::Check => "check",
+        Role::Sort => "sort",
         Role::Discuss => inputs::PANEL,
     };
     let findings = request.only.clone().unwrap_or_else(|| {

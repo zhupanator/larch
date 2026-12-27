@@ -57,7 +57,8 @@ pub struct PanelProbeContext<'a> {
     pub refused: &'a BTreeMap<&'static str, String>,
 }
 
-/// Probe every CLI of the panel, Codex, Cursor, Opus, Fable, in that order.
+/// Probe every CLI the panel can have, in the order of [`Cli::ALL`]. Cursor,
+/// which only the pins of an earlier run name, is left out when none does.
 /// A CLI that can't run is reported, never an error.
 pub async fn probe_panel<R: ExternalProcessRunner>(
     runner: &R,
@@ -81,6 +82,9 @@ pub async fn probe_panel<R: ExternalProcessRunner>(
     let mut probes = Vec::new();
     for cli in Cli::ALL {
         let models = pins.models(cli);
+        if cli == Cli::Cursor && models.is_empty() {
+            continue;
+        }
         let mut newer = Vec::new();
         let outcome = if models.is_empty() {
             Err(NO_PIN.to_owned())
@@ -101,8 +105,8 @@ pub async fn probe_panel<R: ExternalProcessRunner>(
                     .await
                     .map(|listed| newer = newer_models(&models, &listed)),
                 Cli::Cursor => probe_cursor(runner, &models, context, cancellation).await,
-                Cli::Opus | Cli::Fable => {
-                    // Both are one `claude`: its status is asked once.
+                Cli::Sonnet | Cli::Opus | Cli::Fable => {
+                    // All are one `claude`: its status is asked once.
                     if claude.is_none() {
                         claude = Some(
                             logged_in(
@@ -364,7 +368,7 @@ async fn run<R: ExternalProcessRunner>(
     let program = match cli {
         Cli::Codex => VendorProgram::Codex,
         Cli::Cursor => VendorProgram::Cursor,
-        Cli::Opus | Cli::Fable => VendorProgram::Claude,
+        Cli::Sonnet | Cli::Opus | Cli::Fable => VendorProgram::Claude,
     };
     let request = match ProcessRequest::new(
         ExternalProgram::Vendor(program),

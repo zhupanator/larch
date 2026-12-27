@@ -10,22 +10,36 @@ mod panel_pins_tests {
         items.iter().map(|item| (*item).to_owned()).collect()
     }
 
+    /// Acceptance 3 of #9990: every shipped row, the sort and its substitute
+    /// among them.
     #[test]
-    fn the_shipped_file_pins_every_role_for_every_cli() {
+    fn the_shipped_file_pins_the_panel_and_the_sort() {
         let shipped = PanelPins::shipped().expect("the shipped reviewers.tsv parses");
-        for role in Role::ALL {
-            for cli in Cli::ALL {
-                let pin = shipped
-                    .pin(role, cli)
-                    .unwrap_or_else(|| panic!("{} {} is pinned", role.as_str(), cli.as_str()));
-                assert_eq!(pin.effort.is_some(), cli != Cli::Cursor, "{pin:?}");
+        let row = |pin: &Pin| {
+            format!(
+                "{} {} {} {}",
+                pin.role.as_str(),
+                pin.cli.as_str(),
+                pin.model,
+                pin.effort.as_deref().unwrap_or("-")
+            )
+        };
+        let mut want: Vec<String> = Vec::new();
+        for role in ["review", "discuss", "check"] {
+            for pin in [
+                "codex gpt-6.3-astra high",
+                "sonnet claude-sonnet-5-6 high",
+                "opus claude-opus-5-6 medium",
+                "fable claude-fable-5-2 high",
+            ] {
+                want.push(format!("{role} {pin}"));
             }
         }
-        assert_eq!(shipped.pins().len(), 12);
-        assert_eq!(shipped.models(Cli::Codex), ["gpt-6.3-astra"]);
-        assert_eq!(shipped.models(Cli::Cursor), ["composer-2.5"]);
+        want.push("sort opus claude-opus-5-6 medium".to_owned());
+        want.push("sort sonnet claude-sonnet-5-6 high".to_owned());
+        assert_eq!(shipped.pins().iter().map(row).collect::<Vec<_>>(), want);
+        assert_eq!(shipped.models(Cli::Cursor), Vec::<String>::new());
         assert_eq!(shipped.models(Cli::Opus), [crate::CLAUDE_OPUS_MODEL]);
-        assert_eq!(shipped.models(Cli::Fable), ["claude-fable-5-2"]);
         assert!(
             SHIPPED
                 .lines()
@@ -59,8 +73,8 @@ mod panel_pins_tests {
             Err([
                 "line 2: the header is not `role cli model effort`",
                 "line 3: a row needs 4 non-empty fields, not `review codex gpt-6.3-astra`",
-                "line 4: `vote` is no role (review, discuss, check)",
-                "line 4: `gemini` is no CLI (codex, cursor, opus, fable)",
+                "line 4: `vote` is no role (review, discuss, check, sort)",
+                "line 4: `gemini` is no CLI (codex, sonnet, cursor, opus, fable)",
                 "line 4: `composer-2.5-fast` is a dearer -fast mode; pin the model itself",
                 "line 6: review codex is pinned twice",
                 "line 7: a row needs 4 non-empty fields, not `check cursor  -`",

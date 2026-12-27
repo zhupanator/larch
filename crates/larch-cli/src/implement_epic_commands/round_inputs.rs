@@ -16,8 +16,9 @@ use larch_core::implement_epic::{
     inputs::{self, Inputs},
     read_evidence,
     reviewed::list_round,
-    risk, rounds,
+    rounds,
     staging::is_full_id,
+    step_panel,
     table::project_of,
 };
 use std::{collections::BTreeMap, fs, path::Path};
@@ -732,12 +733,11 @@ pub(super) async fn bind(
     Ok(Some(text))
 }
 
-/// The reviewers the step was given: those `panel` last printed for it, else
-/// those its risk asks for; none with no risk logged.
+/// The reviewers the step was given: those `panel` last recorded for it;
+/// none when it never ran.
 pub(super) fn panel(dir: &Path) -> Vec<String> {
     let log = read_optional_file(&dir.join("log.md")).unwrap_or_default();
-    risk::last_panel(&log)
-        .or_else(|| risk::last_risk(&log).map(|risk| risk::panel(risk.level, &[])))
+    step_panel::last_panel(&log)
         .unwrap_or_default()
         .iter()
         .map(|cli| cli.as_str().to_owned())

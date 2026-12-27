@@ -28,11 +28,11 @@ pub fn parse_round(role: Role, text: &str) -> Result<u32, String> {
             .split_once('-')
             .filter(|(_, k)| matches!(*k, "1" | "2"))
             .and_then(|(n, _)| number(n)),
-        Role::Review | Role::Check => number(text),
+        Role::Review | Role::Check | Role::Sort => number(text),
     };
     parsed.ok_or_else(|| match role {
         Role::Discuss => format!("--round `{text}` is no <n>-<k> with k 1 or 2"),
-        Role::Review | Role::Check => format!("--round `{text}` is no round number"),
+        Role::Review | Role::Check | Role::Sort => format!("--round `{text}` is no round number"),
     })
 }
 

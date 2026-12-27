@@ -340,7 +340,7 @@ pub fn work_round(args: &WorkRoundArgs) -> Verb {
     let mut clis = Vec::new();
     for name in args.reviewers.split(',').map(str::trim) {
         let cli = Cli::parse(name).ok_or_else(|| {
-            format!("--reviewers `{name}` names no CLI (codex, cursor, opus, fable)")
+            format!("--reviewers `{name}` names no CLI (codex, sonnet, cursor, opus, fable)")
         })?;
         if clis.contains(&cli) {
             return Err(format!("--reviewers names {name} twice"));

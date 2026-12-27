@@ -98,7 +98,7 @@ impl UsageRow {
         let k = match self.role {
             Role::Discuss => self.round.split_once('-').map(|(_, k)| k.to_owned()),
             Role::Review if self.round == "1" => None,
-            Role::Review | Role::Check => Some(self.round.clone()),
+            Role::Review | Role::Check | Role::Sort => Some(self.round.clone()),
         };
         let mut words = vec![self.step.clone(), self.role.as_str().to_owned()];
         words.extend(k);
@@ -178,7 +178,7 @@ pub fn is_cli_role(role: &str) -> bool {
 pub const fn input_cell(cli: Cli, usage: &PanelUsage) -> u64 {
     match cli {
         Cli::Codex => codex_input_on_disk(usage),
-        Cli::Cursor | Cli::Opus | Cli::Fable => usage.input,
+        Cli::Cursor | Cli::Sonnet | Cli::Opus | Cli::Fable => usage.input,
     }
 }
 
@@ -269,7 +269,7 @@ fn parse_row(columns: &[&str], line: &str) -> Result<UsageRow, String> {
         .ok_or_else(|| format!("role `{}` is none of review, discuss, check", get("role")))?;
     let reviewer = Cli::parse(get("reviewer")).ok_or_else(|| {
         format!(
-            "reviewer `{}` is none of codex, cursor, opus, fable",
+            "reviewer `{}` is none of codex, sonnet, cursor, opus, fable",
             get("reviewer")
         )
     })?;
@@ -302,7 +302,7 @@ fn parse_row(columns: &[&str], line: &str) -> Result<UsageRow, String> {
     let usage = PanelUsage {
         input: match reviewer {
             Cli::Codex => input.saturating_sub(cache_write),
-            Cli::Cursor | Cli::Opus | Cli::Fable => input,
+            Cli::Cursor | Cli::Sonnet | Cli::Opus | Cli::Fable => input,
         },
         cache_read: number("cache_read")?,
         cache_write,

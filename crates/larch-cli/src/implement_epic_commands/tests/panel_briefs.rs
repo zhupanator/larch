@@ -490,7 +490,7 @@ mod panel_brief_tests {
             );
             assert_eq!(
                 refused(&Call::new("review", "v2/review.md", Some("gpt"))),
-                "--reviewer `gpt` is none of codex, cursor, opus and fable"
+                "--reviewer `gpt` is none of codex, sonnet, cursor, opus and fable"
             );
             let mut call = Call::new("check", "v2/check.md", Some("codex"));
             call.number = None;

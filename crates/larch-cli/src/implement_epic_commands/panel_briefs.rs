@@ -70,7 +70,7 @@ pub(super) fn panel(
             .ok_or_else(|| format!("a protocol-2 {word} brief needs --reviewer <cli>"))?;
         if Cli::parse(reviewer).is_none() {
             return Err(format!(
-                "--reviewer `{reviewer}` is none of codex, cursor, opus and fable"
+                "--reviewer `{reviewer}` is none of codex, sonnet, cursor, opus and fable"
             ));
         }
         let number = args

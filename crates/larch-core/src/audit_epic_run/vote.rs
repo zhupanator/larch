@@ -46,8 +46,17 @@ pub fn round_cap(lookup: impl Fn(&str) -> Option<String>) -> Result<usize, Strin
 pub const NOTHING_VOTED: &str =
     "# The voted list\n\nNone: the proposal proposes no change, and no review found anything.\n";
 
-/// Every voter, in the order they are shown everywhere.
+/// The panel an audit asks to review and to vote. A reader takes every
+/// [`Cli`], so an earlier audit's Cursor evidence still reads.
+pub const ROSTER: [Cli; 4] = [Cli::Codex, Cli::Sonnet, Cli::Opus, Cli::Fable];
+
+/// Every voter an audit asks, in the order they are shown everywhere.
 pub fn voters() -> impl Iterator<Item = &'static str> {
+    ROSTER.into_iter().map(Cli::as_str).chain([SESSION])
+}
+
+/// Every voter a file may name: those of [`voters`], and an earlier audit's.
+pub fn known_voters() -> impl Iterator<Item = &'static str> {
     Cli::ALL.into_iter().map(Cli::as_str).chain([SESSION])
 }
 

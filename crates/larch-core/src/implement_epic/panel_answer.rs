@@ -56,6 +56,7 @@ pub fn file_name(role: Role, round: &str, reviewer: &str) -> String {
     match role {
         Role::Discuss => format!("vote-{round}-{reviewer}.md"),
         Role::Review | Role::Check => format!("findings-{round}-{reviewer}.md"),
+        Role::Sort => format!("sort-{round}-{reviewer}.md"),
     }
 }
 

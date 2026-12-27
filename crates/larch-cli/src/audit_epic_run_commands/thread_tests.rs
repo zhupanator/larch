@@ -68,7 +68,7 @@ prior: REF: not taken: Drain early; new since: two sessions
 form a: Drain at 180k
 
 ## 3. Name the setting
-from: cursor-1
+from: sonnet-1
 prior: none
 form a: Name it in the refusal
 ";
@@ -132,7 +132,7 @@ form a: Name it in the refusal
                 "head: 0123456\n## 1. cost: it polls\nwhere: a.rs:1\n",
             );
             world.write(
-                "review-cursor.md",
+                "review-sonnet.md",
                 "head: 0123456\n## 1. bug: it stalls\nwhere: b.rs:2\n",
             );
             world.write(
@@ -312,27 +312,27 @@ form a: Name it in the refusal
                 ),
                 ("codex-1\n", "\n", &["codex-1 is in no item's from: line"]),
                 (
-                    "from: cursor-1",
-                    "from: cursor-1, codex-1",
+                    "from: sonnet-1",
+                    "from: sonnet-1, codex-1",
                     &["codex-1 is in item 1 and item 3"],
                 ),
                 (
-                    "from: cursor-1",
-                    "from: cursor-1, codex-2",
+                    "from: sonnet-1",
+                    "from: sonnet-1, codex-2",
                     &[
                         "item 3: from: codex-2, which is no change of the proposal and no finding of a review",
                     ],
                 ),
                 (
-                    "from: cursor-1",
-                    "from: cursor-1, proposal-9",
+                    "from: sonnet-1",
+                    "from: sonnet-1, proposal-9",
                     &[
                         "item 3: from: proposal-9, which is no change of the proposal and no finding of a review",
                     ],
                 ),
                 (
-                    "from: cursor-1",
-                    "from: cursor-1, proposal-8, proposal-7, proposal-6",
+                    "from: sonnet-1",
+                    "from: sonnet-1, proposal-8, proposal-7, proposal-6",
                     &[
                         "item 3: from: proposal-8, which is no change of the proposal and no finding of a review",
                         "item 3: from: proposal-7, which is no change of the proposal and no finding of a review",
@@ -356,24 +356,24 @@ form a: Name it in the refusal
                 format!("item 2: prior: {other}, which decisions.md lists no decision of");
             let cases: &[Case] = &[
                 (
-                    "from: cursor-1",
-                    "from: cursor-1\nfrom: cursor-1",
+                    "from: sonnet-1",
+                    "from: sonnet-1\nfrom: sonnet-1",
                     &["item 3: 2 from: lines, want one"],
                 ),
                 (
-                    "from: cursor-1\n",
+                    "from: sonnet-1\n",
                     "",
                     &[
                         "item 3: 0 from: lines, want one",
-                        "cursor-1 is in no item's from: line",
+                        "sonnet-1 is in no item's from: line",
                     ],
                 ),
                 (
-                    "from: cursor-1",
+                    "from: sonnet-1",
                     "from: ,",
                     &[
                         "item 3: from: names nothing",
-                        "cursor-1 is in no item's from: line",
+                        "sonnet-1 is in no item's from: line",
                     ],
                 ),
                 (
@@ -474,7 +474,7 @@ form a: Name it in the refusal
         world.list(&LIST.replace(
             after,
             &format!(
-                "{after}form b (codex, cursor, round 1): 180k (at most): no more\nform c (session, round 1): 160k\nform d (session, combining b and c, round 1): 170k\nform e (session, combining b, c and d, round 2): 175k\nform is a word a note may begin with\n"
+                "{after}form b (codex, sonnet, round 1): 180k (at most): no more\nform c (session, round 1): 160k\nform d (session, combining b and c, round 1): 170k\nform e (session, combining b, c and d, round 2): 175k\nform is a word a note may begin with\n"
             ),
         ));
         assert_eq!(world.lines("1"), ["wrote thread-1.md", "items 3"]);
@@ -488,7 +488,7 @@ form a: Name it in the refusal
         }
         world.lines("1");
         world.write("proposal.md", NO_CHANGE);
-        for reviewer in ["codex", "cursor", "opus"] {
+        for reviewer in ["codex", "sonnet", "opus"] {
             world.write(&format!("review-{reviewer}.md"), NO_REVIEW);
         }
         world.write("list.md", "");
@@ -539,8 +539,8 @@ form a: Name it in the refusal
     fn a_vote_waits_for_every_review() {
         for kind in KINDS {
             let world = World::new(kind);
-            world.fail("cursor", 1);
-            assert_eq!(world.refused("1"), "the reviews of cursor are not done");
+            world.fail("sonnet", 1);
+            assert_eq!(world.refused("1"), "the reviews of sonnet are not done");
             // Nothing proposed and nothing found so far is still no vote.
             world.write("proposal.md", NO_CHANGE);
             world.write("review-codex.md", NO_REVIEW);
@@ -548,9 +548,9 @@ form a: Name it in the refusal
             world.remove("list.md");
             assert_eq!(
                 world.refused("1"),
-                "the reviews of cursor, opus are not done"
+                "the reviews of sonnet, opus are not done"
             );
-            for reviewer in ["codex", "cursor", "opus"] {
+            for reviewer in ["codex", "sonnet", "opus"] {
                 world.fail(reviewer, 2);
             }
             assert_eq!(
@@ -566,7 +566,7 @@ form a: Name it in the refusal
             let world = World::new(kind);
             world.write("proposal.md", NO_CHANGE);
             world.write("review-codex.md", NO_REVIEW);
-            world.write("review-cursor.md", NO_REVIEW);
+            world.write("review-sonnet.md", NO_REVIEW);
             world.fail("opus", 2);
             for list in [None, Some(""), Some("# The list\n\nNone.\n")] {
                 world.remove("list.md");
@@ -603,7 +603,7 @@ form a: Name it in the refusal
     fn after_round_one(world: &World) {
         world.write(
             "tally-1.md",
-            "# Round 1 of the vote: 4 voters (codex, cursor, opus, session), 3 for one form to include, 2 against to discard\n\n## 1. included form a: Cut the poll\nfor: a 4   against: 0   amend: 0\n\n## 2. open: Drain at 180k\nfor: a 1   against: 1   amend: 2\n\n## 3. discarded: open: Name the setting\nfor: none   against: 4   amend: 0\n",
+            "# Round 1 of the vote: 4 voters (codex, sonnet, opus, session), 3 for one form to include, 2 against to discard\n\n## 1. included form a: Cut the poll\nfor: a 4   against: 0   amend: 0\n\n## 2. open: Drain at 180k\nfor: a 1   against: 1   amend: 2\n\n## 3. discarded: open: Name the setting\nfor: none   against: 4   amend: 0\n",
         );
         for (voter, vote) in [
             (
@@ -611,7 +611,7 @@ form a: Name it in the refusal
                 "head: 0123456\n## 1. for a: yes\n## 2. amend: too low\r\nprior: runs drained at 190k\r\nfix: Drain at 200k\r\n## 3. against: no\n",
             ),
             (
-                "cursor",
+                "sonnet",
                 "## 1. for a: yes\n\n## 2. for a: it held\n\nform a: held in 3 of 3 sessions\n\n## 3. against: no\n",
             ),
             (
@@ -653,7 +653,7 @@ ballots in round 1:
 - codex: amend: too low
   prior: runs drained at 190k
   fix: Drain at 200k
-- cursor: for a: it held
+- sonnet: for a: it held
   form a: held in 3 of 3 sessions
 - opus: against: no figure
 - fable: timed out after 900s (no vote)
@@ -711,7 +711,7 @@ ballots in round 1:
 
             // Nor does a vote that has begun turn into nothing to vote on.
             world.write("proposal.md", NO_CHANGE);
-            for reviewer in ["codex", "cursor", "opus"] {
+            for reviewer in ["codex", "sonnet", "opus"] {
                 world.write(&format!("review-{reviewer}.md"), NO_REVIEW);
             }
             assert_eq!(world.refused("1"), no_list);

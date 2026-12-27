@@ -126,7 +126,7 @@ pub struct Inputs {
     pub role: String,
     /// The round whose findings a check checks.
     pub source: Option<u32>,
-    /// The reviewers the step was given; none when it has no risk.
+    /// The reviewers the step was given; none when none is recorded.
     pub panel: Vec<String>,
     /// Each planned checker's findings; none for a round that is no check.
     pub plan: Vec<Share>,

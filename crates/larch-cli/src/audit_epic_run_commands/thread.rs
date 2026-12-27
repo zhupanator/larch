@@ -11,13 +11,12 @@ use larch_core::{
         decisions::{DECISIONS_FILE, above_zero, counted_items},
         read_run,
         vote::{
-            LIST_FILE, NOTHING_VOTED, VOTED_FILE,
+            LIST_FILE, NOTHING_VOTED, ROSTER, VOTED_FILE, known_voters,
             list::{List, change_ids, finding_ids},
             thread::{
                 Votes, is_vote_of, item_count, open_items, render, tally_file, thread_file,
                 vote_file,
             },
-            voters,
         },
     },
     implement_epic::panel_pins::Cli,
@@ -64,6 +63,7 @@ pub(super) fn read_filled(path: &Path) -> Result<String, String> {
 fn reviews(run: &Path, round: usize) -> Result<Vec<(Cli, String)>, String> {
     let mut written = Vec::new();
     let mut pending = Vec::new();
+    // An earlier audit's Cursor review still reads; only the roster owes one.
     for reviewer in Cli::ALL {
         let name = reviewer.as_str();
         if let Some(text) = read(&run.join(format!("review-{name}.md")))? {
@@ -76,7 +76,7 @@ fn reviews(run: &Path, round: usize) -> Result<Vec<(Cli, String)>, String> {
             .flat_map(|text| text.lines())
             .filter(|line| !line.trim().is_empty())
             .count();
-        if failures < OUT_AFTER {
+        if failures < OUT_AFTER && ROSTER.contains(&reviewer) {
             pending.push(name);
         }
     }
@@ -110,7 +110,7 @@ fn vote_begun(run: &Path, round: usize) -> Result<bool, String> {
 /// The vote files of `round` there are.
 pub(super) fn round_votes(run: &Path, round: usize) -> Result<Votes, String> {
     let mut files = Vec::new();
-    for voter in voters() {
+    for voter in known_voters() {
         if let Some(text) = read(&run.join(vote_file(round, voter)))? {
             files.push((voter, text));
         }

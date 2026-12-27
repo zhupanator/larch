@@ -180,6 +180,15 @@ impl<'a> JobGroups<'a> {
         self.unreadable || self.look(host).map_or(true, |live| !live.is_empty())
     }
 
+    /// Whether a recorded member proves that a group still alive is the job's,
+    /// also once its worker is gone. A failed look proves nothing.
+    pub fn has_verified_survivor(&mut self, host: &dyn ProcessIdentityHost) -> bool {
+        !self.unreadable
+            && self
+                .look(host)
+                .is_ok_and(|live| live.iter().any(|group| group.verified))
+    }
+
     /// Ask the job to stop, give all of it one grace, and kill what is left.
     ///
     /// The worker's group is asked first and alone, so a landing can clean up

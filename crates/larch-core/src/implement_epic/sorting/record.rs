@@ -299,6 +299,77 @@ impl Sorted {
     }
 }
 
+/// An older defect the judge sent to be filed (`FILE`), with its round and the
+/// judge's line.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Older {
+    pub round: u32,
+    pub claim: Claim,
+    pub line: String,
+}
+
+impl Older {
+    /// The line a filing carries, so that a run again knows it.
+    #[must_use]
+    pub fn marker(&self, epic: &str, step: &str) -> String {
+        format!(
+            "<!-- implement-epic:sorted:{step}:round-{} {} in {epic} -->",
+            self.round, self.claim.id
+        )
+    }
+
+    /// The issue's title: the claim's, as a table cell takes it.
+    #[must_use]
+    pub fn title(&self) -> String {
+        let words: Vec<&str> = self
+            .claim
+            .title
+            .split(|c: char| c.is_whitespace() || c == '|')
+            .filter(|word| !word.is_empty())
+            .collect();
+        words.join(" ").chars().take(TITLE_LIMIT).collect()
+    }
+}
+
+/// The most characters of an issue's title, under the 255 both forges take.
+const TITLE_LIMIT: usize = 200;
+
+/// Every older defect the step's records send to be filed, by round, and why
+/// each record that cannot be read tells none.
+#[must_use]
+pub fn older(files: &Files) -> (Vec<Older>, Vec<String>) {
+    let mut found = Vec::new();
+    let mut unread = Vec::new();
+    let mut rounds: Vec<u32> = files
+        .keys()
+        .filter_map(|name| {
+            name.strip_prefix("sort-")?
+                .strip_suffix(".md")?
+                .parse()
+                .ok()
+        })
+        .collect();
+    rounds.sort_unstable();
+    for round in rounds {
+        match read(files, round) {
+            Ok(None) => {}
+            Ok(Some(sorted)) => {
+                let line = |id: &str| {
+                    let verdict = sorted.verdicts.iter().flatten().find(|one| one.id == id);
+                    verdict.map_or_default(Verdict::line)
+                };
+                found.extend(sorted.routed(Route::File).map(|claim| Older {
+                    round,
+                    claim: claim.clone(),
+                    line: line(&claim.id),
+                }));
+            }
+            Err(why) => unread.push(why),
+        }
+    }
+    (found, unread)
+}
+
 /// `finder`'s file of round `round` as the triage and the check's list read it.
 ///
 /// Of its new findings those that stay, each `blocking`, and a review with

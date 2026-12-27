@@ -2,9 +2,14 @@
 //! step or `none`, with labels, blockers, a merge order and a step name; its
 //! found row records the date, and a child-limit refusal is marked once.
 
+pub mod sorted;
+
 use super::{
-    FoundArgs, Outcome, Run, Verb, checkpoint::unadopt, recording::StateLock,
-    steps::question_reads, waitlist::add_row_locked,
+    FoundArgs, Outcome, Run, Verb,
+    checkpoint::{marked_by_run, unadopt},
+    recording::StateLock,
+    steps::question_reads,
+    waitlist::add_row_locked,
 };
 use larch_core::implement_epic::{
     forge::{FailureKind, ForgeKind, RunForge},
@@ -227,6 +232,12 @@ async fn file(
     target: Option<&str>,
 ) -> Result<(String, String), String> {
     if let Some(issue) = target {
+        if let Some(marker) = &args.marker
+            && filed_as(forge, issue, marker).await?
+        {
+            let url = issue_url(forge, issue).await;
+            return Ok((format!("commented\t{issue}\t{url}"), issue.to_owned()));
+        }
         let id = forge
             .post_comment(issue, body)
             .await
@@ -246,6 +257,22 @@ async fn file(
         .map_err(|error| error.to_string())?;
     let url = issue_url(forge, &issue).await;
     Ok((format!("filed\t{issue}\t{url}"), issue))
+}
+
+/// Whether the run's account already filed `marker`'s finding as `issue`, or
+/// commented it there: an earlier run stopped before it recorded that.
+async fn filed_as(forge: &dyn RunForge, issue: &str, marker: &str) -> Result<bool, String> {
+    let own = async {
+        let account = forge.current_user().await?;
+        let read = forge.read_issue(issue).await?;
+        Ok(read
+            .author
+            .is_some_and(|author| author.login == account.login)
+            && read.body.lines().any(|line| line == marker)
+            || marked_by_run(forge, issue, marker).await?)
+    };
+    own.await
+        .map_err(|error: larch_core::implement_epic::forge::Failure| error.to_string())
 }
 
 /// The issue's page, or `-` when it cannot be read: the issue is filed, so a

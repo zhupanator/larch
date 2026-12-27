@@ -1595,6 +1595,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "review-panel",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-found-sorted",
+        "implement-epic",
+        "found-sorted",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-sort-findings",
         "implement-epic",
         "sort-findings",

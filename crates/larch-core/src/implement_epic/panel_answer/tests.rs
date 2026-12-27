@@ -44,6 +44,60 @@ mod panel_answer_tests {
         assert_eq!(none, Ok(format!("heads: {A},{B}\nresult: none\n")));
     }
 
+    /// #9990: a reviewer grades nothing, and the file its readers take grades
+    /// every new finding `blocking`.
+    #[test]
+    fn an_ungraded_review_is_written_with_every_finding_blocking() {
+        let six: Vec<String> = (1..=6)
+            .map(|i| format!("## {i}. assuming no guard, case {i} loses the row"))
+            .collect();
+        let mut lines = vec!["heads: aaaaaaa,bbbbbbb"];
+        lines.extend(six.iter().map(String::as_str));
+        lines.push("findings: 6");
+        let written = review(&lines).expect("six findings");
+        assert_eq!(written.matches(". blocking: assuming no guard").count(), 6);
+        assert!(!written.contains("findings: 6"), "{written}");
+        let none = review(&["heads: aaaaaaa,bbbbbbb", "result: none", "findings: 0"]);
+        assert_eq!(none, Ok(format!("heads: {A},{B}\nresult: none\n")));
+        // A grade given all the same decides nothing.
+        let given = review(&[
+            "heads: aaaaaaa,bbbbbbb",
+            "## 1. not blocking: x",
+            "findings: 1",
+        ]);
+        assert_eq!(given, Ok(format!("heads: {A},{B}\n## 1. blocking: x\n")));
+        for (body, fault) in [
+            (
+                &["## 1. x", "findings: 2"][..],
+                "count findings: 2 differs from the headings, 1",
+            ),
+            (
+                &["## Title", "findings: 1"],
+                "`## Title` is no finding's heading",
+            ),
+            (
+                &["## 2. x", "findings: 1"],
+                "is numbered out of turn: finding 1 is due",
+            ),
+            (
+                &["result: none", "## 1. x", "findings: 1"],
+                "`result: none` beside 1 findings",
+            ),
+            (
+                &["prose", "findings: 0"],
+                "no finding and no `result: none` line",
+            ),
+            (&["## 1. x"], "not `findings: <n>`"),
+        ] {
+            let lines: Vec<&str> = ["heads: aaaaaaa,bbbbbbb"]
+                .into_iter()
+                .chain(body.iter().copied())
+                .collect();
+            let why = review(&lines).expect_err(fault);
+            assert!(why.contains(fault), "{why}");
+        }
+    }
+
     /// The gate reads no answer with two `heads:` lines above its findings; one
     /// under a finding is that finding's text.
     #[test]
@@ -485,6 +539,42 @@ mod panel_answer_tests {
     }
 
     /// Checks each case's lines; an empty `want` expects the check to pass.
+    /// #9990: an open finding keeps its number and grade, a new one is
+    /// ungraded in the answer and `blocking` in the file.
+    #[test]
+    fn a_check_grades_its_open_findings_alone() {
+        let answer = |new: &'static str, counts: &'static str| {
+            check_with(
+                &[
+                    "settled: 4",
+                    "later: 5",
+                    "## 2. blocking: short (open after round 2)",
+                    new,
+                    counts,
+                ],
+                None,
+            )
+        };
+        let written =
+            answer("## 10. the fix drops a row (new)", "open: 1   new: 1").expect("check");
+        assert!(
+            written.contains("## 2. blocking: short (open after round 2)\n"),
+            "{written}"
+        );
+        assert!(
+            written.contains("## 10. blocking: the fix drops a row (new)\n"),
+            "{written}"
+        );
+        let why =
+            answer("## 10. the fix drops a row (new)", "open: 2   new: 0").expect_err("counts");
+        assert!(
+            why.contains("counts open: 2 new: 0 differ from the headings, open: 1 new: 1"),
+            "{why}"
+        );
+        let why = answer("## 3. below (new)", "open: 1   new: 1").expect_err("number");
+        assert!(why.contains("new finding 3 is at or below"), "{why}");
+    }
+
     fn assert_check_faults(cases: &[(&[&str], &str)]) {
         for (lines, want) in cases {
             let result = check_with(lines, None);

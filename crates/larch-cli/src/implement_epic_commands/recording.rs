@@ -25,6 +25,7 @@ use super::{
     Outcome, Run, Verb,
     binding::with_forge,
     checkpoint::marked_by_run,
+    finding::sorted::due_lines,
     locks::{started, try_lock, unlock},
     recovering::refuse_hiding,
     replying::{HANDBACK_STOP_REASON, stop_step_jobs},
@@ -841,6 +842,8 @@ impl Walk<'_> {
         unfinished::end(self.dir)?;
         drop(lock);
         larch_adapters::remove_file_if_present(&self.dir.join(UNRECORDED))?;
+        self.lines
+            .extend(due_lines(self.dir, &self.handback.owner.step));
         self.lines.extend(lines);
         // The MRs that merged while a project's approval rules were down go
         // into the session's report (#9200).

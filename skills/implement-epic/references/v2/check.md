@@ -42,7 +42,7 @@ A conflict with the target (`## <m>. blocking: a conflict with …`) has no sett
 
 A failed job answered `disputed` is settled when the quoted log line shows a failure of the infrastructure's, and open otherwise.
 
-Raise a new finding only for what the fix broke, never for anything the first review could have raised, and number it past `highest`. A `slow` job named in the step's note on the fix's head is a new blocking finding unless the PR's description says why the job is slower and the reason holds.
+Raise a new finding only for what the fix broke, never for anything the first review could have raised, and number it past `highest`. A `slow` job named in the step's note on the fix's head is a new finding unless the PR's description says why the job is slower and the reason holds.
 
 ## Your answer
 
@@ -57,12 +57,12 @@ later: 4
 <file>:<line>
 <why the fix does not do what was settled>
 Fix: <the change still needed>
-## 7. not blocking: <what the fix broke> (new)
+## 7. <what the fix broke> (new)
 <file>:<line>
 <why it is wrong>
 Fix: <the change that fixes it>
-blocking: 1   not blocking: 1
+open: 1   new: 1
 IMPLEMENT-EPIC-ANSWER>>>
 ```
 
-Give every finding checked in exactly one place, or the round can't be merged: `settled:`, `later:` (never a blocking one), or open under its own number with its severity unchanged, its heading ending `(open after round {{round}})`. Write `none` for an empty list. Then each new finding, its heading ending `(new)`, all in ascending order. The last line counts the headings of each kind: `blocking: <b>   not blocking: <nb>`.
+Give every finding checked in exactly one place, or the round can't be merged: `settled:`, `later:` (never a blocking one), or open under its own number with its severity unchanged, its heading ending `(open after round {{round}})`. Write `none` for an empty list. Then each new finding, with no severity, its heading ending `(new)`, all in ascending order: an independent judge decides which of them are taken up. The last line counts the headings of each kind: `open: <o>   new: <n>`.

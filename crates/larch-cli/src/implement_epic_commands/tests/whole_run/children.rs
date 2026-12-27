@@ -44,6 +44,9 @@ fn finds(session: &Session, issue: &str, pr: &str, project: &str) -> (&'static s
     .expect("found");
     let recorded = session.record_handback("c1");
     assert!(recorded.contains(&format!("found {FOUND}")), "{recorded:?}");
+    // A clean review leaves no older defect to file.
+    let older = session.verb("found-sorted", &["--step", "c1"]);
+    assert!(older.is_empty(), "{older:?}");
     let body = Path::new(&session.run).join("found-c1.md");
     fs::write(&body, format!("c1's owner found that {FOUND}.\n")).expect("body");
     let filed = session.verb(

@@ -68,11 +68,11 @@ pub(super) fn panel(
             .reviewer
             .as_deref()
             .ok_or_else(|| format!("a protocol-2 {word} brief needs --reviewer <cli>"))?;
-        if Cli::parse(reviewer).is_none() {
+        let Some(cli) = Cli::parse(reviewer) else {
             return Err(format!(
                 "--reviewer `{reviewer}` is none of codex, sonnet, cursor, opus and fable"
             ));
-        }
+        };
         let number = args
             .number
             .ok_or_else(|| format!("a protocol-2 {word} brief needs --number <round>"))?;
@@ -89,6 +89,7 @@ pub(super) fn panel(
             _ => (number.to_string(), number.to_string()),
         };
         values.insert("round", round);
+        values.insert("search", brief::search(cli));
         (
             Some(brief::panel_description(&args.step, role, reviewer)),
             Some(format!("brief-{word}-{reviewer}-{file_round}.md")),

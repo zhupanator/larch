@@ -1,0 +1,131 @@
+//! `found-sorted` (#9990): file the older defects that the independent judge
+//! of a step's rounds sent to be filed, each through `found` and each once.
+//!
+//! The session agent runs it, since a filing adds a step; it reads the
+//! disposition records and asks the owner nothing.
+
+use super::file_found;
+use crate::implement_epic_commands::{
+    FoundArgs, Outcome, Run, StepOnlyArgs, Verb, binding::with_forge, named_step,
+    read_optional_file, round_inputs, write_atomic,
+};
+use larch_core::{
+    implement_epic::{
+        forge::RunForge,
+        found::{AGAINST_NONE, FoundKind},
+        inputs,
+        sorting::record::{self, Older},
+        table::project_of,
+    },
+    redact_issue_text_outbound,
+};
+use std::{fmt::Write as _, path::Path};
+
+/// One `<round> <claim> <issue>` row, tab-separated, for each filing that is
+/// recorded.
+const ROWS_FILE: &str = "sorted.tsv";
+
+pub fn found_sorted(args: &StepOnlyArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    with_forge(&run.epic(), async |forge, _| {
+        file_sorted(forge, &run, &args.step).await
+    })
+}
+
+/// The recorded issue of `older`, if any.
+fn row<'a>(rows: &'a str, older: &Older) -> Option<&'a str> {
+    let key = format!("{}\t{}\t", older.round, older.claim.id);
+    rows.lines().find_map(|line| line.strip_prefix(&key))
+}
+
+/// What the step's records send to be filed and no row records yet, and why a
+/// record tells nothing.
+///
+/// # Errors
+/// The step's files or the rows cannot be read.
+fn due(dir: &Path) -> Result<(Vec<Older>, Vec<String>), String> {
+    let (mut older, unread) = record::older(&round_inputs::trusted(dir)?);
+    let rows = read_optional_file(&dir.join(ROWS_FILE))?;
+    older.retain(|one| row(&rows, one).is_none());
+    Ok((older, unread))
+}
+
+/// What `record` tells the session agent of step `name`: how many older
+/// defects `found-sorted` still has to file, and each record that tells
+/// nothing.
+pub fn due_lines(dir: &Path, name: &str) -> Vec<String> {
+    let (older, unread) = match due(dir) {
+        Ok(due) => due,
+        Err(why) => (Vec::new(), vec![why]),
+    };
+    let mut lines: Vec<String> = unread.iter().map(|why| format!("unread {why}")).collect();
+    if !older.is_empty() {
+        lines.push(format!(
+            "older {}: file them with found-sorted --step {name}",
+            older.len()
+        ));
+    }
+    lines
+}
+
+/// File each older defect of step `name` in the project of its round's first
+/// PR, where the round's files are posted, against no merged step.
+///
+/// A stop between a filing and its row files nothing twice: the filing bears
+/// the claim's marker, by which `found` knows it.
+///
+/// # Errors
+/// What `found` refuses; what was filed before stays recorded.
+pub async fn file_sorted(forge: &dyn RunForge, run: &Run, name: &str) -> Verb {
+    if run.protocol()? != 2 {
+        return Err("found-sorted is protocol 2's; this run is protocol 1".to_owned());
+    }
+    named_step(&run.table()?, name)?;
+    let dir = run.step_dir(name)?;
+    let files = round_inputs::trusted(&dir)?;
+    let path = dir.join(ROWS_FILE);
+    let (all, unread) = record::older(&files);
+    let mut lines: Vec<String> = unread.iter().map(|why| format!("unread {why}")).collect();
+    for older in all {
+        let mut rows = read_optional_file(&path)?;
+        let id = &older.claim.id;
+        if let Some(issue) = row(&rows, &older) {
+            lines.push(format!("kept {} {id} {issue}", older.round));
+            continue;
+        }
+        let bound = inputs::of_round(&files, older.round)?
+            .ok_or_else(|| format!("round {} has no record of its inputs", older.round))?;
+        let pr = &bound.prs.first().ok_or("the round names no PR")?.reference;
+        let project = project_of(pr).ok_or_else(|| format!("`{pr}` names no project"))?;
+        let marker = older.marker(&run.epic(), name);
+        let text = format!(
+            "{}\n\nFound while {pr} was reviewed: older than that change, so not repaired there. The independent judge of the review's findings says:\n\n`{}`\n\n{marker}\n",
+            older.claim.texts.join("\n\n").trim(),
+            older.line.replace('`', "'"),
+        );
+        let redacted = |text: &str| redact_issue_text_outbound(text).map_err(|why| why.to_string());
+        let args = FoundArgs {
+            run: run.dir.clone(),
+            kind: "bug".to_owned(),
+            step: name.to_owned(),
+            project: project.to_owned(),
+            title: redacted(&older.title())?.trim().to_owned(),
+            against: Some(AGAINST_NONE.to_owned()),
+            marker: Some(marker),
+            ..FoundArgs::default()
+        };
+        let done = file_found(forge, run, &args, FoundKind::Bug, &redacted(&text)?).await?;
+        let issue = done
+            .lines
+            .first()
+            .and_then(|line| line.split('\t').nth(1))
+            .ok_or("found named no issue")?;
+        if !rows.is_empty() && !rows.ends_with('\n') {
+            rows.push('\n');
+        }
+        let _ = writeln!(rows, "{}\t{id}\t{issue}", older.round);
+        write_atomic(&path, &rows)?;
+        lines.extend(done.lines);
+    }
+    Ok(Outcome::ok(lines))
+}

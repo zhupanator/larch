@@ -4,6 +4,7 @@
 //! A brief is passed by file: the Agent call's whole prompt is one line that
 //! points at it, so the starter never carries the brief's text.
 
+use super::panel_pins::Cli;
 use super::reformat::may_limit;
 use std::collections::BTreeMap;
 
@@ -1475,18 +1476,46 @@ pub fn lint_v2(role: Role, text: &str) -> Vec<String> {
 
 // ---- protocol 2: the reviewers' and the fixer's briefs (#9192) ---------
 
+/// The search of every reviewer but Codex (#9990), whose own is
+/// `references/v2/review.md`'s.
+const SEARCH: &str = include_str!("../../../../skills/shared/review/search.md");
+
+/// The sweep every reviewer ends its search with.
+const FOCUS: &str = include_str!("../../../../skills/shared/review/focus.md");
+
+/// A shared review file's text past its header.
+#[must_use]
+pub fn shared_text(file: &str) -> &str {
+    file.split_once("\n---\n")
+        .map_or(file, |(_, text)| text)
+        .trim()
+}
+
+/// `{{search}}` of `cli`'s review brief: its search where it is not Codex,
+/// then the sweep.
+#[must_use]
+pub fn search(cli: Cli) -> String {
+    let sweep = shared_text(FOCUS);
+    if cli == Cli::Codex {
+        sweep.to_owned()
+    } else {
+        format!("{}\n\n{sweep}", shared_text(SEARCH))
+    }
+}
+
 /// The answer form `references/v2/review.md` carries verbatim.
 pub const REVIEW_FORM: &str = "<<<IMPLEMENT-EPIC-ANSWER
 heads: <the lines of heads, comma-separated>
-## 1. blocking: <what is wrong, in one line>
+read: <each file you read completely, comma-separated>
+## 1. <what is wrong, in one line>
 <file>:<line>
 <why it is wrong>
 Fix: <the change that fixes it>
-## 2. not blocking: <what is wrong, in one line>
+## 2. <what is wrong, in one line>
 <file>:<line>
 <why it is wrong>
 Fix: <the change that fixes it>
-blocking: 1   not blocking: 1
+findings: 2
 IMPLEMENT-EPIC-ANSWER>>>";
 
 /// The answer form `references/v2/discuss.md` carries verbatim.
@@ -1514,11 +1543,11 @@ later: 4
 <file>:<line>
 <why the fix does not do what was settled>
 Fix: <the change still needed>
-## 7. not blocking: <what the fix broke> (new)
+## 7. <what the fix broke> (new)
 <file>:<line>
 <why it is wrong>
 Fix: <the change that fixes it>
-blocking: 1   not blocking: 1
+open: 1   new: 1
 IMPLEMENT-EPIC-ANSWER>>>";
 
 /// A panel role's answer form.
@@ -2867,8 +2896,13 @@ mod tests {
                 vec!["a reviewer CLI's brief says `agent tool`".to_owned()]
             );
             let form = answer_form(role).expect("form");
-            let loose = text.replace(form, &form.replace("blocking: 1", "blocking: one"));
-            let loose = loose.replace(form, &form.replace("keep: 1", "keep: one"));
+            let counts = match role {
+                Role::Reviewer => "findings: 2",
+                Role::Discuss => "keep: 1",
+                _ => "open: 1",
+            };
+            assert!(form.contains(counts), "{role:?}");
+            let loose = text.replace(form, &form.replace(counts, "counted"));
             assert_eq!(
                 lint_panel(role, &loose),
                 vec![format!("missing the {} answer form", role.word())],
@@ -2902,6 +2936,25 @@ mod tests {
             lint(Role::Fixer, &spawning),
             vec!["a level-4 brief says `spawn a subagent`".to_owned()]
         );
+    }
+
+    /// #9990: Codex keeps its own search, every other reviewer gets the new
+    /// one, and all end with the five focuses.
+    #[test]
+    fn each_search_ends_with_the_five_focuses() {
+        for cli in Cli::ALL {
+            let search = search(cli);
+            assert_eq!(
+                search.contains("Missing a bug costs more than checking a mistaken report."),
+                cli != Cli::Codex
+            );
+            let sweep = search.find("After your own search, sweep").expect("sweep");
+            for focus in ["requirements", "data", "state", "security", "tests"] {
+                let at = search.find(&format!("- **{focus}.** ")).expect(focus);
+                assert!(at > sweep, "{focus}");
+            }
+            assert!(!search.contains("**Consumer**"));
+        }
     }
 
     fn panel_answer_close() -> &'static str {

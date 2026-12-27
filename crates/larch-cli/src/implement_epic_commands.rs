@@ -228,7 +228,7 @@ pub enum ImplementEpicCommand {
     /// Have an independent judge sort a round's new findings (#9990).
     ///
     /// Prints `call <cli> <attempt> <status>` for each call,
-    /// `file <id> <title>` for each older defect to file, and last
+    /// `file <id> <title>` for each older defect `found-sorted` files, and last
     /// `sorted …`, `unfiltered …` when every call failed, or `clean`.
     #[command(name = "sort-findings")]
     SortFindings(SortFindingsArgs),
@@ -269,6 +269,12 @@ pub enum ImplementEpicCommand {
     Watch(WatchArgs),
     /// File what a run found and make it a step (section 3, What a run finds).
     Found(FoundArgs),
+    /// File the older defects a step's sorted rounds found, each once (#9990).
+    ///
+    /// Prints `found`'s lines for each filed now, `kept <round> <id> <issue>`
+    /// for one filed before, `unread <why>` for a record that tells nothing.
+    #[command(name = "found-sorted")]
+    FoundSorted(StepOnlyArgs),
     /// Move a todo step's issue out of the run (section 3, What a run finds).
     Move(MoveArgs),
     /// Log an anomaly, and file it when `SKILL_BUGS_REPO` is set (section 3, What a run finds).
@@ -1252,6 +1258,9 @@ pub struct FoundArgs {
     /// exactly `--title`; no title search is made.
     #[arg(long)]
     issue: Option<u64>,
+    /// The body's own line that tells a retry the filing is there already.
+    #[arg(skip)]
+    marker: Option<String>,
     /// Steps a person step holds.
     #[arg(long)]
     holds: Option<String>,
@@ -1706,6 +1715,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::SkillRecord(StepOnlyArgs { run, .. })
         | C::Watch(WatchArgs { run, .. })
         | C::Found(FoundArgs { run, .. })
+        | C::FoundSorted(StepOnlyArgs { run, .. })
         | C::Move(MoveArgs { run, .. })
         | C::Anomaly(AnomalyArgs { run, .. })
         | C::Context(ContextArgs { run, .. })
@@ -1810,6 +1820,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Reports(args) => reports::reports(&args),
         C::Watch(args) => watching::watch(&args),
         C::Found(args) => steps::found(&args),
+        C::FoundSorted(args) => finding::sorted::found_sorted(&args),
         C::Move(args) => steps::move_out(&args),
         C::Anomaly(args) => steps::anomaly(&args),
         C::Context(args) => watching::context(&args),

@@ -6761,6 +6761,15 @@ clean_install_test = "clean-install-implement-epic-review-panel"
 
 [[commands]]
 domain = "implement-epic"
+verb = "found-sorted"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9179
+migration_issue = 9179
+clean_install_test = "clean-install-implement-epic-found-sorted"
+
+[[commands]]
+domain = "implement-epic"
 verb = "sort-findings"
 machine_stdout = false
 owner = "rust"

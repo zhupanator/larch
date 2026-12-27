@@ -1648,6 +1648,73 @@ fi
         assert_eq!(told, [("opus", "1", "failed"), ("opus", "2", "ok")]);
     }
 
+    /// #9990: an older defect two reviewers found is one filing, in the PR's
+    /// project and with the judge's line. A stop before its row files nothing
+    /// again.
+    #[test]
+    fn an_older_defect_is_filed_once() {
+        use crate::implement_epic_commands::{
+            finding::sorted::{due_lines, file_sorted},
+            round_inputs,
+        };
+        use larch_core::implement_epic::sorting::record;
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        for cli in ["codex", "sonnet"] {
+            let text = format!(
+                "{}\n## 1. an old | leak\nsrc/a.rs:1\nfindings: 1",
+                setup.heads_line()
+            );
+            setup.answer(&text);
+            setup.fake_claude(SONNET_SESSION, &text);
+            let args = ReviewCliArgs {
+                cli: Some(cli.to_owned()),
+                ..setup.args(&clone, "review", "1")
+            };
+            let reviewed = setup.outcome(&args);
+            assert_eq!(reviewed.code, 0, "{:?}", reviewed.lines);
+        }
+        let dir = setup.dir();
+        let files = || round_inputs::trusted(&dir).expect("files");
+        let line = "B001 | FILE | older | a.rs:1 leaked before".to_owned();
+        let call = record::call_text(&files(), 1, ("s", "e"), &Ok(line.clone())).expect("call");
+        fs::write(dir.join(record::call_file(1, record::CALLS[0])), call).expect("call");
+        let record::State::Ended(sorted) = record::state(&files(), 1).expect("state") else {
+            panic!("not sorted");
+        };
+        fs::write(dir.join(record::file(1)), &sorted.text).expect("record");
+        assert_eq!(
+            due_lines(&dir, "s1"),
+            ["older 1: file them with found-sorted --step s1"]
+        );
+
+        let file =
+            || block_on(file_sorted(setup.world.dyn_forge(), &setup.run, "s1")).expect("filed");
+        let filed = file();
+        let first: Vec<&str> = filed.lines[0].split('\t').collect();
+        assert_eq!(first[0], "filed", "{:?}", filed.lines);
+        let issue = first[1].to_owned();
+        let read = || block_on(setup.world.dyn_forge().read_issue(&issue)).expect("issue");
+        assert_eq!(read().title, "an old leak");
+        assert!(read().body.contains(&line) && read().body.contains("src/a.rs:1"));
+        assert!(due_lines(&dir, "s1").is_empty());
+        assert_eq!(file().lines, [format!("kept 1 B001 {issue}")]);
+
+        // Stopped before the row was written.
+        fs::remove_file(dir.join("sorted.tsv")).expect("no row");
+        let again = file();
+        assert!(
+            again.lines[0].starts_with(&format!("commented\t{issue}\t")),
+            "{:?}",
+            again.lines
+        );
+        let comments = block_on(setup.world.dyn_forge().comments(&issue)).expect("comments");
+        assert_eq!(comments.len(), 0);
+        assert_eq!(file().lines, [format!("kept 1 B001 {issue}")]);
+        let rows = setup.run.found().expect("found rows");
+        assert_eq!(rows.iter().filter(|row| row.issue == issue).count(), 1);
+    }
+
     /// Acceptance 1: a Codex review giving the second head as 7 characters
     /// is written with full heads and no counts line, and none of the CLI's
     /// own error output; a Sonnet review of `result: none` is an empty

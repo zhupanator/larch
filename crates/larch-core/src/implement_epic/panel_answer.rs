@@ -296,6 +296,68 @@ fn finding_counts(line: &str) -> Option<(u32, u32)> {
     }
 }
 
+/// An ungraded review's last line, `findings: <n>` (#9990).
+const REVIEW_COUNT: &str = "findings: <n>";
+
+/// The last line of a check whose new findings are ungraded (#9990).
+const CHECK_COUNTS: &str = "open: <o>   new: <n>";
+
+/// `findings: <n>`.
+fn ungraded_count(line: &str) -> Option<u32> {
+    match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["findings:", findings] => count(findings),
+        _ => None,
+    }
+}
+
+/// `open: <o>   new: <n>`.
+fn check_counts(line: &str) -> Option<(u32, u32)> {
+    match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["open:", open, "new:", new] => Some((count(open)?, count(new)?)),
+        _ => None,
+    }
+}
+
+/// A new finding's heading `## <i>. <text>` with the grade every reader of
+/// the file takes, `blocking`: the independent judge decides what is kept, so
+/// a reviewer grades nothing, and a grade it gives all the same is dropped.
+fn graded(line: &str) -> Option<String> {
+    let (number, text) = line.strip_prefix("## ")?.split_once(". ")?;
+    plain(number)?;
+    let text = finding_heading(line).map_or(text, |(_, _, text)| text);
+    (!text.trim().is_empty()).then(|| format!("## {number}. blocking: {text}"))
+}
+
+/// `body` with each heading `is_new` graded, and how many there were.
+fn grade_new(
+    body: &[&str],
+    is_new: impl Fn(&str) -> bool,
+) -> Result<(Vec<String>, u32), Vec<String>> {
+    let mut faults = Vec::new();
+    let mut new = 0;
+    let lines = body
+        .iter()
+        .map(|line| {
+            if !line.starts_with("## ") || !is_new(line) {
+                return (*line).to_owned();
+            }
+            new += 1;
+            graded(line).unwrap_or_else(|| {
+                faults.push(format!(
+                    "`{}` is no finding's heading: want `## <i>. <what is wrong>`",
+                    quoted(line)
+                ));
+                String::new()
+            })
+        })
+        .collect();
+    if faults.is_empty() {
+        Ok((lines, new))
+    } else {
+        Err(faults)
+    }
+}
+
 /// `keep: <a>   drop: <b>   amend: <c>`.
 fn vote_counts(line: &str) -> Option<[u32; 3]> {
     match line.split_whitespace().collect::<Vec<_>>().as_slice() {
@@ -338,10 +400,25 @@ fn counts_differ(given: (u32, u32), headings: (u32, u32)) -> String {
     )
 }
 
-/// Rule 3: findings numbered `1, 2, …` in turn, or `result: none` alone.
+/// Rule 3: findings numbered `1, 2, …` in turn, or `result: none` alone. An
+/// answer that ends in `findings: <n>` is ungraded; one that ends in the two
+/// counts grades its findings, as before #9990.
 fn review(body: &[&str], last: &str) -> Result<Vec<String>, Vec<String>> {
-    let given = finding_counts(last)
-        .ok_or_else(|| no_counts(last, "blocking: <b>   not blocking: <nb>"))?;
+    if let Some(given) = ungraded_count(last) {
+        let (lines, new) = grade_new(body, |_| true)?;
+        if given != new {
+            return Err(vec![format!(
+                "count findings: {given} differs from the headings, {new}"
+            )]);
+        }
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        return review_graded(&lines, (new, 0));
+    }
+    let given = finding_counts(last).ok_or_else(|| no_counts(last, REVIEW_COUNT))?;
+    review_graded(body, given)
+}
+
+fn review_graded(body: &[&str], given: (u32, u32)) -> Result<Vec<String>, Vec<String>> {
     let mut faults = Vec::new();
     let mut headings = (0, 0);
     let mut findings = 0;
@@ -569,10 +646,47 @@ pub fn check_written(
         .map_err(|faults| faults.iter().map(|fault| shown(fault)).collect())
 }
 
-/// Rule 5: `settled:` and `later:`, then each open and new finding.
+/// Rule 5: `settled:` and `later:`, then each open and new finding. An open
+/// one keeps its grade; an answer that ends in `open: <o>   new: <n>` leaves
+/// its new ones ungraded.
 fn check(body: &[&str], last: &str, ground: &CheckGround<'_>) -> Result<Vec<String>, Vec<String>> {
-    let given = finding_counts(last)
-        .ok_or_else(|| no_counts(last, "blocking: <b>   not blocking: <nb>"))?;
+    if let Some((open, new)) = check_counts(last) {
+        let is_new = |line: &str| ending(line) == Some(Ending::New);
+        let (lines, news) = grade_new(body, is_new)?;
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let headings: Vec<_> = lines
+            .iter()
+            .filter(|line| line.starts_with("## "))
+            .collect();
+        let opens = count_of(headings.len()) - news;
+        if (open, new) != (opens, news) {
+            return Err(vec![format!(
+                "counts open: {open} new: {new} differ from the headings, open: {opens} new: {news}"
+            )]);
+        }
+        let blocking = headings
+            .iter()
+            .filter(|line| finding_heading(line).is_some_and(|(_, blocking, _)| blocking))
+            .count();
+        let not_blocking = headings
+            .iter()
+            .filter(|line| finding_heading(line).is_some_and(|(_, blocking, _)| !blocking))
+            .count();
+        return check_graded(&lines, (count_of(blocking), count_of(not_blocking)), ground);
+    }
+    let given = finding_counts(last).ok_or_else(|| no_counts(last, CHECK_COUNTS))?;
+    check_graded(body, given, ground)
+}
+
+fn count_of(headings: usize) -> u32 {
+    u32::try_from(headings).unwrap_or(u32::MAX)
+}
+
+fn check_graded(
+    body: &[&str],
+    given: (u32, u32),
+    ground: &CheckGround<'_>,
+) -> Result<Vec<String>, Vec<String>> {
     let mut faults = Vec::new();
     let first = body
         .iter()

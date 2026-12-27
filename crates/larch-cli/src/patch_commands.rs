@@ -83,7 +83,9 @@ pub struct ListArgs {
 pub fn run(command: PatchCommand) -> ExitCode {
     emit(match command {
         PatchCommand::Build(args) => built(&args),
-        PatchCommand::Use(args) => used(&args.folder),
+        PatchCommand::Use(args) => copy::patches_dir()
+            .and_then(|patches| in_place(&args.folder, &patches))
+            .map(|copy| Outcome::ok(use_lines(&copy))),
         PatchCommand::List(args) => listed(args.release.as_deref()),
     })
 }
@@ -136,7 +138,7 @@ pub fn running_copy() -> Result<Option<Manifest>, String> {
     if fs::symlink_metadata(root.join(MANIFEST)).is_err() {
         return Ok(None);
     }
-    in_place(&root).map(|copy| Some(copy.manifest))
+    in_place(&root, &copy::patches_dir()?).map(|copy| Some(copy.manifest))
 }
 
 /// The release a new copy starts from: the one whose commits this executable
@@ -538,13 +540,13 @@ fn kept(patches: &Path) -> Result<Vec<Kept>, String> {
     Ok(found)
 }
 
-/// Verify the copy at `folder`, which must lie in this machine's own place.
-fn in_place(folder: &Path) -> Result<Copy, String> {
+/// Verify the copy at `folder`, which must lie in `patches`, this machine's own
+/// place for them.
+fn in_place(folder: &Path, patches: &Path) -> Result<Copy, String> {
     let real =
         fs::canonicalize(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
-    let patches = copy::patches_dir()?;
     let patches =
-        fs::canonicalize(&patches).map_err(|error| format!("{}: {error}", patches.display()))?;
+        fs::canonicalize(patches).map_err(|error| format!("{}: {error}", patches.display()))?;
     if real.file_name() != Some(RUNTIME.as_ref())
         || real.parent().and_then(Path::parent) != Some(patches.as_path())
     {
@@ -582,8 +584,8 @@ fn quoted(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
 
-fn used(folder: &Path) -> Verb {
-    let copy = in_place(folder)?;
+/// How to go on with a verified copy.
+fn use_lines(copy: &Copy) -> Vec<String> {
     let folder = quoted(&copy.folder);
     let mut lines = named(&copy.manifest);
     lines.push(format!("folder\t{}", copy.folder.display()));
@@ -609,7 +611,7 @@ fn used(folder: &Path) -> Verb {
     if restart {
         lines.push(format!("restart\tclaude --plugin-dir {folder}"));
     }
-    Ok(Outcome::ok(lines))
+    lines
 }
 
 /// Whether `release`'s own history has the merged commit. `None`: not known.

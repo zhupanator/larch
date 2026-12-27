@@ -279,6 +279,73 @@ fn a_copy_runs_through_its_own_launcher_beside_an_unchanged_release() {
 }
 
 #[test]
+fn sessions_on_a_copy_and_on_the_release_run_side_by_side_under_two_accounts() {
+    let fixture = Fixture::new();
+    let copy = fixture.one_fix();
+    let release = fixture.installed();
+    let mut running = Vec::new();
+    for account in ["claude-private", "claude-corporate"] {
+        for (root, answer) in [(&copy.folder, "one half"), (&release, "division by zero")] {
+            for _ in 0..4 {
+                let child = fixture
+                    .launch(root)
+                    .env("CLAUDE_CONFIG_DIR", fixture.directory.path().join(account))
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .expect("start");
+                running.push((child, answer));
+            }
+        }
+    }
+    for (child, answer) in running {
+        let output = child.wait_with_output().expect("run");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), answer);
+    }
+}
+
+#[test]
+fn use_prints_the_exact_call_and_what_to_read_or_restart_for() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    let skill = repo.join("skills/new/SKILL.md");
+    write_program(&skill, "---\nname: new\n---\nText.\n");
+    fs::write(repo.join("LICENSE"), "another license\n").expect("changed text");
+    let copy = fixture.one_fix();
+    let folder = copy.folder.display();
+    let found = in_place(&copy.folder, &fixture.patches()).expect("in its place");
+    let lines = use_lines(&found);
+    let run = format!(
+        "run\tenv -u LARCH_BINARY CLAUDE_PLUGIN_ROOT='{folder}' '{folder}'/scripts/larch.sh"
+    );
+    assert!(
+        lines[0] == format!("patch\t{}", copy.manifest.id),
+        "{lines:?}"
+    );
+    for line in [
+        format!("base\t{VERSION}\t{}", fixture.base.projection),
+        format!("folder\t{folder}"),
+        run.clone(),
+        format!("read\t{folder}/LICENSE"),
+        format!("loaded-at-start\t{folder}/skills/new/SKILL.md"),
+        format!("restart\tclaude --plugin-dir '{folder}'"),
+    ] {
+        assert!(lines.contains(&line), "{line}: {lines:?}");
+    }
+    let call = run.strip_prefix("run\t").expect("call");
+    let mut shell = fixture.launch(&fixture.installed());
+    let mut printed = Command::new("/bin/bash"); // lint-subprocess-via-runner: ok test runs the printed launcher call
+    printed.args(["-c", call]).env_clear();
+    for (name, value) in shell.env("LARCH_BINARY", "/nowhere").get_envs() {
+        printed.env(name, value.expect("value"));
+    }
+    assert_eq!(stdout(&mut printed), "one half");
+
+    let elsewhere = in_place(&fixture.installed(), &fixture.patches()).expect_err("no copy");
+    assert!(elsewhere.contains("is no copy in"), "{elsewhere}");
+}
+
+#[test]
 fn the_same_source_is_built_once() {
     let fixture = Fixture::new();
     let first = fixture.one_fix();

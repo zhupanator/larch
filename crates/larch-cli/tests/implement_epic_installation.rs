@@ -364,6 +364,62 @@ fn the_script_tells_a_broken_installation() {
     assert!(why.contains("refused the run of a/app#1"), "{why}");
 }
 
+/// A run goes on with the release it was started by: a local patched copy of
+/// that release (#9916) is refused, and changes nothing of the run.
+#[test]
+fn a_patched_copy_is_refused_for_a_pinned_run() {
+    let temp = TempDir::new().expect("sandbox");
+    let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
+    let (root, script, binary) = plugin_here(&sandbox);
+    make_run(&sandbox);
+    let files = [".claude-plugin/plugin.json", "scripts/larch.sh"];
+    let pinned = pin(&root, VERSION, &sha(&binary), &files);
+    keep(&sandbox, &pinned);
+    let looped = sandbox.join("loop").display().to_string();
+    record(&sandbox, &looped, &pinned);
+
+    // The copy is whole: the same script and executable, and its receipt.
+    let copy = sandbox.join(".local/state/larch/patches/patch-0123456789abcdef");
+    let patched = copy.join("runtime");
+    for file in files.into_iter().chain(["bin/larch"]) {
+        let to = patched.join(file);
+        fs::create_dir_all(to.parent().expect("parent")).expect("dir");
+        fs::copy(root.join(file), to).expect("copied");
+    }
+    put(&patched.join("patch.json"), b"{}\n");
+    let receipt = format!(
+        "larch-patch-receipt 1\nroot {}\n{}  patch.json\n{}  bin/larch\n",
+        patched.display(),
+        sha(&patched.join("patch.json")),
+        sha(&patched.join("bin/larch")),
+    );
+    put(&copy.join("receipt"), receipt.as_bytes());
+    let own = patched.join("scripts/larch.sh");
+    let version = Command::new(&own)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &sandbox)
+        .env("CLAUDE_PLUGIN_ROOT", &patched)
+        .arg("--version")
+        .output()
+        .expect("run the copy");
+    assert_eq!(String::from_utf8_lossy(&version.stdout), format!("larch {VERSION}\n"));
+
+    let (done, why) = log(&sandbox, &own, &patched, "by the copy");
+    assert!(!done && why.contains("it is installed at another place"), "{why}");
+    assert!(why.contains(&root.display().to_string()), "{why}");
+    // Past the script, the executable refuses it too.
+    let (done, why) = log(&sandbox, &patched.join("bin/larch"), &patched, "by its executable");
+    assert!(!done && why.contains("refused the run of a/app#1"), "{why}");
+    for dir in ["loop", "run"] {
+        let kept = fs::read_to_string(sandbox.join(dir).join("installation.tsv")).expect("pin");
+        assert_eq!(kept, pinned);
+    }
+    assert!(!sandbox.join("run/steps/s1/log.md").exists(), "the run is unchanged");
+    let (done, why) = log(&sandbox, &script, &root, "by the release");
+    assert!(done, "{why}");
+}
+
 /// What a pin of an installation [`two_installed`] makes lists.
 const FILES: [&str; 3] = [".claude-plugin/plugin.json", BRIEF, "scripts/larch.sh"];
 

@@ -1,0 +1,13 @@
+#!/bin/sh
+# A seeded bug (#9914): empty input divides by zero, after the announcement.
+set -eu
+resume=no
+if [ "$1" = --resume ]; then resume=yes; shift; fi
+[ "$resume" = yes ] || echo "announced $2" >> "$1"
+count=0
+sum=0
+while read -r number; do
+  count=$((count + 1))
+  sum=$((sum + number))
+done < "$2"
+echo "average $((sum / count))"

@@ -1915,6 +1915,16 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "tally",
     ),
     CleanInstallCase::new(
+        "clean-install-run-and-debug-resolve",
+        "run-and-debug",
+        "resolve",
+    ),
+    CleanInstallCase::new(
+        "clean-install-run-and-debug-review",
+        "run-and-debug",
+        "review",
+    ),
+    CleanInstallCase::new(
         "clean-install-untrusted-content-block",
         "untrusted",
         "content-block",

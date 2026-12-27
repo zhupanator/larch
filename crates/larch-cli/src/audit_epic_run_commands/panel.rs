@@ -11,6 +11,7 @@
 //! The command makes no forge call, and each invocation is one attempt: the
 //! retry is the skill's.
 
+pub mod alone;
 mod snapshot;
 pub mod sorting;
 
@@ -437,10 +438,32 @@ fn stage(request: &Request, tree: &Tree, clone: &Path) -> Result<PathBuf, String
     write_stage(clone, &request.task.name(), &files)
 }
 
-/// Write `files` into a fresh `<clone>/.git/scratch/<name>`.
-fn write_stage(clone: &Path, name: &str, files: &[(&str, &str)]) -> Result<PathBuf, String> {
-    let stage = clone.join(".git/scratch").join(name);
+/// Write `files` into a fresh `<clone>/.git/scratch/<name>`, `clone` a real
+/// path.
+///
+/// # Errors
+/// Refuses, before anything is written or removed, a `.git` or a `scratch`
+/// that is a link.
+pub fn write_stage(clone: &Path, name: &str, files: &[(&str, &str)]) -> Result<PathBuf, String> {
     let failed = |path: &Path, error: io::Error| format!("{}: {error}", path.display());
+    let git = clone.join(".git");
+    let scratch = git.join("scratch");
+    // An audit with no source commit has a bare directory for a clone.
+    for dir in [&git, &scratch] {
+        match fs::create_dir(dir) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                return Err(failed(dir, error));
+            }
+            _ if real_dir(dir)? != *dir => {
+                return Err(format!(
+                    "{} leads out of its clone by a link",
+                    dir.display()
+                ));
+            }
+            _ => {}
+        }
+    }
+    let stage = scratch.join(name);
     match fs::remove_dir_all(&stage) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
             return Err(failed(&stage, error));
@@ -562,7 +585,7 @@ async fn call(request: &Request, tree: &Tree) -> Verb {
 
 /// Keep the call's tokens and billing mode beside its output, and a Codex
 /// thread's running total, the next call's baseline.
-fn record_usage(
+pub fn record_usage(
     dir: &Path,
     (role, round): (&str, usize),
     model: &str,

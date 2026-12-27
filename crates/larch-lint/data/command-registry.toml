@@ -7218,6 +7218,24 @@ planning_issue = 9184
 migration_issue = 9184
 clean_install_test = "clean-install-implement-epic-work-round"
 
+[[commands]]
+domain = "run-and-debug"
+verb = "resolve"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9913
+migration_issue = 9914
+clean_install_test = "clean-install-run-and-debug-resolve"
+
+[[commands]]
+domain = "run-and-debug"
+verb = "review"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9913
+migration_issue = 9914
+clean_install_test = "clean-install-run-and-debug-review"
+
 [[callers]]
 path = ".claude/skills/analyze-issues/SKILL.md"
 kind = "skill"
@@ -8072,6 +8090,11 @@ rust = ["agent collect-results", "agent dispatch-voters", "dirty-tree checkpoint
 path = "skills/review/references/self-review.md"
 kind = "skill"
 rust = ["review emit-tally"]
+
+[[callers]]
+path = "skills/run-and-debug/SKILL.md"
+kind = "skill"
+rust = ["run-and-debug resolve", "run-and-debug review"]
 
 [[callers]]
 path = "skills/set-up-fork/SKILL.md"

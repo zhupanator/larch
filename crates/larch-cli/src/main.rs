@@ -150,6 +150,7 @@ mod release_version;
 mod release_worktree;
 mod rendering_commands;
 mod repo_size_commands;
+mod run_and_debug_commands;
 mod run_lifecycle_commands;
 mod run_log_cleanup_commands;
 mod run_log_commands;
@@ -216,6 +217,7 @@ use rebalance_tests::RebalanceTestsCommand;
 use repo_size_commands::RepoCommand;
 use review_and_fix_commands::ReviewAndFixCommand;
 use review_commands::ReviewCommand;
+use run_and_debug_commands::RunAndDebugCommand;
 use slack_commands::SlackCommand;
 use test_shards::TestShardCommand;
 
@@ -296,6 +298,9 @@ enum Domain {
     /// Audit an epic's `/implement-epic` runs and vote on skill changes (`/audit-epic-run`).
     #[command(subcommand, name = "audit-epic-run")]
     AuditEpicRun(AuditEpicRunCommand),
+    /// Resolve a skill's name and review the repair of a skill's bug (`/run-and-debug`).
+    #[command(subcommand, name = "run-and-debug")]
+    RunAndDebug(RunAndDebugCommand),
     /// Durable two-round debate protocol commands.
     #[command(subcommand)]
     Debate(DebateCommand),
@@ -3007,6 +3012,7 @@ fn run(
         Domain::AuditEpic(command) => Ok(audit_epic_commands::run(command)),
         Domain::ImplementEpic(command) => Ok(implement_epic_commands::run(command)),
         Domain::AuditEpicRun(command) => Ok(audit_epic_run_commands::run(command)),
+        Domain::RunAndDebug(command) => Ok(run_and_debug_commands::run(command)),
         Domain::DirtyTree(command) => Ok(match command {
             DirtyTreeCommand::Baseline(arguments) => {
                 let raw = dirty_tree_raw_arguments("baseline");

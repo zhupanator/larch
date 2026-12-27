@@ -646,6 +646,29 @@ pub fn check_written(
         .map_err(|faults| faults.iter().map(|fault| shown(fault)).collect())
 }
 
+/// Hold a review's or check's file to what [`file_text`] writes of an answer
+/// for `heads` and `grammar`: a saved file, read again before it is used.
+///
+/// Its headings all have a grade, whether the answer gave one or not.
+///
+/// # Errors
+/// Names the file's faults, an empty file's and another head's among them.
+pub fn reread(text: &str, heads: &[Option<String>], grammar: &Grammar<'_>) -> Result<(), String> {
+    let headings = text.lines().filter_map(finding_heading);
+    let (blocking, other): (Vec<_>, Vec<_>) = headings.partition(|(_, blocking, _)| *blocking);
+    let counts = format!("blocking: {} not blocking: {}", blocking.len(), other.len());
+    let made = file_text(
+        &format!("{OPEN}\n{text}\n{counts}\n{CLOSE}\n"),
+        heads,
+        grammar,
+    )?;
+    if made == text {
+        Ok(())
+    } else {
+        Err("it is not as an answer is written".to_owned())
+    }
+}
+
 /// Rule 5: `settled:` and `later:`, then each open and new finding. An open
 /// one keeps its grade; an answer that ends in `open: <o>   new: <n>` leaves
 /// its new ones ungraded.

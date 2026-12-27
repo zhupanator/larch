@@ -23,6 +23,7 @@ Commands:
   audit-epic                Audit one managed epic and reconcile its exhaustive corrective batch
   implement-epic            Drive one epic's plan of steps to done across fresh sessions (`/implement-epic`)
   audit-epic-run            Audit an epic's `/implement-epic` runs and vote on skill changes (`/audit-epic-run`)
+  run-and-debug             Resolve a skill's name and review the repair of a skill's bug (`/run-and-debug`)
   debate                    Durable two-round debate protocol commands
   dirty-tree                Working-tree checkpoint and scope compatibility commands
   decompose                 `/design` Split-path decomposition and panel commands

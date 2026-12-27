@@ -20,7 +20,7 @@
 #[cfg(test)]
 pub mod audited;
 mod file;
-mod panel;
+pub mod panel;
 mod tally;
 mod thread;
 mod transcripts;

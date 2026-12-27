@@ -1,6 +1,6 @@
 # path	variant	expected_count	prompt_kind	step_markers
 skills/larch-accounts/SKILL.md	orchestrator-inline	1
-__metadata__	metadata-min-count	43		
+__metadata__	metadata-min-count	44		
 skills/design/SKILL.md	orchestrator-inline	2		2b
 skills/design/references/design-outline.md	orchestrator-inline	1		
 skills/design/references/brainstorm.md	orchestrator-inline	1		
@@ -33,6 +33,7 @@ skills/report-tokens/SKILL.md	orchestrator-inline	1
 skills/research/SKILL.md	orchestrator-inline	1		
 skills/review/SKILL.md	orchestrator-inline	1		
 skills/review-and-fix/SKILL.md	orchestrator-inline	1		
+skills/run-and-debug/SKILL.md	orchestrator-inline	1		
 skills/set-up-fork/SKILL.md	orchestrator-inline	1		
 skills/status/SKILL.md	orchestrator-inline	1		
 skills/upgrade-larch/SKILL.md	orchestrator-inline	1		

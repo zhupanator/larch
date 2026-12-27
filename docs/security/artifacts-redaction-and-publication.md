@@ -744,6 +744,21 @@ it refuses and removes nothing. The rest go when the clone is deleted. A failed 
 stays. The `.<file>.refused-<cli>` record of a refused answer holds the checker's
 words, never the answer's, and stays in the step directory.
 
+## `/run-and-debug` repairs
+
+larch's tracker and pull requests are public. When a larch bug is met in a
+client's repository, no text, name, path or log of the client goes into a larch
+search, issue, repair clone, reviewer call or PR: the report uses a synthetic
+example. A suspected security problem is filed nowhere in public and follows the
+responsible repository's disclosure policy.
+
+`run-and-debug review` sends the bug report, the change and the open findings to
+Codex, and the claims to the judge's Claude model. The caller keeps client
+material out of the report. The files of the rounds, the raw output and the token
+counts stay in the directory given with `--dir`, which must be outside the clone.
+The files staged under the clone's `.git/scratch/`, in a directory of each call's own, are removed after the call.
+Nothing of these is published.
+
 ## Vendor accounts
 
 Account names, the directories of the logins, credentials, and what a vendor says about who is signed in stay out of comments, round files and run logs. larch keeps only digests of the account's name and of each identity, in its private state directory. A refusal names the vendor and the repair, never a path, a name or an address. Where the names help the repair, the full reason goes to the operator's terminal alone. `/larch-accounts` keeps no run record. It shows the name or address of a sign-in in its confirmation question and nowhere else: in the session if the operator chose to go on there, else in the terminal alone. A session's transcript, which Claude Code keeps, then has it. The turns of `/larch-accounts` are left out of every transcript that larch renders for a run log, also one of a later skill in the same session. The link of a sign-in, its codes and a vendor's own output are in no report, job log or question. A session's transcript snapshot is read only when it lies in the selected Claude directory's project, so one account's model and tokens are never reported as another's.

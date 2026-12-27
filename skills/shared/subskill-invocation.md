@@ -143,6 +143,8 @@ The banner MUST NOT appear in pure-delegator SKILL.md files:
 
 Both presence and absence are enforced by `${CLAUDE_PLUGIN_ROOT}/scripts/test-anti-halt-banners.sh`, wired into `make lint` via the `test-anti-halt` target.
 
+**`/run-and-debug`**: its child is the skill the operator named. When that child returns, `/run-and-debug` verifies the outcome, finishes the outstanding repairs and ends its own lifecycle. A child that ends early or blocked is not the end of the parent.
+
 <a id="step-boundary"></a>
 ## Step-boundary anti-halt
 
@@ -221,6 +223,8 @@ Skill resolution from a consumer repo differs from resolution inside the larch p
 - **Second** (only if no skill matched): try the fully-qualified name — `"larch:implement"`, `"larch:design"`, `"larch:review"`.
 
 Never start with the fully-qualified name — it couples the caller to the plugin namespace and breaks in repos that install the plugin under a different name. `skills/im/SKILL.md` shows the shape.
+
+**Exception: `/run-and-debug`.** It invokes a shipped larch skill by its qualified name, `larch:<name>`, and a project skill, larch's checkout-only `/release` included, by its bare name, as `run-and-debug resolve` prints it. It repairs what it runs, so it must know which text loads: a bare name can load a personal skill instead. There is no second try under the other name.
 
 A bare name works only while the coding tool has no command of that name. `larch lint rule reserved-skill-names` refuses a skill name that Claude Code, Codex or Cursor already uses; `/design`, `/review` and `/status` are exceptions until they are renamed.
 

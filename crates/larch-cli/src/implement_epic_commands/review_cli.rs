@@ -487,14 +487,7 @@ fn check_args(
         .transpose()?;
     let only = args.only.as_deref().map(parse_numbers).transpose()?;
     let paths = args.paths.as_deref().map(parse_paths).transpose()?;
-    let pin = pins.pin(role, cli).ok_or_else(|| {
-        format!(
-            "reviewers.tsv pins no model for {} {}",
-            role.as_str(),
-            cli.as_str()
-        )
-    })?;
-    check_request(cli, &pin.model, None).map_err(|error| error.to_string())?;
+    let pin = pinned(pins, role, cli)?;
     let read = |path: Option<&PathBuf>| path.map(|path| read_file(path)).transpose();
     let findings = read(args.findings.as_ref())?;
     if let (Some(findings), Some(only)) = (&findings, &only) {
@@ -525,8 +518,28 @@ fn check_args(
     })
 }
 
+/// `cli`'s pin for `role`, one the transport would run.
+///
+/// # Errors
+/// Refuses a role without a pin and a model that is never called.
+pub fn pinned(
+    pins: &PanelPins,
+    role: Role,
+    cli: Cli,
+) -> Result<&larch_core::implement_epic::panel_pins::Pin, String> {
+    let pin = pins.pin(role, cli).ok_or_else(|| {
+        format!(
+            "reviewers.tsv pins no model for {} {}",
+            role.as_str(),
+            cli.as_str()
+        )
+    })?;
+    check_request(cli, &pin.model, None).map_err(|error| error.to_string())?;
+    Ok(pin)
+}
+
 /// The real path of a clone with a `.git` directory of its own.
-fn real_clone(path: &Path) -> Result<PathBuf, String> {
+pub fn real_clone(path: &Path) -> Result<PathBuf, String> {
     let clone = real_dir(path)?;
     if clone.join(".git").is_dir() {
         return Ok(clone);
@@ -2725,13 +2738,13 @@ fn highest_of(step_dir: &Path, round: u32, findings: &str) -> Result<u32, String
 
 /// The reviewer's clone, read through gix and changed through larch's git
 /// layer.
-struct ReviewClone {
+pub struct ReviewClone {
     dir: PathBuf,
     git: Git,
 }
 
 impl ReviewClone {
-    fn new(dir: &Path) -> Self {
+    pub fn new(dir: &Path) -> Self {
         Self {
             dir: dir.to_path_buf(),
             git: Git::new(dir)
@@ -2739,7 +2752,7 @@ impl ReviewClone {
         }
     }
 
-    fn repository(&self) -> Result<GixRepository, String> {
+    pub fn repository(&self) -> Result<GixRepository, String> {
         GixRepository::open(&self.dir)
             .map_err(|error| format!("{} is no git clone: {error}", self.dir.display()))
     }
@@ -2875,7 +2888,7 @@ impl ReviewClone {
     }
 
     /// `git diff <base> <head>`, limited to `paths` when given.
-    async fn diff(
+    pub async fn diff(
         &self,
         base: &str,
         head: &str,

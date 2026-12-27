@@ -154,6 +154,12 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
     <tr><td colspan="2">Audit how <code>/implement-epic</code> ran on one epic, open or closed, on GitHub or GitLab. Commands read what every session recorded and compute the figures, cost beside quality. The model proposes changes to the skills; Opus, Fable, Codex and Sonnet review them, an independent judge drops their mistaken and minor bugs, and the four and the session vote on one merged list. It files the voted list only on your word, at the configured destination, and edits no skill. <code>--dry-run</code> files nothing. See <a href="docs/audit-epic-run.md">docs/audit-epic-run.md</a>.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
+      <td><a href="docs/skills.md#run-and-debug"><code>/run-and-debug</code></a></td>
+      <td><code>/&lt;skill&gt; [its arguments]</code></td>
+    </tr>
+    <tr><td colspan="2">Run a larch skill, or a skill tracked in the current repository, to its end. Starting it authorizes the repair of that skill's bugs met on the way: each is filed, fixed, reviewed by Codex and merged once required CI is green. On GitHub <code>--admin</code> replaces only a missing approval. On GitLab a required approval is asked of the operator. It refuses personal and third-party skills, ambiguous names, itself and <code>/upgrade-larch</code>.</td></tr>
+    <tr><td colspan="2"><hr></td></tr>
+    <tr>
       <td><a href="docs/skills.md#epic"><code>/epic</code></a></td>
       <td><code>[--skip-approve|-s] [--no-dedup] [--group GROUP_PATH] &lt;issue-N | group&amp;N | description&gt;</code></td>
     </tr>
@@ -278,7 +284,7 @@ For tracked line counts and `larch-logs` sizes, run `scripts/larch.sh repo size`
       <td><a href="docs/skills.md#release"><code>/release</code></a></td>
       <td><code>[--dry-run] [--skip-approve|-s] [--bump major|minor|patch] [--repo OWNER/REPO]</code></td>
     </tr>
-    <tr><td colspan="2">Operator-run release cut (model cannot auto-invoke): gather merged PRs, create a version candidate, merge it through the normal queue, create and tag a runtime projection commit whose first parent is the merged <code>main</code> commit, validate the complete attested asset set on a draft GitHub Release, publish it as an immutable release, verify it, promote it to Latest, then run <code>/upgrade-larch</code>.</td></tr>
+    <tr><td colspan="2">Release cut. It starts only when the operator asks for a release or gives <code>/release</code> to another skill, which never adds <code>--skip-approve</code> or <code>-s</code> itself: gather merged PRs, create a version candidate, merge it through the normal queue, create and tag a runtime projection commit whose first parent is the merged <code>main</code> commit, validate the complete attested asset set on a draft GitHub Release, publish it as an immutable release, verify it, promote it to Latest, then run <code>/upgrade-larch</code>.</td></tr>
   </tbody>
 </table>
 

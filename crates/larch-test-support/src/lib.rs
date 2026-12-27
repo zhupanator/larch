@@ -30,7 +30,7 @@ mod vendor;
 
 #[cfg(unix)]
 pub use accounts::{ClaudeProject, Invented};
-pub use audit_panel::{AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD, CURSOR_CHAT, codex_answers};
+pub use audit_panel::{AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD, codex_answers};
 pub use clock::TestClock;
 pub use design::{
     DesignEntrySnapshot, DesignFixture, DesignGithubScenario, DesignParityOracle, DesignSession,

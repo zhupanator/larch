@@ -14,6 +14,7 @@ use super::{
     panel_pins::{Cli, Role},
     panel_sessions::{generation, session_in_form},
     reviewed, rounds, settle,
+    sorting::record,
     staging::is_full_id,
     table::is_change_ref,
 };
@@ -43,6 +44,8 @@ pub enum Kind {
     Usage(u32),
     /// A round's record, or an addition to it.
     Inputs(u32),
+    /// What became of a round's new findings, or one call that sorted them.
+    Sort(u32),
 }
 
 /// A discussion's number: a round has two at most.
@@ -113,6 +116,12 @@ impl Kind {
                 }
                 Self::Inputs(number(n)?)
             }
+            ["sort", n] => Self::Sort(number(n)?),
+            ["sort", n, by, attempt] => {
+                let call = (Cli::parse(by)?, attempt.parse().ok()?);
+                (record::call_file(number(n)?, call) == name && record::CALLS.contains(&call))
+                    .then_some(Self::Sort(number(n)?))?
+            }
             _ => return None,
         })
     }
@@ -135,6 +144,7 @@ impl Kind {
             Self::Session => "reviewer session",
             Self::Usage(_) => "Codex total",
             Self::Inputs(_) => "round's inputs",
+            Self::Sort(_) => "record of sorted findings",
         }
     }
 
@@ -155,7 +165,8 @@ impl Kind {
             | Self::After(n)
             | Self::Exhausted(n)
             | Self::Usage(n)
-            | Self::Inputs(n) => Some(n),
+            | Self::Inputs(n)
+            | Self::Sort(n) => Some(n),
         }
     }
 }
@@ -249,6 +260,7 @@ pub fn in_form(name: &str, text: &str) -> bool {
         Kind::Session => session_in_form(text),
         Kind::Usage(_) => total_named(name, text),
         Kind::Inputs(_) => true,
+        Kind::Sort(_) => record::in_form(text),
     })
 }
 
@@ -317,6 +329,7 @@ pub fn check(
         Kind::Exhausted(round) => reviewed::exhausted_of(text)
             .is_some_and(|of| checks::exhausted(of, round, files).is_ok()),
         Kind::Inputs(_) => inputs::fault(step, name, text, files).is_none(),
+        Kind::Sort(round) => record::bears_out(files, round, name),
         Kind::Reviewer(round, cli) => return answer_fits(step, name, text, (round, cli), files),
         Kind::Triage(_) | Kind::Session | Kind::Usage(_) => true,
     };

@@ -6,7 +6,10 @@ use super::super::{
 };
 use super::{World, block_on};
 use crate::implement_epic_commands::{Outcome, ReviewCliArgs, Verb};
-use larch_core::implement_epic::{panel_pins::PanelPins, settings::cli_limits};
+use larch_core::implement_epic::{
+    panel_pins::{PanelPins, SHIPPED},
+    settings::cli_limits,
+};
 use std::{env, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
 pub const OPENAI: &str = "sentinel-openai";
@@ -23,6 +26,16 @@ const AMBIENT: [(&str, &str); 7] = [
     ("SHELL", "/bin/sentinel-shell"),
 ];
 
+/// The shipped pins and the Cursor pins of earlier releases, whose calls
+/// and records the command still knows.
+pub fn known_pins() -> PanelPins {
+    let cursor: String = ["review", "discuss", "check"]
+        .map(|role| format!("{role}\tcursor\tcomposer-2.5\t-\n"))
+        .concat();
+    let shipped = SHIPPED;
+    PanelPins::parse(&format!("{shipped}{cursor}")).expect("pins")
+}
+
 /// Call through [`call_environment`], with both keys set, the first to
 /// `openai`.
 pub fn call(world: &World, bin: &Path, openai: &str, args: &ReviewCliArgs) -> Outcome {
@@ -36,7 +49,7 @@ pub fn try_call(world: &World, bin: &Path, openai: &str, args: &ReviewCliArgs) -
     set_test_var("CURSOR_API_KEY", CURSOR);
     let given = call_environment();
     let setup = CallSetup {
-        pins: &PanelPins::shipped().expect("pins"),
+        pins: &known_pins(),
         limits: &cli_limits(|_| None).expect("limits"),
         environment: &given.variables,
         codex_env_key: given.codex_env_key,

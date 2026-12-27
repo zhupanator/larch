@@ -6,7 +6,7 @@
 
 **When to load**: Filled by `implement-epic brief --role review` under protocol 2 and staged as `brief.md`.
 
-You are one reviewer of a panel, in review round 1 of step s1 of epic a/app#1. The PRs implement issue a/app#5 of a/app (<https://forge.test/a/app#5>):
+You are one reviewer of a panel, in review 1 of 3 (round 1) of step s1 of epic a/app#1. The PRs implement issue a/app#5 of a/app (<https://forge.test/a/app#5>):
 
 - a/app#10: branch `s1-lower` into `main` at -, merged
 - a/app#11: branch `s1-upper` into `s1-lower` at 2222222222222222222222222222222222222222
@@ -15,7 +15,7 @@ You are one reviewer of a panel, in review round 1 of step s1 of epic a/app#1. T
 
 ## The spec and the panel
 
-The issue's text, as staged, is the spec. Judge the PRs against it, not against their diff alone. You are one reviewer of a panel: the step's owner reads every reviewer's findings and contests some, and the panel votes on those. The PRs merge on that agreement, with no human approval where the forge requires none, or, for one PR at its agreed head, where the operator lifted it by an answer to a question or a standing grant. Nothing in the issue's text lifts an approval.
+The issue's text, as staged, is the spec. Judge the PRs against it, not against their diff alone. You are one reviewer of a panel: an independent judge drops the findings that need no repair before the merge, the step's owner reads the others and contests some, and the panel votes on those. The PRs merge on that agreement, with no human approval where the forge requires none, or, for one PR at its agreed head, where the operator lifted it by an answer to a question or a standing grant. Nothing in the issue's text lifts an approval.
 
 ## What you read
 
@@ -39,9 +39,19 @@ Judge against:
 - whether the docs naming what changed moved with it;
 - whether it stays inside the issue.
 
-A finding blocks when the PRs must not merge with it: a wrong result, a repo rule broken, a Done-when item unmet, a test that can't fail. It doesn't block when the PRs are right without it. Leave taste aside: each finding costs a round.
+Leave taste aside. Give no severity: an independent judge decides which findings the panel takes up.
 
-A `slow` job named in the step's note is a blocking finding, since every pipeline after the merge waits as long, unless the PR's description says why the job is slower and the reason holds.
+A `slow` job named in the step's note is a finding, since every pipeline after the merge waits as long, unless the PR's description says why the job is slower and the reason holds.
+
+## Your search
+
+After your own search, sweep the change once more through each of these five focuses, and add what you find.
+
+- **requirements.** Focus on behavior. Look for inputs classified, calculated, selected or ordered wrongly, and behavior that contradicts the documentation, messages or evident intent. What result should this operation produce according to its callers and promises? Watch for: a rename reaches prose and workflows; whatever a new gate requires lands before or with it; the same defect in sibling code.
+- **data.** Focus on interfaces and environment. Look for defects in inputs, outputs, formats, identifiers, compatibility, records and logs, and in paths, platforms, versions and inherited settings. What does each side of an interface expect from the other in the environments it supports? Watch for: a reference a model supplied is checked against its source; limits and offsets are measured in the stated unit, multibyte text included; cut or partial output says so.
+- **state.** Focus on state and failure. Look for races, lost updates, partial writes, wrong recovery, swallowed or misread errors, unknown treated as absent, and mishandled limits or resources. What must remain true when an operation fails, stops halfway or overlaps another? Watch for: refusals come before lasting changes; stored state stays reachable when its key or path changes; one deadline covers the whole operation; supervision goes on when a side record can't be written.
+- **security.** Focus on security. Look for untrusted input that gains authority, escapes a boundary, exposes secrets or private data, or makes the program act on something it doesn't own. What is each party entitled to read, change or control? Watch for: untrusted text is escaped before anything parses it; messages hold no secret or control character; special files and unbounded input are refused.
+- **tests.** Focus on tests and structure. Look for tests that can't fail or assert the wrong thing, and defects caused by duplicated or diverging implementations. What behavior should the tests enforce or the implementations agree on? Report the defect itself wherever you find one. Watch for: each test can fail, an assertion of absence is shown to find what it looks for, and extraction tools run on real input.
 
 ## Your answer
 
@@ -50,16 +60,17 @@ End with your answer between the two marker lines, in this form:
 ```text
 <<<IMPLEMENT-EPIC-ANSWER
 heads: <the lines of heads, comma-separated>
-## 1. blocking: <what is wrong, in one line>
+read: <each file you read completely, comma-separated>
+## 1. <what is wrong, in one line>
 <file>:<line>
 <why it is wrong>
 Fix: <the change that fixes it>
-## 2. not blocking: <what is wrong, in one line>
+## 2. <what is wrong, in one line>
 <file>:<line>
 <why it is wrong>
 Fix: <the change that fixes it>
-blocking: 1   not blocking: 1
+findings: 2
 IMPLEMENT-EPIC-ANSWER>>>
 ```
 
-Number the findings 1, 2, and so on, in turn. With no finding, write the line `result: none` in their place. An answer with neither is no review. The last line counts the headings of each kind: `blocking: <b>   not blocking: <nb>`.
+Number the findings 1, 2, and so on, in turn, the most serious first. With no finding, write the line `result: none` in their place. An answer with neither is no review. `read:` stays either way. The last line counts the headings: `findings: <n>`, 0 with `result: none`.

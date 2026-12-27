@@ -647,10 +647,6 @@ mod handback_v2_tests {
                 form(kind, "s4", "agreed", &[("settled", "accepted 1 agreed 1")]),
                 "\"settled: accepted 1 agreed 1\" is not the form: want accepted <n> agreed <n> majority <n> tie <n> dropped <n>, or -".to_owned(),
             ),
-            (
-                form(kind, "s4", "merged", &[("risk", "-"), ("merged", COMMIT), ("landing", "merged s4")]),
-                "merged needs a level of risk: want risk: <easy|moderate|hard|risky> <reason>".to_owned(),
-            ),
             // #9212: version 58's `disputed` and short SHAs stay for a run pinned to 1.
             (
                 form(kind, "s4", "escalate", &[("escalate", "disputed findings-3.md 1")]),

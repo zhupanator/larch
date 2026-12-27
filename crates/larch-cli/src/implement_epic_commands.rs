@@ -59,6 +59,7 @@ pub mod reviewers;
 mod reviewing;
 mod round_files;
 mod round_inputs;
+mod round_names;
 mod rows;
 mod rule;
 mod same;
@@ -217,6 +218,23 @@ pub enum ImplementEpicCommand {
     /// Stage a step for one reviewer call and call it (#9179).
     #[command(name = "review-cli")]
     ReviewCli(ReviewCliArgs),
+    /// Run a review or check round to its list of findings (#9990).
+    ///
+    /// Makes every `--call` at once, each with its one retry, and has the
+    /// new findings sorted. Prints each call's lines after its reviewer's
+    /// name, `sort-findings`' lines, `## <finding>, …: blocking: <title>`
+    /// and its text for each finding left to settle, and last
+    /// `answered <n> ran <reviewers> failed <reviewers or ->`. Any other last
+    /// line is of a round that is not done; the same command goes on with it.
+    #[command(name = "review-panel")]
+    ReviewPanel(ReviewPanelArgs),
+    /// Have an independent judge sort a round's new findings (#9990).
+    ///
+    /// Prints `call <cli> <attempt> <status>` for each call,
+    /// `file <id> <title>` for each older defect `found-sorted` files, and last
+    /// `sorted …`, `unfiltered …` when every call failed, or `clean`.
+    #[command(name = "sort-findings")]
+    SortFindings(SortFindingsArgs),
     /// Wait for CI on one commit (section 6, Wait for CI on one commit).
     #[command(name = "ci-wait")]
     CiWait(CiWaitArgs),
@@ -254,6 +272,12 @@ pub enum ImplementEpicCommand {
     Watch(WatchArgs),
     /// File what a run found and make it a step (section 3, What a run finds).
     Found(FoundArgs),
+    /// File the older defects a step's sorted rounds found, each once (#9990).
+    ///
+    /// Prints `found`'s lines for each filed now, `kept <round> <id> <issue>`
+    /// for one filed before, `unread <why>` for a record that tells nothing.
+    #[command(name = "found-sorted")]
+    FoundSorted(StepOnlyArgs),
     /// Move a todo step's issue out of the run (section 3, What a run finds).
     Move(MoveArgs),
     /// Log an anomaly, and file it when `SKILL_BUGS_REPO` is set (section 3, What a run finds).
@@ -406,7 +430,7 @@ pub enum ImplementEpicCommand {
     /// and what is unknown, then the table in a code fence. Exits 1 on a run
     /// with no state or a costs comment it can't read.
     Table(TableArgs),
-    /// Print a step's review panel from the last risk line of its log (#9171).
+    /// Print a step's review panel, the recorded one again (#9990).
     Panel(PanelArgs),
     /// Protocol 2: tally one round of a work outside steps (#9184).
     ///
@@ -1024,6 +1048,56 @@ pub struct CloneArgs {
     branch: Option<String>,
 }
 
+#[derive(Args, Clone, Debug)]
+pub struct SortFindingsArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    #[arg(long)]
+    round: u32,
+    /// The step's PRs in order, comma-separated.
+    #[arg(long)]
+    prs: String,
+    /// The judge's clone, at the PRs' branches.
+    #[arg(long)]
+    clone: PathBuf,
+}
+
+#[derive(Args, Clone, Debug)]
+pub struct ReviewPanelArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// review or check.
+    #[arg(long)]
+    role: String,
+    #[arg(long)]
+    round: u32,
+    /// The step's PRs in order, comma-separated.
+    #[arg(long)]
+    prs: String,
+    /// One reviewer's call, given once for each: `<cli>`, or for a check
+    /// `<cli>:<findings>` as `checks plan` prints them and
+    /// `<substitute>/<reviewer>:<findings>`; its filled-in brief; its own
+    /// clone.
+    #[arg(long, num_args = 3, value_names = ["REVIEWER", "BRIEF", "CLONE"], required = true)]
+    call: Vec<String>,
+    /// A check's findings file.
+    #[arg(long)]
+    findings: Option<PathBuf>,
+    /// A check's answers file.
+    #[arg(long)]
+    answers: Option<PathBuf>,
+    /// A check's heads the fix started from, one per PR, `-` for a merged PR.
+    #[arg(long)]
+    before: Option<String>,
+    /// As `review-cli` takes it.
+    #[arg(long)]
+    paths: Option<String>,
+}
+
 /// `review-cli`'s options, every one checked by the command itself so a
 /// malformed or missing one is a refusal (exit 1), never clap's exit 2.
 #[derive(Args, Clone, Debug, Default)]
@@ -1187,6 +1261,9 @@ pub struct FoundArgs {
     /// exactly `--title`; no title search is made.
     #[arg(long)]
     issue: Option<u64>,
+    /// The body's own line that tells a retry the filing is there already.
+    #[arg(skip)]
+    marker: Option<String>,
     /// Steps a person step holds.
     #[arg(long)]
     holds: Option<String>,
@@ -1569,7 +1646,8 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
     }
     recovering::admit(&command)?;
     unfinished::admit(&command)?;
-    dispatch_verb(command)
+    let step = round_names::step_of(&command);
+    round_names::in_result(step, dispatch_verb(command))
 }
 
 /// The protocol check before each command (#9212 rule 5): a run pinned to
@@ -1641,6 +1719,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::SkillRecord(StepOnlyArgs { run, .. })
         | C::Watch(WatchArgs { run, .. })
         | C::Found(FoundArgs { run, .. })
+        | C::FoundSorted(StepOnlyArgs { run, .. })
         | C::Move(MoveArgs { run, .. })
         | C::Anomaly(AnomalyArgs { run, .. })
         | C::Context(ContextArgs { run, .. })
@@ -1658,6 +1737,8 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::MergeTarget(MergeTargetArgs { run, .. })
         | C::Resolution(ResolutionArgs { run, .. })
         | C::Panel(PanelArgs { run, .. })
+        | C::SortFindings(SortFindingsArgs { run, .. })
+        | C::ReviewPanel(ReviewPanelArgs { run, .. })
         | C::WorkRound(WorkRoundArgs { run, .. })
         | C::Table(TableArgs { run, .. }) => Some(run),
         C::LiftCarry(args) => Some(&args.run),
@@ -1726,6 +1807,8 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Reviewed(args) => reviewing::reviewed(&args),
         C::Clone(args) => clone::clone_verb(&args),
         C::ReviewCli(args) => review_cli::review_cli_verb(&args),
+        C::ReviewPanel(args) => review_cli::panel::review_panel_verb(&args),
+        C::SortFindings(args) => review_cli::sorting::sort_findings_verb(&args),
         C::CiWait(args) => landing::ci_wait_verb(&args),
         C::Approvals(ApprovalsCommand::Read(args)) => approvals::approvals_read(&args),
         C::Approvals(ApprovalsCommand::Restore(args)) => approvals::approvals_restore(&args),
@@ -1741,6 +1824,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Reports(args) => reports::reports(&args),
         C::Watch(args) => watching::watch(&args),
         C::Found(args) => steps::found(&args),
+        C::FoundSorted(args) => finding::sorted::found_sorted(&args),
         C::Move(args) => steps::move_out(&args),
         C::Anomaly(args) => steps::anomaly(&args),
         C::Context(args) => watching::context(&args),
@@ -2020,6 +2104,7 @@ impl Run {
         } else {
             self.step_dir(step)?.join("log.md")
         };
+        let line = round_names::in_log_line(self, step, line);
         let mut file = fs::OpenOptions::new()
             .create(true)
             .append(true)

@@ -43,7 +43,7 @@ fn split_owner(session: &Session, issue: &str) {
     fs::write(
         dir.join("handback.md"),
         format!(
-            "step: e1\nverdict: escalate\nmr: -\nhead: -\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: hard over the plan's size\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 0\nblocking: -\nother: -\ncapped: 0\ndecided_alone: 0\nescalate: stuck split {split}\nfound: none\nnext: -\nleft: none\n"
+            "step: e1\nverdict: escalate\nmr: -\nhead: -\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: -\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 0\nblocking: -\nother: -\ncapped: 0\ndecided_alone: 0\nescalate: stuck split {split}\nfound: none\nnext: -\nleft: none\n"
         ),
     )
     .expect("hand-back");

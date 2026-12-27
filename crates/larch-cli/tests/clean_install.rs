@@ -1590,6 +1590,21 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "review-cli",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-review-panel",
+        "implement-epic",
+        "review-panel",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-found-sorted",
+        "implement-epic",
+        "found-sorted",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-sort-findings",
+        "implement-epic",
+        "sort-findings",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-ci-wait",
         "implement-epic",
         "ci-wait",
@@ -1873,6 +1888,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-audit-epic-run-panel",
         "audit-epic-run",
         "panel",
+    ),
+    CleanInstallCase::new(
+        "clean-install-audit-epic-run-sort",
+        "audit-epic-run",
+        "sort",
     ),
     CleanInstallCase::new(
         "clean-install-audit-epic-run-start",

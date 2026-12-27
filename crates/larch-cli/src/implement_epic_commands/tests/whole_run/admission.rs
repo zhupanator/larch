@@ -1,5 +1,5 @@
 //! Rule 10, admission: a first `loop-start` with neither fake Codex nor
-//! fake Cursor logged in is refused, and with Cursor out the run goes on,
+//! fake Sonnet logged in is refused, and with Sonnet out the run goes on,
 //! `loop-start`, `reviewers` and the session's anomalies saying so.
 use super::{
     super::names,
@@ -24,19 +24,19 @@ pub fn admission(kind: ForgeKind) -> Harness {
     // The loop driver's first `loop-start`, neither CLI logged in: refused,
     // nothing written.
     harness.panel.set("codex", Mode::LoggedOut);
-    harness.panel.set("cursor", Mode::LoggedOut);
+    harness.panel.set("claude", Mode::LoggedOut);
     let refused = harness.loop_start(None).expect_err("refused");
     assert!(
-        refused.starts_with("neither Codex nor Cursor can review: codex not logged in"),
+        refused.starts_with("neither Codex nor Sonnet can review: codex not logged in"),
         "{refused}"
     );
-    assert!(refused.contains("; cursor not logged in"), "{refused}");
+    assert!(refused.contains("; sonnet not logged in"), "{refused}");
     assert!(
         !harness.loop_dir().exists(),
         "a refused start writes no loop"
     );
 
-    // Codex logs in: the run goes on without Cursor, and says so.
+    // Codex logs in: the run goes on without Sonnet, and says so.
     harness.panel.set("codex", Mode::LoggedIn);
     let printed = harness.loop_start(None).expect("loop-start");
     assert!(printed.contains(&"protocol\t2".to_owned()), "{printed:?}");
@@ -46,7 +46,7 @@ pub fn admission(kind: ForgeKind) -> Harness {
         .collect();
     assert_eq!(out.len(), 1, "{printed:?}");
     assert!(
-        out[0].starts_with("panel\tcursor\tunavailable\tnot logged in"),
+        out[0].starts_with("panel\tsonnet\tunavailable\tnot logged in"),
         "{out:?}"
     );
 
@@ -59,13 +59,13 @@ pub fn admission(kind: ForgeKind) -> Harness {
     );
     let down = input(&brief, "Reviewers down");
     assert!(
-        down.starts_with("cursor unavailable: not logged in"),
+        down.starts_with("sonnet unavailable: not logged in"),
         "{down}"
     );
     let reviewers = harness.reviewers(Path::new(&run));
-    let cursor = reviewers
+    let sonnet = reviewers
         .iter()
-        .find(|line| line.starts_with("reviewer cursor unavailable "))
+        .find(|line| line.starts_with("reviewer sonnet unavailable "))
         .unwrap_or_else(|| panic!("{reviewers:?}"));
     assert!(
         reviewers.contains(&"reviewer codex ok gpt-6.3-astra".to_owned()),
@@ -76,7 +76,7 @@ pub fn admission(kind: ForgeKind) -> Harness {
         "--run",
         &run,
         "--what",
-        &format!("Cursor is out: {cursor}"),
+        &format!("Sonnet is out: {sonnet}"),
         "--where",
         "reviewers",
         "--instead",
@@ -84,7 +84,7 @@ pub fn admission(kind: ForgeKind) -> Harness {
     ]);
     assert!(logged[0].starts_with("anomaly A1 "), "{logged:?}");
     let logged = fs::read_to_string(Path::new(&run).join("anomalies.md")).expect("logged");
-    assert!(logged.contains("Cursor is out"), "{logged}");
+    assert!(logged.contains("Sonnet is out"), "{logged}");
 
     // The session hands back `next` with its continuation; the loop driver
     // runs `loop-end`, which starts the next session.
@@ -93,7 +93,7 @@ pub fn admission(kind: ForgeKind) -> Harness {
     fs::write(
         harness.loop_dir().join("session-1.md"),
         format!(
-            "session: 1\nverdict: next\nrun: {run}\ncontinuation: {}\nsummary: none\nwhy: Cursor is out; the steps go on with Codex\n",
+            "session: 1\nverdict: next\nrun: {run}\ncontinuation: {}\nsummary: none\nwhy: Sonnet is out; the steps go on with Codex\n",
             continuation.display()
         ),
     )
@@ -103,7 +103,7 @@ pub fn admission(kind: ForgeKind) -> Harness {
 
     let calls = harness.panel.calls();
     assert!(
-        calls.iter().any(|call| call == "cursor agent status"),
+        calls.iter().any(|call| call == "claude auth status"),
         "{calls:?}"
     );
     harness.finish();
@@ -113,7 +113,7 @@ pub fn admission(kind: ForgeKind) -> Harness {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_run_needs_codex_or_cursor_and_goes_on_with_one() {
+    fn a_run_needs_codex_or_sonnet_and_goes_on_with_one() {
         super::super::coverage::passes("admission");
     }
 }

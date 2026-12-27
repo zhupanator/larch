@@ -451,7 +451,7 @@ mod landing_rules_tests {
                 std::fs::read_to_string(brief.lines[0].strip_prefix("brief ").expect("path"))
                     .expect("text");
             assert!(
-                text.contains("round 1 is next, its fix on findings-1.md first"),
+                text.contains("CI failure (round 1) is next, its fix on findings-1.md first"),
                 "{text}"
             );
             let step = world

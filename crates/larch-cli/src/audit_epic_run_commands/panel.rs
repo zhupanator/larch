@@ -12,6 +12,7 @@
 //! retry is the skill's.
 
 mod snapshot;
+pub mod sorting;
 
 use crate::implement_epic_commands::{
     Outcome, Verb,
@@ -42,7 +43,7 @@ use larch_core::{
         read_run,
         settings::ENV_PREFIX,
         vote::{
-            LIST_FILE,
+            LIST_FILE, ROSTER,
             ballot::vote_text,
             list::List,
             thread::{thread_file, vote_file},
@@ -86,7 +87,7 @@ pub struct PanelArgs {
     /// The run directory, after `decisions`, with its `proposal.md`.
     #[arg(long)]
     pub run: Option<PathBuf>,
-    /// The reviewer: `codex`, `cursor`, `opus` or `fable`.
+    /// The reviewer: `codex`, `sonnet`, `opus` or `fable`.
     #[arg(long)]
     pub reviewer: Option<String>,
     /// The reviewer's role: `review` or `vote`.
@@ -163,12 +164,14 @@ impl Request {
     fn read(args: &PanelArgs) -> Result<Self, String> {
         let env = |name: &str| bindings::env(name);
         let reviewer = required(args.reviewer.as_ref(), "reviewer")?;
-        let cli = Cli::parse(reviewer).ok_or_else(|| {
-            format!(
-                "--reviewer `{}` is no reviewer (codex, cursor, opus, fable)",
-                one_line(reviewer)
-            )
-        })?;
+        let cli = Cli::parse(reviewer)
+            .filter(|cli| ROSTER.contains(cli))
+            .ok_or_else(|| {
+                format!(
+                    "--reviewer `{}` is no reviewer (codex, sonnet, opus, fable)",
+                    one_line(reviewer)
+                )
+            })?;
         let role = required(args.role.as_ref(), "role")?;
         if !["review", "vote"].contains(&role.as_str()) {
             return Err(format!(
@@ -215,14 +218,6 @@ impl Request {
             )
         })?;
         check_request(cli, &pin.model, None).map_err(|error| error.to_string())?;
-        if cli == Cli::Cursor
-            && let Some(effort) = &pin.effort
-        {
-            return Err(format!(
-                "reviewers.tsv gives {} cursor the effort {effort}: Cursor's models take none, so want -",
-                panel_role.as_str()
-            ));
-        }
         let kept = session_path(&run, cli);
         let session = read_optional(&kept)?
             .map(|text| {
@@ -248,33 +243,6 @@ impl Request {
         self.run.join(PANEL_DIR).join(self.cli.as_str())
     }
 
-    /// Make the reviewer's directory. The panel's and it must be directories
-    /// of the run's own: a symlink could lead every write and removal out of
-    /// the run directory.
-    ///
-    /// # Errors
-    /// Refuses either one that is no directory, or can't be made.
-    fn make_dir(&self) -> Result<PathBuf, String> {
-        let dir = self.dir();
-        for path in [&self.run.join(PANEL_DIR), &dir] {
-            let named = |error: io::Error| format!("{}: {error}", path.display());
-            match fs::create_dir(path) {
-                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
-                    return Err(named(error));
-                }
-                _ => {}
-            }
-            let kind = fs::symlink_metadata(path).map_err(named)?;
-            if kind.is_symlink() {
-                return Err(format!("{} is a symlink", path.display()));
-            }
-            if !kind.is_dir() {
-                return Err(format!("{} is no directory", path.display()));
-            }
-        }
-        Ok(dir)
-    }
-
     fn output(&self) -> PathBuf {
         self.run.join(match self.task {
             Task::Review => format!("review-{}.md", self.cli.as_str()),
@@ -293,6 +261,34 @@ impl Request {
         lines.push(format!("failed {why}"));
         Ok(Outcome::with_code(lines, FAILED_EXIT))
     }
+}
+
+/// Make the directory `name` of the run's panel. The panel's and it must be
+/// directories of the run's own: a symlink could lead every write and removal
+/// out of the run directory.
+///
+/// # Errors
+/// Refuses either one that is no directory, or can't be made.
+fn make_dir(run: &Path, name: &str) -> Result<PathBuf, String> {
+    let panel = run.join(PANEL_DIR);
+    let dir = panel.join(name);
+    for path in [&panel, &dir] {
+        let named = |error: io::Error| format!("{}: {error}", path.display());
+        match fs::create_dir(path) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                return Err(named(error));
+            }
+            _ => {}
+        }
+        let kind = fs::symlink_metadata(path).map_err(named)?;
+        if kind.is_symlink() {
+            return Err(format!("{} is a symlink", path.display()));
+        }
+        if !kind.is_dir() {
+            return Err(format!("{} is no directory", path.display()));
+        }
+    }
+    Ok(dir)
 }
 
 /// The file `name` of the run directory, which `writer` writes, not empty.
@@ -370,7 +366,7 @@ pub fn panel(args: &PanelArgs) -> Verb {
         Ok(_) => return Err(format!("{} is no regular file", output.display())),
         Err(_) => {}
     }
-    let dir = request.make_dir()?;
+    let dir = make_dir(&request.run, request.cli.as_str())?;
     let account = EpicAccount::of_audit(&request.run)?;
     // Until this call has ended, its login must stay the account's.
     let before = call_environment().accounts;
@@ -426,15 +422,6 @@ fn unavailable(request: &Request) -> Result<Option<String>, String> {
 
 /// Write what the reviewer reads into a fresh `<clone>/.git/scratch/<task>`.
 fn stage(request: &Request, tree: &Tree, clone: &Path) -> Result<PathBuf, String> {
-    let stage = clone.join(".git/scratch").join(request.task.name());
-    let failed = |path: &Path, error: io::Error| format!("{}: {error}", path.display());
-    match fs::remove_dir_all(&stage) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            return Err(failed(&stage, error));
-        }
-        _ => {}
-    }
-    fs::create_dir_all(&stage).map_err(|error| failed(&stage, error))?;
     let head = format!("{}\n", tree.head);
     let brief = match request.task {
         Task::Review => REVIEW_BRIEF,
@@ -447,6 +434,20 @@ fn stage(request: &Request, tree: &Tree, clone: &Path) -> Result<PathBuf, String
             .iter()
             .map(|(name, text)| (*name, text.as_str())),
     );
+    write_stage(clone, &request.task.name(), &files)
+}
+
+/// Write `files` into a fresh `<clone>/.git/scratch/<name>`.
+fn write_stage(clone: &Path, name: &str, files: &[(&str, &str)]) -> Result<PathBuf, String> {
+    let stage = clone.join(".git/scratch").join(name);
+    let failed = |path: &Path, error: io::Error| format!("{}: {error}", path.display());
+    match fs::remove_dir_all(&stage) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(failed(&stage, error));
+        }
+        _ => {}
+    }
+    fs::create_dir_all(&stage).map_err(|error| failed(&stage, error))?;
     for (name, text) in files {
         let path = stage.join(name);
         fs::write(&path, text).map_err(|error| failed(&path, error))?;
@@ -526,7 +527,12 @@ async fn call(request: &Request, tree: &Tree) -> Verb {
     }
     // An unwritten row is said, and costs no reviewer its answer.
     let mut lines = Vec::new();
-    if let Err(why) = record_usage(request, &dir, &called) {
+    if let Err(why) = record_usage(
+        &dir,
+        (request.task.role(), request.task.round()),
+        &request.pin.model,
+        &called,
+    ) {
         lines.push(format!("unrecorded {}", one_line(&why)));
     }
     if *outcome != CallOutcome::Answered {
@@ -556,14 +562,15 @@ async fn call(request: &Request, tree: &Tree) -> Verb {
 
 /// Keep the call's tokens and billing mode beside its output, and a Codex
 /// thread's running total, the next call's baseline.
-fn record_usage(request: &Request, dir: &Path, called: &Called) -> Result<(), String> {
+fn record_usage(
+    dir: &Path,
+    (role, round): (&str, usize),
+    model: &str,
+    called: &Called,
+) -> Result<(), String> {
     let result = &called.result;
     let usage = &result.usage;
-    let mut row = vec![
-        request.task.role().to_owned(),
-        request.task.round().to_string(),
-        request.pin.model.clone(),
-    ];
+    let mut row = vec![role.to_owned(), round.to_string(), model.to_owned()];
     row.extend(
         [
             usage.input,

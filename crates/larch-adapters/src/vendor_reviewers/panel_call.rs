@@ -361,7 +361,7 @@ fn take_last_message(
 /// The outcome of an answered call once its session is checked. Claude
 /// handles are UUIDs, so a Claude id that is not one could never be resumed.
 fn session_outcome(cli: Cli, expected: Option<&str>, reported: Option<&str>) -> Outcome {
-    let unusable_id = matches!(cli, Cli::Opus | Cli::Fable)
+    let unusable_id = matches!(cli, Cli::Sonnet | Cli::Opus | Cli::Fable)
         && reported.is_some_and(|id| VendorSessionHandle::create("claude", id).is_err());
     if unusable_id {
         return Outcome::NoSession;
@@ -487,7 +487,7 @@ fn build_argv(
     session: Option<&VendorSessionHandle>,
 ) -> Result<VendorArgv, PanelCallRefused> {
     let refused = |error: larch_core::VendorArgvError| PanelCallRefused(error.to_string());
-    if call.cli == Cli::Opus || call.cli == Cli::Fable {
+    if matches!(call.cli, Cli::Sonnet | Cli::Opus | Cli::Fable) {
         return build_claude_panel_argv(call.model, call.effort, workdir, session).map_err(refused);
     }
     let mut request = VendorLaunchRequest::new(

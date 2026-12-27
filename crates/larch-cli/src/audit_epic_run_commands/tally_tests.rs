@@ -10,9 +10,9 @@ mod tally_verb_tests {
     use larch_core::audit_epic_run::filing::voted_items;
     use std::collections::BTreeMap;
 
-    const VOTERS: [&str; 5] = ["codex", "cursor", "opus", "fable", "session"];
+    const VOTERS: [&str; 5] = ["codex", "sonnet", "opus", "fable", "session"];
     const TALLY: &str = "\
-# Round 1 of the vote: 5 voters (codex, cursor, opus, fable, session), 4 for one form to include, 2 against to discard
+# Round 1 of the vote: 5 voters (codex, sonnet, opus, fable, session), 4 for one form to include, 2 against to discard
 
 ## 1. included form a: Cut the poll
 for: a 4   against: 1   amend: 0
@@ -24,13 +24,13 @@ for: a 1   against: 1   amend: 3
 for: a 5   against: 0   amend: 0
 ";
     const ADDED: &str = "form a: Drain at 180k
-form b (codex, cursor, round 1): 180k
+form b (codex, sonnet, round 1): 180k
 form c (opus, round 1): 160k
 ";
     const VOTED: &str = "\
 # The voted list
 
-Voted by codex, cursor, opus, fable and the audit's session, through round 2 of 3 at most: included at every voter but one for a form (3 at least), discarded at 2 against.
+Voted by codex, sonnet, opus, fable and the audit's session, through round 2 of 3 at most: included at every voter but one for a form (3 at least), discarded at 2 against.
 
 ## Included
 ### 1. Cut the poll
@@ -47,7 +47,7 @@ form d (session, combining b and c, round 1): 180k, or 160k with three owners
 
 ### 3. Name the setting
 included form a (round 1)
-from: cursor-1
+from: sonnet-1
 prior: none
 form a: Name it in the refusal
 ";
@@ -106,7 +106,7 @@ form a: Name it in the refusal
             world.lines("1");
             for (voter, one, two) in [
                 ("codex", "for a", "amend: late\nfix: 180k"),
-                ("cursor", "for a", "amend: late too\r\nfix: 180k \r"),
+                ("sonnet", "for a", "amend: late too\r\nfix: 180k \r"),
                 ("opus", "against", "amend: later\nfix: 160k"),
                 ("fable", "for a", "against: no"),
                 ("session", "for a", "for a: enough"),
@@ -166,12 +166,105 @@ form a: Name it in the refusal
         }
     }
 
+    /// An earlier audit's round is Cursor's: no ballot of Sonnet's is due, and
+    /// `voted.md` names who voted.
+    #[test]
+    fn an_older_round_counts_with_cursor_in_the_second_seat() {
+        for kind in KINDS {
+            let world = World::first_round(kind);
+            let ballot = world.text("vote-1-sonnet.md").expect("ballot");
+            world.vote(1, "cursor", &ballot);
+            world.remove("vote-1-sonnet.md");
+            let review = world.text("review-sonnet.md").expect("review");
+            world.write("review-cursor.md", &review);
+            world.remove("review-sonnet.md");
+            assert_eq!(
+                world.counted("1", "", 0).last().expect("line"),
+                "due vote 2"
+            );
+            let voted = world.text("voted.md").expect("voted");
+            assert!(
+                voted.contains("Voted by codex, cursor, opus, fable and"),
+                "{voted}"
+            );
+            let tally = world.text("tally-1.md").expect("tally");
+            assert!(
+                tally.contains("5 voters (codex, cursor, opus, fable, session)"),
+                "{tally}"
+            );
+        }
+    }
+
+    /// A directory with both names' ballots has five voters: the one of the two
+    /// that reviewed, else Sonnet.
+    #[test]
+    fn both_names_in_one_round_are_one_seat() {
+        for reviewed in [&[][..], &["cursor"], &["cursor", "sonnet"]] {
+            let world = World::first_round(KINDS[0]);
+            let ballot = world.text("vote-1-sonnet.md").expect("ballot");
+            world.vote(1, "cursor", &ballot);
+            for name in ["cursor", "sonnet"] {
+                let review = format!("review-{name}.md");
+                if !reviewed.contains(&name) && world.text(&review).is_some() {
+                    world.remove(&review);
+                } else if reviewed.contains(&name) && world.text(&review).is_none() {
+                    world.write(&review, "no findings\n");
+                }
+            }
+            world.counted("1", "", 0);
+            let voter = if reviewed == ["cursor"] {
+                "cursor"
+            } else {
+                "sonnet"
+            };
+            let tally = world.text("tally-1.md").expect("tally");
+            let voters = format!("5 voters (codex, {voter}, opus, fable, session)");
+            assert!(tally.contains(&voters), "{reviewed:?}: {tally}");
+        }
+    }
+
+    /// The recorded reviews say which ballot is due: another's ballot there
+    /// neither counts nor takes its place.
+    #[test]
+    fn a_foreign_ballot_takes_no_ones_seat() {
+        for (reviewed, foreign) in [("sonnet", "cursor"), ("cursor", "sonnet")] {
+            let world = World::first_round(KINDS[0]);
+            let ballot = world.text("vote-1-sonnet.md").expect("ballot");
+            let review = world.text("review-sonnet.md").expect("review");
+            world.remove("vote-1-sonnet.md");
+            world.remove("review-sonnet.md");
+            world.write(&format!("review-{reviewed}.md"), &review);
+            world.vote(1, foreign, &ballot);
+            let due = [format!("due vote 1 {reviewed}")];
+            assert_eq!(world.counted("1", "", 0), due);
+            world.vote(1, reviewed, &ballot);
+            world.counted("1", "", 0);
+            let tally = world.text("tally-1.md").expect("tally");
+            let voters = format!("5 voters (codex, {reviewed}, opus, fable, session)");
+            assert!(tally.contains(&voters), "{tally}");
+        }
+    }
+
+    /// An audit both reviewed: a round only Cursor voted in stays Cursor's.
+    #[test]
+    fn a_round_cursor_voted_in_before_sonnet_reviewed_is_cursors() {
+        let world = World::first_round(KINDS[0]);
+        let ballot = world.text("vote-1-sonnet.md").expect("ballot");
+        world.remove("vote-1-sonnet.md");
+        world.write("review-cursor.md", "no findings\n");
+        assert_eq!(world.counted("1", "", 0), ["due vote 1 sonnet"]);
+        world.vote(1, "cursor", &ballot);
+        world.counted("1", "", 0);
+        let tally = world.text("tally-1.md").expect("tally");
+        assert!(tally.contains("5 voters (codex, cursor, opus,"), "{tally}");
+    }
+
     #[test]
     fn a_later_round_counts_without_the_voter_that_is_out() {
         for kind in KINDS {
             let world = World::second_round(kind);
             world.vote(2, "fable", OUT);
-            for voter in ["codex", "cursor", "session"] {
+            for voter in ["codex", "sonnet", "session"] {
                 world.vote(2, voter, "## 2. for d: both hold\n");
             }
             world.vote(2, "opus", "## 2. against: no\n");
@@ -194,7 +287,7 @@ form a: Name it in the refusal
             assert_eq!(
                 world.text("tally-2.md").as_deref(),
                 Some(
-                    "# Round 2 of the vote: 4 voters (codex, cursor, opus, session), 3 for one form to include, 2 against to discard\n\n## 2. included form d: Drain at 180k\nfor: d 3   against: 1   amend: 0\n"
+                    "# Round 2 of the vote: 4 voters (codex, sonnet, opus, session), 3 for one form to include, 2 against to discard\n\n## 2. included form d: Drain at 180k\nfor: d 3   against: 1   amend: 0\n"
                 )
             );
             let voted = VOTED.replace("REF", world.reference);
@@ -326,7 +419,7 @@ form a: Name it in the refusal
             for voter in ["codex", "session"] {
                 world.vote(2, voter, "## 2. for d: both hold\n");
             }
-            for voter in ["cursor", "opus", "fable"] {
+            for voter in ["sonnet", "opus", "fable"] {
                 world.vote(2, voter, OUT);
             }
             let before = world.files();
@@ -342,7 +435,7 @@ form a: Name it in the refusal
     fn a_faulty_file_is_refused_by_name_and_the_sessions_vote_is_never_none() {
         for kind in KINDS {
             let world = World::first_round(kind);
-            world.vote(1, "cursor", "none:\r\n\r\n");
+            world.vote(1, "sonnet", "none:\r\n\r\n");
             world.vote(
                 1,
                 "opus",
@@ -353,7 +446,7 @@ form a: Name it in the refusal
                 world.uncounted("1", ""),
                 (
                     [
-                        "vote-1-cursor.md: a none: line with no why: a voter out has none: <why> as its file's sole line",
+                        "vote-1-sonnet.md: a none: line with no why: a voter out has none: <why> as its file's sole line",
                         "vote-1-opus.md: item 1: a ballot that is none of for <form>:, against: or amend:",
                         "vote-1-opus.md: item 2: amend with no fix: line",
                         "vote-1-opus.md: no ballot for item 3",

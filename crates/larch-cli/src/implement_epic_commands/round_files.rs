@@ -14,7 +14,7 @@ use super::{
     posting::{self, Confirmed, UNCONFIRMED_EXIT, Unposted},
     publishing::{Destination, establish, hold_prs},
     round_inputs::drop_foreign,
-    unfinished, write_atomic,
+    round_names, unfinished, write_atomic,
 };
 use larch_adapters::atomic_write_in_with;
 use larch_core::implement_epic::{
@@ -24,7 +24,7 @@ use larch_core::implement_epic::{
 };
 use larch_core::redact_issue_text_outbound;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{ErrorKind, Write as _},
     path::{Path, PathBuf},
@@ -748,6 +748,9 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
         match post_once(forge, &to, &context.prs, &args.file, text, what).await {
             Ok(there) => {
                 let word = if there { "there" } else { "posted" };
+                if let Some(round) = round {
+                    round_names::note(&run, &args.step, round)?;
+                }
                 Ok(Outcome::ok(vec![format!("{word} {pr} {}", args.file)]))
             }
             Err(Unposted::Pending(question)) => {
@@ -872,6 +875,15 @@ pub fn round_count(args: &RoundFetchArgs) -> Verb {
         fetch(forge, &run, &context).await
     })?;
     let ran = review_rounds(&context)?;
+    let names = file_names(&context.dir);
+    let known: BTreeSet<u32> = names
+        .iter()
+        .filter_map(|name| rounds::round_of_any(name))
+        .collect();
+    for round in known {
+        let name = round_names::in_text(&run, &args.step, &format!("round {round}"));
+        lines.push(format!("named {name}"));
+    }
     lines.push(format!(
         "reviews {} of {REVIEW_CAP}: {}",
         ran.len(),

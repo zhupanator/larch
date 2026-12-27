@@ -449,21 +449,17 @@ mod handback_v2_tests {
         );
     }
 
+    /// A hand-back of a run since #9990 says `risk: -`; one of an earlier run
+    /// that names a level still records, whatever the step's note says.
     #[test]
-    fn the_risk_is_no_lower_than_the_steps_note_forces() {
-        let easy =
-            parse_owner_v2(&handback("agreed", &[("risk", "easy one line")]), "7b").expect("valid");
-        let mut table = table(StepState::Doing, Some("o/r#1"));
-        table.get_mut("7b").expect("step").note = "Risk: hard, the parser".to_owned();
-        let before = table.clone();
-        assert_eq!(
-            record(&mut table, &mut lists(), &easy),
-            Err("\"risk: easy one line\": the step's note `Risk: hard, the parser` says `Risk: hard`: log `hard` or higher, not `easy`".to_owned())
-        );
-        assert_eq!(table, before);
-        let hard = parse_owner_v2(&handback("agreed", &[("risk", "hard the parser")]), "7b")
-            .expect("valid");
-        record(&mut table, &mut lists(), &hard).expect("record");
+    fn a_reviewed_hand_back_needs_no_risk() {
+        for risk in ["-", "easy one line"] {
+            let parsed =
+                parse_owner_v2(&handback("agreed", &[("risk", risk)]), "7b").expect("valid");
+            let mut table = table(StepState::Doing, Some("o/r#1"));
+            table.get_mut("7b").expect("step").note = "Risk: hard, the parser".to_owned();
+            record(&mut table, &mut lists(), &parsed).expect("record");
+        }
     }
 
     #[test]
@@ -493,10 +489,6 @@ mod handback_v2_tests {
             );
         }
         assert!(parse_owner_v2(&handback("agreed", &[("settled", "-")]), "7b").is_ok());
-        assert_eq!(
-            refused(&handback("merged", &[("risk", "-"), ("merged", MERGED)])),
-            "merged needs a level of risk: want risk: <easy|moderate|hard|risky> <reason>"
-        );
         assert!(
             refused(&handback("agreed", &[("risk", "huge yes")]))
                 .contains("want <easy|moderate|hard|risky>")

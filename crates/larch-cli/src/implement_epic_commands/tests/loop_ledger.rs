@@ -813,21 +813,21 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         for kind in KINDS {
             let looped = Loop::new(kind);
             assert_eq!(
-                looped.start_in(&looped.scratch(), Some("2"), &["codex", "cursor"], None),
-                Err("neither Codex nor Cursor can review: codex codex is down; cursor cursor is down".to_owned())
+                looped.start_in(&looped.scratch(), Some("2"), &["codex", "sonnet"], None),
+                Err("neither Codex nor Sonnet can review: codex codex is down; sonnet sonnet is down".to_owned())
             );
             assert!(!looped.scratch().exists(), "nothing written");
             let printed = looped
-                .start_in(&looped.scratch(), Some("2"), &["cursor"], None)
+                .start_in(&looped.scratch(), Some("2"), &["sonnet"], None)
                 .expect("one down");
-            assert!(printed.contains(&"panel\tcursor\tunavailable\tcursor is down".to_owned()));
+            assert!(printed.contains(&"panel\tsonnet\tunavailable\tsonnet is down".to_owned()));
             let brief = fs::read_to_string(looped.dir().join("session-1-brief.md")).expect("brief");
             assert!(
-                brief.contains("panel cursor unavailable: cursor is down;"),
+                brief.contains("panel sonnet unavailable: sonnet is down;"),
                 "{brief}"
             );
             let later = looped
-                .start_in(&looped.scratch(), Some("2"), &["codex", "cursor"], None)
+                .start_in(&looped.scratch(), Some("2"), &["codex", "sonnet"], None)
                 .expect("a later session only reports");
             assert_eq!(
                 later
@@ -906,10 +906,14 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 )
             };
             fs::write(&file, rows("")).expect("prices");
-            let mut probes = metered_codex("gpt-0.1-unpriced", &["fable"]);
+            let mut probes = metered_codex("gpt-0.1-unpriced", &["sonnet", "fable"]);
             // A row has the model's name without its `[...]` suffix.
-            let opus = probes[2].models[0].clone();
-            probes[2].models = vec![format!("{opus}[1m]")];
+            let probe = probes
+                .iter_mut()
+                .find(|probe| probe.cli == Cli::Opus)
+                .expect("opus");
+            let opus = probe.models[0].clone();
+            probe.models = vec![format!("{opus}[1m]")];
             assert_eq!(
                 start(&probes, Some(&named)),
                 Err(format!(
@@ -921,7 +925,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 rows("gpt-0.1-unpriced\tmetered\t1\t1\t1\t1\t1\t-\t-\n"),
             )
             .expect("prices");
-            let claude_out = metered_codex("gpt-0.1-unpriced", &["opus", "fable"]);
+            let claude_out = metered_codex("gpt-0.1-unpriced", &["sonnet", "opus", "fable"]);
             start(&claude_out, Some(&named)).expect("priced by the operator's file");
 
             // Codex is out: its missing price refuses nothing.

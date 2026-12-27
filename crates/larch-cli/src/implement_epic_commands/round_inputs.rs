@@ -15,9 +15,10 @@ use larch_core::implement_epic::{
     forge::{ChangeRequest, ChangeState, FailureKind, RunForge},
     inputs::{self, Inputs},
     read_evidence,
-    reviewed::list_round,
-    risk, rounds,
+    reviewed::{list_round, reviewer_file},
+    rounds,
     staging::is_full_id,
+    step_panel,
     table::project_of,
 };
 use std::{collections::BTreeMap, fs, path::Path};
@@ -732,16 +733,50 @@ pub(super) async fn bind(
     Ok(Some(text))
 }
 
-/// The reviewers the step was given: those `panel` last printed for it, else
-/// those its risk asks for; none with no risk logged.
-pub(super) fn panel(dir: &Path) -> Vec<String> {
-    let log = read_optional_file(&dir.join("log.md")).unwrap_or_default();
-    risk::last_panel(&log)
-        .or_else(|| risk::last_risk(&log).map(|risk| risk::panel(risk.level, &[])))
-        .unwrap_or_default()
-        .iter()
-        .map(|cli| cli.as_str().to_owned())
-        .collect()
+/// The reviewers the step was given: those `panel` last recorded for it;
+/// none when it never ran.
+///
+/// # Errors
+/// A log that is there and can't be read.
+pub(super) fn panel(dir: &Path) -> Result<Vec<String>, String> {
+    let log = read_optional_file(&dir.join("log.md"))?;
+    let panel = step_panel::last_panel(&log).unwrap_or_default();
+    Ok(panel.iter().map(|cli| cli.as_str().to_owned()).collect())
+}
+
+/// The reviewers that review round `round` owes: those its record names, else,
+/// for a new round, those `panel` recorded and any more that the step's first
+/// review was given.
+///
+/// # Errors
+/// A new round of a step whose log gives no panel or can't be read.
+pub(super) fn review_panel(dir: &Path, step: &str, round: u32) -> Result<Vec<String>, String> {
+    let files = trusted(dir)?;
+    if let Some(bound) = inputs::of_round(&files, round)? {
+        return Ok(bound.panel);
+    }
+    // An earlier larch began it: its answers are there with no record.
+    if files
+        .keys()
+        .any(|name| reviewer_file(name).is_some_and(|(of, _)| of == round))
+    {
+        return panel(dir);
+    }
+    let no_panel = |why: &str| {
+        format!(
+            "{why}, so round {round} has no reviewers: run `panel --step {step}` with an `--add` for each reviewer the operator added, then this again"
+        )
+    };
+    let mut given = panel(dir).map_err(|why| no_panel(&why))?;
+    if given.is_empty() {
+        return Err(no_panel("the step's log records no panel"));
+    }
+    for name in inputs::first_panel(step, &files, round).unwrap_or_default() {
+        if !given.contains(&name) {
+            given.push(name);
+        }
+    }
+    Ok(given)
 }
 
 /// The tip of each PR's target branch, `None` for a merged PR whose target is

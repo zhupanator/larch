@@ -737,8 +737,10 @@ confidentiality classes in this document.
 
 Each `review-cli` call keeps its staged files and its CLI's raw output in
 directories of its own under the reviewer clone's `.git/scratch/`, mode `0700`.
-No later call removes or reuses them, and none is published; they go when the
-clone is deleted. A failed call's staged files are removed and its raw output
+No later reviewer's call removes or reuses them, and none is published. The
+call of the judge that sorts new findings removes them from its own clone first:
+a directory with a call's exact name that holds only files a call writes, else
+it refuses and removes nothing. The rest go when the clone is deleted. A failed call's staged files are removed and its raw output
 stays. The `.<file>.refused-<cli>` record of a refused answer holds the checker's
 words, never the answer's, and stays in the step directory.
 

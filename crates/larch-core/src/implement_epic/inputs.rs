@@ -26,6 +26,10 @@ pub const PANEL: &str = "panel";
 /// raisers' severity (#9766): the rule binds the step's triages from it on.
 const SEVERITY_HELD: &str = "severity: held";
 
+/// The line of a record whose round's new findings an independent judge sorts
+/// before anyone settles them (#9990).
+pub const SORTING: &str = "sort: required";
+
 /// The role of a round whose reviewers read the change.
 pub const REVIEW: &str = "review";
 
@@ -126,7 +130,7 @@ pub struct Inputs {
     pub role: String,
     /// The round whose findings a check checks.
     pub source: Option<u32>,
-    /// The reviewers the step was given; none when it has no risk.
+    /// The reviewers the step was given; none when none is recorded.
     pub panel: Vec<String>,
     /// Each planned checker's findings; none for a round that is no check.
     pub plan: Vec<Share>,
@@ -205,6 +209,9 @@ impl Inputs {
             listed(&self.paths),
             listed(&self.before),
         );
+        if self.role != PANEL {
+            let _ = writeln!(text, "{SORTING}");
+        }
         for pr in &self.prs {
             let _ = writeln!(text, "pr: {}", pr.line());
         }
@@ -358,6 +365,24 @@ pub fn holds_severity(files: &Files, round: u32) -> bool {
     (1..=round)
         .filter_map(|round| files.get(&Inputs::file(round)))
         .any(|text| text.lines().any(|line| line == SEVERITY_HELD))
+}
+
+/// Whether round `round`'s record asks for its new findings to be sorted.
+#[must_use]
+pub fn asks_sorting(files: &Files, round: u32) -> bool {
+    files
+        .get(&Inputs::file(round))
+        .is_some_and(|text| text.lines().any(|line| line == SORTING))
+}
+
+/// The role of the calls of a round whose record is `record`; `None` of a
+/// round only votes ran in.
+#[must_use]
+pub fn calls_role(record: &str) -> Option<Role> {
+    match value(record, "role")? {
+        "after" => Some(Role::Check),
+        role => Role::parse(role),
+    }
 }
 
 /// Whether round `round` checked fixes and reviewed nothing, by its mark, its
@@ -734,7 +759,7 @@ pub fn of_issue(reference: &str, description: &str, issue: &str) -> bool {
     })
 }
 
-fn digest(text: &str) -> String {
+pub(super) fn digest(text: &str) -> String {
     let mut hex = crate::hex_lower(&Sha256::digest(text.as_bytes()));
     hex.truncate(12);
     hex
@@ -855,10 +880,7 @@ pub fn all_ended(files: &Files) -> impl Iterator<Item = (u32, Call<'_>)> {
             .get(&Inputs::file(round))
             .filter(|record| value(text, "inputs") == Some(digest(record).as_str()));
         let call = Call {
-            role: record.and_then(|record| match value(record, "role")? {
-                "after" => Some(Role::Check),
-                role => Role::parse(role),
-            }),
+            role: record.and_then(|record| calls_role(record)),
             reviewer: value(text, "reviewer")?,
             by: value(text, "by")?,
             attempt: value(text, "attempt")?,

@@ -213,6 +213,7 @@ mod review_cli_tests {
         setup.add(0, "low", "main");
         setup.add(1, "up", "low");
         setup.fake_codex();
+        setup.log("note", "its review panel: codex sonnet");
         setup
     }
 
@@ -406,7 +407,7 @@ fi
         }
 
         fn call(&self, args: &ReviewCliArgs) -> Result<Vec<String>, String> {
-            self.call_with(args, &PanelPins::shipped().expect("pins"))
+            self.call_with(args, &super::super::spied_clis::known_pins())
         }
     }
 
@@ -1446,7 +1447,7 @@ fi
         }
 
         fn outcome(&self, args: &ReviewCliArgs) -> Outcome {
-            self.outcome_with(args, &PanelPins::shipped().expect("pins"))
+            self.outcome_with(args, &super::super::spied_clis::known_pins())
                 .expect("a call")
         }
 
@@ -1550,12 +1551,14 @@ fi
         outcome.lines.last().map_or("", String::as_str)
     }
 
+    mod sorting;
+
     /// Acceptance 1: a Codex review giving the second head as 7 characters
     /// is written with full heads and no counts line, and none of the CLI's
-    /// own error output; a Cursor review of `result: none` is an empty
-    /// review.
+    /// own error output; a Sonnet review of `result: none` is an empty
+    /// review, and its call needs no Cursor.
     #[test]
-    fn a_codex_and_a_cursor_review_write_their_files() {
+    fn a_codex_and_a_sonnet_review_write_their_files() {
         for kind in KINDS {
             let setup = setup(kind);
             let clone = setup.clone();
@@ -1602,6 +1605,52 @@ fi
             );
             assert_eq!(row[14..], ["ok", "0", "subscription"]);
 
+            setup.fake_claude(
+                SONNET_SESSION,
+                &format!(
+                    "{}\nresult: none\nblocking: 0   not blocking: 0",
+                    setup.heads_line()
+                ),
+            );
+            let sonnet = ReviewCliArgs {
+                cli: Some("sonnet".to_owned()),
+                ..setup.args(&clone, "review", "1")
+            };
+            let shipped = PanelPins::shipped().expect("shipped pins");
+            let outcome = setup.outcome_with(&sonnet, &shipped).expect("sonnet");
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-1-sonnet.md",
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                read(&setup.dir(), "findings-1-sonnet.md"),
+                format!("{}\nresult: none\n", setup.heads_line())
+            );
+            let call = setup.last_claude_call();
+            for given in [
+                "--model claude-sonnet-5-6 --effort high",
+                "--tools Read,Grep,Glob --permission-mode dontAsk",
+            ] {
+                assert!(call.contains(given), "{given}: {call}");
+            }
+            assert!(!call.contains("--resume"), "{call}");
+            assert!(!setup.bin.join("cursor").exists(), "no Cursor is there");
+            assert_eq!(
+                read(&setup.dir(), "session-sonnet.md").trim(),
+                SONNET_SESSION
+            );
+            assert_eq!(setup.statuses(), ["ok", "ok"]);
+        }
+    }
+
+    /// An epic pinned to an earlier larch still has its Cursor reviews.
+    #[test]
+    fn a_pinned_cursor_review_still_writes_its_file() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
             setup.fake_cursor(&format!(
                 "{}\nresult: none\nblocking: 0   not blocking: 0",
                 setup.heads_line()
@@ -1621,7 +1670,7 @@ fi
                 read(&setup.dir(), "findings-1-cursor.md"),
                 format!("{}\nresult: none\n", setup.heads_line())
             );
-            assert_eq!(setup.statuses(), ["ok", "ok"]);
+            assert_eq!(setup.statuses(), ["ok"]);
         }
     }
 
@@ -1665,7 +1714,7 @@ fi
             std::os::unix::fs::symlink(setup.dir().join("nowhere"), &file).expect("link");
             // `call` would remove the link first.
             let error = setup
-                .outcome_with(&args, &PanelPins::shipped().expect("pins"))
+                .outcome_with(&args, &super::super::spied_clis::known_pins())
                 .expect_err("refused");
             assert!(error.contains("is no regular file"), "{error}");
             fs::remove_file(&file).expect("remove");
@@ -1702,6 +1751,8 @@ fi
         }
     }
 
+    /// The session of a fake Sonnet.
+    const SONNET_SESSION: &str = "5e4d3c2b-1a0f-4e9d-8c7b-000000000001";
     const VOTE_THREAD: &str = "## 1. one\nfix 1a (codex-1): a\n## 3. three\nfix 3a (codex-2): x\nfix 3b (cursor-1): y\nfix 3.1.codex (codex): z\nfix 3.1.owner (owner): w\n";
 
     impl Setup {
@@ -3115,6 +3166,11 @@ fi
     fn a_kept_answer_clears_the_round_a_newer_failed_call_blocked() {
         for kind in KINDS {
             let setup = setup(kind);
+            // Codex alone, so that the gate rests on its two calls.
+            setup.step_file(
+                "log.md",
+                "- 2026-01-01T00:00:00Z note: its review panel: codex\n",
+            );
             let (one, two) = (setup.clone(), setup.clone());
             let file = setup.dir().join("findings-1-codex.md");
             let started = setup.record.with_extension("started");
@@ -3130,7 +3186,7 @@ fi
             let limits = cli_limits(|_| None).expect("limits");
             let path = format!("{}:/usr/bin:/bin", setup.bin.display());
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
-            let pins = PanelPins::shipped().expect("pins");
+            let pins = super::super::spied_clis::known_pins();
             let with = CallSetup {
                 pins: &pins,
                 limits: &limits,
@@ -3272,6 +3328,34 @@ fi
         }
     }
 
+    /// A review has no substitute: an answer whose own text has a `checked by:`
+    /// line is still the reviewer's, and its kept call brings it back.
+    #[test]
+    fn a_kept_review_that_names_a_checker_is_its_reviewers() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        let args = setup.args(&clone, "review", "1");
+        setup.answer(&format!(
+            "{}\nchecked by: cursor\nresult: none\nfindings: 0",
+            setup.heads_line()
+        ));
+        assert_eq!(last(&setup.outcome(&args)), "wrote findings-1-codex.md");
+        let (name, text) = inputs::ended_call(
+            &read(&setup.dir(), "inputs-1.md"),
+            (1, "codex"),
+            ("codex", 2),
+            ("2099-01-01T00:00:00Z", "2099-01-01T00:00:01Z"),
+            "failed",
+        );
+        setup.step_file(&name, &text);
+        assert_eq!(last(&setup.outcome(&args)), "kept findings-1-codex.md");
+        let kept = listed(&setup.dir())
+            .into_iter()
+            .filter(|name| name.starts_with("inputs-1-codex-codex-"))
+            .filter(|name| read(&setup.dir(), name).contains("result: kept\n"));
+        assert_eq!(kept.count(), 1);
+    }
+
     /// A check's record holds the panel the step was given, `--add` included,
     /// and each planned part, so a successor after one of three calls asks the
     /// others for theirs and nothing else.
@@ -3279,9 +3363,10 @@ fi
     fn a_successor_asks_each_planned_checker_for_its_own_findings() {
         for kind in KINDS {
             let setup = setup(kind);
+            fs::remove_file(setup.dir().join("log.md")).expect("log");
+            setup.log("note", "its review panel: codex cursor fable");
             let clone = setup.clone();
             let pr = setup.prs[0].clone();
-            setup.log("risk", "moderate it may break");
             for _ in 0..2 {
                 let panel = PanelArgs {
                     run: setup.run.dir.clone(),
@@ -3357,9 +3442,9 @@ fi
     fn a_successor_plans_a_check_in_the_first_reviews_order() {
         for kind in KINDS {
             let setup = setup(kind);
+            setup.log("note", "its review panel: codex cursor opus");
             let clone = setup.clone();
             let pr = setup.prs[0].clone();
-            setup.log("risk", "hard it may break");
             let panel = PanelArgs {
                 run: setup.run.dir.clone(),
                 step: "s1".to_owned(),
@@ -3438,7 +3523,7 @@ fi
                             post,
                             ..args.clone()
                         };
-                        let pins = PanelPins::shipped().expect("pins");
+                        let pins = super::super::spied_clis::known_pins();
                         let why = setup
                             .outcome_with(&retry, &pins)
                             .map(|had| had.lines)
@@ -5372,7 +5457,7 @@ fi
                 .find(|body| body.contains("outage-1-1.md"))
                 .expect("the outage comment");
             assert!(
-                body.contains("Panel outage in discussion 1 of round 1")
+                body.contains("Panel outage in discussion 1 of review 1 of 3 (round 1)")
                     && body.contains("items: 1")
                     && body.contains("opus: opus failed twice"),
                 "{body}"
@@ -5381,26 +5466,25 @@ fi
     }
 
     /// #9186 acceptances 7 and 8: with Codex and Cursor each failing after
-    /// its retry, Opus reviews an easy step, and the `review` line names it
+    /// its retry, Opus reviews the step, and the `review` line names it
     /// once for each CLI; with all three failing nothing is reviewed or
     /// settled (the `stuck no-reviewer` hand-back is `handback_v2`'s case).
     #[test]
-    fn opus_reviews_an_easy_step_when_codex_and_cursor_are_out() {
+    fn opus_reviews_a_step_when_codex_and_sonnet_are_out() {
         for kind in KINDS {
             let setup = setup(kind);
-            setup.log("risk", "easy one line in one file");
             assert_eq!(
                 lines(steps::panel(&PanelArgs {
                     run: setup.run.dir.clone(),
                     step: "s1".to_owned(),
                     add: Vec::new(),
                 })),
-                ["panel codex cursor"]
+                ["panel codex sonnet"]
             );
             let clone = setup.clone();
             setup.failing("codex", "codex: service down");
-            setup.failing("cursor", "cursor: service down");
-            for cli in ["codex", "cursor"] {
+            setup.failing("claude", "claude: service down");
+            for cli in ["codex", "sonnet"] {
                 for attempt in ["1", "2"] {
                     let args = ReviewCliArgs {
                         cli: Some(cli.to_owned()),
@@ -5429,12 +5513,17 @@ fi
                 "{:?}",
                 outcome.lines
             );
-            let line = "1 ran opus for codex,opus for cursor failed codex,cursor";
+            let line = "1 ran opus for codex,opus for sonnet failed codex,sonnet";
             setup.log("review", line);
-            assert_eq!(setup.last_log(), format!("review: {line}"));
+            assert_eq!(
+                setup.last_log(),
+                "note: round name: review 1 of 3 (round 1)"
+            );
+            let log = read(&setup.dir(), "log.md");
+            assert!(log.contains(&format!(" review: {line}\n")), "{log}");
 
             setup.claude_script("echo 'API Error: 500 Internal server error' >&2\nexit 1\n");
-            for cli in ["codex", "cursor", "opus"] {
+            for cli in ["codex", "sonnet", "opus"] {
                 for attempt in ["1", "2"] {
                     let args = ReviewCliArgs {
                         cli: Some(cli.to_owned()),
@@ -5546,7 +5635,7 @@ fi
             let limits = cli_limits(|_| None).expect("limits");
             let path = format!("{}:/usr/bin:/bin", self.bin.display());
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
-            let pins = PanelPins::shipped().expect("pins");
+            let pins = super::super::spied_clis::known_pins();
             let setup = CallSetup {
                 pins: &pins,
                 limits: &limits,
@@ -5971,6 +6060,12 @@ fi
 
             // Run C fetches both and counts a third call past the higher.
             let run_c = setup.successor("run-c");
+            let panel = PanelArgs {
+                run: run_c.dir.clone(),
+                step: "s1".to_owned(),
+                add: Vec::new(),
+            };
+            assert_eq!(lines(steps::panel(&panel)), ["panel codex sonnet"]);
             let fetched = setup.fetch_into(&run_c);
             for name in [&second, &repeated] {
                 assert!(fetched.contains(&format!("fetched {name}")), "{fetched:?}");
@@ -6462,7 +6557,7 @@ fi
             let limits = cli_limits(|_| None).expect("limits");
             let path = format!("{}:/usr/bin:/bin", setup.bin.display());
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
-            let pins = PanelPins::shipped().expect("pins");
+            let pins = super::super::spied_clis::known_pins();
             let with = CallSetup {
                 pins: &pins,
                 limits: &limits,
@@ -6520,7 +6615,7 @@ fi
                     .expect("limits");
             let path = format!("{}:/usr/bin:/bin", setup.bin.display());
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
-            let pins = PanelPins::shipped().expect("pins");
+            let pins = super::super::spied_clis::known_pins();
             let with = CallSetup {
                 pins: &pins,
                 limits: &limits,
@@ -6624,7 +6719,7 @@ fi
             let limits = cli_limits(|_| None).expect("limits");
             let path = format!("{}:/usr/bin:/bin", self.bin.display());
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
-            let pins = PanelPins::shipped().expect("pins");
+            let pins = super::super::spied_clis::known_pins();
             let with = CallSetup {
                 pins: &pins,
                 limits: &limits,
@@ -6715,7 +6810,7 @@ fi
             .expect("limits");
         let path = format!("{}:/usr/bin:/bin", setup.bin.display());
         let environment = [(ChildEnvironment::Path, OsString::from(path))];
-        let pins = PanelPins::shipped().expect("pins");
+        let pins = super::super::spied_clis::known_pins();
         let with = CallSetup {
             pins: &pins,
             limits: &limits,
@@ -7286,7 +7381,7 @@ exit 1
             looped.start_probing(&scratch, Some("2"), &panel, None, None, None)
         };
         let brief = looped.dir().join("session-1-brief.md");
-        start("home", &["codex", "cursor", "opus", "fable"]).expect_err("no panel");
+        start("home", &["codex", "sonnet", "opus", "fable"]).expect_err("no panel");
         assert!(!brief.exists());
         // The refused start bound the epic to nothing. This process's runner
         // asks one account's logins under either name, so the first name's are
@@ -7462,7 +7557,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
     )]
     fn shipped() -> Result<(PanelPins, ProbeLimits), String> {
         Ok((
-            PanelPins::shipped().expect("pins"),
+            super::super::spied_clis::known_pins(),
             probe_limits(|_| None).expect("limits"),
         ))
     }
@@ -7557,7 +7652,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
             ] {
                 set_test_var(name, &value);
             }
-            let pins = PanelPins::shipped().expect("pins");
+            let pins = super::super::spied_clis::known_pins();
             let limits = probe_limits(|_| None).expect("limits");
             let (probes, _) = probe_bound(None, &pins, &limits).expect("a panel");
             let log = home.join("reviewers.log");
@@ -7625,7 +7720,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
             args.post = post.map(str::to_owned);
             let given = call_environment();
             assert!(!given.codex_env_key);
-            let pins = PanelPins::shipped().expect("pins");
+            let pins = super::super::spied_clis::known_pins();
             let limits = cli_limits(|_| None).expect("limits");
             under_account(
                 &self.setup.run,

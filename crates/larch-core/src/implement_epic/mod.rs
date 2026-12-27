@@ -38,7 +38,8 @@
 //! * [`inputs`]: what a review round was asked and what it read.
 //! * [`panel_sessions`]: a reviewer's one session in a step, and which
 //!   answers are posted or set aside (#9181).
-//! * [`risk`]: a step's risk level and the review panel it picks (#9171).
+//! * [`sorting`]: the independent filter of new findings (#9990).
+//! * [`step_panel`]: the review panel of a step (#9171, #9990).
 //! * [`rules`]: the operator's rules in the epic's description (#9160).
 //! * [`split`]: a split at a step's start, checked and recorded (#9165).
 //! * [`bindings`]: protocol 2's session-to-transcript bindings and session numbers (#9150).
@@ -116,7 +117,6 @@ pub mod records;
 pub mod reformat;
 pub mod reports;
 pub mod reviewed;
-pub mod risk;
 pub mod rounds;
 pub mod rows;
 pub mod rules;
@@ -126,8 +126,10 @@ pub mod settings;
 pub mod settle;
 pub mod skill_paths;
 pub mod skill_step;
+pub mod sorting;
 pub mod split;
 pub mod staging;
+pub mod step_panel;
 pub mod sync;
 pub mod table;
 pub mod timeline;

@@ -58,7 +58,7 @@ mod timeline_tests {
         assert!(
         error.contains("unknown phase `deploy`")
             && error.contains(
-                "start handback wait pipeline risk review triage discuss settled decided escalate agreed merged end note ask answer"
+                "start handback wait pipeline review triage discuss settled decided escalate agreed merged end note ask answer"
             ),
         "{error}"
     );

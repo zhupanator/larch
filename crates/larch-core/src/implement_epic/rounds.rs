@@ -292,6 +292,7 @@ pub fn round_of_any(name: &str) -> Option<u32> {
             | "after"
             | "exhausted"
             | "inputs"
+            | "sort"
     ) {
         return None;
     }
@@ -530,34 +531,42 @@ pub fn later_round<'a>(names: impl IntoIterator<Item = &'a str>, round: u32) -> 
 
 /// The line a protocol-2 round file's comment says what it is with.
 #[must_use]
-pub fn describe(name: &str) -> String {
+pub fn describe(name: &str, called: impl Fn(u32) -> String) -> String {
+    let called = |number: &str| {
+        number
+            .parse()
+            .map_or_else(|_| format!("round {number}"), &called)
+    };
     let stem = name.strip_suffix(".md").unwrap_or(name);
     let words: Vec<&str> = stem.split('-').collect();
     match words.as_slice() {
-        ["findings", n] => format!("Findings of round {n}"),
+        ["findings", n] => format!("Findings of {}", called(n)),
         ["findings", n, reviewer @ ..] => {
-            format!("Findings of round {n} by {}", reviewer.join("-"))
+            format!("Findings of {} by {}", called(n), reviewer.join("-"))
         }
-        ["triage", n] => format!("Triage of round {n}"),
-        ["discuss", n, thread] => format!("Discussion {thread} of round {n}"),
+        ["triage", n] => format!("Triage of {}", called(n)),
+        ["discuss", n, thread] => format!("Discussion {thread} of {}", called(n)),
         ["vote", n, thread, party @ ..] => {
             format!(
-                "Vote of {} on discussion {thread} of round {n}",
-                party.join("-")
+                "Vote of {} on discussion {thread} of {}",
+                party.join("-"),
+                called(n)
             )
         }
         ["outage", n, thread] => {
-            format!("Panel outage in discussion {thread} of round {n}")
+            format!("Panel outage in discussion {thread} of {}", called(n))
         }
-        ["answers", n] => format!("Answers of round {n}"),
-        ["decided", n] => format!("Findings decided alone at round {n}"),
-        ["after", m] => format!("The check after agreement, round {m}"),
-        ["exhausted", m] => format!("No reviewer could check after agreement, round {m}"),
-        ["inputs", n] => format!("What round {n} was asked and read"),
-        ["inputs", n, reviewer] => format!("The part of {reviewer} in round {n}"),
+        ["answers", n] => format!("Answers of {}", called(n)),
+        ["decided", n] => format!("Findings decided alone at {}", called(n)),
+        ["after", m] => format!("The check after agreement (round {m})"),
+        ["exhausted", m] => format!("No reviewer could check after agreement (round {m})"),
+        ["inputs", n] => format!("What {} was asked and read", called(n)),
+        ["inputs", n, reviewer] => format!("The part of {reviewer} in {}", called(n)),
         ["inputs", n, reviewer, by, attempt, ..] => {
-            format!("Call {attempt} of {by} for {reviewer} in round {n}")
+            format!("Call {attempt} of {by} for {reviewer} in {}", called(n))
         }
+        ["sort", n] => format!("What became of the new findings of {}", called(n)),
+        ["sort", n, by, attempt] => format!("Sorting call {attempt} of {by} in {}", called(n)),
         ["session", rest @ ..] => format!("Reviewer session {}", rest.join("-")),
         ["usage", ..] => "A Codex thread's total".to_owned(),
         _ => format!("Round file {name}"),
@@ -1113,20 +1122,26 @@ mod tests {
 
     #[test]
     fn names_say_what_they_are() {
-        assert_eq!(describe("findings-3.md"), "Findings of round 3");
         assert_eq!(
-            describe("findings-2-codex.md"),
+            describe("findings-3.md", |n| format!("round {n}")),
+            "Findings of round 3"
+        );
+        assert_eq!(
+            describe("findings-2-codex.md", |n| format!("round {n}")),
             "Findings of round 2 by codex"
         );
         assert_eq!(
-            describe("vote-4-1-claude-b.md"),
+            describe("vote-4-1-claude-b.md", |n| format!("round {n}")),
             "Vote of claude-b on discussion 1 of round 4"
         );
         assert_eq!(
-            describe("outage-2-1.md"),
+            describe("outage-2-1.md", |n| format!("round {n}")),
             "Panel outage in discussion 1 of round 2"
         );
-        assert_eq!(describe("odd.md"), "Round file odd.md");
+        assert_eq!(
+            describe("odd.md", |n| format!("round {n}")),
+            "Round file odd.md"
+        );
         assert!(is_adoptable("findings-2-codex.md"));
         assert!(is_adoptable("vote-2-1-codex.md"));
         assert!(is_adoptable("session-codex-2.md"));

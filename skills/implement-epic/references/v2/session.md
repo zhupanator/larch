@@ -142,6 +142,7 @@ By `next <verdict>`:
 - `escalate stuck split <file>`: *A split*.
 - `escalate stuck CI never started <PR> …`: a question row holding the step, with the why. Start no successor.
 - Any other `escalate stuck`: a successor `--why stuck`, with the why in its context.
+- An `older <n>: …` line: `found-sorted --run $RUN --step <step>` files the older defects the independent judge found, each once. Run again, it files nothing twice.
 - Each `found <text>` line: `found --run $RUN --kind work --step <step> --project <project> --title <title> --body-file <file> --against <step>` (`--against none` for work no merged step left).
 - `remainder linked <steps>` needs nothing. `remainder add <new> <issue> <step> <note>`: `add --run $RUN --step <new> --kind issue --issue <issue> --blocked-by <step> --note <note>`.
 

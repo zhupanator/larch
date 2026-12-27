@@ -15,11 +15,12 @@ use super::cost::{
     once::{Seen, count_once},
 };
 use super::records::CostRow;
+use super::sorting::measure::{self, Measured};
 use super::table::StepState;
 use std::collections::BTreeSet;
 
 /// The table's columns, in order.
-pub const COLUMNS: [&str; 22] = [
+pub const COLUMNS: [&str; 23] = [
     "Step",
     "Issue",
     "PRs",
@@ -41,6 +42,7 @@ pub const COLUMNS: [&str; 22] = [
     "Over 200k",
     "Fixer rounds",
     "Codex k in/cached/out",
+    "Sonnet k in/cached/out",
     "Cursor k in/cached/out",
 ];
 
@@ -51,7 +53,7 @@ const DOLLARS: usize = 5;
 /// The `Fixer rounds` column.
 const FIXER: usize = 19;
 /// Ten-thousandths of a dollar in a dollar.
-const DOLLAR: u128 = 10_000;
+pub(super) const DOLLAR: u128 = 10_000;
 
 /// The line a table that can't be made prints instead (`loop-end` at done).
 #[must_use]
@@ -125,6 +127,10 @@ pub struct Inputs {
     pub prices_read: Option<String>,
     /// The state's steps, in its order.
     pub steps: Vec<StepInput>,
+    /// The sorted rounds of each step's files, by step (#9990).
+    pub measured: Vec<(String, Vec<Measured>)>,
+    /// The reviewed steps whose files this machine does not have.
+    pub unmeasured: Vec<String>,
 }
 
 /// A step's dollars.
@@ -150,6 +156,7 @@ struct Figures {
     over_200k: u64,
     fix_rounds: BTreeSet<u32>,
     codex: Option<[u64; 3]>,
+    sonnet: Option<[u64; 3]>,
     cursor: Option<[u64; 3]>,
 }
 
@@ -209,6 +216,8 @@ impl Figures {
             ["input", "cache_read", "output"].map(|column| number(row, column).unwrap_or(0));
         let cli = if row.role.ends_with("-codex") {
             Some(&mut self.codex)
+        } else if row.role.ends_with("-sonnet") {
+            Some(&mut self.sonnet)
         } else if row.role.ends_with("-cursor") {
             Some(&mut self.cursor)
         } else {
@@ -239,7 +248,7 @@ const fn thousands(tokens: u64) -> u64 {
 }
 
 /// `num / den` with `decimals` places, rounded half up.
-fn ratio(num: u128, den: u128, decimals: u32) -> String {
+pub(super) fn ratio(num: u128, den: u128, decimals: u32) -> String {
     let scale = 10u128.pow(decimals);
     let rounded = (num * scale * 2 + den) / (2 * den);
     if decimals == 0 {
@@ -253,7 +262,7 @@ fn ratio(num: u128, den: u128, decimals: u32) -> String {
     )
 }
 
-fn dollars(amount: u128) -> String {
+pub(super) fn dollars(amount: u128) -> String {
     ratio(amount, DOLLAR, 2)
 }
 
@@ -533,10 +542,55 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
         }),
         inputs.prices_read.as_deref().unwrap_or("-")
     )];
-    lines.push("```".to_owned());
-    lines.extend(align(&table));
-    lines.push("```".to_owned());
+    lines.extend(fenced(&table));
+    lines.extend(finding_lines(inputs, &steps));
     lines
+}
+
+/// What each reviewer's new findings came to over the steps shown: a line,
+/// then the figures in a code fence. None with no sorted round.
+fn finding_lines(inputs: &Inputs, steps: &[&StepInput]) -> Vec<String> {
+    let is_shown = |name: &String| steps.iter().any(|step| step.name == *name);
+    let measured: Vec<(&[Measured], Vec<&CostRow>)> = inputs
+        .measured
+        .iter()
+        .filter(|(step, _)| is_shown(step))
+        .map(|(step, rounds)| {
+            let rows = inputs.sessions.iter().flat_map(|session| &session.rows);
+            let rows = rows.filter(|row| row.item == *step).collect();
+            (rounds.as_slice(), rows)
+        })
+        .collect();
+    let lacking = inputs.own_unpriced || inputs.sessions.iter().any(Charged::is_short);
+    let table = measure::table(&measured, lacking);
+    if table.is_empty() {
+        return Vec::new();
+    }
+    let unread: Vec<&str> = inputs
+        .unmeasured
+        .iter()
+        .filter(|name| is_shown(name))
+        .map(String::as_str)
+        .collect();
+    let unread = if unread.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; without steps {}, whose round files are not here",
+            unread.join(", ")
+        )
+    };
+    let mut lines = vec![format!(
+        "New findings by reviewer, in reviews and in repair checks{unread} (a survivor: a distinct finding the judge kept and the settlement had repaired; a call's sorting shared equally by its claims, and each share by its finders; discussion apart):"
+    )];
+    lines.extend(fenced(&table));
+    lines
+}
+
+/// `table` aligned, in a code fence.
+fn fenced(table: &[Vec<String>]) -> Vec<String> {
+    let fence = || std::iter::once("```".to_owned());
+    fence().chain(align(table)).chain(fence()).collect()
 }
 
 fn step_cells(step: &StepInput, figures: &Figures, state: Dollars) -> Vec<String> {
@@ -588,7 +642,7 @@ fn step_cells(step: &StepInput, figures: &Figures, state: Dollars) -> Vec<String
     } else {
         figures.fix_rounds.len().to_string()
     });
-    for cli in [figures.codex, figures.cursor] {
+    for cli in [figures.codex, figures.sonnet, figures.cursor] {
         cells.push(cli.map_or_else(dash, |tokens| {
             tokens.map(|count| thousands(count).to_string()).join("/")
         }));
@@ -846,7 +900,7 @@ fn summary_rows(
 /// Align a table: each cell padded to its column's widest cell plus two
 /// spaces, the last column unpadded, trailing spaces removed.
 fn align(table: &[Vec<String>]) -> Vec<String> {
-    let mut widths = vec![0; COLUMNS.len()];
+    let mut widths = vec![0; table.iter().map(Vec::len).max().unwrap_or(0)];
     for row in table {
         for (width, cell) in widths.iter_mut().zip(row) {
             *width = (*width).max(cell.chars().count());

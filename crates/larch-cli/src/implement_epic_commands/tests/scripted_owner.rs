@@ -2,15 +2,20 @@
 //! forges: it follows `references/v2/owner.md` in order, each step through
 //! the verbs as their command lines, the owner's judgment played by the
 //! test. A clone made by `clone` from a local bare repository, a fake Codex
-//! and a fake Cursor stand in for the forge's git and the panel; each long
+//! and a fake Sonnet stand in for the forge's git and the panel; each long
 //! command runs inline, where an owner would run it as a `bgjob` job.
 #[cfg(test)]
 mod scripted_owner_tests {
     use super::super::{World, check, names};
     use crate::implement_epic_commands::{
-        ImplementEpicCommand, Outcome, dispatch,
+        ImplementEpicCommand, Outcome, ReviewCliArgs, Verb, dispatch,
         fixing::await_file_paced,
-        review_cli::{CallSetup, review_cli},
+        review_cli::{
+            CallSetup,
+            panel::{in_turn, review_panel},
+            review_cli,
+            sorting::sort_findings,
+        },
         round_files::is_counted,
         steps,
     };
@@ -73,7 +78,7 @@ mod scripted_owner_tests {
     }
 
     /// A protocol-2 run whose new step `s1` is on issue `<app>#5`, the app
-    /// served from a bare repository, with a fake Codex and Cursor on the
+    /// served from a bare repository, with a fake Codex and Sonnet on the
     /// calls' `PATH` and the session's transcripts where `context` reads.
     struct Owner {
         world: World,
@@ -225,24 +230,62 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             .expect("answer");
         }
 
-        /// A fake Cursor whose chat answers `text`.
-        fn cursor_says(&self, text: &str) {
+        /// A fake Claude whose session answers `text`.
+        fn sonnet_says(&self, text: &str) {
             let result = json!({"type": "result", "subtype": "success", "is_error": false,
                 "result": format!("<<<IMPLEMENT-EPIC-ANSWER\n{text}\nIMPLEMENT-EPIC-ANSWER>>>"),
-                "session_id": CHAT});
-            let answer = self.bin.join("cursor.json");
-            fs::write(&answer, result.to_string()).expect("cursor answer");
+                "session_id": CHAT,
+                "usage": {"input_tokens": 100_000, "output_tokens": 10_000}});
+            let answer = self.bin.join("sonnet.json");
+            fs::write(&answer, result.to_string()).expect("sonnet answer");
+            // Opus is the judge, which keeps two of the round's claims,
+            // files the third and discards the fourth.
+            let judged = json!({"type": "result", "subtype": "success", "is_error": false,
+                "result": "B001 | KEEP | harm | x.txt:1\nB002 | KEEP | ordinary | x.txt:1\nB003 | FILE | older | y.txt:1\nB004 | DISCARD | minor | y.txt:2",
+                "session_id": CHAT,
+                "usage": {"input_tokens": 20_000, "output_tokens": 1_000}});
+            let judge = self.bin.join("opus.json");
+            fs::write(&judge, judged.to_string()).expect("the judge's answer");
             let script = format!(
-                "#!/bin/sh\nif [ \"$2\" = create-chat ]; then echo '{CHAT}'; exit 0; fi\ncat '{}'\n",
+                "#!/bin/sh\ncat > /dev/null\ncase \"$*\" in *claude-opus-*) cat '{}' ;; *) cat '{}' ;; esac\n",
+                judge.display(),
                 answer.display()
             );
-            let path = self.bin.join("cursor");
-            fs::write(&path, script).expect("fake cursor");
+            let path = self.bin.join("claude");
+            fs::write(&path, script).expect("fake claude");
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
         }
 
-        /// Run one command line: `brief` with the plugin root, `review-cli`
-        /// with the fake CLIs, every other verb as the binary dispatches it.
+        /// `call` with the fake CLIs.
+        fn with_clis(&self, call: impl FnOnce(&CallSetup<'_>) -> Verb) -> Verb {
+            let limits = cli_limits(|_| None).expect("limits");
+            let path = format!("{}:/usr/bin:/bin", self.bin.display());
+            let environment = [(ChildEnvironment::Path, OsString::from(path))];
+            let pins = PanelPins::shipped().expect("pins");
+            call(&CallSetup {
+                pins: &pins,
+                limits: &limits,
+                environment: &environment,
+                codex_env_key: false,
+                codex_route: larch_core::accounts::AccountRoute::Login,
+                account: None,
+            })
+        }
+
+        fn review_cli(&self, call: &ReviewCliArgs) -> Verb {
+            self.with_clis(|setup| {
+                super::super::block_on(review_cli(
+                    self.world.dyn_forge(),
+                    &self.world.run,
+                    call,
+                    setup,
+                    std::future::pending(),
+                ))
+            })
+        }
+
+        /// Run one command line: `brief` with the plugin root, a reviewer's or
+        /// the judge's call with the fake CLIs, every other verb as the binary dispatches it.
         fn verb(&self, argv: &[&str]) -> Outcome {
             let line =
                 Line::try_parse_from(std::iter::once("implement-epic").chain(argv.iter().copied()))
@@ -250,27 +293,22 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let result =
                 match line.verb {
                     ImplementEpicCommand::Brief(brief) => steps::brief_at(&brief, Some(ROOT)),
-                    ImplementEpicCommand::ReviewCli(call) => {
-                        let limits = cli_limits(|_| None).expect("limits");
-                        let path = format!("{}:/usr/bin:/bin", self.bin.display());
-                        let environment = [(ChildEnvironment::Path, OsString::from(path))];
-                        let pins = PanelPins::shipped().expect("pins");
-                        let setup = CallSetup {
-                            pins: &pins,
-                            limits: &limits,
-                            environment: &environment,
-                            codex_env_key: false,
-                            codex_route: larch_core::accounts::AccountRoute::Login,
-                            account: None,
-                        };
-                        super::super::block_on(review_cli(
-                            self.world.dyn_forge(),
-                            &self.world.run,
-                            &call,
-                            &setup,
-                            std::future::pending(),
-                        ))
-                    }
+                    ImplementEpicCommand::ReviewCli(call) => self.review_cli(&call),
+                    ImplementEpicCommand::ReviewPanel(panel) => review_panel(
+                        &panel,
+                        |args, dir, parts| in_turn(|call| self.review_cli(call), args, dir, parts),
+                        |sort| {
+                            self.with_clis(|setup| {
+                                super::super::block_on(sort_findings(
+                                    self.world.dyn_forge(),
+                                    &self.world.run,
+                                    sort,
+                                    (setup, &|_| Ok(())),
+                                    std::future::pending(),
+                                ))
+                            })
+                        },
+                    ),
                     ImplementEpicCommand::AwaitFile(wait) => super::super::block_on(
                         await_file_paced(&wait, &self.world.pace, &Settings::default(), || {}),
                     ),
@@ -459,19 +497,21 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     }
 
     /// Step 4's first review at `head`: both reviewers' briefs and calls,
-    /// Codex finding two things and Cursor none.
+    /// Codex finding four things and Sonnet one of them. Two are left to
+    /// settle; the filed and the discarded one need nothing up to the landing.
     fn first_review(owner: &Owner, head: &str) {
         let reserved = owner.s1("round-review", &["--prs", &owner.pr]);
         assert!(reserved.ends_with(&["review 1 of 3".to_owned(), "round 1".to_owned()]));
         owner.codex_says(&format!(
-            "heads: {head}\n## 1. blocking: X loses its last line\nx.txt:1\n## 2. not blocking: name it Y\nx.txt:1\nblocking: 1   not blocking: 1"
+            "heads: {head}\n## 1. blocking: X loses its last line\nx.txt:1\n## 2. not blocking: name it Y\nx.txt:1\n## 3. blocking: an old leak\ny.txt:1\n## 4. blocking: a wish\ny.txt:2\nblocking: 3   not blocking: 1"
         ));
-        owner.cursor_says(&format!(
-            "heads: {head}\nresult: none\nblocking: 0   not blocking: 0"
+        owner.sonnet_says(&format!(
+            "heads: {head}\n## 1. an old leak\ny.txt:1\nfindings: 1"
         ));
         let template = references("v2/review.md");
         let prs = format!("prs={}", owner.pr);
-        for cli in ["codex", "cursor"] {
+        let mut calls = Vec::new();
+        for cli in ["codex", "sonnet"] {
             let printed = owner.s1(
                 "brief",
                 &[
@@ -489,34 +529,36 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             );
             let brief = printed[0].strip_prefix("brief ").expect("brief");
             let clone = owner.reviewer_clone();
-            let lines = owner.s1(
-                "review-cli",
-                &[
-                    "--cli",
-                    cli,
-                    "--role",
-                    "review",
-                    "--round",
-                    "1",
-                    "--attempt",
-                    "1",
-                    "--brief",
-                    brief,
-                    "--clone",
-                    &clone,
-                    "--prs",
-                    &owner.pr,
-                    "--post",
-                    &owner.pr,
-                ],
-            );
-            assert_eq!(
-                last(&lines),
-                format!("wrote findings-1-{cli}.md"),
-                "{lines:?}"
-            );
+            calls.push([cli.to_owned(), brief.to_owned(), clone]);
         }
-        owner.log("review", "1 ran codex,cursor failed -");
+        let mut argv = vec!["--role", "review", "--round", "1", "--prs", &owner.pr];
+        for call in &calls {
+            argv.push("--call");
+            argv.extend(call.iter().map(String::as_str));
+        }
+        let lines = owner.s1("review-panel", &argv);
+        assert_eq!(
+            last(&lines),
+            "answered 1 ran codex,sonnet failed -",
+            "{lines:?}"
+        );
+        let left: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.starts_with("## "))
+            .collect();
+        assert_eq!(
+            left,
+            [
+                "## codex-1: blocking: X loses its last line",
+                "## codex-2: blocking: name it Y"
+            ]
+        );
+        assert!(
+            owner
+                .read("sort-1.md")
+                .contains("raised B003: codex-3, sonnet-1\n")
+        );
+        owner.log("review", "1 ran codex,sonnet failed -");
     }
 
     /// Triage of round 1 at `head` (finding 1 accepted, 2 contested), the
@@ -526,7 +568,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         owner.write(
             "triage-1.md",
             &format!(
-                "heads: {head}\nreviewers: codex cursor\n## 1. accepted: X loses its last line\nraised: codex-1\nseverity: blocking\nfix 1a (codex-1): keep the last line\nwhy: it drops a line\n## 2. contested: name it Y\nraised: codex-2\nseverity: not blocking\nfix 2a (codex-2): rename X to Y\nwhy: X is the issue's word\n"
+                "heads: {head}\nreviewers: codex sonnet\n## 1. accepted: X loses its last line\nraised: codex-1\nseverity: blocking\nfix 1a (codex-1): keep the last line\nwhy: it drops a line\n## 2. contested: name it Y\nraised: codex-2\nseverity: not blocking\nfix 2a (codex-2): rename X to Y\nwhy: X is the issue's word\n"
             ),
         );
         owner.post("triage-1.md");
@@ -550,11 +592,11 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             "heads: {head}\n## 2. drop: the issue says X\nseverity: not blocking\nkeep: 0   drop: 1   amend: 0"
         );
         owner.codex_says(&ballot);
-        owner.cursor_says(&ballot);
+        owner.sonnet_says(&ballot);
         let template = references("v2/discuss.md");
         let prs = format!("prs={}", owner.pr);
         let thread = owner.at("discuss-1-1.md");
-        for cli in ["codex", "cursor"] {
+        for cli in ["codex", "sonnet"] {
             let printed = owner.s1(
                 "brief",
                 &[
@@ -601,7 +643,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 "{lines:?}"
             );
         }
-        owner.log("discuss", "1-1 parties owner,codex,cursor");
+        owner.log("discuss", "1-1 parties owner,codex,sonnet");
         let settled = owner.ok(&["settle", "--dir", &dir, "--round", "1"]);
         assert_eq!(last(&settled), "due compile", "{settled:?}");
         owner.log("settled", &settled[settled.len() - 2]);
@@ -634,8 +676,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         let (clone, head) = implement(owner);
         owner.pipeline(&head);
         assert_eq!(owner.read_context(), "go-on");
-        owner.log("risk", "moderate one new file of the parser");
-        assert_eq!(owner.s1("panel", &[]), ["panel codex cursor"]);
+        assert_eq!(owner.s1("panel", &[]), ["panel codex sonnet"]);
         first_review(owner, &head);
         triage_to_compiled(owner, &head);
         (clone, head)
@@ -648,7 +689,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         assert!(reserved.ends_with(&["review 2 of 3".to_owned(), "round 2".to_owned()]));
         let dir = owner.dir.display().to_string();
         let plan = owner.ok(&[
-            "checks", "plan", "--dir", &dir, "--round", "1", "codex", "cursor",
+            "checks", "plan", "--dir", &dir, "--round", "1", "codex", "sonnet",
         ]);
         assert_eq!(plan, ["codex 1"]);
         let template = references("v2/check.md");
@@ -675,19 +716,15 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         ));
         let (findings, answers) = (owner.at("findings-1.md"), owner.at("answers-1.md"));
         let lines = owner.s1(
-            "review-cli",
+            "review-panel",
             &[
-                "--cli",
-                "codex",
                 "--role",
                 "check",
                 "--round",
                 "2",
-                "--attempt",
-                "1",
-                "--brief",
+                "--call",
+                "codex:1",
                 brief,
-                "--clone",
                 &clone,
                 "--prs",
                 &owner.pr,
@@ -697,13 +734,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 &answers,
                 "--before",
                 before,
-                "--only",
-                "1",
-                "--post",
-                &owner.pr,
             ],
         );
-        assert_eq!(last(&lines), "wrote findings-2-codex.md", "{lines:?}");
+        assert_eq!(last(&lines), "answered 2 ran codex failed -", "{lines:?}");
         let merged = owner.ok(&[
             "checks", "merge", "--dir", &dir, "--round", "1", "--into", "2", "codex",
         ]);
@@ -761,7 +794,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     /// The counts every hand-back of this step carries after round 1.
     const COUNTS: [(&str, &str); 10] = [
         ("red_after", "0"),
-        ("risk", "moderate one new file of the parser"),
+        ("risk", "-"),
         ("contested", "1"),
         ("settled", "accepted 1 agreed 0 majority 0 tie 0 dropped 1"),
         ("blocking", "1"),
@@ -824,7 +857,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             ("merged", &merge),
             ("landing", landing),
             ("approvals", &approvals),
-            ("reviewers", "review 1 codex cursor; check 2 codex"),
+            ("reviewers", "review 1 codex sonnet; check 2 codex"),
             ("rounds", "2"),
             ("left", "none"),
         ];
@@ -834,6 +867,30 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         assert_eq!(last(&recorded), "next merged", "{recorded:?}");
         let table = owner.world.run.table().expect("table");
         assert_eq!(table.get("s1").expect("s1").state, StepState::Merged);
+    }
+
+    /// `table`'s figures by reviewer (#9990). Codex's login costs nothing, and
+    /// Sonnet's review costs 100,000 x $2 + 10,000 x $10 a million, $0.30. The
+    /// judge's call costs 20,000 x $4 + 1,000 x $20 a million, $0.10: a fourth
+    /// for each claim, and the filed one's shared by its two finders.
+    fn findings_measured(owner: &Owner) {
+        let lines = owner.ok(&["table", "--run", &owner.run]);
+        let rows: Vec<Vec<&str>> = lines
+            .iter()
+            .filter(|line| line.starts_with("review ") || line.starts_with("check "))
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+        // Claims, keep, file, discard, unfiltered, survivors, unfiltered
+        // confirmed, survivors a claim, dollars, sorting, dollars a survivor.
+        let want = [
+            "review codex 4 2 1 1 0 1 0 0.25 0.00 0.09 0.09",
+            "review sonnet 1 0 1 0 0 0 0 0.00 0.30 0.01 -",
+            "review panel 4 2 1 1 0 1 0 0.25 0.30 0.10 0.40",
+            "check codex 0 0 0 0 0 0 0 - 0.00 0.00 -",
+            "check panel 0 0 0 0 0 0 0 - 0.00 0.00 -",
+        ]
+        .map(|row| row.split(' ').collect::<Vec<_>>());
+        assert_eq!(rows, want, "{lines:#?}");
     }
 
     // Acceptance 4: the whole step, landed by its owner, every round file
@@ -876,6 +933,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
 
         land_and_hand_back(&owner, &head);
         owner.every_round_file_posted();
+        findings_measured(&owner);
     }
 
     #[test]
@@ -979,13 +1037,18 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             ("mr", owner.pr.as_str()),
             ("head", &head),
             ("approvals", "none"),
-            ("reviewers", "review 1 codex cursor"),
+            ("reviewers", "review 1 codex sonnet"),
             ("rounds", "1"),
             ("next", next),
         ];
         values.extend(COUNTS);
         handback(&owner, "more", &values);
-        assert_eq!(owner.s1("record", &[]), ["next more"]);
+        let older = "older 1: file them with found-sorted --step s1";
+        assert_eq!(owner.s1("record", &[]), [older, "next more"]);
+        // A session that stopped before it filed them records it again.
+        let again = owner.s1("record", &[]);
+        assert!(again[0].starts_with("replay s1: "), "{again:?}");
+        assert_eq!(again[1..], [older]);
         let template = references("v2/owner.md");
         let printed = owner.s1(
             "brief",
@@ -998,7 +1061,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             std::slice::from_ref(&owner.pr),
             std::slice::from_ref(&head),
         );
-        assert!(text.contains(&format!("**Start**: {start}")), "{text}");
+        // The brief says the round's kind before its number (#9990).
+        let (_, tail) = start.split_once(", its ").expect("a round's phase");
+        assert!(text.contains("**Start**: The step is in review, at review "));
+        assert!(text.contains(&format!("), its {tail}")), "{text}");
     }
 
     #[test]

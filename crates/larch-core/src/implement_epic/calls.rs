@@ -47,6 +47,33 @@ impl<'a> Calls<'a> {
         Self(inputs::ended(files, round).collect())
     }
 
+    /// Those of [`Self::ended`] bound to the round's own record, which gives
+    /// them its role: one of another record is no call of this round.
+    #[must_use]
+    pub fn bound(files: &'a Files, round: u32) -> Self {
+        let mut calls = Self::ended(files, round);
+        calls.0.retain(|call| call.role.is_some());
+        calls
+    }
+
+    /// Everyone whose CLI ran, whatever came of it.
+    #[must_use]
+    pub fn ran(&self) -> BTreeSet<&'a str> {
+        let ran = self.0.iter().filter(|call| !call.ran_none);
+        ran.map(|call| call.by).collect()
+    }
+
+    /// Whose part of the round was answered and by whom, by the newest call of
+    /// the one for the other.
+    #[must_use]
+    pub fn answered_parts(&self) -> BTreeSet<(&'a str, &'a str)> {
+        self.0
+            .iter()
+            .map(|call| (call.reviewer, call.by))
+            .filter(|(reviewer, by)| self.answered(reviewer, by) == Some(true))
+            .collect()
+    }
+
     /// These and the review calls of round `round` in the usage table, but
     /// none that was lost: its row is a charge and says nothing of the review.
     #[must_use]
@@ -137,6 +164,22 @@ impl<'a> Calls<'a> {
         self.newest(reviewer, by)
             .filter(|call| retried && !call.answered())
             .map(|call| call.end.unwrap_or(call.start))
+    }
+
+    /// The attempt that `by`'s next call for `reviewer`'s part is: a call that
+    /// was stopped spent none. `None` once its retry ended.
+    #[must_use]
+    pub fn due(&self, reviewer: &str, by: &str) -> Option<u8> {
+        let spent = self
+            .of(reviewer, by)
+            .filter(|call| call.status != "stopped")
+            .filter_map(|call| call.attempt.parse::<u8>().ok())
+            .max();
+        match spent {
+            None => Some(1),
+            Some(1) => Some(2),
+            Some(_) => None,
+        }
     }
 
     /// The reviewers whose own newest call answered.

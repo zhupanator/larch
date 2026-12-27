@@ -8,6 +8,7 @@ use super::{
     list::{Item, List},
     tally::Outcome,
 };
+use crate::implement_epic::panel_pins::Cli;
 use std::{collections::BTreeMap, fmt::Write as _};
 
 /// What follows the voter line when the panel had no source to read.
@@ -25,6 +26,8 @@ pub struct Voted<'a> {
     /// Every counted round, from the first.
     pub rounds: &'a [Round],
     pub list: &'a List,
+    /// The panel of the last round.
+    pub roster: [Cli; 4],
     /// The most rounds the vote takes.
     pub cap: usize,
     /// Whether the panel read the shipped skill text, not the source.
@@ -88,7 +91,8 @@ impl Voted<'_> {
             return Err("list.md's items are not the ones thread-1.md has".to_owned());
         }
         let mut text = format!(
-            "# The voted list\n\nVoted by codex, cursor, opus, fable and the audit's session, through round {} of {} at most: included at every voter but one for a form (3 at least), discarded at 2 against.\n",
+            "# The voted list\n\nVoted by {} and the audit's session, through round {} of {} at most: included at every voter but one for a form (3 at least), discarded at 2 against.\n",
+            self.roster.map(Cli::as_str).join(", "),
             self.rounds.len(),
             self.cap
         );

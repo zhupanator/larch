@@ -24,13 +24,13 @@ mod price_table_tests {
         }
     }
 
-    /// The Codex and Cursor models the shipped `reviewers.tsv` pins, read by
-    /// the one pins parser.
+    /// The Codex models the shipped `reviewers.tsv` pins, read by the one pins
+    /// parser, and the Cursor model earlier runs pinned.
     fn reviewer_pins() -> Vec<String> {
         let pins = PanelPins::shipped().expect("the shipped reviewers.tsv parses");
-        [Cli::Codex, Cli::Cursor]
+        pins.models(Cli::Codex)
             .into_iter()
-            .flat_map(|cli| pins.models(cli))
+            .chain(["composer-2.5".to_owned()])
             .collect()
     }
 
@@ -39,12 +39,25 @@ mod price_table_tests {
         let shipped = PriceTable::shipped().expect("the shipped prices.tsv parses");
         assert_eq!(shipped.read_date(), "2026-12-21");
         let pins = reviewer_pins();
-        assert!(pins.len() >= 2, "a Codex and a Cursor pin: {pins:?}");
+        assert!(
+            pins.len() >= 2,
+            "a Codex pin and the earlier Cursor pin: {pins:?}"
+        );
         for model in pins {
             let rate = shipped
                 .lookup(&model, Billing::Subscription)
                 .unwrap_or_else(|why| panic!("reviewers.tsv pins {model}: {why}"));
             assert_eq!(rate.cost(&haiku(1_000_000)), 0, "{model}");
+        }
+        // The Claude reviewers and the sort run metered.
+        let shipped_pins = PanelPins::shipped().expect("pins");
+        for model in [Cli::Sonnet, Cli::Opus, Cli::Fable]
+            .into_iter()
+            .flat_map(|cli| shipped_pins.models(cli))
+        {
+            shipped
+                .lookup(&model, Billing::Metered)
+                .unwrap_or_else(|why| panic!("reviewers.tsv pins {model}: {why}"));
         }
         // Codex runs on a subscription or an API key, so its pins need both.
         for model in PanelPins::shipped().expect("pins").models(Cli::Codex) {

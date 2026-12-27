@@ -1,5 +1,5 @@
 //! Scenario h, work outside steps (#9210 rule 5h), on both fake forges: the
-//! operator's questions put to Codex and Cursor, as the session brief's
+//! operator's questions put to Codex and Sonnet, as the session brief's
 //! *Work the operator orders outside any step* says. Each is a question row
 //! whose ref keys the work; its reviewers' brief is filled by `brief
 //! --work`, each round is one `review-cli --work` call per reviewer with a
@@ -20,7 +20,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 /// The template the session briefs a work's reviewers from.
 const TEMPLATE: &str = "You are {{description}}, on {{work_key}}: {{question}}\n\nRead the staged question. Answer `result: agreed` alone, or each point you hold open as `## <i>. open: <point>`, between the markers.\n";
 
-/// Cursor's point while it holds one open.
+/// Sonnet's point while it holds one open.
 const OPEN: &str = "## 1. open: issue 4 still says the old limit";
 
 /// The operator's question, as a question row: its ref.
@@ -37,10 +37,10 @@ fn ask(session: &Session, why: &str) -> String {
         .to_owned()
 }
 
-/// The work keyed by `qref` put to Codex and Cursor until `work-round`
-/// ends it, Cursor answering each round as `cursor` says. Every tally's
+/// The work keyed by `qref` put to Codex and Sonnet until `work-round`
+/// ends it, Sonnet answering each round as `sonnet` says. Every tally's
 /// lines, in order.
-fn put(session: &Session, qref: &str, cursor: &[Call]) -> Vec<Vec<String>> {
+fn put(session: &Session, qref: &str, sonnet: &[Call]) -> Vec<Vec<String>> {
     let run = Path::new(&session.run);
     let template = run.join("work-review.md");
     fs::write(&template, TEMPLATE).expect("template");
@@ -64,11 +64,11 @@ fn put(session: &Session, qref: &str, cursor: &[Call]) -> Vec<Vec<String>> {
     let input = run.join(format!("{qref}-issues.md"));
     fs::write(&input, "Issue 3 and issue 4, rewritten.\n").expect("input");
     let input = input.display().to_string();
-    session.harness.panel.script("cursor", cursor);
+    session.harness.panel.script("sonnet", sonnet);
     let mut tallies = Vec::new();
     for round in 1..=3 {
         let round = round.to_string();
-        for cli in ["codex", "cursor"] {
+        for cli in ["codex", "sonnet"] {
             let called = session.verb(
                 "review-cli",
                 &[
@@ -104,7 +104,7 @@ fn put(session: &Session, qref: &str, cursor: &[Call]) -> Vec<Vec<String>> {
                 "--round",
                 &round,
                 "--reviewers",
-                "codex,cursor",
+                "codex,sonnet",
                 "--rule",
                 "all",
             ],
@@ -137,7 +137,7 @@ pub fn scenario_h(kind: ForgeKind) -> Harness {
 
     let agreed = ask(
         &session,
-        "Put the rewrite of issues 3 and 4 to Codex and Cursor until they agree",
+        "Put the rewrite of issues 3 and 4 to Codex and Sonnet until they agree",
     );
     let tallies = put(&session, &agreed, &[Call::Says(OPEN), Call::Answer]);
     assert_eq!(
@@ -145,12 +145,12 @@ pub fn scenario_h(kind: ForgeKind) -> Harness {
         [
             vec![
                 "answer codex agreed".to_owned(),
-                "answer cursor open 1".to_owned(),
+                "answer sonnet open 1".to_owned(),
                 "open 1 next 2".to_owned(),
             ],
             vec![
                 "answer codex agreed".to_owned(),
-                "answer cursor agreed".to_owned(),
+                "answer sonnet agreed".to_owned(),
                 "agreed 2".to_owned(),
             ],
         ]
@@ -163,7 +163,7 @@ pub fn scenario_h(kind: ForgeKind) -> Harness {
 
     let capped = ask(
         &session,
-        "Put the new limit's wording to Codex and Cursor until they agree",
+        "Put the new limit's wording to Codex and Sonnet until they agree",
     );
     let tallies = put(
         &session,
@@ -181,8 +181,8 @@ pub fn scenario_h(kind: ForgeKind) -> Harness {
         .find(|line| line.contains(&format!(" {back} ")) || line.contains(&format!("\t{back}\t")))
         .unwrap_or_else(|| panic!("{back}: {shown:?}"));
     for part in [
-        "codex agreed, cursor holds 1 open",
-        "cursor 1. issue 4 still says the old limit (codex agreed)",
+        "codex agreed, sonnet holds 1 open",
+        "sonnet 1. issue 4 still says the old limit (codex agreed)",
     ] {
         assert!(row.contains(part), "{part}: {row}");
     }

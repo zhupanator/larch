@@ -3,7 +3,7 @@
 //!
 //! It reads and writes only the run directory and calls no forge.
 
-use super::thread::{publish, read, read_filled, round_votes};
+use super::thread::{publish, read, read_filled, round_roster, round_votes};
 use crate::implement_epic_commands::{Outcome, Verb};
 use clap::Args;
 use larch_core::audit_epic_run::{
@@ -147,7 +147,8 @@ pub fn tally(
     }
 
     let files = round_votes(run, round)?.files;
-    let missing: Vec<_> = voters()
+    let roster = round_roster(run, round)?;
+    let missing: Vec<_> = voters(roster)
         .filter(|voter| !files.iter().any(|(given, _)| given == voter))
         .collect();
     if !missing.is_empty() {
@@ -182,6 +183,7 @@ pub fn tally(
     let voted = Voted {
         rounds: &rounds,
         list: &List::parse(&amended),
+        roster,
         cap,
         shipped: read_shipped(run)?,
     };

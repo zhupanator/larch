@@ -799,8 +799,9 @@ environment allowlist.
 
 ### Reviewer panel credentials
 
-The review panel's transport, which `implement-epic review-cli` and
-`audit-epic-run panel` call, inherits nothing from the common allowlist. It
+The review panel's transport, which `implement-epic review-cli`,
+`implement-epic sort-findings`, `audit-epic-run panel` and `audit-epic-run sort`
+call, inherits nothing from the common allowlist. It
 builds each process's whole environment itself, right before the spawn:
 
 - `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL` and `TMPDIR`, when set.
@@ -811,7 +812,7 @@ builds each process's whole environment itself, right before the spawn:
 | --- | --- | --- |
 | Codex | `OPENAI_API_KEY`, when not blank | `codex login` under the home directory |
 | Cursor, `create-chat` included | `CURSOR_API_KEY`, when not blank and on one line | Cursor's own login |
-| Opus, Fable | none | Claude's own login |
+| Sonnet, Opus, Fable | none | Claude's own login |
 
 So no reviewer gets another service's key, `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, a
 forge token or a shell's startup variables. A resume, a retry and a stand-in

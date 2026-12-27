@@ -208,6 +208,16 @@ pub fn later_numbers(text: &str, decision: bool) -> Vec<u32> {
         .collect()
 }
 
+/// The numbers an answers file answers `fixed`.
+#[must_use]
+pub fn fixed_numbers(text: &str) -> Vec<u32> {
+    let answers = parse(text, false).0.into_iter();
+    answers
+        .filter(|(_, kind)| *kind == Kind::Fixed)
+        .map(|(number, _)| number)
+        .collect()
+}
+
 /// The `later` and `disputed` rules of one answer or decision.
 fn rule_faults(number: u32, kind: Kind, finding: &Finding, what: &str) -> Option<String> {
     match kind {

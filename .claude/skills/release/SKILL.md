@@ -606,7 +606,7 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh"
   --max-wait-s 270
 ```
 
-On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and call no other tool between waits. On `BGJOB_STATUS=DONE`, read `$NOTES_DIR/bgjob/release-validate-draft.result.env` and `$NOTES_DIR/bgjob/release-validate-draft.stdout.log`. Continue only when the first has `BGJOB_RC=0` and the second has `DRAFT_ASSETS_VALID=true`. Otherwise the job failed. With `BGJOB_RC=1`, its error is the last `ERROR=` line of `$NOTES_DIR/bgjob/release-validate-draft.stderr.log`: a repeated job adds to the logs of the earlier one.
+On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and call no other tool between waits. On `BGJOB_STATUS=DONE`, read `$NOTES_DIR/bgjob/release-validate-draft.result.env` and `$NOTES_DIR/bgjob/release-validate-draft.stdout.log`. Continue only when the first has `BGJOB_RC=0` and the second has `DRAFT_ASSETS_VALID=true`. Otherwise the job failed. With `BGJOB_RC=1`, its error is the last `ERROR=` line of `$NOTES_DIR/bgjob/release-validate-draft.stderr.log`, which holds only the last start.
 
 The authoritative tag and assets now name a projection commit whose first
 parent is the commit GitHub placed on `main`. `release finish` proves that
@@ -685,7 +685,7 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh"
   --max-wait-s 270
 ```
 
-On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and call no other tool between waits. On `BGJOB_STATUS=DONE`, read `$NOTES_DIR/bgjob/release-finish.result.env` and `$NOTES_DIR/bgjob/release-finish.stdout.log`. Continue only when the first has `BGJOB_RC=0` and the second has both `IMMUTABLE_RELEASE_VALID=true` and `LATEST=true`. Otherwise the job failed. With `BGJOB_RC=1`, its error is the last `ERROR=` line of `$NOTES_DIR/bgjob/release-finish.stderr.log`: a repeated job adds to the logs of the earlier one.
+On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and call no other tool between waits. On `BGJOB_STATUS=DONE`, read `$NOTES_DIR/bgjob/release-finish.result.env` and `$NOTES_DIR/bgjob/release-finish.stdout.log`. Continue only when the first has `BGJOB_RC=0` and the second has both `IMMUTABLE_RELEASE_VALID=true` and `LATEST=true`. Otherwise the job failed. With `BGJOB_RC=1`, its error is the last `ERROR=` line of `$NOTES_DIR/bgjob/release-finish.stderr.log`, which holds only the last start.
 
 `release finish` revalidates repository policy, tag identity, candidate ancestry, the root `plugin.json` at the merged first parent, the projected `plugin.json` in the tag tree, the complete asset allowlist, every GitHub asset digest, the manifest, checksums, archives, and artifact attestations. It then publishes with `--latest=false`, verifies the immutable release attestation and every release asset against that attestation, and only then promotes the same release to Latest.
 
@@ -697,7 +697,7 @@ That repeat never creates another tag or Release. If publication already succeed
 
 **When it refuses because of another release.** Right before it publishes, and again right before it promotes, `release finish` reads Latest and `stable`. It goes on only when Latest names no newer version and `stable` is missing, names the tagged commit, or can fast-forward to it. Otherwise it changes neither Latest nor `stable`, and the error ends with `v<version> stays as it is`. A refusal at the first check leaves a draft a draft. A refusal before the promotion can follow this run's own publication: the release is then published and immutable, but not Latest. So confirm its state with `gh release view "v${NEW_VERSION}" --repo "$REPO" --json isDraft` before any draft rollback. Act on the reason the error gives:
 
-- `a newer release is current`: this version can't become current any more. Stop here, skip Step 7 for it, and don't run `release promote`, which would make Latest and `stable` name different releases. If `/upgrade-larch` reports such a mismatch for the newer version, that release's own Step 6 was interrupted: re-run the fence with the newer version, PR, and source commit.
+- `a newer release is current`: this version can't become current any more. Stop here, skip Step 7 for it, and don't run `release promote`, which would make Latest and `stable` name different releases. If `/upgrade-larch` reports such a mismatch for the newer version, that release's own Step 6 was interrupted: re-run its two fences with the newer version, PR, and source commit.
 - `has diverged`: `stable` holds a commit that the tagged commit doesn't descend from. Follow the section on refusals in `$PWD/.claude/skills/release/references/first-projection-release-runbook.md`. Never force-push `stable`.
 - `could not be read`, `cannot be fetched`, or `cannot compare Latest`: the check had no answer, so it refused. Fix the cause, then re-run Step 6.
 

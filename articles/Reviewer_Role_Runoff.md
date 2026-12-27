@@ -18,7 +18,7 @@ We tested AI models in three review jobs on real code, to find out which ones ea
 
 ## The short version
 
-- **Count useful bugs, not all bugs.** Most of the real bugs that reviewers find are too small to be worth fixing. After we filtered those out, the ranking changed. [The filtered results](#which-bugs-were-worth-fixing) are the ones we act on.
+- **Count useful bugs, not all bugs.** Our filter judged most confirmed bugs in these tests too small to fix. After we filtered those out, the ranking changed. [The filtered results](#which-bugs-were-worth-fixing) are the ones we act on.
 - **Bug review of a change:** use Astra with a cautious prompt plus Sonnet with an eager one. With the filter the pair cost about $4.90 per pull request.
 - **Bug review of a whole project:** use Astra plus five Sonnet specialists.
 - **Rule search:** use Astra, Opus and five Sonnet specialists together.
@@ -147,27 +147,27 @@ Astra alone scores 173 here and 162 in the earlier individual comparisons on the
 
 ## Which bugs were worth fixing?
 
-The tables above count every real bug. That turned out to be the wrong measure. Most of the extra bugs were minor: a slightly wrong message, a safe stop after a very unlikely input. Discussing, fixing and checking all of them would cost more than leaving them alone. So we added a filter and scored every reviewer again.
+The tables above count every real bug. That turned out to be the wrong measure. Most of the extra bugs were minor: a slightly wrong message, a safe stop after a very unlikely input. We expected little benefit from discussing, fixing and checking all of them. So we added a filter and scored every reviewer again.
 
 **The filter** is one fresh Opus (medium) call per review. It doesn't know who reported a claim. For each one it answers: would we regret merging without this repair? It keeps a claim only if:
 
 - the change misses an explicit requirement of its issue, or
-- it can lose or corrupt data, expose private information, bypass a safeguard or report false success, even rarely, or
-- someone gets a seriously wrong result in ordinary use.
+- a realistic failure, even a rare one, can lose or corrupt important data, expose private information, bypass a required safeguard or falsely certify success others rely on, or
+- someone gets a consequential wrong result or cannot complete a supported task in ordinary use.
 
-It drops everything else as false, minor or older than the change. Serious older bugs are filed for later. A **useful bug** is one that the filter kept and that both judges had confirmed. We ran the filter twice on everything and give the average. Costs from here on include the filter.
+It drops everything else as false, minor or older than the change. Serious older bugs are filed for later. A **useful bug** is one that the filter kept and that both judges had confirmed. We ran the filter twice on everything and give the average. For existing code, only harm and ordinary use apply. The following bug tables include an estimated filtering cost based on the average price per claim.
 
-**It removes most claims.** On the two code areas it kept 101 and 98 of 624 distinct claims, and on the pull requests 30 and 38 of 266. About nine in ten of those it kept had also been confirmed by both judges. The two runs agreed on 87 of the 112 area claims that either one kept.
+**It removes most claims.** On the two code areas it kept 101 and 98 of 624 distinct claims, and in the first pull request experiment 30 and 38 of 266. About nine in ten of those it kept had also been confirmed by both judges. The two runs agreed on 87 of the 112 area claims that either one kept.
 
 ### One reviewer, on the two code areas
 
 | Reviewer | Prompt | Useful / claimed | Cost | Cost per useful bug |
 |---|---|---|---|---|
-| 1 Opus | new | 36 and 39.5 / 77 and 79 | $9.82 and $7.05 | **$0.27 and $0.18** |
+| 1 Opus | new | 36 and 39.5 / 77 and 79 | $9.83 and $7.05 | **$0.27 and $0.18** |
 | 1 Sonnet | new | 37 and 39.5 / 97 and 99 | $8.82 and $7.42 | **$0.24 and $0.19** |
-| 1 Astra, Codex | new | 35 and 38.5 / 229 and 221 | $17.68 and $17.12 | $0.51 and $0.44 |
+| 1 Astra, Codex | new | 35 and 38.5 / 229 and 221 | $17.69 and $17.12 | $0.51 and $0.44 |
 | 1 Astra, Codex | our first | 23 and 28.5 / 137 and 140 | $13.08 and $13.37 | $0.57 and $0.47 |
-| 1 Astra, Codex | larch's | 19.5 and 19.5 / 76 and 78 | $9.03 and $9.34 | $0.46 and $0.48 |
+| 1 Astra, Codex | larch's | 19.5 and 19.5 / 76 and 78 | $9.02 and $9.34 | $0.46 and $0.48 |
 | 1 Sonnet | larch's | 13.5 and 17 / 27 and 34 | $5.20 and $3.91 | $0.39 and $0.23 |
 | 1 Astra, Cursor (average of 3) | our first | 20 / 92 | $10.24 | $0.52 |
 | 1 Neon (average of 3) | our first | 16 / 52 | $8.43 | $0.53 |
@@ -180,7 +180,7 @@ Astra's big lead is gone. It reports more than twice as many real bugs as Opus o
 | Team | Useful / claimed | Cost | Cost per useful bug |
 |---|---|---|---|
 | 2 Sonnet | 50.5 / 131 | $13.83 | $0.27 |
-| 1 Opus + 1 Sonnet (2 pairs) | 44 to 50 / about 120 | $12.32 to $16.62 | $0.25 to $0.38 |
+| 1 Opus + 1 Sonnet (2 pairs) | 44 to 50 / about 120 | $12.32 to $16.61 | $0.25 to $0.38 |
 | 1 Opus + 2 Sonnet | 56.5 / 145 | $18.47 | $0.33 |
 | 1 Astra + 1 Sonnet (2 pairs) | 53.5 to 61.5 / 276 | $22.91 to $24.66 | $0.37 to $0.46 |
 | 1 Astra + 2 Sonnet | 61.5 / 298 | $29.22 | $0.48 |
@@ -189,11 +189,11 @@ Astra's big lead is gone. It reports more than twice as many real bugs as Opus o
 | 1 Astra + 1 Opus + 5 Sonnet specialists | 69.5 / 352 | $54.36 | $0.78 |
 | 1 Opus + 5 Astra specialists | 63.5 / 351 | $62.24 | $0.98 |
 
-Within the team of Astra and five specialists, the behavior specialist alone found 8 useful bugs that nobody else did, the state specialist 3 and the data specialist 1. The security and tests specialists found none that others missed.
+Counting only confirmed bugs kept in both filter runs, within the team of Astra and five specialists, the behavior specialist alone found 8 useful bugs that nobody else did, the state specialist 3 and the data specialist 1. The security and tests specialists found none that others missed.
 
 ### On the six pull requests
 
-We added Opus and a second Sonnet, both with the new prompt.
+We added Opus and a second Sonnet, both with the new prompt. This brought the total to 288 distinct claims.
 
 | Team | Prompt | Useful / claimed | Cost for all six | Cost per useful bug |
 |---|---|---|---|---|
@@ -210,7 +210,7 @@ We added Opus and a second Sonnet, both with the new prompt.
 
 What this shows:
 
-- **The best mix uses a different prompt for each model.** Astra with larch's cautious prompt and Sonnet with the new one keep 92% of the useful bugs of two new prompts, for 55% of the cost.
+- **Our chosen pair uses a different prompt for each model.** Astra with larch's cautious prompt and Sonnet with the new one found 92% as many useful bugs as the pair using two new prompts, for 55% of the cost.
 - **On pull requests larch's own prompt was better than it first looked.** For Astra, the new prompt found 4.5 more useful bugs for almost three times the money.
 - **Astra keeps its place.** We had decided in advance to drop it if a pair without it found at least 95% as many useful bugs, lost nothing serious and cost at least 20% less. Two Sonnets found 93% and Opus with Sonnet about 82%, and both cost more.
 
@@ -268,15 +268,15 @@ What this shows:
 Four lessons apply beyond these models:
 
 1. **Decide what is worth finding before you compare.** Counting all real bugs made Astra look far ahead. Counting useful ones put it level with models that cost half as much.
-2. **Mix vendors.** The best pair on pull requests was Astra with Sonnet.
-3. **Filter strictly after the search.** We also tried telling the reviewers to report only important bugs. It lost some of the useful ones and saved nothing.
+2. **Compare mixed teams.** Our chosen Astra and Sonnet pair found more useful bugs than two Sonnets and cost less.
+3. **Filter strictly after the search.** We let reviewers report uncertain bugs and applied the stricter test afterwards.
 4. **Count the cost of checking.** A cheap model that is usually wrong isn't cheap.
 
 ## How far to trust this
 
 - **Few runs, two areas per role.** Small differences prove little. The same prompt can give noticeably different results twice.
 - **The pull request test is small.** Six pull requests from one repository, three models, mostly one run per model and prompt on each. We tested specialists on whole areas only.
-- **The filter isn't exact.** On the pull requests its two runs kept 30 and 38 claims, and agreed on 28. Differences of two or three useful bugs prove little.
+- **The filter isn't exact.** In the first pull request experiment its two runs kept 30 and 38 claims, with 28 in common. Differences of two or three useful bugs prove little.
 - **Opus filters and also reviews.** We checked for favoritism with Astra as the filter. It also kept more of the bugs that only Claude models had found than of those that only GPT models had found.
 - **The judges disagreed on 54 of 266 distinct claims** across the pull request experiment, including the original reviews. They disagreed on 45 of Astra's 216 claims with the new prompt.
 - **The cost of settlement and repairs is unknown.** Judging the first pull request experiment cost $30.22. We didn't run the discussion, repairs or checks that follow a review in practice.

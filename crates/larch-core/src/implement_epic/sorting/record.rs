@@ -298,8 +298,9 @@ impl Sorted {
     }
 }
 
-/// `finder`'s file of round `round` as the triage and the check's list read
-/// it: of its new findings those that stay, each `blocking`, and a review with
+/// `finder`'s file of round `round` as the triage and the check's list read it.
+///
+/// Of its new findings those that stay, each `blocking`, and a review with
 /// none left `result: none`. A round whose record does not ask for sorting is
 /// an earlier larch's, and its file reads as it is.
 ///

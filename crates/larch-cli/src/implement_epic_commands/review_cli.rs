@@ -95,6 +95,7 @@ use std::{
 };
 
 mod apart;
+pub mod sorting;
 mod work;
 
 use apart::{Apart, Held, Unheld};
@@ -466,13 +467,7 @@ fn check_args(
     if let (Some(findings), Some(only)) = (&findings, &only) {
         filter_findings(findings, Some(only))?;
     }
-    let clone = real_dir(required(args.clone.as_ref(), "clone")?)?;
-    if !clone.join(".git").is_dir() {
-        return Err(format!(
-            "{} is no clone with a .git directory of its own",
-            clone.display()
-        ));
-    }
+    let clone = real_clone(required(args.clone.as_ref(), "clone")?)?;
     Ok(Request {
         step,
         cli,
@@ -495,6 +490,18 @@ fn check_args(
         model: pin.model.clone(),
         effort: pin.effort.clone().unwrap_or_else(|| "-".to_owned()),
     })
+}
+
+/// The real path of a clone with a `.git` directory of its own.
+fn real_clone(path: &Path) -> Result<PathBuf, String> {
+    let clone = real_dir(path)?;
+    if clone.join(".git").is_dir() {
+        return Ok(clone);
+    }
+    Err(format!(
+        "{} is no clone with a .git directory of its own",
+        clone.display()
+    ))
 }
 
 /// Stage a step for one reviewer call, move the clone to the staged head,
@@ -2335,8 +2342,8 @@ fn call_inputs<'a>(
         Role::Review => "review",
         Role::Check if dir.join(format!("after-{}.md", request.round)).is_file() => "after",
         Role::Check => "check",
-        Role::Sort => "sort",
-        Role::Discuss => inputs::PANEL,
+        // Neither has a role or start of its own in the round's record.
+        Role::Sort | Role::Discuss => inputs::PANEL,
     };
     let findings = request.only.clone().unwrap_or_else(|| {
         let text = request.findings.as_deref().unwrap_or_default();
@@ -2376,7 +2383,8 @@ fn call_inputs<'a>(
                 })
                 .collect(),
         },
-        part: (request.role != Role::Discuss).then(|| (request.reviewer().as_str(), findings)),
+        part: (!matches!(request.role, Role::Discuss | Role::Sort))
+            .then(|| (request.reviewer().as_str(), findings)),
         pr: request.first(),
     })
 }

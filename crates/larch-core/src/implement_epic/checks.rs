@@ -16,6 +16,7 @@ use super::{
     calls::Calls, finding_origin, inputs, panel_answer, reviewed, rounds, sorting::record,
 };
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
 };
@@ -722,6 +723,26 @@ fn stands_in(
     false
 }
 
+/// Each planned reviewer's file name and text, its new findings those that
+/// sorting kept.
+fn settled_texts<'a>(
+    into: u32,
+    shares: &[Share],
+    files: &'a Files,
+) -> Result<Vec<(String, Cow<'a, str>)>, String> {
+    shares
+        .iter()
+        .map(|share| {
+            let name = format!("findings-{into}-{}.md", share.reviewer);
+            let text = files
+                .get(&name)
+                .ok_or_else(|| format!("planned reviewer {} has no {name}", share.reviewer))?;
+            let text = record::retained(files, into, &share.reviewer, text)?;
+            Ok((name, text))
+        })
+        .collect()
+}
+
 /// [`merge`] of the files of `shares`, whatever `findings-<into>.md` is there.
 fn combine(round: u32, into: u32, shares: &[Share], files: &Files) -> Result<Merged, String> {
     if let Some(extra) = present(files, into)
@@ -732,14 +753,7 @@ fn combine(round: u32, into: u32, shares: &[Share], files: &Files) -> Result<Mer
             "findings-{into}-{extra}.md is of a reviewer `checks plan` gave no finding"
         ));
     }
-    let mut texts = Vec::with_capacity(shares.len());
-    for share in shares {
-        let name = format!("findings-{into}-{}.md", share.reviewer);
-        let text = files
-            .get(&name)
-            .ok_or_else(|| format!("planned reviewer {} has no {name}", share.reviewer))?;
-        texts.push((name, record::retained(files, into, &share.reviewer, text)?));
-    }
+    let texts = settled_texts(into, shares, files)?;
     let checks = shares
         .iter()
         .zip(&texts)

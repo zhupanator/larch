@@ -215,6 +215,13 @@ pub enum ImplementEpicCommand {
     /// Stage a step for one reviewer call and call it (#9179).
     #[command(name = "review-cli")]
     ReviewCli(ReviewCliArgs),
+    /// Have an independent judge sort a round's new findings (#9990).
+    ///
+    /// Prints `call <cli> <attempt> <status>` for each call,
+    /// `file <id> <title>` for each older defect to file, and last
+    /// `sorted …`, `unfiltered …` when every call failed, or `clean`.
+    #[command(name = "sort-findings")]
+    SortFindings(SortFindingsArgs),
     /// Wait for CI on one commit (section 6, Wait for CI on one commit).
     #[command(name = "ci-wait")]
     CiWait(CiWaitArgs),
@@ -1022,6 +1029,22 @@ pub struct CloneArgs {
     branch: Option<String>,
 }
 
+#[derive(Args, Clone, Debug)]
+pub struct SortFindingsArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    #[arg(long)]
+    round: u32,
+    /// The step's PRs in order, comma-separated.
+    #[arg(long)]
+    prs: String,
+    /// The judge's clone, at the PRs' branches.
+    #[arg(long)]
+    clone: PathBuf,
+}
+
 /// `review-cli`'s options, every one checked by the command itself so a
 /// malformed or missing one is a refusal (exit 1), never clap's exit 2.
 #[derive(Args, Clone, Debug, Default)]
@@ -1656,6 +1679,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::MergeTarget(MergeTargetArgs { run, .. })
         | C::Resolution(ResolutionArgs { run, .. })
         | C::Panel(PanelArgs { run, .. })
+        | C::SortFindings(SortFindingsArgs { run, .. })
         | C::WorkRound(WorkRoundArgs { run, .. })
         | C::Table(TableArgs { run, .. }) => Some(run),
         C::LiftCarry(args) => Some(&args.run),
@@ -1724,6 +1748,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Reviewed(args) => reviewing::reviewed(&args),
         C::Clone(args) => clone::clone_verb(&args),
         C::ReviewCli(args) => review_cli::review_cli_verb(&args),
+        C::SortFindings(args) => review_cli::sorting::sort_findings_verb(&args),
         C::CiWait(args) => landing::ci_wait_verb(&args),
         C::Approvals(ApprovalsCommand::Read(args)) => approvals::approvals_read(&args),
         C::Approvals(ApprovalsCommand::Restore(args)) => approvals::approvals_restore(&args),

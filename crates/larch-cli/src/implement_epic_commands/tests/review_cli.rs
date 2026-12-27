@@ -10,7 +10,7 @@ mod review_cli_tests {
         gitlab_service::with_test_gitlab,
         implement_epic_commands::{
             LogArgs, Outcome, PanelArgs, ReviewCliArgs, ReviewedArgs, RoundAdoptArgs,
-            RoundFetchArgs, RoundPostArgs, Run, SettleArgs,
+            RoundFetchArgs, RoundPostArgs, Run, SettleArgs, SortFindingsArgs,
             account::EpicAccount,
             binding::set_test_forge,
             bindings::set_test_var,
@@ -19,7 +19,10 @@ mod review_cli_tests {
             ledger::admit,
             outstanding::settle,
             restricting,
-            review_cli::{CallSetup, call_environment, review_cli, review_cli_verb, under_account},
+            review_cli::{
+                CallSetup, call_environment, review_cli, review_cli_verb, sorting::sort_findings,
+                under_account,
+            },
             reviewers::{EpicPanel, StartPanel, append_log, probe_bound},
             reviewing::reviewed,
             round_files::{round_adopt, round_fetch, round_post, round_review, write_carried},
@@ -1548,6 +1551,101 @@ fi
 
     fn last(outcome: &Outcome) -> &str {
         outcome.lines.last().map_or("", String::as_str)
+    }
+
+    /// A failed judge is asked once more, blind to who raised a claim; the
+    /// saved decision stands, and the same command again starts no CLI.
+    #[test]
+    fn a_rounds_findings_are_sorted_once_by_a_judge_told_no_finder() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        setup.answer(&format!(
+            "{}\n## 1. blocking: wrong\nsrc/a.rs:1\n## 2. not blocking: style\nsrc/b.rs:2\nblocking: 1   not blocking: 1",
+            setup.heads_line()
+        ));
+        let reviewed = setup.outcome(&setup.args(&clone, "review", "1"));
+        assert_eq!(reviewed.code, 0, "{:?}", reviewed.lines);
+        let answer = |file: &str, text: &str| {
+            let path = setup.record.with_extension(file);
+            let result = json!({"type": "result", "subtype": "success", "is_error": false,
+                "result": text, "session_id": SONNET_SESSION,
+                "usage": {"input_tokens": 5, "output_tokens": 2}});
+            fs::write(&path, result.to_string()).expect("answer");
+            path.display().to_string()
+        };
+        let bad = answer("bad.json", "B001 | KEEP | harm | a.rs:1 is wrong");
+        let good = answer(
+            "good.json",
+            "B001 | KEEP | harm | a.rs:1 is wrong\nB002 | DISCARD | minor | b.rs:2 is style",
+        );
+        let brief = setup.record.with_extension("brief");
+        let script = format!(
+            "cat '{}'/.git/scratch/review-sort-*/brief.md > '{}'\nif [ -f '{bad}' ]; then cat '{bad}'; rm '{bad}'; else cat '{good}'; fi\n",
+            clone.display(),
+            brief.display(),
+        );
+        setup.claude_script(&script);
+        let args = SortFindingsArgs {
+            run: setup.run.dir.clone(),
+            step: "s1".to_owned(),
+            round: 1,
+            prs: setup.prs.join(","),
+            clone: clone.clone(),
+        };
+        let sort = || {
+            let limits = cli_limits(|_| None).expect("limits");
+            let path = format!("{}:/usr/bin:/bin", setup.bin.display());
+            let environment = [(ChildEnvironment::Path, OsString::from(path))];
+            let call = CallSetup {
+                pins: &PanelPins::shipped().expect("shipped pins"),
+                limits: &limits,
+                environment: &environment,
+                codex_env_key: false,
+                codex_route: larch_core::accounts::AccountRoute::Login,
+                account: None,
+            };
+            block_on(sort_findings(
+                setup.world.dyn_forge(),
+                &setup.run,
+                &args,
+                &call,
+                std::future::pending(),
+            ))
+            .expect("sorted")
+        };
+        let outcome = sort();
+        assert_eq!(
+            outcome.lines,
+            [
+                "call opus 1 failed",
+                "call opus 2 ok",
+                "sorted sort-1.md: keep 1 file 0 discard 1"
+            ]
+        );
+        let told = fs::read_to_string(&brief).expect("brief");
+        assert!(told.contains("## B001 wrong") && told.contains("## B002 style"));
+        for hidden in ["codex", "blocking:", "Consumer"] {
+            assert!(!told.contains(hidden), "{hidden}");
+        }
+        let called = setup.last_claude_call();
+        assert!(called.contains("--model claude-opus-5-6") && called.contains("--effort medium"));
+        assert!(!called.contains("--resume"), "{called}");
+        fs::remove_file(setup.bin.join("claude")).expect("no more calls");
+        assert_eq!(sort().lines, [last(&outcome)]);
+        for file in ["sort-1-opus-1.md", "sort-1-opus-2.md", "sort-1.md"] {
+            assert_eq!(setup.on_pr(&setup.prs[0], file), 1, "{file}");
+        }
+        let usage = read(&setup.dir(), "cli-usage.tsv");
+        let sorting: Vec<Vec<&str>> = usage
+            .lines()
+            .map(|line| line.split('\t').collect())
+            .filter(|row: &Vec<&str>| row[1] == "sort")
+            .collect();
+        let told: Vec<_> = sorting
+            .iter()
+            .map(|row| (row[3], row[4], row[14]))
+            .collect();
+        assert_eq!(told, [("opus", "1", "failed"), ("opus", "2", "ok")]);
     }
 
     /// Acceptance 1: a Codex review giving the second head as 7 characters

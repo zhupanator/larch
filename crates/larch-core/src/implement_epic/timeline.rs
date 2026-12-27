@@ -101,6 +101,10 @@ pub const NOTE_PREFIXES: [&str; 10] = [
     "conflict ",
 ];
 
+/// The prefixes that are ordinary words too: such a note claims its form
+/// only with the `: ` every text of the form has.
+const WORD_PREFIXES: [&str; 5] = ["ran ", "own ", "findings ", "panel ", "checked "];
+
 /// Parse a `(phase, text)` pair by protocol 2's rules: the typed value of a
 /// fixed form, `None` for free text or a phase with none.
 ///
@@ -134,6 +138,9 @@ fn parse_note(text: &str) -> Result<Option<Text>, String> {
     else {
         return Ok(None);
     };
+    if WORD_PREFIXES.contains(prefix) && !text.contains(": ") {
+        return Ok(None);
+    }
     let claim = format!("a `note` starting `{}`", prefix.trim_end());
     match *prefix {
         "pushed " => read(&claim, text, Text::Pushed),
@@ -235,6 +242,28 @@ fn list_or_none<T>(text: &str, item: impl Fn(&str) -> Option<T>) -> Option<Vec<T
     } else {
         list(text, item)
     }
+}
+
+/// A list of seats as an owner writes it: separated by commas, blanks or
+/// both. `<stand-in> for <cli>` is one seat.
+fn seats(text: &str) -> Option<Vec<Seat>> {
+    let mut words = text
+        .split([',', ' '])
+        .filter(|word| !word.is_empty())
+        .peekable();
+    let mut seats = Vec::new();
+    while let Some(cli) = words.next() {
+        let stands_for = if words.next_if_eq(&"for").is_some() {
+            Some(Cli::parse(words.next()?)?)
+        } else {
+            None
+        };
+        seats.push(Seat {
+            cli: Cli::parse(cli)?,
+            stands_for,
+        });
+    }
+    (!seats.is_empty()).then_some(seats)
 }
 
 fn join<T: fmt::Display>(items: &[T]) -> String {
@@ -490,21 +519,6 @@ impl fmt::Display for Seat {
     }
 }
 
-impl Seat {
-    fn parse(text: &str) -> Option<Self> {
-        match text.split_once(" for ") {
-            Some((cli, other)) => Some(Self {
-                cli: Cli::parse(cli)?,
-                stands_for: Some(Cli::parse(other)?),
-            }),
-            None => Some(Self {
-                cli: Cli::parse(text)?,
-                stands_for: None,
-            }),
-        }
-    }
-}
-
 /// `review`: `<round> ran <clis> failed <clis or ->`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Review {
@@ -526,14 +540,18 @@ impl fmt::Display for Review {
 }
 
 impl Form for Review {
-    const FORM: &'static str = "<round> ran <clis> failed <clis or ->";
+    const FORM: &'static str = "<round> ran <clis> failed <clis or ->, the clis comma-separated: `1 ran codex,cursor failed -`";
 
     fn parse(text: &str) -> Option<Self> {
         take!(text, ["", " ran ", " failed ", ""], |round, ran, failed| {
             Some(Self {
                 round: number(round)?,
-                ran: list(ran, Seat::parse)?,
-                failed: list_or_none(failed, Seat::parse)?,
+                ran: seats(ran)?,
+                failed: if failed == "-" {
+                    Vec::new()
+                } else {
+                    seats(failed)?
+                },
             })
         })
     }
@@ -594,7 +612,8 @@ impl fmt::Display for Discuss {
 }
 
 impl Form for Discuss {
-    const FORM: &'static str = "<round>-<k> parties <parties>";
+    const FORM: &'static str =
+        "<round>-<k> parties <parties>, the parties comma-separated: `1-1 parties owner,codex`";
 
     fn parse(text: &str) -> Option<Self> {
         take!(text, ["", "-", " parties ", ""], |round, k, parties| {

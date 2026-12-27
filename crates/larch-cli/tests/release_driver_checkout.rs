@@ -32,10 +32,16 @@ const START: &str = "run-log lifecycle-start";
 const RESTART_STATE: &str = "cannot read release-step7";
 const CLEAN_UP: &str = "session local-cleanup";
 
-/// Records the commands that would reach GitHub or start a job. Everything else
-/// goes through the real bootstrap, which refuses a driver of another version.
-/// Every command is also logged with the commit its driver was built at, and
-/// `BROKEN` fails in each driver built before the fix.
+/// Stands in for the commands that would reach GitHub or start a job, and
+/// records them. Everything else goes through the real bootstrap, which refuses
+/// a driver of another version. Every command is also logged with the commit its
+/// driver was built at, and `BROKEN` fails in each driver built before the fix.
+///
+/// `bgjob start` runs its job to the end, and `bgjob wait` reports the result.
+/// The forge keeps the release's history in `forge/events`, the commit of the
+/// uploaded assets in `forge/assets`, and the pin in `origin`'s `stable`. It
+/// refuses a write that the real one would: a second release, assets or a
+/// publication for one that is no draft, or another commit than the tagged one.
 const LARCH_STUB: &str = r#"#!/usr/bin/env bash
 if [ "$LARCH_BINARY" != "$CLAUDE_PLUGIN_ROOT/target/release/larch" ] || [ "$CLAUDE_PLUGIN_ROOT" != "$CHECKOUT_ROOT" ]; then
   printf 'larch with another driver: %s\n' "$LARCH_BINARY" >> "$CALLS"
@@ -43,20 +49,67 @@ if [ "$LARCH_BINARY" != "$CLAUDE_PLUGIN_ROOT/target/release/larch" ] || [ "$CLAU
 fi
 built="$(cat "$LARCH_BINARY.built-at")"
 printf '%s %s\n' "$built" "$*" >> "$CALLS.drivers"
-case " $* " in
-  *" $BROKEN "*) git cat-file -e "$built:fixed.txt" || exit 1 ;;
-esac
+bug() { [ "$command" != "$BROKEN" ] || git cat-file -e "$built:fixed.txt" || exit 1; }
+flag() {
+  while [ "$#" -gt 1 ] && [ "$1" != "$name" ]; do shift; done
+  printf '%s' "$2"
+}
+forge="$CHECKOUT_ROOT/../forge"
+last() { tail -n 1 "$forge/events" 2> /dev/null; }
+command="$1 $2"
+# `release finish` has its bug between the publication and the pin.
+[ "$command" = "release finish" ] || bug
 if [ "$1 $2" = "ci wait" ]; then printf 'ACTION=%s\n' "$CI_ACTION"; fi
 case "$1 $2" in
   "$FAILING") exit 1 ;;
   "release stage")
     git rev-parse --quiet --verify "refs/tags/v$NEW_VERSION" > /dev/null || git tag "v$NEW_VERSION"
-    printf 'SOURCE_COMMIT=a\nRELEASE_COMMIT=b\n'
+    commit="$(git rev-parse "v$NEW_VERSION^{commit}")"
+    mkdir -p "$forge"
+    [ -n "$(last)" ] || printf 'created %s\n' "$commit" >> "$forge/events"
+    [ "$(last)" = "created $commit" ] || exit 1
+    printf 'SOURCE_COMMIT=a\nRELEASE_COMMIT=%s\n' "$commit"
+    ;;
+  "release prebuild") ;;
+  "release build-assets")
+    commit="$(name=--source-commit flag "$@")"
+    [ "$(last)" = "created $commit" ] || exit 1
+    printf '%s\n' "$commit" > "$forge/assets"
+    ;;
+  "release validate-draft")
+    commit="$(name=--source-commit flag "$@")"
+    [ "$(last)" = "created $commit" ] && [ "$(cat "$forge/assets")" = "$commit" ] || exit 1
+    printf 'DRAFT_ASSETS_VALID=true\n'
+    ;;
+  "release finish")
+    commit="$(name=--source-commit flag "$@")"
+    [ "$(cat "$forge/assets")" = "$commit" ] || exit 1
+    if [ "$(last)" = "created $commit" ]; then printf 'published %s\n' "$commit" >> "$forge/events"; fi
+    [ "$(last)" = "published $commit" ] || exit 1
+    bug
+    git push -q origin "$commit:refs/heads/stable" || exit 1
+    printf 'IMMUTABLE_RELEASE_VALID=true\nLATEST=true\n'
+    ;;
+  "bgjob start")
+    printf 'larch %s in=%s\n' "$*" "$(pwd -P)" >> "$CALLS"
+    step="$(name=--step flag "$@")"
+    job="$(name=--tmpdir flag "$@")/bgjob/$step"
+    mkdir -p "$(dirname "$job")"
+    while [ "$1" != -- ]; do shift; done
+    shift
+    rc=0
+    "$@" > "$job.stdout.log" 2> "$job.stderr.log" || rc=$?
+    printf 'BGJOB_RC=%s\n' "$rc" > "$job.result.env"
+    printf 'BGJOB_STATUS=STARTED STEP=%s PGID=1\n' "$step"
+    ;;
+  "bgjob wait")
+    printf 'BGJOB_STATUS=DONE\n'
+    cat "$(name=--tmpdir flag "$@")/bgjob/$(name=--step flag "$@").result.env"
     ;;
   "release reconcile-notes")
     printf 'ADDED_PR_COUNT=%s\nADDED_PR_LIST_FILE=x\nPR_LIST_FILE=%s\n' "$ADDED" "$(dirname "$PR_LIST_FILE")/reconciled.tsv"
     ;;
-  "release ensure-policy" | "release finish" | "pr create" | "ci wait" | "merge pr" | "bgjob start")
+  "release ensure-policy" | "pr create" | "ci wait" | "merge pr")
     printf 'larch %s in=%s\n' "$*" "$(pwd -P)" >> "$CALLS"
     ;;
   *) exec "$CLAUDE_PLUGIN_ROOT/scripts/real-larch.sh" "$@" ;;
@@ -441,7 +494,8 @@ fn a_failed_stage_does_not_reach_the_asset_job() {
     release.succeed(ASSETS);
     let calls = release.calls();
     assert_eq!(calls.len(), 1, "{calls:?}");
-    assert!(calls[0].contains("release build-assets ") && calls[0].contains("--source-commit b "));
+    let tagged = format!("--source-commit {} ", release.head());
+    assert!(calls[0].contains("release build-assets ") && calls[0].contains(&tagged));
 }
 
 /// The recorded notes and PR list always cover the same PRs. Otherwise a resumed
@@ -588,13 +642,27 @@ fn a_resumed_release_rebuilds_the_driver_at_the_chosen_source() {
 }
 
 /// Where a bug of the driver stops a release (#9914, acceptance 12): the
-/// command that fails, the fences that ended before it, the one it stops, and
-/// those the skill repeats after the repair.
+/// command that fails, the fences that ended before it, the one it stops, those
+/// the skill repeats after the repair, and what the forge holds at the stop.
 struct Stop {
     broken: &'static str,
     done: &'static [&'static str],
     stopped: &'static str,
     repeated: &'static [&'static str],
+    left: &'static [&'static str],
+}
+
+/// The job a fence starts, and what its output must say beside `BGJOB_RC=0`.
+fn job(marker: &str) -> Option<(&'static str, &'static [&'static str])> {
+    match marker {
+        ASSETS => Some(("release-assets", &[])),
+        VALIDATE => Some(("release-validate-draft", &["DRAFT_ASSETS_VALID=true"])),
+        FINISH => Some((
+            "release-finish",
+            &["IMMUTABLE_RELEASE_VALID=true", "LATEST=true"],
+        )),
+        _ => None,
+    }
 }
 
 const STOPS: [Stop; 4] = [
@@ -604,6 +672,7 @@ const STOPS: [Stop; 4] = [
         done: &[OPEN_PR],
         stopped: MERGE,
         repeated: &[OPEN_PR, MERGE, STAGE, ASSETS, VALIDATE, FINISH],
+        left: &[],
     },
     // After the merge, before the tag.
     Stop {
@@ -611,6 +680,7 @@ const STOPS: [Stop; 4] = [
         done: &[OPEN_PR, MERGE],
         stopped: STAGE,
         repeated: &[STAGE, ASSETS, VALIDATE, FINISH],
+        left: &[],
     },
     // With a draft.
     Stop {
@@ -618,6 +688,7 @@ const STOPS: [Stop; 4] = [
         done: &[OPEN_PR, MERGE, STAGE, ASSETS],
         stopped: VALIDATE,
         repeated: &[STAGE, ASSETS, VALIDATE, FINISH],
+        left: &["created"],
     },
     // After publication, before `stable` moved.
     Stop {
@@ -625,12 +696,14 @@ const STOPS: [Stop; 4] = [
         done: &[OPEN_PR, MERGE, STAGE, ASSETS, VALIDATE],
         stopped: FINISH,
         repeated: &[FINISH],
+        left: &["created", "published"],
     },
 ];
 
 impl Fixture {
-    /// Run the fence with `marker` while the driver has the bug `broken`. A
-    /// merge fence that ends puts the candidate on `origin/main`.
+    /// Run the fence with `marker`, and the wait for the job it starts, while
+    /// the driver has the bug `broken`. A merge fence that ends puts the
+    /// candidate on `origin/main`.
     fn step(&self, marker: &str, broken: &str) -> bool {
         let output = self.run_with(&fence(marker), "", &[("BROKEN", broken)]);
         if output.status.success() && marker == MERGE {
@@ -641,7 +714,31 @@ impl Fixture {
                 git(other, &["merge", "-q", "--no-edit", "FETCH_HEAD"]);
             });
         }
-        output.status.success()
+        let Some((name, wanted)) = job(marker).filter(|_| output.status.success()) else {
+            return output.status.success();
+        };
+        let started = format!("BGJOB_STATUS=STARTED STEP={name} ");
+        assert!(String::from_utf8_lossy(&output.stdout).contains(&started));
+        let wait = self.succeed(&format!("bgjob wait \\\n  --step {name} "));
+        assert!(wait.starts_with("BGJOB_STATUS=DONE\n"), "{wait}");
+        let read = |suffix| {
+            let path = self.root.join(format!("notes/bgjob/{name}.{suffix}"));
+            fs::read_to_string(path).expect("job file")
+        };
+        let said = read("stdout.log");
+        read("result.env") == "BGJOB_RC=0\n"
+            && wanted.iter().all(|want| said.lines().any(|line| line == *want))
+    }
+
+    /// The release's history on the fake forge.
+    fn events(&self) -> Vec<String> {
+        let events = fs::read_to_string(self.root.join("forge/events"));
+        events.unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    /// The commit that `origin`'s `stable` names.
+    fn pin(&self) -> String {
+        git(&self.root.join("origin.git"), &["rev-parse", "stable"])
     }
 
     /// Change `origin/main` from a clone of its own. Returns its new commit.
@@ -686,6 +783,11 @@ fn a_repaired_driver_finishes_the_same_release_wherever_its_bug_stopped_it() {
     for stop in STOPS {
         let broken = stop.broken;
         let release = Fixture::new();
+        let earlier = release.head();
+        git(
+            &release.checkout,
+            &["push", "-q", "origin", "HEAD:refs/heads/stable"],
+        );
         release.cut();
         for marker in stop.done {
             assert!(release.step(marker, broken), "{broken}: {marker}");
@@ -695,6 +797,11 @@ fn a_repaired_driver_finishes_the_same_release_wherever_its_bug_stopped_it() {
         let _earlier = release.calls();
         let tag = ["tag", "--list", "--format=%(objectname)"];
         let tagged = git(&release.checkout, &tag);
+        let history = |events: &[&str], commit: &str| -> Vec<String> {
+            events.iter().map(|event| format!("{event} {commit}")).collect()
+        };
+        assert_eq!(release.events(), history(stop.left, &tagged), "{broken}");
+        assert_eq!(release.pin(), earlier, "{broken}");
 
         let fix = release.on_main(|other| {
             write(&other.join("fixed.txt"), "the fix\n", 0o644);
@@ -717,7 +824,7 @@ fn a_repaired_driver_finishes_the_same_release_wherever_its_bug_stopped_it() {
         assert!(values(&commands, "--version").iter().all(|given| *given == NEW));
         assert!(values(&commands, "--pr").iter().all(|given| *given == "7"));
         let count = |start: &str| {
-            let found = commands.iter().filter(|(_, command)| command.contains(start));
+            let found = commands.iter().filter(|(_, command)| command.starts_with(start));
             found.count()
         };
         // One candidate, cut once.
@@ -732,13 +839,15 @@ fn a_repaired_driver_finishes_the_same_release_wherever_its_bug_stopped_it() {
             .collect();
         assert_eq!(merges.len(), 1, "{broken}: {merges:?}");
         assert!(merges[0].1.ends_with(" --no-admin-fallback"), "{merges:?}");
-        assert_eq!(count("--admin "), 0, "{broken}");
+        let admin = |(_, command): &(String, String)| command.contains("--admin ");
+        assert!(!commands.iter().any(admin), "{broken}");
         // A tag that was there is the one published.
         let published = git(&release.checkout, &tag);
         assert!(tagged.is_empty() || tagged == published, "{broken}");
-        let finished = commands.last().expect("finish");
-        assert!(finished.1.contains("release finish"), "{finished:?}");
-        assert!(finished.1.ends_with(&format!("--source-commit {published}")));
+        // It was created and published once, and then `stable` moved to it.
+        let once = history(&["created", "published"], &published);
+        assert_eq!(release.events(), once, "{broken}");
+        assert_eq!(release.pin(), published, "{broken}");
     }
 }
 

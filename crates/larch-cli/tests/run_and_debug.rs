@@ -248,6 +248,28 @@ fn a_check_keeps_a_dispute_open_and_sorts_its_new_finding() {
     assert!(!open.contains("## 4."), "{open}");
 }
 
+/// The form with grades, which the answer's grammar still takes.
+#[test]
+fn a_graded_answer_is_read_again_in_the_next_rounds() {
+    let world = World::new();
+    world.answers("codex-1", "heads: @HEAD@\nread: total.sh\n## 1. blocking: Empty input still divides by zero\ntotal.sh:2\nThe guard is after the division.\nFix: move the guard up\n## 2. not blocking: The name is unclear\ntotal.sh:1\nWhy.\nFix: rename it\nblocking: 1   not blocking: 1");
+    let keep = "B001 | KEEP | ordinary | total.sh:2\nB002 | KEEP | ordinary | total.sh:1";
+    world.answers("claude-1", keep);
+    world.ends("1", None, 0, "open-1.md: 2");
+    assert!(world.read("review/findings-1-codex.md").contains("## 2. not blocking: "));
+    world.ends("1", None, 0, "open-1.md: 2");
+
+    world.commit("exit 0\n");
+    world.answers("codex-2", "heads: @HEAD@\nsettled: 1,2\nlater: none\n## 3. not blocking: Nothing is printed (new)\ntotal.sh:1\nWhy.\nFix: print 0\nblocking: 0   not blocking: 1");
+    world.answers("claude-2", "B001 | KEEP | ordinary | total.sh:1");
+    let fixed = "## 1. fixed in it\n## 2. fixed in it\n";
+    world.ends("2", Some(fixed), 0, "open-2.md: 1");
+    let head = world.commit("echo 0\n");
+    world.answers("codex-3", "heads: @HEAD@\nsettled: 3\nlater: none\nopen: 0   new: 0");
+    world.ends("3", Some("## 3. fixed in it\n"), 0, &format!("agreed {head}"));
+    assert_eq!((world.called("codex"), world.called("claude")), (3, 2));
+}
+
 #[test]
 fn an_older_defect_is_listed_and_holds_nothing() {
     let world = World::new();
@@ -484,6 +506,21 @@ fn a_second_review_in_one_directory_is_refused() {
     assert!(first.wait().expect("ended").success());
     assert!(code == 1 && said.contains("another review is running"), "{said}");
     assert_eq!(world.called("codex"), 1);
+}
+
+#[test]
+fn a_linked_lock_is_refused_and_its_destination_kept() {
+    let world = World::new();
+    world.write("elsewhere", "text\n");
+    fs::create_dir(world.path("review")).expect("dir");
+    let lock = world.path("review/.lock");
+    std::os::unix::fs::symlink(world.path("elsewhere"), &lock).expect("link");
+    world.ends("1", None, 1, "/.lock: ");
+    assert_eq!(world.read("elsewhere"), "text\n");
+    fs::remove_file(&lock).expect("link");
+    fs::create_dir(&lock).expect("dir");
+    world.ends("1", None, 1, "/.lock: ");
+    assert_eq!(world.called("codex"), 0);
 }
 
 #[test]

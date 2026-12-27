@@ -38,6 +38,7 @@ mod blocker_commands;
 pub(crate) mod bootstrap_commands;
 mod bootstrap_support;
 mod calibration_commands;
+mod changed_files;
 mod checks_identity_commands;
 mod checks_lint_fix_commands;
 mod checks_run_relevant_commands;

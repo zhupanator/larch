@@ -10,6 +10,7 @@ use super::{
     cleaning::CLONES,
     file_names,
     ledger::{RUN_TSV, read_pairs},
+    leftover::LEFTOVER,
     posting, read_file,
     recording::RECORDED,
     round_files::{
@@ -56,8 +57,8 @@ struct Source {
 }
 
 /// A step's subdirectories that are never carried (rule 6): its worker
-/// clones and its bgjob process-control files.
-const NEVER_CARRIED_DIRS: [&str; 2] = [CLONES, "bgjob"];
+/// clones, what was saved of them, and its bgjob process-control files.
+const NEVER_CARRIED_DIRS: [&str; 3] = [CLONES, LEFTOVER, "bgjob"];
 
 /// Whether a path in a step's directory goes through `NEVER_CARRIED_DIRS`, in
 /// any letter case.

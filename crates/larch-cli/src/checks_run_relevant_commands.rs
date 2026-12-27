@@ -9,7 +9,6 @@
 //! `larch_core::implement`; this module owns the impure orchestration.
 
 use std::{
-    collections::BTreeSet,
     ffi::OsString,
     fmt::Write as _,
     fs,
@@ -20,7 +19,7 @@ use std::{
 
 use larch_adapters::GixRepository;
 use larch_core::{
-    ChildEnvironment, HostUtilityProgram, ProcessOutput, RepositoryRead, Revision, StatusOptions,
+    ChildEnvironment, HostUtilityProgram, ProcessOutput, RepositoryRead,
     implement::{
         ChecksResult, build_checks_failure_digest, coverage_from_markers, digest_paths,
         is_rust_relevant_path, normalize_rel, phase_from_markers, read_changed_scope,
@@ -31,14 +30,15 @@ use larch_core::{
 
 use crate::{
     argparse_compat::parse_required_with_help,
+    changed_files::{self, ChangedFilesError},
     child_process::{bounded_request_in, run_bounded},
     implement_dispatch_commands::opt_string,
     runtime_entrypoint::run_verified_larch_with_options_in,
 };
 
 const RUN_RELEVANT_PROG: &str = "cli.py checks run-relevant";
-const RUN_RELEVANT_USAGE: &str = "usage: cli.py checks run-relevant [-h] --site SITE [--tmpdir TMPDIR]\n                                  [--repo-root REPO_ROOT] [--allow-skip]";
-const RUN_RELEVANT_HELP: &str = "usage: cli.py checks run-relevant [-h] --site SITE [--tmpdir TMPDIR]\n                                  [--repo-root REPO_ROOT] [--allow-skip]\n\noptions:\n  -h, --help            show this help message and exit\n  --site SITE\n  --tmpdir TMPDIR\n  --repo-root REPO_ROOT\n  --allow-skip";
+const RUN_RELEVANT_USAGE: &str = "usage: cli.py checks run-relevant [-h] --site SITE [--tmpdir TMPDIR]\n                                  [--repo-root REPO_ROOT] [--base BASE]\n                                  [--allow-skip]";
+const RUN_RELEVANT_HELP: &str = "usage: cli.py checks run-relevant [-h] --site SITE [--tmpdir TMPDIR]\n                                  [--repo-root REPO_ROOT] [--base BASE]\n                                  [--allow-skip]\n\noptions:\n  -h, --help            show this help message and exit\n  --site SITE\n  --tmpdir TMPDIR\n  --repo-root REPO_ROOT\n  --base BASE\n  --allow-skip";
 
 const CONTAINS_PINS_PROG: &str = "cli.py checks contains-pins";
 const CONTAINS_PINS_USAGE: &str = "usage: cli.py checks contains-pins [-h] [--changed-files CHANGED_FILES]\n                                   [--repo-root REPO_ROOT]";
@@ -112,7 +112,7 @@ pub fn checks_run_relevant(arguments: &[OsString]) -> ExitCode {
         RUN_RELEVANT_PROG,
         RUN_RELEVANT_USAGE,
         RUN_RELEVANT_HELP,
-        &["--site", "--tmpdir", "--repo-root"],
+        &["--site", "--tmpdir", "--repo-root", "--base"],
         &["--allow-skip"],
         &["--site"],
     ) {
@@ -130,14 +130,27 @@ pub fn checks_run_relevant(arguments: &[OsString]) -> ExitCode {
         repo_root_arg
     };
     let allow_skip = parsed.flag("--allow-skip");
-    let result = run_relevant_checks(&site, &tmpdir, &repo_root);
+    let base = opt_string(parsed.value("--base"));
+    let base = (!base.is_empty()).then_some(base.as_str());
+    let result = run_relevant_checks_against(&site, &tmpdir, &repo_root, base);
     let (line, code) = result.render(allow_skip);
     println!("{line}");
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
 
 /// Run relevant checks natively and capture a redacted failure log.
+///
+/// The change is what differs from the repository's default branch.
 pub fn run_relevant_checks(site: &str, tmpdir: &str, repo_root: &str) -> ChecksResult {
+    run_relevant_checks_against(site, tmpdir, repo_root, None)
+}
+
+fn run_relevant_checks_against(
+    site: &str,
+    tmpdir: &str,
+    repo_root: &str,
+    base: Option<&str>,
+) -> ChecksResult {
     if !valid_site(site) {
         return ChecksResult::failure(site, 2, "site-validation");
     }
@@ -145,13 +158,18 @@ pub fn run_relevant_checks(site: &str, tmpdir: &str, repo_root: &str) -> ChecksR
         return ChecksResult::failure(site, 2, "tmpdir-validation");
     };
     let start_s = epoch_now();
-    let outcome = run_relevant_checks_impl(site, &canonical_tmp, repo_root);
+    let outcome = run_relevant_checks_impl(site, &canonical_tmp, repo_root, base);
     let end_s = epoch_now();
     record_checks_vendor_task(&canonical_tmp, start_s, end_s, outcome.exit_code);
     outcome
 }
 
-fn run_relevant_checks_impl(site: &str, canonical_tmp: &Path, repo_root: &str) -> ChecksResult {
+fn run_relevant_checks_impl(
+    site: &str,
+    canonical_tmp: &Path,
+    repo_root: &str,
+    base: Option<&str>,
+) -> ChecksResult {
     mark_step_ledger(site);
     let Some(repo) = resolve_checks_repo_root(repo_root) else {
         return ChecksResult::failure(site, 1, "repo-root-unresolved");
@@ -170,7 +188,17 @@ fn run_relevant_checks_impl(site: &str, canonical_tmp: &Path, repo_root: &str) -
         return ChecksResult::failure(site, 1, "log-alloc-failed");
     };
     let mut log = String::new();
-    let rc = run_relevant_checks_inner(&repo, canonical_tmp, &mut log);
+    let changed = match changed_paths_from_git(&repo, base) {
+        Ok(changed) => changed,
+        Err(error) => {
+            // No redacted log: a lint fixer can't repair this, so the repair
+            // loop must not start.
+            eprintln!("ERROR: {error}");
+            let _written = fs::write(&log_file, format!("ERROR: {error}\n"));
+            return ChecksResult::failure(site, 1, error.token());
+        }
+    };
+    let rc = run_relevant_checks_inner(&repo, &changed, canonical_tmp, &mut log);
     if fs::write(&log_file, &log).is_err() {
         return ChecksResult::failure(site, 1, "log-validation-failed");
     }
@@ -187,13 +215,17 @@ fn run_relevant_checks_impl(site: &str, canonical_tmp: &Path, repo_root: &str) -
 }
 
 /// Assemble the relevant-checks log in memory and return the exit code.
-fn run_relevant_checks_inner(repo: &Path, canonical_tmp: &Path, log: &mut String) -> i32 {
-    let changed = changed_paths_from_git(repo);
+fn run_relevant_checks_inner(
+    repo: &Path,
+    changed: &[String],
+    canonical_tmp: &Path,
+    log: &mut String,
+) -> i32 {
     if changed.is_empty() {
         log.push_str("No modified files detected — no scoped validation needed.\n");
         return 0;
     }
-    let regular = existing_regular_files(repo, &changed);
+    let regular = existing_regular_files(repo, changed);
     let rust_changed: Vec<String> = changed
         .iter()
         .filter(|path| is_rust_relevant_path(path))
@@ -213,7 +245,7 @@ fn run_relevant_checks_inner(repo: &Path, canonical_tmp: &Path, log: &mut String
                 return fallback_rc;
             }
         }
-        return run_contain_pin_phase(repo, &changed, log);
+        return run_contain_pin_phase(repo, changed, log);
     }
 
     if !precommit_available() {
@@ -256,7 +288,7 @@ fn run_relevant_checks_inner(repo: &Path, canonical_tmp: &Path, log: &mut String
         return 1;
     }
 
-    run_contain_pin_phase(repo, &changed, log)
+    run_contain_pin_phase(repo, changed, log)
 }
 
 fn run_precommit(
@@ -490,62 +522,12 @@ fn record_precommit_self_edits(
 
 // ---- selection and git helpers ----
 
-fn changed_paths_from_git(repo: &Path) -> Vec<String> {
-    let Ok(repository) = GixRepository::discover(repo) else {
-        return Vec::new();
-    };
-    let mut paths: BTreeSet<String> = BTreeSet::new();
-    if let Ok(head_id) = repository.resolve_revision(&Revision::new(b"HEAD".to_vec())) {
-        let base_id = repository
-            .resolve_revision(&Revision::new(b"origin/main".to_vec()))
-            .ok()
-            .or_else(|| {
-                repository
-                    .resolve_revision(&Revision::new(b"main".to_vec()))
-                    .ok()
-            });
-        if let Some(base_id) = base_id
-            && let Ok(merge_base) = repository.merge_base(&base_id, &head_id)
-            && let (Some(base_tree), Some(head_tree)) = (
-                commit_tree(&repository, &merge_base),
-                commit_tree(&repository, &head_id),
-            )
-            && let Ok(changes) = repository.tree_changes(&base_tree, &head_tree)
-        {
-            for path in changes.paths() {
-                paths.insert(String::from_utf8_lossy(path.as_bytes()).into_owned());
-            }
-        }
-    }
-    if let Ok(status) = repository.status(&StatusOptions {
-        pathspecs: Vec::new(),
-        include_untracked: true,
-        include_ignored: false,
-    }) {
-        for path in status.tree_to_index.paths() {
-            paths.insert(String::from_utf8_lossy(path.as_bytes()).into_owned());
-        }
-        for path in status.index_to_worktree.paths() {
-            paths.insert(String::from_utf8_lossy(path.as_bytes()).into_owned());
-        }
-        for path in &status.untracked {
-            paths.insert(String::from_utf8_lossy(path.as_bytes()).into_owned());
-        }
-    }
-    paths.into_iter().collect()
-}
-
-fn commit_tree(
-    repository: &GixRepository,
-    id: &larch_core::ObjectId,
-) -> Option<larch_core::ObjectId> {
-    repository
-        .walk_commits(id, 1)
-        .ok()?
-        .into_iter()
-        .next()
-        .filter(|commit| commit.id == *id)
-        .map(|commit| commit.tree)
+fn changed_paths_from_git(
+    repo: &Path,
+    base: Option<&str>,
+) -> Result<Vec<String>, ChangedFilesError> {
+    let repository = GixRepository::discover(repo).map_err(|_| ChangedFilesError::Repository)?;
+    changed_files::all_changed_paths(&repository, base)
 }
 
 fn existing_regular_files(repo: &Path, changed: &[String]) -> Vec<String> {
@@ -869,9 +851,12 @@ mod tests {
     fn changed_paths_reports_untracked_and_staged() {
         let repo = init_repo();
         let root = repo.path();
-        assert_eq!(changed_paths_from_git(root), [] as [std::string::String; 0]);
+        assert_eq!(changed_paths_from_git(root, None), Ok(Vec::new()));
         fs::write(root.join("new.txt"), "content\n").expect("write");
-        assert_eq!(changed_paths_from_git(root), vec!["new.txt".to_owned()]);
+        assert_eq!(
+            changed_paths_from_git(root, None),
+            Ok(vec!["new.txt".to_owned()])
+        );
     }
 
     #[test]
@@ -916,6 +901,137 @@ mod tests {
         assert!(line.starts_with("RELEVANT_CHECKS_OK=true SITE=step3"));
     }
 
+    /// Run the checks on `repo`, and return the result with the log's text.
+    fn run_checks(repo: &Path, base: Option<&str>) -> (ChecksResult, String) {
+        let session = SessionDir::new();
+        let result = run_relevant_checks_against(
+            "step3",
+            &session.path.to_string_lossy(),
+            &repo.to_string_lossy(),
+            base,
+        );
+        let log = fs::read_to_string(session.path.join("relevant-checks/step3-1.log"))
+            .expect("captured log");
+        (result, log)
+    }
+
+    /// A clean checkout of `branch` whose last commit deletes a file, so that
+    /// a run that sees the change needs no pre-commit.
+    fn repo_with_a_committed_deletion(branch: &str) -> TempDir {
+        let repo = TempDir::new().expect("repo");
+        let root = repo.path();
+        git(root, &["init", "-q", "-b", branch]);
+        git(root, &["config", "user.email", "t@example.invalid"]);
+        git(root, &["config", "user.name", "Test"]);
+        fs::write(root.join("gone.txt"), "x\n").expect("write");
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-q", "-m", "base"]);
+        git(root, &["checkout", "-q", "-b", "feature"]);
+        git(root, &["rm", "-q", "gone.txt"]);
+        git(root, &["commit", "-q", "-m", "delete"]);
+        repo
+    }
+
+    fn assert_unknown(result: &ChecksResult, log: &str, reason: &str, remedy: &str) {
+        assert_eq!(
+            result.render(true),
+            (format!("STATUS=fail FAILURE_REASON={reason}"), 1),
+            "{log}"
+        );
+        assert_eq!(result.raw_log_path, None, "no log for a lint fixer");
+        assert!(log.starts_with("ERROR: ") && log.contains(remedy), "{log}");
+    }
+
+    #[test]
+    fn run_relevant_checks_fails_when_the_default_branch_is_unknown() {
+        let repo = repo_with_a_committed_deletion("trunk");
+        let (result, log) = run_checks(repo.path(), None);
+        assert_unknown(
+            &result,
+            &log,
+            "changed-files-default-branch-unknown",
+            "git remote set-head origin --auto",
+        );
+    }
+
+    #[test]
+    fn run_relevant_checks_uses_the_recorded_default_branch_or_the_given_base() {
+        let repo = repo_with_a_committed_deletion("trunk");
+        let root = repo.path();
+        let (result, log) = run_checks(root, Some("trunk"));
+        assert!(result.ok, "{result:?}");
+        assert!(log.contains("No existing regular files"), "{log}");
+
+        git(root, &["update-ref", "refs/remotes/origin/trunk", "trunk"]);
+        git(
+            root,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        );
+        // A `main` that already holds the change must not hide it.
+        git(root, &["branch", "main"]);
+        let (result, log) = run_checks(root, None);
+        assert!(result.ok, "{result:?}");
+        assert!(log.contains("No existing regular files"), "{log}");
+
+        let (result, log) = run_checks(root, Some("absent"));
+        assert_unknown(&result, &log, "changed-files-base-not-found", "Fetch it");
+    }
+
+    #[test]
+    fn run_relevant_checks_fails_without_a_merge_base() {
+        let repo = repo_with_a_committed_deletion("main");
+        let root = repo.path();
+        git(root, &["checkout", "-q", "--orphan", "unrelated"]);
+        git(root, &["commit", "-q", "--allow-empty", "-m", "unrelated"]);
+        let (result, log) = run_checks(root, None);
+        assert_unknown(
+            &result,
+            &log,
+            "changed-files-no-merge-base",
+            "git fetch --unshallow",
+        );
+    }
+
+    #[test]
+    fn run_relevant_checks_fails_when_the_trees_cannot_be_compared() {
+        let repo = repo_with_a_committed_deletion("main");
+        let root = repo.path();
+        let output = Command::new("git") // lint-subprocess-via-runner: ok test fixture reads a throwaway repo
+            .args(["rev-parse", "main:"])
+            .current_dir(root)
+            .output()
+            .expect("git runs");
+        let tree = String::from_utf8(output.stdout).expect("hex");
+        let (fanout, rest) = tree.trim().split_at(2);
+        fs::remove_file(root.join(".git/objects").join(fanout).join(rest)).expect("loose tree");
+        let (result, log) = run_checks(root, None);
+        assert_unknown(
+            &result,
+            &log,
+            "changed-files-tree-comparison-failed",
+            "git fsck",
+        );
+    }
+
+    #[test]
+    fn run_relevant_checks_fails_when_the_status_cannot_be_read() {
+        let repo = init_repo();
+        let root = repo.path();
+        fs::write(root.join("new.txt"), "content\n").expect("write");
+        fs::write(root.join(".git/index"), "not an index").expect("corrupt index");
+        let (result, log) = run_checks(root, None);
+        assert_unknown(
+            &result,
+            &log,
+            "changed-files-status-unreadable",
+            "git status",
+        );
+    }
+
     #[test]
     fn run_relevant_checks_skips_precommit_when_no_regular_files() {
         let repo = init_repo();
@@ -926,7 +1042,11 @@ mod tests {
         fs::remove_file(root.join("tracked.txt")).expect("remove");
         // The changed set now carries a deleted path with no regular file, so the
         // pre-commit phase is skipped and only the contains-pin probe runs.
-        assert!(changed_paths_from_git(root).contains(&"tracked.txt".to_owned()));
+        assert!(
+            changed_paths_from_git(root, None)
+                .expect("changed set")
+                .contains(&"tracked.txt".to_owned())
+        );
         let session = SessionDir::new();
         let result = run_relevant_checks(
             "step6",

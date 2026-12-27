@@ -43,7 +43,7 @@ use larch_core::implement_epic::{
         render_asked,
     },
     panel_pins::{Cli, ReviewerProbe},
-    read_optional,
+    parse_utc, read_optional,
     records::{gather, parse_costs, to_cents},
     settings::{ENV_PREFIX, dollars, parse_dollars, parse_protocol},
     table::{WaitingRow, one_line, parse_waiting_for},
@@ -76,9 +76,11 @@ fn read(dir: &Path, name: &str) -> String {
 /// A key-tab-value file's pairs; lines of another form are skipped.
 #[must_use]
 pub fn read_pairs(path: &Path) -> BTreeMap<String, String> {
-    fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
+    pairs_of(&fs::read_to_string(path).unwrap_or_default())
+}
+
+fn pairs_of(text: &str) -> BTreeMap<String, String> {
+    text.lines()
         .filter_map(|line| line.split_once('\t'))
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
         .collect()
@@ -1181,6 +1183,131 @@ pub fn session_runs(dir: &Path, epic: &str, n: u32, id: &str) -> Result<Vec<Path
     }
     runs.sort();
     Ok(runs.into_iter().map(|(_, path)| path).collect())
+}
+
+/// The run whose state the last session of the loop in `dir` left: the one its
+/// hand-back names, or with none in form its newest run. Never another
+/// session's, and always one of `roots`, the epic's run directories beside
+/// `dir`; `unread` are the places there that may be one.
+///
+/// # Errors
+/// Why it can't be told for sure.
+pub(super) fn concluded_run(
+    dir: &Path,
+    epic: &str,
+    roots: &[PathBuf],
+    unread: &[String],
+) -> Result<PathBuf, String> {
+    let rows = ledger(dir)?;
+    let last = rows
+        .last()
+        .ok_or_else(|| "the loop had no session".to_owned())?;
+    let (n, id) = (last.session, last.id.as_str());
+    let real = |path: &Path| fs::canonicalize(path).ok();
+    let text = super::granting::read_ledger(&dir.join(format!("session-{n}.md")))?;
+    if let Ok(handback) = parse_session_for(&text, n, 2) {
+        let own = PathBuf::from(handback.run);
+        // A link's own name is kept, so one that leads to a run is none.
+        let named = own
+            .parent()
+            .and_then(real)
+            .zip(own.file_name())
+            .map(|(parent, name)| parent.join(name));
+        return roots
+            .iter()
+            .find(|root| named.is_some() && real(root) == named && run_is(root, epic, n, id))
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "nothing shows that {} is the run of session {n}",
+                    own.display()
+                )
+            });
+    }
+    if let Some(place) = unread.first() {
+        return Err(format!("session {n}'s newest run may be {place}"));
+    }
+    let mut runs = Vec::new();
+    // The loop's own directory names the epic too.
+    for root in roots.iter().filter(|root| real(root) != real(dir)) {
+        if let Some(started) = started_in(root, epic, n, id)? {
+            runs.push((started, root));
+        }
+    }
+    let gone = |made: &&PathBuf| {
+        !runs
+            .iter()
+            .any(|(_, run)| run.file_name() == made.file_name())
+    };
+    if let Some(gone) = allowance::issued_runs(dir, n)?.iter().find(gone) {
+        return Err(format!("session {n}'s run {} is gone", gone.display()));
+    }
+    runs.sort();
+    let (started, newest) = runs
+        .pop()
+        .ok_or_else(|| format!("session {n} left no run"))?;
+    if runs.last().is_some_and(|(before, _)| *before == started) {
+        return Err(format!("session {n} left two runs of one time"));
+    }
+    Ok(newest.clone())
+}
+
+/// When session `n`, whose id is `id`, started the run `root` of `epic`; `None`
+/// for another session's.
+///
+/// # Errors
+/// What of its records is missing or malformed, or contradicts another, so that
+/// it may be a newer run of the session.
+fn started_in(root: &Path, epic: &str, n: u32, id: &str) -> Result<Option<i64>, String> {
+    let file = root.join(RUN_TSV);
+    let unsure = |why: &dyn std::fmt::Display| Err(format!("{}: {why}", file.display()));
+    let text = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) => {
+            // A start cut short has the session it was for in `session` alone.
+            let session = fs::read_to_string(root.join("session")).unwrap_or_default();
+            let words: Vec<&str> = session.split_whitespace().collect();
+            return match words[..] {
+                [number, key]
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        && number.parse::<u32>().is_ok()
+                        && (number.parse() != Ok(n) || key != id) =>
+                {
+                    Ok(None)
+                }
+                _ => unsure(&error),
+            };
+        }
+    };
+    for key in ["epic", "session", "id", "started"] {
+        let mut values = text
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .filter(|(name, _)| *name == key)
+            .map(|(_, value)| value.trim());
+        let first = values.next();
+        if values.any(|value| Some(value) != first) {
+            return unsure(&format!("it has more than one `{key}`"));
+        }
+    }
+    let pairs = pairs_of(&text);
+    let field = |key| pairs.get(key).map_or("", |value| value.trim());
+    let Ok(session) = field("session").parse::<u32>() else {
+        return unsure(&"it names no session");
+    };
+    if field("epic") != epic || field("id").is_empty() || (session != n && field("id") == id) {
+        return unsure(&"it does not tell whose run it is");
+    }
+    match fs::read_to_string(root.join("session")) {
+        Ok(own) if own.split_whitespace().eq([field("session"), field("id")]) => {}
+        Ok(_) => return unsure(&"its `session` file names another session"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return unsure(&format!("its `session` file: {error}")),
+    }
+    if field("id") != id {
+        return Ok(None);
+    }
+    parse_utc(field("started")).map_or_else(|| unsure(&"it has no start time"), |at| Ok(Some(at)))
 }
 
 /// The rows of `run`'s waiting list the operator answers: its question

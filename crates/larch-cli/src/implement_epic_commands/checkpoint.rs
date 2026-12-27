@@ -1653,8 +1653,9 @@ pub async fn checkpoint_with(
     lines.extend(post_comments(forge, &epic, &key, comments, loop_row.as_ref()).await);
     lines.extend(sync_children(forge, run).await?);
     for step in &run.table()?.steps {
-        let cleaned = if step.state.is_landed() {
-            // A clone a process still worked in at the step's `clean` is retried here.
+        let cleaned = if super::cleaning::is_settled(step.state) {
+            // A clone a process still worked in at the step's `clean` is
+            // retried here, and a dropped step's go here first.
             super::cleaning::clean_step(forge, run, &step.name, &[]).await?
         } else if step.kind == StepKind::Issue {
             super::cleaning::free_ended(run, &step.name).await?

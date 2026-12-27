@@ -24,8 +24,42 @@ fn write_stub(dir: &Path, name: &str, body: &str) -> String {
     path.display().to_string()
 }
 
-/// Run `implement code-flow-diagram` against `tmpdir` from a non-repository working
-/// directory so the changed-file probe is deterministic and offline.
+/// A repository whose `HEAD` is its `origin/main`, so the changed-file list is
+/// known to be empty, offline.
+fn unchanged_repo() -> TempDir {
+    let work = TempDir::new().unwrap();
+    git(work.path(), &["init", "--quiet"]);
+    git(
+        work.path(),
+        &[
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "user.name=T",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "base",
+        ],
+    );
+    git(
+        work.path(),
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
+    work
+}
+
+fn git(root: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture
+        .args(args)
+        .current_dir(root)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?} failed");
+}
+
+/// Run `implement code-flow-diagram` against `tmpdir` from the working directory `work`.
 fn run(
     tmpdir: &Path,
     work: &Path,
@@ -121,7 +155,7 @@ fn rejects_relative_tmpdir_and_unsafe_base_names() {
 #[test]
 fn accepts_a_valid_mermaid_diagram() {
     let tmp = TempDir::new().unwrap();
-    let work = TempDir::new().unwrap();
+    let work = unchanged_repo();
     let stubs = TempDir::new().unwrap();
     let launcher = write_stub(
         stubs.path(),
@@ -155,7 +189,7 @@ fn accepts_a_valid_mermaid_diagram() {
 #[test]
 fn rejects_an_unsafe_mermaid_diagram() {
     let tmp = TempDir::new().unwrap();
-    let work = TempDir::new().unwrap();
+    let work = unchanged_repo();
     let stubs = TempDir::new().unwrap();
     let launcher = write_stub(
         stubs.path(),
@@ -177,7 +211,7 @@ fn rejects_an_unsafe_mermaid_diagram() {
 #[test]
 fn reports_candidate_write_failure() {
     let tmp = TempDir::new().unwrap();
-    let work = TempDir::new().unwrap();
+    let work = unchanged_repo();
     let stubs = TempDir::new().unwrap();
     fs::create_dir(tmp.path().join("code-flow-diagram.candidate.md")).unwrap();
     let launcher = write_stub(
@@ -198,7 +232,7 @@ fn reports_candidate_write_failure() {
 #[test]
 fn reports_candidate_promotion_failure() {
     let tmp = TempDir::new().unwrap();
-    let work = TempDir::new().unwrap();
+    let work = unchanged_repo();
     let stubs = TempDir::new().unwrap();
     fs::create_dir(tmp.path().join("code-flow-diagram.md")).unwrap();
     let launcher = write_stub(
@@ -219,7 +253,7 @@ fn reports_candidate_promotion_failure() {
 #[test]
 fn labels_a_launcher_failure_class_without_retry() {
     let tmp = TempDir::new().unwrap();
-    let work = TempDir::new().unwrap();
+    let work = unchanged_repo();
     let stubs = TempDir::new().unwrap();
     // Exit 1 with no output file written: a hard failure that is not retried.
     let launcher = write_stub(
@@ -242,7 +276,7 @@ fn labels_a_launcher_failure_class_without_retry() {
 #[test]
 fn retries_then_succeeds_and_records_the_sidecar() {
     let tmp = TempDir::new().unwrap();
-    let work = TempDir::new().unwrap();
+    let work = unchanged_repo();
     let stubs = TempDir::new().unwrap();
     let counter = stubs.path().join("count");
     // First attempt times out with an empty file; the first retry succeeds.
@@ -272,7 +306,7 @@ fn retries_then_succeeds_and_records_the_sidecar() {
 #[test]
 fn persistent_empty_output_is_empty_generation() {
     let tmp = TempDir::new().unwrap();
-    let work = TempDir::new().unwrap();
+    let work = unchanged_repo();
     let stubs = TempDir::new().unwrap();
     // Always exit 0 with an empty file: retried to the cap, then empty-generation.
     let launcher = write_stub(
@@ -289,4 +323,34 @@ fn persistent_empty_output_is_empty_generation() {
     let recorded = fs::read_to_string(&sidecar).unwrap();
     assert!(recorded.contains("FIRST_RC=0"), "{recorded}");
     assert!(recorded.contains("RETRIES=4"), "{recorded}");
+}
+
+#[test]
+fn an_unknown_change_starts_no_generation() {
+    let tmp = TempDir::new().unwrap();
+    let work = unchanged_repo();
+    git(
+        work.path(),
+        &["update-ref", "-d", "refs/remotes/origin/main"],
+    );
+    let stubs = TempDir::new().unwrap();
+    let marker = stubs.path().join("ran");
+    let launcher = write_stub(
+        stubs.path(),
+        "never.sh",
+        "#!/bin/sh\n: > \"$LARCH_STUB_MARKER\"\nexit 0\n",
+    );
+    run(
+        tmp.path(),
+        work.path(),
+        &launcher,
+        &[("LARCH_STUB_MARKER", &marker.display().to_string())],
+    )
+    .code(1)
+    .stdout(predicates::str::contains("STATUS=failed"))
+    .stdout(predicates::str::contains(
+        "SKIP_REASON=changed-files-base-not-found: ",
+    ));
+    assert!(!marker.exists());
+    assert!(tmp.path().join("code-flow-diagram.failure.log").is_file());
 }

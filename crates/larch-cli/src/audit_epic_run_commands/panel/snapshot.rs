@@ -25,7 +25,7 @@ use larch_adapters::{
     GixRepository, InitRequest, RemoteMutationRequest,
 };
 use larch_core::{
-    RepositoryRead as _, Revision, StatusOptions,
+    HeldFile, RepositoryRead as _, Revision, StatusOptions,
     audit_epic_run::{
         panel::{Origin, PANEL_DIR, SNAPSHOT_FILE, Snapshot, shipped},
         read::skill_part,
@@ -133,8 +133,9 @@ fn recorded(panel: &Path) -> Result<Option<Snapshot>, String> {
 pub async fn take(panel: &Path, sources: &Sources) -> Result<Snapshot, String> {
     let path = panel.join(".snapshot.lock");
     let named = |error: io::Error| format!("{}: {error}", path.display());
-    let lock = fs::File::create(&path).map_err(named)?;
-    lock.lock().map_err(named)?;
+    let _held = fs::File::create(&path)
+        .and_then(HeldFile::lock)
+        .map_err(named)?;
     if let Some(snapshot) = recorded(panel)? {
         return Ok(snapshot);
     }

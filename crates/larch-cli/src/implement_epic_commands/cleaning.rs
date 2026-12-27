@@ -5,7 +5,11 @@
 //! entry of `steps/<step>/clones/` in this run and in every earlier session's
 //! run of the same epic beside it (the run's scratch roots), and keeps the
 //! step's records. It follows no symlink, deletes no clone that a running
-//! process works in, and `checkpoint` retries what is left.
+//! process works in, and `checkpoint` and `loop-end` retry what is left, a
+//! dropped step's clones too (#9995). Work a clone alone holds is saved first
+//! (`leftover.rs`); a clone that can't be judged or saved loses its build
+//! output alone. What goes is what was looked at, whatever takes its path
+//! meanwhile (`removing.rs`).
 //!
 //! While the step is open, only the build output of a clone whose agent has
 //! ended goes (#9467): `fixer-check` and `checkpoint` free a fixer's once its
@@ -19,31 +23,42 @@ use super::{
     attempts::newest_landing,
     binding::with_forge,
     clone::{Git, changed_names, failed, git_ref},
-    fixing, replying, reviewing, round_inputs,
+    fixing, ledger,
+    leftover::{self, Item},
+    removing::{Entry, Opened},
+    replying, reviewing, round_inputs,
 };
 use larch_adapters::{
     GitLsRemoteTarget, GitRemote, GixRepository, LsRemoteRequest, NoopProcessObserver,
     TokioProcessRunner, probe_working_directories, runtime::Cancellation,
 };
 use larch_core::{
-    ObjectId, ReferenceTarget, RepositoryError, RepositoryRead as _, Revision, StatusOptions,
+    Head, ObjectId, ReferenceTarget, RepositoryError, RepositoryRead as _, Revision, StatusOptions,
     implement_epic::{
         elsewhere,
         forge::{ChangeRequest, ChangeState, RunForge},
         handback::{Verdict, v2::parse_owner_v2},
         identity::step_prs,
         inputs, is_token,
-        table::{Step, StepState, is_sha},
+        table::{Step, StepState, is_sha, one_line, parse_list},
     },
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs, io,
     os::unix::ffi::OsStrExt as _,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
+
+/// Why a cleaning stops the jobs a settled step left running in its clones.
+const CLEAN_STOP_REASON: &str = "left running in a clone of a finished step";
+/// How long `loop-end` starts deleting before it leaves the rest and says so.
+const END_BUDGET: Duration = Duration::from_secs(200);
+/// How long a cleaning waits for others of the same clones.
+const LOCK_WAIT: Duration = Duration::from_mins(1);
 
 /// The directory under a step directory that holds its workers' clones.
 pub const CLONES: &str = "clones";
@@ -84,39 +99,82 @@ pub fn new_clone_dir(step_dir: &Path, word: &str) -> Result<PathBuf, String> {
 /// The run directories that may hold this step's clones: this run and every
 /// directory beside it whose `epic` file names the same epic.
 pub(super) fn scratch_roots(run: &Run) -> Vec<PathBuf> {
-    let epic = run.epic();
     let own = fs::canonicalize(&run.dir).unwrap_or_else(|_| run.dir.clone());
     let mut roots = vec![run.dir.clone()];
-    if let Some(parent) = run.dir.parent()
-        && let Ok(entries) = fs::read_dir(parent)
-    {
-        let mut siblings: Vec<PathBuf> = entries
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-            .map(|entry| entry.path())
-            .filter(|path| fs::canonicalize(path).is_ok_and(|real| real != own))
-            .filter(|path| {
-                fs::read_to_string(path.join("epic")).is_ok_and(|text| text.trim() == epic)
-            })
-            .collect();
-        siblings.sort();
+    if let Some(parent) = run.dir.parent() {
+        let (mut siblings, _) = roots_in(parent, &run.epic());
+        siblings.retain(|path| fs::canonicalize(path).is_ok_and(|real| real != own));
         roots.extend(siblings);
     }
     roots
 }
 
+/// The directories in `parent` whose `epic` file names `epic`, by name, and a
+/// line for each place that could not be read, so may be one.
+fn roots_in(parent: &Path, epic: &str) -> (Vec<PathBuf>, Vec<String>) {
+    let (mut roots, mut unread) = (Vec::new(), Vec::new());
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) => return (roots, vec![format!("{} {error}", parent.display())]),
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                unread.push(format!("{} {error}", parent.display()));
+                continue;
+            }
+        };
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => {}
+            Ok(_) => continue,
+            Err(error) => {
+                unread.push(format!("{} {error}", path.display()));
+                continue;
+            }
+        }
+        match fs::read_to_string(path.join("epic")) {
+            Ok(text) if text.trim() == epic => roots.push(path),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                unread.extend(lost_epic(&path, epic));
+            }
+            Err(error) => unread.push(format!("{} {error}", path.display())),
+        }
+    }
+    roots.sort();
+    (roots, unread)
+}
+
+/// The line of a directory with no `epic` file whose `run.tsv` names `epic`, or
+/// can't be read, so may.
+fn lost_epic(path: &Path, epic: &str) -> Option<String> {
+    let named = match fs::read_to_string(path.join(ledger::RUN_TSV)) {
+        Ok(text) => text
+            .lines()
+            .any(|line| line.split_once('\t') == Some(("epic", epic)))
+            .then(|| "it is a run of the epic with no `epic` file".to_owned()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => Some(error.to_string()),
+    };
+    named.map(|why| format!("{} {why}", path.display()))
+}
+
 /// What to delete, and the lines saying why a place was kept.
 #[derive(Default)]
-struct Found {
-    entries: Vec<Entry>,
+pub(super) struct Found {
+    pub(super) entries: Vec<Entry>,
     kept: Vec<String>,
 }
 
-/// A path to delete, and the clone it is or is in: a process working anywhere
-/// in the clone keeps it.
-struct Entry {
-    clone: PathBuf,
-    path: PathBuf,
+impl Found {
+    fn add(&mut self, entry: Result<Entry, String>) {
+        match entry {
+            Ok(entry) => self.entries.push(entry),
+            Err(kept) => self.kept.push(kept),
+        }
+    }
 }
 
 /// The entries of the step's clone directory under one scratch root, by name;
@@ -137,29 +195,42 @@ fn clones_under(root: &Path, step: &str) -> Result<Vec<PathBuf>, String> {
                     path.display()
                 ));
             }
-            Err(_) => return Ok(Vec::new()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(format!("kept {} {error}", path.display())),
         }
     }
-    let entries =
-        fs::read_dir(&path).map_err(|error| format!("kept {} {error}", path.display()))?;
-    let mut names: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .collect();
+    let mut names = fs::read_dir(&path)
+        .and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect::<io::Result<Vec<PathBuf>>>()
+        })
+        .map_err(|error| format!("kept {} {error}", path.display()))?;
     names.sort();
     Ok(names)
 }
 
-/// The step's clones under every scratch root, each to delete whole.
-fn find(run: &Run, step: &str) -> Found {
+/// The step's clones under every scratch root, each to delete whole. Those of
+/// a root that `held` doesn't have stay.
+fn find(run: &Run, step: &str, held: &Held) -> Found {
     let mut found = Found::default();
     for root in scratch_roots(run) {
-        match clones_under(&root, step) {
-            Ok(clones) => found.entries.extend(clones.into_iter().map(|clone| Entry {
-                path: clone.clone(),
-                clone,
-            })),
-            Err(kept) => found.kept.push(kept),
+        let clones = match clones_under(&root, step) {
+            Ok(clones) => clones,
+            Err(kept) => {
+                found.kept.push(kept);
+                continue;
+            }
+        };
+        for clone in clones {
+            match held.roots.get(&root) {
+                Some(Ok(_)) => found.add(Entry::find(&root, &clone)),
+                Some(Err(why)) => found.kept.push(format!("kept {} {why}", clone.display())),
+                None => found.kept.push(format!(
+                    "kept {} it was made while its step was cleaned",
+                    clone.display()
+                )),
+            }
         }
     }
     found
@@ -169,34 +240,166 @@ fn find(run: &Run, step: &str) -> Found {
 const CARGO_MARKS: [&str; 2] = ["CACHEDIR.TAG", ".rustc_info.json"];
 
 /// Whether the directory at `target` has one of cargo's marks.
-fn cargo_marked(target: &Path) -> bool {
-    let kind = |path: &Path| fs::symlink_metadata(path).map(|meta| meta.file_type());
-    kind(target).is_ok_and(|kind| kind.is_dir())
-        && CARGO_MARKS
-            .iter()
-            .any(|mark| kind(&target.join(mark)).is_ok_and(|kind| kind.is_file()))
+fn cargo_marked(target: &Path) -> io::Result<bool> {
+    if !is_dir(target)? {
+        return Ok(false);
+    }
+    for mark in CARGO_MARKS {
+        if is_file(&target.join(mark))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// What cargo and its tools write at the top of a `target` directory beside
+/// the profile directories, which [`cargo_dir`] knows.
+const CARGO_FILES: [&str; 7] = [
+    CARGO_MARKS[0],
+    CARGO_MARKS[1],
+    ".rustdoc_fingerprint.json",
+    ".future-incompat-report.json",
+    ".cargo-lock",
+    ".build-lock",
+    ".DS_Store",
+];
+const CARGO_DIRS: [&str; 7] = [
+    "debug",
+    "release",
+    "doc",
+    "package",
+    "tmp",
+    "nextest",
+    "rust-analyzer",
+];
+
+/// Whether `path` has one of `names`.
+fn named(path: &Path, names: &[&str]) -> bool {
+    path.file_name()
+        .is_some_and(|name| names.iter().any(|known| name == *known))
+}
+
+/// Whether a directory is at `path`, no link to one. What can't be looked at is
+/// an error, never none.
+fn is_dir(path: &Path) -> io::Result<bool> {
+    Ok(leftover::kind_at(path)?.is_some_and(|kind| kind.is_dir()))
+}
+
+fn is_file(path: &Path) -> io::Result<bool> {
+    Ok(leftover::kind_at(path)?.is_some_and(|kind| kind.is_file()))
+}
+
+/// Whether `path`, in a marked `target` or a target triple's directory there,
+/// is a directory cargo builds in: one it always names so, or one with a
+/// profile's files.
+fn cargo_dir(path: &Path) -> io::Result<bool> {
+    Ok(is_dir(path)? && (named(path, &CARGO_DIRS) || is_dir(&path.join(".fingerprint"))?))
+}
+
+/// Whether `path` is a target triple's directory: one with profiles in it.
+fn has_profiles(path: &Path) -> io::Result<bool> {
+    if !is_dir(path)? {
+        return Ok(false);
+    }
+    for name in leftover::names_in(path)? {
+        let child = path.join(&name);
+        // Never what a link there leads to.
+        if is_dir(&child)? && is_dir(&child.join(".fingerprint"))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The clone's build output to delete, and a line for each part that stays.
+#[derive(Default)]
+struct Built {
+    entries: Vec<Entry>,
+    kept: Vec<String>,
+}
+
+/// Why nothing shows what git tracks in a repository that is no new one.
+const INDEX_GONE: &str = "its index is missing";
+
+/// The build output in `dir`, a marked `target` or a directory in it that has
+/// profiles but no name of cargo's: `dir` itself when cargo made all of it,
+/// else the directories cargo builds in, and a line for each other part.
+///
+/// # Errors
+/// The `kept` line of a part that can't be read.
+fn parts_built(dir: Entry, top: bool) -> Result<Built, String> {
+    let unread = |path: &Path, error: io::Error| format!("kept {} {error}", path.display());
+    let inside = leftover::names_in(&dir.path).map_err(|error| unread(&dir.path, error))?;
+    let mut built = Built::default();
+    for name in inside {
+        let part = dir.part(&name)?;
+        let unread = |error| unread(&part.path, error);
+        if cargo_dir(&part.path).map_err(unread)? {
+            built.entries.push(part);
+        } else if top && has_profiles(&part.path).map_err(unread)? {
+            let below = parts_built(part, false)?;
+            built.entries.extend(below.entries);
+            built.kept.extend(below.kept);
+        } else if !(named(&part.path, &CARGO_FILES) && is_file(&part.path).map_err(unread)?) {
+            built.kept.push(format!(
+                "kept {} nothing shows that cargo made it",
+                part.path.display().to_string().escape_debug()
+            ));
+        }
+    }
+    if built.kept.is_empty() {
+        built.entries = vec![dir];
+    }
+    Ok(built)
 }
 
 /// The clone's build output: its own `target` directory, when cargo marked it
 /// and git tracks nothing in it. A symlink is none, nor is a `target` that
-/// something else made, nor one in a clone git cannot read.
-fn build_output(clone: PathBuf) -> Option<Entry> {
-    let is_dir = fs::symlink_metadata(&clone).is_ok_and(|meta| meta.file_type().is_dir());
-    let path = clone.join("target");
-    let untracked = || {
-        GixRepository::open_ignoring_environment(&clone)
-            .and_then(|repository| repository.tracked_paths())
-            .is_ok_and(|paths| {
-                // A file system may fold case: `Target/` is `target/` there.
-                !paths.iter().any(|path| {
-                    path.as_bytes()
-                        .split(|byte| *byte == b'/')
-                        .next()
-                        .is_some_and(|top| top.eq_ignore_ascii_case(b"target"))
-                })
-            })
-    };
-    (is_dir && cargo_marked(&path) && untracked()).then_some(Entry { clone, path })
+/// something else made. With anything in it that cargo did not make, only the
+/// directories cargo builds in go, and its mark stays with the rest. Where
+/// nothing shows what git tracks, all of it stays.
+fn build_output(clone: &Entry) -> Built {
+    built_in(clone).unwrap_or_else(|kept| Built {
+        kept: vec![kept],
+        ..Built::default()
+    })
+}
+
+/// [`build_output`].
+///
+/// # Errors
+/// The `kept` line of a `target` that can't be judged.
+fn built_in(clone: &Entry) -> Result<Built, String> {
+    let path = clone.clone.join("target");
+    let unread = |error: io::Error| format!("kept {} {error}", path.display());
+    if !is_dir(&clone.clone).map_err(unread)? || !is_dir(&path).map_err(unread)? {
+        return Ok(Built::default());
+    }
+    // Which directory it is comes first: all that follows is of that one.
+    let target = clone.part(OsStr::new("target"))?;
+    if !cargo_marked(&path).map_err(unread)? {
+        return Ok(Built::default());
+    }
+    let tracked = GixRepository::open_ignoring_environment(&clone.clone)
+        .and_then(|repository| repository.known_tracked_paths())
+        .map_err(|error| error.to_string())
+        .and_then(|paths| paths.ok_or_else(|| INDEX_GONE.to_owned()))
+        .map_err(|why| {
+            format!(
+                "kept {} what git tracks in it can't be read: {why}",
+                path.display()
+            )
+        })?;
+    // A file system may fold case: `Target/` is `target/` there.
+    if tracked.iter().any(|path| {
+        path.as_bytes()
+            .split(|byte| *byte == b'/')
+            .next()
+            .is_some_and(|top| top.eq_ignore_ascii_case(b"target"))
+    }) {
+        return Ok(Built::default());
+    }
+    parts_built(target, true)
 }
 
 /// The build output of an open step's clones whose agent has ended, in this
@@ -237,15 +440,25 @@ fn find_ended(run: &Run, step: &str) -> Found {
         let goes_on = root == run.dir && !last_owner;
         let open_fixer = !replying::open_fixers(&dir, step).is_ok_and(|open| open.is_empty());
         let ended_fixers = fixing::ended_clones(&dir);
-        for build in clones.into_iter().filter_map(build_output) {
+        for clone in clones {
+            let built = match Entry::find(&root, &clone) {
+                Ok(entry) => build_output(&entry),
+                Err(kept) => {
+                    found.kept.push(kept);
+                    continue;
+                }
+            };
+            if built.entries.is_empty() && built.kept.is_empty() {
+                continue;
+            }
             // Where no creation time is kept, the later last change serves.
-            let made = fs::symlink_metadata(&build.clone)
+            let made = fs::symlink_metadata(&clone)
                 .and_then(|meta| meta.created().or_else(|_| meta.modified()));
             let owner_ended =
                 handed_back || newest.is_some_and(|newest| made.is_ok_and(|made| made < newest));
             // A step named `fix` has both named alike: read as its owner's.
-            let fixer_clone = step != "fix" && fixing::is_fixer_clone(&build.clone);
-            let who = if ended_fixers.contains(&build.clone) {
+            let fixer_clone = step != "fix" && fixing::is_fixer_clone(&clone);
+            let who = if ended_fixers.contains(&clone) {
                 None
             } else if !owner_ended {
                 Some("its owner")
@@ -258,11 +471,14 @@ fn find_ended(run: &Run, step: &str) -> Found {
                 None
             };
             match who {
-                None => found.entries.push(build),
+                None => {
+                    found.entries.extend(built.entries);
+                    found.kept.extend(built.kept);
+                }
                 Some("its owner" | "a successor") if at_work && root == run.dir => {}
                 Some(who) => found.kept.push(format!(
                     "kept {} {who} may be at work",
-                    build.path.display()
+                    clone.join("target").display()
                 )),
             }
         }
@@ -270,34 +486,29 @@ fn find_ended(run: &Run, step: &str) -> Found {
     found
 }
 
-/// The bytes of a tree, counting no symlink's target.
-fn tree_bytes(path: &Path) -> u64 {
+/// The bytes of a tree, counting no symlink's target, and whether all of it
+/// could be read.
+fn tree_bytes(path: &Path) -> (u64, bool) {
     let Ok(meta) = fs::symlink_metadata(path) else {
-        return 0;
+        return (0, false);
     };
     if !meta.file_type().is_dir() {
-        return meta.len();
+        return (meta.len(), true);
     }
-    fs::read_dir(path).map_or(0, |entries| {
-        entries
-            .filter_map(Result::ok)
-            .map(|entry| tree_bytes(&entry.path()))
-            .sum()
+    let Ok(entries) = fs::read_dir(path) else {
+        return (0, false);
+    };
+    entries.fold((0, true), |(bytes, whole), entry| {
+        let (more, read) = entry.map_or((0, false), |entry| tree_bytes(&entry.path()));
+        (bytes + more, whole && read)
     })
 }
 
-/// Why a directory with no `.git` that can be read is kept: it holds anything
-/// but build output cargo marked. `None` for one that doesn't.
+/// Why a directory with no `.git` that can be read is kept: it holds anything,
+/// and nothing shows that git tracks none of it. `None` for an empty one.
 fn unknown_work(clone: &Path) -> Option<String> {
-    let names: Result<Vec<_>, _> = fs::read_dir(clone).and_then(|entries| {
-        entries
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect()
-    });
-    match names {
-        Ok(names) if names.iter().all(|name| name == "target") => (!names.is_empty()
-            && !cargo_marked(&clone.join("target")))
-        .then(|| "a `target` cargo did not mark, and no `.git`".to_owned()),
+    match leftover::names_in(clone) {
+        Ok(names) if names.is_empty() => None,
         Ok(_) => Some("files and no `.git` that can be read".to_owned()),
         Err(error) => Some(format!("it can't be read: {error}")),
     }
@@ -321,28 +532,27 @@ fn held(
 }
 
 /// What a clone names that none of its saved tips holds yet: HEAD and its
-/// branches, and the tags whose commit is no saved tip, each with its own
-/// object, which an annotated tag has beside its commit's.
+/// branches, and the tags, but one that is no more than a name of a saved tip.
 #[derive(Default)]
 struct OpenTips {
     saved: Vec<ObjectId>,
     /// Name and commit.
     tips: Vec<(String, ObjectId)>,
-    /// Name, object and commit.
-    tags: Vec<(String, ObjectId, ObjectId)>,
+    tags: Vec<Tag>,
+}
+
+/// A tag of a clone.
+struct Tag {
+    name: String,
+    /// What it names: an annotated tag has an object of its own.
+    object: ObjectId,
+    /// Its commit; one of a tree or a file has none.
+    commit: Option<ObjectId>,
 }
 
 /// Whether something may be at `path`: only its absence, told for sure, is none.
 fn may_exist(path: &Path) -> bool {
-    fs::symlink_metadata(path).map_or_else(
-        |error| {
-            !matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            )
-        },
-        |_| true,
-    )
+    leftover::kind_at(path).map_or(true, |kind| kind.is_some())
 }
 
 /// Whether the clone holds a change not committed. Git itself compares the
@@ -350,20 +560,36 @@ fn may_exist(path: &Path) -> bool {
 /// attribute converts line endings, an encoding or a keyword, or a filter
 /// applies. No such conversion touches the staged and the untracked files,
 /// which that read tells. Both look at this clone alone, whatever the caller's
-/// `GIT_*` variables name.
+/// `GIT_*` variables name. A file git ignores is one as well, unless it is in a
+/// `target` that is build output through and through.
 ///
 /// # Errors
 /// That git can't tell, as for a file there that is marked assume-unchanged or
 /// skip-worktree: git compares none.
-async fn uncommitted(clone: &Path) -> Result<bool, String> {
+async fn uncommitted(entry: &Entry) -> Result<Option<&'static str>, String> {
+    let clone = &entry.clone;
+    let edited = Some("uncommitted changes");
+    let options = StatusOptions {
+        include_ignored: true,
+        ..StatusOptions::default()
+    };
+    // Git takes a missing index for an empty one, so this comes first: the
+    // index is still there when it is read below.
+    let git = Git::new(clone);
+    let changed = git
+        .cli()?
+        .exact_diff(changed_names(), &git.cancellation)
+        .await
+        .map_err(|error| unread(&failed("compare its files with its index", &error)))?;
     let status = GixRepository::open_ignoring_environment(clone)
-        .and_then(|repository| repository.local_status(&StatusOptions::default()))
-        .map_err(|error| unread(&error))?;
+        .and_then(|repository| repository.known_local_status(&options))
+        .map_err(|error| unread(&error))?
+        .ok_or_else(|| unread(&INDEX_GONE))?;
     if !(status.tree_to_index.is_empty()
         && status.untracked.is_empty()
         && status.unmerged.is_empty())
     {
-        return Ok(true);
+        return Ok(edited);
     }
     if let Some(entry) = status.tracked.iter().find(|entry| {
         (entry.flags.assume_valid || entry.flags.skip_worktree)
@@ -375,32 +601,50 @@ async fn uncommitted(clone: &Path) -> Result<bool, String> {
             String::from_utf8_lossy(entry.path.as_bytes()).escape_debug()
         ));
     }
-    let git = Git::new(clone);
-    let changed = git
-        .cli()?
-        .exact_diff(changed_names(), &git.cancellation)
-        .await
-        .map_err(|error| unread(&failed("compare its files with its index", &error)))?;
-    Ok(!changed.output().stdout().is_empty())
+    if !changed.output().stdout().is_empty() {
+        return Ok(edited);
+    }
+    let target = clone.join("target");
+    let built = matches!(&build_output(entry).entries[..], [all] if all.path == target);
+    let own = status.ignored.iter().any(|ignored| {
+        let path = clone.join(OsStr::from_bytes(ignored.path.as_bytes()));
+        !(built && path.starts_with(&target))
+    });
+    Ok(own.then_some("files git ignores"))
 }
 
-/// The first look at the clone at `clone` for work found nowhere else (#9788):
-/// a change not committed. It leaves the commits on none of the remote branches
-/// as last fetched nor under a head in `pushed`, which a tag of the remote's
-/// may hold. An entry that is no directory, a symlink among them, is no clone,
-/// and what it leads to is not looked at.
+/// What a clone alone holds.
+enum Own {
+    Nothing,
+    /// Work found nowhere else, which can be saved.
+    Work(String),
+    /// Why it can't be told.
+    Unknown(String),
+}
+
+/// The first look at the clone `entry` for work found nowhere else (#9788): a
+/// change not committed, or an ignored file. It leaves the commits on none of
+/// the remote branches as last fetched nor under a head in `pushed`, which a
+/// tag of the remote's may hold. An entry that is no directory, a symlink among
+/// them, is no clone, and what it leads to is not looked at.
 ///
 /// # Errors
 /// Why the clone is kept: what it holds, or that git can't tell.
-async fn unsaved(clone: &Path, pushed: &[String]) -> Result<OpenTips, String> {
-    if !fs::symlink_metadata(clone).is_ok_and(|meta| meta.file_type().is_dir()) {
+async fn unsaved(entry: &Entry, pushed: &[String]) -> Result<OpenTips, Own> {
+    let clone = &entry.clone;
+    let unknown = |error: io::Error| Own::Unknown(format!("it can't be read: {error}"));
+    if !is_dir(clone).map_err(unknown)? {
         return Ok(OpenTips::default());
     }
-    if fs::symlink_metadata(clone.join(".git")).is_err() {
-        return unknown_work(clone).map_or_else(|| Ok(OpenTips::default()), Err);
+    if leftover::kind_at(&clone.join(".git"))
+        .map_err(unknown)?
+        .is_none()
+    {
+        return unknown_work(clone)
+            .map_or_else(|| Ok(OpenTips::default()), |why| Err(Own::Unknown(why)));
     }
-    if uncommitted(clone).await? {
-        return Err("uncommitted changes".to_owned());
+    if let Some(what) = uncommitted(entry).await.map_err(Own::Unknown)? {
+        return Err(Own::Work(what.to_owned()));
     }
     let read = || -> Result<OpenTips, RepositoryError> {
         let repository = GixRepository::open_ignoring_environment(clone)?;
@@ -429,22 +673,26 @@ async fn unsaved(clone: &Path, pushed: &[String]) -> Result<OpenTips, String> {
                     ReferenceTarget::Object(id) => id.clone(),
                     ReferenceTarget::Symbolic(_) => resolve(name)?,
                 };
-                match commit(name) {
-                    Ok(tip) if saved.contains(&tip) => {}
-                    Ok(tip) => tags.push((shown, object, tip)),
+                let commit = match commit(name) {
+                    // No more than a name of a commit found elsewhere.
+                    Ok(tip) if tip == object && saved.contains(&tip) => continue,
+                    Ok(tip) => Some(tip),
                     // One of a tree or a file holds no commit.
-                    Err(_) if repository.object(&object)?.is_some() => {}
+                    Err(_) if repository.object(&object)?.is_some() => None,
                     Err(error) => return Err(error),
-                }
+                };
+                tags.push(Tag {
+                    name: shown,
+                    object,
+                    commit,
+                });
             } else if !name.starts_with(b"refs/remotes/") {
                 tips.push((shown, resolve(name)?));
             }
         }
         // An empty repository has a HEAD that names no commit.
-        match resolve(b"HEAD") {
-            Ok(head) => tips.push(("HEAD".to_owned(), head)),
-            Err(_) if references.is_empty() => {}
-            Err(error) => return Err(error),
+        if !(references.is_empty() && matches!(repository.head()?, Head::Unborn { .. })) {
+            tips.push(("HEAD".to_owned(), resolve(b"HEAD")?));
         }
         let mut open = Vec::new();
         for (name, tip) in tips {
@@ -458,7 +706,7 @@ async fn unsaved(clone: &Path, pushed: &[String]) -> Result<OpenTips, String> {
             tags,
         })
     };
-    read().map_err(|error| unread(&error))
+    read().map_err(|error| Own::Unknown(unread(&error)))
 }
 
 fn unread(error: &impl std::fmt::Display) -> String {
@@ -495,81 +743,501 @@ async fn remote_tags(clone: &Path) -> Result<BTreeSet<String>, String> {
     Ok(tags)
 }
 
-/// Why the clone at `clone` is kept: work found nowhere else ([`unsaved`]). A
-/// commit under a tag that a remote has too is not the clone's own.
-async fn own_work(clone: &Path, pushed: &[String]) -> Option<String> {
-    let mut open = match unsaved(clone, pushed).await {
+/// What the clone `entry` alone holds ([`unsaved`]). A tag that a remote has
+/// too, and a commit under one, is not the clone's own; an annotated tag of its
+/// own is, wherever its commit is. A clone that holds nothing of its own but
+/// whose repository reaches out of it can't be told: another worktree may need
+/// it.
+async fn own_work(entry: &Entry, pushed: &[String]) -> Own {
+    match own_work_inside(entry, pushed).await {
+        Own::Nothing
+            if may_exist(&entry.clone.join(".git")) && is_dir(&entry.clone).unwrap_or(true) =>
+        {
+            leftover::self_contained(&entry.clone).map_or_else(Own::Unknown, |()| Own::Nothing)
+        }
+        own => own,
+    }
+}
+
+async fn own_work_inside(entry: &Entry, pushed: &[String]) -> Own {
+    let clone = &entry.clone;
+    let mut open = match unsaved(entry, pushed).await {
         Ok(open) if open.tags.is_empty() => {
-            let (name, _) = open.tips.first()?;
-            return Some(format!("commits not pushed on {name}"));
+            return open.tips.first().map_or(Own::Nothing, |(name, _)| {
+                Own::Work(format!("commits not pushed on {name}"))
+            });
         }
         Ok(open) => open,
-        Err(why) => return Some(why),
+        Err(own) => return own,
     };
     let unlisted = match remote_tags(clone).await {
         Ok(there) => {
             let (theirs, own): (Vec<_>, Vec<_>) = std::mem::take(&mut open.tags)
                 .into_iter()
-                .partition(|(name, object, _)| {
-                    there.contains(&format!("{}\t{name}", object.to_hex()))
-                });
+                .partition(|tag| there.contains(&format!("{}\t{}", tag.object.to_hex(), tag.name)));
             open.tags = own;
-            open.saved.extend(theirs.into_iter().map(|(_, _, tip)| tip));
+            open.saved
+                .extend(theirs.into_iter().filter_map(|tag| tag.commit));
             String::new()
         }
         Err(why) => format!(", and its remotes' tags can't be read: {why}"),
     };
-    let first = || -> Result<Option<String>, RepositoryError> {
+    let first = || -> Result<Own, RepositoryError> {
         let repository = GixRepository::open_ignoring_environment(clone)?;
-        let tags = open.tags.iter().map(|(name, _, tip)| (name, tip));
+        let tags = (open.tags.iter())
+            .filter_map(|tag| tag.commit.as_ref().map(|commit| (&tag.name, commit)));
         let tips = open.tips.iter().map(|(name, tip)| (name, tip));
         for (name, tip) in tips.chain(tags) {
             if !held(&repository, tip, &open.saved)? {
-                return Ok(Some(format!("commits not pushed on {name}{unlisted}")));
+                return Ok(Own::Work(format!("commits not pushed on {name}{unlisted}")));
             }
         }
-        Ok(None)
+        // A tag that names its commit itself holds nothing more.
+        let own = (open.tags.iter()).find(|tag| tag.commit.as_ref() != Some(&tag.object));
+        Ok(own.map_or(Own::Nothing, |tag| {
+            Own::Work(format!("a tag not pushed, {}{unlisted}", tag.name))
+        }))
     };
-    first().unwrap_or_else(|error| Some(unread(&error)))
+    first().unwrap_or_else(|error| Own::Unknown(unread(&error)))
 }
 
-/// Delete the entries, keeping each one whose clone a running process works
-/// in. With no list of working directories every entry counts as busy.
-fn remove(step: &str, entries: &[Entry], working: Option<&[PathBuf]>) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut freed = 0_u64;
-    for Entry { clone, path: entry } in entries {
-        let real = fs::canonicalize(clone).unwrap_or_else(|_| clone.clone());
-        let is_dir = fs::symlink_metadata(entry).is_ok_and(|meta| meta.file_type().is_dir());
-        if is_dir {
-            match working {
-                None => {
-                    lines.push(format!("busy {} unknown", entry.display()));
-                    continue;
-                }
-                Some(paths) if paths.iter().any(|path| path.starts_with(&real)) => {
-                    lines.push(format!("busy {} process", entry.display()));
-                    continue;
-                }
-                Some(_) => {}
+/// Why a write to the clone may be under way: a lock of git's, at the top of
+/// its `.git` or on a ref, or one cargo holds while it builds; or why that
+/// can't be told.
+fn write_pending(clone: &Path) -> Option<String> {
+    lock_held(clone).unwrap_or_else(|why| {
+        Some(format!(
+            "whether it is being written to can't be read: {why}"
+        ))
+    })
+}
+
+/// What is in `dir`, nothing without it.
+fn paths_in(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let unread = |error: io::Error| format!("{} {error}", dir.display());
+    match fs::read_dir(dir) {
+        Ok(entries) => entries
+            .map(|entry| entry.map(|entry| entry.path()).map_err(unread))
+            .collect(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(unread(error)),
+    }
+}
+
+/// The write that may be under way in `clone`, `None` with no lock.
+///
+/// # Errors
+/// Names a place of a lock that can't be read.
+fn lock_held(clone: &Path) -> Result<Option<String>, String> {
+    let unread = |path: &Path, error: io::Error| format!("{} {error}", path.display());
+    let dirs_in = |dir: &Path| -> Result<Vec<PathBuf>, String> {
+        let mut dirs = Vec::new();
+        for path in paths_in(dir)? {
+            if is_dir(&path).map_err(|error| unread(&path, error))? {
+                dirs.push(path);
             }
         }
-        let bytes = tree_bytes(entry);
-        let removed = if is_dir {
-            fs::remove_dir_all(entry)
-        } else {
-            fs::remove_file(entry)
-        };
-        match removed {
-            Ok(()) => {
-                freed += bytes;
-                lines.push(format!("removed {} {bytes}", entry.display()));
+        Ok(dirs)
+    };
+    let git = clone.join(".git");
+    let mut tops = paths_in(&git)?;
+    let mut pending = vec![git.join("refs")];
+    while let Some(dir) = pending.pop() {
+        pending.extend(dirs_in(&dir)?);
+        tops.extend(paths_in(&dir)?);
+    }
+    if let Some(lock) = tops
+        .iter()
+        .find(|path| path.extension().is_some_and(|kind| kind == "lock"))
+    {
+        return Ok(Some(format!(
+            "a git write may be under way: {}",
+            lock.display()
+        )));
+    }
+    let target = clone.join("target");
+    if !is_dir(&target).map_err(|error| unread(&target, error))? {
+        return Ok(None);
+    }
+    let mut dirs = vec![target.clone()];
+    for top in dirs_in(&target)? {
+        // A profile's own directories hold no lock, and one can be huge.
+        let profile = top.join(".fingerprint");
+        if !is_dir(&profile).map_err(|error| unread(&profile, error))? {
+            dirs.extend(dirs_in(&top)?);
+        }
+        dirs.push(top);
+    }
+    for lock in dirs
+        .iter()
+        .flat_map(|dir| [dir.join(".cargo-lock"), dir.join(".build-lock")])
+    {
+        if !is_file(&lock).map_err(|error| unread(&lock, error))? {
+            continue;
+        }
+        match fs::File::open(&lock)
+            .map_err(fs::TryLockError::Error)
+            .and_then(|file| file.try_lock())
+        {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                return Ok(Some(format!(
+                    "a build may be under way: {}",
+                    lock.display()
+                )));
             }
-            Err(error) => lines.push(format!("kept {} {error}", entry.display())),
+            Err(fs::TryLockError::Error(error)) => return Err(unread(&lock, error)),
         }
     }
-    lines.push(format!("freed {step} {freed}"));
-    lines
+    Ok(None)
+}
+
+/// A clone as [`Pass::judge`] found it.
+pub(super) struct Judged {
+    own: Own,
+    /// All that was in it then.
+    seen: Result<Vec<Item>, String>,
+    /// The lines of the parts of its `target` that cargo didn't make.
+    parts: Vec<String>,
+}
+
+/// One cleaning of a step's clones, its lines and the bytes it freed.
+pub(super) struct Pass<'a> {
+    run: &'a Run,
+    step: &'a str,
+    /// Whether the step is over, so a job of its own left in a clone is
+    /// stopped.
+    pub(super) settled: bool,
+    /// When to start no further deletion.
+    pub(super) until: Option<Instant>,
+    /// Whether the running processes could not be listed.
+    unlisted: bool,
+    pub(super) lines: Vec<String>,
+    freed: u64,
+}
+
+impl<'a> Pass<'a> {
+    pub(super) const fn new(run: &'a Run, step: &'a str) -> Self {
+        Self {
+            run,
+            step,
+            settled: false,
+            until: None,
+            unlisted: false,
+            lines: Vec::new(),
+            freed: 0,
+        }
+    }
+
+    /// Whether a running process works in `clone`: `None` with no list of
+    /// working directories.
+    async fn worked_in(&mut self, clone: &Path) -> Option<bool> {
+        if self.unlisted {
+            return None;
+        }
+        let real = fs::canonicalize(clone).ok()?;
+        let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+        let listed = probe_working_directories(&runner, &self.run.dir, &Cancellation::new()).await;
+        // A failed probe takes its whole time limit, so it is not repeated for
+        // each clone.
+        self.unlisted = listed.is_none();
+        listed.map(|paths| paths.iter().any(|path| path.starts_with(&real)))
+    }
+
+    /// Refuse to start on `entry` past the time given.
+    ///
+    /// # Errors
+    /// The line of what stays.
+    fn in_time(&self, entry: &Entry) -> Result<(), String> {
+        if self.until.is_some_and(|until| Instant::now() >= until) {
+            return Err(format!(
+                "kept {} no time was left for it",
+                entry.path.display()
+            ));
+        }
+        Ok(())
+    }
+
+    /// The checks before a deletion: no agent may still work on a settled step,
+    /// the clone is still one of this step's, no process works in it and no
+    /// write to it is under way. With `stop`, the jobs a settled step left in
+    /// it are stopped first, each by its registry entry as `stop-jobs` does:
+    /// what is in the clone is then judged afterwards.
+    ///
+    /// # Errors
+    /// The line of what stays.
+    async fn may_go(&mut self, entry: &Entry, stop: bool) -> Result<(), String> {
+        let shown = entry.path.display();
+        if self.settled
+            && let Some(why) = still_owned(self.run, self.step)
+        {
+            return Err(format!("kept {shown} {why}"));
+        }
+        if !clones_under(&entry.root, self.step)?.contains(&entry.clone) {
+            return Err(format!("kept {shown} no longer a clone of the step"));
+        }
+        if !is_dir(&entry.path).map_err(|error| format!("kept {shown} {error}"))? {
+            return Ok(());
+        }
+        let mut busy = self.worked_in(&entry.clone).await;
+        if busy == Some(true) && self.settled && stop {
+            let dir = entry.root.join("steps").join(self.step);
+            let stopped = replying::stop_step_jobs(
+                self.run,
+                &[(self.step.to_owned(), dir)],
+                CLEAN_STOP_REASON,
+            )
+            .map_err(|why| format!("busy {shown} process, and its jobs can't be stopped: {why}"))?;
+            if !stopped.is_empty() {
+                self.lines.extend(stopped);
+                busy = self.worked_in(&entry.clone).await;
+            }
+        }
+        match busy {
+            None => return Err(format!("busy {shown} unknown")),
+            Some(true) => return Err(format!("busy {shown} process")),
+            Some(false) => {}
+        }
+        write_pending(&entry.clone).map_or(Ok(()), |why| Err(format!("kept {shown} {why}")))
+    }
+
+    /// Delete the entry, which [`Entry::open`] found to be the one looked at; of
+    /// a clone, only what `seen` lists.
+    fn delete(&mut self, entry: &Entry, opened: Opened, bytes: u64, seen: Option<&[Item]>) {
+        let path = entry.path.display();
+        self.lines.push(match opened.remove(seen) {
+            Ok(()) => {
+                self.freed += bytes;
+                format!("removed {path} {bytes}")
+            }
+            Err(error) => format!("kept {path} {error}"),
+        });
+    }
+
+    /// Delete the entry, build output, if it may go. Its bytes are counted
+    /// first, which takes its time, so nothing comes between the checks and the
+    /// deletion. That it is build output through and through is checked again.
+    ///
+    /// # Errors
+    /// The line of what stays.
+    pub(super) async fn remove(&mut self, entry: &Entry) -> Result<(), String> {
+        self.in_time(entry)?;
+        let (bytes, _) = tree_bytes(&entry.path);
+        self.may_go(entry, false).await?;
+        if !build_output(&entry.whole()).entries.contains(entry) {
+            return Err(format!(
+                "kept {} it changed meanwhile",
+                entry.path.display()
+            ));
+        }
+        self.delete(entry, entry.open()?, bytes, None);
+        Ok(())
+    }
+
+    /// Delete each entry that may go.
+    async fn remove_each(&mut self, entries: &[Entry]) {
+        for entry in entries {
+            if let Err(kept) = self.remove(entry).await {
+                self.lines.push(kept);
+            }
+        }
+    }
+
+    /// Delete the build output of a clone that stays, or is still to be saved.
+    /// The lines of the parts that cargo didn't make.
+    async fn remove_build(&mut self, clone: &Entry) -> Vec<String> {
+        let built = build_output(clone);
+        self.remove_each(&built.entries).await;
+        built.kept
+    }
+
+    /// Save the work the clone alone holds, then delete the clone. Once the
+    /// save is checked, no deadline throws it away.
+    ///
+    /// # Errors
+    /// Why it stays.
+    async fn save_and_remove(&mut self, entry: &Entry, why: &str) -> Result<(), String> {
+        self.in_time(entry)?;
+        let kept = |cause: String| {
+            format!(
+                "kept {} {why}, which can't be saved: {}",
+                entry.path.display(),
+                one_line(&cause)
+            )
+        };
+        let dir = entry.root.join("steps").join(self.step);
+        let saved = leftover::save(&dir, &entry.clone).map_err(kept)?;
+        // The save took its time: every check is made again.
+        let (bytes, _) = tree_bytes(&entry.path);
+        self.may_go(entry, false).await?;
+        let opened = entry.open()?;
+        saved.unchanged(&entry.clone).map_err(kept)?;
+        let archive = saved.keep().map_err(kept)?;
+        self.lines.push(format!(
+            "saved {} {} {why}",
+            entry.path.display(),
+            archive.display()
+        ));
+        self.delete(entry, opened, bytes, Some(&saved.listing));
+        Ok(())
+    }
+
+    /// Look at a clone for work of its own, its build output deleted first, so
+    /// that no more than its listing goes with it.
+    pub(super) async fn judge(&mut self, entry: &Entry, heads: &[String]) -> Judged {
+        let parts = self.remove_build(entry).await;
+        let look = || leftover::listing(&entry.clone);
+        let mut seen = look();
+        let mut own = own_work(entry, heads).await;
+        if matches!(own, Own::Nothing) && look() != seen {
+            // Git may have written the file times in its index anew.
+            seen = look();
+            own = own_work(entry, heads).await;
+        }
+        Judged { own, seen, parts }
+    }
+
+    /// Delete a clone judged to hold no work of its own, once every check is
+    /// made again and it is still as it was judged.
+    ///
+    /// # Errors
+    /// Why it stays.
+    async fn remove_judged(&mut self, entry: &Entry, seen: &[Item]) -> Result<(), String> {
+        self.in_time(entry)?;
+        let (bytes, _) = tree_bytes(&entry.path);
+        self.may_go(entry, false).await?;
+        let opened = entry.open()?;
+        leftover::same(&entry.clone, seen)
+            .map_err(|why| format!("kept {} {why}", entry.path.display()))?;
+        self.delete(entry, opened, bytes, Some(seen));
+        Ok(())
+    }
+
+    /// Delete one clone of a settled step, saving first what it alone holds.
+    /// One that can't be judged or saved loses its build output alone. It is
+    /// judged only once no process works in it.
+    ///
+    /// # Errors
+    /// Why it stays.
+    async fn remove_clone(&mut self, entry: &Entry, heads: &[String]) -> Result<(), String> {
+        self.in_time(entry)?;
+        self.may_go(entry, true).await?;
+        let judged = self.judge(entry, heads).await;
+        self.finish(entry, judged).await
+    }
+
+    /// Delete the clone, or save it first, or keep it, as it was judged.
+    ///
+    /// # Errors
+    /// Why it stays.
+    pub(super) async fn finish(&mut self, entry: &Entry, judged: Judged) -> Result<(), String> {
+        let Judged { own, seen, parts } = judged;
+        match own {
+            Own::Nothing => {
+                let seen = seen.map_err(|why| format!("kept {} {why}", entry.path.display()))?;
+                self.remove_judged(entry, &seen).await
+            }
+            Own::Work(why) => {
+                let saved = self.save_and_remove(entry, &why).await;
+                if saved.is_err() {
+                    // A clone that was saved has them in its archive.
+                    self.lines.extend(parts);
+                }
+                saved
+            }
+            Own::Unknown(why) => {
+                self.lines
+                    .push(format!("kept {} {why}", entry.path.display()));
+                self.lines.extend(parts);
+                Ok(())
+            }
+        }
+    }
+
+    /// Delete each clone of a settled step ([`Self::remove_clone`]).
+    async fn remove_clones(&mut self, found: Found, heads: &[String]) {
+        self.lines.extend(found.kept);
+        for entry in &found.entries {
+            if let Err(kept) = self.remove_clone(entry, heads).await {
+                self.lines.push(kept);
+            }
+        }
+    }
+
+    /// Delete the build output alone of each clone of a landed step whose merge
+    /// is not shown.
+    pub(super) async fn remove_builds(&mut self, found: Found) {
+        self.lines.extend(found.kept);
+        for entry in &found.entries {
+            if let Err(kept) = self.in_time(entry) {
+                self.lines.push(kept);
+                continue;
+            }
+            let built = build_output(entry);
+            if !built.entries.is_empty()
+                && let Err(kept) = self.may_go(entry, true).await
+            {
+                self.lines.push(kept);
+                continue;
+            }
+            let parts = self.remove_build(entry).await;
+            self.lines.extend(parts);
+        }
+    }
+
+    /// The lines, the last `freed <step> <bytes>`.
+    fn end(mut self) -> Vec<String> {
+        self.lines
+            .push(format!("freed {} {}", self.step, self.freed));
+        self.lines
+    }
+}
+
+/// The scratch roots with clones of a step, each with the lock on them, or why
+/// they are not this cleaning's.
+struct Held {
+    roots: BTreeMap<PathBuf, Result<fs::File, String>>,
+}
+
+/// Hold the step's clone directories against another cleaning of them, until
+/// what is returned is dropped. Every cleaning takes them in the order of their
+/// real paths, so no two wait for each other, and none waits past `until` or
+/// [`LOCK_WAIT`].
+fn hold_clones(run: &Run, step: &str, until: Option<Instant>) -> Held {
+    let last = Instant::now() + LOCK_WAIT;
+    let last = until.map_or(last, |until| until.min(last));
+    let real = |root: &PathBuf| fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+    let mut roots: Vec<PathBuf> = scratch_roots(run)
+        .into_iter()
+        .filter(|root| clones_under(root, step).is_ok_and(|clones| !clones.is_empty()))
+        .collect();
+    roots.sort_by_cached_key(real);
+    let lock = |root: &Path| -> Result<fs::File, String> {
+        let unheld = |error: &dyn std::fmt::Display| format!("its lock can't be taken: {error}");
+        let clones = fs::File::open(root.join("steps").join(step).join(CLONES))
+            .map_err(|error| unheld(&error))?;
+        loop {
+            match clones.try_lock() {
+                Ok(()) => return Ok(clones),
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < last => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(fs::TryLockError::WouldBlock) => {
+                    return Err("another cleaning is at work on it".to_owned());
+                }
+                Err(fs::TryLockError::Error(error)) => return Err(unheld(&error)),
+            }
+        }
+    };
+    Held {
+        roots: roots
+            .into_iter()
+            .map(|root| {
+                let held = lock(&root);
+                (root, held)
+            })
+            .collect(),
+    }
 }
 
 /// Why the merge of one of `changes` is not known to be of the change agreed
@@ -708,9 +1376,36 @@ async fn merged_heads(
         .collect())
 }
 
+/// Why an agent of the settled `step` may still be at work: the run lists it,
+/// or its log says that a fixer started and did not end, or neither can be read.
+fn still_owned(run: &Run, step: &str) -> Option<&'static str> {
+    match fs::read_to_string(run.dir.join("running")) {
+        Ok(text) if parse_list(&text).iter().any(|name| name == step) => {
+            return Some("its owner may be at work");
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Some("the list of owners at work can't be read"),
+    }
+    let open_fixer = |root: &PathBuf| {
+        !replying::open_fixers(&root.join("steps").join(step), step)
+            .is_ok_and(|open| open.is_empty())
+    };
+    scratch_roots(run)
+        .iter()
+        .any(open_fixer)
+        .then_some("a fixer may be at work")
+}
+
+/// Whether the step is over, so its clones go: landed or dropped.
+pub(super) const fn is_settled(state: StepState) -> bool {
+    state.is_landed() || matches!(state, StepState::Dropped)
+}
+
 /// Delete one landed step's clones, once the forge shows its PRs merged
-/// ([`merged_heads`]), which are the `given` ones if any; a clone with work of
-/// its own is kept ([`own_work`]). The last line is `freed <step> <bytes>`.
+/// ([`merged_heads`]), which are the `given` ones if any, or a dropped step's.
+/// A clone's own work is saved first ([`own_work`]). The last line is
+/// `freed <step> <bytes>`, when no agent may still work on the step.
 ///
 /// # Errors
 /// Refuses an unsafe step name.
@@ -720,6 +1415,17 @@ pub async fn clean_step(
     step: &str,
     given: &[String],
 ) -> Result<Vec<String>, String> {
+    clean_step_until(forge, run, step, given, None).await
+}
+
+/// [`clean_step`], starting nothing past `until`.
+pub(super) async fn clean_step_until(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &str,
+    given: &[String],
+    until: Option<Instant>,
+) -> Result<Vec<String>, String> {
     if !is_token(step) {
         return Err(format!("`{step}` is not a step name"));
     }
@@ -728,33 +1434,48 @@ pub async fn clean_step(
     {
         return Ok(vec![format!("kept {step} {why}")]);
     }
-    let found = find(run, step);
+    let held = hold_clones(run, step, until);
+    let found = find(run, step, &held);
+    let mut pass = Pass {
+        settled: true,
+        until,
+        ..Pass::new(run, step)
+    };
     if found.entries.is_empty() {
-        return Ok(delete(run, step, found).await);
+        pass.lines = found.kept;
+        return Ok(pass.end());
+    }
+    if let Err(kept) = pass.in_time(&found.entries[0]) {
+        // The forge takes its time too.
+        pass.lines = found.kept;
+        pass.lines.push(kept);
+        for entry in &found.entries[1..] {
+            pass.lines.extend(pass.in_time(entry).err());
+        }
+        return Ok(pass.end());
     }
     let table = run.table()?;
     let row = table.get(step).ok_or_else(|| format!("no step `{step}`"))?;
-    match merged_heads(forge, run, row, given).await {
-        Ok(heads) => Ok(delete_saved(run, step, found, &heads).await),
-        Err(why) => Ok(vec![format!("kept {step} {why}")]),
-    }
-}
-
-/// [`delete`] what holds no work of its own.
-async fn delete_saved(run: &Run, step: &str, found: Found, heads: &[String]) -> Vec<String> {
-    let mut idle = Found {
-        kept: found.kept,
-        ..Found::default()
+    let heads = if row.state == StepState::Dropped {
+        if let Some(why) = still_owned(run, step) {
+            return Ok(vec![format!("kept {step} {why}")]);
+        }
+        Ok(Vec::new())
+    } else {
+        merged_heads(forge, run, row, given).await
     };
-    for entry in found.entries {
-        match own_work(&entry.clone, heads).await {
-            Some(why) => idle
-                .kept
-                .push(format!("kept {} {why}", entry.path.display())),
-            None => idle.entries.push(entry),
+    match heads {
+        Ok(heads) => pass.remove_clones(found, &heads).await,
+        Err(why) => {
+            pass.lines.push(format!("kept {step} {why}"));
+            pass.remove_builds(found).await;
+            // As before, a step with nothing to free has this line alone.
+            if pass.lines.len() == 1 {
+                return Ok(pass.lines);
+            }
         }
     }
-    delete(run, step, idle).await
+    Ok(pass.end())
 }
 
 /// Free the build output of an open step's clones whose agent has ended
@@ -771,7 +1492,7 @@ pub async fn free_ended(run: &Run, step: &str) -> Result<Vec<String>, String> {
     {
         return Ok(vec![format!("kept {step} {why}")]);
     }
-    Ok(delete(run, step, find_ended(run, step)).await)
+    Ok(free(run, step, find_ended(run, step)).await)
 }
 
 /// Free the build output of the clones of this run's fixers of `step` whose
@@ -783,12 +1504,18 @@ pub fn free_fixers(run: &Run, step: &str) -> Result<Vec<String>, String> {
     let fixers = fixing::ended_clones(&run.step_dir(step)?);
     let mut found = Found::default();
     match clones_under(&run.dir, step) {
-        Ok(clones) => found.entries.extend(
-            clones
-                .into_iter()
-                .filter(|clone| fixers.contains(clone))
-                .filter_map(build_output),
-        ),
+        Ok(clones) => {
+            for clone in clones.into_iter().filter(|clone| fixers.contains(clone)) {
+                match Entry::find(&run.dir, &clone) {
+                    Ok(entry) => {
+                        let built = build_output(&entry);
+                        found.entries.extend(built.entries);
+                        found.kept.extend(built.kept);
+                    }
+                    Err(kept) => found.kept.push(kept),
+                }
+            }
+        }
         Err(kept) => found.kept.push(kept),
     }
     if found.entries.is_empty() && found.kept.is_empty() {
@@ -796,24 +1523,154 @@ pub fn free_fixers(run: &Run, step: &str) -> Result<Vec<String>, String> {
     }
     Ok(larch_adapters::runtime::LarchRuntime::new()
         .map_err(|error| error.to_string())?
-        .block_on(delete(run, step, found)))
+        .block_on(free(run, step, found)))
 }
 
-/// Delete what was found, keeping what a running process works in. The last
-/// line is `freed <step> <bytes>`.
-async fn delete(run: &Run, step: &str, found: Found) -> Vec<String> {
-    let working = if found.entries.is_empty() {
-        Some(Vec::new())
-    } else {
-        let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
-        probe_working_directories(&runner, &run.dir, &Cancellation::new()).await
+/// Delete what was found of an open step, keeping what a running process works
+/// in. The last line is `freed <step> <bytes>`.
+async fn free(run: &Run, step: &str, found: Found) -> Vec<String> {
+    let mut pass = Pass::new(run, step);
+    pass.lines = found.kept;
+    pass.remove_each(&found.entries).await;
+    pass.end()
+}
+
+/// Clean every landed and dropped step of `epic` at the end of its loop, whose
+/// directory is `dir`, and say what stays (#9995): `left nothing`, or `left
+/// <n> <bytes>` and a `left-clone <path> <bytes> <why>` line for each clone
+/// and each place that can't be read. The paths are this machine's, so the
+/// lines are for the operator alone. It never fails: what goes wrong is why a
+/// clone stays.
+pub(super) fn clean_at_end(dir: &Path, epic: &str) -> Vec<String> {
+    let until = Instant::now() + END_BUDGET;
+    let Some(parent) = dir.parent() else {
+        return vec!["left unknown the loop has no run root".to_owned()];
     };
-    let mut lines = found.kept;
-    lines.extend(remove(step, &found.entries, working.as_deref()));
+    let (roots, unread) = roots_in(parent, epic);
+    // The run of the session that ended has the epic's state as it was last
+    // known: no other run's may stand in for it.
+    let read = ledger::concluded_run(dir, epic, &roots, &unread)
+        .and_then(|path| {
+            // Its real place is beside the loop's still.
+            let run = Run::open(&path)?;
+            let beside = fs::canonicalize(parent).ok();
+            if run.dir.parent().map(Path::to_path_buf) == beside {
+                Ok(run)
+            } else {
+                Err(format!("{} is no run beside the loop", path.display()))
+            }
+        })
+        .and_then(|run| run.table().map(|table| (run, table)))
+        .map_err(|why| format!("the state of its step can't be told: {}", one_line(&why)));
+    let mut cleaned: Vec<(String, Vec<String>)> = Vec::new();
+    if let Ok((run, table)) = &read {
+        let settled = || table.steps.iter().filter(|step| is_settled(step.state));
+        let done = with_forge(epic, async |forge, _| {
+            for step in settled() {
+                let lines = clean_step_until(forge, run, &step.name, &[], Some(until))
+                    .await
+                    .unwrap_or_else(|why| vec![format!("kept {} {why}", step.name)]);
+                cleaned.push((step.name.clone(), lines));
+            }
+            Ok(())
+        });
+        if let Err(why) = done {
+            for step in settled() {
+                cleaned.push((step.name.clone(), vec![format!("kept {} {why}", step.name)]));
+            }
+        }
+    }
+    let mut left: Vec<(u64, String)> = unread.into_iter().map(|line| (0, line)).collect();
+    for root in &roots {
+        let steps = match step_names(root) {
+            Ok(steps) => steps,
+            Err(why) => {
+                left.push((0, why));
+                continue;
+            }
+        };
+        for step in steps {
+            let clones = match clones_under(root, &step) {
+                Ok(clones) => clones,
+                Err(kept) => {
+                    left.push((0, kept.trim_start_matches("kept ").to_owned()));
+                    continue;
+                }
+            };
+            let state = read
+                .as_ref()
+                .map(|(_, table)| table.get(&step).map(|row| row.state));
+            for clone in clones {
+                let why = why_left(&step, &clone, &cleaned).unwrap_or_else(|| match &state {
+                    Ok(Some(state)) => format!("its step {step} is {state}"),
+                    Ok(None) => format!("the epic has no step {step}"),
+                    Err(why) => (*why).clone(),
+                });
+                let (bytes, whole) = tree_bytes(&clone);
+                let part = if whole { "" } else { "at least, " };
+                left.push((
+                    bytes,
+                    format!("{} {bytes} {part}{}", clone.display(), one_line(&why)),
+                ));
+            }
+        }
+    }
+    if left.is_empty() {
+        return vec!["left nothing".to_owned()];
+    }
+    let bytes: u64 = left.iter().map(|(bytes, _)| bytes).sum();
+    let mut lines = vec![format!("left {} {bytes}", left.len())];
+    lines.extend(
+        left.into_iter()
+            .map(|(_, line)| format!("left-clone {line}")),
+    );
     lines
 }
 
-/// The `clean` verb: refuse a step that is not merged, then delete its clones.
+/// The names in the root's `steps/`, none without one.
+///
+/// # Errors
+/// Names the directory when it can't be read, or is a symlink or none.
+fn step_names(root: &Path) -> Result<Vec<String>, String> {
+    let steps = root.join("steps");
+    let unread = |error: io::Error| format!("{} {error}", steps.display());
+    match fs::symlink_metadata(&steps) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        Ok(_) => return Err(format!("{} not a directory of the run", steps.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(unread(error)),
+    }
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&steps).map_err(unread)? {
+        let entry = entry.map_err(unread)?;
+        // A file beside the step directories holds no clone.
+        if !entry.file_type().map_err(unread)?.is_file() {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// Why the cleaning kept `clone`, by its own line, else its step's.
+fn why_left(step: &str, clone: &Path, cleaned: &[(String, Vec<String>)]) -> Option<String> {
+    let lines = &cleaned.iter().rev().find(|(name, _)| name == step)?.1;
+    let of = |what: &str| {
+        lines.iter().find_map(|line| {
+            let (word, rest) = line.split_once(' ')?;
+            let why = rest.strip_prefix(what)?.strip_prefix(' ')?;
+            match word {
+                "kept" => Some(why.to_owned()),
+                "busy" => Some(format!("busy {why}")),
+                _ => None,
+            }
+        })
+    };
+    of(&clone.display().to_string()).or_else(|| of(step))
+}
+
+/// The `clean` verb: refuse a step that is neither merged nor dropped, then
+/// delete its clones.
 ///
 /// # Errors
 /// Refuses an unknown step, or one that is neither landed nor merged on the forge.
@@ -825,7 +1682,7 @@ pub fn clean(args: &CleanArgs) -> Verb {
         .cloned()
         .ok_or_else(|| format!("no step `{}`", args.step))?;
     with_forge(&run.epic(), async |forge, _| {
-        if !step.state.is_landed() {
+        if !is_settled(step.state) {
             // An owner that lands its own step cleans before its hand-back
             // moves the table.
             let heads = merged_heads(forge, &run, &step, &args.prs).await?;
@@ -834,9 +1691,13 @@ pub fn clean(args: &CleanArgs) -> Verb {
             {
                 return Ok(Outcome::ok(vec![format!("kept {} {why}", step.name)]));
             }
-            let found = find(&run, &step.name);
-            let lines = delete_saved(&run, &step.name, found, &heads).await;
-            return Ok(Outcome::ok(lines));
+            // Its owner may still have a job at work, so none is stopped here.
+            // The running list still has the owner that asks for this.
+            let held = hold_clones(&run, &step.name, None);
+            let mut pass = Pass::new(&run, &step.name);
+            pass.remove_clones(find(&run, &step.name, &held), &heads)
+                .await;
+            return Ok(Outcome::ok(pass.end()));
         }
         clean_step(forge, &run, &step.name, &args.prs)
             .await

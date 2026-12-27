@@ -32,7 +32,7 @@ mod review_cli_tests {
     };
     use larch_adapters::{account_health::lock_accounts, forge::GitLabOrigin};
     use larch_core::{
-        ChildEnvironment,
+        ChildEnvironment, HeldFile,
         gitlab::{GitLabHost, GitLabProjectPath},
         implement_epic::{
             agreement::RECHECK_FILE,
@@ -6398,8 +6398,7 @@ fi
 
         // The very record the call held, its process gone.
         fs::copy(&kept, &path).expect("a record left");
-        let held = fs::File::open(&path).expect("record");
-        held.lock().expect("held");
+        let held = HeldFile::lock(fs::File::open(&path).expect("record")).expect("held");
         let costs = priced(&setup);
         assert_eq!((costs.under_way, costs.gaps.len()), (under_way, 0));
         assert_eq!(costs.rows.len(), 1);
@@ -6464,8 +6463,7 @@ fi
             let record = setup.dir().join(path.file_name().expect("name"));
             fs::write(&record, cells.join("\t")).expect("record");
             let file = fs::File::open(&record).expect("record");
-            file.lock().expect("held");
-            held.push(file);
+            held.push(HeldFile::lock(file).expect("held"));
         }
         let mut under_way = priced(&setup).under_way;
         under_way.sort_by_key(|call| call.ends_with(" for cursor"));

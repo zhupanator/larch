@@ -84,6 +84,7 @@ crates/larch-cli/src/analyze_bugs_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/analyze_bugs_sweep.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/architectural_assessment_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/architectural_preparation_commands.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/changed_files.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/checks_identity_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/checks_lint_fix_commands.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/checks_run_relevant_commands.rs	gix-read	#7671	typed-read
@@ -96,6 +97,7 @@ crates/larch-cli/src/design_publish_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/design_pause_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/design_step1_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/diagram_commands.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/difficulty_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/dirty_tree_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/developer_tooling_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/eval_commands.rs	gix-read	#7671	typed-read

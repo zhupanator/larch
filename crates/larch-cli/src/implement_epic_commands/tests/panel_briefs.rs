@@ -3,8 +3,8 @@
 //! `references/v2/`, every placeholder resolved, the note line left out with
 //! no note, the paths rule under a limit a recheck proved, and protocol 1's
 //! briefs unchanged. Golden files of each filled brief on both fake forges live in
-//! `tests/fixtures/implement-epic/v2-briefs/`; `LARCH_WRITE_V2_BRIEFS=1`
-//! writes them again.
+//! `tests/fixtures/implement-epic/v2-briefs/`; `LARCH_WRITE_V2_BRIEFS=1
+//! cargo test -p larch-cli --bin larch brief` in the checkout writes them again.
 #[cfg(test)]
 mod panel_brief_tests {
     use super::super::{World, lines, names};

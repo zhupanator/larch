@@ -13,18 +13,21 @@ mod cleanup_tests {
         BriefArgs, COUNTED_FILE, CleanArgs, Run, StepOnlyArgs, allowance,
         bindings::set_test_var,
         checkpoint::checkpoint,
-        cleaning::{self, Found, Pass, clean_step, clean_step_until},
+        cleaning::{self, Found, Pass, clean_step, clean_step_until, hold_clones},
         clone::claim,
         landing::{land, record_landing},
         leftover,
         removing::Entry,
         steps,
     };
-    use larch_core::implement_epic::{
-        ci::Conclusion,
-        forge::{ChangeState, ForgeKind},
-        ledger::{LedgerRow, render_ledger},
-        table::{StateTable, Step, StepKind, StepState, render_list},
+    use larch_core::{
+        HeldFile,
+        implement_epic::{
+            ci::Conclusion,
+            forge::{ChangeState, ForgeKind},
+            ledger::{LedgerRow, render_ledger},
+            table::{StateTable, Step, StepKind, StepState, render_list},
+        },
     };
     use std::{
         collections::BTreeMap,
@@ -1704,7 +1707,7 @@ mod cleanup_tests {
         fs::create_dir_all(triple.join("debug")).expect("triple");
         fs::write(triple.join(".fingerprint"), "").expect("file");
         let held = fs::File::create(triple.join("debug/.cargo-lock")).expect("lock");
-        held.lock().expect("held");
+        let held = HeldFile::lock(held).expect("held");
         let cleaned = lines(cleaning::clean(&args(&world)));
         assert_kept(&cleaned, &clone, "a build may be under way: ");
         drop(held);
@@ -1714,7 +1717,9 @@ mod cleanup_tests {
     }
 
     /// A cleaning waits for another of the same clones only so long, and past
-    /// its time it starts nothing and asks the forge nothing.
+    /// its time it starts nothing and asks the forge nothing. One that has ended
+    /// holds up no other, though a child process was forked during it: the copies
+    /// of its open files stand for those of a child between `fork` and `exec`.
     #[test]
     fn a_cleaning_out_of_time_names_what_it_left() {
         let (world, pr) = world(ForgeKind::GitHub, StepState::Merged);
@@ -1732,10 +1737,19 @@ mod cleanup_tests {
             .expect("clean")
         };
         let other = fs::File::open(dir.join("clones")).expect("clones");
-        other.lock().expect("lock");
+        let other = HeldFile::lock(other).expect("lock");
+        let _forked = other.try_clone().expect("copy");
         let cleaned = clean(200);
         assert_kept(&cleaned, &clone, "another cleaning is at work on it");
         drop(other);
+        let ended = hold_clones(&world.run, "s1", None);
+        let copies = ended.roots.values().map(|held| {
+            let held = held.as_ref().expect("held");
+            held.try_clone().expect("copy")
+        });
+        let copies: Vec<fs::File> = copies.collect();
+        assert_eq!(copies.len(), 1);
+        drop(ended);
         // Its PR is not merged, which only the forge tells.
         let cleaned = clean(0);
         assert_kept(&cleaned, &clone, "no time was left for it");

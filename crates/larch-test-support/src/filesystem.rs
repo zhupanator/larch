@@ -107,7 +107,7 @@ pub fn write_program(path: &Path, script: &str) {
 
     let source = tempfile::NamedTempFile::new().expect("script source");
     fs::write(source.path(), script).expect("script source");
-    let copied = std::process::Command::new("/bin/cp")
+    let copied = std::process::Command::new("/bin/cp") // lint-subprocess-via-runner: ok test-only script written by another process
         .arg(source.path())
         .arg(path)
         .status()

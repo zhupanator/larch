@@ -7,7 +7,7 @@
 //! Each Agent call it plays is recorded with its description and model.
 use super::{
     super::{World, block_on, names},
-    host_calls::{Caller, Form, HostCall, Operation, cut_off, of_verb, waits_of},
+    host_calls::{Caller, Form, HostCall, Operation, cut_off, is_job, of_verb, waits_of},
     panel::FakePanel,
     recorded::Started,
     records::files_named,
@@ -23,7 +23,8 @@ use crate::implement_epic_commands::{
     debugging::from_debugger,
     dispatch_verb,
     fixing::await_file_paced,
-    installation,
+    handles::{expand, shown},
+    installation, job_answer,
     ledger::v2_loop_dir,
     looping::{LoopPlace, Stops, end_loop, prepare, record_answer, start_loop, steps_line},
     programs::set_test_programs,
@@ -37,7 +38,7 @@ use crate::implement_epic_commands::{
     steps,
     watching::watch_once,
 };
-use clap::Parser;
+use clap::{Parser, Subcommand as _, parser::ValueSource};
 use larch_adapters::{NoopProcessObserver, TokioProcessRunner, forge::GitLabOrigin};
 use larch_core::gitlab::{GitLabHost, GitLabProjectPath};
 use larch_core::implement_epic::{
@@ -175,6 +176,18 @@ pub struct Harness {
     /// The next job of `review-first` is cut off after its first call.
     cut_review: Cell<bool>,
     host_calls: RefCell<Vec<HostCall>>,
+    /// The session and the owners give their handles (#10050).
+    pub by_handle: Cell<bool>,
+    /// The handles last given: the session's and an owner's.
+    handles: RefCell<[String; 2]>,
+    /// What those calls took, with the explicit arguments and by handle.
+    pub talk: Cell<[Talk; 2]>,
+    /// What the waits for the owner's ended jobs took: `bgjob wait` with the
+    /// read of the job's output, where the owner made one, and the `wait` that
+    /// answers with it.
+    pub waits: Cell<[Talk; 2]>,
+    /// The command larch named last as the owner's next, by its words.
+    pub next_call: RefCell<Vec<String>>,
     /// Each filled brief of an agent not started yet, by its description.
     briefs: RefCell<BTreeMap<String, PathBuf>>,
     deliveries: RefCell<InstructionDeliveries>,
@@ -189,7 +202,204 @@ pub struct Harness {
 /// wrote them into the epic.
 pub type Synced = (StateTable, Vec<WaitingRow>, Vec<FoundRow>);
 
+/// Calls and the characters typed in them and answered to them.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Talk {
+    pub calls: usize,
+    pub typed: usize,
+    pub answered: usize,
+}
+
+fn owned(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| (*word).to_owned()).collect()
+}
+
+/// The characters of `words`, each with the blank or line's end after it.
+fn size(words: &[String]) -> usize {
+    words.iter().map(|word| word.chars().count() + 1).sum()
+}
+
+/// The result file of `job`, which exited with `code`.
+fn job_result(job: &str, code: u8) -> String {
+    format!("BGJOB_RC={code}\nBGJOB_ELAPSED_S=7\nSTEP={job}\n")
+}
+
+/// The job the owner's brief has it run the verb line `words` as, up to its
+/// `<k>`.
+fn job_name(words: &[&str]) -> String {
+    let value = |name: &str| {
+        let at = words.iter().position(|word| *word == name);
+        words[at.unwrap_or_else(|| panic!("{words:?}")) + 1]
+    };
+    match words[0] {
+        verb @ ("clone" | "clean") => verb.to_owned(),
+        "ci-wait" => "green".to_owned(),
+        "land" => "landing".to_owned(),
+        "review-panel" => format!("cli-{}-{}-panel-1", value("--role"), value("--round")),
+        verb => panic!("`{verb}` has no job name in harness.rs"),
+    }
+}
+
+/// The call `typed` with what its handle stands for in the handle's place.
+fn expanded(typed: &[String]) -> Vec<String> {
+    expand(typed.iter().map(Into::into).collect())
+        .unwrap_or_else(|error| panic!("{typed:?}: {error}"))
+        .into_iter()
+        .map(|word| word.into_string().expect("text"))
+        .collect()
+}
+
+/// Each argument given in the command line `words`, by its verb and name, and
+/// its values as they were grouped.
+fn given_values(words: &[String]) -> Vec<(String, Vec<Vec<std::ffi::OsString>>)> {
+    let mut command =
+        ImplementEpicCommand::augment_subcommands(clap::Command::new("implement-epic"));
+    let mut matches = command
+        .clone()
+        .try_get_matches_from(std::iter::once("implement-epic").chain(words.iter().map(|w| &**w)))
+        .unwrap_or_else(|error| panic!("{words:?}: {error}"));
+    let mut given = Vec::new();
+    while let Some((verb, of_verb)) = matches.remove_subcommand() {
+        command = command.find_subcommand(&verb).expect("the verb").clone();
+        for argument in command.get_arguments() {
+            let id = argument.get_id().as_str();
+            if of_verb.value_source(id) == Some(ValueSource::CommandLine) {
+                let values = of_verb.get_raw_occurrences(id).map_or_default(|times| {
+                    times
+                        .map(|values| values.map(ToOwned::to_owned).collect())
+                        .collect()
+                });
+                given.push((format!("{verb} {id}"), values));
+            }
+        }
+        matches = of_verb;
+    }
+    given
+}
+
 impl Harness {
+    /// The call `argv` by its caller's handle: its explicit arguments, from
+    /// [`expand`] as `larch` itself gets them, and the words the agent types.
+    /// `None` for a call that names no run or stays explicit. A command larch
+    /// printed has its handle already; in any other the handle and the paths
+    /// of the run take the place of what `argv` spells out, and what they
+    /// stand for is compared with it.
+    fn handed(&self, argv: &[&str]) -> Option<(Vec<String>, Vec<String>)> {
+        let owner = matches!(self.caller.get(), Caller::Owner);
+        let [session, own] = self.handles.borrow().clone();
+        let handle = if owner { own } else { session };
+        if !self.by_handle.get() || self.in_job.get() || handle.is_empty() {
+            return None;
+        }
+        let steps = format!("{}/steps/", self.runs.borrow().last()?.display());
+        if argv.contains(&"--handle") {
+            let typed = owned(argv);
+            return Some((expanded(&typed), typed));
+        }
+        // `checks` and `approvals` take it after their own verb.
+        let at = 1 + usize::from(matches!(argv[0], "checks" | "approvals"));
+        let mut typed = owned(&argv[..at]);
+        let mut left_out = false;
+        let mut words = argv[at..].iter();
+        while let Some(word) = words.next() {
+            if *word == "--run" || (owner && matches!(*word, "--step" | "--dir")) {
+                words.next();
+                left_out = true;
+            } else if word.starts_with(&steps) && !word.contains("/clones/") {
+                typed.push(format!("steps/{}", &word[steps.len()..]));
+            } else {
+                typed.push((*word).to_owned());
+            }
+        }
+        if !left_out {
+            return None;
+        }
+        typed.splice(at..at, ["--handle".to_owned(), handle]);
+        let line = expanded(&typed);
+        // A path larch printed is relative, and `argv` gives it back so.
+        let meant: Vec<String> = argv
+            .iter()
+            .map(|word| {
+                word.strip_prefix("steps/")
+                    .map_or_else(|| (*word).to_owned(), |path| format!("{steps}{path}"))
+            })
+            .collect();
+        assert_eq!(given_values(&line), given_values(&meant), "{typed:?}");
+        Some((line, typed))
+    }
+
+    /// What the wait for the ended `job` takes its owner in `step`: before,
+    /// `bgjob wait`'s lines and then, where its brief had it `read` them, the
+    /// job's output, and after, `wait`'s answer. The job's files are the
+    /// harness's own, so the run holds nothing of it.
+    fn measure_wait(&self, job: &str, step: &str, done: &Outcome, read: bool) {
+        if !self.by_handle.get() || !matches!(self.caller.get(), Caller::Owner) {
+            return;
+        }
+        let run = self.runs.borrow().last().expect("a run").clone();
+        let handle = self.handles.borrow()[1].clone();
+        let dir = self.waits_dir(step);
+        let output = done.lines.join("\n") + "\n";
+        let jobs = dir.join("bgjob");
+        std::fs::create_dir_all(&jobs).expect("bgjob");
+        std::fs::write(
+            jobs.join(format!("{job}.result.env")),
+            job_result(job, done.code),
+        )
+        .expect("result");
+        std::fs::write(jobs.join(format!("{job}.stdout.log")), &output).expect("output");
+        let waited: Vec<std::ffi::OsString> = [
+            "--step",
+            job,
+            "--tmpdir",
+            &dir.display().to_string(),
+            "--max-wait-s",
+            "1",
+        ]
+        .map(Into::into)
+        .into();
+        let (said, code) =
+            crate::bgjob_commands::wait_output_at(&waited, Some(&bindings::bgjob_registry_root()));
+        assert!(said.starts_with("BGJOB_STATUS=DONE\n"), "{said}");
+        let answer = job_answer::answer(&dir, job, (&said, code));
+        let run = run.display().to_string();
+        let log = format!("{run}/steps/{step}/bgjob/{job}.stdout.log");
+        let [mut old, mut new] = self.waits.get();
+        old.calls += 1;
+        old.typed += size(&owned(&[
+            "wait", "--run", &run, "--step", step, "--job", job,
+        ]));
+        old.answered += said.chars().count();
+        if read {
+            old.calls += 1;
+            old.typed += size(&owned(&["cat", &log]));
+            old.answered += output.chars().count();
+        }
+        new.calls += 1;
+        new.typed += size(&owned(&["wait", "--handle", &handle, "--job", job]));
+        let shown: Vec<String> = answer.lines.iter().map(|line| shown(line)).collect();
+        new.answered += size(&shown);
+        self.waits.set([old, new]);
+    }
+
+    /// Where [`Self::measure_wait`] keeps the files of `step`'s jobs.
+    fn waits_dir(&self, step: &str) -> PathBuf {
+        self.world.scratch().join("waits").join(step)
+    }
+
+    /// Count the call `argv`, typed by handle as `typed`, and its answer
+    /// `lines`, by handle `short`.
+    fn count_talk(&self, argv: &[String], typed: &[String], lines: &[String], short: &[String]) {
+        let mut talk = self.talk.get();
+        let sizes = [(size(argv), size(lines)), (size(typed), size(short))];
+        for (talk, (typed, answered)) in talk.iter_mut().zip(sizes) {
+            talk.calls += 1;
+            talk.typed += typed;
+            talk.answered += answered;
+        }
+        self.talk.set(talk);
+    }
+
     /// A protocol-2 run of an open epic with no description yet, the
     /// protocol setting unset (#9211), the fake panel logged in, and every
     /// setting of rule 4 shortened.
@@ -232,6 +442,11 @@ impl Harness {
             in_job: Cell::new(false),
             cut_review: Cell::new(false),
             host_calls: RefCell::new(Vec::new()),
+            by_handle: Cell::new(false),
+            handles: RefCell::default(),
+            talk: Cell::default(),
+            waits: Cell::default(),
+            next_call: RefCell::default(),
             briefs: RefCell::new(BTreeMap::new()),
             deliveries: RefCell::new(InstructionDeliveries::default()),
             review_clones: RefCell::new(BTreeMap::new()),
@@ -330,6 +545,9 @@ impl Harness {
             .expect("run line")
             .to_owned();
         self.runs.borrow_mut().push(PathBuf::from(&run));
+        if let Some(handle) = started.iter().find_map(|line| line.strip_prefix("handle ")) {
+            handle.clone_into(&mut self.handles.borrow_mut()[0]);
+        }
         (run, brief, started)
     }
 
@@ -460,7 +678,9 @@ impl Harness {
                 Ok(done) => {
                     let done = done?;
                     write("stdout.log", done.lines.join("\n") + "\n");
-                    write("result.env", format!("BGJOB_RC={}\n", done.code));
+                    write("result.env", job_result(name, done.code));
+                    // Its brief forbids the read of this job's files.
+                    self.measure_wait(name, &args.step, &done, false);
                 }
                 Err(cut) if cut.downcast_ref::<&str>() == Some(&CUT) => self.in_job.set(false),
                 Err(failure) => resume_unwind(failure),
@@ -598,8 +818,39 @@ impl Harness {
         self.verbs.borrow().len() + self.panel.calls().len() + git_runs()
     }
 
-    /// One verb as its command line, refused or not.
+    /// One verb as its command line, refused or not. By handle, the caller
+    /// types the short call, what runs is what the handle stands for, and the
+    /// caller gets what `larch` shows.
     pub fn run(&self, argv: &[&str]) -> Result<Outcome, String> {
+        let Some((line, typed)) = self.handed(argv) else {
+            return self.run_line(argv);
+        };
+        let words: Vec<&str> = line.iter().map(String::as_str).collect();
+        let mut outcome = self.run_line(&words).map_err(|error| shown(&error))?;
+        if matches!(self.caller.get(), Caller::Owner)
+            && words[0] != "review-first"
+            && is_job(words[0])
+            && let Some(at) = words.iter().position(|word| *word == "--step")
+        {
+            let (step, name) = (words[at + 1], job_name(&words));
+            let jobs = self.waits_dir(step).join("bgjob");
+            let job = (1..100)
+                .map(|k| format!("{name}-{k}"))
+                .find(|job| !jobs.join(format!("{job}.result.env")).exists())
+                .expect("a free number");
+            self.measure_wait(&job, step, &outcome, true);
+        }
+        let short: Vec<String> = outcome.lines.iter().map(|line| shown(line)).collect();
+        // A wait is measured with the read it replaces, by `measure_wait`.
+        if words[0] != "wait" {
+            self.count_talk(&line, &typed, &outcome.lines, &short);
+        }
+        outcome.lines = short;
+        Ok(outcome)
+    }
+
+    /// One verb by its explicit arguments.
+    fn run_line(&self, argv: &[&str]) -> Result<Outcome, String> {
         assert!(
             !matches!(
                 argv.first(),
@@ -612,6 +863,9 @@ impl Harness {
                 .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
         if argv[0] == "checks" {
             self.record_as("checks", &argv[..2].join(" "));
+        } else if argv[0] == "wait" {
+            // Its job's schedule counts each wait ([`Self::waited`]).
+            self.verbs.borrow_mut().push(argv[0].to_owned());
         } else {
             self.record(argv[0]);
         }
@@ -649,6 +903,11 @@ impl Harness {
                 description.strip_prefix("description "),
             )
         {
+            let text = std::fs::read_to_string(path).expect("brief");
+            if let Some((_, rest)) = text.split_once("Your handle is `") {
+                let handle = rest.split('`').next().unwrap_or_default();
+                handle.clone_into(&mut self.handles.borrow_mut()[1]);
+            }
             self.briefs
                 .borrow_mut()
                 .insert(description.to_owned(), PathBuf::from(path));

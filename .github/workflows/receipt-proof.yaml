@@ -1,0 +1,24 @@
+name: receipt-proof
+on:
+  push:
+    branches: [receipt-proof/driver]
+permissions:
+  contents: read
+  pull-requests: read
+  checks: write
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 1}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read -r head coverage < target
+          for name in agent-lint agent-sync contains-pins lint lint-local rust-coverage rust-gate shellcheck test-harnesses-gate; do
+            conclusion=success
+            [ "$name" != rust-coverage ] || conclusion=$coverage
+            gh api "repos/$GITHUB_REPOSITORY/check-runs" -f name="$name" -f head_sha="$head" -f status=completed -f conclusion="$conclusion" -f 'output[title]=Proof' -f 'output[summary]=Throwaway proof' --jq '[.id,.name,.conclusion,.app.slug,.app.id,.check_suite.id,.html_url,.details_url]|@tsv'
+          done

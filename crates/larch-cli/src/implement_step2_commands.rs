@@ -32,12 +32,12 @@ use larch_core::{
     implement::{
         CompletionRetryInvalid, CompletionRetryState, DispatchState, MANIFEST_STATUSES, RESUME_CAP,
         SAFE_CODERS, WRAPPER_VALIDATION_RC, child_stdout_is_claude_fallback,
-        clear_external_scout_paths, complete_schema_valid, declared_paths, json_scalar_string,
-        manifest_legacy_fingerprint, manifest_status, model_value_safe, needs_qa_questions_present,
-        oos_materialize_should_bail, parse_completion_retry_state, qa_pending_valid,
-        repaired_qa_questions, require_architectural_acknowledgment, sanitize_bail_reason,
-        sanitize_manifest_obj, step2_token_mark_eligible, submodule_status_dirty,
-        validate_manifest_paths,
+        clear_external_scout_paths, complete_schema_valid, declared_paths,
+        implementer_manifest_defect, json_scalar_string, manifest_legacy_fingerprint,
+        manifest_status, model_value_safe, needs_qa_questions_present, oos_materialize_should_bail,
+        parse_completion_retry_state, qa_pending_valid, repaired_qa_questions,
+        require_architectural_acknowledgment, sanitize_bail_reason, sanitize_manifest_obj,
+        step2_token_mark_eligible, submodule_status_dirty, validate_manifest_paths,
     },
     is_quota_failure, normalize_tier, read_architectural_knowledge, redact_secrets_only,
     tier_valid, write_bytes_atomic,
@@ -60,6 +60,37 @@ use crate::{
     },
     runtime_entrypoint::publish_session_environment,
 };
+
+/// Arguments of `implement check-manifest`.
+#[derive(clap::Args)]
+pub struct CheckManifestArguments {
+    /// The manifest to check, before its rename into place.
+    #[arg(long)]
+    manifest: PathBuf,
+    /// Whether the launch supplied architectural knowledge to acknowledge.
+    #[arg(long, action = clap::ArgAction::Set)]
+    knowledge_required: bool,
+}
+
+/// Check an implementer's manifest by the dispatcher's rules.
+pub fn check_manifest(arguments: &CheckManifestArguments) -> ExitCode {
+    let defect = fs::read_to_string(&arguments.manifest)
+        .map_err(|error| format!("cannot read the manifest: {error}"))
+        .and_then(|text| {
+            serde_json::from_str::<Value>(&text)
+                .map_err(|error| format!("the manifest is no JSON: {error}"))
+        })
+        .map_or_else(Some, |manifest| {
+            implementer_manifest_defect(&manifest, arguments.knowledge_required)
+        });
+    defect.map_or(ExitCode::SUCCESS, |defect| {
+        eprintln!(
+            "implement check-manifest: {}: {defect}",
+            arguments.manifest.display()
+        );
+        ExitCode::FAILURE
+    })
+}
 
 const RUN_PROG: &str = "cli.py implement run-dispatch";
 const RUN_USAGE: &str = "usage: cli.py implement run-dispatch [-h]\n                                     [--implement-tmpdir IMPLEMENT_TMPDIR]\n                                     --coder CODER [--answers ANSWERS]\n                                     [--difficulty {,TRIVIAL,MODERATE,HARD}]\n                                     [--bgjob-child]\n                                     [--merge-result-env MERGE_RESULT_ENV]\n";

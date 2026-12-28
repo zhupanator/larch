@@ -236,8 +236,69 @@ fn preflight_refuses_a_non_numeric_issue() {
     .assert()
     .code(2)
     .stderr(
-        "usage: cli.py implement preflight --issue N [--repo R] [--force] --preflight-tmpdir D\n",
+        "usage: cli.py implement preflight --issue N [--repo R] [--force] [--force-requested true|false] --preflight-tmpdir D\n",
     );
+}
+
+/// The skill types its force variable's value, so a value that is neither one is
+/// refused before anything runs.
+#[test]
+fn preflight_refuses_a_force_request_that_is_no_boolean() {
+    let fixture = TempDir::new().expect("fixture");
+    for values in [&["yes"][..], &[""], &["true", "false"]] {
+        let mut command = larch(&["implement", "preflight", "--issue", "12", "--repo", ""]);
+        for value in values {
+            command.args(["--force-requested", value]);
+        }
+        command
+            .arg("--preflight-tmpdir")
+            .arg(fixture.path())
+            .assert()
+            .code(2)
+            .stderr(predicates_str(
+                "--force-requested takes true or false, once",
+            ));
+    }
+    for value in ["true", "false"] {
+        larch(&["implement", "preflight", "--issue", "12", "--repo", ""])
+            .args(["--force-requested", value, "--preflight-tmpdir"])
+            .arg(fixture.path())
+            .env_remove("CLAUDE_PLUGIN_ROOT")
+            .assert()
+            .code(2)
+            .stdout(predicates_str("cannot resolve CLAUDE_PLUGIN_ROOT"));
+    }
+}
+
+#[test]
+fn check_manifest_names_what_is_wrong_and_exits_non_zero() {
+    let fixture = TempDir::new().expect("fixture");
+    let manifest = fixture.path().join("manifest.json.tmp");
+    let check = |required: &[&str]| {
+        let mut command = larch(&["implement", "check-manifest", "--manifest"]);
+        command.arg(&manifest).args(required);
+        command.assert()
+    };
+    let optional = ["--knowledge-required", "false"];
+    check(&optional).code(1).stderr(predicates_str("cannot read"));
+    std::fs::write(&manifest, "{").expect("manifest");
+    check(&optional).code(1).stderr(predicates_str("is no JSON"));
+    std::fs::write(
+        &manifest,
+        r#"{"schema_version":1,"status":"needs_qa","needs_qa":{"questions":[{"id":"q1"}]}}"#,
+    )
+    .expect("manifest");
+    check(&optional).success().stdout("").stderr("");
+    check(&["--knowledge-required", "true"])
+        .code(1)
+        .stderr(predicates_str("architectural_acknowledgment"));
+    for wrong in [
+        &[][..],
+        &["--knowledge-required", ""],
+        &["--knowledge-required", "true", "--knowledge-required", "true"],
+    ] {
+        check(wrong).code(2);
+    }
 }
 
 /// `-f` is the short spelling of `--force`, so it must clear argv validation

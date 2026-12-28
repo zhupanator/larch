@@ -3221,6 +3221,15 @@ migration_issue = 8623
 clean_install_test = "clean-install-implement-step2-dispatch"
 
 [[commands]]
+domain = "implement"
+verb = "check-manifest"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-implement-check-manifest"
+
+[[commands]]
 domain = "implement-finalize"
 verb = "postbump"
 machine_stdout = true
@@ -7962,7 +7971,7 @@ rust = ["bgjob wait", "checks fixer-evidence", "checks repair-loop", "checks sel
 [[callers]]
 path = "skills/implement/references/codex-manifest-schema.md"
 kind = "skill"
-rust = ["difficulty render-rubric", "implement step2-dispatch", "redact secrets"]
+rust = ["difficulty render-rubric", "implement check-manifest", "implement step2-dispatch", "redact secrets"]
 
 [[callers]]
 path = "skills/implement/references/conflict-resolution.md"

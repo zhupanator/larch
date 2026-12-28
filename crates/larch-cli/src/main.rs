@@ -1204,6 +1204,8 @@ enum ImplementCommand {
     /// Generate the committed-diff Mermaid code-flow diagram.
     #[command(name = "code-flow-diagram", disable_help_flag = true)]
     CodeFlowDiagram(RawCompatibilityArguments),
+    /// Check an implementer's manifest before its rename into place.
+    CheckManifest(implement_step2_commands::CheckManifestArguments),
     /// Compute, classify, or validate the checks bgjob input identity.
     #[command(name = "checks-result-identity", disable_help_flag = true)]
     ChecksResultIdentity(RawCompatibilityArguments),
@@ -3356,6 +3358,9 @@ fn run(
             }
             ImplementCommand::CommitRoute(arguments) => {
                 implement_commit_route_commands::commit_route(&arguments.arguments)
+            }
+            ImplementCommand::CheckManifest(arguments) => {
+                implement_step2_commands::check_manifest(&arguments)
             }
             ImplementCommand::ChecksStep5Resume(arguments) => {
                 implement_review_commands::checks_step5_resume(&arguments.arguments)

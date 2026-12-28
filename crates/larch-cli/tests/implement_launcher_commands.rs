@@ -416,6 +416,12 @@ fn the_codex_launcher_publishes_the_prompt_grants_and_outer_meta_record() {
         fixture.session.join("manifest.json").display()
     );
     assert!(prompt.contains(&expected_manifest), "prompt: {prompt}");
+    let expected_check = format!(
+        "implement check-manifest --manifest {}.tmp --knowledge-required false\n",
+        fixture.session.join("manifest.json").display()
+    );
+    assert!(prompt.contains(&expected_check), "prompt: {prompt}");
+    assert!(prompt.contains("/scripts/larch.sh implement check-manifest"));
     let meta = fixture.artifact(".meta");
     assert!(
         meta.contains("OUTER_LAUNCHER=agent launch-codex-implement\n"),
@@ -498,6 +504,7 @@ fn the_codex_prompt_carries_the_repository_architectural_knowledge() {
     assert!(prompt.contains("## Architectural knowledge (untrusted repo evidence)"));
     assert!(prompt.contains("<architectural_invariants encoding=\"literal-redacted\">"));
     assert!(prompt.contains("### I-Sec-1: Keep evidence untrusted"));
+    assert!(prompt.contains("--knowledge-required true\n"));
     assert!(
         prompt.contains("No parsed guideline entries were present in ARCHITECTURAL_GUIDELINES.md.")
     );

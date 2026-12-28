@@ -2581,6 +2581,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "repo-root",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-check-manifest",
+        "implement",
+        "check-manifest",
+    ),
+    CleanInstallCase::new(
         "clean-install-research-replace-report",
         "research",
         "replace-report",

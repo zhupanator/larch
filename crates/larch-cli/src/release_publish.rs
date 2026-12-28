@@ -223,7 +223,7 @@ fn branch_reference(branch: &str) -> String {
 /// remote answered ambiguously and the caller must not act on either value. A
 /// malformed row may be the one asked for, so it never reads as a missing branch:
 /// both fields of every row are checked before any row is skipped by its name.
-fn sole_remote_commit(output: &str, reference: &str) -> Result<Option<String>, String> {
+pub fn sole_remote_commit(output: &str, reference: &str) -> Result<Option<String>, String> {
     let mut commit = None;
     for line in output.lines() {
         let mut fields = line.split_ascii_whitespace();

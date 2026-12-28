@@ -38,12 +38,13 @@ use crate::{
         EdgeAuthorization, apply_blocked_by_with_policy, gitlab_blocking_links,
         in_process_edge_with_id,
     },
+    issue_input_commands::save_parsed_input,
     issue_mutation_support::{
         authorization_request, authorized, flat_error, format_mutation_refusal_reason,
     },
 };
 
-const USAGE: &str = "Usage: issue create-batch --parse-output PATH --edges-file PATH --repo OWNER/REPO [--title-prefix PREFIX] [--label LABEL]... [--operator-invoked | --context-file PATH --run-id ID --trusted-root PATH] [--dry-run]";
+const USAGE: &str = "Usage: issue create-batch [--input-file PATH] --parse-output PATH --edges-file PATH --repo OWNER/REPO [--title-prefix PREFIX] [--label LABEL]... [--operator-invoked | --context-file PATH --run-id ID --trusted-root PATH] [--dry-run]";
 const ERROR_CHARS: usize = 500;
 
 /// Run one complete create pass and publish the established `/issue` grammar.
@@ -101,6 +102,8 @@ pub fn create_batch(arguments: &[OsString]) -> ExitCode {
 
 #[derive(Debug, Default, Eq, PartialEq)]
 struct BatchOptions {
+    /// A batch to parse first, into `parse_output` and its directory.
+    input_file: String,
     parse_output: String,
     edges_file: String,
     repo: String,
@@ -161,6 +164,7 @@ impl BatchOptions {
                 .and_then(|value| value.to_str())
                 .ok_or_else(|| format!("{token} requires a UTF-8 value"))?;
             match token {
+                "--input-file" => value.clone_into(&mut options.input_file),
                 "--parse-output" => value.clone_into(&mut options.parse_output),
                 "--edges-file" => value.clone_into(&mut options.edges_file),
                 "--repo" => value.clone_into(&mut options.repo),
@@ -279,6 +283,11 @@ impl BatchFiles {
 type LoadedBatch = (BatchCreatePlan, BTreeMap<usize, String>);
 
 fn load_batch(options: &BatchOptions) -> Result<LoadedBatch, String> {
+    if !options.input_file.is_empty() {
+        let output = Path::new(&options.parse_output);
+        let bodies = output.parent().ok_or("--parse-output has no directory")?;
+        save_parsed_input(Path::new(&options.input_file), bodies, output)?;
+    }
     let files = BatchFiles::from_parse_output(&options.parse_output)?;
     let parse_output = files.read(&options.parse_output)?;
     let decisions = files.read(&options.edges_file)?;

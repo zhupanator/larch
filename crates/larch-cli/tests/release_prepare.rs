@@ -330,6 +330,84 @@ fn release_prepare_no_fetch_leaves_git_refs_and_fetch_head_untouched() {
         ));
 }
 
+/// Without `--repo` and `--out-dir`, the repository is `origin`'s and the notes
+/// get a new directory. Both are printed for the later steps.
+#[test]
+fn release_prepare_finds_its_repository_and_makes_its_directory() {
+    let repository = repository();
+    git(
+        repository.path(),
+        ["remote", "add", "origin", "https://github.com/o/r.git"],
+    );
+    let prepare = |extra: &[&str]| {
+        let output = offline(repository.path())
+            .args(["release", "prepare", "--no-fetch"])
+            .args(extra)
+            .assert()
+            .failure()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(output).expect("UTF-8 output")
+    };
+    let mut made = Vec::new();
+    for _ in 0..2 {
+        let said = prepare(&[]);
+        let mut rows = said.lines();
+        assert_eq!(rows.next(), Some("REPO=o/r"), "{said}");
+        let notes = rows
+            .next()
+            .and_then(|row| row.strip_prefix("NOTES_DIR="))
+            .unwrap_or_else(|| panic!("no NOTES_DIR: {said}"));
+        assert!(Path::new(notes).is_absolute() && Path::new(notes).is_dir());
+        assert!(said.contains("ERROR="), "{said}");
+        made.push(notes.to_owned());
+    }
+    assert_ne!(made[0], made[1]);
+    for notes in made {
+        fs::remove_dir_all(notes).expect("remove the notes directory");
+    }
+
+    let given = tempfile::tempdir().expect("output directory");
+    let said = prepare(&["--out-dir", given.path().to_str().expect("UTF-8 path")]);
+    assert!(!said.contains("NOTES_DIR="), "{said}");
+}
+
+/// A release command takes the commit from the local tag, or says that the tag
+/// can't be read. An empty commit is refused and never means the tag.
+#[test]
+fn a_release_command_without_its_commit_needs_the_local_tag() {
+    let repository = repository();
+    git(
+        repository.path(),
+        ["remote", "add", "origin", "https://github.com/o/r.git"],
+    );
+    for command in ["validate-draft", "finish"] {
+        let run = |extra: &[&str]| {
+            let output = offline(repository.path())
+                .args(["release", command, "--version", "9.8.7"])
+                .args(["--repo", "o/r", "--pr", "1"])
+                .args(extra)
+                .assert()
+                .failure()
+                .get_output()
+                .clone();
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        };
+        let missing = "the tag v9.8.7 can't be resolved";
+        let _untagged = git_output(repository.path(), ["tag", "-d", "v9.8.7"]);
+        assert!(run(&[]).contains(missing), "{command}");
+        let empty = run(&["--source-commit", ""]);
+        assert!(!empty.contains(missing), "{command}: {empty}");
+        git(repository.path(), ["tag", "v9.8.7"]);
+        assert!(!run(&[]).contains(missing), "{command}");
+    }
+}
+
 #[test]
 fn release_prepare_accepts_clean_main_with_conversion_attributes() {
     let repository = repository();
@@ -434,6 +512,19 @@ fn git_output<const N: usize>(repository: &Path, arguments: [&str; N]) -> std::p
         .current_dir(repository)
         .output()
         .expect("launch git fixture command")
+}
+
+/// Larch in `repository`, with a GitHub CLI that fails and no token.
+fn offline(repository: &Path) -> AssertCommand {
+    let mut command = larch();
+    command
+        .current_dir(repository)
+        .env("GH_CONFIG_DIR", repository.join("no-gh-login"))
+        .env("GH_HOST", "github.com");
+    for token in ["LARCH_GH_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
+        command.env_remove(token);
+    }
+    command
 }
 
 fn larch() -> AssertCommand {

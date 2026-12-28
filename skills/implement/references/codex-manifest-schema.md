@@ -2,7 +2,7 @@
 
 **Consumer**: `/implement` Step 2 — `scripts/larch.sh implement step2-dispatch` dispatcher (validation), `skills/implement/prompts/codex-implementer.md` (production), and downstream Steps 4 / 8a / 9a / 9a.1 (consumption).
 
-**Contract**: Single normative source for the JSON manifest Codex writes at `$IMPLEMENT_TMPDIR/manifest.json` after each implementation attempt. The dispatcher validates the manifest with `jq -e` per the rules below, then — on `status=complete` — uses `manifest.commit_message` to commit Codex's working-tree edits (`git add -A && git commit -F …`). Codex itself does NOT commit (it runs under `workspace-write` sandbox semantics that forbid `.git/` writes). Downstream SKILL.md steps consume only the validated, sanitized manifest — they never read Codex's transcript or run `git diff` to figure out what changed.
+**Contract**: Single normative source for the JSON manifest Codex writes at `$IMPLEMENT_TMPDIR/manifest.json` after each implementation attempt. The dispatcher validates the manifest per the rules below, then — on `status=complete` — uses `manifest.commit_message` to commit Codex's working-tree edits (`git add -A && git commit -F …`). Codex itself does NOT commit (it runs under `workspace-write` sandbox semantics that forbid `.git/` writes). Downstream SKILL.md steps consume only the validated, sanitized manifest — they never read Codex's transcript or run `git diff` to figure out what changed.
 
 **When to load**: when editing `scripts/larch.sh implement step2-dispatch` (manifest validation), `skills/implement/prompts/codex-implementer.md` / `skills/implement/prompts/cursor-implementer.md` (production), or the Rust ship driver Steps 8a / 9a / 9a.1 (consumption). The `/implement` orchestrator handles only the manifest path (`MANIFEST_PATH` / `--manifest-path`); it never parses manifest JSON in-prompt.
 
@@ -10,7 +10,7 @@
 
 ## Edit-in-sync note
 
-`agents/_implementer-base.md` carries an inline copy of the manifest shape under `## Manifest JSON template`, plus prompt-side `jq -e` checks under `## Self-validate before atomic rename`. Any schema change here MUST be mirrored there before regenerating `skills/implement/prompts/codex-implementer.md` and `skills/implement/prompts/cursor-implementer.md`; the duplicate exists so long-context implementer runs see the exact required JSON shape at manifest-write time. Keep the prompt-side `schema_version` predicate in the coercing form `(.schema_version | tostring) == "1"` to match dispatcher stringification, keep the `qa-pending.json.tmp` self-validation requirement in sync with the dispatcher `qa-pending-missing` gate, and require `architectural_acknowledgment` in the prompt-side manifest predicate whenever `step2-architectural-knowledge.env` records `ARCHITECTURAL_KNOWLEDGE_REQUIRED=true`.
+`agents/_implementer-base.md` carries an inline copy of the manifest shape under `## Manifest JSON template`, plus the self-check under `## Self-validate before atomic rename`: `scripts/larch.sh implement check-manifest`, whose whole command the launcher puts into the prompt, and `jq -e` for `qa-pending.json.tmp`. Any schema change here MUST be mirrored there before regenerating `skills/implement/prompts/codex-implementer.md` and `skills/implement/prompts/cursor-implementer.md`; the duplicate exists so long-context implementer runs see the exact required JSON shape at manifest-write time. `implement check-manifest` uses the dispatcher's own schema checks (`crates/larch-core/src/implement/dispatch_manifest.rs`), so a rule changes there once. Keep the `qa-pending.json.tmp` self-validation requirement in sync with the dispatcher `qa-pending-missing` gate.
 
 ## Schema
 
@@ -62,7 +62,7 @@ Optional fields MAY be present in the non-`complete` statuses but are not requir
 
 `architectural_acknowledgment` is required only when Step 2 launch supplied valid architectural knowledge from `ARCHITECTURAL_INVARIANTS.md` and/or `ARCHITECTURAL_GUIDELINES.md`. The launcher records that decision in `$IMPLEMENT_TMPDIR/step2-architectural-knowledge.env` as `ARCHITECTURAL_KNOWLEDGE_REQUIRED=true|false`; the dispatcher treats a well-formed snapshot as authoritative and falls back to the shared reader predicate only when the snapshot is absent or malformed. Missing or empty acknowledgment on `status=complete` or `status=needs_qa` is a non-recoverable `STATUS=bailed REASON=architectural-acknowledgment-missing` result, with no `RECOVERY_FROM=` fallback and no dispatcher commit. `status=bailed` is exempt because the coder may have stopped before reading all context. This field proves visible acknowledgment only; reviewers enforce semantic compliance.
 
-## Validation rules (dispatcher applies via `jq -e`)
+## Validation rules (applied by the dispatcher)
 
 1. `schema_version == "1"`. Future schema bumps will add new accepted values.
 2. `status` is one of the three enum literals above. No other value is accepted.
@@ -160,7 +160,7 @@ The `qa-pending.json` companion file (also atomic-written) carries the same `que
 
 Any change to this schema MUST be paired with edits in:
 
-- `scripts/larch.sh implement step2-dispatch` — dispatcher validation (`jq -e` filters).
+- `scripts/larch.sh implement step2-dispatch` — dispatcher validation, and `scripts/larch.sh implement check-manifest`, the self-check.
 - `skills/implement/prompts/codex-implementer.md` — Codex prompt's manifest-writing instructions.
 - `skills/implement/prompts/cursor-implementer.md` — Cursor prompt's manifest-writing instructions.
 - `skills/implement/SKILL.md` — Step 4 (commit verification), Step 9a (PR `## Summary`), Step 9a.1 (OOS pipeline) consumption blocks. Phase 1 (#3364) retired `/implement` Step 8a release notes; manifest `summary_bullets` feed PR summary / OOS only until `/release` owns release notes updates.

@@ -82,38 +82,16 @@ If `RUN_ID` is non-empty, write flat review larch-log batches after validation w
 
 For each recorded round `N` with a non-empty classification TSV, call `review log-phase --batch "review-findings-classification-round-${N}" --action write --payload-file "$round_findings_classification_tsv_file"` using the same `--run-id` and `--log-root` arguments as the other review batches. The heavy-worker parent binding follows the same rule: preserve and return every round's classification TSV mapping rather than only the final round's path.
 
-Write `review-scout-manifest` after the tally batch when `SCOUT_STATUS` is non-empty and not `na`: assemble the payload with a guarded jq block, redact path-bearing fields to basenames, then call `review log-phase --batch review-scout-manifest --action write --payload-file "$scout_payload_file"`. Use this exact pattern:
+Write `review-scout-manifest` after the tally batch when `SCOUT_STATUS` is non-empty and not `na` with the command below. It names files by their base names alone, and logs nothing for an invalid run ID or a review with no scout. It logs below `LARCH_LOG_ROOT`, or below `$REVIEW_TMPDIR/larch-logs` where that is unset:
 
 ```bash
-review_log_root="${LARCH_LOG_ROOT:-$REVIEW_TMPDIR/larch-logs}"
-review_run_id_valid=false
-if "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" run-log validate-run-id --run-id="${RUN_ID:-}" | grep -qx 'VALID=true'; then
-  review_run_id_valid=true
-fi
-if [[ "$review_run_id_valid" = true && "${SCOUT_STATUS:-na}" != "na" ]]; then
-  scout_payload_file="$REVIEW_TMPDIR/review-scout-manifest.json"
-  scout_manifest_base=""
-  yield_tsv_base=""
-  [[ -n "$SCOUT_MANIFEST" ]] && scout_manifest_base="$(basename "$SCOUT_MANIFEST")"
-  [[ -n "$YIELD_TSV_FILE" ]] && yield_tsv_base="$(basename "$YIELD_TSV_FILE")"
-  jq -cn \
-    --arg status "$SCOUT_STATUS" \
-    --argjson dynamic_slots "${DYNAMIC_SLOTS:-0}" \
-    --arg manifest_basename "$scout_manifest_base" \
-    --arg yield_tsv_basename "$yield_tsv_base" \
-    '{
-       status: $status,
-       dynamic_slots: $dynamic_slots,
-       manifest_basename: $manifest_basename,
-       yield_tsv_basename: $yield_tsv_basename
-     }' > "$scout_payload_file"
-  "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" review log-phase \
-    --run-id="$RUN_ID" \
-    --log-root "$review_log_root" \
-    --batch review-scout-manifest \
-    --action write \
-    --payload-file "$scout_payload_file"
-fi
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" review log-scout-manifest \
+  --run-id="${RUN_ID:-}" \
+  --review-tmpdir "$REVIEW_TMPDIR" \
+  --scout-status "${SCOUT_STATUS:-na}" \
+  --dynamic-slots "${DYNAMIC_SLOTS:-0}" \
+  --scout-manifest "${SCOUT_MANIFEST:-}" \
+  --yield-tsv "${YIELD_TSV_FILE:-}"
 ```
 
 The wrapper owns this larch-log write; `review core` only emits the KVs.

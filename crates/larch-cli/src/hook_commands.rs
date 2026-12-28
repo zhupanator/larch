@@ -931,7 +931,7 @@ fn recognized_edit_token(token: &str) -> bool {
 /// Whether the sentinel `name`, `<token>-<suffix>`, is `token`'s own. The
 /// longest registered token in `name` owns it: `audit-epic-run-7` is not a
 /// sentinel of `audit-epic`.
-fn sentinel_belongs_to(name: &[u8], token: &str) -> bool {
+pub fn sentinel_belongs_to(name: &[u8], token: &str) -> bool {
     DENY_EDIT_WRITE_TOKENS
         .iter()
         .copied()

@@ -179,10 +179,16 @@ Thin Step 4 wrapper around `scripts/larch.sh git commit`. The Rust owner emits `
 
 After Step 0 bootstrap, invoke through the session launcher so plugin-root rehydration matches `skills/implement/SKILL.md` Step 4.
 
-Usage:
+Usage, with the paths as arguments:
 
 ```bash
 "$HOME/.cache/larch/sessions/implement-run-$PPID.sh" scripts/larch.sh implement commit --message "Implement feature" [files...]
+```
+
+Or, with the paths in a file:
+
+```bash
+# lint-consecutive-bash: ok two alternative forms of one call, never run in turn
 "$HOME/.cache/larch/sessions/implement-run-$PPID.sh" scripts/larch.sh implement commit --message "Recover implementation" --pathspec-from-file paths.nul --pathspec-file-nul
 ```
 

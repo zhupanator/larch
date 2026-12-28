@@ -67,20 +67,10 @@ Create the session directory:
 
 Bind the absolute `SESSION_TMPDIR` it prints as `AUDIT_TMPDIR`. Read every command's output as plain lines and parse them yourself.
 
-Activate the Write hook before the first Write call:
+Activate the Write hook before the first Write call. Bind the `AUDIT_WRITE_SENTINEL` it prints, and stop if it fails:
 
 ```bash
-if [[ -z "${XDG_CACHE_HOME:-}" && -z "${HOME:-}" ]]; then
-  echo "**⚠ /audit-epic-run: failed to activate Write hook. Aborting.**"
-  exit 1
-fi
-AUDIT_DENY_ACTIVE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/larch/deny-edit-write-active"
-AUDIT_WRITE_SENTINEL="$AUDIT_DENY_ACTIVE_DIR/audit-epic-run-$PPID"
-if ! mkdir -p "$AUDIT_DENY_ACTIVE_DIR" || ! : > "$AUDIT_WRITE_SENTINEL"; then
-  echo "**⚠ /audit-epic-run: failed to activate Write hook. Aborting.**"
-  exit 1
-fi
-printf 'AUDIT_WRITE_SENTINEL=%s\n' "$AUDIT_WRITE_SENTINEL"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session write-hook-on --skill audit-epic-run --pid "$PPID"
 ```
 
 Then resolve the epic and claim the audit's run directory. Pass `EPIC` as one single-quoted word, because `#` and `&` mean something to the shell:

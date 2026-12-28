@@ -33,11 +33,7 @@ Prompt-side orchestration steps delegate to these script contracts:
 **Structured invocation pin**: when a workflow needs the PR-body `Closes #N` extractor, call it with no argv:
 
 ```bash
-[ -z "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -n "${IMPLEMENT_TMPDIR:-}" ] && [ -f "$IMPLEMENT_TMPDIR/plugin-root.env" ] && . "$IMPLEMENT_TMPDIR/plugin-root.env"
-export IMPLEMENT_TMPDIR
-[ -z "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -n "${IMPLEMENT_TMPDIR:-}" ] && [ -x "$IMPLEMENT_TMPDIR/larch-run.sh" ] && CLAUDE_PLUGIN_ROOT=$("$IMPLEMENT_TMPDIR/larch-run.sh" --print-plugin-root 2>/dev/null || true)
-export CLAUDE_PLUGIN_ROOT
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" pr closes-issue
+"$HOME/.cache/larch/sessions/implement-run-$PPID.sh" scripts/larch.sh pr closes-issue
 ```
 
 Structured invocation pins for script factoring that is reached through active drivers or wrappers:

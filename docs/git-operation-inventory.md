@@ -59,8 +59,7 @@ Keep the block tab-separated and sort each row's operation names.
 <!-- git-ownership-matrix:start -->
 ```text
 surface	owner	issue	operations
-.claude/skills/release/SKILL.md	later-domain	#7674	add,checkout,commit,fetch,ls-files,rev-parse,status,worktree
-.claude/skills/release/references/first-projection-release-runbook.md	later-domain	#7674	cat-file,diff,fetch,log,ls-remote,push,rev-parse,show,tag
+.claude/skills/release/references/first-projection-release-runbook.md	later-domain	#7674	cat-file,diff,fetch,log,ls-remote,push,rev-parse,show
 .pre-commit-config.yaml	later-domain	#7686	rev-parse
 agents/_implementer-base.md	later-domain	#7678	commit
 agents/claude-self-reviewer.md	later-domain	#7678	merge-base
@@ -137,6 +136,7 @@ crates/larch-cli/src/release_plugin_runtime.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/release_prepare.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/release_publish.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/release_stage.rs	git-cli	#7671	typed-cli,typed-read
+crates/larch-cli/src/release_steps.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/release_worktree.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/rebalance_tests_workflow.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/redact_commands.rs	git-cli	#7671	typed-cli

@@ -2099,6 +2099,24 @@ migration_issue = 8586
 clean_install_test = "clean-install-design-step6-prelude"
 
 [[commands]]
+domain = "design"
+verb = "pause-current"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-design-pause-current"
+
+[[commands]]
+domain = "design"
+verb = "repo-root"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-design-repo-root"
+
+[[commands]]
 domain = "diagram"
 verb = "code-flow"
 machine_stdout = true
@@ -3192,6 +3210,15 @@ owner = "rust"
 planning_issue = 7681
 migration_issue = 8623
 clean_install_test = "clean-install-implement-step2-dispatch"
+
+[[commands]]
+domain = "implement"
+verb = "check-manifest"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-implement-check-manifest"
 
 [[commands]]
 domain = "implement-finalize"
@@ -4450,6 +4477,15 @@ clean_install_test = "clean-install-release-asset-candidate"
 
 [[commands]]
 domain = "release"
+verb = "begin"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-begin"
+
+[[commands]]
+domain = "release"
 verb = "build-assets"
 machine_stdout = false
 owner = "rust"
@@ -4468,12 +4504,39 @@ clean_install_test = "clean-install-release-classify-bump"
 
 [[commands]]
 domain = "release"
+verb = "clean-up"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-clean-up"
+
+[[commands]]
+domain = "release"
 verb = "collect-assets"
 machine_stdout = false
 owner = "rust"
 planning_issue = 7674
 migration_issue = 7747
 clean_install_test = "clean-install-release-collect-assets"
+
+[[commands]]
+domain = "release"
+verb = "cut"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-cut"
+
+[[commands]]
+domain = "release"
+verb = "driver-source"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-driver-source"
 
 [[commands]]
 domain = "release"
@@ -4492,6 +4555,33 @@ owner = "rust"
 planning_issue = 7674
 migration_issue = 7752
 clean_install_test = "clean-install-release-finish"
+
+[[commands]]
+domain = "release"
+verb = "install-local"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-install-local"
+
+[[commands]]
+domain = "release"
+verb = "merge-candidate"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-merge-candidate"
+
+[[commands]]
+domain = "release"
+verb = "open-pr"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-open-pr"
 
 [[commands]]
 domain = "release"
@@ -4558,6 +4648,24 @@ clean_install_test = "clean-install-release-reconcile-notes"
 
 [[commands]]
 domain = "release"
+verb = "redact-notes"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-redact-notes"
+
+[[commands]]
+domain = "release"
+verb = "restart-state"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-restart-state"
+
+[[commands]]
+domain = "release"
 verb = "set-version"
 machine_stdout = false
 owner = "rust"
@@ -4576,6 +4684,24 @@ clean_install_test = "clean-install-release-stage"
 
 [[commands]]
 domain = "release"
+verb = "stage-candidate"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-stage-candidate"
+
+[[commands]]
+domain = "release"
+verb = "start-assets"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-start-assets"
+
+[[commands]]
+domain = "release"
 verb = "validate-assets"
 machine_stdout = false
 owner = "rust"
@@ -4591,6 +4717,33 @@ owner = "rust"
 planning_issue = 7674
 migration_issue = 7751
 clean_install_test = "clean-install-release-validate-draft"
+
+[[commands]]
+domain = "release"
+verb = "pin-state"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-pin-state"
+
+[[commands]]
+domain = "release"
+verb = "restore-tag"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-restore-tag"
+
+[[commands]]
+domain = "release"
+verb = "roll-back-draft"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-roll-back-draft"
 
 [[commands]]
 domain = "render"
@@ -4719,6 +4872,69 @@ migration_issue = 8499
 clean_install_test = "clean-install-research-validate-citations"
 
 [[commands]]
+domain = "research"
+verb = "finish-report"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-research-finish-report"
+
+[[commands]]
+domain = "research"
+verb = "replace-report"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-research-replace-report"
+
+[[commands]]
+domain = "research"
+verb = "set-validation-status"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-research-set-validation-status"
+
+[[commands]]
+domain = "research"
+verb = "compose-issue-body"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-research-compose-issue-body"
+
+[[commands]]
+domain = "research"
+verb = "write-reviewer-inputs"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-research-write-reviewer-inputs"
+
+[[commands]]
+domain = "research"
+verb = "review-subquestions"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-research-review-subquestions"
+
+[[commands]]
+domain = "research"
+verb = "run-cursor-validation"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-research-run-cursor-validation"
+
+[[commands]]
 domain = "residual-bash"
 verb = "paths"
 machine_stdout = true
@@ -4834,6 +5050,15 @@ owner = "rust"
 planning_issue = 7679
 migration_issue = 8444
 clean_install_test = "clean-install-review-tally-code-votes"
+
+[[commands]]
+domain = "review"
+verb = "log-scout-manifest"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-review-log-scout-manifest"
 
 [[commands]]
 domain = "review-and-fix"
@@ -5391,6 +5616,24 @@ owner = "rust"
 planning_issue = 7677
 migration_issue = 8058
 clean_install_test = "clean-install-session-write-design-env"
+
+[[commands]]
+domain = "session"
+verb = "write-hook-off"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-session-write-hook-off"
+
+[[commands]]
+domain = "session"
+verb = "write-hook-on"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-session-write-hook-on"
 
 [[commands]]
 domain = "session"
@@ -7283,11 +7526,6 @@ kind = "skill"
 rust = ["audit-runs bugs-backlog-nudge", "audit-runs close-priors", "audit-runs comment", "audit-runs compute-counters", "audit-runs fix-merge", "audit-runs issue-search", "audit-runs label-check", "audit-runs map-runs", "audit-runs pacific-timestamp", "audit-runs preflight", "audit-runs resolve-prs", "audit-runs scan-run", "audit-runs title", "audit-runs title-match", "audit-runs version-window", "git check-main-sync", "issue create-one"]
 
 [[callers]]
-path = ".claude/skills/rebalance-tests/SKILL.md"
-kind = "skill"
-rust = ["rebalance-tests run"]
-
-[[callers]]
 path = ".claude/skills/rebalance-tests/scripts/rebalance.md"
 kind = "skill"
 rust = ["rebalance-tests run"]
@@ -7295,12 +7533,12 @@ rust = ["rebalance-tests run"]
 [[callers]]
 path = ".claude/skills/release/SKILL.md"
 kind = "skill"
-rust = ["bgjob start", "bgjob stop", "bgjob wait", "ci wait", "gh resolve-repo", "kv get", "merge pr", "merge wait", "pr create", "push rebase", "redact secrets", "redact tmpdir-paths", "release build-assets", "release ensure-policy", "release finish", "release prebuild", "release prepare", "release promote", "release promote-latest", "release reconcile-notes", "release set-version", "release stage", "release validate-draft", "run-log lifecycle-start", "session local-cleanup", "upgrade-larch release-step7-root", "upgrade-larch run"]
+rust = ["bgjob start", "bgjob stop", "bgjob wait", "ci wait", "gh resolve-repo", "merge wait", "pr create", "release build-assets", "release clean-up", "release cut", "release ensure-policy", "release finish", "release install-local", "release merge-candidate", "release open-pr", "release prebuild", "release prepare", "release promote", "release promote-latest", "release reconcile-notes", "release redact-notes", "release restart-state", "release set-version", "release stage", "release stage-candidate", "release start-assets", "release validate-draft", "session local-cleanup"]
 
 [[callers]]
 path = ".claude/skills/release/references/first-projection-release-runbook.md"
 kind = "skill"
-rust = ["gh resolve-repo", "kv get", "release stage"]
+rust = ["gh resolve-repo", "kv get", "release pin-state", "release restore-tag", "release roll-back-draft", "release stage"]
 
 [[callers]]
 path = ".claude/skills/release/scripts/classify-bump.md"
@@ -7460,12 +7698,12 @@ rust = ["hook sessionstart-statusline"]
 [[callers]]
 path = "skills/audit-epic-run/SKILL.md"
 kind = "skill"
-rust = ["audit-epic-run check", "audit-epic-run decisions", "audit-epic-run figures", "audit-epic-run file", "audit-epic-run panel", "audit-epic-run read", "audit-epic-run rounds", "audit-epic-run sort", "audit-epic-run start", "audit-epic-run tally", "audit-epic-run thread", "bgjob start", "bgjob wait", "run-log lifecycle-start", "session setup"]
+rust = ["audit-epic-run check", "audit-epic-run decisions", "audit-epic-run figures", "audit-epic-run file", "audit-epic-run panel", "audit-epic-run read", "audit-epic-run rounds", "audit-epic-run sort", "audit-epic-run start", "audit-epic-run tally", "audit-epic-run thread", "bgjob start", "bgjob wait", "run-log lifecycle-start", "session setup", "session write-hook-on"]
 
 [[callers]]
 path = "skills/audit-epic/SKILL.md"
 kind = "skill"
-rust = ["audit-epic apply", "audit-epic gitlab-snapshot", "audit-epic leaf-identity", "audit-epic parse", "audit-epic persist-proposal", "audit-epic remove-worktree", "audit-epic snapshot", "audit-epic validate-ledger", "gh resolve-repo", "issue resolve-repo", "run-log lifecycle-start", "session setup"]
+rust = ["audit-epic apply", "audit-epic gitlab-snapshot", "audit-epic leaf-identity", "audit-epic parse", "audit-epic persist-proposal", "audit-epic remove-worktree", "audit-epic snapshot", "audit-epic validate-ledger", "gh resolve-repo", "issue resolve-repo", "run-log lifecycle-start", "session setup", "session write-hook-on"]
 
 [[callers]]
 path = "skills/block-issue/SKILL.md"
@@ -7505,7 +7743,7 @@ rust = ["design postplan-emit", "design render-gate", "design step2b-postplan", 
 [[callers]]
 path = "skills/design/references/approval-gates-gate-c.md"
 kind = "skill"
-rust = ["architectural-guidelines persist-design-assessment", "architectural-guidelines present-note", "architectural-invariants persist-design-assessment", "architectural-invariants present-note", "design dialectic-manual", "design read-result-env", "design render-gate", "design step35-settle", "plan-review filter-gate-b-skipped", "plan-review gate-b-dedup", "plan-review preview"]
+rust = ["architectural-guidelines persist-design-assessment", "architectural-guidelines present-note", "architectural-invariants persist-design-assessment", "architectural-invariants present-note", "design dialectic-manual", "design read-result-env", "design render-gate", "design repo-root", "design step35-settle", "plan-review filter-gate-b-skipped", "plan-review gate-b-dedup", "plan-review preview"]
 
 [[callers]]
 path = "skills/design/references/approval-gates.md"
@@ -7525,7 +7763,7 @@ rust = ["decompose prepare", "design step5c", "epic verify-completion"]
 [[callers]]
 path = "skills/design/references/design-outline.md"
 kind = "skill"
-rust = ["architectural-guidelines present-note", "architectural-guidelines read", "architectural-invariants present-note", "architectural-invariants read", "design render-final-summary"]
+rust = ["architectural-guidelines present-note", "architectural-guidelines read", "architectural-invariants present-note", "architectural-invariants read", "design render-final-summary", "design repo-root"]
 
 [[callers]]
 path = "skills/design/references/dialectic-clarifier.md"
@@ -7670,12 +7908,12 @@ rust = ["difficulty-calibration analyze"]
 [[callers]]
 path = "skills/epic/SKILL.md"
 kind = "skill"
-rust = ["epic gitlab-create", "epic gitlab-finish", "epic gitlab-prepare", "epic gitlab-resume", "epic gitlab-sync", "epic mark-in-flight", "epic mutate", "epic persist-proposal", "epic prepare", "epic reconcile-in-flight", "epic record-resolved", "epic verify", "epic wire", "session setup", "verify skill-called"]
+rust = ["epic gitlab-create", "epic gitlab-finish", "epic gitlab-prepare", "epic gitlab-resume", "epic gitlab-sync", "epic mutate", "epic persist-proposal", "epic prepare", "epic reconcile-in-flight", "epic record-resolved", "epic verify", "session setup", "session write-hook-on", "verify skill-called"]
 
 [[callers]]
 path = "skills/file-bug/SKILL.md"
 kind = "skill"
-rust = ["verify skill-called"]
+rust = ["session write-hook-off", "session write-hook-on", "verify skill-called"]
 
 [[callers]]
 path = "skills/fluff-analysis/SKILL.md"
@@ -7755,7 +7993,7 @@ rust = ["bgjob wait", "checks fixer-evidence", "checks repair-loop", "checks sel
 [[callers]]
 path = "skills/implement/references/codex-manifest-schema.md"
 kind = "skill"
-rust = ["difficulty render-rubric", "implement step2-dispatch", "redact secrets"]
+rust = ["difficulty render-rubric", "implement check-manifest", "implement step2-dispatch", "redact secrets"]
 
 [[callers]]
 path = "skills/implement/references/conflict-resolution.md"
@@ -8050,12 +8288,12 @@ rust = ["accounts confirm", "accounts login", "accounts plan", "bgjob start", "b
 [[callers]]
 path = "skills/learn-from-bugs/SKILL.md"
 kind = "skill"
-rust = ["issue create-batch", "issue parse-input", "learn-from-bugs check-proposals", "learn-from-bugs filing-deps", "learn-from-bugs prepare", "learn-from-bugs resolve-zones", "learn-from-bugs state-publish", "learn-from-bugs validate-report", "oos file-conflict-deps"]
+rust = ["issue create-batch", "learn-from-bugs check-proposals", "learn-from-bugs filing-deps", "learn-from-bugs prepare", "learn-from-bugs resolve-zones", "learn-from-bugs state-publish", "learn-from-bugs validate-report", "oos file-conflict-deps"]
 
 [[callers]]
 path = "skills/pause/SKILL.md"
 kind = "skill"
-rust = ["design pause-save", "gh resolve-repo", "kv get"]
+rust = ["design pause-current"]
 
 [[callers]]
 path = "skills/rejected-analysis/SKILL.md"
@@ -8070,7 +8308,7 @@ rust = ["report-tokens analyze"]
 [[callers]]
 path = "skills/research/SKILL.md"
 kind = "skill"
-rust = ["agent degraded-tools-gate", "git branch-info", "render lane-status", "research banner", "research render-findings-batch", "research run-planner", "research validate-citations", "session cleanup-tmpdir", "session setup", "token lane-report", "token lane-write", "verify skill-called"]
+rust = ["agent degraded-tools-gate", "git branch-info", "render lane-status", "research banner", "research compose-issue-body", "research finish-report", "research run-planner", "research validate-citations", "session setup", "session write-hook-off", "session write-hook-on", "token lane-report", "token lane-write", "verify skill-called"]
 
 [[callers]]
 path = "skills/research/references/citation-validation-phase.md"
@@ -8080,7 +8318,7 @@ rust = ["research render-findings-batch", "research validate-citations"]
 [[callers]]
 path = "skills/research/references/critique-loop-phase.md"
 kind = "skill"
-rust = ["research validate-citations", "token lane-write"]
+rust = ["research replace-report", "research validate-citations", "token lane-write"]
 
 [[callers]]
 path = "skills/research/references/eval-set.md"
@@ -8090,12 +8328,12 @@ rust = ["admission gate", "eval research", "plan-review run", "push rebase", "tr
 [[callers]]
 path = "skills/research/references/research-phase.md"
 kind = "skill"
-rust = ["agent collect-results", "agent launch-codex-exec", "bgjob start", "bgjob wait", "research banner", "research run-planner", "session cleanup-tmpdir", "token append-record", "token lane-write", "token record-vendor-sidecar"]
+rust = ["agent collect-results", "agent launch-codex-exec", "bgjob start", "bgjob wait", "research banner", "research review-subquestions", "research run-planner", "token append-record", "token lane-write"]
 
 [[callers]]
 path = "skills/research/references/validation-phase.md"
 kind = "skill"
-rust = ["agent collect-results", "agent cursor-auth-preflight", "agent cursor-wrap-prompt", "agent launch-codex-exec", "agent model-args", "agent run-external-agent", "bgjob start", "bgjob wait", "render reviewer", "research banner", "token append-record", "token lane-write", "token record-vendor-sidecar"]
+rust = ["agent collect-results", "agent launch-codex-exec", "agent run-external-agent", "bgjob start", "bgjob wait", "render reviewer", "research banner", "research run-cursor-validation", "research set-validation-status", "research write-reviewer-inputs", "token append-record", "token lane-write"]
 
 [[callers]]
 path = "skills/review-and-fix/SKILL.md"
@@ -8105,7 +8343,7 @@ rust = ["checks run-relevant", "redact scrub-submodule-paths", "review compose-f
 [[callers]]
 path = "skills/review/SKILL.md"
 kind = "skill"
-rust = ["agent degraded-tools-gate", "agent dispatch-voters", "agent dispatch-waterfall", "agent launch-claude-subprocess", "checks run-relevant", "render specialist", "render voter", "review aggregate-findings", "review check-reviewer-failure-threshold", "review collect-findings", "review core", "review dispatch-panel", "review emit-tally", "review gather-context", "review log-phase", "review prune-nit-findings", "review reviewer-prune", "review tally-code-votes", "review-and-fix step5", "run-log capture-transcript", "run-log lifecycle-finalize", "run-log lifecycle-start", "run-log validate-run-id", "scout dynamic-archetypes", "session cleanup-tmpdir", "session setup", "token claude-source"]
+rust = ["agent degraded-tools-gate", "agent dispatch-voters", "agent dispatch-waterfall", "agent launch-claude-subprocess", "checks run-relevant", "render specialist", "render voter", "review aggregate-findings", "review check-reviewer-failure-threshold", "review collect-findings", "review core", "review dispatch-panel", "review emit-tally", "review gather-context", "review log-phase", "review log-scout-manifest", "review prune-nit-findings", "review reviewer-prune", "review tally-code-votes", "review-and-fix step5", "run-log capture-transcript", "run-log lifecycle-finalize", "run-log lifecycle-start", "scout dynamic-archetypes", "session cleanup-tmpdir", "session setup", "token claude-source"]
 
 [[callers]]
 path = "skills/review/references/domain-rules.md"
@@ -8215,7 +8453,7 @@ rust = ["accounts check", "patch list", "status check"]
 [[callers]]
 path = "skills/triage/SKILL.md"
 kind = "skill"
-rust = ["issue list-issues", "issue title-eligibility", "triage apply", "triage inspect", "triage probe", "untrusted file-block", "verify skill-called"]
+rust = ["issue list-issues", "issue title-eligibility", "session write-hook-off", "session write-hook-on", "triage apply", "triage inspect", "triage probe", "untrusted file-block", "verify skill-called"]
 
 [[callers]]
 path = "skills/upgrade-larch/SKILL.md"

@@ -84,7 +84,7 @@ const MARK_IN_FLIGHT_USAGE: &str =
     "Usage: epic mark-in-flight --proposal PATH (--identity SHA256 | --all-pending true)";
 const RECORD_RESOLVED_USAGE: &str = "Usage: epic record-resolved --proposal PATH --identity SHA256 --number N --url URL [--issue-id ID]";
 const RECONCILE_IN_FLIGHT_USAGE: &str = "Usage: epic reconcile-in-flight (--repo OWNER/REPO --issue N --output PATH --issue-input-output PATH [--approved-batch SHA256] [--sentinel-file PATH --sentinel-root PATH --prepared-input PATH --prepared-deps PATH] | --proposal PATH --identity SHA256 --candidates PATH)";
-const MUTATE_USAGE: &str = "Usage: epic mutate --repo OWNER/REPO --issue N --title TITLE (--proposal PATH [--snapshot PATH] [--approved-batch SHA256] | --body-file PATH) [--managed-partition true|false] [--adopted-epic true|false]";
+const MUTATE_USAGE: &str = "Usage: epic mutate --repo OWNER/REPO --issue N --title TITLE (--proposal PATH [--snapshot PATH] [--approved-batch SHA256] | --body-file PATH) [--managed-partition true|false] [--adopted-epic true|false] [--mark-in-flight true|false] [--then-wire true|false]";
 const VERIFY_USAGE: &str = "Usage: epic verify --proposal PATH --leaves PATH [--sentinel-file PATH --sentinel-root PATH --prepared-input PATH --prepared-deps PATH]";
 const VERIFY_COMPLETION_USAGE: &str = "Usage: epic verify-completion --repo OWNER/REPO --issue N --sentinel-file PATH --sentinel-root PATH --prepared-input PATH --prepared-deps PATH";
 
@@ -1102,6 +1102,8 @@ pub fn mutate(arguments: &[OsString]) -> ExitCode {
             "--approved-batch",
             "--managed-partition",
             "--adopted-epic",
+            "--mark-in-flight",
+            "--then-wire",
         ],
     ) else {
         return refuse_with_usage("usage", MUTATE_USAGE);
@@ -1109,9 +1111,14 @@ pub fn mutate(arguments: &[OsString]) -> ExitCode {
     if !has_required(&values, &["--repo", "--issue", "--title"])
         || values.contains_key("--proposal") == values.contains_key("--body-file")
         || !values.contains_key("--proposal")
-            && ["--snapshot", "--approved-batch"]
-                .iter()
-                .any(|flag| values.contains_key(*flag))
+            && [
+                "--snapshot",
+                "--approved-batch",
+                "--mark-in-flight",
+                "--then-wire",
+            ]
+            .iter()
+            .any(|flag| values.contains_key(*flag))
     {
         return refuse_with_usage("usage", MUTATE_USAGE);
     }
@@ -1124,8 +1131,24 @@ pub fn mutate(arguments: &[OsString]) -> ExitCode {
     let Some(mode) = EpicMutationMode::from_flags(managed, adopted) else {
         return refuse_with_usage("usage", MUTATE_USAGE);
     };
-    if values.contains_key("--proposal") {
-        return github_sync(&values, mode, MUTATE_USAGE);
+    let (Some(marks), Some(wires)) = (
+        optional_boolean(&values, "--mark-in-flight"),
+        optional_boolean(&values, "--then-wire"),
+    ) else {
+        return refuse_with_usage("usage", MUTATE_USAGE);
+    };
+    if let Some(proposal) = values.get("--proposal") {
+        return mutate_in_order(
+            marks.then_some(|| {
+                mark_in_flight(
+                    &["--proposal", proposal, "--all-pending", "true"].map(OsString::from),
+                )
+            }),
+            || github_sync(&values, mode, MUTATE_USAGE),
+            wires.then_some(|| {
+                crate::epic_forge_commands::wire(&["--proposal", proposal].map(OsString::from))
+            }),
+        );
     }
     match mutate_with(
         &LiveEpicIssueMutation,
@@ -1141,6 +1164,24 @@ pub fn mutate(arguments: &[OsString]) -> ExitCode {
         }
         Err(reason) => refuse_with_usage(reason, MUTATE_USAGE),
     }
+}
+
+/// Mark the pending leaves, publish, then wire. The first step that fails is the
+/// last one run, and its exit code is the command's.
+fn mutate_in_order(
+    mark: Option<impl FnOnce() -> ExitCode>,
+    publish: impl FnOnce() -> ExitCode,
+    wire: Option<impl FnOnce() -> ExitCode>,
+) -> ExitCode {
+    let marked = mark.map_or(ExitCode::SUCCESS, |mark| mark());
+    if marked != ExitCode::SUCCESS {
+        return marked;
+    }
+    let published = publish();
+    if published != ExitCode::SUCCESS {
+        return published;
+    }
+    wire.map_or(ExitCode::SUCCESS, |wire| wire())
 }
 
 /// The source contract the final epic mutation must preserve.
@@ -1482,10 +1523,10 @@ mod tests {
     use super::{
         CompletionPaths, EpicIssueMutation, EpicMutationMode, LiveSnapshotSource, OPEN_BLOCKERS,
         SnapshotRead, SnapshotSource, absolute, candidate_issue, check_completion, load_record,
-        mark_in_flight, mutate, mutate_with, parse_values, persist_prepared_proposal,
-        persist_proposal, persist_standard_proposal, prepare, prepare_with, reconcile,
-        reconcile_in_flight_command, record_resolved, resolve_into, row_number, verify,
-        verify_completion, verify_graph,
+        mark_in_flight, mutate, mutate_in_order, mutate_with, parse_values,
+        persist_prepared_proposal, persist_proposal, persist_standard_proposal, prepare,
+        prepare_with, reconcile, reconcile_in_flight_command, record_resolved, resolve_into,
+        row_number, verify, verify_completion, verify_graph,
     };
     use crate::github_service::with_test_github_service;
     use larch_adapters::github::OctocrabGitHubService;
@@ -2888,6 +2929,59 @@ mod tests {
             verify_completion(&fixture.completion_arguments()),
             ExitCode::SUCCESS
         );
+    }
+
+    #[test]
+    fn a_failed_step_of_a_mutation_is_the_last_one_and_its_exit_code() {
+        let ran = std::cell::RefCell::new(String::new());
+        let step = |name: char, code: u8| {
+            let ran = &ran;
+            move || {
+                ran.borrow_mut().push(name);
+                ExitCode::from(code)
+            }
+        };
+        for (codes, expected, order) in [
+            ([0, 0, 0], 0, "mpw"),
+            ([2, 0, 0], 2, "m"),
+            ([0, 3, 0], 3, "mp"),
+            ([0, 0, 4], 4, "mpw"),
+        ] {
+            ran.borrow_mut().clear();
+            let exit = mutate_in_order(
+                Some(step('m', codes[0])),
+                step('p', codes[1]),
+                Some(step('w', codes[2])),
+            );
+            assert_eq!(exit, ExitCode::from(expected));
+            assert_eq!(*ran.borrow(), order);
+        }
+    }
+
+    #[test]
+    fn mutate_refuses_its_step_flags_without_a_proposal_or_a_boolean() {
+        let base = [
+            "--repo",
+            "owner/repo",
+            "--issue",
+            "12",
+            "--title",
+            "[EPIC] T",
+        ];
+        for extra in [
+            ["--body-file", "/larch-epic-body.md", "--then-wire", "true"],
+            [
+                "--body-file",
+                "/larch-epic-body.md",
+                "--mark-in-flight",
+                "true",
+            ],
+            ["--proposal", "/larch-proposal.json", "--then-wire", "yes"],
+            ["--proposal", "/larch-proposal.json", "--mark-in-flight", ""],
+        ] {
+            let all: Vec<&str> = base.iter().chain(&extra).copied().collect();
+            assert_eq!(mutate(&arguments(&all)), ExitCode::from(2), "{extra:?}");
+        }
     }
 
     #[test]

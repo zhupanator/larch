@@ -14,11 +14,11 @@ Release cut for `zhupanov/larch`, started by the operator or by a skill the oper
 
 ## First release after the projection cutover
 
-Before cutting the first release whose `origin/stable` tip is still a `main`
-commit, and after any release recovery, follow
-`$PWD/.claude/skills/release/references/first-projection-release-runbook.md`.
-It rehearses `release stage --dry-run` without a tag or draft, proves the
-cached pin check against the projection commit, and holds the rollback plan.
+That release has shipped. To undo an unpublished release, or to repair a release
+tag, follow the recovery part of
+`$PWD/.claude/skills/release/references/first-projection-release-runbook.md`,
+from `## Rollback before publication` on. The part before it is the record of
+how the first projection release was rehearsed.
 
 ## Flags
 
@@ -41,33 +41,8 @@ This is a dev-only checkout skill. Before starting the shared lifecycle:
    flags are parsed. A root path, a duplicate, a missing value, or the flag in a
    later place fails.
 2. Parse and validate every flag from the remaining `$ARGUMENTS`. Reject retired
-   or invalid flags before running a command.
-
-   ```bash
-   dry_run=false
-   skip_approve=false
-   retired_flag=false
-   for _release_arg in $ARGUMENTS; do
-     case "$_release_arg" in
-       --dry-run) dry_run=true ;;
-       --skip-approve|-s) skip_approve=true ;;
-       --lifecycle-parent-context|--lifecycle-parent-context=*)
-         printf '%s\n' "**❌ /release: --lifecycle-parent-context must be the one leading pair.**" >&2
-         exit 2
-         ;;
-       --approve|-a)
-         printf '%s\n' "**❌ /release: --approve and -a are retired. Use --skip-approve or -s.**" >&2
-         retired_flag=true
-         ;;
-     esac
-   done
-   unset _release_arg
-   if [ "$retired_flag" = "true" ]; then
-     exit 2
-   fi
-   unset retired_flag
-   ```
-
+   or invalid flags before running a command. Item 4 checks them again before
+   it starts the lifecycle.
 3. Check the current branch with `git branch --show-current` and the tree with
    `git status --porcelain`. Stop if the branch is not `main`. Stop if the tree
    is dirty, except that a `--dry-run` may continue only after the operator
@@ -77,14 +52,13 @@ This is a dev-only checkout skill. Before starting the shared lifecycle:
    lifecycle through that driver:
 
    ```bash
-   set -euo pipefail
-   WORKTREE_LARCH="$PWD/target/release/larch"
-   make --silent release-driver
-   CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" run-log lifecycle-start \
-     --repo-root "${CLAUDE_PROJECT_DIR:-$PWD}" \
-     --skill "release" \
-     ${LIFECYCLE_PARENT_CONTEXT:+--lifecycle-parent-context "$LIFECYCLE_PARENT_CONTEXT"}
+   RELEASE_ARGUMENTS="$ARGUMENTS" LIFECYCLE_PARENT_CONTEXT="${LIFECYCLE_PARENT_CONTEXT:-}" make --silent release-begin
    ```
+
+It prints `DRY_RUN` and `SKIP_APPROVE` first, and then the output of
+`run-log lifecycle-start`. It refuses a flag that is retired, unknown, repeated, or without a value that it takes, and
+a `--lifecycle-parent-context` left in the arguments. The build then ran, but no
+lifecycle started. Keep both values as `dry_run` and `skip_approve`.
 
 Flag parsing, the raw guard, and the build are the only actions before lifecycle
 start. If the guard or build fails, stop without starting or terminalizing a
@@ -137,31 +111,14 @@ is lost.
 Set Bash `timeout: 600000` on this fence.
 
 ```bash
-set -euo pipefail
-git fetch --quiet origin main
-if ! git merge-base --is-ancestor "$DRIVER_SOURCE" origin/main; then
-  printf '%s\n' "**❌ /release: the driver source is not a commit of origin/main.**" >&2
-  exit 1
-fi
-git checkout --quiet --detach "$DRIVER_SOURCE"
-changes="$(git status --porcelain --untracked-files=normal)"
-ignored="$(git ls-files --others --ignored --exclude-standard -- crates)"
-if [ -n "$changes$ignored" ]; then
-  printf '%s\n' "**❌ /release: the checkout has uncommitted changes, so its driver would not match the release.**" >&2
-  exit 1
-fi
-# Git reports no change in a file that is assume-unchanged or skip-worktree.
-index="$(git ls-files -v)"
-grep_rc=0
-( command grep '^[[:lower:]S] ' <<< "$index" >&2 ) || grep_rc=$?
-if [ "$grep_rc" -ne 1 ]; then
-  printf '%s\n' "**❌ /release: Git does not check the files above for changes, so the driver might not match the release.**" >&2
-  exit 1
-fi
-make --silent release-driver
-test -x "$PWD/target/release/larch"
-printf 'DRIVER_READY=%s\n' "$DRIVER_SOURCE"
+DRIVER_SOURCE="$DRIVER_SOURCE" make --silent release-driver-source
 ```
+
+The target builds the driver of the present checkout, which fetches
+`origin/main`, moves the checkout, and builds the driver again there. It refuses
+a source that is no commit of `origin/main`, and a checkout with uncommitted or
+ignored source files or with files that Git does not check. If the present
+checkout can't be built, run `git checkout --detach "$DRIVER_SOURCE"` first.
 
 Continue only after `DRIVER_READY`. Cargo compiles nothing when the driver
 already matches; it only puts the executable back. The `make` target deletes the
@@ -176,73 +133,28 @@ release state. Then return the checkout with `git checkout main`.
 ## Step 1: Sync and resolve the repository
 
 The pre-lifecycle bootstrap already parsed the flags, passed the raw Git guard,
-built the working-tree driver, and started the lifecycle. Resolve `REPO` through
-that verified driver when `--repo` was omitted.
-
-**Sync with `origin/main`** (after branch + tree guards pass, non-dry-run only). On `--dry-run`, do not fetch or otherwise mutate local `main` or the worktree. On non-dry-run, fetch `origin/main` only: do not fast-forward local `main`. Tip movement during the run is expected; `release prepare` pins `RELEASE_SHA` from the fetched tip and Step 5 cuts the release branch from that SHA. Local `main` may lag `origin/main`.
-
-```bash
-dry_run=false
-for _release_arg in $ARGUMENTS; do
-  case "$_release_arg" in
-    --dry-run) dry_run=true ;;
-  esac
-done
-unset _release_arg
-WORKTREE_LARCH="$PWD/target/release/larch"
-if [ "$dry_run" != "true" ]; then
-  set +e
-  sync_out=$(git fetch origin main --quiet 2>&1)
-  sync_rc=$?
-  if [ "$sync_rc" -eq 0 ]; then
-    sync_out="FETCHED_ORIGIN_MAIN=true"
-  fi
-  set -e
-else
-  sync_out="DRY_RUN_SYNC_SKIPPED=true"
-  sync_rc=0
-fi
-if [ "$sync_rc" -eq 0 ]; then
-  if [ -z "${REPO:-}" ]; then
-    REPO=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" gh resolve-repo 2>/dev/null || echo "zhupanov/larch")
-  fi
-fi
-```
-
-Branch on `sync_rc`:
-- **Exit 0**: on non-dry-run, `origin/main` was fetched (parse `FETCHED_ORIGIN_MAIN=true`); on `--dry-run`, sync was deliberately skipped. Continue.
-- **Other non-zero**: print `**⚠ /release: sync with origin/main failed (exit <rc>). Check network/git state.**` and stop.
-
-On **`--dry-run`**: do not invoke `scripts/larch.sh push rebase`; continue to Step 2.
+built the working-tree driver, and started the lifecycle. Step 2's command does
+the rest. It fetches `origin/main` and never fast-forwards local `main`, which
+may lag. Tip movement during the run is expected: it pins `RELEASE_SHA` from the
+fetched tip, and Step 5 cuts the release branch from that SHA.
 
 ## Step 2 — Prepare (read-only)
 
 ```bash
-PREPARE_DIR="$(mktemp -d)"
-WORKTREE_LARCH="$PWD/target/release/larch"
-set -- --repo "$REPO" --out-dir "$PREPARE_DIR"
-if [ -n "${BUMP_OVERRIDE:-}" ]; then
-  set -- "$@" --bump "$BUMP_OVERRIDE"
-fi
-if [ "$dry_run" = "true" ]; then
-  set -- "$@" --no-fetch
-fi
-CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release prepare "$@"
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" release prepare
 ```
 
-Parse the prepare stdout for `BASELINE_TAG`, `RELEASE_SHA`, `CURRENT_VERSION`, `NEW_VERSION`, `BUMP_TYPE`, `PR_COUNT`, `IGNORED_LARCHLOG_PR_COUNT`, `PR_LIST_FILE`. Then derive:
+Add `--repo "$REPO"` when the operator gave one, `--bump "$BUMP_OVERRIDE"` for a
+bump override, and `--no-fetch` on `--dry-run`, which must not fetch or change
+the worktree. Without `--repo` the command takes the checkout's repository, or
+`zhupanov/larch` when that has none.
 
-```bash
-NOTES_DIR="$(dirname "$PR_LIST_FILE")"
-NOTES_FILE="$NOTES_DIR/notes.md"
-REDACTED_NOTES_FILE="$NOTES_DIR/notes.redacted.md"
-RECOVERY_NOTES_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/larch/release-notes"
-RECOVERY_NOTES_FILE="$RECOVERY_NOTES_DIR/v${NEW_VERSION}-notes.redacted.md"
-```
+Parse the prepare stdout for `REPO`, `NOTES_DIR`, `BASELINE_TAG`, `RELEASE_SHA`, `CURRENT_VERSION`, `NEW_VERSION`, `BUMP_TYPE`, `PR_COUNT`, `IGNORED_LARCHLOG_PR_COUNT`, `PR_LIST_FILE`. The notes are `$NOTES_DIR/notes.md` (`NOTES_FILE`) and
+`$NOTES_DIR/notes.redacted.md` (`REDACTED_NOTES_FILE`). `NOTES_DIR` is always the
+directory of `PR_LIST_FILE`. Shell variables don't outlive a Bash call, so put
+each value into the later commands yourself.
 
-Re-derive these paths from `PR_LIST_FILE` in each later Bash fence that consumes notes (Step 3, Step 5, Step 6, and Step 6 recovery) rather than relying on `PREPARE_DIR` or prior shell-local variables surviving across Bash invocations.
-
-On exit **1**, parse `ERROR=` from stdout (e.g. `no-unique-latest-release`, `not-on-main`, `dirty-main`, `main-status-failed`, `baseline-tag-unresolvable`, `pr-metadata-incomplete`) and stop.
+On exit **1**, parse `ERROR=` from stdout (e.g. a failed fetch, `no-unique-latest-release`, `not-on-main`, `dirty-main`, `main-status-failed`, `baseline-tag-unresolvable`, `pr-metadata-incomplete`) and stop.
 
 **Narrate the prepared window** before Step 3: state that `PR_COUNT` PRs merged since `BASELINE_TAG` through pinned tip `RELEASE_SHA`, then that you are reading the PR list for release notes. When `IGNORED_LARCHLOG_PR_COUNT` is greater than `0`, add that `IGNORED_LARCHLOG_PR_COUNT` legacy larch run-log PRs (`chore(larch-logs): …`) were excluded from the count and notes. `release prepare` already drops those PRs from both `PR_COUNT` and `PR_LIST_FILE`, so the count reflects substantive PRs only. PRs that merge after prepare still land in the eventual tagged commit; Step 5 reconciles them into the notes before publication.
 
@@ -257,20 +169,7 @@ Read `PR_LIST_FILE` (tab-separated: number, title, labels, author, url). The `ti
 Write notes to `"$NOTES_FILE"`, then:
 
 ```bash
-NOTES_DIR="$(dirname "$PR_LIST_FILE")"
-NOTES_FILE="$NOTES_DIR/notes.md"
-REDACTED_NOTES_FILE="$NOTES_DIR/notes.redacted.md"
-WORKTREE_LARCH="$PWD/target/release/larch"
-set -o pipefail
-if ! CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" redact tmpdir-paths < "$NOTES_FILE" |
-  CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" redact secrets > "$REDACTED_NOTES_FILE"; then
-  printf '%s\n' "**❌ /release: release-note redaction failed.**" >&2
-  exit 1
-fi
-if [ ! -s "$REDACTED_NOTES_FILE" ]; then
-  printf '%s\n' "**❌ /release: redacted release notes are empty.**" >&2
-  exit 1
-fi
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" release redact-notes --pr-list "$PR_LIST_FILE"
 ```
 
 ## Step 4 — Operator confirm
@@ -296,9 +195,10 @@ First run the `## Driver source` fence with `DRIVER_SOURCE` set to
 
 The release branch lives in its own worktree,
 `${XDG_CACHE_HOME:-$HOME/.cache}/larch/release-worktree/v${NEW_VERSION}`. Only that worktree gets the new version, so this checkout and its driver
-keep the old one and need no other build. Run `pr create`, `merge pr`, and any
-branch update in the release worktree, always in a subshell: a `cd` can carry
-over to the next Bash call. Run every other command here.
+keep the old one and need no other build. Run any branch update in the release
+worktree, in a subshell: a `cd` can carry over to the next Bash call. Run every
+command below here; `release open-pr` and `release merge-candidate` enter the
+worktree themselves.
 
 `SKIP=cargo-clippy` applies to an installed pre-commit hook. That hook would
 compile the workspace in the new worktree, and the commit changes only version
@@ -309,59 +209,15 @@ not change repository settings, rulesets, merge methods, or bypass actors.
 
 ```bash
 # lint-consecutive-bash: ok the PR creation can be retried alone
-set -euo pipefail
-NOTES_DIR="$(dirname "$PR_LIST_FILE")"
-REDACTED_NOTES_FILE="$NOTES_DIR/notes.redacted.md"
-RELEASE_WORKTREE="${XDG_CACHE_HOME:-$HOME/.cache}/larch/release-worktree/v${NEW_VERSION}"
-CHECKOUT="$PWD"
-WORKTREE_LARCH="$CHECKOUT/target/release/larch"
-if [ ! -s "$REDACTED_NOTES_FILE" ]; then
-  printf '%s\n' "**❌ /release: redacted release notes are empty.**" >&2
-  exit 1
-fi
-CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release ensure-policy --repo "$REPO"
-git worktree add --quiet -b "release/v${NEW_VERSION}" "$RELEASE_WORKTREE" "$RELEASE_SHA"
-printf 'CANDIDATE_BRANCH_CREATED=true\n'
-RECOVERY_NOTES_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/larch/release-notes"
-mkdir -p "$RECOVERY_NOTES_DIR"
-rm -f "$RECOVERY_NOTES_DIR/v${NEW_VERSION}.env"
-cp "$REDACTED_NOTES_FILE" "$RECOVERY_NOTES_DIR/v${NEW_VERSION}-notes.redacted.md"
-cp "$PR_LIST_FILE" "$RECOVERY_NOTES_DIR/v${NEW_VERSION}-prs.tsv"
-printf 'BASELINE_TAG=%s\nRELEASE_SHA=%s\n' "$BASELINE_TAG" "$RELEASE_SHA" > "$RECOVERY_NOTES_DIR/v${NEW_VERSION}.tmp"
-mv "$RECOVERY_NOTES_DIR/v${NEW_VERSION}.tmp" "$RECOVERY_NOTES_DIR/v${NEW_VERSION}.env"
-(
-  cd "$RELEASE_WORKTREE"
-  CLAUDE_PLUGIN_ROOT="$CHECKOUT" LARCH_BINARY="$WORKTREE_LARCH" "$CHECKOUT/scripts/larch.sh" release set-version "${NEW_VERSION}"
-  git add .claude-plugin/plugin.json Cargo.toml Cargo.lock
-  export SKIP=cargo-clippy
-  git commit -m "Release v${NEW_VERSION}"
-)
-printf 'CANDIDATE_COMMITTED=true\n'
-CANDIDATE_COMMIT="$(git -C "$RELEASE_WORKTREE" rev-parse HEAD)"
-LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob start \
-  --step release-prebuild \
-  --tmpdir "$NOTES_DIR" \
-  --budget-s 3600 \
-  -- \
-  "$PWD/scripts/larch.sh" release prebuild \
-  --commit "$CANDIDATE_COMMIT" ||
-  printf '%s\n' "**⚠ /release: the early build did not start; the asset build will start from scratch.**" >&2
+LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" release cut --version "$NEW_VERSION" --repo "$REPO" --pr-list "$PR_LIST_FILE" \
+  --baseline-tag "$BASELINE_TAG" --release-sha "$RELEASE_SHA"
 ```
 
 Then open the PR:
 
 ```bash
 # lint-consecutive-bash: ok PR creation must finish before queue submission
-set -euo pipefail
-NOTES_DIR="$(dirname "$PR_LIST_FILE")"
-REDACTED_NOTES_FILE="$NOTES_DIR/notes.redacted.md"
-RELEASE_WORKTREE="${XDG_CACHE_HOME:-$HOME/.cache}/larch/release-worktree/v${NEW_VERSION}"
-CHECKOUT="$PWD"
-WORKTREE_LARCH="$CHECKOUT/target/release/larch"
-(
-  cd "$RELEASE_WORKTREE"
-  CLAUDE_PLUGIN_ROOT="$CHECKOUT" LARCH_BINARY="$WORKTREE_LARCH" "$CHECKOUT/scripts/larch.sh" pr create --title "Release v${NEW_VERSION}" --body-file "$REDACTED_NOTES_FILE" --repo "$REPO"
-)
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" release open-pr --version "$NEW_VERSION" --repo "$REPO" --pr-list "$PR_LIST_FILE"
 ```
 
 If one of these two fences fails:
@@ -393,28 +249,8 @@ branch and rerun checks when strict branch protection requires it. A competing
 release that changes `plugin.json` on main requires a new version decision.
 
 ```bash
-set -euo pipefail
-RELEASE_WORKTREE="${XDG_CACHE_HOME:-$HOME/.cache}/larch/release-worktree/v${NEW_VERSION}"
-CHECKOUT="$PWD"
-WORKTREE_LARCH="$CHECKOUT/target/release/larch"
-CI_WAIT_ENV="$(dirname "$PR_LIST_FILE")/ci-wait.env"
-CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" ci wait --pr "$PR_NUMBER" --repo "$REPO" > "$CI_WAIT_ENV"
-cat "$CI_WAIT_ENV"
-CI_ACTION=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" kv get --file "$CI_WAIT_ENV" --key ACTION --match last)
-case "$CI_ACTION" in
-  merge | already_merged) ;;
-  *)
-    printf '%s\n' "**❌ /release: the candidate's CI did not pass (ACTION=$CI_ACTION).**" >&2
-    exit 1
-    ;;
-esac
-(
-  cd "$RELEASE_WORKTREE"
-  CLAUDE_PLUGIN_ROOT="$CHECKOUT" LARCH_BINARY="$WORKTREE_LARCH" "$CHECKOUT/scripts/larch.sh" merge pr \
-    --pr "$PR_NUMBER" \
-    --repo "$REPO" \
-    --no-admin-fallback
-)
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" release merge-candidate --version "$NEW_VERSION" --repo "$REPO" --pr-list "$PR_LIST_FILE" \
+  --pr "$PR_NUMBER"
 ```
 
 Parse `MERGE_RESULT` from the final command. On `merged`, continue below.
@@ -423,23 +259,18 @@ stop before tagging or creating a draft Release. Do not treat ordinary
 `main` tip advancement as a stop-the-world rebase signal for release PRs.
 
 ```bash
-NOTES_DIR="$(dirname "$PR_LIST_FILE")"
-WORKTREE_LARCH="$PWD/target/release/larch"
-LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob start \
+LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" bgjob start \
   --step release-merge-queue \
   --tmpdir "$NOTES_DIR" \
   --budget-s 90000 \
-  -- \
-  "$PWD/scripts/larch.sh" merge wait --pr "$PR_NUMBER" --repo "$REPO"
+  -- "$PWD/scripts/larch.sh" merge wait --pr "$PR_NUMBER" --repo "$REPO"
 ```
 
 Continue only when the bgjob launch prints `BGJOB_STATUS=STARTED STEP=release-merge-queue`.
 Wait for an accepted queue entry only through this command, with Bash `timeout: 330000`:
 
 ```bash
-NOTES_DIR="$(dirname "$PR_LIST_FILE")"
-WORKTREE_LARCH="$PWD/target/release/larch"
-CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob wait \
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" bgjob wait \
   --step release-merge-queue \
   --tmpdir "$NOTES_DIR" \
   --max-wait-s 270
@@ -457,34 +288,8 @@ it as `SOURCE_COMMIT`, builds the tagged projection commit, and emits that as
 so mid-run merges appear in the notes:
 
 ```bash
-set -euo pipefail
-WORKTREE_LARCH="$PWD/target/release/larch"
-NOTES_DIR="$(dirname "$PR_LIST_FILE")"
-REDACTED_NOTES_FILE="$NOTES_DIR/notes.redacted.md"
-if [ ! -s "$REDACTED_NOTES_FILE" ]; then
-  printf '%s\n' "**❌ /release: redacted release notes are empty.**" >&2
-  exit 1
-fi
-STAGE_ENV="$NOTES_DIR/stage.env"
-RECONCILE_ENV="$NOTES_DIR/reconcile-notes.env"
-CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release stage \
-  --version "$NEW_VERSION" \
-  --notes-file "$REDACTED_NOTES_FILE" \
-  --repo "$REPO" \
-  --pr "$PR_NUMBER" > "$STAGE_ENV"
-cat "$STAGE_ENV"
-SOURCE_COMMIT=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" kv get --file "$STAGE_ENV" --key SOURCE_COMMIT --match last)
-RELEASE_COMMIT=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" kv get --file "$STAGE_ENV" --key RELEASE_COMMIT --match last)
-test -n "$SOURCE_COMMIT"
-test -n "$RELEASE_COMMIT"
-CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release reconcile-notes \
-  --repo "$REPO" \
-  --baseline-tag "$BASELINE_TAG" \
-  --source-commit "$SOURCE_COMMIT" \
-  --pr-list "$PR_LIST_FILE" \
-  --exclude-pr "$PR_NUMBER" \
-  --out-dir "$NOTES_DIR" > "$RECONCILE_ENV"
-cat "$RECONCILE_ENV"
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" release stage-candidate --version "$NEW_VERSION" --repo "$REPO" --pr-list "$PR_LIST_FILE" \
+  --pr "$PR_NUMBER" --baseline-tag "$BASELINE_TAG"
 ```
 
 When `ADDED_PR_COUNT>0`, read `ADDED_PR_LIST_FILE` now and append those PRs to
@@ -495,53 +300,8 @@ the tagged commit before asset validation. Then it starts the asset build:
 
 ```bash
 # lint-consecutive-bash: ok the notes are edited between these two fences
-set -euo pipefail
-WORKTREE_LARCH="$PWD/target/release/larch"
-NOTES_DIR="$(dirname "$PR_LIST_FILE")"
-NOTES_FILE="$NOTES_DIR/notes.md"
-REDACTED_NOTES_FILE="$NOTES_DIR/notes.redacted.md"
-RECOVERY_NOTES_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/larch/release-notes"
-STAGE_ENV="$NOTES_DIR/stage.env"
-RECONCILE_ENV="$NOTES_DIR/reconcile-notes.env"
-RELEASE_COMMIT=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" kv get --file "$STAGE_ENV" --key RELEASE_COMMIT --match last)
-test -n "$RELEASE_COMMIT"
-ADDED_PR_COUNT=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" kv get --file "$RECONCILE_ENV" --key ADDED_PR_COUNT --match last)
-test "$ADDED_PR_COUNT" -ge 0
-if [ "$ADDED_PR_COUNT" -gt 0 ]; then
-  RECONCILED_PR_LIST=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" kv get --file "$RECONCILE_ENV" --key PR_LIST_FILE --match last)
-  if ! CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" redact tmpdir-paths < "$NOTES_FILE" |
-    CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" redact secrets > "$REDACTED_NOTES_FILE"; then
-    printf '%s\n' "**❌ /release: release-note redaction failed.**" >&2
-    exit 1
-  fi
-  if [ ! -s "$REDACTED_NOTES_FILE" ]; then
-    printf '%s\n' "**❌ /release: redacted release notes are empty.**" >&2
-    exit 1
-  fi
-  # A failed copy leaves the old record. The notes go first: after a failure in
-  # between, reconciliation lists the PRs again.
-  RECORD="$RECOVERY_NOTES_DIR/v${NEW_VERSION}"
-  mkdir -p "$RECOVERY_NOTES_DIR"
-  cp "$REDACTED_NOTES_FILE" "$RECORD-notes.tmp"
-  cp "$RECONCILED_PR_LIST" "$RECORD-prs.tmp"
-  mv "$RECORD-notes.tmp" "$RECORD-notes.redacted.md"
-  mv "$RECORD-prs.tmp" "$RECORD-prs.tsv"
-  CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release stage \
-    --version "$NEW_VERSION" \
-    --notes-file "$REDACTED_NOTES_FILE" \
-    --repo "$REPO" \
-    --pr "$PR_NUMBER" > "$STAGE_ENV"
-  cat "$STAGE_ENV"
-fi
-LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob start \
-  --step release-assets \
-  --tmpdir "$NOTES_DIR" \
-  --budget-s 10800 \
-  -- \
-  "$PWD/scripts/larch.sh" release build-assets \
-  --version "$NEW_VERSION" \
-  --repo "$REPO" \
-  --source-commit "$RELEASE_COMMIT"
+LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" release start-assets --version "$NEW_VERSION" --repo "$REPO" --pr-list "$PR_LIST_FILE" \
+  --pr "$PR_NUMBER"
 ```
 
 Continue only when the asset bgjob launch prints
@@ -559,9 +319,7 @@ with `release build:`.
 Wait for it only through this command, with Bash `timeout: 330000`:
 
 ```bash
-NOTES_DIR="$(dirname "$PR_LIST_FILE")"
-WORKTREE_LARCH="$PWD/target/release/larch"
-CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob wait \
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" bgjob wait \
   --step release-assets \
   --tmpdir "$NOTES_DIR" \
   --max-wait-s 270
@@ -573,11 +331,7 @@ To give up a running build, for example one whose log already shows a failure,
 stop it with Bash `timeout: 330000`. Never signal its processes yourself:
 
 ```bash
-NOTES_DIR="$(dirname "$PR_LIST_FILE")"
-WORKTREE_LARCH="$PWD/target/release/larch"
-CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob stop \
-  --step release-assets \
-  --tmpdir "$NOTES_DIR"
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" bgjob stop --step release-assets --tmpdir "$NOTES_DIR"
 ```
 
 `BGJOB_STATUS=STOPPED` or `BGJOB_STATUS=ENDED` means that no process of the build
@@ -586,25 +340,20 @@ above. Each start has its own log: `$NOTES_DIR/bgjob/release-assets.stderr.log`
 holds the last one, and `release-assets.stderr.<n>.log` the `n`th earlier one,
 counted from the first.
 
+`release validate-draft` and `release finish` read the tagged commit from the
+local tag unless `--source-commit` gives it.
+
 After the job succeeds, validate the uploaded draft against the exact
 tagged projection commit. This downloads three assets one after the other, and
 each may take 10 minutes, so it runs as a job too:
 
 ```bash
-set -euo pipefail
-NOTES_DIR="$(dirname "$PR_LIST_FILE")"
-RELEASE_COMMIT=$(git rev-parse "v${NEW_VERSION}^{commit}")
-WORKTREE_LARCH="$PWD/target/release/larch"
-LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob start \
+LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" bgjob start \
   --step release-validate-draft \
   --tmpdir "$NOTES_DIR" \
   --budget-s 3600 \
-  -- \
-  "$PWD/scripts/larch.sh" release validate-draft \
-  --version "$NEW_VERSION" \
-  --repo "$REPO" \
-  --pr "$PR_NUMBER" \
-  --source-commit "$RELEASE_COMMIT"
+  -- "$PWD/scripts/larch.sh" release validate-draft \
+  --version "$NEW_VERSION" --repo "$REPO" --pr "$PR_NUMBER"
 ```
 
 Continue only when the launch prints `BGJOB_STATUS=STARTED STEP=release-validate-draft`.
@@ -612,9 +361,7 @@ Wait for the job only through this command, with Bash `timeout: 330000`:
 
 ```bash
 # lint-consecutive-bash: ok the wait repeats in its own calls after the launch
-NOTES_DIR="$(dirname "$PR_LIST_FILE")"
-WORKTREE_LARCH="$PWD/target/release/larch"
-CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob wait \
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" bgjob wait \
   --step release-validate-draft \
   --tmpdir "$NOTES_DIR" \
   --max-wait-s 270
@@ -670,20 +417,12 @@ This downloads the three assets again, once before publication and once after, s
 it runs as a job with time for all six downloads:
 
 ```bash
-set -euo pipefail
-NOTES_DIR="$(dirname "$PR_LIST_FILE")"
-RELEASE_COMMIT=$(git rev-parse "v${NEW_VERSION}^{commit}")
-WORKTREE_LARCH="$PWD/target/release/larch"
-LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob start \
+LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" bgjob start \
   --step release-finish \
   --tmpdir "$NOTES_DIR" \
   --budget-s 7200 \
-  -- \
-  "$PWD/scripts/larch.sh" release finish \
-  --version "$NEW_VERSION" \
-  --repo "$REPO" \
-  --pr "$PR_NUMBER" \
-  --source-commit "$RELEASE_COMMIT"
+  -- "$PWD/scripts/larch.sh" release finish \
+  --version "$NEW_VERSION" --repo "$REPO" --pr "$PR_NUMBER"
 ```
 
 Continue only when the launch prints `BGJOB_STATUS=STARTED STEP=release-finish`.
@@ -691,9 +430,7 @@ Wait for the job only through this command, with Bash `timeout: 330000`:
 
 ```bash
 # lint-consecutive-bash: ok the wait repeats in its own calls after the launch
-NOTES_DIR="$(dirname "$PR_LIST_FILE")"
-WORKTREE_LARCH="$PWD/target/release/larch"
-CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob wait \
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" bgjob wait \
   --step release-finish \
   --tmpdir "$NOTES_DIR" \
   --max-wait-s 270
@@ -728,80 +465,13 @@ Prefer the working-tree upgrade driver over the installed Skill implementation s
 
 `CURRENT_VERSION` from Step 2 is not proof of the active install and must not override a valid active session root. The allowlist and preflight bootstrap come from the working tree.
 
-In an uninterrupted run, the driver from Step 5 is still valid and needs no build. Otherwise run the `## Driver source` fence first. If that fails, skip this step with a warning. Invoke both commands through `scripts/larch.sh`. Pass `RESOLVED_ROOT` with `--plugin-root`. Write `release-step7.env` only when `PR_LIST_FILE` exists:
+In an uninterrupted run, the driver from Step 5 is still valid and needs no build. Otherwise run the `## Driver source` fence first. If that fails, skip this step with a warning. `release install-local` resolves the root, runs the upgrade there, and writes `release-step7.env` in the directory of `PR_LIST_FILE`, whether or not that file is there. Omit `--pr-list` when the directory is lost; the command then warns and writes no state. A failed upgrade is a warning, and only restart state that cannot be written fails the command:
 
 Do not Invoke the Skill tool as a Step 7 fallback from the Bash fence; without the same capture contract it cannot provide reliable restart state.
 
 ```bash
-if [ -z "${PR_LIST_FILE:-}" ]; then
-  echo "Warning: PR_LIST_FILE is unavailable; cannot write release-step7 restart state."
-  STEP7_STATE=""
-else
-PREPARE_DIR="$(dirname "$PR_LIST_FILE")"
-STEP7_STATE="$PREPARE_DIR/release-step7.env"
-fi
-MARKETPLACE_RECONCILED=false
-NEW_VERSION_INSTALLED=false
-RESTART_REQUIRED=false
-RESOLVED_ROOT=""
-WORKTREE_LARCH="$PWD/target/release/larch"
-
-ROOT_OUT=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" upgrade-larch release-step7-root --current-version "${CURRENT_VERSION:-}" 2>/dev/null || true)
-case "$ROOT_OUT" in
-  RESOLVED_ROOT=*) RESOLVED_ROOT="${ROOT_OUT#RESOLVED_ROOT=}" ;;
-  *) RESOLVED_ROOT="" ;;
-esac
-
-if [ -n "$RESOLVED_ROOT" ]; then
-  echo "Applying the just-released larch marketplace source through the working-tree upgrade script..."
-  # pwd -P canonicalization: larch.sh path validation rejects symlinked ancestors
-  # (macOS /var, /tmp) and embedded //. A relative, missing, or inaccessible
-  # TMPDIR leaves the parent empty and is reported below instead of composing a
-  # misplaced or misleading staging path.
-  PLUGIN_DATA_PARENT=""
-  case "${TMPDIR:-/tmp}" in
-    /*) PLUGIN_DATA_PARENT="$(cd "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P)" || true ;;
-  esac
-  upgrade_rc=0
-  if [ -n "$PLUGIN_DATA_PARENT" ]; then
-    upgrade_out=$(
-      LARCH_EXPECTED_STABLE_VERSION="$NEW_VERSION" CLAUDE_PLUGIN_ROOT="$PWD" CLAUDE_PLUGIN_DATA="${PLUGIN_DATA_PARENT%/}/larch-plugin-data" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" upgrade-larch run --plugin-root "$RESOLVED_ROOT" 2>&1
-    ) || upgrade_rc=$?
-  else
-    upgrade_rc=1
-    upgrade_out="TMPDIR (${TMPDIR:-/tmp}) is not an accessible absolute directory; cannot compose CLAUDE_PLUGIN_DATA for the upgrade driver."
-  fi
-  printf '%s\n' "$upgrade_out"
-  if [[ "$upgrade_out" == *"LARCH_MARKETPLACE_RECONCILED=true"* ]] || \
-     { [ "$upgrade_rc" -eq 0 ] && [[ "$upgrade_out" == *"Migrating it to the runtime-only source and reinstalling"* ]]; }; then
-    MARKETPLACE_RECONCILED=true
-  fi
-  if [[ "$upgrade_out" == *"LARCH_NEW_VERSION_INSTALLED=true"* ]]; then
-    NEW_VERSION_INSTALLED=true
-  fi
-  if [[ "$upgrade_out" == *"LARCH_RESTART_REQUIRED=true"* ]]; then
-    RESTART_REQUIRED=true
-  fi
-  if [ "$MARKETPLACE_RECONCILED" = true ] || [ "$NEW_VERSION_INSTALLED" = true ]; then
-    RESTART_REQUIRED=true
-  fi
-  if [ "$upgrade_rc" -ne 0 ]; then
-    echo "Warning: working-tree upgrade-larch failed during local install refresh; continuing to cleanup."
-  fi
-else
-  echo "Warning: no unambiguous installed larch cache root found; skipping working-tree /upgrade-larch. Restart state remains all-false because this Bash fence cannot capture a Skill-tool fallback."
-fi
-
-if [ -n "$STEP7_STATE" ]; then
-  tmp_state="$STEP7_STATE.tmp"
-  {
-    printf 'MARKETPLACE_RECONCILED=%s\n' "$MARKETPLACE_RECONCILED"
-    printf 'NEW_VERSION_INSTALLED=%s\n' "$NEW_VERSION_INSTALLED"
-    printf 'RESTART_REQUIRED=%s\n' "$RESTART_REQUIRED"
-    printf 'RESOLVED_ROOT=%s\n' "$RESOLVED_ROOT"
-  } > "$tmp_state"
-  mv "$tmp_state" "$STEP7_STATE"
-fi
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" release install-local --version "$NEW_VERSION" \
+  --current-version "$CURRENT_VERSION" --pr-list "$PR_LIST_FILE"
 ```
 
 If metadata names a newer install than the active `CLAUDE_PLUGIN_ROOT`, still run against the active root from item 1. The driver never deletes either root. If the working-tree invocation fails, warn and continue to Step 8, but still persist any captured machine-readable restart or reconcile state because plugin metadata may already have changed. When the new root's executable fails after the plugin switch, the driver moves the active version back to the prior one; if its output instead prints a `scripts/larch.sh --version` repair command, relay it to the operator, because new sessions are denied every edit until it runs. The release is already published, so a local-install upgrade hiccup must not strand the operator on a detached commit. If no root is resolvable, record `MARKETPLACE_RECONCILED=false`, `NEW_VERSION_INSTALLED=false`, and `RESTART_REQUIRED=false`.
@@ -812,43 +482,18 @@ This is the final step. It runs after Step 6 publishes/promotes the release and 
 
 The cleanup fast-forwards local `main` to the new version. `scripts/larch.sh` then refuses the driver, which still has the old one. So do everything that needs the driver first, in this order.
 
-**1. Read the restart state.** Require `PR_LIST_FILE` from the prepare artifacts, re-derive `PREPARE_DIR`, and read `"$PREPARE_DIR/release-step7.env"` if it exists:
+**1. Read the restart state.** This prints the three values that Step 7 recorded in the directory of `PR_LIST_FILE`, all `false` when it recorded none. Omit `--pr-list` when that directory is lost:
 
 ```bash
-MARKETPLACE_RECONCILED=false
-NEW_VERSION_INSTALLED=false
-RESTART_REQUIRED=false
-if [ -z "${PR_LIST_FILE:-}" ]; then
-  echo "Warning: PR_LIST_FILE is unavailable; cannot read release-step7 restart state."
-else
-PREPARE_DIR="$(dirname "$PR_LIST_FILE")"
-STEP7_STATE="$PREPARE_DIR/release-step7.env"
-if [ -f "$STEP7_STATE" ]; then
-  MARKETPLACE_RECONCILED=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" kv get --file "$STEP7_STATE" --key MARKETPLACE_RECONCILED --match first)
-  NEW_VERSION_INSTALLED=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" kv get --file "$STEP7_STATE" --key NEW_VERSION_INSTALLED --match first)
-  RESTART_REQUIRED=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" kv get --file "$STEP7_STATE" --key RESTART_REQUIRED --match first)
-  MARKETPLACE_RECONCILED=${MARKETPLACE_RECONCILED:-false}
-  NEW_VERSION_INSTALLED=${NEW_VERSION_INSTALLED:-false}
-  RESTART_REQUIRED=${RESTART_REQUIRED:-false}
-fi
-fi
-printf 'MARKETPLACE_RECONCILED=%s\nNEW_VERSION_INSTALLED=%s\nRESTART_REQUIRED=%s\n' "$MARKETPLACE_RECONCILED" "$NEW_VERSION_INSTALLED" "$RESTART_REQUIRED"
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" release restart-state --pr-list "$PR_LIST_FILE"
 ```
 
 **2. Finish the lifecycle.** Run the shared contract's success command, `run-log lifecycle-finalize`, now. A failed cleanup below is only a warning and does not change the outcome.
 
-**3. Remove the release worktree and branch.** GitHub auto-deletes the remote head branch on merge (`delete_branch_on_merge=true`), so only the local ones need removal. The worktree goes first, because Git keeps a branch that a worktree has checked out. Capture failures non-fatally so `errexit` cannot abort `/release` on usage or safety failures:
+**3. Remove the release worktree and branch.** GitHub auto-deletes the remote head branch on merge (`delete_branch_on_merge=true`), so only the local ones need removal. The worktree goes first, because Git keeps a branch that a worktree has checked out. A failure of either is a warning, not an exit status:
 
 ```bash
-set +e
-WORKTREE_LARCH="$PWD/target/release/larch"
-RELEASE_WORKTREE="${XDG_CACHE_HOME:-$HOME/.cache}/larch/release-worktree/v${NEW_VERSION}"
-if ! git worktree remove "$RELEASE_WORKTREE"; then
-  printf '%s\n' "**⚠ /release: the release worktree $RELEASE_WORKTREE was not removed.**" >&2
-fi
-CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" session local-cleanup --branch "release/v${NEW_VERSION}"
-printf 'CLEANUP_RC=%s\n' "$?"
-set -e
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" release clean-up --version "$NEW_VERSION"
 ```
 
 Read `CLEANUP_SUCCESS`, `CURRENT_BRANCH`, `BRANCH_DELETED`, and `CLEANUP_RC` from the output yourself: `main` may have the new version by now, so `kv get` would refuse to run.
@@ -863,6 +508,8 @@ If `NEW_VERSION_INSTALLED=true`, `MARKETPLACE_RECONCILED=true`, or `RESTART_REQU
 
 Runtime helpers:
 
+- `make release-begin` and `make release-driver-source`: build the driver of this checkout, then start the lifecycle or move the checkout to the driver source
+- `"$PWD/scripts/larch.sh" release {redact-notes,cut,open-pr,merge-candidate,stage-candidate,start-assets,install-local,restart-state,clean-up}`: the steps above that join several commands; each stops at its first failure and calls the others through `scripts/larch.sh`
 - `"$PWD/scripts/larch.sh" release prepare`: fetch once unless `--no-fetch` is set for a dry run, pin `RELEASE_SHA`, write PR list (larch-logs housekeeping PRs excluded; count reported as `IGNORED_LARCHLOG_PR_COUNT`), aggregate bump KV
 - `"$PWD/scripts/larch.sh" release set-version`: synchronized plugin, Cargo workspace, internal path dependency, and lockfile version write
 - `"$PWD/scripts/larch.sh" release ensure-policy`: read and verify immutable-release policy without mutating repository configuration

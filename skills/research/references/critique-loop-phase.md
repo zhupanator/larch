@@ -113,9 +113,9 @@ Invoke a Claude Agent subagent following the **same revision-subagent contract**
    ```
 5. **On validator success**, atomically rewrite `$RESEARCH_TMPDIR/research-report.txt`:
    ```bash
-   tmpfile=$(mktemp "$RESEARCH_TMPDIR/research-report.refine.XXXXXX")
-   printf '%s\n' "$REVISED_BODY" > "$tmpfile"
-   mv "$tmpfile" "$RESEARCH_TMPDIR/research-report.txt"
+   "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" research replace-report --tmpdir "$RESEARCH_TMPDIR" <<'REVISED_REPORT_END'
+   <the revised body>
+   REVISED_REPORT_END
    ```
 
 Slot name: `Revision-Critique-1` (iter 1) or `Revision-Critique-2` (iter 2). After the Agent return, parse `total_tokens` and write the sidecar:

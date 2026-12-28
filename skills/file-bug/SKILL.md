@@ -64,32 +64,13 @@ Stop before creating any temp directory. See `${CLAUDE_PLUGIN_ROOT}/SECURITY.md`
 <!-- step:2 - Create temp directory -->
 ## Step 2 - Create temp directory
 
-Create a canonical `/tmp` scratch directory before writing any artifacts:
+Create a canonical `/tmp` scratch directory and activate the `Write` hook before writing any artifacts:
 
 ```bash
-BUG_TMPDIR=$(mktemp -d "/tmp/claude-bug-XXXXXX")
-printf 'BUG_TMPDIR=%s\n' "$BUG_TMPDIR"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session write-hook-on --skill file-bug --pid "$PPID"
 ```
 
-Parse the Bash output for `BUG_TMPDIR=<path>` and bind that path for all later steps. Bash tool calls do not preserve shell variables across fences; retain the parsed value mentally (mirror `/research` Step 0 parsing of `SESSION_TMPDIR`).
-
-Activate the `Write` hook after `$BUG_TMPDIR` exists and before the first `Write`:
-
-```bash
-if [[ -z "${XDG_CACHE_HOME:-}" && -z "${HOME:-}" ]]; then
-  echo "**⚠ /file-bug: failed to activate Write hook. Aborting.**"
-  rm -rf "$BUG_TMPDIR"
-  exit 1
-fi
-BUG_DENY_ACTIVE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/larch/deny-edit-write-active"
-BUG_DENY_ACTIVE_SENTINEL="$BUG_DENY_ACTIVE_DIR/file-bug-$PPID"
-if ! mkdir -p "$BUG_DENY_ACTIVE_DIR" || ! : > "$BUG_DENY_ACTIVE_SENTINEL"; then
-  echo "**⚠ /file-bug: failed to activate Write hook. Aborting.**"
-  rm -rf "$BUG_TMPDIR"
-  exit 1
-fi
-printf 'BUG_DENY_ACTIVE_SENTINEL=%s\n' "$BUG_DENY_ACTIVE_SENTINEL"
-```
+Parse the Bash output for `BUG_TMPDIR=<path>` and `BUG_DENY_ACTIVE_SENTINEL=<path>` and bind both paths for all later steps. If the command fails, it prints `**⚠ /file-bug: failed to activate Write hook. Aborting.**` and leaves no scratch directory: stop. Bash tool calls do not preserve shell variables across fences; retain the parsed values mentally (mirror `/research` Step 0 parsing of `SESSION_TMPDIR`).
 
 All scratch files and the `/issue` sentinel file must stay under `$BUG_TMPDIR`. This placement keeps the active skill-scoped `Write` hook on the allowed side of its scratch-only policy (canonical `/tmp` or the larch cache sessions root).
 
@@ -219,11 +200,11 @@ If `/issue` fails, if `ISSUES_FAILED` is nonzero, if `VERIFIED` is not `true`, o
 
 **Entry guard.** Run this step only when Step 6 bound `ISSUE_1_URL` or `ISSUE_1_DUPLICATE_OF_URL` and verification succeeded. Otherwise skip Step 7 entirely.
 
-Remove the scratch directory:
+Turn the `Write` hook off and remove the scratch directory. If the command fails, report its error with the result:
 
 ```bash
-rm -f "$BUG_DENY_ACTIVE_SENTINEL"
-rm -rf "$BUG_TMPDIR"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session write-hook-off --skill file-bug \
+  --sentinel "$BUG_DENY_ACTIVE_SENTINEL" --dir "$BUG_TMPDIR"
 ```
 
 Report the issue URL selected in Step 6. If the issue was deduplicated, say that the existing issue was reused.

@@ -67,23 +67,13 @@ Decide the gh search query:
 
 - If `--zones` was given with `--search`, stop with an argument error: `--zones` cannot be combined with `--search`.
 - If `--zones` was given with non-empty verbal search text, stop with an argument error: `--zones` cannot be combined with verbal search text.
-- If `--zones "a,b"` was given alone, trim each comma-separated zone name, reject an empty list or empty zone names, treat zone text as untrusted search data, and resolve through the zone CLI helper. Parse only its whole-line `RESOLVED_SEARCH=` output. Example: `--zones "design,implement"` → `[BUG] (design OR implement) in:title,body`. Set `SEARCH_EXPLICIT=true` and keep the resolved query on the existing `RESOLVED_SEARCH` / `SEARCH_ARGS` preparation route.
+- If `--zones "a,b"` was given alone, trim each comma-separated zone name, reject an empty list or empty zone names, treat zone text as untrusted search data, and resolve through the zone CLI helper. Parse only its whole-line `RESOLVED_SEARCH=` output. Example: `--zones "design,implement"` → `[BUG] (design OR implement) in:title,body`. Set `SEARCH_EXPLICIT=true` and keep the resolved query for the preparation step's `--search`.
 
 ```bash
-if ! ZONE_OUT=$("${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" learn-from-bugs resolve-zones --zones "$ZONES_CSV"); then
-  exit 2
-fi
-RESOLVED_SEARCH=
-RESOLVED_SEARCH_COUNT=0
-while IFS= read -r resolved_search_record; do
-  RESOLVED_SEARCH_COUNT=$((RESOLVED_SEARCH_COUNT + 1))
-  RESOLVED_SEARCH=$resolved_search_record
-done < <(printf '%s\n' "$ZONE_OUT" | sed -n 's/^RESOLVED_SEARCH=//p')
-if [ "$RESOLVED_SEARCH_COUNT" -ne 1 ] || [ -z "$RESOLVED_SEARCH" ]; then
-  printf '%s\n' 'learn-from-bugs resolve-zones returned no unique resolved search' >&2
-  exit 2
-fi
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" learn-from-bugs resolve-zones --zones "$ZONES_CSV"
 ```
+
+Stop on a non-zero exit, or unless it prints exactly one non-empty `RESOLVED_SEARCH=` line.
 
 - Else if `--search QUERY` was given, use it verbatim and set `SEARCH_EXPLICIT=true`.
 - Else if a verbal description was given, translate it to a gh search expression and set `SEARCH_EXPLICIT=true`. Prefer `in:title` for prefix-style descriptions and `in:title,body` for topical ones. Example: "stall bugs in implement" becomes `[BUG] stall implement in:title,body`.
@@ -94,33 +84,18 @@ State the resolved query, count, and filing-mode flag back to the operator in on
 <!-- step:2 - Prepare the digest and coverage index -->
 ## Step 2 - Prepare the digest and coverage index
 
-Create a scratch run directory and run the Rust prepare verb through the verified plugin bootstrap, and scan `ANALYSIS_ROOT`, the target repository checkout, for its existing enforcement surface. When Step 1 parsed an explicit `--repo`, forward it into preparation so mining and prepared `REPO` refer to the selected repository. Do not continue unless the supplied `--root` is that repository's checkout.
+Run the Rust prepare verb through the verified plugin bootstrap. It makes the scratch run directory, prints it as `RUN_DIR`, and scans `ANALYSIS_ROOT`, the target repository checkout, for its existing enforcement surface. When Step 1 parsed an explicit `--repo`, forward it into preparation so mining and prepared `REPO` refer to the selected repository. Do not continue unless the supplied `--root` is that repository's checkout.
 
 ```bash
-RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/learn-from-bugs.XXXXXX")
-FULL_ARGS=()
-if [ "${FULL_SCAN:-false}" = "true" ]; then
-  FULL_ARGS=(--full)
-fi
-SEARCH_ARGS=()
-if [ "${SEARCH_EXPLICIT:-false}" = "true" ]; then
-  SEARCH_ARGS=(--search "$RESOLVED_SEARCH")
-fi
-REPO_ARGS=()
-if [ -n "${REPO:-}" ]; then
-  REPO_ARGS=(--repo "$REPO")
-fi
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" learn-from-bugs prepare \
-  "${FULL_ARGS[@]}" \
-  "${SEARCH_ARGS[@]}" \
-  "${REPO_ARGS[@]}" \
   --state "$STATE" \
   --limit "$COUNT" \
-  --out "$RUN_DIR" \
-  --root "$ANALYSIS_ROOT"
+  --root "$ANALYSIS_ROOT" [--full] [--search "$RESOLVED_SEARCH"] [--repo "$REPO"]
 ```
 
-Parse only whole-line `KEY=value` records from stdout: `DIGEST_PATH`, `COVERAGE_INDEX_PATH`, `ORIGIN_HEADLINE_PATH`, `REPO`, `SEARCH`, `STATE`, `ISSUES_SELECTED`, `ISSUES_PREVIOUSLY_SCANNED`, `INCREMENTAL`, `INCREMENTAL_WINDOW_STARVED`, `SCAN_STARTED_AT`, `HIGHEST_CLOSED_ISSUE_NUMBER_SCANNED`, `ISSUES_FILTERED_NON_BUG`, `STRUCTURED`, `FREEFORM_OR_TITLE_ONLY`, `DIGEST_TOKENS_EST`, `GUIDELINES_INDEX_STATUS`, and the `*_INDEXED` counts. `DIGEST_PATH` repeats once for each bounded JSONL chunk. Collect every `DIGEST_PATH` record in order. Do not collapse duplicate keys. Replace the Step 1 repository value with the prepared `REPO` value and use it for the later residual `/issue` invocation. Abort if `DIGEST_PATH` or `ORIGIN_HEADLINE_PATH` is missing. Require `INCREMENTAL_WINDOW_STARVED` to be exactly `true` or `false`. `GUIDELINES_INDEX_STATUS` is `missing`, `empty`, or `indexed`; when it is `empty`, surface that the root guidelines file has no supported entries before relying on the dedup index.
+Add `--full` only when `FULL_SCAN=true`, `--search` only when `SEARCH_EXPLICIT=true`, and `--repo` only when Step 1 parsed one. Stop on a non-zero exit.
+
+Parse only whole-line `KEY=value` records from stdout: `RUN_DIR`, `DIGEST_PATH`, `COVERAGE_INDEX_PATH`, `ORIGIN_HEADLINE_PATH`, `REPO`, `SEARCH`, `STATE`, `ISSUES_SELECTED`, `ISSUES_PREVIOUSLY_SCANNED`, `INCREMENTAL`, `INCREMENTAL_WINDOW_STARVED`, `SCAN_STARTED_AT`, `HIGHEST_CLOSED_ISSUE_NUMBER_SCANNED`, `ISSUES_FILTERED_NON_BUG`, `STRUCTURED`, `FREEFORM_OR_TITLE_ONLY`, `DIGEST_TOKENS_EST`, `GUIDELINES_INDEX_STATUS`, and the `*_INDEXED` counts. `DIGEST_PATH` repeats once for each bounded JSONL chunk. Collect every `DIGEST_PATH` record in order. Do not collapse duplicate keys. Replace the Step 1 repository value with the prepared `REPO` value and use it for the later residual `/issue` invocation. Abort if `RUN_DIR`, `DIGEST_PATH` or `ORIGIN_HEADLINE_PATH` is missing. Require `INCREMENTAL_WINDOW_STARVED` to be exactly `true` or `false`. `GUIDELINES_INDEX_STATUS` is `missing`, `empty`, or `indexed`; when it is `empty`, surface that the root guidelines file has no supported entries before relying on the dedup index.
 
 Before reading `DIGEST_PATH`, surface `ISSUES_PREVIOUSLY_SCANNED` and `INCREMENTAL`. If `DIGEST_TOKENS_EST` is large relative to the budget the operator signalled, say so and offer to lower `-n` before reading.
 
@@ -134,16 +109,15 @@ If `ISSUES_SELECTED=0`, do not read `DIGEST_PATH`, `COVERAGE_INDEX_PATH`, or `OR
 After preparation and before clustering, refresh every prior proposal against the resolved checkout and repository:
 
 ```bash
-CHECK_RC=0
-CHECK_OUT=$("${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" learn-from-bugs check-proposals \
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" learn-from-bugs check-proposals \
   --root "$ANALYSIS_ROOT" \
   --repo "$REPO" \
   --proposals-out "$RUN_DIR/checked-proposals.jsonl" \
   --adoption-out "$RUN_DIR/adoption-summary.md" \
-  --base-proposals-out "$RUN_DIR/base-proposals.jsonl") || CHECK_RC=$?
+  --base-proposals-out "$RUN_DIR/base-proposals.jsonl"
 ```
 
-Stop if `CHECK_RC` is non-zero. Parse only these whole-line records from `CHECK_OUT`: `PROPOSALS_COUNT`, `PROPOSALS_ADOPTED`, `PROPOSALS_PENDING`, `PROPOSALS_ORPHANED`, `CHECKED_PROPOSALS_PATH`, `ADOPTION_SUMMARY_PATH`, and `BASE_PROPOSALS_PATH`. Require both artifact paths to be present and readable, then retain them for Step 4. `CHECKED_PROPOSALS_PATH` contains only the canonical six durable fields; adoption evidence appears only in `ADOPTION_SUMMARY_PATH`. `BASE_PROPOSALS_PATH` records the pre-refresh scan-start proposals at `$RUN_DIR/base-proposals.jsonl`; the state-publication fence feeds it back to `write-state` so a three-way merge keeps this run's refreshed statuses without clobbering concurrent publications. Do not infer a status after a failed or malformed repository or GitHub check. Filed-issue state takes precedence over repository-target evidence, except a duplicate closure is not decisive and defers to target evidence.
+Stop on a non-zero exit. Parse only these whole-line records from stdout: `PROPOSALS_COUNT`, `PROPOSALS_ADOPTED`, `PROPOSALS_PENDING`, `PROPOSALS_ORPHANED`, `CHECKED_PROPOSALS_PATH`, `ADOPTION_SUMMARY_PATH`, and `BASE_PROPOSALS_PATH`. Require both artifact paths to be present and readable, then retain them for Step 4. `CHECKED_PROPOSALS_PATH` contains only the canonical six durable fields; adoption evidence appears only in `ADOPTION_SUMMARY_PATH`. `BASE_PROPOSALS_PATH` records the pre-refresh scan-start proposals at `$RUN_DIR/base-proposals.jsonl`; the state-publication fence feeds it back to `write-state` so a three-way merge keeps this run's refreshed statuses without clobbering concurrent publications. Do not infer a status after a failed or malformed repository or GitHub check. Filed-issue state takes precedence over repository-target evidence, except a duplicate closure is not decisive and defers to target evidence.
 
 <!-- step:3 - Read and cluster -->
 ## Step 3 - Read and cluster
@@ -189,11 +163,9 @@ After the report's proposal sections are final, build exactly one `${RUN_DIR}/re
 Before printing the report, publishing state, or beginning filing-mode work, validate the report contract:
 
 ```bash
-if ! "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" learn-from-bugs validate-report \
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" learn-from-bugs validate-report \
   --report "${RUN_DIR}/report.md" \
-  --headline "$ORIGIN_HEADLINE_PATH"; then
-  exit 2
-fi
+  --headline "$ORIGIN_HEADLINE_PATH"
 ```
 
 Abort on non-zero exit. On success, print the report to the operator and the `RUN_DIR` path.
@@ -207,10 +179,7 @@ This is a shared definition, not an immediate Step 4 action: first branch on `FI
 Run the whole fragment as one Bash call. `learn-from-bugs state-publish` writes the reconciled marker under `$XDG_STATE_HOME/larch/analysis-state/v2/<client-repo>/<storage-origin-id>/learn-from-bugs/` with private permissions and no Git mutation:
 
 ```bash
-set -euo pipefail
-
-STATE_PUBLISH_RESULT="$RUN_DIR/state-publication-result.env"
-if ! "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" learn-from-bugs state-publish \
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" learn-from-bugs state-publish \
   --root "$ANALYSIS_ROOT" \
   --repo "$REPO" \
   --run-dir "$RUN_DIR" \
@@ -221,13 +190,10 @@ if ! "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" learn-from-bugs state-publish \
   --run-date "$RUN_DATE" \
   --scan-started-at "$SCAN_STARTED_AT" \
   --proposals-file "$RECONCILED_PROPOSALS_PATH" \
-  --base-proposals-file "$RUN_DIR/base-proposals.jsonl" >"$STATE_PUBLISH_RESULT"; then
-  printf '%s\n' "State publication failed; read the STATE_PUBLISH_STATUS reason token in $STATE_PUBLISH_RESULT and the stderr above." >&2
-  exit 2
-fi
+  --base-proposals-file "$RUN_DIR/base-proposals.jsonl"
 ```
 
-Parse exactly one whole-line `STATE_PUBLISH_STATUS` and `STATE_PATH` from `$STATE_PUBLISH_RESULT`. Require `STATE_PUBLISH_STATUS=saved` and an absolute `STATE_PATH`. A write failure leaves `${RUN_DIR}/reconciled-proposals.jsonl` available for retry.
+Parse exactly one whole-line `STATE_PUBLISH_STATUS` and `STATE_PATH` from stdout. On a non-zero exit, report the reason token in `STATE_PUBLISH_STATUS` with the stderr, and stop. Require `STATE_PUBLISH_STATUS=saved` and an absolute `STATE_PATH`. A write failure leaves `${RUN_DIR}/reconciled-proposals.jsonl` available for retry.
 
 ### Default mode (FILE_MODE=false): state publication before Step 5a
 
@@ -296,20 +262,19 @@ Before filing, require every issue to be decision-complete. Separately validate 
 After grouping and the completeness pass, run the deterministic dependency pre-pass:
 
 ```bash
-DEPS_RC=0
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" learn-from-bugs filing-deps \
   --input-file "$RUN_DIR/batch-issues.md" \
   --proposal-map-file "$RUN_DIR/proposal-batch-map.tsv" \
   --proposal-deps-file "$RUN_DIR/proposal-deps.tsv" \
   --output "$RUN_DIR/intra-batch-deps.tsv" \
-  --preview-edges-output "$RUN_DIR/issue-preview/edges.env" || DEPS_RC=$?
+  --preview-edges-output "$RUN_DIR/issue-preview/edges.env"
 ```
 
 The helper gives declared proposal dependencies priority, then unions them with shared implementation-file edges from `larch_core::issue::oos_conflict`, the Rust owner also used by `${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh oos file-conflict-deps`. It emits `/issue`'s `<blocker-1based>\t<blocked-1based>` grammar.
 
 The helper also writes `${RUN_DIR}/issue-preview/edges.env` for the deterministic preview. It contains `ITEM_<i>_VERDICT=CREATE` for every parsed item and, when dependency planning succeeds, the corresponding `ITEM_<blocked>_BLOCKED_BY=ITEM_<blocker>` rows. When dependency planning fails after the batch input parses, the helper retains a CREATE-only preview file. Require that preview file to exist as a regular file before continuing; a missing file means the batch input itself did not parse and must stop filing.
 
-Set `FILING_DEPS_AVAILABLE=true` only when `DEPS_RC=0` and `${RUN_DIR}/intra-batch-deps.tsv` is non-empty. Otherwise set it to `false`, omit `--intra-batch-deps-file`, and keep `/issue`'s LLM dependency pass enabled. Do not pass `--no-dep-llm` in either path.
+Set `FILING_DEPS_AVAILABLE=true` only when that command exits 0 and `${RUN_DIR}/intra-batch-deps.tsv` is non-empty. Otherwise set it to `false`, omit `--intra-batch-deps-file`, and keep `/issue`'s LLM dependency pass enabled. Do not pass `--no-dep-llm` in either path.
 
 Record and surface a degraded-path warning when the helper fails or emits no rows. Write the warning to `${RUN_DIR}/dependency-prepass-warning.md`, include its status and text in `pending-state.json`, and copy it into the durable filing directory. Use these forms:
 
@@ -336,17 +301,11 @@ Keep `${RUN_DIR}/batch-issues.md` as the working artifact; the durable path is t
 
 #### Run the deterministic preview, then invoke `/issue` once with the Skill tool
 
-Parse the batch and preview its caller-supplied edges through the deterministic issue owners:
+Parse the batch and preview its caller-supplied edges through the deterministic issue owner. With `--input-file`, it first parses that file into `parse-output.env` and the body files beside it, and stops if that fails:
 
 ```bash
-set -euo pipefail
-
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" issue parse-input \
-  --input-file "$RUN_DIR/batch-issues.md" \
-  --output-dir "$RUN_DIR/issue-preview" \
-  >"$RUN_DIR/issue-preview/parse-output.env"
-
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" issue create-batch \
+  --input-file "$RUN_DIR/batch-issues.md" \
   --parse-output "$RUN_DIR/issue-preview/parse-output.env" \
   --edges-file "$RUN_DIR/issue-preview/edges.env" \
   --repo "$REPO" \

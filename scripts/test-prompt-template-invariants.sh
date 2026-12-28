@@ -257,18 +257,12 @@ assert_contains "codex implementer architectural acknowledgment field" \
     '"architectural_acknowledgment": "honoring I-Sec-1, G-Rs-2 for this change",' "$REPO_ROOT/skills/implement/prompts/codex-implementer.md"
 assert_contains "cursor implementer architectural acknowledgment field" \
     '"architectural_acknowledgment": "honoring I-Sec-1, G-Rs-2 for this change",' "$REPO_ROOT/skills/implement/prompts/cursor-implementer.md"
-assert_contains "implementer base architectural knowledge snapshot load" \
-    '. "$IMPLEMENT_TMPDIR/step2-architectural-knowledge.env"' "$REPO_ROOT/agents/_implementer-base.md"
-assert_contains "codex implementer architectural knowledge snapshot load" \
-    '. "$IMPLEMENT_TMPDIR/step2-architectural-knowledge.env"' "$REPO_ROOT/skills/implement/prompts/codex-implementer.md"
-assert_contains "cursor implementer architectural knowledge snapshot load" \
-    '. "$IMPLEMENT_TMPDIR/step2-architectural-knowledge.env"' "$REPO_ROOT/skills/implement/prompts/cursor-implementer.md"
-assert_contains "implementer base architectural knowledge jq prefix" \
-    'ARCHITECTURAL_KNOWLEDGE_REQUIRED="$jq_arch_required" jq -e' "$REPO_ROOT/agents/_implementer-base.md"
-assert_contains "codex implementer architectural knowledge jq prefix" \
-    'ARCHITECTURAL_KNOWLEDGE_REQUIRED="$jq_arch_required" jq -e' "$REPO_ROOT/skills/implement/prompts/codex-implementer.md"
-assert_contains "cursor implementer architectural knowledge jq prefix" \
-    'ARCHITECTURAL_KNOWLEDGE_REQUIRED="$jq_arch_required" jq -e' "$REPO_ROOT/skills/implement/prompts/cursor-implementer.md"
+assert_contains "implementer base manifest check" \
+    'implement check-manifest --manifest "<MANIFEST_PATH>.tmp" --knowledge-required' "$REPO_ROOT/agents/_implementer-base.md"
+assert_contains "codex implementer manifest check" \
+    'implement check-manifest --manifest "<MANIFEST_PATH>.tmp" --knowledge-required' "$REPO_ROOT/skills/implement/prompts/codex-implementer.md"
+assert_contains "cursor implementer manifest check" \
+    'implement check-manifest --manifest "<MANIFEST_PATH>.tmp" --knowledge-required' "$REPO_ROOT/skills/implement/prompts/cursor-implementer.md"
 
 # ── Rust render plan-review runtime smoke ───────────────────────────────────────
 

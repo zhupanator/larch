@@ -43,7 +43,7 @@ const SETUP_USAGE: &str = concat!(
     "usage: session setup [--prefix PREFIX] [--skip-preflight]\n",
     "                     [--skip-branch-check] [--skip-repo-check]\n",
     "                     [--check-reviewers] [--skip-codex-probe]\n",
-    "                     [--skip-cursor-probe]\n",
+    "                     [--skip-cursor-probe] [--subdir NAME]\n",
     "                     [--write-session-env WRITE_SESSION_ENV]\n",
     "                     [--caller-env CALLER_ENV]\n",
     "                     [--deny-edit-write DENY_EDIT_WRITE]",
@@ -53,6 +53,7 @@ const SETUP_OPTIONS: &[&str] = &[
     "--write-session-env",
     "--caller-env",
     "--deny-edit-write",
+    "--subdir",
 ];
 const SETUP_FLAGS: &[&str] = &[
     "--skip-preflight",
@@ -109,8 +110,18 @@ pub fn setup(arguments: &[OsString]) -> ExitCode {
             4,
         );
     }
+    let subdir = text(parsed.value("--subdir"));
+    if subdir.contains(['/', '\n']) || subdir.starts_with('.') {
+        return usage_error(
+            SETUP_USAGE,
+            "session setup",
+            "argument --subdir: expected one plain directory name",
+            4,
+        );
+    }
     let options = SetupOptions {
         prefix,
+        subdir,
         deny_edit_write,
         preflight: PreflightOptions {
             skip: parsed.flag("--skip-preflight"),
@@ -142,6 +153,8 @@ pub fn setup(arguments: &[OsString]) -> ExitCode {
 #[derive(Clone, Debug)]
 struct SetupOptions {
     prefix: String,
+    /// A directory to make in the session's directory, empty for none.
+    subdir: String,
     deny_edit_write: String,
     preflight: PreflightOptions,
     skip_repo_check: bool,
@@ -404,6 +417,13 @@ fn run_setup(
         // The legacy fallback writes this breadcrumb while creating the
         // directory, before the delayed stdout session envelope.
         eprintln!("{warning}");
+    }
+    if !options.subdir.is_empty() {
+        fs::create_dir(session.path().join(&options.subdir)).map_err(|error| SetupFailure {
+            exit_code: 1,
+            stdout: String::new(),
+            stderr: format!("session-setup.sh: {}: {error}\n", options.subdir),
+        })?;
     }
     let mut stdout = vec![
         ("SESSION_TMPDIR".to_owned(), display_path(session.path())),

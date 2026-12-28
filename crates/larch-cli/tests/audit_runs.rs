@@ -188,6 +188,20 @@ fn title_matching_nudge_and_prior_close_keep_their_command_wires() {
         "TITLE=[Implement Run Logs Audit T Report] PRs #1-#3\n"
     );
 
+    let stamped = larch()
+        .args(["audit-runs", "title", "--skill", "implement"])
+        .args(["--pr-list", "1"])
+        .output()
+        .expect("title command");
+    assert!(stamped.status.success());
+    let stamped = String::from_utf8(stamped.stdout).expect("UTF-8 title output");
+    let (first, title) = stamped.split_once('\n').expect("two rows");
+    let timestamp = first.strip_prefix("PACIFIC_TIMESTAMP=").expect("timestamp");
+    assert_eq!(
+        title,
+        format!("TITLE=[Implement Run Logs Audit {timestamp} Report] PRs #1\n")
+    );
+
     let matching = larch()
         .args([
             "audit-runs",

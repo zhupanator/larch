@@ -300,6 +300,35 @@ fn append_record_writes_ndjson() {
 }
 
 #[test]
+fn append_record_with_the_active_ledger_warns_and_never_fails() {
+    let fixture = Fixture::new();
+    let sidecar = fixture.tmpdir.join("usage.token-record");
+    let tmpdir = fixture.tmpdir.to_str().expect("utf8");
+    let run = |active: &str| {
+        let input = sidecar.to_str().expect("utf8");
+        let line = ["append-record", "--input", input, "--tmpdir", tmpdir];
+        fixture.run(&[&line[..], &["--active-ledger", active]].concat())
+    };
+    assert_eq!(run("maybe").status.code(), Some(2));
+    fs::write(
+        &sidecar,
+        "TOOL=codex\nINPUT=1\nOUTPUT=2\nCACHE_READ=0\nCACHE_CREATE=0\nTOTAL=3\nRAW=codex_test\n",
+    )
+    .expect("sidecar");
+    let output = run("true");
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!stderr(&output).contains("WARNING"), "{}", stderr(&output));
+    let staged = fixture.tmpdir.join("token-report.ndjson");
+    assert!(staged.is_file());
+    fs::remove_file(&staged).expect("staged row");
+    fs::create_dir(&staged).expect("an unwritable staging file");
+    let output = run("true");
+    assert!(output.status.success());
+    let warning = stderr(&output);
+    assert!(warning.contains("WARNING: token append-record failed: "), "{warning}");
+}
+
+#[test]
 fn dump_refuses_etc_passwd_style_ledger() {
     let fixture = Fixture::new();
     let output = fixture.run(&["dump", "--ledger", "/etc/passwd"]);

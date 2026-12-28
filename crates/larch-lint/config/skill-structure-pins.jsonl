@@ -708,12 +708,12 @@
 {"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"Do not include `--no-dedup`.","id":"ported _structure_file_bug_specialized.py:27 [2e8b0f9a34]"}
 {"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"matcher: \"Write\"","id":"ported _structure_file_bug_specialized.py:29 [a0e3206dc1]"}
 {"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"command: '\"${CLAUDE_PLUGIN_ROOT}/scripts/deny-edit-write.sh\" file-bug'","id":"ported _structure_file_bug_specialized.py:31 [9ac6715c4d]"}
-{"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"BUG_DENY_ACTIVE_SENTINEL=\"$BUG_DENY_ACTIVE_DIR/file-bug-$PPID\"","id":"ported _structure_file_bug_specialized.py:33 [819ff38627]"}
+{"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"session write-hook-on --skill file-bug --pid \"$PPID\"","id":"ported _structure_file_bug_specialized.py:33 [819ff38627]"}
 {"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"**⚠ /file-bug: failed to activate Write hook. Aborting.**","id":"ported _structure_file_bug_specialized.py:35 [067a375f06]"}
 {"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"Remove `\"$BUG_DENY_ACTIVE_SENTINEL\"` and `$BUG_TMPDIR` if they exist, then stop.","id":"ported _structure_file_bug_specialized.py:37 [e31f2920cc]"}
 {"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"Remove `\"$BUG_DENY_ACTIVE_SENTINEL\"` and `$BUG_TMPDIR`, then stop.","id":"ported _structure_file_bug_specialized.py:39 [6600451262]"}
 {"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"remove `\"$BUG_DENY_ACTIVE_SENTINEL\"`, surface the failure and parsed counters when available, stop without claiming that an issue was filed, and **do not run Step 7**. Leave `$BUG_TMPDIR` in place for debugging.","id":"ported _structure_file_bug_specialized.py:41 [bd5d8863d7]"}
-{"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"rm -f \"$BUG_DENY_ACTIVE_SENTINEL\"","id":"ported _structure_file_bug_specialized.py:43 [c4f29a5a12]"}
+{"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"--sentinel \"$BUG_DENY_ACTIVE_SENTINEL\" --dir \"$BUG_TMPDIR\"","id":"ported _structure_file_bug_specialized.py:43 [c4f29a5a12]"}
 {"path":"skills/im/SKILL.md","kind":"contains","needle":"`--force`, `-f`","id":"ported _structure_implement_specialized.py:94 [672569a87c]"}
 {"id":"design: Implement anti-patterns must not retain routine orchestrator-never wait pointer","path":"skills/implement/SKILL.md","kind":"absent","needle":"See `skills/implement/references/step2-dispatch.md` orchestrator wait contract and `skills/shared/orchestrator-never.md`."}
 {"path":"skills/implement/SKILL.md","kind":"absent","needle":"single-line envelope","id":"ported _structure_implement_specialized.py:103 [02f8989906]"}
@@ -1531,8 +1531,8 @@
 {"path":"skills/research/SKILL.md","kind":"contains","needle":"interactive","id":"ported _structure_research_specialized.py:52 [0be182d017]"}
 {"path":"skills/research/SKILL.md","kind":"contains","needle":"scale","id":"ported _structure_research_specialized.py:52 [10db0bf212]"}
 {"path":"skills/research/SKILL.md","kind":"contains","needle":"--no-issue","id":"ported _structure_research_specialized.py:52 [143ffa8878]"}
-{"path":"skills/research/SKILL.md","kind":"contains","needle":"RESEARCH_DENY_ACTIVE_SENTINEL=\"$RESEARCH_DENY_ACTIVE_DIR/research-$PPID\"","id":"ported _structure_research_specialized.py:52 [2cc898787d]"}
-{"path":"skills/research/SKILL.md","kind":"contains","needle":"rm -f \"$RESEARCH_DENY_ACTIVE_SENTINEL\"","id":"ported _structure_research_specialized.py:52 [2d7fbc3b0d]"}
+{"path":"skills/research/SKILL.md","kind":"contains","needle":"session write-hook-on --skill research --pid \"$PPID\"","id":"ported _structure_research_specialized.py:52 [2cc898787d]"}
+{"path":"skills/research/SKILL.md","kind":"contains","needle":"--sentinel \"$RESEARCH_DENY_ACTIVE_SENTINEL\" --dir \"$RESEARCH_TMPDIR\"","id":"ported _structure_research_specialized.py:52 [2d7fbc3b0d]"}
 {"path":"skills/research/SKILL.md","kind":"contains","needle":"scripts/larch.sh research render-findings-batch","id":"ported _structure_research_specialized.py:52 [316842345e]"}
 {"path":"skills/research/SKILL.md","kind":"contains","needle":"scripts/larch.sh\" research validate-citations","id":"ported _structure_research_specialized.py:52 [45e0f74a29]"}
 {"path":"skills/research/SKILL.md","kind":"contains","needle":"Remove `\"$RESEARCH_DENY_ACTIVE_SENTINEL\"` before stopping.","id":"ported _structure_research_specialized.py:52 [628f1232d1]"}
@@ -1709,7 +1709,7 @@
 {"id":"epic: prepared handoff must retain normal dedup","path":"skills/epic/SKILL.md","kind":"contains","needle":"the exact persisted parent-approved edges are authoritative while normal duplicate detection remains enabled"}
 {"id":"epic: standard and adopted filing must pass drafted dependency edges","path":"skills/epic/SKILL.md","kind":"contains","needle":"--intra-batch-deps-file \"$EPIC_TMPDIR/persisted-deps.tsv\""}
 {"id":"epic: standard and adopted final verify must use only proposal and leaves","path":"skills/epic/SKILL.md","kind":"contains","needle":"For standard and adopted sources, invoke final verification only with the persisted proposal and fresh leaves:"}
-{"id":"epic: epic must activate its token-scoped Write sentinel","path":"skills/epic/SKILL.md","kind":"contains","needle":"EPIC_DENY_ACTIVE_SENTINEL=\"$EPIC_DENY_ACTIVE_DIR/epic-$PPID\""}
+{"id":"epic: epic must activate its token-scoped Write sentinel","path":"skills/epic/SKILL.md","kind":"contains","needle":"session write-hook-on --skill epic --pid \"$PPID\""}
 {"id":"umbrella alias: forwards to /epic","path":"skills/umbrella/SKILL.md","kind":"contains","needle":"Try skill: \"epic\" first (bare name). If no skill matches, try skill: \"larch:epic\" (fully-qualified plugin name)."}
 {"id":"umbrella alias: hands its lifecycle context to /epic","path":"skills/umbrella/SKILL.md","kind":"contains","needle":"- args: --lifecycle-parent-context \"$CONTEXT_FILE\" $ARGUMENTS"}
 {"id":"audit-umbrella alias: forwards to /audit-epic","path":"skills/audit-umbrella/SKILL.md","kind":"contains","needle":"Try skill: \"audit-epic\" first (bare name). If no skill matches, try skill: \"larch:audit-epic\" (fully-qualified plugin name)."}
@@ -1720,7 +1720,7 @@
 {"id":"audit-epic: parses only the arguments after the parent lifecycle context","path":"skills/audit-epic/SKILL.md","kind":"contains","needle":"--arguments \"$AUDIT_ARGUMENTS\""}
 {"id":"umbrella alias: refuses the internal prepared-partition group","path":"skills/umbrella/SKILL.md","kind":"contains","needle":"If `$ARGUMENTS` contains `--prepared-root`, `--prepared-input-file`, `--prepared-deps-file`, or `--completion-sentinel`, refuse before invoking `/epic`"}
 {"id":"audit-epic-run: consumes a parent lifecycle context before parsing","path":"skills/audit-epic-run/SKILL.md","kind":"contains","needle":"${LIFECYCLE_PARENT_CONTEXT:+--lifecycle-parent-context \"$LIFECYCLE_PARENT_CONTEXT\"}"}
-{"id":"audit-epic-run: activates its own Write-hook token","path":"skills/audit-epic-run/SKILL.md","kind":"contains","needle":"AUDIT_WRITE_SENTINEL=\"$AUDIT_DENY_ACTIVE_DIR/audit-epic-run-$PPID\""}
+{"id":"audit-epic-run: activates its own Write-hook token","path":"skills/audit-epic-run/SKILL.md","kind":"contains","needle":"session write-hook-on --skill audit-epic-run --pid \"$PPID\""}
 {"id":"audit-epic-run: edits no skill","path":"skills/audit-epic-run/SKILL.md","kind":"contains","needle":"- **It edits no skill.** A voted change goes through an issue and a PR like any other."}
 {"id":"audit-epic-run: files only on the person's word","path":"skills/audit-epic-run/SKILL.md","kind":"contains","needle":"Only `file`, in Step 8, writes to the forge. Run it after the person said to file."}
 {"id":"audit-epic-run: has one filing command","path":"skills/audit-epic-run/SKILL.md","kind":"exact_count","needle":"larch.sh\" audit-epic-run file","expected":1,"count_unit":"substring"}

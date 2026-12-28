@@ -157,17 +157,29 @@ pub fn cleanup_tmpdir(arguments: &[OsString]) -> ExitCode {
     if target.is_empty() {
         return breadcrumb_failure("ERROR: --dir is required and must be non-empty");
     }
-    if !is_allowed_session_tmpdir(&target, &allowed_roots()) {
-        return breadcrumb_failure(&format!(
-            "ERROR: --dir must be under /tmp/, /private/tmp/, /var/folders/, or {}/ (got: {target})",
-            cache_sessions_root().display()
-        ));
-    }
-    append_cleanup_audit(&cleanup_audit_log(), &invoking_command_name(), &target);
-    match remove_session_tmpdir(Path::new(&target)) {
+    match remove_named_session_tmpdir(Path::new(&target)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => breadcrumb_failure(&format!("ERROR: {message}")),
     }
+}
+
+/// Remove the session directory a caller names, once it is below a session root,
+/// and record who asked.
+///
+/// # Errors
+///
+/// Returns the operator's diagnostic when the directory is outside the roots or
+/// can't be removed.
+pub fn remove_named_session_tmpdir(target: &Path) -> Result<(), String> {
+    let named = target.to_string_lossy();
+    if !is_allowed_session_tmpdir(target, &allowed_roots()) {
+        return Err(format!(
+            "--dir must be under /tmp/, /private/tmp/, /var/folders/, or {}/ (got: {named})",
+            cache_sessions_root().display()
+        ));
+    }
+    append_cleanup_audit(&cleanup_audit_log(), &invoking_command_name(), &named);
+    remove_session_tmpdir(target)
 }
 
 fn cleanup_target(parsed: &ParsedCommandLine) -> String {

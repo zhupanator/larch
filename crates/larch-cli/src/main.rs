@@ -203,6 +203,7 @@ mod voter_calibration_commands;
 mod voter_dispatch_commands;
 mod voting_commands;
 mod waterfall_commands;
+mod write_hook_commands;
 
 use agent_commands::AgentCommand;
 use audit_epic_commands::AuditEpicCommand;
@@ -1979,6 +1980,11 @@ enum SessionCommand {
     /// Remove a session temporary directory confined to the session roots.
     #[command(disable_help_flag = true)]
     CleanupTmpdir(RawCompatibilityArguments),
+    /// Turn a read-only skill's Write hook on, making its scratch directory if
+    /// it has one, and print both paths.
+    WriteHookOn(write_hook_commands::WriteHookOnArguments),
+    /// Turn a read-only skill's Write hook off and remove its scratch directory.
+    WriteHookOff(write_hook_commands::WriteHookOffArguments),
     /// Switch to main, fast-forward it, and remove a completed feature branch.
     #[command(disable_help_flag = true)]
     LocalCleanup(RawCompatibilityArguments),
@@ -2743,6 +2749,8 @@ fn run_session(command: SessionCommand) -> ExitCode {
         SessionCommand::CleanupTmpdir(arguments) => {
             session_lifecycle_commands::cleanup_tmpdir(&arguments.arguments)
         }
+        SessionCommand::WriteHookOn(arguments) => write_hook_commands::write_hook_on(&arguments),
+        SessionCommand::WriteHookOff(arguments) => write_hook_commands::write_hook_off(&arguments),
         SessionCommand::LocalCleanup(arguments) => {
             session_closeout_commands::local_cleanup(&arguments.arguments)
         }

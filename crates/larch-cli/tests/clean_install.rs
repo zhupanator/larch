@@ -335,6 +335,13 @@ impl CleanInstallCase {
             "clean-install-session-cleanup-tmpdir" => {
                 &["--dir", "/tmp/larch-clean-install-session-missing"]
             }
+            "clean-install-session-write-hook-on" => &["--skill", "epic", "--pid", "1"],
+            "clean-install-session-write-hook-off" => &[
+                "--skill",
+                "epic",
+                "--sentinel",
+                "/larch-clean-install/larch/deny-edit-write-active/epic-1",
+            ],
             "clean-install-session-setup" => &[
                 "--prefix",
                 "clean-install",
@@ -2327,6 +2334,16 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-session-cleanup-tmpdir",
         "session",
         "cleanup-tmpdir",
+    ),
+    CleanInstallCase::new(
+        "clean-install-session-write-hook-off",
+        "session",
+        "write-hook-off",
+    ),
+    CleanInstallCase::new(
+        "clean-install-session-write-hook-on",
+        "session",
+        "write-hook-on",
     ),
     CleanInstallCase::new(
         "clean-install-session-local-cleanup",

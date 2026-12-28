@@ -5403,6 +5403,24 @@ clean_install_test = "clean-install-session-write-design-env"
 
 [[commands]]
 domain = "session"
+verb = "write-hook-off"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-session-write-hook-off"
+
+[[commands]]
+domain = "session"
+verb = "write-hook-on"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-session-write-hook-on"
+
+[[commands]]
+domain = "session"
 verb = "write-env"
 machine_stdout = false
 owner = "rust"
@@ -7460,12 +7478,12 @@ rust = ["hook sessionstart-statusline"]
 [[callers]]
 path = "skills/audit-epic-run/SKILL.md"
 kind = "skill"
-rust = ["audit-epic-run check", "audit-epic-run decisions", "audit-epic-run figures", "audit-epic-run file", "audit-epic-run panel", "audit-epic-run read", "audit-epic-run rounds", "audit-epic-run sort", "audit-epic-run start", "audit-epic-run tally", "audit-epic-run thread", "bgjob start", "bgjob wait", "run-log lifecycle-start", "session setup"]
+rust = ["audit-epic-run check", "audit-epic-run decisions", "audit-epic-run figures", "audit-epic-run file", "audit-epic-run panel", "audit-epic-run read", "audit-epic-run rounds", "audit-epic-run sort", "audit-epic-run start", "audit-epic-run tally", "audit-epic-run thread", "bgjob start", "bgjob wait", "run-log lifecycle-start", "session setup", "session write-hook-on"]
 
 [[callers]]
 path = "skills/audit-epic/SKILL.md"
 kind = "skill"
-rust = ["audit-epic apply", "audit-epic gitlab-snapshot", "audit-epic leaf-identity", "audit-epic parse", "audit-epic persist-proposal", "audit-epic remove-worktree", "audit-epic snapshot", "audit-epic validate-ledger", "gh resolve-repo", "issue resolve-repo", "run-log lifecycle-start", "session setup"]
+rust = ["audit-epic apply", "audit-epic gitlab-snapshot", "audit-epic leaf-identity", "audit-epic parse", "audit-epic persist-proposal", "audit-epic remove-worktree", "audit-epic snapshot", "audit-epic validate-ledger", "gh resolve-repo", "issue resolve-repo", "run-log lifecycle-start", "session setup", "session write-hook-on"]
 
 [[callers]]
 path = "skills/block-issue/SKILL.md"
@@ -7670,12 +7688,12 @@ rust = ["difficulty-calibration analyze"]
 [[callers]]
 path = "skills/epic/SKILL.md"
 kind = "skill"
-rust = ["epic gitlab-create", "epic gitlab-finish", "epic gitlab-prepare", "epic gitlab-resume", "epic gitlab-sync", "epic mark-in-flight", "epic mutate", "epic persist-proposal", "epic prepare", "epic reconcile-in-flight", "epic record-resolved", "epic verify", "epic wire", "session setup", "verify skill-called"]
+rust = ["epic gitlab-create", "epic gitlab-finish", "epic gitlab-prepare", "epic gitlab-resume", "epic gitlab-sync", "epic mutate", "epic persist-proposal", "epic prepare", "epic reconcile-in-flight", "epic record-resolved", "epic verify", "session setup", "session write-hook-on", "verify skill-called"]
 
 [[callers]]
 path = "skills/file-bug/SKILL.md"
 kind = "skill"
-rust = ["verify skill-called"]
+rust = ["session write-hook-off", "session write-hook-on", "verify skill-called"]
 
 [[callers]]
 path = "skills/fluff-analysis/SKILL.md"
@@ -8070,7 +8088,7 @@ rust = ["report-tokens analyze"]
 [[callers]]
 path = "skills/research/SKILL.md"
 kind = "skill"
-rust = ["agent degraded-tools-gate", "git branch-info", "render lane-status", "research banner", "research render-findings-batch", "research run-planner", "research validate-citations", "session cleanup-tmpdir", "session setup", "token lane-report", "token lane-write", "verify skill-called"]
+rust = ["agent degraded-tools-gate", "git branch-info", "render lane-status", "research banner", "research render-findings-batch", "research run-planner", "research validate-citations", "session setup", "session write-hook-off", "session write-hook-on", "token lane-report", "token lane-write", "verify skill-called"]
 
 [[callers]]
 path = "skills/research/references/citation-validation-phase.md"
@@ -8215,7 +8233,7 @@ rust = ["accounts check", "patch list", "status check"]
 [[callers]]
 path = "skills/triage/SKILL.md"
 kind = "skill"
-rust = ["issue list-issues", "issue title-eligibility", "triage apply", "triage inspect", "triage probe", "untrusted file-block", "verify skill-called"]
+rust = ["issue list-issues", "issue title-eligibility", "session write-hook-off", "session write-hook-on", "triage apply", "triage inspect", "triage probe", "untrusted file-block", "verify skill-called"]
 
 [[callers]]
 path = "skills/upgrade-larch/SKILL.md"

@@ -147,22 +147,10 @@ Set lane launch guards from `CODEX_BINARY_FOUND` / `CURSOR_BINARY_FOUND` or fres
 
 ### 0a.5: Activate read-only Write/Edit hook
 
-Create the activation sentinel only after Step 0 setup and degraded-tools gate resolution fully succeed. This must run immediately before the first `Write` / `Edit` / `NotebookEdit` need in Step 0b.
+Create the activation sentinel only after Step 0 setup and degraded-tools gate resolution fully succeed. This must run immediately before the first `Write` / `Edit` / `NotebookEdit` need in Step 0b. Bind the `RESEARCH_DENY_ACTIVE_SENTINEL` it prints. If the command fails, it prints `**⚠ /research: failed to activate read-only Write/Edit hook. Aborting.**` and removes `$RESEARCH_TMPDIR`: stop.
 
 ```bash
-if [[ -z "${XDG_CACHE_HOME:-}" && -z "${HOME:-}" ]]; then
-  echo "**⚠ /research: failed to activate read-only Write/Edit hook. Aborting.**"
-  "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session cleanup-tmpdir --dir "$RESEARCH_TMPDIR"
-  exit 1
-fi
-RESEARCH_DENY_ACTIVE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/larch/deny-edit-write-active"
-RESEARCH_DENY_ACTIVE_SENTINEL="$RESEARCH_DENY_ACTIVE_DIR/research-$PPID"
-if ! mkdir -p "$RESEARCH_DENY_ACTIVE_DIR" || ! : > "$RESEARCH_DENY_ACTIVE_SENTINEL"; then
-  echo "**⚠ /research: failed to activate read-only Write/Edit hook. Aborting.**"
-  "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session cleanup-tmpdir --dir "$RESEARCH_TMPDIR"
-  exit 1
-fi
-printf 'RESEARCH_DENY_ACTIVE_SENTINEL=%s\n' "$RESEARCH_DENY_ACTIVE_SENTINEL"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session write-hook-on --skill research --pid "$PPID" --discard "$RESEARCH_TMPDIR"
 ```
 
 ### 0b: Initialize lane-status record
@@ -422,8 +410,8 @@ The script is a no-op-safe call: when no sidecars exist, it prints a `_(no measu
 Remove the session temp directory and all files within it (unconditional):
 
 ```bash
-rm -f "$RESEARCH_DENY_ACTIVE_SENTINEL"
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session cleanup-tmpdir --dir "$RESEARCH_TMPDIR"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session write-hook-off --skill research \
+  --sentinel "$RESEARCH_DENY_ACTIVE_SENTINEL" --dir "$RESEARCH_TMPDIR"
 ```
 
 **Repeat any external reviewer warnings** from earlier steps (Step 0a binary checks, Step 1 research-phase failures/timeouts, or Step 2 validation failures) so they are visible at the end of the workflow. For example:

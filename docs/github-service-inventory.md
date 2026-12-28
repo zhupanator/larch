@@ -84,7 +84,8 @@ without joining another. The `epic-conversion` row records the #8174
 cutover of `epic mutate`. The command publishes and verifies proposal parts
 before updating the description with the shared issue-mutation owner's
 field-scoped compare-and-swap. `epic reconcile-in-flight` uses typed issue
-and comment reads to recover an interrupted GitHub batch. `epic wire` checks
+and comment reads to recover an interrupted GitHub batch. `epic mutate
+--then-wire true` runs `epic wire` once the description is written. `epic wire` checks
 the resulting parent blockers by issue number and id. Managed conversion
 and record-less epic adoption each have a
 shape-restricted field that the owner validates. The same leaf moved `epic verify` and

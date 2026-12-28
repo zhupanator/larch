@@ -73,15 +73,10 @@ If an explicit `--repo` differs from `REPOSITORY`, do not inspect local main, th
 Only after Step 1's security, repository-target, and immutable-main gates pass, create the canonical scratch directory and activate the token-scoped Write hook:
 
 ```bash
-TRIAGE_TMPDIR=$(mktemp -d "/tmp/claude-triage-XXXXXX")
-if [[ -z "${XDG_CACHE_HOME:-}" && -z "${HOME:-}" ]]; then rm -rf "$TRIAGE_TMPDIR"; exit 1; fi
-TRIAGE_DENY_ACTIVE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/larch/deny-edit-write-active"
-TRIAGE_DENY_ACTIVE_SENTINEL="$TRIAGE_DENY_ACTIVE_DIR/triage-$PPID"
-mkdir -p "$TRIAGE_DENY_ACTIVE_DIR" && : > "$TRIAGE_DENY_ACTIVE_SENTINEL"
-printf 'TRIAGE_TMPDIR=%s\nTRIAGE_DENY_ACTIVE_SENTINEL=%s\n' "$TRIAGE_TMPDIR" "$TRIAGE_DENY_ACTIVE_SENTINEL"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session write-hook-on --skill triage --pid "$PPID"
 ```
 
-Parse and retain both absolute paths. Use Write only under `$TRIAGE_TMPDIR`. Remove the activation sentinel on every terminal path, including failures; preserve the scratch directory only when mutation diagnostics are actionable.
+Parse and retain both absolute paths, `TRIAGE_TMPDIR` and `TRIAGE_DENY_ACTIVE_SENTINEL`. If the command fails, stop: it has left no scratch directory. Use Write only under `$TRIAGE_TMPDIR`. Remove the activation sentinel on every terminal path, including failures; preserve the scratch directory only when mutation diagnostics are actionable.
 
 > **Continue to Step 3 IMMEDIATELY.** Scratch activation only establishes the write boundary. → shared/subskill-invocation.md#step-boundary
 
@@ -191,8 +186,8 @@ Require `ISSUES_FAILED=0`, coherent per-issue results, and `VERIFIED=true`. Abor
 Remove the activation sentinel and scratch directory after verified success:
 
 ```bash
-rm -f "$TRIAGE_DENY_ACTIVE_SENTINEL"
-rm -rf "$TRIAGE_TMPDIR"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session write-hook-off --skill triage \
+  --sentinel "$TRIAGE_DENY_ACTIVE_SENTINEL" --dir "$TRIAGE_TMPDIR"
 ```
 
 If cleanup fails, do not claim success. End with the three terminal machine keys from the public contract. Do not append a second recap after them.

@@ -1006,6 +1006,10 @@ pub struct ReviewFirstArgs {
     /// A reviewer the operator added (`fable`); repeatable.
     #[arg(long = "add")]
     add: Vec<String>,
+    /// A file whose text each reviewer's brief gets after the step's note. A
+    /// later call writes the briefs again, so it gives the file again.
+    #[arg(long)]
+    context_file: Option<PathBuf>,
 }
 
 #[derive(Args)]

@@ -5,12 +5,16 @@
 mod review_first_tests {
     use super::super::{World, names};
     use crate::implement_epic_commands::{
-        Outcome, ReviewFirstArgs, RoundFetchArgs, Verb,
+        BriefArgs, Outcome, PanelArgs, ReviewFirstArgs, RoundFetchArgs, Verb,
         review_first::review_first_at,
         round_files::{round_review, set_test_before_lock},
+        steps::{brief_at, panel as panel_verb},
     };
     use larch_core::implement_epic::{
-        forge::{Branch, ForgeKind, Mergeability},
+        agreement::RECHECK_FILE,
+        forge::{Branch, ChangeState, ForgeKind, Mergeability},
+        inputs::{Inputs, assignment},
+        reformat::{Recheck, instructions, parse_block},
         table::{StateTable, Step, StepKind, StepState},
     };
     use std::{
@@ -68,31 +72,90 @@ mod review_first_tests {
         world.run.table().expect("table").steps[0].mr.clone()
     }
 
-    fn first_of(run: &Path, prs: &[String], add: &[&str]) -> Verb {
+    fn root() -> PathBuf {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let root = fs::canonicalize(root).expect("root");
-        review_first_at(
-            &ReviewFirstArgs {
-                run: run.to_path_buf(),
-                step: "s1".to_owned(),
-                prs: prs.to_vec(),
-                add: add.iter().map(|name| (*name).to_owned()).collect(),
-            },
-            root.to_str(),
-        )
+        fs::canonicalize(root).expect("root")
+    }
+
+    fn arguments(run: &Path, prs: &[String]) -> ReviewFirstArgs {
+        ReviewFirstArgs {
+            run: run.to_path_buf(),
+            step: "s1".to_owned(),
+            prs: prs.to_vec(),
+            add: Vec::new(),
+            context_file: None,
+        }
+    }
+
+    fn first_of(run: &Path, prs: &[String], add: &[&str]) -> Verb {
+        let args = ReviewFirstArgs {
+            add: add.iter().map(|name| (*name).to_owned()).collect(),
+            ..arguments(run, prs)
+        };
+        review_first_at(&args, root().to_str())
     }
 
     fn first(world: &World, prs: &[String], add: &[&str]) -> Verb {
         first_of(&world.run.dir, prs, add)
     }
 
-    fn reserve(world: &World) -> Outcome {
+    fn reserve_for(world: &World, prs: &[String]) -> Outcome {
         round_review(&RoundFetchArgs {
             run: world.run.dir.clone(),
             step: "s1".to_owned(),
-            prs: prs(world),
+            prs: prs.to_vec(),
         })
         .expect("round-review")
+    }
+
+    fn reserve(world: &World) -> Outcome {
+        reserve_for(world, &prs(world))
+    }
+
+    /// Change the state's row of the step.
+    fn set_row(world: &World, change: impl FnOnce(&mut Step)) {
+        let mut table = world.run.table().expect("table");
+        change(&mut table.steps[0]);
+        world.run.save_table(&table).expect("table");
+    }
+
+    /// Another PR of the step, by its branch and description.
+    fn another(world: &World, kind: ForgeKind, number: u32) -> String {
+        let n = names(kind);
+        let pr = format!("{}{}{number}", n.app, n.change);
+        world.forge.add_change(&pr, "5-c", MOVED);
+        let mut state = world.forge.state();
+        let change = state.changes.get_mut(&pr).expect("pr");
+        change.merge_base = Some(BASE.to_owned());
+        change.description = format!("part of {}#5", n.app);
+        drop(state);
+        pr
+    }
+
+    /// The words of the `verb` call that `line` prints between backticks.
+    fn printed(line: &str, verb: &str) -> Vec<String> {
+        let call = line.split('`').find(|part| part.starts_with(verb));
+        let call = call.unwrap_or_else(|| panic!("no `{verb}` in {line}"));
+        call.split(' ').map(str::to_owned).collect()
+    }
+
+    fn flag(words: &[String], name: &str) -> String {
+        let at = words.iter().position(|word| word == name).expect("a flag");
+        words[at + 1].clone()
+    }
+
+    /// Follow the `round-review` that `outcome` prints: its round.
+    fn take_printed(world: &World, outcome: &Outcome) -> u32 {
+        let words = printed(outcome.lines.last().expect("a line"), "round-review ");
+        let prs = flag(&words, "--prs");
+        let prs: Vec<String> = prs.split(',').map(str::to_owned).collect();
+        round(&reserve_for(world, &prs))
+    }
+
+    fn reserved_prs(world: &World, round: u32) -> String {
+        let text = fs::read_to_string(dir(world).join(format!("round-{round}")));
+        let text = text.expect("reservation");
+        text.trim_end().split_once('\t').expect("PRs").1.to_owned()
     }
 
     /// The round of a call that exits 0.
@@ -218,20 +281,14 @@ mod review_first_tests {
         ];
         for moved in moves {
             let world = world(kind);
-            let mut given = prs(&world);
+            let given = prs(&world);
             assert_eq!(round(&first(&world, &given, &[]).expect("prepared")), 1);
-            given.reverse();
-            stopped(
-                &first(&world, &given, &[]).expect("reversed"),
-                4,
-                "stale 1: ",
-            );
-            moved(&world, &given[0]);
-            given.reverse();
-            stopped(&first(&world, &given, &[]).expect("moved"), 4, "stale 1: ");
+            moved(&world, &given[1]);
+            let stale = first(&world, &given, &[]).expect("moved");
+            stopped(&stale, 4, "stale 1: ");
             assert_eq!(reservations(&world), 1);
             // Its way on: `round-review` takes a round, and that is prepared.
-            assert_eq!(round(&reserve(&world)), 2);
+            assert_eq!(take_printed(&world, &stale), 2);
             assert_eq!(round(&first(&world, &given, &[]).expect("again")), 2);
         }
         let world = world(kind);
@@ -295,6 +352,314 @@ mod review_first_tests {
         refused(&given, "has no owner");
     }
 
+    /// The forge is asked before the lock is had: what changed until then is
+    /// asked again.
+    fn a_change_before_the_lock_is_seen(kind: ForgeKind) {
+        // A preparation that ends meanwhile is given again.
+        let world = world(kind);
+        let given = prs(&world);
+        let run = world.run.dir.clone();
+        set_test_before_lock("round-review of s1", move || {
+            assert_eq!(round(&first_of(&run, &given, &[]).expect("prepared")), 1);
+        });
+        assert_eq!(round(&reserve(&world)), 1);
+        assert_eq!(reservations(&world), 1);
+        // One whose reviewer is called meanwhile is not.
+        let at = dir(&world);
+        set_test_before_lock("round-review of s1", move || {
+            let record = fs::read_to_string(at.join("inputs-1.md")).expect("record");
+            let (part, text) = assignment(&record, 1, "codex", &[]);
+            fs::write(at.join(part), text).expect("part");
+        });
+        assert_eq!(round(&reserve(&world)), 2);
+        assert_eq!(reservations(&world), 2);
+    }
+
+    /// An earlier larch's record that names no panel.
+    fn a_record_with_no_panel_gets_the_logs(kind: ForgeKind) {
+        for logged in [true, false] {
+            let world = world(kind);
+            let given = prs(&world);
+            assert_eq!(round(&first(&world, &given, &["fable"]).expect("one")), 1);
+            let path = dir(&world).join("inputs-1.md");
+            let text = fs::read_to_string(&path).expect("record");
+            let text = text.replace("panel: codex,sonnet,fable\n", "panel: -\n");
+            fs::write(&path, &text).expect("record");
+            for change in world.forge.state().changes.values_mut() {
+                for comment in &mut change.comments {
+                    comment.body = comment
+                        .body
+                        .replace("panel: codex,sonnet,fable\n", "panel: -\n");
+                }
+            }
+            if !logged {
+                fs::remove_file(dir(&world).join("log.md")).expect("log");
+                let why = first(&world, &given, &[]).expect_err("no panel");
+                let words = printed(&why, "panel ");
+                panel_verb(&PanelArgs {
+                    run: world.run.dir.clone(),
+                    step: flag(&words, "--step"),
+                    add: vec!["fable".to_owned()],
+                })
+                .expect("panel");
+            }
+            let again = first(&world, &given, &[]).expect("again");
+            assert_eq!(round(&again), 1);
+            assert!(again.lines.contains(&"panel codex sonnet fable".to_owned()));
+            let assigned = again
+                .lines
+                .iter()
+                .filter(|line| line.starts_with("assignment "));
+            assert_eq!(assigned.count(), 3);
+            assert!(again.lines.last().expect("next").contains(" --call fable "));
+            let kept = fs::read_to_string(&path).expect("record");
+            assert!(kept.contains("panel: -\n"), "{kept}");
+        }
+    }
+
+    /// Only a recheck at the head that the round reads limits it.
+    fn a_path_limit_needs_a_recheck_at_the_head(kind: ForgeKind) {
+        let block = "```reformat\nmake fmt\n```\n";
+        let world = world(kind);
+        let pr = prs(&world).remove(0);
+        set_row(&world, |step| {
+            step.mr.truncate(1);
+            step.head.truncate(1);
+            step.note = "reformat paths: src/a.rs".to_owned();
+        });
+        let issue = format!("{}#5", names(kind).app);
+        block.clone_into(
+            &mut world
+                .forge
+                .state()
+                .issues
+                .get_mut(&issue)
+                .expect("issue")
+                .body,
+        );
+        let recheck = |head: &str| {
+            let line = Recheck {
+                step: "s1".to_owned(),
+                pr: pr.clone(),
+                head: head.to_owned(),
+                target: "main".to_owned(),
+                base: BASE.to_owned(),
+                commands: instructions(&parse_block(block).expect("block")),
+                rest: "r".repeat(64),
+                paths: vec!["src/a.rs".to_owned()],
+            }
+            .line();
+            fs::write(dir(&world).join(RECHECK_FILE), format!("{line}\n")).expect("recheck");
+        };
+        let given = [pr.clone()];
+        recheck(LOWER);
+        let limited = first(&world, &given, &[]).expect("limited");
+        assert_eq!(round(&limited), 1);
+        let next = limited.lines.last().expect("next");
+        assert!(next.ends_with(" --paths src/a.rs"), "{next}");
+        // An edit outside the paths, from the same merge base.
+        set_head(&world, &pr, MOVED);
+        let stale = first(&world, &given, &[]).expect("moved");
+        stopped(&stale, 4, "stale 1: ");
+        assert_eq!(take_printed(&world, &stale), 2);
+        let whole = first(&world, &given, &[]).expect("whole");
+        assert_eq!(round(&whole), 2);
+        let said = |line: &String| line.contains("whole change") && line.contains("reformat-check");
+        assert!(whole.lines.iter().any(said), "{:?}", whole.lines);
+        assert!(!whole.lines.last().expect("next").contains("--paths"));
+        assert_eq!(round(&reserve(&world)), 2);
+        // The recheck at this head makes another round of it.
+        recheck(MOVED);
+        let stale = first(&world, &given, &[]).expect("rechecked");
+        stopped(&stale, 4, "stale 2: ");
+        assert_eq!(take_printed(&world, &stale), 3);
+        let limited = first(&world, &[], &[]).expect("limited");
+        let next = limited.lines.last().expect("next");
+        assert!(next.ends_with(" --paths src/a.rs"), "{next}");
+    }
+
+    /// The order given is the round's, by either command.
+    fn a_reorder_is_kept(kind: ForgeKind) {
+        for by_review_first in [true, false] {
+            let world = world(kind);
+            let mut given = prs(&world);
+            let third = another(&world, kind, 12);
+            set_row(&world, |step| {
+                step.mr.push(third.clone());
+                step.head.push(MOVED.to_owned());
+            });
+            given.push(third);
+            let mut other = given.clone();
+            other.swap(1, 2);
+            assert_eq!(round(&first(&world, &given, &[]).expect("one")), 1);
+            if by_review_first {
+                let stale = first(&world, &other, &[]).expect("reordered");
+                stopped(&stale, 4, "stale 1: ");
+                assert_eq!(take_printed(&world, &stale), 2);
+            } else {
+                assert_eq!(round(&reserve_for(&world, &other)), 2);
+            }
+            assert_eq!(reserved_prs(&world, 2), other.join(","));
+            // With its order kept, the round is prepared and given again.
+            assert_eq!(round(&first(&world, &[], &[]).expect("two")), 2);
+            assert_eq!(round(&reserve_for(&world, &other)), 2);
+            assert_eq!(reservations(&world), 2);
+            // The step's first PR holds its records, so it stays the first.
+            other.reverse();
+            let why = first(&world, &other, &[]).expect_err("another first");
+            assert!(why.contains(&format!("first PR is {}", given[0])), "{why}");
+            assert_eq!(reservations(&world), 2);
+        }
+    }
+
+    /// A review that a reviewer answered before its change moved.
+    fn an_answered_round_that_moved_has_a_way_on(kind: ForgeKind) {
+        let world = world(kind);
+        let given = prs(&world);
+        assert_eq!(round(&first(&world, &given, &[]).expect("one")), 1);
+        fs::write(dir(&world).join("findings-1-codex.md"), "x").expect("answer");
+        set_head(&world, &given[1], MOVED);
+        let stale = first(&world, &given, &[]).expect("moved");
+        stopped(&stale, 4, "stale 1: ");
+        let taken = take_printed(&world, &stale);
+        assert_eq!(taken, 2);
+        let line = stale.lines.last().expect("line");
+        let at = root().display().to_string();
+        let line = line
+            .replace("<reviewer>", "codex")
+            .replace("<that round>", &taken.to_string())
+            .replace("<plugin root>", &at);
+        let words = printed(&line, "brief ");
+        let brief = brief_at(
+            &BriefArgs {
+                run: world.run.dir.clone(),
+                step: flag(&words, "--step"),
+                work: None,
+                role: flag(&words, "--role"),
+                template: PathBuf::from(flag(&words, "--template")),
+                why: None,
+                number: Some(flag(&words, "--number").parse().expect("round")),
+                context_file: None,
+                findings_file: None,
+                values: vec![flag(&words, "--set")],
+                size: None,
+                reviewer: Some(flag(&words, "--reviewer")),
+            },
+            Some(&at),
+        );
+        brief.expect("brief");
+        let text = fs::read_to_string(dir(&world).join("brief-review-codex-2.md"));
+        assert!(text.expect("brief").contains(MOVED));
+    }
+
+    /// A review that ran whole, or that is sorted, is not ready to run.
+    fn a_finished_review_is_not_prepared_again(kind: ForgeKind) {
+        for last in ["findings-1-sonnet.md", "sort-1.md"] {
+            let world = world(kind);
+            let given = prs(&world);
+            assert_eq!(round(&first(&world, &given, &[]).expect("one")), 1);
+            for file in ["findings-1-codex.md", last] {
+                fs::write(dir(&world).join(file), "x").expect("file");
+            }
+            for prs in [&[][..], &given] {
+                stopped(&first(&world, prs, &[]).expect("later"), 6, "later 1: ");
+            }
+        }
+    }
+
+    /// A PR the state lists since the preparation is reviewed too.
+    fn a_pr_listed_since_makes_the_round_stale(kind: ForgeKind) {
+        for recorded in [true, false] {
+            let world = world(kind);
+            if recorded {
+                let given = prs(&world);
+                assert_eq!(round(&first(&world, &given, &[]).expect("one")), 1);
+            } else {
+                assert_eq!(round(&reserve(&world)), 1);
+            }
+            let third = another(&world, kind, 12);
+            set_row(&world, |step| {
+                step.mr.push(third.clone());
+                step.head.push(MOVED.to_owned());
+            });
+            let stale = first(&world, &[], &[]).expect("listed since");
+            stopped(&stale, 4, "stale 1: ");
+            assert_eq!(take_printed(&world, &stale), 2);
+            assert_eq!(reserved_prs(&world, 2), prs(&world).join(","));
+            let two = first(&world, &[], &[]).expect("two");
+            assert_eq!(round(&two), 2);
+            assert!(two.lines.last().expect("next").contains(&third));
+        }
+    }
+
+    /// Before the first hand-back the state lists no PR.
+    fn a_preparations_prs_stand_for_none_given(kind: ForgeKind) {
+        let world = world(kind);
+        let given = prs(&world);
+        for change in world.forge.state().changes.values_mut() {
+            change.description = format!("part of {}#5", names(kind).app);
+        }
+        set_row(&world, |step| {
+            step.mr.clear();
+            step.head.clear();
+        });
+        assert_eq!(round(&first(&world, &given, &[]).expect("one")), 1);
+        assert_eq!(round(&reserve_for(&world, &[])), 1);
+        assert_eq!(reservations(&world), 1);
+        // One that moved is not given again, and its PRs are still the step's.
+        set_head(&world, &given[1], MOVED);
+        assert_eq!(round(&reserve_for(&world, &[])), 2);
+        assert_eq!(reserved_prs(&world, 2), given.join(","));
+    }
+
+    fn the_context_is_in_each_brief(kind: ForgeKind) {
+        let world = world(kind);
+        let file = dir(&world).join("context.txt");
+        let args = |file: &Path| ReviewFirstArgs {
+            context_file: Some(file.to_path_buf()),
+            ..arguments(&world.run.dir, &prs(&world))
+        };
+        let call = |file: &Path| review_first_at(&args(file), root().to_str());
+        call(&file).expect_err("no such file");
+        assert_eq!(reservations(&world), 0);
+        let context = "PR 11 stacks on PR 10. slow: the job test took 40 minutes.";
+        fs::write(&file, context).expect("context");
+        for _ in 0..2 {
+            assert_eq!(round(&call(&file).expect("prepared")), 1);
+            for cli in ["codex", "sonnet"] {
+                let brief = dir(&world).join(format!("brief-review-{cli}-1.md"));
+                let text = fs::read_to_string(brief).expect("brief");
+                assert!(text.contains(context), "{text}");
+            }
+        }
+    }
+
+    /// A closed PR stops the review; a merged one of the stack does not.
+    fn only_a_closed_pr_is_refused(kind: ForgeKind) {
+        let world = world(kind);
+        let given = prs(&world);
+        let set = |state: ChangeState| {
+            let mut forge = world.forge.state();
+            let change = forge.changes.get_mut(&given[0]).expect("pr");
+            change.state = state;
+            change.merge_commit = (state == ChangeState::Merged).then(|| "c".repeat(40));
+            drop(forge);
+        };
+        set(ChangeState::Closed);
+        let why = first(&world, &given, &[]).expect_err("closed");
+        assert!(
+            why.contains("is closed unmerged") && why.contains("reopen it"),
+            "{why}"
+        );
+        assert_eq!(reservations(&world), 0);
+        assert!(!dir(&world).join("log.md").exists());
+        set(ChangeState::Merged);
+        assert_eq!(round(&first(&world, &given, &[]).expect("merged")), 1);
+        let record = fs::read_to_string(dir(&world).join("inputs-1.md")).expect("record");
+        let record = Inputs::parse(&record).expect("record");
+        assert_eq!(record.heads(), ["-", UPPER]);
+    }
+
     #[test]
     fn one_call_prepares_the_panel_on_github() {
         one_call_prepares_the_panel(ForgeKind::GitHub);
@@ -343,5 +708,105 @@ mod review_first_tests {
     #[test]
     fn a_refusal_records_nothing_on_gitlab() {
         a_refusal_records_nothing(ForgeKind::GitLab);
+    }
+
+    #[test]
+    fn a_change_before_the_lock_is_seen_on_github() {
+        a_change_before_the_lock_is_seen(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_change_before_the_lock_is_seen_on_gitlab() {
+        a_change_before_the_lock_is_seen(ForgeKind::GitLab);
+    }
+
+    #[test]
+    fn a_record_with_no_panel_gets_the_logs_on_github() {
+        a_record_with_no_panel_gets_the_logs(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_record_with_no_panel_gets_the_logs_on_gitlab() {
+        a_record_with_no_panel_gets_the_logs(ForgeKind::GitLab);
+    }
+
+    #[test]
+    fn a_path_limit_needs_a_recheck_at_the_head_on_github() {
+        a_path_limit_needs_a_recheck_at_the_head(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_path_limit_needs_a_recheck_at_the_head_on_gitlab() {
+        a_path_limit_needs_a_recheck_at_the_head(ForgeKind::GitLab);
+    }
+
+    #[test]
+    fn a_reorder_is_kept_on_github() {
+        a_reorder_is_kept(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_reorder_is_kept_on_gitlab() {
+        a_reorder_is_kept(ForgeKind::GitLab);
+    }
+
+    #[test]
+    fn an_answered_round_that_moved_has_a_way_on_on_github() {
+        an_answered_round_that_moved_has_a_way_on(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn an_answered_round_that_moved_has_a_way_on_on_gitlab() {
+        an_answered_round_that_moved_has_a_way_on(ForgeKind::GitLab);
+    }
+
+    #[test]
+    fn a_finished_review_is_not_prepared_again_on_github() {
+        a_finished_review_is_not_prepared_again(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_finished_review_is_not_prepared_again_on_gitlab() {
+        a_finished_review_is_not_prepared_again(ForgeKind::GitLab);
+    }
+
+    #[test]
+    fn a_pr_listed_since_makes_the_round_stale_on_github() {
+        a_pr_listed_since_makes_the_round_stale(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_pr_listed_since_makes_the_round_stale_on_gitlab() {
+        a_pr_listed_since_makes_the_round_stale(ForgeKind::GitLab);
+    }
+
+    #[test]
+    fn a_preparations_prs_stand_for_none_given_on_github() {
+        a_preparations_prs_stand_for_none_given(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_preparations_prs_stand_for_none_given_on_gitlab() {
+        a_preparations_prs_stand_for_none_given(ForgeKind::GitLab);
+    }
+
+    #[test]
+    fn the_context_is_in_each_brief_on_github() {
+        the_context_is_in_each_brief(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn the_context_is_in_each_brief_on_gitlab() {
+        the_context_is_in_each_brief(ForgeKind::GitLab);
+    }
+
+    #[test]
+    fn only_a_closed_pr_is_refused_on_github() {
+        only_a_closed_pr_is_refused(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn only_a_closed_pr_is_refused_on_gitlab() {
+        only_a_closed_pr_is_refused(ForgeKind::GitLab);
     }
 }

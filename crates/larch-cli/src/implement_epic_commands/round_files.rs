@@ -13,7 +13,7 @@ use super::{
     bindings, checkpoint, file_names, locks,
     posting::{self, Confirmed, UNCONFIRMED_EXIT, Unposted},
     publishing::{Destination, establish, hold_prs},
-    review_first::still_prepared,
+    review_first::{prepared_prs, still_prepared},
     round_inputs::drop_foreign,
     round_names, unfinished, write_atomic,
 };
@@ -39,6 +39,10 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
+
+/// How often `round-review` looks at the forge again when the step's rounds
+/// changed before it had the round lock.
+const LOOKS: u32 = 5;
 
 /// The lock's file in the step directory.
 const LOCK: &str = ".round.lock";
@@ -68,6 +72,9 @@ pub(super) struct Context {
     pub(super) dir: PathBuf,
     /// The state's PRs of the step, then the given ones not already listed.
     pub(super) prs: Vec<String>,
+    /// The step's PRs in the order its round has: the given ones when they
+    /// name every PR of the state's, else those of `prs`.
+    pub(super) asked: Vec<String>,
     /// The run's migration line names the step (#9141).
     pub(super) migrated: bool,
 }
@@ -79,16 +86,22 @@ impl Context {
             .get(step)
             .ok_or_else(|| format!("`{step}` is none of the run's steps"))?;
         let mut prs = row.mr.clone();
+        let mut given: Vec<String> = Vec::new();
         for pr in extra {
             check_pr(run, pr)?;
-            if !prs.contains(pr) {
-                prs.push(pr.clone());
+            for list in [&mut prs, &mut given] {
+                if !list.contains(pr) {
+                    list.push(pr.clone());
+                }
             }
         }
+        let whole = row.mr.iter().all(|pr| given.contains(pr));
+        let asked = if whole { given } else { prs.clone() };
         Ok(Self {
             step: step.to_owned(),
             dir: run.step_dir(step)?,
             prs,
+            asked,
             migrated: checkpoint::migrated(run, step),
         })
     }
@@ -477,7 +490,7 @@ fn place(context: &Context, number: u32, mark: Option<Mark>) -> Result<bool, Str
         Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(false),
         Err(error) => return Err(failed(error)),
     };
-    let prs = context.prs.clone();
+    let prs = context.asked.clone();
     let line = Reservation { mark, prs }.line(&utc_now());
     file.write_all(line.as_bytes()).map_err(failed)?;
     Ok(true)
@@ -728,7 +741,8 @@ pub(super) fn hold(run: &Run, context: &Context) -> Result<(), String> {
     hold_unrecorded(run, &context.step)
 }
 
-/// The step's trusted files, the names of all its files, and its reservations.
+/// The step's trusted files, the names of all its round files, and its
+/// reservations.
 pub(super) type RoundState = (Files, Vec<String>, BTreeMap<u32, Reservation>);
 
 /// What tells the state of a step's first review.
@@ -736,7 +750,9 @@ pub(super) type RoundState = (Files, Vec<String>, BTreeMap<u32, Reservation>);
 /// # Errors
 /// A directory, a list of carried files or a reservation that can't be read.
 pub(super) fn round_state(context: &Context) -> Result<RoundState, String> {
-    let names = listed(&context.dir)?;
+    let mut names = listed(&context.dir)?;
+    names.retain(|name| rounds::round_of_any(name).is_some());
+    names.sort();
     let mut reservations = BTreeMap::new();
     for name in &names {
         if let Some(Ok(round)) = name.strip_prefix("round-").map(str::parse) {
@@ -875,41 +891,60 @@ pub fn round_fetch(args: &RoundFetchArgs) -> Verb {
 }
 
 /// `round-review`: fetch, then under the lock count the review rounds that
-/// ran and reserve the next, or exit 3 at the cap.
+/// ran and reserve the next, or exit 3 at the cap. A round `review-first`
+/// prepared for the PRs as they are is given again: the forge is asked with no
+/// lock held, so it is asked again when the step's rounds changed meanwhile.
 pub fn round_review(args: &RoundFetchArgs) -> Verb {
     let seconds = lock_seconds()?;
-    let (run, context) = protocol_two(&args.run, &args.step, &args.prs, "round-review")?;
-    let (mut lines, prepared) = with_forge(&run.epic(), async |forge, _| {
-        let lines = fetch(forge, &run, &context).await?;
-        let prepared = still_prepared(forge, &run, &context).await?;
-        Ok((lines, prepared))
+    let (run, mut context) = protocol_two(&args.run, &args.step, &args.prs, "round-review")?;
+    let mut lines = with_forge(&run.epic(), async |forge, _| {
+        fetch(forge, &run, &context).await
     })?;
-    let lock = RoundLock::take(
-        &context.dir,
-        &format!("round-review of {}", args.step),
-        seconds,
-    )?;
-    let ran = review_rounds(&context)?;
-    if ran.len() >= REVIEW_CAP {
-        drop(lock);
-        lines.push(format!(
-            "capped {REVIEW_CAP}: review rounds {}",
-            joined(&ran)
-        ));
-        return Ok(Outcome::with_code(lines, 3));
+    for _ in 0..LOOKS {
+        // With no PR given or listed, the prepared round's are the step's.
+        if context.asked.is_empty()
+            && let Some(prs) = prepared_prs(&context)?
+        {
+            context.prs.clone_from(&prs);
+            context.asked = prs;
+            lines.extend(with_forge(&run.epic(), async |forge, _| {
+                fetch(forge, &run, &context).await
+            })?);
+        }
+        let seen = round_state(&context)?;
+        let prepared = with_forge(&run.epic(), async |forge, _| {
+            still_prepared(forge, &run, &context, &seen).await
+        })?;
+        let _lock = RoundLock::take(
+            &context.dir,
+            &format!("round-review of {}", args.step),
+            seconds,
+        )?;
+        if round_state(&context)? != seen {
+            continue;
+        }
+        let ran = review_rounds(&context)?;
+        if ran.len() >= REVIEW_CAP {
+            lines.push(format!(
+                "capped {REVIEW_CAP}: review rounds {}",
+                joined(&ran)
+            ));
+            return Ok(Outcome::with_code(lines, 3));
+        }
+        let number = if let Some(round) = prepared {
+            round
+        } else {
+            hold(&run, &context)?;
+            reserve(&context, Mark::Review)?
+        };
+        lines.push(format!("review {} of {REVIEW_CAP}", ran.len() + 1));
+        lines.push(format!("round {number}"));
+        return Ok(Outcome::ok(lines));
     }
-    // A round `review-first` prepared, with none taken since, is this one.
-    let open = prepared.filter(|round| next_number(&context).ok() == round.checked_add(1));
-    let number = if let Some(round) = open {
-        round
-    } else {
-        hold(&run, &context)?;
-        reserve(&context, Mark::Review)?
-    };
-    drop(lock);
-    lines.push(format!("review {} of {REVIEW_CAP}", ran.len() + 1));
-    lines.push(format!("round {number}"));
-    Ok(Outcome::ok(lines))
+    Err(format!(
+        "no round was reserved: the rounds of step {} changed at each of {LOOKS} looks: run round-review again",
+        args.step
+    ))
 }
 
 /// `round-count`: fetch, then count the review rounds that ran.

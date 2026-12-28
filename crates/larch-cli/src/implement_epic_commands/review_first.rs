@@ -10,20 +10,23 @@
 use super::{
     BriefArgs, Outcome, ReviewFirstArgs, Run, Verb,
     binding::with_forge,
-    named_step, read_optional_file,
+    named_step,
+    publishing::reserved,
+    read_file, read_optional_file,
     replying::newest_owner,
-    restricting, reviewers,
-    round_files::{self, Context, RoundLock},
+    restricting::{self, Reader},
+    reviewers,
+    round_files::{self, Context, RoundLock, RoundState},
     round_inputs, steps,
 };
 use larch_core::implement_epic::{
-    brief::Role,
+    brief::{self, Role},
     caps::REVIEW_CAP,
     checks::Files,
-    forge::{ChangeRequest, Mergeability, RunForge},
+    forge::{ChangeRequest, ChangeState, Mergeability, RunForge},
     inputs::{self, Inputs, PrInput},
     panel_pins::Cli,
-    preparation::{First, Mark, Reservation, first_review, prepared},
+    preparation::{First, Mark, Reservation, answered, first_review, prepared},
     reformat,
     settings::reviewers_setting,
     staging::forge_merge_base,
@@ -54,6 +57,8 @@ const TEMPLATE: &str = "skills/implement-epic/references/v2/review.md";
 struct Now {
     inputs: Inputs,
     changes: Vec<ChangeRequest>,
+    /// Why a reformat's review reads the whole change.
+    whole: Option<String>,
 }
 
 /// Each open PR's diff base: the merge base of its lower PR's head and its own
@@ -84,8 +89,8 @@ async fn diff_base(
 /// Read what a review of `prs` would be asked of now.
 ///
 /// # Errors
-/// A step that is no issue's, a PR that is another step's or conflicts with
-/// its target, PRs that are all merged, and a forge read that fails.
+/// A step that is no issue's, a PR that is another step's, is closed unmerged
+/// or conflicts with its target, PRs that are all merged, and a forge read that fails.
 async fn read_now(
     forge: &dyn RunForge,
     run: &Run,
@@ -111,6 +116,12 @@ async fn read_now(
         if let Some(why) = foreign {
             return Err(why);
         }
+        if change.state == ChangeState::Closed {
+            return Err(format!(
+                "{} is closed unmerged, and no review may read it: reopen it, or, once the state lists it for step {step} no more, give the step's PRs without it",
+                change.reference
+            ));
+        }
         if change.mergeable == Mergeability::Conflict {
             return Err(format!(
                 "{} conflicts with its target, and no review may read a head that can't merge: take a conflict round, `round` then `merge-target`",
@@ -130,11 +141,17 @@ async fn read_now(
             tips[index].as_deref(),
         ));
     }
-    let paths = if reformat::may_limit(&row.note) {
-        restricting::limit(&context.dir, step, (&issue.body, &changes), None)?
+    let limited = reformat::may_limit(&row.note);
+    let paths = if limited {
+        restricting::limit(&context.dir, step, (&issue.body, &changes), Reader::Round)?
     } else {
         Vec::new()
     };
+    let whole = (limited && paths.is_empty()).then(|| {
+        format!(
+            "whole change: no recheck at the PRs' heads limits this review to some paths: for a limited one, run `reformat-check` on step {step} if its one PR is a scripted reformat's, then review-first again"
+        )
+    });
     let inputs = Inputs {
         step: step.clone(),
         role: inputs::REVIEW.to_owned(),
@@ -142,7 +159,11 @@ async fn read_now(
         prs: read,
         ..Inputs::default()
     };
-    Ok(Now { inputs, changes })
+    Ok(Now {
+        inputs,
+        changes,
+        whole,
+    })
 }
 
 /// What round `round` was prepared for and `now` is not, `None` while they
@@ -160,65 +181,155 @@ fn moved(
     Ok(had.map(|had| format!("the PRs {}, not {}", had.prs.join(","), prs.join(","))))
 }
 
-/// The round that `round-review` gives again instead of a number of its own:
-/// one prepared for `prs` as they are now, that no reviewer was called for.
+/// The PRs that round `round` was given, by its record, else by its
+/// reservation.
+fn prs_of(
+    files: &Files,
+    reservation: Option<&Reservation>,
+    round: u32,
+) -> Result<Vec<String>, String> {
+    let record = inputs::of_round(files, round)?;
+    Ok(record.map_or_else(
+        || reservation.map_or_default(|had| had.prs.clone()),
+        |record| record.references(),
+    ))
+}
+
+/// The PRs of the round prepared for a review that no reviewer was called for.
 ///
 /// # Errors
-/// A file or a forge read that fails.
-pub(super) async fn still_prepared(
-    forge: &dyn RunForge,
-    run: &Run,
-    context: &Context,
-) -> Result<Option<u32>, String> {
+/// A file that can't be read.
+pub(super) fn prepared_prs(context: &Context) -> Result<Option<Vec<String>>, String> {
     let (files, names, reservations) = round_files::round_state(context)?;
     let Some(round) = prepared(&files, &names, &reservations, context.migrated)? else {
         return Ok(None);
     };
-    let had = inputs::of_round(&files, round)?.map_or_else(
-        || reservations[&round].prs.clone(),
-        |record| record.references(),
-    );
-    if had != context.prs {
+    let had = prs_of(&files, reservations.get(&round), round)?;
+    Ok((!had.is_empty()).then_some(had))
+}
+
+/// The round that `round-review` gives again instead of a number of its own:
+/// one that `state` has prepared for the PRs asked for, as they are now, and
+/// that no reviewer was called for.
+///
+/// # Errors
+/// A file or a forge read that fails, and PRs no review may read.
+pub(super) async fn still_prepared(
+    forge: &dyn RunForge,
+    run: &Run,
+    context: &Context,
+    (files, names, reservations): &RoundState,
+) -> Result<Option<u32>, String> {
+    let Some(round) = prepared(files, names, reservations, context.migrated)? else {
+        return Ok(None);
+    };
+    let had = prs_of(files, reservations.get(&round), round)?;
+    if had.is_empty() || had != context.asked {
         return Ok(None);
     }
     let now = read_now(forge, run, context, &had).await?;
-    let moved = moved(&files, reservations.get(&round), (round, &now.inputs))?;
+    let moved = moved(files, reservations.get(&round), (round, &now.inputs))?;
     Ok(moved.is_none().then_some(round))
 }
 
+/// The PRs a call is for.
+enum Asked {
+    Prs(Vec<String>),
+    /// Nothing to prepare: why, and the exit status.
+    Not(String, u8),
+}
+
 /// The PRs of the call, else those the open round was given.
-fn asked(run: &Run, context: &Context, given: &[String]) -> Result<Vec<String>, String> {
+fn asked(run: &Run, context: &Context, given: bool) -> Result<Asked, String> {
+    let step = &context.step;
     let table = run.table()?;
-    let row = named_step(&table, &context.step)?;
-    if !given.is_empty() {
-        if let Some(left) = row.mr.iter().find(|pr| !given.contains(pr)) {
-            return Err(format!(
-                "--prs leaves out {left}, which the state lists for step {}: give every PR of the step, in order",
-                context.step
-            ));
-        }
-        return Ok(given.to_vec());
-    }
+    let listed = &named_step(&table, step)?.mr;
     let (files, names, reservations) = round_files::round_state(context)?;
-    if let First::Open(round) = first_review(&files, &names, &reservations, context.migrated)? {
-        if let Some(record) = inputs::of_round(&files, round)? {
-            return Ok(record.references());
-        }
-        if let Some(had) = reservations.get(&round).filter(|had| !had.prs.is_empty()) {
-            return Ok(had.prs.clone());
+    if given {
+        let asked = &context.asked;
+        hold_first(context, listed.first(), &files, asked)?;
+        return Ok(Asked::Prs(asked.clone()));
+    }
+    let first = first_review(&files, &names, &reservations, context.migrated)?;
+    if let Some((why, code)) = past(step, &first) {
+        return Ok(Asked::Not(why, code));
+    }
+    if let First::Open(round) = first {
+        let had = prs_of(&files, reservations.get(&round), round)?;
+        if !had.is_empty() {
+            if listed.iter().all(|pr| had.contains(pr))
+                && listed
+                    .first()
+                    .is_none_or(|first| had.first() == Some(first))
+            {
+                return Ok(Asked::Prs(had));
+            }
+            let mut every = listed.clone();
+            every.extend(had.iter().filter(|pr| !listed.contains(pr)).cloned());
+            let why = format!("the PRs {}, not {}", had.join(","), every.join(","));
+            return Ok(Asked::Not(
+                stale(step, &files, (round, &why), &every),
+                STALE_EXIT,
+            ));
         }
     }
     Err(format!(
-        "no first review of step {} is open: give its PRs in order with --prs",
-        context.step
+        "no first review of step {step} is open: give its PRs in order with --prs"
     ))
 }
 
+/// Refuse an order whose first PR is not the step's: the round's record could
+/// not be posted there, and a round taken for it could not be used.
+fn hold_first(
+    context: &Context,
+    listed: Option<&String>,
+    files: &Files,
+    asked: &[String],
+) -> Result<(), String> {
+    let step = &context.step;
+    if let Some(first) = listed {
+        if asked.first() == Some(first) {
+            return Ok(());
+        }
+        return Err(format!(
+            "step {step}'s first PR is {first}, as the state lists it: give it first in --prs"
+        ));
+    }
+    let mut orders = reserved(&context.dir)?;
+    orders.extend(inputs::records(step, files).map(|record| record.references()));
+    let mut firsts = orders.iter().filter_map(|prs| prs.first());
+    firsts
+        .find(|first| asked.first() != Some(*first))
+        .map_or(Ok(()), |other| {
+            Err(format!(
+                "a round of step {step} names {other} as its first PR: give it first in --prs, or hand back, so that the state table records the step's PRs"
+            ))
+        })
+}
+
+/// The line of round `round`, prepared for `why` and not for `prs`, and its
+/// way on: once a reviewer answered it, `review-first` has no first review to
+/// prepare, so the next round's briefs are filled one by one.
+fn stale(step: &str, files: &Files, (round, why): (u32, &str), prs: &[String]) -> String {
+    let prs = prs.join(",");
+    let take = format!("`round-review --step {step} --prs {prs}`");
+    let way_on = if answered(files, round) {
+        format!(
+            "a review of it ran, so take a further review's round with {take}, then fill each reviewer's brief with `brief --step {step} --role review --reviewer <reviewer> --number <that round> --template <plugin root>/{TEMPLATE} --set prs={prs}`"
+        )
+    } else {
+        format!("take a round of its own with {take}, then run review-first again")
+    };
+    format!("stale {round}: it was prepared for {why}: {way_on}")
+}
+
 /// Record the step's panel once, under the round lock: the one recorded, else
-/// the ordinary two and `added`.
+/// the ordinary two and `added`. The panel of a `bound` record that names none,
+/// an earlier larch's, is the one the log has.
 ///
 /// # Errors
-/// An added reviewer that the panel recorded for this review has not.
+/// An added reviewer that the panel recorded for this review has not, and a
+/// bound record and a log that both name no panel.
 fn keep_panel(
     run: &Run,
     context: &Context,
@@ -226,11 +337,20 @@ fn keep_panel(
     added: &[Cli],
 ) -> Result<Vec<String>, String> {
     let log = read_optional_file(&context.dir.join("log.md"))?;
-    let recorded = match bound {
-        Some(record) if !record.panel.is_empty() => Some(record.panel.clone()),
-        _ => step_panel::last_panel(&log).map(|panel| words(&panel)),
-    };
+    let named = bound.filter(|record| !record.panel.is_empty());
+    let recorded = named.map_or_else(
+        || step_panel::last_panel(&log).map(|panel| words(&panel)),
+        |record| Some(record.panel.clone()),
+    );
     let Some(panel) = recorded else {
+        if let Some(record) = bound {
+            return Err(format!(
+                "neither {} nor the step's log names a panel, so round {} has no reviewers: run `panel --step {}` with an `--add` for each reviewer the operator added, then review-first again",
+                Inputs::file(record.round),
+                record.round,
+                context.step
+            ));
+        }
         let panel = step_panel::panel(None, added);
         let line = waiting::log_line(&utc_now(), "note", &step_panel::panel_note(&panel));
         run.log(&context.step, &line)?;
@@ -240,7 +360,7 @@ fn keep_panel(
         .iter()
         .find(|cli| !panel.iter().any(|had| had == cli.as_str()))
     {
-        let way_on = if bound.is_some() {
+        let way_on = if named.is_some() {
             "its round is bound to that panel, so leave the `--add` out".to_owned()
         } else {
             format!(
@@ -264,8 +384,30 @@ fn words(panel: &[Cli]) -> Vec<String> {
 
 /// What the round lock's holder found or made.
 enum Taken {
-    Round(u32),
+    /// The round, and the panel recorded for it.
+    Round(u32, Vec<String>),
     Not(String, u8),
+}
+
+/// Why a step past its first review has none to prepare, and the exit status.
+fn past(step: &str, first: &First) -> Option<(String, u8)> {
+    match first {
+        First::New | First::Open(_) => None,
+        First::Capped(ran) => Some((
+            format!(
+                "capped {REVIEW_CAP}: review rounds {}",
+                round_files::joined(ran)
+            ),
+            CAPPED_EXIT,
+        )),
+        First::Later(ran) => Some((
+            format!(
+                "later {}: a review of step {step} ran already: triage or check its findings, and take a further review's round with `round-review` and fill its briefs with `brief`",
+                round_files::joined(ran)
+            ),
+            LATER_EXIT,
+        )),
+    }
 }
 
 /// Take the first review's round under the round lock: the open one when it is
@@ -275,54 +417,57 @@ fn take(run: &Run, context: &Context, now: &Inputs, added: &[Cli]) -> Result<Tak
     let who = format!("review-first of {step}");
     let _lock = RoundLock::take(&context.dir, &who, round_files::lock_seconds()?)?;
     let (files, names, reservations) = round_files::round_state(context)?;
-    match first_review(&files, &names, &reservations, context.migrated)? {
-        First::Capped(ran) => Ok(Taken::Not(
-            format!(
-                "capped {REVIEW_CAP}: review rounds {}",
-                round_files::joined(&ran)
-            ),
-            CAPPED_EXIT,
-        )),
-        First::Later(ran) => Ok(Taken::Not(
-            format!(
-                "later {}: a review of step {step} ran already: triage or check its findings, and take a further review's round with `round-review`",
-                round_files::joined(&ran)
-            ),
-            LATER_EXIT,
-        )),
-        First::Open(round) => {
-            if let Some(why) = moved(&files, reservations.get(&round), (round, now))? {
-                return Ok(Taken::Not(
-                    format!(
-                        "stale {round}: it was prepared for {why}: take a round of its own with `round-review --step {step} --prs {}`, then run review-first again",
-                        now.references().join(",")
-                    ),
-                    STALE_EXIT,
-                ));
-            }
-            let bound = inputs::of_round(&files, round)?;
-            keep_panel(run, context, bound.as_ref(), added)?;
-            Ok(Taken::Round(round))
-        }
-        First::New => {
-            round_files::hold(run, context)?;
-            keep_panel(run, context, None, added)?;
-            round_files::reserve(context, Mark::First).map(Taken::Round)
-        }
+    let first = first_review(&files, &names, &reservations, context.migrated)?;
+    if let Some((why, code)) = past(step, &first) {
+        return Ok(Taken::Not(why, code));
     }
+    if let First::Open(round) = first {
+        if let Some(why) = moved(&files, reservations.get(&round), (round, now))? {
+            return Ok(Taken::Not(
+                stale(step, &files, (round, &why), &now.references()),
+                STALE_EXIT,
+            ));
+        }
+        let bound = inputs::of_round(&files, round)?;
+        let panel = keep_panel(run, context, bound.as_ref(), added)?;
+        return Ok(Taken::Round(round, panel));
+    }
+    round_files::hold(run, context)?;
+    let panel = keep_panel(run, context, None, added)?;
+    let round = round_files::reserve(context, Mark::First)?;
+    Ok(Taken::Round(round, panel))
 }
 
 pub fn review_first(args: &ReviewFirstArgs) -> Verb {
     review_first_at(args, std::env::var("CLAUDE_PLUGIN_ROOT").ok().as_deref())
 }
 
+/// The call's run and step, once its context file and its PRs can be used.
+fn opened(args: &ReviewFirstArgs) -> Result<(Run, Context), String> {
+    if let Some(path) = &args.context_file {
+        brief::refuse_rewrite_in("context", &read_file(path)?)?;
+    }
+    let (run, context) =
+        round_files::protocol_two(&args.run, &args.step, &args.prs, "review-first")?;
+    if let Some(left) =
+        (context.prs.iter()).find(|pr| !args.prs.is_empty() && !args.prs.contains(pr))
+    {
+        return Err(format!(
+            "--prs leaves out {left}, which the state lists for step {}: give every PR of the step, in order",
+            args.step
+        ));
+    }
+    Ok((run, context))
+}
+
 /// `review-first` with the plugin `root` `scripts/larch.sh` exports.
 ///
 /// # Errors
-/// Refuses, reserving nothing, an unknown reviewer, a step with no owner, PRs
-/// that are not the step's or cannot be read, and carried round files no fetch
-/// verified; and, its round kept for the next call, a record that is not on the
-/// PR or a brief not written.
+/// Refuses, reserving nothing, an unknown reviewer, a context file that can't
+/// be read or that no brief may hold, a step with no owner, PRs that are not the
+/// step's, are in no order it can record or cannot be read, and carried round
+/// files no fetch verified; and, its round kept for the next call, a record that
+/// is not on the PR or a brief not written.
 pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>) -> Verb {
     round_files::lock_seconds()?;
     let root = root.ok_or("CLAUDE_PLUGIN_ROOT is unset")?;
@@ -332,12 +477,11 @@ pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>) -> Verb {
         let pins = reviewers::read_pins(reviewers_setting(super::bindings::env))?;
         step_panel::reviewers(&args.add, &pins)?
     };
-    let (run, mut context) =
-        round_files::protocol_two(&args.run, &args.step, &args.prs, "review-first")?;
+    let (run, mut context) = opened(args)?;
     let (owner, _) = newest_owner(&context.dir, &args.step)
         .map_err(|why| format!("step {} has no owner: {why}", args.step))?;
     let mut lines = vec![format!("owner {owner}")];
-    let (now, prs) = with_forge(&run.epic(), async |forge, _| {
+    let read = with_forge(&run.epic(), async |forge, _| {
         lines.extend(round_files::fetch(forge, &run, &context).await?);
         if round_files::carries_counted(&context.dir) {
             return Err(format!(
@@ -345,13 +489,21 @@ pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>) -> Verb {
                 args.step
             ));
         }
-        let prs = asked(&run, &context, &args.prs)?;
-        let now = read_now(forge, &run, &context, &prs).await?;
-        Ok((now, prs))
+        Ok(match asked(&run, &context, !args.prs.is_empty())? {
+            Asked::Prs(prs) => Ok((read_now(forge, &run, &context, &prs).await?, prs)),
+            Asked::Not(why, code) => Err((why, code)),
+        })
     })?;
-    context.prs.clone_from(&prs);
-    let round = match take(&run, &context, &now.inputs, &added)? {
-        Taken::Round(round) => round,
+    let (now, prs) = match read {
+        Ok(read) => read,
+        Err((why, code)) => {
+            lines.push(why);
+            return Ok(Outcome::with_code(lines, code));
+        }
+    };
+    context.asked.clone_from(&prs);
+    let (round, panel) = match take(&run, &context, &now.inputs, &added)? {
+        Taken::Round(round, panel) => (round, panel),
         Taken::Not(why, code) => {
             lines.push(why);
             return Ok(Outcome::with_code(lines, code));
@@ -372,18 +524,25 @@ pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>) -> Verb {
     let files = round_inputs::trusted(&context.dir)?;
     let record = inputs::of_round(&files, round)?
         .ok_or_else(|| format!("round {round} has no {}", Inputs::file(round)))?;
+    // The record posted first is the round's; an earlier larch's names none.
+    let panel = if record.panel.is_empty() {
+        panel
+    } else {
+        record.panel
+    };
+    lines.extend(now.whole);
     let counted = round_files::review_rounds(&context)?;
     let earlier = counted.iter().filter(|ran| **ran != round).count();
     lines.push(format!("review {} of {REVIEW_CAP}", earlier + 1));
     lines.push(format!("round {round}"));
-    lines.push(format!("panel {}", record.panel.join(" ")));
+    lines.push(format!("panel {}", panel.join(" ")));
     let prs = prs.join(",");
     let mut next = format!(
         "next review-panel --run {} --step {} --role review --round {round} --prs {prs}",
         run.dir.display(),
         args.step
     );
-    for reviewer in &record.panel {
+    for reviewer in &panel {
         let brief = brief(&run, args, root, (reviewer, round, &prs))?;
         lines.push(format!(
             "assignment {reviewer}\t{}\tfindings-{round}-{reviewer}.md",
@@ -420,7 +579,7 @@ fn brief(
             template: Path::new(root).join(TEMPLATE),
             why: None,
             number: Some(round),
-            context_file: None,
+            context_file: args.context_file.clone(),
             findings_file: None,
             values: vec![format!("prs={prs}")],
             size: None,

@@ -8,9 +8,10 @@
 use super::{
     caps::REVIEW_CAP,
     checks::Files,
-    inputs::{self, REVIEW},
+    inputs::{self, Inputs, REVIEW},
     reviewed::reviewer_file,
     rounds,
+    sorting::record,
 };
 use std::collections::BTreeMap;
 
@@ -103,15 +104,16 @@ pub fn first_review(
     let newest = newest(names);
     let trusted: Vec<String> = files.keys().cloned().collect();
     let ran = rounds::review_rounds(&trusted, |name| files.get(name).cloned());
-    let past = |round: u32| {
-        ["triage", "findings"]
-            .iter()
-            .any(|kind| files.contains_key(&format!("{kind}-{round}.md")))
+    let read = |round: u32| {
+        files.contains_key(&record::file(round))
+            || ["triage", "findings"]
+                .iter()
+                .any(|kind| files.contains_key(&format!("{kind}-{round}.md")))
     };
-    let open = if let Some(round) = newest.filter(|round| !past(*round)) {
+    let open = if let Some(round) = newest.filter(|round| !read(*round)) {
         // A round's record says what it is; only one with none asks the mark.
         let is_review = match inputs::of_round(files, round)? {
-            Some(record) => record.role == REVIEW,
+            Some(record) => record.role == REVIEW && !whole_panel_answered(files, &record),
             None => {
                 !ran.contains(&round)
                     && reservations
@@ -141,6 +143,22 @@ pub fn first_review(
     })
 }
 
+/// Whether every reviewer of `record`'s panel has answered its round; not of a
+/// record that names none.
+fn whole_panel_answered(files: &Files, record: &Inputs) -> bool {
+    let answer = |reviewer: &String| format!("findings-{}-{reviewer}.md", record.round);
+    !record.panel.is_empty()
+        && (record.panel.iter()).all(|reviewer| files.contains_key(&answer(reviewer)))
+}
+
+/// Whether a reviewer answered round `round`.
+#[must_use]
+pub fn answered(files: &Files, round: u32) -> bool {
+    files
+        .keys()
+        .any(|name| reviewer_file(name).is_some_and(|(of, _)| of == round))
+}
+
 /// The open round that `round-review` gives again instead of the next number.
 ///
 /// It is one `review-first` took, or one with a review's record,
@@ -160,9 +178,7 @@ pub fn prepared(
     };
     let called = inputs::parts(files, round).next().is_some()
         || inputs::ended(files, round).next().is_some()
-        || files
-            .keys()
-            .any(|name| reviewer_file(name).is_some_and(|(of, _)| of == round));
+        || answered(files, round);
     let ours = reservations
         .get(&round)
         .is_some_and(|reservation| reservation.mark == Some(Mark::First))
@@ -181,7 +197,7 @@ fn newest(names: &[String]) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::implement_epic::inputs::{Inputs, PrInput};
+    use crate::implement_epic::inputs::PrInput;
 
     fn state(
         marks: &[(u32, Option<Mark>)],
@@ -289,6 +305,17 @@ mod tests {
         let read = [("findings-1-codex.md", "x"), ("triage-1.md", "x")];
         let one = [(1, Some(Mark::First))];
         assert_eq!(first(&one, &read, false), First::Later(vec![1]));
+        // The whole panel answered, or its answers are sorted already.
+        let own = record(1, REVIEW);
+        let bound = ("inputs-1.md", own.as_str());
+        let (codex, sonnet) = (("findings-1-codex.md", "x"), ("findings-1-sonnet.md", "x"));
+        assert_eq!(first(&one, &[bound, codex], false), First::Open(1));
+        for past in [
+            &[bound, codex, sonnet][..],
+            &[bound, codex, ("sort-1.md", "x")],
+        ] {
+            assert_eq!(first(&one, past, false), First::Later(vec![1]));
+        }
         // Answers with no record are an earlier larch's.
         assert_eq!(first(&one, &read[..1], false), First::Later(vec![1]));
         let full = [

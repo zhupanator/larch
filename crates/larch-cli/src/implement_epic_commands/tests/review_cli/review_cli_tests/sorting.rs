@@ -58,7 +58,8 @@ mod sorting_tests {
         /// `steps[n - 1]` says; each call past them fails to start.
         fn claude_steps(&self, steps: &[Step]) {
             let _ = fs::remove_file(self.record.with_extension("claude-args"));
-            let steps = Mutex::new(steps.to_vec().into_iter());
+            let steps = steps.to_vec();
+            let steps = Mutex::new(steps.into_iter());
             self.claude(move || {
                 let step = steps.lock().expect("steps").next();
                 async move {
@@ -960,7 +961,7 @@ mod sorting_tests {
         let list = move || {
             let mut names = fs::read_to_string(&to).unwrap_or_default();
             for name in super::super::listed(&from) {
-                names.push_str(&format!("{name}\n"));
+                names.extend([name.as_str(), "\n"]);
             }
             fs::write(&to, names).expect("listed");
         };

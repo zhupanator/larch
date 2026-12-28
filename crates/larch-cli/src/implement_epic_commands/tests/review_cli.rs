@@ -232,10 +232,11 @@ mod review_cli_tests {
                 format!("settled: {settled}\nlater: none\nblocking: 0   not blocking: 0")
             } else if role.starts_with("review-discuss-") {
                 let items = numbers(&stage, "thread.md");
-                let votes: String = items
+                let votes = items
                     .iter()
                     .map(|item| format!("## {item}. keep: fine\nseverity: blocking\n"))
-                    .collect();
+                    .collect::<Vec<_>>()
+                    .concat();
                 format!("{votes}keep: {}   drop: 0   amend: 0", items.len())
             } else {
                 "result: none\nblocking: 0   not blocking: 0".to_owned()
@@ -3450,7 +3451,7 @@ fi
             // second after the answer is in place: the call after them
             // starts later than both.
             let held = fs::canonicalize(&two).expect("clone");
-            let (answered, starts) = (file.clone(), started.clone());
+            let (answered, starts) = (file, started.clone());
             setup.hook(move |stage| {
                 let (older, answered, starts) =
                     (stage.starts_with(&held), answered.clone(), starts.clone());
@@ -7405,27 +7406,16 @@ fi
 
             let real = setup.bin.join("codex-real");
             let working = fs::read_to_string(&real).expect("fake codex");
+            let out = "Not logged in";
             for (error, key, why) in [
-                (
-                    "Not logged in",
-                    OPENAI,
-                    "failed not logged in (codex): OPENAI_API_KEY",
-                ),
-                (
-                    "Not logged in",
-                    "",
-                    "failed not logged in (codex): its own login",
-                ),
-                (
-                    "no conversation found",
-                    OPENAI,
-                    "failed session-lost (codex)",
-                ),
+                (out, OPENAI, "not logged in (codex): OPENAI_API_KEY"),
+                (out, "", "not logged in (codex): its own login"),
+                ("no conversation found", OPENAI, "session-lost (codex)"),
             ] {
                 let script = format!("#!/bin/sh\ncat >/dev/null\necho '{error}' >&2\nexit 1\n");
                 fs::write(&real, script).expect("failing codex");
                 let ended = run(key, &args);
-                assert!(ended.starts_with(why), "{ended}");
+                assert!(ended.starts_with(&format!("failed {why}")), "{ended}");
                 spied(&setup.bin, (!key.is_empty()).then_some(openai));
             }
             fs::write(&real, working).expect("fake codex");

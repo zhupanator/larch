@@ -4,9 +4,10 @@ mod clone_tests {
     use super::super::{World, block_on, names};
     use crate::implement_epic_commands::{
         BriefArgs, CloneArgs, Run,
-        clone::{Git, clone_step, clone_verb},
+        clone::{Git, clone_step, clone_verb, printed},
         steps,
     };
+    use larch_adapters::{CloneRequest, GitUrl};
     use larch_core::{
         ExternalProcessRunner, ProcessCancellation, ProcessError, ProcessErrorKind, ProcessFuture,
         ProcessRequest,
@@ -15,7 +16,7 @@ mod clone_tests {
             table::{StateTable, Step, StepKind},
         },
     };
-    use larch_test_support::{GitFixture, GitRepository, ProcessOutputBuilder};
+    use larch_test_support::{FakeProcessRunner, GitFixture, GitRepository, ProcessOutputBuilder};
     use std::{
         path::{Path, PathBuf},
         sync::Arc,
@@ -526,6 +527,34 @@ mod clone_tests {
             dirs.dedup();
             assert_eq!(dirs.len(), 2, "{dirs:?}");
         }
+    }
+
+    #[test]
+    fn a_timed_out_clone_shows_the_reason_and_all_that_git_printed() {
+        let stderr = "Cloning into 'app'...\n\nwarning: slow remote\nReceiving objects: 7%\n";
+        let refused = |output| {
+            let late = ProcessError::new(ProcessErrorKind::TimedOut, "process timed out", output);
+            let git = Git::run_by(FakeProcessRunner::new([Err(late)]), &std::env::temp_dir());
+            let request = CloneRequest {
+                url: GitUrl::new("https://github.com/o/app.git").expect("url"),
+                directory: None,
+                mirror: false,
+                shared: false,
+                reference: None,
+            };
+            let cli = git.cli().expect("cli");
+            printed(
+                &block_on(cli.clone_repository(request, &git.cancellation)).expect_err("timed out"),
+            )
+        };
+        let captured = ProcessOutputBuilder::failure(1).stderr(stderr).build();
+        assert_eq!(
+            refused(Some(captured)),
+            "process timed out; Cloning into 'app'...; warning: slow remote; Receiving objects: 7%"
+        );
+        let silent = ProcessOutputBuilder::failure(1).build();
+        assert_eq!(refused(Some(silent)), "process timed out");
+        assert_eq!(refused(None), "process timed out");
     }
 
     #[test]

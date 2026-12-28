@@ -9,6 +9,7 @@
 
 use super::{
     Outcome, Verb,
+    clone::printed,
     lift_carry::Bare,
     rows::{self, Git},
 };
@@ -204,7 +205,7 @@ impl SameGit for LocalGit {
                     .cli(scratch.path())?
                     .clone_repository(request, &self.git.cancellation),
             )
-            .map_err(|error| format!("the replay's clone failed: {error}"))?;
+            .map_err(|error| format!("the replay's clone failed: {}", printed(&error)))?;
         let dir = scratch.path().join("replay");
         let cli = self.git.cli(&dir)?;
         for (key, value) in REPLAY_CONFIG {

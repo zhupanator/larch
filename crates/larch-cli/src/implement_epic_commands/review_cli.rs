@@ -20,6 +20,7 @@
 //! file of its own and posts it after the row, so a resumed call in any
 //! run counts only its own tokens.
 
+use super::programs::programs;
 use super::{
     Outcome, ReviewCliArgs, Run, Verb,
     account::{EpicAccount, held_by_another, login_stop, set_conversation_aside},
@@ -46,7 +47,6 @@ use super::{
 };
 use larch_adapters::{
     CheckoutRequest, ExactDiffRequest, GitPath, GixRepository, MergeTreeRequest,
-    NoopProcessObserver, TokioProcessRunner,
     accounts::{
         AccountContext, AccountError, decide_once, forget_evidence, key_under, require_vendor,
     },
@@ -90,7 +90,6 @@ use std::{
     num::NonZeroUsize,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::Arc,
     time::Instant,
 };
 
@@ -149,7 +148,7 @@ fn with_setup(run: &Run, args: &ReviewCliArgs, call: impl FnOnce(&CallSetup<'_>)
     let given = call_environment();
     under_account(run, args, cli_of(args)?, &given.accounts, |account| {
         call(&CallSetup {
-            runner: &TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
+            runner: &programs(),
             pins: &pins,
             limits: &limits,
             environment: &given.variables,
@@ -2639,7 +2638,7 @@ pub async fn run_call<F: Future<Output = ()>>(
     call: &PanelCall<'_>,
     stop: &mut Stop<F>,
 ) -> Result<Called, String> {
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
     run_call_by(&runner, call, stop).await
 }
 

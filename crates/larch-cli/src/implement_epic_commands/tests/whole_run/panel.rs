@@ -1,45 +1,40 @@
-//! The fake panel (#9210 rule 3): `codex` and `claude` programs, the last
-//! one Sonnet's and Opus's,
-//! first on the run's `PATH`, no real one reachable, each driven by the
-//! scenario's script. Each records its calls in `panel/calls` and reads its
-//! mode from `panel/<program>.mode`; its models are the shipped
-//! `reviewers.tsv` pins, and it reports "logged in" unless its mode is
-//! `logged-out`. A review call runs `fixtures/review.sh`: it reads its
-//! staging directory, prints a session id on its first call and resumes it
-//! later, answers between the markers, and does what the program's script
-//! says: fail, time out past the watchdog, or lose its session.
+//! The fake panel (#9210 rule 3): Codex and Claude, the last one Sonnet and
+//! Opus, answered in the test's process (#10060). Each records its calls and
+//! has a mode; it reports "logged in" unless its mode is `logged-out`, and its
+//! models are the shipped `reviewers.tsv` pins. A review call reads its staging
+//! directory, gives a new session's id on its first call and resumes it later,
+//! answers between the markers, and does what the scenario's script says:
+//! fail, run past the watchdog, or lose its session.
+use super::super::review_cli::review_cli_tests::programs::{Called, Programs as Answered, Reply};
 use crate::{external_agent::platform_name, implement_epic_commands::bindings};
 use larch_adapters::{
-    NoopProcessObserver, PanelProbeContext, TemporaryRoot, TokioProcessRunner, probe_panel,
+    PanelProbeContext, TemporaryRoot, probe_panel,
     runtime::{Cancellation, LarchRuntime},
     vendor_reviewers::CheckReviewersContext,
 };
 use larch_core::{
-    CheckReviewersConfig, ChildEnvironment, ExternalProcessRunner, ProcessCancellation,
-    ProcessFuture, ProcessRequest,
+    CheckReviewersConfig,
     implement_epic::{
         panel_pins::{Cli, PanelPins, ReviewerProbe},
         settings::probe_limits,
     },
 };
+use serde_json::json;
 use std::{
-    collections::BTreeMap,
-    ffi::OsString,
+    collections::{BTreeMap, VecDeque},
     fmt::Write as _,
     fs,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 /// The directories no real CLI may be found in: the rest of the fake `PATH`.
 const SYSTEM_PATH: [&str; 2] = ["/usr/bin", "/bin"];
 
-/// The programs, their probe branches and the line each answers.
-const PROGRAMS: [(&str, &str); 2] = [("codex", "login status"), ("claude", "auth status")];
-
-/// The review call every fake program runs.
-const REVIEW: &str = include_str!("fixtures/review.sh");
+/// The programs a call may find on the fake `PATH`. A file there starts
+/// nothing: a call that did start it would fail.
+const PROGRAMS: [&str; 2] = ["codex", "claude"];
 
 /// One review call of a fake program, in the order the scenario scripts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,73 +58,116 @@ pub enum Mode {
     LoggedOut,
 }
 
-/// The fake panel under `root`: `bin` on `PATH`, `panel` for its script and
-/// calls, `home` and `tmp` for the probe.
+/// What the panel's programs are told and did.
+#[derive(Default)]
+struct Told {
+    scripts: BTreeMap<String, VecDeque<Scripted>>,
+    modes: BTreeMap<String, Mode>,
+    /// How many texts `Call::Says` gave.
+    said: usize,
+    calls: Vec<String>,
+    reads: Vec<String>,
+    /// Sessions by reviewer, and turns by Codex thread.
+    counts: BTreeMap<String, u32>,
+}
+
+/// A scripted call: its name in `reads`, and what it does.
+struct Scripted {
+    name: String,
+    does: Does,
+}
+
+enum Does {
+    Answer(Option<String>),
+    Fail,
+    TimeOut,
+    Lose,
+}
+
+/// The fake panel under `root`: `bin` on `PATH`, `home` and `tmp` for the
+/// probe.
 pub struct FakePanel {
     root: PathBuf,
+    told: Arc<Mutex<Told>>,
+    programs: Arc<Answered>,
 }
 
 impl FakePanel {
     /// Every program installed and logged in.
     pub fn new(root: &Path) -> Self {
-        let panel = Self {
-            root: root.to_path_buf(),
-        };
-        for dir in ["bin", "panel", "home", "tmp"] {
-            fs::create_dir_all(panel.root.join(dir)).expect("panel dir");
+        for dir in ["bin", "home", "tmp"] {
+            fs::create_dir_all(root.join(dir)).expect("panel dir");
         }
-        for name in SYSTEM_PATH {
-            for (program, _) in PROGRAMS {
+        let told = Arc::new(Mutex::new(Told::default()));
+        let programs = Answered::default();
+        for program in PROGRAMS {
+            for name in SYSTEM_PATH {
                 assert!(
                     !Path::new(name).join(program).exists(),
                     "a real {program} is reachable in {name}"
                 );
             }
+            let path = root.join("bin").join(program);
+            fs::write(&path, "").expect("fake program");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("fake mode");
+            let told = told.clone();
+            programs.answer(program, move |called| {
+                let reply = answer(&mut told.lock().expect("told"), program, &called);
+                async move {
+                    match reply {
+                        Some(reply) => reply,
+                        // Only the watchdog ends it.
+                        None => std::future::pending().await,
+                    }
+                }
+            });
         }
-        fs::write(panel.dir("panel").join("review.sh"), REVIEW).expect("review call");
-        for (program, status) in PROGRAMS {
-            panel.write_program(program, status);
+        Self {
+            root: root.to_path_buf(),
+            told,
+            programs: Arc::new(programs),
         }
-        panel
+    }
+
+    /// What answers for the panel's programs.
+    pub fn programs(&self) -> Arc<Answered> {
+        self.programs.clone()
+    }
+
+    fn told(&self) -> MutexGuard<'_, Told> {
+        self.told.lock().expect("told")
     }
 
     /// `program`'s next review calls, after any still scripted: `codex`,
     /// `sonnet`, or `claude` for any other Claude model.
     pub fn script(&self, program: &str, calls: &[Call<'_>]) {
-        let dir = self.dir("panel");
-        let path = dir.join(format!("{program}.script"));
-        let mut text = fs::read_to_string(&path).unwrap_or_default();
+        let mut told = self.told();
         for call in calls {
-            let line = match call {
-                Call::Answer => "answer".to_owned(),
+            let (name, does) = match call {
+                Call::Answer => ("answer".to_owned(), Does::Answer(None)),
                 Call::Says(body) => {
-                    let count = fs::read_dir(&dir)
-                        .expect("panel")
-                        .flatten()
-                        .filter(|entry| entry.file_name().to_string_lossy().starts_with("says-"))
-                        .count();
-                    let name = format!("says-{}.md", count + 1);
-                    fs::write(dir.join(&name), body).expect("answer body");
-                    format!("answer {name}")
+                    told.said += 1;
+                    let body = body.trim_end_matches('\n').to_owned();
+                    (
+                        format!("answer says-{}.md", told.said),
+                        Does::Answer(Some(body)),
+                    )
                 }
-                Call::Fail => "fail".to_owned(),
-                Call::TimeOut => "timeout".to_owned(),
-                Call::Lose => "lose".to_owned(),
+                Call::Fail => ("fail".to_owned(), Does::Fail),
+                Call::TimeOut => ("timeout".to_owned(), Does::TimeOut),
+                Call::Lose => ("lose".to_owned(), Does::Lose),
             };
-            text.push_str(&line);
-            text.push('\n');
+            told.scripts
+                .entry(program.to_owned())
+                .or_default()
+                .push_back(Scripted { name, does });
         }
-        fs::write(path, text).expect("script");
     }
 
     /// Every review call, one `<program> <resumed session or new> <call>
     /// <staging directory>` line each.
     pub fn reads(&self) -> Vec<String> {
-        fs::read_to_string(self.dir("panel").join("reads"))
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
-            .collect()
+        self.told().reads.clone()
     }
 
     fn dir(&self, name: &str) -> PathBuf {
@@ -146,72 +184,12 @@ impl FakePanel {
 
     /// Set `program`'s mode.
     pub fn set(&self, program: &str, mode: Mode) {
-        let text = match mode {
-            Mode::LoggedIn => "logged-in\n",
-            Mode::LoggedOut => "logged-out\n",
-        };
-        fs::write(self.dir("panel").join(format!("{program}.mode")), text).expect("mode");
+        self.told().modes.insert(program.to_owned(), mode);
     }
 
     /// Every call made, one `<program> <arguments>` line each.
     pub fn calls(&self) -> Vec<String> {
-        fs::read_to_string(self.dir("panel").join("calls"))
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
-            .collect()
-    }
-
-    /// The models `program` lists: the shipped pins for its CLIs.
-    fn models(program: &str) -> Vec<String> {
-        let pins = PanelPins::shipped().expect("shipped pins");
-        let mut models: Vec<String> = Cli::ALL
-            .into_iter()
-            .filter(|cli| cli.binary() == program)
-            .flat_map(|cli| pins.models(cli))
-            .collect();
-        models.dedup();
-        models
-    }
-
-    fn write_program(&self, program: &str, status: &str) {
-        let panel = self.dir("panel").display().to_string();
-        let models = Self::models(program);
-        let (logged_in, logged_out, listing) = match program {
-            "codex" => (
-                "echo 'Logged in using ChatGPT'".to_owned(),
-                "echo 'Not logged in'; exit 1".to_owned(),
-                Some((
-                    "debug models",
-                    format!(
-                        "echo '{{\"models\":[{}]}}'",
-                        models
-                            .iter()
-                            .map(|model| format!("{{\"slug\":\"{model}\"}}"))
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    ),
-                )),
-            ),
-            _ => (
-                r#"echo '{"loggedIn": true, "authMethod": "claude.ai"}'"#.to_owned(),
-                r#"echo '{"loggedIn": false}'; exit 1"#.to_owned(),
-                None,
-            ),
-        };
-        let mut body = format!(
-            "#!/bin/sh\necho \"{program} $*\" >> '{panel}/calls'\nmode=\nif [ -f '{panel}/{program}.mode' ]; then read -r mode < '{panel}/{program}.mode'; fi\ncase \"$1 $2\" in\n\"{status}\")\nif [ \"$mode\" = logged-out ]; then {logged_out}; fi\n{logged_in}\n;;\n"
-        );
-        if let Some((arguments, script)) = listing {
-            let _ = write!(body, "\"{arguments}\")\n{script}\n;;\n");
-        }
-        let _ = write!(
-            body,
-            "*) set -- {program} '{panel}' \"$@\"\n. '{panel}/review.sh'\n;;\nesac\n"
-        );
-        let path = self.dir("bin").join(program);
-        fs::write(&path, body).expect("fake program");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("fake mode");
+        self.told().calls.clone()
     }
 
     /// The panel probe `loop-start` and `reviewers` run, with the shipped
@@ -252,35 +230,231 @@ impl FakePanel {
             limits: &limits,
             environment: &[],
         };
-        let runner = OnFakePath {
-            inner: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
-            path: OsString::from(&path),
-            home: home.clone().into_os_string(),
-        };
         let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
-        Ok(runtime.block_on(probe_panel(&runner, &pins, context, &Cancellation::new())))
+        Ok(runtime.block_on(probe_panel(
+            &*self.programs,
+            &pins,
+            context,
+            &Cancellation::new(),
+        )))
     }
 }
 
-/// The shared process runner with every child's `PATH` and `HOME` the fake
-/// panel's, so no real CLI is found through this process's `PATH`.
-struct OnFakePath {
-    inner: TokioProcessRunner,
-    path: OsString,
-    home: OsString,
+/// The models `program` lists: the shipped pins for its CLIs.
+fn models(program: &str) -> Vec<String> {
+    let pins = PanelPins::shipped().expect("shipped pins");
+    let mut models: Vec<String> = Cli::ALL
+        .into_iter()
+        .filter(|cli| cli.binary() == program)
+        .flat_map(|cli| pins.models(cli))
+        .collect();
+    models.dedup();
+    models
 }
 
-impl ExternalProcessRunner for OnFakePath {
-    fn run<'a>(
-        &'a self,
-        request: ProcessRequest,
-        cancellation: &'a dyn ProcessCancellation,
-    ) -> ProcessFuture<'a> {
-        self.inner.run(
-            request
-                .with_environment(ChildEnvironment::Path, self.path.clone())
-                .with_environment(ChildEnvironment::Home, self.home.clone()),
-            cancellation,
-        )
+/// What `program` answers to `called`; none runs until it is stopped.
+fn answer(told: &mut Told, program: &str, called: &Called) -> Option<Reply> {
+    let arguments = called.arguments.join(" ");
+    told.calls.push(format!("{program} {arguments}"));
+    let out = told.modes.get(program) == Some(&Mode::LoggedOut);
+    let words: Vec<&str> = called
+        .arguments
+        .iter()
+        .take(2)
+        .map(String::as_str)
+        .collect();
+    Some(match (program, words.as_slice()) {
+        ("codex", ["login", "status"]) if out => Reply {
+            stdout: "Not logged in\n".to_owned(),
+            ..Reply::exits(1, "")
+        },
+        ("codex", ["login", "status"]) => Reply::says("Logged in using ChatGPT\n"),
+        ("codex", ["debug", "models"]) => {
+            let models: Vec<_> = models(program)
+                .into_iter()
+                .map(|slug| json!({ "slug": slug }))
+                .collect();
+            Reply::says(format!("{}\n", json!({ "models": models })))
+        }
+        ("claude", ["auth", "status"]) if out => Reply {
+            stdout: "{\"loggedIn\": false}\n".to_owned(),
+            ..Reply::exits(1, "")
+        },
+        ("claude", ["auth", "status"]) => {
+            Reply::says("{\"loggedIn\": true, \"authMethod\": \"claude.ai\"}\n")
+        }
+        _ => return review(told, program, called),
+    })
+}
+
+/// The argument after `name`.
+fn after<'a>(arguments: &'a [String], name: &str) -> Option<&'a str> {
+    let at = arguments.iter().position(|argument| argument == name)?;
+    arguments.get(at + 1).map(String::as_str)
+}
+
+/// The staging directory that a prompt names.
+fn stage_of(called: &Called) -> String {
+    std::iter::once(&called.stdin)
+        .chain(&called.arguments)
+        .flat_map(|text| text.lines())
+        .find_map(|line| Some(line.strip_prefix("Read ")?.split_once("/brief.md first")?.0))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// A review call of `program`, as its script says.
+fn review(told: &mut Told, program: &str, called: &Called) -> Option<Reply> {
+    let arguments = &called.arguments;
+    // Claude is two reviewers: a call of a Sonnet model is `sonnet`'s.
+    let sonnet = after(arguments, "--model").is_some_and(|m| m.starts_with("claude-sonnet-"));
+    let program = if sonnet { "sonnet" } else { program };
+    let step = told
+        .scripts
+        .get_mut(program)
+        .and_then(VecDeque::pop_front)
+        .unwrap_or_else(|| Scripted {
+            name: "answer".to_owned(),
+            does: Does::Answer(None),
+        });
+    let codex_resumes = program == "codex" && arguments.get(1).is_some_and(|word| word == "resume");
+    let resumed = if codex_resumes {
+        arguments.get(2).map(String::as_str)
+    } else {
+        after(arguments, "--resume")
+    };
+    let stage = stage_of(called);
+    told.reads.push(format!(
+        "{program} {} {} {stage}",
+        resumed.unwrap_or("new"),
+        step.name
+    ));
+    let body = match (step.does, resumed) {
+        (Does::Fail, _) => {
+            return Some(Reply::exits(1, "error: the reviewer's server hung up"));
+        }
+        (Does::TimeOut, _) => return None,
+        (Does::Lose, Some(session)) => {
+            return Some(Reply::exits(
+                1,
+                &format!("error: no such session: {session}"),
+            ));
+        }
+        (Does::Answer(Some(body)), _) => body,
+        (Does::Answer(None) | Does::Lose, _) => in_form(&stage),
+    };
+    let id = resumed.map_or_else(
+        || {
+            let session = match program {
+                "codex" => "0199a213-81c0-7800-8aa1-",
+                "sonnet" => "5e4d3c2b-1a0f-4e9d-8c7b-",
+                _ => "4d3c2b1a-0f9e-4d8c-a7b6-",
+            };
+            format!("{session}{:012}", next(told, program))
+        },
+        str::to_owned,
+    );
+    let answer = marked(&stage, body);
+    if program == "codex" {
+        // A thread's usage is its running total: one turn's more at each call.
+        let turns = next(told, &id);
+        let out = after(arguments, "--output-last-message").expect("codex's answer file");
+        fs::write(called.directory.join(out), format!("{answer}\n")).expect("codex's answer");
+        let usage = json!({
+            "input_tokens": turns * 120,
+            "cached_input_tokens": turns * 20,
+            "output_tokens": turns * 30,
+        });
+        return Some(Reply::says(format!(
+            "{}\n{}\n",
+            json!({"type": "thread.started", "thread_id": id}),
+            json!({"type": "turn.completed", "usage": usage}),
+        )));
+    }
+    let (input, output) = if sonnet { (40, 10) } else { (50, 20) };
+    let result = json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": false,
+        "result": answer,
+        "session_id": id,
+        "usage": {"input_tokens": input, "output_tokens": output},
+    });
+    Some(Reply::says(format!("{result}\n")))
+}
+
+/// One more of what `name` counts.
+fn next(told: &mut Told, name: &str) -> u32 {
+    let count = told.counts.entry(name.to_owned()).or_default();
+    *count += 1;
+    *count
+}
+
+/// The role of the staging directory `review-<role>-…`.
+fn role_of(stage: &str) -> &str {
+    let name = stage.rsplit('/').next().unwrap_or_default();
+    name.split('-').nth(1).unwrap_or_default()
+}
+
+/// `body` as the staged role gives it back: the judge's as it is, any other's
+/// between the markers, under the staged heads if it names none.
+fn marked(stage: &str, body: String) -> String {
+    if role_of(stage) == "sort" {
+        return body;
+    }
+    let heads = fs::read_to_string(Path::new(stage).join("heads"))
+        .ok()
+        .filter(|_| !body.starts_with("heads:"))
+        .map_or_default(|heads| {
+            let heads: Vec<&str> = heads.split_whitespace().collect();
+            format!("heads: {}\n", heads.join(","))
+        });
+    format!("<<<IMPLEMENT-EPIC-ANSWER\n{heads}{body}\nIMPLEMENT-EPIC-ANSWER>>>")
+}
+
+/// The numbers of the `## <n>. ` items of `file`.
+fn numbers(stage: &str, file: &str) -> Vec<u32> {
+    fs::read_to_string(Path::new(stage).join(file))
+        .expect("a staged file")
+        .lines()
+        .filter_map(|line| line.strip_prefix("## ")?.split_once(". ")?.0.parse().ok())
+        .collect()
+}
+
+/// An answer in form for the staged role.
+fn in_form(stage: &str) -> String {
+    match role_of(stage) {
+        "check" => {
+            let items = numbers(stage, "findings.md");
+            let items: Vec<String> = items.iter().map(u32::to_string).collect();
+            let settled = if items.is_empty() {
+                "none".to_owned()
+            } else {
+                items.join(",")
+            };
+            format!("settled: {settled}\nlater: none\nblocking: 0   not blocking: 0")
+        }
+        "discuss" => {
+            let items = numbers(stage, "thread.md");
+            let mut body = String::new();
+            for item in &items {
+                let _ = writeln!(body, "## {item}. keep: fine\nseverity: blocking");
+            }
+            format!("{body}keep: {}   drop: 0   amend: 0", items.len())
+        }
+        // The judge keeps every claim of its brief.
+        "sort" => fs::read_to_string(Path::new(stage).join("brief.md"))
+            .expect("the judge's brief")
+            .lines()
+            .filter_map(|line| line.strip_prefix("## B"))
+            .filter(|claim| claim.starts_with(|c: char| c.is_ascii_digit()))
+            .map(|claim| {
+                let number = claim.split(' ').next().unwrap_or(claim);
+                format!("B{number} | KEEP | harm | the fake judge keeps it")
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "review" => "result: none\nblocking: 0   not blocking: 0".to_owned(),
+        _ => "result: agreed".to_owned(),
     }
 }

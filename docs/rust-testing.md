@@ -154,6 +154,23 @@ a merge or a rebase. Only the replay or the fetch under test starts it. A new
 behavior of the comparison gets a case in `stored_git/changes.rs` and one such
 test; a new caller of it gets the recorded answers.
 
+### Recorded git in a whole run
+
+The `whole_run` tests of `/implement-epic` give each verb's thread a process
+runner (`programs.rs`) that answers Codex and Claude in the test's process and
+runs `git` through `whole_run/recorded.rs`:
+
+- The installed `git` runs a command the first time that the test process meets
+  it. The key is its arguments and the part of the repositories that it reads
+  (`read_by`). What it printed and wrote is then written out for the next
+  repository with the same key, and nothing starts.
+- So a record is what `git` did in this run of the tests, never a decision of the
+  tests. No record outlives the process.
+- A merge, a linked worktree and every command that `RECORDED` doesn't list always
+  start `git`. Before you add a command, or narrow what `read_by` keeps, run
+  `git` beside each record once and compare both repositories.
+- The tests' own reads of commits go through `GixRepository`.
+
 ## Run-log fixtures and reporting parity
 
 `larch-test-support` owns offline run-log corpora for the #7683 reporting

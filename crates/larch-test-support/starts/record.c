@@ -132,11 +132,15 @@ static const char *variable(char *const env[], const char *name) {
   return NULL;
 }
 
-// The test on whose thread this runs, else the one that started this process.
+// The test whose thread, at any remove, made this one. Empty for none.
+static __thread char made_by[256];
+
+// The test on whose thread this runs, else the one whose thread made this one, else the one that started this process.
 // Rust names a test's thread by the test, whose name holds its module.
 static const char *test_of(char *const env[], char *name, size_t size) {
   extern char ***_NSGetEnviron(void);
   if (!pthread_getname_np(pthread_self(), name, size) && strstr(name, "::")) return name;
+  if (*made_by) return made_by;
   const char *given = variable(env, TEST);
   return given ? given : variable(*_NSGetEnviron(), TEST);
 }
@@ -211,6 +215,31 @@ static int my_execv(const char *file, char *const v[]) {
   return my_execve(file, v, environ);
 }
 
+struct thread {
+  void *(*run)(void *);
+  void *argument;
+  char test[sizeof made_by];
+};
+
+static void *begin(void *given) {
+  struct thread thread = *(struct thread *)given;
+  free(given);
+  strlcpy(made_by, thread.test, sizeof made_by);
+  return thread.run(thread.argument);
+}
+
+static int my_thread(pthread_t *id, const pthread_attr_t *attributes, void *(*run)(void *), void *argument) {
+  char name[sizeof made_by] = "";
+  const char *test = test_of(NULL, name, sizeof name);
+  struct thread *thread = test ? malloc(sizeof *thread) : NULL;
+  if (!thread) return pthread_create(id, attributes, run, argument);
+  *thread = (struct thread){run, argument, ""};
+  strlcpy(thread->test, test, sizeof thread->test);
+  int rc = pthread_create(id, attributes, begin, thread);
+  if (rc) free(thread);
+  return rc;
+}
+
 #define REPLACE(new, old) \
   __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *n, *o; } pair_##old = {(const void *)new, (const void *)old}
 REPLACE(my_spawn, posix_spawn);
@@ -218,5 +247,6 @@ REPLACE(my_spawnp, posix_spawnp);
 REPLACE(my_execve, execve);
 REPLACE(my_execv, execv);
 REPLACE(my_execvp, execvp);
+REPLACE(my_thread, pthread_create);
 
 #endif

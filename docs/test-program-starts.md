@@ -39,8 +39,11 @@ library back and becomes the program.
 
 A start is an executed program, so a script with `#!/usr/bin/env bash` that is
 started by its path counts twice: the script, and `bash`. The test is `(no test
-known)` where a test starts a program on a thread without a name, or a script
-clears the environment.
+known)` where a shell script clears the environment.
+
+A counted run isn't a check of the tests. The tests that compare the whole
+environment of a program they start fail in it, since they see the two variables
+of the recorder: `DYLD_INSERT_LIBRARIES` and `LARCH_STARTS_TEST`.
 
 `crates/larch-test-support/tests/count_starts.rs` checks the counter against a
 known tree of processes.

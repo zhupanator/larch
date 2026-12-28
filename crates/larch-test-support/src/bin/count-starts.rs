@@ -77,6 +77,8 @@ fn prepare(folder: &Path) -> Result<(), String> {
     }
     let path = env::var_os("PATH").ok_or("PATH is not set")?;
     let programs = env::split_paths(&path)
+        // A run inside a counted run looks past the stand-ins of that one.
+        .filter(|directory| !directory.with_file_name("record.dylib").exists())
         .filter_map(|directory| fs::read_dir(directory).ok())
         .flatten()
         .filter_map(Result::ok);

@@ -1032,7 +1032,8 @@ fn test_pause_before_pointer_publication(pointer_root: &Path) -> Result<(), Stri
     Ok(())
 }
 
-fn design_pointer_path(pid: &str) -> PathBuf {
+/// The pointer to the `/design` session of one Claude process.
+pub fn design_pointer_path(pid: &str) -> PathBuf {
     sessions_directory().join(if pid.is_empty() {
         "current-design-env.sh".to_owned()
     } else {

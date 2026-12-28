@@ -65,6 +65,8 @@ pub enum ReviewCommand {
     EmitTally(AgentRawArguments),
     #[command(name = "log-phase", disable_help_flag = true)]
     LogPhase(AgentRawArguments),
+    /// Write the scout's row of the review log, for a review that had a scout.
+    LogScoutManifest(crate::review_tally_commands::LogScoutManifestArguments),
     /// Orchestrate one complete code-review panel round.
     #[command(name = "core", disable_help_flag = true)]
     Core(AgentRawArguments),
@@ -98,6 +100,9 @@ pub fn run(command: ReviewCommand) -> ExitCode {
         }
         ReviewCommand::EmitTally(arguments) => {
             crate::review_tally_commands::emit_tally(&arguments.arguments)
+        }
+        ReviewCommand::LogScoutManifest(arguments) => {
+            crate::review_tally_commands::log_scout_manifest(&arguments)
         }
         ReviewCommand::LogPhase(arguments) => {
             crate::review_tally_commands::log_phase(&arguments.arguments)

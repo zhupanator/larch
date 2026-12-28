@@ -309,29 +309,14 @@ Automatically create a GitHub issue containing the research question, full repor
 
 ### Compose issue body
 
-Capture token spend by running `scripts/larch.sh token lane-write/lane-report report` with the same arguments as Step 4:
+One command writes `$RESEARCH_TMPDIR/research-issue-body.md`: the question, branch and commit, the final report, and the token spend that Step 4 reports. Telemetry that can't be read is said in the body, and refuses nothing.
 
 ```bash
-# lint-consecutive-bash: ok token snapshot feeds deferred issue-body composition refactor
-TOKEN_SPEND=$("${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" token lane-report \
-  --dir "$RESEARCH_TMPDIR" 2>/dev/null || echo "_(token telemetry unavailable)_")
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" research compose-issue-body --tmpdir "$RESEARCH_TMPDIR" \
+  --question "$RESEARCH_QUESTION" --branch "$CURRENT_BRANCH" --commit "$HEAD_SHA"
 ```
 
-Write to `$RESEARCH_TMPDIR/research-issue-body.md` via Bash:
-
-```bash
-{
-  echo "**Research question**: $RESEARCH_QUESTION"
-  echo "**Branch**: $CURRENT_BRANCH"
-  echo "**Commit**: $HEAD_SHA"
-  echo ""
-  cat "$RESEARCH_TMPDIR/research-report-final.md"
-  echo ""
-  echo "$TOKEN_SPEND"
-} > "$RESEARCH_TMPDIR/research-issue-body.md"
-```
-
-On write failure, print `**⚠ 3.5: auto-issue: failed to compose issue body. Continuing.**` and proceed to Step 4.
+On a non-zero exit, print `**⚠ 3.5: auto-issue: failed to compose issue body. Continuing.**` and proceed to Step 4.
 
 ### Compose title
 

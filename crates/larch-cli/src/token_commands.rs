@@ -1249,7 +1249,7 @@ fn write_lane(
         .map_err(|error| error.to_string())
 }
 
-fn report_lane(root: &Path) -> Result<String, String> {
+pub fn report_lane(root: &Path) -> Result<String, String> {
     validate_research_dir(root)?;
     if !root.is_dir() {
         return Ok(render_lane_report(

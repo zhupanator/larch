@@ -39,6 +39,11 @@ struct SkillHook {
 }
 
 impl WriteHookSkill {
+    /// The name the hook knows the skill by.
+    pub const fn token(self) -> &'static str {
+        self.hook().token
+    }
+
     const fn hook(self) -> SkillHook {
         let (token, sentinel_key, hook_name, scratch) = match self {
             Self::AuditEpic => ("audit-epic", "AUDIT_WRITE_SENTINEL", "Write hook", None),
@@ -176,7 +181,10 @@ pub fn write_hook_off(arguments: &WriteHookOffArguments) -> ExitCode {
 }
 
 /// Remove `sentinel`. One that is gone already is off already.
-fn turn_off(token: &str, sentinel: &Path) -> Result<(), String> {
+///
+/// # Errors
+/// Returns why when `sentinel` is not the skill's or can't be removed.
+pub fn turn_off(token: &str, sentinel: &Path) -> Result<(), String> {
     let owned = sentinel.is_absolute()
         && sentinel
             .parent()

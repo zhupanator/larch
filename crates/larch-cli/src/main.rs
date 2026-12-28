@@ -767,6 +767,15 @@ enum ResearchCommand {
     ReplaceReport(research_step_commands::ReplaceReportArguments),
     /// Rewrite the validation lanes' rows of the lane-status file.
     SetValidationStatus(research_step_commands::SetValidationStatusArguments),
+    /// Write the auto-filed issue's body from the report and the lanes' spend.
+    ComposeIssueBody(research_step_commands::ComposeIssueBodyArguments),
+    /// Write the external reviewers' shared inputs, the question from standard
+    /// input.
+    WriteReviewerInputs(research_step_commands::WriteReviewerInputsArguments),
+    /// Let an operator at a terminal confirm, edit or refuse the subquestions.
+    ReviewSubquestions(research_step_commands::ReviewSubquestionsArguments),
+    /// Run the Cursor validation lane on its rendered prompt.
+    RunCursorValidation(research_step_commands::RunCursorValidationArguments),
 }
 
 impl ResearchCommand {
@@ -781,6 +790,18 @@ impl ResearchCommand {
             Self::ReplaceReport(arguments) => research_step_commands::replace_report(&arguments),
             Self::SetValidationStatus(arguments) => {
                 research_step_commands::set_validation_status(&arguments)
+            }
+            Self::ComposeIssueBody(arguments) => {
+                research_step_commands::compose_issue_body(&arguments)
+            }
+            Self::WriteReviewerInputs(arguments) => {
+                research_step_commands::write_reviewer_inputs(&arguments)
+            }
+            Self::ReviewSubquestions(arguments) => {
+                research_step_commands::review_subquestions(&arguments)
+            }
+            Self::RunCursorValidation(arguments) => {
+                research_step_commands::run_cursor_validation(&arguments)
             }
         }
     }
@@ -1720,6 +1741,8 @@ enum DesignCommand {
     /// Publish one cross-session `/design` pause snapshot (#8589).
     #[command(name = "pause-save", disable_help_flag = true)]
     PauseSave(RawCompatibilityArguments),
+    /// Pause the `/design` session of one Claude process.
+    PauseCurrent(design_pause_commands::PauseCurrentArguments),
     /// Render the /design Gate A/B/C prompt copy as KEY=value rows (#8581).
     #[command(name = "render-gate", disable_help_flag = true)]
     RenderGate(RawCompatibilityArguments),
@@ -1800,6 +1823,7 @@ impl DesignCommand {
             Self::GateB(_) => design_step3_commands::gate_b(&arguments),
             Self::FileOosAnnotate(_) => design_oos_commands::file_oos_annotate_main(&arguments),
             Self::PauseLoad(_) => design_pause_commands::pause_load_main(&arguments),
+            Self::PauseCurrent(arguments) => design_pause_commands::pause_current(&arguments),
             Self::PauseSave(_) => design_pause_commands::pause_save_main(&arguments),
             Self::RenderGate(_) => design_gate_summary_commands::render_gate(&arguments),
             Self::RenderFinalSummary(_) => {

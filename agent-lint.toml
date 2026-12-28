@@ -374,12 +374,6 @@ exclude = [
   "skills/design/scripts/decompose-prompts/scope-minimalist.txt",
   "skills/design/scripts/decompose-prompts/risk-isolation.txt",
   "skills/design/scripts/decompose-prompts/_common-tail.txt",
-  # skills/pause/scripts/test-pause-skill.sh is the offline regression harness
-  # for the /larch:pause Bash block embedded in skills/pause/SKILL.md. It is
-  # referenced only from Makefile (test-pause-skill target) and its sibling
-  # contract, matching the same Makefile-only harness pattern as other
-  # skill-local regression tests.
-  "skills/pause/scripts/test-pause-skill.sh",
   "scripts/test-implement-rebase-macro.sh",
   # pr-prep materialize failure with manifest OOS (Makefile
   # test-ship-pr-oos-pr-prep target). Same Makefile-only pattern as
@@ -477,7 +471,6 @@ exclude = [
   "scripts/sessionstart-statusline.md",
   "scripts/test-triage-structure.md",
   "skills/design/scripts/test-findings-classification.md",
-  "skills/pause/scripts/test-pause-skill.md",
   "scripts/test-implement-timing-rehydration.md",
   # tmpdir-corruption hardening (#1339): redact-tmpdir-paths.sh is invoked
   # via shell variable indirection ($REDACT_TMPDIR_HELPER) — agent-lint's

@@ -1573,7 +1573,7 @@
 {"path":"skills/research/references/research-phase.md","kind":"contains","needle":"$RESEARCH_TMPDIR/bgjob/research-edge.result.env","id":"ported _structure_research_specialized.py:52 [1ffe2e9999]"}
 {"path":"skills/research/references/research-phase.md","kind":"contains","needle":"do not pass the narrative file to synthesis","id":"ported _structure_research_specialized.py:52 [23c89d43f9]"}
 {"path":"skills/research/references/research-phase.md","kind":"contains","needle":"$RESEARCH_TMPDIR/.research-arch-merge.env","id":"ported _structure_research_specialized.py:52 [23df85ee2e]"}
-{"path":"skills/research/references/research-phase.md","kind":"contains","needle":"rm -f \"$RESEARCH_DENY_ACTIVE_SENTINEL\"","id":"ported _structure_research_specialized.py:52 [3ed76776fb]"}
+{"path":"skills/research/references/research-phase.md","kind":"contains","needle":"research review-subquestions --tmpdir \"$RESEARCH_TMPDIR\" --sentinel \"$RESEARCH_DENY_ACTIVE_SENTINEL\"","id":"ported _structure_research_specialized.py:52 [3ed76776fb]"}
 {"path":"skills/research/references/research-phase.md","kind":"contains","needle":"do not launch a Claude replacement","id":"ported _structure_research_specialized.py:52 [413fb28389]"}
 {"path":"skills/research/references/research-phase.md","kind":"contains","needle":"scripts/larch.sh\" research run-planner","id":"ported _structure_research_specialized.py:52 [4f3df48e4f]"}
 {"path":"skills/research/references/research-phase.md","kind":"contains","needle":"scripts/larch.sh\" research banner","id":"ported _structure_research_specialized.py:52 [4f501fb6b6]"}

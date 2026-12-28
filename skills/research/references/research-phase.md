@@ -45,66 +45,15 @@ Invoke the validator script:
 
 ### 1.1.c — Interactive review checkpoint (TTY only)
 
-If stdin is not a TTY (`! [[ -t 0 ]]`), this checkpoint is a passthrough — the planner output proceeds to Step 1.2 unchanged with no prompt and no operator interaction. CI and eval paths take this branch deterministically.
+If stdin is not a TTY, this checkpoint is a passthrough — the command prints nothing, exits 0, and the planner output proceeds to Step 1.2 unchanged. CI and eval paths take this branch deterministically.
 
-If stdin IS a TTY, present the proposed subquestions to the operator and let them proceed, edit, or abort:
+If stdin IS a TTY, the command presents the proposed subquestions and the operator presses Enter to proceed, or types `edit` or `abort`. `edit` opens `$EDITOR`, or takes lines typed at the prompt where that is unset. Edited subquestions face the planner's own rules, and the command prints the new `RESEARCH_PLAN_N=<n>`: bind it.
 
 ```bash
-if [[ -t 0 ]]; then
-  echo
-  echo "📋 Proposed subquestions:"
-  nl -ba "$RESEARCH_TMPDIR/subquestions.txt"
-  echo
-  printf "[Enter] proceed  /  edit  /  abort: "
-  IFS= read -r CHOICE || CHOICE="abort"
-  CHOICE_LC=$(printf '%s' "$CHOICE" | tr '[:upper:]' '[:lower:]')
-  case "$CHOICE_LC" in
-    "")
-      echo "interactive-review: operator confirmed planner subquestions"
-      ;;
-    abort)
-      echo "**⚠ /research: aborted by operator at Step 1.1.c.**"
-      rm -f "$RESEARCH_DENY_ACTIVE_SENTINEL"
-      "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session cleanup-tmpdir --dir "$RESEARCH_TMPDIR"
-      exit 0
-      ;;
-    edit)
-      # Operator-edit subroutine: $EDITOR or stdin fallback, then re-validate via
-      # scripts/larch.sh research run-planner. The validator is the single source of truth so
-      # operator edits face the same ?-suffix and 2-4 count rules as planner output.
-      cp "$RESEARCH_TMPDIR/subquestions.txt" "$RESEARCH_TMPDIR/subquestions-edit.txt"
-      if [[ -n "${EDITOR:-}" ]]; then
-        $EDITOR "$RESEARCH_TMPDIR/subquestions-edit.txt"
-      else
-        : > "$RESEARCH_TMPDIR/subquestions-edit.txt"
-        echo "📝 Enter revised subquestions, one per line. Terminate with an empty line:"
-        while IFS= read -r LINE; do
-          [[ -z "$LINE" ]] && break
-          printf '%s\n' "$LINE" >> "$RESEARCH_TMPDIR/subquestions-edit.txt"
-        done
-      fi
-      if VALIDATOR_OUT=$("${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" research run-planner \
-            --raw "$RESEARCH_TMPDIR/subquestions-edit.txt" \
-            --output "$RESEARCH_TMPDIR/subquestions.txt" 2>&1); then
-        RESEARCH_PLAN_N=$(printf '%s\n' "$VALIDATOR_OUT" | sed -n 's/^COUNT=//p' | head -1)
-        echo "interactive-review: operator-edited subquestions accepted, $RESEARCH_PLAN_N retained"
-      else
-        REASON=$(printf '%s\n' "$VALIDATOR_OUT" | sed -n 's/^REASON=//p' | head -1)
-        echo "**⚠ /research: edited subquestions failed validation (REASON=$REASON). Aborting.**"
-        rm -f "$RESEARCH_DENY_ACTIVE_SENTINEL"
-        "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session cleanup-tmpdir --dir "$RESEARCH_TMPDIR"
-        exit 0
-      fi
-      ;;
-    *)
-      echo "**⚠ /research: invalid choice '$CHOICE' (expected Enter, edit, or abort). Aborting.**"
-      rm -f "$RESEARCH_DENY_ACTIVE_SENTINEL"
-      "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session cleanup-tmpdir --dir "$RESEARCH_TMPDIR"
-      exit 1
-      ;;
-  esac
-fi
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" research review-subquestions --tmpdir "$RESEARCH_TMPDIR" --sentinel "$RESEARCH_DENY_ACTIVE_SENTINEL"
 ```
+
+On a `**⚠ /research:` line, stop the skill: the command has already turned the Write hook off and removed `$RESEARCH_TMPDIR`. An operator's `abort` exits 0. A failed editor, refused subquestions and an invalid choice exit non-zero.
 
 ## 1.2 — Lane Assignment
 

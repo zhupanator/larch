@@ -343,7 +343,13 @@ impl CleanInstallCase {
                 "--commit",
                 "0",
             ],
-            "clean-install-research-replace-report" => &["--tmpdir", "/larch-clean-install"],
+            "clean-install-research-compose-issue-body" => &["--tmpdir", "/larch-clean-install", "--question", "Q?", "--branch", "main", "--commit", "0"],
+            "clean-install-research-review-subquestions" => &["--tmpdir", "/larch-clean-install", "--sentinel", "/larch-clean-install"],
+            "clean-install-research-run-cursor-validation" => &["--tmpdir", "/larch-clean-install", "--workspace", "/larch-clean-install"],
+            "clean-install-design-pause-current" => &["--claude-pid", "1"],
+            "clean-install-review-log-scout-manifest" => &["--review-tmpdir", "/larch-clean-install", "--scout-status", "na", "--dynamic-slots", "0"],
+            "clean-install-research-replace-report"
+            | "clean-install-research-write-reviewer-inputs" => &["--tmpdir", "/larch-clean-install"],
             "clean-install-research-set-validation-status" => &[
                 "--tmpdir",
                 "/larch-clean-install",
@@ -2538,6 +2544,36 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-research-finish-report",
         "research",
         "finish-report",
+    ),
+    CleanInstallCase::new(
+        "clean-install-research-compose-issue-body",
+        "research",
+        "compose-issue-body",
+    ),
+    CleanInstallCase::new(
+        "clean-install-research-write-reviewer-inputs",
+        "research",
+        "write-reviewer-inputs",
+    ),
+    CleanInstallCase::new(
+        "clean-install-research-review-subquestions",
+        "research",
+        "review-subquestions",
+    ),
+    CleanInstallCase::new(
+        "clean-install-research-run-cursor-validation",
+        "research",
+        "run-cursor-validation",
+    ),
+    CleanInstallCase::new(
+        "clean-install-design-pause-current",
+        "design",
+        "pause-current",
+    ),
+    CleanInstallCase::new(
+        "clean-install-review-log-scout-manifest",
+        "review",
+        "log-scout-manifest",
     ),
     CleanInstallCase::new(
         "clean-install-research-replace-report",

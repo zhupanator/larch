@@ -36,18 +36,12 @@ Token vocabulary is documented in `crates/larch-cli/src/rendering_commands.rs`.
 
 The research report is already written to `$RESEARCH_TMPDIR/research-report.txt` from Step 1.5, so both Codex and Cursor can read it.
 
-External reviewer prompts are rendered from the unified Code Reviewer archetype in `${CLAUDE_PLUGIN_ROOT}/skills/shared/reviewer-templates.md` via `${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh render reviewer`. Before launching either external lane, write the shared prompt inputs to `$RESEARCH_TMPDIR`:
+External reviewer prompts are rendered from the unified Code Reviewer archetype in `${CLAUDE_PLUGIN_ROOT}/skills/shared/reviewer-templates.md` via `${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh render reviewer`. Before launching either external lane, write the prompt inputs they share, `research-question.txt` and `research-in-scope-instruction.txt`, to `$RESEARCH_TMPDIR`. Give the question on standard input:
 
 ```bash
-cat > "$RESEARCH_TMPDIR/research-question.txt" <<'LARCH_RESEARCH_END_a3f2b1'
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" research write-reviewer-inputs --tmpdir "$RESEARCH_TMPDIR" <<'LARCH_RESEARCH_END_a3f2b1'
 <RESEARCH_QUESTION>
 LARCH_RESEARCH_END_a3f2b1
-
-cat > "$RESEARCH_TMPDIR/research-in-scope-instruction.txt" <<'LARCH_INSCOPE_END_a3f2b1'
-What the concern is (inaccuracy, omission, or unsupported claim).
-Suggested correction or addition.
-Do NOT modify files.
-LARCH_INSCOPE_END_a3f2b1
 ```
 
 Validation lane identity and bgjob mapping:
@@ -75,55 +69,18 @@ Run Cursor **first** in the parallel message (it takes the longest). Render the 
 
 **On non-zero exit**: capture and sanitize the failed render's stderr. Surgically rewrite the `VALIDATION_*` slice of `$RESEARCH_TMPDIR/lane-status.txt` BEFORE launching the fallback so an abort after spawn still leaves Step 3 attribution honest. Set `VALIDATION_CURSOR_STATUS=fallback_runtime_failed`. Then follow the **Runtime Timeout Fallback** procedure in `${CLAUDE_PLUGIN_ROOT}/skills/shared/external-reviewers.md` — set `cursor_binary_available=false`, do NOT add `$RESEARCH_TMPDIR/cursor-validation-output.txt` to `COLLECT_ARGS`, and launch a Claude Code Reviewer subagent fallback. Attribute as `Cursor` (the slot identity is preserved).
 
-**On success**, write a file-backed launcher and start it with bgjob:
+**On success**, start the lane with bgjob. `research run-cursor-validation` reads `cursor-prompt.txt`, runs the advisory login preflight and resolves the model. It keeps the key out of argv and the desktop app closed:
 
 ```bash
-cat > "$RESEARCH_TMPDIR/cursor-validation-launch.sh" <<'LARCH_CURSOR_VALIDATION_LAUNCH'
-#!/usr/bin/env bash
-set -euo pipefail
-
-# Cursor authenticates via the CURSOR_API_KEY environment variable (issue
-# #3375) — no `--api-key` argv element, so the key never reaches argv, ordinary
-# command-line listings, or run-external-agent `.meta` CMD_JSON. Same-UID or
-# host-level process inspection can still expose a live child environment. The call below
-# is a Darwin preflight gate: it prints an actionable stderr message when
-# neither CURSOR_API_KEY nor a cursor keychain entry is available (cursor would
-# otherwise emit a cryptic keychain error) and prints no argv flags; its exit
-# is advisory here (the cursor launch / sentinel handling below detects an
-# unusable auth state). The `cursor agent` child inherits CURSOR_API_KEY from
-# this shell.
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" agent cursor-auth-preflight || true
-# Suppress cursor-agent's deeplink/browser opener so it never launches the
-# Cursor.app "Composer" GUI window during this headless lane (issue #5797). The
-# `cursor agent` child inherits NO_OPEN_BROWSER from this shell.
-export NO_OPEN_BROWSER=1
-# Use a temp file (NOT process substitution) so a non-zero exit from
-# `scripts/larch.sh agent model-args` — e.g., LARCH_CURSOR_MODEL contains [[:cntrl:]] or is
-# blank — propagates and aborts the launch, instead of being swallowed and
-# producing an empty MODEL_ARGS array. The defensive `${ARR[@]+"${ARR[@]}"}`
-# expansion is required for Bash 3.2 compatibility under `set -u`.
-CURSOR_MODEL_ARGS_TMP=$(mktemp)
-trap 'rm -f "$CURSOR_MODEL_ARGS_TMP"' EXIT
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" agent model-args --tool cursor > "$CURSOR_MODEL_ARGS_TMP" || exit $?
-CURSOR_MODEL_ARGS=()
-while IFS= read -r arg; do CURSOR_MODEL_ARGS+=("$arg"); done < "$CURSOR_MODEL_ARGS_TMP"
-
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" agent run-external-agent --tool cursor --output "$RESEARCH_TMPDIR/cursor-validation-output.txt" --timeout 1800 --capture-stdout -- \
-  cursor agent -p --force --trust ${CURSOR_MODEL_ARGS[@]+"${CURSOR_MODEL_ARGS[@]}"} --workspace "$PWD" \
-    "$("${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" agent cursor-wrap-prompt "$(cat "$RESEARCH_TMPDIR/cursor-prompt.txt")")"
-LARCH_CURSOR_VALIDATION_LAUNCH
-chmod +x "$RESEARCH_TMPDIR/cursor-validation-launch.sh"
-
-VALIDATION_CURSOR_MERGE_ENV="$RESEARCH_TMPDIR/.validation-cursor-merge.env"
-: > "$VALIDATION_CURSOR_MERGE_ENV"
-export RESEARCH_TMPDIR CLAUDE_PLUGIN_ROOT
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start \
   --step validation-cursor \
   --tmpdir "$RESEARCH_TMPDIR" \
   --budget-s 1860 \
-  --merge-result-env "$VALIDATION_CURSOR_MERGE_ENV" \
+  --merge-result-env "$RESEARCH_TMPDIR/.validation-cursor-merge.env" --reset-merge-result-env \
   -- \
-  bash "$RESEARCH_TMPDIR/cursor-validation-launch.sh"
+  "${CLAUDE_PLUGIN_ROOT:?}/scripts/larch.sh" research run-cursor-validation \
+  --tmpdir "$RESEARCH_TMPDIR" \
+  --workspace "$PWD"
 ```
 
 The foreground launcher stdout must be exactly `BGJOB_STATUS=STARTED STEP=validation-cursor PGID=<n>`.

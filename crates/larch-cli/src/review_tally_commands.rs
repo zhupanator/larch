@@ -2960,9 +2960,116 @@ pub fn log_phase(arguments: &[OsString]) -> ExitCode {
     child_exit_code(&primary)
 }
 
+/// Arguments of `review log-scout-manifest`.
+#[derive(clap::Args)]
+pub struct LogScoutManifestArguments {
+    /// The review run's ID. The log is skipped for one that is empty or invalid.
+    #[arg(long, default_value = "")]
+    run_id: String,
+    /// The review session's directory.
+    #[arg(long, value_name = "DIR")]
+    review_tmpdir: PathBuf,
+    /// The scout's status. Empty or `na` says that the review had no scout.
+    #[arg(long)]
+    scout_status: String,
+    /// How many reviewer slots the scout added.
+    #[arg(long)]
+    dynamic_slots: u64,
+    /// The scout's manifest, empty for none.
+    #[arg(long, default_value = "")]
+    scout_manifest: String,
+    /// The reviewers' yield table, empty for none.
+    #[arg(long, default_value = "")]
+    yield_tsv: String,
+}
+
+/// Log what the scout did. The payload names files by their base names alone.
+pub fn log_scout_manifest(arguments: &LogScoutManifestArguments) -> ExitCode {
+    let payload = match scout_payload(arguments) {
+        Ok(payload) => payload,
+        Err(why) => {
+            println!("review log-scout-manifest: skipped: {why}");
+            return ExitCode::SUCCESS;
+        }
+    };
+    let payload_file = arguments.review_tmpdir.join("review-scout-manifest.json");
+    if let Err(error) = fs::write(&payload_file, payload) {
+        eprintln!(
+            "review log-scout-manifest: {}: {error}",
+            payload_file.display()
+        );
+        return ExitCode::FAILURE;
+    }
+    let log_root = env::var_os("LARCH_LOG_ROOT")
+        .filter(|root| !root.is_empty())
+        .unwrap_or_else(|| arguments.review_tmpdir.join("larch-logs").into());
+    log_phase(&[
+        format!("--run-id={}", arguments.run_id).into(),
+        "--log-root".into(),
+        log_root,
+        "--batch".into(),
+        "review-scout-manifest".into(),
+        "--action".into(),
+        "write".into(),
+        "--payload-file".into(),
+        payload_file.into(),
+    ])
+}
+
+/// The payload, or why this review logs none.
+fn scout_payload(arguments: &LogScoutManifestArguments) -> Result<String, &'static str> {
+    if !larch_core::validate_run_log_slug(&arguments.run_id) {
+        return Err("no valid run ID");
+    }
+    if matches!(arguments.scout_status.as_str(), "" | "na") {
+        return Err("no scout");
+    }
+    let base = |path: &str| {
+        Path::new(path)
+            .file_name()
+            .map_or_default(|name| name.to_string_lossy().into_owned())
+    };
+    let payload = serde_json::json!({
+        "status": arguments.scout_status,
+        "dynamic_slots": arguments.dynamic_slots,
+        "manifest_basename": base(&arguments.scout_manifest),
+        "yield_tsv_basename": base(&arguments.yield_tsv),
+    });
+    Ok(format!("{payload}\n"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::format_score;
+    use super::{LogScoutManifestArguments, format_score, log_scout_manifest, scout_payload};
+    use std::process::ExitCode;
+
+    #[test]
+    fn a_scout_is_logged_by_base_names_for_a_valid_run_alone() {
+        let root = tempfile::tempdir().expect("root");
+        let arguments = |run_id: &str, status: &str| LogScoutManifestArguments {
+            run_id: run_id.to_owned(),
+            review_tmpdir: root.path().to_path_buf(),
+            scout_status: status.to_owned(),
+            dynamic_slots: 2,
+            scout_manifest: "/private/s/scout.json".to_owned(),
+            yield_tsv: String::new(),
+        };
+        for (run_id, status) in [("", "ok"), ("../x", "ok"), ("run-1", ""), ("run-1", "na")] {
+            assert!(scout_payload(&arguments(run_id, status)).is_err());
+            let skipped = log_scout_manifest(&arguments(run_id, status));
+            assert_eq!(skipped, ExitCode::SUCCESS);
+        }
+        let payload = scout_payload(&arguments("run-1", "ok")).expect("payload");
+        let row: serde_json::Value = serde_json::from_str(&payload).expect("JSON");
+        assert_eq!(
+            row,
+            serde_json::json!({"status": "ok", "dynamic_slots": 2,
+                "manifest_basename": "scout.json", "yield_tsv_basename": ""})
+        );
+        let mut gone = arguments("run-1", "ok");
+        gone.review_tmpdir = root.path().join("gone");
+        assert_eq!(log_scout_manifest(&gone), ExitCode::FAILURE);
+    }
 
     #[test]
     fn format_score_matches_python_general_number_formatting() {

@@ -1016,7 +1016,7 @@ fn build_run_external_agent_arguments(options: RunExternalAgentOptions) -> RunEx
     }))
 }
 
-fn run_external_agent_sentinel_suffix() -> Result<&'static str, String> {
+pub fn run_external_agent_sentinel_suffix() -> Result<&'static str, String> {
     match env::var(RUN_EXTERNAL_AGENT_INNER_SENTINEL_SUFFIX_ENV) {
         Ok(value) if value.is_empty() => Ok(".done"),
         Ok(value) if value == ".inner.done" => Ok(".inner.done"),
@@ -1027,7 +1027,7 @@ fn run_external_agent_sentinel_suffix() -> Result<&'static str, String> {
     }
 }
 
-fn run_external_agent_poll_interval() -> Result<Duration, String> {
+pub fn run_external_agent_poll_interval() -> Result<Duration, String> {
     let raw =
         env::var(RUN_EXTERNAL_AGENT_POLL_INTERVAL_ENV).unwrap_or_else(|_error| "10".to_owned());
     let Some(seconds) = raw

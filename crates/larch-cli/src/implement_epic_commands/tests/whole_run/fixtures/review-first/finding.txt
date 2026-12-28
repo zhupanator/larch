@@ -12,4 +12,4 @@
 -4 owner collection wait review-panel
 -2 owner collection read clone
 -1 owner collection read review-panel
--1 owner recording command log
+-2 owner recording command log

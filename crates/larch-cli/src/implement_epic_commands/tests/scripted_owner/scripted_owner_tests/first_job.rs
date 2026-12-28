@@ -1161,7 +1161,13 @@ fn goes_on_to_its_post(owner: &Owner, job: bool) {
     }
     let done = owner.first(&[]);
     assert_eq!(done.code, 0, "{:?}", done.lines);
-    assert_eq!(last(&done.lines), "answered 1 ran codex,sonnet failed -");
+    let end = "answered 1 ran codex,sonnet failed -".to_owned();
+    assert!(done.lines.contains(&end), "{:?}", done.lines);
+    assert!(
+        last(&done.lines).starts_with("next land "),
+        "{:?}",
+        done.lines
+    );
     assert_eq!(kept(&done), [] as [&str; 0]);
     assert_eq!(owner.cli_calls(), [1, 1, 0, 0]);
     // Each posted file has one comment, the last ones too.

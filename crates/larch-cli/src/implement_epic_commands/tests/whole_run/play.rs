@@ -287,30 +287,51 @@ impl Owner<'_> {
         head
     }
 
-    /// Step 3: the first review at `head`, with no finding. The hand-back's
+    /// Step 3: the first review at `head`, with no finding, up to the
+    /// agreement the command itself reaches (#9800). The hand-back's
     /// `reviewers:` value.
     pub fn first_review_clean(&self, head: &str) -> String {
-        let end = self.first_review(&[]);
-        let round = end.split(' ').nth(1).expect("its round").to_owned();
-        self.close_clean(head, &round, end)
+        self.finished_clean(&self.review_first(&[]), head)
+    }
+
+    /// The hand-back's `reviewers:` value of the clean first review that `done`
+    /// gives, which the ordinary gate takes at `head`.
+    pub fn finished_clean(&self, done: &[String], head: &str) -> String {
+        // A merged PR of the step is a `-` before the open one's head.
+        let agreed = |line: &String| line.starts_with("agreed ") && line.ends_with(head);
+        assert!(done.iter().any(agreed), "{done:?}");
+        let next = done.last().expect("a next line");
+        assert!(next.starts_with("next "), "{next}");
+        let log = fs::read_to_string(self.session.step_dir(self.step).join("log.md"));
+        let log = log.expect("log");
+        for phase in ["review", "triage", "settled"] {
+            assert_eq!(log.matches(&format!("Z {phase}: ")).count(), 1, "{log}");
+        }
+        done.iter()
+            .find_map(|line| line.strip_prefix("handback reviewers: "))
+            .expect("its reviewers")
+            .to_owned()
+    }
+
+    /// The first review by `review-first` with `extra` words: the line that
+    /// says who answered.
+    pub fn first_review(&self, extra: &[&str]) -> String {
+        let done = self.review_first(extra);
+        done.into_iter()
+            .find(|line| line.starts_with("answered ") || line.starts_with("unanswered "))
+            .expect("its answers")
     }
 
     /// `review-first` with `extra` words, the wait it asks for, and the same
-    /// command again. The last line of the outcome.
-    pub fn first_review(&self, extra: &[&str]) -> String {
+    /// command again: its lines, each reviewer's clone kept for its checks.
+    pub fn review_first(&self, extra: &[&str]) -> Vec<String> {
         let mut words = vec!["--prs", self.pr];
         words.extend_from_slice(extra);
         let started = self.verb("review-first", &words);
         let wait = started.last().expect("a wait line");
         assert!(wait.starts_with("wait first-"), "{started:?}");
         self.session.harness.waited("review-first", usize::MAX);
-        self.collect_first(&words)
-    }
-
-    /// The outcome of the first review, by `review-first` with `words`: its
-    /// last line, each reviewer's clone kept for its checks.
-    fn collect_first(&self, words: &[&str]) -> String {
-        let done = self.verb("review-first", words);
+        let done = self.verb("review-first", &words);
         for line in &done {
             if let Some(outcome) = line.strip_prefix("outcome ") {
                 let cells: Vec<&str> = outcome.split('\t').collect();
@@ -318,7 +339,7 @@ impl Owner<'_> {
                 harness.keep_review_clone(self.step, cells[0], cells[4]);
             }
         }
-        done.last().expect("a last line").clone()
+        done
     }
 
     /// One reviewer's call as `role` in `round`, its brief filled for
@@ -560,13 +581,15 @@ impl Owner<'_> {
 
     /// The `agreed` log line at `head`.
     fn log_agreed(&self, head: &str, counts: &Counts) {
-        self.log(
-            "agreed",
-            &format!(
-                "{head} rounds {} blocking {} other {} capped {} decided_alone {}",
-                counts.rounds, counts.blocking, counts.other, counts.capped, counts.decided_alone
-            ),
+        let text = format!(
+            "{head} rounds {} blocking {} other {} capped {} decided_alone {}",
+            counts.rounds, counts.blocking, counts.other, counts.capped, counts.decided_alone
         );
+        let log = fs::read_to_string(self.session.step_dir(self.step).join("log.md"));
+        // `review-first` logs a clean first review's itself.
+        if !log.expect("log").contains(&format!(" agreed: {text}\n")) {
+            self.log("agreed", &text);
+        }
     }
 
     /// Step 7 where the session agent lands: agreed at `head`, and the

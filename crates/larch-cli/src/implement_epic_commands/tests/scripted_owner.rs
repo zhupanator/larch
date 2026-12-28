@@ -558,7 +558,6 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             ),
         );
         owner.post("triage-1.md");
-        owner.log("triage", "1 accepted 1 contested 1");
         let dir = owner.dir.display().to_string();
         let due = owner.ok(&["settle", "--dir", &dir, "--round", "1"]);
         assert_eq!(last(&due), "due discuss 1", "{due:?}");
@@ -632,7 +631,6 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         owner.log("discuss", "1-1 parties owner,codex,sonnet");
         let settled = owner.ok(&["settle", "--dir", &dir, "--round", "1"]);
         assert_eq!(last(&settled), "due compile", "{settled:?}");
-        owner.log("settled", &settled[settled.len() - 2]);
 
         // The compiled list: finding 1 kept, 2 dropped.
         owner.write(

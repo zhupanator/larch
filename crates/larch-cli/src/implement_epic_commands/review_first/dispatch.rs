@@ -37,7 +37,7 @@ use larch_core::{
         inputs::{self, Inputs},
         panel_pins::{Cli, Role},
         panel_sessions::{Writer, writer_file},
-        preparation::{sorting_due, untriaged},
+        preparation::{finishing, sorting_due, untriaged},
         reviewed::reviewer_file,
         rounds,
         sorting::record::{self, Batch},
@@ -632,14 +632,16 @@ fn log_review(
 
 /// How far a review is whose answers no triage has read yet.
 pub(super) enum Collected {
-    /// Everything of it is done, or a charge that the lines name holds it.
-    Done(Outcome),
+    /// Everything of its round is done, or a charge that the lines name holds
+    /// it.
+    Done(u32, Outcome),
     /// Something is still to do, or there is no such review: its round, when a
     /// file of it is not on the PR.
     Not { owing: Option<u32> },
 }
 
-/// How far the step's review is whose answers no triage has read yet.
+/// How far the step's review is whose answers no triage has read yet, or
+/// whose triage and list have no item.
 ///
 /// # Errors
 /// As [`report`].
@@ -652,10 +654,15 @@ pub(super) async fn collected(
     let mut files = round_inputs::trusted(dir)?;
     let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let Some(round) = untriaged(&files, &names)? else {
+        if let Some(round) = finishing(&files, &names)?
+            && let Some(done) = report(forge, run, (step, dir), round).await?
+        {
+            return Ok(Collected::Done(round, done));
+        }
         return Ok(Collected::Not { owing: None });
     };
     if let Some(done) = report(forge, run, (step, dir), round).await? {
-        return Ok(Collected::Done(done));
+        return Ok(Collected::Done(round, done));
     }
     inputs::drop_strays(step, &mut files);
     let owing = unposted(forge, (step, dir, &files), round).await?;

@@ -29,6 +29,7 @@ use larch_core::implement_epic::{
     scheduler::unmet,
     settings::{MergeMethod, limits},
     table::{Step, project_of},
+    timeline::Pipeline,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -205,6 +206,50 @@ async fn gate_line(
         None => Some(format!(
             "review-required no CI and the repo does not merge without checks {url}"
         )),
+    })
+}
+
+/// Why the CI of `pr` at `head` is not green now, read once, `None` when it is.
+///
+/// `waited` is what the step's last `ci-wait` at that head logged: only such a
+/// wait tells that no CI comes, or that a running check is optional and was
+/// waited for long enough.
+///
+/// # Errors
+/// A forge error.
+pub(super) async fn standing_ci(
+    forge: &dyn RunForge,
+    (pr, head): (&str, &str),
+    waited: Option<&Pipeline>,
+) -> Result<Option<&'static str>, String> {
+    let gate = forge
+        .gating_ci(pr, head)
+        .await
+        .map_err(|error| error.to_string())?;
+    let checks = match gate {
+        Gate::NotYet | Gate::NoHead => return Ok(Some("pending")),
+        Gate::Absent(_) => Vec::new(),
+        Gate::Ours { checks, .. } => checks,
+    };
+    if checks.is_empty() {
+        let none = waited.is_some_and(|wait| wait.ci.is_none());
+        return Ok((!none).then_some("missing"));
+    }
+    let green = waited
+        .and_then(|wait| wait.ci.as_ref())
+        .is_some_and(|ci| ci.verdict == CiVerdict::Green);
+    let running: BTreeSet<String> = checks
+        .iter()
+        .filter(|check| green && check.running())
+        .map(|check| check.job.clone())
+        .collect();
+    let checks = ci::waive(&checks, &running, false);
+    Ok(match ci::decide(&checks, &BTreeMap::new(), 0, false) {
+        Decision::Final(CiVerdict::Green | CiVerdict::None) => None,
+        Decision::Final(CiVerdict::Manual) => Some("manual"),
+        Decision::Final(CiVerdict::Conflict) => Some("conflict"),
+        Decision::Final(CiVerdict::Red) | Decision::Retry(_) => Some("red"),
+        Decision::Wait => Some("running"),
     })
 }
 

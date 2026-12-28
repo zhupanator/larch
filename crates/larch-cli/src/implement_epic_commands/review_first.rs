@@ -38,6 +38,7 @@ use larch_core::implement_epic::{
 use std::path::{Path, PathBuf};
 
 pub mod dispatch;
+mod finish;
 
 use dispatch::{Collected, EFFECTS, Effects, Prepared};
 
@@ -479,6 +480,23 @@ fn opened(args: &ReviewFirstArgs) -> Result<(Run, Context), String> {
     Ok((run, context))
 }
 
+/// What was collected of the step's review, gone on from outside its job.
+async fn collected(
+    forge: &dyn RunForge,
+    run: &Run,
+    context: &Context,
+    args: &ReviewFirstArgs,
+) -> Result<Collected, String> {
+    match dispatch::collected(forge, run, &args.step, &context.dir).await? {
+        Collected::Done(round, done) if !args.in_job => {
+            let of = (round, !args.prs.is_empty());
+            let done = finish::on_from(forge, run, context, of, done).await?;
+            Ok(Collected::Done(round, done))
+        }
+        collected => Ok(collected),
+    }
+}
+
 /// The reviewers that `--add` names.
 fn added(args: &ReviewFirstArgs) -> Result<Vec<Cli>, String> {
     if args.add.is_empty() {
@@ -520,8 +538,8 @@ pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>, effects: &Eff
             ));
         }
         // What was collected stands, whatever the PRs are now.
-        let owing = match dispatch::collected(forge, &run, &args.step, &context.dir).await? {
-            Collected::Done(done) => {
+        let owing = match collected(forge, &run, &context, args).await? {
+            Collected::Done(_, done) => {
                 lines.extend(done.lines);
                 return Ok(Err((None, done.code)));
             }

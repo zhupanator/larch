@@ -386,7 +386,7 @@ mod tests {
 
     /// A clean checkout at `COMMIT`, on a remote that keeps what is pushed.
     fn scene(has_receipt: bool, failing: &'static str) -> Scene {
-        let home = Home::new();
+        let home = Home::new(tempfile::tempdir().expect("home"));
         let queue = Queue::open(home.path().join("state")).expect("queue");
         let (request, alive) = queue.add("x").expect("request");
         let host = FakeHost::default();

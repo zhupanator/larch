@@ -311,7 +311,7 @@ mod tests {
 
     /// A clone that asked for a validation of `HEAD`, which is under way.
     fn asked() -> (Home, Request, File, FakeHost) {
-        let clone = Home::new();
+        let clone = Home::new(tempfile::tempdir().expect("home"));
         let queue = Queue::open(clone.path().join("state")).expect("queue");
         let (request, alive) = queue.add(&format!("{HEAD}-x")).expect("request");
         let asked = clone.path().join(ASKED);

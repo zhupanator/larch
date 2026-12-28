@@ -46,10 +46,10 @@ pub struct Home {
 }
 
 impl Home {
-    pub fn new() -> Self {
+    pub fn new(directory: tempfile::TempDir) -> Self {
         Self {
             _no_starts: STARTS.read().unwrap_or_else(PoisonError::into_inner),
-            directory: tempfile::tempdir().expect("home"),
+            directory,
         }
     }
 

@@ -176,7 +176,7 @@ mod tests {
     use crate::fake::Home;
 
     fn queue() -> (Home, Queue) {
-        let home = Home::new();
+        let home = Home::new(tempfile::tempdir().expect("home"));
         let queue = Queue::open(home.path().join("state")).expect("queue");
         (home, queue)
     }

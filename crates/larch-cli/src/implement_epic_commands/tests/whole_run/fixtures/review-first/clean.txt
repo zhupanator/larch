@@ -1,0 +1,15 @@
+# What `review-first` adds (+) and saves (-) against `baseline/clean.txt`:
+# a first review that finds nothing.
+# <change> <caller> <operation> <form> <what>
+-2 owner preparation command brief
+-1 owner preparation command panel
+-1 owner preparation command round-review
+-2 owner preparation launch clone
++2 owner dispatch command review-first
+-1 owner dispatch launch review-panel
+-4 owner collection wait clone
++8 owner collection wait review-first
+-4 owner collection wait review-panel
+-2 owner collection read clone
+-1 owner collection read review-panel
+-1 owner recording command log

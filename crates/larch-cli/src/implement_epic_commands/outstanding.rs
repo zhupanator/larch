@@ -120,6 +120,8 @@ pub(super) struct Outstanding {
     pub(super) under_way: Vec<String>,
     /// Each call whose charge is not known to be in the usage file, and why.
     pub(super) unsettled: Vec<String>,
+    /// Whether a call's record, or the list of them, could not be read.
+    pub(super) unread: bool,
     /// The row of each call under way.
     pub(super) running: Vec<Known>,
     /// The row of each unsettled call, when it is known and the usage file has
@@ -234,6 +236,7 @@ fn settle_with(
     Outstanding {
         under_way,
         unsettled,
+        unread: !all_read,
         running,
         unrecorded,
         usage,

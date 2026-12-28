@@ -18,8 +18,9 @@ use larch_core::implement_epic::{
     inputs::{self, Inputs},
     panel_answer,
     panel_pins::{Cli, Role},
-    sorting::{Route, record},
+    sorting::{Claim, Route, record},
     step_panel::unread_ordinary,
+    utc_now, waiting,
 };
 use std::{
     path::{Path, PathBuf},
@@ -65,8 +66,8 @@ pub struct Ended {
     code: u8,
 }
 
-/// Make `part`'s call, and its one retry when it failed: two calls at most,
-/// also where a failed one left no file of its end.
+/// Make `part`'s call, and its one retry when it failed: two calls at most. A
+/// call that ended counts by its file or by its usage row, as in [`standing`].
 fn answered(
     call: impl Fn(&ReviewCliArgs) -> Verb,
     args: &ReviewPanelArgs,
@@ -77,14 +78,16 @@ fn answered(
     let mut lines = Vec::new();
     let mut retry = false;
     loop {
-        let due = round_inputs::trusted(dir).map(|files| {
+        let due = Evidence::read(dir, &args.step, args.round).map(|evidence| {
             let of = part.reviewer.as_str();
             let answer = panel_answer::file_name(Role::Review, &args.round.to_string(), of);
+            let role = Role::parse(&args.role).unwrap_or(Role::Check);
             // An answer that is there may still have to be posted, which the
             // call that wrote it does again with no CLI.
-            Calls::ended(&files, args.round)
+            evidence
+                .calls(role)
                 .due(of, name)
-                .or_else(|| files.contains_key(&answer).then_some(2))
+                .or_else(|| evidence.files.contains_key(&answer).then_some(2))
         });
         let attempt = match due {
             Ok(Some(attempt)) => {
@@ -229,14 +232,59 @@ impl Evidence {
 }
 
 /// Who took part in the round, and who still has to.
-struct Took {
+pub struct Took {
     /// The reviewers whose answer is there.
-    ran: Vec<String>,
+    pub ran: Vec<String>,
     /// Those of the panel who failed their retry.
-    failed: Vec<String>,
+    pub failed: Vec<String>,
     /// Those with neither, or for a check with no answer. Opus is one in a
     /// review whose ordinary reviewers are all out: it stands in for them.
-    missing: Vec<String>,
+    pub missing: Vec<String>,
+}
+
+impl Took {
+    /// `ran <reviewers> failed <reviewers or ->`.
+    fn who(&self) -> String {
+        format!("ran {} failed {}", named(&self.ran), named(&self.failed))
+    }
+
+    /// The last line of a round whose reviewers all answered or are out, and
+    /// its exit status.
+    pub fn end(&self, round: u32) -> (String, u8) {
+        let who = self.who();
+        if self.missing.is_empty() && !self.ran.is_empty() {
+            return (format!("answered {round} {who}"), 0);
+        }
+        let missing = named(&self.missing);
+        (
+            format!("unanswered {round} {who} missing {missing}"),
+            FAILED_EXIT,
+        )
+    }
+}
+
+/// Who took part in review round `round` of the step at `dir` so far.
+///
+/// # Errors
+/// Files, usage rows or a round's record that can't be read.
+pub fn standing(dir: &Path, step: &str, round: u32) -> Result<Took, String> {
+    let evidence = Evidence::read(dir, step, round)?;
+    let logged = panel_asked(dir, &evidence.files, round)?;
+    took(&evidence, &logged)
+}
+
+/// The panel of review round `round`: its record's, else, for one an earlier
+/// larch began, whose record names none, the log's.
+///
+/// # Errors
+/// A record or a log that can't be read.
+pub fn panel_asked(dir: &Path, files: &Files, round: u32) -> Result<Vec<String>, String> {
+    let bound = inputs::of_round(files, round)?.map_or_else(Vec::new, |record| record.panel);
+    if bound.is_empty() {
+        round_inputs::panel(dir)
+    } else {
+        Ok(bound)
+    }
 }
 
 /// The reviewers a review's `parts` leave out: each of the round's panel with
@@ -257,8 +305,8 @@ fn left_out(args: &ReviewPanelArgs, dir: &Path, parts: &[Part]) -> Result<Vec<St
 }
 
 /// Who took part in the round of `evidence`, by its record, its files and its
-/// calls.
-fn took(evidence: &Evidence, parts: &[Part]) -> Result<Took, String> {
+/// calls. `more` were asked too, whether or not the record names them.
+fn took(evidence: &Evidence, more: &[String]) -> Result<Took, String> {
     let (files, round) = (&evidence.files, evidence.round);
     let bound = inputs::of_round(files, round)?
         .ok_or_else(|| format!("round {round} has no {}", Inputs::file(round)))?;
@@ -268,11 +316,13 @@ fn took(evidence: &Evidence, parts: &[Part]) -> Result<Took, String> {
     let there = |name: &str| evidence.answered(&calls, role, name);
     let mut asked: Vec<String> = if check {
         bound.plan.into_iter().map(|share| share.reviewer).collect()
+    } else if bound.panel.is_empty() {
+        more.to_vec()
     } else {
         bound.panel
     };
     let recorded = inputs::parts(files, round).map(|(reviewer, _)| reviewer);
-    for name in recorded.chain(parts.iter().map(|part| part.reviewer.as_str())) {
+    for name in recorded.chain(more.iter().map(String::as_str)) {
         if !asked.iter().any(|one| one == name) {
             asked.push(name.to_owned());
         }
@@ -303,14 +353,26 @@ fn took(evidence: &Evidence, parts: &[Part]) -> Result<Took, String> {
     Ok(took)
 }
 
+/// Whether the findings of round `round` are settled as they are: its record,
+/// an earlier larch's, asks for no sorting, and nothing sorted them.
+fn unfiltered(files: &Files, round: u32) -> bool {
+    files.contains_key(&Inputs::file(round))
+        && !inputs::asks_sorting(files, round)
+        && !files.contains_key(&record::file(round))
+}
+
 /// The findings left for settlement, each under the names its finders gave
 /// it.
-fn left(files: &Files, round: u32) -> Result<Vec<String>, String> {
-    let Some(sorted) = record::read(files, round)? else {
+pub fn left(files: &Files, round: u32) -> Result<Vec<String>, String> {
+    let kept: Vec<Claim> = if unfiltered(files, round) {
+        record::inventory(files, round).claims
+    } else if let Some(sorted) = record::read(files, round)? {
+        sorted.routed(Route::Keep).cloned().collect()
+    } else {
         return Ok(Vec::new());
     };
     let mut lines = Vec::new();
-    for claim in sorted.routed(Route::Keep) {
+    for claim in &kept {
         lines.push(format!(
             "## {}: blocking: {}",
             record::sources(claim),
@@ -333,15 +395,54 @@ fn named(names: &[String]) -> String {
 }
 
 pub fn review_panel_verb(args: &ReviewPanelArgs) -> Verb {
-    review_panel(
+    panel_by(review_cli_verb, args, &[])
+}
+
+/// [`review_panel_verb`], which calls no reviewer of `held`, whose earlier
+/// call may still have an answer: without theirs the round ends `unanswered`.
+/// It logs each session that replaces another ([`noticed`]).
+pub fn review_panel_holding(args: &ReviewPanelArgs, held: &[String]) -> Verb {
+    panel_by(|call| noticed(args, review_cli_verb(call)), args, held)
+}
+
+fn panel_by(
+    call: impl Fn(&ReviewCliArgs) -> Verb + Sync,
+    args: &ReviewPanelArgs,
+    held: &[String],
+) -> Verb {
+    review_panel_with(
         args,
+        held,
         // A test's forge is its own thread's.
         #[cfg(test)]
-        |args, dir, parts| in_turn(review_cli_verb, args, dir, parts),
+        |args, dir, parts| in_turn(&call, args, dir, parts),
         #[cfg(not(test))]
-        |args, dir, parts| at_once(review_cli_verb, args, dir, parts),
+        |args, dir, parts| at_once(&call, args, dir, parts),
         sort_findings_verb,
     )
+}
+
+/// Note in the step's log each session that `outcome`'s call says replaces
+/// another, as soon as the call ended: the panel's other calls may outlive
+/// the job.
+///
+/// # Errors
+/// The call's own.
+pub fn noticed(args: &ReviewPanelArgs, outcome: Verb) -> Verb {
+    let mut outcome = outcome?;
+    let mut unlogged = Vec::new();
+    for line in &outcome.lines {
+        if line.starts_with("session ") && line.contains(" replaces ") {
+            let logged = Run::open(&args.run).and_then(|run| {
+                let entry = waiting::log_line(&utc_now(), "note", line);
+                run.log(&args.step, &entry)
+            });
+            unlogged.extend(logged.err().map(|why| format!("unlogged {line}: {why}")));
+        }
+    }
+    // The call is made and paid for: its answer counts all the same.
+    outcome.lines.extend(unlogged);
+    Ok(outcome)
 }
 
 /// Run the round, its calls by `all` and its sorting by `sort`.
@@ -350,8 +451,9 @@ pub fn review_panel_verb(args: &ReviewPanelArgs) -> Verb {
 /// Refuses, before a call, another role, no `--call`, one not in its form,
 /// two of one clone or one reviewer's part, and a review whose step has no
 /// recorded panel or one of whose reviewers is left out.
-pub fn review_panel(
+pub fn review_panel_with(
     args: &ReviewPanelArgs,
+    held: &[String],
     all: impl FnOnce(&ReviewPanelArgs, &Path, &[Part]) -> Vec<Ended>,
     sort: impl FnOnce(&SortFindingsArgs) -> Verb,
 ) -> Verb {
@@ -381,7 +483,8 @@ pub fn review_panel(
         }
     }
     if Role::parse(&args.role) == Some(Role::Review) {
-        let left = left_out(args, &dir, &parts)?;
+        let mut left = left_out(args, &dir, &parts)?;
+        left.retain(|name| !held.contains(name));
         if !left.is_empty() {
             return Err(format!(
                 "round {} is owed by {}, with no `--call` here: give every reviewer of the panel one",
@@ -411,30 +514,42 @@ pub fn review_panel(
             return Ok(Outcome::with_code(lines, code));
         }
     }
-    let took = took(&Evidence::read(&dir, &args.step, args.round)?, &parts)?;
-    let who = format!("ran {} failed {}", named(&took.ran), named(&took.failed));
-    if !took.missing.is_empty() || took.ran.is_empty() {
-        lines.push(format!(
-            "unanswered {} {who} missing {}",
-            args.round,
-            named(&took.missing)
-        ));
-        return Ok(Outcome::with_code(lines, FAILED_EXIT));
+    let given: Vec<String> = (parts.iter())
+        .map(|part| part.reviewer.as_str().to_owned())
+        .collect();
+    let took = took(&Evidence::read(&dir, &args.step, args.round)?, &given)?;
+    let (end, code) = took.end(args.round);
+    if code != 0 {
+        lines.push(end);
+        return Ok(Outcome::with_code(lines, code));
     }
-    let sorted = sort(&SortFindingsArgs {
-        run: args.run.clone(),
-        step: args.step.clone(),
-        round: args.round,
-        prs: args.prs.clone(),
-        clone: judge,
-    })?;
-    lines.extend(sorted.lines);
-    if sorted.code != 0 {
-        return Ok(Outcome::with_code(lines, sorted.code));
+    let review = Role::parse(&args.role) == Some(Role::Review);
+    if !(review && unfiltered(&round_inputs::trusted(&dir)?, args.round)) {
+        let sorted = sort(&SortFindingsArgs {
+            run: args.run.clone(),
+            step: args.step.clone(),
+            round: args.round,
+            prs: args.prs.clone(),
+            clone: judge,
+        })?;
+        lines.extend(sorted.lines);
+        if sorted.code != 0 {
+            return Ok(Outcome::with_code(lines, sorted.code));
+        }
     }
     lines.extend(left(&round_inputs::trusted(&dir)?, args.round)?);
-    lines.push(format!("answered {} {who}", args.round));
+    lines.push(end);
     Ok(Outcome::ok(lines))
+}
+
+/// [`review_panel_with`] no reviewer held.
+#[cfg(test)]
+pub fn review_panel(
+    args: &ReviewPanelArgs,
+    all: impl FnOnce(&ReviewPanelArgs, &Path, &[Part]) -> Vec<Ended>,
+    sort: impl FnOnce(&SortFindingsArgs) -> Verb,
+) -> Verb {
+    review_panel_with(args, &[], all, sort)
 }
 
 #[cfg(test)]

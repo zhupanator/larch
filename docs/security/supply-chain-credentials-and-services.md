@@ -52,8 +52,10 @@ the publisher materializes the verified payload at its canonical path before
 saving it. This prevents either a false publisher miss from requesting an
 artifact that a cache-hit validation run correctly did not stage or a
 path-distinct save that validation cannot restore.
-The `CI` workflow handles pull requests, merge groups, and manual diagnosis.
-It is read-only for production caches. A normal push to `main` runs
+The `CI` workflow handles pull requests, merge groups, and manual diagnosis,
+and checks each push to `main` once more through
+`.github/workflows/after-merge.yaml`. It is read-only for production caches. A
+push to `main` also runs
 `.github/workflows/macos-tests.yaml`, which uses no cache, and
 `.github/workflows/main-cache-publication.yaml`, whose admission job refuses
 any event or ref other than `push` or `workflow_dispatch` on
@@ -195,6 +197,8 @@ history, through `.github/actions/pull-request-history`. That action accepts a
 shallow history only when every commit that either job scans has its parents, so
 each diff is the same as in the full history. Otherwise it fetches the full
 history, and fails when it can't. Other events always fetch the full history.
+After each merge the `secrets` job of `.github/workflows/after-merge.yaml` runs
+both scanners over every commit of `main`, with the same pins and checks.
 The gitleaks scanner itself remains a fixed
 Linux `v8.30.1` release with a fixed archive SHA-256 and extracted-binary
 SHA-256 in the workflow. The cache key binds the runner OS and architecture,

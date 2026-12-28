@@ -61,10 +61,12 @@ impl fmt::Display for HostCall {
 /// The wait schedule: each command the briefs run as a job, and the bounded
 /// waits of 150 s it is given in every scripted run. The numbers are fixed,
 /// not measured, so two sides of a comparison wait alike.
-const JOBS: [(&str, usize); 12] = [
+const JOBS: [(&str, usize); 13] = [
     ("clone", 2),
     ("ci-wait", 10),
     ("review-panel", 4),
+    // Its own job makes two reviewers' clones, then runs the panel.
+    ("review-first", 8),
     ("review-cli", 4),
     ("land", 3),
     ("clean", 1),
@@ -84,7 +86,7 @@ fn operation(verb: &str) -> Operation {
         | "round-review" | "round" | "context" | "checks plan" | "waiting-check" => {
             Operation::Preparation
         }
-        "ci-wait" | "review-panel" | "review-cli" | "land" => Operation::Dispatch,
+        "ci-wait" | "review-first" | "review-panel" | "review-cli" | "land" => Operation::Dispatch,
         "watch" | "wait" | "settle" | "check-worker" | "checks merge" | "post-merge" => {
             Operation::Collection
         }
@@ -106,6 +108,10 @@ pub fn of_verb(caller: Caller, verb: &str) -> Vec<HostCall> {
     if matches!(verb, "watch" | "wait") {
         return vec![call(Operation::Collection, Form::Wait)];
     }
+    // It starts its job itself, whose waits [`waits_of`] gives.
+    if verb == "review-first" {
+        return vec![call(operation(verb), Form::Command)];
+    }
     let Some((_, waits)) = JOBS.iter().find(|(job, _)| *job == verb) else {
         return vec![call(operation(verb), Form::Command)];
     };
@@ -121,6 +127,19 @@ pub fn cut_off(caller: Caller, verb: &str, waits: usize) -> Vec<HostCall> {
     let mut calls = of_verb(caller, verb);
     calls.truncate(1 + waits);
     calls
+}
+
+/// The waits of the job that `verb` started itself: all that its schedule
+/// has, or the first `most` of a job that was cut off.
+pub fn waits_of(caller: Caller, verb: &str, most: usize) -> Vec<HostCall> {
+    let (_, waits) = JOBS.iter().find(|(job, _)| *job == verb).expect("a job");
+    let wait = HostCall {
+        caller,
+        operation: Operation::Collection,
+        form: Form::Wait,
+        what: verb.to_owned(),
+    };
+    vec![wait; most.min(*waits)]
 }
 
 /// How often each call was made.

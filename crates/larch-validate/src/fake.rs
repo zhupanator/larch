@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
 use std::time::Duration;
 
 use crate::host::{Ended, Host, Process, Step};
@@ -30,6 +31,42 @@ pub fn process(pid: u32, parent: u32, group: u32, program: &str) -> Process {
         rss_kib: 1,
         started: "Mon Dec 28 07:01:02 2026".to_owned(),
         program: program.to_owned(),
+    }
+}
+
+/// A program that starts has a copy of every open file until it runs, so a lock
+/// that a test has just freed could seem held. Tests with locks share this, and
+/// a test that starts programs has it alone.
+static STARTS: RwLock<()> = RwLock::new(());
+
+/// A directory for a test that takes locks.
+pub struct Home {
+    directory: tempfile::TempDir,
+    _no_starts: RwLockReadGuard<'static, ()>,
+}
+
+impl Home {
+    pub fn new() -> Self {
+        Self {
+            _no_starts: STARTS.read().unwrap_or_else(PoisonError::into_inner),
+            directory: tempfile::tempdir().expect("home"),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        self.directory.path()
+    }
+}
+
+/// For a test that starts programs. It never queues for the lock, since that
+/// would stop a test that takes a second `Home`.
+pub fn starts() -> RwLockWriteGuard<'static, ()> {
+    loop {
+        match STARTS.try_write() {
+            Ok(guard) => return guard,
+            Err(TryLockError::Poisoned(poisoned)) => return poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
+        }
     }
 }
 

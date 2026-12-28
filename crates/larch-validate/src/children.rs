@@ -99,7 +99,7 @@ pub fn stop(host: &dyn Host, directory: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::{FakeHost, process};
+    use crate::fake::{FakeHost, process, starts};
     use crate::host::{Ended, Machine, Step};
 
     #[test]
@@ -134,6 +134,7 @@ mod tests {
     /// in a group of its own ends, and with it what it started.
     #[test]
     fn what_a_dead_run_left_is_stopped_with_all_it_started() {
+        let _alone = starts();
         let request = tempfile::tempdir().expect("request");
         let host = Machine { own_groups: true };
         let script = "sleep 60 & echo $! > nested; wait";

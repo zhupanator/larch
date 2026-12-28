@@ -305,13 +305,13 @@ fn tell(git: &Git, request: &Request, status: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::FakeHost;
+    use crate::fake::{FakeHost, Home};
 
     const HEAD: &str = "1111111111111111111111111111111111111111";
 
     /// A clone that asked for a validation of `HEAD`, which is under way.
-    fn asked() -> (tempfile::TempDir, Request, File, FakeHost) {
-        let clone = tempfile::tempdir().expect("clone");
+    fn asked() -> (Home, Request, File, FakeHost) {
+        let clone = Home::new();
         let queue = Queue::open(clone.path().join("state")).expect("queue");
         let (request, alive) = queue.add(&format!("{HEAD}-x")).expect("request");
         let asked = clone.path().join(ASKED);

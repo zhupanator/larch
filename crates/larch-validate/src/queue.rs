@@ -173,9 +173,10 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::Home;
 
-    fn queue() -> (tempfile::TempDir, Queue) {
-        let home = tempfile::tempdir().expect("home");
+    fn queue() -> (Home, Queue) {
+        let home = Home::new();
         let queue = Queue::open(home.path().join("state")).expect("queue");
         (home, queue)
     }

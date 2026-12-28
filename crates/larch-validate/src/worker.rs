@@ -362,9 +362,13 @@ pub fn last_lines(log: &Path) -> String {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "a test keeps its Home, and so the lock in it, to its end"
+)]
 mod tests {
     use super::*;
-    use crate::fake::FakeHost;
+    use crate::fake::{FakeHost, Home};
     use crate::pins::{MEMORY_LIMIT_KIB, TEST_THREADS};
     use std::fs::File;
 
@@ -372,7 +376,7 @@ mod tests {
     const TREE: &str = "2222222222222222222222222222222222222222";
 
     struct Scene {
-        _home: tempfile::TempDir,
+        _home: Home,
         root: PathBuf,
         queue: Queue,
         request: Request,
@@ -382,7 +386,7 @@ mod tests {
 
     /// A clean checkout at `COMMIT`, on a remote that keeps what is pushed.
     fn scene(has_receipt: bool, failing: &'static str) -> Scene {
-        let home = tempfile::tempdir().expect("home");
+        let home = Home::new();
         let queue = Queue::open(home.path().join("state")).expect("queue");
         let (request, alive) = queue.add("x").expect("request");
         let host = FakeHost::default();

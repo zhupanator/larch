@@ -7,6 +7,9 @@ use std::path::Path;
 use crate::host::{Host, Step};
 
 const SANDBOX: &str = "/usr/bin/sandbox-exec";
+/// The system's root certificates as a file. TLS clients otherwise ask the
+/// keychain service for them, which the sandbox closes.
+const CERTIFICATES: &str = "SSL_CERT_FILE=/etc/ssl/cert.pem";
 const LINES: usize = 60;
 
 /// Variables that hold a login or lead to one.
@@ -51,6 +54,7 @@ pub fn closed(step: &Step) -> Step {
     for name in LOGINS {
         argv.extend(["-u".to_owned(), name.to_owned()]);
     }
+    argv.push(CERTIFICATES.to_owned());
     argv.extend([SANDBOX.to_owned(), "-p".to_owned(), profile(&home)]);
     argv.extend(step.argv.iter().cloned());
     Step {

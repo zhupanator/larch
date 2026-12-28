@@ -276,6 +276,13 @@ pub mod patch_commands_tests {
                 .expect("a copy")
         }
 
+        /// A copy with a second fix too, once [`Self::one_fix`] was built.
+        pub fn both_fixes(&self) -> Copy {
+            self.adapt(&self.fixes[1], "one half, rounded\n");
+            self.build(&self.fixes, &Scripted::default())
+                .expect("another copy")
+        }
+
         fn refused(&self, fixes: &[String], host: &Scripted, why: &str) {
             let error = self.build(fixes, host).expect_err("refused");
             assert!(error.contains(why), "{error}");

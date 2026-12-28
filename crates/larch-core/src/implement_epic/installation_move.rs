@@ -17,8 +17,28 @@ pub const MOVES_DIR: &str = "moves";
 /// The record's first line: its form's number.
 const FORM: &str = "moves\t1";
 
-/// The last cell of a move whose run ended or was given up.
-const OVER: &str = "over";
+/// What the last cell of a move says of it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mark {
+    /// The folder of its installation was named for it.
+    Open,
+    /// `--undo` prepared it: the way back of the move before it.
+    Undo,
+    /// The moved run ended `done` or at its limit, or was given up.
+    Over,
+}
+
+impl Mark {
+    const ALL: [Self; 3] = [Self::Open, Self::Undo, Self::Over];
+
+    const fn cell(self) -> &'static str {
+        match self {
+            Self::Open => "-",
+            Self::Undo => "undo",
+            Self::Over => "over",
+        }
+    }
+}
 
 /// One installation a move is from or to.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -43,8 +63,7 @@ pub struct Move {
     pub continuation: String,
     pub from: Side,
     pub to: Side,
-    /// The moved run ended `done` or at its limit, or was given up.
-    pub over: bool,
+    pub mark: Mark,
 }
 
 /// A run, as its `run.tsv` names it: its session, and its loop's id and
@@ -135,11 +154,11 @@ impl Move {
         };
         let from = Side::parse(from_root, from_pin, from_patch)?;
         let to = Side::parse(to_root, to_pin, to_patch)?;
+        let mark = Mark::ALL.into_iter().find(|mark| mark.cell() == *state)?;
         (is_place(loop_dir)
             && is_word(id)
             && is_word(loop_id)
             && is_sha256_hex(continuation)
-            && matches!(*state, "-" | OVER)
             && from.root != to.root)
             .then_some(Self {
                 loop_dir: (*loop_dir).to_owned(),
@@ -149,13 +168,13 @@ impl Move {
                 continuation: (*continuation).to_owned(),
                 from,
                 to,
-                over: *state == OVER,
+                mark,
             })
     }
 
-    /// Whether this move takes back `earlier`, the one before it.
-    fn takes_back(&self, earlier: &Self) -> bool {
-        self.from == earlier.to && self.to == earlier.from
+    #[must_use]
+    pub fn is_over(&self) -> bool {
+        self.mark == Mark::Over
     }
 
     /// The place of the stopped session in the ledger `rows`.
@@ -184,7 +203,7 @@ impl Move {
     /// # Errors
     /// Refuses a ledger that does not fit the move.
     pub fn stage(&self, rows: &[LedgerRow]) -> Result<Stage, String> {
-        if self.over {
+        if self.is_over() {
             return Ok(Stage::Ended);
         }
         let since = &rows[self.stopped_at(rows)? + 1..];
@@ -222,7 +241,7 @@ impl Move {
         let known = |rows: &[LedgerRow]| rows.iter().any(|row| row.id == run.id);
         match self.stopped_at(rows) {
             Ok(stopped) => Ok(known(&rows[..=stopped])),
-            Err(_) if self.over => {
+            Err(_) if self.is_over() => {
                 let before = || {
                     if run.by_key {
                         started_before(&run.id, &self.id)
@@ -240,19 +259,6 @@ impl Move {
 }
 
 impl Moves {
-    /// Whether the newest move takes the run back to where it was before the
-    /// one before. A move does when it reverses the one before, whose run is
-    /// not over, and that one is no way back itself: so it goes by the
-    /// unbroken run of reversals from the newest move on.
-    #[must_use]
-    pub fn is_way_back(&self) -> bool {
-        let reversals = self
-            .list
-            .windows(2)
-            .take_while(|pair| !pair[1].over && pair[0].takes_back(&pair[1]));
-        reversals.count() % 2 == 1
-    }
-
     /// The record's text.
     ///
     /// # Errors
@@ -271,7 +277,7 @@ impl Moves {
                 one.continuation,
                 one.from.cells().join("\t"),
                 one.to.cells().join("\t"),
-                if one.over { OVER } else { "-" }
+                one.mark.cell()
             );
         }
         if Self::parse(&text).as_ref() == Ok(self) {
@@ -346,7 +352,7 @@ mod tests {
             continuation: "b".repeat(64),
             from: side("/cache/1.0.0", None),
             to: side("/state/patches/patch-1/runtime", Some("patch-1")),
-            over: false,
+            mark: Mark::Open,
         }
     }
 
@@ -363,14 +369,14 @@ mod tests {
         let back = Move {
             from: one().to,
             to: one().from,
+            mark: Mark::Undo,
             ..one()
         };
-        assert!(back.takes_back(&one()) && !one().takes_back(&one()));
         let over = Move {
-            over: true,
+            mark: Mark::Over,
             ..one()
         };
-        let record = moves(vec![back, over]);
+        let record = moves(vec![back, one(), over]);
         assert_eq!(Moves::parse(&record.render().unwrap()), Ok(record));
     }
 
@@ -380,8 +386,17 @@ mod tests {
         let cut = text.trim_end_matches('\n');
         let relative = text.replace("/cache/1.0.0", "cache/1.0.0");
         let newer = text.replace("moves\t1", "moves\t2");
+        let marked = text.replace("\t-\n", "\tback\n");
         let none = "moves\t1\nepic\tacme/tool#7\nhost\tgithub.com\n";
-        for bad in ["", cut, &relative, &newer, none, &format!("{text}more\n")] {
+        for bad in [
+            "",
+            cut,
+            &relative,
+            &newer,
+            &marked,
+            none,
+            &format!("{text}more\n"),
+        ] {
             assert!(Moves::parse(bad).is_err(), "{bad:?}");
         }
         assert!(moves(Vec::new()).render().is_err());
@@ -395,6 +410,11 @@ mod tests {
         let stopped = [row(1, "s1", "next"), row(2, "s1", "blocked")];
         let stage = |since: &[LedgerRow]| one().stage(&[&stopped, since].concat());
         assert_eq!(stage(&[]), Ok(Stage::Prepared));
+        let undo = Move {
+            mark: Mark::Undo,
+            ..one()
+        };
+        assert_eq!(undo.stage(&stopped), Ok(Stage::Prepared));
         assert_eq!(stage(&[row(3, "s3", "-")]), Ok(Stage::Taken));
         // A later stop of the moved run ends no move.
         let blocked = [row(3, "s3", "blocked"), row(4, "s4", "-")];
@@ -405,7 +425,7 @@ mod tests {
         assert_eq!(stage(&later), Ok(Stage::Past));
         // One that says it is over needs no ledger.
         let over = Move {
-            over: true,
+            mark: Mark::Over,
             ..one()
         };
         assert_eq!(over.stage(&[]), Ok(Stage::Ended));
@@ -439,7 +459,7 @@ mod tests {
         assert!(one().supersedes(&rows[..1], &run("s1", "")).is_err());
         // The move is over, and its directory began a ledger afresh.
         let over = Move {
-            over: true,
+            mark: Mark::Over,
             ..one()
         };
         let fresh = [row(1, "f1", "-")];
@@ -467,7 +487,7 @@ mod tests {
         let over = Move {
             id: "20260102T000000Z-0002".to_owned(),
             loop_id: "20260102T000000Z-0002".to_owned(),
-            over: true,
+            mark: Mark::Over,
             ..one()
         };
         let superseded = |id: &str, loop_id: &str, loop_dir: &str| {
@@ -490,27 +510,5 @@ mod tests {
         assert!(!superseded(after, after, dir));
         assert!(!superseded(before, before, "/another"));
         assert!(!superseded("no time", "", dir));
-    }
-
-    #[test]
-    fn a_way_back_reverses_a_move_that_is_none_itself() {
-        let back = || Move {
-            from: one().to,
-            to: one().from,
-            ..one()
-        };
-        let over = |one: Move| Move { over: true, ..one };
-        for (list, wanted) in [
-            (vec![one()], false),
-            (vec![back(), one()], true),
-            (vec![one(), back(), one()], false),
-            (vec![back(), one(), back(), one()], true),
-            // The moved run ended, and a new one goes the same way.
-            (vec![one(), over(back()), over(one())], false),
-            (vec![back(), one(), over(back()), over(one())], true),
-            (vec![back(), over(one())], false),
-        ] {
-            assert_eq!(moves(list.clone()).is_way_back(), wanted, "{list:?}");
-        }
     }
 }

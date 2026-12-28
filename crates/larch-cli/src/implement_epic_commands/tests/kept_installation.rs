@@ -1049,19 +1049,7 @@ mod kept_installation_tests {
             kept.last()
         );
         put(&project, "driver/subagents/agent-a.meta.json", &meta);
-        let binding = scratch
-            .join("larch/implement-epic/bindings")
-            .join(kept.last_id());
-        let text = fs::read_to_string(&binding).expect("binding");
-        let there = project.join("driver.jsonl").display().to_string();
-        let lines: Vec<String> = text
-            .lines()
-            .map(|line| match line.split_once('\t') {
-                Some(("transcript", _)) => format!("transcript\t{there}"),
-                _ => line.to_owned(),
-            })
-            .collect();
-        fs::write(&binding, lines.join("\n") + "\n").expect("binding");
+        bind(&scratch, &kept.last_id(), &project.join("driver.jsonl"));
         // `loop-end` let go of the loop's lock.
         let locks = epic_locks(kept.epic, &scratch, &|_| None).expect("locks");
         let released = release_loop(&Pace::fake(0), &locks, kept.epic, std::process::id());
@@ -1082,6 +1070,20 @@ mod kept_installation_tests {
             .expect("epic")
             .body = body;
         run
+    }
+
+    /// The binding of the session `key` names `transcript`.
+    fn bind(scratch: &Path, key: &str, transcript: &Path) {
+        let binding = scratch.join("larch/implement-epic/bindings").join(key);
+        let text = fs::read_to_string(&binding).expect("binding");
+        let lines: Vec<String> = text
+            .lines()
+            .map(|line| match line.split_once('\t') {
+                Some(("transcript", _)) => format!("transcript\t{}", transcript.display()),
+                _ => line.to_owned(),
+            })
+            .collect();
+        fs::write(&binding, lines.join("\n") + "\n").expect("binding");
     }
 
     fn move_to(kept: &Kept, root: &Path) -> Result<Vec<String>, String> {
@@ -1902,7 +1904,37 @@ mod kept_installation_tests {
             fs::write(&pairs, damaged).expect("damaged");
             says(move_to(&kept, &target), "run.tsv");
         }
+        // The sweep for its job compares each identity as it is written.
+        for key in ["epic", "session", "id"] {
+            let value = text
+                .lines()
+                .find_map(|line| line.strip_prefix(key)?.strip_prefix('\t'))
+                .expect(key);
+            let line = format!("\n{key}\t{value}\n");
+            for blank in [format!("{value} "), format!(" {value}")] {
+                let padded = format!("\n{text}").replace(&line, &format!("\n{key}\t{blank}\n"));
+                fs::write(&pairs, padded.trim_start_matches('\n')).expect("padded");
+                says(
+                    move_to(&kept, &target),
+                    &format!("blanks around its `{key}`"),
+                );
+            }
+        }
+        let numbered = text.replace("session\t1\n", "session\t01\n");
+        assert_ne!(numbered, text);
+        fs::write(&pairs, numbered).expect("another spelling");
+        says(move_to(&kept, &target), "it names no session");
         fs::write(&pairs, &text).expect("put back");
+        let first = ledger(&kept.dir()).expect("ledger")[0].id.clone();
+        for (own, wanted) in [
+            (format!("1 {first} \n"), "names another session"),
+            (format!(" 1 {first}\n"), "names another session"),
+            // As larch writes it.
+            (format!("1 {first}\n"), "landing-1"),
+        ] {
+            put(&one, "session", &own);
+            says(move_to(&kept, &target), wanted);
+        }
         // Another epic's directory and another loop's say whose they are.
         let other = one.with_file_name("other");
         put(&other, "epic", "a/other#9\n");
@@ -1995,6 +2027,74 @@ mod kept_installation_tests {
         says(of(Some(&two), &second), "more than one installation");
     }
 
+    /// `record-session --key` of session 3, whose loop's ledger is lost, names
+    /// the copy `patch` in a first costs comment, and writes none once this
+    /// machine has two pins for the loop.
+    fn a_lost_loops_key_is_published(kept: &Kept, key: &str, patch: &str) {
+        let request = |id: &str| {
+            format!(
+                "{{\"type\":\"assistant\",\"timestamp\":\"2026-01-01T00:01:00Z\",\"message\":{{\"id\":\"{id}\",\"model\":\"claude-haiku-5-5\",\"content\":[],\"usage\":{{\"input_tokens\":0,\"output_tokens\":1000}}}}}}\n"
+            )
+        };
+        let world = fs::canonicalize(kept.world.scratch()).expect("scratch");
+        let project = world.join("home/.claude/projects/p");
+        put(&project, "driver.jsonl", &request("d1"));
+        bind(&world, key, &project.join("driver.jsonl"));
+        let agents = project.join("driver/subagents");
+        put(&agents, "agent-c.jsonl", &request("m1"));
+        put(
+            &agents,
+            "agent-c.meta.json",
+            "{\"description\": \"session 3\"}",
+        );
+        let record = || {
+            let line = [
+                "implement-epic",
+                "record-session",
+                "--epic",
+                kept.epic,
+                "--session",
+                "3",
+                "--key",
+                key,
+                "--note",
+                "late",
+            ];
+            dispatch(Line::try_parse_from(line).expect("a verb").verb)
+        };
+        let costs = || -> Vec<String> {
+            let comments = kept.world.forge.state().issues[kept.epic].comments.clone();
+            comments
+                .into_iter()
+                .map(|comment| comment.body)
+                .filter(|body| body.starts_with(&format!("<!-- implement-epic:costs:{key}")))
+                .collect()
+        };
+        let known = state_file(kept, "installations");
+        let text = fs::read_to_string(&known).expect("record");
+        let release = text
+            .lines()
+            .find_map(|line| line.split_once('\t').filter(|(own, _)| *own != key))
+            .map(|(_, sha)| sha)
+            .expect("the release's pin");
+        assert!(!text.contains(&format!("{key}\t{release}\n")));
+        assert_eq!(costs(), Vec::<String>::new());
+        fs::write(&known, format!("{key}\t{release}\n{text}")).expect("two pins");
+        says(
+            record().map(|done| done.lines),
+            "more than one installation",
+        );
+        assert_eq!(costs(), Vec::<String>::new(), "nothing was published");
+        fs::write(&known, text).expect("put back");
+        let done = record().expect("recorded");
+        assert_eq!(done.code, 0, "{:?}", done.lines);
+        let written = costs().join("\n");
+        assert!(
+            written.lines().any(|line| line == format!("patch {patch}")),
+            "{written}"
+        );
+    }
+
     /// Once a moved run ended and its ledger is lost, a key is judged and
     /// priced by the loop its binding names (#9917).
     #[test]
@@ -2046,7 +2146,8 @@ mod kept_installation_tests {
         assert!(!why.contains("is superseded"), "{why}");
         let of = |key: &str| moving::ran(kept.epic, None, key);
         assert_eq!(of(&early), Ok(Ran::Copy(None)));
-        assert_eq!(of(&third), Ok(Ran::Copy(Some(copy.manifest.id))));
+        assert_eq!(of(&third), Ok(Ran::Copy(Some(copy.manifest.id.clone()))));
+        a_lost_loops_key_is_published(&kept, &third, &copy.manifest.id);
         // The machine's record of the stopped loop says otherwise.
         let known = state_file(&kept, "installations");
         let text = fs::read_to_string(&known).expect("record");
@@ -2078,6 +2179,98 @@ mod kept_installation_tests {
         for damaged in [&other, &record] {
             fs::write(damaged, b"moves\t1\n\xff").expect("damaged");
             assert_eq!(ran().is_ok(), damaged == &other, "{}", damaged.display());
+        }
+    }
+
+    /// One reference on two hosts, whose installations are recorded together:
+    /// the damaged records of one say nothing of the other's sessions (#9917).
+    #[test]
+    fn a_damaged_move_on_another_host_holds_no_other_run() {
+        for kind in KINDS {
+            let kept = Kept::new(kind);
+            kept.start(&kept.root).expect("first");
+            let run = Run {
+                dir: kept.run("one"),
+            };
+            let there = v2_loop_dir(&kept.scratch.join("b"), "other.test", kept.epic);
+            put(&there, "sessions.tsv", "no ledger\n");
+            let known = state_file(&kept, "installations");
+            let text = fs::read_to_string(&known).expect("record");
+            let line = format!("{}\t{}\n", there.display(), "0".repeat(64));
+            fs::write(&known, line + &text).expect("record");
+            let own = state_file(&kept, "moves");
+            let other = own.with_file_name(there.file_name().expect("name"));
+            let key = kept.last_id();
+            let of = |run: Option<&Run>, key: &str| moving::ran(kept.epic, run, key);
+            let damaged = "larch cannot tell which installation";
+            fs::create_dir_all(own.parent().expect("moves")).expect("moves");
+            fs::write(&other, "damaged").expect("damaged");
+            assert_eq!(of(Some(&run), &key), Ok(Ran::Copy(None)), "by its run");
+            assert_eq!(of(None, &key), Ok(Ran::Copy(None)), "by its binding");
+            // Of a session that names no loop, either host's may be the one.
+            says(of(None, "20200101T000000Z-abcd"), damaged);
+            fs::rename(&other, &own).expect("its own");
+            for run in [Some(&run), None] {
+                says(of(run, &key), damaged);
+            }
+        }
+    }
+
+    /// What version 58 left of the epic beside a protocol-2 loop, its ended
+    /// loop and its runs, is no run of that loop (#9917).
+    #[test]
+    fn an_ended_version_58_loop_does_not_hold_the_run() {
+        for kind in KINDS {
+            let kept = Kept::new(kind);
+            let target = beside(&kept, "private");
+            stopped(&kept, None);
+            let slug = kept.epic.replace(['/', '#', '&'], "-");
+            let epic = format!("{}\n", kept.epic);
+            let old = kept.dir().with_file_name(format!("loop-{slug}"));
+            let ran = kept
+                .dir()
+                .with_file_name(format!("{slug}-20250101T000000Z"));
+            for (path, text) in [("epic", epic.as_str()), ("sessions", "1\n")] {
+                put(&old, path, text);
+            }
+            for (path, text) in [
+                ("epic", epic.as_str()),
+                ("session", "1 20250101T000000Z\n"),
+                ("state.tsv", ""),
+            ] {
+                put(&ran, path, text);
+            }
+            says(move_to(&kept, &target), "run.tsv");
+            let handback = format!(
+                "session: 1\nverdict: blocked\nrun: {}\ncontinuation: none\nsummary: none\nwhy: it stopped\n",
+                ran.display()
+            );
+            put(&old, "session-1.md", &handback);
+            let own = kept.dir().join("session-1.md");
+            let text = fs::read_to_string(&own).expect("hand-back");
+            // With the loop's own hand-back, and by its newest run without.
+            for text in [text.as_str(), "damaged\n"] {
+                fs::write(&own, text).expect("hand-back");
+                move_to(&kept, &target).expect("moved");
+                undo(&kept).expect("cancelled");
+            }
+            // One that still runs holds it, until it is marked ended.
+            put(
+                &old,
+                "session-1.md",
+                &handback
+                    .replace("blocked", "next")
+                    .replace("continuation: none", "continuation: epic"),
+            );
+            says(move_to(&kept, &target), "run.tsv");
+            put(&old, "ended", "refused 60.0.0 2026-01-01T00:00:00Z\n");
+            // A protocol-2 run that can't be read still holds it.
+            let cut = kept.dir().with_file_name("cut");
+            put(&cut, "epic", &epic);
+            put(&cut, "protocol", "2\n");
+            says(move_to(&kept, &target), "run.tsv");
+            fs::remove_dir_all(&cut).expect("removed");
+            move_to(&kept, &target).expect("moved");
         }
     }
 
@@ -2178,6 +2371,53 @@ mod kept_installation_tests {
         let cancelled = undo(&kept).expect("cancelled");
         assert!(cancelled.contains(&format!("cancelled\t{}", kept.epic)));
         assert!(is_session(&kept.start(&kept.root).expect("stays"), 4));
+    }
+
+    /// Back and forth between two copies by their folders: `--undo` cancels the
+    /// move that a folder was named for, and says its own again (#9917).
+    #[test]
+    fn a_move_back_by_its_folder_is_cancelled_by_undo() {
+        let (kept, fixture) = released(ForgeKind::GitHub);
+        let pace = Pace::fake(0);
+        stopped(&kept, None);
+        let one = fixture.one_fix().folder;
+        let two = fixture.both_fixes().folder;
+        let go = |to: &Path, run: &str| {
+            use_with(Some(to), kept.epic, &pace).expect("moved");
+            kept.start(to).expect("taken");
+            stop(&kept, run)
+        };
+        go(&one, "two");
+        let run = go(&two, "three").display().to_string();
+        let marks = || {
+            let text = fs::read_to_string(state_file(&kept, "moves")).expect("record");
+            let moves = text.lines().filter(|line| line.starts_with("move\t"));
+            moves
+                .map(|line| line.rsplit('\t').next().expect("mark").to_owned())
+                .collect::<Vec<_>>()
+        };
+        // Each twice: a cancel leaves the way free for the same move.
+        for _ in 0..2 {
+            use_with(Some(&one), kept.epic, &pace).expect("back by its folder");
+            assert_eq!(marks(), ["-", "-", "-"]);
+            let why = why(&["price", "--run", &run]);
+            assert!(why.contains("patch use --undo --epic"), "{why}");
+            let cancelled = undo(&kept).expect("cancelled");
+            assert!(cancelled.contains(&format!("cancelled\t{}", kept.epic)));
+            assert_eq!(marks(), ["-", "-"]);
+        }
+        let run = go(&one, "four").display().to_string();
+        let printed = undo(&kept).expect("back to the second copy");
+        let moved = format!("moved\t{}\t{}\t{}", kept.epic, one.display(), two.display());
+        assert!(printed.contains(&moved), "{printed:?}");
+        assert_eq!(marks(), ["undo", "-", "-", "-"]);
+        assert_eq!(undo(&kept), Ok(printed));
+        let why = why(&["price", "--run", &run]);
+        assert!(why.contains(&format!("patch use '{}'", one.display())));
+        let cancelled = use_with(Some(&one), kept.epic, &pace).expect("cancelled");
+        assert!(cancelled.contains(&format!("cancelled\t{}", kept.epic)));
+        assert_eq!(marks(), ["-", "-", "-"]);
+        assert!(is_session(&kept.start(&one).expect("stays"), 5));
     }
 
     #[test]

@@ -1032,10 +1032,10 @@ move_records() {
 # the session $2, the loop id $3 and the loop directory $4 ended before one of
 # the moves (`before`), or has its session in the ledger (`since`) or not
 # (`none`), the loop's directory, the root and the pin's SHA-256 it goes to, and
-# what `larch patch use` cancels it with. $5 is `key` for a session known by its
-# key alone. Each move is judged by its own loop's ledger, which one that is over
-# needs no more. It is `Move::stage`, `Move::supersedes` and
-# `Moves::is_way_back` of
+# what `larch patch use` cancels it with, by the move's own word that `--undo`
+# prepared it. $5 is `key` for a session known by its key alone. Each move is
+# judged by its own loop's ledger, which one that is over needs no more. It is
+# `Move::stage` and `Move::supersedes` of
 # crates/larch-core/src/implement_epic/installation_move.rs.
 read_move() {
     awk -F '\t' -v id="$2" -v loop_id="$3" -v loop_dir="$4" -v by="$5" '
@@ -1047,7 +1047,7 @@ read_move() {
         NR == 1 && $0 != "moves\t1" { bad = 1; exit }
         $1 != "move" { next }
         NF != 13 || $2 !~ /^\// || $10 !~ /^\// || length($8) != 64 || length($11) != 64 \
-            || ($13 != "-" && $13 != "over") { bad = 1; exit }
+            || ($13 != "-" && $13 != "undo" && $13 != "over") { bad = 1; exit }
         {
             file = $2 "/sessions.tsv"
             at = since = past = ended = before = known = wrong = 0
@@ -1073,15 +1073,12 @@ read_move() {
             else gone = $13 == "over" && (id == $4 || loop_id == $5 || (loop_dir == $2 && (by == "key" ? started_before(id, $4) : !known)))
             if (!at && $13 != "over" && loop_dir != "") lost = 1
             if (gone) superseded = 1
-            to = $10 "\t" $11 "\t" $12
-            from = $7 "\t" $8 "\t" $9
             if (++count == 1) {
                 stage = now
                 ran = known ? "since" : "none"
                 loop = $2; root = $10; pin = $11; origin = $7
-            } else if (!broken && $13 != "over" && later_from == to && later_to == from) back = !back
-            else broken = 1
-            later_from = from; later_to = to
+                back = $13 == "undo"
+            }
         }
         END {
             if (bad || !count) { print "damaged\nnone\n-\n-\n-\n-"; exit }

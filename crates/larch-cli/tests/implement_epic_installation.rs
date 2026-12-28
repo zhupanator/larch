@@ -1080,8 +1080,19 @@ fn either_script_hands_a_moved_run_over() {
     assert!(by(&release, &copy, &start).1.contains(same));
     fs::write(&brief, text).expect("put back");
 
-    // The way back is cancelled by the copy it leaves, not by `--undo`.
+    // A move back by its folder is cancelled by `--undo`.
     record_move(&sandbox, epic, &of, (&copy, &copied), (&release, &pin_two(&release)));
+    let record = moves_of(&sandbox, LOOP);
+    let undo = format!("patch use --undo --epic {epic}");
+    let (_, why, _) = by(&release, &release, &["log", "--run", &moved]);
+    assert!(why.contains(&undo), "{why}");
+    // The one `--undo` prepared is cancelled by the copy it leaves.
+    let text = fs::read_to_string(&record).expect("record");
+    for (mark, says) in [("back", "larch cannot tell which installation it moved to"), ("undo", "its next session is not started")] {
+        put(&record, text.replacen("\t-\n", &format!("\t{mark}\n"), 1).as_bytes());
+        let (_, why, _) = by(&release, &release, &["log", "--run", &moved]);
+        assert!(why.contains(says), "{mark}: {why}");
+    }
     for start in [&start, &numbered] {
         let (done, why, ran) = by(&copy, &release, start);
         assert!(done && ran.starts_with(&format!("60.0.0 {} ", release.display())), "{why}");
@@ -1092,11 +1103,10 @@ fn either_script_hands_a_moved_run_over() {
     let rows = "session\n1\ti\tl\tt\tepic\tblocked\t-\n2\tj\tj\tt\tepic\tblocked\t-\n3\tk\tk\tt\tepic\tblocked\t-\n";
     put(&of.join("sessions.tsv"), rows.as_bytes());
     record_move(&sandbox, epic, &of, (&release, &pin_two(&release)), (&copy, &copied));
-    let record = moves_of(&sandbox, LOOP);
     let text = fs::read_to_string(&record).expect("record").replacen("\t2\tj\tj\t", "\t3\tk\tk\t", 1);
     put(&record, text.as_bytes());
     let (_, why, _) = by(&release, &release, &["log", "--run", &moved]);
-    assert!(why.contains(&format!("patch use --undo --epic {epic}")), "{why}");
+    assert!(why.contains(&undo), "{why}");
 }
 
 /// What the script judges by every recorded move, and by the loop that each

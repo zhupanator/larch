@@ -1312,8 +1312,10 @@ pub(super) fn concluded_run(
         return Err(format!("session {n}'s newest run may be {place}"));
     }
     let mut runs = Vec::new();
-    // The loop's own directory names the epic too.
-    for root in roots.iter().filter(|root| real(root) != real(dir)) {
+    for root in roots {
+        if is_loop(root, dir, epic)? {
+            continue;
+        }
         if let Some(started) = started_in(root, epic, n, id)? {
             runs.push((started, root));
         }
@@ -1336,6 +1338,26 @@ pub(super) fn concluded_run(
     Ok(newest.clone())
 }
 
+/// Whether `root`, one of the epic's directories beside the loop's `dir`, is a
+/// loop's own and no run: `dir` itself, the loop of the same reference on
+/// another host, or version 58's loop once it ended, told as [`locate`] does.
+///
+/// # Errors
+/// Names a path or a pin that can't be read.
+fn is_loop(root: &Path, dir: &Path, epic: &str) -> Result<bool, String> {
+    if real_path(root)? == real_path(dir)? {
+        return Ok(true);
+    }
+    if root.join(RUN_TSV).exists() {
+        return Ok(false);
+    }
+    let old = root
+        .parent()
+        .and_then(Path::parent)
+        .is_some_and(|scratch| loop_dir(scratch, epic) == root);
+    Ok(root.join(LEDGER).exists() || (old && pin_of(root)? != Some(2) && !v58_dir_running(root)))
+}
+
 /// Refuse one of `roots`, the epic's directories beside the loop's `dir`, that
 /// may be a run of a session in `rows` and can't be read as one.
 ///
@@ -1348,10 +1370,7 @@ pub(super) fn check_runs(
     rows: &[LedgerRow],
 ) -> Result<(), String> {
     for root in roots {
-        // The loop of the same reference on another host is no run either.
-        if real_path(root)? == real_path(dir)?
-            || (root.join(LEDGER).exists() && !root.join(RUN_TSV).exists())
-        {
+        if is_loop(root, dir, epic)? {
             continue;
         }
         for row in rows {
@@ -1359,6 +1378,18 @@ pub(super) fn check_runs(
         }
     }
     Ok(())
+}
+
+/// A session's number, only as larch writes it.
+fn session_number(text: &str) -> Option<u32> {
+    text.parse().ok().filter(|n: &u32| n.to_string() == text)
+}
+
+/// The number and the id in the text of a run's `session` file, only as larch
+/// writes it: `<number> <id>`, with no other blank but the line's end.
+fn session_of(text: &str) -> Option<(u32, &str)> {
+    let (number, id) = text.strip_suffix('\n').unwrap_or(text).split_once(' ')?;
+    (!id.is_empty() && !id.contains(char::is_whitespace)).then_some((session_number(number)?, id))
 }
 
 /// When session `n`, whose id is `id`, started the run `root` of `epic`; `None`
@@ -1375,12 +1406,10 @@ fn started_in(root: &Path, epic: &str, n: u32, id: &str) -> Result<Option<i64>, 
         Err(error) => {
             // A start cut short has the session it was for in `session` alone.
             let session = fs::read_to_string(root.join("session")).unwrap_or_default();
-            let words: Vec<&str> = session.split_whitespace().collect();
-            return match words[..] {
-                [number, key]
+            return match session_of(&session) {
+                Some((number, key))
                     if error.kind() == std::io::ErrorKind::NotFound
-                        && number.parse::<u32>().is_ok()
-                        && (number.parse() != Ok(n) || key != id) =>
+                        && (number != n || key != id) =>
                 {
                     Ok(None)
                 }
@@ -1393,22 +1422,26 @@ fn started_in(root: &Path, epic: &str, n: u32, id: &str) -> Result<Option<i64>, 
             .lines()
             .filter_map(|line| line.split_once('\t'))
             .filter(|(name, _)| *name == key)
-            .map(|(_, value)| value.trim());
+            .map(|(_, value)| value);
         let first = values.next();
         if values.any(|value| Some(value) != first) {
             return unsure(&format!("it has more than one `{key}`"));
         }
+        // `run_is` compares each as it is written.
+        if first.is_some_and(|value| value != value.trim()) {
+            return unsure(&format!("it has blanks around its `{key}`"));
+        }
     }
     let pairs = pairs_of(&text);
-    let field = |key| pairs.get(key).map_or("", |value| value.trim());
-    let Ok(session) = field("session").parse::<u32>() else {
+    let field = |key| pairs.get(key).map_or("", String::as_str);
+    let Some(session) = session_number(field("session")) else {
         return unsure(&"it names no session");
     };
     if field("epic") != epic || field("id").is_empty() || (session != n && field("id") == id) {
         return unsure(&"it does not tell whose run it is");
     }
     match fs::read_to_string(root.join("session")) {
-        Ok(own) if own.split_whitespace().eq([field("session"), field("id")]) => {}
+        Ok(own) if session_of(&own) == Some((session, field("id"))) => {}
         Ok(_) => return unsure(&"its `session` file names another session"),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return unsure(&format!("its `session` file: {error}")),

@@ -252,12 +252,22 @@ pub fn note_moved(epic: &str, name: &str, moved: bool) -> Result<(), String> {
 /// The SHA-256 of the pin `loop-start` recorded for the loop `key` of `epic`.
 ///
 /// # Errors
-/// Names a record that can't be read.
+/// Names a record that can't be read, or that has two pins for the loop.
 pub fn recorded_sha(epic: &str, key: &str) -> Result<Option<String>, String> {
-    Ok(recorded_text(epic)?
+    let text = recorded_text(epic)?;
+    let mut own = text
         .lines()
         .filter_map(|line| line.split_once('\t'))
-        .find_map(|(own, sha)| (own == key).then(|| sha.to_owned())))
+        .filter(|(own, _)| *own == key)
+        .map(|(_, sha)| sha);
+    let first = own.next();
+    if own.any(|sha| Some(sha) != first) {
+        return Err(format!(
+            "{} names more than one installation for the loop {key}",
+            record_of(epic)?.display()
+        ));
+    }
+    Ok(first.map(str::to_owned))
 }
 
 /// The key of the loop in `dir` itself.

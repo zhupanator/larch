@@ -19,7 +19,7 @@ use larch_core::{
         bindings::Binding,
         blocks,
         installation::{INSTALLATION_FILE, Installation},
-        installation_move::{MOVES_DIR, Move, Moves, RunName, Side, Stage},
+        installation_move::{MOVES_DIR, Mark, Move, Moves, RunName, Side, Stage},
         ledger::{LedgerRow, loop_key, loop_name},
         lift::{disk, lift_settings},
         operator_answers::{ASKED, parse_asked},
@@ -215,7 +215,7 @@ fn standings(epic: &str, name: Option<String>) -> Result<Vec<Standing>, String> 
 /// lost, and then says nothing.
 fn rows_of(one: &Move) -> Result<Vec<LedgerRow>, String> {
     match ledger(Path::new(&one.loop_dir)) {
-        Err(_) if one.over => Ok(Vec::new()),
+        Err(_) if one.is_over() => Ok(Vec::new()),
         rows => rows,
     }
 }
@@ -304,7 +304,7 @@ impl Standing {
     /// The command that cancels a prepared move. A repeated `--undo` prepares
     /// the way back again, so that one is cancelled by the copy it leaves.
     fn cancel_command(&self) -> String {
-        let how = if self.moves.is_way_back() {
+        let how = if self.newest().mark == Mark::Undo {
             quoted(&self.newest().from.root)
         } else {
             "--undo".to_owned()
@@ -577,10 +577,12 @@ pub fn keep_up(epic: &str, dir: &Path, pace: &Pace, locks: &EpicLocks) -> Result
 /// Mark each move whose run ended, by its own ledger; whether any was.
 fn end_over(moves: &mut Moves) -> bool {
     let mut ended = false;
-    for one in moves.list.iter_mut().filter(|one| !one.over) {
+    for one in moves.list.iter_mut().filter(|one| !one.is_over()) {
         let stage = rows_of(one).and_then(|rows| one.stage(&rows));
-        one.over = matches!(stage, Ok(Stage::Ended | Stage::Past));
-        ended |= one.over;
+        if matches!(stage, Ok(Stage::Ended | Stage::Past)) {
+            one.mark = Mark::Over;
+            ended = true;
+        }
     }
     ended
 }
@@ -604,12 +606,27 @@ pub fn ran(epic: &str, run: Option<&Run>, key: &str) -> Result<Ran, String> {
     let disagree = |what: &str| {
         format!("the records of session {key} name more than one installation: {what}")
     };
-    let mut moves = Vec::new();
-    for name in names_of(epic)? {
-        moves.extend(read(epic, &name)?.map_or_default(|moves| moves.list));
+    let mut loop_dir = run.map_or_default(|run| run_name(&run.dir).loop_dir);
+    if loop_dir.is_empty() {
+        loop_dir = key_name(epic, key)?.loop_dir;
     }
-    let loop_dir = run.map(|run| PathBuf::from(run_name(&run.dir).loop_dir));
-    let recorded = recorded_of(epic, &moves, loop_dir.as_deref(), key)?;
+    let loop_dir = Path::new(&loop_dir);
+    // The same reference on another host is another epic, whose records say
+    // nothing of this session.
+    let own = name_of(loop_dir);
+    let names = own
+        .clone()
+        .map_or_else(|| names_of(epic), |name| Ok([name].into()))?;
+    let mut moves = Vec::new();
+    for name in &names {
+        moves.extend(read(epic, name)?.map_or_default(|moves| moves.list));
+    }
+    let mut dirs = installation::loop_dirs(epic)?;
+    dirs.retain(|dir| own.is_none() || name_of(dir) == own);
+    if loop_dir.is_absolute() {
+        dirs.push(loop_dir.to_owned());
+    }
+    let recorded = recorded_of(epic, &moves, &dirs, key)?;
     let kept = run
         .map(|run| installation::read_pin(&run.dir))
         .transpose()?
@@ -652,21 +669,19 @@ pub fn ran(epic: &str, run: Option<&Run>, key: &str) -> Result<Ran, String> {
 
 /// The SHA-256 of the pin that the session `key` of `epic` was issued under: a
 /// move of its loop after it names it, else the machine's record of the loop.
-/// `own` is the session's loop directory, when it is known. A session that no
+/// `dirs` are the loop directories that may be the session's. A session that no
 /// ledger holds any more is of the loop its binding names.
 fn recorded_of(
     epic: &str,
     moves: &[Move],
-    own: Option<&Path>,
+    dirs: &[PathBuf],
     key: &str,
 ) -> Result<Option<String>, String> {
-    let mut dirs = installation::loop_dirs(epic)?;
-    dirs.extend(own.map(Path::to_owned));
     for dir in dirs {
         if !dir.join(ledger::LEDGER).exists() {
             continue;
         }
-        let rows = ledger(&dir)?;
+        let rows = ledger(dir)?;
         let Some(at) = rows.iter().position(|row| row.id == key) else {
             continue;
         };
@@ -908,7 +923,7 @@ pub fn prepare(
     let earlier = standing(epic)?;
     if let Some(standing) = earlier.as_ref().filter(|one| one.is_prepared()) {
         let newest = standing.newest();
-        if standing.moves.is_way_back() && Path::new(&newest.from.root) == to.root {
+        if newest.mark == Mark::Undo && Path::new(&newest.from.root) == to.root {
             return cancel(epic, newest, pace);
         }
         standing.check_same(to)?;
@@ -974,7 +989,11 @@ pub fn prepare(
                 pin: keep_pin(&target)?,
                 patch: to.patch.clone(),
             },
-            over: false,
+            mark: if to.pin.is_some() {
+                Mark::Undo
+            } else {
+                Mark::Open
+            },
         };
         let host = epic_host(epic)?;
         let mut moves = read(epic, &name_on(&host, epic))?.unwrap_or_else(|| Moves {
@@ -1037,7 +1056,7 @@ pub fn undo(epic: &str, pace: &Pace) -> Result<Vec<String>, String> {
     let now = standing(epic)?.ok_or_else(nothing)?;
     let newest = now.newest();
     if now.is_prepared() {
-        return if now.moves.is_way_back() {
+        return if newest.mark == Mark::Undo {
             again(epic, &now, pace)
         } else {
             cancel(epic, newest, pace)
@@ -1097,7 +1116,7 @@ pub fn give_up(
         let moves = read(epic, &name)?.ok_or_else(|| {
             format!("the run of {epic} was not moved: there is nothing to give up")
         })?;
-        let mut open = moves.list.iter().filter(|one| !one.over).peekable();
+        let mut open = moves.list.iter().filter(|one| !one.is_over()).peekable();
         if open.peek().is_none() {
             return Err(format!(
                 "the moved run of {epic} has ended: a new one starts by the usual rules"
@@ -1128,7 +1147,7 @@ pub fn give_up(
     locked(epic, &dir, false, pace, || {
         let mut moves = lost()?;
         for one in &mut moves.list {
-            one.over = true;
+            one.mark = Mark::Over;
         }
         write(&moves)
     })?;

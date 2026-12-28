@@ -144,17 +144,12 @@ fn panel_both_tools_absent_uses_generic_claude() {
     fs::write(design.join("feature-description.txt"), "Feature\n").expect("feature");
     fs::write(design.join("plan.txt"), "## Plan\n").expect("plan");
     let claude = temp.path().join("claude.sh");
-    fs::write(
-        &claude,
-        "#!/usr/bin/env bash\n\
+    larch_test_support::write_program(&claude, "#!/usr/bin/env bash\n\
          set -euo pipefail\n\
          out=\"\"\n\
          while [[ $# -gt 0 ]]; do if [[ $1 == --output ]]; then out=$2; shift 2; else shift; fi; done\n\
          printf '## Recommendation\\nGeneric\\n' > \"$out\"\n\
-         printf '0\\n' > \"${out}.done\"\n",
-    )
-    .expect("write claude stub");
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).expect("chmod claude");
+         printf '0\\n' > \"${out}.done\"\n");
     let root = repo_root();
 
     let panel = Command::new(env!("CARGO_BIN_EXE_larch"))

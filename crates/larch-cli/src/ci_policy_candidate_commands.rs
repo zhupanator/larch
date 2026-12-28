@@ -668,8 +668,7 @@ mod tests {
     }
 
     fn executable_script(path: &Path, body: &str) {
-        fs::write(path, body).expect("script body");
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("script mode");
+        larch_test_support::write_program(path, body);
     }
 
     #[test]

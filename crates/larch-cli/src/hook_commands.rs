@@ -2561,16 +2561,13 @@ mod tests {
         fs::create_dir(&scripts).expect("scripts directory");
         let calls = temporary.path().join("calls.txt");
         let entrypoint = scripts.join("larch.sh");
-        fs::write(
+        larch_test_support::write_program(
             &entrypoint,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\t%s\\n' \"$*\" \"${{LARCH_BOOTSTRAP_NO_INSTALL:-}}\" >> '{}'\n",
                 calls.display()
             ),
-        )
-        .expect("stub entrypoint");
-        fs::set_permissions(&entrypoint, fs::Permissions::from_mode(0o755))
-            .expect("executable entrypoint");
+        );
 
         launch_cleanup_sessionstart(temporary.path(), temporary.path());
         let deadline = std::time::Instant::now() + Duration::from_secs(2);

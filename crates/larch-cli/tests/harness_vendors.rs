@@ -4,7 +4,6 @@ use larch_core::{VendorProgram, account_vendor};
 use std::{
     collections::BTreeSet,
     env, fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -56,8 +55,7 @@ fn the_harnesses_start_no_installed_vendor() {
     for name in vendor_names() {
         let program = installed.path().join(name);
         let script = format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\n", started.display());
-        fs::write(&program, script).expect("script");
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&program, &script);
     }
     let path = env::var("PATH").expect("PATH");
     for harness in HARNESSES {

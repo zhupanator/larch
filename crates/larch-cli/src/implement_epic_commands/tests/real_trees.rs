@@ -30,7 +30,7 @@ mod real_trees_tests {
         reviewed as gate_rules,
         table::StepKind,
     };
-    use std::{env, fs, os::unix::fs::PermissionsExt as _, path::PathBuf, process::Command};
+    use std::{env, fs, path::PathBuf, process::Command};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
 
@@ -932,8 +932,7 @@ mod real_trees_tests {
         git(&home.join("other"), &["read-tree", "--empty"]);
         let hook = home.join("hooks/reference-transaction");
         fs::create_dir(home.join("hooks")).expect("hooks");
-        fs::write(&hook, "#!/bin/sh\n: >\"$HOME/ran\"\nexit 1\n").expect("hook");
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&hook, "#!/bin/sh\n: >\"$HOME/ran\"\nexit 1\n");
         let config = format!(
             "[core]\n\thooksPath = {}\n[safe]\n\tbareRepository = explicit\n",
             home.join("hooks").display()

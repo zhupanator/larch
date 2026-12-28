@@ -713,13 +713,13 @@ fn a_codex_call_with_no_effort_passes_no_effort_flag() {
     let temp = tempfile::tempdir().expect("temp");
     let dir = temp.path().canonicalize().expect("canonical");
     fake_codex_answer(&dir, THREAD);
-    let body = fs::read_to_string(dir.join("bin/codex")).expect("fake");
+    let body = fs::read_to_string(dir.join("bin/codex.text")).expect("fake");
     let recorded = body.replacen(
         "#!/bin/sh\n",
         &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", dir.join("argv").display()),
         1,
     );
-    fs::write(dir.join("bin/codex"), recorded).expect("record argv");
+    fs::write(dir.join("bin/codex.text"), recorded).expect("record argv");
     let (result, _elapsed) = call_with(
         &dir,
         Cli::Codex,

@@ -247,7 +247,7 @@ fn release_prepare_accepts_local_main_behind_origin_tip() {
 #[cfg(unix)]
 #[test]
 fn release_prepare_no_fetch_leaves_git_refs_and_fetch_head_untouched() {
-    use std::os::unix::fs::PermissionsExt as _;
+    
 
     let repository = repository();
     git(
@@ -260,21 +260,14 @@ fn release_prepare_no_fetch_leaves_git_refs_and_fetch_head_untouched() {
     );
     let tools = tempfile::tempdir().expect("isolated tools");
     let gh = tools.path().join("gh");
-    fs::write(&gh, "#!/bin/sh\nexit 1\n").expect("offline GitHub CLI");
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).expect("executable fixture");
+    larch_test_support::write_program(&gh, "#!/bin/sh\nexit 1\n");
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     let real_git = std::env::split_paths(&inherited)
         .map(|directory| directory.join("git"))
         .find(|candidate| candidate.is_file())
         .expect("Git executable");
     let git_wrapper = tools.path().join("git");
-    fs::write(
-        &git_wrapper,
-        "#!/bin/sh\nfor argument in \"$@\"; do\n  if [ \"$argument\" = fetch ]; then exit 97; fi\ndone\nexec \"$LARCH_TEST_REAL_GIT\" \"$@\"\n",
-    )
-    .expect("offline Git wrapper");
-    fs::set_permissions(&git_wrapper, fs::Permissions::from_mode(0o755))
-        .expect("executable Git fixture");
+    larch_test_support::write_program(&git_wrapper, "#!/bin/sh\nfor argument in \"$@\"; do\n  if [ \"$argument\" = fetch ]; then exit 97; fi\ndone\nexec \"$LARCH_TEST_REAL_GIT\" \"$@\"\n");
     let search_path = std::env::join_paths(
         std::iter::once(tools.path().to_path_buf()).chain(std::env::split_paths(&inherited)),
     )

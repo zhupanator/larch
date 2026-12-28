@@ -93,16 +93,70 @@ pub fn validate_relative(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Write an executable script a test runs.
+/// The text of the shared script that stands for a program, after its `#!`
+/// line. It runs the program's own text in the same shell, so `$0`, the
+/// arguments, the input, the exit status and signals are the program's.
+#[cfg(unix)]
+const SHARED_PROGRAM: &str = r#"case $0 in
+*/*) . "$0.text" ;;
+*) . "./$0.text" ;;
+esac
+"#;
+
+/// Install a shell script that a test runs as a program.
 ///
-/// Another process, `cp`, writes it: a child that a parallel test forks can
-/// hold this process's open files until it execs, and Linux refuses to run a
-/// file that is open for writing (`Text file busy`).
+/// macOS checks each new executable file when it first runs, and that is slow.
+/// So the name is a hard link to one shared, unchanged script for each
+/// interpreter, and the script's text is beside it, in `<path>.text`. Never
+/// write through the link: the shared script is read-only.
+///
+/// A script that replaces another one is a file of its own, as an update of a
+/// real program is.
 ///
 /// # Panics
 /// When it can't be written.
 #[cfg(unix)]
 pub fn write_program(path: &Path, script: &str) {
+    let replaced = fs::symlink_metadata(path).is_ok();
+    if replaced {
+        fs::remove_file(path).expect("earlier program");
+    }
+    let mut text = path.as_os_str().to_owned();
+    text.push(".text");
+    let (interpreter, _) = script.split_once('\n').expect("script with a `#!` line");
+    assert!(interpreter.starts_with("#!"), "{interpreter}");
+    if !replaced && fs::hard_link(shared_program(interpreter), path).is_ok() {
+        fs::write(text, script).expect("program text");
+    } else {
+        // Another file system, or a replaced program.
+        copy_program(path, script, 0o755);
+    }
+}
+
+/// Return the shared script of an interpreter, in the build's own directory.
+#[cfg(unix)]
+fn shared_program(interpreter: &str) -> PathBuf {
+    let tests = std::env::current_exe().expect("test executable");
+    let name: String = interpreter
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let shared = tests.with_file_name(format!("shared-program{name}"));
+    if !shared.exists() {
+        let own = tempfile::tempdir_in(tests.parent().expect("test directory")).expect("folder");
+        let own = own.path().join("program");
+        copy_program(&own, &format!("{interpreter}\n{SHARED_PROGRAM}"), 0o555);
+        // Another test may have made it first. Its text is the same.
+        let _ = fs::hard_link(&own, &shared);
+    }
+    shared
+}
+
+/// Another process, `cp`, writes the file: a child that a parallel test forks
+/// can hold this process's open files until it execs, and Linux refuses to run
+/// a file that is open for writing (`Text file busy`).
+#[cfg(unix)]
+fn copy_program(path: &Path, script: &str, mode: u32) {
     use std::os::unix::fs::PermissionsExt as _;
 
     let source = tempfile::NamedTempFile::new().expect("script source");
@@ -113,7 +167,7 @@ pub fn write_program(path: &Path, script: &str) {
         .status()
         .expect("cp");
     assert!(copied.success(), "cp to {}: {copied}", path.display());
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("script mode");
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("script mode");
 }
 
 fn reject_symlink_components(root: &Path, relative: &Path) -> io::Result<()> {

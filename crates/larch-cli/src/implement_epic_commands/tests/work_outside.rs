@@ -31,7 +31,6 @@ mod work_outside_tests {
         ffi::OsString,
         fmt::Write as _,
         fs,
-        os::unix::fs::PermissionsExt,
         path::{Path, PathBuf},
     };
 
@@ -128,8 +127,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             .replace("RECORD", &self.record.display().to_string())
             .replace("THREAD", THREAD);
             let path = self.bin.join("codex");
-            fs::write(&path, script).expect("fake codex");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            larch_test_support::write_program(&path, &script);
             self.codex_says("result: agreed");
         }
 
@@ -153,8 +151,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 json.display()
             );
             let path = self.bin.join("cursor");
-            fs::write(&path, script).expect("fake cursor");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            larch_test_support::write_program(&path, &script);
         }
 
         /// An agent `agent-<id>` described `description` with one Opus

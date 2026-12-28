@@ -94,10 +94,7 @@ echo "$*"; env
 "#;
 
 fn executable(path: &Path, script: &str) {
-    // In place of the earlier file, as an update puts it.
-    let _ = fs::remove_file(path);
-    fs::write(path, script).expect("script");
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("mode");
+    larch_test_support::write_program(path, script);
 }
 
 fn operator() -> tempfile::TempDir {

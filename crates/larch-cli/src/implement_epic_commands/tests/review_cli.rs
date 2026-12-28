@@ -327,8 +327,7 @@ fi
             .replace("RECORD", &self.record.display().to_string())
             .replace("THREAD", THREAD);
             let path = self.bin.join("codex");
-            fs::write(&path, script).expect("fake codex");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            larch_test_support::write_program(&path, &script);
         }
 
         fn started(&self) -> bool {
@@ -1458,8 +1457,7 @@ fi
                 json.display()
             );
             let path = self.bin.join("cursor");
-            fs::write(&path, script).expect("fake cursor");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            larch_test_support::write_program(&path, &script);
         }
 
         fn outcome(&self, args: &ReviewCliArgs) -> Outcome {
@@ -3754,8 +3752,7 @@ fi
                 self.record.with_extension("claude-args").display()
             );
             let path = self.bin.join("claude");
-            fs::write(&path, script).expect("fake claude");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            larch_test_support::write_program(&path, &script);
         }
 
         /// A fake Claude answering `text` between the markers in `session`.
@@ -3995,14 +3992,12 @@ fi
             let setup = setup(kind);
             let clone = setup.clone();
             let path = setup.bin.join("cursor");
-            fs::write(
+            larch_test_support::write_program(
                 &path,
-                format!(
+                &format!(
                     "#!/bin/sh\nif [ \"$2\" = create-chat ]; then echo '{CHAT}'; exit 0; fi\nexit 1\n"
                 ),
-            )
-            .expect("failing cursor");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            );
             let mut args = ReviewCliArgs {
                 cli: Some("cursor".to_owned()),
                 ..setup.args(&clone, "review", "1")
@@ -5167,12 +5162,10 @@ fi
         /// A CLI that fails every call with `why` on its error output.
         fn failing(&self, binary: &str, why: &str) {
             let path = self.bin.join(binary);
-            fs::write(
+            larch_test_support::write_program(
                 &path,
-                format!("#!/bin/sh\ncat >/dev/null\necho '{why}' >&2\nexit 1\n"),
-            )
-            .expect("failing CLI");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+                &format!("#!/bin/sh\ncat >/dev/null\necho '{why}' >&2\nexit 1\n"),
+            );
         }
     }
 
@@ -7562,8 +7555,7 @@ exit 1
 who=$(cat "$CLAUDE_CONFIG_DIR/who" 2>/dev/null || echo ada)
 echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"'"$who"'","orgId":"o"}'
 "#;
-        fs::write(&claude, script).expect("claude");
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&claude, script);
         (looped, account)
     }
 
@@ -7615,8 +7607,10 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
         let script = r#"#!/bin/sh
 echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"'"$(cat 'ROOT/who')"'","orgId":"o"}'
 "#;
-        fs::write(&claude, script.replace("ROOT", &home.display().to_string())).expect("claude");
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(
+            &claude,
+            &script.replace("ROOT", &home.display().to_string()),
+        );
         let accounts = call_environment().accounts;
         let account = EpicAccount::at(home.join("epics/one"));
         account.bind(&accounts).expect("bound");
@@ -7800,8 +7794,7 @@ exec "$(cat 'ROOT/real')/codex" "$@"
 "#
         .replace("ROOT", &root.display().to_string());
         let codex = root.join("bin/codex");
-        fs::write(&codex, script).expect("codex");
-        fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&codex, &script);
         let (_, module) = module_path!().split_once("::").expect("a crate's module");
         let mut command = std::process::Command::new(env::current_exe().expect("test")); // lint-subprocess-via-runner: ok test-only child with an environment of its own
         for name in [

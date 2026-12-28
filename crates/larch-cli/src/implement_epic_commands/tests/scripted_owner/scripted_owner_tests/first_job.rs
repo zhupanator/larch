@@ -395,8 +395,7 @@ impl Owner {
         );
         for (name, script) in [("codex", codex), ("claude", claude)] {
             let path = self.bin.join(name);
-            fs::write(&path, script).expect(name);
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            larch_test_support::write_program(&path, &script);
         }
     }
 

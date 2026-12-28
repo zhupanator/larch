@@ -903,7 +903,7 @@ pub(super) fn conduct(
 mod tests {
     use super::start_job;
     use larch_core::{ENV_BGJOB_OWNER_PID, ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID};
-    use std::{env, fs, os::unix::fs::PermissionsExt as _, path::Path, process::Command};
+    use std::{env, fs, path::Path, process::Command};
 
     /// Names the directory of [`the_start_of_the_job_needs_its_owner`]'s child.
     const CHILD: &str = "LARCH_TEST_REVIEW_FIRST_START";
@@ -937,8 +937,7 @@ mod tests {
             "#!/bin/sh\nprintf '%s\\n' \"$LARCH_BGJOB_DAEMON_OWNER\" > '{}'\necho \"$$ $$\"\n",
             owner.display()
         );
-        fs::write(&daemon, script).expect("daemon");
-        fs::set_permissions(&daemon, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&daemon, &script);
         let (_, module) = module_path!().split_once("::").expect("a crate's module");
         let pid = std::process::id().to_string();
         for given in [None, Some(&pid)] {

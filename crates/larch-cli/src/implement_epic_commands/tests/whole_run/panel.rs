@@ -27,7 +27,6 @@ use std::{
     ffi::OsString,
     fmt::Write as _,
     fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -210,8 +209,7 @@ impl FakePanel {
             "*) set -- {program} '{panel}' \"$@\"\n. '{panel}/review.sh'\n;;\nesac\n"
         );
         let path = self.dir("bin").join(program);
-        fs::write(&path, body).expect("fake program");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("fake mode");
+        larch_test_support::write_program(&path, &body);
     }
 
     /// The panel probe `loop-start` and `reviewers` run, with the shipped

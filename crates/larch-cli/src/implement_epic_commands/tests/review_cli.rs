@@ -53,7 +53,7 @@ mod review_cli_tests {
     };
     use larch_test_support::{
         CallHook, FakeRunForge, GitRepository, HttpResponse, HttpResponseBuilder, IssueServiceStub,
-        StoredGit, StubRequest,
+        StoredGit, StubRequest, sorted_config,
     };
     use programs::{Called, Programs, Reply, until};
     use serde_json::{Value, json};
@@ -728,16 +728,16 @@ fi
                 // Its name is the hash of what it holds.
                 bytes.clear();
             } else if below == "/.git/config" {
-                // What git adds for the host's file system.
-                bytes = String::from_utf8(bytes)
+                // What git adds for the host's file system, and its order.
+                let text = String::from_utf8(bytes)
                     .expect("text")
                     .lines()
                     .filter(|line| {
                         !line.contains("ignorecase") && !line.contains("precomposeunicode")
                     })
                     .flat_map(|line| [line, "\n"])
-                    .collect::<String>()
-                    .into_bytes();
+                    .collect::<String>();
+                bytes = sorted_config(&text).into_bytes();
             }
             files.insert(below, bytes);
         }

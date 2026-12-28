@@ -1394,7 +1394,23 @@ and, by full id, any other commit run Git with the operator's configuration, and
 with `GIT_DIR` naming the clone, so that `safe.bareRepository` can't refuse it.
 Only it holds what they need for transport and credentials: credential helpers,
 `insteadOf` rewrites, proxies, CA files and SSH. Larch holds no Git credential
-of its own to pass. The heads compared, and a merged PR's base, are full commit
+of its own to pass.
+
+The bare clone may also read the objects of one other clone in place, named in
+its `objects/info/alternates`, so that only what that clone lacks is fetched
+(#10045). The lender is a clone that a step of a run under
+`$TMPDIR/implement-epic` still has, of this user's runs of any epic, whose
+`origin` is the very URL compared. Agents work in such a clone, so it may hold
+commits that were never pushed. Larch takes a shared lock on that step's
+`clones/` directory and holds it until the bare clone is removed, so no cleaning,
+which needs the exclusive lock, deletes the objects meanwhile. A `clones/`
+directory that is a symlink or that a cleaning holds, a shallow clone and a
+partial clone lend nothing. Only objects are lent: no ref, hook or configuration
+of the lender is used, and nothing is written to it. With no lender, or when the
+fetch fails with one, the whole history is fetched. Nothing proves that the
+project itself supplies each commit a lender had.
+
+The heads compared, and a merged PR's base, are full commit
 ids, so a rewritten URL can withhold one of those commits but not replace it. An
 open PR's target branch is as trustworthy as the fetch a landing's merge-in
 makes.

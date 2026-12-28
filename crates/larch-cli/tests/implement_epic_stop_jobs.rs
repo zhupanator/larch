@@ -9,8 +9,9 @@
 use crate::implement_epic_installation::hold_run;
 use assert_cmd::Command as AssertCommand;
 use larch_core::implement_epic::ledger::LEDGER_HEADER;
+use larch_test_support::write_program;
 use std::{
-    fs,
+    env, fs,
     path::PathBuf,
     thread::sleep,
     time::{Duration, Instant},
@@ -36,6 +37,9 @@ impl Sandbox {
         fs::create_dir_all(run.join("steps/s5")).expect("s5");
         fs::create_dir_all(sandbox.path("registry")).expect("registry");
         fs::create_dir_all(sandbox.path("home")).expect("home");
+        // `clean` binds the forge, whose login this fake `gh` gives.
+        fs::create_dir_all(sandbox.path("bin")).expect("bin");
+        write_program(&sandbox.path("bin/gh"), "#!/bin/sh\necho sentinel-token\n");
         fs::write(run.join("epic"), "a/app#1\n").expect("epic");
         fs::write(run.join("session"), "1 20260101T000000Z\n").expect("session");
         fs::write(run.join("protocol"), "2\n").expect("protocol");
@@ -75,8 +79,10 @@ impl Sandbox {
 
     fn larch(&self) -> AssertCommand {
         let mut command = AssertCommand::cargo_bin("larch").expect("larch binary");
+        let path = env::var("PATH").expect("PATH");
         command
             .env("HOME", self.path("home"))
+            .env("PATH", format!("{}:{path}", self.path("bin").display()))
             .env("CLAUDE_PLUGIN_ROOT", self.path("plugin"))
             .env("LARCH_BGJOB_REGISTRY_ROOT", self.path("registry"))
             .env("LARCH_TEST_BGJOB_DAEMON_POLL_INTERVAL_S", "0.1")
@@ -174,6 +180,32 @@ impl Sandbox {
         }
     }
 
+    /// Run `implement-epic <verb>` on `step` as the job `<verb>-1` of its
+    /// directory, as the session agent does, and give the lines it printed.
+    fn verb_job(&self, step: &str, verb: &str) -> Vec<String> {
+        let job = format!("{verb}-1");
+        let larch = assert_cmd::cargo::cargo_bin("larch");
+        let (larch, run) = (larch.display().to_string(), self.run());
+        let run = run.to_str().expect("utf8 path");
+        self.start(
+            step,
+            &job,
+            &[&larch, "implement-epic", verb, "--step", step, "--run", run],
+        );
+        let file = |end: &str| {
+            let file = self.step(step).join("bgjob").join(format!("{job}.{end}"));
+            fs::read_to_string(file).unwrap_or_default()
+        };
+        wait_until("the job's result", || file("result.env").contains("BGJOB_RC="));
+        assert!(
+            file("result.env").lines().any(|line| line == "BGJOB_RC=0"),
+            "{}{}",
+            file("result.env"),
+            file("stderr.log")
+        );
+        file("stdout.log").lines().map(str::to_owned).collect()
+    }
+
     fn step_log(&self, step: &str) -> String {
         fs::read_to_string(self.run().join("steps").join(step).join("log.md")).unwrap_or_default()
     }
@@ -251,6 +283,47 @@ fn jobs_left_running_are_stopped_at_the_record_and_by_the_sweep() {
     assert!(!swept.contains("at the hand-back"), "{swept}");
     assert_eq!(sandbox.verb(&["stop-jobs"]), Vec::<String>::new());
     assert_eq!(sandbox.verb(&["stop-jobs", "--step", "s4"]), Vec::<String>::new());
+}
+
+/// #10045: a `record` and a `clean` run as jobs of their own step's directory
+/// stop what was left there, not themselves.
+#[test]
+fn a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone() {
+    let sandbox = Sandbox::new();
+    let sleeper = sandbox.start("s4", "sleeper", &["/bin/sleep", "120"]);
+    let handback = format!(
+        "step: s4\nverdict: agreed\nmr: a/app#51\nhead: {HEAD}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: moderate the parser\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n"
+    );
+    fs::write(sandbox.run().join("steps/s4/handback.md"), handback).expect("handback");
+    sandbox.reviewed("s4");
+    assert_eq!(
+        sandbox.verb_job("s4", "record"),
+        ["next agreed", "stopped s4 sleeper"]
+    );
+    wait_until("the sleeper's end", || !group_alive(sleeper));
+
+    // A dropped step needs no merge, so its cleaning asks the forge nothing.
+    let state = sandbox.run().join("state.tsv");
+    let text = fs::read_to_string(&state).expect("state");
+    fs::write(&state, text.replace("\ttodo\t", "\tdropped\t")).expect("state");
+    let clone = sandbox.step("s5").join("clones/s5-1");
+    fs::create_dir_all(&clone).expect("clone");
+    let worker = sandbox.start(
+        "s5",
+        "worker",
+        &[
+            "/bin/sh",
+            "-c",
+            "cd \"$0\" && exec /bin/sleep 120",
+            clone.to_str().expect("utf8 path"),
+        ],
+    );
+    sleep(Duration::from_millis(500));
+    let cleaned = sandbox.verb_job("s5", "clean");
+    assert_eq!(cleaned[0], "stopped s5 worker", "{cleaned:?}");
+    assert!(!cleaned.iter().any(|line| line.contains("clean-1")), "{cleaned:?}");
+    assert!(!group_alive(worker));
+    assert!(!clone.exists(), "{cleaned:?}");
 }
 
 /// A refused hand-back still means the owner has returned: its jobs are

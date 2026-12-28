@@ -28,8 +28,8 @@ fn assert_contains_all(source: &str, needles: &[&str]) {
 #[test]
 fn selected_rust_paths_own_bootstrap_integration_without_python_checks() {
     let root = repository_root();
-    let workflow = fs::read_to_string(root.join(".github/workflows/ci.yaml"))
-        .expect("read CI workflow");
+    let workflow =
+        fs::read_to_string(root.join(".github/workflows/ci.yaml")).expect("read CI workflow");
     let action = fs::read_to_string(root.join(".github/actions/rust-coverage/action.yaml"))
         .expect("read Rust coverage action");
     let full = section(&workflow, "\n  rust-full-shards:");
@@ -92,14 +92,20 @@ fn retired_python_ci_assets_stay_absent() {
     for (path, retired) in [
         (".pre-commit-config.yaml", "      - id: ruff\n"),
         (".pre-commit-config.yaml", "      - id: pyright\n"),
-        (".github/workflows/main-cache-publication.yaml", "main-cache-python"),
+        (
+            ".github/workflows/main-cache-publication.yaml",
+            "main-cache-python",
+        ),
         (".github/actions/main-cache-keys/action.yaml", "pip-python"),
         (".github/main-cache-inventory.json", "site-python"),
         (
             ".github/workflows/main-cache-publication.yaml",
             "main-cache-test-harnesses",
         ),
-        (".github/actions/main-cache-keys/action.yaml", "pip-test-harnesses"),
+        (
+            ".github/actions/main-cache-keys/action.yaml",
+            "pip-test-harnesses",
+        ),
         (".github/main-cache-inventory.json", "site-test-harnesses"),
     ] {
         let source = fs::read_to_string(root.join(path)).unwrap_or_else(|error| {
@@ -134,8 +140,8 @@ fn retired_python_ci_assets_stay_absent() {
 #[test]
 fn trusted_base_cache_key_cutovers_fall_back_to_full_rust_ci() {
     let root = repository_root();
-    let workflow = fs::read_to_string(root.join(".github/workflows/ci.yaml"))
-        .expect("read CI workflow");
+    let workflow =
+        fs::read_to_string(root.join(".github/workflows/ci.yaml")).expect("read CI workflow");
     let selection = section(&workflow, "\n  rust-selection:");
 
     assert!(selection.contains(
@@ -154,8 +160,8 @@ fn trusted_base_cache_key_cutovers_fall_back_to_full_rust_ci() {
 #[test]
 fn required_rust_checks_cover_each_execution_shape_without_a_serial_full_gate() {
     let root = repository_root();
-    let workflow = fs::read_to_string(root.join(".github/workflows/ci.yaml"))
-        .expect("read CI workflow");
+    let workflow =
+        fs::read_to_string(root.join(".github/workflows/ci.yaml")).expect("read CI workflow");
     let coverage = section(&workflow, "\n  rust-coverage:");
     let gate = section(&workflow, "\n  rust-gate:");
 
@@ -201,8 +207,8 @@ fn required_rust_checks_cover_each_execution_shape_without_a_serial_full_gate() 
 #[test]
 fn rust_coverage_merges_every_report_with_a_prefetched_pinned_lcov_runtime() {
     let root = repository_root();
-    let workflow = fs::read_to_string(root.join(".github/workflows/ci.yaml"))
-        .expect("read CI workflow");
+    let workflow =
+        fs::read_to_string(root.join(".github/workflows/ci.yaml")).expect("read CI workflow");
     let tool = section(&workflow, "\n  rust-full-lcov-tool:");
     let coverage = section(&workflow, "\n  rust-coverage:");
 
@@ -401,13 +407,7 @@ fn rust_dependency_cache_consumers_match_the_published_profile() {
         .collect::<Vec<_>>();
     assert_eq!(
         consumers,
-        [
-            "test-harnesses",
-            "rust-lint",
-            "contains-pins",
-            "gitleaks",
-            "agent-sync"
-        ]
+        ["test-harnesses", "rust-lint", "contains-pins", "agent-sync"]
     );
     for id in ["rust-full-shards", "rust-full-policy"] {
         let (_, job) = ci_jobs
@@ -577,5 +577,301 @@ fn dependency_cache_keys_ignore_releases_and_fall_back_only_for_pull_requests() 
         let (exact, fallbacks) = cache_keys(event, "version = \"59.0.0\"", "1.0.229");
         assert_eq!(exact, keys);
         assert!(fallbacks.iter().all(String::is_empty));
+    }
+}
+
+/// The script of a named step of a workflow or an action.
+fn step_script(path: &str, name: &str) -> String {
+    let source = read(path);
+    let (_, step) = source
+        .split_once(&format!("- name: {name}\n"))
+        .unwrap_or_else(|| panic!("missing step {name:?}"));
+    let (_, script) = step.split_once(" run: |\n").expect("step script");
+    let indent = script.len() - script.trim_start().len();
+    script
+        .lines()
+        .map_while(|line| {
+            if line.is_empty() {
+                return Some(line);
+            }
+            line.get(..indent)
+                .filter(|start| start.trim().is_empty())
+                .map(|_| &line[indent..])
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn isolated(program: &str, directory: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command
+        .current_dir(directory)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+}
+
+fn git(directory: &Path, arguments: &[&str]) -> String {
+    let output = isolated("git", directory)
+        .args(arguments)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {arguments:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("UTF-8")
+        .trim()
+        .to_owned()
+}
+
+/// A bare repository made from one `git fast-import` stream.
+fn import(directory: &Path, stream: &str) {
+    git(directory, &["init", "--quiet", "--bare", "."]);
+    fs::write(directory.join("stream"), stream).expect("write stream");
+    let status = isolated("git", directory)
+        .args(["fast-import", "--quiet"])
+        .stdin(fs::File::open(directory.join("stream")).expect("open stream"))
+        .status()
+        .expect("run git fast-import");
+    assert!(status.success());
+}
+
+/// One commit of a `git fast-import` stream. `body` holds parents and files.
+fn commit(reference: &str, mark: usize, body: &str) -> String {
+    format!(
+        "commit {reference}\nmark :{mark}\ncommitter T <t@example.com> {} +0000\ndata 1\nc\n{body}\n",
+        1_700_000_000 + mark
+    )
+}
+
+fn file(name: &str, contents: &str) -> String {
+    format!(
+        "M 100644 inline {name}\ndata {}\n{contents}\n",
+        contents.len()
+    )
+}
+
+/// Runs the step that finds the first commit gitleaks scans.
+fn gitleaks_base(repository: &Path) -> Option<String> {
+    let output = tempfile::NamedTempFile::new().expect("output file");
+    let status = isolated("bash", repository)
+        .args([
+            "-c",
+            &step_script(
+                ".github/actions/pull-request-history/action.yaml",
+                "Find the history base",
+            ),
+        ])
+        .env("GITHUB_OUTPUT", output.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("run base step");
+    let output = fs::read_to_string(output.path()).expect("read output");
+    let base = output.strip_prefix("base=").map(|base| base.trim().into());
+    assert_eq!(status.success(), base.is_some());
+    base
+}
+
+#[test]
+fn gitleaks_scans_from_the_merge_base_or_else_the_parent() {
+    let temporary = tempfile::tempdir().expect("repository");
+    let repository = temporary.path();
+    let main = "refs/remotes/origin/main";
+    import(
+        repository,
+        &[
+            commit("refs/heads/work", 1, &file("a", "1")),
+            commit("refs/heads/work", 2, &file("a", "2")),
+            commit("refs/heads/work", 3, &file("a", "3")),
+            commit("refs/heads/other", 4, &file("a", "4")),
+        ]
+        .concat(),
+    );
+    git(repository, &["symbolic-ref", "HEAD", "refs/heads/work"]);
+    let commits = git(repository, &["rev-list", "work"]);
+    let commits = commits.lines().collect::<Vec<_>>();
+    let parent = Some(commits[1].to_owned());
+
+    assert_eq!(gitleaks_base(repository), parent, "no main");
+    git(repository, &["update-ref", main, commits[2]]);
+    assert_eq!(gitleaks_base(repository), Some(commits[2].to_owned()));
+    git(repository, &["update-ref", main, "other"]);
+    assert_eq!(gitleaks_base(repository), parent, "unrelated main");
+    let blob = git(repository, &["rev-parse", "work:a"]);
+    git(repository, &["update-ref", main, &blob]);
+    assert_eq!(gitleaks_base(repository), parent, "main is no commit");
+    git(repository, &["symbolic-ref", "HEAD", "refs/heads/other"]);
+    assert_eq!(gitleaks_base(repository), None, "no parent");
+}
+
+const PULL_REQUEST_MAIN: usize = 230;
+const PULL_REQUEST_HEAD: &str = "refs/pull/1/head";
+
+/// A pull request that starts at commit `fork` of main and holds secrets in its
+/// first commit and in one that a later commit removes. With `update`, it also
+/// merges main, alone and with another branch. Each merge adds a secret of its
+/// own, which a later commit removes.
+fn pull_request_stream(fork: usize, update: bool) -> String {
+    let mut stream = (1..=PULL_REQUEST_MAIN)
+        .map(|mark| commit("refs/heads/main", mark, &file("main", &mark.to_string())))
+        .collect::<String>();
+    stream += &commit(
+        PULL_REQUEST_HEAD,
+        1001,
+        &format!("from :{fork}\n{}", file("first", "secret-first")),
+    );
+    stream += &commit(PULL_REQUEST_HEAD, 1002, &file("middle", "secret-middle"));
+    stream += &commit(PULL_REQUEST_HEAD, 1003, "D middle\n");
+    let updated = PULL_REQUEST_MAIN - 5;
+    if update {
+        stream += &commit(
+            PULL_REQUEST_HEAD,
+            1004,
+            &format!(
+                "merge :{updated}\n{}{}",
+                file("main", &updated.to_string()),
+                file("merged", "secret-merge")
+            ),
+        );
+        stream += &commit(PULL_REQUEST_HEAD, 1005, "D merged\n");
+        let other = format!("from :{fork}\n{}", file("other", "other"));
+        stream += &commit("refs/heads/other", 1006, &other);
+        stream += &commit(
+            PULL_REQUEST_HEAD,
+            1007,
+            &format!(
+                "merge :{}\nmerge :1006\n{}{}{}",
+                updated + 1,
+                file("main", &(updated + 1).to_string()),
+                file("other", "other"),
+                file("merged", "secret-octopus")
+            ),
+        );
+        stream += &commit(PULL_REQUEST_HEAD, 1008, "D merged\n");
+    }
+    stream += &commit(PULL_REQUEST_HEAD, 1009, &file("last", "last"));
+    stream += &commit(
+        "refs/pull/1/merge",
+        1010,
+        &format!(
+            "from :{PULL_REQUEST_MAIN}\nmerge :1009\n{}",
+            file("first", "secret-first")
+        ),
+    );
+    stream
+}
+
+/// What the history scan of the gitleaks job gives to `git log`, once a scan.
+fn gitleaks_log_options(base: &str, head: &str) -> Vec<String> {
+    step_script(".github/workflows/ci.yaml", "Scan git history")
+        .lines()
+        .filter_map(|line| line.strip_prefix("scan_history \"")?.strip_suffix('"'))
+        .map(|options| options.replace("${BASE}", base).replace("HEAD", head))
+        .collect()
+}
+
+/// The secret scanners read `git log` of a range. Whatever a pull request adds
+/// has to look there as it does in the full history.
+#[test]
+fn a_pull_request_checkout_shows_the_scanners_what_the_full_history_shows() {
+    let ci = read(".github/workflows/ci.yaml");
+    for (id, job) in jobs(&ci) {
+        if ["gitleaks", "trufflehog"].contains(&id.as_str()) {
+            assert_contains_all(
+                &job,
+                &[
+                    "fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}",
+                    "uses: ./.github/actions/pull-request-history",
+                ],
+            );
+        }
+    }
+
+    // The second pull request starts further back than the first fetch reaches.
+    for (fork, shallow) in [(PULL_REQUEST_MAIN - 10, "true"), (PULL_REQUEST_MAIN - 110, "false")] {
+        let temporary = tempfile::tempdir().expect("repositories");
+        let remote = temporary.path().join("remote");
+        let checkout = temporary.path().join("checkout");
+        fs::create_dir(&remote).expect("remote");
+        fs::create_dir(&checkout).expect("checkout");
+
+        import(&remote, &pull_request_stream(fork, shallow == "true"));
+        git(
+            &remote,
+            &["config", "uploadpack.allowAnySHA1InWant", "true"],
+        );
+
+        // What actions/checkout leaves behind at depth 1.
+        let url = format!("file://{}", remote.display());
+        git(&checkout, &["init", "--quiet", "."]);
+        git(&checkout, &["remote", "add", "origin", &url]);
+        let merge = "+refs/pull/1/merge:refs/remotes/pull/1/merge";
+        git(
+            &checkout,
+            &["fetch", "--quiet", "--depth=1", "origin", merge],
+        );
+        git(
+            &checkout,
+            &["checkout", "--quiet", "refs/remotes/pull/1/merge"],
+        );
+
+        // GitHub's record of the base may be older than main.
+        let base = git(&remote, &["rev-parse", "main~3"]);
+        let head = git(&remote, &["rev-parse", PULL_REQUEST_HEAD]);
+        let output = isolated("bash", &checkout)
+            .args([
+                "-c",
+                &step_script(
+                    ".github/actions/pull-request-history/action.yaml",
+                    "Fetch pull request history",
+                ),
+            ])
+            .env("BASE_SHA", &base)
+            .env("HEAD_SHA", &head)
+            .output()
+            .expect("run fetch step");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            git(&checkout, &["rev-parse", "--is-shallow-repository"]),
+            shallow
+        );
+
+        let merge = git(&remote, &["rev-parse", "refs/pull/1/merge"]);
+        let expected = git(&remote, &["merge-base", "main", &merge]);
+        assert_eq!(gitleaks_base(&checkout), Some(expected.clone()));
+        for (base, head) in [(&expected, &merge), (&base, &head)] {
+            let range = format!("{base}..{head}");
+            let log =
+                |repository: &Path| git(repository, &["log", "-p", "-U0", "--full-index", &range]);
+            let seen = log(&checkout);
+            assert_eq!(seen, log(&remote));
+            assert_contains_all(
+                &seen,
+                &["+secret-first", "+secret-middle", "-secret-middle"],
+            );
+        }
+
+        let scans = gitleaks_log_options(&expected, &merge);
+        assert_eq!(scans.len(), 2);
+        let mut seen = String::new();
+        for options in &scans {
+            let arguments = ["log", "-p", "-U0"]
+                .into_iter()
+                .chain(options.split(' '))
+                .collect::<Vec<_>>();
+            let log = git(&checkout, &arguments);
+            assert_eq!(log, git(&remote, &arguments));
+            seen += &log;
+        }
+        assert_contains_all(&seen, &["+secret-first", "+secret-middle"]);
+        // No file and no other diff shows what a merge alone adds.
+        assert!(!checkout.join("merged").exists());
+        if shallow == "true" {
+            assert_contains_all(&seen, &["+secret-merge", "+secret-octopus"]);
+        }
     }
 }

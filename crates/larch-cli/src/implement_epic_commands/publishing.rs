@@ -14,6 +14,7 @@ use larch_core::implement_epic::{
     checks::Files,
     forge::{ChangeRequest, RunForge},
     inputs::{self, Inputs},
+    preparation::Reservation,
     publishing::{self, Kind},
     read_evidence, rounds,
     table::project_of,
@@ -45,9 +46,8 @@ pub(super) fn reserved(dir: &Path) -> Result<Vec<Vec<String>>, String> {
             && fs::symlink_metadata(&path).is_ok_and(|entry| entry.is_file())
         {
             let text = fs::read_to_string(&path).map_err(|error| format!("{name}: {error}"))?;
-            let prs = text.trim_end().split_once('\t').map(|(_, prs)| prs);
-            let prs = prs.filter(|prs| *prs != "-");
-            reserved.extend(prs.map(|prs| prs.split(',').map(str::to_owned).collect()));
+            let prs = Reservation::parse(&text).prs;
+            reserved.extend((!prs.is_empty()).then_some(prs));
         }
     }
     Ok(reserved)

@@ -3,6 +3,16 @@
 
 unset IMPLEMENT_TMPDIR DESIGN_TMPDIR REVIEW_TMPDIR RESEARCH_TMPDIR SESSION_TMPDIR
 set -euo pipefail
+
+# Start again with no login, no setting and no vendor program of the developer:
+# a home of its own, and refusing stand-ins first on PATH. `exec` keeps the pid,
+# so a value inherited from another harness doesn't count.
+if [[ "${LARCH_HARNESS_ISOLATED:-}" != "$$" ]]; then
+    exec "$(dirname "$0")/../crates/larch-test-support/isolation/run-test.sh" \
+        /usr/bin/env "LARCH_HARNESS_ISOLATED=$$" "LARCH_BINARY=${LARCH_BINARY:-}" \
+        bash "$0" "$@"
+fi
+
 export LARCH_EXTERNAL_HEALTH_CHECK_TIMEOUT=0
 
 # Keep this offline harness independent from a caller's live session state.
@@ -117,6 +127,8 @@ set -euo pipefail
 printf '{"result":"reviewer prose only","usage":{"inputTokens":5,"outputTokens":6,"cacheReadTokens":7,"cacheWriteTokens":8}}\n'
 EOF
 chmod +x "$STUB_BIN/cursor"
+# larch starts the second name instead when the machine has managed accounts.
+cp "$STUB_BIN/cursor" "$STUB_BIN/cursor-agent"
 
 OUT_FILE="$TMP/cursor-review.txt"
 # `agent launch-review` is Rust-owned (#8115), so retain this launcher smoke
@@ -124,6 +136,7 @@ OUT_FILE="$TMP/cursor-review.txt"
 if [[ "$RUST_AVAILABLE" == 1 ]]; then
     RUN_EXTERNAL_AGENT_POLL_INTERVAL=0.05 \
     PATH="$STUB_BIN:$PATH" \
+    CURSOR_API_KEY="test-cursor-api-key" \
     LARCH_CURSOR_MODEL=stub-model \
     CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \
         "$REPO_ROOT/scripts/larch.sh" agent launch-review --tool cursor --output "$OUT_FILE" --timeout 30 --prompt "review" >/dev/null
@@ -151,6 +164,7 @@ set -euo pipefail
 printf '{"result":"stub","usage":{"inputTokens":1,"outputTokens":2,"cacheReadTokens":3,"cacheWriteTokens":4}}\n'
 STUB_EOF
     chmod +x "$LCI_BIN/cursor"
+    cp "$LCI_BIN/cursor" "$LCI_BIN/cursor-agent"
 
     cat > "$LCI_BIN/codex" <<'STUB_EOF'
 #!/usr/bin/env bash

@@ -88,8 +88,9 @@ pub use token_ledger::{
     validate_total_tokens, vendor_line,
 };
 pub use token_measurements::{
-    checks_digest_savings, markdown_cost, ngram_duplication, panel_cost, realized_cost,
-    reference_heatmap, token_cache_efficiency, token_cache_efficiency_with_diagnostics,
+    InstructionDeliveries, InstructionSize, InstructionUse, checks_digest_savings, markdown_cost,
+    ngram_duplication, panel_cost, realized_cost, reference_heatmap, token_cache_efficiency,
+    token_cache_efficiency_with_diagnostics,
 };
 pub use token_report::{
     ALL_RUNS, CACHE_BASENAME, EMPTY_REPORT_BODY, IssueBodyError, PricedRun, REPORT_HEADING,

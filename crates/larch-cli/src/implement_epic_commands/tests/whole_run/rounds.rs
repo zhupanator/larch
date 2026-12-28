@@ -53,7 +53,7 @@ fn dir(owner: &Owner) -> String {
 }
 
 pub fn write(owner: &Owner, name: &str, text: &str) {
-    fs::write(owner.session.step_dir(owner.step).join(name), text).expect(name);
+    owner.write(name, text);
 }
 
 /// `round-review` or `round`: the round reserved.
@@ -124,7 +124,7 @@ pub fn compile(owner: &Owner, round: &str, text: &str, counts: &str) {
 
 /// Round `round`'s answers, each finding `fixed` at `head`, checked and
 /// posted.
-fn answer(owner: &Owner, round: &str, numbers: &[u32], head: &str) {
+pub fn answer(owner: &Owner, round: &str, numbers: &[u32], head: &str) {
     let name = format!("answers-{round}.md");
     let text = numbers.iter().fold(String::new(), |mut text, m| {
         let _ = writeln!(text, "## {m}. fixed in {}", &head[..12]);
@@ -164,6 +164,7 @@ pub fn fix(owner: &Owner, clone: &Path, round: &str, numbers: &[u32], text: &str
 
 /// Codex's check of round `round`'s findings `only` in check round
 /// `round-review` reserves, from `before`: the round, merged and posted.
+/// Codex reads in the clone kept from its review, the pushed fix fetched.
 pub fn check(owner: &Owner, round: &str, only: &str, before: &str, says: &str) -> String {
     let reserved = owner.verb("round-review", &["--prs", owner.pr]);
     let next = reserved
@@ -183,10 +184,14 @@ pub fn check(owner: &Owner, round: &str, only: &str, before: &str, says: &str) -
         at(owner, &format!("findings-{round}.md")),
         at(owner, &format!("answers-{round}.md")),
     );
-    let end = owner.panel(
+    let clone = harness.review_clone(owner.step, "codex");
+    let branch = harness.world.forge.state().changes[owner.pr].branch.clone();
+    git(Path::new(&clone), &["fetch", "--quiet", "origin", &branch]);
+    let brief = owner.panel_brief("check", round, "codex");
+    let end = owner.panel_of(
         "check",
-        (round, &next),
-        &[&format!("codex:{only}")],
+        &next,
+        &[[format!("codex:{only}"), brief, clone]],
         &[
             "--findings",
             &findings,
@@ -208,7 +213,7 @@ pub fn check(owner: &Owner, round: &str, only: &str, before: &str, says: &str) -
 
 /// The owner's context at `tokens`, where `context` reads it: a sub-agent
 /// of the run's transcript described as the step's owner.
-fn context_at(owner: &Owner, tokens: u64) {
+pub fn context_at(owner: &Owner, tokens: u64) {
     let dir = owner
         .session
         .harness

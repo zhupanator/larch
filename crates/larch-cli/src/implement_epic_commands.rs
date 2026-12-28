@@ -57,6 +57,7 @@ mod reports;
 mod resolving;
 mod restricting;
 pub mod review_cli;
+pub mod review_first;
 pub mod reviewers;
 mod reviewing;
 mod round_files;
@@ -172,6 +173,11 @@ pub enum ImplementEpicCommand {
     /// Protocol 2: count the step's review rounds and reserve the next, up to 3.
     #[command(name = "round-review")]
     RoundReview(RoundFetchArgs),
+    /// Protocol 2: prepare the step's first review, launching nothing: record
+    /// its panel, reserve its round, bind it to the PRs as they are, and write
+    /// each reviewer's brief. Again, it goes on in the same round.
+    #[command(name = "review-first")]
+    ReviewFirst(ReviewFirstArgs),
     /// Protocol 2: count the step's review rounds, reserving nothing.
     #[command(name = "round-count")]
     RoundCount(RoundFetchArgs),
@@ -988,6 +994,25 @@ pub struct RoundFetchArgs {
 }
 
 #[derive(Args)]
+pub struct ReviewFirstArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The step's PRs in order, lowest of a stack first, comma-separated. A
+    /// later call may leave them out: they are the open preparation's.
+    #[arg(long, value_delimiter = ',')]
+    prs: Vec<String>,
+    /// A reviewer the operator added (`fable`); repeatable.
+    #[arg(long = "add")]
+    add: Vec<String>,
+    /// A file whose text each reviewer's brief gets after the step's note. A
+    /// later call writes the briefs again, so it gives the file again.
+    #[arg(long)]
+    context_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
 pub struct ReviewedArgs {
     #[arg(long)]
     run: PathBuf,
@@ -1770,6 +1795,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::RoundFetch(RoundFetchArgs { run, .. })
         | C::RoundReview(RoundFetchArgs { run, .. })
         | C::RoundCount(RoundFetchArgs { run, .. })
+        | C::ReviewFirst(ReviewFirstArgs { run, .. })
         | C::RoundAdopt(RoundAdoptArgs { run, .. })
         | C::Reviewed(ReviewedArgs { run, .. })
         | C::Clone(CloneArgs { run, .. })
@@ -1868,6 +1894,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::RoundFetch(args) => round_files::round_fetch(&args),
         C::RoundAdopt(args) => round_files::round_adopt(&args),
         C::RoundReview(args) => round_files::round_review(&args),
+        C::ReviewFirst(args) => review_first::review_first(&args),
         C::RoundCount(args) => round_files::round_count(&args),
         C::Settle(args) => steps::settle(&args),
         C::Checks(args) => checks::checks(&args),

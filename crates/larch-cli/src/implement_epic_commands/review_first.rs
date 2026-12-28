@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 
 pub mod dispatch;
 
-use dispatch::{EFFECTS, Effects, Prepared};
+use dispatch::{Collected, EFFECTS, Effects, Prepared};
 
 /// Exit status of a step at the review cap, as `round-review` gives it.
 const CAPPED_EXIT: u8 = 3;
@@ -49,6 +49,10 @@ const STALE_EXIT: u8 = 4;
 
 /// Exit status of a step past its first review.
 const LATER_EXIT: u8 = 6;
+
+/// What starts a `review-first` that a line gives to be run: the job it starts
+/// belongs to the session of this process.
+const OWNED: &str = "LARCH_CLAUDE_PID=\"$PPID\"";
 
 /// The reviewers' template under the plugin root.
 const TEMPLATE: &str = "skills/implement-epic/references/v2/review.md";
@@ -242,8 +246,9 @@ enum Asked {
     Not(String, u8),
 }
 
-/// The PRs of the call, else those the open round was given.
-fn asked(run: &Run, context: &Context, given: bool) -> Result<Asked, String> {
+/// The PRs of the call, else those the open round was given. `owing` is the
+/// round with a file that is not on the PR.
+fn asked(run: &Run, context: &Context, given: bool, owing: Option<u32>) -> Result<Asked, String> {
     let step = &context.step;
     let table = run.table()?;
     let listed = &named_step(&table, step)?.mr;
@@ -253,7 +258,7 @@ fn asked(run: &Run, context: &Context, given: bool) -> Result<Asked, String> {
         hold_first(context, listed.first(), &files, asked)?;
         return Ok(Asked::Prs(asked.clone()));
     }
-    let first = first_review(&files, &names, &reservations, context.migrated)?;
+    let first = first_review(&files, &names, &reservations, context.migrated, owing)?;
     if let Some((why, code)) = past(step, &first) {
         return Ok(Asked::Not(why, code));
     }
@@ -347,12 +352,7 @@ fn keep_panel(
     );
     let Some(panel) = recorded else {
         if let Some(record) = bound {
-            return Err(format!(
-                "neither {} nor the step's log names a panel, so round {} has no reviewers: run `panel --step {}` with an `--add` for each reviewer the operator added, then review-first again",
-                Inputs::file(record.round),
-                record.round,
-                context.step
-            ));
+            return Err(no_panel(&context.step, record.round));
         }
         let panel = step_panel::panel(None, added);
         let line = waiting::log_line(&utc_now(), "note", &step_panel::panel_note(&panel));
@@ -379,6 +379,14 @@ fn keep_panel(
         ));
     }
     Ok(panel)
+}
+
+/// Why the bound round `round` can go no further: nothing names its panel.
+fn no_panel(step: &str, round: u32) -> String {
+    format!(
+        "neither {} nor the step's log names a panel, so round {round} has no reviewers: run `panel --step {step}` with an `--add` for each reviewer the operator added, then review-first again",
+        Inputs::file(round)
+    )
 }
 
 fn words(panel: &[Cli]) -> Vec<String> {
@@ -414,13 +422,20 @@ fn past(step: &str, first: &First) -> Option<(String, u8)> {
 }
 
 /// Take the first review's round under the round lock: the open one when it is
-/// still of the PRs as they are, else the next number.
-fn take(run: &Run, context: &Context, now: &Inputs, added: &[Cli]) -> Result<Taken, String> {
+/// still of the PRs as they are, else the next number. `owing` is the round
+/// with a file that is not on the PR.
+fn take(
+    run: &Run,
+    context: &Context,
+    now: &Inputs,
+    added: &[Cli],
+    owing: Option<u32>,
+) -> Result<Taken, String> {
     let step = &context.step;
     let who = format!("review-first of {step}");
     let _lock = RoundLock::take(&context.dir, &who, round_files::lock_seconds()?)?;
     let (files, names, reservations) = round_files::round_state(context)?;
-    let first = first_review(&files, &names, &reservations, context.migrated)?;
+    let first = first_review(&files, &names, &reservations, context.migrated, owing)?;
     if let Some((why, code)) = past(step, &first) {
         return Ok(Taken::Not(why, code));
     }
@@ -464,6 +479,15 @@ fn opened(args: &ReviewFirstArgs) -> Result<(Run, Context), String> {
     Ok((run, context))
 }
 
+/// The reviewers that `--add` names.
+fn added(args: &ReviewFirstArgs) -> Result<Vec<Cli>, String> {
+    if args.add.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pins = reviewers::read_pins(reviewers_setting(super::bindings::env))?;
+    step_panel::reviewers(&args.add, &pins)
+}
+
 /// `review-first` with the plugin `root` `scripts/larch.sh` exports.
 ///
 /// # Errors
@@ -475,21 +499,17 @@ fn opened(args: &ReviewFirstArgs) -> Result<(Run, Context), String> {
 pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>, effects: &Effects<'_>) -> Verb {
     round_files::lock_seconds()?;
     let root = root.ok_or("CLAUDE_PLUGIN_ROOT is unset")?;
-    let added = if args.add.is_empty() {
-        Vec::new()
-    } else {
-        let pins = reviewers::read_pins(reviewers_setting(super::bindings::env))?;
-        step_panel::reviewers(&args.add, &pins)?
-    };
+    let added = added(args)?;
     let (run, mut context) = opened(args)?;
     let (owner, _) = newest_owner(&context.dir, &args.step)
         .map_err(|why| format!("step {} has no owner: {why}", args.step))?;
     let mut lines = vec![format!("owner {owner}")];
-    if !args.in_job
-        && let Some(wait) = dispatch::under_way(&run, &args.step, &context.dir, effects)?
-    {
-        lines.push(wait);
-        return Ok(Outcome::ok(lines));
+    if !args.in_job {
+        let waits = dispatch::under_way(&run, &args.step, &context.dir, effects)?;
+        if !waits.is_empty() {
+            lines.extend(waits);
+            return Ok(Outcome::ok(lines));
+        }
     }
     let read = with_forge(&run.epic(), async |forge, _| {
         lines.extend(round_files::fetch(forge, &run, &context).await?);
@@ -500,16 +520,19 @@ pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>, effects: &Eff
             ));
         }
         // What was collected stands, whatever the PRs are now.
-        if let Some(done) = dispatch::collected(&run, &args.step, &context.dir)? {
-            lines.extend(done.lines);
-            return Ok(Err((None, done.code)));
-        }
-        Ok(match asked(&run, &context, !args.prs.is_empty())? {
-            Asked::Prs(prs) => Ok((read_now(forge, &run, &context, &prs).await?, prs)),
+        let owing = match dispatch::collected(forge, &run, &args.step, &context.dir).await? {
+            Collected::Done(done) => {
+                lines.extend(done.lines);
+                return Ok(Err((None, done.code)));
+            }
+            Collected::Not { owing } => owing,
+        };
+        Ok(match asked(&run, &context, !args.prs.is_empty(), owing)? {
+            Asked::Prs(prs) => Ok((read_now(forge, &run, &context, &prs).await?, prs, owing)),
             Asked::Not(why, code) => Err((Some(why), code)),
         })
     })?;
-    let (now, prs) = match read {
+    let (now, prs, owing) = match read {
         Ok(read) => read,
         Err((why, code)) => {
             lines.extend(why);
@@ -517,7 +540,7 @@ pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>, effects: &Eff
         }
     };
     context.asked.clone_from(&prs);
-    let (round, panel) = match take(&run, &context, &now.inputs, &added)? {
+    let (round, panel) = match take(&run, &context, &now.inputs, &added, owing)? {
         Taken::Round(round, panel) => (round, panel),
         Taken::Not(why, code) => {
             lines.push(why);

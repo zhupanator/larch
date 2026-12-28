@@ -629,7 +629,7 @@ pub fn spawn_daemon(
     slot: &SlotLock,
 ) -> Result<String, String> {
     validate_timing_overrides().map_err(|error| one_line(&error))?;
-    let executable = env::current_exe().map_err(|error| one_line(&error))?;
+    let executable = daemon_executable().map_err(|error| one_line(&error))?;
     let mut command = Command::new(executable); // lint-subprocess-via-runner: ok the daemon must outlive this process, so it cannot be a runner-owned child
     command
         .args(daemon_arguments(spec))
@@ -679,6 +679,16 @@ pub fn spawn_daemon(
         "{BGJOB_STATUS_KEY}={BGJOB_STATUS_STARTED} STEP={} PGID={pgid}\n",
         spec.step
     ))
+}
+
+/// This executable, which a daemon runs again.
+fn daemon_executable() -> std::io::Result<PathBuf> {
+    // A unit test's executable has no commands: its test names a stand-in.
+    #[cfg(test)]
+    if let Some(stand_in) = env::var_os("LARCH_TEST_BGJOB_DAEMON_EXECUTABLE") {
+        return Ok(stand_in.into());
+    }
+    env::current_exe()
 }
 
 fn read_acknowledgement(
@@ -2489,12 +2499,29 @@ pub fn jobs_left_under(
     tmpdir: &Path,
     registry_root: &Path,
 ) -> (Vec<(String, i32)>, Option<String>) {
-    let jobs = thread::scope(|scope| scope.spawn(|| left_under(tmpdir, registry_root)).join())
+    let (entries, unread) = entries_left_under(tmpdir, registry_root);
+    let jobs = entries
+        .into_iter()
+        .map(|entry| (entry.step, entry.child.pid))
+        .collect();
+    (jobs, unread)
+}
+
+/// [`jobs_left_under`], each job as its whole registry entry.
+///
+/// # Panics
+/// When a probe does.
+#[must_use]
+pub fn entries_left_under(
+    tmpdir: &Path,
+    registry_root: &Path,
+) -> (Vec<RegistryEntry>, Option<String>) {
+    let entries = thread::scope(|scope| scope.spawn(|| left_under(tmpdir, registry_root)).join())
         .expect("the job probes")
         .into_iter()
-        .map(|(_, entry)| (entry.step, entry.child.pid))
+        .map(|(_, entry)| entry)
         .collect();
-    (jobs, unread_under(tmpdir, registry_root))
+    (entries, unread_under(tmpdir, registry_root))
 }
 
 /// Stop every registered job whose tmpdir is `tmpdir` and which is not proven

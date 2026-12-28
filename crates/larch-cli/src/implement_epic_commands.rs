@@ -1011,8 +1011,8 @@ pub struct ReviewFirstArgs {
     /// later call writes the briefs again, so it gives the file again.
     #[arg(long)]
     context_file: Option<PathBuf>,
-    /// A reviewer whose call is `uncertain`: count that call as a failed
-    /// attempt, as the `uncertain` line says; repeatable.
+    /// Whose call is `uncertain`, a reviewer or `sort`, the judge: count that
+    /// call as a failed attempt, as the `uncertain` line says; repeatable.
     #[arg(long)]
     spent: Vec<String>,
     /// Run the panel here: what the job that `review-first` starts is given.

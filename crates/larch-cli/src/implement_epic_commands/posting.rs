@@ -37,11 +37,6 @@ const RECORD: &str = "record.json";
 /// is still to be posted. Where the answer can be written, it can be too.
 const OWED: &str = "owed-";
 
-/// Whether the answer `file` of the step at `dir` is still to be posted.
-pub(super) fn owes(dir: &Path, file: &str) -> bool {
-    std::fs::symlink_metadata(dir.join(format!("{OWED}{file}"))).is_ok()
-}
-
 /// The exit of a command whose post is not confirmed.
 pub(super) const UNCONFIRMED_EXIT: u8 = 5;
 
@@ -498,6 +493,15 @@ pub(super) fn open_posts(dir: &Path) -> Result<Vec<String>, String> {
 pub(super) fn is_unknown(dir: &Path, file: &str) -> Result<bool, String> {
     let rows = read(dir, file)?;
     Ok(rows.last().is_some_and(|row| row.state == State::Unknown))
+}
+
+/// Whether the last post of `file` is confirmed; `None` with no post recorded.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn confirmed(dir: &Path, file: &str) -> Result<Option<bool>, String> {
+    let rows = read(dir, file)?;
+    Ok(rows.last().map(|row| row.state == State::Posted))
 }
 
 /// Why a round of the step in `dir` can't go on: a file whose last post is

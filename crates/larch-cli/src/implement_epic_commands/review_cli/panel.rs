@@ -18,7 +18,7 @@ use larch_core::implement_epic::{
     inputs::{self, Inputs},
     panel_answer,
     panel_pins::{Cli, Role},
-    sorting::{Route, record},
+    sorting::{Claim, Route, record},
     step_panel::unread_ordinary,
     utc_now, waiting,
 };
@@ -66,8 +66,8 @@ pub struct Ended {
     code: u8,
 }
 
-/// Make `part`'s call, and its one retry when it failed: two calls at most,
-/// also where a failed one left no file of its end.
+/// Make `part`'s call, and its one retry when it failed: two calls at most. A
+/// call that ended counts by its file or by its usage row, as in [`standing`].
 fn answered(
     call: impl Fn(&ReviewCliArgs) -> Verb,
     args: &ReviewPanelArgs,
@@ -78,14 +78,16 @@ fn answered(
     let mut lines = Vec::new();
     let mut retry = false;
     loop {
-        let due = round_inputs::trusted(dir).map(|files| {
+        let due = Evidence::read(dir, &args.step, args.round).map(|evidence| {
             let of = part.reviewer.as_str();
             let answer = panel_answer::file_name(Role::Review, &args.round.to_string(), of);
+            let role = Role::parse(&args.role).unwrap_or(Role::Check);
             // An answer that is there may still have to be posted, which the
             // call that wrote it does again with no CLI.
-            Calls::ended(&files, args.round)
+            evidence
+                .calls(role)
                 .due(of, name)
-                .or_else(|| files.contains_key(&answer).then_some(2))
+                .or_else(|| evidence.files.contains_key(&answer).then_some(2))
         });
         let attempt = match due {
             Ok(Some(attempt)) => {
@@ -351,14 +353,26 @@ fn took(evidence: &Evidence, more: &[String]) -> Result<Took, String> {
     Ok(took)
 }
 
+/// Whether the findings of round `round` are settled as they are: its record,
+/// an earlier larch's, asks for no sorting, and nothing sorted them.
+fn unfiltered(files: &Files, round: u32) -> bool {
+    files.contains_key(&Inputs::file(round))
+        && !inputs::asks_sorting(files, round)
+        && !files.contains_key(&record::file(round))
+}
+
 /// The findings left for settlement, each under the names its finders gave
 /// it.
 pub fn left(files: &Files, round: u32) -> Result<Vec<String>, String> {
-    let Some(sorted) = record::read(files, round)? else {
+    let kept: Vec<Claim> = if unfiltered(files, round) {
+        record::inventory(files, round).claims
+    } else if let Some(sorted) = record::read(files, round)? {
+        sorted.routed(Route::Keep).cloned().collect()
+    } else {
         return Ok(Vec::new());
     };
     let mut lines = Vec::new();
-    for claim in sorted.routed(Route::Keep) {
+    for claim in &kept {
         lines.push(format!(
             "## {}: blocking: {}",
             record::sources(claim),
@@ -509,16 +523,19 @@ pub fn review_panel_with(
         lines.push(end);
         return Ok(Outcome::with_code(lines, code));
     }
-    let sorted = sort(&SortFindingsArgs {
-        run: args.run.clone(),
-        step: args.step.clone(),
-        round: args.round,
-        prs: args.prs.clone(),
-        clone: judge,
-    })?;
-    lines.extend(sorted.lines);
-    if sorted.code != 0 {
-        return Ok(Outcome::with_code(lines, sorted.code));
+    let review = Role::parse(&args.role) == Some(Role::Review);
+    if !(review && unfiltered(&round_inputs::trusted(&dir)?, args.round)) {
+        let sorted = sort(&SortFindingsArgs {
+            run: args.run.clone(),
+            step: args.step.clone(),
+            round: args.round,
+            prs: args.prs.clone(),
+            clone: judge,
+        })?;
+        lines.extend(sorted.lines);
+        if sorted.code != 0 {
+            return Ok(Outcome::with_code(lines, sorted.code));
+        }
     }
     lines.extend(left(&round_inputs::trusted(&dir)?, args.round)?);
     lines.push(end);

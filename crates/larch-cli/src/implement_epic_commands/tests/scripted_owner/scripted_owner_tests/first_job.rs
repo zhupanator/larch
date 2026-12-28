@@ -5,11 +5,17 @@
 
 use super::{Owner, git, implement, last, references};
 use crate::implement_epic_commands::{
-    Outcome, ReviewCliArgs, ReviewFirstArgs, ReviewPanelArgs, Verb,
+    Outcome, ReviewCliArgs, ReviewFirstArgs, ReviewPanelArgs, SortFindingsArgs, Verb,
     review_cli::panel::{in_turn, noticed, review_panel_with},
-    review_first::{dispatch::Effects, review_first_at},
+    review_first::{
+        dispatch::{Effects, LiveJob},
+        review_first_at,
+    },
 };
-use larch_core::implement_epic::forge::ForgeKind;
+use larch_core::implement_epic::{
+    forge::{FailureKind, ForgeKind},
+    inputs, panel_sessions,
+};
 use larch_test_support::{CallHook, FakeRunForge};
 use std::{
     cell::{Cell, RefCell},
@@ -30,6 +36,14 @@ enum Cut {
     Before(u32),
     /// While the call's CLI runs, which nothing says the end of.
     During(u32),
+    /// With the call's answer saved, and nothing else said of its end.
+    Answered(u32),
+    /// With the call's end recorded and nothing of it posted yet.
+    Saved(u32),
+    /// With the call's usage row written and its ended-call file not.
+    Unended(u32),
+    /// While the judge's CLI runs, which nothing says the end of.
+    Judge,
     /// With the call's answer written and its post not sent.
     Unposted(u32),
     /// With the answer's post sent and its reply lost: the job itself ends.
@@ -46,7 +60,9 @@ pub struct Jobs {
     cut: Cell<Option<Cut>>,
     calls: Cell<u32>,
     started: RefCell<Vec<String>>,
-    live: RefCell<Vec<String>>,
+    live: RefCell<Vec<LiveJob>>,
+    /// The job that is there once the next job of `review-first` started.
+    beside: RefCell<Option<LiveJob>>,
 }
 
 /// The words a cut's unwinding carries: any other panic is a test's failure.
@@ -104,7 +120,7 @@ impl Owner {
                 |args, dir, parts| {
                     in_turn(|call| noticed(args, self.job_call(call)), args, dir, parts)
                 },
-                |sort| self.sorted(sort),
+                |sort| self.job_sort(sort),
             )
         };
         let effects = Effects {
@@ -123,6 +139,7 @@ impl Owner {
         assert_eq!(words[1], "implement-epic");
         self.jobs.started.borrow_mut().push(name.to_owned());
         self.jobs.calls.set(0);
+        self.jobs.live.borrow_mut().extend(self.jobs.beside.take());
         let jobs = dir.join("bgjob");
         fs::create_dir_all(&jobs).expect("bgjob");
         fs::write(jobs.join(format!("{name}.stdout.log")), "").expect("log");
@@ -149,7 +166,8 @@ impl Owner {
         self.jobs.calls.set(number);
         let cli = call.cli.clone().expect("cli");
         let cut = self.jobs.cut.get().filter(|cut| {
-            matches!(cut, Cut::Before(at) | Cut::During(at) | Cut::Unposted(at)
+            matches!(cut, Cut::Before(at) | Cut::During(at) | Cut::Answered(at)
+                | Cut::Saved(at) | Cut::Unended(at) | Cut::Unposted(at)
                 | Cut::ReplyLost(at) | Cut::Usage(at) | Cut::After(at) if *at == number)
         });
         let Some(cut) = cut else {
@@ -159,23 +177,42 @@ impl Owner {
         let answer = format!("findings-1-{cli}.md");
         match cut {
             Cut::Before(_) => cut_off(),
-            Cut::During(_) => {
-                let kept = self.bin.join("kept");
-                fs::write(self.bin.join("keep"), "").expect("keep");
-                self.review_cli(call)?;
-                // What the process would have done after its CLI never was.
-                restore(&kept, &self.dir);
+            Cut::During(_) | Cut::Answered(_) => {
                 let attempt = call.attempt.as_deref().expect("attempt");
+                let session = format!("session-{cli}.md");
                 let after = [
-                    answer,
-                    format!("session-{cli}.md"),
+                    answer.clone(),
+                    session.clone(),
                     format!("usage-review-1-{cli}-{attempt}-"),
                     format!("inputs-1-{cli}-{cli}-{attempt}-"),
                 ];
-                let mut state = self.world.forge.state();
-                let comments = &mut state.changes.get_mut(&self.pr).expect("pr").comments;
-                comments.retain(|comment| !after.iter().any(|name| comment.body.contains(name)));
-                drop(state);
+                let saved = if matches!(cut, Cut::Answered(_)) {
+                    vec![
+                        panel_sessions::writer_file(&answer),
+                        session,
+                        answer.clone(),
+                    ]
+                } else {
+                    Vec::new()
+                };
+                self.cut_during(&after, &saved, || self.review_cli(call))
+            }
+            Cut::Saved(_) => {
+                self.at_call("comments", self.dir.join(answer), 0, || cut_off());
+                self.review_cli(call)
+            }
+            Cut::Unended(_) => {
+                self.review_cli(call)?;
+                let ended = format!("inputs-1-{cli}-{cli}-1-");
+                for dir in [self.dir.clone(), self.dir.join("posting")] {
+                    for entry in fs::read_dir(dir).expect("dir").flatten() {
+                        if entry.file_name().to_string_lossy().starts_with(&ended) {
+                            let path = entry.path();
+                            let _ = fs::remove_file(&path).or_else(|_| fs::remove_dir_all(&path));
+                        }
+                    }
+                }
+                self.forget(&[ended]);
                 cut_off();
             }
             Cut::Unposted(_) | Cut::ReplyLost(_) => {
@@ -191,31 +228,110 @@ impl Owner {
                 self.write(".cli-call-9-1-1", &record);
                 cut_off();
             }
-            Cut::AtOnce | Cut::After(_) => {
+            Cut::AtOnce | Cut::Judge | Cut::After(_) => {
                 self.review_cli(call)?;
                 cut_off();
             }
         }
     }
 
+    /// The judge's calls within the job, cut off as `jobs.cut` says.
+    fn job_sort(&self, sort: &SortFindingsArgs) -> Verb {
+        if self.jobs.cut.get() != Some(Cut::Judge) {
+            return self.sorted(sort);
+        }
+        self.jobs.cut.set(None);
+        self.cut_during(&["sort-1".to_owned()], &[], || self.sorted(sort))
+    }
+
+    /// Make `call` and cut the job off as if it had been while the call's CLI
+    /// ran: what the process did after it never was, but for the files `saved`,
+    /// the last of them an answer whose post is owed. The comments that hold a
+    /// name of `after` are the call's.
+    fn cut_during(&self, after: &[String], saved: &[String], call: impl FnOnce() -> Verb) -> ! {
+        let kept = self.bin.join("kept");
+        let _ = fs::remove_dir_all(&kept);
+        fs::write(self.bin.join("keep"), "").expect("keep");
+        call().expect("the call");
+        let texts: Vec<String> = saved.iter().map(|name| self.read(name)).collect();
+        restore(&kept, &self.dir);
+        for (name, text) in saved.iter().zip(&texts) {
+            self.write(name, text);
+        }
+        if let Some(answer) = saved.last() {
+            self.write(&format!("owed-{answer}"), &texts[0]);
+        }
+        self.forget(after);
+        cut_off();
+    }
+
+    /// Take the comments that hold one of `names` from the PR.
+    fn forget(&self, names: &[String]) {
+        let mut state = self.world.forge.state();
+        let comments = &mut state.changes.get_mut(&self.pr).expect("pr").comments;
+        comments.retain(|comment| !names.iter().any(|name| comment.body.contains(name)));
+    }
+
     /// Have the first comment posted once `answer` is written cut as `cut`.
     fn at_post(&self, answer: PathBuf, cut: Cut) {
-        fn arm(forge: &Arc<FakeRunForge>, answer: PathBuf, cut: Cut) {
+        let forge = Arc::clone(&self.world.forge);
+        self.at_call("post_comment", answer, 0, move || {
+            if matches!(cut, Cut::ReplyLost(_)) {
+                forge.state().landed_refusals = 1;
+            } else {
+                cut_off();
+            }
+        });
+    }
+
+    /// Do `act` before the forge's `operation` that comes `skip` calls after
+    /// the first one with the file `there` written.
+    fn at_call(
+        &self,
+        operation: &'static str,
+        there: PathBuf,
+        skip: u32,
+        act: impl FnOnce() + Send + 'static,
+    ) {
+        fn arm(
+            forge: &Arc<FakeRunForge>,
+            operation: &'static str,
+            (there, skip): (PathBuf, u32),
+            act: Box<dyn FnOnce() + Send>,
+        ) {
             let again = Arc::clone(forge);
             let hook = move || {
-                if !answer.exists() {
-                    arm(&again, answer, cut);
-                } else if matches!(cut, Cut::ReplyLost(_)) {
-                    again.state().landed_refusals = 1;
+                if !there.exists() {
+                    arm(&again, operation, (there, skip), act);
+                } else if skip > 0 {
+                    arm(&again, operation, (there, skip - 1), act);
                 } else {
-                    cut_off();
+                    act();
                 }
             };
             let hook = CallHook(Box::new(hook));
-            let mut state = forge.state();
-            state.before.insert("post_comment".to_owned(), hook);
+            forge.state().before.insert(operation.to_owned(), hook);
         }
-        arm(&self.world.forge, answer, cut);
+        arm(&self.world.forge, operation, (there, skip), Box::new(act));
+    }
+
+    /// Change the round's record here and on the PR as `pairs` say, as an
+    /// earlier larch wrote it.
+    fn older_record(&self, pairs: &[(&str, &str)]) {
+        let change = |text: &str| {
+            pairs
+                .iter()
+                .fold(text.to_owned(), |text, (new, old)| text.replace(new, old))
+        };
+        let record = self.read("inputs-1.md");
+        for (new, _) in pairs {
+            assert!(record.contains(new), "{record}");
+        }
+        self.write("inputs-1.md", &change(&record));
+        let mut state = self.world.forge.state();
+        for comment in &mut state.changes.get_mut(&self.pr).expect("pr").comments {
+            comment.body = change(&comment.body);
+        }
     }
 
     /// Fakes that write each call down in `calls`, keep the step directory
@@ -390,7 +506,8 @@ fn one_entry_collects_the_panel(kind: ForgeKind) {
     assert_eq!(owner.review_lines(), ["1 ran codex,sonnet failed -"]);
     assert_eq!(owner.jobs.started.borrow().len(), 1);
     // A job under way is all there is to wait for.
-    owner.jobs.live.borrow_mut().push("first-1-1".to_owned());
+    let own = live_job("first-1-1", "review-first");
+    owner.jobs.live.borrow_mut().push(own);
     let waiting = owner.first(&[]);
     assert!(last(&waiting.lines).starts_with("wait first-1-1\twait --run "));
     assert_eq!(owner.jobs.started.borrow().len(), 1);
@@ -675,15 +792,7 @@ fn an_older_review_asks_only_who_is_left(kind: ForgeKind) {
     let owner = ready(kind);
     owner.jobs.cut.set(Some(Cut::After(1)));
     to_the_end(&owner);
-    let named = "panel: codex,sonnet\n";
-    let record = owner.read("inputs-1.md");
-    assert!(record.contains(named), "{record}");
-    owner.write("inputs-1.md", &record.replace(named, "panel: -\n"));
-    let mut state = owner.world.forge.state();
-    for comment in &mut state.changes.get_mut(&owner.pr).expect("pr").comments {
-        comment.body = comment.body.replace(named, "panel: -\n");
-    }
-    drop(state);
+    owner.older_record(&[NO_PANEL]);
     let answer = owner.read("findings-1-codex.md");
     assert!(last(&owner.first(&[]).lines).starts_with("wait first-1-2\t"));
     let done = owner.first(&[]);
@@ -691,6 +800,337 @@ fn an_older_review_asks_only_who_is_left(kind: ForgeKind) {
     assert_eq!(last(&done.lines), "answered 1 ran codex,sonnet failed -");
     assert_eq!(owner.cli_calls(), [1, 1, 0, 1]);
     assert_eq!(owner.read("findings-1-codex.md"), answer);
+}
+
+/// An earlier larch's record, which names no panel.
+const NO_PANEL: (&str, &str) = ("panel: codex,sonnet\n", "panel: -\n");
+
+/// #9799: with no panel in the log either, the files that are there make none:
+/// nothing is collected or called until one is recorded.
+fn a_round_with_no_panel_anywhere_asks_for_one(kind: ForgeKind) {
+    let owner = ready(kind);
+    owner.jobs.cut.set(Some(Cut::After(1)));
+    to_the_end(&owner);
+    owner.older_record(&[NO_PANEL]);
+    let log = owner.read("log.md");
+    let (panel, rest): (Vec<&str>, Vec<&str>) = log
+        .split_inclusive('\n')
+        .partition(|line| line.contains("its review panel: "));
+    assert_eq!(panel.len(), 1, "{log}");
+    owner.write("log.md", &rest.concat());
+    let record = owner.read("inputs-1.md");
+    let (part, text) = inputs::assignment(&record, 1, "codex", &[]);
+    owner.write(&part, &text);
+    for _ in 0..2 {
+        let why = owner.refused(&[]);
+        assert!(why.contains("run `panel --step s1`"), "{why}");
+    }
+    assert_eq!(owner.cli_calls(), [1, 0, 0, 0]);
+    assert_eq!(owner.jobs.started.borrow().len(), 1);
+    assert_eq!(owner.review_lines(), [] as [String; 0]);
+}
+
+/// Acceptance 4: a record that asks for no sorting either gives every
+/// reviewer's findings by their ids, and the judge is not called.
+fn an_older_review_is_not_sorted(kind: ForgeKind) {
+    let owner = ready(kind);
+    owner.jobs.cut.set(Some(Cut::After(1)));
+    to_the_end(&owner);
+    let sorting = format!("{}\n", inputs::SORTING);
+    owner.older_record(&[NO_PANEL, (&sorting, "")]);
+    owner.first(&[]);
+    let done = owner.first(&[]);
+    assert_eq!(done.code, 0, "{:?}", done.lines);
+    assert_eq!(last(&done.lines), "answered 1 ran codex,sonnet failed -");
+    let all = [KEPT[0], "## sonnet-1: blocking: a wish"];
+    assert_eq!(kept(&done), all);
+    assert_eq!(owner.cli_calls(), [1, 1, 0, 0]);
+    let again = owner.first(&[]);
+    assert_eq!((again.lines, again.code), (done.lines, done.code));
+}
+
+/// Acceptance 3: a failed first attempt whose usage row alone was written is
+/// the first attempt all the same.
+fn a_failed_attempt_with_a_row_alone_is_not_made_again(kind: ForgeKind) {
+    let owner = ready(kind);
+    owner.fails("codex", 1);
+    owner.jobs.cut.set(Some(Cut::Unended(1)));
+    to_the_end(&owner);
+    assert_eq!(owner.cli_calls(), [1, 0, 0, 0]);
+    owner.first(&[]);
+    let done = owner.first(&[]);
+    assert_eq!(done.code, 0, "{:?}", done.lines);
+    assert_eq!(
+        owner.outcomes(&done),
+        ["codex answered calls 2", "sonnet answered calls 1"]
+    );
+    assert_eq!(owner.cli_calls(), [2, 1, 0, 1]);
+    let usage = owner.read("cli-usage.tsv");
+    let attempts: Vec<&str> = usage
+        .lines()
+        .filter(|row| row.contains("\treview\t") && row.contains("\tcodex\t"))
+        .filter_map(|row| row.split('\t').nth(4))
+        .collect();
+    assert_eq!(attempts, ["1", "2"], "{usage}");
+}
+
+fn live_job(name: &str, verb: &str) -> LiveJob {
+    LiveJob {
+        name: name.to_owned(),
+        verb: Some(verb.to_owned()),
+    }
+}
+
+/// Behaviors 3 and 7: a reviewer job of another name, alive before its first
+/// record of a call, is waited for, and nothing starts beside it.
+fn a_live_job_of_another_name_is_waited_for(kind: ForgeKind) {
+    for verb in ["review-panel", "review-cli", "sort-findings"] {
+        let owner = ready(kind);
+        let live = |job| owner.jobs.live.borrow_mut().push(job);
+        live(live_job("ci-1", "land"));
+        live(live_job("old-panel", verb));
+        let waiting = owner.first(&["--prs", &owner.pr]);
+        assert_eq!(waiting.code, 0, "{:?}", waiting.lines);
+        assert_eq!(waiting.lines.len(), 2, "{:?}", waiting.lines);
+        assert!(waiting.lines[1].starts_with("wait old-panel\twait --run "));
+        assert!(owner.jobs.started.borrow().is_empty());
+        // One that started once the job had is seen before its first call.
+        owner.jobs.live.borrow_mut().clear();
+        owner.jobs.beside.replace(Some(live_job("old-panel", verb)));
+        owner.first(&["--prs", &owner.pr]);
+        assert_eq!(owner.jobs.started.borrow().len(), 1);
+        let printed = owner.read("bgjob/first-1-1.stdout.log");
+        assert!(printed.contains("\nwait old-panel\t"), "{printed}");
+        assert_eq!(owner.cli_calls(), [0; 4]);
+        assert!(last(&owner.first(&[]).lines).starts_with("wait old-panel\t"));
+        owner.jobs.live.borrow_mut().clear();
+        assert_eq!(owner.first(&[]).code, 1);
+        owner.first(&[]);
+        assert_eq!(owner.first(&[]).code, 0);
+        assert_eq!(owner.cli_calls(), [1, 1, 0, 1]);
+    }
+}
+
+/// Acceptance 3: while a lost call's row can't be put into the usage file,
+/// or a call's record can't be read, nobody is called.
+fn a_charge_that_is_not_recorded_holds_every_call(kind: ForgeKind) {
+    let owner = ready(kind);
+    owner.jobs.cut.set(Some(Cut::During(2)));
+    to_the_end(&owner);
+    assert_eq!(owner.cli_calls(), [1, 1, 0, 0]);
+    let usage = owner.dir.join("cli-usage.tsv");
+    let mode = |mode| fs::set_permissions(&usage, fs::Permissions::from_mode(mode)).expect("mode");
+    // The row is lost again, and the file takes none.
+    let row = owner.read("cli-usage.tsv");
+    let (before, lost) = row.trim_end().rsplit_once('\n').expect("a row");
+    owner.write("cli-usage.tsv", &format!("{before}\n"));
+    let record = format!("open\n{lost}\nassignment 0123456789ab\n");
+    owner.write(".cli-call-9-1-1", &record);
+    mode(0o444);
+    let held = |what: &str| {
+        for spent in [&[][..], &["--spent", "sonnet"]] {
+            let held = owner.first(spent);
+            assert_eq!(held.code, 1, "{:?}", held.lines);
+            let lines = held.lines.join("\n");
+            assert!(lines.contains(what), "{lines}");
+            assert!(last(&held.lines).starts_with("again: "), "{lines}");
+        }
+        assert_eq!(owner.cli_calls(), [1, 1, 0, 0]);
+        assert_eq!(owner.jobs.started.borrow().len(), 1);
+    };
+    held("\nunsettled the usage of the call ");
+    mode(0o644);
+    owner.write(".cli-call-9-1-1", "no record\n");
+    held("\nunsettled a call's record is unread: ");
+    // The job itself calls nobody then either.
+    let job = owner.first(&["--prs", &owner.pr, "--in-job"]);
+    assert_eq!(job.code, 1, "{:?}", job.lines);
+    assert_eq!(owner.cli_calls(), [1, 1, 0, 0]);
+    owner.write(".cli-call-9-1-1", &record);
+    assert_eq!(owner.first(&[]).code, 7);
+    owner.first(&["--spent", "sonnet"]);
+    let done = owner.first(&[]);
+    assert_eq!(done.code, 0, "{:?}", done.lines);
+    assert_eq!(owner.cli_calls(), [1, 2, 0, 1]);
+}
+
+/// Acceptance 3: a judge's call that was cut off is made again only once the
+/// owner counts it, as the judge's next attempt.
+fn an_uncertain_judge_is_not_asked_again_by_itself(kind: ForgeKind) {
+    let owner = ready(kind);
+    owner.jobs.cut.set(Some(Cut::Judge));
+    to_the_end(&owner);
+    for _ in 0..2 {
+        let held = owner.first(&[]);
+        assert_eq!(held.code, 7, "{:?}", held.lines);
+        let line = last(&held.lines);
+        assert!(line.starts_with("uncertain sort attempt 1 of "), "{line}");
+        let way_on = "`LARCH_CLAUDE_PID=\"$PPID\" review-first --run ";
+        assert!(line.contains(way_on), "{line}");
+        assert!(line.contains(" --step s1 --spent sort`"), "{line}");
+        assert_eq!(owner.cli_calls(), [1, 1, 0, 1]);
+    }
+    // The job's own look holds it too.
+    let job = owner.first(&["--prs", &owner.pr, "--in-job"]);
+    assert_eq!(job.code, 7, "{:?}", job.lines);
+    assert_eq!(owner.cli_calls(), [1, 1, 0, 1]);
+    assert_eq!(owner.first(&["--spent", "sort"]).code, 0);
+    let done = owner.first(&[]);
+    assert_eq!(done.code, 0, "{:?}", done.lines);
+    assert_eq!(kept(&done), KEPT);
+    assert_eq!(owner.cli_calls(), [1, 1, 0, 2]);
+    let spent = owner.read("sort-1-opus-1.md");
+    assert!(spent.contains("\nresult: failed "), "{spent}");
+    assert!(owner.read("sort-1-opus-2.md").contains("\nresult: ok\n"));
+}
+
+/// Acceptance 3: a clean review, with nothing to sort, stays the first
+/// review's while its last answer, or that call's ended file, is on no PR, and
+/// that post alone is made.
+fn a_clean_review_stays_open_while_a_post_is_owed(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    owner.jobs.cut.set(Some(Cut::Saved(2)));
+    goes_on_to_its_post(&owner, true);
+
+    let owner = clean_panel(kind);
+    let forge = Arc::clone(&owner.world.forge);
+    let there = owner.dir.join("findings-1-sonnet.md");
+    owner.at_call("post_comment", there, 0, move || {
+        forge.script_refusal("post_comment", FailureKind::Denied, "no");
+    });
+    goes_on_to_its_post(&owner, false);
+}
+
+/// An owner before its first review, whose reviewers find nothing.
+fn clean_panel(kind: ForgeKind) -> Owner {
+    let owner = ready(kind);
+    let clean = |name: &str, claim: &str, none: &str| {
+        let path = owner.bin.join(name);
+        let text = fs::read_to_string(&path).expect(name);
+        assert!(text.contains(claim), "{text}");
+        fs::write(path, text.replace(claim, none)).expect(name);
+    };
+    clean(
+        "codex.says",
+        "## 1. blocking: X loses its last line\nx.txt:1\nblocking: 1   not blocking: 0",
+        "result: none\nfindings: 0",
+    );
+    clean(
+        "sonnet.says",
+        "## 1. a wish\\ny.txt:2\\nfindings: 1",
+        "result: none\\nfindings: 0",
+    );
+    owner
+}
+
+/// The job ends with the post owed: the next calls make it, with no other
+/// call of a reviewer. `job` is whether another job does it, not the next
+/// call's own look at what the round's record lacks on the PR.
+fn goes_on_to_its_post(owner: &Owner, job: bool) {
+    let ended = to_the_end(owner);
+    assert!(last(&ended.lines).starts_with("again: "));
+    assert_eq!(owner.outcomes(&ended), [] as [String; 0]);
+    assert!(owner.dir.join("findings-1-sonnet.md").is_file());
+    if job {
+        let started = owner.first(&[]);
+        assert!(last(&started.lines).starts_with("wait first-1-2\t"));
+    }
+    let done = owner.first(&[]);
+    assert_eq!(done.code, 0, "{:?}", done.lines);
+    assert_eq!(last(&done.lines), "answered 1 ran codex,sonnet failed -");
+    assert_eq!(kept(&done), [] as [&str; 0]);
+    assert_eq!(owner.cli_calls(), [1, 1, 0, 0]);
+    // Each posted file has one comment, the last ones too.
+    let comments = owner.world.forge.state().changes[&owner.pr]
+        .comments
+        .clone();
+    for entry in fs::read_dir(&owner.dir).expect("dir").flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "findings-1-sonnet.md" || name.starts_with("inputs-1-sonnet-sonnet-") {
+            let marker = format!(":{name} -->");
+            let count = comments.iter().filter(|one| one.body.contains(&marker));
+            assert_eq!(count.count(), 1, "{name}");
+        }
+    }
+}
+
+/// Acceptance 3: there is no outcome while the sorting record or a call's
+/// file is not on the PR. Another job posts it, and nobody is called again.
+fn an_unconfirmed_record_holds_the_outcome(kind: ForgeKind) {
+    // The file whose post fails: the one written before it, and the posts
+    // between the two.
+    for (after, skip, lands) in [
+        ("sort-1.md", 1, false),
+        ("sort-1.md", 1, true),
+        ("sort-1.md", 0, false),
+    ] {
+        let case = format!("{after} {skip} {lands}");
+        let owner = ready(kind);
+        let forge = Arc::clone(&owner.world.forge);
+        let there = owner.dir.join(after);
+        owner.at_call("post_comment", there, skip, move || {
+            if lands {
+                // It is there, and the PR can't be read to see it.
+                forge.state().landed_refusals = 1;
+                let lost = FailureKind::Other;
+                forge.script_refusal("comments", lost, "down");
+            } else {
+                forge.script_refusal("post_comment", FailureKind::Denied, "no");
+            }
+        });
+        let ended = to_the_end(&owner);
+        assert_ne!(ended.code, 0, "{case}: {:?}", ended.lines);
+        assert!(last(&ended.lines).starts_with("again: "), "{case}");
+        assert_eq!(owner.outcomes(&ended), [] as [String; 0], "{case}");
+        assert_eq!(owner.review_lines(), [] as [String; 0], "{case}");
+        let started = owner.first(&[]);
+        assert!(
+            last(&started.lines).starts_with("wait first-1-2\t"),
+            "{case}: {:?}",
+            started.lines
+        );
+        let done = owner.first(&[]);
+        assert_eq!(done.code, 0, "{case}: {:?}", done.lines);
+        assert_eq!(kept(&done), KEPT, "{case}");
+        assert_eq!(owner.cli_calls(), [1, 1, 0, 1], "{case}");
+        for name in ["sort-1.md", "sort-1-opus-1.md", "findings-1-codex.md"] {
+            assert_eq!(posted(&owner, name), 1, "{case}: {name}");
+        }
+    }
+}
+
+/// Behavior 5: an answer saved by a call that was cut off before its records
+/// is that call's: it is posted, and nobody is called for it again.
+fn a_saved_answer_of_a_lost_call_is_used(kind: ForgeKind) {
+    for (fails, cut) in [(1, Cut::Answered(2)), (0, Cut::Answered(1))] {
+        let owner = ready(kind);
+        owner.fails("codex", fails);
+        owner.jobs.cut.set(Some(cut));
+        to_the_end(&owner);
+        let calls = fails + 1;
+        assert_eq!(owner.cli_calls(), [calls, 0, 0, 0]);
+        let answer = owner.read("findings-1-codex.md");
+        let why = owner.refused(&["--spent", "codex"]);
+        assert!(why.contains("codex has no uncertain call"), "{why}");
+        let started = owner.first(&[]);
+        assert!(
+            last(&started.lines).starts_with("wait first-1-2\t"),
+            "{cut:?}: {:?}",
+            started.lines
+        );
+        let done = owner.first(&[]);
+        assert_eq!(done.code, 0, "{cut:?}: {:?}", done.lines);
+        assert_eq!(
+            owner.outcomes(&done),
+            [
+                format!("codex answered calls {calls}"),
+                "sonnet answered calls 1".to_owned()
+            ]
+        );
+        assert_eq!(owner.cli_calls(), [calls, 1, 0, 1], "{cut:?}");
+        assert_eq!(owner.read("findings-1-codex.md"), answer);
+        assert_eq!(posted(&owner, "findings-1-codex.md"), 1, "{cut:?}");
+    }
 }
 
 /// A clone that can't be made ends the job with its reason and no call.
@@ -748,4 +1188,13 @@ on_both! {
     a_spent_retry_on_github a_spent_retry_on_gitlab a_spent_retry_leaves_the_reviewer_out;
     an_older_review_on_github an_older_review_on_gitlab an_older_review_asks_only_who_is_left;
     a_failed_clone_on_github a_failed_clone_on_gitlab a_failed_clone_spends_no_call;
+    no_panel_on_github no_panel_on_gitlab a_round_with_no_panel_anywhere_asks_for_one;
+    unsorted_on_github unsorted_on_gitlab an_older_review_is_not_sorted;
+    a_row_alone_on_github a_row_alone_on_gitlab a_failed_attempt_with_a_row_alone_is_not_made_again;
+    another_name_on_github another_name_on_gitlab a_live_job_of_another_name_is_waited_for;
+    unrecorded_on_github unrecorded_on_gitlab a_charge_that_is_not_recorded_holds_every_call;
+    a_judge_on_github a_judge_on_gitlab an_uncertain_judge_is_not_asked_again_by_itself;
+    a_clean_review_on_github a_clean_review_on_gitlab a_clean_review_stays_open_while_a_post_is_owed;
+    unconfirmed_on_github unconfirmed_on_gitlab an_unconfirmed_record_holds_the_outcome;
+    a_saved_answer_on_github a_saved_answer_on_gitlab a_saved_answer_of_a_lost_call_is_used;
 }

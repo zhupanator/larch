@@ -94,6 +94,9 @@ pub enum First {
 /// The state of a step's first review, by its trusted `files` and its
 /// `reservations`. `names` are all its files, carried ones included.
 ///
+/// `owing` is the round, if any, with a file whose post is not confirmed: a
+/// review that no triage has read stays open until each is on the PR.
+///
 /// # Errors
 /// A round's record not in its form.
 pub fn first_review(
@@ -101,12 +104,13 @@ pub fn first_review(
     names: &[String],
     reservations: &BTreeMap<u32, Reservation>,
     migrated: bool,
+    owing: Option<u32>,
 ) -> Result<First, String> {
     let newest = newest(names);
     let trusted: Vec<String> = files.keys().cloned().collect();
     let ran = rounds::review_rounds(&trusted, |name| files.get(name).cloned());
     let read = |round: u32| {
-        files.contains_key(&record::file(round))
+        (owing != Some(round) && files.contains_key(&record::file(round)))
             || ["triage", "findings"]
                 .iter()
                 .any(|kind| files.contains_key(&format!("{kind}-{round}.md")))
@@ -116,7 +120,9 @@ pub fn first_review(
         let is_review = match inputs::of_round(files, round)? {
             Some(record) => {
                 record.role == REVIEW
-                    && (!whole_panel_answered(files, &record) || unsorted(files, &record))
+                    && (owing == Some(round)
+                        || !whole_panel_answered(files, &record)
+                        || unsorted(files, &record))
             }
             None => {
                 !ran.contains(&round)
@@ -211,7 +217,7 @@ pub fn prepared(
     reservations: &BTreeMap<u32, Reservation>,
     migrated: bool,
 ) -> Result<Option<u32>, String> {
-    let First::Open(round) = first_review(files, names, reservations, migrated)? else {
+    let First::Open(round) = first_review(files, names, reservations, migrated, None)? else {
         return Ok(None);
     };
     let called = inputs::parts(files, round).next().is_some()
@@ -259,7 +265,7 @@ mod tests {
 
     fn first(marks: &[(u32, Option<Mark>)], files: &[(&str, &str)], migrated: bool) -> First {
         let (files, names, reservations) = state(marks, files);
-        first_review(&files, &names, &reservations, migrated).expect("state")
+        first_review(&files, &names, &reservations, migrated, None).expect("state")
     }
 
     fn record(round: u32, role: &str) -> String {
@@ -369,6 +375,21 @@ mod tests {
         let earlier = own.replace(&format!("{}\n", inputs::SORTING), "");
         let earlier = [("inputs-1.md", earlier.as_str()), codex, sonnet];
         assert_eq!(first(&one, &earlier, false), First::Later(vec![1]));
+        // Open while a post of it is owed, clean or sorted, until it is read.
+        let owing = |files: &[(&str, &str)], round| {
+            let (files, names, reservations) = state(&one, files);
+            first_review(&files, &names, &reservations, false, Some(round)).expect("state")
+        };
+        let clean = [
+            bound,
+            ("findings-1-codex.md", "x"),
+            ("findings-1-sonnet.md", "x"),
+        ];
+        assert_eq!(owing(&clean, 1), First::Open(1));
+        assert_eq!(owing(&clean, 2), First::Later(vec![1]));
+        assert_eq!(owing(&sorted, 1), First::Open(1));
+        let triaged = [bound, codex, sonnet, ("triage-1.md", "x")];
+        assert_eq!(owing(&triaged, 1), First::Later(vec![1]));
         // Answers with no record are an earlier larch's.
         assert_eq!(first(&one, &read[..1], false), First::Later(vec![1]));
         let full = [

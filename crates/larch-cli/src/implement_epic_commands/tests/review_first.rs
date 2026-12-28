@@ -631,7 +631,8 @@ mod review_first_tests {
         assert!(text.expect("brief").contains(MOVED));
     }
 
-    /// A review that ran whole, or that is sorted, is not ready to run.
+    /// A review that ran whole, or that is sorted, is not ready to run once a
+    /// triage has read it.
     fn a_finished_review_is_not_prepared_again(kind: ForgeKind) {
         for last in ["findings-1-sonnet.md", "sort-1.md"] {
             let world = world(kind);
@@ -640,13 +641,16 @@ mod review_first_tests {
             for file in ["findings-1-codex.md", last] {
                 fs::write(dir(&world).join(file), "x").expect("file");
             }
-            if last != "sort-1.md" {
+            if last == "sort-1.md" {
+                // It is on no PR, so the review goes on until it is.
+                assert_eq!(round(&first(&world, &given, &[]).expect("owed")), 1);
+            } else {
                 // Its answers are given until a triage has read them.
                 let done = first(&world, &given, &[]).expect("collected");
                 let end = "answered 1 ran codex,sonnet failed -";
                 assert_eq!(done.lines.last().map(String::as_str), Some(end));
-                fs::write(dir(&world).join("triage-1.md"), "x").expect("triage");
             }
+            fs::write(dir(&world).join("triage-1.md"), "x").expect("triage");
             for prs in [&[][..], &given] {
                 stopped(&first(&world, prs, &[]).expect("later"), 6, "later 1: ");
             }

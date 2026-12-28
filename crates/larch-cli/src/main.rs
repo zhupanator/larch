@@ -77,6 +77,8 @@ mod diagram_commands;
 mod difficulty_calibration_commands;
 mod difficulty_commands;
 mod dirty_tree_commands;
+#[cfg(test)]
+mod dispatch_tests;
 mod drafter_commands;
 mod execution_issue_commands;
 mod external_agent;

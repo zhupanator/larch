@@ -2322,6 +2322,9 @@ mod scripted_session_tests {
             "After an uncertain write run the same command again before anything else: it posts the same text only once.",
             "Never do this with a private entry, or with one that blocks a step",
             "Every other bug is the debugger's to file",
+            "You alone start a step whose issue reports only bugs of larch. While that is very small work, let later bugs join: with `set --run $RUN <step> blocked_by=<steps>`",
+            "unless a step under way, an open PR or a repair of the debugger has the same files or behavior in hand: then it goes on collecting",
+            "once a step can't go on without the repair, or nothing else in the epic can go on, whatever its size",
             "When the send failed, leave it unmarked",
             "run `anomaly --run $RUN --open` and put each line it prints into the report",
         ] {

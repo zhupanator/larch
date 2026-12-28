@@ -30,6 +30,7 @@ fn codex_exec_auth_covers_shell_markdown_and_rust_without_duplicate_shell_findin
         "crates/example/src/direct.rs",
         b"use std::process::Command;\nfn run() { Command::new(\"codex\").args([\"exec\", \"--full-auto\"]); }\n",
     );
+    repository.write("test_data/binary.tar", b"\xff\x00");
     repository.commit_all();
 
     TempRepo::command_from(repository.path())

@@ -28,3 +28,6 @@ docs/repository-migration/github-migration.patch -whitespace
 # Runtime logs are committed in development branches for auditability, but
 # they must not ship in the plugin archive consumed by users.
 larch-logs/ export-ignore
+
+# Prepared git repositories for the tests (docs/rust-testing.md).
+test_data/git/**/*.tar binary

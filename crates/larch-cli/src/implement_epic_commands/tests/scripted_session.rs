@@ -2322,9 +2322,13 @@ mod scripted_session_tests {
             "After an uncertain write run the same command again before anything else: it posts the same text only once.",
             "Never do this with a private entry, or with one that blocks a step",
             "Every other bug is the debugger's to file",
-            "You alone start a step whose issue reports only bugs of larch. While that is very small work, let later bugs join: with `set --run $RUN <step> blocked_by=<steps>`",
-            "unless a step under way, an open PR or a repair of the debugger has the same files or behavior in hand: then it goes on collecting",
-            "once a step can't go on without the repair, or nothing else in the epic can go on, whatever its size",
+            "You alone start a step whose issue reports only bugs of larch. Judge it before every start of it, the first pass's and the last ones included",
+            "or nothing else in the epic can go on. While it is very small work, let later bugs join.",
+            "No step under way, open PR or repair of the debugger has the same files or behavior in hand. Of collecting steps that overlap, each is blocked by the one before",
+            "No step under way forbids them now, as `/release` does between its mandatory waits.",
+            "A step that another step can't go on without waits only for the last.",
+            "with `set --run $RUN <step> blocked_by=<steps>`, each unfinished step that neither waits for it nor collects bugs",
+            "Where none can serve, leave its `start` line unacted and `watch`: `next` prints it again on a later pass.",
             "When the send failed, leave it unmarked",
             "run `anomaly --run $RUN --open` and put each line it prints into the report",
         ] {
@@ -2332,6 +2336,34 @@ mod scripted_session_tests {
         }
         for kind in KINDS {
             one_owner_for_each_bug(kind);
+        }
+    }
+
+    /// #10107: `next` starts no step that collects bugs while it has the
+    /// blockers the session added, starts it once they are taken out, and
+    /// prints a `start` left unacted again.
+    #[test]
+    fn a_step_that_collects_bugs_is_held_by_added_blockers_on_both_forges() {
+        for kind in KINDS {
+            let session = Session::new(kind, &[("s1", 2), ("s2", 3), ("s3", 4)]);
+            let blocked = |step: &str, by: &str| {
+                let field = format!("blocked_by={by}");
+                ok(&["set", "--run", &session.run, step, &field]);
+            };
+            // `s2` and `s3` collect bugs and overlap; `s1` is other work.
+            blocked("s2", "s1");
+            blocked("s3", "s1,s2");
+            assert_eq!(session.next(), ["start s1 issue", "go"]);
+            session.start_owner("s1", None);
+            assert_eq!(session.next(), ["wait"]);
+            // Once `s2` may start, `s3` still waits for it.
+            blocked("s2", "-");
+            blocked("s3", "s2");
+            for _ in 0..2 {
+                assert_eq!(session.next(), ["start s2 issue", "go"]);
+            }
+            session.start_owner("s2", None);
+            assert_eq!(session.next(), ["wait"]);
         }
     }
 }

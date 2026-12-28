@@ -267,6 +267,13 @@ mod real_trees_tests {
         step
     }
 
+    /// Where to lift the approval of a step reviewed at `reviewed`, so that no
+    /// landing on the recorded answers runs `lift-carry`: the landing authorizes
+    /// at the reviewed head, and only the same change takes a lift from another.
+    fn uncarried<'a>(want: Want, reviewed: &'a str, head: &'a str) -> &'a str {
+        if want == Want::Same { head } else { reviewed }
+    }
+
     fn lifting(case: Case, kind: ForgeKind, lifted: &str, head: &str) -> Lifting {
         let step = Lifting::at(kind, StepKind::Issue, By::Answer, head, lifted);
         let mut state = step.world.forge.state();
@@ -376,7 +383,7 @@ mod real_trees_tests {
                 "{kind:?}: record"
             );
 
-            let step = moved(case, kind, reviewed, head);
+            let step = moved_lifted(case, kind, reviewed, uncarried(want, reviewed, head), head);
             let line = last(&step.land());
             let expected = match want {
                 Want::Same => "merged s1".to_owned(),
@@ -1085,7 +1092,8 @@ mod real_trees_tests {
             for (head, want) in [("updated", Want::Same), ("other", Want::Changed)] {
                 let case = Case("stack");
                 let [lower, upper, head] = case.ids(["lower", "upper", head]);
-                let step = moved(case, kind, &lower, &head);
+                let lifted = uncarried(want, &lower, &head);
+                let step = moved_lifted(case, kind, &lower, lifted, &head);
                 let forge = &step.world.forge;
                 let project = names(kind).lib;
                 let top = format!("{project}{}8", names(kind).change);

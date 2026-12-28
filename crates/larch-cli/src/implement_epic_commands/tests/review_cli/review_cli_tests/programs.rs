@@ -73,6 +73,7 @@ type Vendor = Arc<dyn Fn(Called) -> Answering + Send + Sync>;
 pub struct Programs {
     vendors: Mutex<BTreeMap<&'static str, Vendor>>,
     real_git: AtomicBool,
+    checked_out: AtomicBool,
     real_vendors: AtomicBool,
     real: TokioProcessRunner,
 }
@@ -110,6 +111,12 @@ impl Programs {
 
     pub fn has(&self, name: &str) -> bool {
         self.vendors.lock().expect("vendors").contains_key(name)
+    }
+
+    /// Whether a call asked git, which was not the installed one, to check
+    /// something out.
+    pub fn checked_out(&self) -> bool {
+        self.checked_out.load(Ordering::Relaxed)
     }
 
     /// Run the installed git: the test is of what git does.
@@ -157,7 +164,13 @@ impl ExternalProcessRunner for Programs {
             directory: request.working_directory().to_path_buf(),
         };
         let name = match request.program() {
-            ExternalProgram::Git(operation) => Err(operation.subcommand()),
+            ExternalProgram::Git(operation) => {
+                let subcommand = operation.subcommand();
+                if subcommand == "checkout" {
+                    self.checked_out.store(true, Ordering::Relaxed);
+                }
+                Err(subcommand)
+            }
             ExternalProgram::Vendor(VendorProgram::Codex) => Ok("codex"),
             ExternalProgram::Vendor(VendorProgram::Claude) => Ok("claude"),
             ExternalProgram::Vendor(VendorProgram::Cursor) => Ok("cursor"),

@@ -107,6 +107,13 @@ mod review_cli_tests {
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     }
 
+    /// The branch checked out in `clone`.
+    fn branch_of(clone: &Path) -> String {
+        let head = read(clone, ".git/HEAD");
+        let branch = head.trim_end().strip_prefix("ref: refs/heads/");
+        branch.expect("a branch is checked out").to_owned()
+    }
+
     fn commit(repository: &GitRepository, files: &[&str]) -> String {
         for file in files {
             repository
@@ -1148,7 +1155,7 @@ fi
                 assert!(error.contains(why), "{error}");
                 assert!(!setup.started(), "no CLI started: {why}");
                 assert!(!stage(&clone, "review-review-1-codex-1").exists(), "{why}");
-                assert_eq!(in_clone(&clone, &["symbolic-ref", "--short", "HEAD"]), "up");
+                assert_eq!(branch_of(&clone), "up");
             };
             for (head, why) in [
                 ("f".repeat(40), "the clone has not"),
@@ -1175,10 +1182,7 @@ fi
             fs::write(clone.join("up.txt"), "mine\n").expect("ignored");
             let error = setup.call(&args).expect_err("ignored");
             assert!(error.contains("ignored up.txt"), "{error}");
-            assert_eq!(
-                in_clone(&clone, &["symbolic-ref", "--short", "HEAD"]),
-                "low"
-            );
+            assert_eq!(branch_of(&clone), "low");
             assert_eq!(
                 fs::read_to_string(clone.join("up.txt")).expect("kept"),
                 "mine\n"
@@ -1600,7 +1604,7 @@ fi
             assert!(error.contains("forge down"), "{error}");
             assert!(!setup.started(), "no CLI started");
             assert!(!clone.join(".git/scratch").exists(), "nothing staged");
-            assert_eq!(in_clone(&clone, &["symbolic-ref", "--short", "HEAD"]), "up");
+            assert!(!setup.programs.checked_out(), "the clone was moved");
         }
     }
 
@@ -5165,7 +5169,7 @@ fi
             assert!(!setup.started(), "no CLI started");
             assert!(setup.statuses().is_empty(), "no row");
             assert!(!clone.join(".git/scratch").exists(), "nothing staged");
-            assert_eq!(in_clone(&clone, &["symbolic-ref", "--short", "HEAD"]), "up");
+            assert!(!setup.programs.checked_out(), "the clone was moved");
 
             // The same id posted meanwhile, read back after the post.
             let refused = "failed the PR's session-codex.md holds `abcd1234`, no codex session";
@@ -5182,7 +5186,7 @@ fi
             assert!(!setup.started(), "no CLI started");
             assert!(setup.statuses().is_empty(), "no row");
             assert!(!clone.join(".git/scratch").exists(), "nothing staged");
-            assert_eq!(in_clone(&clone, &["symbolic-ref", "--short", "HEAD"]), "up");
+            assert!(!setup.programs.checked_out(), "the clone was moved");
 
             // Read back after a first call: the answer is not posted.
             setup.clear_comments(&pr);

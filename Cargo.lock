@@ -3362,11 +3362,13 @@ dependencies = [
 name = "larch-test-support"
 version = "61.2.0"
 dependencies = [
+ "flate2",
  "larch-adapters",
  "larch-core",
  "nix",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "tokio",
 ]

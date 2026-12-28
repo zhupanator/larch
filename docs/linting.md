@@ -339,8 +339,9 @@ The ruleset requires a merge queue with `ALLGREEN`, a 60-minute check-response
 timeout, `max_entries_to_build=1`, `max_entries_to_merge=1`,
 `min_entries_to_merge=1`, `min_entries_to_merge_wait_minutes=0`, and squash
 merges. The workflow receives `merge_group` `checks_requested` events and runs
-the full, read-only validation lane before each merge. A normal push to `main`
-starts only the trusted cache-publication workflow. It may publish an expensive
+the full, read-only validation lane before each merge. A push to `main`
+runs every check [once more](rust-testing.md#after-each-merge), and starts the
+trusted cache-publication workflow. That one may publish an expensive
 cache only from a successful `CI` merge-group source with the exact final main
 SHA, or, in a user-owned repository, by compiling the dependencies
 from the `main` checkout. Merge-group validation itself cannot write a cache. The publisher's
@@ -376,7 +377,7 @@ A partial edit that updates the Makefile but forgets the workflow YAML would sil
 
 Two scanners run as dedicated CI jobs in `.github/workflows/ci.yaml`:
 
-- **`gitleaks`**: The manual local pre-commit stage calls `scripts/larch.sh lint gitleaks`; the Rust command verifies the pinned `v8.30.1` release archive, extracted binary, and reported version. CI uses a separate checksum-pinned workflow installer, revalidates its cache entry before both scans, and does not build `larch-cli`. It scans the working tree and PR commit range, with what each merge commit adds itself; the manual local scan uses `--no-git` on the working tree. On a PR, this job and `trufflehog` fetch the commits that the PR adds, with their parents, and fall back to the full history when the last 100 commits don't hold them (`.github/actions/pull-request-history`).
+- **`gitleaks`**: The manual local pre-commit stage calls `scripts/larch.sh lint gitleaks`; the Rust command verifies the pinned `v8.30.1` release archive, extracted binary, and reported version. CI uses a separate checksum-pinned workflow installer, revalidates its cache entry before both scans, and does not build `larch-cli`. It scans the working tree and PR commit range, with what each merge commit adds itself; the manual local scan uses `--no-git` on the working tree. On a PR, this job and `trufflehog` fetch the commits that the PR adds, with their parents, and fall back to the full history when the last 100 commits don't hold them (`.github/actions/pull-request-history`). After each merge both scanners read the full history. `.gitleaksignore` lists the old findings there that were judged harmless, each by its commit, file, rule and line.
 - **`trufflehog`** — Runs `trufflesecurity/trufflehog` pinned to its commit SHA for `v3.100.1` (supply-chain: tags are mutable) with `version: 3.100.1` pinning the Docker image and `--only-verified`, so findings fire only for credentials that authenticate against a live provider API.
 
 See the canonical

@@ -543,6 +543,27 @@ fn a_failed_stage_does_not_reach_the_asset_job() {
     assert!(calls[0].contains("release build-assets ") && calls[0].contains(&tagged));
 }
 
+#[test]
+fn an_empty_baseline_stages_nothing_and_leaves_no_earlier_stage() {
+    let release = Fixture::new();
+    release.succeed(DRIVER);
+    let tags = || git(&release.checkout, &["tag", "--list"]);
+    let refused = || {
+        let output = release.run_with(&fence(STAGE), "", &[("BASELINE_TAG", "")]);
+        assert!(!output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("the baseline tag is empty"), "{stderr}");
+        let output = release.run(&fence(ASSETS), "");
+        assert!(!output.status.success(), "{output:?}");
+    };
+    refused();
+    assert_eq!(tags(), "");
+
+    release.succeed(STAGE);
+    assert_eq!(tags(), format!("v{NEW}"));
+    refused();
+}
+
 /// The recorded notes and PR list always cover the same PRs. Otherwise a resumed
 /// release would drop the ones that merged during the run.
 #[test]

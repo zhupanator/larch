@@ -198,6 +198,13 @@ fn checked_version(version: &str) -> Step {
         .ok_or_else(|| "the version is not MAJOR.MINOR.PATCH".to_owned())
 }
 
+fn required(name: &str, value: &str) -> Step {
+    if value.trim().is_empty() {
+        return Err(format!("the {name} is empty."));
+    }
+    Ok(())
+}
+
 /// What `/release` was asked for, when every word is one it takes.
 #[derive(Debug, Default, Eq, PartialEq)]
 struct Flags {
@@ -394,11 +401,8 @@ pub fn redact_notes(pr_list: &Path) -> Step {
 pub fn cut(candidate: &Candidate, baseline_tag: &str, release_sha: &str) -> Step {
     let version = &candidate.version;
     checked_version(version)?;
-    for (name, value) in [("baseline tag", baseline_tag), ("release SHA", release_sha)] {
-        if value.trim().is_empty() {
-            return Err(format!("the {name} is empty."));
-        }
-    }
+    required("baseline tag", baseline_tag)?;
+    required("release SHA", release_sha)?;
     let checkout = Checkout::current()?;
     let notes = Notes::beside(&candidate.pr_list)?;
     let redacted = notes.require_redacted()?;
@@ -557,6 +561,7 @@ pub fn stage_candidate(candidate: &Candidate, pr: &str, baseline_tag: &str) -> S
     for name in ["stage.env", "reconcile-notes.env"] {
         write(&notes.file(name), "")?;
     }
+    required("baseline tag", baseline_tag)?;
     let staged = stage(&checkout, &notes, candidate, pr)?;
     let source = one_value(&staged, "SOURCE_COMMIT")?;
     let list = candidate.pr_list.to_string_lossy();

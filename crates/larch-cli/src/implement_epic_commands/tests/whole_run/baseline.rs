@@ -29,6 +29,8 @@ mod baseline_tests {
     };
     use std::{
         fs,
+        sync::OnceLock,
+        thread,
         time::{Duration, SystemTime},
     };
 
@@ -358,22 +360,86 @@ mod baseline_tests {
             .collect()
     }
 
+    /// What one run of a step did.
+    struct Seen {
+        calls: Tally,
+        /// How many calls of a reviewer CLI it made.
+        asked: usize,
+        judged: usize,
+        given: Vec<String>,
+    }
+
+    fn seen(kind: ForgeKind, course: Course) -> Seen {
+        let harness = step(kind, course);
+        Seen {
+            calls: tally(&harness.host_calls()),
+            asked: harness.panel.reads().len(),
+            judged: judgments(&harness),
+            given: given(&harness),
+        }
+    }
+
+    /// The runs of one course on both forges, each made once in this process
+    /// and shared by the tests that read it.
+    struct Runs(Course, [OnceLock<Seen>; 2]);
+
+    impl Runs {
+        const fn of(course: Course) -> Self {
+            Self(course, [const { OnceLock::new() }; 2])
+        }
+
+        fn on(&self, kind: ForgeKind) -> &Seen {
+            let slot = match kind {
+                ForgeKind::GitHub => 0,
+                ForgeKind::GitLab => 1,
+            };
+            self.1[slot].get_or_init(|| seen(kind, self.0))
+        }
+    }
+
+    static CLEAN: Runs = Runs::of(clean);
+    static FINDING: Runs = Runs::of(finding);
+    static INTERRUPTED: Runs = Runs::of(interrupted);
+
+    /// `test` on both forges, side by side.
+    fn on_both(test: impl Fn(ForgeKind) + Sync) {
+        thread::scope(|scope| {
+            for kind in FORGES {
+                let test = &test;
+                scope.spawn(move || test(kind));
+            }
+        });
+    }
+
     /// `course` on both forges: its host calls, then, apart from them, its
     /// reviewer CLI calls, the owner's judgments and the instructions given.
-    fn case(course: Course, calls: &str, (asked, judged): (usize, usize), briefs: &[&str]) {
-        for kind in FORGES {
-            let harness = step(kind, course);
-            assert_eq!(table(&tally(&harness.host_calls())), listed(calls));
-            assert_eq!(harness.panel.reads().len(), asked, "reviewer calls");
-            assert_eq!(judgments(&harness), judged, "judgments");
-            assert_eq!(given(&harness), briefs);
-        }
+    fn case(course: &Runs, calls: &str, (asked, judged): (usize, usize), briefs: &[&str]) {
+        on_both(|kind| {
+            let seen = course.on(kind);
+            assert_eq!(table(&seen.calls), listed(calls));
+            assert_eq!(seen.asked, asked, "reviewer calls");
+            assert_eq!(seen.judged, judged, "judgments");
+            assert_eq!(seen.given, briefs);
+        });
+    }
+
+    /// #9799: what `review-first` changes in a case is its calls alone. The
+    /// panel, the judgments and the instructions given stay the same.
+    fn review_first(before: &Runs, after: Course, listing: &str) {
+        on_both(|kind| {
+            let (before, after) = (before.on(kind), seen(kind, after));
+            let changed = difference(&before.calls, &after.calls);
+            assert_eq!(changed.join("\n") + "\n", listed(listing));
+            assert_eq!(before.asked, after.asked);
+            assert_eq!(before.judged, after.judged);
+            assert_eq!(before.given, after.given);
+        });
     }
 
     #[test]
     fn a_clean_first_review_makes_the_listed_calls_on_both_forges() {
         case(
-            clean,
+            &CLEAN,
             include_str!("fixtures/baseline/clean.txt"),
             (2, 0),
             &[
@@ -389,7 +455,7 @@ mod baseline_tests {
     #[test]
     fn a_first_review_with_a_finding_makes_the_listed_calls_on_both_forges() {
         case(
-            finding,
+            &FINDING,
             include_str!("fixtures/baseline/finding.txt"),
             (4, 2),
             &[
@@ -409,7 +475,7 @@ mod baseline_tests {
     #[test]
     fn an_interrupted_first_review_makes_the_listed_calls_on_both_forges() {
         case(
-            interrupted,
+            &INTERRUPTED,
             include_str!("fixtures/baseline/interrupted.txt"),
             (2, 0),
             &[
@@ -422,38 +488,22 @@ mod baseline_tests {
         );
     }
 
-    /// #9799: what `review-first` changes in each case is its calls alone.
-    /// The panel, the judgments and the instructions given stay the same.
     #[test]
-    fn review_first_changes_the_listed_calls_on_both_forges() {
-        let cases: [(Course, Course, &str); 3] = [
-            (
-                clean,
-                clean_first,
-                include_str!("fixtures/review-first/clean.txt"),
-            ),
-            (
-                finding,
-                finding_first,
-                include_str!("fixtures/review-first/finding.txt"),
-            ),
-            (
-                interrupted,
-                interrupted_first,
-                include_str!("fixtures/review-first/interrupted.txt"),
-            ),
-        ];
-        for kind in FORGES {
-            for (before, after, listing) in cases {
-                let (before, after) = (step(kind, before), step(kind, after));
-                let count = |harness: &Harness| tally(&harness.host_calls());
-                let changed = difference(&count(&before), &count(&after));
-                assert_eq!(changed.join("\n") + "\n", listed(listing));
-                assert_eq!(before.panel.reads().len(), after.panel.reads().len());
-                assert_eq!(judgments(&before), judgments(&after));
-                assert_eq!(given(&before), given(&after));
-            }
-        }
+    fn review_first_changes_the_listed_calls_of_a_clean_review_on_both_forges() {
+        let listing = include_str!("fixtures/review-first/clean.txt");
+        review_first(&CLEAN, clean_first, listing);
+    }
+
+    #[test]
+    fn review_first_changes_the_listed_calls_of_a_finding_on_both_forges() {
+        let listing = include_str!("fixtures/review-first/finding.txt");
+        review_first(&FINDING, finding_first, listing);
+    }
+
+    #[test]
+    fn review_first_changes_the_listed_calls_of_an_interrupted_review_on_both_forges() {
+        let listing = include_str!("fixtures/review-first/interrupted.txt");
+        review_first(&INTERRUPTED, interrupted_first, listing);
     }
 
     /// Acceptance 3: one more owner command shows, with what it was for,
@@ -461,12 +511,11 @@ mod baseline_tests {
     #[test]
     fn a_redundant_owner_command_changes_the_count_alone() {
         let kind = ForgeKind::GitHub;
-        let (before, after) = (step(kind, clean), step(kind, clean_with_one_more));
-        let count = |harness: &Harness| -> Tally { tally(&harness.host_calls()) };
+        let (before, after) = (CLEAN.on(kind), seen(kind, clean_with_one_more));
         assert_eq!(
-            difference(&count(&before), &count(&after)),
+            difference(&before.calls, &after.calls),
             ["+1 owner preparation command context"]
         );
-        assert_eq!(before.panel.reads().len(), after.panel.reads().len());
+        assert_eq!(before.asked, after.asked);
     }
 }

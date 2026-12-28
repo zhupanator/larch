@@ -1384,6 +1384,8 @@ fi
         let clone = setup.clone();
         let stub =
             IssueServiceStub::start_with_handler(gitlab_answer(&setup, "")).expect("GitLab stub");
+        // Through the command itself, whose runner starts programs.
+        setup.real_codex();
         set_test_forge(None);
         set_test_var("PATH", &format!("{}:/usr/bin:/bin", setup.bin.display()));
         let origin = GitLabOrigin {
@@ -1664,6 +1666,11 @@ fi
         {
             let then: Arc<Hook> = Arc::new(move |stage| Box::pin(then(stage)));
             *self.hook.lock().expect("hook") = Some(then);
+        }
+
+        /// The fake Codex only answers from now on.
+        fn unhook(&self) {
+            *self.hook.lock().expect("hook") = None;
         }
 
         /// What the fake Codex does while it runs, before it answers.
@@ -2517,7 +2524,7 @@ fi
             );
             assert!(!setup.dir().join("findings-1-codex.md").exists());
             assert_eq!(setup.statuses(), ["failed"]);
-            fs::remove_file(setup.record.with_extension("hook")).expect("no hook");
+            setup.unhook();
 
             let usage = setup.dir().join("cli-usage.tsv");
             fs::remove_file(&usage).expect("usage");
@@ -2674,7 +2681,7 @@ fi
     #[test]
     fn a_check_starts_at_the_head_read_never_at_one_pushed_since() {
         for kind in KINDS {
-            let setup = setup(kind);
+            let setup = setup_with_git(kind);
             let clone = setup.clone();
             let read_at = format!("{},{}", setup.head("low"), setup.head("up"));
             setup
@@ -3810,7 +3817,7 @@ fi
     #[test]
     fn a_check_after_a_red_takes_a_rebased_lower_pr() {
         for kind in KINDS {
-            let setup = setup(kind);
+            let setup = setup_with_git(kind);
             let clone = setup.clone();
             setup
                 .call(&setup.args(&clone, "review", "1"))
@@ -4381,7 +4388,7 @@ fi
                         "nothing posted but the Codex total"
                     );
                 }
-                fs::remove_file(setup.record.with_extension("hook")).expect("no hook");
+                setup.unhook();
                 for name in names {
                     let _ = fs::remove_file(dir.join(name));
                 }
@@ -5422,6 +5429,9 @@ fi
 
         fn exits(&self, binary: &'static str, code: i32, why: &str) {
             let reply = Reply::exits(code, why);
+            if binary == "claude" {
+                return self.claude_says(reply);
+            }
             self.programs
                 .answer(binary, move |_| std::future::ready(reply.clone()));
         }
@@ -7297,7 +7307,7 @@ fi
             assert_eq!(last(&stopped), "stopped", "{:?}", stopped.lines);
             assert!(setup.prompt().contains("refused the form"));
             fs::remove_file(setup.record.with_extension("stdin")).expect("prompt");
-            fs::remove_file(setup.record.with_extension("hook")).expect("hook");
+            setup.unhook();
             fs::remove_file(setup.record.with_extension("answer")).expect("answer");
             assert_eq!(last(&setup.outcome(&retry)), "wrote findings-1-codex.md");
             assert!(setup.prompt().contains("refused the form"));
@@ -7322,7 +7332,8 @@ fi
                 .expect("a call");
             assert_eq!(stopped.code, 143, "{:?}", stopped.lines);
             assert_eq!(setup.statuses(), ["failed", "failed"]);
-            for file in ["stdin", "hook", "answer"] {
+            setup.unhook();
+            for file in ["stdin", "answer"] {
                 fs::remove_file(setup.record.with_extension(file)).expect("removed");
             }
             assert_eq!(last(&setup.outcome(&args)), "wrote findings-1-codex.md");

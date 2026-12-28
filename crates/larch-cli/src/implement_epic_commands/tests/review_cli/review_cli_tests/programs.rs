@@ -185,12 +185,21 @@ impl ExternalProcessRunner for Programs {
                     }
                 },
             };
+            let limit = request.output_limit().get();
+            let kept = |text: String| {
+                let mut bytes = text.into_bytes();
+                let cut = bytes.len() > limit;
+                bytes.truncate(limit);
+                (bytes, cut)
+            };
+            let ((stdout, stdout_cut), (stderr, stderr_cut)) =
+                (kept(reply.stdout), kept(reply.stderr));
             Ok(ProcessOutput::new(
                 ProcessStatus::new(reply.code == Some(0), reply.code),
-                reply.stdout.into_bytes(),
-                reply.stderr.into_bytes(),
-                false,
-                false,
+                stdout,
+                stderr,
+                stdout_cut,
+                stderr_cut,
             ))
         })
     }

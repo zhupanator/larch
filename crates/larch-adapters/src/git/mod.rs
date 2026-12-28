@@ -185,6 +185,8 @@ pub struct GitCliPolicy {
     isolated_config: Option<PathBuf>,
     /// The repository to use, when Git may discover none.
     git_dir: Option<PathBuf>,
+    /// Hooks of an installed pre-commit that a commit leaves to CI.
+    skipped_hooks: Option<&'static str>,
 }
 
 impl GitCliPolicy {
@@ -209,7 +211,15 @@ impl GitCliPolicy {
             output_limit: NonZeroUsize::new(DEFAULT_OUTPUT_LIMIT).expect("non-zero constant"),
             isolated_config: None,
             git_dir: None,
+            skipped_hooks: None,
         })
+    }
+
+    /// Leave these comma-separated pre-commit hooks out, through `SKIP`.
+    #[must_use]
+    pub const fn with_skipped_hooks(mut self, hooks: &'static str) -> Self {
+        self.skipped_hooks = Some(hooks);
+        self
     }
 
     /// Run with no user or system Git configuration: `HOME` and
@@ -367,6 +377,9 @@ where
         }
         if let Some(git_dir) = &self.policy.git_dir {
             request = request.with_environment(ChildEnvironment::GitDir, git_dir.clone());
+        }
+        if let Some(hooks) = self.policy.skipped_hooks {
+            request = request.with_environment(ChildEnvironment::PrecommitSkip, hooks);
         }
         let label = request.program().operation();
         let output = self.runner.run(request, cancellation).await?;

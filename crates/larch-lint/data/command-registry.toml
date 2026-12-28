@@ -4459,6 +4459,15 @@ clean_install_test = "clean-install-release-asset-candidate"
 
 [[commands]]
 domain = "release"
+verb = "begin"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-begin"
+
+[[commands]]
+domain = "release"
 verb = "build-assets"
 machine_stdout = false
 owner = "rust"
@@ -4477,12 +4486,39 @@ clean_install_test = "clean-install-release-classify-bump"
 
 [[commands]]
 domain = "release"
+verb = "clean-up"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-clean-up"
+
+[[commands]]
+domain = "release"
 verb = "collect-assets"
 machine_stdout = false
 owner = "rust"
 planning_issue = 7674
 migration_issue = 7747
 clean_install_test = "clean-install-release-collect-assets"
+
+[[commands]]
+domain = "release"
+verb = "cut"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-cut"
+
+[[commands]]
+domain = "release"
+verb = "driver-source"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-driver-source"
 
 [[commands]]
 domain = "release"
@@ -4501,6 +4537,33 @@ owner = "rust"
 planning_issue = 7674
 migration_issue = 7752
 clean_install_test = "clean-install-release-finish"
+
+[[commands]]
+domain = "release"
+verb = "install-local"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-install-local"
+
+[[commands]]
+domain = "release"
+verb = "merge-candidate"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-merge-candidate"
+
+[[commands]]
+domain = "release"
+verb = "open-pr"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-open-pr"
 
 [[commands]]
 domain = "release"
@@ -4567,6 +4630,24 @@ clean_install_test = "clean-install-release-reconcile-notes"
 
 [[commands]]
 domain = "release"
+verb = "redact-notes"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-redact-notes"
+
+[[commands]]
+domain = "release"
+verb = "restart-state"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-restart-state"
+
+[[commands]]
+domain = "release"
 verb = "set-version"
 machine_stdout = false
 owner = "rust"
@@ -4582,6 +4663,24 @@ owner = "rust"
 planning_issue = 7674
 migration_issue = 7751
 clean_install_test = "clean-install-release-stage"
+
+[[commands]]
+domain = "release"
+verb = "stage-candidate"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-stage-candidate"
+
+[[commands]]
+domain = "release"
+verb = "start-assets"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-start-assets"
 
 [[commands]]
 domain = "release"
@@ -7340,7 +7439,7 @@ rust = ["rebalance-tests run"]
 [[callers]]
 path = ".claude/skills/release/SKILL.md"
 kind = "skill"
-rust = ["bgjob start", "bgjob stop", "bgjob wait", "ci wait", "gh resolve-repo", "kv get", "merge pr", "merge wait", "pr create", "push rebase", "redact secrets", "redact tmpdir-paths", "release build-assets", "release ensure-policy", "release finish", "release prebuild", "release prepare", "release promote", "release promote-latest", "release reconcile-notes", "release set-version", "release stage", "release validate-draft", "run-log lifecycle-start", "session local-cleanup", "upgrade-larch release-step7-root", "upgrade-larch run"]
+rust = ["bgjob start", "bgjob stop", "bgjob wait", "ci wait", "gh resolve-repo", "merge wait", "pr create", "release build-assets", "release clean-up", "release cut", "release ensure-policy", "release finish", "release install-local", "release merge-candidate", "release open-pr", "release prebuild", "release prepare", "release promote", "release promote-latest", "release reconcile-notes", "release redact-notes", "release restart-state", "release set-version", "release stage", "release stage-candidate", "release start-assets", "release validate-draft", "session local-cleanup"]
 
 [[callers]]
 path = ".claude/skills/release/references/first-projection-release-runbook.md"

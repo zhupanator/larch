@@ -557,11 +557,9 @@ pub fn has_unchecked(status: &RepositoryStatus) -> bool {
         .any(|entry| entry.flags != IndexFlags::default())
 }
 
-/// Require a checkout with nothing in it but its commit and `target/`.
-///
-/// A new worktree is like this by construction, so a reused one must prove it.
-fn require_pristine(worktree: &Path) -> Result<(), String> {
-    let status = GixRepository::open(worktree)
+/// The status of a checkout with its untracked and ignored files.
+pub fn whole_status(worktree: &Path) -> Result<RepositoryStatus, String> {
+    GixRepository::open(worktree)
         .and_then(|repository| {
             repository.local_status(&StatusOptions {
                 pathspecs: Vec::new(),
@@ -569,7 +567,14 @@ fn require_pristine(worktree: &Path) -> Result<(), String> {
                 include_ignored: true,
             })
         })
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())
+}
+
+/// Require a checkout with nothing in it but its commit and `target/`.
+///
+/// A new worktree is like this by construction, so a reused one must prove it.
+fn require_pristine(worktree: &Path) -> Result<(), String> {
+    let status = whole_status(worktree)?;
     let stray = status.ignored.iter().any(|entry| {
         let path = entry.path.as_bytes();
         path != b"target" && !path.starts_with(b"target/")

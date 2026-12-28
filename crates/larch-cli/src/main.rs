@@ -147,6 +147,7 @@ mod release_plugin_runtime;
 mod release_prepare;
 mod release_publish;
 mod release_stage;
+mod release_steps;
 mod release_version;
 mod release_worktree;
 mod rendering_commands;
@@ -2437,6 +2438,9 @@ enum ObjectStoreCommand {
 
 #[derive(Subcommand)]
 enum ReleaseCommand {
+    /// The steps of `/release` that join several commands.
+    #[command(flatten)]
+    Step(ReleaseStepCommand),
     /// Validate the tagged release identity against plugin and Cargo versions.
     AssetCandidate(AssetCandidateArguments),
     /// Build the release archive on this Mac and have the release workflow sign it.
@@ -2479,6 +2483,124 @@ enum PluginCommand {
     ReadVersion(TrailingArguments),
     /// Print the canonical upstream repository from plugin metadata.
     ResolveRepository(TrailingArguments),
+}
+
+#[derive(Subcommand)]
+enum ReleaseStepCommand {
+    /// Check the flags of `/release` and start its lifecycle.
+    Begin(BeginReleaseArguments),
+    /// Remove the release worktree and branch after the release.
+    CleanUp(ReleaseVersionArguments),
+    /// Commit the candidate in its own worktree, record it, and start the early build.
+    Cut(CutReleaseArguments),
+    /// Put the checkout at a merged commit and build the release driver there.
+    DriverSource(DriverSourceArguments),
+    /// Refresh the local install and record whether it needs a restart.
+    InstallLocal(InstallLocalArguments),
+    /// Wait for the candidate's CI, then merge it.
+    MergeCandidate(CandidatePrArguments),
+    /// Open the candidate's pull request.
+    OpenPr(CandidateArguments),
+    /// Redact the composed release notes beside the PR list.
+    RedactNotes(RedactNotesArguments),
+    /// Print the restart state that `install-local` recorded.
+    RestartState(RestartStateArguments),
+    /// Stage the merged candidate and list the PRs that merged during the run.
+    StageCandidate(StageCandidateArguments),
+    /// Take in late release notes, then start the asset build.
+    StartAssets(CandidatePrArguments),
+}
+
+#[derive(Args)]
+struct BeginReleaseArguments {
+    /// The skill's arguments, as one string.
+    #[arg(long, allow_hyphen_values = true)]
+    arguments: String,
+    #[arg(long, allow_hyphen_values = true)]
+    parent_context: Option<String>,
+}
+
+#[derive(Args)]
+struct ReleaseVersionArguments {
+    #[arg(long)]
+    version: String,
+}
+
+#[derive(Args)]
+struct DriverSourceArguments {
+    #[arg(long)]
+    commit: String,
+}
+
+#[derive(Args)]
+struct RedactNotesArguments {
+    #[arg(long)]
+    pr_list: PathBuf,
+}
+
+#[derive(Args)]
+struct RestartStateArguments {
+    #[arg(long)]
+    pr_list: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct InstallLocalArguments {
+    #[arg(long)]
+    version: String,
+    #[arg(long, default_value = "")]
+    current_version: String,
+    #[arg(long)]
+    pr_list: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct CandidateArguments {
+    #[arg(long)]
+    version: String,
+    #[arg(long = "repo")]
+    repository: String,
+    /// The PR list of `release prepare`. The release's other files lie beside it.
+    #[arg(long)]
+    pr_list: PathBuf,
+}
+
+impl CandidateArguments {
+    fn candidate(self) -> release_steps::Candidate {
+        release_steps::Candidate {
+            version: self.version,
+            repository: self.repository,
+            pr_list: self.pr_list,
+        }
+    }
+}
+
+#[derive(Args)]
+struct CandidatePrArguments {
+    #[command(flatten)]
+    candidate: CandidateArguments,
+    #[arg(long)]
+    pr: String,
+}
+
+#[derive(Args)]
+struct StageCandidateArguments {
+    #[command(flatten)]
+    candidate: CandidateArguments,
+    #[arg(long)]
+    pr: String,
+    #[arg(long)]
+    baseline_tag: String,
+}
+
+#[derive(Args)]
+struct CutReleaseArguments {
+    #[command(flatten)]
+    candidate: CandidateArguments,
+    #[arg(long)]
+    baseline_tag: String,
+    #[arg(long)]
+    release_sha: String,
 }
 
 #[derive(Args)]
@@ -2524,8 +2646,9 @@ struct FinishReleaseArguments {
     repository: String,
     #[arg(long)]
     pr: String,
+    /// Default: the commit of the local tag.
     #[arg(long)]
-    source_commit: String,
+    source_commit: Option<String>,
 }
 
 #[derive(Args)]
@@ -2568,8 +2691,9 @@ struct ValidateDraftArguments {
     repository: String,
     #[arg(long)]
     pr: String,
+    /// Default: the commit of the local tag.
     #[arg(long)]
-    source_commit: String,
+    source_commit: Option<String>,
 }
 
 #[derive(Args)]
@@ -2632,12 +2756,14 @@ struct ClassifyBumpArguments {
 
 #[derive(Args)]
 struct PrepareReleaseArguments {
-    #[arg(long = "repo", default_value = "zhupanov/larch", value_parser = parse_repository)]
-    repository: larch_core::GitHubRepositoryRef,
+    /// Default: the checkout's repository, or `zhupanov/larch`.
+    #[arg(long = "repo", value_parser = parse_repository)]
+    repository: Option<larch_core::GitHubRepositoryRef>,
     #[arg(long, value_parser = ["major", "minor", "patch"])]
     bump: Option<String>,
-    #[arg(long, required = true)]
-    out_dir: PathBuf,
+    /// Default: a new temporary directory, printed as `NOTES_DIR` after `REPO`.
+    #[arg(long)]
+    out_dir: Option<PathBuf>,
     /// Plan from the existing origin/main ref without fetching Git objects or refs.
     #[arg(long)]
     no_fetch: bool,
@@ -4049,6 +4175,7 @@ fn run_release(
     command: ReleaseCommand,
 ) -> Result<ExitCode, larch_adapters::upgrade_larch::Failure> {
     match command {
+        ReleaseCommand::Step(command) => Ok(run_release_step(command)),
         ReleaseCommand::AssetCandidate(arguments) => Ok(release_assets::asset_candidate(
             &release_assets::CandidateArguments {
                 repo_root: arguments.repo_root,
@@ -4082,12 +4209,18 @@ fn run_release(
         ReleaseCommand::EnsurePolicy(arguments) => {
             Ok(release_stage::ensure_policy(&arguments.repository))
         }
-        ReleaseCommand::Finish(arguments) => Ok(release_publish::finish(
-            &arguments.version,
-            &arguments.repository,
-            &arguments.pr,
-            &arguments.source_commit,
-        )),
+        ReleaseCommand::Finish(arguments) => {
+            let commit = release_steps::tagged_commit(&arguments.version, arguments.source_commit);
+            Ok(match commit {
+                Ok(commit) => release_publish::finish(
+                    &arguments.version,
+                    &arguments.repository,
+                    &arguments.pr,
+                    &commit,
+                ),
+                Err(error) => release_common::exit(Err(error)),
+            })
+        }
         ReleaseCommand::PackageAsset(arguments) => Ok(release_assets::package_asset(
             &release_assets::PackageArguments {
                 version: arguments.version,
@@ -4128,12 +4261,66 @@ fn run_release(
                 verify_attestations: arguments.verify_attestations,
             },
         )),
-        ReleaseCommand::ValidateDraft(arguments) => Ok(release_stage::validate_draft(
-            &arguments.version,
-            &arguments.repository,
-            &arguments.pr,
-            &arguments.source_commit,
+        ReleaseCommand::ValidateDraft(arguments) => {
+            let commit = release_steps::tagged_commit(&arguments.version, arguments.source_commit);
+            Ok(match commit {
+                Ok(commit) => release_stage::validate_draft(
+                    &arguments.version,
+                    &arguments.repository,
+                    &arguments.pr,
+                    &commit,
+                ),
+                Err(error) => release_common::exit(Err(error)),
+            })
+        }
+    }
+}
+
+fn run_release_step(command: ReleaseStepCommand) -> ExitCode {
+    match command {
+        ReleaseStepCommand::Begin(arguments) => {
+            release_steps::begin(&arguments.arguments, arguments.parent_context.as_deref())
+        }
+        ReleaseStepCommand::CleanUp(arguments) => {
+            release_steps::exit(release_steps::clean_up(&arguments.version))
+        }
+        ReleaseStepCommand::Cut(arguments) => release_steps::exit(release_steps::cut(
+            &arguments.candidate.candidate(),
+            &arguments.baseline_tag,
+            &arguments.release_sha,
         )),
+        ReleaseStepCommand::DriverSource(arguments) => {
+            release_steps::exit(release_steps::driver_source(&arguments.commit))
+        }
+        ReleaseStepCommand::InstallLocal(arguments) => {
+            release_steps::exit(release_steps::install_local(
+                &arguments.version,
+                &arguments.current_version,
+                arguments.pr_list.as_deref(),
+            ))
+        }
+        ReleaseStepCommand::MergeCandidate(arguments) => release_steps::exit(
+            release_steps::merge_candidate(&arguments.candidate.candidate(), &arguments.pr),
+        ),
+        ReleaseStepCommand::OpenPr(arguments) => {
+            release_steps::exit(release_steps::open_pr(&arguments.candidate()))
+        }
+        ReleaseStepCommand::RedactNotes(arguments) => {
+            release_steps::exit(release_steps::redact_notes(&arguments.pr_list))
+        }
+        ReleaseStepCommand::RestartState(arguments) => {
+            release_steps::exit(release_steps::restart_state(arguments.pr_list.as_deref()))
+        }
+        ReleaseStepCommand::StageCandidate(arguments) => {
+            release_steps::exit(release_steps::stage_candidate(
+                &arguments.candidate.candidate(),
+                &arguments.pr,
+                &arguments.baseline_tag,
+            ))
+        }
+        ReleaseStepCommand::StartAssets(arguments) => release_steps::exit(
+            release_steps::start_assets(&arguments.candidate.candidate(), &arguments.pr),
+        ),
     }
 }
 
@@ -4143,10 +4330,15 @@ fn run_release_prepare(arguments: PrepareReleaseArguments) -> ExitCode {
         "minor" => release_prepare::BumpType::Minor,
         _ => release_prepare::BumpType::Patch,
     });
+    let (repository, out_dir) =
+        match release_steps::prepare_defaults(arguments.repository, arguments.out_dir) {
+            Ok(found) => found,
+            Err(error) => return release_common::exit(Err(error)),
+        };
     release_prepare::prepare(&release_prepare::PrepareArguments {
-        repository: arguments.repository,
+        repository,
         bump,
-        out_dir: arguments.out_dir,
+        out_dir,
         no_fetch: arguments.no_fetch,
     })
 }

@@ -62,6 +62,16 @@ release-driver:
 	@cargo build --quiet --locked --release --package larch-cli --target-dir "$(CURDIR)/target" \
 		$(foreach crate,$(RELEASE_DRIVER_CRATES),--config 'profile.release.package.$(crate).opt-level=0')
 
+# `/release` runs these two before it has a driver. The driver of this checkout
+# does the rest: it checks the flags and starts the lifecycle, or moves the
+# checkout to a merged commit and builds the driver there.
+RELEASE_LARCH := CLAUDE_PLUGIN_ROOT="$(CURDIR)" LARCH_BINARY="$(CURDIR)/target/release/larch" "$(CURDIR)/scripts/larch.sh"
+release-begin: release-driver
+	@$(RELEASE_LARCH) release begin --arguments="$$RELEASE_ARGUMENTS" --parent-context="$$LIFECYCLE_PARENT_CONTEXT"
+
+release-driver-source: release-driver
+	@$(RELEASE_LARCH) release driver-source --commit="$${DRIVER_SOURCE:?}"
+
 rust-check:
 	@if [ -z "$${LARCH_BINARY:-}" ]; then \
 		cargo build --quiet --locked --package larch-cli --bin larch || exit 1; \

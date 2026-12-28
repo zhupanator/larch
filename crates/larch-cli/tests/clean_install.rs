@@ -3026,6 +3026,61 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "release",
         "plugin-runtime",
     ),
+    CleanInstallCase::new(
+        "clean-install-release-begin",
+        "release",
+        "begin",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-clean-up",
+        "release",
+        "clean-up",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-cut",
+        "release",
+        "cut",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-driver-source",
+        "release",
+        "driver-source",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-install-local",
+        "release",
+        "install-local",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-merge-candidate",
+        "release",
+        "merge-candidate",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-open-pr",
+        "release",
+        "open-pr",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-redact-notes",
+        "release",
+        "redact-notes",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-restart-state",
+        "release",
+        "restart-state",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-stage-candidate",
+        "release",
+        "stage-candidate",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-start-assets",
+        "release",
+        "start-assets",
+    ),
     CleanInstallCase::new("clean-install-release-prepare", "release", "prepare"),
     CleanInstallCase::new(
         "clean-install-release-reconcile-notes",

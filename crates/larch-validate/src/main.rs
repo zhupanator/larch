@@ -324,7 +324,7 @@ mod tests {
         fs::create_dir_all(asked.parent().expect("parent")).expect("directory");
         fs::write(asked, request.directory.display().to_string()).expect("asked");
         let host = FakeHost::default();
-        host.answers(|_| Some((true, HEAD.to_owned())));
+        host.answers(|_| Some((Some(0), HEAD.to_owned())));
         (clone, request, alive, host)
     }
 
@@ -365,7 +365,7 @@ mod tests {
 
         let (clone, request, _alive, host) = asked();
         request.end("PASS in 5 s\n").expect("end");
-        host.answers(|_| Some((true, HEAD.replace('1', "2"))));
+        host.answers(|_| Some((Some(0), HEAD.replace('1', "2"))));
         let why = wait(&host, clone.path()).expect_err("another commit");
         assert!(why.contains("this result is not of 2222"), "{why}");
     }

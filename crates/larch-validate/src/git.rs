@@ -35,7 +35,7 @@ impl<'a> Git<'a> {
         }
     }
 
-    fn ask(&self, program: &str, arguments: &[&str]) -> Result<(bool, String), String> {
+    fn ask(&self, program: &str, arguments: &[&str]) -> Result<(Option<i32>, String), String> {
         let mut argv = vec![program];
         argv.extend_from_slice(arguments);
         let mut step = Step::new(program, &self.root, &argv);
@@ -43,7 +43,7 @@ impl<'a> Git<'a> {
             .push(("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()));
         if program == "git" && ["fetch", "ls-remote", "push"].contains(&arguments[0]) {
             // The variable would replace the ssh that git is configured to use.
-            let (_, configured) = self.ask("git", &["config", "--get", "core.sshCommand"])?;
+            let configured = self.search(&["config", "--get", "core.sshCommand"])?;
             if configured.trim().is_empty() {
                 let ssh = "ssh -o BatchMode=yes".to_owned();
                 step.env.push(("GIT_SSH_COMMAND".to_owned(), ssh));
@@ -54,8 +54,23 @@ impl<'a> Git<'a> {
 
     fn git(&self, arguments: &[&str]) -> Result<String, String> {
         match self.ask("git", arguments)? {
-            (true, text) => Ok(text.trim_end().to_owned()),
-            (false, text) => Err(format!("git {} failed: {}", arguments[0], text.trim())),
+            (Some(0), text) => Ok(text.trim_end().to_owned()),
+            (_, text) => Err(format!("git {} failed: {}", arguments[0], text.trim())),
+        }
+    }
+
+    /// What git finds, which may be nothing. Git says so with exit code 1 and no
+    /// word, and any other failure leaves open what there is to find.
+    fn search(&self, arguments: &[&str]) -> Result<String, String> {
+        match self.ask("git", arguments)? {
+            (Some(0), text) => Ok(text),
+            (Some(1), text) if text.is_empty() => Ok(text),
+            (code, text) => Err(format!(
+                "git {} failed with {}: {}",
+                arguments[0],
+                code.map_or_else(|| "a signal".to_owned(), |code| format!("exit code {code}")),
+                text.trim()
+            )),
         }
     }
 
@@ -125,12 +140,8 @@ impl<'a> Git<'a> {
         ];
         arguments.extend(names.iter().flat_map(|name| ["-e", *name]));
         arguments.extend(["--", "crates/*.rs"]);
-        let (passed, text) = self.ask("git", &arguments)?;
-        // Without a match git says nothing and fails.
-        if !passed && !text.is_empty() {
-            return Err(format!("git grep failed: {}", text.trim()));
-        }
-        Ok(text
+        Ok(self
+            .search(&arguments)?
             .lines()
             .filter_map(|line| line.split_once('\0'))
             .map(|(file, name)| (file.to_owned(), name.to_owned()))
@@ -199,7 +210,7 @@ impl<'a> Git<'a> {
     pub fn prune(&self, keep: &Checkout) -> Result<usize, String> {
         const MOST: usize = 1_000;
         let limit = MOST.to_string();
-        let (passed, open) = self.ask(
+        let (code, open) = self.ask(
             "gh",
             &[
                 "pr",
@@ -215,7 +226,7 @@ impl<'a> Git<'a> {
             ],
         )?;
         let heads: Vec<&str> = open.lines().collect();
-        if !passed || heads.len() >= MOST || !heads.iter().all(|head| is_id(head)) {
+        if code != Some(0) || heads.len() >= MOST || !heads.iter().all(|head| is_id(head)) {
             return Err(format!(
                 "no full list of open pull requests: {}",
                 open.trim()
@@ -316,7 +327,7 @@ mod tests {
             } else {
                 id('3')
             };
-            Some((true, text))
+            Some((Some(0), text))
         });
         let git = Git::new(&host, Path::new("/clone"));
         let why = git.receipt(&id('2')).expect_err("another tree");
@@ -333,7 +344,7 @@ mod tests {
 
         host.answers(|line| {
             line.starts_with("git push")
-                .then(|| (false, "no right to push".to_owned()))
+                .then(|| (Some(1), "no right to push".to_owned()))
         });
         let why = git.publish(&checkout('1', '2')).expect_err("refused");
         assert!(why.contains("no right to push"), "{why}");
@@ -358,7 +369,7 @@ mod tests {
                 _ if line.starts_with("git rev-list") && !line.contains(&id('4')) => id('1'),
                 _ => String::new(),
             };
-            Some((true, text))
+            Some((Some(0), text))
         });
         host
     }
@@ -394,7 +405,7 @@ mod tests {
         assert_eq!(ssh().as_deref(), Some("ssh -o BatchMode=yes"));
         host.answers(|line| {
             line.ends_with("core.sshCommand")
-                .then(|| (true, "ssh -i key\n".to_owned()))
+                .then(|| (Some(0), "ssh -i key\n".to_owned()))
         });
         git.listed("x").expect("a list");
         assert_eq!(ssh(), None);

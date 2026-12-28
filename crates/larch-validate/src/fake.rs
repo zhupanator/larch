@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use crate::host::{Ended, Host, Process, Step};
 
-/// The answer to one program: whether it passed, and its output.
-type Answer = Box<dyn Fn(&str) -> Option<(bool, String)>>;
+/// The answer to one program: its exit code, and its output.
+type Answer = Box<dyn Fn(&str) -> Option<(Option<i32>, String)>>;
 
 #[derive(Default)]
 pub struct FakeHost {
@@ -21,6 +21,8 @@ pub struct FakeHost {
     /// The settings given to the last program.
     pub env: RefCell<Vec<(String, String)>>,
     pub clock: Cell<u64>,
+    /// How many seconds later than asked each sleep ends.
+    pub late: Cell<u64>,
     /// `fseventsd` in KiB at each look; the last value stays.
     pub memory: RefCell<Vec<u64>>,
 }
@@ -82,7 +84,7 @@ impl FakeHost {
     }
 
     /// Answer a command line; `None` is a pass without output.
-    pub fn answers(&self, answer: impl Fn(&str) -> Option<(bool, String)> + 'static) {
+    pub fn answers(&self, answer: impl Fn(&str) -> Option<(Option<i32>, String)> + 'static) {
         *self.answer.borrow_mut() = Some(Box::new(answer));
     }
 
@@ -90,7 +92,7 @@ impl FakeHost {
         self.asked.borrow().iter().any(|line| line.contains(part))
     }
 
-    fn reply(&self, step: &Step) -> (bool, String) {
+    fn reply(&self, step: &Step) -> (Option<i32>, String) {
         let line = step.argv.join(" ");
         self.asked.borrow_mut().push(line.clone());
         self.env.borrow_mut().clone_from(&step.env);
@@ -98,12 +100,12 @@ impl FakeHost {
             .borrow()
             .as_ref()
             .and_then(|answer| answer(&line))
-            .unwrap_or((true, String::new()))
+            .unwrap_or((Some(0), String::new()))
     }
 }
 
 impl Host for FakeHost {
-    fn capture(&self, step: &Step) -> Result<(bool, String), String> {
+    fn capture(&self, step: &Step) -> Result<(Option<i32>, String), String> {
         Ok(self.reply(step))
     }
 
@@ -113,12 +115,16 @@ impl Host for FakeHost {
         log: &Path,
         watch: &mut dyn FnMut(u32, &[Process]) -> bool,
     ) -> Result<Ended, String> {
-        let (passed, text) = self.reply(step);
+        let (code, text) = self.reply(step);
         fs::write(log, text).map_err(|error| error.to_string())?;
         if !watch(100, &self.processes()?) {
             return Ok(Ended::Stopped);
         }
-        Ok(if passed { Ended::Passed } else { Ended::Failed })
+        Ok(if code == Some(0) {
+            Ended::Passed
+        } else {
+            Ended::Failed
+        })
     }
 
     fn processes(&self) -> Result<Vec<Process>, String> {
@@ -148,6 +154,7 @@ impl Host for FakeHost {
     }
 
     fn sleep(&self, time: Duration) {
-        self.clock.set(self.clock.get() + time.as_secs().max(1));
+        let seconds = time.as_secs().max(1) + self.late.get();
+        self.clock.set(self.clock.get() + seconds);
     }
 }

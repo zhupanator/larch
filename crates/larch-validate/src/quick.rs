@@ -248,10 +248,30 @@ mod tests {
                 }
                 _ => "",
             };
-            Some((true, text.to_owned()))
+            Some((Some(0), text.to_owned()))
         });
         run(&host, root.path(), 1).expect("a pass");
         assert!(host.was_asked("cargo test --package larch-a --all-features"));
         assert!(!host.was_asked("larch-b"));
+    }
+
+    #[test]
+    fn a_search_that_was_interrupted_is_not_one_that_found_nothing() {
+        let root = tempfile::tempdir().expect("root");
+        fs::create_dir(root.path().join("crates")).expect("directory");
+        let search = |code: Option<i32>| {
+            let host = FakeHost::default();
+            host.answers(move |line| match line {
+                _ if line.starts_with("git diff") => Some((Some(0), "ci/ci.yaml\n".to_owned())),
+                _ if line.starts_with("git grep") => Some((code, String::new())),
+                _ => None,
+            });
+            run(&host, root.path(), 1)
+        };
+        assert_eq!(search(Some(1)), Ok(()));
+        for code in [None, Some(2), Some(128)] {
+            let why = search(code).expect_err("no search");
+            assert!(why.starts_with("git grep failed with"), "{why}");
+        }
     }
 }

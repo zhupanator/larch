@@ -194,15 +194,21 @@ impl Worker<'_> {
         self.progress("paused until the memory has fallen");
         let (before, began) = (*paused, self.host.now());
         loop {
-            *paused = before + self.host.now().saturating_sub(began);
-            if hold(self.host, self.queue, self.settings.memory_limit_kib)?.is_none() {
+            let fallen = hold(self.host, self.queue, self.settings.memory_limit_kib)?.is_none();
+            // The sleep and the look can both take longer than they should.
+            let now = self.host.now();
+            *paused = before + now.saturating_sub(began);
+            if fallen && *paused <= MACHINE_WAIT_S {
                 return Ok(());
             }
-            if *paused >= MACHINE_WAIT_S || self.host.now() + expected >= self.deadline() {
+            let left = MACHINE_WAIT_S
+                .saturating_sub(*paused)
+                .min(self.deadline().saturating_sub(now + expected));
+            if left == 0 {
                 return Err(self.give_up(why)?);
             }
             self.sign_of_life("still paused");
-            self.host.sleep(Duration::from_secs(30));
+            self.host.sleep(Duration::from_secs(left.min(30)));
         }
     }
 
@@ -398,7 +404,7 @@ mod tests {
         let pushed = Cell::new(has_receipt);
         host.answers(move |line| {
             if !failing.is_empty() && line.contains(failing) {
-                return Some((false, "it broke".to_owned()));
+                return Some((Some(1), "it broke".to_owned()));
             }
             if line.starts_with("git push") {
                 pushed.set(true);
@@ -411,7 +417,7 @@ mod tests {
                 _ if line.starts_with("git rev-parse") => COMMIT.to_owned(),
                 _ => String::new(),
             };
-            Some((true, text))
+            Some((Some(0), text))
         });
         let root = home.path().to_owned();
         Scene {
@@ -493,11 +499,7 @@ mod tests {
         assert!(result(&scene, false).starts_with("MACHINE fseventsd grew"));
         assert!(waiting.status().expect("ended too").starts_with("MACHINE"));
         assert!(!scene.host.was_asked("git push"));
-        let waited = scene.host.clock.get();
-        assert!(
-            (MACHINE_WAIT_S..MACHINE_WAIT_S + 120).contains(&waited),
-            "{waited}"
-        );
+        assert_eq!(scene.host.clock.get(), MACHINE_WAIT_S);
         assert!(
             hold(&scene.host, &scene.queue, MEMORY_LIMIT_KIB)
                 .expect("hold")
@@ -547,11 +549,35 @@ mod tests {
         scene.host.memory.replace(memory);
         assert!(result(&scene, false).starts_with("MACHINE fseventsd grew"));
         assert!(scene.host.was_asked("validate-linters"));
-        let waited = scene.host.clock.get();
-        assert!(
-            (MACHINE_WAIT_S..MACHINE_WAIT_S + 120).contains(&waited),
-            "{waited}"
-        );
+        assert_eq!(scene.host.clock.get(), MACHINE_WAIT_S);
+    }
+
+    #[test]
+    fn a_recovery_after_the_whole_wait_comes_too_late() {
+        // Each sleep ends a second late, so the first pause ends after 87 of
+        // them and leaves 3 s. The second sleeps these and ends a second late.
+        let grown = MEMORY_LIMIT_KIB + 1;
+        let mut memory = vec![grown; 88];
+        // The look that ends the first pause, and four from the growth in the
+        // first check to the first look of the second pause.
+        memory.extend([1, grown, grown, grown, grown, 1]);
+        for (late, ended) in [(1, "MACHINE fseventsd grew"), (0, "PASS")] {
+            let scene = scene(false, "");
+            fs::write(scene.queue.root.join(HOLD), "fseventsd grew").expect("hold");
+            scene.host.late.set(late);
+            scene.host.memory.replace(memory.clone());
+            let status = result(&scene, false);
+            assert!(status.starts_with(ended), "{status}");
+            let waited = scene.host.clock.get();
+            assert_eq!(
+                waited,
+                if late == 1 {
+                    MACHINE_WAIT_S + 1
+                } else {
+                    88 * 30
+                }
+            );
+        }
     }
 
     #[test]
@@ -560,7 +586,7 @@ mod tests {
         fs::write(scene.request.path("deadlines/1"), "1500").expect("deadline");
         scene.host.memory.replace(vec![MEMORY_LIMIT_KIB + 1]);
         assert!(result(&scene, false).starts_with("MACHINE"));
-        assert!(scene.host.clock.get() <= 700, "{}", scene.host.clock.get());
+        assert!(scene.host.clock.get() <= 600, "{}", scene.host.clock.get());
     }
 
     #[test]

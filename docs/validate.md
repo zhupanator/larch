@@ -77,7 +77,8 @@ requests take turns in the order asked. Equal requests are joined: the same
 commit, remote, contract and number of threads. A worker holds a file lock for
 its whole life, so a dead one is noticed without trusting a pid, and the next
 worker stops the programs that it left. A git or gh call that takes over 5
-minutes is stopped and fails the request, so it can't hold the queue.
+minutes is stopped with what it started and fails the request, so it can't hold
+the queue.
 
 Each request keeps its progress and logs in a directory of its own. The last 20
 are kept.

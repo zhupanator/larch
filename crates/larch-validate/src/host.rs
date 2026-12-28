@@ -2,20 +2,23 @@
 
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::children;
 
 const LOOK_AT_PROCESSES: Duration = Duration::from_secs(5);
 const PS: &str = "ps";
+const KILL: &str = "kill";
 /// How long one call of git, gh, `ps` or an installer may take. One that hangs
 /// would hold the queue for every clone.
 pub const CALL: Duration = Duration::from_secs(300);
+/// How long a stopped call may take to be gone.
+const GONE: Duration = Duration::from_secs(5);
 
 /// One program to start.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -63,9 +66,10 @@ pub enum Ended {
 }
 
 pub trait Host {
-    /// Run a short program to its end: whether it passed, and its output. One
-    /// that doesn't end in time is stopped, and that is an error.
-    fn capture(&self, step: &Step) -> Result<(bool, String), String>;
+    /// Run a short program to its end: its exit code, which a program that a
+    /// signal ended has not, and its output. One that doesn't end in time is
+    /// stopped with what it started, and that is an error.
+    fn capture(&self, step: &Step) -> Result<(Option<i32>, String), String>;
     /// Run a program with its output in `log`. `watch` sees the processes every
     /// few seconds, and ends the program by returning false.
     fn run(
@@ -126,42 +130,102 @@ fn command(step: &Step) -> Result<Command, String> {
     Ok(command)
 }
 
+type Reader = JoinHandle<io::Result<Vec<u8>>>;
+
+fn read(pipe: Option<impl Read + Send + 'static>) -> Reader {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            pipe.read_to_end(&mut bytes)?;
+        }
+        Ok(bytes)
+    })
+}
+
+impl Machine {
+    /// Wait until nobody holds the output of a call and the call has ended. In
+    /// that order: until its end is taken, no other program gets its pid.
+    fn end_of(
+        &self,
+        child: &mut Child,
+        readers: &[Reader; 2],
+        within: Duration,
+    ) -> Result<Option<ExitStatus>, String> {
+        let began = Instant::now();
+        loop {
+            if readers.iter().all(JoinHandle::is_finished)
+                && let Some(status) = child.try_wait().map_err(|error| error.to_string())?
+            {
+                return Ok(Some(status));
+            }
+            if began.elapsed() >= within {
+                return Ok(None);
+            }
+            self.sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Stop a call with all it started, and make sure that they are gone.
+    fn stop(&self, step: &Step, child: &mut Child, readers: &[Reader; 2]) -> Result<(), String> {
+        if [PS, KILL].contains(&step.name.as_str()) {
+            // They start nothing, and stopping others needs them.
+            child.kill().map_err(|error| error.to_string())?;
+        } else {
+            let host = Self {
+                own_groups: self.own_groups,
+                answer_within: CALL,
+            };
+            if let Err(why) = children::stop_family(&host, child.id()) {
+                // Without a look at the processes the group is all that is known.
+                let group = format!("-{}", child.id());
+                let step = Step::new(KILL, Path::new("/"), &[KILL, "-KILL", "--", &group]);
+                let _ = host.capture(&step);
+                return Err(why);
+            }
+        }
+        match self.end_of(child, readers, GONE)? {
+            Some(_) => Ok(()),
+            None => Err("a program still holds its output".to_owned()),
+        }
+    }
+}
+
 impl Host for Machine {
-    fn capture(&self, step: &Step) -> Result<(bool, String), String> {
-        let child = command(step)?
+    fn capture(&self, step: &Step) -> Result<(Option<i32>, String), String> {
+        // The group tells what the call started, even once the call has ended.
+        let mut child = command(step)?
+            .process_group(0)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| cannot_start(step, &error))?;
-        let root = child.id();
-        let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
-            // Nobody listens any more once the time is up.
-            let _ = sender.send(child.wait_with_output());
-        });
-        let Ok(output) = receiver.recv_timeout(self.answer_within) else {
-            let mut pids = BTreeSet::from([root]);
-            // The look at the processes is such a call itself.
-            if step.name != PS
-                && let Ok(processes) = self.processes()
-            {
-                let running = children::family(root, &processes);
-                pids.extend(running.iter().map(|process| process.pid));
-            }
-            self.signal("-KILL", &pids);
+        let readers = [read(child.stdout.take()), read(child.stderr.take())];
+        let Some(status) = self.end_of(&mut child, &readers, self.answer_within)? else {
             let call: Vec<&str> = step.argv.iter().take(2).map(String::as_str).collect();
-            return Err(format!(
-                "`{}` did not end within {} s and was stopped",
+            let late = format!(
+                "`{}` did not end within {} s",
                 call.join(" "),
                 self.answer_within.as_secs()
-            ));
+            );
+            return Err(match self.stop(step, &mut child, &readers) {
+                Ok(()) => format!("{late} and was stopped"),
+                Err(why) => format!("{late}, and what it started may still run: {why}"),
+            });
         };
-        let output = output.map_err(|error| format!("{}: {error}", step.name))?;
-        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-        if !output.status.success() {
-            text.push_str(&String::from_utf8_lossy(&output.stderr));
+        let [output, errors] = readers.map(|reader| {
+            let bytes = reader
+                .join()
+                .map_err(|_| "its output was not read".to_owned());
+            bytes
+                .and_then(|bytes| bytes.map_err(|error| error.to_string()))
+                .map_err(|why| format!("{}: {why}", step.name))
+        });
+        let mut text = String::from_utf8_lossy(&output?).into_owned();
+        let errors = errors?;
+        if !status.success() {
+            text.push_str(&String::from_utf8_lossy(&errors));
         }
-        Ok((output.status.success(), text))
+        Ok((status.code(), text))
     }
 
     fn run(
@@ -205,15 +269,15 @@ impl Host for Machine {
         let columns = "pid=,ppid=,pgid=,rss=,stat=,lstart=,comm=";
         let mut step = Step::new(PS, Path::new("/"), &[PS, "-axo", columns]);
         step.env.push(("LC_ALL".to_owned(), "C".to_owned()));
-        let (passed, text) = self.capture(&step)?;
-        if !passed {
+        let (code, text) = self.capture(&step)?;
+        if code != Some(0) {
             return Err(format!("ps failed: {}", text.trim()));
         }
         Ok(text.lines().filter_map(parse_process).collect())
     }
 
     fn signal(&self, name: &str, pids: &BTreeSet<u32>) {
-        let mut step = Step::new("kill", Path::new("/"), &["kill", name]);
+        let mut step = Step::new(KILL, Path::new("/"), &[KILL, name]);
         step.argv.extend(pids.iter().map(ToString::to_string));
         // A process that has just ended makes `kill` fail. The caller looks again.
         let _ = self.capture(&step);
@@ -268,33 +332,51 @@ mod tests {
     #[test]
     fn a_call_that_does_not_end_is_stopped_with_what_it_started() {
         let _alone = starts();
-        let home = tempfile::tempdir().expect("home");
-        let nested = home.path().join("nested");
-        let script = "sleep 600 & echo $! > nested; wait";
-        let step = Step::new("git", home.path(), &["sh", "-c", script]);
-        let mut host = Machine {
-            own_groups: true,
-            answer_within: Duration::from_millis(100),
-        };
-        // On a loaded machine the program may have started nothing by then.
-        let nested: u32 = loop {
-            let why = host.capture(&step).expect_err("it never ends");
-            assert!(why.contains("`sh -c` did not end within"), "{why}");
-            let text = fs::read_to_string(&nested).unwrap_or_default();
-            if text.ends_with('\n') {
-                break text.trim().parse().expect("a pid");
-            }
-            host.answer_within *= 2;
-        };
-        host.answer_within = Duration::from_secs(60);
-        let began = Instant::now();
-        loop {
+        // The second ends at once, and only what it started holds its output.
+        for script in [
+            "sleep 600 & echo $! > nested; wait",
+            "sleep 600 & echo $! > nested",
+        ] {
+            let home = tempfile::tempdir().expect("home");
+            let step = Step::new("git", home.path(), &["sh", "-c", script]);
+            let mut host = Machine {
+                own_groups: true,
+                answer_within: Duration::from_millis(100),
+            };
+            // On a loaded machine the program may have started nothing by then.
+            let nested: u32 = loop {
+                let why = host.capture(&step).expect_err("it never ends");
+                assert!(why.contains("`sh -c` did not end within"), "{why}");
+                assert!(why.ends_with("and was stopped"), "{why}");
+                let text = fs::read_to_string(home.path().join("nested")).unwrap_or_default();
+                if text.ends_with('\n') {
+                    break text.trim().parse().expect("a pid");
+                }
+                host.answer_within *= 2;
+            };
+            host.answer_within = CALL;
             let processes = host.processes().expect("processes");
-            if processes.iter().all(|process| process.pid != nested) {
-                break;
-            }
-            assert!(began.elapsed() < Duration::from_secs(60), "it still runs");
-            host.sleep(Duration::from_millis(10));
+            assert!(
+                processes.iter().all(|process| process.pid != nested),
+                "it still runs after `{script}`"
+            );
+        }
+    }
+
+    #[test]
+    fn a_call_tells_its_exit_code_from_an_end_by_a_signal() {
+        let _alone = starts();
+        let host = Machine {
+            own_groups: true,
+            answer_within: CALL,
+        };
+        for (script, code) in [
+            ("exit 0", Some(0)),
+            ("exit 3", Some(3)),
+            ("kill -9 $$", None),
+        ] {
+            let step = Step::new("git", Path::new("/"), &["sh", "-c", script]);
+            assert_eq!(host.capture(&step), Ok((code, String::new())), "{script}");
         }
     }
 

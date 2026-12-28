@@ -55,8 +55,8 @@ fn has_version(host: &dyn Host, tools: &Path, release: &Release) -> bool {
             .iter()
             .map(|word| (*word).to_owned()),
     );
-    host.capture(&step).is_ok_and(|(passed, text)| {
-        passed && text.split_whitespace().any(|word| word == release.version)
+    host.capture(&step).is_ok_and(|(code, text)| {
+        code == Some(0) && text.split_whitespace().any(|word| word == release.version)
     })
 }
 
@@ -90,8 +90,8 @@ pub fn install(host: &dyn Host, tools: &Path, root: &Path) -> Result<(), String>
     }
     let run = |name: &str, argv: &[&str]| -> Result<String, String> {
         match host.capture(&Step::new(name, &new, argv))? {
-            (true, text) => Ok(text),
-            (false, text) => Err(format!("{name}: {} failed: {}", argv[0], text.trim())),
+            (Some(0), text) => Ok(text),
+            (_, text) => Err(format!("{name}: {} failed: {}", argv[0], text.trim())),
         }
     };
     for release in &RELEASES {

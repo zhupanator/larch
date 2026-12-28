@@ -75,6 +75,33 @@ fn survivors(directory: &Path, processes: &[Process]) -> BTreeSet<u32> {
         .collect()
 }
 
+/// Stop `root` and all below it or in its group, and look until they are gone.
+/// The caller has not taken the end of `root` yet, so the pid is still its own.
+pub fn stop_family(host: &dyn Host, root: u32) -> Result<(), String> {
+    // A child in a group of its own is no longer found once its parent ended.
+    let mut known = BTreeSet::new();
+    for _ in 0..50 {
+        let processes = host.processes()?;
+        known.extend(
+            family(root, &processes)
+                .into_iter()
+                .map(|process| (process.pid, process.started)),
+        );
+        let left: BTreeSet<u32> = processes
+            .into_iter()
+            .map(|process| (process.pid, process.started))
+            .filter(|process| known.contains(process))
+            .map(|(pid, _)| pid)
+            .collect();
+        if left.is_empty() {
+            return Ok(());
+        }
+        host.signal("-KILL", &left);
+        host.sleep(Duration::from_millis(100));
+    }
+    Err("they don't end".to_owned())
+}
+
 /// Stop everything that the run of `directory` started and left.
 pub fn stop(host: &dyn Host, directory: &Path) -> Result<(), String> {
     for attempt in 0..10 {

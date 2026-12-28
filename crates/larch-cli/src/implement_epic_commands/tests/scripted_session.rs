@@ -1673,7 +1673,11 @@ mod scripted_session_tests {
         for part in [
             "one whose adoption failed too",
             "The repair stays with that issue",
-            "the larch issue of a `todo` step on which nothing has started",
+            "search larch's open and closed issues and PRs for the same bug. On a match add nothing and pass the notice on, naming that issue only when a step owns it.",
+            "Judge the issue, not the step alone: it must be open and report only bugs of larch, its title must cover this one too, every step that shares it must still be `todo`, and its work must not have started: no agent, branch, PR, plan or title such as `[IMPLEMENTING]`.",
+            "Larch's issues are on GitHub alone, whatever forge the epic is on",
+            "An epic with no step in larch's own project has nothing to combine.",
+            "After an uncertain write run the same command again before anything else: it posts the same text only once.",
             "Never do this with a private entry, or with one that blocks a step",
             "Every other bug is the debugger's to file",
             "When the send failed, leave it unmarked",

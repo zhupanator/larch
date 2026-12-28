@@ -228,7 +228,7 @@ pub fn push(harness: &Harness, clone: &Path, pr: &str) -> String {
 /// default branch, read from the served repository: each one's parents, and
 /// the history from `main` and from the merge base with it, which it gives.
 fn register(harness: &Harness, project: &str, head: &str) -> String {
-    let repository = GixRepository::open(&bare_of(harness, project)).expect("served");
+    let repository = GixRepository::open(bare_of(harness, project)).expect("served");
     let (main, tip) = (object_at(&repository, "main"), object_at(&repository, head));
     let base = repository
         .merge_base(&main, &tip)

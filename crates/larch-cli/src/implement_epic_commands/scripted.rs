@@ -1718,20 +1718,23 @@ pub fn chore(args: &StepOnlyArgs) -> Verb {
 #[cfg(test)]
 mod tests {
     use super::private_folder;
-    use std::{collections::BTreeSet, thread};
+    use std::{collections::BTreeSet, sync::Mutex, thread};
 
     #[test]
     fn clones_made_at_the_same_time_have_folders_of_their_own() {
-        let folders = thread::scope(|scope| {
-            let made: Vec<_> = (0..8)
-                .map(|_| scope.spawn(|| (0..100).map(|_| private_folder()).collect::<Vec<_>>()))
-                .collect();
-            made.into_iter()
-                .flat_map(|thread| thread.join().expect("thread"))
-                .collect::<Result<Vec<_>, _>>()
-                .expect("folders")
+        let folders = Mutex::new(Vec::new());
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let made: Vec<_> = (0..100)
+                        .map(|_| private_folder().expect("folder"))
+                        .collect();
+                    folders.lock().expect("folders").extend(made);
+                });
+            }
         });
-        let paths: BTreeSet<_> = folders.iter().map(|folder| folder.path()).collect();
+        let folders = folders.into_inner().expect("folders");
+        let paths: BTreeSet<_> = folders.iter().map(tempfile::TempDir::path).collect();
         assert_eq!(paths.len(), 800);
     }
 }

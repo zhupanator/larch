@@ -82,7 +82,21 @@ impl Places {
         let mut places: Vec<(String, String)> = served
             .iter()
             .enumerate()
-            .map(|(index, name)| (format!("/served/{name}"), format!("/served/@{index}@")))
+            .flat_map(|(index, name)| {
+                // `FETCH_HEAD` names a repository without its `.git`.
+                let short = name.trim_end_matches(".git");
+                [
+                    (format!("/served/{name}"), format!("/served/@{index}@")),
+                    (
+                        format!("/served/{short} "),
+                        format!("/served/@{index}-SHORT@ "),
+                    ),
+                    (
+                        format!("/served/{short}\n"),
+                        format!("/served/@{index}-SHORT@\n"),
+                    ),
+                ]
+            })
             .collect();
         for (path, real, given) in [
             (repository, "@REAL-REPOSITORY@", "@REPOSITORY@"),
@@ -357,6 +371,21 @@ pub fn git_in(scratch: &Path, directory: &Path, arguments: &[String]) -> Said {
     recorded(scratch, directory, arguments).unwrap_or_else(|| start(directory, arguments))
 }
 
+/// The served repositories that the words `asked` or the settings of
+/// `repository` name, itself left out.
+fn served_named(repository: &Path, bare: bool, scratch: &Path, asked: &[String]) -> Vec<String> {
+    let settings = repository.join(if bare { "config" } else { ".git/config" });
+    let mut named = fs::read_to_string(settings).unwrap_or_default();
+    named.push_str(&asked.join("\n"));
+    let folder = scratch.join("served");
+    let mut served = file_names(&folder);
+    served.retain(|name| {
+        named.contains(&format!("/served/{name}")) && folder.join(name) != repository
+    });
+    served.sort();
+    served
+}
+
 /// [`git_in`] by the record; `None` where the command isn't recorded.
 fn recorded(scratch: &Path, directory: &Path, arguments: &[String]) -> Option<Said> {
     // Options before the command: `-c <name>=<value>`.
@@ -380,16 +409,7 @@ fn recorded(scratch: &Path, directory: &Path, arguments: &[String]) -> Option<Sa
     if command != "clone" && !bare && !repository.join(".git").is_dir() {
         return None;
     }
-    // The served repositories the command or the settings name.
-    let settings = repository.join(if bare { "config" } else { ".git/config" });
-    let mut named = fs::read_to_string(settings).unwrap_or_default();
-    named.push_str(&asked.join("\n"));
-    let mut served: Vec<String> = file_names(&scratch.join("served"))
-        .into_iter()
-        .filter(|name| named.contains(&format!("/served/{name}")))
-        .filter(|name| scratch.join("served").join(name) != repository)
-        .collect();
-    served.sort();
+    let mut served = served_named(&repository, bare, scratch, &asked);
     let mut places = Places::of(&repository, scratch, &served);
     if command == "clone" {
         // Git names the new folder as it was given: `Cloning into 's1-1'...`.

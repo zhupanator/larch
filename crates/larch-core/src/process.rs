@@ -1365,6 +1365,17 @@ pub trait ExternalProcessRunner: Send + Sync {
     ) -> ProcessFuture<'a>;
 }
 
+/// A borrowed runner, a trait object included, is a runner.
+impl<T: ExternalProcessRunner + ?Sized> ExternalProcessRunner for &T {
+    fn run<'a>(
+        &'a self,
+        request: ProcessRequest,
+        cancellation: &'a dyn ProcessCancellation,
+    ) -> ProcessFuture<'a> {
+        (**self).run(request, cancellation)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

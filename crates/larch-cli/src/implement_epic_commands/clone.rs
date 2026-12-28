@@ -21,7 +21,7 @@ use larch_adapters::{
     runtime::Cancellation,
 };
 use larch_core::{
-    RepositoryRead as _, Revision,
+    ExternalProcessRunner, RepositoryRead as _, Revision,
     implement_epic::{
         clone::{clone_name, cloned_line, parse_prs, plan, pr_line},
         forge::{ChangeState, RunForge},
@@ -203,12 +203,12 @@ pub fn claim(clones: &Path, step: &str) -> Result<(PathBuf, String), String> {
     Err(format!("no free clone directory in {}", clones.display()))
 }
 
-/// Git in one directory, through larch's git layer.
-pub struct Git {
+/// Git in one directory, through larch's git layer, run by `R`.
+pub struct Git<R = TokioProcessRunner> {
     dir: PathBuf,
     /// Whether `dir` is a bare repository, named to Git as such.
     bare: bool,
-    runner: TokioProcessRunner,
+    runner: R,
     pub cancellation: Cancellation,
     /// Most bytes of a command's output kept; the git layer's own default
     /// when `None`.
@@ -233,13 +233,7 @@ pub fn failed(what: &str, error: &GitCliError) -> String {
 
 impl Git {
     pub fn new(dir: &Path) -> Self {
-        Self {
-            dir: dir.to_path_buf(),
-            bare: false,
-            runner: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
-            cancellation: Cancellation::new(),
-            output_limit: None,
-        }
+        Self::run_by(TokioProcessRunner::new(Arc::new(NoopProcessObserver)), dir)
     }
 
     /// Git in the bare repository `dir`, which it is told of rather than
@@ -250,6 +244,19 @@ impl Git {
             ..Self::new(dir)
         }
     }
+}
+
+impl<R: ExternalProcessRunner> Git<R> {
+    /// Git in `dir`, each command run by `runner`.
+    pub fn run_by(runner: R, dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            bare: false,
+            runner,
+            cancellation: Cancellation::new(),
+            output_limit: None,
+        }
+    }
 
     /// Keep at most `limit` bytes of a command's output.
     pub const fn with_output_limit(mut self, limit: NonZeroUsize) -> Self {
@@ -257,7 +264,7 @@ impl Git {
         self
     }
 
-    pub fn cli(&self) -> Result<GitCli<'_, TokioProcessRunner>, String> {
+    pub fn cli(&self) -> Result<GitCli<'_, R>, String> {
         let mut policy = GitCliPolicy::new(&self.dir)
             .map_err(|error| error.to_string())?
             .with_timeout(GIT_TIMEOUT);
@@ -269,7 +276,9 @@ impl Git {
         }
         Ok(GitCli::new(&self.runner, policy))
     }
+}
 
+impl Git {
     async fn clone_into(
         &self,
         url: &str,

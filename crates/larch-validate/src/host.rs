@@ -154,7 +154,7 @@ impl Host for Machine {
     }
 
     fn processes(&self) -> Result<Vec<Process>, String> {
-        let columns = "pid=,ppid=,pgid=,rss=,lstart=,comm=";
+        let columns = "pid=,ppid=,pgid=,rss=,stat=,lstart=,comm=";
         let mut step = Step::new("ps", Path::new("/"), &["ps", "-axo", columns]);
         step.env.push(("LC_ALL".to_owned(), "C".to_owned()));
         let (passed, text) = self.capture(&step)?;
@@ -187,12 +187,17 @@ fn cannot_start(step: &Step, error: &io::Error) -> String {
     format!("{}: can't start {program}: {error}", step.name)
 }
 
+/// A row of `ps`, but none for a program that has ended and only waits for its
+/// parent to notice: nothing can stop it any further.
 pub fn parse_process(line: &str) -> Option<Process> {
     let mut words = line.split_whitespace();
     let pid = words.next()?.parse().ok()?;
     let parent = words.next()?.parse().ok()?;
     let group = words.next()?.parse().ok()?;
     let rss_kib = words.next()?.parse().ok()?;
+    if words.next()?.starts_with('Z') {
+        return None;
+    }
     let started = words.by_ref().take(5).collect::<Vec<_>>().join(" ");
     let program = words.collect::<Vec<_>>().join(" ");
     (!program.is_empty()).then_some(Process {
@@ -211,12 +216,14 @@ mod tests {
 
     #[test]
     fn a_row_of_ps_keeps_spaces_in_the_program() {
-        let row = "  12     1    12  17024 Mon Dec 28 07:01:02 2026 /Applications/A B/fseventsd";
+        let row =
+            "  12     1    12  17024 Ss   Mon Dec 28 07:01:02 2026 /Applications/A B/fseventsd";
         let process = parse_process(row).expect("a process");
         assert_eq!(process.started, "Mon Dec 28 07:01:02 2026");
         assert_eq!(process.program, "/Applications/A B/fseventsd");
         assert_eq!((process.pid, process.rss_kib), (12, 17_024));
         assert_eq!(parse_process("PID PPID"), None);
+        assert_eq!(parse_process(&row.replace("Ss", "Z ")), None);
     }
 
     #[test]

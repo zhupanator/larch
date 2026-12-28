@@ -100,6 +100,7 @@ pub fn stop(host: &dyn Host, directory: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::fake::{FakeHost, process};
+    use crate::host::{Ended, Machine, Step};
 
     #[test]
     fn a_family_includes_children_in_their_own_groups() {
@@ -127,5 +128,33 @@ mod tests {
         host.show(&[ours, reused]);
         stop(&host, directory.path()).expect("stopped");
         assert_eq!(host.signalled(), [10]);
+    }
+
+    /// One of the few tests with real programs: only they show that a program
+    /// in a group of its own ends, and with it what it started.
+    #[test]
+    fn what_a_dead_run_left_is_stopped_with_all_it_started() {
+        let request = tempfile::tempdir().expect("request");
+        let host = Machine { own_groups: true };
+        let script = "sleep 60 & echo $! > nested; wait";
+        let step = Step::new("left", request.path(), &["sh", "-c", script]);
+        let nested = request.path().join("nested");
+        let mut root = 0;
+        let ended = host.run(&step, &request.path().join("log"), &mut |pid, processes| {
+            root = pid;
+            record(request.path(), &family(pid, processes)).expect("record");
+            while !fs::read_to_string(&nested).is_ok_and(|text| text.ends_with('\n')) {
+                host.sleep(Duration::from_millis(10));
+            }
+            // The next worker knows no more than what is recorded by now.
+            stop(&host, request.path()).expect("stopped");
+            false
+        });
+        assert_eq!(ended, Ok(Ended::Stopped));
+        let nested = fs::read_to_string(&nested).expect("the nested program");
+        let nested: u32 = nested.trim().parse().expect("a pid");
+        let left = host.processes().expect("processes");
+        assert!(left.iter().all(|one| one.pid != root && one.pid != nested));
+        assert!(!request.path().join(FILE).exists());
     }
 }

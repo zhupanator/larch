@@ -35,7 +35,7 @@ const ASKED: &str = "target/validate/request";
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     match dispatch(&arguments) {
-        Ok(code) => code,
+        Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             println!("FAIL {why}");
             ExitCode::FAILURE
@@ -43,7 +43,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn dispatch(arguments: &[String]) -> Result<ExitCode, String> {
+fn dispatch(arguments: &[String]) -> Result<(), String> {
     let root = std::env::current_dir().map_err(|error| error.to_string())?;
     let machine = Machine { own_groups: false };
     let (verb, rest) = arguments
@@ -51,13 +51,25 @@ fn dispatch(arguments: &[String]) -> Result<ExitCode, String> {
         .ok_or("usage: larch-validate start|wait|quick|tools")?;
     match verb.as_str() {
         "start" => start(&machine, &root, &Options::parse(rest)?)?,
-        "wait" => return wait(&machine, &root),
-        "quick" => quick::run(&machine, &root)?,
+        "wait" => println!("{}", wait(&machine, &root)?),
+        "quick" => quick::run(&machine, &root, memory_limit_kib()?)?,
         "tools" => tools::install(&machine, &tools::directory()?, &root)?,
         "worker" => work(&root, rest)?,
         _ => return Err(format!("unknown command {verb}")),
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
+}
+
+/// How large `fseventsd` may grow: `LARCH_VALIDATE_MEMORY_MB`, else 1 GB.
+fn memory_limit_kib() -> Result<u64, String> {
+    let Some(text) = std::env::var_os("LARCH_VALIDATE_MEMORY_MB") else {
+        return Ok(pins::MEMORY_LIMIT_KIB);
+    };
+    text.to_str()
+        .and_then(|text| text.parse::<u64>().ok())
+        .and_then(|megabytes| megabytes.checked_mul(1024))
+        .filter(|limit| *limit > 0)
+        .ok_or_else(|| "LARCH_VALIDATE_MEMORY_MB needs a number of megabytes".to_owned())
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -120,7 +132,7 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     tools::refuse_missing(host, &tools::directory()?, root)?;
     let queue = open_queue()?;
     if options.automatic
-        && let Some(why) = worker::hold(host, &queue, pins::MEMORY_LIMIT_KIB)?
+        && let Some(why) = worker::hold(host, &queue, memory_limit_kib()?)?
     {
         return Err(format!(
             "MACHINE {why}: no automatic request until the memory has fallen"
@@ -220,7 +232,7 @@ fn work(root: &Path, arguments: &[String]) -> Result<(), String> {
     let settings = Settings {
         threads: threads.parse().map_err(|_| "no number of threads")?,
         measure: mode == "measure",
-        ..Settings::default()
+        memory_limit_kib: memory_limit_kib()?,
     };
     let signs = Cell::new((0, host.now()));
     let one = Worker {
@@ -239,7 +251,9 @@ fn work(root: &Path, arguments: &[String]) -> Result<(), String> {
     ended
 }
 
-fn wait(host: &Machine, root: &Path) -> Result<ExitCode, String> {
+/// Wait for the request that this clone asked, and say `WAIT` or `PASS`. A
+/// failure is the error.
+fn wait(host: &dyn Host, root: &Path) -> Result<String, String> {
     let directory = fs::read_to_string(root.join(ASKED))
         .map_err(|_| "nothing was asked in this clone; run `make validate`")?;
     let request = Request::at(PathBuf::from(directory.trim())).ok_or("no request directory")?;
@@ -259,31 +273,93 @@ fn wait(host: &Machine, root: &Path) -> Result<ExitCode, String> {
         }
         if host.now() >= began + pins::WAIT_S {
             let progress = fs::read_to_string(request.path("progress")).unwrap_or_default();
-            println!("WAIT {}", progress.lines().last().unwrap_or("not begun"));
-            return Ok(ExitCode::SUCCESS);
+            let last = progress.lines().last().unwrap_or("not begun");
+            return Ok(format!("WAIT {last}"));
         }
         host.sleep(Duration::from_secs(1));
     }
 }
 
-/// Print a result as `PASS` or `FAIL`, unless the checkout is another by now.
-fn tell(git: &Git, request: &Request, status: &str) -> Result<ExitCode, String> {
+/// What a waiter is told of a result, unless the checkout is another by now.
+fn tell(git: &Git, request: &Request, status: &str) -> Result<String, String> {
     let head = git.head()?;
     if !request.identity.starts_with(&head) {
         return Err(format!(
             "this result is not of {head}; run `make validate` again"
         ));
     }
-    if let Some(why) = status.strip_prefix("MACHINE") {
-        return Err(format!(
-            "machine problem, no failed test:{}",
-            why.trim_end()
-        ));
+    let status = status.trim_end();
+    if status.starts_with("PASS") {
+        return Ok(status.to_owned());
     }
-    println!("{}", status.trim_end());
-    Ok(if status.starts_with("PASS") {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    if let Some(why) = status.strip_prefix("MACHINE") {
+        return Err(format!("machine problem, no failed test:{why}"));
+    }
+    Err(status
+        .strip_prefix("FAIL ")
+        .unwrap_or("the result can't be read")
+        .to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::FakeHost;
+
+    const HEAD: &str = "1111111111111111111111111111111111111111";
+
+    /// A clone that asked for a validation of `HEAD`, which is under way.
+    fn asked() -> (tempfile::TempDir, Request, File, FakeHost) {
+        let clone = tempfile::tempdir().expect("clone");
+        let queue = Queue::open(clone.path().join("state")).expect("queue");
+        let (request, alive) = queue.add(&format!("{HEAD}-x")).expect("request");
+        let asked = clone.path().join(ASKED);
+        fs::create_dir_all(asked.parent().expect("parent")).expect("directory");
+        fs::write(asked, request.directory.display().to_string()).expect("asked");
+        let host = FakeHost::default();
+        host.answers(|_| Some((true, HEAD.to_owned())));
+        (clone, request, alive, host)
+    }
+
+    #[test]
+    fn a_waiter_returns_within_its_limit_and_can_ask_again() {
+        let (clone, request, _alive, host) = asked();
+        fs::write(request.path("progress"), "1 clippy started\n").expect("progress");
+        assert_eq!(
+            wait(&host, clone.path()),
+            Ok("WAIT 1 clippy started".to_owned())
+        );
+        assert_eq!(host.clock.get(), pins::WAIT_S);
+        request.end("PASS in 5 s\n").expect("end");
+        for _ in 0..2 {
+            assert_eq!(wait(&host, clone.path()), Ok("PASS in 5 s".to_owned()));
+        }
+    }
+
+    #[test]
+    fn a_waiter_tells_a_failed_check_from_a_machine_problem() {
+        let (clone, request, _alive, host) = asked();
+        request.end("MACHINE fseventsd grew\n").expect("end");
+        assert_eq!(
+            wait(&host, clone.path()),
+            Err("machine problem, no failed test: fseventsd grew".to_owned())
+        );
+        let (clone, request, _alive, host) = asked();
+        request.end("FAIL clippy failed\n").expect("end");
+        assert_eq!(wait(&host, clone.path()), Err("clippy failed".to_owned()));
+    }
+
+    #[test]
+    fn a_waiter_reports_a_dead_worker_and_a_result_of_another_commit() {
+        let (clone, _request, alive, host) = asked();
+        drop(alive);
+        let why = wait(&host, clone.path()).expect_err("the worker is dead");
+        assert!(why.contains("ended without a result"), "{why}");
+
+        let (clone, request, _alive, host) = asked();
+        request.end("PASS in 5 s\n").expect("end");
+        host.answers(|_| Some((true, HEAD.replace('1', "2"))));
+        let why = wait(&host, clone.path()).expect_err("another commit");
+        assert!(why.contains("this result is not of 2222"), "{why}");
+    }
 }

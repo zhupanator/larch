@@ -8,7 +8,7 @@ use std::path::Path;
 use crate::children;
 use crate::git::Git;
 use crate::host::{Ended, Host, Step};
-use crate::pins::{MEMORY_LIMIT_KIB, TEST_THREADS};
+use crate::pins::TEST_THREADS;
 use crate::worker::{last_lines, memory_kib};
 
 /// The packages that hold a changed file, and every package built on one.
@@ -64,7 +64,7 @@ fn packages(root: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
     Ok(packages)
 }
 
-pub fn run(host: &dyn Host, root: &Path) -> Result<(), String> {
+pub fn run(host: &dyn Host, root: &Path, memory_limit_kib: u64) -> Result<(), String> {
     let changed = Git::new(host, root).changed()?;
     let affected = affected(&changed, &packages(root)?);
     if affected.is_empty() {
@@ -119,7 +119,7 @@ pub fn run(host: &dyn Host, root: &Path) -> Result<(), String> {
         println!("{} started, log {}", step.name, log.display());
         let ended = host.run(step, &log, &mut |root, processes| {
             let running = children::family(root, processes);
-            if memory_kib(processes) <= MEMORY_LIMIT_KIB {
+            if memory_kib(processes) <= memory_limit_kib {
                 return children::record(&directory, &running).is_ok();
             }
             host.signal(

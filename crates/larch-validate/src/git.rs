@@ -240,3 +240,100 @@ impl<'a> Git<'a> {
         Ok(self.git(&arguments)?.is_empty())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::FakeHost;
+
+    fn id(digit: char) -> String {
+        digit.to_string().repeat(40)
+    }
+
+    fn checkout(commit: char, tree: char) -> Checkout {
+        Checkout {
+            commit: id(commit),
+            tree: id(tree),
+        }
+    }
+
+    #[test]
+    fn a_receipt_of_a_commit_with_another_tree_is_refused() {
+        let host = FakeHost::default();
+        host.answers(|line| {
+            let text = if line.starts_with("git ls-remote") {
+                format!("{}\t{}\n", id('1'), receipt_of(&id('2')))
+            } else {
+                id('3')
+            };
+            Some((true, text))
+        });
+        let git = Git::new(&host, Path::new("/clone"));
+        let why = git.receipt(&id('2')).expect_err("another tree");
+        assert!(why.contains("with another tree"), "{why}");
+        assert_eq!(git.receipt(&id('3')), Ok(Some(id('1'))));
+    }
+
+    #[test]
+    fn a_receipt_that_the_remote_does_not_list_is_no_pass() {
+        let host = FakeHost::default();
+        let git = Git::new(&host, Path::new("/clone"));
+        assert!(git.publish(&checkout('1', '2')).is_err());
+        assert!(host.was_asked(&format!("{}:{}", id('1'), receipt_of(&id('2')))));
+
+        host.answers(|line| {
+            line.starts_with("git push")
+                .then(|| (false, "no right to push".to_owned()))
+        });
+        let why = git.publish(&checkout('1', '2')).expect_err("refused");
+        assert!(why.contains("no right to push"), "{why}");
+    }
+
+    /// Receipts of commits 1 to 4, of which 3 is new, 4 is built on by the open
+    /// pull request 9, and the request's own is 2.
+    fn receipts(open: &'static str) -> FakeHost {
+        let host = FakeHost::default();
+        host.clock.set(RECEIPT_KEEP_S * 2);
+        host.answers(move |line| {
+            let text = match line {
+                _ if line.starts_with("gh pr list") => open.to_owned(),
+                _ if line.starts_with("git ls-remote") => ['1', '2', '3', '4']
+                    .map(|commit| format!("{}\t{}\n", id(commit), receipt_of(&id(commit))))
+                    .concat(),
+                _ if line.starts_with("git show") && line.contains(&id('3')) => {
+                    (RECEIPT_KEEP_S + 1).to_string()
+                }
+                _ if line.starts_with("git show") => "1".to_owned(),
+                _ if line.starts_with("git rev-list") && !line.contains(&id('4')) => id('1'),
+                _ => String::new(),
+            };
+            Some((true, text))
+        });
+        host
+    }
+
+    #[test]
+    fn only_old_receipts_that_nothing_open_builds_on_are_removed() {
+        let host = receipts("9999999999999999999999999999999999999999\n");
+        let git = Git::new(&host, Path::new("/clone"));
+        assert_eq!(git.prune(&checkout('2', '2')), Ok(1));
+        let asked = host.asked.borrow();
+        let push = asked.last().expect("a push");
+        let name = receipt_of(&id('1'));
+        assert_eq!(
+            *push,
+            format!(
+                "git push --quiet --no-verify --force-with-lease={name}:{} origin :{name}",
+                id('1')
+            )
+        );
+    }
+
+    #[test]
+    fn no_receipt_is_removed_without_a_full_list_of_open_pull_requests() {
+        let host = receipts("HTTP 502");
+        let git = Git::new(&host, Path::new("/clone"));
+        assert!(git.prune(&checkout('2', '2')).is_err());
+        assert!(!host.was_asked("git push"));
+    }
+}

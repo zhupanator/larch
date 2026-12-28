@@ -1,0 +1,87 @@
+# Validation on the Mac
+
+`make validate` checks a commit of larch on a Mac and publishes a receipt for
+its tree. It is for larch's own development: no release holds it, and installed
+larch versions don't know it. The driver is `crates/larch-validate`.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `make validate-tools` | Installs the pinned tools. Needed once, and again when a pin changes. |
+| `make validate-quick` | For use while working. Runs the linters on the changed files and prints their results before anything is compiled, then Clippy and the tests of the affected packages. Gives no receipt. |
+| `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
+| `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. |
+
+Run `make validate` before a branch's first push and after each later change to
+its code. The checkout must be clean, since the receipt is for a commit.
+
+`FAIL` names the first check that failed and prints the end of its log.
+`FAIL machine problem, no failed test` says that the Mac was the reason, and
+nothing about the code.
+
+`ARGS` passes options to `make validate`:
+
+| Option | Meaning |
+|---|---|
+| `--progress DIR` | Also write a small new file into `DIR` at each step and at least every 5 minutes. A step owner of `/implement-epic` gives its step directory, where a new file renews its deadline. |
+| `--deadline EPOCH` | When the asker needs the result, in seconds since 1970. Without it, 7,200 s after the request, which is how long installed larch versions wait for CI. |
+| `--automatic` | For a caller with nobody there. Refused while the machine is not fit. |
+| `--measure` | Run in full whatever receipt there is, and share the run with nobody. |
+| `--threads N` | Run `N` tests at a time in place of 8. |
+
+## What it checks
+
+It stops at the first failure, with what is cheap first:
+
+1. Every linter of CI, at CI's versions, with formatting. All of them run, so
+   every lint problem shows at once.
+2. `gitleaks` over the commits that a push would add, and over the files.
+3. Dependency policy and Clippy.
+4. One build for coverage, which serves the policy scan, `agent-sync`,
+   `contains-pins`, plugin and bootstrap validation, the shell harnesses, all
+   tests with the doctests, and the 88% limit with CI's exclusions.
+
+The checks don't see the caller's `LARCH_*`, `CARGO_*`, `RUST*`, `GIT_*`,
+`LLVM_*` and `MAKE*` settings. `crates/larch-validate/src/checks.rs` lists the
+checks, and `pins.rs` the versions and limits, which a test compares with CI's.
+
+## The receipt
+
+A receipt is the ref `refs/larch-validated/v1/<tree id>` on `origin`, which
+points at the validated commit. GitHub accepts, lists and deletes such refs,
+and they start no workflow. It is pushed after the checkout was found unchanged
+and is then read back.
+
+A tree that has a receipt is not checked again. Only the commits that a push
+would add are still scanned for secrets, since the receipt covers the tree and
+not the way to it.
+
+Raise `CONTRACT` in `pins.rs` when what is checked changes in a way that the
+tree doesn't show. A receipt is removed once its commit is 14 days old, unless
+an open pull request has that commit or builds on it.
+
+A receipt guards against forgetting, not against forging. See
+[Workflow Trust and Mutations](security/workflow-trust-and-mutations.md).
+
+## One at a time
+
+All clones on the machine share one queue in `~/.cache/larch-validate/`, and
+requests take turns in the order asked. Equal requests are joined: the same
+commit, remote, contract and number of threads. A worker holds a file lock for
+its whole life, so a dead one is noticed without trusting a pid, and the next
+worker stops the programs that it left.
+
+Each request keeps its progress and logs in a directory of its own. The last 20
+are kept.
+
+## Protecting the Mac
+
+When `fseventsd` passes 1 GB, the validation stops its own programs, gives no
+receipt and lets nobody else start. It tries again once the memory has fallen
+below 75% of that, at most three times, and waits 45 minutes at most in all. It
+gives up earlier when the nearest deadline leaves no time for a run. Then every
+waiting request ends as a problem of the machine, and `--automatic` requests
+are refused until the memory has fallen.
+
+`LARCH_VALIDATE_MEMORY_MB` sets another limit.

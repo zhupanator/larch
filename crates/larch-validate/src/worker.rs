@@ -10,9 +10,7 @@ use crate::checks::{self, Places};
 use crate::children;
 use crate::git::{Checkout, Git};
 use crate::host::{Ended, Host, Process, Step};
-use crate::pins::{
-    DEADLINE_S, EXPECTED_RUN_S, MACHINE_RETRIES, MACHINE_WAIT_S, MEMORY_LIMIT_KIB, RESUME_PERCENT,
-};
+use crate::pins::{DEADLINE_S, EXPECTED_RUN_S, MACHINE_RETRIES, MACHINE_WAIT_S, RESUME_PERCENT};
 use crate::queue::{Queue, Request, write_whole};
 
 /// Exists while the machine is not fit for a validation, with the reason.
@@ -24,16 +22,6 @@ pub struct Settings {
     /// A measurement runs in full whatever receipt there is.
     pub measure: bool,
     pub memory_limit_kib: u64,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            threads: crate::pins::TEST_THREADS,
-            measure: false,
-            memory_limit_kib: MEMORY_LIMIT_KIB,
-        }
-    }
 }
 
 pub struct Worker<'a> {
@@ -377,6 +365,7 @@ pub fn last_lines(log: &Path) -> String {
 mod tests {
     use super::*;
     use crate::fake::FakeHost;
+    use crate::pins::{MEMORY_LIMIT_KIB, TEST_THREADS};
     use std::fs::File;
 
     const COMMIT: &str = "1111111111111111111111111111111111111111";
@@ -437,8 +426,9 @@ mod tests {
                 tree: TREE.to_owned(),
             },
             settings: Settings {
+                threads: TEST_THREADS,
                 measure,
-                ..Settings::default()
+                memory_limit_kib: MEMORY_LIMIT_KIB,
             },
             signs: Cell::new((0, 0)),
         };

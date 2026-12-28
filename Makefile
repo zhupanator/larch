@@ -154,13 +154,13 @@ VALIDATE_LINTERS := $(VALIDATE_HOOK_TARGETS) validate-lint-rust-fmt validate-lin
 .PHONY: $(VALIDATE_LINTERS)
 validate-linters: $(VALIDATE_LINTERS)
 VALIDATE_CHANGED ?=
-VALIDATE_FILES = $(if $(VALIDATE_CHANGED),--files $$( (git diff --name-only --no-renames --diff-filter=d "$$(git merge-base origin/main HEAD)"; git ls-files --others --exclude-standard) | sort -u),--all-files)
+VALIDATE_FILES = $(if $(VALIDATE_CHANGED),--files $$files,--all-files)
 VALIDATE_LINT = @export PATH="$(VALIDATE_TOOLS)/bin:$$PATH"; \
 	if ! test -x "$(VALIDATE_TOOLS)/bin/pre-commit"; then echo "FAIL $@: pinned tools are missing. Run 'make validate-tools' once."; exit 1; fi; \
 	if out="$$( ($(1)) 2>&1 )"; then echo "ok $@"; else printf 'FAIL %s\n%s\n' "$@" "$$out"; exit 1; fi
 
 $(VALIDATE_HOOK_TARGETS): validate-hook-%:
-	$(call VALIDATE_LINT,pre-commit run $* $(VALIDATE_FILES))
+	$(call VALIDATE_LINT,$(if $(VALIDATE_CHANGED),files="$$(scripts/validate-changed-files.sh)" && )pre-commit run $* $(VALIDATE_FILES))
 
 validate-lint-rust-fmt:
 	$(call VALIDATE_LINT,cargo fmt --all -- --check)

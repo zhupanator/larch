@@ -115,7 +115,7 @@ pub fn parse_environment(text: &str) -> Result<Vec<(String, String)>, String> {
     let mut environment = Vec::new();
     for line in text.lines().filter(|line| line.starts_with("export ")) {
         let (name, value) = line["export ".len()..]
-            .split_once('=')
+            .split_once('=') // lint-kv-codec: ok cargo-llvm-cov's shell output, read by a crate without dependencies
             .ok_or_else(|| format!("unexpected line: {line}"))?;
         let value = value
             .strip_prefix('\'')

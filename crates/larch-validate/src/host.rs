@@ -86,7 +86,7 @@ fn foreign(name: &str) -> bool {
 
 fn command(step: &Step) -> Result<Command, String> {
     let (program, arguments) = step.argv.split_first().ok_or("a step without a program")?;
-    let mut command = Command::new(program);
+    let mut command = Command::new(program); // lint-subprocess-via-runner: ok the one runner of a crate without dependencies
     for (name, _) in std::env::vars_os() {
         if name.to_str().is_some_and(foreign) {
             command.env_remove(name);

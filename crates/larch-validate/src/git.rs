@@ -234,7 +234,7 @@ impl<'a> Git<'a> {
     /// The commit whose receipt covers this tree, once its tree was compared.
     pub fn receipt(&self, tree: &str) -> Result<Option<String>, String> {
         let name = receipt_of(tree);
-        let Some((commit, _)) = self.listed(&name)?.into_iter().next() else {
+        let Some(commit) = self.remote_ref(&name)? else {
             return Ok(None);
         };
         let of_commit = format!("{commit}^{{tree}}");
@@ -391,21 +391,45 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_receipt_of_a_commit_with_another_tree_is_refused() {
+    /// A remote that lists commit 1 as the receipt of `tree`, and a commit 1
+    /// that has the tree 3.
+    fn lists(tree: char) -> FakeHost {
         let host = FakeHost::default();
-        host.answers(|line| {
+        host.answers(move |line| {
             let text = if line.starts_with("git ls-remote") {
-                format!("{}\t{}\n", id('1'), receipt_of(&id('2')))
+                format!("{}\t{}\n", id('1'), receipt_of(&id(tree)))
             } else {
                 id('3')
             };
             Some((Some(0), text))
         });
+        host
+    }
+
+    #[test]
+    fn a_receipt_counts_only_under_its_own_name_and_with_its_tree() {
+        let host = lists('3');
+        let git = Git::new(&host, Path::new("/clone"));
+        assert_eq!(git.receipt(&id('3')), Ok(Some(id('1'))));
+
+        let host = lists('2');
         let git = Git::new(&host, Path::new("/clone"));
         let why = git.receipt(&id('2')).expect_err("another tree");
         assert!(why.contains("with another tree"), "{why}");
-        assert_eq!(git.receipt(&id('3')), Ok(Some(id('1'))));
+        assert_eq!(git.receipt(&id('3')), Ok(None), "another tree's name");
+    }
+
+    #[test]
+    fn a_branch_whose_name_ends_like_a_receipt_is_none() {
+        let host = FakeHost::default();
+        host.answers(|line| {
+            let branch = format!("refs/heads/{}", receipt_of(&id('3')));
+            let listed = format!("{}\t{branch}\n", id('1'));
+            line.starts_with("git ls-remote")
+                .then_some((Some(0), listed))
+        });
+        let git = Git::new(&host, Path::new("/clone"));
+        assert_eq!(git.receipt(&id('3')), Ok(None));
     }
 
     #[test]

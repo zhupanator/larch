@@ -102,6 +102,123 @@ fn github_agrees(host: &dyn Host, git: &Git, asked: &Asked) -> Result<bool, Stri
     Ok(false)
 }
 
+/// A check that GitHub Actions gave at a commit.
+struct Given {
+    id: u64,
+    suite: u64,
+    /// None while it runs.
+    conclusion: Option<String>,
+    name: String,
+}
+
+/// Every check of GitHub Actions at a commit, those of older runs too.
+fn given(git: &Git, head: &str) -> Result<Vec<Given>, String> {
+    let path =
+        format!("repos/{{owner}}/{{repo}}/commits/{head}/check-runs?filter=all&per_page=100");
+    let rows = ".check_runs[]|select(.app.slug==\"github-actions\")|[.id,.check_suite.id,.status,.conclusion,.name]|map(tostring)|join(\"\\t\")";
+    let text = gh(git, &["api", "--paginate", &path, "--jq", rows])?;
+    let parse = |line: &str| {
+        let mut words = line.splitn(5, '\t');
+        Some(Given {
+            id: words.next()?.parse().ok()?,
+            suite: words.next()?.parse().ok()?,
+            conclusion: {
+                let ended = words.next()? == "completed";
+                let conclusion = words.next()?;
+                ended.then(|| conclusion.to_owned())
+            },
+            name: words.next()?.to_owned(),
+        })
+    };
+    text.lines()
+        .map(|line| parse(line).ok_or_else(|| format!("GitHub describes no check: {line}")))
+        .collect()
+}
+
+/// How the last of the checks with this name in a suite ended.
+fn conclusion<'a>(all: &'a [Given], suite: u64, name: &str) -> Option<&'a str> {
+    all.iter()
+        .filter(|one| one.suite == suite && one.name == name)
+        .max_by_key(|one| one.id)?
+        .conclusion
+        .as_deref()
+}
+
+/// How CI ended the nine at a head whose checks it gives itself, in its newest
+/// run. None while one of them is missing or runs.
+pub fn answer_of_ci(git: &Git, head: &str) -> Result<Option<Vec<(&'static str, String)>>, String> {
+    let all = given(git, head)?;
+    let nine = all
+        .iter()
+        .filter(|one| REPORTED.contains(&one.name.as_str()));
+    let Some(newest) = nine.map(|one| one.suite).max() else {
+        return Ok(None);
+    };
+    Ok(REPORTED
+        .iter()
+        .map(|name| conclusion(&all, newest, name).map(|how| (*name, how.to_owned())))
+        .collect())
+}
+
+/// Whether CI agrees with an answer that is only recorded.
+fn compared(passed: bool, ci: Option<&[(&str, String)]>) -> String {
+    let Some(ci) = ci else {
+        return "CI has not finished the nine, so nothing is compared".to_owned();
+    };
+    // GitHub lets a required check that was skipped or is neutral pass.
+    let failed: Vec<String> = ci
+        .iter()
+        .filter(|(_, how)| !["success", "skipped", "neutral"].contains(&how.as_str()))
+        .map(|(name, how)| format!("{name} is {how}"))
+        .collect();
+    match (passed, failed.is_empty()) {
+        (true, true) => "CI agrees: all nine passed".to_owned(),
+        (true, false) => format!("CI differs: {}", failed.join(", ")),
+        (false, true) => format!("CI differs: {FAILED} failed here, and all nine passed in CI"),
+        (false, false) => format!("CI agrees: {}", failed.join(", ")),
+    }
+}
+
+/// One run of the CI workflow, whose checks stand in its suite.
+pub struct Run {
+    pub id: u64,
+    pub suite: u64,
+}
+
+/// The CI runs at a head, the oldest first.
+pub fn runs_of_ci(git: &Git, head: &str) -> Result<Vec<Run>, String> {
+    let path = format!(
+        "repos/{{owner}}/{{repo}}/actions/workflows/ci.yaml/runs?head_sha={head}&per_page=100"
+    );
+    let rows = ".workflow_runs[]|\"\\(.id)\\t\\(.check_suite_id)\"";
+    let text = gh(git, &["api", &path, "--jq", rows])?;
+    let parse = |line: &str| {
+        let (id, suite) = line.split_once('\t')?;
+        Some(Run {
+            id: id.parse().ok()?,
+            suite: suite.parse().ok()?,
+        })
+    };
+    let mut runs = text
+        .lines()
+        .map(|line| parse(line).ok_or_else(|| format!("GitHub describes no run: {line}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    runs.sort_by_key(|run| run.id);
+    Ok(runs)
+}
+
+/// Whether the suite holds what a receipt gives, or a confirmed failure.
+pub fn has_checks(git: &Git, head: &str, suite: u64, failure: bool) -> Result<bool, String> {
+    let all = given(git, head)?;
+    Ok(if failure {
+        conclusion(&all, suite, FAILED) == Some("failure")
+    } else {
+        REPORTED
+            .iter()
+            .all(|name| conclusion(&all, suite, name) == Some("success"))
+    })
+}
+
 /// Check one request and report the answer. `RECEIPT_FAILURE` holds the reason
 /// of a validation that was confirmed to fail.
 pub fn check(host: &dyn Host, root: &Path, words: &[String]) -> Result<(), String> {
@@ -139,7 +256,9 @@ fn answer(host: &dyn Host, root: &Path, asked: &Asked, failure: &str) -> Result<
         return outdated(&why);
     }
     if !now.branch.starts_with(REPORTED_HEADS) {
-        return Ok(format!("only recorded: {conclusion}: {why}"));
+        let ci = answer_of_ci(&git, &asked.head)?;
+        let compared = compared(conclusion == "success", ci.as_deref());
+        return Ok(format!("only recorded: {conclusion}: {why}\n{compared}"));
     }
     for name in names {
         gh(
@@ -213,6 +332,13 @@ mod tests {
     /// checks were reported. `change` alters one fact: it is given a command
     /// line and how often the pull request was looked at before.
     fn judge(failure: &str, change: Change) -> (Result<String, String>, Vec<String>) {
+        judge_with(failure, change)
+    }
+
+    fn judge_with(
+        failure: &str,
+        change: impl Fn(&str, usize) -> Option<String> + 'static,
+    ) -> (Result<String, String>, Vec<String>) {
         let host = FakeHost::default();
         let looks = Cell::new(0);
         host.answers(move |line| {
@@ -246,7 +372,7 @@ mod tests {
             .asked
             .borrow()
             .iter()
-            .filter(|line| line.contains("check-runs"))
+            .filter(|line| line.contains("check-runs -f"))
             .cloned()
             .collect();
         (told, reported)
@@ -325,6 +451,75 @@ mod tests {
             let told = told.expect("an answer");
             assert!(told.contains(expected), "{expected}: {told}");
             assert_eq!(reported, Vec::<String>::new(), "{expected}");
+        }
+    }
+
+    /// The rows of the nine, given by run after run. Each has a suite, how it
+    /// ended, and the one name that ended otherwise.
+    fn nine(runs: &[(u64, &str, (&str, &str))]) -> String {
+        let mut rows = Vec::new();
+        for (suite, how, (other, otherwise)) in runs {
+            for (at, name) in REPORTED.iter().enumerate() {
+                let how = if name == other { otherwise } else { how };
+                let status = if *how == "null" {
+                    "queued"
+                } else {
+                    "completed"
+                };
+                rows.push(format!("{suite}{at}\t{suite}\t{status}\t{how}\t{name}\n"));
+            }
+        }
+        rows.concat()
+    }
+
+    #[test]
+    fn a_recorded_answer_is_compared_with_the_newest_run_of_ci() {
+        let good = (1, "success", ("", ""));
+        let cases = [
+            ("", nine(&[good]), "CI agrees: all nine passed"),
+            (
+                "",
+                nine(&[(1, "success", ("lint", "skipped"))]),
+                "CI agrees: all nine passed",
+            ),
+            (
+                "",
+                nine(&[good, (2, "success", ("lint", "failure"))]),
+                "CI differs: lint is failure",
+            ),
+            (
+                "",
+                nine(&[good, (2, "success", ("lint", "null"))]),
+                "CI has not",
+            ),
+            ("", String::new(), "CI has not finished"),
+            (
+                "",
+                "1\t1\tcompleted\tsuccess\tlint\n".to_owned(),
+                "CI has not",
+            ),
+            (
+                "it broke",
+                nine(&[good]),
+                "CI differs: rust-coverage failed here",
+            ),
+            (
+                "it broke",
+                nine(&[(1, "success", ("lint", "failure"))]),
+                "CI agrees: lint is failure",
+            ),
+        ];
+        for (failure, rows, expected) in cases {
+            let (told, reported) = judge_with(failure, move |line, _| match line {
+                _ if line.contains("/check-runs?") => Some(rows.clone()),
+                _ if line.contains("/pulls/7 ") => Some(pull("open", HEAD, "a/b", "7-feature")),
+                _ if !failure.is_empty() && no_receipt(line) => Some(String::new()),
+                _ => None,
+            });
+            let told = told.expect("an answer");
+            assert!(told.starts_with("only recorded"), "{told}");
+            assert!(told.contains(expected), "{expected}: {told}");
+            assert_eq!(reported, Vec::<String>::new());
         }
     }
 

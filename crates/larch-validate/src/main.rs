@@ -197,6 +197,11 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     println!("{word} the validation of {}", wanted.commit);
     println!("progress: {}", request.path("progress").display());
     println!("now run `make validate-wait` until it says PASS or FAIL");
+    if let Some(number) = options.pr {
+        println!(
+            "a pass starts the check of #{number}; a failure is confirmed first, by the worker for open pull requests"
+        );
+    }
     Ok(())
 }
 

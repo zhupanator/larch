@@ -7,7 +7,10 @@
 //! - `larch-validate`: the supervisor's program, a copy that no clone can lose.
 //! - `main/`: a checkout of `main`, from which the worker is built and run.
 //! - `heads/`: the checkout in which heads are validated, with its build output.
-//! - `events.tsv`: `<time> <head> <event>` lines, so counts survive a restart.
+//! - `events.tsv`: `<time> <head> <event>` lines, so counts and places survive a
+//!   restart.
+//! - `<head>.failure`: why the validation of a head failed twice.
+//! - `<head>.end`: what its pull request is told when nothing more is tried.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -20,22 +23,30 @@ use crate::ASKED;
 use crate::covered::{Answer, covered};
 use crate::git::{Git, is_id};
 use crate::host::{Host, Machine, Step};
-use crate::pins::{REPORTED, REPORTED_HEADS, VALIDATION};
+use crate::pins::{DEADLINE_S, REPORTED_HEADS, VALIDATION};
 use crate::publish;
 use crate::queue::{Queue, Request, try_lock, write_whole};
-use crate::report::{self, gh};
+use crate::report::{self, Run, gh};
 use crate::worker::{CANCEL, FAILED_CHECK};
 
 const PAUSE: Duration = Duration::from_secs(30);
-/// How often a head is validated, and how often its check is started.
+/// How often each thing is tried for a head.
 const TRIES: usize = 3;
 /// A code failure counts once it came twice: some tests have time limits that
 /// a loaded Mac can miss.
 const CONFIRMED: usize = 2;
 /// How long a started check may take before it is started again.
 const CHECK_S: u64 = 300;
+/// How `start --automatic` says that the memory guard holds.
+const HELD: &str = "FAIL MACHINE ";
+/// A driver without this file has no sandbox and doesn't name a failed check.
+const DRIVER: &str = "crates/larch-validate/src/watch.rs";
 /// Set to `0`, nothing starts the supervisor.
 const SWITCH: &str = "LARCH_VALIDATE_WATCH";
+
+/// The event of a head that was first found without a receipt.
+const SEEN: &str = "seen";
+const MAIN: &str = "+refs/heads/main:refs/remotes/origin/main";
 
 fn home(queue: &Queue) -> PathBuf {
     queue.root.join("watch")
@@ -95,7 +106,7 @@ fn clone(host: &dyn Host, home: &Path, name: &str, url: &str) -> Result<PathBuf,
         git.clone_from(url, name)?;
     }
     let git = Git::new(host, &root);
-    git.fetch(&["+refs/heads/main:refs/remotes/origin/main"])?;
+    git.fetch(&[MAIN])?;
     Ok(root)
 }
 
@@ -133,9 +144,7 @@ pub fn work(host: &dyn Host, queue: &Queue, root: &Path) -> Result<(), String> {
         if let Err(why) = watch.round() {
             println!("{} {why}", host.now());
         }
-        match clone(host, &watch.home, "heads", &url)
-            .and_then(|_| watch.heads.differs(&myself, "origin/main", VALIDATION))
-        {
+        match watch.heads.differs(&myself, "origin/main", VALIDATION) {
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(why) => println!("{} {why}", host.now()),
@@ -145,19 +154,47 @@ pub fn work(host: &dyn Host, queue: &Queue, root: &Path) -> Result<(), String> {
 }
 
 impl Watch<'_> {
-    /// Do what is due, and validate one head at most: the next round sees who
-    /// is closest to landing by then.
+    /// Do what is due, and validate the head that waits longest. One that can't
+    /// be started leaves its turn to the next.
     fn round(&self) -> Result<(), String> {
-        let base = self.heads.commit("origin/main")?;
-        for open in self.open()? {
-            match self.next(&open, &base) {
+        for open in self.look(None)? {
+            match self.validate(&open) {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
-                // One bad pull request holds up no other.
-                Err(why) => println!("{} #{}: {why}", self.host.now(), open.number),
+                Err(why) => self.log(&open, &why),
             }
         }
         Ok(())
+    }
+
+    /// Do for each pull request what needs no validation, and return those that
+    /// need one, the first found first. `running` is under way.
+    fn look(&self, running: Option<&str>) -> Result<Vec<Open>, String> {
+        self.heads.fetch(&[MAIN])?;
+        let base = self.heads.commit("origin/main")?;
+        let mut missing = Vec::new();
+        for open in self.open()? {
+            if running == Some(open.head.as_str()) {
+                continue;
+            }
+            match self.serve(&open, &base) {
+                Ok(true) => missing.push(open),
+                Ok(false) => {}
+                // One bad pull request holds up no other.
+                Err(why) => self.log(&open, &why),
+            }
+        }
+        let events = self.events()?;
+        missing.sort_by_key(|open| {
+            events
+                .iter()
+                .position(|event| event.head == open.head && event.name == SEEN)
+        });
+        Ok(missing)
+    }
+
+    fn log(&self, open: &Open, why: &str) {
+        println!("{} #{}: {why}", self.host.now(), open.number);
     }
 
     /// The operator's own open pull requests to main, the closest to landing
@@ -187,69 +224,149 @@ impl Watch<'_> {
         Ok(all)
     }
 
-    /// Bring one pull request a step on. Says whether a validation ran.
-    fn next(&self, open: &Open, base: &str) -> Result<bool, String> {
-        if self.count(&open.head, "final")? > 0 {
+    /// Bring one pull request a step on. Says whether it needs a validation.
+    fn serve(&self, open: &Open, base: &str) -> Result<bool, String> {
+        let head = &open.head;
+        if self.count(head, "final")? > 0 {
             return Ok(false);
         }
-        self.heads.fetch(&[&open.head])?;
-        match covered(&self.heads, &open.head, base, open.draft)? {
-            Answer::Covered(_) => self.start_check(open, "").map(|()| false),
-            Answer::Conflict => Ok(false),
-            Answer::Outdated(why) => {
-                self.update(open, &why)?;
-                Ok(false)
-            }
-            Answer::Missing(_) if !self.heads.has(&open.head, "crates/larch-validate")? => {
-                self.end(
-                    open,
-                    "The branch is older than `make validate`. Merge main into it.",
-                )?;
-                Ok(false)
-            }
-            Answer::Missing(_) => self.validate(open).map(|()| true),
+        if self.count(head, "end")? > 0 {
+            return self.tell_the_end(open).map(|()| false);
         }
+        self.heads.fetch(&[head])?;
+        match covered(&self.heads, head, base, open.draft)? {
+            Answer::Covered(_) => self.start_check(open, None)?,
+            Answer::Conflict => {}
+            Answer::Outdated(why) => self.update(open, &why)?,
+            Answer::Missing(_) => {
+                if let Some(failure) = self.failure(head)? {
+                    self.start_check(open, Some(&failure))?;
+                } else if !self.heads.has(head, DRIVER)? {
+                    self.end(
+                        open,
+                        "The branch has no `make validate`, or an older one. Merge main into it.",
+                    )?;
+                } else if self.count(head, "passed")? >= TRIES {
+                    self.end(
+                        open,
+                        "The validation passed each time, but the check on main finds no receipt of it. The branch may have another `CONTRACT`.",
+                    )?;
+                } else {
+                    if self.count(head, SEEN)? == 0 {
+                        self.event(head, SEEN)?;
+                    }
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
-    /// Start the check, again when it gave no answer in time.
-    fn start_check(&self, open: &Open, failure: &str) -> Result<(), String> {
+    /// Why the validation of a head failed, once that is confirmed.
+    fn failure(&self, head: &str) -> Result<Option<String>, String> {
+        if self.count(head, "confirmed")? == 0 {
+            return Ok(None);
+        }
+        fs::read_to_string(self.file(head, "failure"))
+            .map(Some)
+            .map_err(|error| format!("the reason of the failure: {error}"))
+    }
+
+    fn file(&self, head: &str, what: &str) -> PathBuf {
+        self.home.join(format!("{head}.{what}"))
+    }
+
+    /// Start the check of a receipt or of a confirmed failure, and again until
+    /// its answer is seen at the head: it drops a request when main has moved.
+    fn start_check(&self, open: &Open, failure: Option<&str>) -> Result<(), String> {
+        let what = if failure.is_some() {
+            "failure"
+        } else {
+            "check"
+        };
         let reported = open.branch.starts_with(REPORTED_HEADS);
-        let started = self.count(&open.head, "check")?;
-        if started > 0 && (!reported || self.has_checks(open)?) {
+        let kind = if reported {
+            let runs = report::runs_of_ci(&self.heads, &open.head)?;
+            // Before CI runs there is no suite in which the checks would count.
+            let Some(newest) = runs.last() else {
+                return Ok(());
+            };
+            if report::has_checks(&self.heads, &open.head, newest.suite, failure.is_some())? {
+                return failure.map_or(Ok(()), |_| self.event(&open.head, "final"));
+            }
+            if runs.len() > 1 {
+                return self.tell_of_older_runs(open, &runs);
+            }
+            format!("{what} for CI run {}", newest.id)
+        } else {
+            let kind = format!("{what} to record");
+            // It compares itself with CI, so it waits for CI's own answer.
+            if self.count(&open.head, &kind)? > 0
+                || report::answer_of_ci(&self.heads, &open.head)?.is_none()
+            {
+                return Ok(());
+            }
+            kind
+        };
+        let refused = format!("{kind} refused");
+        let tries = self.count(&open.head, &kind)? + self.count(&open.head, &refused)?;
+        let last = self
+            .last(&open.head, &kind)?
+            .max(self.last(&open.head, &refused)?);
+        if tries > 0 && last + CHECK_S > self.host.now() {
             return Ok(());
         }
-        if self.last(&open.head, "check")? + CHECK_S > self.host.now() {
-            return Ok(());
-        }
-        if started >= TRIES {
+        if tries >= TRIES {
             return self.end(
                 open,
-                "The receipt exists, but its checks did not arrive. If CI ran twice at this head, delete the older CI run: GitHub gives reported checks to the oldest one.",
+                "The workflow `receipt-check` was started three times, but its checks did not arrive.",
             );
         }
-        report::start(&self.heads, open.number, &open.head, failure)?;
-        self.event(&open.head, "check")
+        let started = report::start(
+            &self.heads,
+            open.number,
+            &open.head,
+            failure.unwrap_or_default(),
+        );
+        if let Err(why) = started {
+            self.event(&open.head, &refused)?;
+            if tries + 1 < TRIES {
+                return Err(why);
+            }
+            return self.end_with(
+                open,
+                "The workflow `receipt-check` could not be started. The last answer:",
+                &why,
+            );
+        }
+        self.event(&open.head, &kind)?;
+        if failure.is_some() && !reported {
+            return self.event(&open.head, "final");
+        }
+        Ok(())
     }
 
-    /// Whether the nine count for the pull request, as GitHub lists them there.
-    fn has_checks(&self, open: &Open) -> Result<bool, String> {
-        let number = open.number.to_string();
-        let passed = ".statusCheckRollup[]|select(.conclusion==\"SUCCESS\")|.name";
-        let text = gh(
-            &self.heads,
-            &[
-                "pr",
-                "view",
-                &number,
-                "--json",
-                "statusCheckRollup",
-                "--jq",
-                passed,
-            ],
-        )?;
-        Ok(REPORTED
+    /// GitHub gives reported checks to the oldest CI run of a head, and only
+    /// those in the newest count. Once a person has deleted the older ones, the
+    /// check is started again.
+    fn tell_of_older_runs(&self, open: &Open, runs: &[Run]) -> Result<(), String> {
+        let (newest, older) = runs.split_last().ok_or("no CI run")?;
+        let event = format!("older than CI run {}", newest.id);
+        if self.count(&open.head, &event)? > 0 {
+            return Ok(());
+        }
+        let older: Vec<String> = older
             .iter()
-            .all(|name| text.lines().any(|one| one == *name)))
+            .map(|run| format!("`gh run delete {}`", run.id))
+            .collect();
+        self.comment(
+            open,
+            &format!(
+                "CI ran more than once at this head. GitHub gives the checks that the receipt answers to the oldest run, but only those in the newest run count. Delete what is older: {}. Then the checks are reported again.",
+                older.join(", ")
+            ),
+        )?;
+        self.event(&open.head, &event)
     }
 
     /// Let GitHub merge main into the branch, once for a head.
@@ -266,70 +383,131 @@ impl Watch<'_> {
         gh(&self.heads, &["api", "-X", "PUT", &path, "-f", &head]).map(drop)
     }
 
-    fn validate(&self, open: &Open) -> Result<(), String> {
+    /// Validate a head with its own driver, tools and PATH, as its author would.
+    /// Says whether a validation ran: the next look delivers what came of it.
+    fn validate(&self, open: &Open) -> Result<bool, String> {
+        const COMMAND: &str = "make validate";
         self.heads.switch(&open.head)?;
-        self.install_tools(open)?;
-        let myself = std::env::current_exe().map_err(|error| error.to_string())?;
-        let myself = myself.display().to_string();
-        let argv = [myself.as_str(), "start", "--automatic"];
-        let (code, text) = self
-            .host
-            .capture(&Step::new("start", &self.heads.root, &argv))?;
-        if code != Some(0) {
-            // The guard holds the machine, or a tool is missing: no try.
-            self.tell_of_machine(open, &text)?;
-            return Err(text.trim().to_owned());
+        if !self.install_tools(open)? {
+            return Ok(false);
         }
-        let asked = fs::read_to_string(self.heads.root.join(ASKED));
-        let request = asked
+        let asked = self.heads.root.join(ASKED);
+        match fs::remove_file(&asked) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: {error}", asked.display()));
+            }
+            _ => {}
+        }
+        // Whoever waits for the checks has waited since the head was found.
+        let deadline = self.first(&open.head, SEEN)? + DEADLINE_S;
+        let arguments = format!("ARGS=--automatic --deadline {deadline}");
+        let argv = ["make", "--no-print-directory", "validate", &arguments];
+        let (code, text) = self.call(&Step::new("start", &self.heads.root, &argv));
+        if code != Some(0) {
+            if let Some(held) = text.lines().find(|line| line.starts_with(HELD)) {
+                // The guard holds the machine: no try.
+                self.tell_of_machine(open, held)?;
+            } else {
+                self.failed_try(open, COMMAND, &text)?;
+            }
+            return Ok(false);
+        }
+        let Some(request) = fs::read_to_string(asked)
             .ok()
             .and_then(|directory| Request::at(PathBuf::from(directory.trim())))
-            .ok_or("the validation left no request")?;
+        else {
+            let text = format!("It left no request.\n{text}");
+            self.failed_try(open, "the request of make validate", &text)?;
+            return Ok(false);
+        };
         let status = self.wait_for(&request, open)?;
         if status.starts_with("PASS") {
-            return self.start_check(open, "");
+            self.event(&open.head, "passed")?;
+        } else if !request.path(CANCEL).exists() {
+            self.failed_validation(open, &request, &status)?;
         }
-        if request.path(CANCEL).exists() {
-            return Ok(());
-        }
-        if !request.path(FAILED_CHECK).exists() {
-            self.tell_of_machine(open, &status)?;
-            self.event(&open.head, "machine")?;
-            if self.count(&open.head, "machine")? >= TRIES {
-                return self.end(
+        Ok(true)
+    }
+
+    /// Count a validation without a pass. A failure of the code is confirmed
+    /// once the same step failed twice.
+    fn failed_validation(
+        &self,
+        open: &Open,
+        request: &Request,
+        status: &str,
+    ) -> Result<(), String> {
+        const FAILED: &str = "failed ";
+        let head = &open.head;
+        let Ok(step) = fs::read_to_string(request.path(FAILED_CHECK)) else {
+            self.tell_of_machine(open, status)?;
+            self.event(head, "machine")?;
+            if self.count(head, "machine")? >= TRIES {
+                self.end(
                     open,
                     "The Mac had a problem each time, so nothing more is tried at this head.",
-                );
+                )?;
             }
             return Ok(());
+        };
+        let event = format!("{FAILED}{}", step.trim());
+        self.event(head, &event)?;
+        if self.count(head, &event)? >= CONFIRMED {
+            let why = publish::reason(self.host, &self.home, status);
+            write_whole(&self.file(head, "failure"), &why)?;
+            return self.event(head, "confirmed");
         }
-        self.event(&open.head, "failed")?;
-        if self.count(&open.head, "failed")? < CONFIRMED {
+        let all = self.events()?;
+        let failures = all
+            .iter()
+            .filter(|event| event.head == *head && event.name.starts_with(FAILED));
+        if failures.count() >= TRIES {
+            return self.end_with(
+                open,
+                "The validation failed three times, each time in another step, so no failure is confirmed. The last one:",
+                status,
+            );
+        }
+        Ok(())
+    }
+
+    /// A call whose own trouble, such as its time limit, is a failure like any.
+    fn call(&self, step: &Step) -> (Option<i32>, String) {
+        self.host.capture(step).unwrap_or_else(|why| (None, why))
+    }
+
+    /// Count a failed attempt of one kind, and end the head after the last.
+    fn failed_try(&self, open: &Open, command: &str, text: &str) -> Result<(), String> {
+        let event = format!("{command} failed");
+        self.event(&open.head, &event)?;
+        if self.count(&open.head, &event)? < TRIES {
+            self.log(open, &format!("{event}: {}", text.trim()));
             return Ok(());
         }
-        let why = publish::reason(self.host, &self.home, &status);
-        report::start(&self.heads, open.number, &open.head, &why)?;
-        self.event(&open.head, "final")
+        let what = format!("`{command}` failed three times at this head. The last time:");
+        self.end_with(open, &what, text)
     }
 
     /// The linters take the versions that the head itself pins, which can differ
     /// from those of main. Without them they would fail as if by the code.
-    fn install_tools(&self, open: &Open) -> Result<(), String> {
+    /// Says whether they are there.
+    fn install_tools(&self, open: &Open) -> Result<bool, String> {
         if self.count(&open.head, "tools")? > 0 {
-            return Ok(());
+            return Ok(true);
         }
         let argv = ["make", "--no-print-directory", "validate-tools"];
         let step = publish::closed(&Step::new("tools", &self.heads.root, &argv));
-        let (code, text) = self.host.capture(&step)?;
+        let (code, text) = step.map_or_else(|why| (None, why), |step| self.call(&step));
         if code != Some(0) {
-            self.tell_of_machine(open, &text)?;
-            return Err(format!("the tools were not installed: {}", text.trim()));
+            self.failed_try(open, "make validate-tools", &text)?;
+            return Ok(false);
         }
-        self.event(&open.head, "tools")
+        self.event(&open.head, "tools").map(|()| true)
     }
 
-    /// The result of a request. One for a head that was replaced is cancelled,
-    /// unless somebody else asked for it too.
+    /// The result of a request, with a look at every other pull request
+    /// meanwhile. One for a head that was replaced is cancelled, unless somebody
+    /// else asked for it too.
     fn wait_for(&self, request: &Request, open: &Open) -> Result<String, String> {
         let name = format!("refs/pull/{}/head", open.number);
         loop {
@@ -344,6 +522,9 @@ impl Watch<'_> {
             let now = self.heads.remote_ref(&name);
             if askers < 2 && now.is_ok_and(|now| now.is_some_and(|now| now != open.head)) {
                 write_whole(&request.path(CANCEL), "the head was replaced")?;
+            }
+            if let Err(why) = self.look(Some(&open.head)) {
+                println!("{} {why}", self.host.now());
             }
             self.host.sleep(PAUSE);
         }
@@ -360,16 +541,34 @@ impl Watch<'_> {
         self.event(&open.head, "told")
     }
 
-    /// Say on the pull request why nothing more happens at this head.
+    /// The same as `end`, with the output of a program as it may be published.
+    fn end_with(&self, open: &Open, what: &str, output: &str) -> Result<(), String> {
+        let text = format!("{what}\n{output}");
+        self.end(open, &publish::reason(self.host, &self.home, &text))
+    }
+
+    /// Say on the pull request why nothing more happens at this head. What it
+    /// says is kept, so that a comment that fails is only sent again.
     fn end(&self, open: &Open, why: &str) -> Result<(), String> {
-        self.comment(open, why)?;
+        let failure = self.failure(&open.head)?.map_or_else(String::new, |why| {
+            format!("\n\nIts validation failed twice in the same step:\n\n{why}")
+        });
+        write_whole(&self.file(&open.head, "end"), &format!("{why}{failure}"))?;
+        self.event(&open.head, "end")?;
+        self.tell_the_end(open)
+    }
+
+    fn tell_the_end(&self, open: &Open) -> Result<(), String> {
+        let why = fs::read_to_string(self.file(&open.head, "end"))
+            .map_err(|error| format!("the reason of the end: {error}"))?;
+        self.comment(open, &why)?;
         self.event(&open.head, "final")
     }
 
     fn comment(&self, open: &Open, why: &str) -> Result<(), String> {
         let body = self.home.join("comment.md");
         let text = format!(
-            "`make validate` gives no receipt for {}.\n\n{why}\n",
+            "The worker of `make validate`, at {}:\n\n{why}\n",
             open.head
         );
         write_whole(&body, &text)?;
@@ -391,26 +590,50 @@ impl Watch<'_> {
             .map_err(|error| error.to_string())
     }
 
-    /// The times of an event of a head.
-    fn times(&self, head: &str, event: &str) -> Result<Vec<u64>, String> {
+    /// Every event so far, the oldest first.
+    fn events(&self) -> Result<Vec<Event>, String> {
         let text = match fs::read_to_string(self.home.join("events.tsv")) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
             read => read.map_err(|error| error.to_string())?,
         };
-        let wanted = format!("\t{head}\t{event}");
-        Ok(text
-            .lines()
-            .filter_map(|line| line.strip_suffix(&wanted)?.parse().ok())
+        let parse = |line: &str| {
+            let mut words = line.splitn(3, '\t');
+            Some(Event {
+                time: words.next()?.parse().ok()?,
+                head: words.next()?.to_owned(),
+                name: words.next()?.to_owned(),
+            })
+        };
+        Ok(text.lines().filter_map(parse).collect())
+    }
+
+    /// The times of an event of a head.
+    fn times(&self, head: &str, name: &str) -> Result<Vec<u64>, String> {
+        let events = self.events()?.into_iter();
+        Ok(events
+            .filter(|event| event.head == head && event.name == name)
+            .map(|event| event.time)
             .collect())
     }
 
-    fn count(&self, head: &str, event: &str) -> Result<usize, String> {
-        self.times(head, event).map(|times| times.len())
+    fn count(&self, head: &str, name: &str) -> Result<usize, String> {
+        self.times(head, name).map(|times| times.len())
     }
 
-    fn last(&self, head: &str, event: &str) -> Result<u64, String> {
-        Ok(self.times(head, event)?.last().copied().unwrap_or(0))
+    fn first(&self, head: &str, name: &str) -> Result<u64, String> {
+        let times = self.times(head, name)?;
+        Ok(times.first().copied().unwrap_or_else(|| self.host.now()))
     }
+
+    fn last(&self, head: &str, name: &str) -> Result<u64, String> {
+        Ok(self.times(head, name)?.last().copied().unwrap_or(0))
+    }
+}
+
+struct Event {
+    time: u64,
+    head: String,
+    name: String,
 }
 
 fn parse_open(line: &str) -> Option<Open> {
@@ -428,133 +651,232 @@ fn parse_open(line: &str) -> Option<Open> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "a test keeps its Home, and so the lock in it, to its end"
+)]
 mod tests {
     use super::*;
     use crate::fake::{FakeHost, Home};
     use crate::git::receipt_of;
-    use std::cell::Cell;
+    use crate::pins::{FAILED, REPORTED};
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     const HEAD: &str = "1111111111111111111111111111111111111111";
+    const OTHER: &str = "2222222222222222222222222222222222222222";
+    const THIRD: &str = "3333333333333333333333333333333333333333";
     const BASE: &str = "9999999999999999999999999999999999999999";
-    const TREE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const PROOF: &str = "receipt-proof/x";
 
     /// What the fake GitHub and the fake validation say. A test changes it.
+    /// Each commit is its own tree.
     struct Facts {
-        receipt: Cell<bool>,
-        checks: Cell<bool>,
+        /// The open pull requests: draft, number, head and branch.
+        pulls: RefCell<Vec<(bool, u64, &'static str, &'static str)>>,
+        receipts: RefCell<Vec<&'static str>>,
+        /// The CI runs of every head. The suite of a run has its number.
+        runs: RefCell<Vec<u64>>,
+        /// The checks that stand in a suite: the suite, the name and its end.
+        checks: RefCell<Vec<(u64, &'static str, &'static str)>>,
         other_validation: Cell<bool>,
-        starts: Cell<bool>,
-        has_tools: Cell<bool>,
-        branch: Cell<&'static str>,
-        /// The head was replaced, and the validation ends right after the look
-        /// that shows it.
+        /// The head has the driver of today.
+        driver: Cell<bool>,
+        /// A command that fails, its exit code and what it prints.
+        failing: RefCell<Option<(&'static str, i32, &'static str)>>,
+        asks: Cell<bool>,
+        /// How each validation ends, and the step that failed. The last stays.
+        ends: RefCell<Vec<(&'static str, Option<&'static str>)>>,
+        /// How many looks a validation takes.
+        looks: Cell<usize>,
+        /// The head was replaced.
         replaced: Cell<bool>,
+        /// The validation that runs, with its lock and the looks left to it.
+        running: RefCell<Option<(Request, File, usize)>>,
+        /// The heads that were validated.
+        validated: RefCell<Vec<String>>,
+    }
+
+    impl Facts {
+        fn nine(&self, suite: u64, how: &'static str) {
+            let nine = REPORTED.map(|name| (suite, name, how));
+            self.checks.borrow_mut().extend(nine);
+        }
+
+        /// End the validation that runs, once enough looks have passed.
+        fn go_on(&self) {
+            let mut running = self.running.borrow_mut();
+            if let Some((request, _alive, left)) = running.as_mut() {
+                if *left > 0 {
+                    *left -= 1;
+                    return;
+                }
+                let mut ends = self.ends.borrow_mut();
+                let (status, step) = if ends.len() > 1 {
+                    ends.remove(0)
+                } else {
+                    ends[0]
+                };
+                if let Some(step) = step {
+                    fs::write(request.path(FAILED_CHECK), step).expect("a failed check");
+                }
+                request.end(status).expect("a status");
+                *running = None;
+            }
+        }
+
+        fn answer(&self, root: &Path, line: &str) -> (Option<i32>, String) {
+            if let Some((part, code, text)) = *self.failing.borrow()
+                && line.contains(part)
+            {
+                return (Some(code), text.to_owned());
+            }
+            let commit = |end: &str| {
+                let name = line.strip_suffix(end).unwrap_or_default();
+                name.rsplit(' ').next().unwrap_or_default().to_owned()
+            };
+            let text = match line {
+                _ if line.starts_with("gh pr list") => {
+                    self.go_on();
+                    let pulls = self.pulls.borrow();
+                    let rows = pulls.iter().map(|(draft, number, head, branch)| {
+                        format!("{draft}\t{number}\t{head}\t{branch}\n")
+                    });
+                    rows.collect()
+                }
+                _ if line.contains("/ci.yaml/runs?") => {
+                    let runs = self.runs.borrow();
+                    let rows = runs.iter().map(|run| format!("{run}\t{run}\n"));
+                    rows.collect()
+                }
+                _ if line.contains("/check-runs?") => {
+                    let checks = self.checks.borrow();
+                    let rows = checks.iter().enumerate().map(|(id, (suite, name, how))| {
+                        format!("{id}\t{suite}\tcompleted\t{how}\t{name}\n")
+                    });
+                    rows.collect()
+                }
+                _ if line.contains("ls-remote") && line.contains("refs/heads/main") => {
+                    format!("{BASE}\trefs/heads/main")
+                }
+                _ if line.contains("refs/pull/") && self.replaced.get() => {
+                    format!("{BASE}\trefs/pull/7/head")
+                }
+                _ if line.contains("ls-remote") => {
+                    let receipts = self.receipts.borrow();
+                    let rows = receipts
+                        .iter()
+                        .map(|tree| format!("{tree}\t{}\n", receipt_of(tree)));
+                    rows.collect()
+                }
+                _ if line.ends_with("^{tree}") => commit("^{tree}"),
+                _ if line.contains("origin/main^") => BASE.to_owned(),
+                _ if line.contains("merge-tree") => BASE.to_owned(),
+                _ if line.contains("--format=%P") => BASE.to_owned(),
+                _ if line.contains("ls-tree") && self.driver.get() => "a file".to_owned(),
+                _ if line.contains("diff --quiet") && self.other_validation.get() => {
+                    return (Some(1), String::new());
+                }
+                _ if line.contains(" checkout ") => {
+                    let head = commit("");
+                    self.validated.borrow_mut().push(head);
+                    String::new()
+                }
+                _ if line.contains(" validate ARGS=") && self.asks.get() => {
+                    let queue = Queue::open(root.join("state")).expect("queue");
+                    let (request, alive) = queue.add("x").expect("request");
+                    fs::write(request.path("deadlines").join("1"), "1").expect("asker");
+                    let asked = root.join(ASKED);
+                    fs::create_dir_all(asked.parent().expect("parent")).expect("directory");
+                    fs::write(asked, request.directory.display().to_string()).expect("asked");
+                    *self.running.borrow_mut() = Some((request, alive, self.looks.get()));
+                    if self.looks.get() == 0 {
+                        self.go_on();
+                    }
+                    String::new()
+                }
+                _ => String::new(),
+            };
+            (Some(0), text)
+        }
     }
 
     struct Scene {
         home: Home,
         host: FakeHost,
         facts: Rc<Facts>,
-        request: Request,
-        _alive: File,
     }
 
     impl Scene {
+        /// One pull request without a receipt, whose validation passes.
         fn new() -> Self {
             let home = Home::new(tempfile::tempdir().expect("home"));
-            let queue = Queue::open(home.path().join("state")).expect("queue");
-            let (request, alive) = queue.add(HEAD).expect("request");
-            fs::write(request.path("deadlines").join("1"), "1").expect("asker");
-            let asked = home.path().join(ASKED);
-            fs::create_dir_all(asked.parent().expect("parent")).expect("directory");
-            fs::write(asked, request.directory.display().to_string()).expect("asked");
             let facts = Rc::new(Facts {
-                receipt: Cell::new(false),
-                checks: Cell::new(false),
+                pulls: RefCell::new(vec![(false, 7, HEAD, PROOF)]),
+                receipts: RefCell::default(),
+                runs: RefCell::new(vec![1]),
+                checks: RefCell::default(),
                 other_validation: Cell::new(false),
-                starts: Cell::new(true),
-                has_tools: Cell::new(true),
-                branch: Cell::new("receipt-proof/x"),
+                driver: Cell::new(true),
+                failing: RefCell::default(),
+                asks: Cell::new(true),
+                ends: RefCell::new(vec![("PASS in 5 s\n", None)]),
+                looks: Cell::new(0),
                 replaced: Cell::new(false),
+                running: RefCell::default(),
+                validated: RefCell::default(),
             });
             let host = FakeHost::default();
             host.clock.set(1_000);
             let known = Rc::clone(&facts);
-            let validation = request.clone();
-            host.answers(move |line| {
-                let receipt = receipt_of(TREE);
-                let text = match line {
-                    _ if line.starts_with("gh pr list") => {
-                        format!("false\t7\t{HEAD}\t{}", known.branch.get())
-                    }
-                    _ if line.starts_with("gh pr view") && known.checks.get() => {
-                        REPORTED.join("\n")
-                    }
-                    _ if line.contains("ls-remote") && line.contains(&receipt) => {
-                        if known.receipt.get() {
-                            format!("{HEAD}\t{receipt}")
-                        } else {
-                            String::new()
-                        }
-                    }
-                    _ if line.contains("refs/pull/7/head") && known.replaced.get() => {
-                        validation.end("FAIL cancelled\n").expect("a status");
-                        format!("{BASE}\trefs/pull/7/head")
-                    }
-                    _ if line.contains("refs/heads/main") => format!("{BASE}\trefs/heads/main"),
-                    _ if line.contains("^{tree}") || line.contains("merge-tree") => TREE.to_owned(),
-                    _ if line.contains("origin/main^{commit}") => BASE.to_owned(),
-                    _ if line.contains("--format=%P") => BASE.to_owned(),
-                    _ if line.contains("ls-tree") => "a directory".to_owned(),
-                    _ if line.contains("diff --quiet") && known.other_validation.get() => {
-                        return Some((Some(1), String::new()));
-                    }
-                    _ if line.ends_with("validate-tools") && !known.has_tools.get() => {
-                        return Some((Some(2), "FAIL no network".to_owned()));
-                    }
-                    _ if line.ends_with("start --automatic") && !known.starts.get() => {
-                        return Some((Some(1), "FAIL MACHINE fseventsd grew".to_owned()));
-                    }
-                    _ => String::new(),
-                };
-                Some((Some(0), text))
-            });
-            Self {
-                home,
-                host,
-                facts,
-                request,
-                _alive: alive,
-            }
+            let root = home.path().to_owned();
+            host.answers(move |line| Some(known.answer(&root, line)));
+            Self { home, host, facts }
         }
 
-        /// The validation ends so, whenever it is asked.
-        fn ends(&self, status: &str, check: Option<&str>) {
-            self.request.end(status).expect("a status");
-            if let Some(check) = check {
-                fs::write(self.request.path(FAILED_CHECK), check).expect("failed check");
-            }
+        fn ends(&self, ends: &[(&'static str, Option<&'static str>)]) {
+            *self.facts.ends.borrow_mut() = ends.to_vec();
         }
 
-        /// One round of a worker that has just started, so nothing but the
-        /// files carries over from one round to the next.
-        fn round(&self) {
-            let watch = Watch {
+        /// One whose validation was confirmed to fail, with nothing delivered.
+        fn failed() -> Self {
+            let scene = Self::new();
+            scene.ends(&[(
+                "FAIL tests failed, see /Users/a/log\nit broke\n",
+                Some("tests"),
+            )]);
+            for _ in 0..CONFIRMED {
+                assert_eq!(scene.asked("gh workflow run"), 0);
+                scene.round();
+            }
+            scene
+        }
+
+        /// A worker that has just started, so nothing but the files carries over
+        /// from one round to the next.
+        fn watch(&self) -> Watch<'_> {
+            Watch {
                 host: &self.host,
                 home: self.home.path().to_owned(),
                 heads: Git::new(&self.host, self.home.path()),
-            };
-            watch.round().expect("a round");
+            }
+        }
+
+        fn round(&self) {
+            self.watch().round().expect("a round");
+        }
+
+        /// So many rounds, each after the time that a started check gets.
+        fn rounds(&self, count: usize) {
+            for _ in 0..count {
+                self.round();
+                self.host.clock.set(self.host.clock.get() + CHECK_S);
+            }
         }
 
         fn asked(&self, part: &str) -> usize {
             let asked = self.host.asked.borrow();
             asked.iter().filter(|line| line.contains(part)).count()
-        }
-
-        fn later(&self) {
-            self.host.clock.set(self.host.clock.get() + CHECK_S);
         }
 
         fn comment(&self) -> String {
@@ -565,121 +887,295 @@ mod tests {
     #[test]
     fn a_receipt_needs_no_validation_and_missing_checks_are_asked_again() {
         let scene = Scene::new();
-        scene.facts.receipt.set(true);
+        scene.facts.receipts.borrow_mut().push(HEAD);
         scene.round();
         scene.round();
         assert_eq!(scene.asked("gh workflow run"), 1, "it still runs");
-        for _ in 0..5 {
-            scene.later();
-            scene.round();
-        }
+        scene.rounds(6);
         assert_eq!(scene.asked("gh workflow run"), TRIES);
         assert_eq!(scene.asked("gh pr comment"), 1);
-        assert!(scene.comment().contains("delete the older CI run"));
-        assert_eq!(scene.asked("start --automatic"), 0);
+        assert!(scene.comment().contains("did not arrive"));
+        assert_eq!(scene.asked("make"), 0);
     }
 
     #[test]
     fn checks_that_came_are_not_asked_again() {
         let scene = Scene::new();
-        scene.facts.receipt.set(true);
-        scene.round();
-        scene.facts.checks.set(true);
-        scene.later();
-        scene.round();
-        assert_eq!(scene.asked("gh workflow run"), 1);
-    }
-
-    #[test]
-    fn a_head_that_ci_still_checks_is_recorded_once() {
-        let scene = Scene::new();
-        scene.facts.receipt.set(true);
-        scene.facts.branch.set("7-feature");
-        for _ in 0..3 {
-            scene.round();
-            scene.later();
-        }
+        scene.facts.receipts.borrow_mut().push(HEAD);
+        scene.rounds(1);
+        scene.facts.nine(1, "success");
+        scene.rounds(5);
         assert_eq!(scene.asked("gh workflow run"), 1);
         assert_eq!(scene.asked("gh pr comment"), 0);
     }
 
     #[test]
-    fn a_missing_receipt_is_made_and_its_check_started() {
+    fn checks_in_an_older_ci_run_do_not_count_until_it_is_deleted() {
         let scene = Scene::new();
-        scene.ends("PASS in 5 s\n", None);
+        scene.facts.receipts.borrow_mut().push(HEAD);
+        scene.rounds(1);
+        scene.facts.nine(1, "success");
+        scene.facts.runs.borrow_mut().push(2);
+        scene.rounds(5);
+        assert_eq!(scene.asked("gh workflow run"), 1);
+        assert_eq!(scene.asked("gh pr comment"), 1);
+        assert!(scene.comment().contains("`gh run delete 1`"));
+
+        scene.facts.runs.borrow_mut().remove(0);
+        scene.facts.checks.borrow_mut().clear();
+        scene.rounds(1);
+        assert_eq!(scene.asked("gh workflow run"), 2);
+        scene.facts.nine(2, "success");
+        scene.rounds(5);
+        assert_eq!(scene.asked("gh workflow run"), 2);
+    }
+
+    #[test]
+    fn a_head_that_ci_still_checks_is_recorded_once_ci_has_ended() {
+        let scene = Scene::new();
+        scene.facts.receipts.borrow_mut().push(HEAD);
+        *scene.facts.pulls.borrow_mut() = vec![(false, 7, HEAD, "7-feature")];
+        scene.rounds(3);
+        assert_eq!(scene.asked("gh workflow run"), 0, "CI runs");
+        scene.facts.nine(1, "success");
+        scene.rounds(5);
+        assert_eq!(scene.asked("gh workflow run"), 1);
+        assert_eq!(scene.asked("gh pr comment"), 0);
+    }
+
+    #[test]
+    fn a_missing_receipt_is_made_by_the_heads_own_driver_in_time() {
+        let scene = Scene::new();
         scene.round();
-        assert_eq!(scene.asked("start --automatic"), 1);
+        let deadline = 1_000 + DEADLINE_S;
+        let line = format!("validate ARGS=--automatic --deadline {deadline}");
+        assert_eq!(scene.asked(&line), 1);
+        assert_eq!(*scene.facts.validated.borrow(), [HEAD]);
+        scene.facts.receipts.borrow_mut().push(HEAD);
+        scene.round();
         assert_eq!(scene.asked("gh workflow run"), 1);
         assert_eq!(scene.asked(&format!("head={HEAD}")), 1);
     }
 
     #[test]
-    fn a_failure_of_the_code_is_reported_once_it_came_twice() {
+    fn a_pass_whose_receipt_main_does_not_find_is_not_repeated_for_ever() {
         let scene = Scene::new();
-        scene.ends(
-            "FAIL tests failed, see /Users/a/log\nit broke\n",
-            Some("tests"),
-        );
-        scene.round();
+        scene.rounds(6);
+        assert_eq!(scene.asked(" validate ARGS="), TRIES);
         assert_eq!(scene.asked("gh workflow run"), 0);
-        for _ in 0..3 {
-            scene.round();
-        }
-        assert_eq!(scene.asked("start --automatic"), CONFIRMED);
-        assert_eq!(scene.asked("gh workflow run"), 1);
+        assert_eq!(scene.asked("gh pr comment"), 1);
+        assert!(scene.comment().contains("finds no receipt of it"));
+    }
+
+    #[test]
+    fn a_head_with_an_older_driver_is_told_to_merge_main() {
+        let scene = Scene::new();
+        scene.facts.driver.set(false);
+        scene.rounds(3);
+        assert_eq!(scene.asked("make"), 0);
+        assert_eq!(scene.asked("gh pr comment"), 1);
+        assert!(scene.comment().contains("Merge main into it"));
+    }
+
+    #[test]
+    fn a_confirmed_failure_that_arrives_is_reported_once() {
+        let scene = Scene::failed();
+        scene.rounds(1);
         assert_eq!(scene.asked("failure=tests failed"), 1);
         assert_eq!(scene.asked("/Users/a"), 0);
+        scene.facts.checks.borrow_mut().push((1, FAILED, "failure"));
+        scene.rounds(5);
+        assert_eq!(scene.asked("gh workflow run"), 1);
+        assert_eq!(scene.asked("gh pr comment"), 0);
+        assert_eq!(scene.asked(" validate ARGS="), CONFIRMED);
+    }
+
+    #[test]
+    fn a_confirmed_failure_that_is_dropped_is_reported_again() {
+        let scene = Scene::failed();
+        scene.rounds(2);
+        assert_eq!(scene.asked("gh workflow run"), 2);
+        scene.facts.checks.borrow_mut().push((1, FAILED, "failure"));
+        scene.rounds(3);
+        assert_eq!(scene.asked("gh workflow run"), 2);
+
+        let scene = Scene::failed();
+        scene.rounds(6);
+        assert_eq!(scene.asked("gh workflow run"), TRIES);
+        assert_eq!(scene.asked(" validate ARGS="), CONFIRMED);
+        assert_eq!(scene.asked("gh pr comment"), 1);
+        assert!(scene.comment().contains("it broke"), "{}", scene.comment());
+    }
+
+    #[test]
+    fn a_confirmed_failure_that_is_refused_is_never_validated_again() {
+        let scene = Scene::failed();
+        *scene.facts.failing.borrow_mut() = Some(("gh workflow run", 1, "HTTP 502"));
+        scene.rounds(6);
+        assert_eq!(scene.asked("gh workflow run"), TRIES);
+        assert_eq!(scene.asked(" validate ARGS="), CONFIRMED);
+        assert_eq!(scene.asked("gh pr comment"), 1);
+        let told = scene.comment();
+        assert!(
+            told.contains("HTTP 502") && told.contains("it broke"),
+            "{told}"
+        );
+    }
+
+    #[test]
+    fn a_confirmed_failure_that_is_only_recorded_needs_one_start() {
+        let scene = Scene::failed();
+        *scene.facts.pulls.borrow_mut() = vec![(false, 7, HEAD, "7-feature")];
+        scene.facts.nine(1, "failure");
+        *scene.facts.failing.borrow_mut() = Some(("gh workflow run", 1, "HTTP 502"));
+        scene.rounds(1);
+        *scene.facts.failing.borrow_mut() = None;
+        scene.rounds(5);
+        assert_eq!(scene.asked("gh workflow run"), 2);
+        assert_eq!(scene.asked("gh pr comment"), 0);
+    }
+
+    #[test]
+    fn failures_of_different_steps_confirm_nothing() {
+        let scene = Scene::new();
+        scene.ends(&[
+            ("FAIL linters failed\n", Some("linters")),
+            ("FAIL tests failed\n", Some("tests")),
+            ("FAIL linters failed\n", Some("linters")),
+        ]);
+        scene.rounds(2);
+        assert_eq!(scene.asked("gh workflow run"), 0);
+        scene.rounds(2);
+        assert_eq!(scene.asked("failure=linters failed"), 1);
+
+        let scene = Scene::new();
+        scene.ends(&[
+            ("FAIL linters failed\n", Some("linters")),
+            ("FAIL tests failed\n", Some("tests")),
+            ("FAIL clippy failed\n", Some("clippy")),
+        ]);
+        scene.rounds(6);
+        assert_eq!(scene.asked(" validate ARGS="), TRIES);
+        assert_eq!(scene.asked("gh workflow run"), 0);
+        assert_eq!(scene.asked("gh pr comment"), 1);
+        assert!(scene.comment().contains("in another step"));
     }
 
     #[test]
     fn a_problem_of_the_machine_is_told_at_once_and_reports_no_check() {
         let scene = Scene::new();
-        scene.ends("MACHINE fseventsd grew\n", None);
+        scene.ends(&[("MACHINE fseventsd grew\n", None)]);
         scene.round();
         assert_eq!(scene.asked("gh pr comment"), 1);
         assert!(scene.comment().contains("fseventsd grew"));
-        for _ in 0..5 {
-            scene.round();
-        }
-        assert_eq!(scene.asked("start --automatic"), TRIES);
+        scene.rounds(5);
+        assert_eq!(scene.asked(" validate ARGS="), TRIES);
         assert_eq!(scene.asked("gh pr comment"), 2);
         assert_eq!(scene.asked("gh workflow run"), 0);
     }
 
     #[test]
-    fn a_head_gets_its_own_tools_before_it_is_judged() {
+    fn each_kind_of_failed_attempt_is_limited_and_told_with_its_output() {
+        // The command that fails, and what the comment names.
+        for (part, named) in [
+            ("validate-tools", "`make validate-tools` failed three times"),
+            (" validate ARGS=", "`make validate` failed three times"),
+        ] {
+            for hangs in [false, true] {
+                let scene = Scene::new();
+                if hangs {
+                    scene.host.hanging.set(Some(part));
+                } else {
+                    let text = "error: no such field";
+                    *scene.facts.failing.borrow_mut() = Some((part, 2, text));
+                }
+                scene.rounds(6);
+                assert_eq!(scene.asked(part), TRIES, "{part}");
+                assert_eq!(scene.asked("gh pr comment"), 1);
+                let told = scene.comment();
+                let output = if hangs {
+                    "did not end within"
+                } else {
+                    "no such field"
+                };
+                assert!(told.contains(named) && told.contains(output), "{told}");
+                assert!(!told.contains("problem of the Mac"), "{told}");
+            }
+        }
         let scene = Scene::new();
-        scene.facts.has_tools.set(false);
-        scene.ends("FAIL tests failed\n", Some("tests"));
-        for _ in 0..3 {
-            scene.round();
-        }
-        assert_eq!(scene.asked("start --automatic"), 0);
+        scene.facts.asks.set(false);
+        scene.rounds(6);
+        assert_eq!(scene.asked(" validate ARGS="), TRIES);
         assert_eq!(scene.asked("gh pr comment"), 1);
-        scene.facts.has_tools.set(true);
-        for _ in 0..3 {
-            scene.round();
-        }
-        assert_eq!(
-            scene.asked("validate-tools"),
-            4,
-            "once more, and it is kept"
-        );
-        assert_eq!(scene.asked("start --automatic"), CONFIRMED);
+        assert!(scene.comment().contains("It left no request"));
+    }
+
+    #[test]
+    fn a_comment_that_fails_is_sent_again_and_nothing_else_is() {
+        let scene = Scene::new();
+        *scene.facts.failing.borrow_mut() = Some(("validate-tools", 2, "no network"));
+        scene.rounds(TRIES - 1);
+        scene.host.hanging.set(Some("gh pr comment"));
+        scene.rounds(3);
+        scene.host.hanging.set(None);
+        scene.rounds(3);
+        assert_eq!(scene.asked("validate-tools"), TRIES);
+        assert_eq!(scene.asked("gh pr comment"), 4);
+        assert!(scene.comment().contains("no network"));
     }
 
     #[test]
     fn a_hold_of_the_guard_is_told_once_and_costs_no_try() {
         let scene = Scene::new();
-        scene.facts.starts.set(false);
-        for _ in 0..5 {
-            scene.round();
-        }
+        let held = "FAIL MACHINE fseventsd grew\nmake: *** [validate] Error 1";
+        *scene.facts.failing.borrow_mut() = Some((" validate ARGS=", 2, held));
+        scene.rounds(5);
         assert_eq!(scene.asked("gh pr comment"), 1);
-        scene.facts.starts.set(true);
-        scene.ends("PASS in 5 s\n", None);
+        assert!(scene.comment().contains("A problem of the Mac"));
+        *scene.facts.failing.borrow_mut() = None;
         scene.round();
+        assert_eq!(scene.facts.validated.borrow().len(), 6);
+        assert!(scene.home.path().join(ASKED).exists(), "it was validated");
+        assert_eq!(scene.asked("validate-tools"), 1, "they are kept");
+    }
+
+    #[test]
+    fn a_head_found_earlier_keeps_its_place() {
+        let scene = Scene::new();
+        scene.ends(&[("MACHINE fseventsd grew\n", None)]);
+        *scene.facts.pulls.borrow_mut() = vec![(true, 9, HEAD, PROOF), (false, 8, OTHER, PROOF)];
+        scene.round();
+        // It is ready and older, but it came later.
+        scene
+            .facts
+            .pulls
+            .borrow_mut()
+            .push((false, 1, THIRD, PROOF));
+        scene.rounds(8);
+        // Each worker has just started, and each head has three tries.
+        let expected = [[OTHER; TRIES], [HEAD; TRIES], [THIRD; TRIES]].concat();
+        assert_eq!(*scene.facts.validated.borrow(), expected);
+    }
+
+    #[test]
+    fn the_others_are_looked_after_while_a_validation_runs() {
+        let scene = Scene::new();
+        scene.facts.looks.set(3);
+        *scene.facts.pulls.borrow_mut() = vec![(false, 7, HEAD, PROOF)];
+        let watch = scene.watch();
+        let open = watch.look(None).expect("a look");
+        // They come once it runs: one is covered, one has no receipt.
+        *scene.facts.pulls.borrow_mut() = vec![
+            (false, 7, HEAD, PROOF),
+            (false, 8, OTHER, PROOF),
+            (false, 9, THIRD, PROOF),
+        ];
+        scene.facts.receipts.borrow_mut().push(OTHER);
+        assert_eq!(watch.validate(&open[0]), Ok(true));
         assert_eq!(scene.asked("gh workflow run"), 1);
+        assert_eq!(scene.asked(&format!("head={OTHER}")), 1);
+        assert_eq!(*scene.facts.validated.borrow(), [HEAD], "one at a time");
+        assert_eq!(watch.count(THIRD, SEEN), Ok(1), "it has its place");
     }
 
     #[test]
@@ -687,19 +1183,19 @@ mod tests {
         for (askers, cancelled) in [(1, true), (2, false)] {
             let scene = Scene::new();
             scene.facts.replaced.set(true);
+            scene.facts.looks.set(1);
+            scene.ends(&[("FAIL cancelled\n", None)]);
+            let queue = Queue::open(scene.home.path().join("state")).expect("queue");
+            let (request, alive) = queue.add("x").expect("request");
             for asker in 1..=askers {
-                let path = scene.request.path("deadlines").join(asker.to_string());
+                let path = request.path("deadlines").join(asker.to_string());
                 fs::write(path, "1").expect("asker");
             }
-            let watch = Watch {
-                host: &scene.host,
-                home: scene.home.path().to_owned(),
-                heads: Git::new(&scene.host, scene.home.path()),
-            };
+            *scene.facts.running.borrow_mut() = Some((request.clone(), alive, 1));
             let open = parse_open(&format!("false\t7\t{HEAD}\tx")).expect("open");
-            let ended = watch.wait_for(&scene.request, &open);
+            let ended = scene.watch().wait_for(&request, &open);
             assert_eq!(ended, Ok("FAIL cancelled\n".to_owned()));
-            assert_eq!(scene.request.path(CANCEL).exists(), cancelled);
+            assert_eq!(request.path(CANCEL).exists(), cancelled);
         }
     }
 
@@ -707,35 +1203,24 @@ mod tests {
     fn another_validation_on_main_updates_the_branch_once() {
         let scene = Scene::new();
         scene.facts.other_validation.set(true);
-        for _ in 0..3 {
-            scene.round();
-        }
+        scene.rounds(3);
         assert_eq!(scene.asked("pulls/7/update-branch"), 1);
         assert_eq!(scene.asked(&format!("expected_head_sha={HEAD}")), 1);
-        assert_eq!(scene.asked("start --automatic"), 0);
+        assert_eq!(scene.asked("make"), 0);
         assert_eq!(scene.asked("gh pr comment"), 1);
     }
 
     #[test]
     fn those_ready_come_first_and_then_the_oldest() {
-        let host = FakeHost::default();
-        host.answers(|_| {
-            let rows = [("true", 1), ("false", 9), ("false", 4)];
-            let text = rows.map(|(draft, number)| format!("{draft}\t{number}\t{HEAD}\tx"));
-            Some((Some(0), text.join("\n")))
-        });
-        let watch = Watch {
-            host: &host,
-            home: PathBuf::new(),
-            heads: Git::new(&host, Path::new("/clone")),
-        };
-        let numbers: Vec<u64> = watch
-            .open()
-            .expect("the open ones")
-            .iter()
-            .map(|open| open.number)
-            .collect();
+        let scene = Scene::new();
+        *scene.facts.pulls.borrow_mut() = vec![
+            (true, 1, HEAD, "x"),
+            (false, 9, HEAD, "x"),
+            (false, 4, HEAD, "x"),
+        ];
+        let open = scene.watch().open().expect("the open ones");
+        let numbers: Vec<u64> = open.iter().map(|open| open.number).collect();
         assert_eq!(numbers, [4, 9, 1]);
-        assert!(host.was_asked("--author @me"));
+        assert!(scene.host.was_asked("--author @me"));
     }
 }

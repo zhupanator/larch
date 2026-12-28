@@ -61,6 +61,16 @@ pub fn linters(root: &Path) -> Step {
     )
 }
 
+/// The step that fetches. Its failure says nothing about the code.
+pub const FETCH: &str = "dependency-data";
+
+/// Get the crates, the index and the advisories, so that the checks after it
+/// judge without the network.
+pub fn fetch(root: &Path) -> Step {
+    let script = "cargo fetch --locked; cargo deny --locked --all-features fetch";
+    Step::new(FETCH, root, &["sh", "-ec", script])
+}
+
 /// The checks that need no coverage build.
 pub fn uninstrumented(root: &Path) -> Vec<Step> {
     let plain = [
@@ -71,7 +81,14 @@ pub fn uninstrumented(root: &Path) -> Vec<Step> {
         Step::new(
             "dependency-policy",
             root,
-            &["cargo", "deny", "--locked", "--all-features", "check"],
+            &[
+                "cargo",
+                "deny",
+                "--locked",
+                "--offline",
+                "--all-features",
+                "check",
+            ],
         ),
         Step::new(
             "clippy",

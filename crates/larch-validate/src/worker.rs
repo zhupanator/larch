@@ -11,7 +11,7 @@ use crate::children;
 use crate::git::{Checkout, Git};
 use crate::host::{Ended, Host, Process, Step};
 use crate::pins::{DEADLINE_S, EXPECTED_RUN_S, MACHINE_RETRIES, MACHINE_WAIT_S, RESUME_PERCENT};
-use crate::publish::{self, closed};
+use crate::publish::closed;
 use crate::queue::{Queue, Request, write_whole};
 use crate::report;
 
@@ -47,6 +47,9 @@ pub enum Stop {
     Failed(String),
     /// The machine needed protection, which says nothing about the code.
     Machine(String),
+    /// A check was broken off or lacked something, which says nothing about the
+    /// code either. Nothing has to wait for the memory.
+    Broken(String),
 }
 
 impl From<String> for Stop {
@@ -84,7 +87,7 @@ impl Worker<'_> {
         let status = match self.validate() {
             Ok(how) => format!("PASS {how}\n"),
             Err(Stop::Failed(why)) => format!("FAIL {why}\n"),
-            Err(Stop::Machine(why)) => format!("MACHINE {why}\n"),
+            Err(Stop::Machine(why) | Stop::Broken(why)) => format!("MACHINE {why}\n"),
         };
         self.progress(status.lines().next().unwrap_or_default());
         self.request.end(&status)?;
@@ -100,15 +103,8 @@ impl Worker<'_> {
     }
 
     /// Start the check of each pull request that an asker named, once the code
-    /// has passed or failed.
+    /// has passed. The worker for open pull requests confirms a failure first.
     fn start_checks(&self, status: &str) {
-        let failure = if status.starts_with("PASS") {
-            String::new()
-        } else if self.request.path(FAILED_CHECK).exists() {
-            publish::reason(self.host, &self.queue.root, status)
-        } else {
-            return;
-        };
         for entry in fs::read_dir(self.request.path("prs"))
             .into_iter()
             .flatten()
@@ -121,7 +117,13 @@ impl Worker<'_> {
             else {
                 continue;
             };
-            let started = report::start(&self.git(), number, &self.wanted.commit, &failure);
+            if !status.starts_with("PASS") {
+                self.progress(&format!(
+                    "no check of #{number}: the worker for open pull requests confirms a failure first"
+                ));
+                continue;
+            }
+            let started = report::start(&self.git(), number, &self.wanted.commit, "");
             self.progress(&started.map_or_else(
                 |why| format!("the check of #{number} was not started: {why}"),
                 |()| format!("started the check of #{number}"),
@@ -303,6 +305,7 @@ impl Worker<'_> {
         };
         self.steps(&[checks::linters(&self.root)])?;
         self.steps(&self.secret_scans()?)?;
+        self.steps(&[checks::fetch(&self.root)])?;
         self.steps(&checks::uninstrumented(&self.root))?;
         self.steps(&checks::instrumented(&places, self.settings.threads))
     }
@@ -320,7 +323,8 @@ impl Worker<'_> {
         let began = self.host.now();
         let mut memory = 0;
         let mut unrecorded = None;
-        let ended = self.host.run(&closed(step), &log, &mut |root, processes| {
+        let closed = closed(step).map_err(Stop::Broken)?;
+        let ended = self.host.run(&closed, &log, &mut |root, processes| {
             self.sign_of_life(&format!("{} still runs", step.name));
             let running = children::family(root, processes);
             memory = memory_kib(processes);
@@ -344,14 +348,20 @@ impl Worker<'_> {
                 self.progress(&format!("{} passed in {seconds} s", step.name));
                 Ok(())
             }
-            Ended::Failed => {
-                write_whole(&self.request.path(FAILED_CHECK), &step.name)?;
-                Err(Stop::Failed(format!(
+            Ended::Failed(code) => {
+                let why = format!(
                     "{} failed, see {}\n{}",
                     step.name,
                     log.display(),
                     last_lines(&log)
-                )))
+                );
+                // A shell gives 126 and 127 for a program that it can't start,
+                // and 128 and above for one that a signal ended.
+                if step.name == checks::FETCH || code.is_none_or(|code| code >= 126) {
+                    return Err(Stop::Broken(why));
+                }
+                write_whole(&self.request.path(FAILED_CHECK), &step.name)?;
+                Err(Stop::Failed(why))
             }
             Ended::Stopped if self.cancelled() => {
                 Err(Stop::Failed(format!("cancelled during {}", step.name)))
@@ -447,6 +457,11 @@ mod tests {
 
     /// A clean checkout at `COMMIT`, on a remote that keeps what is pushed.
     fn scene(has_receipt: bool, failing: &'static str) -> Scene {
+        scene_with(has_receipt, failing, Some(1))
+    }
+
+    /// The same, with how the failing program ends.
+    fn scene_with(has_receipt: bool, failing: &'static str, code: Option<i32>) -> Scene {
         let home = Home::new(tempfile::tempdir().expect("home"));
         let queue = Queue::open(home.path().join("state")).expect("queue");
         let (request, alive) = queue.add("x").expect("request");
@@ -454,12 +469,13 @@ mod tests {
         let pushed = Cell::new(has_receipt);
         host.answers(move |line| {
             if !failing.is_empty() && line.contains(failing) {
-                return Some((Some(1), "it broke".to_owned()));
+                return Some((code, "it broke".to_owned()));
             }
             if line.starts_with("git push") {
                 pushed.set(true);
             }
             let text = match line {
+                _ if line.contains("refs/heads/main") => format!("{COMMIT}\trefs/heads/main"),
                 _ if line.starts_with("git ls-remote") && pushed.get() => {
                     format!("{COMMIT}\trefs/larch-validated/v1/{TREE}\n")
                 }
@@ -530,7 +546,7 @@ mod tests {
 
     #[test]
     fn the_first_failure_is_named_and_ends_the_run_without_a_receipt() {
-        let scene = scene(false, "cargo deny");
+        let scene = scene(false, "--offline");
         let status = result(&scene, false);
         assert!(
             status.starts_with("FAIL dependency-policy failed"),
@@ -539,6 +555,41 @@ mod tests {
         assert!(status.contains("it broke"), "{status}");
         assert!(!scene.host.was_asked("rust-clippy"));
         assert!(!scene.host.was_asked("git push"));
+    }
+
+    #[test]
+    fn only_an_exit_code_of_the_check_itself_is_a_failure_of_the_code() {
+        for (failing, code, of_the_code) in [
+            ("rust-clippy", Some(1), true),
+            ("rust-clippy", Some(101), true),
+            ("rust-clippy", None, false),
+            ("rust-clippy", Some(126), false),
+            ("rust-clippy", Some(127), false),
+            ("rust-clippy", Some(137), false),
+            ("cargo fetch", Some(1), false),
+        ] {
+            let scene = scene_with(false, failing, code);
+            let (waiting, _alive) = scene.queue.add("y").expect("another request");
+            let status = result(&scene, false);
+            let word = if of_the_code { "FAIL " } else { "MACHINE " };
+            assert!(status.starts_with(word), "{failing} {code:?}: {status}");
+            assert!(status.contains("it broke"), "{status}");
+            assert_eq!(scene.request.path(FAILED_CHECK).exists(), of_the_code);
+            assert_eq!(waiting.status(), None, "no other request ends by it");
+            assert!(!scene.queue.root.join(HOLD).exists());
+        }
+    }
+
+    #[test]
+    fn a_named_pull_request_gets_its_check_for_a_pass_alone() {
+        for (failing, started) in [("", true), ("rust-clippy", false)] {
+            let scene = scene(false, failing);
+            fs::write(scene.request.path("prs/7"), "1").expect("a pull request");
+            result(&scene, false);
+            assert_eq!(scene.host.was_asked("gh workflow run"), started);
+            let progress = fs::read_to_string(scene.request.path("progress")).expect("progress");
+            assert_eq!(progress.contains("confirms a failure first"), !started);
+        }
     }
 
     #[test]

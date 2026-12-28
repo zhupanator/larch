@@ -60,7 +60,8 @@ pub struct Process {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ended {
     Passed,
-    Failed,
+    /// With its exit code, which a program that a signal ended has not.
+    Failed(Option<i32>),
     /// `watch` asked for the end.
     Stopped,
 }
@@ -291,7 +292,7 @@ impl Host for Machine {
                 return Ok(if status.success() {
                     Ended::Passed
                 } else {
-                    Ended::Failed
+                    Ended::Failed(status.code())
                 });
             }
             if looked.is_none_or(|at| at.elapsed() >= LOOK_AT_PROCESSES) {

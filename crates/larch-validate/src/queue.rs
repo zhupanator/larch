@@ -53,6 +53,14 @@ pub fn try_lock(path: &Path) -> Result<Option<File>, String> {
     }
 }
 
+/// The lock on `path`, once nobody else holds it.
+pub fn lock(path: &Path) -> Result<File, String> {
+    let file = open_lock(path)?;
+    file.lock()
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(file)
+}
+
 impl Request {
     pub fn at(directory: PathBuf) -> Option<Self> {
         let name = directory.file_name()?.to_str()?;
@@ -95,11 +103,7 @@ impl Queue {
 
     /// Held for moments, by whoever adds a request or ends those of others.
     pub fn lock(&self) -> Result<File, String> {
-        let path = self.root.join("lock");
-        let file = open_lock(&path)?;
-        file.lock()
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-        Ok(file)
+        lock(&self.root.join("lock"))
     }
 
     /// Every request, the first asked first.

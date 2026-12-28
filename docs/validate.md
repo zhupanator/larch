@@ -11,7 +11,7 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | `make validate-tools` | Installs the pinned tools. Needed once, and again when a pin changes. |
 | `make validate-quick` | For use while working. Runs the linters on the changed files and prints their results before anything is compiled, then Clippy and the tests of the affected packages. Gives no receipt. |
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
-| `make validate PR=<number>` | The same, and starts the receipt check of that pull request once the code passed or failed. |
+| `make validate PR=<number>` | The same, and starts the receipt check of that pull request once the code passed. A failure is left to the worker below, which confirms it before anything is reported. |
 | `make validate-watch` | Starts the worker that does this for every open pull request, unless it runs. `make validate` and `make validate-quick` do so too. |
 | `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. |
 
@@ -25,7 +25,9 @@ names the changed files for which it ran no test.
 
 `FAIL` names the first check that failed and prints the end of its log.
 `FAIL machine problem, no failed test` says that the Mac was the reason, and
-nothing about the code.
+nothing about the code. That is also said when a check was ended by a signal,
+when a program could not be started (exit code 126, 127, or 128 and above), and
+when what `cargo deny` needs could not be fetched.
 
 `ARGS` passes options to `make validate`:
 
@@ -44,7 +46,7 @@ It stops at the first failure, with what is cheap first:
 1. Every linter of CI, at CI's versions, with formatting. All of them run, so
    every lint problem shows at once.
 2. `gitleaks` over the commits that a push would add, and over the files.
-3. Dependency policy and Clippy.
+3. Dependency policy, once the crates and advisories were fetched, and Clippy.
 4. One build for coverage, which serves the policy scan, `agent-sync`,
    `contains-pins`, plugin and bootstrap validation, the shell harnesses, all
    tests with the doctests, and the 88% limit with CI's exclusions.
@@ -80,6 +82,9 @@ checks API. It is started by hand or by the worker, on `main`, with the number
 of the pull request, its head and the tip of `main`. It drops a request when one
 of them has changed.
 
+When `main` has moved, a confirmed failure is dropped like any other request. So
+the worker starts the check again until it sees the answer.
+
 A missing receipt is reported nowhere, so the checks stay missing and nobody
 starts to repair code that nothing is wrong with. A confirmed failure is
 reported on `rust-coverage`, with the reason.
@@ -89,6 +94,12 @@ that bring no other validation and no other workflow. So GitHub can update a
 branch without another run. Two changes that pass alone may still break
 together. That is accepted: the run after the merge finds it.
 
+`VALIDATION` in `pins.rs` lists what counts as the validation: the workflows, the
+Makefile, the driver, the settings of the linters and the scripts that a step
+starts to judge the code. `Cargo.toml`, `crates/larch-lint` and all else that is
+validated are left out. A changed rule in them counts as code, whose clash with a
+branch the run after the merge finds.
+
 When `main` has another validation or workflow than a pull request that is
 ready, the check gives nothing and the worker lets GitHub update the branch. A
 draft can't merge, so its own tree decides and nobody moves its branch. `main`'s
@@ -96,29 +107,60 @@ rule that a branch be up to date covers it once it is ready.
 
 While pull request CI still gives these checks itself, the answer is only
 recorded in the workflow's run, except for branches that start with
-`receipt-proof/`. `REPORTED_HEADS` in `pins.rs` is the switch.
+`receipt-proof/`. The run also says whether CI's newest run at the head agrees,
+and names each check that differs. The worker starts it once CI has ended the
+nine, so each head gets one comparison. `REPORTED_HEADS` in `pins.rs` is the
+switch.
 
-GitHub gives reported checks to the oldest CI run of a head. When CI ran again
-at the same head, after a new label or a reopened pull request, they don't count
-until the older run is deleted (`gh run delete`). The worker says so on the pull
-request.
+GitHub gives reported checks to the oldest CI run of a head, and only those in
+the newest run count. CI runs again at the same head after a new label or a
+reopened pull request. Until #10070, that needs a person: the worker names the
+runs to delete on the pull request (`gh run delete`), waits, and then starts the
+check again.
+
+### Before the switch
+
+`REPORTED_HEADS` must not be emptied before all of this holds:
+
+- The live proofs of #10068 passed with the installed release, unchanged: a first
+  push, a fixer's push, a branch that GitHub updated, a missing receipt, a killed
+  worker, a stop by the guard, and a landing.
+- Eight requests made at once are done within 7,200 s, with their time in the
+  queue and the report. On 2026-12-28 a run took 1,255 to 1,661 s, so the eighth
+  would end after about 10,000 s.
+- A stop by the guard ends the work that waits for the checks. Today the comment
+  comes in time, but the installed release goes on waiting: only a red check ends
+  its wait, and a problem of the machine must report none.
+- CI can't run twice at one head, or the nine come in another way.
+- The recorded answers agree with CI, and each difference is explained.
 
 ## The worker
 
 It looks every 30 s at the operator's own open pull requests to `main`, none of
-forks, and validates the heads that no receipt covers, one at a time: first
-those that are ready, then the oldest. It uses `main`'s driver and a checkout of
-its own, installs the tools that a head pins itself, and drops a head that was
-replaced.
+forks. It has one checkout for the heads, so it asks for one validation at a
+time, in the order in which it found the heads without a receipt. Of those found
+in one look, the ones that are ready come first, then the oldest. While one runs,
+it goes on with what needs none for the others: it starts checks, lets GitHub
+update branches and delivers failures.
+
+It runs the head's own `make validate --automatic`, so a head is judged by the
+driver and the tools that it pins itself. A head without this worker in its
+driver is told to merge `main`. A head that was replaced is dropped.
 
 - A supervisor starts it again when it dies. There is one of each for a Mac.
-- A failure of the code counts once it came twice. Then the check reports it.
+- A failure of the code counts once the same step failed twice. Then the worker
+  starts the check with it, up to three times at most, until `rust-coverage` is
+  seen as failed at the head. It never validates that head again.
+- Each thing is tried three times at a head: installing its tools, starting its
+  validation, a validation that ends without an answer, and starting the check.
+  Then a comment gives the last output, and nothing more happens at this head.
 - A problem of the Mac is told in a comment the first time it holds up a head,
-  since whoever waits for the checks has a deadline. After three at one head the
-  worker stops there. While the memory guard holds, it tries nothing and counts
-  nothing.
-- `~/.cache/larch-validate/watch/events.tsv` keeps the counts, and `worker.log`
-  what it did. `LARCH_VALIDATE_WATCH=0` keeps a command from starting it.
+  since whoever waits for the checks has a deadline. A validation gets that
+  deadline too: 7,200 s after the head was found. While the memory guard holds,
+  nothing is tried and nothing counted.
+- `~/.cache/larch-validate/watch/events.tsv` keeps the counts and the order, and
+  `worker.log` what it did. `LARCH_VALIDATE_WATCH=0` keeps a command from
+  starting it.
 
 ## One at a time
 

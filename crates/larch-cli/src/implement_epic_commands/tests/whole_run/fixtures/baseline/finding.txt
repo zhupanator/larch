@@ -1,0 +1,48 @@
+# A first review with one blocking finding, fixed and checked.
+# <times> <caller> <operation> <form> <what>
+1 session preparation command brief
+1 session preparation command deadline
+1 session preparation command step
+1 session dispatch launch agent
+1 session collection launch post-merge
+2 session collection wait checkpoint
+1 session collection wait clean
+10 session collection wait post-merge
+1 session collection wait record
+1 session collection wait watch
+2 session collection read checkpoint
+1 session collection read clean
+1 session collection read post-merge
+1 session collection read record
+2 session recording launch checkpoint
+1 session recording launch clean
+1 session recording launch record
+3 owner preparation command brief
+1 owner preparation command checks plan
+2 owner preparation command context
+1 owner preparation command panel
+2 owner preparation command round-review
+4 owner preparation launch clone
+2 owner dispatch launch ci-wait
+1 owner dispatch launch land
+2 owner dispatch launch review-panel
+2 owner collection command check-worker
+1 owner collection command checks merge
+1 owner collection command settle
+20 owner collection wait ci-wait
+1 owner collection wait clean
+8 owner collection wait clone
+3 owner collection wait land
+8 owner collection wait review-panel
+2 owner collection read ci-wait
+1 owner collection read clean
+4 owner collection read clone
+1 owner collection read land
+2 owner collection read review-panel
+7 owner recording command log
+4 owner recording command round-post
+1 owner recording launch clean
+1 owner recording file answers-1.md
+1 owner recording file findings-1.md
+1 owner recording file handback.md
+1 owner recording file triage-1.md

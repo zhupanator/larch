@@ -13,6 +13,7 @@ use super::{
     leftover::LEFTOVER,
     posting, read_file,
     recording::{RECORDED, REFUSED},
+    recovering::earlier_dirs,
     round_files::{
         CARRIED, RoundLock, listable, lock_seconds, mend_carried, write_carried, write_durable,
     },
@@ -186,8 +187,9 @@ impl Plan<'_> {
     }
 
     /// Plan the log of `step` at `path`, which has `bytes`, joined with the
-    /// logs the earlier directories gave (#10077), unless the run's own, which
-    /// it may have written to first, or a planned one has each of its lines.
+    /// logs the earlier directories gave (#10077). It counts as a copy unless
+    /// the run's own, which it may have written to first, or a planned one has
+    /// each of its lines.
     fn log(
         &mut self,
         source: &mut Source,
@@ -197,11 +199,9 @@ impl Plan<'_> {
     ) -> Result<(), String> {
         let mut time = modified(path)?;
         let own = self.run.dir.join("steps").join(step).join(LOG);
+        let mut new = true;
         if own.is_file() {
-            let has = fs::read(&own).map_err(|error| format!("{}: {error}", own.display()))?;
-            if has_lines(&has, &bytes) {
-                return Ok(());
-            }
+            new = !self.own_has(step, &bytes)?;
             time = time.max(modified(&own)?);
         }
         let planned = self
@@ -216,7 +216,7 @@ impl Plan<'_> {
             first.bytes = joined_log(
                 &String::from_utf8_lossy(&first.bytes),
                 &String::from_utf8_lossy(&bytes),
-                Some(jiff::Timestamp::MAX),
+                |_, _| false,
             )
             .into_bytes();
             first.modified = first.modified.max(time);
@@ -228,18 +228,35 @@ impl Plan<'_> {
                 modified: time,
             });
         }
-        source.copies += 1;
+        source.copies += usize::from(new);
         Ok(())
     }
 
-    /// The log `own` of a step of the run with an earlier run's, `theirs`.
-    fn joined(&self, own: &Path, theirs: &[u8]) -> Result<Vec<u8>, String> {
+    /// Whether the run's own log of `step` is there and has each line of `log`.
+    fn own_has(&self, step: &str, log: &[u8]) -> Result<bool, String> {
+        let own = self.run.dir.join("steps").join(step).join(LOG);
+        if !own.is_file() {
+            return Ok(false);
+        }
+        let has = fs::read(&own).map_err(|error| format!("{}: {error}", own.display()))?;
+        Ok(has_lines(&has, log))
+    }
+
+    /// The log `own` of a step of the run with the earlier runs', `theirs`.
+    /// Its lines that are also in `earlier` are no lines of the run's own.
+    fn joined(
+        &self,
+        own: &Path,
+        theirs: &[u8],
+        earlier: &BTreeSet<String>,
+    ) -> Result<Vec<u8>, String> {
         let own = fs::read(own).map_err(|error| format!("{}: {error}", own.display()))?;
         let started = read_pairs(&self.run.dir.join(RUN_TSV))
             .get("started")
             .and_then(|time| time.parse().ok());
         let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
-        Ok(joined_log(&text(theirs), &text(&own), started).into_bytes())
+        let of_run = |line: &str, time| time >= started && !earlier.contains(line);
+        Ok(joined_log(&text(theirs), &text(&own), of_run).into_bytes())
     }
 
     /// Plan every file under `dir`, subdirectories too, refusing a symlink.
@@ -376,7 +393,14 @@ impl Plan<'_> {
     fn copy(&self) -> Result<Vec<String>, String> {
         let mut lines = Vec::new();
         let mut by_step: BTreeMap<&str, Vec<&Copy>> = BTreeMap::new();
+        let mut earlier = BTreeMap::new();
         for copy in &self.copies {
+            if copy.rel == LOG {
+                if self.own_has(&copy.step, &copy.bytes)? {
+                    continue;
+                }
+                earlier.insert(copy.step.as_str(), earlier_lines(self.run, &copy.step)?);
+            }
             by_step.entry(&copy.step).or_default().push(copy);
         }
         for (step, copies) in by_step {
@@ -393,8 +417,10 @@ impl Plan<'_> {
             write_carried(&dir, &listed)?;
             for copy in copies {
                 let own = dir.join(&copy.rel);
-                let joined = (copy.rel == LOG && own.is_file())
-                    .then(|| self.joined(&own, &copy.bytes))
+                let joined = earlier
+                    .get(step)
+                    .filter(|_| copy.rel == LOG && own.is_file())
+                    .map(|earlier| self.joined(&own, &copy.bytes, earlier))
                     .transpose()?;
                 let bytes = joined.as_ref().unwrap_or(&copy.bytes);
                 write_durable(&dir, &copy.rel, bytes, Some(copy.modified))?;
@@ -413,11 +439,31 @@ fn has_lines(log: &[u8], other: &[u8]) -> bool {
     lines(log).is_superset(&lines(other))
 }
 
-/// A step's log `own`, of a run started at `started`, with the log `theirs` of
-/// an earlier run: every line of the earlier runs in the order of their times,
-/// then the run's own, each once. A line with no time stays under the one
-/// before it.
-fn joined_log(theirs: &str, own: &str, started: Option<jiff::Timestamp>) -> String {
+/// The lines of the logs that the loop's earlier runs have of `step`: a
+/// recovery carries them one at a time, so the run's own log may have some.
+fn earlier_lines(run: &Run, step: &str) -> Result<BTreeSet<String>, String> {
+    let mut lines = BTreeSet::new();
+    for dir in earlier_dirs(run, step)? {
+        let log = dir.join(LOG);
+        let bytes = match fs::read(&log) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            bytes => bytes.map_err(|error| format!("{}: {error}", log.display()))?,
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        lines.extend(text.lines().map(str::to_owned));
+    }
+    Ok(lines)
+}
+
+/// A step's log `own` with the log `theirs` of the earlier runs: every line of
+/// the earlier runs in the order of their times, then the run's own, each once.
+/// `of_run` tells from a line of `own` and its time whether it is the run's. A
+/// line with no time stays under the one before it.
+fn joined_log(
+    theirs: &str,
+    own: &str,
+    of_run: impl Fn(&str, Option<jiff::Timestamp>) -> bool,
+) -> String {
     let known: BTreeSet<&str> = theirs.lines().collect();
     let mut lines = Vec::new();
     for (of_own, text) in [(false, theirs), (true, own)] {
@@ -427,7 +473,7 @@ fn joined_log(theirs: &str, own: &str, started: Option<jiff::Timestamp>) -> Stri
                 .strip_prefix("- ")
                 .and_then(|rest| rest.split(' ').next()?.parse::<jiff::Timestamp>().ok());
             if time.is_some() {
-                key = (of_own && time >= started, time);
+                key = (of_own && of_run(line, time), time);
             }
             if !of_own || !known.contains(line) {
                 lines.push((key, line));

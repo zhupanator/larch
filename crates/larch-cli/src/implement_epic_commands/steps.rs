@@ -724,11 +724,12 @@ fn answered(names: &[String], round: u32) -> bool {
 
 /// The step as a new owner takes it over: each PR at the head it has on the
 /// forge, since an owner that broke off may have pushed past the state's
-/// (#10077). An agreed step keeps the heads that were agreed, a start line of
-/// `next-phase` those its hand-back recorded, and any other agent's brief the
-/// state's. An owner that left no hand-back left no PR in the state: those of
-/// its last round record stand in. A PR in the state with no head and no round
-/// is not yet ready, and stays so.
+/// (#10077). A step still `todo` with a predecessor is under way: its session
+/// broke off before the state had the step's start. An agreed step keeps the
+/// heads that were agreed, a start line of `next-phase` those its hand-back
+/// recorded, and any other agent's brief the state's. An owner that left no
+/// hand-back left no PR in the state: those of its last round record stand in.
+/// A PR in the state with no head and no round is not yet ready, and stays so.
 ///
 /// # Errors
 /// Names a PR the forge cannot read, or gives no head of.
@@ -740,18 +741,21 @@ fn at_current_heads(
     values: &BTreeMap<String, String>,
 ) -> Result<Step, String> {
     let mut step = step.clone();
-    if role != brief::Role::Owner
-        || values.contains_key("start_line")
-        || !matches!(step.state, StepState::Doing | StepState::Review)
-    {
+    if role != brief::Role::Owner || values.contains_key("start_line") {
+        return Ok(step);
+    }
+    let names = super::file_names(dir);
+    if step.state == StepState::Todo && has_predecessor(&step, &names, &step_log(dir)) {
+        step.state = StepState::Doing;
+    }
+    if !matches!(step.state, StepState::Doing | StepState::Review) {
         return Ok(step);
     }
     if step.mr.is_empty() {
         step.mr = super::round_inputs::last_read(dir, &step.name)?;
     }
-    let unready = step.state == StepState::Doing
-        && step.head.is_empty()
-        && round_under_way(&super::file_names(dir)).is_none();
+    let unready =
+        step.state == StepState::Doing && step.head.is_empty() && round_under_way(&names).is_none();
     if step.mr.is_empty() || unready {
         return Ok(step);
     }
@@ -820,7 +824,7 @@ fn start_line(
     }
     let prs = prs_at_heads(now);
     let round = round_under_way(names);
-    match step.state {
+    match now.state {
         StepState::Todo => "New step: start at the default branch.".to_owned(),
         StepState::Doing if round.is_none() && now.mr.is_empty() => {
             format!("An earlier session left the step under way with {LOOK}.")
@@ -1278,7 +1282,7 @@ fn owner_number(
     template: &str,
     values: &mut BTreeMap<String, String>,
 ) -> Result<(u32, Option<String>), String> {
-    let log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();
+    let log = step_log(dir);
     let (number, line, start) = owner_v2(step, dir, names, &log, args.why.as_deref())?;
     if let Some(start) = start {
         if values.contains_key("start_line") {
@@ -1294,6 +1298,21 @@ fn owner_number(
         }
     }
     Ok((number, line))
+}
+
+fn step_log(dir: &Path) -> String {
+    fs::read_to_string(dir.join("log.md")).unwrap_or_default()
+}
+
+/// Whether an owner of `step` was at work before, by its state, or by the
+/// files `names` and the `log` of its directory, carried ones too.
+fn has_predecessor(step: &Step, names: &[String], log: &str) -> bool {
+    step.state != StepState::Todo
+        || names
+            .iter()
+            .any(|name| brief::owner_brief_number(name).is_some())
+        || round_under_way(names).is_some()
+        || brief::logged_work(log)
 }
 
 /// Protocol 2's new owner: its number, its `own` note when it has a reason,
@@ -1313,9 +1332,7 @@ fn owner_v2(
         .iter()
         .filter_map(|name| brief::owner_brief_number(name).map(|n| (n, name.as_str())))
         .collect();
-    let predecessor =
-        step.state != StepState::Todo || !briefs.is_empty() || brief::logged_work(log);
-    let reason = brief::owner_reason_v2(why, predecessor)?;
+    let reason = brief::owner_reason_v2(why, has_predecessor(step, names, log))?;
     let numbers: Vec<u32> = briefs.iter().map(|(n, _)| *n).collect();
     let number = brief::owners_seen(log, &numbers) + 1;
     let word = reason.as_deref().and_then(|why| why.split(' ').next());

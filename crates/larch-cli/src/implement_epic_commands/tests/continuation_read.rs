@@ -176,16 +176,22 @@ mod continuation_read_tests {
         let joined = format!(
             "{shared}- 2026-01-02T00:00:02Z note: b\n- 2026-01-02T00:00:02Z note: c\n- 2026-01-03T00:00:08Z note: e\n- 2026-01-03T00:00:09Z note: d\n"
         );
-        for own in [own, ""] {
+        // In the last case a recovery had joined the first log already.
+        for (had, own, first) in [
+            ("", own, [1, 1]),
+            ("", "", [1, 1]),
+            (&format!("{shared}{one}"), own, [0, 1]),
+        ] {
             let _ = fs::remove_file(&file);
             if !own.is_empty() {
-                put(&r3.dir.join("steps/s3"), "log.md", own);
+                put(&r3.dir.join("steps/s3"), "log.md", &format!("{had}{own}"));
             }
-            for carried in [1, 0] {
+            for carried in [first, [0, 0]] {
                 let lines = read(&r3, &text).expect("read");
                 assert_eq!(
                     lines[1..],
-                    [&r1, &r2].map(|run| format!("carried {carried} {}", run.dir.display()))
+                    [(&r1, carried[0]), (&r2, carried[1])]
+                        .map(|(run, carried)| format!("carried {carried} {}", run.dir.display()))
                 );
                 assert_eq!(
                     fs::read_to_string(&file).expect("log"),

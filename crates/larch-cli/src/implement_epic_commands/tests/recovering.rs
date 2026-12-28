@@ -1359,7 +1359,10 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
     /// record it says to look for them.
     #[test]
     fn a_first_owners_successor_is_told_its_prs_and_round() {
-        for kind in KINDS {
+        for (kind, state) in KINDS
+            .into_iter()
+            .flat_map(|kind| [StepState::Doing, StepState::Todo].map(|state| (kind, state)))
+        {
             let (looped, old) = first(kind);
             let n = names(kind);
             let prs = [7, 8].map(|number| format!("{}{}{number}", n.app, n.change));
@@ -1393,6 +1396,9 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
             agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
             break_off(&looped);
             let run = session(&looped, kind, 2);
+            let mut table = run.table().expect("table");
+            table.steps[0].state = state;
+            run.save_table(&table).expect("table");
             assert!(recovered(&run, None)[0].starts_with("carried 3 "));
             let brief = next_owner(&looped, &run);
             assert!(brief.contains(": In review at round 1"), "{brief}");
@@ -1434,6 +1440,94 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
                     ),
                     "{brief}"
                 );
+            }
+            // Its brief alone shows that it began.
+            for file in ["findings-1.md", "answers-1.md", "findings-1-codex.md"] {
+                fs::remove_file(own.join(file)).expect("file");
+            }
+            fs::remove_dir_all(own.join("round-1")).expect("round");
+            let brief = next_owner(&looped, &run);
+            assert!(
+                brief.contains(": An earlier session left the step under way with no PR recorded"),
+                "{brief}"
+            );
+        }
+    }
+
+    /// #10077: two sessions broke off, each with a log that goes on after this
+    /// run began: carried one at a time, both stay before the run's own lines.
+    #[test]
+    fn two_broken_sessions_logs_go_before_the_runs_own_lines() {
+        for kind in KINDS {
+            let (looped, one) = first(kind);
+            agent(&looped, "s", "session 1", None, Says::Ended);
+            break_off(&looped);
+            let two = session(&looped, kind, 2);
+            agent(&looped, "s2", "session 2", None, Says::Ended);
+            break_off(&looped);
+            let run = session(&looped, kind, 3);
+            let line = |seconds, text: &str| {
+                let time = jiff::Timestamp::now().as_second() + seconds;
+                format!("- {} {text}\n", utc_seconds(time))
+            };
+            let logs = [
+                (&one, line(90, "note: one")),
+                (&two, line(70, "note: two")),
+                (&run, line(50, "ask: q1 s1")),
+            ];
+            for (of, log) in &logs {
+                let dir = of.dir.join("steps/s1");
+                fs::create_dir_all(&dir).expect("dir");
+                fs::write(dir.join("log.md"), log).expect("log");
+            }
+            let printed = recovered(&run, None);
+            for (line, of) in printed.iter().zip([&one, &two]) {
+                assert_eq!(*line, format!("carried 1 {}", of.dir.display()));
+            }
+            assert_eq!(
+                fs::read_to_string(run.dir.join("steps/s1/log.md")).expect("log"),
+                format!("{}{}{}", logs[1].1, logs[0].1, logs[2].1)
+            );
+            assert_free(&run);
+        }
+    }
+
+    /// #10077: with the directory above the steps' unread, or one of its
+    /// entries, no step is known free: recovery says so and settles nothing.
+    #[test]
+    fn an_unread_steps_directory_stops_the_recovery() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for kind in KINDS {
+            for shut in [0o300, 0o600] {
+                let (looped, old) = first(kind);
+                agent(&looped, "s", "session 1", None, Says::Ended);
+                let steps = old.dir.join("steps");
+                fs::write(steps.join("s1/findings-1.md"), "f\n").expect("file");
+                let mode = |mode| {
+                    fs::set_permissions(&steps, fs::Permissions::from_mode(mode)).expect("mode");
+                };
+                mode(shut);
+                break_off(&looped);
+                let run = session(&looped, kind, 2);
+                if fs::read_dir(&steps).is_ok() && fs::metadata(steps.join("s1")).is_ok() {
+                    mode(0o700);
+                    continue; // The superuser reads all.
+                }
+                let args = RecoverArgs {
+                    run: run.dir.clone(),
+                    confirmed: None,
+                };
+                let path = steps.display().to_string();
+                for refused in [next(&run).map(drop), recover(&args).map(drop)] {
+                    let why = refused.expect_err("unread");
+                    assert!(why.starts_with(&path), "{why}");
+                }
+                step(&run, "start", "s1").expect_err("not known free");
+                mode(0o700);
+                assert_held(&run, "files ");
+                assert!(recovered(&run, None)[0].starts_with("carried 1 "));
+                assert!(run.dir.join("steps/s1/findings-1.md").is_file());
+                assert_free(&run);
             }
         }
     }

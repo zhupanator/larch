@@ -4,11 +4,11 @@
 //! the version-58 fixture; and every brief under `references/v2/` names only
 //! verbs that `larch implement-epic --help` lists. Golden files of each
 //! filled owner brief on both fake forges live in
-//! `tests/fixtures/implement-epic/v2-briefs/`; `LARCH_WRITE_V2_BRIEFS=1`
-//! writes them again.
+//! `tests/fixtures/implement-epic/v2-briefs/`; `LARCH_WRITE_V2_BRIEFS=1
+//! cargo test -p larch-cli --bin larch brief` in the checkout writes them again.
 #[cfg(test)]
 mod owner_brief_v2_tests {
-    use super::super::{World, lines, names};
+    use super::super::{World, lines, names, writes_golden_briefs};
     use crate::implement_epic_commands::{BriefArgs, ImplementEpicCommand, Run, steps};
     use clap::Subcommand as _;
     use larch_core::implement_epic::{
@@ -40,7 +40,7 @@ mod owner_brief_v2_tests {
             .join("tests/fixtures/implement-epic/v2-briefs")
             .join(kind_name(kind))
             .join(name);
-        if std::env::var_os("LARCH_WRITE_V2_BRIEFS").is_some() {
+        if writes_golden_briefs() {
             fs::write(&path, text).expect("golden");
         }
         let want = fs::read_to_string(&path).expect("golden file");
@@ -138,7 +138,15 @@ mod owner_brief_v2_tests {
             let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
                 continue;
             };
-            let role = brief::v2_role(stem).expect("a role");
+            // The parts of a debugged run (#9915) keep the bounds of the
+            // brief they join.
+            let role = brief::v2_role(match stem {
+                "debugged" => "session",
+                "bug-report" => "owner",
+                "bug-report-cli" => "review",
+                stem => stem,
+            })
+            .expect("a role");
             let text = fs::read_to_string(&path).expect("brief");
             assert_eq!(
                 brief::check_verbs(role, &text, &known),
@@ -294,6 +302,10 @@ mod owner_brief_v2_tests {
             .replace(
                 "${CONTINUATION:+--continuation \"$CONTINUATION\"} ${LIMIT:+--limit \"$LIMIT\"}",
                 "--continuation \"$CONTINUATION\" --limit \"$LIMIT\"",
+            )
+            .replace(
+                "${DEBUGGER:+--parent-context \"$DEBUGGER\"}",
+                "--parent-context \"$DEBUGGER\"",
             );
         assert_eq!(brief::check_arguments(&driver, parse), Vec::<String>::new());
         let short = driver.replacen(" --projects \"$PROJECTS\"", "", 1);

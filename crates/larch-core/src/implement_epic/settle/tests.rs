@@ -118,7 +118,10 @@ mod settle_tests {
                     "## 1. keep: real\nseverity: not blocking\n".to_owned(),
                 );
             }
-            assert_eq!(lines(&files)[0], "item\t1\tfix\t1a\tnot blocking\tagreed 1");
+            assert_eq!(
+                lines(&files)[0],
+                "item\t1\tfix\t1a\tnot blocking\tagreed in round 1"
+            );
         }
         let mut files = lowered("accepted", "codex-1");
         files.insert(
@@ -190,7 +193,10 @@ mod settle_tests {
     fn two_parties_must_both_agree() {
         let mut files = world(&TWO);
         cast(&mut files, 1, &[("owner", "keep"), ("codex", "keep")]);
-        assert_eq!(item(&files, 1), "item\t1\tfix\t1a\tblocking\tagreed 1");
+        assert_eq!(
+            item(&files, 1),
+            "item\t1\tfix\t1a\tblocking\tagreed in round 1"
+        );
         let mut files = world(&TWO);
         cast(&mut files, 1, &[("owner", "keep"), ("codex", "drop")]);
         assert_eq!(item(&files, 1), "item\t1\topen\t-\t-\topen");
@@ -205,14 +211,17 @@ mod settle_tests {
             1,
             &[("owner", "keep"), ("codex", "keep"), ("cursor", "drop")],
         );
-        assert_eq!(item(&files, 1), "item\t1\tfix\t1a\tblocking\tagreed 1");
+        assert_eq!(
+            item(&files, 1),
+            "item\t1\tfix\t1a\tblocking\tagreed in round 1"
+        );
         let mut files = world(&THREE);
         cast(
             &mut files,
             1,
             &[("owner", "drop"), ("codex", "drop"), ("cursor", "keep")],
         );
-        assert_eq!(item(&files, 1), "item\t1\tdrop\t-\t-\tagreed 1");
+        assert_eq!(item(&files, 1), "item\t1\tdrop\t-\t-\tagreed in round 1");
         assert_eq!(
             lines(&files)[1],
             "settled accepted 0 agreed 1 majority 0 tie 0 dropped 1 open 0"
@@ -245,7 +254,10 @@ mod settle_tests {
                 ("fable", "drop"),
             ],
         );
-        assert_eq!(item(&files, 1), "item\t1\tfix\t1a\tblocking\tagreed 1");
+        assert_eq!(
+            item(&files, 1),
+            "item\t1\tfix\t1a\tblocking\tagreed in round 1"
+        );
         let mut files = world(&FOUR);
         cast(
             &mut files,
@@ -343,7 +355,10 @@ mod settle_tests {
                 ("fable", "amend 1b"),
             ],
         );
-        assert_eq!(item(&files, 1), "item\t1\tfix\t1b\tblocking\tagreed 1");
+        assert_eq!(
+            item(&files, 1),
+            "item\t1\tfix\t1b\tblocking\tagreed in round 1"
+        );
     }
 
     #[test]
@@ -358,7 +373,10 @@ mod settle_tests {
                 ("cursor", "amend 1a"),
             ],
         );
-        assert_eq!(item(&files, 1), "item\t1\tfix\t1a\tblocking\tagreed 1");
+        assert_eq!(
+            item(&files, 1),
+            "item\t1\tfix\t1a\tblocking\tagreed in round 1"
+        );
     }
 
     #[test]
@@ -375,7 +393,7 @@ mod settle_tests {
         );
         assert_eq!(
             item(&files, 1),
-            "item\t1\tfix\t1.1.owner\tblocking\tagreed 1"
+            "item\t1\tfix\t1.1.owner\tblocking\tagreed in round 1"
         );
     }
 
@@ -394,7 +412,7 @@ mod settle_tests {
         );
         assert_eq!(
             item(&files, 1),
-            "item\t1\tfix\t1.1.fable\tblocking\tagreed 1"
+            "item\t1\tfix\t1.1.fable\tblocking\tagreed in round 1"
         );
     }
 
@@ -410,7 +428,10 @@ mod settle_tests {
                 ("cursor", "amend new"),
             ],
         );
-        assert_eq!(item(&files, 1), "item\t1\tfix\t1a\tblocking\tagreed 1");
+        assert_eq!(
+            item(&files, 1),
+            "item\t1\tfix\t1a\tblocking\tagreed in round 1"
+        );
     }
 
     #[test]
@@ -427,7 +448,10 @@ mod settle_tests {
                 ("gemini", "amend 1c"),
             ],
         );
-        assert_eq!(item(&files, 1), "item\t1\tfix\t1a\tblocking\tagreed 1");
+        assert_eq!(
+            item(&files, 1),
+            "item\t1\tfix\t1a\tblocking\tagreed in round 1"
+        );
     }
 
     // Acceptance 6: competing base fixes.
@@ -459,9 +483,15 @@ mod settle_tests {
     #[test]
     fn the_base_fix_has_the_most_raisers_then_comes_first() {
         let files = base_world("fix 1a (codex-1): a\nfix 1b (codex-1, cursor-1): b\n");
-        assert_eq!(item(&files, 1), "item\t1\tfix\t1b\tblocking\tagreed 1");
+        assert_eq!(
+            item(&files, 1),
+            "item\t1\tfix\t1b\tblocking\tagreed in round 1"
+        );
         let files = base_world("fix 1a (codex-1): a\nfix 1b (cursor-1): b\n");
-        assert_eq!(item(&files, 1), "item\t1\tfix\t1a\tblocking\tagreed 1");
+        assert_eq!(
+            item(&files, 1),
+            "item\t1\tfix\t1a\tblocking\tagreed in round 1"
+        );
     }
 
     // Acceptance 7: what an amend may name.
@@ -492,7 +522,7 @@ mod settle_tests {
         );
         assert_eq!(
             item(&files, 1),
-            "item\t1\tfix\t1.1.codex\tblocking\tagreed 2"
+            "item\t1\tfix\t1.1.codex\tblocking\tagreed in round 2"
         );
     }
 
@@ -510,7 +540,7 @@ mod settle_tests {
         );
         assert_eq!(
             item(&files, 1),
-            "item\t1\tfix\t1.1.owner\tblocking\tagreed 1"
+            "item\t1\tfix\t1.1.owner\tblocking\tagreed in round 1"
         );
     }
 
@@ -603,14 +633,23 @@ mod settle_tests {
             let text = format!("{}{}", ballot(1, party, "keep"), ballot(2, party, second));
             put(&mut files, 1, party, &text);
         }
-        assert_eq!(item(&files, 1), "item\t1\tfix\t1a\tblocking\tagreed 1");
+        assert_eq!(
+            item(&files, 1),
+            "item\t1\tfix\t1a\tblocking\tagreed in round 1"
+        );
         assert_eq!(item(&files, 2), "item\t2\topen\t-\t-\topen");
         for party in ["owner", "codex"] {
             let text = format!("## 1. whatever\n## 1. again\n{}", ballot(2, party, "keep"));
             put(&mut files, 2, party, &text);
         }
-        assert_eq!(item(&files, 1), "item\t1\tfix\t1a\tblocking\tagreed 1");
-        assert_eq!(item(&files, 2), "item\t2\tfix\t2a\tblocking\tagreed 2");
+        assert_eq!(
+            item(&files, 1),
+            "item\t1\tfix\t1a\tblocking\tagreed in round 1"
+        );
+        assert_eq!(
+            item(&files, 2),
+            "item\t2\tfix\t2a\tblocking\tagreed in round 2"
+        );
         assert_eq!(due(&files), "due compile");
     }
 
@@ -630,7 +669,10 @@ mod settle_tests {
             "fable",
             "heads: abc\nnone: the call timed out twice\n",
         );
-        assert_eq!(item(&files, 1), "item\t1\tfix\t1a\tblocking\tagreed 1");
+        assert_eq!(
+            item(&files, 1),
+            "item\t1\tfix\t1a\tblocking\tagreed in round 1"
+        );
     }
 
     #[test]
@@ -644,7 +686,10 @@ mod settle_tests {
             2,
             &[("owner", "keep"), ("codex", "drop"), ("cursor", "keep")],
         );
-        assert_eq!(item(&files, 1), "item\t1\tfix\t1a\tblocking\tagreed 2");
+        assert_eq!(
+            item(&files, 1),
+            "item\t1\tfix\t1a\tblocking\tagreed in round 2"
+        );
     }
 
     // Acceptance 10: an outage.
@@ -689,7 +734,10 @@ mod settle_tests {
             assert_eq!(item(&files, 1), want);
             let mut files = outage(k);
             cast(&mut files, k, &[("owner", "drop"), ("opus", "drop")]);
-            assert_eq!(item(&files, 1), format!("item\t1\tdrop\t-\t-\tagreed {k}"));
+            assert_eq!(
+                item(&files, 1),
+                format!("item\t1\tdrop\t-\t-\tagreed in round {k}")
+            );
         }
     }
 
@@ -747,7 +795,7 @@ mod settle_tests {
         );
         assert_eq!(
             item(&files, 1),
-            "item\t1\tfix\t1.1.opus\tblocking\tagreed 2"
+            "item\t1\tfix\t1.1.opus\tblocking\tagreed in round 2"
         );
         let mut files = world(&TWO);
         cast(&mut files, 1, &[("owner", "keep"), ("codex", "drop")]);
@@ -1177,7 +1225,10 @@ mod settle_tests {
         let mut files = world(&THREE);
         put(&mut files, 1, "codex", "heads: a\n\nnone: down\n");
         cast(&mut files, 1, &[("owner", "keep"), ("cursor", "keep")]);
-        assert_eq!(item(&files, 1), "item\t1\tfix\t1a\tblocking\tagreed 1");
+        assert_eq!(
+            item(&files, 1),
+            "item\t1\tfix\t1a\tblocking\tagreed in round 1"
+        );
     }
 
     #[test]

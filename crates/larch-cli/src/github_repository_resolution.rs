@@ -452,12 +452,15 @@ fn parse_scheme_github(url: &str) -> Option<String> {
         .or_else(|| url.strip_prefix("http://"))
         .or_else(|| url.strip_prefix("ssh://"))
         .or_else(|| url.strip_prefix("git://"))?;
-    let after_auth = match rest.split_once('@') {
-        Some((_user, host_path)) => host_path,
-        None => rest,
-    };
-    let path = after_auth.strip_prefix("github.com/")?;
-    split_owner_repo(path)
+    // The authority ends here, so an `@` in the path names no host.
+    let (authority, path) = rest.split_at(rest.find(['/', '?', '#', '\\'])?);
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_user, host)| host);
+    if host != "github.com" {
+        return None;
+    }
+    split_owner_repo(path.strip_prefix('/')?)
 }
 
 fn split_owner_repo(path: &str) -> Option<String> {

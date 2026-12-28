@@ -125,6 +125,7 @@ mod migration_governance_commands;
 mod oos_commands;
 mod oos_file_commands;
 mod oos_filing_journal;
+mod patch_commands;
 mod plan_prompt_commands;
 mod plan_quality_commands;
 mod plan_quality_revise_commands;
@@ -212,6 +213,7 @@ use developer_tooling_commands::{ResidualBashCommand, VerifyCommand};
 use external_defaults_commands::ExternalDefaultsCommand;
 use git_commands::GitCommand;
 use implement_epic_commands::ImplementEpicCommand;
+use patch_commands::PatchCommand;
 use plan_review_commands::PlanReviewCommand;
 use rebalance_tests::RebalanceTestsCommand;
 use repo_size_commands::RepoCommand;
@@ -301,6 +303,9 @@ enum Domain {
     /// Resolve a skill's name and review the repair of a skill's bug (`/run-and-debug`).
     #[command(subcommand, name = "run-and-debug")]
     RunAndDebug(RunAndDebugCommand),
+    /// Build, verify and list local patched copies of the installed release.
+    #[command(subcommand)]
+    Patch(PatchCommand),
     /// Durable two-round debate protocol commands.
     #[command(subcommand)]
     Debate(DebateCommand),
@@ -3013,6 +3018,7 @@ fn run(
         Domain::ImplementEpic(command) => Ok(implement_epic_commands::run(command)),
         Domain::AuditEpicRun(command) => Ok(audit_epic_run_commands::run(command)),
         Domain::RunAndDebug(command) => Ok(run_and_debug_commands::run(command)),
+        Domain::Patch(command) => Ok(patch_commands::run(command)),
         Domain::DirtyTree(command) => Ok(match command {
             DirtyTreeCommand::Baseline(arguments) => {
                 let raw = dirty_tree_raw_arguments("baseline");

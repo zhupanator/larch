@@ -730,6 +730,7 @@ mod gating_tests {
                 head: "abcdef1".to_owned(),
                 start,
                 ended: !start,
+                step: None,
             });
             assert_eq!(
                 refused.err(),

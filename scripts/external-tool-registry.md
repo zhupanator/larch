@@ -47,7 +47,7 @@ termination, and reap path.
 | `git` | Exact diff plus the closed installed-Git mutation and network operation set. | `GitCliOperation`, `crates/larch-adapters/src/git/`, and `docs/git-operation-inventory.md`; approved by #7671. |
 | `gh` | Exactly `gh auth token --hostname github.com`. | `GitHubCliOperation::AuthToken` and `crates/larch-core/src/github_auth.rs`; approved by #7672. GitHub API work stays in the Octocrab adapter. |
 | `glab` | Exactly `glab config get token --host <host>`, for one validated GitLab host. | `GitLabCliOperation::ConfigGetToken` and `crates/larch-core/src/gitlab/auth.rs`; approved by #9097. GitLab API work stays in `crates/larch-adapters/src/gitlab/`. |
-| `lsof` | Check whether a validated Git index lock has a live holder. | `HostUtilityProgram::Lsof` and `crates/larch-adapters/src/process.rs`. |
+| `lsof` | Check whether a validated Git index lock has a live holder, where neither `/proc` nor the macOS kernel can tell. | `HostUtilityProgram::Lsof` and `crates/larch-adapters/src/process.rs`. |
 | `ps`, `pgrep` | Capture process identity and enumerate validated descendants or process groups. | `HostUtilityProgram::{Ps,Pgrep}` and `crates/larch-adapters/src/process_identity.rs`. |
 | `security` | Read the fixed Cursor keychain item on macOS. | `HostUtilityProgram::Security` and `crates/larch-adapters/src/vendor_auth.rs`. |
 | `python3` | Probe an interpreter version for fixed read-only compatibility gates, or run fixed `-m pytest` verification for changed Python tests in a consumer repository. | `HostUtilityProgram::{Python3,Pytest}`. These cases do not execute larch code and do not make Python a larch install prerequisite. |

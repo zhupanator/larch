@@ -21,7 +21,7 @@ use crate::{
 use clap::Args;
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
-    RepositoryRead as _, Revision, StatusOptions,
+    HeldFile, RepositoryRead as _, Revision, StatusOptions,
     implement_epic::{
         checks::Files,
         inputs::Inputs,
@@ -107,7 +107,7 @@ fn files(dir: &Path) -> Result<Files, String> {
 /// Hold the review directory: one review at a time works in it. The lock goes
 /// with the file, also when the process is killed. A link there is refused, and
 /// nothing is written (G-Sec-4).
-fn held(dir: &Path) -> Result<fs::File, String> {
+fn held(dir: &Path) -> Result<HeldFile, String> {
     let path = dir.join(".lock");
     let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
     let file = fs::OpenOptions::new()
@@ -121,12 +121,12 @@ fn held(dir: &Path) -> Result<fs::File, String> {
     if !file.metadata().map_err(|error| failed(&error))?.is_file() {
         return Err(failed(&"not a regular file"));
     }
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(fs::TryLockError::WouldBlock) => {
+    match HeldFile::try_lock(file) {
+        Ok(held) => Ok(held),
+        Err((_, fs::TryLockError::WouldBlock)) => {
             Err(format!("another review is running in {}", dir.display()))
         }
-        Err(fs::TryLockError::Error(error)) => Err(failed(&error)),
+        Err((_, fs::TryLockError::Error(error))) => Err(failed(&error)),
     }
 }
 

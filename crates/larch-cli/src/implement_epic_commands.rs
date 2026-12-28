@@ -20,6 +20,7 @@ mod checks;
 mod cleaning;
 pub mod clone;
 mod cost_table;
+mod debugging;
 mod deciding;
 mod finding;
 mod fixing;
@@ -789,7 +790,8 @@ pub struct BriefArgs {
     /// Why a step with a predecessor gets a new owner.
     #[arg(long)]
     why: Option<String>,
-    /// A round number for a fixer or checker, or a successor's number.
+    /// A round number for a fixer or checker, or a successor's number. A
+    /// checker's is the round of the findings checked, not the check's own.
     #[arg(long)]
     number: Option<u32>,
     /// A file whose text fills `{{context}}`, or the context line of
@@ -1178,6 +1180,10 @@ pub struct CiWaitArgs {
     /// failed one (protocol 2 only).
     #[arg(long)]
     ended: bool,
+    /// Log the wait's `wait` and `pipeline` lines in this step's log
+    /// (protocol 2 only).
+    #[arg(long)]
+    step: Option<String>,
 }
 
 #[derive(Args)]
@@ -1288,12 +1294,37 @@ pub struct MoveArgs {
 pub struct AnomalyArgs {
     #[arg(long)]
     run: PathBuf,
+    #[arg(long, required_unless_present_any = ["entry", "open"])]
+    what: Option<String>,
+    #[arg(long = "where", required_unless_present_any = ["entry", "open"])]
+    place: Option<String>,
+    #[arg(long, required_unless_present_any = ["entry", "open"])]
+    instead: Option<String>,
+    /// Under `/run-and-debug` (#9915), as the options below: the description
+    /// of the agent that met the bug of larch.
     #[arg(long)]
-    what: String,
-    #[arg(long = "where")]
-    place: String,
+    by: Option<String>,
+    /// The step it was met on.
     #[arg(long)]
-    instead: String,
+    step: Option<String>,
+    /// The step can't go on without its repair.
+    #[arg(long)]
+    blocking: bool,
+    /// Keep it out of the epic: a suspected security problem or private
+    /// evidence.
+    #[arg(long)]
+    private: bool,
+    /// The entry `A<n>` or `P<n>` whose issue `--filed` names. No option of
+    /// a report goes with it: the entry's kind says whether it is published.
+    #[arg(long, requires = "filed", conflicts_with_all = ["what", "place", "instead", "by", "step", "blocking", "private", "open"])]
+    entry: Option<String>,
+    /// Its issue `<owner>/<repo>#<n>`, the entry it repeats, or
+    /// `none: <why>` when it was no bug of larch.
+    #[arg(long, requires = "entry")]
+    filed: Option<String>,
+    /// List the notices with no issue yet.
+    #[arg(long, conflicts_with_all = ["what", "place", "instead", "by", "step", "blocking", "private"])]
+    open: bool,
 }
 
 #[derive(Args)]
@@ -1490,6 +1521,10 @@ pub struct LoopStartArgs {
     /// Protocol 2: start a limited run of at most this many steps (#9161).
     #[arg(long)]
     limit: Option<String>,
+    /// The lifecycle context of the skill that invoked this one: under
+    /// `/run-and-debug` the session reports larch's bugs as it works (#9915).
+    #[arg(long)]
+    parent_context: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -1580,7 +1615,7 @@ pub struct LoopReportArgs {
 pub struct InboxArgs {
     #[arg(long)]
     run: PathBuf,
-    /// The `w<n>` and `r<n>` rows acted on, comma-separated: marked, and
+    /// The `w<n>`, `r<n>` and notice rows acted on, comma-separated: marked, and
     /// not printed again.
     #[arg(long, value_delimiter = ',')]
     done: Vec<String>,

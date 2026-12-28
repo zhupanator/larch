@@ -22,7 +22,8 @@ use larch_adapters::{
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
-    HeldFile, IndexFlags, RepositoryRead as _, Revision, StatusOptions, cleanup_cache_sessions_root,
+    HeldFile, IndexFlags, RepositoryRead as _, RepositoryStatus, Revision, StatusOptions,
+    cleanup_cache_sessions_root,
 };
 
 use crate::release_build::{BuildFailure, timed};
@@ -95,13 +96,7 @@ impl Worktrees<'_> {
         commits: ReleaseCommits<'_>,
     ) -> Result<(), String> {
         if kept == commits.tagged {
-            let head = GixRepository::open(worktree)
-                .and_then(|repository| repository.resolve_revision(&Revision::new("HEAD")))
-                .map_err(|error| error.to_string())?;
-            if head.to_hex() != kept {
-                return Err("its checkout is at another commit".to_owned());
-            }
-            return require_pristine(worktree);
+            return require_unchanged(worktree, kept);
         }
         let repository = GixRepository::open(self.repo_root).map_err(|error| error.to_string())?;
         let tree = |commit: &str| {
@@ -427,7 +422,7 @@ fn failed(path: &Path, error: &io::Error) -> String {
 }
 
 /// Try briefly to lock `root`. `None` means another process holds it.
-fn lock(root: &Path) -> Result<Option<HeldFile>, String> {
+pub fn lock(root: &Path) -> Result<Option<HeldFile>, String> {
     lock_within(root, LOCK_WAIT)
 }
 
@@ -539,6 +534,29 @@ pub fn discard_finished(
     Ok(())
 }
 
+/// Require a checkout at `commit` with nothing else in it but `target/`.
+///
+/// # Errors
+/// Returns a message when it is at another commit or holds other files.
+pub fn require_unchanged(worktree: &Path, commit: &str) -> Result<(), String> {
+    let head = GixRepository::open(worktree)
+        .and_then(|repository| repository.resolve_revision(&Revision::new("HEAD")))
+        .map_err(|error| error.to_string())?;
+    if head.to_hex() != commit {
+        return Err("its checkout is at another commit".to_owned());
+    }
+    require_pristine(worktree)
+}
+
+/// Whether the index has a file that Git reports no change in, because it
+/// carries a flag.
+pub fn has_unchecked(status: &RepositoryStatus) -> bool {
+    status
+        .tracked
+        .iter()
+        .any(|entry| entry.flags != IndexFlags::default())
+}
+
 /// Require a checkout with nothing in it but its commit and `target/`.
 ///
 /// A new worktree is like this by construction, so a reused one must prove it.
@@ -556,13 +574,8 @@ fn require_pristine(worktree: &Path) -> Result<(), String> {
         let path = entry.path.as_bytes();
         path != b"target" && !path.starts_with(b"target/")
     });
-    // Git reports no change in a file that carries one of these flags.
-    let unchecked = status
-        .tracked
-        .iter()
-        .any(|entry| entry.flags != IndexFlags::default());
-    if status.is_dirty() || stray || unchecked {
-        return Err("its checkout holds files that are not in the tagged commit".to_owned());
+    if status.is_dirty() || stray || has_unchecked(&status) {
+        return Err("its checkout holds files that are not in its commit".to_owned());
     }
     Ok(())
 }

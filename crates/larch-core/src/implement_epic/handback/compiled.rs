@@ -9,7 +9,7 @@
 
 use crate::implement_epic::{
     rounds::finding_heading,
-    settle::{ItemOutcome, Round, Section, Tallied, sections, tally},
+    settle::{ItemOutcome, Round, Section, Tallied, how_text, sections, tally},
     timeline::{Disposition, FindingsItem, FindingsNote, PanelNote},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,14 +54,6 @@ pub const fn next(compiled: &Compiled, green: bool) -> Next {
     } else {
         Next::Pipeline
     }
-}
-
-/// `settle`'s `how` as a compiled list writes it after `settled:`.
-fn settled_text(how: &str) -> String {
-    how.strip_prefix("agreed ").map_or_else(
-        || how.to_owned(),
-        |round| format!("agreed in round {round}"),
-    )
 }
 
 /// `## <m>. <blocking | not blocking>: <one line>`: its number, and its
@@ -138,7 +130,7 @@ fn check_finding(m: u32, lines: &[&str], fix: &Settled<'_>, faults: &mut Vec<Str
             fix.id
         ));
     }
-    let want = settled_text(fix.how);
+    let want = how_text(fix.how);
     let settled: Vec<&str> = lines
         .iter()
         .filter_map(|line| line.strip_prefix("settled:"))
@@ -147,7 +139,8 @@ fn check_finding(m: u32, lines: &[&str], fix: &Settled<'_>, faults: &mut Vec<Str
         [] => faults.push(format!(
             "finding {m} has no `settled:` line: want `settled: {want}`"
         )),
-        [how] if how.trim() != want => faults.push(format!(
+        // `agreed <k>` is how `settle` printed it up to version 61.1.1.
+        [how] if how.trim() != want && how.trim() != fix.how => faults.push(format!(
             "finding {m} is `settled: {}`, but settle says `{want}`",
             how.trim()
         )),

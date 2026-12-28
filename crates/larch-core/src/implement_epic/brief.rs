@@ -2187,9 +2187,17 @@ mod tests {
         }
     }
 
+    /// #9915: the parts of a run under `/run-and-debug`, each with the briefs
+    /// it joins.
+    const PARTS: [(&str, &[&str]); 3] = [
+        ("bug-report", &["owner", "fix", "skill-step"]),
+        ("bug-report-cli", &["review", "discuss", "check"]),
+        ("debugged", &["session"]),
+    ];
+
     /// #9212 acceptance 4: the brief each protocol-2 role fills. Every file
-    /// under `skills/implement-epic/references/` is one of them, each of
-    /// them is there, none is one of version 58's removed briefs, and every
+    /// under `skills/implement-epic/references/` is one of them or one of
+    /// `PARTS`, each of them is there, none is one of version 58's removed briefs, and every
     /// brief path the skill and the protocol-2 briefs name is in the list.
     #[test]
     fn every_file_under_references_is_a_brief_a_protocol_two_role_fills() {
@@ -2229,6 +2237,7 @@ mod tests {
         }
         found.sort();
         let mut filled: Vec<String> = FILLS.iter().map(|(_, file)| (*file).to_owned()).collect();
+        filled.extend(PARTS.iter().map(|(part, _)| format!("v2/{part}.md")));
         filled.sort();
         assert_eq!(
             found, filled,
@@ -2249,11 +2258,15 @@ mod tests {
 
     /// #9175: every protocol-2 brief shipped under `references/v2/` is linted
     /// by the role its name gives (`fix.md` a fixer, a level-4 worker), so a
-    /// worker's brief there that asks for an agent fails.
+    /// worker's brief there that asks for an agent fails. A part is linted
+    /// joined to each of its briefs.
     #[test]
     fn every_shipped_protocol_two_brief_passes_its_roles_lint() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../skills/implement-epic/references/v2");
+        let read =
+            |stem: &str| std::fs::read_to_string(dir.join(format!("{stem}.md"))).expect("brief");
+        let mut briefs = Vec::new();
         for entry in std::fs::read_dir(&dir).expect("v2 briefs") {
             let path = entry.expect("entry").path();
             let name = path
@@ -2263,8 +2276,20 @@ mod tests {
             let Some(stem) = name.strip_suffix(".md") else {
                 continue;
             };
+            if PARTS.iter().any(|(part, _)| *part == stem) {
+                continue;
+            }
             let role = v2_role(stem).unwrap_or_else(|| panic!("v2/{name} names no role"));
-            let text = std::fs::read_to_string(&path).expect("brief");
+            briefs.push((role, name.to_owned(), read(stem)));
+        }
+        for (part, joins) in PARTS {
+            for stem in joins {
+                let role = v2_role(stem).expect("a role");
+                let text = format!("{}\n{}", read(stem), read(part));
+                briefs.push((role, format!("{stem}.md with {part}.md"), text));
+            }
+        }
+        for (role, name, text) in briefs {
             if role.is_panel() {
                 // #9192: a reviewer CLI's brief, linted for its answer form.
                 assert_eq!(lint_panel(role, &text), Vec::<String>::new(), "v2/{name}");
@@ -2536,22 +2561,22 @@ mod tests {
         );
     }
 
-    /// #9436: the owner brief's examples of `ci-wait --pr` and of a `wait`
-    /// log text write the PR with its project, and a copy that writes `<PR>`
+    /// #9436: the owner brief's examples of `ci-wait --pr`, and a `wait`
+    /// log text, write the PR with its project, and a copy that writes `<PR>`
     /// or a bare number in any of them fails the v2 lint, as `ci-wait` and
     /// `log` refuse it.
     #[test]
     fn the_pr_form_check_fails_a_bare_pr_in_ci_wait_or_a_wait_text() {
         assert_eq!(check_pr_forms(OWNER), Vec::<String>::new());
-        let ci = "ci-wait --run {{run}} --pr <owner>/<repo>#<n> --head <full SHA>";
+        let ci = "ci-wait --run {{run}} --step {{step}} --pr <owner>/<repo>#<n> --head <full SHA>";
         let logged = "`wait <owner>/<repo>#<n> <head>`";
         let listed = "`wait` (`<owner>/<repo>#<n> <head>`)";
-        for span in [ci, logged, listed] {
-            assert!(OWNER.contains(span), "{span}");
-        }
+        assert!(OWNER.contains(ci), "{ci}");
+        // The brief gives no `wait` text of its own since `ci-wait` logs it.
+        let owner = format!("{OWNER}\n{logged}\n{listed}\n");
         for bad in ["<PR>", "9435"] {
             for span in [ci, logged, listed] {
-                let copy = OWNER.replacen(span, &span.replace("<owner>/<repo>#<n>", bad), 1);
+                let copy = owner.replacen(span, &span.replace("<owner>/<repo>#<n>", bad), 1);
                 let problems = lint_v2(Role::Owner, &copy);
                 assert_eq!(problems.len(), 1, "{span} with {bad}: {problems:?}");
             }

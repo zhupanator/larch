@@ -5,9 +5,10 @@
 mod timeline_tests {
     use super::super::{FakeWorkspace, World, block_on, check, names};
     use crate::implement_epic_commands::{
-        LogArgs, Run,
+        CiWaitArgs, LogArgs, Run,
+        binding::set_test_forge,
         checkpoint::checkpoint,
-        landing::{land, set_test_endless_queue},
+        landing::{ci_wait_verb, land, set_test_endless_queue},
         locks::lock_dir,
         steps,
     };
@@ -101,6 +102,72 @@ mod timeline_tests {
         assert_eq!(named, unknown);
         assert_eq!(entries.len(), 4 + (PHASES_2.len() - 1) + 1 + named.len());
         assert!(!written.contains("deploy") && !written.contains("abc123"));
+    }
+
+    /// The texts owners gave `log` and were refused (#10026).
+    #[test]
+    fn log_writes_a_reviews_seats_in_the_form_however_they_are_set_apart() {
+        let world = World::new(ForgeKind::GitHub, "a/app#1");
+        world.run.write("protocol", "2\n").expect("protocol");
+        for (given, written) in [
+            (
+                "2 ran codex cursor opus failed -",
+                "2 ran codex,cursor,opus failed -",
+            ),
+            (
+                "3 ran opus for codex, opus for cursor failed codex cursor",
+                "3 ran opus for codex,opus for cursor failed codex,cursor",
+            ),
+        ] {
+            assert_eq!(log(&world, "review", given), Ok(()), "{given}");
+            let text = fs::read_to_string(world.run.dir.join("steps/s1/log.md")).expect("log");
+            assert!(text.contains(&format!(" review: {written}\n")), "{text}");
+        }
+        for (phase, text, form) in [
+            (
+                "settled",
+                "2 accepted 12 agreed 1 majority 0",
+                "`settled accepted <a> agreed <g>",
+            ),
+            ("pipeline", "green https://ci/1 633", "<verdict"),
+        ] {
+            let error = log(&world, phase, text).expect_err(text);
+            let form = form.replace("<verdict", "<green|red|manual> <status> <url>");
+            assert!(error.contains(&form), "{error}");
+        }
+    }
+
+    /// `ci-wait --step` logs its own `wait` and `pipeline` lines.
+    #[test]
+    fn ci_wait_writes_its_steps_wait_and_pipeline_lines() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (world, _, pr) = agreed(kind, "one");
+            world.run.write("protocol", "2\n").expect("protocol");
+            let wait = |step: Option<&str>| {
+                set_test_forge(Some(world.forge.clone()));
+                let waited = ci_wait_verb(&CiWaitArgs {
+                    run: world.run.dir.clone(),
+                    pr: pr.clone(),
+                    head: HEAD.to_owned(),
+                    start: true,
+                    ended: false,
+                    step: step.map(str::to_owned),
+                });
+                set_test_forge(None);
+                waited.expect("waited").lines
+            };
+            let path = world.run.dir.join("steps/s1/log.md");
+            let before = fs::read_to_string(&path).unwrap_or_default();
+            wait(None);
+            assert_eq!(fs::read_to_string(&path).unwrap_or_default(), before);
+            let first = wait(Some("s1")).remove(0);
+            let log = fs::read_to_string(&path).expect("log");
+            assert!(log.contains(&format!(" wait: {pr} {HEAD}\n")), "{log}");
+            assert!(
+                log.contains(&format!(" pipeline: {first} {HEAD}\n")),
+                "{log}"
+            );
+        }
     }
 
     /// A world with one agreed step on one PR at the full head `HEAD`, green CI.

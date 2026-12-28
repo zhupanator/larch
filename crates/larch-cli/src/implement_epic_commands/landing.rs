@@ -403,6 +403,20 @@ pub fn ci_wait_verb(args: &CiWaitArgs) -> Verb {
     if args.ended && protocol != 2 {
         return Err("--ended needs a protocol-2 run; this run is protocol 1".to_owned());
     }
+    if args.step.is_some() && protocol != 2 {
+        return Err("--step needs a protocol-2 run; this run is protocol 1".to_owned());
+    }
+    let log = |phase: &str, text: &str| {
+        args.step.as_ref().map_or(Ok(()), |step| {
+            timeline::check(protocol, phase, text)?;
+            run.log(step, &waiting::log_line(&utc_now(), phase, text))
+        })
+    };
+    let wait = timeline::Wait {
+        pr: args.pr.clone(),
+        head: args.head.clone(),
+    };
+    log("wait", &wait.to_string())?;
     with_forge(&run.epic(), async |forge, pace| {
         let (pr, head) = (args.pr.as_str(), args.head.as_str());
         let result = if args.ended {
@@ -414,8 +428,28 @@ pub fn ci_wait_verb(args: &CiWaitArgs) -> Verb {
         } else {
             ci_wait_for(forge, pace, protocol, pr, head, args.start).await?
         };
-        Ok(Outcome::ok(result.lines))
+        let text = pipeline_text(&result, &args.head);
+        let mut lines = result.lines;
+        // The wait is over: a line that can't be logged never loses its answer.
+        if let Some(text) = text
+            && let Err(why) = log("pipeline", &text)
+        {
+            lines.push(format!("unlogged pipeline {text}: {why}"));
+        }
+        Ok(Outcome::ok(lines))
     })
+}
+
+/// The `pipeline` log text of a CI wait on `head`: its first line, then the
+/// head. `None` for a conflict, which ran no pipeline.
+fn pipeline_text(result: &CiResult, head: &str) -> Option<String> {
+    match result.verdict {
+        CiVerdict::Conflict => None,
+        CiVerdict::None => Some(format!("none - - - {head}")),
+        CiVerdict::Green | CiVerdict::Red | CiVerdict::Manual => {
+            Some(format!("{} {head}", result.lines.first()?))
+        }
+    }
 }
 
 /// Hold the machine-wide lock of one repository under protocol 1, logging

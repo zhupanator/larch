@@ -271,7 +271,8 @@ pub fn inbox(args: &InboxArgs) -> Verb {
 /// <words>` for each listed question with an open recorded answer,
 /// `unmatched <q> <why>` for one that only words tie to an answer, `word
 /// <w> <kind> <words>`, then `failure <r> <step> <message to its owner>`,
-/// `late <r> <why>` and `report <r> <from> <file>`; `empty` when nothing
+/// `late <r> <why>`, `report <r> <from> <file>` and, under `/run-and-debug`,
+/// `notice <entry> <message>`; `empty` when nothing
 /// waits. A row stays until it is marked, over a change of session.
 ///
 /// # Errors
@@ -282,6 +283,7 @@ pub fn read_inbox(run: &Run, done: &[String], pace: &Pace) -> Result<Vec<String>
         .get("loop")
         .map(PathBuf::from)
         .ok_or_else(|| "inbox: the run names no loop".to_owned())?;
+    let done = &super::debugging::pass_on(run, done)?;
     let _lock = hold_ledger(pace, &dir)?;
     let mut words = parse_words(&read_ledger(&dir.join(WORDS))?)?;
     let mut reports = parse_reported(&read_ledger(&dir.join(REPORTS))?)?;
@@ -347,6 +349,7 @@ pub fn read_inbox(run: &Run, done: &[String], pace: &Pace) -> Result<Vec<String>
             None => format!("report\t{id}\t{}\t{}", row.from, file.display()),
         });
     }
+    lines.extend(super::debugging::inbox_lines(run)?);
     if lines.is_empty() {
         lines.push("empty".to_owned());
     }

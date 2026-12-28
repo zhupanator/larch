@@ -189,6 +189,13 @@ mod timeline_tests {
             "none - - - <head>",
         );
         refused("triage", "1 accepted three contested 0", "accepted <n>");
+        refused(
+            "review",
+            "2 ran codex, gpt failed -",
+            "`1 ran codex,cursor failed -`",
+        );
+        refused("review", "2 ran failed -", "<round> ran <clis>");
+        refused("review", "2 ran opus for failed -", "<round> ran <clis>");
         refused("discuss", "1 parties a", "<round>-<k> parties");
         refused("settled", "settled 3", "settled accepted <a>");
         refused("decided", "3 x why", "<round> <finding number> <why>");
@@ -234,7 +241,14 @@ mod timeline_tests {
         refused("note", "own two: more", "own <n>: <reason>");
         refused("note", "own 2: because", "own <n>: <reason>");
         refused("note", "rows: merged a", "rows: clean; merged <paths or ->");
-        refused("note", "ran out of time", "ran <target>: <result>");
+        // Words that also start a record: free with no `: ` (#10026).
+        for free in [
+            "ran the failed jobs of CI run 52095965510 again (workaround of #10010)",
+            "own 6 started; the predecessor's clone is of an earlier session",
+            "findings of round 2 posted",
+        ] {
+            assert_eq!(check(2, "note", free), Ok(None), "{free}");
+        }
         refused(
             "note",
             "context full 1 2: x",

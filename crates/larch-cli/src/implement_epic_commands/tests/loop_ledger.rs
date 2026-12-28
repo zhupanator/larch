@@ -10,6 +10,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         binding::{Pace, with_forge},
         bindings::bindings_dir,
         checkpoint::start_run,
+        debugging::from_debugger,
         ledger::{self, RUN_TSV, read_pairs, v2_loop_dir},
         looping::{
             ENDED_FILE, LoopPlace, Stops, end_loop, end_printed, epic_locks, loop_dir,
@@ -34,6 +35,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     };
     use sha2::{Digest, Sha256};
     use std::{
+        cell::RefCell,
         fmt::Write as _,
         fs,
         path::{Path, PathBuf},
@@ -62,9 +64,16 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         root: tempfile::TempDir,
         pub(in crate::implement_epic_commands::tests) transcript: PathBuf,
         pub(in crate::implement_epic_commands::tests) epic: &'static str,
+        /// `--parent-context` of each `loop-start` (#9915).
+        parent: RefCell<Option<PathBuf>>,
     }
 
     impl Loop {
+        /// Give each later `loop-start` `--parent-context parent`.
+        pub(in crate::implement_epic_commands::tests) fn set_parent(&self, parent: Option<&Path>) {
+            self.parent.replace(parent.map(Path::to_path_buf));
+        }
+
         pub(in crate::implement_epic_commands::tests) fn new(kind: ForgeKind) -> Self {
             let epic = names(kind).epic;
             let world = World::new(kind, epic);
@@ -83,6 +92,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 root,
                 transcript,
                 epic,
+                parent: RefCell::new(None),
             }
         }
 
@@ -170,6 +180,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                     root: self.root.path(),
                     workdir: scratch,
                     limit,
+                    debugged: from_debugger(self.parent.borrow().as_deref())?,
                 },
                 given,
                 &|| Ok(self.transcript.clone()),

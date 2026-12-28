@@ -382,8 +382,10 @@ pub fn start_loop(
                 body: &body,
                 ..kept
             };
-            let (pin, taken) = match installation::admit_loop(&kept, &|| comments(site.epic))? {
-                Admitted::Here(pin, taken) => (pin, taken),
+            let admitted = installation::admit_loop(&kept, &|| comments(site.epic))?;
+            let (pin, taken, limit) = match admitted {
+                Admitted::Here(pin, taken) => (pin, taken, limit),
+                Admitted::Moved(pin, limit) => (pin, None, limit),
                 Admitted::There(root) => {
                     return Ok(vec![format!(
                         "installation\t{}\t{}",
@@ -399,6 +401,7 @@ pub fn start_loop(
                 key: &loop_key(&host, site.epic),
                 body: &body,
                 limit,
+                moved: super::moving::seen(site.epic)?,
             };
             let mut lines = start_two(site, &two, given, transcript, lookup, pace, stops, panel)?;
             if let Some(taken) = taken {
@@ -426,6 +429,8 @@ struct Two<'a> {
     body: &'a str,
     /// `--limit <n>`: a new limited run starts at this session.
     limit: Option<usize>,
+    /// Where the epic's newest move stood when this start was admitted.
+    moved: Option<super::moving::Seen>,
 }
 
 /// Protocol 2's `loop-start` once its loop is found. Its session brief,
@@ -469,6 +474,14 @@ fn start_two(
         },
     )?;
     let result = (|| {
+        // No move is prepared, cancelled or taken while this start has the
+        // loop's lock.
+        if super::moving::seen(site.epic)? != two.moved {
+            return Err(format!(
+                "the run of {} was moved, or its move cancelled, while this start began: start it again",
+                site.epic
+            ));
+        }
         installation::keep(two.dir, site.epic, two.pin)?;
         // The first start of a new loop moves protocol-1 records to
         // protocol 2 (#9141) before its session's prompt is written.

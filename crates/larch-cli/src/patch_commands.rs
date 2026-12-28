@@ -12,7 +12,12 @@ mod tests;
 use crate::{
     github_repository_resolution::parse_github_remote_url,
     implement_epic_commands::{
-        Outcome, Verb, binding::with_github_forge, bindings, emit, version::Release,
+        Outcome, Verb,
+        binding::{Pace, normalize_epic, with_github_forge},
+        bindings, emit,
+        installation::Side,
+        moving,
+        version::Release,
     },
     release_assets::{is_semver, sha256_bytes},
     release_build, release_plugin_runtime,
@@ -25,7 +30,10 @@ use larch_adapters::{
     GixRepository, RepositoryRoot, TokioProcessRunner,
     runtime::{Cancellation, LarchRuntime},
 };
-use larch_core::{GitPath, ObjectId, RepositoryRead as _, Revision, StatusOptions};
+use larch_core::{
+    GitPath, ObjectId, RepositoryRead as _, Revision, StatusOptions,
+    implement_epic::installation::Installation,
+};
 use std::{
     collections::BTreeMap,
     env,
@@ -71,7 +79,14 @@ pub struct BuildArgs {
 #[derive(Args)]
 pub struct UseArgs {
     /// The copy's folder, as `build` printed it.
-    folder: PathBuf,
+    #[arg(required_unless_present = "undo")]
+    folder: Option<PathBuf>,
+    /// Move this epic's stopped run to the copy: its full reference.
+    #[arg(long)]
+    epic: Option<String>,
+    /// Take the epic's run back to the installation it had before.
+    #[arg(long, requires = "epic", conflicts_with = "folder")]
+    undo: bool,
 }
 
 #[derive(Args)]
@@ -85,11 +100,70 @@ pub struct ListArgs {
 pub fn run(command: PatchCommand) -> ExitCode {
     emit(match command {
         PatchCommand::Build(args) => built(&args),
-        PatchCommand::Use(args) => copy::patches_dir()
-            .and_then(|patches| in_place(&args.folder, &patches))
-            .map(|copy| Outcome::ok(use_lines(&copy))),
+        PatchCommand::Use(args) => used(&args),
         PatchCommand::List(args) => listed(args.release.as_deref()),
     })
+}
+
+fn used(args: &UseArgs) -> Verb {
+    let pace = Pace::real();
+    let epic = args.epic.as_deref().map(normalize_epic).transpose()?;
+    let lines = match (&args.folder, epic) {
+        (Some(folder), epic) => {
+            let copy = in_place(folder, &copy::patches_dir()?)?;
+            let mut lines = use_lines(&copy);
+            if let Some(epic) = epic {
+                lines.extend(move_to(&epic, &copy, &pace)?);
+            }
+            lines
+        }
+        (None, Some(epic)) => moving::undo(&epic, &pace)?,
+        (None, None) => return Err("name the copy's folder".to_owned()),
+    };
+    Ok(Outcome::ok(lines))
+}
+
+/// Prepare the move of `epic`'s stopped run to `copy`, a patch of the release
+/// the run has now.
+pub fn move_to(epic: &str, copy: &Copy, pace: &Pace) -> Result<Vec<String>, String> {
+    let to = Side {
+        root: copy.folder.clone(),
+        patch: Some(copy.manifest.id.clone()),
+        pin: None,
+    };
+    let base = &copy.manifest.base;
+    let fits = |own: &Installation| {
+        let of_run = match identifier(Path::new(&own.root))? {
+            Some(_) => verified(Path::new(&own.root))?.manifest.base,
+            None => Base {
+                version: own.version.clone(),
+                projection: own.projection.clone(),
+                source: own.source.clone(),
+            },
+        };
+        if of_run == *base {
+            Ok(())
+        } else {
+            Err(format!(
+                "the copy {} is of larch {} ({}), and the run of {epic} has larch {} ({}): build a copy of that release",
+                copy.manifest.id, base.version, base.projection, of_run.version, of_run.projection
+            ))
+        }
+    };
+    moving::prepare(epic, &to, &fits, pace)
+}
+
+/// The verified copy at `root`, in this machine's own place for them.
+pub fn verified(root: &Path) -> Result<Copy, String> {
+    in_place(root, &copy::patches_dir()?)
+}
+
+/// The identifier of the verified copy at `root`; none for a release.
+pub fn identifier(root: &Path) -> Result<Option<String>, String> {
+    if fs::symlink_metadata(root.join(MANIFEST)).is_err() {
+        return Ok(None);
+    }
+    verified(root).map(|copy| Some(copy.manifest.id))
 }
 
 /// What a build needs of the machine.

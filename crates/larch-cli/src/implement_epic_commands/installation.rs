@@ -127,7 +127,7 @@ fn measure(root: &Path, executable: &Path, release: &Release) -> Result<Installa
 }
 
 /// The installation this process runs, its plugin at `root`.
-fn running(root: &Path) -> Result<Installation, String> {
+pub(super) fn running(root: &Path) -> Result<Installation, String> {
     let executable =
         running_executable().map_err(|error| format!("larch's own executable: {error}"))?;
     measure(root, &executable, &Release::built())
@@ -246,7 +246,16 @@ fn copy_recorded(
 /// installed beside it, in the same plugin cache, with its own `bin/larch`,
 /// `loop-start` `recorded` this very pin for the loop, and every file
 /// matches it. A path a record names is run nowhere else.
-fn fit(pin: &Installation, found: &Installation, loop_dir: &Path, recorded: bool) -> Fit {
+///
+/// A move of `epic` that names this very pin stands for the shared cache
+/// (#9917).
+fn fit(
+    epic: &str,
+    pin: &Installation,
+    found: &Installation,
+    loop_dir: &Path,
+    recorded: bool,
+) -> Fit {
     if let Some(why) = changed_settings(pin, loop_dir) {
         return Fit::Not(why);
     }
@@ -260,7 +269,11 @@ fn fit(pin: &Installation, found: &Installation, loop_dir: &Path, recorded: bool
     }
     let root = Path::new(&pin.root);
     if root.parent() != Path::new(&found.root).parent() {
-        return Fit::Not("it is installed at another place".to_owned());
+        match super::moving::names(epic, pin) {
+            Ok(true) => {}
+            Ok(false) => return Fit::Not("it is installed at another place".to_owned()),
+            Err(why) => return Fit::Not(why),
+        }
     }
     if !recorded {
         return Fit::Not(
@@ -268,28 +281,129 @@ fn fit(pin: &Installation, found: &Installation, loop_dir: &Path, recorded: bool
                 .to_owned(),
         );
     }
-    let Some(executable) = plain_executable(root) else {
-        return Fit::Not("the required one is no longer installed".to_owned());
-    };
+    match unchanged(pin) {
+        Ok(()) => Fit::Original(root.to_owned()),
+        Err(why) => Fit::Not(why),
+    }
+}
+
+/// Refuse an installation that is not there as `pin` recorded it.
+fn unchanged(pin: &Installation) -> Result<(), String> {
+    let root = Path::new(&pin.root);
+    let executable = plain_executable(root)
+        .ok_or_else(|| "the required one is no longer installed".to_owned())?;
     // The commits are constants of the executable, which its digest covers.
     let release = Release {
         projection: Some(pin.projection.clone()),
         source: Some(pin.source.clone()),
     };
-    match measure(root, &executable, &release) {
-        Ok(original) => {
-            let differences = pin.differences(&original);
-            if differences.is_empty() {
-                Fit::Original(root.to_owned())
-            } else {
-                Fit::Not(format!(
-                    "the required one has changed: {}",
-                    differences_text(&differences)
-                ))
-            }
-        }
-        Err(why) => Fit::Not(format!("the required one cannot be read: {why}")),
+    let original = measure(root, &executable, &release)
+        .map_err(|why| format!("the required one cannot be read: {why}"))?;
+    let differences = pin.differences(&original);
+    if differences.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the required one has changed: {}",
+            differences_text(&differences)
+        ))
     }
+}
+
+/// An installation a run moves to.
+pub struct Side {
+    pub root: PathBuf,
+    /// The patched copy's identifier.
+    pub patch: Option<String>,
+    /// The SHA-256 its pin must have, on the way back.
+    pub pin: Option<String>,
+}
+
+/// The loop directories this machine recorded an installation of `epic` for.
+///
+/// # Errors
+/// Fails when the record can't be read.
+pub fn loop_dirs(epic: &str) -> Result<Vec<PathBuf>, String> {
+    let path = record_of(epic)?;
+    match fs::read_to_string(&path) {
+        Ok(text) => Ok(text
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .filter(|(key, _)| key.starts_with('/'))
+            .map(|(key, _)| PathBuf::from(key))
+            .collect()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+/// The installation `epic`'s loop in `dir` keeps, recorded on this machine
+/// and still there unchanged.
+///
+/// # Errors
+/// Refuses a missing or unproven pin, and a changed installation.
+pub fn kept_pin(dir: &Path, epic: &str) -> Result<Installation, String> {
+    let pin = read_pin(dir)?.ok_or_else(|| {
+        format!(
+            "{} holds no {INSTALLATION_FILE}: the installation of the run is not established",
+            dir.display()
+        )
+    })?;
+    if !own_recorded(dir, epic, &pin) {
+        return Err(format!(
+            "this machine has no record that `loop-start` wrote the {INSTALLATION_FILE} in {}",
+            dir.display()
+        ));
+    }
+    changed_settings(&pin, dir).map_or(Ok(()), Err)?;
+    unchanged(&pin)?;
+    Ok(pin)
+}
+
+/// The pin of the installation at `root`, by its own larch once that has read
+/// the run of `epic` in `dir` (`move-check`), and measured again here.
+///
+/// # Errors
+/// Names why that larch can't go on with the run, and a pin it does not meet.
+pub fn ask(root: &Path, dir: &Path, epic: &str) -> Result<Installation, String> {
+    let pin = Installation::parse(&asked(root, dir, epic)?)?;
+    if Path::new(&pin.root) != real_path(root)? {
+        return Err(format!("it says it is at {}", pin.root));
+    }
+    unchanged(&pin)?;
+    Ok(pin)
+}
+
+#[cfg(not(test))]
+fn asked(root: &Path, dir: &Path, epic: &str) -> Result<String, String> {
+    let output = std::process::Command::new(root.join("scripts/larch.sh")) // lint-subprocess-via-runner: ok the verified target answers for itself with a fixed read-only verb
+        .args(["implement-epic", "move-check", "--epic", epic, "--at"])
+        .arg(dir)
+        .env("CLAUDE_PLUGIN_ROOT", root)
+        .env_remove("LARCH_BINARY")
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        return String::from_utf8(output.stdout).map_err(|error| error.to_string());
+    }
+    let why = String::from_utf8_lossy(&output.stderr);
+    Err(why.lines().next().unwrap_or("no answer").to_owned())
+}
+
+/// A test's target is this very larch, run from `root`.
+#[cfg(test)]
+fn asked(root: &Path, dir: &Path, epic: &str) -> Result<String, String> {
+    let before = super::bindings::env("CLAUDE_PLUGIN_ROOT").unwrap_or_default();
+    let executable = running_executable().map_err(|error| error.to_string())?;
+    super::bindings::set_test_var("CLAUDE_PLUGIN_ROOT", &root.display().to_string());
+    set_test_executable(&root.join("bin/larch"));
+    let answer = super::moving::check(&super::MoveCheckArgs {
+        epic: epic.to_owned(),
+        at: dir.to_owned(),
+    });
+    super::bindings::set_test_var("CLAUDE_PLUGIN_ROOT", &before);
+    set_test_executable(&executable);
+    answer.map(|answer| answer.lines.join("\n") + "\n")
 }
 
 /// The pin in `dir`, or none when it has no such file.
@@ -358,6 +472,9 @@ pub enum Admitted {
     /// This installation, whose pin the loop keeps; with the line that says
     /// so when the run is a new one that took it.
     Here(Installation, Option<String>),
+    /// This one, which the run was moved to: the new loop keeps its pin, and
+    /// the steps the stopped run left of its `--limit`.
+    Moved(Installation, Option<usize>),
     /// The pinned one, at this root: the driver starts again with its text.
     There(PathBuf),
 }
@@ -498,6 +615,17 @@ pub fn admit_loop(
         let found = format!("larch at {}", start.root.display());
         recovery.unestablished("no installation", &found, &why)
     })?;
+    let next = super::moving::admit_start(start, carried.as_deref())?;
+    if let Some(pin) = next.pin {
+        let found = running(start.root)
+            .map_err(|why| recovery.not_pinned(&pin, &start.root.display().to_string(), &why))?;
+        // The move recorded this pin.
+        return match fit(start.epic, &pin, &found, start.dir, true) {
+            Fit::Same => Ok(Admitted::Moved(pin, next.limit)),
+            Fit::Original(root) => Ok(Admitted::There(root)),
+            Fit::Not(why) => Err(recovery.not_pinned(&pin, &found.named(), &why)),
+        };
+    }
     let pairs = carried
         .as_deref()
         .map_or_default(|run| read_pairs(&run.join(RUN_TSV)));
@@ -538,7 +666,7 @@ pub fn admit_loop(
         .as_ref()
         .is_none_or(|pin| own_recorded(start.dir, start.epic, pin));
     if let Some(pin) = of_loop.or(of_run) {
-        return match fit(&pin, &found, start.dir, recorded) {
+        return match fit(start.epic, &pin, &found, start.dir, recorded) {
             Fit::Same => Ok(Admitted::Here(pin, None)),
             Fit::Original(root) => Ok(Admitted::There(root)),
             Fit::Not(why) => Err(recovery.not_pinned(&pin, &found.named(), &why)),
@@ -920,6 +1048,7 @@ pub fn admit_verb(command: &ImplementEpicCommand) -> Result<Option<PathBuf>, Str
         (None, ImplementEpicCommand::StartRun(args)) => args.epic.clone(),
         (None, _) => super::looping::read(dir, "epic").trim().to_owned(),
     };
+    super::moving::admit_other(&epic, place.run.as_ref().map(|run| run.dir.as_path()))?;
     let recovery = Recovery {
         epic: &epic,
         root,
@@ -936,7 +1065,7 @@ pub fn admit_verb(command: &ImplementEpicCommand) -> Result<Option<PathBuf>, Str
     let (pin, recorded) = pin_for(&place, &recovery, &named)?;
     let found = found
         .map_err(|why| recovery.not_pinned(&pin, &named, &format!("it cannot be read: {why}")))?;
-    match fit(&pin, &found, dir, recorded) {
+    match fit(&epic, &pin, &found, dir, recorded) {
         Fit::Same => check_template(command, Path::new(&found.root)).map(|()| None),
         Fit::Original(root) => check_template(command, &root).map(|()| Some(root)),
         Fit::Not(why) => Err(recovery.not_pinned(&pin, &named, &why)),

@@ -10,9 +10,11 @@ mod kept_installation_tests {
         binding::Pace,
         bindings::{set_test_env, set_test_var},
         dispatch,
-        installation::{set_test_executable, set_test_released},
+        installation::{Side, set_test_executable, set_test_released},
         ledger::v2_loop_dir,
-        looping::{LoopPlace, Stops, start_loop},
+        locks::release_loop,
+        looping::{LoopPlace, Stops, epic_locks, start_loop},
+        moving,
         version::{Release, set_test_release},
     };
     use clap::Parser;
@@ -1008,5 +1010,128 @@ mod kept_installation_tests {
                 assert!(why.contains(&resume), "{why}");
             }
         }
+    }
+
+    /// Session 1 stopped `blocked`, its continuation on the epic: its run.
+    fn stopped(kept: &Kept, limit: Option<&str>) -> PathBuf {
+        kept.start_with(&kept.root, None, limit).expect("first");
+        // The session agent, which ended, under Claude Code's own directory.
+        let scratch = fs::canonicalize(kept.world.scratch()).expect("scratch");
+        let project = scratch.join("home/.claude/projects/p");
+        put(&project, "driver.jsonl", "{}\n");
+        let entry = "{\"timestamp\": \"2026-01-01T00:00:00Z\"}\n";
+        put(&project, "driver/subagents/agent-a.jsonl", entry);
+        let meta = "{\"description\": \"session 1\", \"finished\": true}";
+        put(&project, "driver/subagents/agent-a.meta.json", meta);
+        let id = fs::read_to_string(kept.dir().join("loop")).expect("loop id");
+        let binding = scratch
+            .join("larch/implement-epic/bindings")
+            .join(id.trim());
+        let text = fs::read_to_string(&binding).expect("binding");
+        let there = project.join("driver.jsonl").display().to_string();
+        let lines: Vec<String> = text
+            .lines()
+            .map(|line| match line.split_once('\t') {
+                Some(("transcript", _)) => format!("transcript\t{there}"),
+                _ => line.to_owned(),
+            })
+            .collect();
+        fs::write(&binding, lines.join("\n") + "\n").expect("binding");
+        // `loop-end` let go of the loop's lock.
+        let locks = epic_locks(kept.epic, &scratch, &|_| None).expect("locks");
+        let released = release_loop(&Pace::fake(0), &locks, kept.epic, std::process::id());
+        assert_eq!(released, Ok(true));
+        let run = kept.run("one");
+        kept.hand_back(&run, "blocked");
+        let state = DurableState::default();
+        let body =
+            blocks::write_block("Plan.\n", "continuation", Some(CONTINUATION)).expect("block");
+        let body = blocks::write_block(&body, "state", Some(&blocks::render_state_for(&state, 2)))
+            .expect("state");
+        put(&run, "epic.md", &body);
+        kept.world
+            .forge
+            .state()
+            .issues
+            .get_mut(kept.epic)
+            .expect("epic")
+            .body = body;
+        run
+    }
+
+    fn move_to(kept: &Kept, root: &Path) -> Result<Vec<String>, String> {
+        let to = Side {
+            root: root.to_owned(),
+            patch: None,
+            pin: None,
+        };
+        moving::prepare(kept.epic, &to, &|_| Ok(()), &Pace::fake(0))
+    }
+
+    #[test]
+    fn a_stopped_run_moves_once_and_only_its_target_starts_it() {
+        for kind in KINDS {
+            let kept = Kept::new(kind);
+            let private = kept.root.parent().and_then(Path::parent).expect("cache");
+            let target = install(&private.join("private"), "60.0.0", "patched build");
+            let run = stopped(&kept, None);
+            let pin = fs::read_to_string(kept.dir().join(INSTALLATION_FILE)).expect("pin");
+            // A place no move names is run by nobody.
+            let elsewhere = kept.refused(&target);
+            assert!(
+                elsewhere.contains("installed at another place"),
+                "{elsewhere}"
+            );
+
+            let printed = move_to(&kept, &target).expect("prepared");
+            assert_eq!(move_to(&kept, &target), Ok(printed), "the same again");
+            // The old installation hands the start over, and works no more.
+            let there = kept.start(&kept.root).expect("handed over");
+            assert!(there[0].starts_with(&format!("installation\t{}", target.display())));
+            let run_text = run.display().to_string();
+            let refused = why(&["price", "--run", &run_text]);
+            assert!(refused.contains("cancel the move"), "{refused}");
+
+            // A cancel puts all of it back, and it can be prepared again.
+            moving::undo(kept.epic, &Pace::fake(0)).expect("cancelled");
+            let now = fs::read_to_string(kept.dir().join(INSTALLATION_FILE)).expect("pin");
+            assert_eq!(now, pin);
+            assert!(moving::undo(kept.epic, &Pace::fake(0)).is_err());
+            move_to(&kept, &target).expect("prepared again");
+
+            let printed = kept.start(&target).expect("taken");
+            assert!(is_session(&printed, 2), "{printed:?}");
+            let old = why(&["price", "--run", &run_text]);
+            assert!(old.contains("is superseded"), "{old}");
+            let file = run.join("continue.md");
+            let old = kept.start_with(&target, Some(&file), None);
+            assert!(old.expect_err("old").contains("is superseded"));
+        }
+    }
+
+    #[test]
+    fn a_run_that_is_not_quiet_does_not_move() {
+        let kept = Kept::new(ForgeKind::GitHub);
+        let cache = kept.root.parent().and_then(Path::parent).expect("cache");
+        let target = install(&cache.join("private"), "60.0.0", "patched build");
+        let run = stopped(&kept, None);
+        let refused = |wanted: &str| {
+            let why = move_to(&kept, &target).expect_err(wanted);
+            assert!(why.contains(wanted), "{why}");
+        };
+        put(&kept.dir(), "answers.md", "yes\n");
+        refused("an answer");
+        fs::remove_file(kept.dir().join("answers.md")).expect("answers");
+        let rows = kept.sessions();
+        put(
+            &kept.dir(),
+            "sessions.tsv",
+            &rows.replace("\tblocked\t", "\ttripwire\t"),
+        );
+        refused("not concluded `blocked`");
+        put(&kept.dir(), "sessions.tsv", &rows);
+        put(&run, "epic.md", "");
+        put(&run, "continue.md", &format!("{CONTINUATION}more\n"));
+        refused("does not hold the continuation");
     }
 }

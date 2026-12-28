@@ -133,9 +133,12 @@ pub fn work(host: &dyn Host, queue: &Queue, root: &Path) -> Result<(), String> {
         if let Err(why) = watch.round() {
             println!("{} {why}", host.now());
         }
-        clone(host, &watch.home, "heads", &url)?;
-        if watch.heads.differs(&myself, "origin/main", VALIDATION)? {
-            return Ok(());
+        match clone(host, &watch.home, "heads", &url)
+            .and_then(|_| watch.heads.differs(&myself, "origin/main", VALIDATION))
+        {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(why) => println!("{} {why}", host.now()),
         }
         host.sleep(PAUSE);
     }
@@ -273,6 +276,7 @@ impl Watch<'_> {
             .capture(&Step::new("start", &self.heads.root, &argv))?;
         if code != Some(0) {
             // The guard holds the machine, or a tool is missing: no try.
+            self.tell_of_machine(open, &text)?;
             return Err(text.trim().to_owned());
         }
         let asked = fs::read_to_string(self.heads.root.join(ASKED));
@@ -288,10 +292,13 @@ impl Watch<'_> {
             return Ok(());
         }
         if !request.path(FAILED_CHECK).exists() {
+            self.tell_of_machine(open, &status)?;
             self.event(&open.head, "machine")?;
             if self.count(&open.head, "machine")? >= TRIES {
-                let why = publish::reason(self.host, &self.home, &status);
-                return self.end(open, &format!("A problem of the Mac, which says nothing about the code. No check is reported.\n\n{why}"));
+                return self.end(
+                    open,
+                    "The Mac had a problem each time, so nothing more is tried at this head.",
+                );
             }
             return Ok(());
         }
@@ -325,8 +332,24 @@ impl Watch<'_> {
         }
     }
 
+    /// Say once for a head that the machine keeps it from being validated, at
+    /// the first problem: whoever waits for its checks has a deadline.
+    fn tell_of_machine(&self, open: &Open, status: &str) -> Result<(), String> {
+        if self.count(&open.head, "told")? > 0 {
+            return Ok(());
+        }
+        let why = publish::reason(self.host, &self.home, status);
+        self.comment(open, &format!("A problem of the Mac, which says nothing about the code. No check is reported, and the worker tries again once the Mac is fit.\n\n{why}"))?;
+        self.event(&open.head, "told")
+    }
+
     /// Say on the pull request why nothing more happens at this head.
     fn end(&self, open: &Open, why: &str) -> Result<(), String> {
+        self.comment(open, why)?;
+        self.event(&open.head, "final")
+    }
+
+    fn comment(&self, open: &Open, why: &str) -> Result<(), String> {
         let body = self.home.join("comment.md");
         let text = format!(
             "`make validate` gives no receipt for {}.\n\n{why}\n",
@@ -338,8 +361,8 @@ impl Watch<'_> {
         gh(
             &self.heads,
             &["pr", "comment", &number, "--body-file", &body],
-        )?;
-        self.event(&open.head, "final")
+        )
+        .map(drop)
     }
 
     fn event(&self, head: &str, event: &str) -> Result<(), String> {
@@ -385,4 +408,290 @@ fn parse_open(line: &str) -> Option<Open> {
         branch,
         draft,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::{FakeHost, Home};
+    use crate::git::receipt_of;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    const HEAD: &str = "1111111111111111111111111111111111111111";
+    const BASE: &str = "9999999999999999999999999999999999999999";
+    const TREE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    /// What the fake GitHub and the fake validation say. A test changes it.
+    struct Facts {
+        receipt: Cell<bool>,
+        checks: Cell<bool>,
+        other_validation: Cell<bool>,
+        starts: Cell<bool>,
+        branch: Cell<&'static str>,
+        /// The head was replaced, and the validation ends right after the look
+        /// that shows it.
+        replaced: Cell<bool>,
+    }
+
+    struct Scene {
+        home: Home,
+        host: FakeHost,
+        facts: Rc<Facts>,
+        request: Request,
+        _alive: File,
+    }
+
+    impl Scene {
+        fn new() -> Self {
+            let home = Home::new(tempfile::tempdir().expect("home"));
+            let queue = Queue::open(home.path().join("state")).expect("queue");
+            let (request, alive) = queue.add(HEAD).expect("request");
+            fs::write(request.path("deadlines").join("1"), "1").expect("asker");
+            let asked = home.path().join(ASKED);
+            fs::create_dir_all(asked.parent().expect("parent")).expect("directory");
+            fs::write(asked, request.directory.display().to_string()).expect("asked");
+            let facts = Rc::new(Facts {
+                receipt: Cell::new(false),
+                checks: Cell::new(false),
+                other_validation: Cell::new(false),
+                starts: Cell::new(true),
+                branch: Cell::new("receipt-proof/x"),
+                replaced: Cell::new(false),
+            });
+            let host = FakeHost::default();
+            host.clock.set(1_000);
+            let known = Rc::clone(&facts);
+            let validation = request.clone();
+            host.answers(move |line| {
+                let receipt = receipt_of(TREE);
+                let text = match line {
+                    _ if line.starts_with("gh pr list") => {
+                        format!("false\t7\t{HEAD}\t{}", known.branch.get())
+                    }
+                    _ if line.starts_with("gh pr view") && known.checks.get() => {
+                        REPORTED.join("\n")
+                    }
+                    _ if line.contains("ls-remote") && line.contains(&receipt) => {
+                        if known.receipt.get() {
+                            format!("{HEAD}\t{receipt}")
+                        } else {
+                            String::new()
+                        }
+                    }
+                    _ if line.contains("refs/pull/7/head") && known.replaced.get() => {
+                        validation.end("FAIL cancelled\n").expect("a status");
+                        format!("{BASE}\trefs/pull/7/head")
+                    }
+                    _ if line.contains("refs/heads/main") => format!("{BASE}\trefs/heads/main"),
+                    _ if line.contains("^{tree}") || line.contains("merge-tree") => TREE.to_owned(),
+                    _ if line.contains("origin/main^{commit}") => BASE.to_owned(),
+                    _ if line.contains("--format=%P") => BASE.to_owned(),
+                    _ if line.contains("ls-tree") => "a directory".to_owned(),
+                    _ if line.contains("diff --quiet") && known.other_validation.get() => {
+                        return Some((Some(1), String::new()));
+                    }
+                    _ if line.ends_with("start --automatic") && !known.starts.get() => {
+                        return Some((Some(1), "FAIL MACHINE fseventsd grew".to_owned()));
+                    }
+                    _ => String::new(),
+                };
+                Some((Some(0), text))
+            });
+            Self {
+                home,
+                host,
+                facts,
+                request,
+                _alive: alive,
+            }
+        }
+
+        /// The validation ends so, whenever it is asked.
+        fn ends(&self, status: &str, check: Option<&str>) {
+            self.request.end(status).expect("a status");
+            if let Some(check) = check {
+                fs::write(self.request.path(FAILED_CHECK), check).expect("failed check");
+            }
+        }
+
+        /// One round of a worker that has just started, so nothing but the
+        /// files carries over from one round to the next.
+        fn round(&self) {
+            let watch = Watch {
+                host: &self.host,
+                home: self.home.path().to_owned(),
+                heads: Git::new(&self.host, self.home.path()),
+            };
+            watch.round().expect("a round");
+        }
+
+        fn asked(&self, part: &str) -> usize {
+            let asked = self.host.asked.borrow();
+            asked.iter().filter(|line| line.contains(part)).count()
+        }
+
+        fn later(&self) {
+            self.host.clock.set(self.host.clock.get() + CHECK_S);
+        }
+
+        fn comment(&self) -> String {
+            fs::read_to_string(self.home.path().join("comment.md")).expect("a comment")
+        }
+    }
+
+    #[test]
+    fn a_receipt_needs_no_validation_and_missing_checks_are_asked_again() {
+        let scene = Scene::new();
+        scene.facts.receipt.set(true);
+        scene.round();
+        scene.round();
+        assert_eq!(scene.asked("gh workflow run"), 1, "it still runs");
+        for _ in 0..5 {
+            scene.later();
+            scene.round();
+        }
+        assert_eq!(scene.asked("gh workflow run"), TRIES);
+        assert_eq!(scene.asked("gh pr comment"), 1);
+        assert!(scene.comment().contains("delete the older CI run"));
+        assert_eq!(scene.asked("start --automatic"), 0);
+    }
+
+    #[test]
+    fn checks_that_came_are_not_asked_again() {
+        let scene = Scene::new();
+        scene.facts.receipt.set(true);
+        scene.round();
+        scene.facts.checks.set(true);
+        scene.later();
+        scene.round();
+        assert_eq!(scene.asked("gh workflow run"), 1);
+    }
+
+    #[test]
+    fn a_head_that_ci_still_checks_is_recorded_once() {
+        let scene = Scene::new();
+        scene.facts.receipt.set(true);
+        scene.facts.branch.set("7-feature");
+        for _ in 0..3 {
+            scene.round();
+            scene.later();
+        }
+        assert_eq!(scene.asked("gh workflow run"), 1);
+        assert_eq!(scene.asked("gh pr comment"), 0);
+    }
+
+    #[test]
+    fn a_missing_receipt_is_made_and_its_check_started() {
+        let scene = Scene::new();
+        scene.ends("PASS in 5 s\n", None);
+        scene.round();
+        assert_eq!(scene.asked("start --automatic"), 1);
+        assert_eq!(scene.asked("gh workflow run"), 1);
+        assert_eq!(scene.asked(&format!("head={HEAD}")), 1);
+    }
+
+    #[test]
+    fn a_failure_of_the_code_is_reported_once_it_came_twice() {
+        let scene = Scene::new();
+        scene.ends(
+            "FAIL tests failed, see /Users/a/log\nit broke\n",
+            Some("tests"),
+        );
+        scene.round();
+        assert_eq!(scene.asked("gh workflow run"), 0);
+        for _ in 0..3 {
+            scene.round();
+        }
+        assert_eq!(scene.asked("start --automatic"), CONFIRMED);
+        assert_eq!(scene.asked("gh workflow run"), 1);
+        assert_eq!(scene.asked("failure=tests failed"), 1);
+        assert_eq!(scene.asked("/Users/a"), 0);
+    }
+
+    #[test]
+    fn a_problem_of_the_machine_is_told_at_once_and_reports_no_check() {
+        let scene = Scene::new();
+        scene.ends("MACHINE fseventsd grew\n", None);
+        scene.round();
+        assert_eq!(scene.asked("gh pr comment"), 1);
+        assert!(scene.comment().contains("fseventsd grew"));
+        for _ in 0..5 {
+            scene.round();
+        }
+        assert_eq!(scene.asked("start --automatic"), TRIES);
+        assert_eq!(scene.asked("gh pr comment"), 2);
+        assert_eq!(scene.asked("gh workflow run"), 0);
+    }
+
+    #[test]
+    fn a_hold_of_the_guard_is_told_once_and_costs_no_try() {
+        let scene = Scene::new();
+        scene.facts.starts.set(false);
+        for _ in 0..5 {
+            scene.round();
+        }
+        assert_eq!(scene.asked("gh pr comment"), 1);
+        scene.facts.starts.set(true);
+        scene.ends("PASS in 5 s\n", None);
+        scene.round();
+        assert_eq!(scene.asked("gh workflow run"), 1);
+    }
+
+    #[test]
+    fn a_head_that_was_replaced_is_cancelled_unless_somebody_else_asked() {
+        for (askers, cancelled) in [(1, true), (2, false)] {
+            let scene = Scene::new();
+            scene.facts.replaced.set(true);
+            for asker in 1..=askers {
+                let path = scene.request.path("deadlines").join(asker.to_string());
+                fs::write(path, "1").expect("asker");
+            }
+            let watch = Watch {
+                host: &scene.host,
+                home: scene.home.path().to_owned(),
+                heads: Git::new(&scene.host, scene.home.path()),
+            };
+            let open = parse_open(&format!("false\t7\t{HEAD}\tx")).expect("open");
+            let ended = watch.wait_for(&scene.request, &open);
+            assert_eq!(ended, Ok("FAIL cancelled\n".to_owned()));
+            assert_eq!(scene.request.path(CANCEL).exists(), cancelled);
+        }
+    }
+
+    #[test]
+    fn another_validation_on_main_updates_the_branch_once() {
+        let scene = Scene::new();
+        scene.facts.other_validation.set(true);
+        for _ in 0..3 {
+            scene.round();
+        }
+        assert_eq!(scene.asked("pulls/7/update-branch"), 1);
+        assert_eq!(scene.asked(&format!("expected_head_sha={HEAD}")), 1);
+        assert_eq!(scene.asked("start --automatic"), 0);
+        assert_eq!(scene.asked("gh pr comment"), 1);
+    }
+
+    #[test]
+    fn those_ready_come_first_and_then_the_oldest() {
+        let host = FakeHost::default();
+        host.answers(|_| {
+            let rows = [("true", 1), ("false", 9), ("false", 4)];
+            let text = rows.map(|(draft, number)| format!("{draft}\t{number}\t{HEAD}\tx"));
+            Some((Some(0), text.join("\n")))
+        });
+        let watch = Watch {
+            host: &host,
+            home: PathBuf::new(),
+            heads: Git::new(&host, Path::new("/clone")),
+        };
+        let numbers: Vec<u64> = watch
+            .open()
+            .expect("the open ones")
+            .iter()
+            .map(|open| open.number)
+            .collect();
+        assert_eq!(numbers, [4, 9, 1]);
+        assert!(host.was_asked("--author @me"));
+    }
 }

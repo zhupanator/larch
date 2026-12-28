@@ -112,8 +112,10 @@ its own, and drops a head that was replaced.
 
 - A supervisor starts it again when it dies. There is one of each for a Mac.
 - A failure of the code counts once it came twice. Then the check reports it.
-- After three problems of the Mac at one head it says so in a comment and stops
-  there. While the memory guard holds, it tries nothing.
+- A problem of the Mac is told in a comment the first time it holds up a head,
+  since whoever waits for the checks has a deadline. After three at one head the
+  worker stops there. While the memory guard holds, it tries nothing and counts
+  nothing.
 - `~/.cache/larch-validate/watch/events.tsv` keeps the counts, and `worker.log`
   what it did. `LARCH_VALIDATE_WATCH=0` keeps a command from starting it.
 

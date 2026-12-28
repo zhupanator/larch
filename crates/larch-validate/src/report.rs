@@ -188,3 +188,185 @@ pub fn start(git: &Git, number: u64, head: &str, failure: &str) -> Result<(), St
     )
     .map(drop)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::FakeHost;
+    use crate::git::receipt_of;
+    use std::cell::Cell;
+
+    const HEAD: &str = "1111111111111111111111111111111111111111";
+    const BASE: &str = "9999999999999999999999999999999999999999";
+    const MERGE: &str = "5555555555555555555555555555555555555555";
+    const TREE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    type Change = fn(&str, usize) -> Option<String>;
+
+    /// The answer about a pull request whose head has a receipt, and how many
+    /// checks were reported. `change` alters one fact: it is given a command
+    /// line and how often the pull request was looked at before.
+    fn judge(failure: &str, change: Change) -> (Result<String, String>, Vec<String>) {
+        let host = FakeHost::default();
+        let looks = Cell::new(0);
+        host.answers(move |line| {
+            let looked = looks.get();
+            if line.contains("/pulls/7 ") {
+                looks.set(looked + 1);
+            }
+            if let Some(text) = change(line, looked) {
+                return Some((Some(0), text));
+            }
+            let receipt = receipt_of(TREE);
+            let text = match line {
+                _ if line.contains("/pulls/7 ") => pull("open", HEAD, "a/b", "receipt-proof/x"),
+                _ if line.contains("refs/heads/main") => format!("{BASE}\trefs/heads/main"),
+                _ if line.contains("refs/pull/7/merge") => format!("{MERGE}\trefs/pull/7/merge"),
+                _ if line.contains("ls-remote") => format!("{HEAD}\t{receipt}"),
+                _ if line.contains("--format=%P") => format!("{BASE} {HEAD}"),
+                _ if line.contains("^{tree}") || line.contains("merge-tree") => TREE.to_owned(),
+                _ => String::new(),
+            };
+            Some((Some(0), text))
+        });
+        let asked = Asked {
+            number: 7,
+            head: HEAD.to_owned(),
+            base: BASE.to_owned(),
+        };
+        let told = answer(&host, Path::new("/clone"), &asked, failure);
+        let reported = host
+            .asked
+            .borrow()
+            .iter()
+            .filter(|line| line.contains("check-runs"))
+            .cloned()
+            .collect();
+        (told, reported)
+    }
+
+    fn pull(state: &str, head: &str, from: &str, branch: &str) -> String {
+        format!("{state}\tfalse\t{head}\t{from}\ta/b\tmain\t{branch}")
+    }
+
+    fn no_receipt(line: &str) -> bool {
+        line.contains("ls-remote") && line.contains(&receipt_of(TREE))
+    }
+
+    #[test]
+    fn a_receipt_gives_all_nine_checks_at_the_head() {
+        let (told, reported) = judge("", |_, _| None);
+        assert!(told.expect("an answer").starts_with("reported success"));
+        assert_eq!(reported.len(), REPORTED.len());
+        for (line, name) in reported.iter().zip(REPORTED) {
+            assert!(line.contains(&format!("name={name} ")), "{line}");
+            assert!(line.contains(&format!("head_sha={HEAD} ")), "{line}");
+            assert!(line.contains("conclusion=success"), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_confirmed_failure_is_reported_on_one_check_unless_a_receipt_exists() {
+        let (_, reported) = judge("tests failed", |line, _| no_receipt(line).then(String::new));
+        let [line] = reported.as_slice() else {
+            panic!("one check: {reported:?}");
+        };
+        assert!(line.contains(&format!("name={FAILED} ")), "{line}");
+        assert!(line.contains("conclusion=failure"), "{line}");
+        assert!(line.contains("output[summary]=tests failed"), "{line}");
+
+        let (told, _) = judge("tests failed", |_, _| None);
+        assert!(told.expect("an answer").starts_with("reported success"));
+    }
+
+    #[test]
+    fn nothing_is_reported_without_a_receipt_or_for_an_outdated_request() {
+        let changes: [(&str, Change); 7] = [
+            ("no receipt", |line, _| no_receipt(line).then(String::new)),
+            ("only recorded", |line, _| {
+                line.contains("/pulls/7 ")
+                    .then(|| pull("open", HEAD, "a/b", "7-feature"))
+            }),
+            ("it is closed", |line, _| {
+                line.contains("/pulls/7 ")
+                    .then(|| pull("closed", HEAD, "a/b", "x"))
+            }),
+            ("it is open, at 5555", |line, _| {
+                line.contains("/pulls/7 ")
+                    .then(|| pull("open", MERGE, "a/b", "x"))
+            }),
+            ("main has moved", |line, _| {
+                line.contains("refs/heads/main")
+                    .then(|| format!("{MERGE}\trefs/heads/main"))
+            }),
+            // It is replaced while the check runs.
+            ("it is open, at 5555", |line, looked| {
+                (looked > 0 && line.contains("/pulls/7 "))
+                    .then(|| pull("open", MERGE, "a/b", "receipt-proof/x"))
+            }),
+            ("no merge of this head", |line, _| {
+                line.contains("refs/pull/7/merge").then(String::new)
+            }),
+        ];
+        for (expected, change) in changes {
+            let (told, reported) = judge("", change);
+            let told = told.expect("an answer");
+            assert!(told.contains(expected), "{expected}: {told}");
+            assert_eq!(reported, Vec::<String>::new(), "{expected}");
+        }
+    }
+
+    #[test]
+    fn an_outdated_failure_is_not_reported() {
+        let (told, reported) = judge("tests failed", |line, _| {
+            line.contains("/pulls/7 ")
+                .then(|| pull("open", MERGE, "a/b", "receipt-proof/x"))
+        });
+        assert!(told.expect("an answer").starts_with("outdated"));
+        assert_eq!(reported, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_fork_and_another_merge_than_gits_are_refused() {
+        let changes: [(&str, Change); 2] = [
+            ("only pull requests of this repository", |line, _| {
+                line.contains("/pulls/7 ")
+                    .then(|| pull("open", HEAD, "c/b", "receipt-proof/x"))
+            }),
+            ("differs from git's", |line, _| {
+                line.contains("merge-tree").then(|| OTHER.to_owned())
+            }),
+        ];
+        for (expected, change) in changes {
+            let (told, reported) = judge("", change);
+            let why = told.expect_err("a refusal");
+            assert!(why.contains(expected), "{expected}: {why}");
+            assert_eq!(reported, Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn a_start_names_the_tip_of_main_and_cuts_a_long_reason() {
+        let host = FakeHost::default();
+        host.answers(|line| {
+            line.contains("ls-remote")
+                .then(|| (Some(0), format!("{BASE}\trefs/heads/main")))
+        });
+        let git = Git::new(&host, Path::new("/clone"));
+        start(&git, 7, HEAD, &"é".repeat(REASON + 1)).expect("started");
+        let asked = host.asked.borrow();
+        let line = asked.last().expect("a call");
+        assert!(line.starts_with("gh workflow run receipt-check.yaml --ref main -f pr=7"));
+        assert!(line.contains(&format!("base={BASE}")), "{line}");
+        assert_eq!(line.matches('é').count(), REASON);
+    }
+
+    #[test]
+    fn a_request_names_full_commits() {
+        let words = |head: &str| ["7".to_owned(), head.to_owned(), BASE.to_owned()];
+        assert!(Asked::parse(&words(HEAD)).is_ok());
+        assert!(Asked::parse(&words("--upload-pack=x")).is_err());
+        assert!(Asked::parse(&words(HEAD)[..2]).is_err());
+    }
+}

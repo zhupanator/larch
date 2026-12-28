@@ -1370,6 +1370,20 @@ fi
         answer.body(body.to_string()).build().expect("response")
     }
 
+    /// The epic `g&1` as GitLab's GraphQL gives it.
+    fn gitlab_epic() -> Value {
+        let none = json!({"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []});
+        json!({"data": {"namespace": {"workItem": {
+            "id": "gid://gitlab/WorkItem/1", "iid": "1", "title": "The epic", "state": "OPEN",
+            "reference": "g&1", "workItemType": {"name": "Epic"},
+            "widgets": [
+                {"type": "DESCRIPTION", "description": "The plan."},
+                {"type": "LABELS", "labels": none},
+                {"type": "HIERARCHY", "parent": null}
+            ]
+        }}}})
+    }
+
     /// GitLab as it holds step `s1` of `setup`: project `g/app`, issue 5
     /// with its notes over two pages (oldest first only when asked for, a
     /// system note on the first page and the note that changes the
@@ -1448,6 +1462,7 @@ fi
                     }
                 }
                 GITLAB_USER => json_answer(&json!({"id": 10, "username": "run-bot"}), None),
+                GITLAB_GRAPHQL => json_answer(&gitlab_epic(), None),
                 "/merge_requests/1/notes" => {
                     if request.method == "POST" {
                         let sent: Value = serde_json::from_slice(&request.body).expect("a note");
@@ -1517,6 +1532,8 @@ fi
             read(&dir, "heads"),
             format!("{}\n{}\n", setup.head("low"), setup.head("up"))
         );
+        let epic = read(&dir, "epic.md");
+        assert!(epic.contains("The plan."), "{epic}");
         let up = read(&dir, "diff-2.patch");
         assert!(up.contains("up.txt") && !up.contains("low.txt"), "{up}");
         assert_eq!(resolved(&clone, "HEAD"), setup.head("up"));

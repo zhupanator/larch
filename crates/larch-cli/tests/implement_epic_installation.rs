@@ -364,6 +364,29 @@ fn the_script_tells_a_broken_installation() {
     assert!(why.contains("refused the run of a/app#1"), "{why}");
 }
 
+/// A whole local patched copy of the installation at `root`: `files` and the
+/// executable of it, a manifest and the receipt.
+fn patched_copy(sandbox: &Path, root: &Path, files: &[&str]) -> PathBuf {
+    let copy = sandbox.join(".local/state/larch/patches/patch-0123456789abcdef");
+    let patched = copy.join("runtime");
+    for file in files.iter().chain(&["bin/larch"]) {
+        let to = patched.join(file);
+        fs::create_dir_all(to.parent().expect("parent")).expect("dir");
+        fs::copy(root.join(file), to).expect("copied");
+    }
+    put(&patched.join("patch.json"), b"{}\n");
+    let receipt = format!(
+        "larch-patch-receipt 1\nroot {}\n{}  patch.json\n{}  bin/larch\n",
+        patched.display(),
+        sha(&patched.join("patch.json")),
+        sha(&patched.join("bin/larch")),
+    );
+    put(&copy.join("receipt"), receipt.as_bytes());
+    let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    fs::set_permissions(copy.join("receipt"), private).expect("private receipt");
+    patched
+}
+
 /// A run goes on with the release it was started by: a local patched copy of
 /// that release (#9916) is refused, and changes nothing of the run.
 #[test]
@@ -379,23 +402,7 @@ fn a_patched_copy_is_refused_for_a_pinned_run() {
     record(&sandbox, &looped, &pinned);
 
     // The copy is whole: the same script and executable, and its receipt.
-    let copy = sandbox.join(".local/state/larch/patches/patch-0123456789abcdef");
-    let patched = copy.join("runtime");
-    for file in files.into_iter().chain(["bin/larch"]) {
-        let to = patched.join(file);
-        fs::create_dir_all(to.parent().expect("parent")).expect("dir");
-        fs::copy(root.join(file), to).expect("copied");
-    }
-    put(&patched.join("patch.json"), b"{}\n");
-    let receipt = format!(
-        "larch-patch-receipt 1\nroot {}\n{}  patch.json\n{}  bin/larch\n",
-        patched.display(),
-        sha(&patched.join("patch.json")),
-        sha(&patched.join("bin/larch")),
-    );
-    put(&copy.join("receipt"), receipt.as_bytes());
-    let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
-    fs::set_permissions(copy.join("receipt"), private).expect("private receipt");
+    let patched = patched_copy(&sandbox, &root, &files);
     let own = patched.join("scripts/larch.sh");
     let version = Command::new(&own)
         .env_clear()
@@ -829,5 +836,153 @@ fn loop_end_prints_the_terminal_command_of_the_end() {
         let named = printed.lines().filter(|line| line.starts_with("terminal\t"));
         assert_eq!(Vec::from_iter(named), Vec::from_iter(terminal), "{printed}");
         assert!(terminal.is_none_or(|line| printed.lines().last() == Some(line)), "{printed}");
+    }
+}
+
+/// Record the move of `epic`'s loop in `of`, stopped after its session `i`,
+/// from `from` to `to`, each an installation and the text of its pin.
+fn record_move(sandbox: &Path, epic: &str, of: &Path, from: (&Path, &str), to: (&Path, &str)) {
+    let moves = sandbox.join(".local/state/larch/implement-epic/moves");
+    let hex = |text: &str| larch_core::hex_lower(&Sha256::digest(text));
+    let side = |(root, pin): (&Path, &str)| {
+        put(&moves.join("pins").join(hex(pin)), pin.as_bytes());
+        let patch = if root.ends_with("runtime") { "patch-0123456789abcdef" } else { "-" };
+        format!("{}\t{}\t{patch}", root.display(), hex(pin))
+    };
+    let text = format!(
+        "moves\t1\nepic\t{epic}\nhost\tgithub.com\nmove\t{}\t1\ti\tl\t{}\t{}\t{}\n",
+        of.display(),
+        hex("x"),
+        side(from),
+        side(to)
+    );
+    put(&moves.join(of.file_name().expect("name")), text.as_bytes());
+}
+
+/// The script holds every command of a moved run to the move: the copy starts
+/// it, nothing else of the epic goes on, and no root a pin names runs by that
+/// alone (#9917).
+#[test]
+fn the_script_follows_a_move_to_a_patched_copy_and_no_other_root() {
+    let temp = TempDir::new().expect("sandbox");
+    let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
+    let [release, later] = two_installed(&sandbox);
+    let copy = patched_copy(&sandbox, &release, &FILES);
+    let ran = || ran(&sandbox);
+    let epic = "a/app#1";
+    let of = looped(&sandbox, LOOP, epic, &release, "blocked");
+    let held = run_of(&of, "stopped", epic);
+    let stopped = of.with_file_name("stopped").display().to_string();
+    let copied = pin(&copy, "60.0.0", &sha(&copy.join("bin/larch")), &FILES);
+    record_move(&sandbox, epic, &of, (&release, &pin_two(&release)), (&copy, &copied));
+    let own = of.display().to_string();
+    let verb = |root: &Path, verb: &[&str]| {
+        run_alone(&sandbox, &root.join("scripts/larch.sh"), root, verb)
+    };
+    let refused = |what: &str, says: &str, (done, why): (bool, String)| {
+        assert!(!done && why.contains(says), "{what}: {why}");
+        assert_eq!(ran(), "", "{what} ran something");
+    };
+
+    // Prepared: only the copy's own start goes on, however the epic is named.
+    for root in [&release, &later] {
+        let (said, why) = start_said(&sandbox, root, epic, &[]);
+        assert_eq!(said, handover(&copy), "{why}");
+        assert_eq!(ran(), "");
+    }
+    for name in [epic, "1", "https://github.com/a/app/issues/1"] {
+        let (done, why) = start_loop(&sandbox, &copy, name, &[]);
+        assert!(done, "{name}: {why}");
+        assert!(ran().starts_with(&format!("60.0.0 {} ", copy.display())), "{name}");
+    }
+    for root in [&release, &later, &copy] {
+        let waits = "its next session is not started";
+        refused("log", waits, verb(root, &["log", "--run", &stopped, "--step", "s"]));
+        refused("loop-end", waits, verb(root, &["loop-end", "--loop", &own]));
+        for free in [
+            vec!["stop-jobs", "--run", &stopped],
+            vec!["loop-hold", "--loop", &own],
+            vec!["approvals", "restore"],
+        ] {
+            let (done, why) = verb(root, &free);
+            assert!(done && !ran().is_empty(), "{free:?}: {why}");
+        }
+    }
+    let elsewhere = sandbox.join("other").display().to_string();
+    let start = ["loop-start", "--epic", epic, "--scratch", &elsewhere];
+    for root in [&release, &copy] {
+        refused("another scratch directory", "goes on in ", verb(root, &start));
+    }
+    // Another epic, and the same reference on another host, go on as ever.
+    for (name, other) in [("loop-github.com_2fa_2fapp_232", "a/app#2"), ("loop-g.example_2fa_2fapp_231", epic)] {
+        let other = looped(&sandbox, name, other, &release, "blocked").display().to_string();
+        let (done, why) = verb(&release, &["loop-end", "--loop", &other]);
+        assert!(done && ran().starts_with("60.0.0 "), "{name}: {why}");
+        fs::remove_dir_all(other).expect("removed");
+    }
+    // A changed copy, a changed pin of it and a lost receipt run nothing.
+    let pins = sandbox.join(".local/state/larch/implement-epic/moves/pins");
+    let kept = pins.join(larch_core::hex_lower(&Sha256::digest(&copied)));
+    for (file, says) in [
+        (copy.join(BRIEF), "has changed: an installed file"),
+        (kept, "is missing or has changed"),
+        (copy.with_file_name("receipt"), "its receipt, manifest or executable has changed"),
+    ] {
+        let before = fs::read(&file).expect("file");
+        fs::write(&file, b"changed").expect("changed");
+        refused(says, says, start_loop(&sandbox, &release, epic, &[]));
+        fs::write(&file, before).expect("put back");
+    }
+
+    // Taken: the loop's pin names the copy, and its sessions are its own.
+    let sessions = of.join("sessions.tsv");
+    let rows = "session\n1\ti\tl\tt\tepic\tblocked\t-\n2\tj\tj\tt\tepic\t";
+    put(&sessions, format!("{rows}-\t-\n").as_bytes());
+    put(&of.join("installation.tsv"), copied.as_bytes());
+    put(&of.join("loop"), b"j\n");
+    record(&sandbox, &own, &copied);
+    record(&sandbox, "l", &pin_two(&release));
+    let moved = of.with_file_name("moved");
+    let pairs = format!("epic\t{epic}\nid\tj\nloop\t{own}\nloop_id\tj\n");
+    put(&moved.join("epic"), b"a/app#1\n");
+    put(&moved.join("run.tsv"), pairs.as_bytes());
+    put(&moved.join("installation.tsv"), copied.as_bytes());
+    let moved = moved.display().to_string();
+    for root in [&release, &later, &copy] {
+        let (done, why) = verb(root, &["log", "--run", &moved]);
+        assert!(done, "{why}");
+        assert!(ran().starts_with(&format!("60.0.0 {} ", copy.display())));
+        refused("the run before", "is superseded", verb(root, &["log", "--run", &stopped]));
+        refused(
+            "its continuation",
+            "is superseded",
+            start_loop(&sandbox, root, epic, &["--continuation", &held]),
+        );
+        refused("another scratch directory", "goes on in ", verb(root, &start));
+    }
+    // A pin alone, or one that disagrees with the move, never leaves the cache.
+    let record_file = sandbox.join(".local/state/larch/implement-epic/moves").join(LOOP);
+    let recorded = fs::read_to_string(&record_file).expect("record");
+    fs::remove_file(&record_file).expect("removed");
+    refused("no move", "it is installed at another place", verb(&release, &["log", "--run", &moved]));
+    let digest = larch_core::hex_lower(&Sha256::digest(&copied));
+    put(&record_file, recorded.replace(&digest, &"0".repeat(64)).as_bytes());
+    refused("another pin", "it is installed at another place", verb(&release, &["log", "--run", &moved]));
+    put(&record_file, recorded.as_bytes());
+
+    // The moved run is over: the next start is a fresh one, on any larch.
+    put(&sessions, format!("{rows}done\t-\n").as_bytes());
+    let (done, why) = start_loop(&sandbox, &later, epic, &[]);
+    assert!(done && ran().starts_with("61.0.0 "), "{why}");
+    refused("the run before", "is superseded", verb(&copy, &["log", "--run", &stopped]));
+
+    // A record or a ledger that does not fit it stops everything of the epic.
+    for (file, text) in [(&record_file, "moves\t1\nepic\ta/app#1\nhost\tgithub.com\nmove\t/x\n"), (&sessions, "session\n")] {
+        let before = fs::read(file).expect("file");
+        put(file, text.as_bytes());
+        let tell = "larch cannot tell which installation it moved to";
+        refused("a start", tell, start_loop(&sandbox, &copy, epic, &[]));
+        refused("a verb", tell, verb(&copy, &["log", "--run", &moved]));
+        put(file, &before);
     }
 }

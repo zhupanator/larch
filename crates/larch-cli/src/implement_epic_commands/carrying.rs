@@ -12,12 +12,13 @@ use super::{
     ledger::{RUN_TSV, read_pairs},
     leftover::LEFTOVER,
     posting, read_file,
-    recording::RECORDED,
+    recording::{RECORDED, REFUSED},
     round_files::{
         CARRIED, RoundLock, listable, lock_seconds, mend_carried, write_carried, write_durable,
     },
     steps::{HANDBACK_RECORDED, check_continuation_for, skill_agent},
     unfinished::{KEPT_HERE, stands},
+    write_atomic,
 };
 use larch_core::implement_epic::{
     continuation::{Named, never_carried, trim_recorded},
@@ -550,6 +551,37 @@ fn skill_recorded(of: &Run, step: &str, digest: &str, written: jiff::Timestamp) 
             let row = handback.row(&skill_agent(&dir, step));
             read(HANDBACK_LEDGER).lines().last() == Some(row[1..].join("\t").as_str())
         })
+}
+
+/// Whether the hand-back `run` has for `step` was read and needs no second
+/// record: it was recorded, moved aside, or refused.
+///
+/// # Errors
+/// Names a hand-back that can't be read.
+pub fn was_read(run: &Run, step: &str) -> Result<bool, String> {
+    let dir = run.dir.join("steps").join(step);
+    let own = dir.join("handback.md");
+    let bytes = fs::read(&own).map_err(|error| format!("{}: {error}", own.display()))?;
+    let (digest, written) = (digest(&bytes), stamp(&own)?);
+    let refused = fs::read_to_string(dir.join(REFUSED)).unwrap_or_default();
+    Ok(refused == refused_line(&digest, written) || accounted(run, step, &digest, written, false))
+}
+
+/// The text of [`REFUSED`] for the hand-back of `digest`, last written at
+/// `written`.
+fn refused_line(digest: &str, written: jiff::Timestamp) -> String {
+    format!("{digest}\t{written}\n")
+}
+
+/// Keep that the hand-back `file`, of `digest`, was refused.
+///
+/// # Errors
+/// Names a file that can't be read or written.
+pub(super) fn keep_refused(file: &Path, digest: &str) -> Result<(), String> {
+    write_atomic(
+        &file.with_file_name(REFUSED),
+        &refused_line(digest, stamp(file)?),
+    )
 }
 
 /// Whether a line of `recorded` replays the hand-back of `digest`, last

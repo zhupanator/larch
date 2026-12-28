@@ -100,6 +100,11 @@ pub mod limits {
     /// Owner deadlines: the floor, and the floor with a CI wait.
     pub const DEADLINE_MINUTES: u64 = 10;
     pub const DEADLINE_CI_MINUTES: u64 = 30;
+    /// How long after its brief a fixer's work moves its owner's deadline, as
+    /// long as a CI wait may.
+    pub const FIXER_WORK_SECONDS: i64 = 7_200;
+    /// How long after its `stop:` a late owner may wait out its fixer.
+    pub const LATE_FIXER_SECONDS: i64 = 3_600;
     /// Agents measure their context every this many tool calls.
     pub const MEASURE_EVERY_CALLS: u32 = 30;
     /// The local-command timeout in seconds, set through the Bash parameter.

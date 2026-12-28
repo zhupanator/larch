@@ -9,7 +9,7 @@ use super::{
     Outcome, RecoverArgs, Run, Verb,
     binding::Pace,
     bindings,
-    carrying::{carry_step, left_handback, own_waits},
+    carrying::{carry_step, left_handback, own_waits, was_read},
     ledger::{RUN_TSV, ledger, read_pairs, session_runs},
     locks::{Processes as _, SystemProcesses},
     operator_answers::pending,
@@ -246,7 +246,9 @@ impl<'a> Broken<'a> {
         Ok(agents)
     }
 
-    fn agent_holds(&self) -> Result<Vec<Hold>, String> {
+    /// The agents that may still act. `each_brief` takes no hand-back file for
+    /// the end of a brief's agent.
+    fn agent_holds(&self, each_brief: bool) -> Result<Vec<Hold>, String> {
         let agents = match self.agents() {
             Ok(agents) => agents,
             Err(why) => {
@@ -265,15 +267,15 @@ impl<'a> Broken<'a> {
             let what = format!("`{}` {why}", agent.chain[0]);
             holds.push(self.hold(kind, self.step_of(&agent.chain), &agent.stem, &what));
         }
-        holds.extend(self.lost_starts(&agents)?);
+        holds.extend(self.lost_starts(&agents, each_brief)?);
         Ok(holds)
     }
 
     /// The agents the session's runs show were started, or about to be, that
     /// are none of those read: by a brief with no hand-back since, else by the
     /// running list.
-    fn lost_starts(&self, agents: &[SessionAgent]) -> Result<Vec<Hold>, String> {
-        let mut holds = self.lost_briefs(agents)?;
+    fn lost_starts(&self, agents: &[SessionAgent], each_brief: bool) -> Result<Vec<Hold>, String> {
+        let mut holds = self.lost_briefs(agents, each_brief)?;
         for old in &self.runs {
             let table = old.table()?;
             for step in old.lists().running {
@@ -299,8 +301,9 @@ impl<'a> Broken<'a> {
 
     /// The briefs with no hand-back since and no agent read of their own. An
     /// agent stands for one brief alone, no newer than its start: the two
-    /// fixers of a round have one description.
-    fn lost_briefs(&self, agents: &[SessionAgent]) -> Result<Vec<Hold>, String> {
+    /// fixers of a round have one description. `each_brief` holds one with a
+    /// hand-back since too: the file doesn't show that its agent ended.
+    fn lost_briefs(&self, agents: &[SessionAgent], each_brief: bool) -> Result<Vec<Hold>, String> {
         let mut briefs = Vec::new();
         for old in &self.runs {
             for (step, dir) in swept(old, None)? {
@@ -339,12 +342,13 @@ impl<'a> Broken<'a> {
             });
             if let Some(agent) = own {
                 taken.insert(&agent.stem);
-            } else if !done {
+            } else if each_brief || !done {
+                let but = if done { "" } else { " and no hand-back" };
                 holds.push(self.hold(
                     Kind::Unsure,
                     Some(&step),
                     &format!("{step}/{name}"),
-                    &format!("`{who}` has a brief and no hand-back, and no agent of it is read"),
+                    &format!("`{who}` has a brief{but}, and no agent of it is read"),
                 ));
             }
         }
@@ -394,7 +398,7 @@ impl<'a> Broken<'a> {
     /// What of the session may still act, or is still to be recorded.
     fn left(&self) -> Result<Vec<Hold>, String> {
         let confirmed = settled(self.dir)?;
-        let mut holds = self.agent_holds()?;
+        let mut holds = self.agent_holds(false)?;
         for (at, old) in self.runs.iter().enumerate() {
             let mut between: Vec<Run> = self.runs[at + 1..]
                 .iter()
@@ -495,6 +499,139 @@ fn all_holds(run: &Run) -> Result<Vec<Hold>, String> {
     }
     holds.retain(|hold| !hold.steps.is_empty() || !hold.finished.is_empty());
     Ok(holds)
+}
+
+/// The lines of the loop's ledger in `dir` up to that of this run's session,
+/// the last.
+///
+/// # Errors
+/// Names a ledger that can't be read, or that has no line of the session: which
+/// sessions are earlier ones is then not known.
+fn rows_to_own(run: &Run, dir: &Path) -> Result<Vec<LedgerRow>, String> {
+    let (_, key) = run.session();
+    let mut rows = ledger(dir)?;
+    let own = rows
+        .iter()
+        .position(|row| row.id == key)
+        .ok_or("the loop's ledger has no line of this session")?;
+    rows.truncate(own + 1);
+    Ok(rows)
+}
+
+/// What may still act on `step`, of this run's own session and of each
+/// earlier one that worked on it: every agent not read as ended, and every
+/// brief whose agent is not read. None is the proof that all have ended; a
+/// quiet agent is none. The session agent itself, which asks, is left out.
+///
+/// # Errors
+/// Names a run of no loop, or a loop or run file that can't be read.
+pub fn may_act(run: &Run, step: &str) -> Result<Vec<String>, String> {
+    let dir = loop_of(run).ok_or("the run is no loop's")?;
+    let rows = rows_to_own(run, &dir)?;
+    let own = rows.len() - 1;
+    let confirmed = settled(&dir)?;
+    let mut left = Vec::new();
+    for (at, row) in rows.iter().enumerate() {
+        let session = Broken::read(run, &dir, row)?;
+        let worked = |old: &Run| old.dir.join("steps").join(step).is_dir();
+        if at != own && !session.runs.iter().any(worked) {
+            continue;
+        }
+        let asking = format!("`session {}` ", row.session);
+        left.extend(
+            session
+                .agent_holds(true)?
+                .into_iter()
+                .filter(|hold| hold.all_steps().iter().any(|name| name == step))
+                .filter(|hold| at != own || !hold.what.starts_with(&asking))
+                .filter(|hold| !confirmed.contains(&(hold.id.clone(), hold.who.clone())))
+                .map(|hold| format!("{} {}", hold.who, hold.what)),
+        );
+    }
+    Ok(left)
+}
+
+/// The directory of `step` in each run of the loop made before this one, of an
+/// earlier session or of its own; none for a run of no loop. A later run may
+/// have a newer owner of the step at work.
+///
+/// # Errors
+/// Names a loop file or run root that can't be read, or a loop that does not
+/// show which of its runs are earlier.
+pub fn earlier_dirs(run: &Run, step: &str) -> Result<Vec<PathBuf>, String> {
+    let Some(dir) = loop_of(run) else {
+        return Ok(Vec::new());
+    };
+    let own =
+        fs::canonicalize(&run.dir).map_err(|error| format!("{}: {error}", run.dir.display()))?;
+    let mut dirs = Vec::new();
+    for row in rows_to_own(run, &dir)? {
+        for old in session_runs(&dir, &run.epic(), row.session, &row.id)? {
+            if fs::canonicalize(&old).is_ok_and(|old| old == own) {
+                return Ok(dirs);
+            }
+            let of_step = old.join("steps").join(step);
+            if of_step.is_dir() {
+                dirs.push(of_step);
+            }
+        }
+    }
+    Err(format!(
+        "{} is not among the runs of its loop's session",
+        run.dir.display()
+    ))
+}
+
+/// Whether an owner of `step` was started, or about to be, in the run `of`
+/// itself: it has an owner's or a skill agent's brief that was not carried in.
+fn began(of: &Run, step: &str) -> bool {
+    let dir = of.dir.join("steps").join(step);
+    let carried = fs::read_to_string(dir.join(CARRIED)).unwrap_or_default();
+    super::file_names(&dir).iter().any(|name| {
+        started_by(name).is_some_and(|(role, _)| role != Role::Fixer)
+            && !carried.lines().any(|line| line == name)
+    })
+}
+
+/// The hand-back that the last owner of `step`, one of an earlier session,
+/// wrote after the sessions since read it: carried into `run` and still to be
+/// recorded. Gives the lines of that carry; `None` with none left.
+///
+/// # Errors
+/// Names a file that can't be read or carried.
+pub fn late_handback(run: &Run, step: &str) -> Result<Option<Vec<String>>, String> {
+    let dir = loop_of(run).ok_or("the run is no loop's")?;
+    let (_, key) = run.session();
+    if began(run, step) {
+        return Ok(None);
+    }
+    let mut between = Vec::new();
+    for row in ledger(&dir)?
+        .iter()
+        .take_while(|row| row.id != key)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
+        for old in session_runs(&dir, &run.epic(), row.session, &row.id)?
+            .into_iter()
+            .rev()
+            .map(|dir| Run { dir })
+        {
+            if let Some((_, to_carry)) = left_handback(run, &old, &between, step)? {
+                if !to_carry || own_waits(run, step)? {
+                    return Ok((!was_read(run, step)?).then(Vec::new));
+                }
+                return carry_step(run, &old, step).map(Some);
+            }
+            // Its successor started only once an earlier owner was done with.
+            if began(&old, step) {
+                return Ok(None);
+            }
+            between.push(old);
+        }
+    }
+    Ok(None)
 }
 
 /// The steps held for a broken session's work, and their `recovering` lines.

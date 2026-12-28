@@ -45,11 +45,11 @@ mod deadlines_tests {
             let (world, dir) = world();
             write_at(&dir.join("deadline"), line, 100);
             write_at(&dir.join("log.md"), "- t note: x\n", 300);
-            let (event, renewals) = look(&owners(&world.run), 310, None, 600);
+            let (event, renewals) = look(&owners(&world.run, None), 310, None, 600);
             assert_eq!((event, renewals.len()), (Event::Waiting, 1), "{line:?}");
             write_at(&dir.join("handback.md"), "step: s1\n", 305);
             renew(&world.run, &renewals).expect("renew");
-            let seen = owners(&world.run);
+            let seen = owners(&world.run, None);
             assert_eq!(seen[0].deadline.text(), "910 10 100 300\n");
             assert_eq!(
                 look(&seen, 311, None, 600).0,
@@ -57,7 +57,7 @@ mod deadlines_tests {
             );
             // With none, the progress already counted gives no more time.
             fs::remove_file(dir.join("handback.md")).expect("remove");
-            let (event, renewals) = look(&owners(&world.run), 911, None, 600);
+            let (event, renewals) = look(&owners(&world.run, None), 911, None, 600);
             assert!(matches!(event, Event::Late(_)) && renewals.is_empty());
         }
     }
@@ -71,6 +71,7 @@ mod deadlines_tests {
                 step: "s1".to_owned(),
                 minutes: 10,
                 ci: false,
+                late: false,
             };
             deadline(&args).expect("deadline").lines
         };
@@ -110,6 +111,7 @@ mod deadlines_tests {
             step: "s1".to_owned(),
             minutes: 10,
             ci: false,
+            late: false,
         };
         let handback = dir.join("handback.md");
         let now = Pace::real().now();
@@ -118,7 +120,7 @@ mod deadlines_tests {
         write_at(&handback, "step: s1\n", now);
         let lines = deadline(&args).expect("deadline").lines;
         assert!(lines[0].starts_with("deadline s1 "), "{lines:?}");
-        let seen = owners(&world.run);
+        let seen = owners(&world.run, None);
         let cutoff = seen[0].deadline.cutoff;
         assert!(cutoff > now && cutoff <= Pace::real().now(), "{cutoff}");
         assert_eq!(look(&seen, cutoff, None, 600).0, Event::Waiting);
@@ -126,7 +128,7 @@ mod deadlines_tests {
         // file system may stamp a write some milliseconds behind the clock.
         write_at(&handback, "step: s1\n", cutoff);
         assert_eq!(
-            look(&owners(&world.run), cutoff, None, 600).0,
+            look(&owners(&world.run, None), cutoff, None, 600).0,
             Event::Handback("s1".to_owned())
         );
         assert_eq!(deadline(&args).expect("deadline").lines, ["handback s1"]);

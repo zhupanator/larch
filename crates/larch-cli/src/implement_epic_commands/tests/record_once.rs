@@ -1142,11 +1142,19 @@ mod record_once_tests {
         write(&world, "s3", &form(kind, "s3", "more", &more));
         let mr = pr(kind, 51);
         write(&world, "s4", &form(kind, "s4", "agreed", &[("mr", &mr)]));
-        // Its log is read right after the save of the state: hold it there.
+        // Its log is read for the fixers before anything is recorded, and
+        // again right after the save of the state: hold it there.
         let log = dir(&world, "s3").join("log.md");
         mkfifo(&log, Mode::S_IRUSR | Mode::S_IWUSR).expect("fifo");
         std::thread::scope(|scope| {
             let first = scope.spawn(|| lines(record(&world, "s3")));
+            // An empty log to the first read.
+            drop(
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&log)
+                    .expect("writer"),
+            );
             let deadline = Instant::now() + Duration::from_secs(60);
             while saved(&world, "s3").red_after == 0 {
                 assert!(Instant::now() < deadline, "the state is not saved");

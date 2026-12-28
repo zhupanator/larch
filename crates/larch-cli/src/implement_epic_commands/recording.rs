@@ -28,7 +28,7 @@ use super::{
     finding::sorted::due_lines,
     locks::{started, try_lock, unlock},
     recovering::refuse_hiding,
-    replying::{HANDBACK_STOP_REASON, stop_step_jobs},
+    replying::{HANDBACK_STOP_REASON, fixer_lines, step_dirs, stop_step_jobs},
     reviewing, round_files, round_inputs,
     steps::{keep_next_phase, mark_handed_back, note_once, question_reads},
     unfinished::{self, Identity},
@@ -63,6 +63,8 @@ use std::{
 pub const RECORDED: &str = "recorded.tsv";
 /// A step's mark of a `record` a forge failure stopped: its line.
 pub const UNRECORDED: &str = "unrecorded";
+/// A step's mark of the last hand-back `record` refused: its digest and time.
+pub const REFUSED: &str = "refused";
 const RECORD_LOCK: &str = "record.lock";
 /// The run's lock around each read, change and save of its state (#9790) and
 /// of its waiting list (#9773), by every command.
@@ -174,11 +176,33 @@ enum Stop {
 /// # Errors
 /// Refuses a hand-back that fails its checks, and a move the state refuses.
 pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
+    let mut beside = Vec::new();
+    let recorded = record_beside(run, step, dir, &mut beside);
+    if recorded.is_err() {
+        // The refusal goes to stderr: what holds the step goes to stdout first.
+        let mut stdout = std::io::stdout().lock();
+        for line in &beside {
+            let _ = writeln!(stdout, "{line}");
+        }
+    }
+    recorded
+}
+
+/// [`record`], which leaves in `beside` the lines that stand beside a refusal:
+/// the fixers that may still run, and the jobs stopped or not.
+///
+/// # Errors
+/// As [`record`].
+pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<String>) -> Verb {
     let _lock = RecordLock::take(dir.join(RECORD_LOCK), "record", step)?;
     let (file, bytes) = read_handback(dir)?;
     let resolved =
         fs::canonicalize(&file).map_err(|error| format!("{}: {error}", file.display()))?;
     let digest = recording::digest(&bytes);
+    // Read before anything is recorded or refused, so that one that can't be
+    // read leaves the whole record to be made again.
+    let fixers = fixer_lines(dir, step)?;
+    let dirs = step_dirs(run, step)?;
     let recorded = fs::read_to_string(dir.join(RECORDED)).unwrap_or_default();
     if let Some(last) = recording::last_record(&recorded)
         && last.replays(&digest, modified(&file)?)
@@ -192,17 +216,25 @@ pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
         let mut lines = vec![replay_line(step, &resolved, &last)];
         // A session that stopped after the receipt has not filed these yet.
         lines.extend(due_lines(dir, step));
+        if ![Verdict::Merged, Verdict::AlreadyDone]
+            .iter()
+            .any(|ended| last.verdict == ended.as_str())
+        {
+            lines.extend(fixers);
+        }
         lines.extend(replay_remainder(run, step, dir, &bytes)?);
         return Ok(Outcome::ok(lines));
     }
-    let recorded = record_anew(run, step, dir, bytes, &resolved, &digest);
+    let recorded = record_anew(run, step, dir, bytes, &resolved, &digest, &fixers).map_err(|why| {
+        beside.extend(fixers);
+        match super::carrying::keep_refused(&file, &digest) {
+            Ok(()) => why,
+            Err(also) => format!("{why}; {also}"),
+        }
+    });
     // The owner has handed back, refused or not: no job it left running may
     // outlive it.
-    let stopped = stop_step_jobs(
-        run,
-        &[(step.to_owned(), dir.to_path_buf())],
-        HANDBACK_STOP_REASON,
-    );
+    let stopped = stop_step_jobs(run, &dirs, HANDBACK_STOP_REASON);
     match (recorded, stopped) {
         (Ok(mut outcome), Ok(lines)) => {
             outcome.lines.extend(lines);
@@ -210,11 +242,7 @@ pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
         }
         (Ok(_), Err(why)) => Err(why),
         (Err(why), Ok(lines)) => {
-            // The refusal goes to stderr: the jobs stopped go to stdout first.
-            let mut stdout = std::io::stdout().lock();
-            for line in &lines {
-                let _ = writeln!(stdout, "{line}");
-            }
+            beside.extend(lines);
             Err(why)
         }
         (Err(why), Err(also)) => Err(format!("{why}; {also}")),
@@ -229,6 +257,7 @@ fn record_anew(
     bytes: Vec<u8>,
     resolved: &Path,
     digest: &str,
+    fixers: &[String],
 ) -> Verb {
     let file = dir.join("handback.md");
     let text =
@@ -290,6 +319,7 @@ fn record_anew(
         done,
         effect: None,
         commit: None,
+        fixers,
         lines: Vec::new(),
     };
     let receipt = |verdict: Verdict| RecordLine {
@@ -564,6 +594,8 @@ struct Walk<'a> {
     effect: Option<Effect>,
     /// The merge commit of the PR an `already-done` names.
     commit: Option<String>,
+    /// The lines of the fixers that may still run.
+    fixers: &'a [String],
     /// The forge's lines for the session: the issue's status, a kept issue.
     lines: Vec<String>,
 }
@@ -846,6 +878,10 @@ impl Walk<'_> {
         larch_adapters::remove_file_if_present(&self.dir.join(UNRECORDED))?;
         self.lines
             .extend(due_lines(self.dir, &self.handback.owner.step));
+        // A hand-back doesn't show that the step's fixer has stopped.
+        if !matches!(owner.verdict, Verdict::Merged | Verdict::AlreadyDone) {
+            self.lines.extend_from_slice(self.fixers);
+        }
         self.lines.extend(lines);
         // The MRs that merged while a project's approval rules were down go
         // into the session's report (#9200).

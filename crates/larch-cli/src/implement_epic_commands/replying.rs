@@ -139,18 +139,22 @@ pub(super) fn open_fixers(dir: &Path, step: &str) -> Result<Vec<u32>, String> {
     }))
 }
 
+/// A `fixer <step> fix <n> may run` line for each of [`open_fixers`].
+pub(super) fn fixer_lines(dir: &Path, step: &str) -> Result<Vec<String>, String> {
+    Ok(open_fixers(dir, step)?
+        .iter()
+        .map(|number| format!("fixer {step} fix {number} may run"))
+        .collect())
+}
+
 /// A reply out of form: the fixers that may still run, or else the owner's
 /// jobs stopped, the deadline off, the anomaly, and a successor now, or none
 /// while a job of the owner's may still run.
 fn no_handback(run: &Run, step: &str, dir: &Path, owner: &str, why: &str) -> Verb {
     let mut lines = vec![format!("no-handback {step}: {why}")];
-    let fixers = open_fixers(dir, step)?;
+    let fixers = fixer_lines(dir, step)?;
     if !fixers.is_empty() {
-        lines.extend(
-            fixers
-                .iter()
-                .map(|number| format!("fixer {step} fix {number} may run")),
-        );
+        lines.extend(fixers);
         return Ok(Outcome::ok(lines));
     }
     let stopped = stop_step_jobs(
@@ -196,8 +200,8 @@ pub(super) fn jobs_stopped(
     Ok(lines)
 }
 
-/// `stop-jobs`: the jobs left running in one step directory, or in every
-/// step directory of the run.
+/// `stop-jobs`: the jobs left running in one step's directories, an earlier
+/// session's too, or in every step directory of the run.
 ///
 /// # Errors
 /// Refuses protocol 1, an unsafe step name and a malformed grace override.
@@ -213,7 +217,10 @@ pub fn stop_jobs(args: &StopJobsArgs) -> Verb {
     };
     Ok(Outcome::ok(stop_step_jobs(
         &run,
-        &swept(&run, args.step.as_deref())?,
+        &match &args.step {
+            Some(step) => step_dirs(&run, step)?,
+            None => swept(&run, None)?,
+        },
         reason,
     )?))
 }
@@ -240,6 +247,22 @@ pub(super) fn swept(run: &Run, step: Option<&str>) -> Result<Vec<(String, PathBu
         let dir = run.step_dir(&name)?;
         dirs.push((name, dir));
     }
+    Ok(dirs)
+}
+
+/// The directories of `step` that one of its agents may have left a job in:
+/// this run's, and that of each earlier run of the loop, whose owner may have
+/// been held into this session.
+///
+/// # Errors
+/// Refuses an unsafe step name; names a loop file that can't be read.
+pub(super) fn step_dirs(run: &Run, step: &str) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut dirs = swept(run, Some(step))?;
+    dirs.extend(
+        super::recovering::earlier_dirs(run, step)?
+            .into_iter()
+            .map(|dir| (step.to_owned(), dir)),
+    );
     Ok(dirs)
 }
 

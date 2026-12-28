@@ -8,6 +8,7 @@
 
 use crate::implement_epic_installation::hold_run;
 use assert_cmd::Command as AssertCommand;
+use larch_core::implement_epic::ledger::LEDGER_HEADER;
 use larch_test_support::write_program;
 use std::{
     env, fs,
@@ -49,7 +50,18 @@ impl Sandbox {
         );
         fs::write(run.join("state.tsv"), state).expect("state");
         hold_run(sandbox.root.path(), "a/app#1");
+        sandbox.keep_session();
         sandbox
+    }
+
+    /// Make the run that of its loop's one session, as `start-run` does.
+    fn keep_session(&self) {
+        let ledger = format!("{LEDGER_HEADER}\n1\t20260101T000000Z\t-\t-\t-\t-\t-\n");
+        fs::write(self.path("loop/sessions.tsv"), ledger).expect("ledger");
+        let file = self.run().join("run.tsv");
+        let looped = fs::read_to_string(&file).expect("run.tsv");
+        let pairs = format!("epic\ta/app#1\nsession\t1\nid\t20260101T000000Z\n{looped}");
+        fs::write(file, pairs).expect("run.tsv");
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -204,8 +216,11 @@ fn group_alive(pgid: i32) -> bool {
     nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pgid), None).is_ok()
 }
 
+/// Wait for `done`. The limit only bounds a hang: a verb first hashes the whole
+/// unoptimized larch, so a job of one can take past 20 s on a loaded CI runner.
+/// It is shorter than the 120 s the jobs sleep.
 fn wait_until(what: &str, done: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !done() {
         assert!(Instant::now() < deadline, "{what} never happened");
         sleep(Duration::from_millis(100));

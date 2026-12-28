@@ -5,6 +5,7 @@
 //! session does, so no two files have to change at once.
 
 use super::ledger::LedgerRow;
+use crate::is_sha256_hex;
 use std::fmt::Write as _;
 
 /// The directory of the records, in larch's state directory for epic runs.
@@ -61,13 +62,6 @@ pub struct Moves {
     pub list: Vec<Move>,
 }
 
-fn is_sha(text: &str) -> bool {
-    text.len() == 64
-        && text
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 fn is_word(text: &str) -> bool {
     !text.is_empty() && text != "-" && !text.chars().any(|c| c.is_control() || c == ' ')
 }
@@ -82,7 +76,7 @@ impl Side {
     }
 
     fn parse(root: &str, pin: &str, patch: &str) -> Option<Self> {
-        (is_place(root) && is_sha(pin) && (patch == "-" || is_word(patch))).then(|| Self {
+        (is_place(root) && is_sha256_hex(pin) && (patch == "-" || is_word(patch))).then(|| Self {
             root: root.to_owned(),
             pin: pin.to_owned(),
             patch: (patch != "-").then(|| patch.to_owned()),
@@ -115,7 +109,7 @@ impl Move {
         (is_place(loop_dir)
             && is_word(id)
             && is_word(loop_id)
-            && is_sha(continuation)
+            && is_sha256_hex(continuation)
             && from.root != to.root)
             .then_some(Self {
                 loop_dir: (*loop_dir).to_owned(),

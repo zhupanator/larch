@@ -2556,6 +2556,25 @@ impl Lander<'_> {
         self.ci_settled(attempt, allow_none).await
     }
 
+    /// Wait for a head the PR shows late (#10081): it is not judged, and
+    /// nothing merges on it. The wait for CI on the expected head ends once
+    /// the PR shows that one. `Some` ends the pass.
+    async fn await_head(
+        &mut self,
+        attempt: &mut Attempt,
+        project: &str,
+        change: &ChangeRequest,
+    ) -> Result<Option<Next>, String> {
+        let late = shown_late(self.forge, change, &attempt.expected)
+            .await
+            .map_err(|error| error.to_string())?;
+        if !late {
+            return Ok(None);
+        }
+        let next = self.project_ci(attempt, project).await?;
+        Ok(Some(next.unwrap_or(Next::Again)))
+    }
+
     async fn attempt(&mut self, attempt: &mut Attempt) -> Result<Next, String> {
         let mut change = match self.read_settled(&attempt.pr, false).await? {
             Ok(change) => change,
@@ -2591,14 +2610,8 @@ impl Lander<'_> {
             return Ok(Next::Done(Some(end)));
         }
         let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
-        // A head shown late is not judged, and nothing merges on it: the wait
-        // for CI on the expected head ends once the PR shows that one.
-        if shown_late(self.forge, &change, &attempt.expected)
-            .await
-            .map_err(|error| error.to_string())?
-        {
-            let next = self.project_ci(attempt, &project).await?;
-            return Ok(next.unwrap_or(Next::Again));
+        if let Some(next) = self.await_head(attempt, &project, &change).await? {
+            return Ok(next);
         }
         if change.head != attempt.expected
             && let Some(end) = self.unexpected(attempt, &project, &change).await

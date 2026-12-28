@@ -93,7 +93,7 @@ mod question_identity_tests {
             mode(0o755);
             // The mode stops nobody who may read everything.
             if let Some(asked) = asked {
-                let refused = asked.err().expect("unread");
+                let refused = asked.expect_err("unread");
                 let run = first.dir.file_name().expect("name").to_string_lossy();
                 assert!(refused.contains(&format!("{run}/session")), "{refused}");
             }

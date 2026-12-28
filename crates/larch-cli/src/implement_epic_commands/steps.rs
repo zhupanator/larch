@@ -950,7 +950,10 @@ fn builtins(
         ("next", next.to_string()),
         (
             "note_line",
-            format!("**The step's note**: {note}{context_line}"),
+            format!(
+                "**The step's note**: {}{context_line}",
+                brief::note_text(note)
+            ),
         ),
         ("context_line", context_line),
         (

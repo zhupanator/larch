@@ -676,9 +676,9 @@ mod merge_target_tests {
                 })
             };
             // Another step's PR gets no round, and without one is refused.
-            reserve().err().expect("not the step's");
+            reserve().expect_err("not the step's");
             reserve_round(&world.run, "s1").expect("round");
-            let refused = merge(&world, &repos, &pr, 1).err().expect("not listed");
+            let refused = merge(&world, &repos, &pr, 1).expect_err("not listed");
             assert!(refused.contains("is none of s1's PRs"), "{refused}");
             named("2-feature", "part of #2");
             assert_eq!(lines(reserve()).last(), Some(&"round 2".to_owned()));

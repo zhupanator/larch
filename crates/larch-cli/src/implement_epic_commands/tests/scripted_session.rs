@@ -1188,7 +1188,7 @@ mod scripted_session_tests {
             .expect("sh");
         assert_eq!(
             String::from_utf8_lossy(&printed.stdout),
-            format!("note={note}; left: the docs\n")
+            format!("note={note} ; left: the docs\n")
         );
     }
 

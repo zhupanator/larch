@@ -202,13 +202,7 @@ impl<'a> Round<'a> {
     fn reviewed(&self, prs: &[String]) -> Result<Reviewed, String> {
         let mut found = Reviewed::No;
         for (reviewer, text) in &self.texts {
-            let finding = text.lines().any(|line| finding_heading(line).is_some());
-            if !finding && !text.lines().any(|line| line.trim() == "result: none") {
-                return Err(format!(
-                    "findings-{}-{reviewer}.md holds neither a finding nor `result: none`, so it is no review",
-                    self.number
-                ));
-            }
+            held_answer(self.number, reviewer, text)?;
             if !self.read_by(reviewer) {
                 continue;
             }
@@ -227,6 +221,20 @@ impl<'a> Round<'a> {
         }
         Ok(found)
     }
+}
+
+/// Refuse the answer `text` of `reviewer` in round `round` that says nothing.
+///
+/// # Errors
+/// A text that holds neither a finding nor `result: none`.
+pub fn held_answer(round: u32, reviewer: &str, text: &str) -> Result<(), String> {
+    let finding = text.lines().any(|line| finding_heading(line).is_some());
+    if finding || text.lines().any(|line| line.trim() == "result: none") {
+        return Ok(());
+    }
+    Err(format!(
+        "findings-{round}-{reviewer}.md holds neither a finding nor `result: none`, so it is no review"
+    ))
 }
 
 /// Which of the step's PRs a round's successful reviews read.

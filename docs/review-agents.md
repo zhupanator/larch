@@ -112,7 +112,7 @@ Under `/implement`, the terminal remote archive and unpacked local cache for `la
 
 ## The review panel of `/implement-epic`
 
-A step's reviewers are command-line calls, not agents. `larch implement-epic review-first` runs the first review: it records the panel (Codex, Sonnet and each reviewer the operator added), reserves the round, writes one brief for each reviewer, runs the panel in one job and, called again, gives each reviewer's outcome. [The epic contract](implement-epic.md) describes its evidence and recovery.
+A step's reviewers are command-line calls, not agents. `larch implement-epic review-first` runs the first review: it records the panel (Codex, Sonnet and each reviewer the operator added), reserves the round, writes one brief for each reviewer, runs the panel in one job and, called again, gives each reviewer's outcome. A review that leaves no finding it takes on to its agreement: it writes and posts the empty triage and compiled list, reads the PRs and their CI again and asks the landing's own gate. A finding left is the owner's to judge, and no record is made over it. [The epic contract](implement-epic.md) describes its evidence and recovery.
 
 ## Migration from legacy agent slugs
 

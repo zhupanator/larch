@@ -48,7 +48,7 @@ Internal seams remain for a future `/design` profile. Do not add public generic 
   --in-memory-stall-tracking "${STALL_TRACKING:-false}" \
   --stall-step "${STALL_STEP}" \
   --phase "${PHASE:-checks}" \
-  --bail-reason "${IMPLEMENT_BAIL_REASON:-${FINAL_BAIL_REASON:-}}" \
+  --bail-reason "${IMPLEMENT_BAIL_REASON:-$FINAL_BAIL_REASON}" \
   --exit-code "${EXIT_CODE:-unknown}" \
   [--failure-detail-log "$BAIL_FAILURE_DETAIL_LOG"]
 ```

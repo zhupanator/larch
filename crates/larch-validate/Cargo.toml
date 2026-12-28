@@ -1,0 +1,19 @@
+[package]
+name = "larch-validate"
+version.workspace = true
+description = "Dependency-free runner of make validate, for larch development only"
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "larch-validate"
+path = "src/main.rs"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

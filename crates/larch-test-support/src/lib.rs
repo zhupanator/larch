@@ -75,7 +75,7 @@ pub use run_log::{
     ParityDifference, ReportSnapshot, ReportingParityOracle, RunLogFixture, RunLogSnapshot,
     RunLogTree, RunLogTreeBuilder,
 };
-pub use stored_git::{StoredGit, archive_differences};
+pub use stored_git::{StoredGit, archive_differences, sorted_config};
 pub use vendor::{
     VENDOR_FIXTURE_SCRIPT_FILE, VendorBinarySet, VendorChunk, VendorContractFixture,
     VendorFixtureError, VendorProcessHarness, VendorRunOptions, VendorScript, VendorStream,

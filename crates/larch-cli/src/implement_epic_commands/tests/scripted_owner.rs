@@ -21,6 +21,21 @@ mod scripted_owner_tests {
     };
     use clap::Parser;
 
+    /// Each case on both forges.
+    macro_rules! on_both {
+        ($($github:ident $gitlab:ident $case:ident;)*) => {$(
+            #[test]
+            fn $github() {
+                $case(ForgeKind::GitHub);
+            }
+
+            #[test]
+            fn $gitlab() {
+                $case(ForgeKind::GitLab);
+            }
+        )*};
+    }
+    mod clean_first;
     mod first_job;
     use first_job::Jobs;
 
@@ -556,7 +571,6 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             ),
         );
         owner.post("triage-1.md");
-        owner.log("triage", "1 accepted 1 contested 1");
         let dir = owner.dir.display().to_string();
         let due = owner.ok(&["settle", "--dir", &dir, "--round", "1"]);
         assert_eq!(last(&due), "due discuss 1", "{due:?}");
@@ -630,7 +644,6 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         owner.log("discuss", "1-1 parties owner,codex,sonnet");
         let settled = owner.ok(&["settle", "--dir", &dir, "--round", "1"]);
         assert_eq!(last(&settled), "due compile", "{settled:?}");
-        owner.log("settled", &settled[settled.len() - 2]);
 
         // The compiled list: finding 1 kept, 2 dropped.
         owner.write(
@@ -729,7 +742,11 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             ["wrote findings-2.md", "blocking: 0   not blocking: 0"]
         );
         owner.post("findings-2.md");
-        owner.log("review", "2 ran codex failed -");
+        // Each round's line is the command's own (#9800).
+        assert_eq!(
+            owner.review_lines(),
+            ["1 ran codex,sonnet failed -", "2 ran codex failed -"]
+        );
     }
 
     /// Write the hand-back of the step's end, rule 21's keys in order, each

@@ -13,15 +13,20 @@
 //! The objects another clone of the step has already are copied from it, not
 //! fetched again; the new clone doesn't depend on it afterwards.
 
-use super::{CloneArgs, Outcome, Run, Verb, binding::with_forge, cleaning::clones_dir, file_names};
+use super::{
+    CloneArgs, Outcome, Run, Verb,
+    binding::with_forge,
+    cleaning::clones_dir,
+    file_names,
+    programs::{Programs, programs},
+};
 use larch_adapters::{
     BranchMutationRequest, CheckoutRequest, CloneRequest, ExactDiffRequest, FetchMode,
     FetchRequest, GitCli, GitCliError, GitCliPolicy, GitPath, GitRef, GitRefspec, GitRemote,
-    GitUrl, GixRepository, NoopProcessObserver, RemoteMutationRequest, TokioProcessRunner,
-    runtime::Cancellation,
+    GitUrl, GixRepository, RemoteMutationRequest, runtime::Cancellation,
 };
 use larch_core::{
-    ExternalProcessRunner, RepositoryRead as _, Revision,
+    ExternalProcessRunner, ProcessOutput, RepositoryRead as _, Revision,
     implement_epic::{
         clone::{clone_name, cloned_line, parse_prs, plan, pr_line},
         forge::{ChangeState, RunForge},
@@ -32,7 +37,6 @@ use std::{
     io::ErrorKind,
     num::NonZeroUsize,
     path::{Path, PathBuf},
-    sync::Arc,
     time::Duration,
 };
 
@@ -204,7 +208,7 @@ pub fn claim(clones: &Path, step: &str) -> Result<(PathBuf, String), String> {
 }
 
 /// Git in one directory, through larch's git layer, run by `R`.
-pub struct Git<R = TokioProcessRunner> {
+pub struct Git<R = Programs> {
     dir: PathBuf,
     /// Whether `dir` is a bare repository, named to Git as such.
     bare: bool,
@@ -231,9 +235,37 @@ pub fn failed(what: &str, error: &GitCliError) -> String {
     format!("git cannot {what}: \"{last}\"")
 }
 
+/// All that git printed for a refusal, in one line: its last line is often
+/// advice, such as after an unreadable remote or a failed checkout, and the
+/// cause is above it. For a git that was interrupted, as at its timeout, the
+/// reason comes first.
+pub fn printed(error: &GitCliError) -> String {
+    let (reason, output) = match error {
+        GitCliError::Failed(result) => (None, Some(result.output())),
+        GitCliError::Process(process) => (Some(error.to_string()), process.output()),
+        GitCliError::Input(_) | GitCliError::Request(_) => (None, None),
+    };
+    let stderr = output.map(ProcessOutput::safe_stderr);
+    let lines: Vec<&str> = stderr
+        .iter()
+        .flat_map(|text| text.as_str().lines())
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return error.to_string();
+    }
+    reason
+        .as_deref()
+        .into_iter()
+        .chain(lines)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 impl Git {
     pub fn new(dir: &Path) -> Self {
-        Self::run_by(TokioProcessRunner::new(Arc::new(NoopProcessObserver)), dir)
+        Self::run_by(programs(), dir)
     }
 
     /// Git in the bare repository `dir`, which it is told of rather than

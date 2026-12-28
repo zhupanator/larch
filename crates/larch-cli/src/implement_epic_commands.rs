@@ -26,9 +26,11 @@ mod finding;
 mod fixing;
 mod gating;
 mod granting;
+pub mod handles;
 pub mod installation;
 mod installation_refusal;
 mod issuing;
+mod job_answer;
 mod land_check;
 mod landing;
 mod landing_left;
@@ -47,6 +49,7 @@ mod origins;
 mod outstanding;
 mod panel_briefs;
 mod posting;
+pub mod programs;
 mod publishing;
 mod record_session;
 mod recording;
@@ -68,6 +71,7 @@ mod rule;
 mod same;
 mod scripted;
 mod splitting;
+mod step_log;
 mod steps;
 mod unfinished;
 pub mod version;
@@ -1728,12 +1732,15 @@ pub fn emit(result: Verb) -> ExitCode {
     match result {
         Ok(outcome) => {
             for line in &outcome.lines {
-                let _ = writeln!(stdout, "{line}");
+                let _ = writeln!(stdout, "{}", handles::shown(line));
             }
             ExitCode::from(outcome.code)
         }
         Err(error) => {
-            eprintln!("refused {}", error.replace(['\r', '\n'], " "));
+            eprintln!(
+                "refused {}",
+                handles::shown(&error.replace(['\r', '\n'], " "))
+            );
             ExitCode::from(1)
         }
     }
@@ -2209,11 +2216,7 @@ impl Run {
             self.step_dir(step)?.join("log.md")
         };
         let line = round_names::in_log_line(self, step, line);
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let (mut file, _held) = step_log::open(&path)?;
         writeln!(file, "{line}").map_err(|error| format!("{}: {error}", path.display()))
     }
 

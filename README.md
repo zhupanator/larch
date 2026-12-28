@@ -41,6 +41,7 @@ Active development, issues, and releases are hosted at [zhupanov/larch](https://
   - [Security References](docs/security/README.md): security document taxonomy, ownership, and runtime packaging contract
   - [Topology Projection](docs/topology.md) — stable anchors for cross-doc topology counts
   - [Linting](docs/linting.md) — linters, Makefile targets, halt-rate regression harness
+  - [Validation on the Mac](docs/validate.md) — `make validate` and its receipt, for larch development
   - [Issue-Anchored Plan](docs/issue-anchored-plan.md) — **live** wire format for the /design ↔ /implement plan handoff and clarification round-trip
 - **Architecture and workflow**
   - [Rust Architecture](ARCHITECTURE.md) — crate ownership, dependency direction, external boundaries, and release constraints

@@ -219,7 +219,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
         assert!(!skill.contains("protocol 1"));
         assert!(!skill.contains("references/v2/driver.md"));
         assert!(skill.contains("[<continuation file>] [--limit <n>]\""));
-        assert!(skill.contains("${LIMIT:+--limit \"$LIMIT\"}"));
+        assert!(skill.contains("--limit \"$LIMIT\""));
         let text = driver_text();
         for key in [
             "`session` and its `id`",
@@ -1102,7 +1102,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
     #[test]
     fn a_failure_recorded_during_a_watch_is_read_after_it() {
         let brief = shipped("references/v2/session.md");
-        assert!(brief.contains("When a message reached you during a watch, run `inbox --run $RUN` and act on what it prints before the next watch"));
+        assert!(brief.contains("When a message reached you during a watch, run `inbox --handle $HANDLE` and act on what it prints before the next watch"));
         for kind in KINDS {
             let looped = Loop::new(kind);
             let run = session(&looped, 1, &looped.start());
@@ -1281,11 +1281,12 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
         let text = driver_text();
         assert!(text.contains("bind `DEBUGGER` to that skill's `CONTEXT_FILE`"));
         assert_eq!(
-            text.matches("${DEBUGGER:+--parent-context \"$DEBUGGER\"}")
-                .count(),
+            text.matches("--parent-context \"$DEBUGGER\"").count(),
             2,
             "the first pass and each later one"
         );
+        assert!(text.contains("Leave out `--continuation`, `--limit` or `--parent-context`, each with its value, where its variable is unset"));
+        assert!(text.contains("with `--parent-context` only where `DEBUGGER` is bound"));
         for kind in KINDS {
             for (skill, reports) in [("run-and-debug", true), ("im", false)] {
                 let parent = Invocation::of(skill, false);

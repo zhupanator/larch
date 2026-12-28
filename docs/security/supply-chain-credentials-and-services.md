@@ -618,8 +618,11 @@ The copy's identifier derives from that manifest.
 - **`patch use`** also compares every other file's mode and digest, and refuses a
   missing or extra file and any link. The launcher doesn't repeat that on each
   call.
-- **A pinned epic run** refuses a copy: it is another installation at another
-  place.
+- **A pinned epic run** refuses a copy, which is another installation at another
+  place, unless the epic's move names it (#9917). `scripts/larch.sh` and larch
+  run a root outside the plugin cache only when this machine's record of the
+  move holds that root and the digest of that very pin, every installed file
+  matches the pin, and a copy meets its receipt. A pin alone never allows it.
 
 A copy detects changes and mistakes. It does not protect against a process of the
 same user that can rewrite the copy and its receipt.

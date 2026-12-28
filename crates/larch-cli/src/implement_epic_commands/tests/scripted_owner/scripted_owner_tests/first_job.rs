@@ -458,9 +458,11 @@ fn failures_are_retried_then_stood_in_for(kind: ForgeKind) {
 /// How many comments on the PR hold `name`'s text.
 fn posted(owner: &Owner, name: &str) -> usize {
     let text = owner.read(name);
-    let state = owner.world.forge.state();
-    let comments = state.changes[&owner.pr].comments.iter();
+    let comments = owner.world.forge.state().changes[&owner.pr]
+        .comments
+        .clone();
     comments
+        .iter()
         .filter(|comment| comment.body.contains(text.trim_end()))
         .count()
 }
@@ -698,7 +700,9 @@ fn a_failed_clone_spends_no_call(kind: ForgeKind) {
     let url = |url: String| {
         let mut state = owner.world.forge.state();
         let settings = state.settings.get_mut(project).expect("project");
-        std::mem::replace(&mut settings.clone_url, url)
+        let had = std::mem::replace(&mut settings.clone_url, url);
+        drop(state);
+        had
     };
     let served = url("/nowhere.git".to_owned());
     let ended = to_the_end(&owner);

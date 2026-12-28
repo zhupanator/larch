@@ -499,14 +499,14 @@ impl Harness {
             // No panic message: nothing went wrong.
             resume_unwind(Box::new(CUT));
         }
-        let read = self.panel.reads().len();
+        let before = self.panel.reads().len();
         let done = review_panel_holding(args, held);
-        let mut argv = Vec::new();
+        let mut calls = Vec::new();
         for call in args.call.chunks(3) {
-            argv.push("--call");
-            argv.extend(call.iter().map(String::as_str));
+            calls.push("--call");
+            calls.extend(call.iter().map(String::as_str));
         }
-        self.deliver_to_panel(&argv, &self.panel.reads()[read..]);
+        self.deliver_to_panel(&calls, &self.panel.reads()[before..]);
         done
     }
 

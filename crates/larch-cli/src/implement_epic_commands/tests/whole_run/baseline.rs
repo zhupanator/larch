@@ -27,7 +27,10 @@ mod baseline_tests {
         forge::ForgeKind,
         table::{Step, StepKind},
     };
-    use std::fs;
+    use std::{
+        fs,
+        time::{Duration, SystemTime},
+    };
 
     const FORGES: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
 
@@ -273,6 +276,11 @@ mod baseline_tests {
     fn succeeded(owner: &Owner, head: &str, job: &str) {
         let (session, harness) = (owner.session, owner.session.harness);
         let _left = leave(&session.step_dir("s1"), &bgjob_registry_root(), job);
+        // Its progress is later than its deadline's second, however fast
+        // this ran.
+        let log = fs::File::open(session.step_dir("s1").join("log.md")).expect("log");
+        log.set_modified(SystemTime::now() + Duration::from_secs(2))
+            .expect("progress");
         harness.recovering(true);
         harness.acting(Caller::Session);
         // Two watches: the owner's last progress renews its deadline in the

@@ -63,11 +63,11 @@ runs:
             coverage_run_policy=true
             ;;
         esac
-        if [ "$RUST_COVERAGE_EXECUTION_ROLE" = combined ] && [ "$coverage_shard_count" -eq 1 ]; then
-          coverage_apply_line_gate=true
-        else
-          coverage_apply_line_gate=false
-        fi
+        # Only a run of all tests can be held to the floor.
+        case "$RUST_COVERAGE_EXECUTION_ROLE:$coverage_shard_count" in
+          combined:1|test-shard:1) coverage_apply_line_gate=true ;;
+          *) coverage_apply_line_gate=false ;;
+        esac
         if [ "$COVERAGE_TARGET_CACHE_ENABLED" = true ]; then
           target_cache_policy="$COVERAGE_TARGET_CACHE_PUBLICATION"
         else

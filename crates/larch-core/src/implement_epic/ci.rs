@@ -327,6 +327,9 @@ pub fn conflict_line(url: &str) -> String {
     format!("{} {url}", CiVerdict::Conflict.as_str())
 }
 
+/// The first word of [`running_lines`]' lines.
+pub const RUNNING: &str = "running";
+
 /// What one look at the checks decided.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Decision {
@@ -482,6 +485,23 @@ pub fn render_timed(
         lines.push(format!("infra {url}"));
     }
     lines
+}
+
+/// The line for each check still to end when a red was decided: `running <job>
+/// <name> <url>` (#10044). A job of theirs may still fail.
+#[must_use]
+pub fn running_lines(checks: &[Check]) -> Vec<String> {
+    let running = checks.iter().filter(|check| check.running());
+    running
+        .map(|check| {
+            format!(
+                "{RUNNING} {} {} {}",
+                word(&check.job),
+                check.label(),
+                word(&check.url)
+            )
+        })
+        .collect()
 }
 
 fn slow_lines(checks: &[Check], base: &BTreeMap<String, u64>) -> Vec<String> {

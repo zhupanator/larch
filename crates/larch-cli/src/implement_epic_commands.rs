@@ -1180,6 +1180,11 @@ pub struct CiWaitArgs {
     /// pipeline (protocol 2 only).
     #[arg(long)]
     start: bool,
+    /// End a red only once no job runs any more, so that it names every
+    /// failed one, or at the wait's limit. It retries no job: run it after a
+    /// wait that ended red (protocol 2 only).
+    #[arg(long)]
+    ended: bool,
     /// Log the wait's `wait` and `pipeline` lines in this step's log
     /// (protocol 2 only).
     #[arg(long)]

@@ -2598,7 +2598,6 @@ A failed check may itself exit 2 or 80 to 85. The answer's first line tells the 
 
 In the foreground the briefs give `--timeout-s 160`, below the Bash call's 170 s. A longer check is a `check-<k>` or `fix-<n>-check-<k>` job around the same command, whose `rc` is then the exit above. Stopping the job stops the check and all it started.
 
-
 #### Table rows in a conflict
 
 `larch implement-epic rows --clone <dir> [--run <run dir> --step <step>] <path>...` (#9194) resolves the one kind of merge conflict that needs no judgment: rows of one Markdown table changed on both sides. It runs in a clone where a merge is under way and refuses (exit 1) a directory that is not a git work tree, one with no `MERGE_HEAD`, an unknown `--step`, or an index it cannot read.

@@ -128,6 +128,14 @@ pub fn run_check(workflow: &str, run: &Value) -> Option<Check> {
     })
 }
 
+/// Whether the run (`own`, [`run_check`]) goes on while each job it lists is
+/// done: beside a failed job too, the next one may still come (#10044).
+#[must_use]
+pub fn unlisted_work(checks: &[Check], own: &Check) -> bool {
+    let done = |check: &Check| matches!(check.state, CheckState::Done(_));
+    own.running() && checks.iter().all(done)
+}
+
 /// A workflow run's id.
 #[must_use]
 pub fn run_id(run: &Value) -> Option<String> {

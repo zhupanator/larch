@@ -162,7 +162,9 @@ pub fn conflict_findings(
 
 /// A red round's findings file (rule 8): `heads:`, then one blocking item
 /// for each `failed` line the landing printed before its `head` lines.
-/// `None` when it printed none.
+///
+/// The jobs that still ran are named under the last. `None` when it printed
+/// none.
 #[must_use]
 pub fn red_findings(heads: &[String], output: &str) -> Option<String> {
     let mut text = Record {
@@ -176,6 +178,7 @@ pub fn red_findings(heads: &[String], output: &str) -> Option<String> {
         let name = super::checks::failed_job(line).map_or("-", |(name, _)| name);
         let _ = writeln!(text, "## {count}. blocking: the job {name} failed\n{line}");
     }
+    text.push_str(&super::checks::running_note(output));
     (count > 0).then_some(text)
 }
 

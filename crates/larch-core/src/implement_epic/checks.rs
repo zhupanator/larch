@@ -1076,6 +1076,27 @@ pub(super) fn failed_lines(output: &str) -> impl Iterator<Item = &str> {
         .filter(|line| line.split_whitespace().next() == Some("failed"))
 }
 
+/// What a red's findings say of the jobs that still ran when it was decided,
+/// by the output's `running <job> <name> <url>` lines (#10044): one line, or
+/// nothing for a red whose jobs had all ended.
+pub(super) fn running_note(output: &str) -> String {
+    let names: Vec<&str> = output
+        .lines()
+        .take_while(|line| !line.starts_with("head "))
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            (words.next() == Some(super::ci::RUNNING)).then(|| words.nth(1))?
+        })
+        .collect();
+    if names.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Still running at this red, so not judged: {}. `ci-wait --ended` at the same head gives the whole red.\n",
+        names.join(", ")
+    )
+}
+
 /// Check that `output` is a red's: a CI wait's starts with its `red` line, and
 /// a landing's (`attempt`, `failed`, approvals and `head` lines) ends with it,
 /// whole and on the PR of the last `head` line.
@@ -1118,8 +1139,9 @@ fn check_red(output: &str) -> Result<(), String> {
 ///
 /// Each `failed <job> <name> <reason> <url>` line is a finding `## <i>.
 /// blocking: the job <name> failed` with the job's log URL under it,
-/// numbered from 1. An all-infrastructure red (its `infra <url>` line) gives
-/// that URL.
+/// numbered from 1. Jobs that still ran are named under the last one
+/// ([`running_note`]). An all-infrastructure red (its `infra <url>` line)
+/// gives that URL.
 ///
 /// # Errors
 /// Refuses output that is no red, a landing's `red` line that is cut short or
@@ -1144,6 +1166,7 @@ pub fn red(output: &str) -> Result<Red, String> {
     if let Some(url) = output.lines().find_map(|line| line.strip_prefix("infra ")) {
         return Ok(Red::Infra(url.trim().to_owned()));
     }
+    text.push_str(&running_note(output));
     Ok(Red::Findings { text, jobs })
 }
 

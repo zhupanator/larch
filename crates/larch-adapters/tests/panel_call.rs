@@ -807,7 +807,7 @@ echo "$OPENAI_API_KEY" >&2"#;
     fake(&bin, "codex", &format!("{dump}{echo}\necho '{TURN}'"));
     fake(&bin, "claude", &format!("{dump}{}", claude_result(CLAUDE_SESSION)));
     fake_cursor(&dir, CHAT, "none");
-    let cursor = fs::read_to_string(bin.join("cursor")).expect("cursor");
+    let cursor = larch_test_support::program_text(&bin.join("cursor"));
     fake(&bin, "cursor", &format!("{dump}{cursor}"));
     fake(&bin, "git", &dump);
     let path = OsString::from(format!("{}:/usr/bin:/bin", bin.display()));

@@ -155,6 +155,13 @@ pub fn replace_program(path: &Path, script: &str) {
 /// earlier text goes on with it.
 #[cfg(unix)]
 fn write_text(path: &Path, script: &str) {
+    // Text read through the link would run itself again and again.
+    assert!(
+        ![SHARED_PROGRAM, SHARED_PYTHON_PROGRAM]
+            .iter()
+            .any(|shared| script.contains(shared)),
+        "read a program's text by program_text"
+    );
     let directory = path.parent().expect("program directory");
     let text = tempfile::NamedTempFile::new_in(directory).expect("program text");
     fs::write(text.path(), script).expect("program text");
@@ -351,6 +358,17 @@ mod tests {
             assert_eq!((run(&one).0, run(&two).0), (Some(9), Some(7)));
             fs::remove_file(&two).expect("remove");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[should_panic(expected = "read a program's text by program_text")]
+    fn a_program_made_of_the_shared_script_is_refused() {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("fake");
+        write_program(&path, "#!/bin/sh\nexit 7\n");
+        let shared = std::fs::read_to_string(&path).expect("shared script");
+        write_program(&path, &format!("#!/bin/sh\nenv\n{shared}"));
     }
 
     #[test]

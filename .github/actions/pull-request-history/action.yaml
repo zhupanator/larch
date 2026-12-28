@@ -1,0 +1,82 @@
+name: Pull request history
+description: On a pull request, fetch every commit that it adds, with its parents, into a checkout of depth 1. On every event, find the first commit's base.
+
+outputs:
+  base:
+    description: The merge base of HEAD and main, else the parent of HEAD.
+    value: ${{ steps.base.outputs.base }}
+
+# The secret scanners read the diff of each commit between the base and the head.
+# A shallow clone shows a commit at its edge as if it added its whole tree, and
+# hides what lies behind it. So no commit that the pull request adds may lie at
+# the edge: then each one is there, with its parents, and its diff is the real one.
+# When 100 commits are too few for that, this fetches the full history.
+
+runs:
+  using: composite
+  steps:
+    - name: Fetch pull request history
+      if: github.event_name == 'pull_request'
+      shell: bash
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        set -euo pipefail
+        merge_sha="$(git rev-parse --verify HEAD)"
+
+        # TruffleHog scans a clone, which holds only what a ref leads to.
+        fetch() {
+          git fetch --quiet --no-tags --no-recurse-submodules "$1" origin \
+            "+refs/heads/main:refs/remotes/origin/main" \
+            "+${BASE_SHA}:refs/remotes/pull/base" \
+            "+${HEAD_SHA}:refs/remotes/pull/head" \
+            "+${merge_sha}:refs/remotes/pull/merge"
+        }
+
+        # Succeeds when no commit that $2 adds to $1 lies at the edge.
+        is_complete() {
+          local base added
+          base="$(git merge-base "$1" "$2")" || return 1
+          added="$(git rev-list "${base}..$2")" || return 1
+          # A grep that fails prints no count, so it doesn't pass as 0.
+          [ "$(printf '%s\n' "$added" | grep -Fxc -f "$(git rev-parse --git-path shallow)")" = 0 ]
+        }
+
+        is_shallow() {
+          [ "$(git rev-parse --is-shallow-repository)" != false ]
+        }
+
+        fetch --depth=100 || { sleep 5; fetch --depth=100; }
+        if is_shallow; then
+          # The first range is what gitleaks scans, the second what TruffleHog scans.
+          if is_complete refs/remotes/origin/main "$merge_sha" \
+            && is_complete refs/remotes/pull/base refs/remotes/pull/head; then
+            echo "The last 100 commits hold all that the pull request adds."
+          else
+            echo "The pull request starts further back. Fetching the full history."
+            fetch --unshallow || { sleep 5; fetch --unshallow; }
+            if is_shallow; then
+              echo "::error::the full history is unavailable"
+              exit 1
+            fi
+          fi
+        fi
+
+    - name: Find the history base
+      id: base
+      shell: bash
+      run: |
+        set -euo pipefail
+        base_ref=refs/remotes/origin/main
+        base=""
+        if [ "$(git cat-file -t "$base_ref" 2>/dev/null)" = commit ]; then
+          base="$(git merge-base HEAD "$base_ref")" || base=""
+        fi
+        if [ -z "$base" ]; then
+          base="$(git rev-parse --verify --quiet HEAD^)" || {
+            echo "::error::history base is unavailable"
+            exit 1
+          }
+        fi
+        printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"

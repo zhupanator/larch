@@ -146,7 +146,7 @@ pub fn no_sentinel(world: &World, said: &[String]) {
 /// [`AMBIENT`]: the runner copies from the process, not from the test's.
 pub fn again_with_ambient(module: &str, test: &str) {
     let (_, module) = module.split_once("::").expect("a crate's module");
-    let mut command = Command::new(env::current_exe().expect("test executable")); // lint-subprocess-via-runner: ok test-only child
+    let mut command = Command::new(env::current_exe().expect("test executable")); // lint-subprocess-via-runner: ok test-only child with an environment of its own
     let output = command
         .args([&format!("{module}::{test}"), "--exact"])
         .envs(AMBIENT)

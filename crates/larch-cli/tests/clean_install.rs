@@ -1593,6 +1593,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "round-review",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-review-first",
+        "implement-epic",
+        "review-first",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-round-count",
         "implement-epic",
         "round-count",
@@ -2478,7 +2483,6 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "ci-timing",
         "merge-group-source",
     ),
-    CleanInstallCase::new("clean-install-ci-gitleaks-base", "ci", "gitleaks-base"),
     CleanInstallCase::new("clean-install-ci-behind-count", "ci", "behind-count"),
     CleanInstallCase::new("clean-install-ci-distill-log", "ci", "distill-log"),
     CleanInstallCase::new("clean-install-ci-failed-jobs", "ci", "failed-jobs"),

@@ -494,7 +494,7 @@ fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
         Some(last) if last.verdict == "-" && !asked.exists() => {
             let epic = read(dir, "epic").trim().to_owned();
             let n = last.session;
-            let run = session_run(dir, None, &epic, n, &last.id).ok_or_else(|| {
+            let run = session_run(dir, None, &epic, n, &last.id)?.ok_or_else(|| {
                 format!(
                     "{} asked no question, and session {n} has no run under way to answer one in",
                     dir.display()

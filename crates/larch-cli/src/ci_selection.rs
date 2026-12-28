@@ -1,4 +1,4 @@
-//! Fail-closed Rust CI selection and history helpers.
+//! Fail-closed Rust CI selection.
 //!
 //! The selector deliberately reads the candidate checkout only through the
 //! typed repository port. Its result is a proposal: any unavailable, malformed,
@@ -129,8 +129,6 @@ pub enum CiCommand {
     RustSelect(CiRustSelectArguments),
     /// Render the selector result as a bounded GitHub step summary.
     RustSelectSummary(CiRustSelectSummaryArguments),
-    /// Resolve the history range base used by the gitleaks workflow.
-    GitleaksBase(CiGitleaksBaseArguments),
     /// Stage a merge-group main-cache candidate artifact.
     #[command(name = "stage-main-cache-candidate")]
     StageMainCacheCandidate(StageMainCacheCandidateArguments),
@@ -166,14 +164,6 @@ pub struct CiRustSelectArguments {
 pub struct CiRustSelectSummaryArguments {
     #[arg(long)]
     result_file: PathBuf,
-}
-
-#[derive(Args)]
-pub struct CiGitleaksBaseArguments {
-    #[arg(long, default_value = ".")]
-    repo_root: PathBuf,
-    #[arg(long, default_value = "origin/main")]
-    base_ref: String,
 }
 
 #[derive(Args)]
@@ -324,7 +314,6 @@ pub fn run(command: CiCommand) -> ExitCode {
             print!("{}", render_summary(&selection));
             ExitCode::SUCCESS
         }
-        CiCommand::GitleaksBase(arguments) => gitleaks_base(&arguments),
         CiCommand::StageMainCacheCandidate(arguments) => stage_main_cache_candidate(&arguments),
         CiCommand::VerifyMainCacheCandidate(arguments) => verify_main_cache_candidate(&arguments),
         CiCommand::PrepareRustIntegrationArtifact(arguments) => ExitCode::from(
@@ -1499,43 +1488,6 @@ fn valid_sha(value: &str) -> Option<String> {
         .then(|| value.to_ascii_lowercase())
 }
 
-fn gitleaks_base(arguments: &CiGitleaksBaseArguments) -> ExitCode {
-    let result = resolve_gitleaks_base(&arguments.repo_root, &arguments.base_ref);
-    match result {
-        Ok(base) => {
-            println!("{base}");
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            eprintln!("ERROR={error}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn resolve_gitleaks_base(repo_root: &Path, base_ref: &str) -> Result<String, String> {
-    let root = repo_root
-        .canonicalize()
-        .map_err(|_| "gitleaks repository root is unavailable".to_owned())?;
-    let repository =
-        GixRepository::open(root).map_err(|_| "gitleaks repository is unavailable".to_owned())?;
-    let head = checked_out_head(&repository)
-        .map_err(|_| "gitleaks checked-out head is unavailable".to_owned())?;
-    if let Ok(base) = repository.resolve_revision(&Revision::new(base_ref.as_bytes().to_vec()))
-        && matches!(repository.object(&base), Ok(Some(object)) if object.kind == ObjectKind::Commit)
-        && let Ok(merge_base) = repository.merge_base(&head, &base)
-    {
-        return Ok(merge_base.to_hex());
-    }
-    let commits = repository
-        .walk_commits(&head, 2)
-        .map_err(|_| "gitleaks history base is unavailable".to_owned())?;
-    commits
-        .get(1)
-        .map(|commit| commit.id.to_hex())
-        .ok_or_else(|| "gitleaks history base is unavailable".to_owned())
-}
-
 fn static_redaction_failure_json() -> String {
     serde_json::to_string(&full_selection(
         "unrecognized",
@@ -1552,8 +1504,8 @@ fn static_redaction_failure_json() -> String {
 mod tests {
     use super::{
         ChangedPath, MAX_RESULT_FILE_BYTES, SCHEMA_VERSION, full_selection, global_input_trigger,
-        html_code, public_selection, read_serialized_selection, render_summary,
-        resolve_gitleaks_base, safe_event_name, select, valid_serialized_selection, valid_sha,
+        html_code, public_selection, read_serialized_selection, render_summary, safe_event_name,
+        select, valid_serialized_selection, valid_sha,
     };
     use std::{fs, path::Path, process::Command};
     use tempfile::TempDir;
@@ -1832,48 +1784,6 @@ mod tests {
         assert_eq!(
             selection.full_run_trigger.as_deref(),
             Some("base-commit-failed")
-        );
-    }
-
-    #[test]
-    fn gitleaks_history_requires_a_merge_base_or_parent() {
-        let repository = fixture_repository();
-        assert_eq!(
-            resolve_gitleaks_base(repository.path(), "origin/main"),
-            Err("gitleaks history base is unavailable".to_owned())
-        );
-    }
-
-    #[test]
-    fn gitleaks_history_ignores_non_commit_base_references() {
-        let repository = fixture_repository();
-        let parent = git_output(repository.path(), &["rev-parse", "HEAD"]);
-        commit_file(repository.path(), "docs/head.md", "head\n", "head");
-        let blob = git_output(repository.path(), &["hash-object", "docs/base.md"]);
-        git_output(
-            repository.path(),
-            &["update-ref", "refs/larch-tests/non-commit-base", &blob],
-        );
-
-        assert_eq!(
-            resolve_gitleaks_base(repository.path(), "refs/larch-tests/non-commit-base"),
-            Ok(parent)
-        );
-    }
-
-    #[test]
-    fn gitleaks_history_prefers_the_proven_merge_base() {
-        let repository = fixture_repository();
-        let base = git_output(repository.path(), &["rev-parse", "HEAD"]);
-        commit_file(repository.path(), "docs/head.md", "head\n", "head");
-        git_output(
-            repository.path(),
-            &["update-ref", "refs/remotes/origin/main", &base],
-        );
-
-        assert_eq!(
-            resolve_gitleaks_base(repository.path(), "origin/main"),
-            Ok(base)
         );
     }
 

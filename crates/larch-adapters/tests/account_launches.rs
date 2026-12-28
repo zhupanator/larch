@@ -139,7 +139,7 @@ fn operator() -> tempfile::TempDir {
     home
 }
 
-/// Run this file's `test` as an unattended larch process of `label`.
+/// Run this file's `test`, in a process with an environment of its own, as an unattended larch process of `label`.
 fn under(root: &Path, label: &str, test: &str) -> std::process::Child {
     let mut command = Command::new(env::current_exe().expect("test"));
     for name in ["CLAUDECODE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_STATE_HOME"] {

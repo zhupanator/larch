@@ -91,15 +91,28 @@ pub(super) fn keep(dir: &Path, recheck: &Recheck) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// Whom a path limit is for.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Reader {
+    /// A reviewer's or checker's brief.
+    Reviewer,
+    /// A review round before it is bound to its paths.
+    Round,
+    /// The fixer of a round.
+    Fixer(u32),
+}
+
 /// The paths a brief of `step` limits its reader to, none where nothing shows
 /// the limit: a recheck of its one open PR found them, by the issue's block,
 /// for the target and from the merge base that are the PR's now.
 ///
-/// A fixer's brief, of round `fixes`, also needs that recheck at the PR's
+/// A fixer's brief also needs that recheck at the PR's
 /// head, and the round's record to limit its reviews of that PR to the same
 /// paths: a red's or a conflict's round, which has none, is an ordinary one. A
 /// reviewer's does not: its text holds only where `review-cli --paths`, which
-/// proves the head it stages, left a `diff-<i>.stat`.
+/// proves the head it stages, left a `diff-<i>.stat`. A round's binding does,
+/// from the recheck that [`prove`] will take: it would keep the paths that no
+/// call at that head may be given.
 ///
 /// # Errors
 /// A record that can't be read.
@@ -107,16 +120,16 @@ pub(super) fn limit(
     dir: &Path,
     step: &str,
     (issue_body, changes): (&str, &[ChangeRequest]),
-    fixes: Option<u32>,
+    reader: Reader,
 ) -> Result<Vec<String>, String> {
     let ([change], Ok(commands)) = (changes, reformat::parse_block(issue_body)) else {
         return Ok(Vec::new());
     };
-    let round = match fixes {
-        Some(round) => read_evidence(&dir.join(Inputs::file(round)))?
+    let round = match reader {
+        Reader::Fixer(round) => read_evidence(&dir.join(Inputs::file(round)))?
             .and_then(|text| Inputs::parse(&text))
             .filter(|inputs| inputs.prs.iter().any(|pr| pr.reference == change.reference)),
-        None => None,
+        Reader::Reviewer | Reader::Round => None,
     };
     let read = |recheck: &Recheck| {
         let paths = |paths: &[String]| paths.iter().cloned().collect::<BTreeSet<_>>();
@@ -132,13 +145,17 @@ pub(super) fn limit(
             && recheck.target == change.base
             && own
             && change.merge_base.as_ref() == Some(&recheck.base)
-            && (fixes.is_none() || (recheck.head == change.head && read(recheck)))
+            && (reader == Reader::Reviewer || recheck.head == change.head)
+            && (!matches!(reader, Reader::Fixer(_)) || read(recheck))
     };
     let record = read_evidence(&dir.join(RECHECK_FILE))?.unwrap_or_default();
     let open = change.state != ChangeState::Merged;
-    Ok(reformat::rechecks(&record, step, &change.reference)
-        .find(|recheck| open && holds(recheck))
-        .map_or_default(|recheck| recheck.paths))
+    let recheck = if reader == Reader::Round {
+        limiting(&record, step, &change.reference).filter(|recheck| open && holds(recheck))
+    } else {
+        reformat::rechecks(&record, step, &change.reference).find(|recheck| open && holds(recheck))
+    };
+    Ok(recheck.map_or_default(|recheck| recheck.paths))
 }
 
 /// The newest recheck of `pr` that found paths beyond the formatters.

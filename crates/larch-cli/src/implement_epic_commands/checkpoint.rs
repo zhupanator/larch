@@ -245,8 +245,8 @@ fn keep_continuation(run: &Run, body: &str) -> Result<String, String> {
     let Some(text) = blocks::read_block(body, "continuation") else {
         return Ok("continuation none".to_owned());
     };
-    run.write("continuation-epic.md", &text)?;
-    let path = run.dir.join("continuation-epic.md");
+    run.write(carrying::EPIC_CONTINUATION, &text)?;
+    let path = run.dir.join(carrying::EPIC_CONTINUATION);
     Ok(format!("continuation {}", path.display()))
 }
 

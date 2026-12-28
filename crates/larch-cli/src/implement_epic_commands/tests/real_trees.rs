@@ -940,7 +940,7 @@ mod real_trees_tests {
         );
         fs::write(home.join(".gitconfig"), config).expect("config");
         let (_, module) = module_path!().split_once("::").expect("a crate's module");
-        let mut command = Command::new(env::current_exe().expect("test executable")); // lint-subprocess-via-runner: ok test-only child
+        let mut command = Command::new(env::current_exe().expect("test executable")); // lint-subprocess-via-runner: ok test-only child with an environment of its own
         let output = command
             .args([
                 format!("{module}::a_merged_prs_recorded_base_serves_and_the_clone_is_removed"),

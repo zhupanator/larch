@@ -986,3 +986,148 @@ roots = [
 closure-max-lines = 3267
 closure-max-tokens = 61777
 closure-max-content-tokens = 61519
+
+# /implement-epic's protocol 2 (#9797): one group a role, its root the
+# instruction the role always gets and its conditional sources what only some
+# of its agents get. Each limit is the measurement reviewed with #9797; a PR
+# that grows an instruction raises the limit here and gives both figures.
+[[lint.prompt-source-budgets]]
+name = "epic-driver"
+roots = [
+  "skills/implement-epic/SKILL.md",
+  "skills/shared/readability-style.md",
+  "skills/shared/run-lifecycle.md",
+]
+root-max-lines = 363
+root-max-tokens = 7049
+root-max-content-tokens = 7020
+closure-max-lines = 363
+closure-max-tokens = 7049
+closure-max-content-tokens = 7020
+
+[[lint.prompt-source-budgets]]
+name = "epic-session"
+roots = ["skills/implement-epic/references/v2/session.md"]
+conditional-sources = [
+  "skills/shared/bgjob-wait.md",
+  "skills/implement-epic/references/v2/debugged.md",
+]
+root-max-lines = 230
+root-max-tokens = 13141
+root-max-content-tokens = 13126
+closure-max-lines = 230
+closure-max-tokens = 13141
+closure-max-content-tokens = 13126
+conditional-max-lines = 158
+conditional-max-tokens = 3233
+conditional-max-content-tokens = 3223
+
+[[lint.prompt-source-budgets]]
+name = "epic-owner"
+roots = ["skills/implement-epic/references/v2/owner.md"]
+conditional-sources = ["skills/implement-epic/references/v2/bug-report.md"]
+root-max-lines = 134
+root-max-tokens = 7809
+root-max-content-tokens = 7803
+closure-max-lines = 134
+closure-max-tokens = 7809
+closure-max-content-tokens = 7803
+conditional-max-lines = 19
+conditional-max-tokens = 449
+conditional-max-content-tokens = 447
+
+[[lint.prompt-source-budgets]]
+name = "epic-fixer"
+roots = ["skills/implement-epic/references/v2/fix.md"]
+conditional-sources = ["skills/implement-epic/references/v2/bug-report.md"]
+root-max-lines = 64
+root-max-tokens = 2179
+root-max-content-tokens = 2173
+closure-max-lines = 64
+closure-max-tokens = 2179
+closure-max-content-tokens = 2173
+conditional-max-lines = 19
+conditional-max-tokens = 449
+conditional-max-content-tokens = 447
+
+[[lint.prompt-source-budgets]]
+name = "epic-skill-step"
+roots = ["skills/implement-epic/references/v2/skill-step.md"]
+conditional-sources = ["skills/implement-epic/references/v2/bug-report.md"]
+root-max-lines = 81
+root-max-tokens = 1127
+root-max-content-tokens = 1119
+closure-max-lines = 81
+closure-max-tokens = 1127
+closure-max-content-tokens = 1119
+conditional-max-lines = 19
+conditional-max-tokens = 449
+conditional-max-content-tokens = 447
+
+[[lint.prompt-source-budgets]]
+name = "epic-review"
+roots = [
+  "skills/implement-epic/references/v2/review.md",
+  "skills/shared/review/focus.md",
+]
+conditional-sources = [
+  "skills/shared/review/search.md",
+  "skills/implement-epic/references/v2/bug-report-cli.md",
+]
+root-max-lines = 84
+root-max-tokens = 1452
+root-max-content-tokens = 1445
+closure-max-lines = 84
+closure-max-tokens = 1452
+closure-max-content-tokens = 1445
+conditional-max-lines = 34
+conditional-max-tokens = 780
+conditional-max-content-tokens = 776
+
+[[lint.prompt-source-budgets]]
+name = "epic-discuss"
+roots = ["skills/implement-epic/references/v2/discuss.md"]
+conditional-sources = ["skills/implement-epic/references/v2/bug-report-cli.md"]
+root-max-lines = 52
+root-max-tokens = 693
+root-max-content-tokens = 689
+closure-max-lines = 52
+closure-max-tokens = 693
+closure-max-content-tokens = 689
+conditional-max-lines = 17
+conditional-max-tokens = 307
+conditional-max-content-tokens = 305
+
+[[lint.prompt-source-budgets]]
+name = "epic-check"
+roots = ["skills/implement-epic/references/v2/check.md"]
+conditional-sources = ["skills/implement-epic/references/v2/bug-report-cli.md"]
+root-max-lines = 68
+root-max-tokens = 1013
+root-max-content-tokens = 1007
+closure-max-lines = 68
+closure-max-tokens = 1013
+closure-max-content-tokens = 1007
+conditional-max-lines = 17
+conditional-max-tokens = 307
+conditional-max-content-tokens = 305
+
+[[lint.prompt-source-budgets]]
+name = "epic-sort"
+roots = ["skills/shared/review/sort.md"]
+root-max-lines = 31
+root-max-tokens = 630
+root-max-content-tokens = 627
+closure-max-lines = 31
+closure-max-tokens = 630
+closure-max-content-tokens = 627
+
+[[lint.prompt-source-budgets]]
+name = "epic-sort-existing"
+roots = ["skills/shared/review/sort-existing.md"]
+root-max-lines = 28
+root-max-tokens = 542
+root-max-content-tokens = 539
+closure-max-lines = 28
+closure-max-tokens = 542
+closure-max-content-tokens = 539

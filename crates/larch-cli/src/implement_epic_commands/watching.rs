@@ -1715,6 +1715,11 @@ pub async fn watch_once(
             }
             Event::Waiting => {}
         }
+        // A notice for the debugger (#9915): the session passes it on.
+        let notices = super::debugging::watched(run)?;
+        if !notices.is_empty() {
+            return Ok(Outcome::ok(notices));
+        }
         let every = i64::try_from(settings.watch_seconds).unwrap_or(60);
         if two && priced_at.is_none_or(|at| now - at >= every) {
             priced_at = Some(now);

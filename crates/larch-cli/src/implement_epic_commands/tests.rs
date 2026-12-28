@@ -409,6 +409,34 @@ pub const fn names(kind: ForgeKind) -> Names {
     }
 }
 
+/// Whether this run writes the golden files of the filled briefs again: only
+/// where `LARCH_WRITE_V2_BRIEFS` is exactly `1`.
+pub fn writes_golden_briefs() -> bool {
+    is_switched_on(std::env::var_os("LARCH_WRITE_V2_BRIEFS").as_deref())
+}
+
+fn is_switched_on(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| value == "1")
+}
+
+#[cfg(test)]
+mod golden_switch_tests {
+    use super::is_switched_on;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn only_a_one_writes_the_golden_briefs() {
+        for (value, on) in [
+            (Some("1"), true),
+            (Some("0"), false),
+            (Some(""), false),
+            (None, false),
+        ] {
+            assert_eq!(is_switched_on(value.map(OsStr::new)), on, "{value:?}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod protocol_tests {
     use super::super::{

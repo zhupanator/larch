@@ -22,7 +22,7 @@ use larch_core::implement_epic::{
     },
     ledger::cell_text,
     operator_answers::{ASKED, parse_asked},
-    origins::{Input, WORDS, Word, cut_hold, parse_words, put_hold, said, take_grant},
+    origins::{Input, WORDS, Word, cut_hold, parse_words, put_hold, said, take_grant, typed},
     table::project_of,
     utc_now,
 };
@@ -151,7 +151,7 @@ pub fn give_from(
     if let Some(why) = grant_refusal(projects, words, gitlab) {
         return Err(refused(why));
     }
-    let input = said(inputs, words).map_err(refused)?;
+    let input = typed(inputs, words).map_err(refused)?;
     let grants = Evidence::<Grant>::read(dir).map_err(|why| refused(why.into()))?;
     let id = grants.next_id();
     // First, naming the grant: with no such grant it was cut short.

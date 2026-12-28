@@ -7236,6 +7236,33 @@ planning_issue = 9913
 migration_issue = 9914
 clean_install_test = "clean-install-run-and-debug-review"
 
+[[commands]]
+domain = "patch"
+verb = "build"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9913
+migration_issue = 9916
+clean_install_test = "clean-install-patch-build"
+
+[[commands]]
+domain = "patch"
+verb = "use"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9913
+migration_issue = 9916
+clean_install_test = "clean-install-patch-use"
+
+[[commands]]
+domain = "patch"
+verb = "list"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9913
+migration_issue = 9916
+clean_install_test = "clean-install-patch-list"
+
 [[callers]]
 path = ".claude/skills/analyze-issues/SKILL.md"
 kind = "skill"
@@ -7665,6 +7692,11 @@ rust = ["fluff-analysis analyze"]
 path = "skills/implement-epic/SKILL.md"
 kind = "skill"
 rust = ["implement-epic loop-answer", "implement-epic loop-end", "implement-epic loop-grant", "implement-epic loop-hold", "implement-epic loop-report", "implement-epic loop-start", "implement-epic loop-word"]
+
+[[callers]]
+path = "skills/implement-epic/references/v2/bug-report.md"
+kind = "skill"
+rust = ["implement-epic anomaly"]
 
 [[callers]]
 path = "skills/implement-epic/references/v2/fix.md"
@@ -8097,6 +8129,11 @@ kind = "skill"
 rust = ["run-and-debug resolve", "run-and-debug review"]
 
 [[callers]]
+path = "skills/run-and-debug/references/patch.md"
+kind = "skill"
+rust = ["bgjob start", "patch build", "patch use"]
+
+[[callers]]
 path = "skills/set-up-fork/SKILL.md"
 kind = "skill"
 rust = ["forked-repo setup"]
@@ -8174,7 +8211,7 @@ rust = ["agent dispatch-voters", "agent launch-codex-exec", "oos file", "plan-re
 [[callers]]
 path = "skills/status/SKILL.md"
 kind = "skill"
-rust = ["accounts check", "status check"]
+rust = ["accounts check", "patch list", "status check"]
 
 [[callers]]
 path = "skills/triage/SKILL.md"
@@ -8184,7 +8221,7 @@ rust = ["issue list-issues", "issue title-eligibility", "triage apply", "triage 
 [[callers]]
 path = "skills/upgrade-larch/SKILL.md"
 kind = "skill"
-rust = ["upgrade-larch run"]
+rust = ["patch list", "upgrade-larch run"]
 
 [[callers]]
 path = "skills/voter-calibration/SKILL.md"

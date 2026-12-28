@@ -1328,7 +1328,7 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-fn is_semver(value: &str) -> bool {
+pub fn is_semver(value: &str) -> bool {
     let mut parts = value.split('.');
     let Some(major) = parts.next() else {
         return false;

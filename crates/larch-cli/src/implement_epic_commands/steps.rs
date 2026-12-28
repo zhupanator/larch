@@ -941,6 +941,9 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         owner_values(run, step, &template, &mut values)?;
     }
     let filled = brief::fill(&template, &values, &["context", "findings"])?;
+    let part =
+        super::debugging::brief_part(run, (&args.step, role.is_panel(), &description), root)?;
+    let filled = filled + &part;
     let suffix = if number > 1 {
         format!("-{number}")
     } else {
@@ -1271,10 +1274,14 @@ pub fn log(args: &LogArgs) -> Verb {
     if args.phase == "risk" {
         return Err("unknown phase `risk`".to_owned());
     }
-    timeline::check(protocol, &args.phase, &args.text)?;
+    // A review's seats may be given apart by blanks: the log gets the form.
+    let text = match timeline::check(protocol, &args.phase, &args.text)? {
+        Some(timeline::Text::Review(review)) => review.to_string(),
+        _ => args.text.clone(),
+    };
     run.log(
         &args.step,
-        &waiting::log_line(&utc_now(), &args.phase, &args.text),
+        &waiting::log_line(&utc_now(), &args.phase, &text),
     )?;
     // These phases' texts start with their round's bare number.
     if protocol == 2
@@ -1776,15 +1783,53 @@ pub(super) fn settle_files(dir: &Path) -> Result<BTreeMap<String, String>, Strin
 /// `settle` (#9185): read the round's triage, findings and vote files in
 /// one scan of the step directory, then tally them. A step the run's
 /// migration line names counts its version-58 rounds toward its cap (#9141).
+/// Its `settled` line goes to the step's log.
 pub fn settle(args: &SettleArgs) -> Verb {
-    let migrated =
-        step_of(&args.dir).is_ok_and(|(run, step)| super::checkpoint::migrated(&run, &step));
-    tally::settle(args.round, &settle_files(&args.dir)?, migrated)
-        .map(Outcome::ok)
-        .map_err(|faults| faults.join("; "))
+    let step = step_of(&args.dir).ok();
+    let migrated = step
+        .as_ref()
+        .is_some_and(|(run, step)| super::checkpoint::migrated(run, step));
+    let lines = tally::settle(args.round, &settle_files(&args.dir)?, migrated)
+        .map_err(|faults| faults.join("; "))?;
+    if let Some((run, step)) = &step
+        && run.protocol()? == 2
+    {
+        for line in lines.iter().filter(|line| line.starts_with("settled ")) {
+            log_settled(run, step, line)?;
+        }
+    }
+    Ok(Outcome::ok(lines))
+}
+
+/// Log `settle`'s `settled` line, unless a call before it logged the same
+/// line and no review, triage or discussion was logged since.
+fn log_settled(run: &Run, step: &str, line: &str) -> Result<(), String> {
+    let log = read_optional_file(&run.step_dir(step)?.join("log.md"))?;
+    let (entries, _) = timeline::parse_timeline(&format!("### {step}\n{log}"));
+    let logged = entries
+        .iter()
+        .rev()
+        .find(|entry| ["settled", "review", "triage", "discuss"].contains(&entry.phase.as_str()))
+        .is_some_and(|entry| entry.phase == "settled" && entry.text == line);
+    if logged {
+        return Ok(());
+    }
+    run.log(step, &waiting::log_line(&utc_now(), "settled", line))
 }
 
 pub(super) fn log_anomaly(
+    run: &Run,
+    what: &str,
+    place: &str,
+    instead: &str,
+    filed: &str,
+) -> Result<u32, String> {
+    let _lock = super::debugging::hold_run(run)?;
+    add_anomaly(run, what, place, instead, filed)
+}
+
+/// [`log_anomaly`] under the run's ledger lock, which the caller holds.
+pub(super) fn add_anomaly(
     run: &Run,
     what: &str,
     place: &str,
@@ -2183,28 +2228,39 @@ pub fn move_out(args: &MoveArgs) -> Verb {
 
 pub fn anomaly(args: &AnomalyArgs) -> Verb {
     let run = Run::open(&args.run)?;
+    // The debugger files and repairs its bugs, not `SKILL_BUGS_REPO`.
+    if super::debugging::debugged(&run)? {
+        return super::debugging::anomaly(&run, args);
+    }
+    // What follows is published.
+    if super::debugging::reports(args) {
+        return Err(
+            "anomaly --by, --step, --blocking and --private are for a run under /run-and-debug; nothing written"
+                .to_owned(),
+        );
+    }
+    let (Some(what), Some(place), Some(instead)) = (&args.what, &args.place, &args.instead) else {
+        return Err("anomaly --entry and --open are for a run under /run-and-debug".to_owned());
+    };
     let settings = Run::settings()?;
     let Some(repo) = settings.skill_bugs_repo else {
         let number = log_anomaly(
             &run,
-            &args.what,
-            &args.place,
-            &args.instead,
+            what,
+            place,
+            instead,
             "- SKILL_BUGS_REPO is unset; named in the hand-back",
         )?;
         return Ok(Outcome::ok(vec![format!("anomaly A{number} -")]));
     };
     with_forge(&run.epic(), async |forge, _| {
-        let title = format!("/implement-epic: {}", one_line(&args.what));
-        let body = format!(
-            "What: {}\nWhere: {}\nInstead: {}\n",
-            args.what, args.place, args.instead
-        );
+        let title = format!("/implement-epic: {}", one_line(what));
+        let body = format!("What: {what}\nWhere: {place}\nInstead: {instead}\n");
         let filed = forge
             .create_issue(&repo, &title, &body, &["bug".to_owned()])
             .await
             .map_err(|error| error.to_string())?;
-        let number = log_anomaly(&run, &args.what, &args.place, &args.instead, &filed)?;
+        let number = log_anomaly(&run, what, place, instead, &filed)?;
         Ok(Outcome::ok(vec![format!("anomaly A{number} {filed}")]))
     })
 }

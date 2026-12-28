@@ -8,6 +8,7 @@ mod work_outside_tests {
     use crate::implement_epic_commands::{
         BriefArgs, ContextArgs, ImplementEpicCommand, Outcome, ReviewCliArgs, WorkRoundArgs,
         checkpoint::checkpoint,
+        debugging::note_session,
         review_cli::{CallSetup, review_cli},
         steps,
         watching::{EXIT_UNPRICED, context},
@@ -453,6 +454,48 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 .lines;
                 assert_eq!(line, [format!("{verdict} {tokens} 1")], "{description}");
             }
+        }
+    }
+
+    /// #9915: a work's agents and reviewer CLIs under `/run-and-debug` report
+    /// larch's bugs as a step's do, under the work's key.
+    #[test]
+    fn a_works_agents_and_reviewers_report_larch_bugs() {
+        for kind in KINDS {
+            let setup = setup_with(kind, 2, "s1");
+            let run = &setup.world.run;
+            let looped = setup.world.scratch().join("loop");
+            fs::create_dir_all(&looped).expect("loop");
+            run.write("run.tsv", &format!("loop\t{}\n", looped.display()))
+                .expect("run.tsv");
+            note_session(&looped, &run.session().1).expect("note");
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            for (role, part) in [
+                ("review", "`larch-bug: "),
+                ("rewrite", "--step @q6 --by \"q6 rewrite\""),
+            ] {
+                steps::brief_at(&setup.brief_args(Some("q6"), "", role), root.to_str())
+                    .expect("brief");
+                let text = read(&setup.dir(), &format!("{role}-brief.md"));
+                assert!(text.contains(part), "{text}");
+            }
+            fs::write(
+                setup.record.with_extension("answer"),
+                "larch-bug: no issue-4.md | the inputs | read issue 3\nlarch-bug-private: a token leaks | the brief | stopped\n<<<IMPLEMENT-EPIC-ANSWER\nresult: agreed\nIMPLEMENT-EPIC-ANSWER>>>\n",
+            )
+            .expect("answer");
+            let lines = setup.answered("codex", 1);
+            for told in [
+                "anomaly A1 - for the debugger",
+                "anomaly P1 - for the debugger",
+            ] {
+                assert!(lines.contains(&told.to_owned()), "{lines:?}");
+            }
+            assert!(!lines.concat().contains("token"), "{lines:?}");
+            let kept = run.read("anomalies.md");
+            assert!(kept.contains("no issue-4.md") && kept.contains("step @q6"));
+            assert!(!kept.contains("token"));
+            assert_eq!(read(&setup.dir(), "answer-1-codex.md"), "result: agreed\n");
         }
     }
 

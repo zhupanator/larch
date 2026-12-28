@@ -135,6 +135,18 @@ regression coverage lives in the projection and pin cases in
 `crates/larch-cli/src/release_publish.rs`, and
 `crates/larch-cli/tests/release_assets.rs`.
 
+A local patched copy (`larch patch build`, #9916) is no release and never
+supplies release provenance. It is an installation of its own, named by an
+identifier derived from its manifest, which records the release's projection
+commit, the one local commit that its files and executable both come from, and
+every merged fix in between. It keeps the base's version for compatibility, so
+its identifier, never that version, tells it from the release. It is published
+whole, outside the plugin cache, and neither changes an installed release nor is
+changed by one. Mechanical backing: `check_patch` in `scripts/larch.sh` refuses
+a copy whose place, manifest or executable does not match its receipt before
+anything in it runs; regression coverage lives in
+`crates/larch-cli/src/patch_commands/tests.rs`.
+
 ### I-Cutover-1: A command changes owner atomically
 
 A command owner changes only in the change that lands the complete implementation, switches every production caller, removes the superseded owner, and proves clean-install execution through the verified runtime entrypoint. No dual owner, bridge, shim, selector fallback, or pending-removal state is valid. Mechanical backing: the final command registry, production caller inventory, permanent retired-runtime regression rules, and clean-install coverage matrix.

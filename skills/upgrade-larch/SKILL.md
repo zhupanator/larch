@@ -32,6 +32,14 @@ If the driver stopped because the marketplace-pinned `stable` branch is not at t
 
 If the driver printed `Rolled the active larch plugin root back to`, report that new sessions stay on that prior version and tell the user to retry. It refuses the rollback when it would discard a change of another plugin or of a project's larch entry. If it printed a repair command instead, relay that command verbatim and tell the user to run it from a terminal outside Claude Code before starting new sessions.
 
+3. After a successful run, name the local patched copies this machine keeps:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" patch list --release "<installed version>"
+```
+
+If it prints nothing, say nothing. Otherwise report each `patch` and its `fix` rows. `included` means the release's history has the fix. For `unknown`, name the regression test in the row, to run on the new release before leaving the copy. Report an `unusable` copy with its reason. Never remove a copy or switch a session.
+
 See the Rust `upgrade-larch` command for the driver contract and failure recovery. `/release` Step 7 runs both `upgrade-larch release-step7-root` and `upgrade-larch run` from the release working tree.
 
 Edit-in-sync: marketplace-source changes also touch `.claude-plugin/marketplace.json`, the Rust `upgrade-larch` command, `.claude/skills/release/SKILL.md`, `docs/installation-and-setup.md`, `docs/skills.md`, and `docs/security/supply-chain-credentials-and-services.md`.

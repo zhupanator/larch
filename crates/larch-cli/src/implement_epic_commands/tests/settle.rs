@@ -3,7 +3,8 @@
 //! stdout.
 #[cfg(test)]
 mod settle_tests {
-    use crate::implement_epic_commands::{SettleArgs, steps};
+    use crate::implement_epic_commands::{ImplementEpicCommand, SettleArgs, round_names, steps};
+    use larch_core::implement_epic::forge::ForgeKind;
     use std::{fs, path::Path};
 
     fn settle(dir: &Path, round: u32) -> Result<Vec<String>, String> {
@@ -12,6 +13,19 @@ mod settle_tests {
             round,
         })
         .map(|outcome| outcome.lines)
+    }
+
+    /// What the command line prints of `settle`, with the rounds in it named.
+    fn printed(dir: &Path, round: u32) -> Vec<String> {
+        let args = || SettleArgs {
+            dir: dir.to_path_buf(),
+            round,
+        };
+        let step = round_names::step_of(&ImplementEpicCommand::Settle(args()));
+        assert!(step.is_some());
+        round_names::in_result(step, steps::settle(&args()))
+            .expect("settled")
+            .lines
     }
 
     fn write(dir: &Path, name: &str, text: &str) {
@@ -58,8 +72,56 @@ mod settle_tests {
             "heads: abc\n## 2. amend new: shorter\nseverity: blocking\nfix: one line\n",
         );
         let lines = settle(dir.path(), 1).expect("settled");
-        assert_eq!(lines[1], "item\t2\tfix\t2.1.codex\tblocking\tagreed 1");
+        assert_eq!(
+            lines[1],
+            "item\t2\tfix\t2.1.codex\tblocking\tagreed in round 1"
+        );
         assert_eq!(lines.last().map(String::as_str), Some("due compile"));
+    }
+
+    /// `settle` logs its own `settled` line, a repeated call only once, and
+    /// `check-worker` takes the wording it prints (#10026).
+    #[test]
+    fn settle_logs_its_line_and_its_wording_passes_check_worker() {
+        let world = super::super::World::new(ForgeKind::GitHub, "a/app#1");
+        world.run.write("protocol", "2\n").expect("protocol");
+        let dir = world.run.step_dir("s1").expect("step");
+        for file in ["triage-1.md", "findings-1-codex.md"] {
+            fs::copy(step_dir().path().join(file), dir.join(file)).expect("copy");
+        }
+        write(
+            &dir,
+            "vote-1-1-owner.md",
+            "## 2. keep\nseverity: blocking\n",
+        );
+        write(
+            &dir,
+            "vote-1-1-codex.md",
+            "heads: abc\n## 2. keep\nseverity: blocking\n",
+        );
+        settle(&dir, 1).expect("settled");
+        let lines = printed(&dir, 1);
+        let log = fs::read_to_string(dir.join("log.md")).expect("log");
+        let settled = " settled: settled accepted 1 agreed 1 majority 0 tie 0 dropped 0 open 0\n";
+        assert_eq!(log.matches(settled).count(), 1, "{log}");
+
+        let how = lines[1].rsplit('\t').next().expect("how");
+        assert_eq!(how, "agreed in round 1");
+        // The second is how version 61.1.1 printed it.
+        for how in [how, "agreed 1"] {
+            write(
+                &dir,
+                "findings-1.md",
+                &format!(
+                    "heads: abc\n## 1. not blocking: one\nFix 1a: a\nsettled: accepted\n## 2. blocking: two\nFix 2a: b\nsettled: {how}\n"
+                ),
+            );
+            assert_eq!(
+                super::super::compiled::compiled_tests::compiled(&dir, 1),
+                Ok(vec!["findings-1.md: 1 blocking, 1 not blocking".to_owned()]),
+                "{how}"
+            );
+        }
     }
 
     #[test]

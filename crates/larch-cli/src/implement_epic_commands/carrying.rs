@@ -13,7 +13,6 @@ use super::{
     leftover::LEFTOVER,
     posting, read_file,
     recording::{RECORDED, REFUSED},
-    recovering::earlier_dirs,
     round_files::{
         CARRIED, RoundLock, listable, lock_seconds, mend_carried, write_carried, write_durable,
     },
@@ -44,6 +43,13 @@ pub const CONTINUED: &str = "continued.md";
 
 /// A step's log, which an earlier run's is joined to.
 const LOG: &str = "log.md";
+
+/// The run file with every line of the logs carried into the log of `step`: a
+/// recovery carries them one at a time, and each stays before the run's own
+/// lines. It is no file of the step, so no later run takes it over.
+fn carried_log(step: &str) -> String {
+    format!("carried-log-{step}.md")
+}
 
 /// One file to carry.
 struct Copy {
@@ -243,20 +249,28 @@ impl Plan<'_> {
     }
 
     /// The log `own` of a step of the run with the earlier runs', `theirs`.
-    /// Its lines that are also in `earlier` are no lines of the run's own.
-    fn joined(
-        &self,
-        own: &Path,
-        theirs: &[u8],
-        earlier: &BTreeSet<String>,
-    ) -> Result<Vec<u8>, String> {
+    /// Its lines that are also in `carried` are no lines of the run's own.
+    fn joined(&self, own: &Path, theirs: &[u8], carried: &str) -> Result<Vec<u8>, String> {
         let own = fs::read(own).map_err(|error| format!("{}: {error}", own.display()))?;
         let started = read_pairs(&self.run.dir.join(RUN_TSV))
             .get("started")
             .and_then(|time| time.parse().ok());
         let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
-        let of_run = |line: &str, time| time >= started && !earlier.contains(line);
+        let carried: BTreeSet<&str> = carried.lines().collect();
+        let of_run = |line: &str, time| time >= started && !carried.contains(line);
         Ok(joined_log(&text(theirs), &text(&own), of_run).into_bytes())
+    }
+
+    /// Add the lines of `log`, about to be carried into the log of `step`, to
+    /// its [`carried_log`]: all the lines there now.
+    fn keep_carried(&self, step: &str, log: &[u8]) -> Result<String, String> {
+        let name = carried_log(step);
+        let mut kept = self.run.read_kept(&name)?;
+        if !has_lines(kept.as_bytes(), log) {
+            kept = joined_log(&kept, &String::from_utf8_lossy(log), |_, _| false);
+            self.run.write(&name, &kept)?;
+        }
+        Ok(kept)
     }
 
     /// Plan every file under `dir`, subdirectories too, refusing a symlink.
@@ -393,13 +407,9 @@ impl Plan<'_> {
     fn copy(&self) -> Result<Vec<String>, String> {
         let mut lines = Vec::new();
         let mut by_step: BTreeMap<&str, Vec<&Copy>> = BTreeMap::new();
-        let mut earlier = BTreeMap::new();
         for copy in &self.copies {
-            if copy.rel == LOG {
-                if self.own_has(&copy.step, &copy.bytes)? {
-                    continue;
-                }
-                earlier.insert(copy.step.as_str(), earlier_lines(self.run, &copy.step)?);
+            if copy.rel == LOG && self.own_has(&copy.step, &copy.bytes)? {
+                continue;
             }
             by_step.entry(&copy.step).or_default().push(copy);
         }
@@ -417,11 +427,13 @@ impl Plan<'_> {
             write_carried(&dir, &listed)?;
             for copy in copies {
                 let own = dir.join(&copy.rel);
-                let joined = earlier
-                    .get(step)
-                    .filter(|_| copy.rel == LOG && own.is_file())
-                    .map(|earlier| self.joined(&own, &copy.bytes, earlier))
-                    .transpose()?;
+                let mut joined = None;
+                if copy.rel == LOG {
+                    let carried = self.keep_carried(step, &copy.bytes)?;
+                    if own.is_file() {
+                        joined = Some(self.joined(&own, &copy.bytes, &carried)?);
+                    }
+                }
                 let bytes = joined.as_ref().unwrap_or(&copy.bytes);
                 write_durable(&dir, &copy.rel, bytes, Some(copy.modified))?;
             }
@@ -437,22 +449,6 @@ fn has_lines(log: &[u8], other: &[u8]) -> bool {
         text.lines().map(str::to_owned).collect()
     };
     lines(log).is_superset(&lines(other))
-}
-
-/// The lines of the logs that the loop's earlier runs have of `step`: a
-/// recovery carries them one at a time, so the run's own log may have some.
-fn earlier_lines(run: &Run, step: &str) -> Result<BTreeSet<String>, String> {
-    let mut lines = BTreeSet::new();
-    for dir in earlier_dirs(run, step)? {
-        let log = dir.join(LOG);
-        let bytes = match fs::read(&log) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            bytes => bytes.map_err(|error| format!("{}: {error}", log.display()))?,
-        };
-        let text = String::from_utf8_lossy(&bytes);
-        lines.extend(text.lines().map(str::to_owned));
-    }
-    Ok(lines)
 }
 
 /// A step's log `own` with the log `theirs` of the earlier runs: every line of

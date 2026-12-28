@@ -1492,6 +1492,72 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
         }
     }
 
+    /// #10077: the log of a session that ended, which nothing carries, can't be
+    /// read: the files of the one that broke off after it are carried all the
+    /// same, by `recover` and by a continuation that names them, whether the
+    /// run has a log of the step already or none.
+    #[test]
+    fn an_unread_log_of_an_ended_session_stops_no_carry() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for (kind, asked, named) in KINDS.into_iter().flat_map(|kind| {
+            [(false, false), (true, false), (false, true), (true, true)]
+                .map(|(asked, named)| (kind, asked, named))
+        }) {
+            let (looped, ended) = first(kind);
+            agent(&looped, "s", "session 1", None, Says::Ended);
+            let shut = ended.dir.join("steps/s1/log.md");
+            fs::write(&shut, "- 2026-01-01T00:00:00Z note: a\n").expect("log");
+            let naming = |run: &Run| {
+                format!(
+                    "#### Where the run stands\nx\n#### First\nCarry {}.\n#### Instructions\nx\n",
+                    run.dir.join("steps/s1").display()
+                )
+            };
+            ended.write("epic.md", "Plan.\n").expect("checkpoint");
+            let file = ended.dir.join("continue.md");
+            fs::write(&file, naming(&ended)).expect("continuation");
+            let file = file.display().to_string();
+            looped.hand_back(1, "blocked", &ended.dir, &file, "none");
+            let end = looped.end();
+            assert!(end[0].starts_with("stop\tblocked"), "{end:?}");
+            let broken = session(&looped, kind, 2);
+            agent(&looped, "s2", "session 2", None, Says::Ended);
+            let theirs = "- 2026-01-02T00:00:00Z note: b\n";
+            let dir = broken.dir.join("steps/s1");
+            fs::create_dir_all(&dir).expect("dir");
+            fs::write(dir.join("log.md"), theirs).expect("log");
+            break_off(&looped);
+            let run = session(&looped, kind, 3);
+            let log = run.dir.join("steps/s1/log.md");
+            let own = if asked {
+                format!("- {} ask: q1 s1\n", stamp(SystemTime::now()))
+            } else {
+                String::new()
+            };
+            if asked {
+                fs::create_dir_all(log.parent().expect("step")).expect("dir");
+                fs::write(&log, &own).expect("log");
+            }
+            fs::set_permissions(&shut, fs::Permissions::from_mode(0)).expect("mode");
+            let carried = format!("carried 1 {}", broken.dir.display());
+            if named {
+                let file = looped.scratch().join("next.md");
+                fs::write(&file, naming(&broken)).expect("continuation");
+                assert_eq!(lines(carrying::read(&run.dir, Some(&file)))[1], carried);
+            } else {
+                assert_eq!(
+                    recovered(&run, None),
+                    [carried.as_str(), "recovered session 2", "recovered"]
+                );
+                assert_free(&run);
+            }
+            assert_eq!(
+                fs::read_to_string(&log).expect("log"),
+                format!("{theirs}{own}")
+            );
+        }
+    }
+
     /// #10077: with the directory above the steps' unread, or one of its
     /// entries, no step is known free: recovery says so and settles nothing.
     #[test]

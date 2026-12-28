@@ -20,6 +20,7 @@ use crate::implement_epic_commands::{
     publishing::{Destination, establish},
     round_inputs,
 };
+use larch_core::ExternalProcessRunner;
 use larch_core::implement_epic::{
     brief::shared_text,
     checks::Files,
@@ -123,7 +124,7 @@ pub async fn sort_findings(
             lines.push(why);
             return Ok(Outcome::with_code(lines, super::BUSY_EXIT));
         }
-        let staged = stage(forge, run, &request, &files).await?;
+        let staged = stage(forge, run, (&request, setup.runner), &files).await?;
         if stop.arrived().await {
             staged.remove();
             lines.push("stopped".to_owned());
@@ -343,12 +344,12 @@ pub fn brief(claims: &str, prs: &[larch_core::implement_epic::inputs::PrInput]) 
 async fn stage(
     forge: &dyn RunForge,
     run: &Run,
-    request: &Request,
+    (request, runner): (&Request, &dyn ExternalProcessRunner),
     files: &Files,
 ) -> Result<Staged, String> {
     let read = read_step(forge, run, request).await?;
     let changes = &read.changes;
-    let (clone, heads, bases) = checked_clone(request, changes)?;
+    let (clone, heads, bases) = checked_clone(request, changes, runner)?;
     let tips = round_inputs::tips(forge, changes).await?;
     let dir = run.step_dir(&request.step)?;
     let now = call_inputs(&dir, request, changes, &heads, &bases, &tips, None)?.inputs;

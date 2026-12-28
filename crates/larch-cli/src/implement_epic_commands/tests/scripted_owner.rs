@@ -285,6 +285,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
             let pins = PanelPins::shipped().expect("pins");
             call(&CallSetup {
+                runner: &larch_adapters::TokioProcessRunner::default(),
                 pins: &pins,
                 limits: &limits,
                 environment: &environment,

@@ -1,8 +1,12 @@
 //! The judge of a round's new findings and the command that runs a whole
-//! round (#9990), with a fake Claude whose calls are scripted one by one.
+//! round (#9990), with a fake Claude whose calls are given one by one.
 #[cfg(test)]
 mod sorting_tests {
-    use super::super::{SONNET_SESSION, Setup, THREAD, block_on, last, read, setup, stop_when};
+    use super::super::{
+        SONNET_SESSION, Setup, THREAD, block_on, last, listed,
+        programs::{Answering, Reply},
+        read, setup, stop_when,
+    };
     use crate::implement_epic_commands::{
         Outcome, ReviewCliArgs, ReviewPanelArgs, ReviewedArgs, SortFindingsArgs, Verb,
         account::EpicAccount,
@@ -34,7 +38,7 @@ mod sorting_tests {
         future::{Future, pending, ready},
         os::unix::fs::{PermissionsExt as _, symlink},
         path::{Path, PathBuf},
-        sync::{Barrier, Mutex},
+        sync::{Arc, Barrier, Mutex},
     };
 
     /// The usage rows' role, CLI, attempt and status, in order.
@@ -50,23 +54,21 @@ mod sorting_tests {
     }
 
     impl Setup {
-        /// A fake Claude whose call `n`, counted from here, runs `steps[n - 1]`
-        /// as a script; each call past them fails to start.
-        fn claude_steps(&self, steps: &[String]) {
-            let at = |name: &str| self.record.with_extension(name).display().to_string();
-            let _ = fs::remove_file(at("count"));
-            let _ = fs::remove_file(at("claude-args"));
-            for number in 1..=9 {
-                let _ = fs::remove_file(at(&format!("step-{number}")));
-            }
-            for (index, step) in steps.iter().enumerate() {
-                fs::write(at(&format!("step-{}", index + 1)), step).expect("step");
-            }
-            self.claude_script(&format!(
-                "n=$(($(cat '{0}' 2>/dev/null || echo 0) + 1))\necho $n > '{0}'\nexec sh \"{1}-$n\"\n",
-                at("count"),
-                at("step"),
-            ));
+        /// A fake Claude whose call `n`, counted from here, ends as
+        /// `steps[n - 1]` says; each call past them fails to start.
+        fn claude_steps(&self, steps: &[Step]) {
+            let _ = fs::remove_file(self.record.with_extension("claude-args"));
+            let steps = steps.to_vec();
+            let steps = Mutex::new(steps.into_iter());
+            self.claude(move || {
+                let step = steps.lock().expect("steps").next();
+                async move {
+                    match step {
+                        Some(step) => step().await,
+                        None => Reply::exits(127, "no such step"),
+                    }
+                }
+            });
         }
 
         /// The command lines of the calls since [`Self::claude_steps`].
@@ -109,6 +111,7 @@ mod sorting_tests {
             let path = format!("{}:/usr/bin:/bin", self.bin.display());
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
             let call = CallSetup {
+                runner: &*self.programs,
                 pins: &PanelPins::shipped().expect("shipped pins"),
                 limits: &limits,
                 environment: &environment,
@@ -160,16 +163,36 @@ mod sorting_tests {
         }
     }
 
+    /// How one call of the fake Claude goes.
+    type Step = Arc<dyn Fn() -> Answering + Send + Sync>;
+
+    fn step(reply: Reply) -> Step {
+        Arc::new(move || Box::pin(ready(reply.clone())))
+    }
+
+    /// A step that fails and says nothing.
+    fn fails() -> Step {
+        step(Reply::exits(1, ""))
+    }
+
+    /// `then`, once `first` was done.
+    fn after(first: impl Fn() + Send + Sync + 'static, then: Step) -> Step {
+        Arc::new(move || {
+            first();
+            then()
+        })
+    }
+
     /// A step of the fake Claude that answers `text`.
-    fn answers(text: &str) -> String {
+    fn answers(text: &str) -> Step {
         let result = json!({"type": "result", "subtype": "success", "is_error": false,
             "result": text, "session_id": SONNET_SESSION,
             "usage": {"input_tokens": 5, "output_tokens": 2}});
-        format!("cat <<'EOF'\n{result}\nEOF\n")
+        step(Reply::says(format!("{result}\n")))
     }
 
     /// [`answers`] in the form a reviewer's answer has.
-    fn reviews(text: &str) -> String {
+    fn reviews(text: &str) -> Step {
         answers(&format!(
             "<<<IMPLEMENT-EPIC-ANSWER\n{text}\nIMPLEMENT-EPIC-ANSWER>>>"
         ))
@@ -192,12 +215,16 @@ mod sorting_tests {
         );
         let brief = setup.record.with_extension("brief");
         let lines = "B001 | KEEP | harm | a\nB002 | KEEP | requirement | b\nB003 | KEEP | ordinary | c\nB004 | FILE | older | d\nB005 | DISCARD | false | e\nB006 | DISCARD | older | f\nB007 | DISCARD | minor | g";
-        setup.claude_steps(&[format!(
-            "cat '{}'/.git/scratch/review-sort-*/brief.md > '{}'\n{}",
-            clone.display(),
-            brief.display(),
-            answers(lines)
-        )]);
+        let (scratch, copy) = (clone.join(".git/scratch"), brief.clone());
+        let read_brief = move || {
+            let mut stages = listed(&scratch).into_iter();
+            let stage = stages.find(|name| {
+                name.starts_with("review-sort-") && scratch.join(name).join("brief.md").exists()
+            });
+            let brief = scratch.join(stage.expect("a stage")).join("brief.md");
+            fs::copy(brief, &copy).expect("brief");
+        };
+        setup.claude_steps(&[after(read_brief, answers(lines))]);
         let outcome = setup.sort(&clone);
         assert_eq!(
             outcome.lines,
@@ -301,7 +328,7 @@ mod sorting_tests {
             let setup = setup(ForgeKind::GitHub);
             let clone = setup.clone();
             setup.one_claim(&clone);
-            let mut steps = vec!["exit 1\n".to_owned(); failures];
+            let mut steps = vec![fails(); failures];
             steps.push(answers(KEPT));
             setup.claude_steps(&steps);
             let outcome = setup.sort(&clone);
@@ -332,7 +359,11 @@ mod sorting_tests {
         setup.one_claim(&clone);
         let args = setup.sorting_args(&clone);
         let begun = setup.world.scratch().join("begun");
-        let slow = format!(": > '{}'\nsleep 30\n", begun.display());
+        let mark = begun.clone();
+        let slow: Step = Arc::new(move || {
+            fs::write(&mark, "").expect("begun");
+            Box::pin(pending())
+        });
 
         setup.claude_steps(&[]);
         let before = setup.sort_as(&args, None, ready(())).expect("stopped");
@@ -348,7 +379,7 @@ mod sorting_tests {
 
         // The first call ends with no answer, and the stop comes in the second.
         fs::remove_file(&begun).expect("begun");
-        setup.claude_steps(&["exit 1\n".to_owned(), slow]);
+        setup.claude_steps(&[fails(), slow]);
         let between = setup
             .sort_as(&args, None, stop_when(begun))
             .expect("stopped");
@@ -382,7 +413,7 @@ mod sorting_tests {
             let setup = setup(ForgeKind::GitHub);
             let clone = setup.clone();
             setup.one_claim(&clone);
-            setup.claude_steps(&["exit 1\n".to_owned(), answers(KEPT)]);
+            setup.claude_steps(&[fails(), answers(KEPT)]);
             setup.refuse_posts_after(passes);
             let refused = setup.sort(&clone);
             assert_eq!(refused.code, 5, "{passes}: {:?}", refused.lines);
@@ -410,7 +441,7 @@ mod sorting_tests {
         let account = setup.world.scratch().join("account");
         fs::create_dir_all(&account).expect("account");
         fs::write(account.join("selection"), "work").expect("selection");
-        setup.claude_steps(&["echo 'Not logged in' >&2\nexit 1\n".to_owned()]);
+        setup.claude_steps(&[step(Reply::exits(1, "Not logged in"))]);
         let ended = setup
             .sort_as(
                 &setup.sorting_args(&clone),
@@ -490,8 +521,8 @@ mod sorting_tests {
             setup.heads_line()
         ));
         setup.claude_steps(&[
-            "exit 1\n".to_owned(),
-            "exit 1\n".to_owned(),
+            fails(),
+            fails(),
             answers("B001 | KEEP | harm | a\nB002 | DISCARD | minor | b"),
         ]);
         let args = round_of(
@@ -599,11 +630,7 @@ mod sorting_tests {
 
     /// A fake Codex whose every call fails.
     fn no_codex(setup: &Setup) {
-        fs::write(
-            setup.bin.join("codex"),
-            "#!/bin/sh\ncat >/dev/null\nexit 1\n",
-        )
-        .expect("codex");
+        setup.failing("codex", "");
     }
 
     /// #9990: with every reviewer out the round is unanswered, never clean, and
@@ -643,7 +670,7 @@ mod sorting_tests {
                 setup.heads_line()
             ))
         };
-        let failed = "exit 1\n".to_owned();
+        let failed = fails();
         setup.claude_steps(&[
             failed.clone(),
             failed,
@@ -718,7 +745,7 @@ mod sorting_tests {
                 "{}\n## 1. wrong\nsrc/a.rs:1\nfindings: 1",
                 setup.heads_line()
             ));
-            let failed = "exit 1\n".to_owned();
+            let failed = fails();
             setup.claude_steps(&[
                 failed.clone(),
                 failed,
@@ -824,11 +851,12 @@ mod sorting_tests {
         setup.one_claim(&clone);
         let file = setup.dir().join("findings-1-codex.md");
         let text = fs::read_to_string(&file).expect("findings");
-        setup.claude_steps(&[format!(
-            "sed 's/wrong/another defect/' '{0}' > '{0}.new'\nmv '{0}.new' '{0}'\n{1}",
-            file.display(),
-            answers(KEPT)
-        )]);
+        let raised = file.clone();
+        let edit = move || {
+            let text = fs::read_to_string(&raised).expect("findings");
+            fs::write(&raised, text.replace("wrong", "another defect")).expect("findings");
+        };
+        setup.claude_steps(&[after(edit, answers(KEPT))]);
         let why = setup
             .sort_as(&setup.sorting_args(&clone), None, pending())
             .map(|outcome| outcome.lines)
@@ -854,11 +882,15 @@ mod sorting_tests {
         let setup = setup(ForgeKind::GitHub);
         let clones = [setup.clone(), setup.clone()];
         setup.one_claim(&clones[0]);
-        setup.claude_steps(&[format!("sleep 1\n{}", answers(KEPT))]);
+        setup.claude_steps(&[answers(KEPT)]);
+        setup.programs.first("claude", || {
+            tokio::time::sleep(std::time::Duration::from_secs(1))
+        });
         let limits = cli_limits(|_| None).expect("limits");
         let path = format!("{}:/usr/bin:/bin", setup.bin.display());
         let environment = [(ChildEnvironment::Path, OsString::from(path))];
         let call = CallSetup {
+            runner: &*setup.programs,
             pins: &PanelPins::shipped().expect("shipped pins"),
             limits: &limits,
             environment: &environment,
@@ -892,7 +924,7 @@ mod sorting_tests {
         let setup = setup(ForgeKind::GitHub);
         let clone = setup.clone();
         setup.one_claim(&clone);
-        setup.claude_steps(&["exit 1\n".to_owned(), answers(KEPT)]);
+        setup.claude_steps(&[fails(), answers(KEPT)]);
         let asked = Mutex::new(Vec::new());
         let admitted = |cli: Cli| {
             let count = {
@@ -948,11 +980,15 @@ mod sorting_tests {
         }
         assert!(scratch.join("review-review-1-codex-1-call1.out").is_dir());
         let listed = setup.record.with_extension("listed");
-        let list = format!("ls '{}' >> '{}'\n", scratch.display(), listed.display());
-        setup.claude_steps(&[
-            format!("{list}exit 1\n"),
-            format!("{list}{}", answers(KEPT)),
-        ]);
+        let (from, to) = (scratch.clone(), listed.clone());
+        let list = move || {
+            let mut names = fs::read_to_string(&to).unwrap_or_default();
+            for name in super::super::listed(&from) {
+                names.extend([name.as_str(), "\n"]);
+            }
+            fs::write(&to, names).expect("listed");
+        };
+        setup.claude_steps(&[after(list.clone(), fails()), after(list, answers(KEPT))]);
         setup.sort(&clone);
         assert_eq!(
             fs::read_to_string(&listed)
@@ -999,6 +1035,7 @@ mod sorting_tests {
         let path = format!("{}:/usr/bin:/bin", setup.bin.display());
         let environment = [(ChildEnvironment::Path, OsString::from(path))];
         let call = CallSetup {
+            runner: &*setup.programs,
             pins: &PanelPins::shipped().expect("shipped pins"),
             limits: &limits,
             environment: &environment,

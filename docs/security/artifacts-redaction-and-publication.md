@@ -147,6 +147,12 @@ Larch uses three distinct scanner layers:
    token-shaped values may still be sensitive. TruffleHog reads no difference
    of a merge commit and has no option for it, so it misses what only a merge
    adds. The Gitleaks history scan covers that, within its rules.
+4. **Full scan after each merge**. A push to `main` runs both scanners over the
+   whole history of `main`, so a new rule or detector finds an old secret too.
+   `.gitleaksignore` holds the old findings that were judged harmless. Each
+   entry names one line of one file in one commit, so it hides nothing that a
+   later commit adds. Judge a new finding before you list it, and revoke a real
+   secret instead.
 
 The local Rust wrapper and CI installer both pin Gitleaks `v8.30.1`.
 TruffleHog currently pins the action commit corresponding to `v3.100.1` and

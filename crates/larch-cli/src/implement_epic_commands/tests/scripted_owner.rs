@@ -16,6 +16,7 @@ mod scripted_owner_tests {
             review_cli,
             sorting::sort_findings,
         },
+        review_first::review_first_at,
         round_files::is_counted,
         steps,
     };
@@ -293,6 +294,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let result =
                 match line.verb {
                     ImplementEpicCommand::Brief(brief) => steps::brief_at(&brief, Some(ROOT)),
+                    ImplementEpicCommand::ReviewFirst(first) => {
+                        review_first_at(&first, Some(&references("../../..")))
+                    }
                     ImplementEpicCommand::ReviewCli(call) => self.review_cli(&call),
                     ImplementEpicCommand::ReviewPanel(panel) => review_panel(
                         &panel,
@@ -500,36 +504,27 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     /// Codex finding four things and Sonnet one of them. Two are left to
     /// settle; the filed and the discarded one need nothing up to the landing.
     fn first_review(owner: &Owner, head: &str) {
-        let reserved = owner.s1("round-review", &["--prs", &owner.pr]);
-        assert!(reserved.ends_with(&["review 1 of 3".to_owned(), "round 1".to_owned()]));
+        let prepared = owner.s1("review-first", &["--prs", &owner.pr]);
+        assert!(
+            prepared.contains(&"review 1 of 3".to_owned()),
+            "{prepared:?}"
+        );
         owner.codex_says(&format!(
             "heads: {head}\n## 1. blocking: X loses its last line\nx.txt:1\n## 2. not blocking: name it Y\nx.txt:1\n## 3. blocking: an old leak\ny.txt:1\n## 4. blocking: a wish\ny.txt:2\nblocking: 3   not blocking: 1"
         ));
         owner.sonnet_says(&format!(
             "heads: {head}\n## 1. an old leak\ny.txt:1\nfindings: 1"
         ));
-        let template = references("v2/review.md");
-        let prs = format!("prs={}", owner.pr);
         let mut calls = Vec::new();
-        for cli in ["codex", "sonnet"] {
-            let printed = owner.s1(
-                "brief",
-                &[
-                    "--role",
-                    "review",
-                    "--reviewer",
-                    cli,
-                    "--number",
-                    "1",
-                    "--template",
-                    &template,
-                    "--set",
-                    &prs,
-                ],
-            );
-            let brief = printed[0].strip_prefix("brief ").expect("brief");
-            let clone = owner.reviewer_clone();
-            calls.push([cli.to_owned(), brief.to_owned(), clone]);
+        for line in &prepared {
+            if let Some(assignment) = line.strip_prefix("assignment ") {
+                let cells: Vec<&str> = assignment.split('\t').collect();
+                calls.push([
+                    cells[0].to_owned(),
+                    cells[1].to_owned(),
+                    owner.reviewer_clone(),
+                ]);
+            }
         }
         let mut argv = vec!["--role", "review", "--round", "1", "--prs", &owner.pr];
         for call in &calls {

@@ -6698,6 +6698,15 @@ clean_install_test = "clean-install-implement-epic-round-review"
 
 [[commands]]
 domain = "implement-epic"
+verb = "review-first"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9798
+migration_issue = 9798
+clean_install_test = "clean-install-implement-epic-review-first"
+
+[[commands]]
+domain = "implement-epic"
 verb = "round-count"
 machine_stdout = false
 owner = "rust"

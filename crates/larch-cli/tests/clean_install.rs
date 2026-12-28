@@ -1555,6 +1555,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "round-review",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-review-first",
+        "implement-epic",
+        "review-first",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-round-count",
         "implement-epic",
         "round-count",

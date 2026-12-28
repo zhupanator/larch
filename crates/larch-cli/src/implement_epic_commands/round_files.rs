@@ -13,14 +13,23 @@ use super::{
     bindings, checkpoint, file_names, locks,
     posting::{self, Confirmed, UNCONFIRMED_EXIT, Unposted},
     publishing::{Destination, establish, hold_prs},
+    review_first::still_prepared,
     round_inputs::drop_foreign,
     round_names, unfinished, write_atomic,
 };
 use larch_adapters::atomic_write_in_with;
 use larch_core::implement_epic::{
-    caps::REVIEW_CAP, checks::Files, forge::RunForge, handback::recording::digest, holder, inputs,
-    publishing::Kind, read_evidence, read_optional, reviewed, rounds,
-    settings::round_lock_seconds_setting, table::reference_parts, utc_now,
+    caps::REVIEW_CAP,
+    checks::Files,
+    forge::RunForge,
+    handback::recording::digest,
+    holder, inputs,
+    preparation::{Mark, Reservation},
+    publishing::Kind,
+    read_evidence, read_optional, reviewed, rounds,
+    settings::round_lock_seconds_setting,
+    table::reference_parts,
+    utc_now,
 };
 use larch_core::redact_issue_text_outbound;
 use std::{
@@ -54,17 +63,17 @@ pub(super) struct Carried {
 }
 
 /// One step's round files, as a protocol-2 command sees them.
-struct Context {
-    step: String,
-    dir: PathBuf,
+pub(super) struct Context {
+    pub(super) step: String,
+    pub(super) dir: PathBuf,
     /// The state's PRs of the step, then the given ones not already listed.
-    prs: Vec<String>,
+    pub(super) prs: Vec<String>,
     /// The run's migration line names the step (#9141).
-    migrated: bool,
+    pub(super) migrated: bool,
 }
 
 impl Context {
-    fn new(run: &Run, step: &str, extra: &[String]) -> Result<Self, String> {
+    pub(super) fn new(run: &Run, step: &str, extra: &[String]) -> Result<Self, String> {
         let table = run.table()?;
         let row = table
             .get(step)
@@ -95,7 +104,7 @@ pub(super) fn check_pr(run: &Run, pr: &str) -> Result<(), String> {
 }
 
 /// Open a protocol-2 run and its step, or refuse under protocol 1.
-fn protocol_two(
+pub(super) fn protocol_two(
     run: &Path,
     step: &str,
     extra: &[String],
@@ -368,7 +377,11 @@ pub(super) fn carries_counted(dir: &Path) -> bool {
 /// one that differed is kept beside it as `.unverified-<name>`. The files are
 /// written under the round lock, taken once the forge is read, so no
 /// continuation lists copies meanwhile.
-async fn fetch(forge: &dyn RunForge, run: &Run, context: &Context) -> Result<Vec<String>, String> {
+pub(super) async fn fetch(
+    forge: &dyn RunForge,
+    run: &Run,
+    context: &Context,
+) -> Result<Vec<String>, String> {
     hold_prs(forge, run, &context.step, &context.prs).await?;
     let selection = if context.prs.is_empty() {
         None
@@ -451,8 +464,8 @@ fn next_number(context: &Context) -> Result<u32, String> {
 }
 
 /// Create `round-<n>` exclusively, under the round lock; `false` when it is
-/// there already.
-fn place(context: &Context, number: u32) -> Result<bool, String> {
+/// there already. `mark` says which command took it.
+fn place(context: &Context, number: u32, mark: Option<Mark>) -> Result<bool, String> {
     let path = context.dir.join(format!("round-{number}"));
     let failed = |error: std::io::Error| format!("{}: {error}", path.display());
     let mut file = match fs::OpenOptions::new()
@@ -464,19 +477,18 @@ fn place(context: &Context, number: u32) -> Result<bool, String> {
         Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(false),
         Err(error) => return Err(failed(error)),
     };
-    let prs = if context.prs.is_empty() {
-        "-".to_owned()
-    } else {
-        context.prs.join(",")
-    };
-    writeln!(file, "{}\t{prs}", utc_now()).map_err(failed)?;
+    let prs = context.prs.clone();
+    let line = Reservation { mark, prs }.line(&utc_now());
+    file.write_all(line.as_bytes()).map_err(failed)?;
     Ok(true)
 }
 
-/// Reserve the next round; a number already taken gives the next.
-fn reserve(context: &Context) -> Result<u32, String> {
+/// Reserve the next round for the command `mark` names; a number already taken
+/// gives the next.
+pub(super) fn reserve(context: &Context, mark: impl Into<Option<Mark>>) -> Result<u32, String> {
+    let mark = mark.into();
     let mut number = next_number(context)?;
-    while !place(context, number)? {
+    while !place(context, number, mark)? {
         number = number.saturating_add(1);
     }
     Ok(number)
@@ -485,7 +497,7 @@ fn reserve(context: &Context) -> Result<u32, String> {
 /// The review rounds that count toward the step's cap, from the step
 /// directory's trusted files, as `reviewed` counts them: a migrated step's
 /// version-58 rounds too (#9141).
-fn review_rounds(context: &Context) -> Result<Vec<u32>, String> {
+pub(super) fn review_rounds(context: &Context) -> Result<Vec<u32>, String> {
     let files = trusted_files(&context.dir, || read_carried(&context.dir))?;
     let names: Vec<String> = files.keys().cloned().collect();
     Ok(rounds::cap_rounds(
@@ -495,7 +507,7 @@ fn review_rounds(context: &Context) -> Result<Vec<u32>, String> {
     ))
 }
 
-fn joined(numbers: &[u32]) -> String {
+pub(super) fn joined(numbers: &[u32]) -> String {
     if numbers.is_empty() {
         return "none".to_owned();
     }
@@ -656,9 +668,8 @@ pub fn round(args: &RoundArgs) -> Verb {
     })?;
     let lock = RoundLock::take(&context.dir, &format!("round of {step}"), seconds)?;
     // Under the lock an answer is linked under, so none is linked in between.
-    hold_unconfirmed(&context)?;
-    hold_unrecorded(&opened, step)?;
-    let number = reserve(&context)?;
+    hold(&opened, &context)?;
+    let number = reserve(&context, None)?;
     drop(lock);
     lines.push(format!("round {number}"));
     Ok(Outcome::ok(lines))
@@ -690,7 +701,7 @@ pub(super) fn reserve_kept(
             "round {number}, which this recording kept for its findings, has {file}, not of it: move that file aside, then run land-record again"
         ));
     }
-    place(&context, number)?;
+    place(&context, number, None)?;
     Ok(number)
 }
 
@@ -708,6 +719,32 @@ fn another_of(dir: &Path, number: u32, own: &[String]) -> Result<Option<String>,
         }
     }
     Ok(None)
+}
+
+/// Refuse a further round while something of the step's is unfinished. The
+/// caller holds the round lock.
+pub(super) fn hold(run: &Run, context: &Context) -> Result<(), String> {
+    hold_unconfirmed(context)?;
+    hold_unrecorded(run, &context.step)
+}
+
+/// The step's trusted files, the names of all its files, and its reservations.
+pub(super) type RoundState = (Files, Vec<String>, BTreeMap<u32, Reservation>);
+
+/// What tells the state of a step's first review.
+///
+/// # Errors
+/// A directory, a list of carried files or a reservation that can't be read.
+pub(super) fn round_state(context: &Context) -> Result<RoundState, String> {
+    let names = listed(&context.dir)?;
+    let mut reservations = BTreeMap::new();
+    for name in &names {
+        if let Some(Ok(round)) = name.strip_prefix("round-").map(str::parse) {
+            let text = read_evidence(&context.dir.join(name))?.unwrap_or_default();
+            reservations.insert(round, Reservation::parse(&text));
+        }
+    }
+    Ok((evidence_files(&context.dir)?, names, reservations))
 }
 
 /// Refuse a further round while a landing's recording is unfinished: the
@@ -842,8 +879,10 @@ pub fn round_fetch(args: &RoundFetchArgs) -> Verb {
 pub fn round_review(args: &RoundFetchArgs) -> Verb {
     let seconds = lock_seconds()?;
     let (run, context) = protocol_two(&args.run, &args.step, &args.prs, "round-review")?;
-    let mut lines = with_forge(&run.epic(), async |forge, _| {
-        fetch(forge, &run, &context).await
+    let (mut lines, prepared) = with_forge(&run.epic(), async |forge, _| {
+        let lines = fetch(forge, &run, &context).await?;
+        let prepared = still_prepared(forge, &run, &context).await?;
+        Ok((lines, prepared))
     })?;
     let lock = RoundLock::take(
         &context.dir,
@@ -859,9 +898,14 @@ pub fn round_review(args: &RoundFetchArgs) -> Verb {
         ));
         return Ok(Outcome::with_code(lines, 3));
     }
-    hold_unconfirmed(&context)?;
-    hold_unrecorded(&run, &args.step)?;
-    let number = reserve(&context)?;
+    // A round `review-first` prepared, with none taken since, is this one.
+    let open = prepared.filter(|round| next_number(&context).ok() == round.checked_add(1));
+    let number = if let Some(round) = open {
+        round
+    } else {
+        hold(&run, &context)?;
+        reserve(&context, Mark::Review)?
+    };
     drop(lock);
     lines.push(format!("review {} of {REVIEW_CAP}", ran.len() + 1));
     lines.push(format!("round {number}"));

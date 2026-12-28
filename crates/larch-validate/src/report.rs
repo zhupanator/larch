@@ -78,15 +78,20 @@ fn look(git: &Git, asked: &Asked) -> Result<Result<Now, String>, String> {
     }))
 }
 
-/// Whether GitHub's own merge of the exact two has the tree that git makes.
+/// Whether GitHub's own merge of the head has the tree that git makes. GitHub
+/// makes none anew when main moves, so it may be one with an earlier main. The
+/// merge with main as it is now is judged by `covered`.
 fn github_agrees(host: &dyn Host, git: &Git, asked: &Asked) -> Result<bool, String> {
     let name = format!("refs/pull/{}/merge", asked.number);
     for _ in 0..LOOKS {
         if let Some(merge) = git.remote_ref(&name)? {
             git.fetch(&[&merge])?;
-            if git.parents(&merge)? == [asked.base.as_str(), asked.head.as_str()] {
+            if let [main, head] = git.parents(&merge)?.as_slice()
+                && *head == asked.head
+                && git.is_on_line_of(main, &asked.base)?
+            {
                 let tree = git.tree(&merge)?;
-                return match git.merged(&asked.base, &asked.head)? {
+                return match git.merged(main, head)? {
                     Some(ours) if ours == tree => Ok(true),
                     _ => Err("GitHub's merge differs from git's".to_owned()),
                 };
@@ -225,6 +230,7 @@ mod tests {
                 _ if line.contains("refs/pull/7/merge") => format!("{MERGE}\trefs/pull/7/merge"),
                 _ if line.contains("ls-remote") => format!("{HEAD}\t{receipt}"),
                 _ if line.contains("--format=%P") => format!("{BASE} {HEAD}"),
+                _ if line.contains("--first-parent") => format!("{BASE}\n{OTHER}"),
                 _ if line.contains("^{tree}") || line.contains("merge-tree") => TREE.to_owned(),
                 _ => String::new(),
             };
@@ -282,7 +288,7 @@ mod tests {
 
     #[test]
     fn nothing_is_reported_without_a_receipt_or_for_an_outdated_request() {
-        let changes: [(&str, Change); 7] = [
+        let changes: [(&str, Change); 8] = [
             ("no receipt", |line, _| no_receipt(line).then(String::new)),
             ("only recorded", |line, _| {
                 line.contains("/pulls/7 ")
@@ -308,6 +314,11 @@ mod tests {
             ("no merge of this head", |line, _| {
                 line.contains("refs/pull/7/merge").then(String::new)
             }),
+            // GitHub's merge is of something that is not on main's own line.
+            ("no merge of this head", |line, _| {
+                line.contains("--format=%P")
+                    .then(|| format!("{MERGE} {HEAD}"))
+            }),
         ];
         for (expected, change) in changes {
             let (told, reported) = judge("", change);
@@ -315,6 +326,16 @@ mod tests {
             assert!(told.contains(expected), "{expected}: {told}");
             assert_eq!(reported, Vec::<String>::new(), "{expected}");
         }
+    }
+
+    #[test]
+    fn githubs_merge_may_be_with_an_earlier_main() {
+        let (told, reported) = judge("", |line, _| {
+            line.contains("--format=%P")
+                .then(|| format!("{OTHER} {HEAD}"))
+        });
+        assert!(told.expect("an answer").starts_with("reported success"));
+        assert_eq!(reported.len(), REPORTED.len());
     }
 
     #[test]

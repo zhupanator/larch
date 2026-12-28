@@ -238,14 +238,15 @@ mod timeline_tests {
         assert_eq!(check(2, "note", "looked at the CI config"), Ok(None));
         refused("note", "pushed the fix", "pushed <sha>: <what>");
         refused("note", "pushed 1234: x", "pushed <sha>: <what>");
-        refused("note", "own two: more", "own <n>: <reason>");
-        refused("note", "own 2: because", "own <n>: <reason>");
         refused("note", "rows: merged a", "rows: clean; merged <paths or ->");
         // Words that also start a record: free with no `: ` (#10026).
         for free in [
             "ran the failed jobs of CI run 52095965510 again (workaround of #10010)",
             "own 6 started; the predecessor's clone is of an earlier session",
             "findings of round 2 posted",
+            // Only `brief` writes `own <n>: <reason>` (#10074).
+            "own 2: goes on in clone 10-1; its target is kept",
+            "own two: more",
         ] {
             assert_eq!(check(2, "note", free), Ok(None), "{free}");
         }

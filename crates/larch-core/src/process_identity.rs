@@ -23,6 +23,8 @@ pub const PS_LSTART_FIELD_COUNT: usize = 5;
 pub const COMMAND_LOG_LIMIT: usize = 500;
 /// Retries when capturing a stable process-group leader identity.
 pub const PROCESS_IDENTITY_CAPTURE_ATTEMPTS: u32 = 10;
+/// How often a step whose process probe failed is made before it gives up.
+pub const PROBE_ATTEMPTS: u32 = 3;
 /// Sleep between identity capture retries.
 pub const PROCESS_IDENTITY_CAPTURE_SLEEP: Duration = Duration::from_millis(50);
 /// Grace after a missing PID before treating a design Step 3 loop as failed.
@@ -553,6 +555,51 @@ pub fn read_process_identity(
     expected_signature: &str,
 ) -> Option<RecordedProcessIdentity> {
     probe_process_identity(host, pid, expected_signature).identity
+}
+
+/// Read the identity of a process that should be alive.
+///
+/// Under heavy load `ps` can pass its time limit, which says nothing of the process, so a look whose
+/// probe failed is made again. A process that is gone, or whose identity changed, is not looked for
+/// again, and each look is held to the birth identity read first: a process that took the pid since
+/// is never given for the one asked about.
+#[must_use]
+pub fn read_live_process_identity(
+    host: &dyn ProcessIdentityHost,
+    pid: i32,
+    expected_signature: &str,
+) -> Option<RecordedProcessIdentity> {
+    let mut first = None;
+    for attempt in 1..=PROBE_ATTEMPTS {
+        if attempt > 1 {
+            host.sleep(PROCESS_IDENTITY_CAPTURE_SLEEP);
+        }
+        let birth = match read_birth_identity(host, pid) {
+            Ok(birth) => birth,
+            Err(reason) if is_failed_probe(reason) => continue,
+            Err(_) => return None,
+        };
+        if *first.get_or_insert_with(|| birth.clone()) != birth {
+            return None;
+        }
+        let probe = probe_process_identity(host, pid, expected_signature);
+        if let Some(identity) = probe.identity {
+            return (identity.birth_identity == first).then_some(identity);
+        }
+        if !is_failed_probe(&probe.failure_reason) {
+            return None;
+        }
+    }
+    None
+}
+
+/// Whether an identity probe's `reason` says that the probe itself failed, not
+/// that the process is gone or changed.
+fn is_failed_probe(reason: &str) -> bool {
+    matches!(
+        reason,
+        "identity-probe-error" | "identity-probe-timeout" | "process-birth-identity-probe-error"
+    )
 }
 
 /// Retry identity capture until the process group is stable.
@@ -2805,6 +2852,51 @@ mod tests {
         );
         assert!(!termination.terminated);
         assert_eq!(termination.reason, "process-group-still-live");
+    }
+
+    /// #10074: a probe that passes its time limit is made again, one that
+    /// finds the process gone is not.
+    #[test]
+    fn a_live_identity_is_read_past_failed_probes() {
+        let read = |answers: Vec<IdentityProbeOutput>| {
+            let mut host = FakeHost::default();
+            host.pgid.insert(8, 8);
+            host.ps.borrow_mut().insert(8, answers);
+            read_live_process_identity(&host, 8, "").is_some()
+        };
+        let ran = || IdentityProbeOutput::Stdout("Fri Jul  3 17:01:02 2026 worker\n".to_owned());
+        let failed = || IdentityProbeOutput::Timeout;
+        assert!(read(vec![failed(), IdentityProbeOutput::Error, ran()]));
+        assert!(!read(vec![failed(), failed(), failed(), ran()]));
+        assert!(!read(vec![IdentityProbeOutput::Missing, ran()]));
+    }
+
+    /// #10074: a process that takes the pid during a look, or between two, is
+    /// never read as the one asked about.
+    #[test]
+    fn a_live_identity_is_never_that_of_a_process_that_took_the_pid() {
+        let ran = || IdentityProbeOutput::Stdout("Fri Jul  3 17:01:02 2026 worker\n".to_owned());
+        let born =
+            |pid| vec![ProcessBirthIdentityProbeOutput::Identity(fake_birth_identity(pid)); 9];
+        let read = |answers: Vec<IdentityProbeOutput>, before: Vec<_>, after: Vec<_>| {
+            let mut host = FakeHost::default();
+            host.pgid.insert(8, 8);
+            host.ps.borrow_mut().insert(8, answers);
+            host.birth.borrow_mut().insert(8, before);
+            // The birth identities read once the first `ps` has answered.
+            host.ps_birth_after.borrow_mut().insert(8, after);
+            read_live_process_identity(&host, 8, "")
+        };
+        assert_eq!(read(vec![ran(), ran()], born(8), born(9)), None);
+        let failed = || IdentityProbeOutput::Timeout;
+        assert_eq!(read(vec![failed(), ran()], born(8), born(9)), None);
+        // One whose birth identity could not be read at first is held to the
+        // first that was.
+        let mut late = vec![ProcessBirthIdentityProbeOutput::Error];
+        late.extend(born(8));
+        let live = read(vec![failed(), ran()], late.clone(), born(8)).expect("the same process");
+        assert_eq!(live.birth_identity, Some(fake_birth_identity(8)));
+        assert_eq!(read(vec![failed(), ran()], late, born(9)), None);
     }
 
     #[test]

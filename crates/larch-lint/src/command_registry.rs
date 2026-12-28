@@ -883,7 +883,7 @@ fn discover_callers(
         let Some(kind) = classify_caller(path.as_str(), &hook_paths) else {
             continue;
         };
-        let content = repository.read_utf8(path)?;
+        let content = without_comments(path.as_str(), &repository.read_utf8(path)?)?;
         let mut selectors = launcher_selectors(&content);
         selectors.extend(forwarded_selectors(path.as_str(), &content)?);
         let rust = filter_selectors(selectors, known);
@@ -898,6 +898,35 @@ fn discover_callers(
     }
     callers.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(callers)
+}
+
+/// One caller's text without its comments, whose words are no call (#10046).
+///
+/// A shell script loses each comment the Bash grammar finds, also one after a
+/// command. A workflow and the Makefile lose their whole-line comments. The
+/// text of a skill or an agent is kept whole: an agent follows its prose, and
+/// the comments in its shell fences, as instructions.
+fn without_comments(path: &str, content: &str) -> Result<String, LintError> {
+    let file = Path::new(path);
+    let is = |wanted: &str| file.extension().is_some_and(|found| found == wanted);
+    if is("sh") || (file.extension().is_none() && content.starts_with("#!")) {
+        let tree = syntax::parse_bash(content)?;
+        let mut kept = String::with_capacity(content.len());
+        let mut end = 0;
+        for comment in syntax::bash_comments(&tree) {
+            kept.push_str(&content[end..comment.start]);
+            end = comment.end;
+        }
+        kept.push_str(&content[end..]);
+        return Ok(kept);
+    }
+    if is("yaml") || is("yml") || path == "Makefile" {
+        return Ok(content
+            .split_inclusive('\n')
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect());
+    }
+    Ok(content.to_owned())
 }
 
 /// Every selector-shaped launcher invocation in one caller, sorted and unique.
@@ -924,7 +953,7 @@ fn unregistered_caller_findings(
         if classify_caller(path.as_str(), &hook_paths).is_none() {
             continue;
         }
-        let content = repository.read_utf8(path)?;
+        let content = without_comments(path.as_str(), &repository.read_utf8(path)?)?;
         // A backtick ends a quoted command, so the words after it are prose.
         let mut selectors = launcher_selectors(&content.replace('`', "|"));
         selectors.extend(forwarded_selectors(path.as_str(), &content)?);
@@ -932,8 +961,8 @@ fn unregistered_caller_findings(
             let Ok((domain, verb)) = parse_selector(&selector) else {
                 continue;
             };
-            // Comments quote exit codes after the launcher name, and `*` marks
-            // a dynamic verb that names no single command.
+            // Prose quotes exit codes after the launcher name, and `*` marks a
+            // dynamic verb that names no single command.
             if !verb.starts_with(|first: char| first.is_ascii_lowercase())
                 || known.contains(&CommandKey::new(domain, verb))
             {
@@ -1477,6 +1506,33 @@ mod tests {
             let selectors = super::forwarded_selectors(path, content).expect("selectors");
             assert_eq!(Vec::from_iter(selectors), ["fixture first"], "{path}");
         }
+    }
+
+    /// #10046: "bin/larch from an installed" in a comment was read as a live
+    /// call of `from an`.
+    #[test]
+    fn a_comment_of_a_script_is_no_call() {
+        let read = |path: &str, content: &str| {
+            let code = super::without_comments(path, content).expect("code");
+            Vec::from_iter(super::launcher_selectors(&code))
+        };
+        let prose = "# Tell bin/larch from an installed release. \\\n";
+        let call = "scripts/larch.sh fixture first\n";
+        let both = "scripts/larch.sh fixture first # not bin/larch from an installed one\n";
+        let quoted = "say '# no comment' && scripts/larch.sh fixture first\n";
+        for path in ["scripts/a.sh", "hooks/a.sh"] {
+            assert_eq!(read(path, prose), [""; 0], "{path}");
+            for script in [call, both, quoted, &format!("{prose}{call}")] {
+                assert_eq!(read(path, script), ["fixture first"], "{path}: {script}");
+            }
+        }
+        for path in ["Makefile", ".github/workflows/a.yaml"] {
+            let text = format!("  {prose}  {call}");
+            assert_eq!(read(path, &text), ["fixture first"], "{path}");
+        }
+        // An agent follows a skill's text, its fences' comments included.
+        let fence = format!("```bash\n# {call}```\n");
+        assert_eq!(read("skills/a/SKILL.md", &fence), ["fixture first"]);
     }
 
     #[test]

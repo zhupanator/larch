@@ -8,7 +8,7 @@ use super::{
 };
 use larch_core::implement_epic::{
     bindings::transcript_id,
-    brief::prompted_brief,
+    brief::{Role, description, prompted_brief},
     cost::{
         AgentFile, AgentRow, CARRIED_FILE, CARRIED_PARTIAL_FILE, LOOP_AGENT, Members, Pricing,
         StepInputs, Trip, TripInputs, TripLine, add_loop_line, agent_id, check_priced, cli,
@@ -20,7 +20,7 @@ use larch_core::implement_epic::{
     origins::text_of,
     records::{CostRow, parse_costs},
     settings::{
-        Settings, TRIPWIRE_CENTS, V58_TRIPWIRE_CENTS, context_tiers, dollars, parse_dollars,
+        Settings, TRIPWIRE_CENTS, V58_TRIPWIRE_CENTS, context_tiers, dollars, limits, parse_dollars,
     },
     table::{StepKind, one_line, parse_list},
     timeline::{self, Context},
@@ -1599,15 +1599,53 @@ fn newest_progress(dir: &Path) -> Option<i64> {
     newest
 }
 
-/// The owners the watcher looks at: steps on the running list with a deadline.
-pub(super) fn owners(run: &Run) -> Vec<Owner> {
+/// The newest work of the step's fixers that may still run, by the time of
+/// their transcripts: it moves the owner's deadline as a job's status files
+/// do, for `FIXER_WORK_SECONDS` after the fixer's brief. Only an agent
+/// started after that brief is that fixer.
+fn fixer_work(dir: &Path, step: &str, transcripts: Option<&Path>) -> Option<i64> {
+    let transcripts = transcripts?;
+    let rounds = super::replying::open_fixers(dir, step).ok()?;
+    let mut newest = None;
+    for round in rounds {
+        let Some(briefed) = super::fixing::newest_brief(dir, round).and_then(|path| mtime(&path))
+        else {
+            continue;
+        };
+        let wanted = description(step, Role::Fixer, round);
+        for meta in meta_files(transcripts) {
+            if description_of(&meta).0 != wanted {
+                continue;
+            }
+            let Some(agent) = meta
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_suffix(".meta.json"))
+            else {
+                continue;
+            };
+            let own =
+                started_at(transcripts, agent).is_ok_and(|start| start.as_second() >= briefed);
+            let written = mtime(&meta.with_file_name(format!("{agent}.jsonl")));
+            if own {
+                newest =
+                    newest.max(written.map(|time| time.min(briefed + limits::FIXER_WORK_SECONDS)));
+            }
+        }
+    }
+    newest
+}
+
+/// The owners the watcher looks at: steps on the running list with a
+/// deadline. `transcripts` is the session directory its fixers are read in.
+pub(super) fn owners(run: &Run, transcripts: Option<&Path>) -> Vec<Owner> {
     parse_list(&run.read("running"))
         .into_iter()
         .filter_map(|step| {
             let dir = run.dir.join("steps").join(&step);
             let deadline = dir.join("deadline");
             let text = fs::read_to_string(&deadline).ok()?;
-            let newest = newest_progress(&dir);
+            let newest = newest_progress(&dir).max(fixer_work(&dir, &step, transcripts));
             let last_log = fs::read_to_string(dir.join("log.md"))
                 .unwrap_or_default()
                 .lines()
@@ -1649,11 +1687,17 @@ pub async fn watch_once(
     // Protocol 2 prices at the wait's start, then every WATCH_SECONDS.
     let mut priced_at = if two { None } else { Some(start) };
     let pricing = pricing(run, settings);
+    // Unread, a fixer's work moves no deadline: its owner is late sooner.
+    let session = if two {
+        find_transcripts(run, transcripts, "").ok()
+    } else {
+        None
+    };
     loop {
         let now = pace.now();
         let last_wake = run.read("last-wake").trim().parse().ok();
         let (event, renewals) = look(
-            &owners(run),
+            &owners(run, session.as_deref()),
             now,
             last_wake,
             i64::try_from(settings.wake_seconds).unwrap_or(600),

@@ -10,8 +10,8 @@
 //! their registry entries alone.
 
 use super::{
-    Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb, bindings, file_names, read_file,
-    read_optional_file, steps, write_atomic,
+    Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb, all_file_names, bindings,
+    file_names, read_file, read_optional_file, steps, write_atomic,
 };
 use crate::bgjob_commands::{JobStop, stop_jobs_under};
 use larch_core::implement_epic::{
@@ -23,6 +23,7 @@ use larch_core::implement_epic::{
 };
 use larch_core::{ENV_TEST_STOP_GRACE_S, epic_stop_grace};
 use std::{
+    cmp::Ordering,
     fs,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -96,19 +97,32 @@ pub(super) fn modified(file: &Path) -> Option<SystemTime> {
     meta.is_file().then(|| meta.modified().ok()).flatten()
 }
 
+/// The number of the owner whose brief a file's `name` says it is.
+fn owner_number(name: &str) -> Option<u32> {
+    match name.strip_prefix("brief-own")?.strip_suffix(".md")? {
+        "" => Some(1),
+        rest => rest.strip_prefix('-')?.parse().ok(),
+    }
+}
+
 /// The newest owner brief in the step directory (`brief-own.md` is owner 1,
 /// `brief-own-<n>.md` owner `n`): its owner's description and its time.
 pub(super) fn newest_owner(dir: &Path, step: &str) -> Result<(String, SystemTime), String> {
-    let (number, name) = file_names(dir)
+    newest_owner_of(file_names(dir), dir, step)
+}
+
+/// [`newest_owner`] among the `names` read from the step directory.
+///
+/// # Errors
+/// Names with no owner brief; a newest brief whose time can't be read.
+pub(super) fn newest_owner_of(
+    names: Vec<String>,
+    dir: &Path,
+    step: &str,
+) -> Result<(String, SystemTime), String> {
+    let (number, name) = names
         .into_iter()
-        .filter_map(|name| {
-            let rest = name.strip_prefix("brief-own")?.strip_suffix(".md")?;
-            let number = match rest {
-                "" => 1,
-                _ => rest.strip_prefix('-')?.parse::<u32>().ok()?,
-            };
-            Some((number, name))
-        })
+        .filter_map(|name| Some((owner_number(&name)?, name)))
         .max()
         .ok_or_else(|| {
             format!(
@@ -128,6 +142,31 @@ pub(super) fn handed_back(dir: &Path, step: &str) -> bool {
     })
 }
 
+/// Whether a successor was briefed after the step's hand-back. A step
+/// directory with no owner brief has none.
+///
+/// # Errors
+/// A directory, a brief or a hand-back that can't tell.
+pub(super) fn succeeded(dir: &Path, step: &str) -> Result<bool, String> {
+    let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    if !names.iter().any(|name| owner_number(name).is_some()) {
+        return Ok(false);
+    }
+    // From the listing that was read whole: a second one could miss the
+    // successor's brief and take its predecessor's.
+    let (owner, brief) = newest_owner_of(names, dir, step)?;
+    let file = dir.join("handback.md");
+    let written = modified(&file).ok_or_else(|| format!("{}: no time", file.display()))?;
+    match brief.cmp(&written) {
+        Ordering::Greater => Ok(true),
+        Ordering::Less => Ok(false),
+        Ordering::Equal => Err(format!(
+            "{}: as old as the brief of {owner}",
+            file.display()
+        )),
+    }
+}
+
 /// The rounds whose fixer the step's log says may still run.
 ///
 /// # Errors
@@ -139,18 +178,22 @@ pub(super) fn open_fixers(dir: &Path, step: &str) -> Result<Vec<u32>, String> {
     }))
 }
 
+/// A `fixer <step> fix <n> may run` line for each of [`open_fixers`].
+pub(super) fn fixer_lines(dir: &Path, step: &str) -> Result<Vec<String>, String> {
+    Ok(open_fixers(dir, step)?
+        .iter()
+        .map(|number| format!("fixer {step} fix {number} may run"))
+        .collect())
+}
+
 /// A reply out of form: the fixers that may still run, or else the owner's
 /// jobs stopped, the deadline off, the anomaly, and a successor now, or none
 /// while a job of the owner's may still run.
 fn no_handback(run: &Run, step: &str, dir: &Path, owner: &str, why: &str) -> Verb {
     let mut lines = vec![format!("no-handback {step}: {why}")];
-    let fixers = open_fixers(dir, step)?;
+    let fixers = fixer_lines(dir, step)?;
     if !fixers.is_empty() {
-        lines.extend(
-            fixers
-                .iter()
-                .map(|number| format!("fixer {step} fix {number} may run")),
-        );
+        lines.extend(fixers);
         return Ok(Outcome::ok(lines));
     }
     let stopped = stop_step_jobs(
@@ -196,8 +239,8 @@ pub(super) fn jobs_stopped(
     Ok(lines)
 }
 
-/// `stop-jobs`: the jobs left running in one step directory, or in every
-/// step directory of the run.
+/// `stop-jobs`: the jobs left running in one step's directories, an earlier
+/// session's too, or in every step directory of the run.
 ///
 /// # Errors
 /// Refuses protocol 1, an unsafe step name and a malformed grace override.
@@ -213,7 +256,10 @@ pub fn stop_jobs(args: &StopJobsArgs) -> Verb {
     };
     Ok(Outcome::ok(stop_step_jobs(
         &run,
-        &swept(&run, args.step.as_deref())?,
+        &match &args.step {
+            Some(step) => step_dirs(&run, step)?,
+            None => swept(&run, None)?,
+        },
         reason,
     )?))
 }
@@ -240,6 +286,22 @@ pub(super) fn swept(run: &Run, step: Option<&str>) -> Result<Vec<(String, PathBu
         let dir = run.step_dir(&name)?;
         dirs.push((name, dir));
     }
+    Ok(dirs)
+}
+
+/// The directories of `step` that one of its agents may have left a job in:
+/// this run's, and that of each earlier run of the loop, whose owner may have
+/// been held into this session.
+///
+/// # Errors
+/// Refuses an unsafe step name; names a loop file that can't be read.
+pub(super) fn step_dirs(run: &Run, step: &str) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut dirs = swept(run, Some(step))?;
+    dirs.extend(
+        super::recovering::earlier_dirs(run, step)?
+            .into_iter()
+            .map(|dir| (step.to_owned(), dir)),
+    );
     Ok(dirs)
 }
 

@@ -2799,18 +2799,19 @@ impl ReviewClone {
                     change.branch, change.reference
                 ));
             }
-            let mut wanted = vec![("head", head.as_str())];
+            let mut wanted = vec![("head", head.as_str(), &change.branch)];
             if let Some(base) = &bases[index] {
-                wanted.push(("diff base", base.as_str()));
+                wanted.push(("diff base", base.as_str(), &change.base));
             }
             if let Some(Some(before)) = before.map(|before| &before[index]) {
-                wanted.push(("--before head", before.as_str()));
+                wanted.push(("--before head", before.as_str(), &change.branch));
             }
-            for (what, id) in wanted {
+            for (what, id, branch) in wanted {
                 if !has(id) {
                     return Err(format!(
-                        "the clone has not {}'s {what} {id}; fetch it first",
-                        change.reference
+                        "the clone has not {}'s {what} {id}; fetch it first: `git -C {} fetch <its project's remote> {branch}`",
+                        change.reference,
+                        self.dir.display()
                     ));
                 }
             }

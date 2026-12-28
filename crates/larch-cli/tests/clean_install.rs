@@ -3716,10 +3716,10 @@ fn the_installed_launcher_refuses_retired_operations_before_any_outside_program(
             .expect("run retired selector");
         assert_eq!(output.status.code(), Some(2), "{domain} {verb}");
         assert!(output.stdout.is_empty(), "{domain} {verb}");
-        assert_eq!(
-            String::from_utf8_lossy(&output.stderr),
-            "error: unrecognized subcommand\n",
-            "{domain} {verb}"
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.starts_with("error: unrecognized subcommand"),
+            "{domain} {verb}: {stderr}"
         );
         assert_eq!(
             fs::read_to_string(&fixture.events).expect("read clean-install events"),

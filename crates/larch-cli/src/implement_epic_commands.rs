@@ -774,6 +774,16 @@ pub struct AddArgs {
     first: bool,
 }
 
+/// `brief --number`: a whole number. Its refusal says what the number is,
+/// since a discussion's files are named `<round>-<k>`.
+fn brief_number(text: &str) -> Result<u32, String> {
+    text.parse().map_err(|_| {
+        "want one whole number, a round's or a successor's; for --role discuss the review round \
+         alone, as 1 for discuss-1-1.md"
+            .to_owned()
+    })
+}
+
 #[derive(Args)]
 pub struct BriefArgs {
     #[arg(long)]
@@ -793,9 +803,10 @@ pub struct BriefArgs {
     /// Why a step with a predecessor gets a new owner.
     #[arg(long)]
     why: Option<String>,
-    /// A round number for a fixer or checker, or a successor's number. A
-    /// checker's is the round of the findings checked, not the check's own.
-    #[arg(long)]
+    /// A round number for a reviewer, fixer or checker, or a successor's
+    /// number. A checker's is the round of the findings checked, not the
+    /// check's own; a discussion's is the review round alone.
+    #[arg(long, value_parser = brief_number)]
     number: Option<u32>,
     /// A file whose text fills `{{context}}`, or the context line of
     /// `{{note_line}}` or `{{context_line}}`; refused for a template with
@@ -842,6 +853,10 @@ pub struct DeadlineArgs {
     /// The owner waits on CI.
     #[arg(long)]
     ci: bool,
+    /// The owner is late: ask it to stop, give its fixer more time, or say
+    /// whether the step's agents have ended.
+    #[arg(long, conflicts_with_all = ["minutes", "ci"])]
+    late: bool,
 }
 
 /// The arguments of `check-worker`'s other forms, which clap refuses with
@@ -1179,6 +1194,11 @@ pub struct CiWaitArgs {
     /// pipeline (protocol 2 only).
     #[arg(long)]
     start: bool,
+    /// End a red only once no job runs any more, so that it names every
+    /// failed one, or at the wait's limit. It retries no job: run it after a
+    /// wait that ended red (protocol 2 only).
+    #[arg(long)]
+    ended: bool,
     /// Log the wait's `wait` and `pipeline` lines in this step's log
     /// (protocol 2 only).
     #[arg(long)]

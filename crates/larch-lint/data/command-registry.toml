@@ -7335,7 +7335,7 @@ rust = ["release asset-candidate", "release collect-assets", "release validate-a
 [[callers]]
 path = ".pre-commit-config.yaml"
 kind = "ci"
-rust = ["checks run-relevant", "checks rust-clippy", "lint gitleaks"]
+rust = ["checks rust-clippy", "lint gitleaks"]
 
 [[callers]]
 path = "Makefile"
@@ -7428,11 +7428,6 @@ kind = "script"
 rust = ["hook deny-edit-write"]
 
 [[callers]]
-path = "scripts/external-tool-registry.sh"
-kind = "script"
-rust = ["agent check-reviewers", "agent collect-results", "agent model-args", "agent run-external-agent", "implement step2-dispatch"]
-
-[[callers]]
 path = "scripts/hook-anti-read-poll.sh"
 kind = "hook"
 rust = ["hook anti-read-poll"]
@@ -7441,16 +7436,6 @@ rust = ["hook anti-read-poll"]
 path = "scripts/hook-deny-run-in-background.sh"
 kind = "hook"
 rust = ["hook deny-run-in-background"]
-
-[[callers]]
-path = "scripts/pre-commit-bash-syntax.sh"
-kind = "script"
-rust = ["residual-bash paths"]
-
-[[callers]]
-path = "scripts/pre-commit-shellcheck.sh"
-kind = "script"
-rust = ["residual-bash paths"]
 
 [[callers]]
 path = "scripts/read-result-env.sh"
@@ -7706,6 +7691,11 @@ rust = ["implement-epic loop-answer", "implement-epic loop-end", "implement-epic
 path = "skills/implement-epic/references/v2/bug-report.md"
 kind = "skill"
 rust = ["implement-epic anomaly"]
+
+[[callers]]
+path = "skills/implement-epic/references/v2/debugged.md"
+kind = "skill"
+rust = ["tracking-issue append-comment"]
 
 [[callers]]
 path = "skills/implement-epic/references/v2/fix.md"
@@ -8135,7 +8125,7 @@ rust = ["review emit-tally"]
 [[callers]]
 path = "skills/run-and-debug/SKILL.md"
 kind = "skill"
-rust = ["run-and-debug resolve", "run-and-debug review"]
+rust = ["run-and-debug resolve", "run-and-debug review", "tracking-issue append-comment"]
 
 [[callers]]
 path = "skills/run-and-debug/references/patch.md"

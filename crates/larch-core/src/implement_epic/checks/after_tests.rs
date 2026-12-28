@@ -379,6 +379,26 @@ mod checks_after_tests {
         );
     }
 
+    /// #10044: a red decided while other jobs still ran says which, by a CI
+    /// wait's output or a landing's; what stands after its heads is no part.
+    #[test]
+    fn a_red_names_the_jobs_that_still_ran() {
+        const LINES: &str = "failed 101 ci/policy failure u/101\nrunning 102 ci/shard_3 u/102\nrunning 103 ci/shard_4 -\n";
+        const TEXT: &str = "## 1. blocking: the job ci/policy failed\nu/101\nStill running at this red, so not judged: ci/shard_3, ci/shard_4. `ci-wait --ended` at the same head gives the whole red.\n";
+        for output in [
+            format!("red failed u 1\n{LINES}"),
+            format!(
+                "attempt s1 1.0a1b\n{LINES}head acme/w#1 aaaa -\nrunning 9 ci/late u\nred acme/w#1 failed u\n"
+            ),
+        ] {
+            let Ok(Red::Findings { text, jobs }) = red(&output) else {
+                panic!("findings of {output}");
+            };
+            assert_eq!((text.as_str(), jobs), (TEXT, 1), "{output}");
+            assert!(rounds::findings_in_form(&text));
+        }
+    }
+
     const LANDING: &str = "attempt s1 1.0a1b\nfailed 101 ci/test failure https://ci.example/job/101\nfailed 102 ci/lint failure https://ci.example/job/102\nretried 101 ci/test failure https://ci.example/job/100\nhead acme/w#1 aaaa cccc\nhead acme/w#2 bbbb -\n";
 
     /// #10025: a landing prints its `red` line last. The refusals are those of

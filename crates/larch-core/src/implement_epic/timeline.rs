@@ -103,7 +103,7 @@ pub const NOTE_PREFIXES: [&str; 10] = [
 
 /// The prefixes that are ordinary words too: such a note claims its form
 /// only with the `: ` every text of the form has.
-const WORD_PREFIXES: [&str; 5] = ["ran ", "own ", "findings ", "panel ", "checked "];
+const WORD_PREFIXES: [&str; 4] = ["ran ", "findings ", "panel ", "checked "];
 
 /// Parse a `(phase, text)` pair by protocol 2's rules: the typed value of a
 /// fixed form, `None` for free text or a phase with none.
@@ -146,7 +146,8 @@ fn parse_note(text: &str) -> Result<Option<Text>, String> {
         "pushed " => read(&claim, text, Text::Pushed),
         "ran " => read(&claim, text, Text::Ran),
         "context " => read(&claim, text, Text::Context),
-        "own " => read(&claim, text, Text::Own),
+        // Only `brief` writes the form, so any other text is a free note.
+        "own " => Ok(Own::parse(text).map(Text::Own)),
         "landing: " => read(&claim, text, Text::Landing),
         "rows: " => read(&claim, text, Text::Rows),
         "findings " => read(&claim, text, Text::Findings),

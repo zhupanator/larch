@@ -150,6 +150,7 @@ mod timeline_tests {
                     pr: pr.clone(),
                     head: HEAD.to_owned(),
                     start: true,
+                    ended: false,
                     step: step.map(str::to_owned),
                 });
                 set_test_forge(None);

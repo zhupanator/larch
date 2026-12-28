@@ -489,13 +489,25 @@ fn compiled_version_matches_the_plugin_release_version() {
     );
 }
 
+/// #10074: a refusal names the argument and the form it wants.
+#[test]
+fn a_refused_brief_number_names_the_argument_and_its_form() {
+    larch()
+        .args(["implement-epic", "brief", "--run", "r", "--step", "s1"])
+        .args(["--role", "discuss", "--template", "t.md", "--number", "1-1"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("'1-1' for '--number <NUMBER>'"))
+        .stderr(predicate::str::contains("the review round alone"));
+}
+
 #[test]
 fn plugin_runtime_requires_output_and_rejects_retired_check_modes() {
     larch()
         .args(["release", "plugin-runtime"])
         .assert()
         .code(2)
-        .stderr("error: one or more required arguments were not provided\n");
+        .stderr(predicate::str::starts_with("error: the following required arguments were not provided"));
 
     for retired in ["--check", "--check-worktree"] {
         larch()
@@ -508,7 +520,7 @@ fn plugin_runtime_requires_output_and_rejects_retired_check_modes() {
             ])
             .assert()
             .code(2)
-            .stderr("error: unexpected argument found\n");
+            .stderr(predicate::str::starts_with("error: unexpected argument"));
     }
 }
 
@@ -564,7 +576,7 @@ fn unknown_domain_has_pinned_error_and_does_not_fallback() {
         .assert()
         .code(2)
         .stdout("")
-        .stderr("error: unrecognized subcommand\n");
+        .stderr(predicate::str::starts_with("error: unrecognized subcommand"));
 }
 
 #[test]
@@ -580,7 +592,7 @@ fn retired_run_log_maintenance_verbs_have_no_command() {
             .assert()
             .code(2)
             .stdout("")
-            .stderr("error: unrecognized subcommand\n");
+            .stderr(predicate::str::starts_with("error: unrecognized subcommand"));
     }
 }
 
@@ -601,7 +613,7 @@ fn issue_rejects_the_retired_migration_audit_and_keeps_admission() {
         .assert()
         .code(2)
         .stdout("")
-        .stderr("error: unrecognized subcommand\n");
+        .stderr(predicate::str::starts_with("error: unrecognized subcommand"));
     for command in [["issue", "governance-gate"], ["plan-receipt", "refresh"]] {
         larch().args(command).arg("--help").assert().success();
     }
@@ -614,7 +626,7 @@ fn unknown_verb_has_pinned_error_and_does_not_fallback() {
         .assert()
         .code(2)
         .stdout("")
-        .stderr("error: unrecognized subcommand\n");
+        .stderr(predicate::str::starts_with("error: unrecognized subcommand"));
 }
 
 #[test]
@@ -624,7 +636,7 @@ fn missing_argument_has_pinned_error_and_usage_exit() {
         .assert()
         .code(2)
         .stdout("")
-        .stderr("error: one or more required arguments were not provided\n");
+        .stderr(predicate::str::starts_with("error: the following required arguments were not provided"));
 }
 
 #[test]

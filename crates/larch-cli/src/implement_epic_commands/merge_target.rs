@@ -26,7 +26,7 @@ use larch_core::{
     implement_epic::{
         conflict_round::{ConflictNote, Record, Target, conflict_findings, path_list},
         forge::{ChangeRequest, RunForge},
-        table::project_of,
+        table::{Review, project_of},
         timeline::{self, Agreed, Form as _, LandingNote},
         utc_now,
     },
@@ -303,25 +303,28 @@ struct Checked {
     /// The step's PRs, in order: the state's, else the reservation's, else
     /// the PR whose landing the log ends in a conflict.
     prs: Vec<String>,
-    /// The agreed heads, or `None` before any agreement: then the PRs'
-    /// current heads are the record's.
+    /// The heads the round's file holds, else the agreed ones, or `None`
+    /// before any agreement: then the PRs' current heads are the record's.
     heads: Option<Vec<String>>,
-    /// The why of a round `land-record` wrote.
+    /// The why the round's file holds.
     why: Option<String>,
 }
 
 /// The step's PRs and agreed heads and the landing's why, once the step,
-/// the PR and the round pass: a round `land-record` wrote (its why), or one
+/// the PR and the round pass: a round whose findings file holds it, or one
 /// `round` reserved.
 ///
 /// An owner's own landing, and its CI wait, write no table, so the state may
 /// list none of the step's PRs or heads yet. With no PR listed, a PR the
 /// round's reservation lists (`round --prs`), or whose landing the step's log
-/// ends in a conflict, is the step's. A round `land-record` wrote takes the
-/// state's heads, which the session's landing used; a round `round` reserved
-/// takes the step's last logged `agreed` line's, which the owner gave `land`.
-/// Either falls back to the other, and with neither (a conflict before
-/// agreement) to the PRs' current heads.
+/// ends in a conflict, is the step's. A round whose conflict findings file is
+/// there keeps the heads that file holds: the state's, which the session's
+/// landing used, where `land-record` wrote it, else those of an earlier call
+/// here. A round `round` reserved takes the step's last logged `agreed` line's,
+/// which the owner gave `land`, else the state's once the step agreed on them:
+/// a `more` hand-back records the heads it left, which its successor moves on
+/// from (#10074). With neither (a conflict before agreement), the record takes
+/// the PRs' current heads.
 fn checked_round(run: &Run, args: &MergeTargetArgs) -> Result<Checked, String> {
     let table = run.table()?;
     let step = table
@@ -340,8 +343,8 @@ fn checked_round(run: &Run, args: &MergeTargetArgs) -> Result<Checked, String> {
         }
         prs.push(args.pr.clone());
     }
-    let (written, why) = match fs::read_to_string(dir.join(format!("findings-{round}.md"))) {
-        Ok(text) if is_conflict_findings(&text) => (true, findings_why(&text)),
+    let (kept, why) = match fs::read_to_string(dir.join(format!("findings-{round}.md"))) {
+        Ok(text) if is_conflict_findings(&text) => (Record::parse(&text), findings_why(&text)),
         Ok(_) => {
             return Err(format!(
                 "findings-{round}.md is no conflict round's file: reserve a round with `round`"
@@ -349,15 +352,22 @@ fn checked_round(run: &Run, args: &MergeTargetArgs) -> Result<Checked, String> {
         }
         Err(_) => {
             reserved(&dir, round, &args.step)?;
-            (false, None)
+            (None, None)
         }
     };
-    let order = if written {
-        [step.head.clone(), logged_heads(&dir)]
-    } else {
-        [logged_heads(&dir), step.head.clone()]
-    };
-    let heads = order.into_iter().find(|heads| !heads.is_empty());
+    let heads = kept.map_or_else(
+        || {
+            let agreed = if step.review == Review::Agreed {
+                step.head.clone()
+            } else {
+                Vec::new()
+            };
+            [logged_heads(&dir), agreed]
+                .into_iter()
+                .find(|heads| !heads.is_empty())
+        },
+        |record| Some(record.heads),
+    );
     Ok(Checked { prs, heads, why })
 }
 

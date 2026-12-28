@@ -25,22 +25,22 @@ use larch_core::{
     BGJOB_STDOUT_TAIL_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S, BGJOB_WAIT_HARD_DEADLINE_GRACE_S,
     BGJOB_WAIT_LEASE_TTL_S, BGJOB_WAIT_MAX_CHUNK_S, BgjobError, DaemonStatus, DaemonTermination,
     ENV_BGJOB_CAFFEINATE, EVIDENCE_NOT_STORED, JobSpec, JobStopRequest, LaunchGate,
-    MonitorLivenessState, ORDINARY_STOP_GRACE, OwnerIdentity, ParseOptions, ProcessBirthIdentity,
-    ProcessIdentityHost, RecordedProcessIdentity, RegistryEntry, RegistryRow, SlotLock,
-    ValidationResult, bgjob_dir, check_monitor_liveness, checked_dir, child_liveness,
+    MonitorLivenessState, ORDINARY_STOP_GRACE, OwnerIdentity, PROBE_ATTEMPTS, ParseOptions,
+    ProcessBirthIdentity, ProcessIdentityHost, RecordedProcessIdentity, RegistryEntry, RegistryRow,
+    SlotLock, ValidationResult, bgjob_dir, check_monitor_liveness, checked_dir, child_liveness,
     clear_completion_residue, collect_process_group_members_checked, daemon_liveness,
     daemon_poll_interval_s, daemon_status_path, daemon_status_rows, ensure_under, entry_stop_grace,
     epic_stop_grace_from_env, epoch_now, finish_completion_transaction, is_epic_command,
     is_same_job, iter_entries, job_groups, log_paths, log_tail_bytes, merge_rows, ordered_rows,
     orphan_diagnostic, owner_grace_s, owner_pid_candidate, parse_daemon_status,
     parse_single_kv_row, phase_barrier, prepare_completion_transaction, private_atomic_write,
-    read_confined_regular_tail, read_confined_result_env, read_for_at, read_merge_result_env,
-    read_process_identity, read_row, refresh_wait_lease, registry_path, registry_root, render_rows,
-    request_stop, resolve_run_id, result_env_path, result_rows, startup_ack_timeout_s,
-    startup_env_path, startup_in_progress, startup_rows, stop_is_requested, unlink_entry,
-    validate_merge_result_env, validate_run_id, validate_slug, validate_terminal_stdout_key,
-    validate_timing_overrides, wait_lease_is_fresh_at, worker_status_path, write_entry,
-    write_merge_result_env as write_merge_result_env_file,
+    read_confined_regular_tail, read_confined_result_env, read_for_at, read_live_process_identity,
+    read_merge_result_env, read_process_identity, read_row, refresh_wait_lease, registry_path,
+    registry_root, render_rows, request_stop, resolve_run_id, result_env_path, result_rows,
+    startup_ack_timeout_s, startup_env_path, startup_in_progress, startup_rows, stop_is_requested,
+    unlink_entry, validate_merge_result_env, validate_run_id, validate_slug,
+    validate_terminal_stdout_key, validate_timing_overrides, wait_lease_is_fresh_at,
+    worker_status_path, write_entry, write_merge_result_env as write_merge_result_env_file,
 };
 use nix::{
     sys::signal::{Signal, killpg},
@@ -81,7 +81,8 @@ pub const ENV_JOB: &str = "LARCH_BGJOB_JOB";
 /// Session temporary directory consulted when `--tmpdir` is omitted.
 const ENV_IMPLEMENT_TMPDIR: &str = "IMPLEMENT_TMPDIR";
 const CAFFEINATE_PATH: &str = "/usr/bin/caffeinate";
-const IDENTITY_CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Room for more than one `ps` call that passes its own 5 s limit.
+const IDENTITY_CAPTURE_TIMEOUT: Duration = Duration::from_secs(15);
 const IDENTITY_CAPTURE_SLEEP: Duration = Duration::from_millis(50);
 const CHILD_REAP_TIMEOUT: Duration = Duration::from_secs(5);
 const DAEMON_STATUS_READ_GRACE: Duration = Duration::from_secs(1);
@@ -897,7 +898,7 @@ fn owner_identity_from_env(explicit: &str) -> Result<OwnerIdentity, BgjobError> 
         .filter(|pid| *pid > 0)
         .ok_or_else(missing)?;
     let host = SystemProcessIdentityHost::new();
-    let recorded = read_process_identity(&host, pid, "").ok_or_else(missing)?;
+    let recorded = read_live_process_identity(&host, pid, "").ok_or_else(missing)?;
     Ok(OwnerIdentity {
         recorded: Some(recorded),
     })
@@ -2495,7 +2496,9 @@ pub fn jobs_left_under(
 /// The entries are read under `registry_root`.
 ///
 /// The jobs are stopped side by side, so the whole stop waits at most
-/// `grace` plus the group-absence check, however many jobs there are. A
+/// `grace` plus the group-absence check, however many jobs there are. Where a
+/// process probe fails, as under heavy load, a job's stop and its check are
+/// made up to [`PROBE_ATTEMPTS`] times, all within the one grace. A
 /// job that ended before is left as it ended and named nowhere. Each other
 /// job is named by its bgjob step, in registry order.
 #[must_use]
@@ -2534,7 +2537,10 @@ pub fn stop_jobs_under(
 }
 
 /// Stop one registered job by its entry's child identity, logging each
-/// signal in the job's kill log.
+/// signal in the job's kill log. Under heavy load a process probe can fail,
+/// which proves neither the stop nor its failure, so the stop goes on from
+/// where it was, a few times at most. It asks no group twice, and gives the
+/// job no new grace.
 fn stop_entry(
     registry: &Path,
     entry: &RegistryEntry,
@@ -2542,37 +2548,59 @@ fn stop_entry(
     caller: &str,
     reason: &str,
 ) -> JobStop {
-    let host = SystemProcessIdentityHost::new();
+    stop_entry_with(
+        &SystemProcessIdentityHost::new(),
+        registry,
+        entry,
+        grace,
+        caller,
+        reason,
+    )
+}
+
+fn stop_entry_with(
+    host: &dyn ProcessIdentityHost,
+    registry: &Path,
+    entry: &RegistryEntry,
+    grace: Duration,
+    caller: &str,
+    reason: &str,
+) -> JobStop {
     let kill_log = entry.log_dir.join(format!("{}.kill.log.jsonl", entry.step));
-    let mut job = job_groups(entry, registry);
-    // A worker that could not be signaled is not absent below either.
-    let _ = job.stop(
-        &host,
-        &JobStopRequest {
-            log_path: Some(&kill_log),
-            caller,
-            reason,
-            grace,
-            until: None,
-        },
-        &mut || {},
-    );
-    if job.confirm_absent(&host, None).terminated {
-        JobStop::Stopped
-    } else {
-        JobStop::Unanswered(job.survivor().unwrap_or(entry.child.pid))
+    let mut survivor = entry.child.pid;
+    for _ in 0..PROBE_ATTEMPTS {
+        let mut job = job_groups(entry, registry);
+        // A worker that could not be signaled is not absent below either.
+        let _ = job.stop(
+            host,
+            &JobStopRequest {
+                log_path: Some(&kill_log),
+                caller,
+                reason,
+                grace,
+                until: None,
+            },
+            &mut || {},
+        );
+        let absent = job.confirm_absent(host, None);
+        if absent.terminated {
+            return JobStop::Stopped;
+        }
+        survivor = job.survivor().unwrap_or(entry.child.pid);
     }
+    JobStop::Unanswered(survivor)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        CAFFEINATE_PATH, MIN_POLL_SLEEP, StartArguments, WaitArguments, build_spec,
+        CAFFEINATE_PATH, JobStop, MIN_POLL_SLEEP, StartArguments, WaitArguments, build_spec,
         daemon_arguments, dead_rows, done_rows, finish_start, inherited_owner, kill_and_reap,
         one_line, open_verified_log, owner_from_rows, owner_rows, parse_start, parse_wait,
         parse_write_merge_result_env, poll_sleep, read_completed_result, read_merge_text,
-        read_result, reap_entries, remove_result_residue, validate_worker_program_with_path,
-        wait_once, wait_rows, wall_epoch, worker_command_for, write_result,
+        read_result, reap_entries, remove_result_residue, stop_entry_with,
+        validate_worker_program_with_path, wait_once, wait_rows, wall_epoch, worker_command_for,
+        write_result,
     };
     use larch_core::{
         BGJOB_ELAPSED_KEY, BGJOB_RC_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S, BGJOB_WAIT_MAX_CHUNK_S,
@@ -2673,6 +2701,34 @@ mod tests {
             );
             assert_eq!((kept, signals), (false, 1), "{daemon:?}");
         }
+    }
+
+    /// #10074: probes that pass their time limit under heavy load neither keep
+    /// a job from its stop nor have a stopped one named as unanswered.
+    #[test]
+    fn a_stop_goes_on_past_failed_probes() {
+        for failing in [1, 2, 6] {
+            let root = tempfile::tempdir().expect("job root");
+            let (host, _, row) = job_with_daemon(root.path(), None);
+            let entry = read_entry(&row).expect("row");
+            host.fail_probes(failing);
+            let grace = Duration::from_secs(2);
+            let stopped = stop_entry_with(&host, &row, &entry, grace, "test", "test");
+            assert!(
+                matches!(stopped, JobStop::Stopped),
+                "{failing} {:?}",
+                host.signals()
+            );
+            assert_eq!(host.signals().len(), 1, "{failing}");
+        }
+        // One whose probes all fail is never said to have stopped.
+        let root = tempfile::tempdir().expect("job root");
+        let (host, _, row) = job_with_daemon(root.path(), None);
+        let entry = read_entry(&row).expect("row");
+        host.fail_probes(u32::MAX);
+        let stopped = stop_entry_with(&host, &row, &entry, Duration::from_secs(2), "test", "test");
+        assert!(matches!(stopped, JobStop::Unanswered(FAKE_CHILD_PID)));
+        assert_eq!(host.signals(), []);
     }
 
     #[test]

@@ -1353,6 +1353,22 @@ fi
                 error.contains("the clone has no branch elsewhere"),
                 "{error}"
             );
+            // #10040: a clone kept from the review lacks a commit pushed since.
+            let pushed = "a".repeat(40);
+            setup.world.forge.add_change(&other, "up", &pushed);
+            let error = setup
+                .call(&ReviewCliArgs {
+                    prs: Some(format!("{},{other}", setup.prs[0])),
+                    ..review()
+                })
+                .expect_err("a commit not fetched");
+            assert!(
+                error.contains(&format!(
+                    "head {pushed}; fetch it first: `git -C {} fetch <its project's remote> up`",
+                    clone.display()
+                )),
+                "{error}"
+            );
             setup
                 .world
                 .forge

@@ -17,17 +17,28 @@ Get the requested skill to its end. Along the way, file, fix, review and merge b
 
 ## Start
 
-Establish which skill the first argument of `$ARGUMENTS` will load before invoking it. Check aliases too. A personal skill of the same name loads instead of the repository's, so let this command decide, and stop at its refusal, which says how to remove an ambiguity:
+This skill's arguments are `$ARGUMENTS`. Establish the target from them and from the skills that the operator's message loaded. Typed at the terminal, `/run-and-debug /<skill> <arguments>` loads both skills at once and gives each only `<arguments>`:
+
+- **Named:** the message loaded no other skill, and the first argument names the target. The rest are the target's arguments.
+- **Stacked:** the message loaded another skill with this one. That skill is the target, and `$ARGUMENTS` are its arguments. With more than one other, the first after this one is the target only if that is certain. Otherwise ask.
+- **Neither:** ask which skill is meant.
+
+Do nothing of the target's, its lifecycle included, before the command below accepts its name. Check aliases too. A personal skill of the same name loads instead of the repository's, so let the command decide, and stop at its refusal, which says how to remove an ambiguity. After a refusal, follow none of a text already loaded:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" run-and-debug resolve --skill "/<skill>" --project-dir "${CLAUDE_PROJECT_DIR:-$(pwd -P)}"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" run-and-debug resolve --skill "/<skill>" --project-dir "${CLAUDE_PROJECT_DIR:-$PWD}"
 ```
 
 - A shipped larch skill belongs to `zhupanov/larch`.
 - A project skill must come from a tracked file under `.claude/skills/` in this checkout.
 - Refuse personal and third-party skills, uncertain or ambiguous origins, this skill itself and `/upgrade-larch`.
 
-Name the skill and its repository. Invoke it here via the Skill tool, qualifying shipped larch names and using the bare name for larch's checkout-only `/release`. Pass the remaining arguments unchanged, with the shared lifecycle parent context first where the command says `parent-context: yes`. If a loaded text's `Base directory for this skill` is not the resolved file's, stop. If it says `started-by: operator`, ask them to type it here. Continue debugging from the outcome you can verify.
+Name the skill and its repository. If a loaded text's `Base directory for this skill` is not the resolved file's, stop and follow none of it. Then start the target:
+
+- **Named:** invoke it here via the Skill tool, qualifying shipped larch names and using the bare name for larch's checkout-only `/release`. Pass the remaining arguments unchanged, with the shared lifecycle parent context first where the command says `parent-context: yes`. If it says `started-by: operator`, ask them to type it here.
+- **Stacked:** don't load it a second time, and don't ask for it to be typed again, `started-by: operator` or not. Follow the loaded text with its arguments unchanged. Where the command says `parent-context: yes`, follow it as if `--lifecycle-parent-context` and this run's `CONTEXT_FILE` came before them, so that its run has this one as its parent.
+
+Continue debugging from the outcome you can verify.
 
 Its questions, safeguards, limits and stopping rules stand. Keep this skill's repository root, run ID and context file distinct from the target's through compaction. Rehydrate an existing run before continuing it. When the target ends, verify its outcome, finish outstanding repairs and end this skill's lifecycle.
 

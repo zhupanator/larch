@@ -582,6 +582,26 @@ fn the_skill_says_when_a_bug_joins_an_open_issue() {
     }
 }
 
+/// Typed at the terminal, the documented form loads the target beside this
+/// skill and gives both the target's arguments (#10080). Claude Code does
+/// that, so only the text that tells the agent what to do can be tested here.
+#[test]
+fn the_skill_takes_a_target_that_the_same_message_loaded() {
+    let skill = include_str!("../../../skills/run-and-debug/SKILL.md");
+    for part in [
+        "That skill is the target, and `$ARGUMENTS` are its arguments.",
+        "the first after this one is the target only if that is certain. Otherwise ask.",
+        "**Neither:** ask which skill is meant.",
+        "Do nothing of the target's, its lifecycle included, before the command below accepts its name.",
+        "After a refusal, follow none of a text already loaded",
+        "`Base directory for this skill` is not the resolved file's, stop and follow none of it.",
+        "don't load it a second time, and don't ask for it to be typed again",
+        "follow it as if `--lifecycle-parent-context` and this run's `CONTEXT_FILE` came before them, so that its run has this one as its parent.",
+    ] {
+        assert!(skill.contains(part), "{part}");
+    }
+}
+
 const SEEDED: &str = include_str!("fixtures/run-and-debug/average");
 
 impl World {

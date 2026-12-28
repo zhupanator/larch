@@ -81,6 +81,13 @@ Forbidden in committed shell scripts:
 - coprocs: `coproc { ... }` / `coproc NAME { ... }`
 - a bare `$name` expansion followed immediately by a non-ASCII character. Use `${name}…`, not `$name…`; macOS Bash 3.2 can consume a UTF-8 byte as part of the variable name.
 
+Claude Code checks a Bash tool call before running it. On Bash 3.2 it refuses one that has any of these inside `${…}`, with exit 126, though the command is valid:
+- a quoted string: `${X:+--flag "$X"}`
+- a command substitution: `${ROOT:-$(pwd)}`, or the same with backticks
+- another `${…}`: `${A:-${B}}`
+
+In the shell fences and prose of `skills/`, `.claude/skills/` and `agents/`, use `"${ROOT:-$PWD}"` and `"${A:-$B}"`. For an optional argument, write the command with it, and tell the agent when to leave it out. `${X:+--flag $X}` runs, but splits a value that has spaces. `larch lint rule bash32-refused-expansion` checks the fences. Script files are not affected.
+
 Use Bash 3.2 alternatives: newline-delimited temp files, `while IFS= read -r ...`, `case` or `tr`, and `>>file 2>&1`.
 
 ### Renderer Substitution Safety

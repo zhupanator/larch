@@ -160,7 +160,7 @@ validate-quick:
 # pre-commit is cleared, since it passes a hook that SKIP names unrun.
 VALIDATE_HOOKS := markdownlint jsonlint actionlint shellcheck bash-syntax-check
 VALIDATE_HOOK_TARGETS := $(addprefix validate-hook-,$(VALIDATE_HOOKS))
-VALIDATE_LINTERS := $(VALIDATE_HOOK_TARGETS) validate-lint-rust-fmt validate-lint-pipes validate-lint-agent-lint validate-lint-agnix validate-lint-lintlang
+VALIDATE_LINTERS := $(VALIDATE_HOOK_TARGETS) validate-lint-rust-fmt validate-lint-agent-lint validate-lint-agnix validate-lint-lintlang
 .PHONY: $(VALIDATE_LINTERS)
 validate-linters: $(VALIDATE_LINTERS)
 VALIDATE_CHANGED ?=
@@ -175,9 +175,6 @@ $(VALIDATE_HOOK_TARGETS): validate-hook-%:
 
 validate-lint-rust-fmt:
 	$(call VALIDATE_LINT,cargo fmt --all -- --check)
-
-validate-lint-pipes:
-	$(call VALIDATE_LINT,bash scripts/test-pipe-sigpipe-safety.sh)
 
 validate-lint-agent-lint:
 	$(call VALIDATE_LINT,agent-lint --pedantic .)

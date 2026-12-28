@@ -130,9 +130,10 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     let git = Git::new(host, root);
     let wanted = git.checkout()?;
     tools::refuse_missing(host, &tools::directory()?, root)?;
+    let limit = memory_limit_kib()?;
     let queue = open_queue()?;
     if options.automatic
-        && let Some(why) = worker::hold(host, &queue, memory_limit_kib()?)?
+        && let Some(why) = worker::hold(host, &queue, limit)?
     {
         return Err(format!(
             "MACHINE {why}: no automatic request until the memory has fallen"

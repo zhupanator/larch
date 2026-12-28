@@ -45,10 +45,12 @@ fn list_in_skills(directory: &str) -> Vec<String> {
         .collect()
 }
 
+fn has_extension(path: &str, extension: &str) -> bool {
+    Path::new(path).extension().is_some_and(|kind| kind == extension)
+}
+
 fn is_harness(path: &str) -> bool {
-    path.rsplit('/')
-        .next()
-        .is_some_and(|name| name.starts_with("test-") && name.ends_with(".sh"))
+    has_extension(path, "sh") && path.contains("/test-")
 }
 
 fn assert_none(violations: &[String], rule: &str) {
@@ -59,7 +61,7 @@ fn assert_none(violations: &[String], rule: &str) {
 fn references_have_their_three_headers_and_no_line_range() {
     let references: Vec<_> = list_in_skills("references")
         .into_iter()
-        .filter(|path| Path::new(path).extension().is_some_and(|kind| kind == "md"))
+        .filter(|path| has_extension(path, "md"))
         .collect();
     assert!(!references.is_empty(), "no reference file found");
     let mut violations = Vec::new();
@@ -101,7 +103,10 @@ fn stale_line_ranges_are_found_only_in_the_contract_paragraph() {
         stale_line_ranges("L1-2\n**Contract**: see L10–20\n**Note**: L3-4\n**When to load**: L5-6\n"),
         ["**Contract**: see L10–20", "**Note**: L3-4"]
     );
-    assert!(stale_line_ranges("**Contract**: modelL5-10\n \nL7-8\n").is_empty());
+    assert_eq!(
+        stale_line_ranges("**Contract**: modelL5-10\n \nL7-8\n"),
+        [] as [&str; 0]
+    );
 }
 
 #[test]
@@ -113,10 +118,10 @@ fn every_checks_launch_of_implement_says_how_to_continue() {
     let mut violations = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         // The Step 5 launch with --record-only is a timing fence.
-        let launches = |script: &str| line.contains(&format!("{launcher}{script}"));
-        if !(launches("run-step-checks.sh")
-            || launches("step-6-entry.sh")
-            || (launches("step-5-resume.sh") && !line.contains("--record-only")))
+        let runs = |script: &str| line.contains(&format!("{launcher}{script}"));
+        if !(runs("run-step-checks.sh")
+            || runs("step-6-entry.sh")
+            || (runs("step-5-resume.sh") && !line.contains("--record-only")))
         {
             continue;
         }
@@ -240,7 +245,7 @@ fn changing_text_in_a_prompt_is_annotated() {
     surfaces.extend(
         list("agents")
             .into_iter()
-            .filter(|path| Path::new(path).extension().is_some_and(|kind| kind == "md")),
+            .filter(|path| has_extension(path, "md")),
     );
     let mut violations = Vec::new();
     let mut check = |path: &str, matches: &dyn Fn(&str) -> bool| {
@@ -294,7 +299,7 @@ fn every_cited_skill_section_exists() {
             citations += 1;
             let exists = fs::read_to_string(root().join(path)).is_ok_and(|target| {
                 target.lines().map(str::trim_end).any(|line| {
-                    line.strip_prefix("## ").or(line.strip_prefix("### ")) == Some(heading)
+                    line.strip_prefix("## ").or_else(|| line.strip_prefix("### ")) == Some(heading)
                 })
             });
             if !exists {

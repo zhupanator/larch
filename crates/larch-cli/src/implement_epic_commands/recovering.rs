@@ -9,14 +9,16 @@ use super::{
     Outcome, RecoverArgs, Run, Verb,
     binding::Pace,
     bindings,
-    carrying::{carry_step, left_handback, own_waits, was_read},
+    carrying::{carry_step, has_files, is_past, left_handback, own_waits, was_read},
     ledger::{RUN_TSV, ledger, read_pairs, session_runs},
     locks::{Processes as _, SystemProcesses},
     operator_answers::pending,
     replying::{modified, stop_step_jobs, swept},
     round_files::CARRIED,
     waitlist::ask_once,
-    watching::{AgentEnd, SessionAgent, agents_of_session, run_transcript, session_dir_of},
+    watching::{
+        AgentEnd, QUIET_SECONDS, SessionAgent, agents_of_session, run_transcript, session_dir_of,
+    },
     write_atomic,
 };
 use crate::bgjob_commands::jobs_left_under;
@@ -36,8 +38,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The loop file of what was settled: `<session id>\t<agent or ->\t<why>`, an
-/// agent the operator said has stopped, or `-` for a session with nothing left.
+/// The loop file of what was settled: `<session id>\t<what>\t<why>`, `<what>`
+/// an agent the operator said has stopped, the `<run dir>/<step>/files` that a
+/// later run has, or `-` for a session with nothing left.
 const RECOVERED: &str = "recovered.tsv";
 
 /// Why `recover` stops a job a broken session's ended agents left.
@@ -53,12 +56,19 @@ enum Kind {
     Job,
     /// A hand-back no session recorded; `true` until this run holds it.
     Handback(bool),
+    /// The files of an unfinished step, until this run holds them.
+    Files,
 }
 
 impl Kind {
     /// An agent that may still act.
     const fn agent(self) -> bool {
         matches!(self, Self::Running | Self::Unsure)
+    }
+
+    /// What nothing acts through: only this run has still to take it.
+    const fn left_behind(self) -> bool {
+        matches!(self, Self::Handback(_) | Self::Files)
     }
 }
 
@@ -75,7 +85,7 @@ struct Hold {
     /// The agent's file stem, or the job's name.
     who: String,
     what: String,
-    /// The broken session's run that has a hand-back.
+    /// The broken session's run that has a hand-back or files.
     old: Option<PathBuf>,
 }
 
@@ -90,6 +100,7 @@ impl Hold {
             Kind::Unsure => "unsure",
             Kind::Job => "job",
             Kind::Handback(_) => "unrecorded",
+            Kind::Files => "files",
         };
         let steps = self.all_steps().join(",");
         format!(
@@ -409,13 +420,22 @@ impl<'a> Broken<'a> {
             between.extend(self.later()?);
             for (step, dir) in swept(old, None)? {
                 holds.extend(self.job_holds(&step, &dir));
+                let hold = |kind, who: &str, what: &str| Hold {
+                    steps: vec![step.clone()],
+                    finished: Vec::new(),
+                    old: Some(old.dir.clone()),
+                    ..self.hold(kind, None, who, what)
+                };
                 if let Some((line, to_carry)) = left_handback(self.run, old, &between, &step)? {
-                    holds.push(Hold {
-                        steps: vec![step],
-                        finished: Vec::new(),
-                        old: Some(old.dir.clone()),
-                        ..self.hold(Kind::Handback(to_carry), None, "handback.md", &line)
-                    });
+                    holds.push(hold(Kind::Handback(to_carry), "handback.md", &line));
+                }
+                let files = files_of(&old.dir, &step);
+                if self.now.get(&step).is_some_and(|now| !is_past(now.state))
+                    && !confirmed.contains(&(self.row.id.clone(), files.clone()))
+                    && has_files(&dir)
+                {
+                    let what = format!("{} is not carried", dir.display());
+                    holds.push(hold(Kind::Files, &files, &what));
                 }
             }
         }
@@ -440,6 +460,12 @@ impl<'a> Broken<'a> {
         }
         Ok(runs)
     }
+}
+
+/// The name [`RECOVERED`] has for the files of `step` in the run `old`.
+fn files_of(old: &Path, step: &str) -> String {
+    let run = old.file_name().unwrap_or_default().to_string_lossy();
+    format!("{run}/{step}/files")
 }
 
 /// The agent whose brief the step file `name` is: an owner's, a skill agent's
@@ -622,7 +648,7 @@ pub fn late_handback(run: &Run, step: &str) -> Result<Option<Vec<String>>, Strin
                 if !to_carry || own_waits(run, step)? {
                     return Ok((!was_read(run, step)?).then(Vec::new));
                 }
-                return carry_step(run, &old, step).map(Some);
+                return carry_step(run, &old, step, true).map(Some);
             }
             // Its successor started only once an earlier owner was done with.
             if began(&old, step) {
@@ -739,7 +765,7 @@ pub fn admit(command: &super::ImplementEpicCommand) -> Result<(), String> {
         let free = record || review && carried;
         holds
             .iter()
-            .find(|hold| !(free && matches!(hold.kind, Kind::Handback(_))))
+            .find(|hold| !(free && hold.kind.left_behind()))
             .map_or(Ok(()), |hold| Err(refusal(step, hold)))
     })
 }
@@ -813,12 +839,13 @@ fn confirm(run: &Run, dir: &Path, reference: &str) -> Result<(), String> {
 
 /// Bring each hand-back no session recorded into this run, once nothing that
 /// may still act holds its step, for `record` to take: one at a time, the
-/// oldest first, so none replaces another still to be recorded.
-fn carry_handbacks(run: &Run) -> Result<Vec<String>, String> {
+/// oldest first, so none replaces another still to be recorded. With none of a
+/// step left, bring the files of each earlier run of it, the oldest first.
+fn carry_left(run: &Run, dir: &Path) -> Result<Vec<String>, String> {
     let holds = all_holds(run)?;
     let busy: BTreeSet<&String> = holds
         .iter()
-        .filter(|hold| !matches!(hold.kind, Kind::Handback(_)))
+        .filter(|hold| !hold.kind.left_behind())
         .flat_map(|hold| &hold.steps)
         .collect();
     let mut waiting = Vec::new();
@@ -832,26 +859,62 @@ fn carry_handbacks(run: &Run) -> Result<Vec<String>, String> {
                 here.insert(step);
             } else if !busy.contains(step) {
                 let file = old.join("steps").join(step).join("handback.md");
-                waiting.push((modified(&file), old, step));
+                waiting.push((modified(&file), old, step, &hold.id));
             }
         }
     }
     waiting.sort();
+    let mut to_bring = Vec::new();
+    for (_, old, step, id) in waiting {
+        if here.insert(step) {
+            to_bring.push((old, step, id, true));
+        }
+    }
+    // The holds are in the order of the sessions and of each one's runs.
+    for hold in holds.iter().filter(|hold| hold.kind == Kind::Files) {
+        for step in &hold.steps {
+            if let Some(old) = &hold.old
+                && !here.contains(step)
+                && !busy.contains(step)
+            {
+                to_bring.push((old, step, &hold.id, false));
+            }
+        }
+    }
     let mut lines = Vec::new();
-    for (_, old, step) in waiting {
-        if !here.insert(step) {
+    let mut failed = BTreeSet::new();
+    for (old, step, id, handback) in to_bring {
+        if failed.contains(step) {
             continue;
         }
-        match carry_step(run, &Run { dir: old.clone() }, step) {
-            Ok(carried) => lines.extend(carried),
-            Err(why) => lines.push(format!("uncarried {step} {}", one_line(&why))),
+        match carry_step(run, &Run { dir: old.clone() }, step, handback) {
+            Ok(carried) => {
+                lines.extend(carried);
+                let why = format!("carried into {}", run.dir.display());
+                settle(dir, id, &files_of(old, step), &why)?;
+            }
+            Err(why) => {
+                failed.insert(step);
+                lines.push(format!("uncarried {step} {}", one_line(&why)));
+            }
         }
     }
     Ok(lines)
 }
 
+/// Whether an agent that stopped with its session may still read as at work:
+/// it is quiet for `QUIET_SECONDS` once this run is as old.
+fn may_look_at_work(run: &Run) -> bool {
+    read_pairs(&run.dir.join(RUN_TSV))
+        .get("started")
+        .and_then(|time| time.parse::<jiff::Timestamp>().ok())
+        .is_some_and(|started| {
+            jiff::Timestamp::now().as_second() - started.as_second() < QUIET_SECONDS
+        })
+}
+
 /// `recover`: stop the jobs whose agents have ended, carry the hand-backs no
-/// session recorded, ask the operator about each agent whose end can't be
+/// session recorded and the files of the steps under way, ask the operator about each agent whose end can't be
 /// told, settle each session with nothing left, and print what is still held.
 ///
 /// # Errors
@@ -890,7 +953,7 @@ pub fn recover(args: &RecoverArgs) -> Verb {
             lines.extend(stop_step_jobs(old, &free, STOP_REASON)?);
         }
     }
-    lines.extend(carry_handbacks(&run)?);
+    lines.extend(carry_left(&run, &dir)?);
     for row in &rows {
         if left_by(&run, &dir, row)?.is_empty() {
             settle(&dir, &row.id, "-", "its agents and jobs have ended")?;
@@ -907,29 +970,43 @@ pub fn recover(args: &RecoverArgs) -> Verb {
         if !row.why.starts_with("Session ") || !row.why.contains(") broke off, ") {
             continue;
         }
-        if holds.iter().any(|hold| names(&row.why, hold)) {
+        let left: BTreeSet<String> = holds
+            .iter()
+            .filter(|hold| names(&row.why, hold))
+            .flat_map(Hold::all_steps)
+            .collect();
+        let ended = if left.is_empty() {
+            "each agent it names has ended"
+        } else if row.holds.iter().all(|step| left.contains(step))
+            || answered_question(&run, &row.reference).is_ok()
+        {
             asked.push(row.why);
+            continue;
         } else {
-            super::steps::settle_two(
-                &run,
-                &row.reference,
-                None,
-                Some("each agent it names has ended"),
-                &Pace::real(),
-            )?;
-        }
+            "no agent it names holds some of its steps any longer"
+        };
+        super::steps::settle_two(&run, &row.reference, None, Some(ended), &Pace::real())?;
     }
-    let mut groups: BTreeMap<(String, Vec<String>), Vec<&Hold>> = BTreeMap::new();
+    let mut groups: BTreeMap<&str, Vec<&Hold>> = BTreeMap::new();
     for hold in holds
         .iter()
         .filter(|hold| hold.kind == Kind::Unsure && !asked.iter().any(|why| names(why, hold)))
     {
-        groups
-            .entry((hold.id.clone(), hold.all_steps()))
-            .or_default()
-            .push(hold);
+        groups.entry(&hold.id).or_default().push(hold);
     }
-    for ((_, steps), group) in groups {
+    let order = run.table()?.steps;
+    for (id, group) in groups {
+        // One question for all that stopped with the session (#10077).
+        let at_work = |hold: &Hold| hold.kind == Kind::Running && hold.id == id;
+        if may_look_at_work(&run) && holds.iter().any(at_work) {
+            continue;
+        }
+        let of_group: BTreeSet<String> = group.iter().flat_map(|hold| hold.all_steps()).collect();
+        let steps: Vec<String> = order
+            .iter()
+            .map(|step| step.name.clone())
+            .filter(|name| of_group.contains(name))
+            .collect();
         let reference = ask_once(&run, &steps, &question(&group, &steps.join(", ")))?;
         lines.push(format!("asked {reference} {}", steps.join(",")));
     }

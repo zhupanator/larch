@@ -409,6 +409,8 @@ mod context_tier_tests {
         let world = world(kind, 2, StepState::Review, true);
         let dir = world.run.dir.join("steps/s4");
         let pr = format!("{}{}9", n.app, n.change);
+        world.forge.add_project(n.app);
+        world.forge.add_change(&pr, "4-s4", HEAD);
         keep(&world, "round 2 fix (start at finding 2)");
         let text = brief(&world, Some("more context 251000"), &[]).expect("more");
         let expected = NextPhase::parse("round 2 fix (start at finding 2)")

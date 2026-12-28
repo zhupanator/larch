@@ -118,6 +118,33 @@ mod continuation_read_tests {
         assert!(error.contains("records no such step"), "{error}");
     }
 
+    /// The log of an earlier run comes before the run's own lines, also when
+    /// those were written first (#10077), and a second read adds nothing.
+    #[test]
+    fn an_earlier_log_goes_before_the_runs_own_lines() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let root = fs::canonicalize(temp.path()).expect("root");
+        let r1 = run_dir(&root, "r1", EPIC, StepState::Todo);
+        let r2 = run_dir(&root, "r2", EPIC, StepState::Todo);
+        let started = fs::read_to_string(r2.dir.join("run.tsv")).expect("run.tsv")
+            + "started\t2026-01-02T00:00:00Z\n";
+        fs::write(r2.dir.join("run.tsv"), started).expect("run.tsv");
+        // Its owner still wrote once the new run had begun.
+        let theirs = "- 2026-01-01T00:00:00Z note: a\nmore of a\n- 2026-01-02T00:00:09Z note: b\n";
+        let own = "- 2026-01-02T00:00:05Z ask: q1\n";
+        put(&r1.dir.join("steps/s3"), "log.md", theirs);
+        put(&r2.dir.join("steps/s3"), "log.md", own);
+        let text = continuation(&[format!("{}/r1/steps/s3", root.display())]);
+        for carried in [1, 0] {
+            let lines = read(&r2, &text).expect("read");
+            assert_eq!(lines[1], format!("carried {carried} {}", r1.dir.display()));
+            assert_eq!(
+                fs::read_to_string(r2.dir.join("steps/s3/log.md")).expect("log"),
+                format!("{theirs}{own}")
+            );
+        }
+    }
+
     /// A work not ended (#9184) is under way: a continuation written in its
     /// run names its directory, until the work has its `result`.
     #[test]

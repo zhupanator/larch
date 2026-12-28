@@ -703,7 +703,56 @@ fn fix_round(dir: &Path) -> Option<u32> {
         .ok()
 }
 
-fn start_line(step: &Step, round: u32, fix_round: Option<u32>) -> String {
+/// The round the step files `names` show is under way: that of findings with
+/// no answers, else `next`.
+fn round_under_way(names: &[String], next: u32) -> u32 {
+    let last = next.saturating_sub(1);
+    let has = |kind: &str| names.contains(&format!("{kind}-{last}.md"));
+    if has("findings") && !has("answers") {
+        last
+    } else {
+        next
+    }
+}
+
+/// The step as a new owner takes it over: each PR at the head it has on the
+/// forge, since an owner that broke off may have pushed past the state's
+/// (#10077). An agreed step keeps the heads that were agreed, a start line of
+/// `next-phase` those its hand-back recorded, any other agent's brief the
+/// state's, and a step with none recorded has none: its PR is not yet ready.
+///
+/// # Errors
+/// Names a PR the forge cannot read.
+fn at_current_heads(
+    run: &Run,
+    step: &Step,
+    role: brief::Role,
+    values: &BTreeMap<String, String>,
+) -> Result<Step, String> {
+    let mut step = step.clone();
+    if role != brief::Role::Owner
+        || values.contains_key("start_line")
+        || !matches!(step.state, StepState::Doing | StepState::Review)
+        || step.head.is_empty()
+    {
+        return Ok(step);
+    }
+    step.head = with_forge(&run.epic(), async |forge, _| {
+        let mut heads = Vec::new();
+        for pr in &step.mr {
+            let change = forge.read_change(pr).await;
+            heads.push(
+                change
+                    .map_err(|error| format!("cannot read {pr}: {error}"))?
+                    .head,
+            );
+        }
+        Ok(heads)
+    })?;
+    Ok(step)
+}
+
+fn start_line(step: &Step, names: &[String], round: u32, fix_round: Option<u32>) -> String {
     let pr = step.mr.first().map_or("-", String::as_str);
     let head = step.head.first().map_or("-", String::as_str);
     // Each PR at the head the landing tested.
@@ -719,7 +768,13 @@ fn start_line(step: &Step, round: u32, fix_round: Option<u32>) -> String {
     match step.state {
         StepState::Todo => "New step: start at the default branch.".to_owned(),
         StepState::Doing | StepState::Review if round > 1 => {
-            format!("In review at round {round}: continue at that round.")
+            let at = if landed.is_empty() {
+                String::new()
+            } else {
+                format!(", {landed}")
+            };
+            let round = round_under_way(names, round);
+            format!("In review at round {round}{at}: continue at that round.")
         }
         StepState::Doing if step.mr.is_empty() => {
             "An earlier session left the step under way with no PR recorded: look for an open PR and branch of the issue.".to_owned()
@@ -831,7 +886,11 @@ fn builtins(
         ("context_line", context_line),
         (
             "start_line",
-            round_names::in_text(run, &step.name, &start_line(step, next, fix_round(dir))),
+            round_names::in_text(
+                run,
+                &step.name,
+                &start_line(step, &super::file_names(dir), next, fix_round(dir)),
+            ),
         ),
         ("land_line", land_line(run, step)),
     ]
@@ -924,7 +983,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     let round = args.number.filter(|_| role.is_worker()).unwrap_or(next);
     let builtins = builtins(
         run,
-        step,
+        &at_current_heads(run, step, role, &values)?,
         &dir,
         &description,
         (round, next),

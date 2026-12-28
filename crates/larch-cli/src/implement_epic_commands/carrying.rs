@@ -32,7 +32,7 @@ use larch_core::implement_epic::{
     table::{StepKind, StepState},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -40,6 +40,9 @@ use std::{
 
 /// The continuation the run read, kept whole.
 pub const CONTINUED: &str = "continued.md";
+
+/// A step's log, which an earlier run's is joined to.
+const LOG: &str = "log.md";
 
 /// One file to carry.
 struct Copy {
@@ -98,8 +101,11 @@ fn no_symlink_below(base: &Path, path: &Path) -> Result<(), String> {
 struct Plan<'a> {
     run: &'a Run,
     copies: Vec<Copy>,
-    /// Whether a newer file, and the hand-back, replaces the run's own.
+    /// Whether a newer file replaces the run's own.
     newer: bool,
+    /// With `newer`, whether the hand-back is brought, whatever the age of the
+    /// run's own, or left.
+    handback: bool,
 }
 
 impl Plan<'_> {
@@ -123,7 +129,9 @@ impl Plan<'_> {
         let rel = owed.as_ref().map_or(rel, |(owed, _)| owed);
         let name = rel.rsplit('/').next().unwrap_or(rel);
         // A mark of a record the broken session's checkpoint may not hold.
-        if never_carried(name) || self.newer && name == HANDBACK_RECORDED {
+        // A hand-back that isn't asked for is accounted for where it is.
+        let left = name == HANDBACK_RECORDED || rel == "handback.md" && !self.handback;
+        if never_carried(name) || self.newer && left {
             return Ok(());
         }
         let mut bytes = match &owed {
@@ -150,12 +158,19 @@ impl Plan<'_> {
             return Ok(());
         }
         let own = self.run.dir.join("steps").join(step).join(rel);
-        if fs::symlink_metadata(&own).is_ok() {
+        let mut time = modified(path)?;
+        if rel == LOG && own.is_file() {
+            // The run may have written to its log first (#10077).
+            if self.joined(&own, &bytes)? == fs::read(&own).map_err(|error| error.to_string())? {
+                return Ok(());
+            }
+            time = time.max(modified(&own)?);
+        } else if fs::symlink_metadata(&own).is_ok() {
             // A recovery brings the hand-back whatever the age of the one it
             // replaces, which is accounted for, and replaces none moved aside.
             let replaces = self.newer
                 && !moved_aside(name)
-                && (rel == "handback.md" || modified(&own)? < modified(path)?);
+                && (rel == "handback.md" || modified(&own)? < time);
             if !replaces {
                 return Ok(());
             }
@@ -167,10 +182,20 @@ impl Plan<'_> {
             step: step.to_owned(),
             rel: rel.to_owned(),
             bytes,
-            modified: modified(path)?,
+            modified: time,
         });
         source.copies += 1;
         Ok(())
+    }
+
+    /// The log `own` of a step of the run with an earlier run's, `theirs`.
+    fn joined(&self, own: &Path, theirs: &[u8]) -> Result<Vec<u8>, String> {
+        let own = fs::read(own).map_err(|error| format!("{}: {error}", own.display()))?;
+        let started = read_pairs(&self.run.dir.join(RUN_TSV))
+            .get("started")
+            .and_then(|time| time.parse().ok());
+        let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+        Ok(joined_log(&text(theirs), &text(&own), started).into_bytes())
     }
 
     /// Plan every file under `dir`, subdirectories too, refusing a symlink.
@@ -323,11 +348,43 @@ impl Plan<'_> {
             }
             write_carried(&dir, &listed)?;
             for copy in copies {
-                write_durable(&dir, &copy.rel, &copy.bytes, Some(copy.modified))?;
+                let own = dir.join(&copy.rel);
+                let joined = (copy.rel == LOG && own.is_file())
+                    .then(|| self.joined(&own, &copy.bytes))
+                    .transpose()?;
+                let bytes = joined.as_ref().unwrap_or(&copy.bytes);
+                write_durable(&dir, &copy.rel, bytes, Some(copy.modified))?;
             }
         }
         Ok(lines)
     }
+}
+
+/// A step's log `own`, of a run started at `started`, with the log `theirs` of
+/// an earlier run: every line of the earlier runs in the order of their times,
+/// then the run's own, each once. A line with no time stays under the one
+/// before it.
+fn joined_log(theirs: &str, own: &str, started: Option<jiff::Timestamp>) -> String {
+    let known: BTreeSet<&str> = theirs.lines().collect();
+    let mut lines = Vec::new();
+    for (of_own, text) in [(false, theirs), (true, own)] {
+        let mut key = (false, None);
+        for line in text.lines() {
+            let time = line
+                .strip_prefix("- ")
+                .and_then(|rest| rest.split(' ').next()?.parse::<jiff::Timestamp>().ok());
+            if time.is_some() {
+                key = (of_own && time >= started, time);
+            }
+            if !of_own || !known.contains(line) {
+                lines.push((key, line));
+            }
+        }
+    }
+    lines.sort_by_key(|(key, _)| *key);
+    lines
+        .iter()
+        .fold(String::new(), |text, (_, line)| text + line + "\n")
 }
 
 /// `continuation-read --run <run> [--file <f>]` (rules 5 to 7).
@@ -373,6 +430,7 @@ pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
         run: &run,
         copies: Vec::new(),
         newer: false,
+        handback: false,
     };
     let mut sources = Vec::new();
     for name in &dirs {
@@ -671,13 +729,24 @@ pub fn own_waits(run: &Run, step: &str) -> Result<bool, String> {
     Ok(!ahead(run, &[step])?.is_empty())
 }
 
+/// Whether the step directory `dir` has a file [`carry_step`] may bring with
+/// no hand-back.
+pub fn has_files(dir: &Path) -> bool {
+    file_names(dir).iter().any(|name| {
+        !never_carried(name)
+            && !in_never_carried_dir(name)
+            && name != "handback.md"
+            && name != HANDBACK_RECORDED
+    })
+}
+
 /// Carry the directory of `step` from a broken session's run `old` into `run`,
-/// each file newer there than here, and its hand-back: the one of `run` must
-/// be accounted for.
+/// each file newer there than here, and only with `handback` its hand-back,
+/// whatever its age: the one of `run` must be accounted for.
 ///
 /// # Errors
 /// As [`read`], copying nothing.
-pub fn carry_step(run: &Run, old: &Run, step: &str) -> Result<Vec<String>, String> {
+pub fn carry_step(run: &Run, old: &Run, step: &str, handback: bool) -> Result<Vec<String>, String> {
     let no_root = || format!("{} has no run root", old.dir.display());
     let root = old.dir.parent().ok_or_else(no_root)?;
     let name = old.dir.file_name().ok_or_else(no_root)?.to_string_lossy();
@@ -692,6 +761,7 @@ pub fn carry_step(run: &Run, old: &Run, step: &str) -> Result<Vec<String>, Strin
         run,
         copies: Vec::new(),
         newer: true,
+        handback,
     };
     let source = plan.source(root, &real_root, &name, &[&named])?;
     let mut lines = plan.copy()?;

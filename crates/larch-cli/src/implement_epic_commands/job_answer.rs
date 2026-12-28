@@ -8,7 +8,7 @@
 
 use super::Outcome;
 use larch_adapters::bgjob_recovery::read_completed_result;
-use larch_core::{BGJOB_RC_ORPHANED, BGJOB_RC_STOPPED, BGJOB_RC_TIMEOUT};
+use larch_core::{BGJOB_RC_ORPHANED, BGJOB_RC_STOPPED, BGJOB_RC_TIMEOUT, KvDocument, ParseOptions};
 use std::{fs, path::Path};
 
 /// Exit codes other than 0 (`done`) and 1 (a refusal).
@@ -70,9 +70,12 @@ fn log_end(path: &Path) -> Vec<String> {
 /// The answer to a wait for `job` of the step directory `dir`, from what
 /// `bgjob wait` printed and exited with.
 pub(super) fn answer(dir: &Path, job: &str, (output, code): (&str, u8)) -> Outcome {
-    let rows: Vec<(&str, &str)> = output
-        .lines()
-        .filter_map(|line| line.split_once('='))
+    let document = KvDocument::parse(output, ParseOptions::legacy())
+        .expect("the legacy parser rejects nothing");
+    let rows: Vec<(&str, &str)> = document
+        .rows()
+        .iter()
+        .map(|row| (row.key(), row.value()))
         .collect();
     let logs = dir.join("bgjob");
     let result = logs.join(format!("{job}.result.env"));

@@ -37,6 +37,11 @@ const RECORD: &str = "record.json";
 /// is still to be posted. Where the answer can be written, it can be too.
 const OWED: &str = "owed-";
 
+/// Whether the answer `file` of the step at `dir` is still to be posted.
+pub(super) fn owes(dir: &Path, file: &str) -> bool {
+    std::fs::symlink_metadata(dir.join(format!("{OWED}{file}"))).is_ok()
+}
+
 /// The exit of a command whose post is not confirmed.
 pub(super) const UNCONFIRMED_EXIT: u8 = 5;
 

@@ -224,6 +224,16 @@ pub fn start(arguments: &[OsString]) -> ExitCode {
     }
 }
 
+/// Launch the job `arguments` ask for, as [`start`] does, and give its
+/// `STARTED` line instead of printing it.
+///
+/// # Errors
+///
+/// Arguments not in their form, and a job that could not be launched.
+pub fn start_output(arguments: &[OsString]) -> Result<String, String> {
+    launch(&parse_start(arguments)?)
+}
+
 /// Report the completed result, a chunk timeout, or an unrecoverable daemon.
 pub fn wait(arguments: &[OsString]) -> ExitCode {
     if requests_help(arguments) {

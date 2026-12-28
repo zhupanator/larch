@@ -16,7 +16,7 @@ mod scripted_owner_tests {
             review_cli,
             sorting::sort_findings,
         },
-        review_first::review_first_at,
+        review_first::{dispatch::NO_JOB, review_first_at},
         round_files::is_counted,
         steps,
     };
@@ -295,7 +295,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 match line.verb {
                     ImplementEpicCommand::Brief(brief) => steps::brief_at(&brief, Some(ROOT)),
                     ImplementEpicCommand::ReviewFirst(first) => {
-                        review_first_at(&first, Some(&references("../../..")))
+                        review_first_at(&first, Some(&references("../../..")), &NO_JOB)
                     }
                     ImplementEpicCommand::ReviewCli(call) => self.review_cli(&call),
                     ImplementEpicCommand::ReviewPanel(panel) => review_panel(

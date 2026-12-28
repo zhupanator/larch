@@ -229,14 +229,43 @@ impl Evidence {
 }
 
 /// Who took part in the round, and who still has to.
-struct Took {
+pub struct Took {
     /// The reviewers whose answer is there.
-    ran: Vec<String>,
+    pub ran: Vec<String>,
     /// Those of the panel who failed their retry.
-    failed: Vec<String>,
+    pub failed: Vec<String>,
     /// Those with neither, or for a check with no answer. Opus is one in a
     /// review whose ordinary reviewers are all out: it stands in for them.
-    missing: Vec<String>,
+    pub missing: Vec<String>,
+}
+
+impl Took {
+    /// `ran <reviewers> failed <reviewers or ->`.
+    fn who(&self) -> String {
+        format!("ran {} failed {}", named(&self.ran), named(&self.failed))
+    }
+
+    /// The last line of a round whose reviewers all answered or are out, and
+    /// its exit status.
+    pub fn end(&self, round: u32) -> (String, u8) {
+        let who = self.who();
+        if self.missing.is_empty() && !self.ran.is_empty() {
+            return (format!("answered {round} {who}"), 0);
+        }
+        let missing = named(&self.missing);
+        (
+            format!("unanswered {round} {who} missing {missing}"),
+            FAILED_EXIT,
+        )
+    }
+}
+
+/// Who took part in review round `round` of the step at `dir` so far.
+///
+/// # Errors
+/// Files, usage rows or a round's record that can't be read.
+pub fn standing(dir: &Path, step: &str, round: u32) -> Result<Took, String> {
+    took(&Evidence::read(dir, step, round)?, &[])
 }
 
 /// The reviewers a review's `parts` leave out: each of the round's panel with
@@ -305,7 +334,7 @@ fn took(evidence: &Evidence, parts: &[Part]) -> Result<Took, String> {
 
 /// The findings left for settlement, each under the names its finders gave
 /// it.
-fn left(files: &Files, round: u32) -> Result<Vec<String>, String> {
+pub fn left(files: &Files, round: u32) -> Result<Vec<String>, String> {
     let Some(sorted) = record::read(files, round)? else {
         return Ok(Vec::new());
     };
@@ -333,8 +362,15 @@ fn named(names: &[String]) -> String {
 }
 
 pub fn review_panel_verb(args: &ReviewPanelArgs) -> Verb {
-    review_panel(
+    review_panel_holding(args, &[])
+}
+
+/// [`review_panel_verb`], which calls no reviewer of `held`, whose earlier
+/// call may still have an answer: without theirs the round ends `unanswered`.
+pub fn review_panel_holding(args: &ReviewPanelArgs, held: &[String]) -> Verb {
+    review_panel_with(
         args,
+        held,
         // A test's forge is its own thread's.
         #[cfg(test)]
         |args, dir, parts| in_turn(review_cli_verb, args, dir, parts),
@@ -350,8 +386,9 @@ pub fn review_panel_verb(args: &ReviewPanelArgs) -> Verb {
 /// Refuses, before a call, another role, no `--call`, one not in its form,
 /// two of one clone or one reviewer's part, and a review whose step has no
 /// recorded panel or one of whose reviewers is left out.
-pub fn review_panel(
+pub fn review_panel_with(
     args: &ReviewPanelArgs,
+    held: &[String],
     all: impl FnOnce(&ReviewPanelArgs, &Path, &[Part]) -> Vec<Ended>,
     sort: impl FnOnce(&SortFindingsArgs) -> Verb,
 ) -> Verb {
@@ -381,7 +418,8 @@ pub fn review_panel(
         }
     }
     if Role::parse(&args.role) == Some(Role::Review) {
-        let left = left_out(args, &dir, &parts)?;
+        let mut left = left_out(args, &dir, &parts)?;
+        left.retain(|name| !held.contains(name));
         if !left.is_empty() {
             return Err(format!(
                 "round {} is owed by {}, with no `--call` here: give every reviewer of the panel one",
@@ -412,14 +450,10 @@ pub fn review_panel(
         }
     }
     let took = took(&Evidence::read(&dir, &args.step, args.round)?, &parts)?;
-    let who = format!("ran {} failed {}", named(&took.ran), named(&took.failed));
-    if !took.missing.is_empty() || took.ran.is_empty() {
-        lines.push(format!(
-            "unanswered {} {who} missing {}",
-            args.round,
-            named(&took.missing)
-        ));
-        return Ok(Outcome::with_code(lines, FAILED_EXIT));
+    let (end, code) = took.end(args.round);
+    if code != 0 {
+        lines.push(end);
+        return Ok(Outcome::with_code(lines, code));
     }
     let sorted = sort(&SortFindingsArgs {
         run: args.run.clone(),
@@ -433,8 +467,18 @@ pub fn review_panel(
         return Ok(Outcome::with_code(lines, sorted.code));
     }
     lines.extend(left(&round_inputs::trusted(&dir)?, args.round)?);
-    lines.push(format!("answered {} {who}", args.round));
+    lines.push(end);
     Ok(Outcome::ok(lines))
+}
+
+/// [`review_panel_with`] no reviewer held.
+#[cfg(test)]
+pub fn review_panel(
+    args: &ReviewPanelArgs,
+    all: impl FnOnce(&ReviewPanelArgs, &Path, &[Part]) -> Vec<Ended>,
+    sort: impl FnOnce(&SortFindingsArgs) -> Verb,
+) -> Verb {
+    review_panel_with(args, &[], all, sort)
 }
 
 #[cfg(test)]

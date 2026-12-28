@@ -55,7 +55,7 @@ fn is_larch(program: &str) -> bool {
 fn is_epic_verb(verb: &str) -> bool {
     matches!(
         verb,
-        "land" | "review-cli" | "review-panel" | "sort-findings"
+        "land" | "review-cli" | "review-first" | "review-panel" | "sort-findings"
     )
 }
 

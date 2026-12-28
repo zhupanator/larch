@@ -161,11 +161,32 @@ fn whole_panel_answered(files: &Files, record: &Inputs) -> bool {
 /// can't be read is not done either: `review-panel` says what is wrong with it.
 #[must_use]
 pub fn unsorted(files: &Files, record: &Inputs) -> bool {
-    let round = record.round;
-    whole_panel_answered(files, record)
-        && inputs::asks_sorting(files, round)
+    whole_panel_answered(files, record) && sorting_due(files, record.round)
+}
+
+/// Whether round `round`'s new findings still have to be sorted, once every
+/// reviewer of it answered or is out.
+#[must_use]
+pub fn sorting_due(files: &Files, round: u32) -> bool {
+    inputs::asks_sorting(files, round)
         && !files.contains_key(&record::file(round))
         && record::state(files, round) != Ok(record::State::Empty)
+}
+
+/// The newest round, when it is a review's that no triage or compiled list has
+/// read yet: the one `review-first` may still have an outcome of.
+///
+/// # Errors
+/// A round's record not in its form.
+pub fn untriaged(files: &Files, names: &[String]) -> Result<Option<u32>, String> {
+    let Some(round) = newest(names) else {
+        return Ok(None);
+    };
+    let read = ["triage", "findings"]
+        .iter()
+        .any(|kind| files.contains_key(&format!("{kind}-{round}.md")));
+    let review = inputs::of_round(files, round)?.is_some_and(|record| record.role == REVIEW);
+    Ok((review && !read).then_some(round))
 }
 
 /// Whether a reviewer answered round `round`.

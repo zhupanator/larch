@@ -2331,6 +2331,55 @@ mod tests {
         fill(template, &filled, &[]).expect("filled")
     }
 
+    /// #10050 acceptance 4: a call by handle runs the installed launcher by
+    /// its absolute path, which the documented permission rule allows, so it
+    /// needs no entry of its own.
+    #[test]
+    fn a_call_by_handle_passes_the_documented_permission_rule() {
+        const LAUNCHER: &str = "\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" implement-epic ";
+        const SETUP: &str = include_str!("../../../../docs/installation-and-setup.md");
+        let (before, after) = SETUP
+            .split_once("\"Bash(")
+            .and_then(|(_, rest)| rest.split_once(")\""))
+            .and_then(|(rule, _)| rule.strip_suffix('*'))
+            .and_then(|rule| rule.split_once('*'))
+            .expect("the documented rule");
+        let root = format!("{before}61.2.0");
+        for (template, prefixes) in [
+            // The session's and the owner's calls start their job's owner so.
+            (SESSION, &["", "LARCH_CLAUDE_PID=\"$PPID\" "][..]),
+            (OWNER, &["", "LARCH_CLAUDE_PID=\"$PPID\" "]),
+            (FIXER, &[""]),
+        ] {
+            assert!(template.contains(&format!("`{LAUNCHER}")), "no launcher");
+            let calls: Vec<&str> = template
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .filter(|span| span.contains(" --handle "))
+                .collect();
+            assert!(!calls.is_empty(), "no call by handle");
+            for span in calls {
+                let call = prefixes
+                    .iter()
+                    .rev()
+                    .find_map(|prefix| span.strip_prefix(prefix))
+                    .expect("a prefix");
+                // A span with the verb alone stands for the launcher's call.
+                let verb = call.strip_prefix(LAUNCHER).unwrap_or(call);
+                let first = verb.split_whitespace().next().unwrap_or_default();
+                assert!(verb_shaped(first), "`{span}` runs another program");
+                let typed = format!("{LAUNCHER}{verb}").replace("${CLAUDE_PLUGIN_ROOT}", &root);
+                let path = typed.trim_start_matches('"');
+                assert!(
+                    path.strip_prefix(before)
+                        .is_some_and(|rest| rest.contains(after)),
+                    "the rule does not allow `{typed}`"
+                );
+            }
+        }
+    }
+
     /// #9797 acceptance 2: the measurement is of the brief as its agent gets
     /// it, so a longer command example grows it, whether the example stands
     /// in the template or a placeholder's value brings it in.

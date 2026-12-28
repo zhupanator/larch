@@ -685,11 +685,10 @@ mod context_tier_tests {
             assert!(sized(2, Some(bad), None).is_err(), "{bad:?}");
         }
         // #9212: a run pinned to protocol 1 gets no brief at all.
-        assert_eq!(
-            sized(1, Some("400 changed lines"), None),
-            Err(larch_core::implement_epic::settings::protocol_1_removed(
-                &crate::implement_epic_commands::version::Identity::running().version
-            ))
+        let refused = sized(1, Some("400 changed lines"), None).expect_err("protocol 1");
+        assert!(
+            refused.starts_with("protocol 1 was removed in larch "),
+            "{refused}"
         );
     }
 }

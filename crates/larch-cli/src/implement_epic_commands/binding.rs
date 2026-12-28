@@ -22,13 +22,16 @@ use larch_core::{
 };
 use std::{
     env,
-    sync::atomic::{AtomicI64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
 };
 
 /// The clock a run's waits use.
 #[derive(Debug, Default)]
 pub struct Pace {
-    fake: Option<AtomicI64>,
+    fake: Option<Arc<AtomicI64>>,
 }
 
 impl Pace {
@@ -38,13 +41,21 @@ impl Pace {
         Self { fake: None }
     }
 
-    /// A clock that starts at `start` and advances only by its sleeps.
+    /// A clock that starts at `start` and advances only by its sleeps, and by
+    /// what a test adds to its [`Self::clock`].
     #[cfg(test)]
     #[must_use]
-    pub const fn fake(start: i64) -> Self {
+    pub fn fake(start: i64) -> Self {
         Self {
-            fake: Some(AtomicI64::new(start)),
+            fake: Some(Arc::new(AtomicI64::new(start))),
         }
+    }
+
+    /// The seconds of a fake clock.
+    #[cfg(test)]
+    #[must_use]
+    pub fn clock(&self) -> Arc<AtomicI64> {
+        self.fake.clone().expect("a fake clock")
     }
 
     /// Unix seconds now.

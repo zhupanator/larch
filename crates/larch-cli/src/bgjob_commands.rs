@@ -2496,7 +2496,9 @@ pub fn jobs_left_under(
 /// The entries are read under `registry_root`.
 ///
 /// The jobs are stopped side by side, so the whole stop waits at most
-/// `grace` plus the group-absence check, however many jobs there are. A
+/// `grace` plus the group-absence check, however many jobs there are. Where a
+/// process probe fails, as under heavy load, a job's stop and its check are
+/// made up to [`PROBE_ATTEMPTS`] times, all within the one grace. A
 /// job that ended before is left as it ended and named nowhere. Each other
 /// job is named by its bgjob step, in registry order.
 #[must_use]

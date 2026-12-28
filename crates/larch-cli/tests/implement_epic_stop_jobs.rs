@@ -12,6 +12,7 @@ use larch_core::implement_epic::ledger::LEDGER_HEADER;
 use larch_test_support::write_program;
 use std::{
     env, fs,
+    os::unix::fs::symlink,
     path::PathBuf,
     thread::sleep,
     time::{Duration, Instant},
@@ -298,28 +299,33 @@ fn a_record_made_again_stops_the_jobs_its_failed_stop_left() {
     fs::write(dir.join("brief-own.md"), "brief\n").expect("brief");
     sleep(Duration::from_millis(20));
     let handback = format!(
-        "step: s4\nverdict: agreed\nmr: a/app#51\nhead: {HEAD}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: moderate the parser\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n"
+        "step: s4\nverdict: agreed\nmr: a/app#51\nhead: {HEAD}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: moderate the parser\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: the parser drops a tab\nnext: -\nleft: none\n"
     );
     fs::write(dir.join("handback.md"), handback).expect("handback");
     sandbox.reviewed("s4");
-    let failed = || {
+    let failed = |grace: &str| {
         let output = sandbox
             .larch()
-            .env("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "soon")
+            .env("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", grace)
             .args(["implement-epic", "record", "--step", "s4", "--run"])
             .arg(sandbox.run())
             .assert()
             .code(1)
             .get_output()
-            .stderr
             .clone();
-        let why = String::from_utf8(output).expect("utf8");
+        let why = String::from_utf8(output.stderr).expect("utf8");
+        assert!(why.contains("the lines on stdout stand: "), "{why}");
         assert!(why.contains("make the same record again"), "{why}");
+        let stdout = String::from_utf8(output.stdout).expect("utf8");
+        stdout.lines().map(str::to_owned).collect::<Vec<_>>()
     };
-    failed();
+    // What the session acts on is printed all the same.
+    let lines = failed("soon");
+    assert_eq!(lines, ["found the parser drops a tab", "next agreed"]);
     assert!(dir.join("recorded.tsv").exists(), "the hand-back was not saved");
     // A replay whose stop fails too keeps the jobs to be stopped.
-    failed();
+    let lines = failed("soon");
+    assert!(lines[0].starts_with("replay s4: "), "{lines:?}");
     assert!(group_alive(sleeper));
 
     sleep(Duration::from_millis(20));
@@ -327,6 +333,12 @@ fn a_record_made_again_stops_the_jobs_its_failed_stop_left() {
     fs::write(&successor, "brief\n").expect("brief");
     assert_eq!(sandbox.verb(&["record", "--step", "s4"]).len(), 1);
     assert!(group_alive(sleeper), "a successor's job was stopped");
+    // A brief whose time can't be told is no reason to skip the stop in
+    // silence.
+    fs::remove_file(&successor).expect("no successor");
+    symlink(dir.join("brief-own.md"), &successor).expect("link");
+    assert!(failed("2")[0].starts_with("replay s4: "));
+    assert!(group_alive(sleeper));
     fs::remove_file(successor).expect("no successor");
 
     let lines = sandbox.verb(&["record", "--step", "s4"]);
@@ -339,6 +351,32 @@ fn a_record_made_again_stops_the_jobs_its_failed_stop_left() {
     assert_eq!(sandbox.verb(&["record", "--step", "s4"]).len(), 1);
     assert!(group_alive(landing), "a job started later was stopped");
     assert_eq!(sandbox.verb(&["stop-jobs"]), ["stopped s4 landing"]);
+}
+
+/// #10074: a step directory with no owner brief has no successor whose jobs
+/// the stop could reach.
+#[test]
+fn a_record_made_again_with_no_owner_brief_stops_the_jobs_left() {
+    let sandbox = Sandbox::new();
+    let sleeper = sandbox.start("s4", "sleeper", &["/bin/sleep", "120"]);
+    let dir = sandbox.run().join("steps/s4");
+    let handback = format!(
+        "step: s4\nverdict: agreed\nmr: a/app#51\nhead: {HEAD}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: moderate the parser\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n"
+    );
+    fs::write(dir.join("handback.md"), handback).expect("handback");
+    sandbox.reviewed("s4");
+    sandbox
+        .larch()
+        .env("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "soon")
+        .args(["implement-epic", "record", "--step", "s4", "--run"])
+        .arg(sandbox.run())
+        .assert()
+        .code(1);
+    assert!(group_alive(sleeper));
+    let lines = sandbox.verb(&["record", "--step", "s4"]);
+    assert!(lines[0].starts_with("replay s4: "), "{lines:?}");
+    assert_eq!(lines[1..], ["stopped s4 sleeper"]);
+    wait_until("the sleeper's end", || !group_alive(sleeper));
 }
 
 /// #10045: a `record` and a `clean` run as jobs of their own step's directory

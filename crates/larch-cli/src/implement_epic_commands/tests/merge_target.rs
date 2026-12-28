@@ -707,6 +707,32 @@ mod merge_target_tests {
         }
     }
 
+    /// #10074: the owner's call wrote the PR's current head and left
+    /// conflicts; after an abort a fixer's call keeps it, not the head of the
+    /// `more` hand-back.
+    #[test]
+    fn a_call_made_again_after_an_abort_keeps_the_heads_of_the_first() {
+        let repos = repos(
+            Shape::default(),
+            &[("g.txt", "ours\n")],
+            &[("g.txt", "theirs\n")],
+        );
+        let (world, pr, _) = world(ForgeKind::GitHub, &repos, false);
+        let mut table = world.run.table().expect("table");
+        table.get_mut("s1").expect("s1").head = vec!["1".repeat(40)];
+        world.run.save_table(&table).expect("table");
+        reserve_round(&world.run, "s1").expect("round");
+        let printed = lines(merge(&world, &repos, &pr, 1));
+        assert_eq!(printed, ["conflicts g.txt"]);
+        let first = step_file(&world, "findings-1.md");
+        let heads = format!("heads: {}\n", repos.feature);
+        assert!(first.starts_with(&heads), "{first}");
+
+        git(&repos.clone(), &["merge", "--abort"]);
+        assert_eq!(lines(merge(&world, &repos, &pr, 1)), ["conflicts g.txt"]);
+        assert_eq!(step_file(&world, "findings-1.md"), first);
+    }
+
     /// Acceptance 6 and 12's protocol-2 side: land-record's conflict round is
     /// one past every round file, earlier ones untouched, and `merge-target`
     /// keeps its why.

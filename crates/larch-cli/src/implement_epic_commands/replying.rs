@@ -10,8 +10,8 @@
 //! their registry entries alone.
 
 use super::{
-    Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb, bindings, file_names, read_file,
-    read_optional_file, steps, write_atomic,
+    Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb, all_file_names, bindings,
+    file_names, read_file, read_optional_file, steps, write_atomic,
 };
 use crate::bgjob_commands::{JobStop, stop_jobs_under};
 use larch_core::implement_epic::{
@@ -23,6 +23,7 @@ use larch_core::implement_epic::{
 };
 use larch_core::{ENV_TEST_STOP_GRACE_S, epic_stop_grace};
 use std::{
+    cmp::Ordering,
     fs,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -96,19 +97,20 @@ pub(super) fn modified(file: &Path) -> Option<SystemTime> {
     meta.is_file().then(|| meta.modified().ok()).flatten()
 }
 
+/// The number of the owner whose brief a file's `name` says it is.
+fn owner_number(name: &str) -> Option<u32> {
+    match name.strip_prefix("brief-own")?.strip_suffix(".md")? {
+        "" => Some(1),
+        rest => rest.strip_prefix('-')?.parse().ok(),
+    }
+}
+
 /// The newest owner brief in the step directory (`brief-own.md` is owner 1,
 /// `brief-own-<n>.md` owner `n`): its owner's description and its time.
 pub(super) fn newest_owner(dir: &Path, step: &str) -> Result<(String, SystemTime), String> {
     let (number, name) = file_names(dir)
         .into_iter()
-        .filter_map(|name| {
-            let rest = name.strip_prefix("brief-own")?.strip_suffix(".md")?;
-            let number = match rest {
-                "" => 1,
-                _ => rest.strip_prefix('-')?.parse::<u32>().ok()?,
-            };
-            Some((number, name))
-        })
+        .filter_map(|name| Some((owner_number(&name)?, name)))
         .max()
         .ok_or_else(|| {
             format!(
@@ -126,6 +128,29 @@ pub(super) fn handed_back(dir: &Path, step: &str) -> bool {
     newest_owner(dir, step).is_ok_and(|(_, brief)| {
         modified(&dir.join("handback.md")).is_some_and(|written| written > brief)
     })
+}
+
+/// Whether a successor was briefed after the step's hand-back. A step
+/// directory with no owner brief has none.
+///
+/// # Errors
+/// A directory, a brief or a hand-back that can't tell.
+pub(super) fn succeeded(dir: &Path, step: &str) -> Result<bool, String> {
+    let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    if !names.iter().any(|name| owner_number(name).is_some()) {
+        return Ok(false);
+    }
+    let (owner, brief) = newest_owner(dir, step)?;
+    let file = dir.join("handback.md");
+    let written = modified(&file).ok_or_else(|| format!("{}: no time", file.display()))?;
+    match brief.cmp(&written) {
+        Ordering::Greater => Ok(true),
+        Ordering::Less => Ok(false),
+        Ordering::Equal => Err(format!(
+            "{}: as old as the brief of {owner}",
+            file.display()
+        )),
+    }
 }
 
 /// The rounds whose fixer the step's log says may still run.

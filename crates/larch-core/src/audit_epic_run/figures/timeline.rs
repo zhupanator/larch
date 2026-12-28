@@ -18,12 +18,17 @@ pub fn is_own_phase(phase: &str) -> bool {
     owner_number(phase).is_some()
 }
 
-/// The number and the reason of the owner's start that a line logs: a note
-/// `own <n>: <reason>`, whatever its reason starts with, or larch version 58's
-/// line of phase `own <n>`.
+/// The number and the reason of the owner's start that a line logs.
+///
+/// It is a note of the form `own <n>: <reason>`, or larch version 58's line of
+/// phase `own <n>`, whatever its reason starts with. Any other note that starts
+/// with `own` is free text.
 #[must_use]
 pub fn owner_start<'a>(phase: &str, text: &'a str) -> Option<(u32, &'a str)> {
     if phase == "note" {
+        if !matches!(parse(phase, text), Ok(Some(Text::Own(_)))) {
+            return None;
+        }
         let (owner, reason) = text.split_once(": ")?;
         return Some((owner_number(owner)?, reason));
     }
@@ -161,7 +166,7 @@ impl Timeline {
 
 #[cfg(test)]
 mod tests {
-    use super::{Line, Timeline};
+    use super::{super::context::is_owners, Line, Timeline, owner_start};
 
     fn timeline(lines: &[(&str, &str, &str)]) -> Timeline {
         Timeline {
@@ -179,6 +184,24 @@ mod tests {
     }
 
     const READING: &str = "context go-on 74828 4: s1 own";
+
+    /// #10074: `log` takes any note that starts with `own`.
+    #[test]
+    fn only_a_note_of_the_form_starts_an_owner() {
+        let free = "own 2: goes on in clone 10-1; its target is kept";
+        for (phase, text, start) in [
+            ("note", "own 2: more context", Some((2, "more context"))),
+            ("own 2", "it went away", Some((2, "it went away"))),
+            ("note", free, None),
+            ("note", "own two: more", None),
+        ] {
+            assert_eq!(owner_start(phase, text), start, "{phase}: {text}");
+            let line = &timeline(&[("s1", phase, text)]).lines[0];
+            if phase == "note" {
+                assert_eq!(is_owners(line), start.is_none(), "{text}");
+            }
+        }
+    }
 
     #[test]
     fn a_wait_is_timed_past_the_readings_logged_as_it_begins() {

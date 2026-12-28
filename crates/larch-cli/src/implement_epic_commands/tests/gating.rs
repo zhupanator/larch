@@ -12,12 +12,14 @@ mod gating_tests {
     use larch_core::implement_epic::{
         agreement::RECHECK_FILE,
         ci::{Check, CheckState, CiVerdict, Conclusion, Optional, RequiredCheck, require},
+        ci_absence::Evidence,
         forge::{AccessTier, ChangeState, Failure, FailureKind, ForgeKind, Mergeability},
         reformat::{self, Recheck},
         settings::limits,
         table::{StateTable, Step, StepKind, StepState, project_of},
     };
     use larch_test_support::{CallHook, FakePipeline, FakeRunForge, FakeStart};
+    use std::sync::atomic::{AtomicI64, Ordering};
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
     const MERGE: &str = "feedfacefeedfacefeedfacefeedfacefeedface";
@@ -1057,6 +1059,107 @@ mod gating_tests {
             assert_eq!(waited(&world), seconds, "{statuses:?}");
             if verdict == CiVerdict::Conflict {
                 assert_eq!(result.lines, [format!("conflict https://forge.test/{pr}")]);
+            }
+        }
+    }
+
+    /// Have each read of the change take 2 s of the fake clock.
+    fn slow_reads(world: &World) {
+        fn arm(forge: &std::sync::Arc<FakeRunForge>, clock: &std::sync::Arc<AtomicI64>) {
+            let (again, ticking) = (forge.clone(), clock.clone());
+            let hook = CallHook(Box::new(move || {
+                ticking.fetch_add(2, Ordering::SeqCst);
+                arm(&again, &ticking);
+            }));
+            let mut state = forge.state();
+            state.before.insert("read_change".to_owned(), hook);
+        }
+        arm(&world.forge, &world.pace.clock());
+    }
+
+    /// #10074: a pending merge status is asked once more whatever time the
+    /// reads take, and at whichever poll it turns pending.
+    #[test]
+    fn a_newly_pending_merge_status_is_asked_once_more() {
+        use Mergeability::{Clean, Conflict, Pending};
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            for (statuses, green_at, verdict, polls) in [
+                (vec![Pending, Conflict], 1, CiVerdict::Conflict, 3),
+                (vec![Pending], 1, CiVerdict::Green, 2),
+                (vec![Clean, Pending, Conflict], 2, CiVerdict::Conflict, 4),
+                (vec![Clean, Pending, Clean], 2, CiVerdict::Green, 3),
+                // A clean read between two pending ones.
+                (
+                    vec![Pending, Clean, Pending, Conflict],
+                    3,
+                    CiVerdict::Conflict,
+                    5,
+                ),
+                // Pending before the checks passed: asked again already.
+                (vec![Pending], 2, CiVerdict::Green, 2),
+            ] {
+                let (world, pr, project) = world(kind);
+                reads(&world, &pr, &statuses);
+                slow_reads(&world);
+                head_pipeline(&world, kind, &pr, &project);
+                let mut checks = vec![vec![running("build")]; green_at - 1];
+                checks.push(vec![check("build", Conclusion::Success)]);
+                world.forge.script_checks(&project, HEAD, checks);
+                let (result, _) = wait(&world, &pr, HEAD, false);
+                let result = result.expect("settled");
+                assert_eq!(result.verdict, verdict, "{kind:?} {statuses:?}");
+                let sleeps = waited(&world) / 30;
+                assert_eq!(sleeps, polls - 1, "{kind:?} {statuses:?}");
+            }
+        }
+    }
+
+    /// #10074: a conflict first read as the wait finds that no CI comes, or
+    /// beside an absence an earlier wait showed, is no `none`.
+    #[test]
+    fn a_conflict_as_the_wait_finds_no_ci_ends_conflict() {
+        use Mergeability::{Clean, Conflict, Pending};
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let settled = |statuses: &[Mergeability], prior: Option<&Evidence>| {
+                let (world, pr, project) = world(kind);
+                world.forge.state().requires_checks.insert(project, false);
+                reads(&world, &pr, statuses);
+                let result = block_on(gated_wait_after(
+                    world.dyn_forge(),
+                    &world.pace,
+                    (&pr, HEAD),
+                    How::default(),
+                    prior,
+                    &mut Vec::new(),
+                ))
+                .expect("settled");
+                (result.verdict, waited(&world), result.absence)
+            };
+            let (verdict, seconds, absence) = settled(&[Clean], None);
+            assert_eq!((verdict, seconds), (CiVerdict::None, 60), "{kind:?}");
+            for (statuses, verdict, seconds) in [
+                (vec![Clean, Clean, Conflict], CiVerdict::Conflict, 90),
+                (
+                    vec![Clean, Clean, Pending, Conflict],
+                    CiVerdict::Conflict,
+                    120,
+                ),
+                (vec![Clean, Clean, Conflict, Clean], CiVerdict::None, 90),
+            ] {
+                let (ended, waited, _) = settled(&statuses, None);
+                assert_eq!((ended, waited), (verdict, seconds), "{kind:?} {statuses:?}");
+            }
+            // GitLab keeps no such evidence.
+            assert_eq!(absence.is_some(), kind == ForgeKind::GitHub);
+            if let Some(prior) = &absence {
+                for (statuses, verdict, seconds) in [
+                    (vec![Clean], CiVerdict::None, 0),
+                    (vec![Conflict], CiVerdict::Conflict, 30),
+                    (vec![Pending, Conflict], CiVerdict::Conflict, 60),
+                ] {
+                    let (ended, waited, _) = settled(&statuses, Some(prior));
+                    assert_eq!((ended, waited), (verdict, seconds), "{statuses:?}");
+                }
             }
         }
     }

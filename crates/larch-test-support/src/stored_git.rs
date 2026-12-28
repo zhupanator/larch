@@ -2,7 +2,7 @@
 //! test starts no `git` to build one. See `docs/rust-testing.md`.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     ffi::OsStr,
     fmt::Write as _,
     fs,
@@ -172,20 +172,23 @@ impl StoredGit {
 /// # Errors
 /// Refuses a damaged archive.
 pub fn archive_differences(stored: &[u8], new: &[u8]) -> io::Result<Vec<String>> {
-    let (stored, new) = (by_path(stored)?, by_path(new)?);
+    let (stored, mut new) = (by_path(stored)?, by_path(new)?);
     let mut lines = Vec::new();
-    for path in stored.keys().chain(new.keys()).collect::<BTreeSet<_>>() {
-        match (stored.get(path), new.get(path)) {
-            (Some(_), None) => lines.push(format!("{path}: only in the stored archive")),
-            (None, Some(_)) => lines.push(format!("{path}: only in the new archive")),
-            (Some(stored), Some(new)) if stored != new => lines.push(format!(
+    for (path, kept) in &stored {
+        match new.remove(path) {
+            None => lines.push(format!("{path}: only in the stored archive")),
+            Some(made) if made != *kept => lines.push(format!(
                 "{path}: stored {}, new {}",
-                stored.summary(),
-                new.summary()
+                kept.summary(),
+                made.summary()
             )),
-            _ => {}
+            Some(_) => {}
         }
     }
+    lines.extend(
+        new.keys()
+            .map(|path| format!("{path}: only in the new archive")),
+    );
     Ok(lines)
 }
 
@@ -537,10 +540,9 @@ mod tests {
                 "repo/c: only in the new archive"
             ]
         );
-        assert!(
-            archive_differences(&stored, &stored)
-                .expect("read")
-                .is_empty()
+        assert_eq!(
+            archive_differences(&stored, &stored).expect("read"),
+            [""; 0]
         );
     }
 

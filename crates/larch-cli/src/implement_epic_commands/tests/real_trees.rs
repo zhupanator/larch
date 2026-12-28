@@ -1064,4 +1064,64 @@ mod real_trees_tests {
             assert!(!dir.parent().expect("scratch").exists(), "removed");
         }
     }
+
+    /// #10045: a comparison reads the objects a step's clone has, whose lock
+    /// it holds, and fetches the rest; a shallow clone, or one a cleaning
+    /// holds, or one of another project, lends none.
+    #[test]
+    fn a_clone_of_a_run_lends_its_objects() {
+        let repo = Repo::new("f\n");
+        let reviewed = repo.commit(&[("f", b"pr\n")]);
+        let runs = repo.dir.path().join("runs");
+        let clones = runs.join("run/steps/s1/clones");
+        fs::create_dir_all(&clones).expect("clones");
+        let source = repo.source(ForgeKind::GitHub, &reviewed, &reviewed);
+        git(&clones, &["clone", "-q", "-b", "main", &source.url, "s1-1"]);
+        // What the clone lacks is fetched.
+        let head = repo.commit(&[("f", b"pr again\n")]);
+        let source = repo.source(ForgeKind::GitHub, &reviewed, &head);
+        let main = repo.git(&["rev-parse", "main"]);
+        let clone = clones.join("s1-1/.git");
+        let lent = |bare: &Bare| bare.dir().join("objects/info/alternates").exists();
+        let holds = |bare: &Bare| [&main, &reviewed, &head].map(|id| bare.read(id).is_some());
+        let cleaning = fs::File::open(&clones).expect("clones");
+
+        let bare = Bare::fetch_beside(&source, &runs).expect("lent");
+        assert!(lent(&bare));
+        assert_eq!(holds(&bare), [true; 3]);
+        let blob = git(&clones.join("s1-1"), &["rev-parse", "main:g"]);
+        assert!(cleaning.try_lock().is_err(), "a cleaning waits");
+        // Without the lender, only what was fetched is there, loose or packed.
+        fs::remove_file(bare.dir().join("objects/info/alternates")).expect("alternate");
+        let own = git(
+            bare.dir(),
+            &[
+                "cat-file",
+                "--batch-all-objects",
+                "--batch-check=%(objectname)",
+            ],
+        );
+        let own: Vec<_> = own.lines().collect();
+        assert!(!own.contains(&blob.as_str()), "read in place");
+        assert!(own.contains(&head.as_str()), "fetched");
+        drop(bare);
+
+        cleaning.try_lock().expect("free again");
+        let bare = Bare::fetch_beside(&source, &runs).expect("held by a cleaning");
+        assert!(!lent(&bare));
+        cleaning.unlock().expect("unlock");
+
+        fs::write(clone.join("shallow"), "").expect("shallow");
+        let bare = Bare::fetch_beside(&source, &runs).expect("shallow");
+        assert!(!lent(&bare));
+        assert_eq!(holds(&bare), [true; 3]);
+        fs::remove_file(clone.join("shallow")).expect("whole");
+
+        let other = ObjectSource {
+            url: format!("file://{}", source.url),
+            ..source
+        };
+        let bare = Bare::fetch_beside(&other, &runs).expect("another project");
+        assert!(!lent(&bare));
+    }
 }

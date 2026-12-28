@@ -2538,7 +2538,7 @@ An agent of a protocol-2 run names its run and step once (#10050). `--handle <h>
 
 - **Who gets one.** `brief` fills `{{handle}}` in an owner's or a fixer's brief: `<step>.own.<n>.<8 hex>` or `<step>.fix-<round>.<n>.<8 hex>`, `<n>` the attempt. `start-run` prints `handle -.session.<n>.<8 hex>` for a protocol-2 session, or `no-handle <why>`, after which the session goes on with `--run`. A session's handle names no step, so the call names its own. A panel's brief gets none.
 - **What it stands for.** A record in `handles/`, in the machine's lock directory, holds the run, the step, the role, the attempt, the installation's root and the digest of the installation the run keeps. The 8 hex digits are the record's own digest. larch never infers a run or step from the working directory, the newest run or an environment variable. A handle grants nothing: each verb makes the checks it makes for explicit arguments.
-- **Refusals.** Each is `refused handle `<h>`: <why>; nothing was changed`, with exit code 1, before the verb runs:
+- **Refusals.** Each comes before the verb runs, with exit code 1. The line names the handle and why, and ends `nothing was changed`:
   - the text has not a handle's form, no record has its name, or its record is damaged;
   - the running installation is not the one that made it, or the run now keeps another;
   - its step is not in the run's state;

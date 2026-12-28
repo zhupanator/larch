@@ -744,7 +744,11 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             ["wrote findings-2.md", "blocking: 0   not blocking: 0"]
         );
         owner.post("findings-2.md");
-        owner.log("review", "2 ran codex failed -");
+        // Each round's line is the command's own (#9800).
+        assert_eq!(
+            owner.review_lines(),
+            ["1 ran codex,sonnet failed -", "2 ran codex failed -"]
+        );
     }
 
     /// Write the hand-back of the step's end, rule 21's keys in order, each

@@ -258,6 +258,15 @@ impl Owner<'_> {
         self.verb("log", &["--phase", phase, "--text", text]);
     }
 
+    /// The command that made round `round`'s `phase` line logged it once, with
+    /// no `log` of the owner's.
+    pub fn one_line(&self, phase: &str, round: &str) {
+        let log = fs::read_to_string(self.session.step_dir(self.step).join("log.md"));
+        let log = log.expect("log");
+        let lead = format!("Z {phase}: {round} ");
+        assert_eq!(log.matches(&lead).count(), 1, "{lead}: {log}");
+    }
+
     pub fn post(&self, file: &str) {
         self.verb("round-post", &["--file", file, "--pr", self.first_pr()]);
     }
@@ -505,7 +514,8 @@ impl Owner<'_> {
     }
 
     /// Review `round`, which no finding is left of, from its panel's last
-    /// line `end` to its compiled list. The hand-back's `reviewers:` value.
+    /// line `end` to its compiled list, as the owner of the baseline closed it,
+    /// its `triage` line logged by hand. The hand-back's `reviewers:` value.
     pub fn close_clean(&self, head: &str, round: &str, mut end: String) -> String {
         let failed: Vec<String> = end
             .split_once(" failed ")
@@ -524,20 +534,7 @@ impl Owner<'_> {
             .split(',')
             .map(str::to_owned)
             .collect();
-        let failed_text = if failed.is_empty() {
-            "-".to_owned()
-        } else {
-            failed.join(",")
-        };
         let dir = self.session.step_dir(self.step);
-        // `review-first` wrote the first review's line itself.
-        let log = fs::read_to_string(dir.join("log.md")).expect("log");
-        if !log.contains(&format!(" review: {round} ran ")) {
-            self.log(
-                "review",
-                &format!("{round} ran {} failed {failed_text}", ran.join(",")),
-            );
-        }
         let dir_text = dir.display().to_string();
         self.write(
             &format!("triage-{round}.md"),
@@ -757,7 +754,7 @@ impl Owner<'_> {
         ]);
         assert_eq!(merged[0], format!("wrote findings-{next}.md"), "{merged:?}");
         self.post(&format!("findings-{next}.md"));
-        self.log("review", &format!("{next} ran codex failed -"));
+        self.one_line("review", &next);
     }
 
     /// The pipeline at `head`, green.

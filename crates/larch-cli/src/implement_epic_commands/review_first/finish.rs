@@ -23,7 +23,7 @@ use larch_core::implement_epic::{
     handback::compiled::{Next, next},
     inputs,
     reviewed::Verdict,
-    timeline::{Agreed, Pipeline, Text, parse_timeline},
+    timeline::{Agreed, Waited, parse_timeline},
     utc_now, waiting,
 };
 
@@ -260,20 +260,14 @@ impl Finish<'_> {
     async fn pipeline(&self, now: &Now) -> Result<Option<String>, Fault> {
         let log = read_optional_file(&self.context.dir.join("log.md"))?;
         let (entries, _) = parse_timeline(&format!("### step\n{log}"));
-        let waits: Vec<Pipeline> = entries
-            .iter()
-            .filter_map(|entry| match entry.form() {
-                Ok(Some(Text::Pipeline(wait))) => Some(wait),
-                _ => None,
-            })
-            .collect();
         for change in &now.changes {
             if change.state != ChangeState::Open {
                 continue;
             }
-            let waited = waits.iter().rfind(|wait| wait.head == change.head);
             let (pr, head) = (&change.reference, &change.head);
-            if let Some(status) = land_check::standing_ci(self.forge, (pr, head), waited).await? {
+            let waited = Waited::last(&entries, head);
+            let status = land_check::standing_ci(self.forge, (pr, head), waited.as_ref());
+            if let Some(status) = status.await? {
                 return Ok(Some(format!(
                     "pipeline {status} {pr} {head}: run `ci-wait {} --pr {pr} --head {head}` as the job `green-<k>`; once it is green or none, run the same review-first again, and a red or a conflict is a round of its own",
                     self.step_words()

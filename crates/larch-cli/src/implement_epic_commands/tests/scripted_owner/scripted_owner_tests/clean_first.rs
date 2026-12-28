@@ -10,7 +10,7 @@ use super::{
 };
 use crate::implement_epic_commands::Outcome;
 use larch_core::implement_epic::{
-    ci::{Check, CheckState, Conclusion},
+    ci::{Check, CheckState, Conclusion, Optional},
     forge::{Comment, FailureKind, ForgeKind},
     inputs,
 };
@@ -284,6 +284,67 @@ fn only_green_ci_agrees(kind: ForgeKind) {
     agreed(&owner, &owner.first(&[]), "green");
 }
 
+/// Acceptance 2: the finish leaves out the very checks that its step's last
+/// `ci-wait` stopped waiting for, also where that wait found no CI, and no check
+/// that came since.
+fn only_a_waived_check_is_left_out(kind: ForgeKind) {
+    let optional = |name: &str| Check {
+        state: CheckState::Running,
+        optional: Optional::Proven,
+        ..check(name, Conclusion::Success)
+    };
+    for lone in [false, true] {
+        let owner = collected(kind);
+        let (project, head) = (names(kind).app, head(&owner));
+        let forge = &owner.world.forge;
+        let mut checks = vec![optional("scan, all")];
+        if lone {
+            // Else GitLab's wait goes on for a pipeline.
+            (forge.state().settings.get_mut(project))
+                .expect("project")
+                .merge_without_checks = true;
+        } else {
+            checks.push(check("test", Conclusion::Success));
+        }
+        forge.script_checks(project, &head, vec![checks.clone()]);
+        // No wait stopped waiting for it yet.
+        let running = format!("pipeline running {} {head}: run `ci-wait ", owner.pr);
+        not_agreed(&owner, &owner.first(&[]), (9, &running));
+
+        let words = ["--pr", owner.pr.as_str(), "--head", &head];
+        let waited = owner.s1("ci-wait", &words);
+        let verdict = if lone { "none " } else { "green " };
+        assert!(waited[0].starts_with(verdict), "{waited:?}");
+        let mut later = checks.clone();
+        later.push(optional("late"));
+        forge.script_checks(project, &head, vec![later]);
+        not_agreed(&owner, &owner.first(&[]), (9, &running));
+
+        forge.script_checks(project, &head, vec![checks]);
+        agreed(&owner, &owner.first(&[]), verdict);
+    }
+}
+
+/// A reviewer the bound panel lacks is refused as before the collection, with
+/// nothing written, and the same command without it goes on.
+fn an_added_reviewer_is_refused_after_the_collection(kind: ForgeKind) {
+    let owner = collected(kind);
+    let words = ["--prs", owner.pr.as_str(), "--add", "fable"];
+    let before = keep(&owner, "before-add");
+    let log = owner.read("log.md");
+    let why = owner.refused(&words);
+    assert!(
+        why.contains("this review's panel is recorded as codex sonnet, without fable: its round is bound to that panel, so leave the `--add` out"),
+        "{why}"
+    );
+    assert_eq!(owner.read("log.md"), log);
+    assert_eq!(comments(&owner).len(), before.comments.len());
+    for name in RECORDS {
+        assert!(!owner.dir.join(name).exists(), "{name}");
+    }
+    agreed(&owner, &owner.first(&["--add", "sonnet"]), "without it");
+}
+
 /// Acceptance 2: a record whose post nothing confirms gives no agreement, and
 /// the next call finds the one that landed and makes the one that did not.
 fn an_unconfirmed_record_is_not_agreed(kind: ForgeKind) {
@@ -449,6 +510,8 @@ on_both! {
     older_records_on_github older_records_on_gitlab an_older_owners_records_stand;
     a_moved_head_on_github a_moved_head_on_gitlab a_moved_head_is_not_agreed;
     ci_on_github ci_on_gitlab only_green_ci_agrees;
+    a_waived_check_on_github a_waived_check_on_gitlab only_a_waived_check_is_left_out;
+    an_added_one_on_github an_added_one_on_gitlab an_added_reviewer_is_refused_after_the_collection;
     unconfirmed_on_github unconfirmed_on_gitlab an_unconfirmed_record_is_not_agreed;
     a_kept_claim_on_github a_kept_claim_on_gitlab only_a_kept_claim_is_left;
     an_outage_on_github an_outage_on_gitlab an_outage_stays_in_the_record;

@@ -1417,12 +1417,16 @@ pub fn log(args: &LogArgs) -> Verb {
     }
     // A review's seats may be given apart by blanks: the log gets the form.
     let text = match timeline::check(protocol, &args.phase, &args.text)? {
-        Some(timeline::Text::Review(review)) => Some(review.to_string()),
         // An older brief's owner gives a line that is there already (#9800).
-        Some(timeline::Text::Triage(triage)) if protocol == 2 && args.step != "-" => {
+        Some(timeline::Text::Review(review)) if args.step != "-" => {
+            step_log::review(&run, &args.step, &review)?;
+            None
+        }
+        Some(timeline::Text::Triage(triage)) if args.step != "-" => {
             step_log::triage(&run, &args.step, &triage)?;
             None
         }
+        Some(timeline::Text::Review(review)) => Some(review.to_string()),
         _ => Some(args.text.clone()),
     };
     if let Some(text) = text {

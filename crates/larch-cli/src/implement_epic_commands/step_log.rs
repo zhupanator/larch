@@ -1,15 +1,16 @@
-//! The one line of a step's log that a later one replaces (#9800): a round's
-//! `triage` line, which a triage corrected before its first use gives again.
+//! The lines of a step's log that a later one replaces (#9800): a round's
+//! `review` line, which a later call of the round gives again, and its `triage`
+//! line, which a triage corrected before its first use does.
 //!
 //! Each writer of a log holds the file's own lock, so that no line is lost
 //! while the file is replaced by a corrected one.
 
-use super::{Run, checkpoint, read_optional_file, steps, write_atomic};
+use super::{Run, checkpoint, read_optional_file, round_names, steps, write_atomic};
 use larch_core::{
     HeldFile,
     implement_epic::{
         settle, timeline,
-        timeline::{Text, Triage},
+        timeline::{Review, Triage},
         utc_now,
     },
 };
@@ -45,41 +46,57 @@ pub(super) fn open(path: &Path) -> Result<(File, HeldFile), String> {
     }
 }
 
-/// The round of the `triage` log line `line`, and its text.
-fn triage_of(line: &str) -> Option<(u32, &str)> {
-    let (_, text) = line.strip_prefix("- ")?.split_once(" triage: ")?;
-    match timeline::parse("triage", text) {
-        Ok(Some(Text::Triage(triage))) => Some((triage.round, text)),
-        _ => None,
-    }
+/// The round of `line`, one of a log's `phase` lines, and its text. The phase
+/// is one whose text starts with its round.
+fn of_round<'a>(phase: &str, line: &'a str) -> Option<(u32, &'a str)> {
+    let (had, text) = round_names::phase_and_text(line)?;
+    let round = text.split(' ').next()?.parse().ok()?;
+    (had == phase).then_some((round, text))
 }
 
-/// Write `triage` into the step's log: the round's one line. The same line is
-/// left as it is, and another outcome of the round takes its place.
+/// Write `text` into the step's log as round `round`'s one `phase` line. The
+/// same line is left as it is, and another one of the round has its text
+/// replaced.
 ///
 /// # Errors
 /// Names a log that can't be read or written.
-pub(super) fn triage(run: &Run, step: &str, triage: &Triage) -> Result<(), String> {
+fn put(run: &Run, step: &str, phase: &str, (round, text): (u32, &str)) -> Result<(), String> {
     let path = run.step_dir(step)?.join("log.md");
-    let text = triage.to_string();
     let (mut file, _held) = open(&path)?;
     let log = read_optional_file(&path)?;
-    let lines: Vec<&str> = log.lines().collect();
-    let had = (lines.iter())
-        .rposition(|line| triage_of(line).is_some_and(|(round, _)| round == triage.round));
-    let Some(at) = had else {
-        let line = timeline::line(&utc_now(), "triage", &text);
+    let mut lines: Vec<&str> = log.lines().collect();
+    let had = lines.iter().enumerate().rev().find_map(|(at, line)| {
+        let (of, old) = of_round(phase, line)?;
+        (of == round).then_some((at, old))
+    });
+    let Some((at, old)) = had else {
+        let line = timeline::line(&utc_now(), phase, text);
         return std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes())
             .map_err(|error| format!("{}: {error}", path.display()));
     };
-    let old = triage_of(lines[at]).map_or("", |(_, old)| old);
     if old == text {
         return Ok(());
     }
     let line = format!("{}{text}", lines[at].strip_suffix(old).unwrap_or_default());
-    let mut kept: Vec<&str> = lines;
-    kept[at] = &line;
-    write_atomic(&path, &(kept.join("\n") + "\n"))
+    lines[at] = &line;
+    write_atomic(&path, &(lines.join("\n") + "\n"))
+}
+
+/// Write `triage` into the step's log: the round's one line.
+///
+/// # Errors
+/// As [`put`].
+pub(super) fn triage(run: &Run, step: &str, triage: &Triage) -> Result<(), String> {
+    put(run, step, "triage", (triage.round, &triage.to_string()))
+}
+
+/// Write `review`, who answered a review or a check, into the step's log: the
+/// round's one line.
+///
+/// # Errors
+/// As [`put`].
+pub(super) fn review(run: &Run, step: &str, review: &Review) -> Result<(), String> {
+    put(run, step, "review", (review.round, &review.to_string()))
 }
 
 /// [`triage`] of round `round`, its counts those of the validated triage in the

@@ -470,6 +470,15 @@ mod sorting_tests {
         panel_by(setup, args, |call| setup.outcome_with(call, &pins))
     }
 
+    /// The step's `review` log lines.
+    fn review_lines(setup: &Setup) -> Vec<String> {
+        let log = read(&setup.dir(), "log.md");
+        log.lines()
+            .filter_map(|line| line.split_once(" review: "))
+            .map(|(_, text)| text.to_owned())
+            .collect()
+    }
+
     /// #9990 item 8: one command makes the round's calls and its sorting. A
     /// reviewer is out after its one retry, and the command again makes no call.
     #[test]
@@ -500,9 +509,18 @@ mod sorting_tests {
             .filter(|line| line.starts_with("## "))
             .collect();
         assert_eq!(left, ["## codex-1: blocking: wrong"]);
+        // #9800: the round's one log line, whoever gives it again; another one
+        // of the round is corrected where it stands.
+        let line = "1 ran codex failed sonnet";
+        assert_eq!(review_lines(&setup), [line]);
+        setup.log("review", line);
+        assert_eq!(review_lines(&setup), [line]);
+        let log = read(&setup.dir(), "log.md");
+        setup.step_file("log.md", &log.replace(line, "1 ran codex,sonnet failed -"));
         let again = panel(&setup, &args);
         assert_eq!(last(&again), last(&outcome));
         assert_eq!(setup.claude_calls().len(), 3);
+        assert_eq!(read(&setup.dir(), "log.md"), log);
     }
 
     /// The landing gate's verdict on the step at its heads now.
@@ -645,11 +663,16 @@ mod sorting_tests {
             "unanswered 1 ran fable failed codex,sonnet missing opus"
         );
         assert_eq!(setup.sorting_files(), Vec::<String>::new());
+        assert_eq!(review_lines(&setup), [] as [String; 0]);
 
         let opus = round_of(&setup, "review", 1, &[("opus", &clones[0])]);
         let then = panel(&setup, &opus);
         assert_eq!(then.code, 0, "{:?}", then.lines);
         assert_eq!(last(&then), "answered 1 ran fable,opus failed codex,sonnet");
+        assert_eq!(
+            review_lines(&setup),
+            ["1 ran fable,opus for codex,opus for sonnet failed codex,sonnet"]
+        );
         let record = read(&setup.dir(), "sort-1.md");
         assert!(record.contains("sorted: claims 2 keep 2 "), "{record}");
     }
@@ -1143,6 +1166,10 @@ mod sorting_tests {
         );
         assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
         assert_eq!(last(&outcome), "answered 2 ran codex,sonnet failed -");
+        assert_eq!(
+            review_lines(&setup),
+            ["2 ran codex,opus for sonnet failed sonnet"]
+        );
         assert!(
             outcome
                 .lines

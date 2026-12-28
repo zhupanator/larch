@@ -418,7 +418,7 @@ impl Owner {
     }
 
     /// Why `review-first` with `rest` is refused.
-    fn refused(&self, rest: &[&str]) -> String {
+    pub(super) fn refused(&self, rest: &[&str]) -> String {
         let done = catch_unwind(AssertUnwindSafe(|| self.first(rest).lines));
         let why = done.expect_err("a refusal");
         why.downcast_ref::<String>().expect("why").clone()

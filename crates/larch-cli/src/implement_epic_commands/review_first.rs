@@ -15,6 +15,7 @@ use super::{
     read_file, read_optional_file,
     replying::newest_owner,
     restricting::{self, Reader},
+    review_cli::panel::panel_asked,
     reviewers,
     round_files::{self, Context, RoundLock, RoundState},
     round_inputs, steps,
@@ -360,26 +361,44 @@ fn keep_panel(
         run.log(&context.step, &line)?;
         return Ok(words(&panel));
     };
-    if let Some(other) = added
+    lacks_none(&context.step, (&panel, named.is_some()), added)?;
+    Ok(panel)
+}
+
+/// Refuse a reviewer of `added` that `panel` has not. `bound` says that the
+/// round's own record names that panel.
+fn lacks_none(step: &str, (panel, bound): (&[String], bool), added: &[Cli]) -> Result<(), String> {
+    let Some(other) = added
         .iter()
         .find(|cli| !panel.iter().any(|had| had == cli.as_str()))
-    {
-        let way_on = if named.is_some() {
-            "its round is bound to that panel, so leave the `--add` out".to_owned()
-        } else {
-            format!(
-                "leave the `--add` out, or record it with `panel --step {} --add {}` first",
-                context.step,
-                other.as_str()
-            )
-        };
-        return Err(format!(
-            "this review's panel is recorded as {}, without {}: {way_on}",
-            panel.join(" "),
+    else {
+        return Ok(());
+    };
+    let way_on = if bound {
+        "its round is bound to that panel, so leave the `--add` out".to_owned()
+    } else {
+        format!(
+            "leave the `--add` out, or record it with `panel --step {step} --add {}` first",
             other.as_str()
-        ));
-    }
-    Ok(panel)
+        )
+    };
+    Err(format!(
+        "this review's panel is recorded as {}, without {}: {way_on}",
+        panel.join(" "),
+        other.as_str()
+    ))
+}
+
+/// [`lacks_none`] of round `round`, whose reviewers have answered.
+fn not_lacking(
+    step: &str,
+    dir: &Path,
+    files: &Files,
+    (round, added): (u32, &[Cli]),
+) -> Result<(), String> {
+    let bound = inputs::of_round(files, round)?.is_some_and(|record| !record.panel.is_empty());
+    let panel = panel_asked(dir, files, round)?;
+    lacks_none(step, (&panel, bound), added)
 }
 
 /// Why the bound round `round` can go no further: nothing names its panel.
@@ -486,8 +505,9 @@ async fn collected(
     run: &Run,
     context: &Context,
     args: &ReviewFirstArgs,
+    added: &[Cli],
 ) -> Result<Collected, String> {
-    match dispatch::collected(forge, run, &args.step, &context.dir).await? {
+    match dispatch::collected(forge, run, (&args.step, &context.dir), added).await? {
         Collected::Done(round, done) if !args.in_job => {
             let of = (round, !args.prs.is_empty());
             let done = finish::on_from(forge, run, context, of, done).await?;
@@ -538,7 +558,7 @@ pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>, effects: &Eff
             ));
         }
         // What was collected stands, whatever the PRs are now.
-        let owing = match collected(forge, &run, &context, args).await? {
+        let owing = match collected(forge, &run, &context, args, &added).await? {
             Collected::Done(_, done) => {
                 lines.extend(done.lines);
                 return Ok(Err((None, done.code)));

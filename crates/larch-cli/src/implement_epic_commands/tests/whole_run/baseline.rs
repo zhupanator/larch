@@ -202,6 +202,9 @@ mod baseline_tests {
             head,
             "settled: 1\nlater: none\nblocking: 0   not blocking: 0",
         );
+        if !first {
+            owner.log("review", "2 ran codex failed -");
+        }
         let counts = Counts {
             settled: "accepted 1 agreed 0 majority 0 tie 0 dropped 0".to_owned(),
             rounds: 2,
@@ -276,6 +279,7 @@ mod baseline_tests {
     fn after_the_cut(owner: &Owner, head: &str, end: String) -> (String, Counts) {
         assert_eq!(end, "answered 1 ran codex,sonnet failed -");
         owner.session.harness.recovering(false);
+        owner.log("review", "1 ran codex,sonnet failed -");
         context(owner);
         let reviewers = owner.close_clean(head, "1", end);
         (head.to_owned(), Counts::clean(reviewers))

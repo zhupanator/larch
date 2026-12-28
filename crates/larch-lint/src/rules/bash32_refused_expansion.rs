@@ -107,7 +107,7 @@ mod tests {
             r#"echo "${CTX:+--flag "$CTX"}""#,
             r#"echo ${CTX:-"a b"}"#,
             "echo ${CTX:-'a b'}",
-            r##"echo "${CTX#"$HOME"}""##,
+            r#"echo "${CTX#"$HOME"}""#,
             r#"echo "${CTX:-${HOME}}""#,
         ] {
             assert_eq!(refused_rows(refused).expect("scan"), [0], "{refused}");
@@ -116,7 +116,7 @@ mod tests {
             r#"echo "$(pwd -P)""#,
             r#"echo "${CLAUDE_PROJECT_DIR:-$PWD}""#,
             "echo ${CTX:+--flag $CTX}",
-            r#"echo "$(printf '%s' "${CTX:-x}")""#,
+            r#"echo "$(printf '%s' "${CTX:-$HOME}")""#,
             r#"set -- a; if [ -n "$CTX" ]; then set -- "$@" --flag "$CTX"; fi; echo "$@""#,
             r#"echo '${CTX:+"$CTX"}' # ${CTX:-$(pwd)}"#,
         ] {

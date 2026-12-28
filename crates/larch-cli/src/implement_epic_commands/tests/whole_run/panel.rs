@@ -313,7 +313,7 @@ fn review(told: &mut Told, program: &str, called: &Called) -> Option<Reply> {
         .scripts
         .get_mut(program)
         .and_then(VecDeque::pop_front)
-        .unwrap_or(Scripted {
+        .unwrap_or_else(|| Scripted {
             name: "answer".to_owned(),
             does: Does::Answer(None),
         });
@@ -405,11 +405,10 @@ fn marked(stage: &str, body: String) -> String {
     let heads = fs::read_to_string(Path::new(stage).join("heads"))
         .ok()
         .filter(|_| !body.starts_with("heads:"))
-        .map(|heads| {
+        .map_or_default(|heads| {
             let heads: Vec<&str> = heads.split_whitespace().collect();
             format!("heads: {}\n", heads.join(","))
-        })
-        .unwrap_or_default();
+        });
     format!("<<<IMPLEMENT-EPIC-ANSWER\n{heads}{body}\nIMPLEMENT-EPIC-ANSWER>>>")
 }
 

@@ -386,8 +386,10 @@ impl ExternalProcessRunner for Started {
             .environment()
             .iter()
             .any(|(key, _)| *key == larch_core::ChildEnvironment::GitDir);
-        let arguments: Option<Vec<String>> = request
-            .arguments()
+        let mut words = Vec::new();
+        request.program().append_fixed_arguments(&mut words);
+        words.extend_from_slice(request.arguments());
+        let arguments: Option<Vec<String>> = words
             .iter()
             .map(|word| word.to_str().map(str::to_owned))
             .collect();

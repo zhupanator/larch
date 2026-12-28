@@ -327,6 +327,11 @@ must fail and say to start Cargo inside the checkout.
 A test binary you start by hand is outside this promise: it runs in your own
 environment. Don't start one. `cargo run` isn't changed.
 
+A shell harness that runs a larch command which can start a vendor starts itself
+again through the same runner. `crates/larch-cli/tests/harness_vendors.rs` lists
+these harnesses, and fails when one of them is missing there or starts an
+installed vendor program.
+
 A live-smoke test keeps your own environment when it runs with `--ignored` and
 its `LARCH_LIVE_…=1` switch.
 

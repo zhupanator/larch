@@ -248,9 +248,16 @@ fn find(name: &str) -> Result<Record, String> {
     Ok(record)
 }
 
+/// The handle a call was given, and what it stands for.
+#[derive(Clone)]
+struct Given {
+    name: String,
+    run: String,
+    step: String,
+}
+
 thread_local! {
-    /// The run of the handle this call was given.
-    static BY_HANDLE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static BY_HANDLE: RefCell<Option<Given>> = const { RefCell::new(None) };
 }
 
 /// Verbs whose `--dir` is a step's directory.
@@ -350,39 +357,105 @@ pub fn expand(argv: Vec<OsString>) -> Result<Vec<OsString>, String> {
     }
     let record = find(name)?;
     let stands = stands_for(&record, &given[0], &command, &given)?;
+    // A text of several words, as `log --text`, is no path.
     let in_run = |text: OsString| match text.to_str() {
-        Some(path) if path.starts_with("steps/") => record.run.join(path).into(),
+        Some(path) if path.starts_with("steps/") && !path.contains(char::is_whitespace) => {
+            record.run.join(path).into()
+        }
         _ => text,
     };
     let mut words = argv.into_iter();
     let mut line: Vec<OsString> = words.by_ref().take(at).map(in_run).collect();
     line.extend(stands);
     line.extend(words.skip(width).map(in_run));
-    BY_HANDLE.set(Some(record.run.clone()));
+    BY_HANDLE.set(Some(Given {
+        name: name.to_owned(),
+        run: record.run.display().to_string(),
+        step: record.step,
+    }));
     Ok(line)
 }
 
-/// A line a call by handle prints: paths in its run are relative to it.
-/// A clone's stays absolute, for a `cd`, as do those of an agent's prompt and
-/// of a command that runs without the handle.
+/// `line` with each `long`, a whole run of arguments, as `short`.
+fn put_short(line: &str, long: &str, short: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some((before, after)) = rest.split_once(long) {
+        out.push_str(before);
+        let whole = !after.starts_with(|next: char| {
+            next.is_alphanumeric() || matches!(next, '-' | '_' | '.' | '/')
+        });
+        out.push_str(if whole { short } else { long });
+        rest = after;
+    }
+    out + rest
+}
+
+/// A line a call by handle prints: a command it names takes the same handle,
+/// and paths in its run are relative to it. A clone's stays absolute, for a
+/// `cd`, as does a `--dir`, and a line with an agent's prompt or a command
+/// that runs without the handle is left as it is.
 pub(super) fn shown(line: &str) -> String {
-    let Some(run) = BY_HANDLE.with_borrow(Clone::clone) else {
+    let Some(given) = BY_HANDLE.with_borrow(Clone::clone) else {
         return line.to_owned();
     };
     if line.starts_with("prompt ") || line.contains("larch.sh") || line.contains("bgjob start") {
         return line.to_owned();
     }
-    let base = format!("{}/", run.display());
+    let Given { name, run, step } = given;
+    let short = format!("{FLAG} {name}");
+    let line = if step == NO_STEP {
+        put_short(line, &format!("--run {run}"), &short)
+    } else {
+        let by_step = put_short(line, &format!("--run {run} --step {step}"), &short);
+        put_short(&by_step, &format!("--dir {run}/steps/{step}"), &short)
+    };
+    let base = format!("{run}/");
     let mut out = String::new();
-    let mut rest = line;
+    let mut rest = line.as_str();
     while let Some((before, after)) = rest.split_once(&base) {
         out.push_str(before);
         let mut parts = after.split('/');
         let clone = parts.next() == Some("steps") && parts.nth(1) == Some("clones");
-        if clone || before.ends_with(|last: char| last.is_alphanumeric() || last == '/') {
+        if clone
+            || before.ends_with("--dir ")
+            || before.ends_with(|last: char| last.is_alphanumeric() || last == '/')
+        {
             out.push_str(&base);
         }
         rest = after;
     }
     out + rest
+}
+
+/// The words of a brief's example as [`expand`] would put them, its handle a
+/// session's when `step` is false: what checks the example against its verb.
+#[cfg(test)]
+pub(super) fn example(verb: &str, words: &[String], step: bool) -> Result<Vec<String>, String> {
+    let Some(at) = words.iter().position(|word| word == FLAG) else {
+        return Ok(words.to_vec());
+    };
+    let mut command =
+        ImplementEpicCommand::augment_subcommands(clap::Command::new("implement-epic"));
+    for word in std::iter::once(verb).chain(words.iter().map(String::as_str)) {
+        let Some(next) = command.find_subcommand(word).cloned() else {
+            break;
+        };
+        command = next;
+    }
+    let record = Record {
+        run: "r".into(),
+        step: if step { "s" } else { NO_STEP }.to_owned(),
+        holder: Holder::Session(1),
+        root: "-".to_owned(),
+        installation: "-".to_owned(),
+    };
+    let mut line = words[..at].to_vec();
+    line.extend(
+        stands_for(&record, verb, &command, words)?
+            .into_iter()
+            .map(|word| word.to_string_lossy().into_owned()),
+    );
+    line.extend_from_slice(&words[at + 2..]);
+    Ok(line)
 }

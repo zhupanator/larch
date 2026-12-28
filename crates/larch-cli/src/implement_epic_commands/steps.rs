@@ -856,7 +856,7 @@ fn start_line(
 
 /// The owner brief's land line: the session agent lands a step that merges
 /// after others or has a check around its merge; the owner lands any other.
-fn land_line(run: &Run, step: &Step) -> String {
+fn land_line(step: &Step) -> String {
     if let Some(why) = session_lands(step) {
         // #9207: the session agent, never a loop driver, lands it.
         return format!(
@@ -871,9 +871,7 @@ fn land_line(run: &Run, step: &Step) -> String {
     // #9207: the owner lands before the session records its PRs, so it
     // names them and their agreed heads.
     format!(
-        "You land this step: `\"${{CLAUDE_PLUGIN_ROOT}}/scripts/larch.sh\" implement-epic land --run {} --step {} --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits.{keep}",
-        run.dir.display(),
-        step.name
+        "You land this step: `\"${{CLAUDE_PLUGIN_ROOT}}/scripts/larch.sh\" implement-epic land --handle <handle> --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits.{keep}"
     )
 }
 
@@ -963,7 +961,7 @@ fn builtins(
                 &start_line(step, now, &super::file_names(dir), next, fix_round(dir)),
             ),
         ),
-        ("land_line", land_line(run, step)),
+        ("land_line", land_line(step)),
     ]
 }
 

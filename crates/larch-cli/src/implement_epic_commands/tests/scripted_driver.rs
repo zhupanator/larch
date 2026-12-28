@@ -1102,7 +1102,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
     #[test]
     fn a_failure_recorded_during_a_watch_is_read_after_it() {
         let brief = shipped("references/v2/session.md");
-        assert!(brief.contains("When a message reached you during a watch, run `inbox --run $RUN` and act on what it prints before the next watch"));
+        assert!(brief.contains("When a message reached you during a watch, run `inbox --handle $HANDLE` and act on what it prints before the next watch"));
         for kind in KINDS {
             let looped = Loop::new(kind);
             let run = session(&looped, 1, &looped.start());

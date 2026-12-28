@@ -39,7 +39,13 @@ mod baseline_tests {
 
     /// Step `s1` from its owner's start to its recorded merge on `course`.
     fn step(kind: ForgeKind, course: Course) -> Harness {
+        step_by(kind, course, false)
+    }
+
+    /// [`step`], its session and owners calling by handle where `by_handle`.
+    fn step_by(kind: ForgeKind, course: Course, by_handle: bool) -> Harness {
         let harness = Harness::new(kind);
+        harness.by_handle.set(by_handle);
         let n = names(kind);
         serve(&harness, n.app);
         let issue = harness.child(n.app, 5);
@@ -452,6 +458,43 @@ mod baseline_tests {
                 assert_eq!(before.panel.reads().len(), after.panel.reads().len());
                 assert_eq!(judgments(&before), judgments(&after));
                 assert_eq!(given(&before), given(&after));
+            }
+        }
+    }
+
+    /// #10050, acceptance 1: by handle, the clean, disputed and interrupted
+    /// cases make the same calls, reviews and judgments and end in the same
+    /// state as with the explicit arguments. Run with `--nocapture` to read
+    /// what the calls took each way.
+    #[test]
+    fn calls_by_handle_end_as_the_explicit_ones_on_both_forges() {
+        for kind in FORGES {
+            for course in [clean_first, finding_first, interrupted_first] as [Course; 3] {
+                let (plain, short) = (step(kind, course), step_by(kind, course, true));
+                assert_eq!(
+                    table(&tally(&plain.host_calls())),
+                    table(&tally(&short.host_calls()))
+                );
+                assert_eq!(plain.panel.reads().len(), short.panel.reads().len());
+                assert_eq!(judgments(&plain), judgments(&short));
+                assert_eq!(given(&plain), given(&short));
+                let row = |harness: &Harness| {
+                    let (table, waiting, found) = harness.synced().expect("a sync");
+                    let row = table.get("s1").expect("s1").clone();
+                    (
+                        row.state,
+                        row.mr,
+                        row.rounds,
+                        row.blocking,
+                        waiting.len(),
+                        found.len(),
+                    )
+                };
+                assert_eq!(row(&plain), row(&short));
+                let [before, after] = short.talk.get();
+                eprintln!("explicit {before:?}\nby handle {after:?}");
+                assert!(after.typed < before.typed && after.answered <= before.answered);
+                assert_eq!(plain.talk.get()[0].calls, 0);
             }
         }
     }

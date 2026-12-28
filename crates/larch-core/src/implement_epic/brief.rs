@@ -1015,11 +1015,11 @@ pub fn check_verbs(role: Role, text: &str, known: &[&str]) -> Vec<String> {
             && SHARED_VERBS.contains(&first.as_str())
             && second.starts_with("--")
         {
-            // `--run` and `--job` are `implement-epic wait`'s; `bgjob wait`
+            // `--run`, `--handle` and `--job` are `implement-epic wait`'s; `bgjob wait`
             // refuses them, so it is no fix for such a span.
             let ours = words
                 .iter()
-                .any(|word| matches!(word.split('=').next(), Some("--run" | "--job")));
+                .any(|word| matches!(word.split('=').next(), Some("--run" | "--handle" | "--job")));
             let problem = if ours {
                 format!("`{span}` names no program: write `implement-epic {first}`")
             } else {
@@ -1350,7 +1350,7 @@ const ALLOWED_CLAUSES: [&str; 5] = [
     // session.md
     "never stop an agent with taskstop",
     "`--clone-path` keeps the job's registry row off the operator checkout, so the job does not deny `run_in_background` to the run's other agents",
-    "while agents work, wait only with `watch --run $run` in the foreground (bash `timeout` 170000), never in the background and never by ending your turn",
+    "while agents work, wait only with `watch --handle $handle` in the foreground (bash `timeout` 170000), never in the background and never by ending your turn",
     "then, once no background command runs, the end-of-session sweep",
     // owner.md
     "the harness refuses the session agent a taskstop of an owner, so you stop yourself",
@@ -2336,12 +2336,12 @@ mod tests {
     /// in the template or a placeholder's value brings it in.
     #[test]
     fn a_longer_command_example_grows_the_rendered_measurement() {
-        const EXAMPLE: &str = "`settle --dir {{step_dir}} --round <n>`";
+        const EXAMPLE: &str = "`settle --handle <handle> --round <n>`";
         let shipped = InstructionSize::of(&rendered(OWNER, &[]));
         assert!(OWNER.contains(EXAMPLE), "the example moved");
         let longer = OWNER.replacen(
             EXAMPLE,
-            "`settle --dir {{step_dir}} --round <n> --all yes`",
+            "`settle --handle <handle> --round <n> --all yes`",
             1,
         );
         let grown = InstructionSize::of(&rendered(&longer, &[]));
@@ -2612,10 +2612,10 @@ mod tests {
                 &[
                     "`cloned<TAB><path><TAB><head>`, the path alone",
                     "`raised:` (the ids `<reviewer>-<finding number>`, split by commas)",
-                    "`settle --dir {{step_dir}} --round <n>` checks it",
+                    "`settle --handle <handle> --round <n>` checks it",
                     "`Fix <the settled fix's id, as 1a>: <its text>`",
                     "`settled: accepted | agreed in round <k> | majority | tie`",
-                    "--findings {{step_dir}}/findings-<n>.md --fixed <n> --disputed <n> --later <n> --prs <PRs>`",
+                    "--findings steps/{{step}}/findings-<n>.md --fixed <n> --disputed <n> --later <n> --prs <PRs>`",
                     "`git -C <its clone> fetch <the project's remote> <branch>`",
                     "`land`, `clean`, each `review-panel`",
                     "as job `clean-<k>`",
@@ -2639,7 +2639,7 @@ mod tests {
     #[test]
     fn the_pr_form_check_fails_a_bare_pr_in_ci_wait_or_a_wait_text() {
         assert_eq!(check_pr_forms(OWNER), Vec::<String>::new());
-        let ci = "ci-wait --run {{run}} --step {{step}} --pr <owner>/<repo>#<n> --head <full SHA>";
+        let ci = "ci-wait --handle <handle> --pr <owner>/<repo>#<n> --head <full SHA>";
         let logged = "`wait <owner>/<repo>#<n> <head>`";
         let listed = "`wait` (`<owner>/<repo>#<n> <head>`)";
         assert!(OWNER.contains(ci), "{ci}");
@@ -2773,7 +2773,7 @@ mod tests {
             "The hand-back recorded stands. A `handback.md` changed after its record is an anomaly (`anomaly`): don't record it again",
             "Move it aside with `mv <step dir>/handback.md <step dir>/handback-changed.md`, so that no later session records it as `ahead`",
             "add a question row holding the step that names the difference and `<step dir>/handback-changed.md`",
-            "`blocked no review of <head>: <why>`: take the step off the running list with `step --run $RUN give-up <step>`, so `watch` stops reporting its hand-back, then, once its owner's call has returned (",
+            "`blocked no review of <head>: <why>`: take the step off the running list with `step --handle $HANDLE give-up <step>`, so `watch` stops reporting its hand-back, then, once its owner's call has returned (",
             "- Verdicts (one that ends the session does so only once every owner's Agent call has returned, *End*):",
             "and wait for every owner's Agent call to return (*End*)",
             "Whatever the verdict, the session ends only once every owner's Agent call has returned, its hand-back recorded, refused or missing, except an owner whose step a stop question holds.",
@@ -2787,7 +2787,7 @@ mod tests {
     #[test]
     fn a_question_recovery_asks_leads_back_to_next() {
         assert!(SESSION.contains(
-            "run `recover --run $RUN` first, then `next --run $RUN` when it printed anything but the `recovering ...` lines you last read"
+            "run `recover --handle $HANDLE` first, then `next --handle $HANDLE` when it printed anything but the `recovering ...` lines you last read"
         ));
     }
 

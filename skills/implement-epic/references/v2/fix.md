@@ -39,13 +39,13 @@ How:
 4. A failed job: the line under the finding's heading is its URL, and its log is `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<id>/logs` (on GitLab `glab api projects/<the project, each / as %2F>/jobs/<id>/trace`), `<id>` the number after `/job/` (on GitLab `/jobs/`) in the job's URL: it works while the run goes on, when `gh run view --log-failed` refuses. Fix what failed. When the target's own fix repairs it, merge the target in and name that merge. When it failed for the infrastructure, answer it `disputed`, quoting the log line.
 5. Run the checks the repo's rules name for what changed: in the foreground with the timeout, or, one that may take past 170 s, as a job (above). Commit messages carry no closing keyword.
 6. Log each check and each push as a note, at once:
-   `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic log --run {{run}} --step {{step}} --phase note --text 'ran <target>: <result>'`, and for a push `--text 'pushed <sha>: <what>'`, the sha all 40 hex digits.
+   `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic log --handle {{handle}} --phase note --text 'ran <target>: <result>'`, and for a push `--text 'pushed <sha>: <what>'`, the sha all 40 hex digits.
 
 ## Answers
 
 Write the answers into `{{step_dir}}/candidate-answers-{{round}}.md` with a heredoc, one numbered heading per finding, each followed by one line of text: `## <m>. fixed in <sha>`, `## <m>. later: <why>` or `## <m>. disputed: <why>`. `<sha>` is the commit that repairs that finding, the last one where it took several, pushed to its PR: a later decision on the finding rests on it, and past the review cap so does the landing. Nothing but a merge of the target goes on a PR after the last commit you name. Push before you check. Check them, and correct and check again until the check passes:
 
-`"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic check-worker --kind answers --run {{run}} --step {{step}} --file {{step_dir}}/candidate-answers-{{round}}.md --fixed <n> --disputed <n> --later <n> --findings {{step_dir}}/findings-{{round}}.md --decisions {{step_dir}}/decisions-{{round}}.md --prs <the PRs above, in order, comma-separated>`
+`"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic check-worker --kind answers --handle {{handle}} --file steps/{{step}}/candidate-answers-{{round}}.md --fixed <n> --disputed <n> --later <n> --findings steps/{{step}}/findings-{{round}}.md --decisions steps/{{step}}/decisions-{{round}}.md --prs <the PRs above, in order, comma-separated>`
 
 An `unread …` line is no fault: it names a merge you resolved by hand. Copy it into your hand-back's `changed:` line.
 

@@ -172,6 +172,12 @@ pub struct Harness {
     /// The next job of `review-first` is cut off after its first call.
     cut_review: Cell<bool>,
     host_calls: RefCell<Vec<HostCall>>,
+    /// The session and the owners give their handles (#10050).
+    pub by_handle: Cell<bool>,
+    /// The handles last given: the session's and an owner's.
+    handles: RefCell<[String; 2]>,
+    /// What those calls took, with the explicit arguments and by handle.
+    pub talk: Cell<[Talk; 2]>,
     /// Each filled brief of an agent not started yet, by its description.
     briefs: RefCell<BTreeMap<String, PathBuf>>,
     deliveries: RefCell<InstructionDeliveries>,
@@ -186,7 +192,72 @@ pub struct Harness {
 /// wrote them into the epic.
 pub type Synced = (StateTable, Vec<WaitingRow>, Vec<FoundRow>);
 
+/// Calls and the characters typed in them and answered to them.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Talk {
+    pub calls: usize,
+    pub typed: usize,
+    pub answered: usize,
+}
+
 impl Harness {
+    /// The call `argv` by its caller's handle, as the agent types it, once
+    /// the handle is shown to stand for just the arguments left out.
+    fn handed(&self, argv: &[&str]) -> Option<Vec<String>> {
+        let owner = matches!(self.caller.get(), Caller::Owner);
+        let [session, own] = self.handles.borrow().clone();
+        let handle = if owner { own } else { session };
+        if !self.by_handle.get() || self.in_job.get() || handle.is_empty() {
+            return None;
+        }
+        let run = self.runs.borrow().last()?.display().to_string();
+        let mut typed = vec![argv[0].to_owned()];
+        let mut left_out = false;
+        let mut words = argv[1..].iter();
+        while let Some(word) = words.next() {
+            if *word == "--run" || (owner && *word == "--step") {
+                words.next();
+                left_out = true;
+            } else if word.starts_with(&format!("{run}/steps/")) && !word.contains("/clones/") {
+                typed.push(word[run.len() + 1..].to_owned());
+            } else {
+                typed.push((*word).to_owned());
+            }
+        }
+        if !left_out {
+            return None;
+        }
+        typed.splice(1..1, ["--handle".to_owned(), handle]);
+        let line =
+            crate::implement_epic_commands::handles::expand(typed.iter().map(Into::into).collect())
+                .unwrap_or_else(|error| panic!("{typed:?}: {error}"));
+        let mut meant: Vec<std::ffi::OsString> = argv.iter().map(Into::into).collect();
+        let mut put = line;
+        meant.sort();
+        put.sort();
+        assert_eq!(put, meant);
+        Some(typed)
+    }
+
+    /// Count the call `argv`, typed by handle as `typed`, and its answer.
+    fn count_talk(&self, argv: &[&str], typed: &[String], lines: &[String]) {
+        let size =
+            |words: &[String]| -> usize { words.iter().map(|word| word.chars().count() + 1).sum() };
+        let argv: Vec<String> = argv.iter().map(|word| (*word).to_owned()).collect();
+        let shown: Vec<String> = lines
+            .iter()
+            .map(|line| crate::implement_epic_commands::handles::shown(line))
+            .collect();
+        let mut talk = self.talk.get();
+        let sizes = [(size(&argv), size(lines)), (size(typed), size(&shown))];
+        for (talk, (typed, answered)) in talk.iter_mut().zip(sizes) {
+            talk.calls += 1;
+            talk.typed += typed;
+            talk.answered += answered;
+        }
+        self.talk.set(talk);
+    }
+
     /// A protocol-2 run of an open epic with no description yet, the
     /// protocol setting unset (#9211), the fake panel logged in, and every
     /// setting of rule 4 shortened.
@@ -223,6 +294,9 @@ impl Harness {
             in_job: Cell::new(false),
             cut_review: Cell::new(false),
             host_calls: RefCell::new(Vec::new()),
+            by_handle: Cell::new(false),
+            handles: RefCell::default(),
+            talk: Cell::default(),
             briefs: RefCell::new(BTreeMap::new()),
             deliveries: RefCell::new(InstructionDeliveries::default()),
             review_clones: RefCell::new(BTreeMap::new()),
@@ -321,6 +395,9 @@ impl Harness {
             .expect("run line")
             .to_owned();
         self.runs.borrow_mut().push(PathBuf::from(&run));
+        if let Some(handle) = started.iter().find_map(|line| line.strip_prefix("handle ")) {
+            handle.clone_into(&mut self.handles.borrow_mut()[0]);
+        }
         (run, brief, started)
     }
 
@@ -598,6 +675,7 @@ impl Harness {
             ),
             "{argv:?} runs through its own method"
         );
+        let typed = self.handed(argv);
         let line =
             Line::try_parse_from(std::iter::once("implement-epic").chain(argv.iter().copied()))
                 .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
@@ -640,9 +718,17 @@ impl Harness {
                 description.strip_prefix("description "),
             )
         {
+            let text = std::fs::read_to_string(path).expect("brief");
+            if let Some((_, rest)) = text.split_once("Your handle is `") {
+                let handle = rest.split('`').next().unwrap_or_default();
+                handle.clone_into(&mut self.handles.borrow_mut()[1]);
+            }
             self.briefs
                 .borrow_mut()
                 .insert(description.to_owned(), PathBuf::from(path));
+        }
+        if let (Some(typed), Ok(outcome)) = (&typed, &outcome) {
+            self.count_talk(argv, typed, &outcome.lines);
         }
         if matches!(argv[0], "checkpoint" | "sync")
             && matches!(&outcome, Ok(outcome) if outcome.code == 0)

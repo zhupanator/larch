@@ -3280,7 +3280,7 @@ fi
             })
             .unwrap_or_else(|| panic!("no route for {reason}"));
         assert!(
-            route.contains("waiting-add --run $RUN --kind question --holds <step> "),
+            route.contains("waiting-add --handle $HANDLE --kind question --holds <step> "),
             "{route}"
         );
         assert!(!route.contains("found --run"), "{route}");

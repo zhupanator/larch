@@ -512,7 +512,7 @@ mod scripted_session_tests {
         assert!(!next.contains(&"start s2 issue".to_owned()), "{next:?}");
         let brief = bullet("- `over <step>: <what may still act>`");
         assert!(
-            brief.contains("give the step up with `step --run $RUN give-up <step>`"),
+            brief.contains("give the step up with `step --handle $HANDLE give-up <step>`"),
             "{brief}"
         );
         ok(&["step", "--run", &path, "give-up", "s1"]);
@@ -578,7 +578,7 @@ mod scripted_session_tests {
         agent(&looped, "f", "s1 fix 2", Some("o"), Says::Ended);
         assert_eq!(late(&run), "stopped s1");
         let said = bullet("- `stopped <step>`");
-        let order = "run `stop-jobs --run $RUN --step <step>`, which stops an earlier session's too, again until it prints no `unanswered` line, and only then start a successor";
+        let order = "run `stop-jobs --handle $HANDLE --step <step>`, which stops an earlier session's too, again until it prints no `unanswered` line, and only then start a successor";
         assert!(said.contains(order), "{said}");
         let lines = ok(&["stop-jobs", "--run", &path, "--step", "s1"]);
         assert_eq!(lines[0], "stopped s1 landing-1", "{lines:?}");
@@ -1169,7 +1169,7 @@ mod scripted_session_tests {
         let rules = bullet("- `set` replaces the whole note");
         let form = rules
             .split('`')
-            .find(|span| span.starts_with("set --run $RUN <step> '"))
+            .find(|span| span.starts_with("set --handle $HANDLE <step> '"))
             .expect("the note-append form");
         assert!(
             rules.contains("each `'` in the note written `'\\''`"),
@@ -1178,7 +1178,7 @@ mod scripted_session_tests {
         let note =
             "\"merge acme/widgets#12 by hand, it's urgent\" (2026-01-02, step s4, answering q3)";
         let line = form
-            .replace("set --run $RUN <step> ", "")
+            .replace("set --handle $HANDLE <step> ", "")
             .replace("<its note>", &note.replace('\'', "'\\''"))
             .replace("<what you add>", "left: the docs");
         let printed = std::process::Command::new("/bin/sh") // lint-subprocess-via-runner: ok test-only shell oracle for the brief's quoting
@@ -1279,7 +1279,7 @@ mod scripted_session_tests {
             "A drain, the tripwire (exit 3 or 4) and a wind-down `blocked`",
             "Let the owners under way hand back",
             "starting no successor",
-            "Every step left on the running list that no owner will hand back for in this session is given up with `step --run $RUN give-up <step>`, whatever left it there",
+            "Every step left on the running list that no owner will hand back for in this session is given up with `step --handle $HANDLE give-up <step>`, whatever left it there",
             "one briefed but not yet given its Agent call (a review owner's too, and it gets no Agent call)",
             "one whose `record` was refused (`blocked no review of <head>`)",
             "one whose reply out of form leaves it running (`successor <step> why=stale`)",
@@ -2323,7 +2323,7 @@ mod scripted_session_tests {
             "Never do this with a private entry, or with one that blocks a step",
             "Every other bug is the debugger's to file",
             "When the send failed, leave it unmarked",
-            "run `anomaly --run $RUN --open` and put each line it prints into the report",
+            "run `anomaly --handle $HANDLE --open` and put each line it prints into the report",
         ] {
             assert!(shipped.contains(part), "{part}");
         }

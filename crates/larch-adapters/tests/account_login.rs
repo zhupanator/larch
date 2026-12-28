@@ -354,6 +354,7 @@ fn a_killed_login_is_cleared_by_the_next_command() {
     }
     let script = CURSOR.replace("WAIT\n", "echo $$ > \"$ROOT/command\"; exec sleep 60\n");
     let world = World::new(cursor, &script);
+    // A process of its own, since the test kills it.
     let mut login = Command::new(std::env::current_exe().expect("test"))
         .args(["--exact", HERE])
         .env("LARCH_TEST_KILLED_LOGIN", &world.root)

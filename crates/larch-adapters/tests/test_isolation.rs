@@ -157,6 +157,43 @@ fn a_test_gets_no_setting_of_the_developer() {
     }
 }
 
+/// A live test needs the developer's login, so it alone keeps the terminal's settings.
+#[test]
+fn only_an_ignored_test_with_its_live_switch_runs_as_the_developer() {
+    const LIVE: &str = "LARCH_LIVE_ISOLATION";
+    for (ignored, setting, value, is_live) in [
+        (true, LIVE, "1", true),
+        (false, LIVE, "1", false),
+        (true, "LARCH_NEW", "own", false),
+        (true, LIVE, "0", false),
+        (true, "LARCH_LIVETEST", "1", false),
+    ] {
+        let developer = Developer::new();
+        let mut command = as_cargo_starts(Path::new("/bin/sh"));
+        command.args(["-c", "exec /usr/bin/env", "sh"]);
+        if ignored {
+            command.arg("--ignored");
+        }
+        let output = developer.runs(command.env(setting, value));
+        let environment = text(&output);
+        let case = format!("--ignored {ignored}, {setting}={value}: {environment}");
+        assert!(output.status.success(), "{case}");
+        let home = developer.home.path().display();
+        for line in [
+            format!("HOME={home}"),
+            format!("PATH={home}/.local/bin:{}", env::var("PATH").expect("PATH")),
+            format!("CODEX_HOME={home}/codex"),
+            "LARCH_ACCOUNT=own".to_owned(),
+            "USER=own".to_owned(),
+            "OPENAI_API_KEY=own".to_owned(),
+            format!("{setting}={value}"),
+        ] {
+            let kept = environment.lines().any(|given| given == line);
+            assert_eq!(kept, is_live, "{line}: {case}");
+        }
+    }
+}
+
 /// They reach a test only where someone set them, so a normal run writes no file.
 #[test]
 fn a_test_gets_the_switches_that_write_golden_files() {
@@ -205,8 +242,14 @@ fn checkout_with_runner() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (checkout, runner, homes)
 }
 
-/// No process has this pid, so the runner takes its home for an ended one's.
+/// No process has these pids, so the runner takes what they name for ended.
 const ENDED: &str = "999999999";
+const ENDED_TEST: &str = "999999998";
+
+fn runs(runner: &Path, arguments: &[&str]) -> Output {
+    let output = Command::new(runner).args(arguments).output();
+    output.expect("a run")
+}
 
 #[test]
 fn the_cleanup_follows_no_symlinked_root() {
@@ -216,45 +259,70 @@ fn the_cleanup_follows_no_symlinked_root() {
     fs::create_dir_all(elsewhere.join(ENDED)).expect("directory");
     fs::write(&file, "kept").expect("file");
     std::os::unix::fs::symlink(&elsewhere, &homes).expect("symlink");
-    let output = Command::new(&runner)
-        .arg("/usr/bin/true")
-        .output()
-        .expect("a run");
-    assert!(!output.status.success(), "{}", text(&output));
-    assert!(text(&output).contains("must be a directory"));
-    assert_eq!(fs::read_to_string(&file).expect("the file"), "kept");
-    assert_eq!(fs::read_dir(&elsewhere).expect("entries").count(), 1);
+    for argument in ["/usr/bin/true", "--clean"] {
+        let output = runs(&runner, &[argument]);
+        assert!(!output.status.success(), "{}", text(&output));
+        assert!(text(&output).contains("must be a directory"));
+        assert_eq!(fs::read_to_string(&file).expect("the file"), "kept");
+        assert_eq!(fs::read_dir(&elsewhere).expect("entries").count(), 1);
+    }
 
     fs::remove_file(&homes).expect("the symlink");
     fs::write(&homes, "kept").expect("file");
-    let output = Command::new(&runner)
-        .arg("/usr/bin/true")
-        .output()
-        .expect("a run");
+    let output = runs(&runner, &["/usr/bin/true"]);
     assert!(!output.status.success(), "{}", text(&output));
     assert_eq!(fs::read_to_string(&homes).expect("the file"), "kept");
 }
 
+/// An interrupted run leaves its folder, which the next run or `--clean` removes.
 #[test]
-fn the_cleanup_removes_only_the_homes_of_ended_processes() {
-    let (_checkout, runner, homes) = checkout_with_runner();
-    let ended = homes.join(ENDED);
-    let kept = ["notes", "999999998x"].map(|name| homes.join(name));
-    for directory in kept.iter().chain([&ended]) {
-        fs::create_dir_all(directory).expect("directory");
+fn the_cleanup_removes_only_the_folders_of_ended_runs() {
+    for argument in ["/usr/bin/true", "--clean"] {
+        let (_checkout, runner, homes) = checkout_with_runner();
+        let ended = homes.join(ENDED);
+        let left = ended.join(ENDED_TEST);
+        // This process stands for a test that outlived its run.
+        let orphaned = homes.join("999999997").join(std::process::id().to_string());
+        let kept = [homes.join("notes"), homes.join("999999996x"), orphaned];
+        for directory in kept.iter().chain([&left]) {
+            fs::create_dir_all(directory).expect("directory");
+        }
+        let file = homes.join("999999995");
+        fs::write(&file, "kept").expect("file");
+        let output = runs(&runner, &[argument]);
+        assert!(output.status.success(), "{}", text(&output));
+        assert!(!ended.exists(), "{argument}");
+        assert!(file.exists());
+        for directory in kept {
+            assert!(directory.exists(), "{}", directory.display());
+        }
     }
-    let file = homes.join("999999997");
-    fs::write(&file, "kept").expect("file");
-    let output = Command::new(&runner)
-        .arg("/usr/bin/true")
-        .output()
-        .expect("a run");
+}
+
+/// The tests of one process share its home, so a test makes one to write to.
+#[test]
+fn no_test_can_write_to_the_home_of_its_process() {
+    let (_checkout, runner, _homes) = checkout_with_runner();
+    let script = "test -d \"$HOME\" && ! touch \"$HOME/file\" && ! mkdir \"$HOME/directory\"";
+    let output = runs(&runner, &["/bin/sh", "-c", script]);
     assert!(output.status.success(), "{}", text(&output));
-    assert!(!ended.exists());
-    assert!(file.exists());
-    for directory in kept {
-        assert!(directory.exists(), "{}", directory.display());
-    }
+}
+
+/// Only the first process of a run looks at what other runs left.
+#[test]
+fn a_later_process_of_a_run_removes_nothing() {
+    let (_checkout, runner, homes) = checkout_with_runner();
+    let first = runs(&runner, &["/usr/bin/true"]);
+    assert!(first.status.success(), "{}", text(&first));
+    let run = homes.join(std::process::id().to_string());
+    let homes_of_run = || fs::read_dir(&run).expect("the run's folder").count();
+    assert_eq!(homes_of_run(), 1);
+    let ended = homes.join(ENDED);
+    fs::create_dir(&ended).expect("directory");
+    let second = runs(&runner, &["/usr/bin/true"]);
+    assert!(second.status.success(), "{}", text(&second));
+    assert!(ended.exists());
+    assert_eq!(homes_of_run(), 2);
 }
 
 #[test]

@@ -1197,7 +1197,7 @@ mod elsewhere_tests {
         git(other.path(), &["read-tree", "--empty"]);
         let (_, module) = module_path!().split_once("::").expect("a crate's module");
         let mut command =
-            std::process::Command::new(std::env::current_exe().expect("test executable")); // lint-subprocess-via-runner: ok test-only child
+            std::process::Command::new(std::env::current_exe().expect("test executable")); // lint-subprocess-via-runner: ok test-only child with an environment of its own
         let output = command
             .args([
                 &format!("{module}::clean_reads_a_clone_with_line_ending_attributes"),

@@ -249,7 +249,7 @@ mod snapshot_tests {
         git(other.path(), &["add", "-A"]);
         git(other.path(), &["commit", "-qm", "other"]);
         let (_, module) = module_path!().split_once("::").expect("a crate's module");
-        let mut command = Command::new(env::current_exe().expect("test executable")); // lint-subprocess-via-runner: ok test-only child
+        let mut command = Command::new(env::current_exe().expect("test executable")); // lint-subprocess-via-runner: ok test-only child with an environment of its own
         command.args([module, "--skip", NAME]);
         let git_dir = other.path().join(".git");
         for (name, value) in HOOK

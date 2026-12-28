@@ -1738,7 +1738,8 @@ jobs:
   # Dedicated gitleaks gate — runs two sequential scans: (1) working-tree
   # scan (`--no-git`; formerly run inside the `lint` pre-commit hook, moved
   # here to reduce `lint`'s wall-clock time) and (2) git-history scan
-  # (covers the PR commit range; `fetch-depth: 0` supports merge-base lookup).
+  # (every commit that the PR adds, and what each merge among them adds itself).
+  # A pull request fetches only that history, every other event all of it.
   # CI uses a separate checksum-pinned release bootstrap from local pre-commit.
   gitleaks:
     runs-on: ubuntu-24.04
@@ -1830,7 +1831,19 @@ jobs:
           printf '%s  %s\n' "$GITLEAKS_BINARY_SHA256" "$gitleaks_binary" | sha256sum --check --strict --status -
           test "$(run_gitleaks version)" = "$GITLEAKS_VERSION"
           test -f .gitleaks.toml && test ! -L .gitleaks.toml
-          run_gitleaks detect --source . --config "$GITHUB_WORKSPACE/.gitleaks.toml" --redact --no-banner --log-opts "${BASE}..HEAD"
+          # When git fails, gitleaks logs an error and still exits 0.
+          scan_history() {
+            run_gitleaks detect --source . --config "$GITHUB_WORKSPACE/.gitleaks.toml" --redact --no-banner --no-color --log-opts "$1" 2>&1 | tee "$RUNNER_TEMP/gitleaks.log"
+            if grep -q ' ERR ' "$RUNNER_TEMP/gitleaks.log"; then
+              echo "::error::gitleaks could not read the history"
+              return 1
+            fi
+          }
+          # By default git shows no diff for a merge. This shows what a merge
+          # adds to the one that git makes of its two parents.
+          scan_history "--remerge-diff ${BASE}..HEAD"
+          # Git can't do that for more than two parents.
+          scan_history "--diff-merges=first-parent --min-parents=3 ${BASE}..HEAD"
           printf 'seconds=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
       - name: Record gitleaks phase timing metadata
         if: always()
@@ -1895,8 +1908,9 @@ jobs:
             echo "- rust_bootstrap_seconds: ${{ steps.agent-sync-rust-bootstrap.outputs.seconds }}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Full-checkout verified secret scan. Kept separate from `agent-sync` so
-  # generated-file checks can use sparse checkout without weakening scan scope.
+  # Verified secret scan of every commit that the PR adds. Kept separate from
+  # `agent-sync` so generated-file checks can use sparse checkout without
+  # weakening scan scope. It doesn't see what only a merge adds; `gitleaks` does.
   trufflehog:
     runs-on: ubuntu-latest
     timeout-minutes: 10

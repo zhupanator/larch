@@ -216,9 +216,9 @@ The trusted publisher may save the scanner cache only after this bootstrap
 verification succeeds on `main` and only on a primary-key miss. It performs no
 scan. Pull requests and other validation events may restore a cache entry but
 cannot publish one, so a pull-request-provided executable cannot cross into the
-trusted-main cache. The validation job retains the full-history checkout,
-working-tree `--no-git` scan, and bounded `<merge-base>..HEAD` history scan as
-independent required steps. Its named workflow steps and cache-hit summary
+trusted-main cache. The validation job retains the checkout described above,
+the working-tree `--no-git` scan, and the bounded `<merge-base>..HEAD` history
+scan as independent required steps. Its named workflow steps and cache-hit summary
 record the checkout, preparation, working-tree, and history timing phases for
 cold and warm comparisons.
 

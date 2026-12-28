@@ -712,8 +712,9 @@ const PULL_REQUEST_MAIN: usize = 230;
 const PULL_REQUEST_HEAD: &str = "refs/pull/1/head";
 
 /// A pull request that starts at commit `fork` of main and holds secrets in its
-/// first commit, in one that a later commit removes, and in a merge. With
-/// `update`, that merge is of main into its branch as well as GitHub's own.
+/// first commit and in one that a later commit removes. With `update`, it also
+/// merges main, alone and with another branch. Each merge adds a secret of its
+/// own, which a later commit removes.
 fn pull_request_stream(fork: usize, update: bool) -> String {
     let mut stream = (1..=PULL_REQUEST_MAIN)
         .map(|mark| commit("refs/heads/main", mark, &file("main", &mark.to_string())))
@@ -736,18 +737,41 @@ fn pull_request_stream(fork: usize, update: bool) -> String {
                 file("merged", "secret-merge")
             ),
         );
+        stream += &commit(PULL_REQUEST_HEAD, 1005, "D merged\n");
+        let other = format!("from :{fork}\n{}", file("other", "other"));
+        stream += &commit("refs/heads/other", 1006, &other);
+        stream += &commit(
+            PULL_REQUEST_HEAD,
+            1007,
+            &format!(
+                "merge :{}\nmerge :1006\n{}{}{}",
+                updated + 1,
+                file("main", &(updated + 1).to_string()),
+                file("other", "other"),
+                file("merged", "secret-octopus")
+            ),
+        );
+        stream += &commit(PULL_REQUEST_HEAD, 1008, "D merged\n");
     }
-    stream += &commit(PULL_REQUEST_HEAD, 1005, &file("last", "last"));
+    stream += &commit(PULL_REQUEST_HEAD, 1009, &file("last", "last"));
     stream += &commit(
         "refs/pull/1/merge",
-        1006,
+        1010,
         &format!(
-            "from :{PULL_REQUEST_MAIN}\nmerge :1005\n{}{}",
-            file("first", "secret-first"),
-            file("merged", "secret-merge")
+            "from :{PULL_REQUEST_MAIN}\nmerge :1009\n{}",
+            file("first", "secret-first")
         ),
     );
     stream
+}
+
+/// What the history scan of the gitleaks job gives to `git log`, once a scan.
+fn gitleaks_log_options(base: &str, head: &str) -> Vec<String> {
+    step_script(".github/workflows/ci.yaml", "Scan git history")
+        .lines()
+        .filter_map(|line| line.strip_prefix("scan_history \"")?.strip_suffix('"'))
+        .map(|options| options.replace("${BASE}", base).replace("HEAD", head))
+        .collect()
 }
 
 /// The secret scanners read `git log` of a range. Whatever a pull request adds
@@ -830,7 +854,24 @@ fn a_pull_request_checkout_shows_the_scanners_what_the_full_history_shows() {
                 &["+secret-first", "+secret-middle", "-secret-middle"],
             );
         }
-        // Neither range shows what a merge itself adds. The files do.
-        assert!(checkout.join("merged").exists());
+
+        let scans = gitleaks_log_options(&expected, &merge);
+        assert_eq!(scans.len(), 2);
+        let mut seen = String::new();
+        for options in &scans {
+            let arguments = ["log", "-p", "-U0"]
+                .into_iter()
+                .chain(options.split(' '))
+                .collect::<Vec<_>>();
+            let log = git(&checkout, &arguments);
+            assert_eq!(log, git(&remote, &arguments));
+            seen += &log;
+        }
+        assert_contains_all(&seen, &["+secret-first", "+secret-middle"]);
+        // No file and no other diff shows what a merge alone adds.
+        assert!(!checkout.join("merged").exists());
+        if shallow == "true" {
+            assert_contains_all(&seen, &["+secret-merge", "+secret-octopus"]);
+        }
     }
 }

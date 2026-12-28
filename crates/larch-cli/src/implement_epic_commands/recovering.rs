@@ -9,7 +9,10 @@ use super::{
     Outcome, RecoverArgs, Run, Verb,
     binding::Pace,
     bindings,
-    carrying::{carry_step, has_files, is_past, left_handback, own_waits, was_read},
+    carrying::{
+        CONTINUED, EPIC_CONTINUATION, carry_step, has_files, is_past, left_handback, own_waits,
+        was_read,
+    },
     ledger::{RUN_TSV, ledger, read_pairs, session_runs},
     locks::{Processes as _, SystemProcesses},
     operator_answers::pending,
@@ -129,9 +132,86 @@ fn broken_before(run: &Run, dir: &Path) -> Result<Vec<LedgerRow>, String> {
     Ok(ledger(dir)?
         .into_iter()
         .take_while(|row| row.id != key)
-        .filter(|row| row.verdict == BROKEN || row.verdict == "-")
+        .filter(broke_off)
         .filter(|row| !settled.contains(&(row.id.clone(), "-".to_owned())))
         .collect())
+}
+
+/// Whether the session of `row`, no longer under way, broke off or never ended.
+fn broke_off(row: &LedgerRow) -> bool {
+    row.verdict == BROKEN || row.verdict == "-"
+}
+
+/// What stands in for an epic's continuation that is older than the newest
+/// broken session (#10076).
+pub(super) struct Stale {
+    session: u32,
+    /// That session's newest run; `None` when it left none.
+    run: Option<PathBuf>,
+    /// The continuation it started from; `None` for the epic's own.
+    pub(super) started_from: Option<PathBuf>,
+}
+
+impl Stale {
+    pub(super) fn line(&self) -> String {
+        let shown = |path: &Option<PathBuf>, none: &str| {
+            path.as_ref()
+                .map_or_else(|| none.to_owned(), |path| path.display().to_string())
+        };
+        format!(
+            "stale session {} run {} continuation {}",
+            self.session,
+            shown(&self.run, "none"),
+            shown(&self.started_from, "epic")
+        )
+    }
+}
+
+/// Whether the epic's continuation, as `run` read it, is older than the newest
+/// session that broke off, with none that ended in order since: a run of that
+/// session read the same one at its start. A session that had neither a run nor
+/// a file of its own did nothing with it and is passed over.
+///
+/// # Errors
+/// Names a loop or run file that can't be read.
+pub(super) fn stale_continuation(run: &Run) -> Result<Option<Stale>, String> {
+    let Some(dir) = loop_of(run) else {
+        return Ok(None);
+    };
+    let (_, key) = run.session();
+    let now = run.read_kept(EPIC_CONTINUATION)?;
+    let mut stale: Option<Stale> = None;
+    let mut rows = ledger(&dir)?;
+    rows.truncate(rows.iter().take_while(|row| row.id != key).count());
+    for row in rows.iter().rev().take_while(|row| broke_off(row)) {
+        let runs = session_runs(&dir, &run.epic(), row.session, &row.id)?;
+        if let Some(first) = runs.first() {
+            let first = Run { dir: first.clone() };
+            if first.read_kept(EPIC_CONTINUATION)? != now {
+                break; // The epic's was written since.
+            }
+        }
+        let given = Some(&row.continuation).filter(|given| !matches!(given.as_str(), "epic" | "-"));
+        let started_from = runs
+            .iter()
+            .rev()
+            .map(|run| run.join(CONTINUED))
+            .chain(given.map(PathBuf::from))
+            .find(|file| file.is_file());
+        if runs.is_empty() && started_from.is_none() {
+            continue;
+        }
+        let stale = stale.get_or_insert_with(|| Stale {
+            session: row.session,
+            run: runs.last().cloned(),
+            started_from: None,
+        });
+        if started_from.is_some() {
+            stale.started_from = started_from;
+            break;
+        }
+    }
+    Ok(stale.filter(|stale| stale.started_from.is_some() || !now.is_empty()))
 }
 
 fn settled(dir: &Path) -> Result<BTreeSet<(String, String)>, String> {

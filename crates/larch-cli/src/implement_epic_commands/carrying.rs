@@ -29,7 +29,7 @@ use larch_core::implement_epic::{
     panel_sessions,
     reports::HANDBACK_LEDGER,
     skill_step,
-    table::{StepKind, StepState},
+    table::{StepKind, StepState, one_line},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -40,6 +40,9 @@ use std::{
 
 /// The continuation the run read, kept whole.
 pub const CONTINUED: &str = "continued.md";
+
+/// The epic's continuation as `start-run` read it.
+pub const EPIC_CONTINUATION: &str = "continuation-epic.md";
 
 /// A step's log, which an earlier run's is joined to.
 const LOG: &str = "log.md";
@@ -176,6 +179,14 @@ impl Plan<'_> {
                 && !moved_aside(name)
                 && (rel == "handback.md" || modified(&own)? < time);
             if !replaces {
+                // Nothing is lost of a file the run has the bytes of.
+                if self.newer && fs::read(&own).ok().as_ref() != Some(&bytes) {
+                    source.notes.push(format!(
+                        "kept {step}/{} {}",
+                        one_line(rel),
+                        source.dir.display()
+                    ));
+                }
                 return Ok(());
             }
         }
@@ -482,7 +493,9 @@ fn joined_log(
         .fold(String::new(), |text, (_, line)| text + line + "\n")
 }
 
-/// `continuation-read --run <run> [--file <f>]` (rules 5 to 7).
+/// `continuation-read --run <run> [--file <f>]` (rules 5 to 7). With no file,
+/// and the epic's continuation older than the newest broken session, it reads
+/// the one that session started from (#10076).
 ///
 /// # Errors
 /// Refuses a protocol-1 run, a continuation that fails its check, and any
@@ -494,9 +507,13 @@ pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
             "continuation-read is protocol 2's: a protocol-1 run carries nothing".to_owned(),
         );
     }
-    let text = match file {
+    let stale = match file {
+        Some(_) => None,
+        None => super::recovering::stale_continuation(&run)?,
+    };
+    let text = match file.or_else(|| stale.as_ref()?.started_from.as_deref()) {
         Some(path) => read_file(path)?,
-        None if run.exists("continuation-epic.md") => run.read("continuation-epic.md"),
+        None if run.exists(EPIC_CONTINUATION) => run.read(EPIC_CONTINUATION),
         None => return Ok(Outcome::ok(vec!["continuation none".to_owned()])),
     };
     let named = check_continuation_for(&run, &text, false)?;
@@ -505,6 +522,7 @@ pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
         "continuation {}",
         run.dir.join(CONTINUED).display()
     )];
+    lines.extend(stale.map(|stale| stale.line()));
     let root = run
         .dir
         .parent()
@@ -840,7 +858,8 @@ pub fn has_files(dir: &Path) -> Result<bool, String> {
 }
 
 /// Carry the directory of `step` from a broken session's run `old` into `run`,
-/// each file newer there than here, and only with `handback` its hand-back,
+/// each file newer there than here, a `kept` line for each other one that
+/// differs (#10076), and only with `handback` its hand-back,
 /// whatever its age: the one of `run` must be accounted for.
 ///
 /// # Errors

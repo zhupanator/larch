@@ -23,6 +23,7 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
         steps::{self, next},
     };
     use larch_core::implement_epic::{
+        blocks::write_block,
         forge::{ChangeState, ForgeKind},
         table::{StateTable, Step, StepKind, StepState, WaitingRow},
         utc_seconds,
@@ -1825,6 +1826,141 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
                 .collect();
             fs::write(&file, text).expect("run.tsv");
             assert_eq!(recovered(&run, None)[0], "asked q1 s1");
+        }
+    }
+
+    /// #10076: a whole run directory that can't be read may be the broken
+    /// session's: no step is known free, and nothing is settled.
+    #[test]
+    fn an_unread_run_directory_stops_the_recovery() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for kind in KINDS {
+            let (looped, old) = first(kind);
+            agent(&looped, "s", "session 1", None, Says::Ended);
+            agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
+            fs::write(old.dir.join("steps/s1/findings-1.md"), "f\n").expect("file");
+            break_off(&looped);
+            let run = session(&looped, kind, 2);
+            let mode = |mode| {
+                fs::set_permissions(&old.dir, fs::Permissions::from_mode(mode)).expect("mode");
+            };
+            mode(0o600);
+            if fs::read(old.dir.join("run.tsv")).is_ok() {
+                mode(0o700);
+                continue; // The superuser reads all.
+            }
+            let args = RecoverArgs {
+                run: run.dir.clone(),
+                confirmed: None,
+            };
+            let refused = [
+                next(&run).map(drop),
+                recover(&args).map(drop),
+                step(&run, "start", "s1"),
+            ];
+            mode(0o700);
+            let file = old.dir.join("run.tsv").display().to_string();
+            for refused in refused {
+                let why = refused.expect_err("unread");
+                assert!(why.contains(&file), "{why}");
+            }
+            assert!(!looped.dir().join("recovered.tsv").exists());
+            assert_held(&run, "files ");
+            assert!(recovered(&run, None)[0].starts_with("carried 1 "));
+            assert_free(&run);
+        }
+    }
+
+    /// #10076: a file of the broken session that is older than this run's own
+    /// is not carried, and a line says so; one with the same bytes has none.
+    #[test]
+    fn a_file_older_than_the_runs_own_is_named() {
+        for kind in KINDS {
+            let (looped, old) = first(kind);
+            agent(&looped, "s", "session 1", None, Says::Ended);
+            agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
+            let theirs = old.dir.join("steps/s1");
+            break_off(&looped);
+            let run = session(&looped, kind, 2);
+            let own = run.dir.join("steps/s1");
+            fs::create_dir_all(&own).expect("step");
+            for (name, text) in [("findings-1.md", "old\n"), ("triage-1.md", "same\n")] {
+                fs::write(theirs.join(name), text).expect("file");
+                aged(&theirs.join(name), 1000);
+            }
+            fs::write(own.join("findings-1.md"), "new\n").expect("file");
+            fs::write(own.join("triage-1.md"), "same\n").expect("file");
+            assert_eq!(
+                recovered(&run, None),
+                [
+                    format!("carried 0 {}", old.dir.display()),
+                    format!("kept s1/findings-1.md {}", old.dir.display()),
+                    "recovered session 1".to_owned(),
+                    "recovered".to_owned(),
+                ]
+            );
+            let text = fs::read_to_string(own.join("findings-1.md")).expect("file");
+            assert_eq!(text, "new\n");
+            assert_eq!(recovered(&run, None), ["recovered"]);
+        }
+    }
+
+    fn says(first: &str) -> String {
+        format!(
+            "#### Where the run stands\nUnder way.\n#### First\n{first}\n#### Instructions\nnone.\n"
+        )
+    }
+
+    /// Write `text` as the epic's continuation block, as a checkpoint does.
+    fn on_epic(looped: &Loop, kind: ForgeKind, text: &str) {
+        let mut state = looped.world.forge.state();
+        let epic = state.issues.get_mut(names(kind).epic).expect("epic");
+        epic.body = write_block(&epic.body, "continuation", Some(text)).expect("block");
+    }
+
+    /// #10076: an epic's continuation that the newest broken session had read
+    /// already is older than that session: the successor is told so, and gets
+    /// that session's run and the continuation it started from, through a break
+    /// that left no run too. One written since is read as it is.
+    #[test]
+    fn a_continuation_older_than_the_broken_session_is_replaced() {
+        for kind in KINDS {
+            let (looped, _) = first(kind);
+            on_epic(&looped, kind, &says("Of the epic."));
+            break_off(&looped);
+            let old = session(&looped, kind, 2);
+            let read = |run: &Run, file: Option<&Path>| lines(carrying::read(&run.dir, file));
+            // The run of session 1 read no continuation: the epic's is newer.
+            let printed = read(&old, None);
+            assert_eq!(printed.len(), 1, "{printed:?}");
+            let file = looped.scratch().join("given.md");
+            fs::write(&file, says("Of its own.")).expect("file");
+            read(&old, Some(&file));
+            break_off(&looped);
+            looped.start();
+            break_off(&looped);
+            let run = session(&looped, kind, 4);
+            for _ in 0..2 {
+                assert_eq!(
+                    read(&run, None),
+                    [
+                        format!("continuation {}/continued.md", run.dir.display()),
+                        format!(
+                            "stale session 2 run {} continuation {0}/continued.md",
+                            old.dir.display()
+                        ),
+                    ]
+                );
+                let given = fs::read_to_string(run.dir.join("continued.md")).expect("continued");
+                assert_eq!(given, says("Of its own."));
+            }
+            // This one breaks off once its checkpoint wrote the epic's anew.
+            on_epic(&looped, kind, &says("Newer."));
+            break_off(&looped);
+            let run = session(&looped, kind, 5);
+            assert_eq!(read(&run, None).len(), 1);
+            let given = fs::read_to_string(run.dir.join("continued.md")).expect("continued");
+            assert_eq!(given.trim(), says("Newer.").trim());
         }
     }
 

@@ -106,6 +106,25 @@ pub fn run_is(run: &Path, epic: &str, n: u32, id: &str) -> bool {
         && pairs.get("id").map(String::as_str) == Some(id)
 }
 
+/// Whether the run directory `run` is session `n`'s, as [`run_is`] tells it.
+///
+/// # Errors
+/// Names a `run.tsv` that can't be read, but for one that is not there, in a
+/// directory that `start-run` named for the session `id`: it may be its run
+/// (#10076).
+fn may_be_run(run: &Path, epic: &str, n: u32, id: &str) -> Result<bool, String> {
+    let file = run.join(RUN_TSV);
+    let name = run.file_name().unwrap_or_default().to_string_lossy();
+    match fs::read_to_string(&file) {
+        Err(error)
+            if error.kind() != std::io::ErrorKind::NotFound && name.contains(&format!("-{id}")) =>
+        {
+            Err(format!("{}: {error}", file.display()))
+        }
+        _ => Ok(run_is(run, epic, n, id)),
+    }
+}
+
 /// The protocol-2 loop directory of `epic` on `host` under `scratch`.
 #[must_use]
 pub fn v2_loop_dir(scratch: &Path, host: &str, epic: &str) -> PathBuf {
@@ -1256,11 +1275,11 @@ pub(super) fn run_root_dirs(dir: &Path) -> Result<Vec<PathBuf>, String> {
 /// a `start-run` run again makes a further one.
 ///
 /// # Errors
-/// Names a run root that can't be read.
+/// Names a run root, or a run that may be the session's, that can't be read.
 pub fn session_runs(dir: &Path, epic: &str, n: u32, id: &str) -> Result<Vec<PathBuf>, String> {
     let mut runs = Vec::new();
     for path in run_root_dirs(dir)? {
-        if run_is(&path, epic, n, id) {
+        if may_be_run(&path, epic, n, id)? {
             let started = read_pairs(&path.join(RUN_TSV)).remove("started");
             runs.push((started.unwrap_or_default(), path));
         }

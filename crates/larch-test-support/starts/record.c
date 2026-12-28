@@ -5,7 +5,7 @@
 //   line for each start, and passes itself on to what is started, even when the
 //   caller gives that an environment of its own;
 // - with -DSHIM as a program, linked under the name of every program on PATH.
-//   macOS takes the library out of its own programs, such as /bin/sh. What these
+//   macOS's own programs, such as /bin/sh, run without the library. What these
 //   start by name reaches the shim, which writes the line, puts the library back
 //   and becomes the program.
 //
@@ -61,6 +61,38 @@ static void record(const char *by, const char *test, const char *program, char *
   if (fd >= 0) close(fd);
 }
 
+static int of_macos(const char *path) {
+  static const char *const folders[] = {"/bin/", "/sbin/", "/System/", "/usr/"};
+  if (!strncmp(path, "/usr/local/", 11)) return 0;
+  for (size_t i = 0; i < sizeof folders / sizeof *folders; i++)
+    if (!strncmp(path, folders[i], strlen(folders[i]))) return 1;
+  return 0;
+}
+
+// Whether `program` may start with the library in it. System Integrity Protection
+// takes the library out of macOS's own programs. Where that is off, as on GitHub's
+// Macs, they end at once instead: they are built for arm64e, and the library isn't.
+// So the library is never passed to one, and a count is the same on both.
+static int takes_library(const char *program) {
+  if (!program) return 0;  // on no PATH, so at most in libc's own /usr/bin and /bin
+  int fd = open(program, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 1;
+  char path[PATH_MAX] = "", head[PATH_MAX] = "";
+  ssize_t n = read(fd, head, sizeof head - 1);
+  int own = !fcntl(fd, F_GETPATH, path) && of_macos(path);
+  close(fd);
+  if (own) return 0;
+  if (n < 2) return 1;
+  if (!strncmp(head, "#!", 2)) {
+    // The system starts the interpreter of a script.
+    char *interpreter = head + 2 + strspn(head + 2, " \t");
+    interpreter[strcspn(interpreter, " \t\r\n")] = 0;
+    return !of_macos(interpreter);
+  }
+  // A script without a `#!` line is text, and libc gives it to /bin/sh.
+  return (unsigned char)head[0] >= 0x80;
+}
+
 #ifdef SHIM
 
 extern char **environ;
@@ -86,8 +118,12 @@ int main(int count, char *v[]) {
   if (!getenv("DYLD_INSERT_LIBRARIES")) {
     proc_name(getppid(), parent, sizeof parent);
     record(*parent ? parent : "(unknown)", getenv("LARCH_STARTS_TEST"), program, v);
+  }
+  if (takes_library(program)) {
     snprintf(library, sizeof library, "%s/record.dylib", folder);
     setenv("DYLD_INSERT_LIBRARIES", library, 1);
+  } else {
+    unsetenv("DYLD_INSERT_LIBRARIES");
   }
   execve(program, v, environ);
   // A script without a `#!` line, which a shell would run itself.
@@ -111,18 +147,17 @@ __attribute__((constructor)) static void start(void) {
   if (!_NSGetExecutablePath(self, &size) && !strncmp(self, shims, strlen(shims))) inside = 1;
 }
 
-// Whether an exec of `file` finds a program, on `path` for a name.
-static int found(const char *path, const char *file) {
-  char program[PATH_MAX];
-  if (strchr(file, '/')) return access(file, X_OK) == 0;
+// The program that an exec of `file` finds, on `path` for a name. NULL for none.
+static const char *found(const char *path, const char *file, char program[PATH_MAX]) {
+  if (strchr(file, '/')) return access(file, X_OK) == 0 ? file : NULL;
   while (path && *path) {
     size_t n = strcspn(path, ":");
-    snprintf(program, sizeof program, "%.*s/%s", (int)n, path, file);
-    if (access(program, X_OK) == 0) return 1;
+    snprintf(program, PATH_MAX, "%.*s/%s", (int)n, path, file);
+    if (access(program, X_OK) == 0) return program;
     path += n;
     if (*path) path++;
   }
-  return 0;
+  return NULL;
 }
 
 static const char *variable(char *const env[], const char *name) {
@@ -145,13 +180,16 @@ static const char *test_of(char *const env[], char *name, size_t size) {
   return given ? given : variable(*_NSGetEnviron(), TEST);
 }
 
-// The environment `env` with the library and the test in it, written into `out`.
-static void with_recorder(char *const env[], const char *test, char **out, char *library, char *name) {
+// The environment `env` for a start of `program`, written into `out`: with the test
+// in it, and with the library if the program takes it.
+static void with_recorder(char *const env[], const char *program, const char *test, char **out, char *library, char *name) {
   int n = 0;
   for (int i = 0; env && env[i]; i++)
     if (strncmp(env[i], LIBRARY, sizeof LIBRARY - 1) && strncmp(env[i], TEST, sizeof TEST - 1)) out[n++] = env[i];
-  snprintf(library, PATH_MAX + 64, LIBRARY "%s/record.dylib", folder);
-  out[n++] = library;
+  if (takes_library(program)) {
+    snprintf(library, PATH_MAX + 64, LIBRARY "%s/record.dylib", folder);
+    out[n++] = library;
+  }
   if (test) {
     snprintf(name, 512, TEST "%s", test);
     out[n++] = name;
@@ -166,22 +204,23 @@ static int length(char *const env[]) {
 }
 
 // Between fork and exec nothing here may allocate, so all of it is on the stack.
-#define PREPARED(env)                                                              \
+#define PREPARED(env, program)                                                     \
   char thread[256] = "", library[PATH_MAX + 64], name[512];                        \
   const char *test = test_of(env, thread, sizeof thread);                          \
   char *with[length(env) + 3];                                                     \
-  with_recorder(env, test, with, library, name)
+  with_recorder(env, program, test, with, library, name)
 
 static int my_spawn(pid_t *pid, const char *file, const posix_spawn_file_actions_t *a, const posix_spawnattr_t *t, char *const v[], char *const env[]) {
   if (inside) return posix_spawn(pid, file, a, t, v, env);
-  PREPARED(env);
+  PREPARED(env, file);
   int rc = posix_spawn(pid, file, a, t, v, with);
   if (!rc) record(getprogname(), test, file, v);
   return rc;
 }
 
 static int my_spawnp(pid_t *pid, const char *file, const posix_spawn_file_actions_t *a, const posix_spawnattr_t *t, char *const v[], char *const env[]) {
-  PREPARED(env);
+  char on_path[PATH_MAX];
+  PREPARED(env, found(getenv("PATH"), file, on_path));
   inside++;
   int rc = posix_spawnp(pid, file, a, t, v, with);
   inside--;
@@ -192,16 +231,18 @@ static int my_spawnp(pid_t *pid, const char *file, const posix_spawn_file_action
 // An exec that works never returns, so the line is written before it.
 static int my_execve(const char *file, char *const v[], char *const env[]) {
   if (inside) return execve(file, v, env);
-  PREPARED(env);
-  if (found(NULL, file)) record(getprogname(), test, file, v);
+  PREPARED(env, file);
+  if (access(file, X_OK) == 0) record(getprogname(), test, file, v);
   return execve(file, v, with);
 }
 
 static int my_execvp(const char *file, char *const v[]) {
   extern char **environ;
-  PREPARED(environ);
+  char on_path[PATH_MAX];
+  const char *program = found(getenv("PATH"), file, on_path);
+  PREPARED(environ, program);
   char **before = environ;
-  if (found(getenv("PATH"), file)) record(getprogname(), test, file, v);
+  if (program) record(getprogname(), test, file, v);
   environ = with;
   inside++;
   int rc = execvp(file, v);

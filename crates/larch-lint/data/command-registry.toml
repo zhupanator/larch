@@ -4728,6 +4728,33 @@ migration_issue = 7751
 clean_install_test = "clean-install-release-validate-draft"
 
 [[commands]]
+domain = "release"
+verb = "pin-state"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-pin-state"
+
+[[commands]]
+domain = "release"
+verb = "restore-tag"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-restore-tag"
+
+[[commands]]
+domain = "release"
+verb = "roll-back-draft"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+clean_install_test = "clean-install-release-roll-back-draft"
+
+[[commands]]
 domain = "render"
 verb = "findings-view"
 machine_stdout = false
@@ -7499,11 +7526,6 @@ kind = "skill"
 rust = ["audit-runs bugs-backlog-nudge", "audit-runs close-priors", "audit-runs comment", "audit-runs compute-counters", "audit-runs fix-merge", "audit-runs issue-search", "audit-runs label-check", "audit-runs map-runs", "audit-runs pacific-timestamp", "audit-runs preflight", "audit-runs resolve-prs", "audit-runs scan-run", "audit-runs title", "audit-runs title-match", "audit-runs version-window", "git check-main-sync", "issue create-one"]
 
 [[callers]]
-path = ".claude/skills/rebalance-tests/SKILL.md"
-kind = "skill"
-rust = ["rebalance-tests run"]
-
-[[callers]]
 path = ".claude/skills/rebalance-tests/scripts/rebalance.md"
 kind = "skill"
 rust = ["rebalance-tests run"]
@@ -7516,7 +7538,7 @@ rust = ["bgjob start", "bgjob stop", "bgjob wait", "ci wait", "gh resolve-repo",
 [[callers]]
 path = ".claude/skills/release/references/first-projection-release-runbook.md"
 kind = "skill"
-rust = ["gh resolve-repo", "kv get", "release stage"]
+rust = ["gh resolve-repo", "kv get", "release pin-state", "release restore-tag", "release roll-back-draft", "release stage"]
 
 [[callers]]
 path = ".claude/skills/release/scripts/classify-bump.md"

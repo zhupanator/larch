@@ -981,7 +981,7 @@
 {"path":"skills/implement/SKILL.md","kind":"contains","needle":"regardless of wrapper exit code","id":"ported _structure_implement_specialized.py:94 [ff6234dee2]"}
 {"path":"skills/implement/SKILL.md","kind":"contains","needle":"First, `NEXT_ACTION=stall` means durable stall state is already seeded by commit-route; skip to Step 18.","id":"ported _structure_implement_specialized.py:94 [ffc5fb9eef]"}
 {"path":"skills/implement/SKILL.md","kind":"contains","needle":"CI_ERRORS_FILE","id":"ported _structure_implement_specialized.py:98 [ccac5d3a1d]"}
-{"path":"skills/implement/references/bootstrap-recovery.md","kind":"contains","needle":"LARCH_CLAUDE_PID=\"$PPID\" \"${CLAUDE_PLUGIN_ROOT}/skills/implement/scripts/step-0-bootstrap.sh\" --mode resume","id":"ported _structure_implement_specialized.py:1249 [02eb314885]"}
+{"path":"skills/implement/references/bootstrap-recovery.md","kind":"contains","needle":"LARCH_CLAUDE_PID=\"$PPID\" \"$IMPLEMENT_TMPDIR/larch-run.sh\" skills/implement/scripts/step-0-bootstrap.sh --mode resume","id":"ported _structure_implement_specialized.py:1249 [02eb314885]"}
 {"path":"skills/implement/references/bootstrap-recovery.md","kind":"contains","needle":"RECOVERY_REQUIRED=false","id":"ported _structure_implement_specialized.py:1249 [0712b0d0bb]"}
 {"path":"skills/implement/references/bootstrap-recovery.md","kind":"contains","needle":"Present the relayed degraded explanation block verbatim","id":"ported _structure_implement_specialized.py:1249 [077009f118]"}
 {"path":"skills/implement/references/bootstrap-recovery.md","kind":"contains","needle":"Parse the resumed wrapper stdout before","id":"ported _structure_implement_specialized.py:1249 [08b7bc5e47]"}
@@ -1008,7 +1008,7 @@
 {"path":"skills/implement/references/bootstrap-recovery.md","kind":"contains","needle":"**Degraded prompt handling.**","id":"ported _structure_implement_specialized.py:1249 [c9f6489160]"}
 {"path":"skills/implement/references/bootstrap-recovery.md","kind":"contains","needle":"BRANCH_ACTION","id":"ported _structure_implement_specialized.py:1249 [d989d196cd]"}
 {"path":"skills/implement/references/bootstrap-recovery.md","kind":"contains","needle":"Bootstrap edit gate (NEVER #21)","id":"ported _structure_implement_specialized.py:1249 [daed228153]"}
-{"path":"skills/implement/references/bootstrap-recovery.md","kind":"contains","needle":"--print-plugin-root","id":"ported _structure_implement_specialized.py:1249 [e77d29fe71]"}
+{"path":"skills/implement/references/bootstrap-recovery.md","kind":"contains","needle":"$IMPLEMENT_TMPDIR/larch-run.sh","id":"ported _structure_implement_specialized.py:1249 [e77d29fe71]"}
 {"path":"skills/implement/references/bootstrap-recovery.md","kind":"path_exists","id":"ported _structure_implement_specialized.py:155 [1236845f0b]"}
 {"path":"skills/implement/references/bootstrap-recovery.md","kind":"contains","needle":"**When to load**:","id":"ported _structure_implement_specialized.py:160 [84f1980ffb]"}
 {"path":"skills/implement/references/bootstrap-recovery.md","kind":"contains","needle":"**Contract**:","id":"ported _structure_implement_specialized.py:160 [b4c2ecae75]"}

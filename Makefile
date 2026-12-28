@@ -45,7 +45,7 @@ HARNESS_MARK ?= sh -c 'timer=target/harness-mark/larch-harness-mark; LARCH_HARNE
 # that runs both, defined in terms of the two split targets to prevent drift.
 lint: test-harnesses rust-lint lint-only
 
-.PHONY: rust-check rust-clippy-binary release-driver rust-fmt rust-clippy rust-build rust-test rust-deny rust-lint
+.PHONY: rust-check rust-clippy-binary release-driver rust-fmt rust-clippy rust-build rust-test rust-deny rust-lint rebalance-tests
 
 # Build the larch binary the Rust-owned changed-path clippy gate runs through,
 # unless the caller already supplied a prebuilt LARCH_BINARY.
@@ -71,6 +71,11 @@ release-begin: release-driver
 
 release-driver-source: release-driver
 	@$(RELEASE_LARCH) release driver-source --commit="$${DRIVER_SOURCE:?}"
+
+# `/rebalance-tests` runs this with its flags in ARGS.
+rebalance-tests:
+	@cargo build --locked --release --package larch-cli --target-dir "$(CURDIR)/target"
+	@$(RELEASE_LARCH) rebalance-tests run $(ARGS)
 
 rust-check:
 	@if [ -z "$${LARCH_BINARY:-}" ]; then \

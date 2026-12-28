@@ -71,12 +71,13 @@ operator-owned.
 Run from the repository root:
 
 ```bash
-cargo build --locked --release --package larch-cli
-LARCH_BINARY="$PWD/target/release/larch" \
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" rebalance-tests run [flags]
+make --silent rebalance-tests ARGS='<flags>'
 ```
 
-Pass all skill arguments to `rebalance-tests run` unchanged:
+The target builds the release executable of this checkout and runs
+`rebalance-tests run` with it. A failed build runs nothing. A failure of either
+one makes `make` exit 2 and name the failed exit code. Pass all skill arguments
+to `ARGS` unchanged, and keep double quotes around a value with spaces:
 
 ```
 /rebalance-tests --kind all --n-runs 3

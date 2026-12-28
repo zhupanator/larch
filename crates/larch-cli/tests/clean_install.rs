@@ -2586,6 +2586,21 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "check-manifest",
     ),
     CleanInstallCase::new(
+        "clean-install-release-pin-state",
+        "release",
+        "pin-state",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-restore-tag",
+        "release",
+        "restore-tag",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-roll-back-draft",
+        "release",
+        "roll-back-draft",
+    ),
+    CleanInstallCase::new(
         "clean-install-research-replace-report",
         "research",
         "replace-report",

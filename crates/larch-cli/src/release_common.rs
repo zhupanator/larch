@@ -11,6 +11,7 @@ use larch_adapters::{
 };
 use larch_core::{
     GitPath, ObjectId, ProcessOutput, ReleaseTag, RepositoryRead, Revision, SafeText,
+    resolve_tag_object_id,
 };
 
 use crate::{git_command_runtime::GitCommandRuntime, github_repository_resolution};
@@ -188,6 +189,34 @@ impl ProductionReleaseServices {
             ))
             .map_err(|error| error.to_string())?;
         remote_refs_text(result.output())
+    }
+
+    /// The commit that `origin`'s release tag names, peeled when it is annotated.
+    ///
+    /// # Errors
+    /// Returns a message when the tag cannot be read or names no object.
+    pub fn origin_tag(&self, tag: &str) -> Result<Option<String>, String> {
+        let direct = format!("refs/tags/{tag}");
+        let peeled = format!("{direct}^{{}}");
+        let output = self.origin_refs(&[direct.clone(), peeled.clone()])?;
+        let mut direct_oid = None;
+        let mut peeled_oid = None;
+        for line in output.lines() {
+            let mut fields = line.split_ascii_whitespace();
+            let oid = fields.next();
+            let reference = fields.next();
+            if fields.next().is_some() {
+                continue;
+            }
+            match (oid, reference) {
+                (Some(oid), Some(reference)) if reference == direct => direct_oid = Some(oid),
+                (Some(oid), Some(reference)) if reference == peeled => peeled_oid = Some(oid),
+                _ => {}
+            }
+        }
+        resolve_tag_object_id(direct_oid, peeled_oid)
+            .map(|oid| oid.map(|value| value.as_str().to_owned()))
+            .map_err(|error| error.to_string())
     }
 
     /// Push one refspec to `origin` with no force and no lease.

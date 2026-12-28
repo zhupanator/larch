@@ -146,6 +146,7 @@ mod release_common;
 mod release_plugin_runtime;
 mod release_prepare;
 mod release_publish;
+mod release_recovery;
 mod release_stage;
 mod release_steps;
 mod release_version;
@@ -2534,6 +2535,12 @@ enum ReleaseStepCommand {
     RedactNotes(RedactNotesArguments),
     /// Print the restart state that `install-local` recorded.
     RestartState(RestartStateArguments),
+    /// Print the commits that `stable` and the release tag name on the remote.
+    PinState(ReleaseVersionArguments),
+    /// Put a missing release tag back at a commit.
+    RestoreTag(RestoreTagArguments),
+    /// Delete an unpublished release: its draft, its remote tag, its local tag.
+    RollBackDraft(ReleaseVersionArguments),
     /// Stage the merged candidate and list the PRs that merged during the run.
     StageCandidate(StageCandidateArguments),
     /// Take in late release notes, then start the asset build.
@@ -2565,6 +2572,14 @@ struct DriverSourceArguments {
 struct RedactNotesArguments {
     #[arg(long)]
     pr_list: PathBuf,
+}
+
+#[derive(Args)]
+struct RestoreTagArguments {
+    #[arg(long)]
+    version: String,
+    #[arg(long)]
+    commit: String,
 }
 
 #[derive(Args)]
@@ -4342,6 +4357,15 @@ fn run_release_step(command: ReleaseStepCommand) -> ExitCode {
         }
         ReleaseStepCommand::RestartState(arguments) => {
             release_steps::exit(release_steps::restart_state(arguments.pr_list.as_deref()))
+        }
+        ReleaseStepCommand::PinState(arguments) => {
+            release_steps::exit(release_recovery::pin_state(&arguments.version))
+        }
+        ReleaseStepCommand::RestoreTag(arguments) => release_steps::exit(
+            release_recovery::restore_tag(&arguments.version, &arguments.commit),
+        ),
+        ReleaseStepCommand::RollBackDraft(arguments) => {
+            release_steps::exit(release_recovery::roll_back_draft(&arguments.version))
         }
         ReleaseStepCommand::StageCandidate(arguments) => {
             release_steps::exit(release_steps::stage_candidate(

@@ -26,8 +26,7 @@ Log noteworthy issues to `$IMPLEMENT_TMPDIR/execution-issues.md` throughout exec
 For tool, Bash, helper, or agent failures where stdout/stderr or a returned error body exists, capture the full content into a step-local file under `$IMPLEMENT_TMPDIR` and append it with:
 
 ```bash
-[ -z "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -n "${IMPLEMENT_TMPDIR:-}" ] && [ -f "$IMPLEMENT_TMPDIR/plugin-root.env" ] && . "$IMPLEMENT_TMPDIR/plugin-root.env"
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" run-log append-failure \
+"$HOME/.cache/larch/sessions/implement-run-$PPID.sh" scripts/larch.sh run-log append-failure \
   --log "$IMPLEMENT_TMPDIR/execution-issues.md" \
   --site "<step-id>" \
   --tool "<tool label>" \
@@ -37,7 +36,7 @@ For tool, Bash, helper, or agent failures where stdout/stderr or a returned erro
   --redact || true
 ```
 
-Do not summarize, truncate, or replace the captured body with only an `ERROR=` token. Existing one-line `run-log append-entry` calls remain appropriate for synthetic warnings that do not have tool output, but any real failed invocation must preserve its captured output through `run-log append-failure`.
+A failed append does not stop the step. Do not summarize, truncate, or replace the captured body with only an `ERROR=` token. Existing one-line `run-log append-entry` calls remain appropriate for synthetic warnings that do not have tool output, but any real failed invocation must preserve its captured output through `run-log append-failure`.
 
 **Entry format** — entries grouped by category. If the category header exists, insert the bullet at the end of its list; else add header + bullet at EOF.
 

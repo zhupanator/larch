@@ -14,11 +14,11 @@ Release cut for `zhupanov/larch`, started by the operator or by a skill the oper
 
 ## First release after the projection cutover
 
-Before cutting the first release whose `origin/stable` tip is still a `main`
-commit, and after any release recovery, follow
-`$PWD/.claude/skills/release/references/first-projection-release-runbook.md`.
-It rehearses `release stage --dry-run` without a tag or draft, proves the
-cached pin check against the projection commit, and holds the rollback plan.
+That release has shipped. To undo an unpublished release, or to repair a release
+tag, follow the recovery part of
+`$PWD/.claude/skills/release/references/first-projection-release-runbook.md`,
+from `## Rollback before publication` on. The part before it is the record of
+how the first projection release was rehearsed.
 
 ## Flags
 

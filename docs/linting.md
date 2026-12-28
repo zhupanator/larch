@@ -185,6 +185,12 @@ by CI lint jobs. That utility environment does not run or test larch runtime
 code. `agent-sync` restores the
 trusted Cargo-input and lint-dependency caches, then runs `make agent-sync`.
 
+## Validation on the Mac
+
+`make validate` runs every check of this page and all tests on one commit, and
+publishes a receipt. `make validate-quick` runs the linters on the changed files
+before it compiles anything. See [Validation on the Mac](validate.md).
+
 ## Shellcheck Engine
 
 The shellcheck pre-commit hook is local so it can run one file per shellcheck process through `scripts/pre-commit-shellcheck.sh` and `xargs -P`. The hook still uses the same pinned engine family as the old upstream hook: `shellcheck-py==0.10.0.1` in `.pre-commit-config.yaml` `additional_dependencies`.

@@ -142,48 +142,13 @@ Read this template once and write this shape. Do not invent fields or omit requi
 
 ## Self-validate before atomic rename
 
-Before `mv <MANIFEST_PATH>.tmp <MANIFEST_PATH>`, run `jq -e` on the tmp file. If it fails, rewrite and revalidate. The dispatcher uses the same predicate. Load `step2-architectural-knowledge.env` before `jq` so the snapshot value is available during self-validation. If `step2-architectural-knowledge.env` records `ARCHITECTURAL_KNOWLEDGE_REQUIRED=true`, the `complete` and `needs_qa` branches below must also require a non-empty `architectural_acknowledgment`.
+Before `mv <MANIFEST_PATH>.tmp <MANIFEST_PATH>`, check the tmp file. Run the check command from this invocation's parameters as it stands there: it already names the launcher, the file and whether `architectural_acknowledgment` is required. It has this form:
 
 ```bash
-jq_arch_required="false"
-if [ -r "$IMPLEMENT_TMPDIR/step2-architectural-knowledge.env" ]; then
-  # shellcheck disable=SC1090
-  . "$IMPLEMENT_TMPDIR/step2-architectural-knowledge.env"
-  jq_arch_required="${ARCHITECTURAL_KNOWLEDGE_REQUIRED:-false}"
-fi
-
-ARCHITECTURAL_KNOWLEDGE_REQUIRED="$jq_arch_required" jq -e '
-  ((.schema_version | tostring) == "1") and
-  (.status == "complete" or .status == "needs_qa" or .status == "bailed") and
-  (if .status == "complete" then
-     (.commit_message | type == "string" and length > 0) and
-     (.files_touched | type == "array" and length > 0) and
-     (.files_touched | all(. | type == "object" and (.path | type == "string"))) and
-     (.summary_bullets | type == "array" and length >= 1 and length <= 5) and
-     (.difficulty | type == "object") and
-     (.difficulty.predicted_tier == "TRIVIAL" or .difficulty.predicted_tier == "MODERATE" or .difficulty.predicted_tier == "HARD") and
-     (.difficulty.confidence == "low" or .difficulty.confidence == "medium" or .difficulty.confidence == "high") and
-     (.difficulty.rationale | type == "string" and length > 0 and length <= 500) and
-     (.tests_added_or_modified | type == "array") and
-     (.todos_left | type == "array") and
-     (.oos_observations | type == "array") and
-     (if env.ARCHITECTURAL_KNOWLEDGE_REQUIRED == "true" then
-        (.architectural_acknowledgment | type == "string" and length > 0)
-      else
-        true
-      end)
-   elif .status == "needs_qa" then
-     (.needs_qa.questions | type == "array" and length > 0) and
-     (if env.ARCHITECTURAL_KNOWLEDGE_REQUIRED == "true" then
-        (.architectural_acknowledgment | type == "string" and length > 0)
-      else
-        true
-      end)
-   else
-     (.bail_reason | type == "string" and length > 0)
-   end)
-' "<MANIFEST_PATH>.tmp" > /dev/null
+"<LARCH>" implement check-manifest --manifest "<MANIFEST_PATH>.tmp" --knowledge-required <KNOWLEDGE_REQUIRED>
 ```
+
+It exits 0 and prints nothing when the manifest is good. Otherwise it prints what is wrong: rewrite the tmp file and check it again. The dispatcher applies the same rules, and the check also wants the difficulty's exact spelling and length.
 
 For `needs_qa`, also self-validate `<QA_PENDING_PATH>.tmp`; `.questions` must be a non-empty array.
 
@@ -251,7 +216,7 @@ Before writing `<MANIFEST_PATH>`, verify:
 - [ ] `summary_bullets`: WHY, not HOW; public PR body and CHANGELOG copy.
 - [ ] `oos_observations`: only post-triage filed-OOS candidates not fixed here; exclude folded rules 1-2 and private-security-routed findings; each entry has `title`, `description`, `phase: "implement"`.
 - [ ] `todos_left`: actionable deferred implementation work only. Do not list unrun full-suite validation commands when focused relevant checks passed or `/implement`/CI owns later validation.
-- [ ] Manifest `jq -e` self-validation against `<MANIFEST_PATH>.tmp` exited 0.
+- [ ] `implement check-manifest` against `<MANIFEST_PATH>.tmp` exited 0.
 - [ ] For `needs_qa`, qa-pending `jq -e` self-validation against `<QA_PENDING_PATH>.tmp` exited 0.
 
 Then atomic-write `<MANIFEST_PATH>` and exit 0. The dispatcher validates schema, paths, branch, and submodules; redacts the commit message; runs `git add -A && git commit -F <commit-message-file>` on `complete`; and emits the final KV envelope. No diff or subject cross-check occurs.

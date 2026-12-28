@@ -15,8 +15,6 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 
 : >"$ERRORS_FILE"
 
-CANONICAL_GUARD='[ -z "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -n "${IMPLEMENT_TMPDIR:-}" ] && [ -f "$IMPLEMENT_TMPDIR/plugin-root.env" ] && . "$IMPLEMENT_TMPDIR/plugin-root.env"'
-ROOT_FALLBACK_PREFIX='[ -z "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -n "${IMPLEMENT_TMPDIR:-}" ] && [ -x "$IMPLEMENT_TMPDIR/larch-run.sh" ] && CLAUDE_PLUGIN_ROOT=$("$IMPLEMENT_TMPDIR/larch-run.sh" --print-plugin-root'
 LAUNCHER_PREFIX='"$HOME/.cache/larch/sessions/implement-run-$PPID.sh" '
 EXPECTED_OLD=2
 EXPECTED_NEW=32
@@ -29,8 +27,6 @@ add_error() {
 awk \
   -v errors_file="$ERRORS_FILE" \
   -v stats_file="$FENCE_STATS" \
-  -v canonical_guard="$CANONICAL_GUARD" \
-  -v root_fallback_prefix="$ROOT_FALLBACK_PREFIX" \
   -v launcher_prefix="$LAUNCHER_PREFIX" \
   -v best_effort_timing="$BEST_EFFORT_TIMING" \
   -v expected_old="$EXPECTED_OLD" \
@@ -64,27 +60,6 @@ function has_inline_control_logic(cmd) {
 }
 function has_telemetry_script(cmd) {
   return (cmd ~ /\/(token-ledger|timing-ledger|token-report|timing-report)\.sh([^a-zA-Z0-9_]|$)/)
-}
-function has_guard_in_body(body,    lines, n, i) {
-  split(body, lines, "\n")
-  n = length(lines)
-  for (i = 1; i <= n; i++) {
-    if (trim(lines[i]) == canonical_guard) {
-      return 1
-    }
-  }
-  return 0
-}
-function has_root_fallback_in_body(body,    lines, n, i, stripped) {
-  split(body, lines, "\n")
-  n = length(lines)
-  for (i = 1; i <= n; i++) {
-    stripped = trim(lines[i])
-    if (index(stripped, root_fallback_prefix) == 1) {
-      return 1
-    }
-  }
-  return 0
 }
 function shell_split(line, tokens,    n, i, c, buf, in_dq, in_sq, esc) {
   n = 0
@@ -137,15 +112,6 @@ function old_logical_commands(body, commands,    lines, n, i, stripped, part_n, 
     if (stripped == "" || substr(stripped, 1, 1) == "#") {
       continue
     }
-    if (stripped == canonical_guard) {
-      continue
-    }
-    if (index(stripped, root_fallback_prefix) == 1) {
-      continue
-    }
-    if (stripped == "export IMPLEMENT_TMPDIR" || stripped == "export CLAUDE_PLUGIN_ROOT") {
-      continue
-    }
     if (substr(stripped, length(stripped), 1) == "\\") {
       stripped = trim(substr(stripped, 1, length(stripped) - 1))
       part_n++
@@ -183,9 +149,6 @@ function join_commands(commands, cmd_n,    i, cmd) {
   return cmd
 }
 function old_target_kind(cmd) {
-  if (index(cmd, "scripts/larch.sh") && index(cmd, "pr closes-issue")) {
-    return "structured-invocation"
-  }
   if (index(cmd, "larch.sh") && index(cmd, "implement preflight")) {
     return "preflight-helper"
   }
@@ -195,78 +158,41 @@ function old_target_kind(cmd) {
   if (index(cmd, "skills/implement/scripts/step-0-bootstrap.sh") && index(cmd, "--mode initial")) {
     return "step-0-initial"
   }
-  if (index(cmd, "skills/implement/scripts/step-0-bootstrap.sh") && index(cmd, "--mode resume")) {
-    return "dirty-tree-resume"
-  }
   return ""
 }
-function validate_preflight_helper(start, end, body, cmd) {
-  if (!has_guard_in_body(body)) {
-    add_error("fence " start "-" end ": preflight-helper missing canonical plugin-root.env guard")
+function validate_preflight_helper(start, end, cmd,    needles, i) {
+  if (count_occurrences(cmd, "larch.sh") != 1) {
+    add_error("fence " start "-" end ": preflight-helper must invoke scripts/larch.sh exactly once")
   }
-  if (has_root_fallback_in_body(body)) {
-    add_error("fence " start "-" end ": preflight-helper must not use a plugin-root fallback")
-  }
-  if (count_occurrences(cmd, "larch.sh") != 1 || index(cmd, "implement preflight") == 0) {
-    add_error("fence " start "-" end ": preflight-helper must invoke scripts/larch.sh implement preflight exactly once")
-  }
-  needles[1] = "\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" implement preflight"
-  needles[2] = "--issue \"$TARGET_ISSUE_NUMBER\""
-  needles[3] = "--preflight-tmpdir \"$PREFLIGHT_TMPDIR\""
-  needles[4] = "preflight_args=("
-  needles[5] = "\"${preflight_args[@]}\""
-  for (i = 1; i <= 5; i++) {
+  needles[1] = "--issue \"$TARGET_ISSUE_NUMBER\""
+  needles[2] = "--preflight-tmpdir \"$PREFLIGHT_TMPDIR\""
+  needles[3] = "--repo \"${UPSTREAM_REPO:-}\""
+  needles[4] = "--force-requested \"${force_requested:-false}\""
+  for (i = 1; i <= 4; i++) {
     if (index(cmd, needles[i]) == 0) {
       add_error("fence " start "-" end ": preflight-helper missing " needles[i])
     }
   }
-  if (index(cmd, "--repo \"$UPSTREAM_REPO\"") == 0 || index(cmd, "[ -n \"${UPSTREAM_REPO:-}\" ]") == 0) {
-    add_error("fence " start "-" end ": preflight-helper must add --repo only inside the UPSTREAM_REPO non-empty branch")
-  }
-  if (index(cmd, "--force") == 0 || index(cmd, "[ \"${force_requested:-false}\" = true ]") == 0) {
-    add_error("fence " start "-" end ": preflight-helper must add --force only inside the force_requested=true branch")
-  }
-  if (index(cmd, "${force_requested:+--force}") > 0) {
-    add_error("fence " start "-" end ": preflight-helper must not use parameter-expansion force argv")
+  if (index(cmd, "\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" implement preflight ") != 1) {
+    add_error("fence " start "-" end ": preflight-helper must start with the plugin-rooted implement preflight call")
   }
 }
-function validate_old(start, end, body, commands, cmd_n, cmd, kind) {
+function validate_old(start, end, cmd_n, cmd, kind) {
   if (kind == "preflight-plan-direct") {
     add_error("fence " start "-" end ": direct Preflight plan-block read fence is forbidden")
     return
   }
-  if (kind == "preflight-helper") {
-    validate_preflight_helper(start, end, body, cmd)
-    return
-  }
   if (cmd_n != 1) {
-    add_error("fence " start "-" end ": old-shape " kind " must have exactly one logical command, found " cmd_n)
-  }
-  if (!has_guard_in_body(body)) {
-    add_error("fence " start "-" end ": old-shape " kind " missing canonical plugin-root.env guard")
-  }
-  root_fallback = has_root_fallback_in_body(body)
-  requires_root_fallback = (kind == "structured-invocation" || kind == "step-0-initial" || kind == "dirty-tree-resume")
-  if (requires_root_fallback && !root_fallback) {
-    add_error("fence " start "-" end ": old-shape " kind " missing larch-run.sh --print-plugin-root fallback")
-  }
-  if (!requires_root_fallback && root_fallback) {
-    add_error("fence " start "-" end ": old-shape " kind " must remain guard-only without a plugin-root fallback")
-  }
-  if (kind == "step-0-initial" && index(cmd, "--mode initial") == 0) {
-    add_error("fence " start "-" end ": Step 0 initial old-shape target missing --mode initial")
-  }
-  if (kind == "step-0-initial" && index(cmd, "LARCH_CLAUDE_PID=\"$PPID\" ") == 0) {
-    add_error("fence " start "-" end ": Step 0 initial old-shape target missing LARCH_CLAUDE_PID prefix")
-  }
-  if (kind == "dirty-tree-resume" && index(cmd, "--mode resume") == 0) {
-    add_error("fence " start "-" end ": dirty-tree resume old-shape target missing --mode resume")
-  }
-  if (kind == "dirty-tree-resume" && index(cmd, "LARCH_CLAUDE_PID=\"$PPID\" ") == 0) {
-    add_error("fence " start "-" end ": dirty-tree resume old-shape target missing LARCH_CLAUDE_PID prefix")
+    add_error("fence " start "-" end ": pre-bootstrap " kind " must have exactly one command, found " cmd_n)
   }
   if (has_inline_control_logic(cmd)) {
     add_error("fence " start "-" end ": inline shell control logic is not allowed: " cmd)
+  }
+  if (kind == "preflight-helper") {
+    validate_preflight_helper(start, end, cmd)
+  }
+  if (kind == "step-0-initial" && index(cmd, "LARCH_CLAUDE_PID=\"$PPID\" \"${CLAUDE_PLUGIN_ROOT}/skills/implement/scripts/step-0-bootstrap.sh\" --mode initial ") != 1) {
+    add_error("fence " start "-" end ": Step 0 initial fence must start with the LARCH_CLAUDE_PID prefix and the plugin-rooted bootstrap call")
   }
 }
 function validate_new(start, end, body,    lines, n, i, stripped, physical_count, raw, tokens, token_n, token0, token1) {
@@ -342,7 +268,7 @@ function validate_fence_body(start, end, body,    commands, cmd_n, cmd, kind) {
   kind = old_target_kind(cmd)
   if (kind != "") {
     old_count++
-    validate_old(start, end, body, commands, cmd_n, cmd, kind)
+    validate_old(start, end, cmd_n, cmd, kind)
   } else {
     new_count++
     validate_new(start, end, body)
@@ -499,9 +425,10 @@ source "$FENCE_STATS"
 : "${old_count:?missing old_count from fence stats}"
 : "${new_count:?missing new_count from fence stats}"
 
-resume_text="$(cat "$RESUME_PATH")"
-if [[ "$resume_text" != *'LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/skills/implement/scripts/step-0-bootstrap.sh" --mode resume'* ]]; then
-  add_error 'bootstrap-recovery resume fence must prefix step-0-bootstrap.sh with LARCH_CLAUDE_PID="$PPID"'
+resume_line='LARCH_CLAUDE_PID="$PPID" "$IMPLEMENT_TMPDIR/larch-run.sh" skills/implement/scripts/step-0-bootstrap.sh --mode resume'
+resume_fences="$(awk '/^```bash/ { inside = 1; next } /^```/ { inside = 0 } inside' "$RESUME_PATH")"
+if [[ "$resume_fences" != "$resume_line" ]]; then
+  add_error "bootstrap-recovery must hold one Bash fence with exactly this line: $resume_line"
 fi
 
 if [[ -s "$ERRORS_FILE" ]]; then

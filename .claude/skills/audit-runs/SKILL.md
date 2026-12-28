@@ -54,13 +54,12 @@ partial or unsynchronized corpus, and no later audit step contacts storage.
 After `PREFLIGHT_OK=true` and before `resolve-prs`, run the advisory once:
 
 ```bash
-NUDGE_RC=0
-NUDGE_OUT=$("${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" audit-runs bugs-backlog-nudge \
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" audit-runs bugs-backlog-nudge \
   --repo "<owner/name>" \
-  --root "$PWD" 2>"$TMPDIR/bugs-backlog-nudge.err") || NUDGE_RC=$?
+  --root "$PWD"
 ```
 
-If stdout is non-empty, print it to chat as advisory text only and retain it for early-exit paths. If the command fails, print a short non-fatal advisory failure, including stderr when helpful, and continue the audit. Do not include this output in the filed audit report body, YAML frontmatter, `compute-counters` input, or scan NDJSON.
+If stdout is non-empty, print it to chat as advisory text only and retain it as `NUDGE_OUT` for early-exit paths. If the command fails, print a short non-fatal advisory failure, including stderr when helpful, and continue the audit. Do not include this output in the filed audit report body, YAML frontmatter, `compute-counters` input, or scan NDJSON.
 
 ## Verbal-Description Resolution
 
@@ -232,15 +231,10 @@ Always file an audit report after the scan, EXCEPT when the scope is `since last
 ### Title Format
 
 ```bash
-PACIFIC_OUT=$("${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" audit-runs pacific-timestamp)
-PACIFIC_TIMESTAMP=$(printf '%s\n' "$PACIFIC_OUT" | sed -n 's/^PACIFIC_TIMESTAMP=//p')
-# → PACIFIC_TIMESTAMP=2026-05-20T21:59-07:00
-
-TITLE_OUT=$("${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" audit-runs title \
-  --skill "$SKILL" --pr-list "$PR_LIST" --timestamp "$PACIFIC_TIMESTAMP")
-# stdout is KV-shaped: each line is `KEY=value`. The title script prints `TITLE=...` (not a bare title string).
-TITLE=$(printf '%s\n' "$TITLE_OUT" | sed -n 's/^TITLE=//p')
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" audit-runs title --skill "$SKILL" --pr-list "$PR_LIST"
 ```
+
+Stop if the command fails. Otherwise bind `PACIFIC_TIMESTAMP` (as `2026-05-20T21:59-07:00`) and `TITLE` from the two `KEY=value` lines it prints; the title holds that same timestamp.
 
 Contracts: `scripts/larch.sh audit-runs pacific-timestamp`, `scripts/larch.sh audit-runs title`.
 

@@ -135,7 +135,7 @@ fn audit_help(verb: &str) -> ExitCode {
         }
         "pacific-timestamp" => "usage: cli.py audit-runs pacific-timestamp [-h]",
         "title" => {
-            "usage: cli.py audit-runs title [-h] --skill SKILL --pr-list PR_LIST --timestamp TIMESTAMP"
+            "usage: cli.py audit-runs title [-h] --skill SKILL --pr-list PR_LIST [--timestamp TIMESTAMP]"
         }
         "title-match" => "usage: cli.py audit-runs title-match [-h] --skill SKILL --title TITLE",
         "bugs-backlog-nudge" => {
@@ -307,7 +307,6 @@ pub fn title(arguments: &[OsString]) -> ExitCode {
     let required = [
         ("--skill", parsed.value("--skill").is_some()),
         ("--pr-list", parsed.value("--pr-list").is_some()),
-        ("--timestamp", parsed.value("--timestamp").is_some()),
     ];
     if required.iter().any(|(_, present)| !present) {
         return usage_error(USAGE, "cli.py audit-runs title", &missing(&required), 2);
@@ -317,11 +316,19 @@ pub fn title(arguments: &[OsString]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let pr_list = string_option(&parsed, "--pr-list");
-    let timestamp = string_option(&parsed, "--timestamp");
+    let given = parsed.value("--timestamp").is_some();
+    let timestamp = if given {
+        string_option(&parsed, "--timestamp")
+    } else {
+        render_pacific_timestamp(Timestamp::now())
+    };
     let Some(title) = render_audit_title(&skill, &pr_list, &timestamp) else {
         eprintln!("audit-title.sh: --pr-list contains no valid PR numbers");
         return ExitCode::FAILURE;
     };
+    if !given {
+        println!("PACIFIC_TIMESTAMP={timestamp}");
+    }
     println!("TITLE={title}");
     ExitCode::SUCCESS
 }

@@ -75,20 +75,10 @@ Parse and require the one `SESSION_TMPDIR` line from `SETUP_OUT`, preserve the o
 
 Read `AUDIT_EPIC` with `kv get`, and `AUDIT_FORGE`, which only a GitLab `origin` prints as `gitlab`; without it the forge is GitHub. On any failure, terminalize with `run-log lifecycle-failure`, preserve the scratch directory, and stop.
 
-Activate the Write hook before the first `Write` call. Create only this sentinel:
+Activate the Write hook before the first `Write` call. The command creates only this sentinel and prints its path as `AUDIT_WRITE_SENTINEL`; stop if it fails:
 
 ```bash
-if [[ -z "${XDG_CACHE_HOME:-}" && -z "${HOME:-}" ]]; then
-  echo "**⚠ /audit-epic: failed to activate Write hook. Aborting.**"
-  exit 1
-fi
-AUDIT_DENY_ACTIVE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/larch/deny-edit-write-active"
-AUDIT_WRITE_SENTINEL="$AUDIT_DENY_ACTIVE_DIR/audit-epic-$PPID"
-if ! mkdir -p "$AUDIT_DENY_ACTIVE_DIR" || ! : > "$AUDIT_WRITE_SENTINEL"; then
-  echo "**⚠ /audit-epic: failed to activate Write hook. Aborting.**"
-  exit 1
-fi
-printf 'AUDIT_WRITE_SENTINEL=%s\n' "$AUDIT_WRITE_SENTINEL"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session write-hook-on --skill audit-epic --pid "$PPID"
 ```
 
 Resolve `REPO_ROOT` from `"${CLAUDE_PROJECT_DIR:-$(pwd -P)}"` with `pwd -P`, then resolve `REPO` through `scripts/larch.sh gh resolve-repo` on GitHub, or `scripts/larch.sh issue resolve-repo` on GitLab, which prints the `origin` project path. Do not infer either value from issue text.

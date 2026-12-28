@@ -49,8 +49,8 @@ use crate::analysis_state::{
 };
 
 const PREPARE_PROGRAM: &str = "learn-from-bugs prepare";
-const PREPARE_USAGE: &str = "usage: learn-from-bugs prepare [-h] [--search SEARCH] [--state STATE]\n                               [--limit LIMIT] [--repo REPO] --out OUT\n                               [--root ROOT] [--full]";
-const PREPARE_HELP: &str = "usage: learn-from-bugs prepare [-h] [--search SEARCH] [--state STATE]\n                               [--limit LIMIT] [--repo REPO] --out OUT\n                               [--root ROOT] [--full]\n\noptions:\n  -h, --help       show this help message and exit\n  --search SEARCH\n  --state STATE\n  --limit LIMIT\n  --repo REPO\n  --out OUT\n  --root ROOT\n  --full\n";
+const PREPARE_USAGE: &str = "usage: learn-from-bugs prepare [-h] [--search SEARCH] [--state STATE]\n                               [--limit LIMIT] [--repo REPO] [--out OUT]\n                               [--root ROOT] [--full]";
+const PREPARE_HELP: &str = "usage: learn-from-bugs prepare [-h] [--search SEARCH] [--state STATE]\n                               [--limit LIMIT] [--repo REPO] [--out OUT]\n                               [--root ROOT] [--full]\n\noptions:\n  -h, --help       show this help message and exit\n  --search SEARCH\n  --state STATE\n  --limit LIMIT\n  --repo REPO\n  --out OUT\n  --root ROOT\n  --full\n";
 const COVERAGE_PROGRAM: &str = "learn-from-bugs coverage-index";
 const COVERAGE_USAGE: &str = "usage: learn-from-bugs coverage-index [-h] [--root ROOT] [--out OUT]";
 const COVERAGE_HELP: &str = "usage: learn-from-bugs coverage-index [-h] [--root ROOT] [--out OUT]\n\noptions:\n  -h, --help   show this help message and exit\n  --root ROOT\n  --out OUT\n";
@@ -239,13 +239,16 @@ pub fn prepare(arguments: &[OsString]) -> ExitCode {
         .get("--limit")
         .copied()
         .unwrap_or(DEFAULT_LIMIT);
-    let out = match required_option(&parsed, "--out", PREPARE_USAGE, PREPARE_PROGRAM) {
-        Ok(value) => path_from_argument(&value),
-        Err(code) => return code,
-    };
     if let Some(error) = strict_unrecognized(arguments, OPTIONS, FLAGS) {
         return usage_refusal(PREPARE_USAGE, PREPARE_PROGRAM, &error);
     }
+    let out = match option_text(&parsed, "--out") {
+        Some(value) => path_from_argument(&value),
+        None => match new_run_directory() {
+            Ok(path) => path,
+            Err(error) => return command_error(PREPARE_PROGRAM, &error),
+        },
+    };
     let root = parsed.value("--root").map_or_else(
         || PathBuf::from("."),
         |value| path_from_argument(&value.to_string_lossy()),
@@ -427,6 +430,17 @@ pub fn coverage_index_command(arguments: &[OsString]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Make the run's directory and print it as `RUN_DIR`.
+fn new_run_directory() -> Result<PathBuf, String> {
+    let made = tempfile::Builder::new()
+        .prefix("learn-from-bugs.")
+        .tempdir()
+        .map_err(|error| format!("could not make a run directory: {error}"))?
+        .keep();
+    println!("RUN_DIR={}", made.display());
+    Ok(made)
+}
+
 /// Dispatch `learn-from-bugs resolve-zones`.
 pub fn resolve_zones(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &["--zones"];
@@ -460,6 +474,10 @@ pub fn resolve_zones(arguments: &[OsString]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if query.trim().is_empty() || query.contains(['\n', '\r']) {
+        eprintln!("learn-from-bugs resolve-zones: the zones give no search of one line");
+        return ExitCode::from(2);
+    }
     println!("RESOLVED_SEARCH={query}");
     ExitCode::SUCCESS
 }

@@ -485,7 +485,10 @@ because no installer would see it.
 
 `release stage --dry-run` rehearses the projection with no tag, push, or
 draft. `.claude/skills/release/references/first-projection-release-runbook.md`
-holds the rehearsal and the rollback plan.
+holds the record of the first rehearsal and the rollback plan. `release
+roll-back-draft` deletes a Release and its tag only while the Release is a
+draft, both in the repository that `origin` names. `release restore-tag` puts
+back a tag only when the remote has none.
 
 Version-string equality is not content identity, so the pin is verified
 separately at install time. See [`../../ARCHITECTURAL_INVARIANTS.md`](../../ARCHITECTURAL_INVARIANTS.md)

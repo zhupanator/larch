@@ -773,12 +773,23 @@ pub fn load_wrapper_env(ns: &WrapperNs) -> Env {
 // Sessions cache + PID residual reaping (session_env.py, fs effects local)
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
+thread_local! {
+    /// The home of this test. The tests of one process share its environment,
+    /// and none may write to the home there.
+    static TEST_HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+fn home() -> PathBuf {
+    #[cfg(test)]
+    if let Some(home) = TEST_HOME.with(|home| home.borrow().clone()) {
+        return home;
+    }
+    PathBuf::from(env_or("HOME", ""))
+}
+
 fn sessions_dir() -> PathBuf {
-    let home = env_or("HOME", "");
-    PathBuf::from(home)
-        .join(".cache")
-        .join("larch")
-        .join("sessions")
+    home().join(".cache").join("larch").join("sessions")
 }
 
 fn step0_parsed_env_path(pid: &str) -> PathBuf {
@@ -1739,6 +1750,30 @@ pub fn resolve_owned_run_id(design_tmpdir: &Path) -> Option<String> {
     candidates
         .into_iter()
         .find(|value| is_valid_owned_run_id(value))
+}
+
+/// Arguments of `design repo-root`.
+#[derive(clap::Args)]
+pub struct RepoRootArguments {
+    /// The `/design` session's directory.
+    #[arg(long, value_name = "DIR")]
+    design_tmpdir: PathBuf,
+    /// The step that needs the root, named in a refusal.
+    #[arg(long)]
+    step: String,
+}
+
+/// Print the repository root that Step 0 recorded, or refuse without one.
+pub fn repo_root(arguments: &RepoRootArguments) -> ExitCode {
+    if let Some(root) = resolve_persisted_repo_root(&arguments.design_tmpdir) {
+        println!("REPO_ROOT={}", root.display());
+        return ExitCode::SUCCESS;
+    }
+    println!(
+        "**⚠ {}: REPO_ROOT unavailable; repair Step 0 source-env.sh before architectural invariant/guideline presentation.**",
+        arguments.step
+    );
+    ExitCode::FAILURE
 }
 
 /// Port of `progress_file.resolve_persisted_repo_root`: the first absolute,
@@ -3024,6 +3059,25 @@ mod tests {
     }
 
     #[test]
+    fn the_recorded_repo_root_is_printed_or_refused() {
+        let root = tempfile::tempdir().expect("root");
+        let ask = || {
+            super::repo_root(&super::RepoRootArguments {
+                design_tmpdir: root.path().to_path_buf(),
+                step: "4b".to_owned(),
+            })
+        };
+        let refused = std::process::ExitCode::FAILURE;
+        assert_eq!(ask(), refused, "no source env");
+        let env = root.path().join("source-env.sh");
+        std::fs::write(&env, "export REPO_ROOT=\n").expect("empty");
+        assert_eq!(ask(), refused, "an empty root");
+        let row = format!("export REPO_ROOT='{}'\n", env!("CARGO_MANIFEST_DIR"));
+        std::fs::write(&env, row).expect("root");
+        assert_eq!(ask(), std::process::ExitCode::SUCCESS);
+    }
+
+    #[test]
     fn small_entry_prelude_rehydrates_and_delegates_pause_save() {
         let root = tempfile::tempdir_in("/tmp").expect("tempdir");
         let plugin = root.path().join("plugin");
@@ -3463,6 +3517,7 @@ mod tests {
         let session = DesignSession::builder(DesignFixture::Absent)
             .build()
             .expect("build design session");
+        super::TEST_HOME.with(|home| *home.borrow_mut() = Some(session.root().join("home")));
         let plugin_root = session.root().join("plugin");
         fs::create_dir_all(&plugin_root).expect("create plugin root");
         let outcome = |code| ChildOutcome {
@@ -3499,6 +3554,7 @@ mod tests {
         let session = DesignSession::builder(DesignFixture::Absent)
             .build()
             .expect("build design session");
+        super::TEST_HOME.with(|home| *home.borrow_mut() = Some(session.root().join("home")));
         let plugin_root = session.root().join("plugin");
         fs::create_dir_all(&plugin_root).expect("create plugin root");
         let design_tmpdir = session.root().join("session-tmpdir");

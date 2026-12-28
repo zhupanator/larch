@@ -34,11 +34,11 @@ Rules:
 
 ## Section III — Larch mechanical rules **[larch]**
 
-These rules apply to every new larch skill under edit. They are guidance, not mechanically lint-enforced — but they are battle-tested and reviewed on every PR.
+These rules apply to every new larch skill under edit. Reviewers check them on every PR. Lint enforces part of rule C: `agent-lint` S021 rejects Bash blocks that follow one another with nothing between them.
 
-- **A — Express content and logic as bash scripts.** Any non-trivial step belongs in a `.sh` file: shared at `${CLAUDE_PLUGIN_ROOT}/scripts/` when two or more skills can reuse it, or private at `${CLAUDE_PLUGIN_ROOT}/skills/<NAME>/scripts/` when it is skill-specific. Prefer reuse — grep existing `scripts/` before creating a new one. See the owning script's sibling `.md` co-located contract. For shared helpers without their own `.md` (e.g., sourced-only libraries), the contract lives under the primary script's sibling `.md`.
-- **B — No direct command calls via the Bash tool.** Every shell command invoked from a SKILL.md step must be a call to a `.sh` wrapper. Do NOT inline pipelines, loops, or multi-line `bash -c` strings into the SKILL.md. Wrappers keep the SKILL.md scannable, centralize error handling and logging, and make each step auditable without reading prompt prose.
-- **C — No consecutive Bash tool calls.** When a step needs two or more shell actions, combine them into a single coordinator `.sh` that invokes the individual scripts internally (or calls them via `source`). The SKILL.md step should issue exactly one Bash tool call per logical unit of work. Rationale: each Bash tool call is a separate inspectable artifact; stacking them fragments the audit trail and encourages copy-paste drift.
+- **A — Put logic in a Rust command.** Any step that needs a pipeline, a condition, a loop, or more than one command belongs in a Rust command called through `${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh`, as `AGENTS.md` requires for new logic. Search for a command that already has the value or does part of the step, and extend it. Skills that share a step share its command. Bash stays limited to the files that `scripts/residual-bash-paths.txt` lists and to `exec`-only shims.
+- **B — One command in a shell block.** A shell fence in a skill's files holds one call to one command. Blank lines, comments, backslash continuations, quoted arguments and a here-document's body don't add a command. An assignment on its own line, `cd`, `export`, `set`, `source`, and each line of an `if`, a loop or a `case` do. So does a pipeline, whose exit status hides an earlier failure. Joining commands with `;`, `&&` or `bash -c` is no repair. The skill acts on the command's own exit status, and the command prints the values that later steps need. A block may show alternatives or an example only when it is never run as a whole.
+- **C — No consecutive Bash tool calls.** When a step needs two or more shell actions, one command does them all. Don't split a block into several one-line blocks: shell variables don't survive between calls. The SKILL.md step should issue exactly one Bash tool call per logical unit of work. Rationale: each Bash tool call is a separate inspectable artifact; stacking them fragments the audit trail and encourages copy-paste drift.
 
 ## Section IV — Writing style **[skill-creator]**
 
@@ -114,7 +114,7 @@ A well-formed larch skill satisfies every bullet below. Use this list during ski
 - **SKILL.md body under 500 lines** — if longer, heavy content lives in `references/` with explicit loading triggers (Section II).
 - **Explicit anti-pattern list with WHY** for any fragile or commonly-mistaken surface (Section VI).
 - **Pattern match** — the skill structure has a clear primary pattern from Section VIII (named hybrids like "Process + Tool" are acceptable when documented); structure feels coherent end-to-end.
-- **Section III compliance** — all non-trivial shell logic lives in `.sh` wrappers; no direct command calls or consecutive Bash tool calls in the body.
+- **Section III compliance** — every shell block holds one call to one command; logic lives in Rust commands behind `scripts/larch.sh`; no consecutive Bash tool calls in the body.
 - **Description triggers reliably** — under the intended use cases (e.g., "the user says 'review my PR'") the description's keywords match; under adjacent use cases that should NOT trigger, they do not.
 - **No orphan references** — every `references/*.md` file is loaded by at least one workflow step via a `MANDATORY: READ ENTIRE FILE` trigger; unused references are deleted.
 

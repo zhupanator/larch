@@ -147,22 +147,10 @@ Set lane launch guards from `CODEX_BINARY_FOUND` / `CURSOR_BINARY_FOUND` or fres
 
 ### 0a.5: Activate read-only Write/Edit hook
 
-Create the activation sentinel only after Step 0 setup and degraded-tools gate resolution fully succeed. This must run immediately before the first `Write` / `Edit` / `NotebookEdit` need in Step 0b.
+Create the activation sentinel only after Step 0 setup and degraded-tools gate resolution fully succeed. This must run immediately before the first `Write` / `Edit` / `NotebookEdit` need in Step 0b. Bind the `RESEARCH_DENY_ACTIVE_SENTINEL` it prints. If the command fails, it prints `**⚠ /research: failed to activate read-only Write/Edit hook. Aborting.**` and removes `$RESEARCH_TMPDIR`: stop.
 
 ```bash
-if [[ -z "${XDG_CACHE_HOME:-}" && -z "${HOME:-}" ]]; then
-  echo "**⚠ /research: failed to activate read-only Write/Edit hook. Aborting.**"
-  "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session cleanup-tmpdir --dir "$RESEARCH_TMPDIR"
-  exit 1
-fi
-RESEARCH_DENY_ACTIVE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/larch/deny-edit-write-active"
-RESEARCH_DENY_ACTIVE_SENTINEL="$RESEARCH_DENY_ACTIVE_DIR/research-$PPID"
-if ! mkdir -p "$RESEARCH_DENY_ACTIVE_DIR" || ! : > "$RESEARCH_DENY_ACTIVE_SENTINEL"; then
-  echo "**⚠ /research: failed to activate read-only Write/Edit hook. Aborting.**"
-  "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session cleanup-tmpdir --dir "$RESEARCH_TMPDIR"
-  exit 1
-fi
-printf 'RESEARCH_DENY_ACTIVE_SENTINEL=%s\n' "$RESEARCH_DENY_ACTIVE_SENTINEL"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session write-hook-on --skill research --pid "$PPID" --discard "$RESEARCH_TMPDIR"
 ```
 
 ### 0b: Initialize lane-status record
@@ -291,42 +279,22 @@ Single authoritative emission: write the full templated report block (header lin
 
 The orchestrator writes the rendered report block to `$RESEARCH_TMPDIR/research-report-final.md` via Bash. Wrap the write in an explicit `if … ; then … ; fi` guard so a `cat >` failure (disk full, permission, etc.) does NOT abort the orchestrator block under `set -euo pipefail`: the cleanup at Step 4 must still run. On write failure, set a mental flag `SKIP_SIDECAR=true` and emit a warning. Also write the research question to `$RESEARCH_TMPDIR/research-question.txt` so the helper can embed it in the audit-context line.
 
-**Citation-validation splice** (Step 2.5 → Step 3 contract): after `research-report-final.md` is written successfully AND `SKIP_SIDECAR != true`, append the citation-validation sidecar to it when present. The sidecar already opens with the `## Citation Validation` header so no extra header is added; a single blank line separates the report block from the spliced section. On a missing/empty sidecar (Step 2.5 was skipped per its input gate), the splice is a no-op:
+**Mental flag init**: initialize `SKIP_SIDECAR=false` at the top of Step 3 before the guarded write above.
+
+Unless `SKIP_SIDECAR=true`, finish the report with one command:
 
 ```bash
-if [[ "$SKIP_SIDECAR" != "true" ]] && [[ -s "$RESEARCH_TMPDIR/citation-validation.md" ]]; then
-  printf '\n' >> "$RESEARCH_TMPDIR/research-report-final.md"
-  cat "$RESEARCH_TMPDIR/citation-validation.md" >> "$RESEARCH_TMPDIR/research-report-final.md"
-fi
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" research finish-report \
+  --tmpdir "$RESEARCH_TMPDIR" --branch "$CURRENT_BRANCH" --commit "$HEAD_SHA"
 ```
 
-The append happens BEFORE the `scripts/larch.sh research render-findings-batch` invocation below AND BEFORE the user-visible `cat`.
+It does three things in order:
 
-**Mental flag init**: initialize `SKIP_SIDECAR=false` at the top of Step 3 before the guarded write block above.
+1. **Citation-validation splice** (Step 2.5 → Step 3 contract): it appends `citation-validation.md` to `research-report-final.md` after one blank line. The sidecar opens with its own `## Citation Validation` header. A missing or empty sidecar (Step 2.5 was skipped per its input gate) adds nothing.
+2. It runs `research render-findings-batch` itself, which writes `research-findings-batch.md`. A failure there is not fatal, including exit 3 for empty findings: the command prints `**⚠ 3: report: render-findings-batch helper exited non-zero (likely empty findings: see warning above). Continuing.**` and goes on.
+3. It prints the whole report for the operator.
 
-After the write succeeds, invoke the helper to generate the sidecar:
-
-```bash
-if [[ "$SKIP_SIDECAR" != "true" ]]; then
-  if ! "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" research render-findings-batch \
-    --report "$RESEARCH_TMPDIR/research-report-final.md" \
-    --output "$RESEARCH_TMPDIR/research-findings-batch.md" \
-    --research-question-file "$RESEARCH_TMPDIR/research-question.txt" \
-    --branch "$CURRENT_BRANCH" --commit "$HEAD_SHA"; then
-    echo "**⚠ 3: report: render-findings-batch helper exited non-zero (likely empty findings: see warning above). Continuing.**"
-  fi
-fi
-```
-
-Helper exit 3 (empty findings) is non-fatal: the helper writes an empty sidecar and prints a warning to stderr. Exits 1 / 2 indicate operator/orchestrator bugs and are also logged but non-fatal here. See `crates/larch-cli/src/research_commands.rs` for the full contract; the offline regression tests live in `crates/larch-cli/src/research_commands/tests.rs`.
-
-Finally print the report for user visibility, gated on a successful write:
-
-```bash
-if [[ "$SKIP_SIDECAR" != "true" ]] && [[ -s "$RESEARCH_TMPDIR/research-report-final.md" ]]; then
-  cat "$RESEARCH_TMPDIR/research-report-final.md"
-fi
-```
+A non-zero exit means that the report is missing, empty or unwritable. Print the error as a warning and continue: the cleanup at Step 4 must still run. See `crates/larch-cli/src/research_step_commands.rs` for the contract.
 
 <!-- step:3.5: Auto-file Research Issue -->
 
@@ -341,29 +309,14 @@ Automatically create a GitHub issue containing the research question, full repor
 
 ### Compose issue body
 
-Capture token spend by running `scripts/larch.sh token lane-write/lane-report report` with the same arguments as Step 4:
+One command writes `$RESEARCH_TMPDIR/research-issue-body.md`: the question, branch and commit, the final report, and the token spend that Step 4 reports. Telemetry that can't be read is said in the body, and refuses nothing.
 
 ```bash
-# lint-consecutive-bash: ok token snapshot feeds deferred issue-body composition refactor
-TOKEN_SPEND=$("${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" token lane-report \
-  --dir "$RESEARCH_TMPDIR" 2>/dev/null || echo "_(token telemetry unavailable)_")
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" research compose-issue-body --tmpdir "$RESEARCH_TMPDIR" \
+  --question "$RESEARCH_QUESTION" --branch "$CURRENT_BRANCH" --commit "$HEAD_SHA"
 ```
 
-Write to `$RESEARCH_TMPDIR/research-issue-body.md` via Bash:
-
-```bash
-{
-  echo "**Research question**: $RESEARCH_QUESTION"
-  echo "**Branch**: $CURRENT_BRANCH"
-  echo "**Commit**: $HEAD_SHA"
-  echo ""
-  cat "$RESEARCH_TMPDIR/research-report-final.md"
-  echo ""
-  echo "$TOKEN_SPEND"
-} > "$RESEARCH_TMPDIR/research-issue-body.md"
-```
-
-On write failure, print `**⚠ 3.5: auto-issue: failed to compose issue body. Continuing.**` and proceed to Step 4.
+On a non-zero exit, print `**⚠ 3.5: auto-issue: failed to compose issue body. Continuing.**` and proceed to Step 4.
 
 ### Compose title
 
@@ -422,8 +375,8 @@ The script is a no-op-safe call: when no sidecars exist, it prints a `_(no measu
 Remove the session temp directory and all files within it (unconditional):
 
 ```bash
-rm -f "$RESEARCH_DENY_ACTIVE_SENTINEL"
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session cleanup-tmpdir --dir "$RESEARCH_TMPDIR"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session write-hook-off --skill research \
+  --sentinel "$RESEARCH_DENY_ACTIVE_SENTINEL" --dir "$RESEARCH_TMPDIR"
 ```
 
 **Repeat any external reviewer warnings** from earlier steps (Step 0a binary checks, Step 1 research-phase failures/timeouts, or Step 2 validation failures) so they are visible at the end of the workflow. For example:

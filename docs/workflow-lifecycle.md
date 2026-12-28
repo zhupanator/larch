@@ -234,7 +234,7 @@ Design, review, and implement review loops resolve a starting difficulty tier, a
 
 Long-running migrated steps write completion through `$TMPDIR/bgjob/<step>.result.env`. Existing `.completed/*` and handoff sentinels remain as transition routing compatibility markers, but migrated orchestrator text treats the bgjob result env and `BGJOB_RC=0` as the completion source of truth.
 
-Each start truncates or recreates its merge-input env before invoking `bgjob start --merge-result-env`, so stale KVs from a prior attempt cannot satisfy a fresh wait. `BGJOB_STATUS=WAIT` means the orchestrator repeats the identical `bgjob wait` with no progress probes. `BGJOB_STATUS=DONE` is only a readiness signal until the final stdout and result env contain `BGJOB_RC=0` plus the step's required KVs.
+Each start empties its merge-input env, by `bgjob start --merge-result-env <path> --reset-merge-result-env` or before that call, so stale KVs from a prior attempt cannot satisfy a fresh wait. `BGJOB_STATUS=WAIT` means the orchestrator repeats the identical `bgjob wait` with no progress probes. `BGJOB_STATUS=DONE` is only a readiness signal until the final stdout and result env contain `BGJOB_RC=0` plus the step's required KVs.
 
 Bgjob diagnostics live beside the result env under `$TMPDIR/bgjob/`: daemon stdout and stderr logs, registry rows, and copied result KVs. Run-log capture records the published summaries after those diagnostics and result envs have driven routing. Step 8 is the narrow exception to the generic success gate: `ship route-exit` follows `bgjob/implement-step8-ship.result.env`, so a numeric driver rc is route data rather than generic bgjob failure. Timeout, orphaned or stopped bgjob results still block routing.
 

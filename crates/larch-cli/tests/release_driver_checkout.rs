@@ -19,18 +19,18 @@ const OLD: &str = env!("CARGO_PKG_VERSION");
 const NEW: &str = "999.0.0";
 const RELEASE_FILES: [&str; 3] = [".claude-plugin/plugin.json", "Cargo.toml", "Cargo.lock"];
 
-const DRIVER: &str = "DRIVER_READY=%s";
-const CUT: &str = "release set-version";
-const OPEN_PR: &str = "pr create --title";
-const MERGE: &str = "merge pr \\";
-const STAGE: &str = "release reconcile-notes";
-const ASSETS: &str = "release build-assets \\";
-const VALIDATE: &str = "release validate-draft \\";
-const FINISH: &str = "release finish \\";
-const FLAGS: &str = "must be the one leading pair";
-const START: &str = "run-log lifecycle-start";
-const RESTART_STATE: &str = "cannot read release-step7";
-const CLEAN_UP: &str = "session local-cleanup";
+const DRIVER: &str = "make --silent release-driver-source";
+const CUT: &str = "release cut ";
+const OPEN_PR: &str = "release open-pr ";
+const MERGE: &str = "release merge-candidate ";
+const STAGE: &str = "release stage-candidate ";
+const ASSETS: &str = "release start-assets ";
+const VALIDATE: &str = "release validate-draft";
+const FINISH: &str = "release finish";
+const START: &str = "make --silent release-begin";
+const RESTART_STATE: &str = "release restart-state ";
+const CLEAN_UP: &str = "release clean-up ";
+const INSTALL: &str = "release install-local ";
 
 /// Stands in for the commands that would reach GitHub or start a job, and
 /// records them. Everything else goes through the real bootstrap, which refuses
@@ -77,12 +77,12 @@ case "$1 $2" in
     printf '%s\n' "$commit" > "$forge/assets"
     ;;
   "release validate-draft")
-    commit="$(name=--source-commit flag "$@")"
+    commit="$(git rev-parse "v$NEW_VERSION^{commit}")"
     [ "$(last)" = "created $commit" ] && [ "$(cat "$forge/assets")" = "$commit" ] || exit 1
     printf 'DRAFT_ASSETS_VALID=true\n'
     ;;
   "release finish")
-    commit="$(name=--source-commit flag "$@")"
+    commit="$(git rev-parse "v$NEW_VERSION^{commit}")"
     [ "$(cat "$forge/assets")" = "$commit" ] || exit 1
     if [ "$(last)" = "created $commit" ]; then printf 'published %s\n' "$commit" >> "$forge/events"; fi
     [ "$(last)" = "published $commit" ] || exit 1
@@ -105,6 +105,12 @@ case "$1 $2" in
   "bgjob wait")
     printf 'BGJOB_STATUS=DONE\n'
     cat "$(name=--tmpdir flag "$@")/bgjob/$(name=--step flag "$@").result.env"
+    ;;
+  "upgrade-larch release-step7-root") printf 'RESOLVED_ROOT=%s\n' "$INSTALLED_ROOT" ;;
+  "upgrade-larch run")
+    printf 'larch %s expected=%s\n' "$*" "$LARCH_EXPECTED_STABLE_VERSION" >> "$CALLS"
+    printf '%s\n' "$UPGRADE_SAYS" >&2
+    exit "$UPGRADE_RC"
     ;;
   "release reconcile-notes")
     printf 'ADDED_PR_COUNT=%s\nADDED_PR_LIST_FILE=x\nPR_LIST_FILE=%s\n' "$ADDED" "$(dirname "$PR_LIST_FILE")/reconciled.tsv"
@@ -314,7 +320,12 @@ impl Fixture {
             .env("ADDED", "0")
             .env("FAILING", "none")
             .env("BROKEN", "none")
+            .env("CURRENT_VERSION", OLD)
+            .env("INSTALLED_ROOT", "/installed/larch")
+            .env("UPGRADE_SAYS", "")
+            .env("UPGRADE_RC", "0")
             .envs(extra.iter().copied())
+            .env("NOTES_DIR", self.root.join("notes"))
             .env("PR_LIST_FILE", self.root.join("notes/prs.tsv"))
             .output()
             .expect("bash runs")
@@ -337,6 +348,17 @@ impl Fixture {
         let calls = fs::read_to_string(&path).unwrap_or_default();
         let _absent = fs::remove_file(path);
         calls.lines().map(str::to_owned).collect()
+    }
+
+    /// Drop the build of the driver that only moved the checkout.
+    fn forget_first_build(&self) {
+        let calls = self.calls();
+        assert!(calls[0].starts_with("cargo build "), "{calls:?}");
+        let mut rest = calls[1..].join("\n");
+        if !rest.is_empty() {
+            rest.push('\n');
+        }
+        fs::write(self.root.join("calls"), rest).expect("calls");
     }
 
     fn head(&self) -> String {
@@ -366,6 +388,7 @@ impl Fixture {
     /// Build the driver and commit the candidate. Returns that commit.
     fn cut(&self) -> String {
         self.succeed(DRIVER);
+        self.forget_first_build();
         self.succeed(CUT);
         git(&self.worktree, &["rev-parse", "HEAD"])
     }
@@ -437,6 +460,26 @@ fn an_earlier_candidate_and_its_record_are_left_alone() {
     assert_eq!(git(&release.checkout, &["rev-parse", &branch]), candidate);
 }
 
+#[test]
+fn a_candidate_without_its_baseline_or_source_is_not_begun() {
+    let release = Fixture::new();
+    release.succeed(DRIVER);
+    release.calls();
+    for (missing, reason) in [
+        ("BASELINE_TAG", "the baseline tag is empty"),
+        ("RELEASE_SHA", "the release SHA is empty"),
+    ] {
+        let output = release.run_with(&fence(CUT), "", &[(missing, "")]);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason));
+    }
+    assert_eq!(release.calls(), Vec::<String>::new());
+    assert!(!release.worktree.exists());
+    assert!(!release.record(".env").parent().expect("parent").exists());
+    let branch = format!("release/v{NEW}");
+    assert_eq!(git(&release.checkout, &["branch", "--list", &branch]), "");
+}
+
 /// A record without its `.env` file is incomplete, so an abandoned candidate's
 /// record cannot pass for that of the next one.
 #[test]
@@ -448,7 +491,9 @@ fn a_failed_copy_leaves_no_complete_record_of_an_abandoned_candidate() {
     git(&release.checkout, &remove);
     let branch = format!("release/v{NEW}");
     git(&release.checkout, &["branch", "-q", "-D", &branch]);
-    write(&release.root.join("bin/cp"), "#!/bin/sh\nexit 1\n", 0o755);
+    let list = release.record("-prs.tsv");
+    fs::remove_file(&list).expect("remove");
+    fs::create_dir_all(list.join("in-the-way")).expect("directory");
 
     let output = release.run(&fence(CUT), "");
 
@@ -498,6 +543,27 @@ fn a_failed_stage_does_not_reach_the_asset_job() {
     assert!(calls[0].contains("release build-assets ") && calls[0].contains(&tagged));
 }
 
+#[test]
+fn an_empty_baseline_stages_nothing_and_leaves_no_earlier_stage() {
+    let release = Fixture::new();
+    release.succeed(DRIVER);
+    let tags = || git(&release.checkout, &["tag", "--list"]);
+    let refused = || {
+        let output = release.run_with(&fence(STAGE), "", &[("BASELINE_TAG", "")]);
+        assert!(!output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("the baseline tag is empty"), "{stderr}");
+        let output = release.run(&fence(ASSETS), "");
+        assert!(!output.status.success(), "{output:?}");
+    };
+    refused();
+    assert_eq!(tags(), "");
+
+    release.succeed(STAGE);
+    assert_eq!(tags(), format!("v{NEW}"));
+    refused();
+}
+
 /// The recorded notes and PR list always cover the same PRs. Otherwise a resumed
 /// release would drop the ones that merged during the run.
 #[test]
@@ -519,17 +585,16 @@ fn recorded_notes_and_pr_list_change_together() {
     assert_eq!(read("-prs.tsv"), "1\tone\n");
 
     write(&release.root.join("notes/notes.md"), "notes\ntwo\n", 0o644);
-    // A copy that fails halfway, as on a full disk.
-    let copy = release.root.join("bin/cp");
-    let partial = "#!/bin/sh\nhead -c 2 \"$1\" > \"$2\"\nexit 1\n";
-    write(&copy, partial, 0o755);
+    // A list that can't be read any more.
+    let list = release.root.join("notes/reconciled.tsv");
+    fs::remove_file(&list).expect("remove");
     let _earlier = release.calls();
     let output = release.run(&fence(ASSETS), "");
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(release.calls(), Vec::<String>::new());
     assert_eq!(read("-notes.redacted.md"), "notes\n");
     assert_eq!(read("-prs.tsv"), "1\tone\n");
-    fs::remove_file(copy).expect("remove");
+    write(&list, reconciled, 0o644);
 
     release.succeed(ASSETS);
     assert_eq!(read("-notes.redacted.md"), "notes\ntwo\n");
@@ -545,7 +610,9 @@ fn the_driver_is_never_built_from_uncommitted_or_unmerged_source() {
         assert!(!output.status.success());
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(reason), "{stderr}");
-        assert_eq!(release.calls(), Vec::<String>::new());
+        // Only the driver that refused was built, and it is gone.
+        assert_eq!(release.calls().len(), 1);
+        assert!(!release.driver().exists());
     };
 
     write(&release.checkout.join("stray.rs"), "\n", 0o644);
@@ -576,7 +643,7 @@ fn the_driver_is_never_built_from_uncommitted_or_unmerged_source() {
         ("--skip-worktree", "--no-skip-worktree"),
     ] {
         git(&release.checkout, &["update-index", hide, "Makefile"]);
-        refuse(&release.release_sha, "Git does not check the files above");
+        refuse(&release.release_sha, "Git does not check every file");
         git(&release.checkout, &["update-index", show, "Makefile"]);
     }
 
@@ -587,16 +654,10 @@ fn the_driver_is_never_built_from_uncommitted_or_unmerged_source() {
     fs::remove_file(hook).expect("remove");
     fs::remove_file(release.checkout.join("generated.rs")).expect("remove");
 
-    // A search that fails is not one without a match.
-    let grep = release.root.join("bin/grep");
-    write(&grep, "#!/bin/sh\nexit 2\n", 0o755);
-    refuse(&release.release_sha, "Git does not check the files above");
-    fs::remove_file(grep).expect("remove");
-
-    // A status that cannot be read is not a clean one.
+    // A checkout that fails moves nothing, so nothing is built.
     write(
         &release.root.join("bin/git"),
-        "#!/usr/bin/env bash\n[ \"$1\" != status ] || exit 1\nPATH=\"$REAL_PATH\" exec git \"$@\"\n",
+        "#!/usr/bin/env bash\ncase \" $* \" in *\" checkout \"*) exit 1 ;; esac\nPATH=\"$REAL_PATH\" exec git \"$@\"\n",
         0o755,
     );
     refuse(&release.release_sha, "");
@@ -633,8 +694,8 @@ fn a_resumed_release_rebuilds_the_driver_at_the_chosen_source() {
             String::from_utf8_lossy(&output.stdout).contains(&format!("DRIVER_READY={source}"))
         );
         let calls = release.calls();
-        assert_eq!(calls.len(), 1, "{calls:?}");
-        release.assert_built_at(&calls[0], source);
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        release.assert_built_at(&calls[1], source);
         assert_eq!(release.head(), *source);
         assert_eq!(version(&release.checkout), expected);
         assert_ne!(fs::read(release.driver()).expect("driver"), b"replaced\n");
@@ -810,7 +871,7 @@ fn a_repaired_driver_finishes_the_same_release_wherever_its_bug_stopped_it() {
         });
         let output = release.run(&fence(DRIVER), &fix);
         assert!(output.status.success(), "{broken}: {output:?}");
-        release.assert_built_at(&release.calls()[0], &fix);
+        release.assert_built_at(&release.calls()[1], &fix);
         // The bug is still in every driver but the one built from the fix.
         for marker in stop.repeated {
             assert!(release.step(marker, broken), "{broken}: {marker}");
@@ -818,7 +879,9 @@ fn a_repaired_driver_finishes_the_same_release_wherever_its_bug_stopped_it() {
 
         let commands = release.drivers();
         assert!(commands.len() > before);
-        for (built, command) in &commands[before..] {
+        // The driver that moves the checkout is the old one, and it runs nothing else.
+        let moves = |command: &str| command.starts_with("release driver-source ");
+        for (built, command) in commands[before..].iter().filter(|(_, command)| !moves(command)) {
             assert_eq!(*built, fix, "{broken}: {command}");
         }
         assert!(values(&commands, "--version").iter().all(|given| *given == NEW));
@@ -880,7 +943,6 @@ fn a_resumed_release_is_told_to_keep_its_source_and_its_lifecycle() {
 #[test]
 fn approval_is_skipped_only_when_the_arguments_say_so() {
     let release = Fixture::new();
-    let script = format!("{}\nprintf 'skip=%s' \"$skip_approve\"", fence(FLAGS));
     for (arguments, skip) in [
         ("", "false"),
         ("--bump minor", "false"),
@@ -888,13 +950,33 @@ fn approval_is_skipped_only_when_the_arguments_say_so() {
         ("--skip-approve", "true"),
         ("--bump minor -s", "true"),
     ] {
-        let output = release.run_with(&script, "", &[("ARGUMENTS", arguments)]);
+        let extra = [("ARGUMENTS", arguments), ("FAILING", "run-log lifecycle-start")];
+        let output = release.run_with(&fence(START), "", &extra);
         let said = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(said, format!("skip={skip}"), "{arguments}: {output:?}");
+        let wanted = format!("SKIP_APPROVE={skip}\n");
+        assert!(said.ends_with(&wanted), "{arguments}: {output:?}");
+        // A lifecycle that did not start fails the step.
+        assert!(!output.status.success(), "{arguments}: {output:?}");
     }
-    let late = "--bump minor --lifecycle-parent-context /tmp/context";
-    let output = release.run_with(&script, "", &[("ARGUMENTS", late)]);
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let started = |release: &Fixture| {
+        let drivers = release.drivers();
+        drivers.iter().filter(|(_, command)| command.starts_with("run-log")).count()
+    };
+    let before = started(&release);
+    for refused in [
+        "--bump minor --lifecycle-parent-context /tmp/context",
+        "--approve",
+        "--fast",
+        "--bump=",
+        "--bump huge",
+        "--repo=",
+        "--bump minor --bump minor",
+        "--repo a/b --repo=c/d",
+    ] {
+        let output = release.run_with(&fence(START), "", &[("ARGUMENTS", refused)]);
+        assert!(!output.status.success(), "{refused}: {output:?}");
+        assert_eq!(started(&release), before, "{refused}");
+    }
 }
 
 #[test]
@@ -942,7 +1024,7 @@ fn a_release_started_by_a_skill_is_a_run_of_its_own_below_it() {
     assert!(manifest(&child).contains(&parent_id));
     // The build comes before the lifecycle, which the built driver starts.
     release.assert_built_at(&release.calls()[0], &release.head());
-    assert_eq!(release.drivers().len(), 1);
+    assert_eq!(release.drivers().len(), 2);
 
     // Typed by the operator, it has no parent.
     let typed = run(&fence(START), "");
@@ -953,10 +1035,90 @@ fn a_release_started_by_a_skill_is_a_run_of_its_own_below_it() {
 fn the_restart_state_is_printed_for_a_later_shell() {
     let release = Fixture::new();
     release.succeed(DRIVER);
+    let none = "MARKETPLACE_RECONCILED=false\nNEW_VERSION_INSTALLED=false\nRESTART_REQUIRED=false\n";
+    assert_eq!(release.succeed(RESTART_STATE), none);
     let state = "MARKETPLACE_RECONCILED=false\nNEW_VERSION_INSTALLED=true\nRESTART_REQUIRED=true\n";
     write(&release.root.join("notes/release-step7.env"), state, 0o644);
 
     assert_eq!(release.succeed(RESTART_STATE), state);
+    // A new session has the directory, and may have no PR list.
+    fs::remove_file(release.root.join("notes/prs.tsv")).expect("PR list");
+    assert_eq!(release.succeed(RESTART_STATE), state);
+    for (kept, reason) in [
+        (state.replace("NEW_VERSION_INSTALLED=true", "NEW_VERSION_INSTALLED="), "is empty"),
+        (state.replace("NEW_VERSION_INSTALLED=true\n", ""), "is missing"),
+        (format!("{state}{state}"), "more than once"),
+    ] {
+        write(&release.root.join("notes/release-step7.env"), &kept, 0o644);
+        let output = release.run(&fence(RESTART_STATE), "");
+        assert!(!output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason));
+    }
+}
+
+/// A release that is out goes on when the local install can't be refreshed, and
+/// what the upgrade said it changed is kept even when it then failed.
+#[test]
+fn the_local_install_is_refreshed_or_warned_about_and_its_state_is_kept() {
+    let release = Fixture::new();
+    release.succeed(DRIVER);
+    release.calls();
+    let state = release.root.join("notes/release-step7.env");
+    let install = |extra: &[(&str, &str)]| {
+        let output = release.run_with(&fence(INSTALL), "", extra);
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        (output.status.success(), said)
+    };
+    let rows = |installed: bool, root: &str| {
+        format!(
+            "MARKETPLACE_RECONCILED=false\nNEW_VERSION_INSTALLED={installed}\nRESTART_REQUIRED={installed}\nRESOLVED_ROOT={root}\n"
+        )
+    };
+    let installed = ("UPGRADE_SAYS", "LARCH_NEW_VERSION_INSTALLED=true");
+    let root = "/installed/larch";
+    let warning = "Warning: working-tree upgrade-larch failed";
+
+    let (done, said) = install(&[installed]);
+    assert!(done && !said.contains("Warning"), "{said}");
+    assert_eq!(fs::read_to_string(&state).expect("state"), rows(true, root));
+    let upgrade = format!("larch upgrade-larch run --plugin-root {root} expected={NEW}");
+    assert_eq!(release.calls(), [upgrade]);
+
+    // The upgrade fails after it changed the installed version.
+    let (done, said) = install(&[installed, ("UPGRADE_RC", "1")]);
+    assert!(done && said.contains(warning), "{said}");
+    assert_eq!(fs::read_to_string(&state).expect("state"), rows(true, root));
+
+    let (done, said) = install(&[("FAILING", "upgrade-larch run")]);
+    assert!(done && said.contains(warning), "{said}");
+    assert_eq!(fs::read_to_string(&state).expect("state"), rows(false, root));
+
+    // No root to upgrade: the lookup failed, or its answer is empty or repeated.
+    release.calls();
+    for lookup in [
+        ("FAILING", "upgrade-larch release-step7-root"),
+        ("INSTALLED_ROOT", ""),
+        ("INSTALLED_ROOT", "/a\nRESOLVED_ROOT=/b"),
+    ] {
+        let (done, said) = install(&[lookup, installed]);
+        assert!(done && said.contains("no unambiguous installed"), "{said}");
+        assert_eq!(fs::read_to_string(&state).expect("state"), rows(false, ""));
+    }
+    assert_eq!(release.calls(), Vec::<String>::new());
+
+    // A resumed release may have no PR list in its new directory.
+    fs::remove_file(release.root.join("notes/prs.tsv")).expect("PR list");
+    fs::remove_file(&state).expect("state");
+    let (done, said) = install(&[installed]);
+    assert!(done && !said.contains("Warning"), "{said}");
+    assert_eq!(fs::read_to_string(&state).expect("state"), rows(true, root));
+    let kept = release.succeed(RESTART_STATE);
+    assert!(kept.contains("RESTART_REQUIRED=true\n"), "{kept}");
+
+    // State that can't be kept fails the step.
+    fs::remove_file(&state).expect("state");
+    fs::create_dir_all(state.join("in-the-way")).expect("directory");
+    assert!(!install(&[installed]).0);
 }
 
 #[test]

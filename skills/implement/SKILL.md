@@ -115,7 +115,7 @@ The Claude Code Bash tool does NOT preserve shell state between calls. Step 0 em
 
 Post-Step-0 fences have exactly one nonblank, noncomment physical line. Do not source `plugin-root.env` inline, source session pointers, export variables, use continuations, or add inline shell logic. The `LARCH_CLAUDE_PID="$PPID"` prefix on the Step 0 fence is a plain environment-variable-prefix assignment, not post-Step-0 shell logic. Put foreground markers, anti-halt reminders, and rationale in prose outside fences. Each fence is a thin launcher invocation.
 
-Pre-bootstrap fences keep their existing shapes. Step 0 initial bootstrap may keep the source guard plus the one-line `larch-run.sh --print-plugin-root` fallback (the generated launcher owns the `session-env.sh` parse). The single Preflight helper fence may keep its inline `preflight_args` assembly. Do not generalize those old shapes to post-Step-0 fences.
+The two pre-bootstrap fences, Preflight and the initial Step 0 bootstrap, run before the launcher exists. Each is one call through `${CLAUDE_PLUGIN_ROOT}`, which Claude Code fills in when it loads this file. Give each optional value as shown: an empty `--repo` or `--upstream-repo` means that there is none.
 
 Sourcing full `session-env.sh` remains forbidden because it imports the whole namespace and can shadow caller state. Rust-owned `bootstrap invoke` emits the tmpdir-local launcher only after Step 0 `session write-env` succeeds, then `session write-implement-env` writes the PID-keyed stable launcher. All later script argv assembly belongs inside wrappers.
 
@@ -191,18 +191,7 @@ Run **before Step 0** after `TARGET_ISSUE_NUMBER` is known and flag mutex checks
 
 1. **Mechanical Preflight helper (items 1-3)** — `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement preflight` is the sole mechanical Preflight surface for admission, issue fetch, plan extraction, force missing/malformed fallback composition, and zero-review provenance refusal (`panel-init-failed`, `panel-skipped`, `rounds_completed: 0`). Invoke it through the verified larch entrypoint:
    ```bash
-   [ -z "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -n "${IMPLEMENT_TMPDIR:-}" ] && [ -f "$IMPLEMENT_TMPDIR/plugin-root.env" ] && . "$IMPLEMENT_TMPDIR/plugin-root.env"
-   export IMPLEMENT_TMPDIR
-
-   preflight_args=(--issue "$TARGET_ISSUE_NUMBER" --preflight-tmpdir "$PREFLIGHT_TMPDIR")
-   if [ -n "${UPSTREAM_REPO:-}" ]; then
-     preflight_args=("${preflight_args[@]}" --repo "$UPSTREAM_REPO")
-   fi
-   if [ "${force_requested:-false}" = true ]; then
-     preflight_args=("${preflight_args[@]}" --force)
-   fi
-
-   "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement preflight "${preflight_args[@]}"
+   "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement preflight --issue "$TARGET_ISSUE_NUMBER" --preflight-tmpdir "$PREFLIGHT_TMPDIR" --repo "${UPSTREAM_REPO:-}" --force-requested "${force_requested:-false}"
    ```
    The helper writes `$PREFLIGHT_TMPDIR/issue.json`, `$PREFLIGHT_TMPDIR/plan-from-issue.txt`, and `$PREFLIGHT_TMPDIR/force-bypass.log` only for bypasses.
 
@@ -251,11 +240,6 @@ Wrapper reachability: `${CLAUDE_PLUGIN_ROOT}/skills/implement/scripts/step-0-boo
 **⚠ Foreground required — do not use Claude background mode.**
 
 ```bash
-[ -z "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -n "${IMPLEMENT_TMPDIR:-}" ] && [ -f "$IMPLEMENT_TMPDIR/plugin-root.env" ] && . "$IMPLEMENT_TMPDIR/plugin-root.env"
-export IMPLEMENT_TMPDIR
-[ -z "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -n "${IMPLEMENT_TMPDIR:-}" ] && [ -x "$IMPLEMENT_TMPDIR/larch-run.sh" ] && CLAUDE_PLUGIN_ROOT=$("$IMPLEMENT_TMPDIR/larch-run.sh" --print-plugin-root 2>/dev/null || true)
-export CLAUDE_PLUGIN_ROOT
-# Foreground required
 LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/skills/implement/scripts/step-0-bootstrap.sh" --mode initial --issue-number "$TARGET_ISSUE_NUMBER" --preflight-tmpdir "$PREFLIGHT_TMPDIR" --force-requested "${force_requested:-false}" --self-review-requested "${self_review:-false}" --self-implement-requested "${self_implement:-false}" --forked-target "${forked_target:-false}" --merge-requested "${merge:-false}" --draft-requested "${draft:-false}" --no-admin-fallback "${no_admin_fallback:-false}" --no-logs-commit "${no_logs_commit:-false}" --upstream-repo "${UPSTREAM_REPO:-}" --run-id "${RUN_ID:-}" --caller-env "${CALLER_ENV_PATH:-}" --session-env "${SESSION_ENV_PATH:-}" --coder "${coder:-}" --difficulty "${difficulty:-}" --lifecycle-parent-context "${LIFECYCLE_PARENT_CONTEXT:-}"
 ```
 

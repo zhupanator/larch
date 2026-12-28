@@ -30,6 +30,7 @@ use crate::{
     github_service::{ServiceFailure, with_github_service},
     run_log_commands,
     runtime_entrypoint::{plugin_root, run_verified_larch},
+    session_env_commands::design_pointer_path,
 };
 
 const SAVE_USAGE: &str =
@@ -247,6 +248,91 @@ pub fn pause_save_main(arguments: &[OsString]) -> ExitCode {
 /// Entry point for `larch design pause-load`.
 pub fn pause_load_main(arguments: &[OsString]) -> ExitCode {
     pause_load_with(arguments, &LiveEffects)
+}
+
+/// Arguments of `design pause-current`.
+#[derive(clap::Args)]
+pub struct PauseCurrentArguments {
+    /// The Claude process's ID, which the skill gives as `"$PPID"`.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    claude_pid: u32,
+}
+
+/// Save the state of the `/design` session that runs in one Claude process, and
+/// tell the operator what came of it.
+pub fn pause_current(arguments: &PauseCurrentArguments) -> ExitCode {
+    let pid = arguments.claude_pid.to_string();
+    let save = |request: &[OsString]| capture(run_verified_larch(request));
+    match pause_current_with(&design_pointer_path(&pid), &pid, save) {
+        Ok(message) => {
+            println!("{message}");
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            println!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn pause_current_with(
+    pointer: &Path,
+    pid: &str,
+    save: impl FnOnce(&[OsString]) -> CapturedRun,
+) -> Result<String, String> {
+    const NOTHING: &str =
+        "**ℹ /larch:pause: no live /design session detected on this PID; nothing to pause.**";
+    let failed = |why: &str| format!("**⚠ /larch:pause: save failed — {why}**");
+    if !pointer.is_file() {
+        return Ok(NOTHING.to_owned());
+    }
+    let session = load_source_env(&pointer.to_string_lossy(), pid);
+    if session.is_empty() {
+        return Err(failed(&format!(
+            "no session can be read from {}",
+            pointer.display()
+        )));
+    }
+    let tmpdir = env_get(&session, "DESIGN_TMPDIR", "");
+    let issue = env_get(&session, "ISSUE_NUMBER", "");
+    if tmpdir.is_empty() || issue.is_empty() {
+        return Ok(NOTHING.to_owned());
+    }
+    println!("🛑 /larch:pause: saving state for issue #{issue}...");
+    let mut request: Vec<OsString> = [
+        "design",
+        "pause-save",
+        "--design-tmpdir",
+        tmpdir,
+        "--issue",
+        issue,
+    ]
+    .map(OsString::from)
+    .to_vec();
+    append_repo(&mut request, env_get(&session, "REPO", ""));
+    let saved = save(&request);
+    let _ = io::stderr().write_all(saved.stderr.as_bytes());
+    let log = Path::new(tmpdir).join("pause-save.out");
+    let logged = fs::write(&log, &saved.stdout);
+    if saved.rc != 0 || kv_last(&saved.stdout, "PAUSE_OK") != "true" {
+        let error = Some(kv_last(&saved.stdout, "ERROR")).filter(|error| !error.is_empty());
+        return Err(failed(&format!(
+            "{}; see {tmpdir}/execution-issues.md",
+            error.as_deref().unwrap_or("unknown")
+        )));
+    }
+    let done = format!(
+        "✅ /larch:pause: state saved (STEP={}, RUN_ID={}) — re-invoke /design {issue} to resume",
+        kv_last(&saved.stdout, "STEP"),
+        kv_last(&saved.stdout, "RUN_ID")
+    );
+    match logged {
+        Ok(()) => Ok(done),
+        Err(error) => Err(format!(
+            "{done}\n**⚠ /larch:pause: could not write {}: {error}**",
+            log.display()
+        )),
+    }
 }
 
 fn parse_request(arguments: &[OsString]) -> ParsedRequest {
@@ -845,6 +931,78 @@ mod tests {
         ($call:expr) => {
             assert_eq!($call, ExitCode::SUCCESS)
         };
+    }
+
+    #[test]
+    fn a_pause_saves_the_session_of_its_claude_process() {
+        let root = tempfile::tempdir().expect("root");
+        let (pointer, design) = (root.path().join("env.sh"), root.path().join("design"));
+        fs::create_dir(&design).expect("design");
+        let pause = |rows: Option<&str>, rc: i32, stdout: &str| {
+            let calls = RefCell::new(Vec::new());
+            if let Some(rows) = rows {
+                fs::write(&pointer, rows).expect("rows");
+            }
+            let told = pause_current_with(&pointer, "7", |request| {
+                *calls.borrow_mut() = request.to_vec();
+                CapturedRun {
+                    rc,
+                    stdout: stdout.to_owned(),
+                    stderr: String::new(),
+                }
+            });
+            (told, calls.into_inner())
+        };
+        let nothing = |(told, calls): (Result<String, String>, Vec<OsString>)| {
+            told.is_ok_and(|told| told.contains("nothing to pause")) && calls.is_empty()
+        };
+        assert!(nothing(pause(None, 0, "")));
+        assert!(nothing(pause(Some("export ISSUE_NUMBER=9\n"), 0, "")));
+        assert!(nothing(pause(
+            Some("export ISSUE_NUMBER=9\nexport DESIGN_TMPDIR=\n"),
+            0,
+            ""
+        )));
+        let (told, calls) = pause(Some("garbage\n"), 0, "");
+        assert!(told.is_err() && calls.is_empty(), "an unreadable session");
+
+        let rows = format!(
+            "export DESIGN_TMPDIR={}\nexport ISSUE_NUMBER=9\n",
+            design.display()
+        );
+        let saved = "PAUSE_OK=true\nSTEP=2b\nRUN_ID=R3\n";
+        let (told, calls) = pause(Some(&rows), 0, saved);
+        assert_eq!(
+            told.as_deref(),
+            Ok("✅ /larch:pause: state saved (STEP=2b, RUN_ID=R3) — re-invoke /design 9 to resume")
+        );
+        assert_eq!(calls[..2], ["design", "pause-save"]);
+        assert!(!calls.contains(&"--repo".into()));
+        let log = design.join("pause-save.out");
+        assert_eq!(fs::read_to_string(&log).expect("log"), saved);
+        assert!(!design.join(".pause-requested").exists());
+        let with_repo = format!("{rows}export REPO=o/r\n");
+        let (_told, calls) = pause(Some(&with_repo), 0, saved);
+        assert_eq!(calls[6..], ["--repo", "o/r"]);
+
+        for (rc, stdout, why) in [
+            (
+                0,
+                "PAUSE_OK=false\nERROR=marker-write-failed\n",
+                "marker-write-failed",
+            ),
+            (0, "", "unknown"),
+            (1, saved, "unknown"),
+        ] {
+            let told = pause(Some(&rows), rc, stdout).0.expect_err("not saved");
+            assert!(
+                told.contains(&format!("save failed — {why}; see ")),
+                "{told}"
+            );
+        }
+        fs::remove_file(&log).expect("log");
+        fs::create_dir(&log).expect("blocked log");
+        assert!(pause(Some(&rows), 0, saved).0.is_err(), "an unwritten log");
     }
 
     const VALID_FIELDS: &str = "ISSUE_NUMBER=42\nREPO=owner/repo\nRUN_ID=run-42\nSTEP=2\n";

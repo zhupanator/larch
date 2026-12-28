@@ -40,8 +40,8 @@ contains 'RELATION_VERIFIED=true' 'dependency verification'
 contains 'Advance the expected timestamp only from that verified read-back; an already-present relation may return the unchanged verified timestamp.' 'dependency freshness advancement'
 contains 'Parse `ISSUES_CREATED`, `ISSUES_FAILED`, `ISSUES_DEDUPLICATED`, and every per-issue result key.' 'issue counter verification'
 contains 'verify skill-called --sentinel-file' 'issue sentinel verification'
-contains 'TRIAGE_DENY_ACTIVE_SENTINEL="$TRIAGE_DENY_ACTIVE_DIR/triage-$PPID"' 'triage activation token'
-contains 'rm -f "$TRIAGE_DENY_ACTIVE_SENTINEL"' 'activation cleanup'
+contains 'session write-hook-on --skill triage --pid "$PPID"' 'triage activation token'
+contains '--sentinel "$TRIAGE_DENY_ACTIVE_SENTINEL" --dir "$TRIAGE_TMPDIR"' 'activation cleanup'
 
 if [[ "$FAIL" -ne 0 ]]; then
     exit 1

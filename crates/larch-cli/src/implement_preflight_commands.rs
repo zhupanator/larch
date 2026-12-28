@@ -14,7 +14,7 @@
 use std::{
     collections::HashSet,
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
@@ -41,19 +41,24 @@ use crate::{
 };
 
 const PROGRAM: &str = "cli.py implement preflight";
-const USAGE: &str =
-    "usage: cli.py implement preflight --issue N [--repo R] [--force] --preflight-tmpdir D";
+const USAGE: &str = "usage: cli.py implement preflight --issue N [--repo R] [--force] [--force-requested true|false] --preflight-tmpdir D";
 const HELP: &str = concat!(
-    "usage: cli.py implement preflight --issue N [--repo R] [--force] --preflight-tmpdir D\n",
+    "usage: cli.py implement preflight --issue N [--repo R] [--force] [--force-requested true|false] --preflight-tmpdir D\n",
     "\n",
     "options:\n",
     "  -h, --help            show this help message and exit\n",
     "  --issue ISSUE\n",
     "  --repo REPO\n",
     "  --force, -f\n",
+    "  --force-requested {true,false}\n",
     "  --preflight-tmpdir PREFLIGHT_TMPDIR",
 );
-const OPTIONS: [&str; 3] = ["--issue", "--repo", "--preflight-tmpdir"];
+const OPTIONS: [&str; 4] = [
+    "--issue",
+    "--repo",
+    "--force-requested",
+    "--preflight-tmpdir",
+];
 const FLAGS: [&str; 2] = ["--force", "-f"];
 
 /// The envelope keys, in the exact order the skill parses them.
@@ -117,6 +122,16 @@ pub fn preflight(arguments: &[OsString]) -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
+    let requested = parsed.value("--force-requested").map(OsStr::to_str);
+    let repeated = arguments
+        .iter()
+        .filter(|argument| *argument == "--force-requested")
+        .count()
+        > 1;
+    if repeated || !matches!(requested, None | Some(Some("true" | "false"))) {
+        eprintln!("{USAGE}\n{PROGRAM}: --force-requested takes true or false, once");
+        return ExitCode::from(2);
+    }
     let request = Request {
         issue,
         repo: parsed
@@ -124,7 +139,7 @@ pub fn preflight(arguments: &[OsString]) -> ExitCode {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned(),
-        force: parsed.flag("--force") || parsed.flag("-f"),
+        force: parsed.flag("--force") || parsed.flag("-f") || requested == Some(Some("true")),
         tmpdir: PathBuf::from(parsed.value("--preflight-tmpdir").unwrap_or_default()),
     };
     run(&request)

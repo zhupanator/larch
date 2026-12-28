@@ -4,6 +4,15 @@
 unset IMPLEMENT_TMPDIR DESIGN_TMPDIR REVIEW_TMPDIR RESEARCH_TMPDIR SESSION_TMPDIR
 set -euo pipefail
 
+# Start again with no login, no setting and no vendor program of the developer:
+# a home of its own, and refusing stand-ins first on PATH. `exec` keeps the pid,
+# so a value inherited from another harness doesn't count.
+if [[ "${LARCH_HARNESS_ISOLATED:-}" != "$$" ]]; then
+    exec "$(dirname "$0")/../crates/larch-test-support/isolation/run-test.sh" \
+        /usr/bin/env "LARCH_HARNESS_ISOLATED=$$" "LARCH_BINARY=${LARCH_BINARY:-}" \
+        bash "$0" "$@"
+fi
+
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REGISTRY="$REPO_ROOT/scripts/external-tool-registry.sh"
 # scripts/larch.sh is the only approved Rust entrypoint and reads this root.

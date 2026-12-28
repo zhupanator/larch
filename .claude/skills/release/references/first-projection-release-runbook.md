@@ -1,9 +1,15 @@
 # First projection release runbook
 
+This file has two parts. The recovery plan applies to every release: it starts
+at `## Rollback before publication`. The part before it is historical. It is
+the record of how the first projection release was rehearsed and cut. That
+release has shipped, so don't run its fences.
+
+## The first projection release (historical)
+
 The release that ships the projection cutover is the first one cut with the
 new `/release` flow, because `/release` runs from the working tree. Rehearse
-the cut before making it, then cut it with the normal skill. This file is the
-runbook for that release and the recovery plan for every later one.
+the cut before making it, then cut it with the normal skill.
 
 Run every fence below in one shell session, in order, after this prelude.
 Later fences reuse its variables. Start from a clean `main` checkout of the
@@ -197,18 +203,18 @@ Expected: `LARCH_PREFLIGHT_PIN_VERIFIED=true` then
 
 Until `release finish` publishes, the release is a draft, the tag is mutable,
 and `stable` still names the previous release. No install can see the new
-version, so rolling back is safe:
+version, so rolling back is safe. The three recovery commands of this file run
+in the checkout of `/release`, with the driver that it built. Take
+`NEW_VERSION` and `REPO` from Step 2 of `/release`:
 
 ```bash
-set -euo pipefail
-[ "$(gh release view "v${NEW_VERSION:?}" --repo "$REPO" --json isDraft --jq '.isDraft')" = true ] \
-  || { printf 'refusing: v%s is not a draft\n' "$NEW_VERSION" >&2; exit 1; }
-gh release delete "v${NEW_VERSION}" --repo "$REPO" --yes
-git push origin --delete "refs/tags/v${NEW_VERSION}"
-git tag -d "v${NEW_VERSION}" 2>/dev/null || true
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" release roll-back-draft --version "$NEW_VERSION"
 ```
 
-The guard exits before any deletion when the Release is not a draft. Then fix
+The command refuses a Release that is not a draft before it deletes anything.
+It deletes the draft, the tag on the remote, and the local tag if there is one.
+When it fails after the draft is gone, a second run refuses, so delete the tags
+that remain by hand. After a success, fix
 the cause, run the `## Driver source` fence of `/release`, and re-run Step 5
 from its stage fence with the same `NEW_VERSION`,
 `PR_NUMBER`, and `REPO`, and with `--notes-file` set to the recovery copy,
@@ -271,17 +277,12 @@ reachable only by hand: a deleted or moved tag, or a manual `stable` push.
 Detect it before `release finish` and before Step 7:
 
 ```bash
-PIN_OID="$(gh api "repos/$REPO/git/ref/heads/stable" --jq '.object.sha')"
-TAG_REFS="$(mktemp)"
-git ls-remote --tags origin "refs/tags/v${NEW_VERSION:?}" "refs/tags/v${NEW_VERSION}^{}" > "$TAG_REFS"
-TAG_OID="$(tail -1 "$TAG_REFS" | cut -f1)"
-rm -f "$TAG_REFS"
-echo "PIN_OID=$PIN_OID TAG_OID=${TAG_OID:-missing}"
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" release pin-state --version "$NEW_VERSION"
 ```
 
-The release tag is lightweight, so `ls-remote` prints one line for it. An
-annotated tag adds a `^{}` line last, which `tail -1` prefers. `release
-finish` can still succeed while the two differ, but every installer reads the
+It prints `PIN_OID`, the commit of the remote `stable`, and `TAG_OID`, the commit
+that the remote tag names, or `missing`. It fails when either can't be read or
+there is no `stable`. `release finish` can still succeed while the two differ, but every installer reads the
 tag commit and verifies attestations against `refs/tags/v${NEW_VERSION}`, so
 `/upgrade-larch` refuses until they agree. Resolve in this order:
 
@@ -291,11 +292,11 @@ tag commit and verifies attestations against `refs/tags/v${NEW_VERSION}`, so
    `stable` keeps the commit alive on the remote.
 
    ```bash
-   git fetch origin "$PIN_OID" --quiet
-   git push origin "$PIN_OID:refs/tags/v${NEW_VERSION}"
+   CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" release restore-tag --version "$NEW_VERSION" --commit "$PIN_OID"
    ```
 
-   `release stage` then accepts the remote tag as structurally matching.
+   The command refuses a tag that is there already. `release stage` then
+   accepts the remote tag as structurally matching.
 
 2. **The tag exists but names another commit**: delete it before any
    re-stage, because `release stage` refuses a remote tag that is not a

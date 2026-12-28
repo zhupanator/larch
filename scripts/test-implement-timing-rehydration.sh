@@ -70,56 +70,10 @@ command grep -Fq 'rehydrate_session(&tmpdir)' "$REPO_ROOT/crates/larch-cli/src/i
 command grep -Fq '.step2-telemetry-marked' "$REPO_ROOT/crates/larch-cli/src/implement_step2_commands_impl.rs" || fail 'run-dispatch does not guard Step 2 telemetry once-only'
 command grep -Fq 'answers.is_empty()' "$REPO_ROOT/crates/larch-cli/src/implement_step2_commands.rs" || fail 'run-dispatch does not skip telemetry on answers redispatch'
 
-# Invariant C: every plugin-rooted Bash fence carries the same-fence source guard.
-source_guard='[ -z "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -n "${IMPLEMENT_TMPDIR:-}" ] && [ -f "$IMPLEMENT_TMPDIR/plugin-root.env" ] && . "$IMPLEMENT_TMPDIR/plugin-root.env"'
-tmpdir_export='export IMPLEMENT_TMPDIR'
-in_fence=0
-start=0
-line_num=0
-guard_count=0
-root_fallback_count=0
-fence_body=()
-while IFS= read -r line || [[ -n "$line" ]]; do
-  line_num=$((line_num + 1))
-  trimmed="${line#"${line%%[![:space:]]*}"}"
-  if [[ "$trimmed" == '```bash'* ]]; then
-    in_fence=1
-    start=$line_num
-    fence_body=()
-  elif [[ "$in_fence" -eq 1 && "$trimmed" == '```'* ]]; then
-    text="$(printf '%s\n' "${fence_body[@]}")"
-    if [[ "$text" == *'${CLAUDE_PLUGIN_ROOT}'* ]] && [[ "$text" != *"$source_guard"* ]]; then
-      add_error "fence starting ${start}: missing canonical plugin-root source guard"
-    fi
-    if [[ "$text" == *'${CLAUDE_PLUGIN_ROOT}'* ]] && [[ "$text" == *'$IMPLEMENT_TMPDIR'* ]] && [[ "$text" != *"$tmpdir_export"* ]]; then
-      add_error "fence starting ${start}: missing IMPLEMENT_TMPDIR export"
-    fi
-    for raw in "${fence_body[@]}"; do
-      stripped="${raw#"${raw%%[![:space:]]*}"}"
-      stripped="${stripped%"${stripped##*[![:space:]]}"}"
-      if [[ "$stripped" == "$source_guard" ]]; then
-        guard_count=$((guard_count + 1))
-      fi
-      if [[ "$raw" == *'--print-plugin-root'* ]]; then
-        root_fallback_count=$((root_fallback_count + 1))
-      fi
-    done
-    in_fence=0
-  elif [[ "$in_fence" -eq 1 ]]; then
-    fence_body[${#fence_body[@]}]="$line"
-  fi
-done <"$skill_file"
-if [[ "$guard_count" -eq 0 ]]; then
-  add_error 'no plugin-root source guards found'
-fi
-if [[ "$root_fallback_count" -lt 1 ]]; then
-  add_error "expected at least one pre-bootstrap plugin-root fallback to remain, found ${root_fallback_count}"
-fi
 if [[ -s "$ERRORS_FILE" ]]; then
   cat "$ERRORS_FILE" >&2
   exit 1
 fi
-printf 'plugin-root guards=%s root-fallbacks=%s\n' "$guard_count" "$root_fallback_count"
 
 # Invariant E (#3425): closing marks stay inside Step 18 before terminal
 # snapshot preparation, while teardown remains Step 19-owned.

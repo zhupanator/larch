@@ -858,6 +858,53 @@ fn direct_start_preserves_valid_merge_result_rows() {
     );
 }
 
+/// The envelope is emptied for the job that starts, never for one that runs.
+#[test]
+fn a_start_empties_the_merge_envelope_only_once_its_slot_is_free() {
+    let sandbox = Sandbox::new();
+    let tmpdir = sandbox.session("reset-merge");
+    let owner_pid = std::process::id().to_string();
+    let merge = tmpdir.join("merge.env");
+    let started = tmpdir.join("started");
+    let ended = tmpdir.join("end");
+    fs::write(&merge, "STALE=earlier\n").expect("earlier envelope");
+    let begin = || {
+        sandbox
+            .larch()
+            .args(["bgjob", "start", "--step", "reset"])
+            .arg("--tmpdir")
+            .arg(&tmpdir)
+            .args(["--budget-s", "60", "--owner-pid", &owner_pid])
+            .arg("--merge-result-env")
+            .arg(&merge)
+            .args(["--reset-merge-result-env", "--", "/bin/sh", "-c"])
+            .arg("cp \"$1\" \"$2\"; echo CUSTOM=new > \"$1\"; until [ -e \"$3\" ]; do sleep 0.1; done")
+            .arg("sh")
+            .args([&merge, &started, &ended])
+            .assert()
+    };
+    let _first = begin().success();
+    wait_for_file(&started, "the job's start");
+    let deadline = Instant::now() + DEADLINE;
+    while fs::read_to_string(&merge).expect("envelope") != "CUSTOM=new\n" {
+        assert!(Instant::now() < deadline, "the job never wrote its row");
+        sleep(POLL);
+    }
+    assert_eq!(fs::read_to_string(&started).expect("copy"), "");
+
+    let _refused = begin().failure();
+    assert_eq!(
+        fs::read_to_string(&merge).expect("envelope"),
+        "CUSTOM=new\n"
+    );
+
+    fs::write(&ended, "").expect("end the job");
+    let settled = wait_until_settled(&sandbox, "reset", &tmpdir);
+    assert!(settled.contains("BGJOB_STATUS=DONE"), "{settled:?}");
+    let result = fs::read_to_string(tmpdir.join("bgjob/reset.result.env")).expect("result");
+    assert!(result.ends_with("STEP=reset\nCUSTOM=new\n"), "{result:?}");
+}
+
 #[test]
 fn direct_start_revalidates_raced_merge_result_env() {
     let sandbox = Sandbox::new();

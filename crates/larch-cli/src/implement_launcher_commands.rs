@@ -31,7 +31,7 @@ use larch_core::{
     ExternalAuthVerdict, LauncherArtifact, LauncherArtifactKind, LauncherArtifactPaths, ModelTool,
     VendorLaunchRequest, VendorProgram, emit_kv, failure_diagnostic_source_candidates,
     is_quota_failure, knowledge_block, read_architectural_knowledge,
-    render_failed_agent_stderr_tail, resolve_model_args, untrusted_content_block,
+    render_failed_agent_stderr_tail, resolve_model_args, shell_quote, untrusted_content_block,
 };
 
 use crate::{
@@ -50,7 +50,7 @@ use crate::{
     run_log_entry_commands::{
         FailureRecordRequest, append_execution_issue, record_execution_failure,
     },
-    runtime_entrypoint::publish_session_environment,
+    runtime_entrypoint::{plugin_root, publish_session_environment},
 };
 
 /// Codex model every implement difficulty tier pins.
@@ -499,7 +499,7 @@ fn implement_prompt(
     args: &ImplementArguments,
     codex_session: Option<&Path>,
     repo_root: &Path,
-) -> String {
+) -> Result<String, String> {
     let name = |value: &str| -> String {
         Path::new(value)
             .file_name()
@@ -527,11 +527,27 @@ fn implement_prompt(
         },
     );
     let cwd = env::current_dir().unwrap_or_else(|_error| PathBuf::from("."));
-    format!(
+    let knowledge = architectural_knowledge_block(repo_root);
+    // A vendor child gets neither CLAUDE_PLUGIN_ROOT nor IMPLEMENT_TMPDIR, so
+    // the command names all that it needs. A `--plugin-dir` checkout runs only
+    // with the executable that the launcher was given.
+    let binary = env::var_os(larch_core::env::LARCH_BINARY)
+        .filter(|binary| !binary.is_empty())
+        .map_or_default(|binary| {
+            format!("LARCH_BINARY={} ", shell_quote(&binary.to_string_lossy()))
+        });
+    let check = format!(
+        "{binary}{} implement check-manifest --manifest {} --knowledge-required {}",
+        shell_quote(&plugin_root()?.join("scripts/larch.sh").to_string_lossy()),
+        shell_quote(&format!("{manifest}.tmp")),
+        !knowledge.is_empty()
+    );
+    Ok(format!(
         "{static_prompt}## This invocation's parameters\n\n\
          - Plan to implement: {plan}\n\
          - Original feature description: {feature}\n\
          - Write manifest.json (atomically) at: {manifest}\n\
+         - Check the manifest before its rename with: {check}\n\
          - Write qa-pending.json (atomically, only if status=needs_qa) at: {qa}\n\
          - Optionally write best-effort scout JSON at: {scout}\n\
          - Working directory: {cwd} (this is the repo root for git operations)\n\
@@ -540,10 +556,9 @@ fn implement_prompt(
         plan = args.plan_file,
         feature = args.feature_file,
         cwd = cwd.display(),
-        knowledge = architectural_knowledge_block(repo_root),
         resume = resume_block(coder, &args.answers_file),
         retry = completion_retry_block(&args.completion_retry_file),
-    )
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -841,7 +856,12 @@ fn launch_codex(args: &ImplementArguments) -> i32 {
     };
     let sidecar = PathBuf::from(&args.sidecar_log);
     let workdir = vendor_workdir();
-    let prompt = implement_prompt(Coder::Codex, args, Some(&session), &workdir);
+    let prompt = match implement_prompt(Coder::Codex, args, Some(&session), &workdir) {
+        Ok(prompt) => prompt,
+        Err(message) => {
+            return implement_preflight_refusal(&artifacts, args, &sidecar, &message, 1);
+        }
+    };
     artifacts.write(&artifacts.path(LauncherArtifactKind::Prompt), &prompt);
     let body = strip_frontmatter_body(&read_text(Path::new(&args.agent_prompt)));
     if body.trim().is_empty() {
@@ -1070,7 +1090,12 @@ fn launch_cursor(args: &ImplementArguments) -> i32 {
     };
     let sidecar = PathBuf::from(&args.sidecar_log);
     let workdir = vendor_workdir();
-    let prompt = implement_prompt(Coder::Cursor, args, None, &workdir);
+    let prompt = match implement_prompt(Coder::Cursor, args, None, &workdir) {
+        Ok(prompt) => prompt,
+        Err(message) => {
+            return implement_preflight_refusal(&artifacts, args, &sidecar, &message, 1);
+        }
+    };
     artifacts.write(&artifacts.path(LauncherArtifactKind::Prompt), &prompt);
     if !vendor_on_path(VendorProgram::Cursor) {
         return implement_preflight_refusal(

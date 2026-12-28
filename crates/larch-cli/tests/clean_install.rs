@@ -107,7 +107,15 @@ impl CleanInstallCase {
             | "clean-install-merge-wait"
             | "clean-install-pr-create"
             | "clean-install-pr-checks"
-            | "clean-install-pr-closes-issue" => 1,
+            | "clean-install-pr-closes-issue"
+            // The step commands of `/research` refuse a session without the
+            // file, input or workspace that they need.
+            | "clean-install-research-compose-issue-body"
+            | "clean-install-research-finish-report"
+            | "clean-install-research-replace-report"
+            | "clean-install-research-run-cursor-validation"
+            | "clean-install-research-set-validation-status"
+            | "clean-install-research-write-reviewer-inputs" => 1,
             // `design parse-flags` owns the frozen Step 0-pre grammar: the
             // clean-install `--help` token is an unrecognized public flag and
             // refuses with the Python validation exit code, matching the
@@ -335,6 +343,36 @@ impl CleanInstallCase {
             "clean-install-session-cleanup-tmpdir" => {
                 &["--dir", "/tmp/larch-clean-install-session-missing"]
             }
+            "clean-install-research-finish-report" => &[
+                "--tmpdir",
+                "/larch-clean-install",
+                "--branch",
+                "main",
+                "--commit",
+                "0",
+            ],
+            "clean-install-research-compose-issue-body" => &["--tmpdir", "/larch-clean-install", "--question", "Q?", "--branch", "main", "--commit", "0"],
+            "clean-install-research-review-subquestions" => &["--tmpdir", "/larch-clean-install", "--sentinel", "/larch-clean-install"],
+            "clean-install-research-run-cursor-validation" => &["--tmpdir", "/larch-clean-install", "--workspace", "/larch-clean-install"],
+            "clean-install-design-pause-current" => &["--claude-pid", "1"],
+            "clean-install-review-log-scout-manifest" => &["--review-tmpdir", "/larch-clean-install", "--scout-status", "na", "--dynamic-slots", "0"],
+            "clean-install-research-replace-report"
+            | "clean-install-research-write-reviewer-inputs" => &["--tmpdir", "/larch-clean-install"],
+            "clean-install-research-set-validation-status" => &[
+                "--tmpdir",
+                "/larch-clean-install",
+                "--cursor-status",
+                "ok",
+                "--codex-status",
+                "ok",
+            ],
+            "clean-install-session-write-hook-on" => &["--skill", "epic", "--pid", "1"],
+            "clean-install-session-write-hook-off" => &[
+                "--skill",
+                "epic",
+                "--sentinel",
+                "/larch-clean-install/larch/deny-edit-write-active/epic-1",
+            ],
             "clean-install-session-setup" => &[
                 "--prefix",
                 "clean-install",
@@ -2334,6 +2372,16 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "cleanup-tmpdir",
     ),
     CleanInstallCase::new(
+        "clean-install-session-write-hook-off",
+        "session",
+        "write-hook-off",
+    ),
+    CleanInstallCase::new(
+        "clean-install-session-write-hook-on",
+        "session",
+        "write-hook-on",
+    ),
+    CleanInstallCase::new(
         "clean-install-session-local-cleanup",
         "session",
         "local-cleanup",
@@ -2504,6 +2552,76 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "render-findings-batch",
     ),
     CleanInstallCase::new("clean-install-research-run-planner", "research", "run-planner"),
+    CleanInstallCase::new(
+        "clean-install-research-finish-report",
+        "research",
+        "finish-report",
+    ),
+    CleanInstallCase::new(
+        "clean-install-research-compose-issue-body",
+        "research",
+        "compose-issue-body",
+    ),
+    CleanInstallCase::new(
+        "clean-install-research-write-reviewer-inputs",
+        "research",
+        "write-reviewer-inputs",
+    ),
+    CleanInstallCase::new(
+        "clean-install-research-review-subquestions",
+        "research",
+        "review-subquestions",
+    ),
+    CleanInstallCase::new(
+        "clean-install-research-run-cursor-validation",
+        "research",
+        "run-cursor-validation",
+    ),
+    CleanInstallCase::new(
+        "clean-install-design-pause-current",
+        "design",
+        "pause-current",
+    ),
+    CleanInstallCase::new(
+        "clean-install-review-log-scout-manifest",
+        "review",
+        "log-scout-manifest",
+    ),
+    CleanInstallCase::new(
+        "clean-install-design-repo-root",
+        "design",
+        "repo-root",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-check-manifest",
+        "implement",
+        "check-manifest",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-pin-state",
+        "release",
+        "pin-state",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-restore-tag",
+        "release",
+        "restore-tag",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-roll-back-draft",
+        "release",
+        "roll-back-draft",
+    ),
+    CleanInstallCase::new(
+        "clean-install-research-replace-report",
+        "research",
+        "replace-report",
+    ),
+    CleanInstallCase::new(
+        "clean-install-research-set-validation-status",
+        "research",
+        "set-validation-status",
+    ),
     CleanInstallCase::new(
         "clean-install-research-validate-citations",
         "research",
@@ -2980,6 +3098,61 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-release-plugin-runtime",
         "release",
         "plugin-runtime",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-begin",
+        "release",
+        "begin",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-clean-up",
+        "release",
+        "clean-up",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-cut",
+        "release",
+        "cut",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-driver-source",
+        "release",
+        "driver-source",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-install-local",
+        "release",
+        "install-local",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-merge-candidate",
+        "release",
+        "merge-candidate",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-open-pr",
+        "release",
+        "open-pr",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-redact-notes",
+        "release",
+        "redact-notes",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-restart-state",
+        "release",
+        "restart-state",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-stage-candidate",
+        "release",
+        "stage-candidate",
+    ),
+    CleanInstallCase::new(
+        "clean-install-release-start-assets",
+        "release",
+        "start-assets",
     ),
     CleanInstallCase::new("clean-install-release-prepare", "release", "prepare"),
     CleanInstallCase::new(

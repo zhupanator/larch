@@ -29,7 +29,7 @@ use larch_core::{
     ArtifactAttestationRequest, AsyncClock, GitHubActionsService, GitHubMutationOutcome,
     GitHubRepositoryRef, GitPath, ReleaseAssetSubject, ReleaseSourceCommit, ReleaseState,
     ReleaseTag, RemoteAsset, RepositoryErrorKind, RepositoryRead, Revision, SafeText,
-    WorkflowDispatchRequest, WorkflowRun, WorkflowRunFilters, emit_kv, resolve_tag_object_id,
+    WorkflowDispatchRequest, WorkflowRun, WorkflowRunFilters, emit_kv,
 };
 
 use crate::{
@@ -183,6 +183,16 @@ pub fn validate_candidate_assets(
     })
 }
 
+/// The commit that a local tag names, when there is such a tag.
+pub fn local_tag(repository: &GixRepository, tag: &str) -> Result<Option<String>, String> {
+    let revision = Revision::new(format!("{tag}^{{commit}}").into_bytes());
+    match repository.resolve_revision(&revision) {
+        Ok(oid) => Ok(Some(oid.to_hex())),
+        Err(error) if error.kind() == RepositoryErrorKind::RevisionNotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 trait Services: release_common::PostMergeReleaseServices {
     fn ensure_policy(&self, repo: &RepoSlug) -> Result<(), String>;
     fn verify_policy(&self, repo: &RepoSlug) -> Result<(), String>;
@@ -292,36 +302,11 @@ impl Services for ProductionServices {
     }
 
     fn remote_tag(&self, _repo: &RepoSlug, tag: &str) -> Result<Option<String>, String> {
-        let direct = format!("refs/tags/{tag}");
-        let peeled = format!("{direct}^{{}}");
-        let output = self.origin_refs(&[direct.clone(), peeled.clone()])?;
-        let mut direct_oid = None;
-        let mut peeled_oid = None;
-        for line in output.lines() {
-            let mut fields = line.split_ascii_whitespace();
-            let oid = fields.next();
-            let reference = fields.next();
-            if fields.next().is_some() {
-                continue;
-            }
-            match (oid, reference) {
-                (Some(oid), Some(reference)) if reference == direct => direct_oid = Some(oid),
-                (Some(oid), Some(reference)) if reference == peeled => peeled_oid = Some(oid),
-                _ => {}
-            }
-        }
-        resolve_tag_object_id(direct_oid, peeled_oid)
-            .map(|oid| oid.map(|value| value.as_str().to_owned()))
-            .map_err(|error| error.to_string())
+        self.origin_tag(tag)
     }
 
     fn local_tag(&self, tag: &str) -> Result<Option<String>, String> {
-        let revision = Revision::new(format!("{tag}^{{commit}}").into_bytes());
-        match self.repository.resolve_revision(&revision) {
-            Ok(oid) => Ok(Some(oid.to_hex())),
-            Err(error) if error.kind() == RepositoryErrorKind::RevisionNotFound => Ok(None),
-            Err(error) => Err(error.to_string()),
-        }
+        local_tag(&self.repository, tag)
     }
 
     fn create_local_tag(&self, tag: &str, oid: &str) -> Result<(), String> {

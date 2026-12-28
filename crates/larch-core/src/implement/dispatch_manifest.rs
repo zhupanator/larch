@@ -5,7 +5,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::difficulty::validate_rating_object;
+use crate::difficulty::{CONFIDENCES, RATIONALE_MAX_CHARS, tier_valid, validate_rating_object};
 use crate::implement::manifest::path_under_submodule;
 use crate::redaction::redact_secrets_only;
 
@@ -170,6 +170,78 @@ pub fn complete_schema_valid(obj: &Map<String, Value>) -> bool {
         && obj.get("todos_left").is_some_and(Value::is_array)
         && obj.get("oos_observations").is_some_and(Value::is_array)
         && difficulty_schema_valid(obj)
+}
+
+/// The first reason why an implementer's own manifest is not ready to publish.
+///
+/// The implementer runs this check before it renames the manifest into place.
+/// It uses the dispatcher's schema checks. It also holds the difficulty to its
+/// exact spelling and length, which the dispatcher would normalize.
+#[must_use]
+pub fn implementer_manifest_defect(manifest: &Value, knowledge_required: bool) -> Option<String> {
+    let Some(obj) = manifest.as_object() else {
+        return Some("the manifest must be a JSON object".to_owned());
+    };
+    if json_scalar_string(obj.get("schema_version")) != "1" {
+        return Some("schema_version must be 1".to_owned());
+    }
+    let status = obj
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match status {
+        "complete" => {
+            if !complete_schema_valid(obj) {
+                let detail = validate_rating_object(obj.get("difficulty").unwrap_or(&Value::Null))
+                    .err()
+                    .unwrap_or_else(|| {
+                        format!(
+                            "complete needs a commit_message, files_touched with a path in each \
+                             entry, 1 to {SUMMARY_BULLETS_MAX} summary_bullets, and the arrays \
+                             tests_added_or_modified, todos_left and oos_observations"
+                        )
+                    });
+                return Some(detail);
+            }
+            if !difficulty_spelled_exactly(obj) {
+                return Some(format!(
+                    "difficulty needs predicted_tier in capitals, confidence in small letters and \
+                     a rationale of at most {RATIONALE_MAX_CHARS} characters"
+                ));
+            }
+        }
+        "needs_qa" => {
+            if !needs_qa_questions_present(obj) {
+                return Some("needs_qa.questions must be a non-empty array".to_owned());
+            }
+        }
+        "bailed" => {
+            let reason = obj.get("bail_reason").and_then(Value::as_str);
+            return reason
+                .is_none_or(str::is_empty)
+                .then(|| "bail_reason must be a non-empty string".to_owned());
+        }
+        _other => {
+            return Some(format!(
+                "status must be one of {}",
+                MANIFEST_STATUSES.join(", ")
+            ));
+        }
+    }
+    (knowledge_required && !require_architectural_acknowledgment(obj))
+        .then(|| "architectural_acknowledgment must be a non-empty string".to_owned())
+}
+
+fn difficulty_spelled_exactly(obj: &Map<String, Value>) -> bool {
+    let text = |key: &str| {
+        obj.get("difficulty")
+            .and_then(|difficulty| difficulty.get(key))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    tier_valid(text("predicted_tier"))
+        && CONFIDENCES.contains(&text("confidence"))
+        && (1..=RATIONALE_MAX_CHARS).contains(&text("rationale").chars().count())
 }
 
 fn difficulty_schema_valid(obj: &Map<String, Value>) -> bool {
@@ -566,6 +638,56 @@ mod tests {
             validate_manifest_paths(&obj, &roots),
             "protected-path-modified"
         );
+    }
+
+    #[test]
+    fn an_implementer_manifest_is_held_to_its_status() {
+        let defect = |edit: &dyn Fn(&mut Map<String, Value>), required: bool| {
+            let mut manifest = complete();
+            edit(&mut manifest);
+            implementer_manifest_defect(&Value::Object(manifest), required).unwrap_or_default()
+        };
+        let set = |key: &'static str, value: Value| {
+            move |manifest: &mut Map<String, Value>| {
+                let _prior = manifest.insert(key.to_owned(), value.clone());
+            }
+        };
+        let rating = |tier: &str, confidence: &str, rationale: &str| json!({"predicted_tier": tier, "confidence": confidence, "rationale": rationale});
+        assert_eq!(defect(&|_| {}, false), "");
+        assert_eq!(defect(&set("schema_version", json!("1")), false), "");
+        assert!(defect(&set("schema_version", json!(2)), false).contains("schema_version"));
+        assert!(defect(&set("status", json!("done")), false).contains("status must be one of"));
+        assert!(defect(&set("todos_left", Value::Null), false).contains("todos_left"));
+        assert!(defect(&set("difficulty", Value::Null), false).contains("rating"));
+        for wrong in [
+            rating("trivial", "high", "why"),
+            rating("TRIVIAL", "High", "why"),
+            rating("TRIVIAL", "high", &"x".repeat(RATIONALE_MAX_CHARS + 1)),
+        ] {
+            assert!(defect(&set("difficulty", wrong), false).contains("in capitals"));
+        }
+        let acknowledged = |text: &str| set("architectural_acknowledgment", json!(text));
+        assert_eq!(defect(&acknowledged("honoring I-Sec-1"), true), "");
+        assert!(defect(&acknowledged(" "), true).contains("architectural_acknowledgment"));
+        let missing = |manifest: &mut Map<String, Value>| {
+            let _prior = manifest.remove("architectural_acknowledgment");
+        };
+        assert!(defect(&missing, true).contains("architectural_acknowledgment"));
+
+        let qa = |questions: Value| json!({"schema_version": 1, "status": "needs_qa", "needs_qa": {"questions": questions}});
+        let asked = qa(json!([{"id": "q1", "text": "Which?"}]));
+        assert_eq!(implementer_manifest_defect(&asked, false), None);
+        assert!(implementer_manifest_defect(&asked, true).is_some());
+        assert!(implementer_manifest_defect(&qa(json!([])), false).is_some());
+
+        let bailed =
+            |reason: Value| json!({"schema_version": 1, "status": "bailed", "bail_reason": reason});
+        assert_eq!(
+            implementer_manifest_defect(&bailed(json!("blocked")), true),
+            None
+        );
+        assert!(implementer_manifest_defect(&bailed(json!("")), false).is_some());
+        assert!(implementer_manifest_defect(&json!([]), false).is_some());
     }
 
     #[test]

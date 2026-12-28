@@ -40,20 +40,10 @@ Create one flat epic from one open issue number or a verbal task. The forge come
 
 ## Step 1 — Scratch and proposal
 
-Create `$EPIC_TMPDIR` with `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session setup --prefix claude-epic --skip-preflight --skip-branch-check --skip-repo-check`, then activate a fresh `epic-$PPID` sentinel under the deny-edit-write activation directory. Write all artifacts only below `$EPIC_TMPDIR`.
+Create `$EPIC_TMPDIR` with `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session setup --prefix claude-epic --skip-preflight --skip-branch-check --skip-repo-check`, then activate a fresh `epic-$PPID` sentinel under the deny-edit-write activation directory with the command below. Bind the `EPIC_DENY_ACTIVE_SENTINEL` it prints, and stop if it fails. Write all artifacts only below `$EPIC_TMPDIR`.
 
 ```bash
-if [[ -z "${XDG_CACHE_HOME:-}" && -z "${HOME:-}" ]]; then
-  printf '%s\n' "**⚠ /epic: failed to activate the scratch-only Write hook. Aborting.**"
-  exit 1
-fi
-EPIC_DENY_ACTIVE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/larch/deny-edit-write-active"
-EPIC_DENY_ACTIVE_SENTINEL="$EPIC_DENY_ACTIVE_DIR/epic-$PPID"
-if ! mkdir -p "$EPIC_DENY_ACTIVE_DIR" || ! : > "$EPIC_DENY_ACTIVE_SENTINEL"; then
-  printf '%s\n' "**⚠ /epic: failed to activate the scratch-only Write hook. Aborting.**"
-  exit 1
-fi
-printf 'EPIC_DENY_ACTIVE_SENTINEL=%s\n' "$EPIC_DENY_ACTIVE_SENTINEL"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session write-hook-on --skill epic --pid "$PPID"
 ```
 
 Retain the printed sentinel path for terminal cleanup.
@@ -114,14 +104,12 @@ Show one `AskUserQuestion` containing the proposed epic and leaf titles. On resu
 
 Set `EPIC` to `N`. For a new run compose `EPIC_TITLE` as `[EPIC] <title>`, removing the managed lifecycle prefix on a prepared conversion. Adoption and resume keep the exact current epic title. If the resumed batch is empty, skip the child and proceed to Step 4.
 
-Mark the entire pending batch in flight and publish it **before** calling `/issue`. Use these commands for GitHub. GitLab uses G4.
+Mark the entire pending batch in flight and publish it **before** calling `/issue`. Use this command for GitHub: it changes nothing on GitHub unless the batch was marked. GitLab uses G4.
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" epic mark-in-flight \
-  --proposal "$EPIC_TMPDIR/proposal.json" --all-pending true
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" epic mutate \
   --repo "$REPO" --issue "$N" --title "$EPIC_TITLE" \
-  --proposal "$EPIC_TMPDIR/proposal.json"
+  --proposal "$EPIC_TMPDIR/proposal.json" --mark-in-flight true
 ```
 
 For the first GitHub publication, append `--snapshot "$EPIC_TMPDIR/snapshot.json"`. Until it succeeds, keep that snapshot and the approved proposal. If writing the description failed after staging comments, retry the same mutation with both files. The helper checks the current source against the approved snapshot and verifies staging on that issue. After a successful publication, resume from the description and omit `--snapshot`.
@@ -158,22 +146,12 @@ In normal deduplication mode, if `/issue` reports a dependency-analysis degradat
 
 ## Step 4 — Wire and finalize
 
-On GitHub, publish the resolved record with the same title and no conversion flags. Require `EPIC_MUTATED=true` before wiring. Keep the checkpoint on every refusal. A retry can use it even when a forge limit prevents attaching another dependency.
+On GitHub, publish the resolved record with the same title and no conversion flags. With `--then-wire true`, `epic mutate` runs `epic wire` only after `EPIC_MUTATED=true`, and exits with the status of the step that failed. Keep the checkpoint on every refusal. A retry can use it even when a forge limit prevents attaching another dependency.
 
 ```bash
-MUTATION_RC=0
-MUTATION_RESULT=$("${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" epic mutate \
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" epic mutate \
   --repo "$REPO" --issue "$N" --title "$EPIC_TITLE" \
-  --proposal "$EPIC_TMPDIR/proposal.json") || MUTATION_RC=$?
-printf '%s\n' "$MUTATION_RESULT"
-if [ "$MUTATION_RC" -ne 0 ]; then
-  exit "$MUTATION_RC"
-fi
-if ! printf '%s\n' "$MUTATION_RESULT" | grep -Fxq 'EPIC_MUTATED=true'; then
-  exit 1
-fi
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" epic wire \
-  --proposal "$EPIC_TMPDIR/proposal.json"
+  --proposal "$EPIC_TMPDIR/proposal.json" --then-wire true
 ```
 
 Require `GRAPH_WIRED=true`. As the operator, `epic wire` makes every resolved leaf a native sub-issue that also blocks the epic, and applies every recorded leaf-to-leaf edge. Both changes are idempotent, so a resumed run repeats them safely. It then reads the graph back and requires:

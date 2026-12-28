@@ -21,6 +21,7 @@ use larch_core::{
     classify_github_retry, reconcile_mutation, require_asset_content_type, resolve_tag_object_id,
     select_release_for_staging, select_release_for_tag,
 };
+use octocrab::params::repos::Reference;
 use octocrab::repos::releases::MakeLatest;
 use octocrab::{
     Octocrab,
@@ -438,6 +439,10 @@ pub trait ReleaseTransport: Send + Sync {
     ) -> ReleaseFuture<'a, RemoteAsset>;
     /// Delete one asset from a staged draft release.
     fn delete_asset<'a>(&'a self, repo: &RepoSlug, asset_id: u64) -> ReleaseFuture<'a, ()>;
+    /// Delete one draft release by database id.
+    fn delete_release<'a>(&'a self, repo: &RepoSlug, release_id: u64) -> ReleaseFuture<'a, ()>;
+    /// Delete one tag.
+    fn delete_tag<'a>(&'a self, repo: &RepoSlug, tag: &str) -> ReleaseFuture<'a, ()>;
     /// Perform one download hop without following redirects.
     fn fetch_asset_hop<'a>(&'a self, request: &FetchRequest) -> ReleaseFuture<'a, FetchOutcome>;
 }
@@ -880,6 +885,24 @@ impl<'a, T: ReleaseTransport> ReleaseOperations<'a, T> {
                 .await?;
         }
         self.upload_asset(repo, release, upload).await
+    }
+
+    /// Delete one draft release, then its tag.
+    ///
+    /// # Errors
+    /// Fails when the release is no draft, or when either deletion fails.
+    pub async fn roll_back_draft(
+        &self,
+        repo: &RepoSlug,
+        release: &ReleaseState,
+    ) -> Result<(), ReleaseServiceError> {
+        if !release.is_draft() {
+            return Err(ReleaseServiceError::MutationLost);
+        }
+        self.transport
+            .delete_release(repo, release.database_id())
+            .await?;
+        self.transport.delete_tag(repo, release.tag()).await
     }
 
     /// Resolve the object id a release tag points at.
@@ -1529,6 +1552,34 @@ impl ReleaseTransport for OctocrabReleaseTransport<'_> {
         }))
     }
 
+    fn delete_release<'b>(&'b self, repo: &RepoSlug, release_id: u64) -> ReleaseFuture<'b, ()> {
+        let owner = repo.owner().to_owned();
+        let name = repo.repo().to_owned();
+        Box::pin(self.guard(async move {
+            self.service
+                .client
+                .repos(owner, name)
+                .releases()
+                .delete(release_id)
+                .await
+                .map_err(|error| self.mutation_error(&error))
+        }))
+    }
+
+    fn delete_tag<'b>(&'b self, repo: &RepoSlug, tag: &str) -> ReleaseFuture<'b, ()> {
+        let owner = repo.owner().to_owned();
+        let name = repo.repo().to_owned();
+        let tag = Reference::Tag(tag.to_owned());
+        Box::pin(self.guard(async move {
+            self.service
+                .client
+                .repos(owner, name)
+                .delete_ref(&tag)
+                .await
+                .map_err(|error| self.mutation_error(&error))
+        }))
+    }
+
     fn fetch_asset_hop<'b>(&'b self, request: &FetchRequest) -> ReleaseFuture<'b, FetchOutcome> {
         let url = request.url.to_string();
         let max_bytes = request.max_bytes;
@@ -1729,6 +1780,14 @@ mod release_tests {
         fn delete_asset<'a>(&'a self, _repo: &RepoSlug, _id: u64) -> ReleaseFuture<'a, ()> {
             let outcome = pop(&self.delete);
             Box::pin(async move { outcome.unwrap_or(Err(ReleaseServiceError::MutationLost)) })
+        }
+
+        fn delete_release<'a>(&'a self, repo: &RepoSlug, id: u64) -> ReleaseFuture<'a, ()> {
+            self.delete_asset(repo, id)
+        }
+
+        fn delete_tag<'a>(&'a self, repo: &RepoSlug, _tag: &str) -> ReleaseFuture<'a, ()> {
+            self.delete_asset(repo, 0)
         }
 
         fn fetch_asset_hop<'a>(
@@ -2149,6 +2208,27 @@ mod release_tests {
         replace(&transport, &occupied).expect_err("a failed delete stops the upload");
         replace(&transport, &release(7, "v1", false, false, Vec::new()))
             .expect_err("a published release is not replaceable");
+    }
+
+    #[test]
+    fn only_a_draft_is_rolled_back_and_either_failed_deletion_shows() {
+        let failed = || Err(ReleaseServiceError::MutationLost);
+        for (draft, script, rolled_back) in [
+            (true, vec![Ok(()), Ok(())], true),
+            (true, vec![failed(), Ok(())], false),
+            (true, vec![Ok(()), failed()], false),
+            (false, vec![Ok(()), Ok(())], false),
+        ] {
+            let transport = FakeTransport {
+                delete: Mutex::new(script.into()),
+                ..FakeTransport::default()
+            };
+            let state = release(7, "v1", draft, false, Vec::new());
+            let result = run(ReleaseOperations::new(&transport).roll_back_draft(&repo(), &state));
+            assert_eq!(result.is_ok(), rolled_back);
+            // A published release is refused before anything is deleted.
+            assert_eq!(transport.delete.lock().expect("queue").len() == 2, !draft);
+        }
     }
 
     #[test]
@@ -2590,6 +2670,24 @@ mod transport_tests {
                 .is_ok()
         );
         server.join().expect("policy setup stub");
+    }
+
+    #[tokio::test]
+    async fn a_rollback_deletes_the_release_and_then_the_tag() {
+        let (service, _base, server) = stub(vec![
+            json_reply_expecting(204, &json!(null), "DELETE /repos/o/r/releases/7 "),
+            json_reply_expecting(204, &json!(null), "DELETE /repos/o/r/git/refs/tags/v1 "),
+        ]);
+        let cancellation = Cancellation::new();
+        let transport = OctocrabReleaseTransport::new(&service, &cancellation);
+        ReleaseOperations::new(&transport)
+            .roll_back_draft(
+                &repo(),
+                &ReleaseState::new(7, "v1", true, false, Vec::new()).expect("valid release"),
+            )
+            .await
+            .expect("both deletions");
+        server.join().expect("both requests");
     }
 
     #[tokio::test]

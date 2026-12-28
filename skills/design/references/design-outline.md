@@ -64,17 +64,13 @@ Write `$DESIGN_TMPDIR/design-outline.md` with this exact top-level structure. Us
 
 ## Architectural guideline presentation
 
-After Output and before approval or auto-approval, bind `REPO_ROOT` from the Step 0 source env in the same Bash fence before any guideline helper call:
+After Output and before approval or auto-approval, bind the `REPO_ROOT` that this command prints from the Step 0 source env, before any guideline helper call:
 
 ```bash
-. "$DESIGN_TMPDIR/source-env.sh"
-if [ -z "${REPO_ROOT:-}" ]; then
-  printf '%s\n' '**⚠ 1d.7: REPO_ROOT unavailable; repair Step 0 source-env.sh before architectural invariant/guideline presentation.**'
-  exit 1
-fi
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" design repo-root --design-tmpdir "$DESIGN_TMPDIR" --step 1d.7
 ```
 
-If `REPO_ROOT` is still empty or unavailable after binding, stop Step 1d.7 for repair before `present-note`, approval, auto-approval, or plan drafting. Then run `scripts/larch.sh architectural-invariants present-note --repo-root "$REPO_ROOT"` before `scripts/larch.sh architectural-guidelines present-note --repo-root "$REPO_ROOT"`. A present-but-empty invariants file is a clean no-assessment no-op.
+If the command exits non-zero, stop Step 1d.7 for repair before `present-note`, approval, auto-approval, or plan drafting. Then run `scripts/larch.sh architectural-invariants present-note --repo-root "$REPO_ROOT"` before `scripts/larch.sh architectural-guidelines present-note --repo-root "$REPO_ROOT"`. A present-but-empty invariants file is a clean no-assessment no-op.
 
 - Without `INVARIANTS_VIOLATION_ASSESSMENT_REQUIRED=true` or `GUIDELINES_DEVIATION_ASSESSMENT_REQUIRED=true`, print the helper output as emitted.
 - With `GUIDELINES_DEVIATION_ASSESSMENT_REQUIRED=true`, assess parsed untrusted entries against the just-printed `$DESIGN_TMPDIR/design-outline.md`, not `plan.txt` or the final plan.

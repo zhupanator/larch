@@ -144,6 +144,10 @@ struct StartArguments {
     clone_path: String,
     sentinels: Vec<String>,
     merge_result_env: String,
+    /// Empty the merge-result envelope once the slot is free.
+    reset_merge_result_env: bool,
+    /// Make the job's directory, its name starting so, in place of `--tmpdir`.
+    new_tmpdir: String,
     terminal_stdout_key: String,
     command: Vec<String>,
 }
@@ -193,7 +197,7 @@ pub fn start(arguments: &[OsString]) -> ExitCode {
     }
     if requests_help(arguments) {
         return help(
-            "usage: bgjob start --step STEP [--tmpdir PATH] --budget-s SECONDS [--clone-path DIR] [--terminal-stdout-key KEY] [options] -- COMMAND...",
+            "usage: bgjob start --step STEP [--tmpdir PATH | --new-tmpdir PREFIX] --budget-s SECONDS [--clone-path DIR] [--merge-result-env PATH [--reset-merge-result-env]] [--terminal-stdout-key KEY] [options] -- COMMAND...",
         );
     }
     let parsed = match parse_start(arguments) {
@@ -215,7 +219,7 @@ pub fn start(arguments: &[OsString]) -> ExitCode {
             })
             .map_or_else(|_| ExitCode::from(2), |()| ExitCode::SUCCESS);
     }
-    match launch(&parsed) {
+    match launch_in_new_tmpdir(parsed, launch) {
         Ok(output) => {
             print!("{output}");
             ExitCode::SUCCESS
@@ -231,7 +235,29 @@ pub fn start(arguments: &[OsString]) -> ExitCode {
 ///
 /// Arguments not in their form, and a job that could not be launched.
 pub fn start_output(arguments: &[OsString]) -> Result<String, String> {
-    launch(&parse_start(arguments)?)
+    launch_in_new_tmpdir(parse_start(arguments)?, launch)
+}
+
+/// Launch, in a directory made for the job when `--new-tmpdir` asks for one.
+/// Its `BGJOB_TMPDIR` row comes first, and a refused launch leaves none behind.
+fn launch_in_new_tmpdir(
+    mut parsed: StartArguments,
+    launch: impl FnOnce(&StartArguments) -> Result<String, String>,
+) -> Result<String, String> {
+    if parsed.new_tmpdir.is_empty() {
+        return launch(&parsed);
+    }
+    let made = tempfile::Builder::new()
+        .prefix(&format!("{}-", parsed.new_tmpdir))
+        .tempdir()
+        .map_err(|error| one_line(&error))?;
+    made.path()
+        .to_str()
+        .ok_or("invalid-argument-encoding")?
+        .clone_into(&mut parsed.tmpdir);
+    let output = launch(&parsed)?;
+    let _kept = made.keep();
+    Ok(format!("BGJOB_TMPDIR={}\n{output}", parsed.tmpdir))
 }
 
 /// Report the completed result, a chunk timeout, or an unrecoverable daemon.
@@ -812,6 +838,11 @@ fn launch(parsed: &StartArguments) -> Result<String, String> {
         registry_path(&spec.run_id, &spec.step, None).map_err(|error| one_line(&error))?;
     let slot = SlotLock::acquire(&registry).map_err(|error| one_line(&error))?;
     free_slot(&slot)?;
+    if parsed.reset_merge_result_env
+        && let Some(path) = &spec.merge_result_env
+    {
+        fs::write(path, "").map_err(|error| one_line(&error))?;
+    }
     spawn_daemon(&spec, &[], &slot)
 }
 
@@ -1072,6 +1103,15 @@ fn parse_start(arguments: &[OsString]) -> Result<StartArguments, String> {
                 parsed.merge_result_env =
                     take_option_value(&values, &mut index, inline, "missing-option-argument")?;
             }
+            "--reset-merge-result-env" if inline.is_none() => {
+                parsed.reset_merge_result_env = true;
+            }
+            "--new-tmpdir" => {
+                parsed.new_tmpdir =
+                    take_option_value(&values, &mut index, inline, "missing-option-argument")?;
+                validate_slug(&parsed.new_tmpdir, "new-tmpdir")
+                    .map_err(|_| "invalid-new-tmpdir")?;
+            }
             "--terminal-stdout-key" => {
                 parsed.terminal_stdout_key =
                     take_option_value(&values, &mut index, inline, "missing-option-argument")?;
@@ -1103,11 +1143,18 @@ fn finish_start(mut parsed: StartArguments) -> Result<StartArguments, String> {
         Some(budget) if budget <= 0 => return Err("invalid-budget".to_owned()),
         Some(_) => {}
     }
-    if parsed.tmpdir.is_empty() {
-        parsed.tmpdir = env_string(ENV_IMPLEMENT_TMPDIR);
+    if parsed.reset_merge_result_env && parsed.merge_result_env.is_empty() {
+        return Err("missing-merge-result-env".to_owned());
     }
-    if parsed.tmpdir.is_empty() {
-        return Err("missing-tmpdir".to_owned());
+    if parsed.new_tmpdir.is_empty() {
+        if parsed.tmpdir.is_empty() {
+            parsed.tmpdir = env_string(ENV_IMPLEMENT_TMPDIR);
+        }
+        if parsed.tmpdir.is_empty() {
+            return Err("missing-tmpdir".to_owned());
+        }
+    } else if !parsed.tmpdir.is_empty() {
+        return Err("tmpdir-given-twice".to_owned());
     }
     validate_worker_program(&parsed.command)?;
     Ok(parsed)
@@ -2874,6 +2921,49 @@ mod tests {
         let (host, ..) = job_with_daemon(root.path(), None);
         let (count, _) = reap_entries(&host, iter_entries_at(&registry), Some(limit));
         assert!(count > 0 && host.monotonic_now() <= limit);
+    }
+
+    #[test]
+    fn a_job_gets_a_directory_of_its_own_only_when_it_starts() {
+        let line = |extra: &[&str]| {
+            let head = ["--step", "s", "--budget-s", "5"];
+            let all = head.iter().chain(extra).chain(&["--", "/bin/echo"]);
+            parse_start(&all.map(OsString::from).collect::<Vec<_>>())
+        };
+        for (extra, token) in [
+            (&["--new-tmpdir", "a/b"][..], "invalid-new-tmpdir"),
+            (&["--new-tmpdir", ""], "invalid-new-tmpdir"),
+            (
+                &["--new-tmpdir", "a", "--tmpdir", "/t"],
+                "tmpdir-given-twice",
+            ),
+            (
+                &["--tmpdir", "/t", "--reset-merge-result-env"],
+                "missing-merge-result-env",
+            ),
+        ] {
+            assert_eq!(line(extra).expect_err("refused"), token);
+        }
+        let parsed = || line(&["--new-tmpdir", "larch-test-job"]).expect("a usable line");
+        let mut made = std::path::PathBuf::new();
+        let mut run = |outcome: Result<String, String>| {
+            super::launch_in_new_tmpdir(parsed(), |parsed| {
+                made = parsed.tmpdir.clone().into();
+                assert!(made.is_dir());
+                outcome
+            })
+            .map(|output| (output, made.clone()))
+            .map_err(|error| (error, made.clone()))
+        };
+        let (error, gone) = run(Err("slot-occupied".to_owned())).expect_err("refused");
+        assert_eq!(error, "slot-occupied");
+        assert!(!gone.exists(), "a refused launch leaves no directory");
+        let (output, kept) = run(Ok("STARTED\n".to_owned())).expect("started");
+        assert_eq!(
+            output,
+            format!("BGJOB_TMPDIR={}\nSTARTED\n", kept.display())
+        );
+        std::fs::remove_dir(kept).expect("the kept directory");
     }
 
     #[test]

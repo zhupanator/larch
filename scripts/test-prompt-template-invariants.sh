@@ -8,6 +8,15 @@
 unset IMPLEMENT_TMPDIR DESIGN_TMPDIR REVIEW_TMPDIR RESEARCH_TMPDIR SESSION_TMPDIR
 set -euo pipefail
 
+# Start again with no login, no setting and no vendor program of the developer:
+# a home of its own, and refusing stand-ins first on PATH. `exec` keeps the pid,
+# so a value inherited from another harness doesn't count.
+if [[ "${LARCH_HARNESS_ISOLATED:-}" != "$$" ]]; then
+    exec "$(dirname "$0")/../crates/larch-test-support/isolation/run-test.sh" \
+        /usr/bin/env "LARCH_HARNESS_ISOLATED=$$" "LARCH_BINARY=${LARCH_BINARY:-}" \
+        bash "$0" "$@"
+fi
+
 isolation_probe=false
 if [[ "${1:-}" == "--session-isolation-probe" ]]; then
     isolation_probe=true
@@ -40,6 +49,7 @@ if [[ "$isolation_probe" != "true" ]]; then
     printf 'sentinel\n' > "$live_session/execution-issues.md"
     printf 'token sentinel\n' > "$live_session/tokens.jsonl"
     printf 'timing sentinel\n' > "$live_session/timing.tsv"
+    # The probe is told it is isolated already, or the runner would drop these.
     env \
         IMPLEMENT_TMPDIR="$live_session" \
         DESIGN_TMPDIR="$live_session" \
@@ -50,7 +60,7 @@ if [[ "$isolation_probe" != "true" ]]; then
         SESSION_ENV_PATH="$live_session/session-env.sh" \
         LARCH_TOKEN_LEDGER="$live_session/tokens.jsonl" \
         LARCH_TIMING_LEDGER="$live_session/timing.tsv" \
-        bash "$0" --session-isolation-probe >/dev/null
+        bash -c 'LARCH_HARNESS_ISOLATED=$$ exec bash "$0" --session-isolation-probe' "$0" >/dev/null
     cmp -s <(printf 'sentinel\n') "$live_session/execution-issues.md" \
         || fail "poisoned session execution issues changed"
     [[ ! -e "$live_session/vendor-failure-diagnostics.parts" ]] \
@@ -91,33 +101,19 @@ cat > "$findings_file" <<'EOF'
 - **Suggested revision**: Example revision.
 EOF
 printf 'markdownlint: sample failure\n' > "$checks_log"
+# Every vendor program larch can start, each of which only records its name. One
+# that is missing here meets the refusing stand-in of the isolated PATH. larch
+# starts Cursor by its second name when the machine has managed accounts.
 stub_bin="$TMP/bin"
+vendor_starts="$TMP/vendor-starts"
 mkdir -p "$stub_bin"
-cat > "$stub_bin/codex" <<'STUB'
+for vendor in claude codex cursor cursor-agent agent; do
+    cat > "$stub_bin/$vendor" <<STUB
 #!/usr/bin/env bash
-out=""
-last=""
-for arg in "$@"; do
-  [[ "$last" == "--output-last-message" ]] && out="$arg"
-  last="$arg"
+printf '%s\n' '$vendor' >> '$vendor_starts'
+STUB
 done
-[[ -n "$out" ]] || exit 9
-printf 'Narrative output.\n' > "$out"
-STUB
-cat > "$stub_bin/cursor" <<'STUB'
-#!/usr/bin/env bash
-printf '{"result":"NO_ISSUES_FOUND","usage":{"inputTokens":1,"outputTokens":1,"cacheReadTokens":0,"cacheWriteTokens":0}}\n'
-STUB
-cat > "$stub_bin/claude" <<'STUB'
-#!/usr/bin/env bash
-prompt="$(cat)"
-if grep -Fq 'previous attempt produced narrative output' <<< "$prompt"; then
-  printf 'FINDING_1: YES\nOOS_1: NO -- claude retry ok\n'
-else
-  printf 'Narrative output.\n'
-fi
-STUB
-chmod +x "$stub_bin/codex" "$stub_bin/cursor" "$stub_bin/claude"
+chmod +x "$stub_bin"/*
 
 # ── review dispatch-panel prompt source assertions ───────────────────────────
 
@@ -187,13 +183,31 @@ retry_prompt=$(find "$plan_voter_tmp" -name '*plan-voter-prompt-retry.txt' -prin
 
 # ── review-and-fix CLI compose_coder_prompt runtime render smoke ──────────────
 
+# It edits the repository it is started in, so it gets one of its own.
 review_tmp="$TMP/review-fix"
+review_repo="$TMP/review-repo"
 mkdir -p "$review_tmp"
-PATH="$stub_bin:$PATH" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \
+git init -q "$review_repo"
+git -C "$review_repo" -c user.name=test -c user.email=test@example.invalid \
+    commit -q --allow-empty -m start
+# A larch built for coverage writes these where it is started.
+printf '*.profraw\n' >> "$review_repo/.git/info/exclude"
+apply_exit=0
+apply_output="$(cd "$review_repo" && PATH="$stub_bin:$PATH" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \
+    ANTHROPIC_API_KEY=dummy OPENAI_API_KEY=dummy CURSOR_API_KEY=dummy \
+    RUN_EXTERNAL_AGENT_POLL_INTERVAL=0.05 \
     LARCH_QUIET_DISABLE=1 \
     "$REPO_ROOT/scripts/larch.sh" review-and-fix apply-findings \
     --findings-file "$findings_file" \
-    --review-tmpdir "$review_tmp" >/dev/null || true
+    --review-tmpdir "$review_tmp")" || apply_exit=$?
+
+# No stand-in edits anything, so larch asks each coder and then gives the
+# findings to the main agent, which is a success.
+[[ "$apply_exit" == 0 ]] || fail "apply-findings exited $apply_exit: $apply_output $(cat "$review_tmp"/*.log)"
+grep -Fxq 'REVIEW_AND_FIX_STATUS=coder-main-agent-required' <<< "$apply_output" \
+    || fail "apply-findings gave another status: $apply_output"
+[[ "$(sort "$vendor_starts" 2>/dev/null)" == $'claude\ncodex\ncursor' ]] \
+    || fail "apply-findings did not start each stand-in once: $(cat "$vendor_starts" 2>/dev/null)"
 
 coder_prompt=$(find "$review_tmp" -name 'coder-prompt.md' -print -quit)
 [[ -n "$coder_prompt" ]] || fail "coder prompt was not rendered"
@@ -243,18 +257,12 @@ assert_contains "codex implementer architectural acknowledgment field" \
     '"architectural_acknowledgment": "honoring I-Sec-1, G-Rs-2 for this change",' "$REPO_ROOT/skills/implement/prompts/codex-implementer.md"
 assert_contains "cursor implementer architectural acknowledgment field" \
     '"architectural_acknowledgment": "honoring I-Sec-1, G-Rs-2 for this change",' "$REPO_ROOT/skills/implement/prompts/cursor-implementer.md"
-assert_contains "implementer base architectural knowledge snapshot load" \
-    '. "$IMPLEMENT_TMPDIR/step2-architectural-knowledge.env"' "$REPO_ROOT/agents/_implementer-base.md"
-assert_contains "codex implementer architectural knowledge snapshot load" \
-    '. "$IMPLEMENT_TMPDIR/step2-architectural-knowledge.env"' "$REPO_ROOT/skills/implement/prompts/codex-implementer.md"
-assert_contains "cursor implementer architectural knowledge snapshot load" \
-    '. "$IMPLEMENT_TMPDIR/step2-architectural-knowledge.env"' "$REPO_ROOT/skills/implement/prompts/cursor-implementer.md"
-assert_contains "implementer base architectural knowledge jq prefix" \
-    'ARCHITECTURAL_KNOWLEDGE_REQUIRED="$jq_arch_required" jq -e' "$REPO_ROOT/agents/_implementer-base.md"
-assert_contains "codex implementer architectural knowledge jq prefix" \
-    'ARCHITECTURAL_KNOWLEDGE_REQUIRED="$jq_arch_required" jq -e' "$REPO_ROOT/skills/implement/prompts/codex-implementer.md"
-assert_contains "cursor implementer architectural knowledge jq prefix" \
-    'ARCHITECTURAL_KNOWLEDGE_REQUIRED="$jq_arch_required" jq -e' "$REPO_ROOT/skills/implement/prompts/cursor-implementer.md"
+assert_contains "implementer base manifest check" \
+    'implement check-manifest --manifest "<MANIFEST_PATH>.tmp" --knowledge-required' "$REPO_ROOT/agents/_implementer-base.md"
+assert_contains "codex implementer manifest check" \
+    'implement check-manifest --manifest "<MANIFEST_PATH>.tmp" --knowledge-required' "$REPO_ROOT/skills/implement/prompts/codex-implementer.md"
+assert_contains "cursor implementer manifest check" \
+    'implement check-manifest --manifest "<MANIFEST_PATH>.tmp" --knowledge-required' "$REPO_ROOT/skills/implement/prompts/cursor-implementer.md"
 
 # ── Rust render plan-review runtime smoke ───────────────────────────────────────
 

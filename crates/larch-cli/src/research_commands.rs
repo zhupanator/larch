@@ -240,7 +240,7 @@ fn sanitize_planner_line(line: &str) -> String {
 ///
 /// Returns `(reason, exit_code)`. The `success` reason writes the questions to
 /// `output` and exits `0`; every other reason writes nothing.
-fn run_planner_core(raw: &Path, output: &Path) -> (&'static str, u8) {
+pub fn run_planner_core(raw: &Path, output: &Path) -> (&'static str, u8) {
     match fs::metadata(raw) {
         Ok(metadata) if metadata.is_file() && metadata.len() > 0 => {}
         _empty_or_missing => return ("empty_input", 1),

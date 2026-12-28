@@ -33,6 +33,11 @@ checkout whose `HEAD`, local `main`, and `origin/main` revisions match. It then
 uses the typed GitHub Actions owner to collect complete baseline evidence and
 passes it to the pure Rust planning contract.
 
+The baseline sample takes only successful manual (`workflow_dispatch`) runs on
+the baseline branch. They always have the sharded jobs, and a push run has none
+of them. When there is no such run, start one with
+`gh workflow run ci.yaml --ref main` and wait for it to succeed.
+
 - `harness` preserves the complete same-run harness, bootstrap, and jobs cohort.
   It rejects missing evidence, target inventory drift, modeled wall-clock
   regressions, and an over-budget unchanged layout.
@@ -90,7 +95,7 @@ to `ARGS` unchanged, and keep double quotes around a value with spaces:
 |------|---------|-------------|
 | `--kind` | `all` | Selected leg: `harness`, `rust`, or `all` |
 | `--repo` | origin remote | GitHub repository in `owner/name` form; must match `origin` |
-| `--n-runs` | `5` | Successful baseline runs to sample, from 1 through 20 |
+| `--n-runs` | `5` | Successful manual (`workflow_dispatch`) baseline runs to sample, from 1 through 20 |
 | `--branch-prefix` | `rebalance-shards` | Prefix for the new branch |
 | `--n-verify-runs` | `3` | Successful verification runs to dispatch |
 | `--n-rust-shards` | configured | Expected `rust-full-shards` matrix count, from 1 through 32 |

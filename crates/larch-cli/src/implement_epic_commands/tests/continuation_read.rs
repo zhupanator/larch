@@ -118,6 +118,89 @@ mod continuation_read_tests {
         assert!(error.contains("records no such step"), "{error}");
     }
 
+    /// The log of an earlier run comes before the run's own lines, also when
+    /// those were written first (#10077), and a second read adds nothing.
+    #[test]
+    fn an_earlier_log_goes_before_the_runs_own_lines() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let root = fs::canonicalize(temp.path()).expect("root");
+        let r1 = run_dir(&root, "r1", EPIC, StepState::Todo);
+        let r2 = run_dir(&root, "r2", EPIC, StepState::Todo);
+        let started = fs::read_to_string(r2.dir.join("run.tsv")).expect("run.tsv")
+            + "started\t2026-01-02T00:00:00Z\n";
+        fs::write(r2.dir.join("run.tsv"), started).expect("run.tsv");
+        // Its owner still wrote once the new run had begun.
+        let theirs = "- 2026-01-01T00:00:00Z note: a\nmore of a\n- 2026-01-02T00:00:09Z note: b\n";
+        let own = "- 2026-01-02T00:00:05Z ask: q1\n";
+        put(&r1.dir.join("steps/s3"), "log.md", theirs);
+        put(&r2.dir.join("steps/s3"), "log.md", own);
+        let text = continuation(&[format!("{}/r1/steps/s3", root.display())]);
+        for carried in [1, 0] {
+            let lines = read(&r2, &text).expect("read");
+            assert_eq!(lines[1], format!("carried {carried} {}", r1.dir.display()));
+            assert_eq!(
+                fs::read_to_string(r2.dir.join("steps/s3/log.md")).expect("log"),
+                format!("{theirs}{own}")
+            );
+        }
+    }
+
+    /// Two earlier logs of a step, which share the lines carried from one into
+    /// the other, are joined in one read, and a second changes nothing.
+    #[test]
+    fn two_earlier_logs_are_joined_in_one_read() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let root = fs::canonicalize(temp.path()).expect("root");
+        let [r1, r2, r3] = ["r1", "r2", "r3"].map(|r| run_dir(&root, r, EPIC, StepState::Todo));
+        let started = fs::read_to_string(r3.dir.join("run.tsv")).expect("run.tsv")
+            + "started\t2026-01-03T00:00:00Z\n";
+        fs::write(r3.dir.join("run.tsv"), started).expect("run.tsv");
+        let shared = "- 2026-01-01T00:00:00Z note: a\nmore of a\n";
+        // Both wrote in one second, and once the last run had begun.
+        let one = "- 2026-01-02T00:00:02Z note: b\n- 2026-01-03T00:00:09Z note: d\n";
+        let two = "- 2026-01-02T00:00:02Z note: c\n- 2026-01-03T00:00:08Z note: e\n";
+        put(
+            &r1.dir.join("steps/s3"),
+            "log.md",
+            &format!("{shared}{one}"),
+        );
+        put(
+            &r2.dir.join("steps/s3"),
+            "log.md",
+            &format!("{shared}{two}"),
+        );
+        let own = "- 2026-01-03T00:00:05Z ask: q1\n";
+        let file = r3.dir.join("steps/s3/log.md");
+        let text =
+            continuation(&["r1", "r2"].map(|name| format!("{}/{name}/steps/s3", root.display())));
+        let joined = format!(
+            "{shared}- 2026-01-02T00:00:02Z note: b\n- 2026-01-02T00:00:02Z note: c\n- 2026-01-03T00:00:08Z note: e\n- 2026-01-03T00:00:09Z note: d\n"
+        );
+        // In the last case a recovery had joined the first log already.
+        for (had, own, first) in [
+            ("", own, [1, 1]),
+            ("", "", [1, 1]),
+            (&format!("{shared}{one}"), own, [0, 1]),
+        ] {
+            let _ = fs::remove_file(&file);
+            if !own.is_empty() {
+                put(&r3.dir.join("steps/s3"), "log.md", &format!("{had}{own}"));
+            }
+            for carried in [first, [0, 0]] {
+                let lines = read(&r3, &text).expect("read");
+                assert_eq!(
+                    lines[1..],
+                    [(&r1, carried[0]), (&r2, carried[1])]
+                        .map(|(run, carried)| format!("carried {carried} {}", run.dir.display()))
+                );
+                assert_eq!(
+                    fs::read_to_string(&file).expect("log"),
+                    format!("{joined}{own}")
+                );
+            }
+        }
+    }
+
     /// A work not ended (#9184) is under way: a continuation written in its
     /// run names its directory, until the work has its `result`.
     #[test]

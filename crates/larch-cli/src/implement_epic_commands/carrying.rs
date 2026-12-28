@@ -6,7 +6,7 @@
 //! copied only when no check refused: a refusal copies nothing.
 
 use super::{
-    Outcome, Run, Verb,
+    Outcome, Run, Verb, all_file_names,
     cleaning::CLONES,
     file_names,
     ledger::{RUN_TSV, read_pairs},
@@ -32,7 +32,7 @@ use larch_core::implement_epic::{
     table::{StepKind, StepState},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -40,6 +40,16 @@ use std::{
 
 /// The continuation the run read, kept whole.
 pub const CONTINUED: &str = "continued.md";
+
+/// A step's log, which an earlier run's is joined to.
+const LOG: &str = "log.md";
+
+/// The run file with every line of the logs carried into the log of `step`: a
+/// recovery carries them one at a time, and each stays before the run's own
+/// lines. It is no file of the step, so no later run takes it over.
+fn carried_log(step: &str) -> String {
+    format!("carried-log-{step}.md")
+}
 
 /// One file to carry.
 struct Copy {
@@ -98,8 +108,11 @@ fn no_symlink_below(base: &Path, path: &Path) -> Result<(), String> {
 struct Plan<'a> {
     run: &'a Run,
     copies: Vec<Copy>,
-    /// Whether a newer file, and the hand-back, replaces the run's own.
+    /// Whether a newer file replaces the run's own.
     newer: bool,
+    /// With `newer`, whether the hand-back is brought, whatever the age of the
+    /// run's own, or left.
+    handback: bool,
 }
 
 impl Plan<'_> {
@@ -123,7 +136,9 @@ impl Plan<'_> {
         let rel = owed.as_ref().map_or(rel, |(owed, _)| owed);
         let name = rel.rsplit('/').next().unwrap_or(rel);
         // A mark of a record the broken session's checkpoint may not hold.
-        if never_carried(name) || self.newer && name == HANDBACK_RECORDED {
+        // A hand-back that isn't asked for is accounted for where it is.
+        let left = name == HANDBACK_RECORDED || rel == "handback.md" && !self.handback;
+        if never_carried(name) || self.newer && left {
             return Ok(());
         }
         let mut bytes = match &owed {
@@ -136,6 +151,9 @@ impl Plan<'_> {
                 Some(kept) => bytes = kept.into_bytes(),
                 None => return Ok(()),
             }
+        }
+        if rel == LOG {
+            return self.log(source, step, path, bytes);
         }
         if let Some(first) = self
             .copies
@@ -150,12 +168,13 @@ impl Plan<'_> {
             return Ok(());
         }
         let own = self.run.dir.join("steps").join(step).join(rel);
+        let time = modified(path)?;
         if fs::symlink_metadata(&own).is_ok() {
             // A recovery brings the hand-back whatever the age of the one it
             // replaces, which is accounted for, and replaces none moved aside.
             let replaces = self.newer
                 && !moved_aside(name)
-                && (rel == "handback.md" || modified(&own)? < modified(path)?);
+                && (rel == "handback.md" || modified(&own)? < time);
             if !replaces {
                 return Ok(());
             }
@@ -167,10 +186,91 @@ impl Plan<'_> {
             step: step.to_owned(),
             rel: rel.to_owned(),
             bytes,
-            modified: modified(path)?,
+            modified: time,
         });
         source.copies += 1;
         Ok(())
+    }
+
+    /// Plan the log of `step` at `path`, which has `bytes`, joined with the
+    /// logs the earlier directories gave (#10077). It counts as a copy unless
+    /// the run's own, which it may have written to first, or a planned one has
+    /// each of its lines.
+    fn log(
+        &mut self,
+        source: &mut Source,
+        step: &str,
+        path: &Path,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        let mut time = modified(path)?;
+        let own = self.run.dir.join("steps").join(step).join(LOG);
+        let mut new = true;
+        if own.is_file() {
+            new = !self.own_has(step, &bytes)?;
+            time = time.max(modified(&own)?);
+        }
+        let planned = self
+            .copies
+            .iter_mut()
+            .find(|copy| copy.step == step && copy.rel == LOG);
+        if let Some(first) = planned {
+            if has_lines(&first.bytes, &bytes) {
+                return Ok(());
+            }
+            // Neither is the run's own: only their times order them.
+            first.bytes = joined_log(
+                &String::from_utf8_lossy(&first.bytes),
+                &String::from_utf8_lossy(&bytes),
+                |_, _| false,
+            )
+            .into_bytes();
+            first.modified = first.modified.max(time);
+        } else {
+            self.copies.push(Copy {
+                step: step.to_owned(),
+                rel: LOG.to_owned(),
+                bytes,
+                modified: time,
+            });
+        }
+        source.copies += usize::from(new);
+        Ok(())
+    }
+
+    /// Whether the run's own log of `step` is there and has each line of `log`.
+    fn own_has(&self, step: &str, log: &[u8]) -> Result<bool, String> {
+        let own = self.run.dir.join("steps").join(step).join(LOG);
+        if !own.is_file() {
+            return Ok(false);
+        }
+        let has = fs::read(&own).map_err(|error| format!("{}: {error}", own.display()))?;
+        Ok(has_lines(&has, log))
+    }
+
+    /// The log `own` of a step of the run with the earlier runs', `theirs`.
+    /// Its lines that are also in `carried` are no lines of the run's own.
+    fn joined(&self, own: &Path, theirs: &[u8], carried: &str) -> Result<Vec<u8>, String> {
+        let own = fs::read(own).map_err(|error| format!("{}: {error}", own.display()))?;
+        let started = read_pairs(&self.run.dir.join(RUN_TSV))
+            .get("started")
+            .and_then(|time| time.parse().ok());
+        let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+        let carried: BTreeSet<&str> = carried.lines().collect();
+        let of_run = |line: &str, time| time >= started && !carried.contains(line);
+        Ok(joined_log(&text(theirs), &text(&own), of_run).into_bytes())
+    }
+
+    /// Add the lines of `log`, about to be carried into the log of `step`, to
+    /// its [`carried_log`]: all the lines there now.
+    fn keep_carried(&self, step: &str, log: &[u8]) -> Result<String, String> {
+        let name = carried_log(step);
+        let mut kept = self.run.read_kept(&name)?;
+        if !has_lines(kept.as_bytes(), log) {
+            kept = joined_log(&kept, &String::from_utf8_lossy(log), |_, _| false);
+            self.run.write(&name, &kept)?;
+        }
+        Ok(kept)
     }
 
     /// Plan every file under `dir`, subdirectories too, refusing a symlink.
@@ -184,8 +284,8 @@ impl Plan<'_> {
     ) -> Result<(), String> {
         let mut entries: Vec<_> = fs::read_dir(dir)
             .map_err(|error| format!("{}: {error}", dir.display()))?
-            .filter_map(Result::ok)
-            .collect();
+            .collect::<Result<_, _>>()
+            .map_err(|error| format!("{}: {error}", dir.display()))?;
         entries.sort_by_key(fs::DirEntry::file_name);
         for entry in entries {
             let path = entry.path();
@@ -308,6 +408,9 @@ impl Plan<'_> {
         let mut lines = Vec::new();
         let mut by_step: BTreeMap<&str, Vec<&Copy>> = BTreeMap::new();
         for copy in &self.copies {
+            if copy.rel == LOG && self.own_has(&copy.step, &copy.bytes)? {
+                continue;
+            }
             by_step.entry(&copy.step).or_default().push(copy);
         }
         for (step, copies) in by_step {
@@ -323,11 +426,60 @@ impl Plan<'_> {
             }
             write_carried(&dir, &listed)?;
             for copy in copies {
-                write_durable(&dir, &copy.rel, &copy.bytes, Some(copy.modified))?;
+                let own = dir.join(&copy.rel);
+                let mut joined = None;
+                if copy.rel == LOG {
+                    let carried = self.keep_carried(step, &copy.bytes)?;
+                    if own.is_file() {
+                        joined = Some(self.joined(&own, &copy.bytes, &carried)?);
+                    }
+                }
+                let bytes = joined.as_ref().unwrap_or(&copy.bytes);
+                write_durable(&dir, &copy.rel, bytes, Some(copy.modified))?;
             }
         }
         Ok(lines)
     }
+}
+
+/// Whether the log `log` has each line of `other`.
+fn has_lines(log: &[u8], other: &[u8]) -> bool {
+    let lines = |bytes| -> BTreeSet<String> {
+        let text = String::from_utf8_lossy(bytes);
+        text.lines().map(str::to_owned).collect()
+    };
+    lines(log).is_superset(&lines(other))
+}
+
+/// A step's log `own` with the log `theirs` of the earlier runs: every line of
+/// the earlier runs in the order of their times, then the run's own, each once.
+/// `of_run` tells from a line of `own` and its time whether it is the run's. A
+/// line with no time stays under the one before it.
+fn joined_log(
+    theirs: &str,
+    own: &str,
+    of_run: impl Fn(&str, Option<jiff::Timestamp>) -> bool,
+) -> String {
+    let known: BTreeSet<&str> = theirs.lines().collect();
+    let mut lines = Vec::new();
+    for (of_own, text) in [(false, theirs), (true, own)] {
+        let mut key = (false, None);
+        for line in text.lines() {
+            let time = line
+                .strip_prefix("- ")
+                .and_then(|rest| rest.split(' ').next()?.parse::<jiff::Timestamp>().ok());
+            if time.is_some() {
+                key = (of_own && of_run(line, time), time);
+            }
+            if !of_own || !known.contains(line) {
+                lines.push((key, line));
+            }
+        }
+    }
+    lines.sort_by_key(|(key, _)| *key);
+    lines
+        .iter()
+        .fold(String::new(), |text, (_, line)| text + line + "\n")
 }
 
 /// `continuation-read --run <run> [--file <f>]` (rules 5 to 7).
@@ -373,6 +525,7 @@ pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
         run: &run,
         copies: Vec::new(),
         newer: false,
+        handback: false,
     };
     let mut sources = Vec::new();
     for name in &dirs {
@@ -671,13 +824,28 @@ pub fn own_waits(run: &Run, step: &str) -> Result<bool, String> {
     Ok(!ahead(run, &[step])?.is_empty())
 }
 
+/// Whether the step directory `dir` has a file [`carry_step`] may bring with
+/// no hand-back.
+///
+/// # Errors
+/// Names a directory that can't be read: it may have some.
+pub fn has_files(dir: &Path) -> Result<bool, String> {
+    let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    Ok(names.iter().any(|name| {
+        !never_carried(name)
+            && !in_never_carried_dir(name)
+            && name != "handback.md"
+            && name != HANDBACK_RECORDED
+    }))
+}
+
 /// Carry the directory of `step` from a broken session's run `old` into `run`,
-/// each file newer there than here, and its hand-back: the one of `run` must
-/// be accounted for.
+/// each file newer there than here, and only with `handback` its hand-back,
+/// whatever its age: the one of `run` must be accounted for.
 ///
 /// # Errors
 /// As [`read`], copying nothing.
-pub fn carry_step(run: &Run, old: &Run, step: &str) -> Result<Vec<String>, String> {
+pub fn carry_step(run: &Run, old: &Run, step: &str, handback: bool) -> Result<Vec<String>, String> {
     let no_root = || format!("{} has no run root", old.dir.display());
     let root = old.dir.parent().ok_or_else(no_root)?;
     let name = old.dir.file_name().ok_or_else(no_root)?.to_string_lossy();
@@ -692,6 +860,7 @@ pub fn carry_step(run: &Run, old: &Run, step: &str) -> Result<Vec<String>, Strin
         run,
         copies: Vec::new(),
         newer: true,
+        handback,
     };
     let source = plan.source(root, &real_root, &name, &[&named])?;
     let mut lines = plan.copy()?;

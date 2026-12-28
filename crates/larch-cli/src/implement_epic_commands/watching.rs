@@ -330,7 +330,7 @@ impl Finished {
 /// and transcript unchanged before its end is reported unread rather than
 /// read as running: a running agent writes its transcript at every request,
 /// and an owner's or fixer's longest foreground call is 170 seconds (#9446).
-const QUIET_SECONDS: i64 = 900;
+pub(super) const QUIET_SECONDS: i64 = 900;
 
 /// Why the end of a fixer with no `"finished": true` is unread: a
 /// `finished` value of another type, or the agent's files unchanged for
@@ -435,12 +435,19 @@ fn started_at(dir: &Path, stem: &str) -> Result<jiff::Timestamp, String> {
     let mut first = None;
     for line in BufReader::new(file).lines() {
         let line = line.map_err(|_| "is unread".to_owned())?;
-        first = serde_json::from_str::<Value>(&line)
-            .ok()
-            .and_then(|entry| entry.get("timestamp")?.as_str().map(str::to_owned));
-        if first.is_some() {
+        let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(time) = entry.get("timestamp").and_then(Value::as_str) else {
+            continue;
+        };
+        // Its own prompt; entries copied in from the main conversation may
+        // come before it, with the older time they had there (#10077).
+        if entry.get("type").and_then(Value::as_str) == Some("user") {
+            first = Some(time.to_owned());
             break;
         }
+        first.get_or_insert_with(|| time.to_owned());
     }
     let time = first.ok_or_else(|| {
         "is unknown: its transcript has no entry with a `timestamp` key, which Claude Code may have renamed or dropped".to_owned()

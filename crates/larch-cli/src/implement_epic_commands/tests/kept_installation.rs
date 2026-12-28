@@ -28,6 +28,7 @@ mod kept_installation_tests {
         cost::AGENTS_HEADER,
         forge::{Comment, ForgeKind},
         installation::{INSTALLATION_FILE, Installation},
+        table::{StateTable, Step, StepKind, StepState},
     };
     use sha2::{Digest, Sha256};
     use std::{
@@ -1275,6 +1276,15 @@ mod kept_installation_tests {
         fs::write(&lifts, "").expect("no directory");
         refused("larch cannot tell whether an approval restoration is outstanding");
         fs::remove_file(&lifts).expect("lifts");
+        // The files of a step under way, which the next session takes, are no
+        // work that goes on (#10077).
+        let mut step = Step::new("s1", StepKind::Issue, Some("a/app#2"));
+        step.state = StepState::Doing;
+        let mut table = StateTable::new(vec![step]);
+        table.protocol = 2;
+        let of_run = Run { dir: run.clone() };
+        of_run.save_table(&table).expect("table");
+        put(&run.join("steps/s1"), "findings-1.md", "f\n");
         move_to(&kept, &target).expect("quiet");
     }
 

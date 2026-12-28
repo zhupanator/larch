@@ -845,11 +845,35 @@ mod attempts_tests {
                 size: None,
                 reviewer: None,
             };
-            let brief = steps::brief_at(&args, Some("/tmp/x/larch/60.0.0")).expect("brief");
-            let path = brief.lines[0].strip_prefix("brief ").expect("path");
-            let text = fs::read_to_string(path).expect("text");
+            let brief = || {
+                let brief = steps::brief_at(&args, Some("/tmp/x/larch/60.0.0")).expect("brief");
+                let path = brief.lines[0].strip_prefix("brief ").expect("path");
+                fs::read_to_string(path).expect("text")
+            };
             let start = format!("Agreed on {one} at {}, {two} at {moved}, then red", sha(11));
+            let text = brief();
             assert!(text.contains(&start), "{text}");
+            assert!(!text.contains("Pushed since"), "{text}");
+            // The repair owner pushed its fix and broke off (#10077).
+            let fixed = sha(97);
+            let mut fake = world.forge.state();
+            fake.changes
+                .get_mut(&two)
+                .expect("pr")
+                .head
+                .clone_from(&fixed);
+            drop(fake);
+            let text = brief();
+            assert!(text.contains(&start), "{text}");
+            let pushed = format!(" Pushed since, and not agreed on: {two} at {fixed}.\n");
+            assert!(text.ends_with(&pushed), "{text}");
+            // Its fix answered, the next round is due, the marker still there.
+            fs::write(file(&world, "answers-2.md"), "x\n").expect("answers");
+            assert!(file(&world, "fix-round").is_file());
+            let text = brief();
+            assert!(text.starts_with("In review at round 3"), "{text}");
+            let now = format!("{one} at {}, {two} at {fixed}: continue", sha(11));
+            assert!(text.contains(&now), "{text}");
         }
     }
 

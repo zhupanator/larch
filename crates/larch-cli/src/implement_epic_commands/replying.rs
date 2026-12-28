@@ -268,23 +268,37 @@ pub fn stop_jobs(args: &StopJobsArgs) -> Verb {
 /// step every step directory of the run, by name.
 ///
 /// # Errors
-/// Refuses an unsafe step name.
+/// Refuses an unsafe step name; names a `steps` directory that can't be read,
+/// since it may have some (#10077).
 pub(super) fn swept(run: &Run, step: Option<&str>) -> Result<Vec<(String, PathBuf)>, String> {
-    let names = step.map_or_else(
-        || {
-            let mut names: Vec<String> = file_names(&run.dir.join("steps"))
-                .into_iter()
-                .filter(|name| is_token(name) && run.dir.join("steps").join(name).is_dir())
-                .collect();
-            names.sort();
-            names
-        },
-        |step| vec![step.to_owned()],
-    );
+    let names = step.map_or_else(|| step_names(run), |step| Ok(vec![step.to_owned()]))?;
     let mut dirs = Vec::new();
     for name in names {
         let dir = run.step_dir(&name)?;
         dirs.push((name, dir));
+    }
+    Ok(dirs)
+}
+
+/// The name of each step directory of the run, sorted; none before its first.
+fn step_names(run: &Run) -> Result<Vec<String>, String> {
+    use std::io::ErrorKind::NotFound;
+    let steps = run.dir.join("steps");
+    let unread = |path: &Path, error| format!("{}: {error}", path.display());
+    let mut names = match all_file_names(&steps) {
+        Err(error) if error.kind() == NotFound => Vec::new(),
+        names => names.map_err(|error| unread(&steps, error))?,
+    };
+    names.retain(|name| is_token(name));
+    names.sort();
+    let mut dirs = Vec::new();
+    for name in names {
+        let path = steps.join(&name);
+        match fs::metadata(&path) {
+            Ok(meta) if meta.is_dir() => dirs.push(name),
+            Err(error) if error.kind() != NotFound => return Err(unread(&path, error)),
+            _ => {}
+        }
     }
     Ok(dirs)
 }

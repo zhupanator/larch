@@ -197,9 +197,10 @@ impl Owner {
             no_tags: true,
             mode: FetchMode::Standard,
         };
-        self.runtime
-            .block_on(self.git.cli()?.fetch(request, &self.git.cancellation))
-            .map_err(|error| failed(&format!("fetch the target branch {branch}"), &error))?;
+        self.runtime.block_on(
+            self.git
+                .fetch(&format!("fetch the target branch {branch}"), request),
+        )?;
         Ok(tracking)
     }
 

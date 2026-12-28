@@ -116,7 +116,7 @@ impl Owner {
         let panel = |args: &_, held: &[String]| {
             review_panel_with(
                 args,
-                held,
+                Some(held),
                 |args, dir, parts| {
                     in_turn(|call| noticed(args, self.job_call(call)), args, dir, parts)
                 },
@@ -761,6 +761,7 @@ fn a_replaced_session_is_noted(kind: ForgeKind) {
         answers: None,
         before: None,
         paths: None,
+        spent: Vec::new(),
     };
     let lines = vec![line.to_owned(), "wrote findings-1-codex.md".to_owned()];
     let ended = noticed(&args, Ok(Outcome::ok(lines.clone()))).expect("noticed");

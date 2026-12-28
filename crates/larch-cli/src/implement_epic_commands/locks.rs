@@ -342,7 +342,17 @@ impl SystemProcesses {
         }
     }
 
+    /// The start time and command line of `pid`. A test's own are read once.
     fn identity(&self, pid: u32) -> Option<(String, String)> {
+        #[cfg(test)]
+        if pid == std::process::id() {
+            static OWN: std::sync::OnceLock<Option<(String, String)>> = std::sync::OnceLock::new();
+            return OWN.get_or_init(|| self.ask(pid)).clone();
+        }
+        self.ask(pid)
+    }
+
+    fn ask(&self, pid: u32) -> Option<(String, String)> {
         let pid = i32::try_from(pid).ok()?;
         let IdentityProbeOutput::Stdout(stdout) = self.host.probe_ps_identity(pid) else {
             return None;

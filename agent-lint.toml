@@ -1026,25 +1026,25 @@ conditional-sources = [
   "skills/implement-epic/references/v2/debugged.md",
 ]
 root-max-lines = 232
-root-max-tokens = 13319
-root-max-content-tokens = 13304
+root-max-tokens = 13569
+root-max-content-tokens = 13554
 closure-max-lines = 232
-closure-max-tokens = 13319
-closure-max-content-tokens = 13304
+closure-max-tokens = 13569
+closure-max-content-tokens = 13554
 conditional-max-lines = 163
-conditional-max-tokens = 3652
-conditional-max-content-tokens = 3642
+conditional-max-tokens = 3664
+conditional-max-content-tokens = 3654
 
 [[lint.prompt-source-budgets]]
 name = "epic-owner"
 roots = ["skills/implement-epic/references/v2/owner.md"]
 conditional-sources = ["skills/implement-epic/references/v2/bug-report.md"]
 root-max-lines = 134
-root-max-tokens = 7809
-root-max-content-tokens = 7803
+root-max-tokens = 7865
+root-max-content-tokens = 7859
 closure-max-lines = 134
-closure-max-tokens = 7809
-closure-max-content-tokens = 7803
+closure-max-tokens = 7865
+closure-max-content-tokens = 7859
 conditional-max-lines = 19
 conditional-max-tokens = 449
 conditional-max-content-tokens = 447

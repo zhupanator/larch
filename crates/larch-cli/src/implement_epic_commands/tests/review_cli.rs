@@ -2,7 +2,7 @@
 //! with a copy of a stored clone of the step, and the reviewer CLIs and git
 //! answered in the test's process, but where a test says that it runs them.
 #[cfg(test)]
-mod review_cli_tests {
+pub(super) mod review_cli_tests {
     use super::super::{
         World, block_on, lines, loop_ledger::loop_ledger_tests::Loop, names, panel,
     };
@@ -556,6 +556,29 @@ fi
 
         /// The call's outcome, whatever its exit.
         fn outcome_with(&self, args: &ReviewCliArgs, pins: &PanelPins) -> Result<Outcome, String> {
+            block_on(self.reviewing(args, pins))
+        }
+
+        /// The call's end, or none when its process is gone once `cut` is told.
+        fn outcome_unless(
+            &self,
+            args: &ReviewCliArgs,
+            cut: &tokio::sync::Notify,
+        ) -> Option<Result<Outcome, String>> {
+            let pins = PanelPins::shipped().expect("shipped pins");
+            block_on(async {
+                tokio::select! {
+                    ended = self.reviewing(args, &pins) => Some(ended),
+                    () = cut.notified() => None,
+                }
+            })
+        }
+
+        async fn reviewing(
+            &self,
+            args: &ReviewCliArgs,
+            pins: &PanelPins,
+        ) -> Result<Outcome, String> {
             let limits = cli_limits(|_| None).expect("limits");
             let path = format!("{}:/usr/bin:/bin", self.bin.display());
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
@@ -568,13 +591,14 @@ fi
                 codex_route: larch_core::accounts::AccountRoute::Login,
                 account: None,
             };
-            block_on(review_cli(
+            review_cli(
                 self.world.dyn_forge(),
                 &self.run,
                 args,
                 &setup,
                 std::future::pending(),
-            ))
+            )
+            .await
         }
 
         fn call(&self, args: &ReviewCliArgs) -> Result<Vec<String>, String> {
@@ -1900,7 +1924,7 @@ fi
         outcome.lines.last().map_or("", String::as_str)
     }
 
-    mod programs;
+    pub(in crate::implement_epic_commands::tests) mod programs;
     mod sorting;
 
     /// Acceptance 1: a Codex review giving the second head as 7 characters
@@ -3348,7 +3372,7 @@ fi
             })
             .unwrap_or_else(|| panic!("no route for {reason}"));
         assert!(
-            route.contains("waiting-add --run $RUN --kind question --holds <step> "),
+            route.contains("waiting-add --handle $HANDLE --kind question --holds <step> "),
             "{route}"
         );
         assert!(!route.contains("found --run"), "{route}");

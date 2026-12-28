@@ -8,7 +8,9 @@ use super::{
     binding::{Pace, is_gitlab, with_forge},
     carrying::is_past,
     checkpoint::{durable, not_adopted_line, session_start, unadopt},
-    finding, named_step, posting, read_file, read_optional_file,
+    finding,
+    handles::Holder,
+    named_step, posting, read_file, read_optional_file,
     recording::{StateLock, keep_line},
     recovering::refuse_hiding,
     round_names, step_log,
@@ -854,7 +856,7 @@ fn start_line(
 
 /// The owner brief's land line: the session agent lands a step that merges
 /// after others or has a check around its merge; the owner lands any other.
-fn land_line(run: &Run, step: &Step) -> String {
+fn land_line(step: &Step) -> String {
     if let Some(why) = session_lands(step) {
         // #9207: the session agent, never a loop driver, lands it.
         return format!(
@@ -869,9 +871,7 @@ fn land_line(run: &Run, step: &Step) -> String {
     // #9207: the owner lands before the session records its PRs, so it
     // names them and their agreed heads.
     format!(
-        "You land this step: `\"${{CLAUDE_PLUGIN_ROOT}}/scripts/larch.sh\" implement-epic land --run {} --step {} --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits.{keep}",
-        run.dir.display(),
-        step.name
+        "You land this step: `\"${{CLAUDE_PLUGIN_ROOT}}/scripts/larch.sh\" implement-epic land --handle <handle> --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits.{keep}"
     )
 }
 
@@ -964,7 +964,7 @@ fn builtins(
                 &start_line(step, now, &super::file_names(dir), next, fix_round(dir)),
             ),
         ),
-        ("land_line", land_line(run, step)),
+        ("land_line", land_line(step)),
     ]
 }
 
@@ -1068,9 +1068,9 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         .then(|| super::fixing::place_clone(at, role, attempt, &panel.changes, &mut values))
         .transpose()?
         .flatten();
-    if role == brief::Role::Owner {
-        owner_values(run, step, &template, &mut values)?;
-    }
+    owner_values(run, (role, step), &template, &mut values)?;
+    let agent = (role, number, round, attempt);
+    place_handle(run, &args.step, &template, agent, &mut values)?;
     let filled = brief::fill(&template, &values, &["context", "findings"])?;
     let part =
         super::debugging::brief_part(run, (&args.step, role.is_panel(), &description), root)?;
@@ -1100,6 +1100,31 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     Ok(Outcome::ok(lines))
 }
 
+/// The handle of an owner's or a fixer's calls, for a template that has one
+/// (#10050): `agent` is its role, its number, its round and its attempt.
+///
+/// # Errors
+/// Refuses another role's template, and names a record it can't write.
+fn place_handle(
+    run: &Run,
+    step: &str,
+    template: &str,
+    (role, number, round, attempt): (brief::Role, u32, u32, Option<u32>),
+    values: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    if !template.contains("{{handle}}") {
+        return Ok(());
+    }
+    let holder = match (role, attempt) {
+        (brief::Role::Owner, _) => Holder::Owner(number),
+        (brief::Role::Fixer, Some(attempt)) => Holder::Fixer { round, attempt },
+        _ => return Err(format!("no handle for a {}'s brief", role.word())),
+    };
+    let handle = super::handles::make(run, Some(step), holder)?;
+    values.insert("handle".to_owned(), handle);
+    Ok(())
+}
+
 /// Protocol 2's owner brief's values beyond the built-ins (#9207): the
 /// issue's URL, read from the forge, and `<clone>` for the clone the owner
 /// makes with `clone` after its brief.
@@ -1108,10 +1133,13 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
 /// Refuses a step with no issue, and an issue the forge cannot read.
 fn owner_values(
     run: &Run,
-    step: &Step,
+    (role, step): (brief::Role, &Step),
     template: &str,
     values: &mut BTreeMap<String, String>,
 ) -> Result<(), String> {
+    if role != brief::Role::Owner {
+        return Ok(());
+    }
     // #9207: the owner makes its clones with `clone`, after its brief, so
     // its clone-call sentence names the one `clone` printed.
     if template.contains("{{clone}}") {

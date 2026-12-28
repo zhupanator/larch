@@ -34,6 +34,7 @@ mod real_trees_tests {
             caps::LastFix,
             forge::{ChangeState, ForgeKind},
             identity::{ObjectSource, Target, head_ref},
+            operator_answers::Carry,
             reviewed::{self as gate_rules, HandMerge},
             same::{self as rule, SameGit},
             table::StepKind,
@@ -1094,6 +1095,18 @@ mod real_trees_tests {
                 let [lower, upper, head] = case.ids(["lower", "upper", head]);
                 let lifted = uncarried(want, &lower, &head);
                 let step = moved_lifted(case, kind, &lower, lifted, &head);
+                if want == Want::Same {
+                    // Only with the upper change is it the same, so the landing
+                    // first asks for a carry to the reviewed head. This record
+                    // answers that; it lands by the lift at the new head.
+                    let carry = Carry {
+                        pr: step.pr.clone(),
+                        from: head.clone(),
+                        to: lower.clone(),
+                        not_carried: Some("another change".to_owned()),
+                    };
+                    write(&step, "carry-1.txt", &format!("{carry}\n"));
+                }
                 let forge = &step.world.forge;
                 let project = names(kind).lib;
                 let top = format!("{project}{}8", names(kind).change);

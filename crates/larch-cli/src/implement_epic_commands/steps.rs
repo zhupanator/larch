@@ -1525,15 +1525,36 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
             blocking: *blocking,
             not_blocking: *not_blocking,
         },
-        _ => return Err(KINDS.to_owned()),
+        (kind, _) => return Err(kind_form(kind)),
     };
     check_counts(&text, claim)?;
     Ok(Outcome::ok(vec!["ok".to_owned()]))
 }
 
-/// The refusal of a kind `check-worker` does not know.
-pub(super) const KINDS: &str =
-    "findings takes 2 counts; answers, compiled and checked take their own flags";
+const FINDINGS_FORM: &str = "`--kind findings --file <file> --counts <blocking>,<not blocking>`";
+const COMPILED_FORM: &str = "`--kind compiled --dir <step dir> --round <n>`";
+const ANSWERS_FORM: &str = "`--kind answers --run <run> --step <step> --file <answers> --findings <findings-<n>.md> [--decisions <file>] --fixed <n> --disputed <n> --later <n> [--prs <PRs>]`";
+const CHECKED_FORM: &str = "`--kind checked --file <findings-<m>-<cli>.md> --findings <findings-<n>.md> --blocking <n> --not-blocking <n> [--only <numbers>]`";
+
+/// The refusal of arguments that are not `kind`'s: the form that kind takes,
+/// or every form for a kind `check-worker` does not know.
+pub(super) fn kind_form(kind: &str) -> String {
+    let form = match kind {
+        "findings" => FINDINGS_FORM,
+        "compiled" => COMPILED_FORM,
+        "answers" => ANSWERS_FORM,
+        "checked" => CHECKED_FORM,
+        "triage" => {
+            return "a triage has no kind of check-worker: `settle --dir <step dir> --round <n>` checks it".to_owned();
+        }
+        _ => {
+            return format!(
+                "no kind `{kind}`: check-worker takes {FINDINGS_FORM}, {COMPILED_FORM}, {ANSWERS_FORM} or {CHECKED_FORM}"
+            );
+        }
+    };
+    format!("check-worker takes {form}")
+}
 
 /// `check-worker --kind compiled --dir <step dir> --round <n>` (protocol 2):
 /// check `findings-<n>.md` against the tally of `settle`, then append the
@@ -1542,8 +1563,11 @@ pub(super) const KINDS: &str =
 fn check_compiled(dir: &Path, round: u32, kind: &str) -> Verb {
     let (run, step) = step_of(dir)?;
     let step = step.as_str();
-    if run.protocol()? != 2 || kind != "compiled" {
-        return Err(KINDS.to_owned());
+    if kind != "compiled" {
+        return Err(kind_form(kind));
+    }
+    if run.protocol()? != 2 {
+        return Err("--kind compiled is protocol 2's".to_owned());
     }
     let migrated = super::checkpoint::migrated(&run, step);
     let compiled = compiled::check(round, &settle_files(dir)?, migrated)
@@ -1610,7 +1634,10 @@ fn check_answers(args: &CheckWorkerArgs, file: &Path) -> Verb {
         );
     }
     let (Some(fixed), Some(disputed), Some(later)) = (args.fixed, args.disputed, args.later) else {
-        return Err("protocol 2's answers need --fixed, --disputed and --later".to_owned());
+        return Err(format!(
+            "protocol 2's answers need --fixed, --disputed and --later: {}",
+            kind_form("answers")
+        ));
     };
     if let (Some(run), Some(step)) = (&args.run, &args.step) {
         Run::open(run)?.step_dir(step)?;

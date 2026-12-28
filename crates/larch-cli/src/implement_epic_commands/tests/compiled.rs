@@ -174,16 +174,41 @@ pub(super) mod compiled_tests {
         );
     }
 
+    /// #10040: `--kind answers` or `--kind triage` with `--dir` and `--round`
+    /// was told "findings takes 2 counts".
+    #[test]
+    fn a_kind_given_the_compiled_arguments_is_told_its_own_form() {
+        for (kind, form) in [
+            (
+                "answers",
+                "--kind answers --run <run> --step <step> --file <answers> --findings <findings-<n>.md> [--decisions <file>] --fixed <n> --disputed <n> --later <n>",
+            ),
+            (
+                "checked",
+                "--kind checked --file <findings-<m>-<cli>.md> --findings <findings-<n>.md> --blocking <n> --not-blocking <n>",
+            ),
+            (
+                "findings",
+                "--kind findings --file <file> --counts <blocking>,<not blocking>",
+            ),
+            ("triage", "`settle --dir <step dir> --round <n>` checks it"),
+            (
+                "votes",
+                "no kind `votes`: check-worker takes `--kind findings",
+            ),
+        ] {
+            let refusal = steps::kind_form(kind);
+            assert!(refusal.contains(form), "{kind}: {refusal}");
+        }
+    }
+
     #[test]
     fn protocol_one_refuses_compiled_as_an_unknown_kind_and_checks_counts_as_before() {
         let world = world("");
         let dir = world.run.dir.join("steps").join("s1");
         assert_eq!(
             compiled(&dir, 1),
-            Err(
-                "findings takes 2 counts; answers, compiled and checked take their own flags"
-                    .to_owned()
-            )
+            Err("--kind compiled is protocol 2's".to_owned())
         );
         assert_eq!(notes(&dir), Vec::<String>::new());
         // A protocol-1 findings file also shows its review (#9302).
@@ -216,10 +241,7 @@ pub(super) mod compiled_tests {
         assert_eq!(counts("findings", "2,0"), Ok(vec!["ok".to_owned()]));
         assert_eq!(
             counts("compiled", "2,0"),
-            Err(
-                "findings takes 2 counts; answers, compiled and checked take their own flags"
-                    .to_owned()
-            )
+            Err("check-worker takes `--kind compiled --dir <step dir> --round <n>`".to_owned())
         );
         let elsewhere = tempfile::tempdir().expect("dir");
         assert!(

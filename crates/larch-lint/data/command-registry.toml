@@ -7326,7 +7326,7 @@ rust = ["release asset-candidate", "release collect-assets", "release validate-a
 [[callers]]
 path = ".pre-commit-config.yaml"
 kind = "ci"
-rust = ["checks run-relevant", "checks rust-clippy", "lint gitleaks"]
+rust = ["checks rust-clippy", "lint gitleaks"]
 
 [[callers]]
 path = "Makefile"
@@ -7417,11 +7417,6 @@ rust = ["hook cleanup-sessionstart"]
 path = "scripts/deny-edit-write.sh"
 kind = "script"
 rust = ["hook deny-edit-write"]
-
-[[callers]]
-path = "scripts/external-tool-registry.sh"
-kind = "script"
-rust = ["agent check-reviewers", "agent collect-results", "agent model-args", "agent run-external-agent", "implement step2-dispatch"]
 
 [[callers]]
 path = "scripts/hook-anti-read-poll.sh"

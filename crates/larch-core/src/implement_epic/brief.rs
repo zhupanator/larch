@@ -2561,6 +2561,37 @@ mod tests {
         );
     }
 
+    /// #10040: the texts give each form that a command refused an agent for.
+    #[test]
+    fn the_briefs_give_the_forms_the_commands_want() {
+        let log = "gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<id>/logs";
+        let push = "`, the sha all 40 hex digits";
+        for (text, forms) in [
+            (
+                OWNER,
+                &[
+                    "`cloned<TAB><path><TAB><head>`, the path alone",
+                    "`raised:` (the ids `<reviewer>-<finding number>`, split by commas)",
+                    "`settle --dir {{step_dir}} --round <n>` checks it",
+                    "`Fix <the settled fix's id, as 1a>: <its text>`",
+                    "`settled: accepted | agreed in round <k> | majority | tie`",
+                    "--findings {{step_dir}}/findings-<n>.md --fixed <n> --disputed <n> --later <n> --prs <PRs>`",
+                    "`git -C <its clone> fetch <the project's remote> <branch>`",
+                    "`land`, `clean`, each `review-panel`",
+                    "as job `clean-<k>`",
+                    push,
+                    log,
+                ][..],
+            ),
+            (FIXER, &["--step fix-{{round}}-check-<k>", push, log][..]),
+            (SESSION, &["`post-merge`, `clean`, `reformat-do`"][..]),
+        ] {
+            for form in forms {
+                assert!(text.contains(form), "{form}");
+            }
+        }
+    }
+
     /// #9436: the owner brief's examples of `ci-wait --pr`, and a `wait`
     /// log text, write the PR with its project, and a copy that writes `<PR>`
     /// or a bare number in any of them fails the v2 lint, as `ci-wait` and

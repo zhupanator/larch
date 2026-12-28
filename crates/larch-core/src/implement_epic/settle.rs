@@ -211,16 +211,15 @@ fn item_heading(line: &str, items: &mut BTreeMap<u32, Item>, faults: &mut Vec<St
     Place::Item(m)
 }
 
+/// The ids of a triage's `raised:` line, apart by commas, blanks or both.
+pub(super) fn raised_ids(line: &str) -> impl Iterator<Item = &str> {
+    line.split([',', ' ', '\t']).filter(|id| !id.is_empty())
+}
+
 fn item_line(m: u32, line: &str, item: &mut Item, faults: &mut Vec<String>) {
     if let Some(rest) = line.strip_prefix("raised:") {
         if item.raised.is_none() {
-            item.raised = Some(
-                rest.split(',')
-                    .map(str::trim)
-                    .filter(|id| !id.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
-            );
+            item.raised = Some(raised_ids(rest).map(str::to_owned).collect());
         }
     } else if let Some(rest) = line.strip_prefix("severity:") {
         if item.severity_line {
@@ -393,7 +392,7 @@ fn cover(round: u32, triage: &Triage, known: &BTreeMap<String, bool>, faults: &m
                 items_of.entry(id.as_str()).or_default().push(*m);
             } else {
                 faults.push(format!(
-                    "item {m} raises `{id}`, which is no finding of round {round}"
+                    "item {m} raises `{id}`, which is no finding of round {round}: want `raised: <reviewer>-<finding number>`, comma-separated"
                 ));
             }
         }

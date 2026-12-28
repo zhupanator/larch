@@ -15,7 +15,7 @@
 
 use super::{
     calls::Calls, finding_origin, inputs, landing::Outcome as Landing, panel_answer,
-    panel_pins::Role, reviewed, rounds, sorting::record,
+    panel_pins::Role, reviewed, rounds, settle, sorting::record,
 };
 use std::{
     borrow::Cow,
@@ -102,7 +102,7 @@ fn raisers(files: &Files, round: u32, k: u32) -> Vec<String> {
         return Vec::new();
     };
     let mut raised = Vec::new();
-    for id in names(ids) {
+    for id in settle::raised_ids(ids) {
         let Some((who, i)) = id.rsplit_once('-') else {
             continue;
         };

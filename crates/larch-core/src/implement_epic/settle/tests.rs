@@ -1029,8 +1029,16 @@ mod settle_tests {
         refused(
             &files,
             1,
-            "item 1 raises `codex-2`, which is no finding of round 1",
+            "item 1 raises `codex-2`, which is no finding of round 1: want `raised: <reviewer>-<finding number>`, comma-separated",
         );
+    }
+
+    /// #10040: `raised: codex-4 opus-2` was read as one id.
+    #[test]
+    fn reads_raised_ids_apart_by_commas_or_blanks() {
+        for line in [" codex-4,opus-2", " codex-4 opus-2", "codex-4 , opus-2 "] {
+            assert!(raised_ids(line).eq(["codex-4", "opus-2"]), "{line}");
+        }
     }
 
     #[test]

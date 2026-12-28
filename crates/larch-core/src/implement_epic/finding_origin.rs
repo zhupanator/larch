@@ -5,7 +5,7 @@
 //! the round and item that first raised it. [`of`] recovers them from the
 //! step's files, a run's from before this rule too; no file holds them.
 
-use super::{caps, checks, checks::Files, inputs, rounds};
+use super::{caps, checks, checks::Files, inputs, rounds, settle};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The round and the number under which a finding first arose.
@@ -132,7 +132,7 @@ pub fn panel_items(files: &Files, round: u32) -> BTreeMap<u32, Option<Origins>> 
         {
             items.entry(m).or_insert_with(|| {
                 let mut origins = Origins::new();
-                for id in ids.split(',').map(str::trim).filter(|id| !id.is_empty()) {
+                for id in settle::raised_ids(ids) {
                     match id.strip_prefix("check-") {
                         Some(i) => origins.extend(of(files, check?, i.parse().ok()?)?),
                         None => {

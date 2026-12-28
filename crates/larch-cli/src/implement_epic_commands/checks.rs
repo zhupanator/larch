@@ -7,7 +7,7 @@
 use super::{
     CheckWorkerArgs, Outcome, Verb, all_file_names, file_names, locks, read_file,
     same::{SameArgs, same},
-    steps::{KINDS, note_once, read_worker_file, settle_files, step_of},
+    steps::{kind_form, note_once, read_worker_file, settle_files, step_of},
 };
 use clap::{Args, Subcommand};
 pub(super) use larch_core::implement_epic::read_optional;
@@ -297,12 +297,12 @@ fn red(args: &RedArgs) -> Verb {
 /// `--findings`, this round's own checkers' files and merged file left out.
 pub(super) fn check_checked(args: &CheckWorkerArgs, file: &Path) -> Verb {
     let Some(findings_path) = &args.findings else {
-        return Err(KINDS.to_owned());
+        return Err(kind_form("checked"));
     };
     let dir = findings_path.parent().unwrap_or_else(|| Path::new("."));
     let (run, _) = step_of(dir)?;
     if run.protocol()? != 2 {
-        return Err(KINDS.to_owned());
+        return Err("--kind checked is protocol 2's".to_owned());
     }
     if args.counts.is_some()
         || args.fixed.is_some()
@@ -316,7 +316,10 @@ pub(super) fn check_checked(args: &CheckWorkerArgs, file: &Path) -> Verb {
         );
     }
     let (Some(blocking), Some(not_blocking)) = (args.blocking, args.not_blocking) else {
-        return Err("--kind checked needs --blocking and --not-blocking".to_owned());
+        return Err(format!(
+            "--kind checked needs --blocking and --not-blocking: {}",
+            kind_form("checked")
+        ));
     };
     let name = file.file_name().map_or_else(
         || file.display().to_string(),

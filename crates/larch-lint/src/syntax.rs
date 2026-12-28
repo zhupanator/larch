@@ -126,6 +126,7 @@ pub fn parse_bash(source: &str) -> Result<tree_sitter::Tree, LintError> {
 }
 
 /// Return the byte range of each Bash comment, in source order.
+#[must_use]
 pub fn bash_comments(tree: &tree_sitter::Tree) -> Vec<std::ops::Range<usize>> {
     let mut comments = Vec::new();
     let mut pending = vec![tree.root_node()];

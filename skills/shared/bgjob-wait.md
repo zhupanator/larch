@@ -77,12 +77,11 @@ that state.
 ## Wrapper launch example
 
 ```bash
-: >"$IMPLEMENT_TMPDIR/.step-5-review-merge.env"
 LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start \
   --step implement-step5-review \
   --tmpdir "$IMPLEMENT_TMPDIR" \
   --budget-s 21600 \
-  --merge-result-env "$IMPLEMENT_TMPDIR/.step-5-review-merge.env" \
+  --merge-result-env "$IMPLEMENT_TMPDIR/.step-5-review-merge.env" --reset-merge-result-env \
   -- \
   bash "${CLAUDE_PLUGIN_ROOT}/skills/implement/scripts/step-5-review.sh" --tmpdir "$IMPLEMENT_TMPDIR"
 ```

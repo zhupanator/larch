@@ -509,9 +509,9 @@ fn prepare_errors_reject_bad_roots_and_artifact_destinations() {
     prepare_help_value.args(["learn-from-bugs", "prepare", "--help=unexpected"]);
     assert!(stderr(&prepare_help_value.assert().code(2)).contains("ignored explicit argument"));
 
-    let mut prepare_missing_out = fixture.command();
-    prepare_missing_out.args(["learn-from-bugs", "prepare", "--limit", "0"]);
-    assert!(stderr(&prepare_missing_out.assert().code(2)).contains("required: --out"));
+    let mut two_lines = fixture.command();
+    two_lines.args(["learn-from-bugs", "resolve-zones", "--zones", "a\nb"]);
+    assert!(stderr(&two_lines.assert().code(2)).contains("no search of one line"));
 
     let mut prepare_unknown = fixture.command();
     prepare_unknown.args([

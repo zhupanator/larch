@@ -151,14 +151,11 @@ Run Codex **second** in the parallel message (after Cursor):
 **On success**, start the Codex lane with bgjob:
 
 ```bash
-# launch-codex-exec.sh owns Codex model args, auth, and retry metadata.
-VALIDATION_CODEX_MERGE_ENV="$RESEARCH_TMPDIR/.validation-codex-merge.env"
-: > "$VALIDATION_CODEX_MERGE_ENV"
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start \
   --step validation-codex \
   --tmpdir "$RESEARCH_TMPDIR" \
   --budget-s 1860 \
-  --merge-result-env "$VALIDATION_CODEX_MERGE_ENV" \
+  --merge-result-env "$RESEARCH_TMPDIR/.validation-codex-merge.env" --reset-merge-result-env \
   -- \
   "${CLAUDE_PLUGIN_ROOT:?}/scripts/larch.sh" agent launch-codex-exec \
   --output "$RESEARCH_TMPDIR/codex-validation-output.txt" \
@@ -227,8 +224,7 @@ If `COLLECT_ARGS` is still empty after the wait-and-fallback handling above, ski
 Then invoke the script with only the launched paths whose bgjob result passed the gate. Pass `--substantive-validation --validation-mode`:
 
 ```bash
-export RESEARCH_TMPDIR
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" agent collect-results --timeout 1860 --substantive-validation --validation-mode "${COLLECT_ARGS[@]}"
+RESEARCH_TMPDIR="$RESEARCH_TMPDIR" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" agent collect-results --timeout 1860 --substantive-validation --validation-mode "${COLLECT_ARGS[@]}"
 ```
 
 Use `timeout: 1860000` on the foreground Bash tool call. The harness auto-backgrounds an overrunning call and notifies on completion.
@@ -239,32 +235,7 @@ Use `timeout: 1860000` on the foreground Bash tool call. The harness auto-backgr
    For each selected output path, set `SIDECAR="${CANDIDATE}.token-record"`. If `$SIDECAR` exists and is non-empty, run both commands and preserve warnings from failed ingestion:
 
    ```bash
-   _append_err="$(mktemp)"
-   set +e
-   "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" token append-record --input "$SIDECAR" --tmpdir "$RESEARCH_TMPDIR" 2>"$_append_err"
-   _append_rc=$?
-   set -e
-   if (( _append_rc != 0 )); then
-     printf 'WARNING: token append-record failed with exit %s' "$_append_rc" >&2
-     if [[ -s "$_append_err" ]]; then printf ': %s' "$(cat "$_append_err")" >&2; fi
-     printf '\n' >&2
-   elif [[ -s "$_append_err" ]]; then
-     printf 'token append-record: %s\n' "$(cat "$_append_err")" >&2
-   fi
-   rm -f "$_append_err"
-   _active_err="$(mktemp)"
-   set +e
-   env -u LARCH_TOKEN_LEDGER -u LARCH_TOKEN_SESSION_ID -u IMPLEMENT_TMPDIR -u DESIGN_TMPDIR -u SESSION_ENV_PATH RESEARCH_TMPDIR="$RESEARCH_TMPDIR" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" token record-vendor-sidecar --input "$SIDECAR" 2>"$_active_err"
-   _active_rc=$?
-   set -e
-   if (( _active_rc != 0 )); then
-     printf 'WARNING: token record-vendor-sidecar failed with exit %s' "$_active_rc" >&2
-     if [[ -s "$_active_err" ]]; then printf ': %s' "$(cat "$_active_err")" >&2; fi
-     printf '\n' >&2
-   elif [[ -s "$_active_err" ]]; then
-     printf 'token record-vendor-sidecar: %s\n' "$(cat "$_active_err")" >&2
-   fi
-   rm -f "$_active_err"
+   env -u LARCH_TOKEN_LEDGER -u LARCH_TOKEN_SESSION_ID -u IMPLEMENT_TMPDIR -u DESIGN_TMPDIR -u SESSION_ENV_PATH RESEARCH_TMPDIR="$RESEARCH_TMPDIR" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" token append-record --input "$SIDECAR" --tmpdir "$RESEARCH_TMPDIR" --active-ledger true
    ```
 
    Keep append-record bound to `--tmpdir "$RESEARCH_TMPDIR"`. Keep active-ledger ingestion bound to `RESEARCH_TMPDIR`. The active-ledger command unsets inherited explicit ledger, session ID, implementation tmpdir, design tmpdir, and session-env variables so validation sidecars cannot write to a leaked parent ledger or slug. Absent sidecars are no-ops. Ingestion is independent of collector status. The zero-externals branch skips this block because `scripts/larch.sh agent collect-results` is not invoked and no validation lane sidecars exist.

@@ -1139,7 +1139,7 @@ fn setup_argument_refusals_match_the_legacy_argparse_usage_bytes() {
         "usage: session setup [--prefix PREFIX] [--skip-preflight]\n",
         "                     [--skip-branch-check] [--skip-repo-check]\n",
         "                     [--check-reviewers] [--skip-codex-probe]\n",
-        "                     [--skip-cursor-probe]\n",
+        "                     [--skip-cursor-probe] [--subdir NAME]\n",
         "                     [--write-session-env WRITE_SESSION_ENV]\n",
         "                     [--caller-env CALLER_ENV]\n",
         "                     [--deny-edit-write DENY_EDIT_WRITE]",
@@ -1175,4 +1175,24 @@ fn setup_argument_refusals_match_the_legacy_argparse_usage_bytes() {
             "{arguments:?}"
         );
     }
+}
+
+#[test]
+fn a_session_gets_the_plain_subdirectory_it_asks_for() {
+    let root = tempfile::tempdir_in(real_temporary_root()).expect("root");
+    let setup = |name: &str| {
+        let line = ["--prefix", "claude-subdir", "--subdir", name];
+        let skips = ["--skip-preflight", "--skip-branch-check", "--skip-repo-check"];
+        run_setup(root.path(), &[&line[..], &skips].concat(), &[])
+    };
+    for name in ["../bodies", "a/b", ".."] {
+        assert_eq!(setup(name).status.code(), Some(4), "{name}");
+    }
+    let (stdout, stderr) = output_text(&setup("bodies"));
+    let session = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("SESSION_TMPDIR="))
+        .unwrap_or_else(|| panic!("no session: {stdout}{stderr}"));
+    assert!(Path::new(session).join("bodies").is_dir());
+    fs::remove_dir_all(session).expect("the session's directory");
 }

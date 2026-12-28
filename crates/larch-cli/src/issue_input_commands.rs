@@ -51,7 +51,8 @@ use std::{
     process::ExitCode,
 };
 
-const PARSE_INPUT_USAGE: &str = "Usage: parse-input --input-file FILE --output-dir DIR";
+const PARSE_INPUT_USAGE: &str =
+    "Usage: parse-input --input-file FILE --output-dir DIR [--output FILE]";
 const ALLOCATE_USAGE: &str = "Usage: allocate-candidates --total-items N";
 const FETCH_USAGE: &str =
     "Usage: fetch-issue-details --numbers N1,N2 --output FILE [--repo OWNER/REPO] [--epic-batch]";
@@ -70,19 +71,40 @@ const DEFAULT_MAX_BODY_CHARS: &str = "4000";
 /// Parse one batch-input file and publish its per-item rows.
 ///
 /// Exits `0` after publishing every row and `1` for an unusable command line, a
-/// missing input file, or a failed body write.
+/// missing input file, or a failed write. `--output` also saves the rows, and
+/// only a complete set of them.
 pub fn parse_input(arguments: &[OsString]) -> ExitCode {
-    let (input_file, output_dir) = match parse_input_arguments(arguments) {
+    let (input_file, output_dir, output) = match parse_input_arguments(arguments) {
         Ok(paths) => paths,
         Err(refusal) => return refusal.report(),
     };
-    match materialize_items(&input_file, &output_dir) {
+    let parsed = materialize_items(&input_file, &output_dir).and_then(|published| {
+        let rows = parsed_rows(&published)?;
+        output.map_or(Ok(()), |output| save_rows(&output, &rows))?;
+        Ok((published, rows))
+    });
+    match parsed {
         Err(detail) => {
             eprintln!("ERROR: {detail}");
             ExitCode::from(1)
         }
-        Ok(published) => emit_parsed_items(&published),
+        Ok((published, rows)) => {
+            print!("{rows}");
+            report_parsed_items(&published);
+            ExitCode::SUCCESS
+        }
     }
+}
+
+/// Parse a batch-input file and save its rows, printing neither them nor a
+/// summary: the first half of a `create-batch --input-file`.
+pub fn save_parsed_input(input: &Path, bodies: &Path, output: &Path) -> Result<(), String> {
+    save_rows(output, &parsed_rows(&materialize_items(input, bodies)?)?)
+}
+
+fn save_rows(output: &Path, rows: &str) -> Result<(), String> {
+    crate::research_commands::write_text_atomic(output, rows)
+        .map_err(|error| format!("{}: {error}", output.display()))
 }
 
 /// One published item: the parse result plus the body file it was written to.
@@ -124,20 +146,25 @@ impl Refusal {
     }
 }
 
-/// Scan the two option pairs `parse-input` requires.
+/// The input file, the bodies' directory, and the file to save the rows in.
+type ParseInputPaths = (PathBuf, PathBuf, Option<PathBuf>);
+
+/// Scan the two option pairs `parse-input` requires, and its optional third.
 ///
 /// A value-taking option that ends the line reads as an unknown option, exactly
 /// as the legacy scanner reported it; both spellings are required.
-fn parse_input_arguments(arguments: &[OsString]) -> Result<(PathBuf, PathBuf), Refusal> {
+fn parse_input_arguments(arguments: &[OsString]) -> Result<ParseInputPaths, Refusal> {
     let refuse = |message: String| Refusal::new([message, PARSE_INPUT_USAGE.to_owned()]);
     let mut input_file = String::new();
     let mut output_dir = String::new();
+    let mut output = None;
     let mut index = 0;
     while index < arguments.len() {
         let token = text_at(arguments, index);
         let target = match token.as_str() {
             "--input-file" => &mut input_file,
             "--output-dir" => &mut output_dir,
+            "--output" => output.insert(String::new()),
             _ => return Err(refuse(format!("Unknown option: {token}"))),
         };
         let Some(value) = arguments.get(index + 1) else {
@@ -152,7 +179,14 @@ fn parse_input_arguments(arguments: &[OsString]) -> Result<(PathBuf, PathBuf), R
     if output_dir.is_empty() {
         return Err(refuse("ERROR: --output-dir is required".to_owned()));
     }
-    Ok((PathBuf::from(input_file), PathBuf::from(output_dir)))
+    if output.as_ref().is_some_and(String::is_empty) {
+        return Err(refuse("ERROR: --output is empty".to_owned()));
+    }
+    Ok((
+        PathBuf::from(input_file),
+        PathBuf::from(output_dir),
+        output.map(PathBuf::from),
+    ))
 }
 
 /// Parse the input file and write one body file per item that has a body.
@@ -237,19 +271,23 @@ fn item_rows(published_item: &PublishedItem, position: usize) -> Vec<(String, St
 /// Every row is composed and checked before any of them is written, so a value
 /// that could forge a contract row refuses the whole parse instead of leaving a
 /// caller with a truncated envelope it would have to detect.
-fn emit_parsed_items(published: &PublishedItems) -> ExitCode {
+fn parsed_rows(published: &PublishedItems) -> Result<String, String> {
     let mut rows: Vec<(String, String)> = Vec::new();
     for (offset, published_item) in published.items.iter().enumerate() {
         rows.extend(item_rows(published_item, offset + 1));
     }
     if let Some((key, _)) = rows.iter().find(|(_, value)| !kv_safe(value)) {
-        eprintln!("ERROR: {key} contained a line break");
-        return ExitCode::from(1);
+        return Err(format!("{key} contained a line break"));
     }
-    for (key, value) in &rows {
-        emit_kv(key, value);
-    }
-    emit_kv("ITEMS_TOTAL", &published.items.len().to_string());
+    rows.push(("ITEMS_TOTAL".to_owned(), published.items.len().to_string()));
+    let lines: Vec<String> = rows
+        .iter()
+        .map(|(key, value)| format!("{key}={value}\n"))
+        .collect();
+    Ok(lines.concat())
+}
+
+fn report_parsed_items(published: &PublishedItems) {
     let titles: Vec<String> = published
         .items
         .iter()
@@ -272,7 +310,6 @@ fn emit_parsed_items(published: &PublishedItems) -> ExitCode {
     } else {
         eprintln!("{summary}: {}", titles.join(", "));
     }
-    ExitCode::SUCCESS
 }
 
 // ---------------------------------------------------- issue allocate-candidates
@@ -996,7 +1033,7 @@ pub fn resolve_repo(arguments: &[OsString]) -> ExitCode {
 // ----------------------------------------------------------- issue probe-blocker
 
 const RESOLVE_REPO_USAGE: &str = "Usage: resolve-repo";
-const PROBE_USAGE: &str = "Usage: probe-blocker --number N [--repo OWNER/REPO]";
+const PROBE_USAGE: &str = "Usage: probe-blocker --number N [--repo OWNER/REPO] [--require-open]";
 
 fn help_requested(arguments: &[OsString]) -> bool {
     arguments
@@ -1027,12 +1064,14 @@ enum ProbeFailure {
 /// Exits `0` with `STATE`, `ID`, `TITLE`, `URL`, and `IS_PR` rows once the
 /// issue is read, whatever its state; `1` with `NOT_FOUND=true` when the
 /// project has no such issue or hides it; and `1` with `ERROR=` otherwise.
+/// With `--require-open` it also exits `1` for a pull request or a closed
+/// issue, and says on stderr why the issue can't block.
 pub fn probe_blocker(arguments: &[OsString]) -> ExitCode {
     if help_requested(arguments) {
         eprintln!("{PROBE_USAGE}");
         return ExitCode::SUCCESS;
     }
-    let (number, repo) = match parse_probe_arguments(arguments) {
+    let (number, repo, require_open) = match parse_probe_arguments(arguments) {
         Ok(parsed) => parsed,
         Err(message) => {
             eprintln!("{message}");
@@ -1051,6 +1090,12 @@ pub fn probe_blocker(arguments: &[OsString]) -> ExitCode {
                 .and_then(|()| probe_gitlab_issue(&origin, number))
         },
     );
+    if require_open && let Some(refusal) = blocker_refusal(number, &repo, &probed) {
+        eprintln!("**ERROR: --blocked-by-issue {refusal}**");
+        if let Ok(_unusable) = probed {
+            return ExitCode::from(1);
+        }
+    }
     match probed {
         Ok(issue) => {
             emit_kv("STATE", if issue.open { "open" } else { "closed" });
@@ -1081,13 +1126,39 @@ pub fn probe_blocker(arguments: &[OsString]) -> ExitCode {
     }
 }
 
-/// Scan `--number N` and the optional `--repo`.
-fn parse_probe_arguments(arguments: &[OsString]) -> Result<(u64, String), String> {
+/// Why the probed issue can't block a new one, or `None` when it can.
+fn blocker_refusal(
+    number: u64,
+    repo: &str,
+    probed: &Result<ProbedIssue, ProbeFailure>,
+) -> Option<String> {
+    match probed {
+        Err(ProbeFailure::NotFound) => Some(format!("{number} not found in {repo} (404).")),
+        Err(ProbeFailure::Failed(detail)) => Some(format!(
+            "probe failed for #{number}: {}",
+            crate::issue_mutation_support::flat_error(detail, 500)
+        )),
+        Ok(issue) if issue.is_pull_request => {
+            Some(format!("{number} refers to a pull request, not an issue."))
+        }
+        Ok(issue) if !issue.open => Some(format!("{number} is not OPEN in {repo} (state=closed).")),
+        Ok(_open) => None,
+    }
+}
+
+/// Scan `--number N`, the optional `--repo`, and `--require-open`.
+fn parse_probe_arguments(arguments: &[OsString]) -> Result<(u64, String, bool), String> {
     let mut number = String::new();
     let mut repo = String::new();
+    let mut require_open = false;
     let mut index = 0;
     while index < arguments.len() {
         let token = text_at(arguments, index);
+        if token == "--require-open" {
+            require_open = true;
+            index += 1;
+            continue;
+        }
         let target = match token.as_str() {
             "--number" => &mut number,
             "--repo" => &mut repo,
@@ -1100,7 +1171,7 @@ fn parse_probe_arguments(arguments: &[OsString]) -> Result<(u64, String), String
         index += 2;
     }
     larch_core::positive_integer(&number)
-        .map(|number| (number, repo))
+        .map(|number| (number, repo, require_open))
         .ok_or_else(|| format!("--number must be a positive integer\n{PROBE_USAGE}"))
 }
 
@@ -1275,7 +1346,7 @@ mod tests {
         let parsed =
             parse_input_arguments(&arguments(&["--input-file", "in", "--output-dir", "out"]))
                 .expect("a usable line");
-        assert_eq!(parsed, (PathBuf::from("in"), PathBuf::from("out")));
+        assert_eq!(parsed, (PathBuf::from("in"), PathBuf::from("out"), None));
         // Every refusal prints its message above the usage block.
         for (line, message) in [
             (
@@ -1883,11 +1954,61 @@ mod gitlab_tests {
     }
 
     #[test]
+    fn a_blocker_is_an_open_issue() {
+        let issue = |open, is_pull_request| {
+            Ok(super::ProbedIssue {
+                open,
+                id: 1,
+                title: "t".to_owned(),
+                url: "u".to_owned(),
+                is_pull_request,
+            })
+        };
+        let refusal = |probed| super::blocker_refusal(7, "o/r", &probed);
+        assert_eq!(refusal(issue(true, false)), None);
+        for (probed, reason) in [
+            (issue(false, false), "7 is not OPEN in o/r (state=closed)."),
+            (
+                issue(true, true),
+                "7 refers to a pull request, not an issue.",
+            ),
+            (
+                Err(super::ProbeFailure::NotFound),
+                "7 not found in o/r (404).",
+            ),
+            (
+                Err(super::ProbeFailure::Failed("down".to_owned())),
+                "probe failed for #7: down",
+            ),
+        ] {
+            assert_eq!(refusal(probed).as_deref(), Some(reason));
+        }
+    }
+
+    #[test]
+    fn a_batch_s_rows_are_saved_whole_or_not_at_all() {
+        let root = tempfile::tempdir().expect("root");
+        let (input, saved) = (root.path().join("in.md"), root.path().join("rows.env"));
+        let save = || super::save_parsed_input(&input, &root.path().join("bodies"), &saved);
+        assert!(save().is_err(), "no input");
+        assert!(!saved.exists());
+        std::fs::write(&input, "### First\n\nBody.\n").expect("input");
+        save().expect("saved");
+        let rows = std::fs::read_to_string(&saved).expect("rows");
+        assert!(rows.contains("ITEM_1_TITLE=First\n"), "{rows}");
+        assert!(rows.ends_with("ITEMS_TOTAL=1\n"), "{rows}");
+    }
+
+    #[test]
     fn the_blocker_probe_needs_a_positive_number() {
         let arguments = |values: &[&str]| values.iter().map(OsString::from).collect::<Vec<_>>();
         assert_eq!(
             parse_probe_arguments(&arguments(&["--number", "7", "--repo", "g/p"])),
-            Ok((7, "g/p".to_owned()))
+            Ok((7, "g/p".to_owned(), false))
+        );
+        assert_eq!(
+            parse_probe_arguments(&arguments(&["--require-open", "--number", "7"])),
+            Ok((7, String::new(), true))
         );
         for line in [
             &["--number", "0"][..],

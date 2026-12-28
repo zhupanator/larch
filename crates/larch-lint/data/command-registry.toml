@@ -8095,7 +8095,7 @@ rust = ["accounts confirm", "accounts login", "accounts plan", "bgjob start", "b
 [[callers]]
 path = "skills/learn-from-bugs/SKILL.md"
 kind = "skill"
-rust = ["issue create-batch", "issue parse-input", "learn-from-bugs check-proposals", "learn-from-bugs filing-deps", "learn-from-bugs prepare", "learn-from-bugs resolve-zones", "learn-from-bugs state-publish", "learn-from-bugs validate-report", "oos file-conflict-deps"]
+rust = ["issue create-batch", "learn-from-bugs check-proposals", "learn-from-bugs filing-deps", "learn-from-bugs prepare", "learn-from-bugs resolve-zones", "learn-from-bugs state-publish", "learn-from-bugs validate-report", "oos file-conflict-deps"]
 
 [[callers]]
 path = "skills/pause/SKILL.md"
@@ -8135,12 +8135,12 @@ rust = ["admission gate", "eval research", "plan-review run", "push rebase", "tr
 [[callers]]
 path = "skills/research/references/research-phase.md"
 kind = "skill"
-rust = ["agent collect-results", "agent launch-codex-exec", "bgjob start", "bgjob wait", "research banner", "research run-planner", "session cleanup-tmpdir", "token append-record", "token lane-write", "token record-vendor-sidecar"]
+rust = ["agent collect-results", "agent launch-codex-exec", "bgjob start", "bgjob wait", "research banner", "research run-planner", "session cleanup-tmpdir", "token append-record", "token lane-write"]
 
 [[callers]]
 path = "skills/research/references/validation-phase.md"
 kind = "skill"
-rust = ["agent collect-results", "agent cursor-auth-preflight", "agent cursor-wrap-prompt", "agent launch-codex-exec", "agent model-args", "agent run-external-agent", "bgjob start", "bgjob wait", "render reviewer", "research banner", "research set-validation-status", "token append-record", "token lane-write", "token record-vendor-sidecar"]
+rust = ["agent collect-results", "agent cursor-auth-preflight", "agent cursor-wrap-prompt", "agent launch-codex-exec", "agent model-args", "agent run-external-agent", "bgjob start", "bgjob wait", "render reviewer", "research banner", "research set-validation-status", "token append-record", "token lane-write"]
 
 [[callers]]
 path = "skills/review-and-fix/SKILL.md"

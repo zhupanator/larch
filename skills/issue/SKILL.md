@@ -96,13 +96,10 @@ The helper prints the GitHub `OWNER/REPO`, or the GitLab project path when `orig
 **Session tmpdir (required before either mode)**: at the top of Step 3, create the session temp directory and the `bodies/` subdirectory that carries per-item body files produced in this step. `$ISSUE_TMPDIR` is used by Step 3 (parser body output + single-mode body file), Step 5 (candidates corpus), and Step 6 (OOS template assembly), then removed at Step 9.
 
 ```bash
-SETUP_OUT=$("${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session setup --prefix claude-issue --skip-preflight --skip-branch-check --skip-repo-check)
-printf '%s\n' "$SETUP_OUT"
-ISSUE_TMPDIR=""
-while IFS= read -r setup_line; do case "$setup_line" in SESSION_TMPDIR=*) ISSUE_TMPDIR="${setup_line#SESSION_TMPDIR=}" ;; esac; done <<< "$SETUP_OUT"
-[[ -n "$ISSUE_TMPDIR" && -d "$ISSUE_TMPDIR" ]] || { echo "**ERROR: session setup did not return SESSION_TMPDIR.**" >&2; exit 1; }
-mkdir -p "$ISSUE_TMPDIR/bodies"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session setup --prefix claude-issue --subdir bodies --skip-preflight --skip-branch-check --skip-repo-check
 ```
+
+Bind `ISSUE_TMPDIR` to the value of the one `SESSION_TMPDIR=` line it prints. Abort if the command fails or that line is absent or empty.
 
 Both single and batch modes use `ITEM_<i>_BODY_FILE=<absolute path to plain-text body file>` as their uniform contract — Step 6 CREATE does not branch on mode.
 
@@ -117,15 +114,10 @@ Produce a single-item list where item 1 is:
 Invoke the parser:
 
 ```bash
-ISSUE_PARSE_OUTPUT="$ISSUE_TMPDIR/parse-output.env"
-PARSE_RC=0
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" issue parse-input \
   --input-file "$INPUT_FILE" \
   --output-dir "$ISSUE_TMPDIR/bodies" \
-  > "$ISSUE_PARSE_OUTPUT" || PARSE_RC=$?
-if [ "$PARSE_RC" -eq 0 ]; then
-  cat "$ISSUE_PARSE_OUTPUT"
-fi
+  --output "$ISSUE_TMPDIR/parse-output.env"
 ```
 
 **Parser exit-status check (MANDATORY)**: after the Bash call, check the parser's exit code. On non-zero (missing flags, missing input, write failure under `set -euo pipefail`), discard any captured stdout as unreliable, emit `**⚠ /issue: issue parse-input failed (exit <N>) — aborting batch-mode run.**` on stderr, run `rm -rf "$ISSUE_TMPDIR"` to clean up any partial body files already written (Step 9 cleanup won't run on this abort path), and exit non-zero. Do NOT proceed to Phase 1/2 or create.
@@ -167,43 +159,10 @@ Parse for `LIST_STATUS`. In normal mode, if `LIST_STATUS=failed` and `BLOCKED_BY
 When `BLOCKED_BY_ISSUE` is non-empty, probe the target issue before Tier-1 reasoning. This probe also runs in `--dry-run`; it is a read-only GET, and dry-run output must include only edges whose caller-supplied blocker passed the same validation as a real run. The Rust probe makes one read on either forge, reports a missing issue as `NOT_FOUND=true`, redacts any failure into one `ERROR=` row, and prints the title without tabs or line breaks, as the `issue list-issues` TSV rows do:
 
 ```bash
-PROBE_RC=0
-PROBE_OUT=$("${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" issue probe-blocker --number "$BLOCKED_BY_ISSUE" --repo "$REPO") || PROBE_RC=$?
-BLOCKED_BY_ISSUE_STATE="" BLOCKED_BY_ISSUE_ID="" BLOCKED_BY_ISSUE_TITLE="" BLOCKED_BY_ISSUE_URL="" BLOCKED_BY_ISSUE_IS_PR=""
-PROBE_NOT_FOUND="" PROBE_ERROR=""
-while IFS= read -r probe_line; do
-  case "$probe_line" in
-    STATE=*) BLOCKED_BY_ISSUE_STATE="${probe_line#STATE=}" ;;
-    ID=*) BLOCKED_BY_ISSUE_ID="${probe_line#ID=}" ;;
-    TITLE=*) BLOCKED_BY_ISSUE_TITLE="${probe_line#TITLE=}" ;;
-    URL=*) BLOCKED_BY_ISSUE_URL="${probe_line#URL=}" ;;
-    IS_PR=*) BLOCKED_BY_ISSUE_IS_PR="${probe_line#IS_PR=}" ;;
-    NOT_FOUND=*) PROBE_NOT_FOUND="${probe_line#NOT_FOUND=}" ;;
-    ERROR=*) PROBE_ERROR="${probe_line#ERROR=}" ;;
-  esac
-done <<< "$PROBE_OUT"
-
-if [[ "$PROBE_RC" -ne 0 ]]; then
-  if [[ "$PROBE_NOT_FOUND" == "true" ]]; then
-    echo "**ERROR: --blocked-by-issue $BLOCKED_BY_ISSUE not found in $REPO (404).**" >&2
-  else
-    echo "**ERROR: --blocked-by-issue probe failed for #$BLOCKED_BY_ISSUE: $PROBE_ERROR**" >&2
-  fi
-  exit 1
-fi
-
-if [[ "$BLOCKED_BY_ISSUE_IS_PR" == "true" ]]; then
-  echo "**ERROR: --blocked-by-issue $BLOCKED_BY_ISSUE refers to a pull request, not an issue.**" >&2
-  exit 1
-fi
-
-if [[ "$BLOCKED_BY_ISSUE_STATE" != "open" ]]; then
-  echo "**ERROR: --blocked-by-issue $BLOCKED_BY_ISSUE is not OPEN in $REPO (state=$BLOCKED_BY_ISSUE_STATE).**" >&2
-  exit 1
-fi
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" issue probe-blocker --number "$BLOCKED_BY_ISSUE" --repo "$REPO" --require-open
 ```
 
-No `ISSUES_*` counters are emitted on the abort paths above; use stderr `**ERROR: ...**` plus non-zero exit, consistent with existing `/issue` usage-error paths. Reuse `BLOCKED_BY_ISSUE_ID` in Step 6 when applying the policy edge so `issue add-blocked-by` can skip its per-edge blocker id lookup. If the probe succeeded only after a prior `LIST_STATUS=failed`, emit the Phase 1 snapshot warning, set `STEP5_SKIPPED_REASON=list-status-failed`, and jump to Step 6; there is still no candidate snapshot for dedup or LLM dep-analysis.
+The command exits non-zero, with one `**ERROR: ...**` line on stderr, when the issue is missing, unreadable, closed or a pull request: print that line and abort with no `ISSUES_*` counters, as the other `/issue` usage errors do. Otherwise bind `BLOCKED_BY_ISSUE_STATE`, `_ID`, `_TITLE`, `_URL` and `_IS_PR` from its `STATE`, `ID`, `TITLE`, `URL` and `IS_PR` lines. Reuse `BLOCKED_BY_ISSUE_ID` in Step 6 when applying the policy edge so `issue add-blocked-by` can skip its per-edge blocker id lookup. If the probe succeeded only after a prior `LIST_STATUS=failed`, emit the Phase 1 snapshot warning, set `STEP5_SKIPPED_REASON=list-status-failed`, and jump to Step 6; there is still no candidate snapshot for dedup or LLM dep-analysis.
 
 If `LIST_STATUS=ok`, the remaining stdout is TSV rows: `<number>\t<title>\t<state>\t<url>`. Load this into a snapshot set.
 

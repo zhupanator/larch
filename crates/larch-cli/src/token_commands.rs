@@ -296,6 +296,10 @@ pub fn record_vendor_sidecar_best_effort(arguments: impl IntoIterator<Item = OsS
 }
 
 /// Append one staging NDJSON row from a KEY=value sidecar.
+///
+/// `--active-ledger true` also appends the sidecar's row to the environment's
+/// ledger. Both appends are then telemetry: each is tried, and a failure of
+/// either is a warning.
 pub fn append_record(arguments: &[OsString]) -> ExitCode {
     let options = flag_map(
         &arguments
@@ -308,6 +312,23 @@ pub fn append_record(arguments: &[OsString]) -> ExitCode {
         return ExitCode::from(2);
     };
     let input_path = options.get("--input").map(PathBuf::from);
+    match options.get("--active-ledger").map(String::as_str) {
+        None | Some("false") => {}
+        Some("true") => {
+            let staged = append_token_record_from_sidecar(input_path.as_deref(), &tmpdir);
+            let active = record_vendor_from_sidecar(input_path.as_deref(), None);
+            for (verb, outcome) in [("append-record", staged), ("record-vendor-sidecar", active)] {
+                if let Err(message) = outcome {
+                    eprintln!("WARNING: token {verb} failed: {message}");
+                }
+            }
+            return ExitCode::SUCCESS;
+        }
+        Some(_) => {
+            eprintln!("token append-record: --active-ledger is true or false");
+            return ExitCode::from(2);
+        }
+    }
     match append_token_record_from_sidecar(input_path.as_deref(), &tmpdir) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {

@@ -7,9 +7,6 @@ use std::path::Path;
 use crate::host::{Host, Step};
 
 const SANDBOX: &str = "/usr/bin/sandbox-exec";
-/// The system's root certificates as a file. TLS clients otherwise ask the
-/// keychain service for them, which the sandbox closes.
-const CERTIFICATES: &str = "SSL_CERT_FILE=/etc/ssl/cert.pem";
 const LINES: usize = 60;
 
 /// Variables that hold a login or lead to one.
@@ -25,6 +22,9 @@ const LOGINS: [&str; 7] = [
 
 /// The files and services that hold the logins with which a receipt is pushed.
 /// `ps` runs outside, since macOS starts no setuid program in a sandbox.
+///
+/// `com.apple.SecurityServer` stays open: TLS clients get the root certificates
+/// through it. A keychain is read from its file, so closing that is enough.
 fn profile(home: &str) -> String {
     let home = home.replace('\\', "\\\\").replace('"', "\\\"");
     let mut places = String::new();
@@ -39,8 +39,7 @@ fn profile(home: &str) -> String {
     }
     format!(
         "(version 1)(allow default)(allow process-exec (with no-sandbox) (literal \"/bin/ps\"))\
-         (deny file-read*{places})(deny mach-lookup (global-name \"com.apple.SecurityServer\") \
-         (global-name \"com.apple.securityd.xpc\"))"
+         (deny file-read*{places})(deny mach-lookup (global-name \"com.apple.securityd.xpc\"))"
     )
 }
 
@@ -54,7 +53,6 @@ pub fn closed(step: &Step) -> Step {
     for name in LOGINS {
         argv.extend(["-u".to_owned(), name.to_owned()]);
     }
-    argv.push(CERTIFICATES.to_owned());
     argv.extend([SANDBOX.to_owned(), "-p".to_owned(), profile(&home)]);
     argv.extend(step.argv.iter().cloned());
     Step {

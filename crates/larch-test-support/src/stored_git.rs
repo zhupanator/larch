@@ -237,13 +237,11 @@ fn read_archive(bytes: &[u8]) -> io::Result<Vec<Entry>> {
 fn write_part(entries: &[Entry], part: &str, directory: &Path, workspace: &Path) -> io::Result<()> {
     fs::create_dir_all(directory)?;
     for entry in entries {
-        let Some(relative) = entry
-            .path
-            .strip_prefix(part)
-            .and_then(|rest| rest.strip_prefix('/'))
-        else {
+        // By components, so that `repo//a` leaves no absolute path.
+        let Ok(relative) = Path::new(&entry.path).strip_prefix(part) else {
             continue;
         };
+        validate_relative(relative)?;
         let path = directory.join(relative);
         match &entry.contents {
             Contents::Directory => fs::create_dir(path)?,
@@ -519,6 +517,22 @@ mod tests {
         for kind in [tar::EntryType::Symlink, tar::EntryType::Link] {
             assert!(read_archive(&archive_of("repo/a", kind)).is_err());
         }
+    }
+
+    #[test]
+    fn a_repeated_separator_after_the_part_stays_in_the_folder() {
+        let workspace = TestWorkspace::new().expect("workspace");
+        let copy = workspace.root().join("copy");
+        let outside = workspace.root().join("outside");
+        let write = |path: String| {
+            let contents = Contents::Directory;
+            write_part(&[Entry { path, contents }], "repo", &copy, workspace.root())
+        };
+        // The absolute path is one below the folder, where its parent is missing.
+        write(format!("repo/{}", outside.display())).expect_err("no parent");
+        assert!(!outside.exists());
+        write("repo//a".to_owned()).expect("a confined path");
+        assert!(copy.join("a").is_dir());
     }
 
     #[test]

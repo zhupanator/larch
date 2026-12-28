@@ -206,7 +206,7 @@ mod baseline_tests {
     fn listed(text: &str) -> String {
         text.lines()
             .filter(|line| !line.starts_with('#'))
-            .map(|line| format!("{line}\n"))
+            .flat_map(|line| [line, "\n"])
             .collect()
     }
 

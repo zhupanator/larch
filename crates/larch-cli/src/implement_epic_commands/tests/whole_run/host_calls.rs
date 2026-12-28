@@ -4,7 +4,10 @@
 //! who made it and what it was for. One invocation counts once, however much
 //! the command behind it does. Reviewer CLI calls, git and the owner's
 //! judgments are no host calls and are not in the list.
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::BTreeMap,
+    fmt::{self, Write as _},
+};
 
 /// Who made a call.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -129,8 +132,10 @@ pub fn tally(calls: &[HostCall]) -> Tally {
 pub fn table(tally: &Tally) -> String {
     tally
         .iter()
-        .map(|(call, times)| format!("{times} {call}\n"))
-        .collect()
+        .fold(String::new(), |mut table, (call, times)| {
+            let _ = writeln!(table, "{times} {call}");
+            table
+        })
 }
 
 /// The calls `after` adds to `before` and those it saves, `+` and `-`.

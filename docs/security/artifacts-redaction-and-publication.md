@@ -133,8 +133,9 @@ Larch uses three distinct scanner layers:
    full `larch-cli` build. It verifies the archive, extracted binary, cache
    entry, and reported version before executing the scanner by absolute path in
    a minimal credential-free environment.
-   It scans the working tree with `--no-git` and the PR commit range with full
-   history available. This is the enforced backstop for the opt-in local scan.
+   It scans the working tree with `--no-git`, and every commit that the PR adds
+   with its parents available. A secret that a later commit removes is still
+   found. This is the enforced backstop for the opt-in local scan.
 3. **CI live-credential verification**. The `trufflehog` job pins the action to
    an immutable commit and pins its Docker version. `--only-verified` reports
    credentials that authenticate against a live provider. It does not replace

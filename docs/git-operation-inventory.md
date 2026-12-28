@@ -43,6 +43,11 @@ Issue #9195 lets `CommitRequest` emit `--no-edit` without `--amend`, so
 `rows` resolved with `git commit --no-edit`, the message the merge prepared.
 It adds no Git request family.
 
+Issue #10069 lets one CI action, `.github/actions/pull-request-history`, call
+installed Git: the secret scans use it and build nothing. The rule
+`git-ownership` reads no actions, so the matrix has no row for it.
+`developer-tooling-crate-process` refuses Git in every other action.
+
 The rule `git-ownership` compares this block with live production Rust,
 skill, agent, hook, script, Makefile, and workflow surfaces. It also rejects
 direct installed-Git construction through aliases, qualified constructors, or

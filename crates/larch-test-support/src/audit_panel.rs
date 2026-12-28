@@ -107,7 +107,9 @@ impl AuditPanelClis {
     /// # Panics
     /// When it can't be written.
     pub fn program(&self, name: &str, body: &str) {
-        crate::write_program(&self.root.join("bin").join(name), body);
+        let bin = self.root.join("bin");
+        fs::create_dir_all(&bin).expect("dirs");
+        crate::write_program(&bin.join(name), body);
     }
 
     /// What the fake `name` does when it is called for a review or a vote. It

@@ -320,3 +320,54 @@ fn verify_skill_called_covers_commit_delta_mode() {
         .success()
         .stdout("VERIFIED=false\nREASON=commit_delta_mismatch\n");
 }
+
+/// #10074: a pre-commit hook that can't read the inventory fails; it never
+/// passes with no file checked.
+#[test]
+fn inventory_hooks_fail_without_their_inventory() {
+    let repository = repository();
+    let root = repository.path();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let hooks = [
+        "scripts/pre-commit-bash-syntax.sh",
+        "scripts/pre-commit-shellcheck.sh",
+    ];
+    let reader = "crates/larch-harness-mark/src/residual_bash_main.rs";
+    for file in [
+        hooks[0],
+        hooks[1],
+        reader,
+        "crates/larch-harness-mark/src/residual_bash.rs",
+    ] {
+        write(root, file, &fs::read(source.join(file)).expect("source"));
+    }
+    let inventory = "scripts/residual-bash-paths.txt";
+    write(root, inventory, b"scripts/good.sh\n");
+    write(root, "scripts/good.sh", b"#!/usr/bin/env bash\ntrue\n");
+    write(root, "scripts/bad.sh", b"#!/usr/bin/env bash\nif\n");
+    let run = |hook: &str, file: &str| {
+        let mut command = Command::new("bash");
+        command.arg(root.join(hook)).arg(file).current_dir(root);
+        command.assert()
+    };
+
+    // The one listed file is checked, and a file off the inventory is not.
+    run(hooks[0], "scripts/good.sh").success();
+    run(hooks[0], "scripts/bad.sh").success();
+    write(root, inventory, b"scripts/good.sh\nscripts/bad.sh\n");
+    run(hooks[0], "scripts/bad.sh").failure();
+
+    write(root, inventory, b"scripts/good.sh\nscripts/good.sh\n");
+    for hook in hooks {
+        run(hook, "scripts/good.sh")
+            .failure()
+            .stderr(predicate::str::contains("duplicate residual bash path"));
+    }
+    write(root, inventory, b"scripts/good.sh\n");
+    write(root, reader, b"no Rust\n");
+    for hook in hooks {
+        run(hook, "scripts/good.sh")
+            .failure()
+            .stderr(predicate::str::contains("error"));
+    }
+}

@@ -41,6 +41,7 @@ pub struct FakeProcessHost {
     signals: RefCell<Vec<(i32, TerminateSignal)>>,
     now: Cell<Duration>,
     probe_takes: Cell<Duration>,
+    failing: Cell<u32>,
     probes_until: Cell<Option<Duration>>,
 }
 
@@ -56,6 +57,7 @@ impl FakeProcessHost {
             signals: RefCell::default(),
             now: Cell::default(),
             probe_takes: Cell::default(),
+            failing: Cell::default(),
             probes_until: Cell::default(),
         }
     }
@@ -63,6 +65,11 @@ impl FakeProcessHost {
     /// Have each `ps` probe take `duration`.
     pub fn slow_probes(&self, duration: Duration) {
         self.probe_takes.set(duration);
+    }
+
+    /// Have the next `count` `ps` probes of one process time out.
+    pub fn fail_probes(&self, count: u32) {
+        self.failing.set(count);
     }
 
     /// The identity recorded for `pid` while it ran.
@@ -138,6 +145,10 @@ impl ProcessIdentityHost for FakeProcessHost {
     }
 
     fn probe_ps_identity(&self, pid: i32) -> IdentityProbeOutput {
+        if let Some(left) = self.failing.get().checked_sub(1) {
+            self.failing.set(left);
+            return IdentityProbeOutput::Timeout;
+        }
         let end = self.now.get() + self.probe_takes.get();
         let until = self.probes_until.get().unwrap_or(Duration::MAX);
         self.now.set(end.min(until.max(self.now.get())));

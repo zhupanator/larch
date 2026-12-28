@@ -348,7 +348,9 @@ the workflow remains ready for a later queue activation.
 The `shellcheck` job runs as a dedicated CI job in parallel with `lint`. It
 compiles the dependency-free `larch-residual-bash-paths` reader directly with
 `rustc`, so manifest validation stays shared with `larch residual-bash paths`
-without building the released CLI. The `lint` job skips the shellcheck hook to
+without building the released CLI. The local `shellcheck` and
+`bash-syntax-check` hooks build the same reader, and fail when it can't be built
+or refuses the inventory. The `lint` job skips the shellcheck hook to
 avoid paying the pre-commit environment-install cost twice.
 
 ### Changing the shard count (lockstep edit)

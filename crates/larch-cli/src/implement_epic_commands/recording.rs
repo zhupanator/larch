@@ -28,7 +28,7 @@ use super::{
     finding::sorted::due_lines,
     locks::{started, try_lock, unlock},
     recovering::refuse_hiding,
-    replying::{HANDBACK_STOP_REASON, fixer_lines, step_dirs, stop_step_jobs},
+    replying::{HANDBACK_STOP_REASON, fixer_lines, handed_back, step_dirs, stop_step_jobs},
     reviewing, round_files, round_inputs,
     steps::{keep_next_phase, mark_handed_back, note_once, question_reads},
     unfinished::{self, Identity},
@@ -65,6 +65,9 @@ pub const RECORDED: &str = "recorded.tsv";
 pub const UNRECORDED: &str = "unrecorded";
 /// A step's mark of the last hand-back `record` refused: its digest and time.
 pub const REFUSED: &str = "refused";
+/// A step's mark that the jobs its owner left may still run: made before a
+/// hand-back is recorded, gone once they were stopped.
+const UNSTOPPED: &str = "jobs-unstopped";
 const RECORD_LOCK: &str = "record.lock";
 /// The run's lock around each read, change and save of its state (#9790) and
 /// of its waiting list (#9773), by every command.
@@ -223,8 +226,13 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
             lines.extend(fixers);
         }
         lines.extend(replay_remainder(run, step, dir, &bytes)?);
+        // The record's stop failed or never came. A successor's jobs are its own.
+        if dir.join(UNSTOPPED).exists() && handed_back(dir, step) {
+            lines.extend(stop_left(run, dir, &dirs)?);
+        }
         return Ok(Outcome::ok(lines));
     }
+    write_atomic(&dir.join(UNSTOPPED), "")?;
     let recorded = record_anew(run, step, dir, bytes, &resolved, &digest, &fixers).map_err(|why| {
         beside.extend(fixers);
         match super::carrying::keep_refused(&file, &digest) {
@@ -234,7 +242,7 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
     });
     // The owner has handed back, refused or not: no job it left running may
     // outlive it.
-    let stopped = stop_step_jobs(run, &dirs, HANDBACK_STOP_REASON);
+    let stopped = stop_left(run, dir, &dirs);
     match (recorded, stopped) {
         (Ok(mut outcome), Ok(lines)) => {
             outcome.lines.extend(lines);
@@ -247,6 +255,18 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
         }
         (Err(why), Err(also)) => Err(format!("{why}; {also}")),
     }
+}
+
+/// Stop the jobs left under `dirs`, then take [`UNSTOPPED`] off `dir`.
+///
+/// # Errors
+/// As [`stop_step_jobs`], with what to do next; a mark that can't be removed.
+fn stop_left(run: &Run, dir: &Path, dirs: &[(String, PathBuf)]) -> Result<Vec<String>, String> {
+    let lines = stop_step_jobs(run, dirs, HANDBACK_STOP_REASON).map_err(|why| {
+        format!("{why}: the owner's jobs may still run; make the same record again to stop them")
+    })?;
+    larch_adapters::remove_file_if_present(&dir.join(UNSTOPPED))?;
+    Ok(lines)
 }
 
 /// A hand-back that is no replay: checked, its moves made, and recorded.

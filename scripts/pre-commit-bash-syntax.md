@@ -10,8 +10,9 @@ developers. On Linux the system bash (5.x) catches generic syntax errors.
 
 ## Invariants
 
-- Consumes only `"$@"` from pre-commit; file selection stays in `.pre-commit-config.yaml`.
-- Zero-args input exits 0 (BSD xargs has no `-r`).
+- Of the files pre-commit passes, checks those of `scripts/residual-bash-paths.txt`.
+- With no arguments, checks every file of the inventory.
+- Fails when `rustc` can't build the inventory's reader or the reader refuses the inventory. It never passes without having read it.
 - Forwards filenames as NUL-delimited records via `printf '%s\0' | xargs -0 -n 1`.
 - Uses portable CPU-count fallback order: `nproc`, `sysctl -n hw.ncpu`, `getconf`, then `1`.
 
@@ -27,6 +28,6 @@ developers. On Linux the system bash (5.x) catches generic syntax errors.
 
 ## E3 residual scope
 
-This check reads the residual Bash manifest through `scripts/larch.sh residual-bash paths --root "$ROOT"` or the equivalent root-local manifest read. The manifest covers kept hooks, linters, thin wrappers, `scripts/sleep-seconds.sh`, manifest-listed includes when present, and residual harnesses. Terminal shared libraries and retired non-thin helpers are out of scope.
+This check reads the residual Bash manifest through its one parser, `crates/larch-harness-mark/src/residual_bash_main.rs`, which it builds with `rustc` for each run, as the `shellcheck` CI job does. It needs no built larch. The manifest covers kept hooks, linters, thin wrappers, `scripts/sleep-seconds.sh`, manifest-listed includes when present, and residual harnesses. Terminal shared libraries and retired non-thin helpers are out of scope.
 
-This wrapper is developer and CI tooling, not a runtime-projection file. Its manifest filtering is Bash-only and adds no additional runtime requirement.
+This wrapper is developer and CI tooling, not a runtime-projection file. Its only requirement past the hook's own is `rustc`.

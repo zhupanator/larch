@@ -23,6 +23,8 @@ pub const PS_LSTART_FIELD_COUNT: usize = 5;
 pub const COMMAND_LOG_LIMIT: usize = 500;
 /// Retries when capturing a stable process-group leader identity.
 pub const PROCESS_IDENTITY_CAPTURE_ATTEMPTS: u32 = 10;
+/// How often a step whose process probe failed is made before it gives up.
+pub const PROBE_ATTEMPTS: u32 = 3;
 /// Sleep between identity capture retries.
 pub const PROCESS_IDENTITY_CAPTURE_SLEEP: Duration = Duration::from_millis(50);
 /// Grace after a missing PID before treating a design Step 3 loop as failed.
@@ -553,6 +555,28 @@ pub fn read_process_identity(
     expected_signature: &str,
 ) -> Option<RecordedProcessIdentity> {
     probe_process_identity(host, pid, expected_signature).identity
+}
+
+/// Read the identity of a process that should be alive.
+///
+/// Under heavy load `ps` can pass its time limit, which says nothing of the process, so a look that
+/// failed is made again. A process that is gone is not looked for again.
+#[must_use]
+pub fn read_live_process_identity(
+    host: &dyn ProcessIdentityHost,
+    pid: i32,
+    expected_signature: &str,
+) -> Option<RecordedProcessIdentity> {
+    for attempt in 1..=PROBE_ATTEMPTS {
+        let probe = probe_process_identity(host, pid, expected_signature);
+        if probe.identity.is_some() || probe.failure_reason == "missing-pid" {
+            return probe.identity;
+        }
+        if attempt < PROBE_ATTEMPTS {
+            host.sleep(PROCESS_IDENTITY_CAPTURE_SLEEP);
+        }
+    }
+    None
 }
 
 /// Retry identity capture until the process group is stable.
@@ -2805,6 +2829,23 @@ mod tests {
         );
         assert!(!termination.terminated);
         assert_eq!(termination.reason, "process-group-still-live");
+    }
+
+    /// #10074: a probe that passes its time limit is made again, one that
+    /// finds the process gone is not.
+    #[test]
+    fn a_live_identity_is_read_past_failed_probes() {
+        let read = |answers: Vec<IdentityProbeOutput>| {
+            let mut host = FakeHost::default();
+            host.pgid.insert(8, 8);
+            host.ps.borrow_mut().insert(8, answers);
+            read_live_process_identity(&host, 8, "").is_some()
+        };
+        let ran = || IdentityProbeOutput::Stdout("Fri Jul  3 17:01:02 2026 worker\n".to_owned());
+        let failed = || IdentityProbeOutput::Timeout;
+        assert!(read(vec![failed(), IdentityProbeOutput::Error, ran()]));
+        assert!(!read(vec![failed(), failed(), failed(), ran()]));
+        assert!(!read(vec![IdentityProbeOutput::Missing, ran()]));
     }
 
     #[test]

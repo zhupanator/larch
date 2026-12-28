@@ -20,7 +20,7 @@ use larch_core::{
     child_liveness, cleanup_cache_sessions_root, clear_completion_residue,
     completion_result_is_visible, daemon_liveness, ensure_under, entry_expired, job_groups,
     kv_row_value, log_paths, parse_allowlisted_env_line, parse_single_kv_row, phase_barrier,
-    private_atomic_write, read_entry, read_process_identity, registry_path, registry_root,
+    private_atomic_write, read_entry, read_live_process_identity, registry_path, registry_root,
     resolve_run_id, result_env_path, shell_quote, validate_initial_merge_rows,
     validate_merge_result_env, validate_slug,
 };
@@ -571,7 +571,7 @@ impl SystemAdapterHost {
         let pid = candidate
             .parse::<i32>()
             .map_err(|_| DecisionError::token("invalid-input"))?;
-        read_process_identity(&self.identity_host, pid, "")
+        read_live_process_identity(&self.identity_host, pid, "")
             .is_some()
             .then_some(candidate)
             .ok_or_else(|| DecisionError::token("invalid-input"))
@@ -584,7 +584,7 @@ impl SystemAdapterHost {
         let pid = raw
             .parse::<i32>()
             .map_err(|_| DecisionError::token("invalid-input"))?;
-        read_process_identity(&self.identity_host, pid, "")
+        read_live_process_identity(&self.identity_host, pid, "")
             .ok_or_else(|| DecisionError::token("daemon-start-failed"))
     }
 }

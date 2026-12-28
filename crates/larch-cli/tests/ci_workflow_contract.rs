@@ -446,6 +446,12 @@ fn rust_dependency_cache_consumers_match_the_published_profile() {
             "cargo llvm-cov nextest --no-report --no-fail-fast",
         ],
     );
+    // Tests that share coverage files keep the report from reading one file
+    // for each process.
+    assert_contains_all(
+        before,
+        &["\n        LLVM_PROFILE_FILE_NAME: larch-%4m.profraw\n"],
+    );
 
     // One reviewed size limit covers every producer.
     assert!(read(".github/main-cache-inventory.json").contains("\"maximum_bytes\": 2000000000"));

@@ -34,7 +34,7 @@ use crate::{
 mod epic_job;
 mod slot;
 pub use epic_job::{
-    ENV_TEST_STOP_GRACE_S, ORDINARY_STOP_GRACE, entry_stop_grace, epic_stop_grace,
+    ENV_TEST_STOP_GRACE_S, ORDINARY_STOP_GRACE, entry_epic_verb, entry_stop_grace, epic_stop_grace,
     epic_stop_grace_from_env, is_epic_command,
 };
 pub use slot::{LaunchGate, RegistryRow, SlotLock, is_same_job, read_row};

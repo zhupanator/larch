@@ -1,9 +1,9 @@
-//! `review-first`: prepare a step's first review by one command (#9798).
+//! `review-first`: a step's first review by one command (#9798, #9799).
 //!
 //! It records the panel, reserves the round, binds it to what the PRs are now
 //! in the round's own record `inputs-<n>.md`, and writes each reviewer's
-//! brief, then prints the calls that go on from there. It starts no clone and
-//! no reviewer. Each part is kept as it is made, so the same call after an
+//! brief, then has [`dispatch`] run the panel in a job of its own and collect
+//! what it came to. Each part is kept as it is made, so the same call after an
 //! interruption, or a successor's, goes on in the same round: the reservation
 //! says whose it is ([`preparation`]), and a round's first record stands.
 
@@ -26,7 +26,7 @@ use larch_core::implement_epic::{
     forge::{ChangeRequest, ChangeState, Mergeability, RunForge},
     inputs::{self, Inputs, PrInput},
     panel_pins::Cli,
-    preparation::{First, Mark, Reservation, answered, first_review, prepared, unsorted},
+    preparation::{First, Mark, Reservation, answered, first_review, prepared},
     reformat,
     settings::reviewers_setting,
     staging::forge_merge_base,
@@ -35,10 +35,11 @@ use larch_core::implement_epic::{
     table::{StepKind, project_of},
     utc_now, waiting,
 };
-use std::{
-    fmt::Write as _,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
+
+pub mod dispatch;
+
+use dispatch::{Collected, EFFECTS, Effects, Prepared};
 
 /// Exit status of a step at the review cap, as `round-review` gives it.
 const CAPPED_EXIT: u8 = 3;
@@ -48,6 +49,10 @@ const STALE_EXIT: u8 = 4;
 
 /// Exit status of a step past its first review.
 const LATER_EXIT: u8 = 6;
+
+/// What starts a `review-first` that a line gives to be run: the job it starts
+/// belongs to the session of this process.
+const OWNED: &str = "LARCH_CLAUDE_PID=\"$PPID\"";
 
 /// The reviewers' template under the plugin root.
 const TEMPLATE: &str = "skills/implement-epic/references/v2/review.md";
@@ -241,8 +246,9 @@ enum Asked {
     Not(String, u8),
 }
 
-/// The PRs of the call, else those the open round was given.
-fn asked(run: &Run, context: &Context, given: bool) -> Result<Asked, String> {
+/// The PRs of the call, else those the open round was given. `owing` is the
+/// round with a file that is not on the PR.
+fn asked(run: &Run, context: &Context, given: bool, owing: Option<u32>) -> Result<Asked, String> {
     let step = &context.step;
     let table = run.table()?;
     let listed = &named_step(&table, step)?.mr;
@@ -252,7 +258,7 @@ fn asked(run: &Run, context: &Context, given: bool) -> Result<Asked, String> {
         hold_first(context, listed.first(), &files, asked)?;
         return Ok(Asked::Prs(asked.clone()));
     }
-    let first = first_review(&files, &names, &reservations, context.migrated)?;
+    let first = first_review(&files, &names, &reservations, context.migrated, owing)?;
     if let Some((why, code)) = past(step, &first) {
         return Ok(Asked::Not(why, code));
     }
@@ -346,12 +352,7 @@ fn keep_panel(
     );
     let Some(panel) = recorded else {
         if let Some(record) = bound {
-            return Err(format!(
-                "neither {} nor the step's log names a panel, so round {} has no reviewers: run `panel --step {}` with an `--add` for each reviewer the operator added, then review-first again",
-                Inputs::file(record.round),
-                record.round,
-                context.step
-            ));
+            return Err(no_panel(&context.step, record.round));
         }
         let panel = step_panel::panel(None, added);
         let line = waiting::log_line(&utc_now(), "note", &step_panel::panel_note(&panel));
@@ -378,6 +379,14 @@ fn keep_panel(
         ));
     }
     Ok(panel)
+}
+
+/// Why the bound round `round` can go no further: nothing names its panel.
+fn no_panel(step: &str, round: u32) -> String {
+    format!(
+        "neither {} nor the step's log names a panel, so round {round} has no reviewers: run `panel --step {step}` with an `--add` for each reviewer the operator added, then review-first again",
+        Inputs::file(round)
+    )
 }
 
 fn words(panel: &[Cli]) -> Vec<String> {
@@ -413,13 +422,20 @@ fn past(step: &str, first: &First) -> Option<(String, u8)> {
 }
 
 /// Take the first review's round under the round lock: the open one when it is
-/// still of the PRs as they are, else the next number.
-fn take(run: &Run, context: &Context, now: &Inputs, added: &[Cli]) -> Result<Taken, String> {
+/// still of the PRs as they are, else the next number. `owing` is the round
+/// with a file that is not on the PR.
+fn take(
+    run: &Run,
+    context: &Context,
+    now: &Inputs,
+    added: &[Cli],
+    owing: Option<u32>,
+) -> Result<Taken, String> {
     let step = &context.step;
     let who = format!("review-first of {step}");
     let _lock = RoundLock::take(&context.dir, &who, round_files::lock_seconds()?)?;
     let (files, names, reservations) = round_files::round_state(context)?;
-    let first = first_review(&files, &names, &reservations, context.migrated)?;
+    let first = first_review(&files, &names, &reservations, context.migrated, owing)?;
     if let Some((why, code)) = past(step, &first) {
         return Ok(Taken::Not(why, code));
     }
@@ -441,7 +457,8 @@ fn take(run: &Run, context: &Context, now: &Inputs, added: &[Cli]) -> Result<Tak
 }
 
 pub fn review_first(args: &ReviewFirstArgs) -> Verb {
-    review_first_at(args, std::env::var("CLAUDE_PLUGIN_ROOT").ok().as_deref())
+    let root = std::env::var("CLAUDE_PLUGIN_ROOT").ok();
+    review_first_at(args, root.as_deref(), &EFFECTS)
 }
 
 /// The call's run and step, once its context file and its PRs can be used.
@@ -462,6 +479,15 @@ fn opened(args: &ReviewFirstArgs) -> Result<(Run, Context), String> {
     Ok((run, context))
 }
 
+/// The reviewers that `--add` names.
+fn added(args: &ReviewFirstArgs) -> Result<Vec<Cli>, String> {
+    if args.add.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pins = reviewers::read_pins(reviewers_setting(super::bindings::env))?;
+    step_panel::reviewers(&args.add, &pins)
+}
+
 /// `review-first` with the plugin `root` `scripts/larch.sh` exports.
 ///
 /// # Errors
@@ -470,19 +496,21 @@ fn opened(args: &ReviewFirstArgs) -> Result<(Run, Context), String> {
 /// step's, are in no order it can record or cannot be read, and carried round
 /// files no fetch verified; and, its round kept for the next call, a record that
 /// is not on the PR or a brief not written.
-pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>) -> Verb {
+pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>, effects: &Effects<'_>) -> Verb {
     round_files::lock_seconds()?;
     let root = root.ok_or("CLAUDE_PLUGIN_ROOT is unset")?;
-    let added = if args.add.is_empty() {
-        Vec::new()
-    } else {
-        let pins = reviewers::read_pins(reviewers_setting(super::bindings::env))?;
-        step_panel::reviewers(&args.add, &pins)?
-    };
+    let added = added(args)?;
     let (run, mut context) = opened(args)?;
     let (owner, _) = newest_owner(&context.dir, &args.step)
         .map_err(|why| format!("step {} has no owner: {why}", args.step))?;
     let mut lines = vec![format!("owner {owner}")];
+    if !args.in_job {
+        let waits = dispatch::under_way(&run, &args.step, &context.dir, effects)?;
+        if !waits.is_empty() {
+            lines.extend(waits);
+            return Ok(Outcome::ok(lines));
+        }
+    }
     let read = with_forge(&run.epic(), async |forge, _| {
         lines.extend(round_files::fetch(forge, &run, &context).await?);
         if round_files::carries_counted(&context.dir) {
@@ -491,20 +519,28 @@ pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>) -> Verb {
                 args.step
             ));
         }
-        Ok(match asked(&run, &context, !args.prs.is_empty())? {
-            Asked::Prs(prs) => Ok((read_now(forge, &run, &context, &prs).await?, prs)),
-            Asked::Not(why, code) => Err((why, code)),
+        // What was collected stands, whatever the PRs are now.
+        let owing = match dispatch::collected(forge, &run, &args.step, &context.dir).await? {
+            Collected::Done(done) => {
+                lines.extend(done.lines);
+                return Ok(Err((None, done.code)));
+            }
+            Collected::Not { owing } => owing,
+        };
+        Ok(match asked(&run, &context, !args.prs.is_empty(), owing)? {
+            Asked::Prs(prs) => Ok((read_now(forge, &run, &context, &prs).await?, prs, owing)),
+            Asked::Not(why, code) => Err((Some(why), code)),
         })
     })?;
-    let (now, prs) = match read {
+    let (now, prs, owing) = match read {
         Ok(read) => read,
         Err((why, code)) => {
-            lines.push(why);
+            lines.extend(why);
             return Ok(Outcome::with_code(lines, code));
         }
     };
     context.asked.clone_from(&prs);
-    let (round, panel) = match take(&run, &context, &now.inputs, &added)? {
+    let (round, panel) = match take(&run, &context, &now.inputs, &added, owing)? {
         Taken::Round(round, panel) => (round, panel),
         Taken::Not(why, code) => {
             lines.push(why);
@@ -526,7 +562,6 @@ pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>) -> Verb {
     let files = round_inputs::trusted(&context.dir)?;
     let record = inputs::of_round(&files, round)?
         .ok_or_else(|| format!("round {round} has no {}", Inputs::file(round)))?;
-    let unsorted = unsorted(&files, &record);
     // The record posted first is the round's; an earlier larch's names none.
     let panel = if record.panel.is_empty() {
         panel
@@ -539,36 +574,30 @@ pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>) -> Verb {
     lines.push(format!("review {} of {REVIEW_CAP}", earlier + 1));
     lines.push(format!("round {round}"));
     lines.push(format!("panel {}", panel.join(" ")));
-    if unsorted {
-        lines.push(format!(
-            "unsorted {round}: every reviewer answered and the new findings are not sorted: go on with the review-panel call below, which sorts them and asks no reviewer again, before any triage"
-        ));
-    }
-    let prs = prs.join(",");
-    let mut next = format!(
-        "next review-panel --run {} --step {} --role review --round {round} --prs {prs}",
-        run.dir.display(),
-        args.step
-    );
     for reviewer in &panel {
-        let brief = brief(&run, args, root, (reviewer, round, &prs))?;
+        let brief = brief(&run, args, root, (reviewer, round, &prs.join(",")))?;
         lines.push(format!(
             "assignment {reviewer}\t{}\tfindings-{round}-{reviewer}.md",
             brief.display()
         ));
-        lines.push(format!(
-            "clone {reviewer}\tclone --run {} --step {} --prs {prs}",
-            run.dir.display(),
-            args.step
-        ));
-        let brief = brief.display();
-        let _ = write!(next, " --call {reviewer} {brief} <{reviewer}'s clone>");
     }
     if !record.paths.is_empty() {
-        let _ = write!(next, " --paths {}", record.paths.join(","));
+        lines.push(format!("paths {}", record.paths.join(",")));
     }
-    lines.push(next);
-    Ok(Outcome::ok(lines))
+    let prepared = Prepared {
+        run: &run,
+        args,
+        root,
+        dir: &context.dir,
+        round,
+        prs: prs.join(","),
+        paths: record.paths,
+    };
+    if args.in_job {
+        dispatch::conduct(&prepared, lines, effects)
+    } else {
+        dispatch::launch(&prepared, lines, effects)
+    }
 }
 
 /// Write `reviewer`'s brief of round `round`: its path.

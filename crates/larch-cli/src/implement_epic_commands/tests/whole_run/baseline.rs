@@ -3,7 +3,9 @@
 //! its recorded merge, where the review finds nothing, where it has a finding
 //! and where it is cut off. Each case's calls are listed in
 //! `fixtures/baseline/`, one kind a line, for a later procedure to be
-//! compared with by [`difference`].
+//! compared with by [`difference`]. That baseline stays as it was measured.
+//! `fixtures/review-first/` lists what `review-first` (#9799) adds to each
+//! case and saves in it.
 //!
 //! `session.md` gives the session's measure of its own context no count, so
 //! the schedule is fixed here: one scheduler pass ([`pass`]) a state change,
@@ -25,7 +27,10 @@ mod baseline_tests {
         forge::ForgeKind,
         table::{Step, StepKind},
     };
-    use std::fs;
+    use std::{
+        fs,
+        time::{Duration, SystemTime},
+    };
 
     const FORGES: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
 
@@ -97,13 +102,34 @@ mod baseline_tests {
         owner.verb("context", &[]);
     }
 
-    /// Nothing is found.
-    fn clean(owner: &Owner, head: &str) -> (String, Counts) {
+    /// The review to its answers as the baseline's owner had it: its own
+    /// record of the panel, round, briefs, clones, job and log line.
+    fn by_hand(owner: &Owner) -> String {
         assert_eq!(owner.verb("panel", &[]), ["panel codex sonnet"]);
         let round = reserve(owner, "round-review");
         let end = owner.panel("review", (&round, &round), &["codex", "sonnet"], &[]);
+        owner.log("review", "1 ran codex,sonnet failed -");
+        end
+    }
+
+    /// The same by `review-first`.
+    fn by_first(owner: &Owner) -> String {
+        owner.first_review(&[])
+    }
+
+    /// Nothing is found.
+    fn clean(owner: &Owner, head: &str) -> (String, Counts) {
+        nothing_found(owner, head, by_hand)
+    }
+
+    fn clean_first(owner: &Owner, head: &str) -> (String, Counts) {
+        nothing_found(owner, head, by_first)
+    }
+
+    fn nothing_found(owner: &Owner, head: &str, ask: fn(&Owner) -> String) -> (String, Counts) {
+        let end = ask(owner);
         context(owner);
-        let reviewers = owner.close_clean(head, &round, end);
+        let reviewers = owner.close_clean(head, "1", end);
         (head.to_owned(), Counts::clean(reviewers))
     }
 
@@ -116,6 +142,14 @@ mod baseline_tests {
     /// Codex finds one thing, which the owner accepts and fixes and Codex
     /// checks.
     fn finding(owner: &Owner, head: &str) -> (String, Counts) {
+        one_found(owner, head, by_hand)
+    }
+
+    fn finding_first(owner: &Owner, head: &str) -> (String, Counts) {
+        one_found(owner, head, by_first)
+    }
+
+    fn one_found(owner: &Owner, head: &str, ask: fn(&Owner) -> String) -> (String, Counts) {
         let panel = &owner.session.harness.panel;
         panel.script(
             "codex",
@@ -123,13 +157,7 @@ mod baseline_tests {
                 "## 1. blocking: the parser drops a line\ns1.txt:1\nit drops the last line\nFix: keep the last line\nblocking: 1   not blocking: 0",
             )],
         );
-        assert_eq!(owner.verb("panel", &[]), ["panel codex sonnet"]);
-        let round = reserve(owner, "round-review");
-        assert_eq!(
-            owner.panel("review", (&round, &round), &["codex", "sonnet"], &[]),
-            "answered 1 ran codex,sonnet failed -"
-        );
-        owner.log("review", "1 ran codex,sonnet failed -");
+        assert_eq!(ask(owner), "answered 1 ran codex,sonnet failed -");
         context(owner);
         owner.write(
             "triage-1.md",
@@ -180,7 +208,7 @@ mod baseline_tests {
     /// stop, it hands back, and a successor runs the same command again, which
     /// asks Sonnet alone.
     fn interrupted(owner: &Owner, head: &str) -> (String, Counts) {
-        let (session, harness) = (owner.session, owner.session.harness);
+        let harness = owner.session.harness;
         assert_eq!(owner.verb("panel", &[]), ["panel codex sonnet"]);
         let round = reserve(owner, "round-review");
         let calls = owner.panel_calls("review", &round, &["codex", "sonnet"]);
@@ -210,7 +238,52 @@ mod baseline_tests {
                 ],
             )
         });
-        let _left = leave(&session.step_dir("s1"), &bgjob_registry_root(), "review-1");
+        succeeded(owner, head, "review-1");
+        let end = owner.panel_of("review", &round, &calls, &[]);
+        after_the_cut(owner, head, end)
+    }
+
+    /// The same cut in the job of `review-first`: the successor's first call
+    /// gives what the job left, its second starts the job that asks Sonnet.
+    fn interrupted_first(owner: &Owner, head: &str) -> (String, Counts) {
+        let harness = owner.session.harness;
+        harness.cut_next_review();
+        let started = owner.verb("review-first", &["--prs", owner.pr]);
+        let wait = started.last().expect("a wait line");
+        assert!(wait.starts_with("wait first-1-1\t"), "{started:?}");
+        harness.waited("review-first", 1);
+        succeeded(owner, head, "first-1-1");
+        let argv = ["review-first", "--run", &owner.session.run, "--step", "s1"];
+        let ended = harness.run(&argv).expect("the cut job's end");
+        assert_ne!(ended.code, 0, "{:?}", ended.lines);
+        let last = ended.lines.last().expect("a last line");
+        assert!(last.starts_with("again: "), "{:?}", ended.lines);
+        let end = owner.first_review(&[]);
+        after_the_cut(owner, head, end)
+    }
+
+    /// The review ended after the cut: nothing is left of it.
+    fn after_the_cut(owner: &Owner, head: &str, end: String) -> (String, Counts) {
+        assert_eq!(end, "answered 1 ran codex,sonnet failed -");
+        owner.session.harness.recovering(false);
+        context(owner);
+        let reviewers = owner.close_clean(head, "1", end);
+        (head.to_owned(), Counts::clean(reviewers))
+    }
+
+    /// The owner, whose review's `job` was cut off, goes quiet and is stopped,
+    /// and its successor starts. What follows is recovery.
+    fn succeeded(owner: &Owner, head: &str, job: &str) {
+        let (session, harness) = (owner.session, owner.session.harness);
+        let _left = leave(&session.step_dir("s1"), &bgjob_registry_root(), job);
+        // The watcher compares whole seconds, and all of the owner's work can
+        // fall in the one its deadline was set in, which is no progress. Its
+        // last log line is therefore a minute on.
+        fs::File::options()
+            .append(true)
+            .open(session.step_dir("s1").join("log.md"))
+            .and_then(|log| log.set_modified(SystemTime::now() + Duration::from_mins(1)))
+            .expect("the owner's progress");
         harness.recovering(true);
         harness.acting(Caller::Session);
         // Two watches: the owner's last progress renews its deadline in the
@@ -233,17 +306,11 @@ mod baseline_tests {
         let recorded = session.record_handback("s1");
         assert_eq!(
             recorded.last().map(String::as_str),
-            Some("stopped s1 review-1")
+            Some(format!("stopped s1 {job}").as_str())
         );
         assert_eq!(pass(session), ["start s1 issue", "go"]);
         assert_eq!(session.start_successor("s1", "stale"), "s1 own 2");
         harness.acting(Caller::Owner);
-        let end = owner.panel_of("review", &round, &calls, &[]);
-        assert_eq!(end, "answered 1 ran codex,sonnet failed -");
-        harness.recovering(false);
-        context(owner);
-        let reviewers = owner.close_clean(head, &round, end);
-        (head.to_owned(), Counts::clean(reviewers))
     }
 
     /// A fixture's lines, its comments left out.
@@ -339,6 +406,40 @@ mod baseline_tests {
                 "session delivered session.md 1",
             ],
         );
+    }
+
+    /// #9799: what `review-first` changes in each case is its calls alone.
+    /// The panel, the judgments and the instructions given stay the same.
+    #[test]
+    fn review_first_changes_the_listed_calls_on_both_forges() {
+        let cases: [(Course, Course, &str); 3] = [
+            (
+                clean,
+                clean_first,
+                include_str!("fixtures/review-first/clean.txt"),
+            ),
+            (
+                finding,
+                finding_first,
+                include_str!("fixtures/review-first/finding.txt"),
+            ),
+            (
+                interrupted,
+                interrupted_first,
+                include_str!("fixtures/review-first/interrupted.txt"),
+            ),
+        ];
+        for kind in FORGES {
+            for (before, after, listing) in cases {
+                let (before, after) = (step(kind, before), step(kind, after));
+                let count = |harness: &Harness| tally(&harness.host_calls());
+                let changed = difference(&count(&before), &count(&after));
+                assert_eq!(changed.join("\n") + "\n", listed(listing));
+                assert_eq!(before.panel.reads().len(), after.panel.reads().len());
+                assert_eq!(judgments(&before), judgments(&after));
+                assert_eq!(given(&before), given(&after));
+            }
+        }
     }
 
     /// Acceptance 3: one more owner command shows, with what it was for,

@@ -115,6 +115,33 @@ duplicate owners, a new CLI exception, non-atomic command state, and inventory
 drift. The adapter and CLI suites supply the SHA-1/SHA-256, case, path, filter,
 hook, credential, worktree, interruption, recovery, and `git fsck` fixtures.
 
+## Prepared git repositories
+
+A test that needs a git repository copies a prepared one, so it starts no `git`
+to build it (#10056). `test_data/git/<scenario>/` holds `repository.tar` and
+`manifest.txt`, which lists the refs, commits, files with their modes, index,
+status and settings of each repository in the archive. Review a change of an
+archive by its manifest.
+
+- `GitRepository::stored(StoredGit::<scenario>)` gives a test its own copy of the
+  part `repo`, and `StoredGit::unpack` of any other part.
+  `GitRepository::builder(GitFixture::Refs)` uses a stored repository too, for
+  SHA-1 and for SHA-256.
+- An archive holds only files and folders. Unpacking refuses a path that leaves
+  the folder, and never links a file or writes over one. `@WORKSPACE@` in a
+  stored file becomes the folder of the test.
+- `make store-git` writes every archive with the installed `git`, and
+  `make check-stored-git` compares them with new ones. CI runs the check in
+  `rust-lint`. No test runs either.
+- Two runs give the same bytes: names and dates are fixed, objects are stored
+  without compression, and the index holds no dates or inodes, as after
+  `git read-tree`. Logs, hooks, locks and settings for the host's file system are
+  left out.
+
+To add a scenario, add it to `StoredGit` and its commands to `generate` in
+`crates/larch-test-support/src/stored_git.rs`, create its two files empty, since
+the build includes them, and run `make store-git`.
+
 ## Run-log fixtures and reporting parity
 
 `larch-test-support` owns offline run-log corpora for the #7683 reporting

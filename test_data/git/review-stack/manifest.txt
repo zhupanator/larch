@@ -1,0 +1,132 @@
+The git repositories in repository.tar, written by `make store-git`.
+Paths in @WORKSPACE@ are those of the test that unpacks it.
+
+repo: HEAD
+  refs/heads/main
+
+repo: refs
+  a9e3e9b5bcfc9c64d488eec8cbd75f071108840d refs/heads/low
+  cd298dc11106884f3a4a799de5221f3edfbf4915 refs/heads/main
+  cd298dc11106884f3a4a799de5221f3edfbf4915 refs/heads/topic
+  1b92dd762d06ecb669b10af52410032d57c5fc55 refs/heads/up
+  cd298dc11106884f3a4a799de5221f3edfbf4915 refs/remotes/origin/main
+  cd298dc11106884f3a4a799de5221f3edfbf4915 refs/tags/v1
+
+repo: commits, each with its parents
+  1b92dd762d06ecb669b10af52410032d57c5fc55 [a9e3e9b5bcfc9c64d488eec8cbd75f071108840d] Larch Fixture <fixture@example.invalid> 2001-02-03T04:05:06Z: up.txt
+  a9e3e9b5bcfc9c64d488eec8cbd75f071108840d [cd298dc11106884f3a4a799de5221f3edfbf4915] Larch Fixture <fixture@example.invalid> 2001-02-03T04:05:06Z: low.txt
+  cd298dc11106884f3a4a799de5221f3edfbf4915 [] Larch Fixture <fixture@example.invalid> 2001-02-03T04:05:06Z: base
+
+repo: files of 1b92dd762d06ecb669b10af52410032d57c5fc55
+  100644 blob 44c3c3824624046b34f3d260d11ec16ccdcf73be	low.txt
+  100644 blob 7a7039401d7b84322494713b03bc1334f16c7150	other.txt
+  100644 blob df967b96a579e45a18b8251732d16804b2e56a55	tracked.txt
+  100644 blob 8836ad8aa44eebd8d5a1ec629ddedbfc752e9126	up.txt
+
+repo: files of a9e3e9b5bcfc9c64d488eec8cbd75f071108840d
+  100644 blob 44c3c3824624046b34f3d260d11ec16ccdcf73be	low.txt
+  100644 blob df967b96a579e45a18b8251732d16804b2e56a55	tracked.txt
+
+repo: files of cd298dc11106884f3a4a799de5221f3edfbf4915
+  100644 blob df967b96a579e45a18b8251732d16804b2e56a55	tracked.txt
+
+repo: index
+  100644 df967b96a579e45a18b8251732d16804b2e56a55 0	tracked.txt
+
+repo: status
+  ## main
+
+repo: config
+  core.repositoryformatversion=0
+  core.filemode=true
+  core.bare=false
+  core.logallrefupdates=true
+
+served.git: HEAD
+  refs/heads/main
+
+served.git: refs
+  a9e3e9b5bcfc9c64d488eec8cbd75f071108840d refs/heads/low
+  cd298dc11106884f3a4a799de5221f3edfbf4915 refs/heads/main
+  cd298dc11106884f3a4a799de5221f3edfbf4915 refs/heads/topic
+  1b92dd762d06ecb669b10af52410032d57c5fc55 refs/heads/up
+  cd298dc11106884f3a4a799de5221f3edfbf4915 refs/tags/v1
+
+served.git: commits, each with its parents
+  1b92dd762d06ecb669b10af52410032d57c5fc55 [a9e3e9b5bcfc9c64d488eec8cbd75f071108840d] Larch Fixture <fixture@example.invalid> 2001-02-03T04:05:06Z: up.txt
+  a9e3e9b5bcfc9c64d488eec8cbd75f071108840d [cd298dc11106884f3a4a799de5221f3edfbf4915] Larch Fixture <fixture@example.invalid> 2001-02-03T04:05:06Z: low.txt
+  cd298dc11106884f3a4a799de5221f3edfbf4915 [] Larch Fixture <fixture@example.invalid> 2001-02-03T04:05:06Z: base
+
+served.git: files of 1b92dd762d06ecb669b10af52410032d57c5fc55
+  100644 blob 44c3c3824624046b34f3d260d11ec16ccdcf73be	low.txt
+  100644 blob 7a7039401d7b84322494713b03bc1334f16c7150	other.txt
+  100644 blob df967b96a579e45a18b8251732d16804b2e56a55	tracked.txt
+  100644 blob 8836ad8aa44eebd8d5a1ec629ddedbfc752e9126	up.txt
+
+served.git: files of a9e3e9b5bcfc9c64d488eec8cbd75f071108840d
+  100644 blob 44c3c3824624046b34f3d260d11ec16ccdcf73be	low.txt
+  100644 blob df967b96a579e45a18b8251732d16804b2e56a55	tracked.txt
+
+served.git: files of cd298dc11106884f3a4a799de5221f3edfbf4915
+  100644 blob df967b96a579e45a18b8251732d16804b2e56a55	tracked.txt
+
+served.git: config
+  core.repositoryformatversion=0
+  core.filemode=true
+  core.bare=true
+  remote.origin.url=@WORKSPACE@/repo
+
+clone: HEAD
+  refs/heads/up
+
+clone: refs
+  a9e3e9b5bcfc9c64d488eec8cbd75f071108840d refs/heads/low
+  cd298dc11106884f3a4a799de5221f3edfbf4915 refs/heads/main
+  1b92dd762d06ecb669b10af52410032d57c5fc55 refs/heads/up
+  cd298dc11106884f3a4a799de5221f3edfbf4915 refs/remotes/origin/HEAD
+  a9e3e9b5bcfc9c64d488eec8cbd75f071108840d refs/remotes/origin/low
+  cd298dc11106884f3a4a799de5221f3edfbf4915 refs/remotes/origin/main
+  cd298dc11106884f3a4a799de5221f3edfbf4915 refs/remotes/origin/topic
+  1b92dd762d06ecb669b10af52410032d57c5fc55 refs/remotes/origin/up
+  cd298dc11106884f3a4a799de5221f3edfbf4915 refs/tags/v1
+
+clone: commits, each with its parents
+  1b92dd762d06ecb669b10af52410032d57c5fc55 [a9e3e9b5bcfc9c64d488eec8cbd75f071108840d] Larch Fixture <fixture@example.invalid> 2001-02-03T04:05:06Z: up.txt
+  a9e3e9b5bcfc9c64d488eec8cbd75f071108840d [cd298dc11106884f3a4a799de5221f3edfbf4915] Larch Fixture <fixture@example.invalid> 2001-02-03T04:05:06Z: low.txt
+  cd298dc11106884f3a4a799de5221f3edfbf4915 [] Larch Fixture <fixture@example.invalid> 2001-02-03T04:05:06Z: base
+
+clone: files of 1b92dd762d06ecb669b10af52410032d57c5fc55
+  100644 blob 44c3c3824624046b34f3d260d11ec16ccdcf73be	low.txt
+  100644 blob 7a7039401d7b84322494713b03bc1334f16c7150	other.txt
+  100644 blob df967b96a579e45a18b8251732d16804b2e56a55	tracked.txt
+  100644 blob 8836ad8aa44eebd8d5a1ec629ddedbfc752e9126	up.txt
+
+clone: files of a9e3e9b5bcfc9c64d488eec8cbd75f071108840d
+  100644 blob 44c3c3824624046b34f3d260d11ec16ccdcf73be	low.txt
+  100644 blob df967b96a579e45a18b8251732d16804b2e56a55	tracked.txt
+
+clone: files of cd298dc11106884f3a4a799de5221f3edfbf4915
+  100644 blob df967b96a579e45a18b8251732d16804b2e56a55	tracked.txt
+
+clone: index
+  100644 44c3c3824624046b34f3d260d11ec16ccdcf73be 0	low.txt
+  100644 7a7039401d7b84322494713b03bc1334f16c7150 0	other.txt
+  100644 df967b96a579e45a18b8251732d16804b2e56a55 0	tracked.txt
+  100644 8836ad8aa44eebd8d5a1ec629ddedbfc752e9126 0	up.txt
+
+clone: status
+  ## up...origin/up
+
+clone: config
+  core.repositoryformatversion=0
+  core.filemode=true
+  core.bare=false
+  core.logallrefupdates=true
+  remote.origin.url=@WORKSPACE@/served.git
+  remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+  branch.main.remote=origin
+  branch.main.merge=refs/heads/main
+  branch.up.remote=origin
+  branch.up.merge=refs/heads/up
+  branch.low.remote=origin
+  branch.low.merge=refs/heads/low

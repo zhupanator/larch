@@ -692,6 +692,9 @@ jobs:
       - name: Run Clippy with warnings denied
         if: env.RUST_CI_MODE == 'full'
         run: make rust-clippy
+      - name: Compare the stored git repositories with new ones
+        if: env.RUST_CI_MODE == 'full'
+        run: make check-stored-git
       - name: Run selected Clippy with warnings denied
         if: env.RUST_CI_MODE == 'partial'
         run: |

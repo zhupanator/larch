@@ -1,0 +1,30 @@
+The git repositories in repository.tar, written by `make store-git`.
+Paths in @WORKSPACE@ are those of the test that unpacks it.
+
+repo: HEAD
+  refs/heads/main
+
+repo: refs
+  9df826c013d653a655104eec00bf7c216242237bff6dd5e20800be33a14de7f8 refs/heads/main
+  9df826c013d653a655104eec00bf7c216242237bff6dd5e20800be33a14de7f8 refs/heads/topic
+  9df826c013d653a655104eec00bf7c216242237bff6dd5e20800be33a14de7f8 refs/remotes/origin/main
+  9df826c013d653a655104eec00bf7c216242237bff6dd5e20800be33a14de7f8 refs/tags/v1
+
+repo: commits, each with its parents
+  9df826c013d653a655104eec00bf7c216242237bff6dd5e20800be33a14de7f8 [] Larch Fixture <fixture@example.invalid> 2001-02-03T04:05:06Z: base
+
+repo: files of 9df826c013d653a655104eec00bf7c216242237bff6dd5e20800be33a14de7f8
+  100644 blob abed979e3cd3667c5a295c2641f8319f950860c65cc168eebd1571c51bb4f6fc	tracked.txt
+
+repo: index
+  100644 abed979e3cd3667c5a295c2641f8319f950860c65cc168eebd1571c51bb4f6fc 0	tracked.txt
+
+repo: status
+  ## main
+
+repo: config
+  extensions.objectformat=sha256
+  core.repositoryformatversion=1
+  core.filemode=true
+  core.bare=false
+  core.logallrefupdates=true

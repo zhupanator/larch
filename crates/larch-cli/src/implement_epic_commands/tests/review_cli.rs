@@ -20,7 +20,10 @@ mod review_cli_tests {
             ledger::admit,
             outstanding::settle,
             restricting,
-            review_cli::{CallSetup, call_environment, review_cli, review_cli_verb, under_account},
+            review_cli::{
+                CallSetup, call_environment, context::of_round, review_cli, review_cli_verb,
+                under_account,
+            },
             reviewers::{EpicPanel, StartPanel, append_log, probe_bound},
             reviewing::reviewed,
             round_files::{round_adopt, round_fetch, round_post, round_review, write_carried},
@@ -256,7 +259,9 @@ mod review_cli_tests {
 
     fn setup(kind: ForgeKind) -> Setup {
         let names = names(kind);
-        let world = World::new(kind, names.epic);
+        // GitHub's `#1` is the first PR's, so its epic has another number.
+        let epic = names.epic.replace("#1", "#100");
+        let world = World::new(kind, &epic);
         let source = GitRepository::stored(StoredGit::ReviewStack).expect("fixture");
         let bare = source.workspace_root().join("served.git");
         StoredGit::ReviewStack
@@ -276,6 +281,9 @@ mod review_cli_tests {
             .clone_url = bare.clone();
         let issue = format!("{}#5", names.app);
         world.forge.add_issue(&issue, "Do it", "Make X.");
+        world
+            .forge
+            .add_issue(&world.run.epic(), "All of it", "The shared rules.");
         {
             let comment = |id: &str, author: &str, at: &str, body: &str, system: bool| Comment {
                 id: id.to_owned(),
@@ -607,6 +615,62 @@ fi
         fs::read_to_string(dir.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
     }
 
+    /// #10081: the epic and the issues that the step's issue refers to are
+    /// staged, and every call of the round has the same copy of them.
+    #[test]
+    fn a_round_stages_the_epic_and_the_issues_the_issue_refers_to() {
+        for kind in KINDS {
+            let setup = setup_with_git(kind);
+            let app = names(kind).app;
+            let epic = setup.run.epic();
+            let forge = &setup.world.forge;
+            forge.add_issue(&format!("{app}#7"), "The list", "Check A and B.");
+            forge
+                .state()
+                .issues
+                .get_mut(&format!("{app}#5"))
+                .expect("issue")
+                .body = format!("Read the epic. Do the checks of #7, and see #8 and {app}#5.");
+            let clone = setup.clone();
+            setup
+                .call(&setup.args(&clone, "review", "1"))
+                .expect("review");
+            let first = stage(&clone, "review-review-1-codex-1");
+            let had: Vec<String> = ["epic.md", "issues", "issue-1.md"]
+                .map(|name| read(&first, name))
+                .to_vec();
+            assert!(had[0].contains("The shared rules."), "{}", had[0]);
+            assert_eq!(
+                had[1],
+                format!("issue-1.md {app}#7\n- {app}#8: it can't be read\n")
+            );
+            assert!(had[2].contains("Check A and B."), "{}", had[2]);
+
+            // Both move while the round goes on.
+            forge.add_issue(&epic, "All of it", "Other rules.");
+            forge.add_issue(&format!("{app}#7"), "The list", "Check C.");
+            let run = &setup.run;
+            let request = |round| {
+                let forge = setup.world.dyn_forge();
+                block_on(async {
+                    let issue = format!("{app}#5");
+                    let issue = forge.read_issue(&issue).await.expect("issue");
+                    of_round(forge, run, ("s1", round), (&issue, &[])).await
+                })
+                .expect("context")
+            };
+            let of = |files: &[(String, String)], name: &str| {
+                let found = files.iter().find(|(held, _)| held == name);
+                found.expect("staged").1.clone()
+            };
+            assert_eq!(of(&request(1), "epic.md"), had[0]);
+            assert_eq!(of(&request(1), "issue-1.md"), had[2]);
+            // A later round reads them as they are then.
+            assert!(of(&request(2), "epic.md").contains("Other rules."));
+            assert!(of(&request(2), "issue-1.md").contains("Check C."));
+        }
+    }
+
     /// Acceptance 1 and 8: a review of two PRs stages exactly its files,
     /// detaches the clone at the last head, and calls Codex in the clone
     /// with the one-line prompt.
@@ -633,8 +697,10 @@ fi
                     "brief.md",
                     "diff-1.patch",
                     "diff-2.patch",
+                    "epic.md",
                     "heads",
                     "issue.md",
+                    "issues",
                     "pr-1.md",
                     "pr-2.md"
                 ]
@@ -925,12 +991,14 @@ fi
                     "brief.md",
                     "diff-1.patch",
                     "diff-2.patch",
+                    "epic.md",
                     "findings.md",
                     "fix-1.patch",
                     "fix-2.patch",
                     "heads",
                     "highest",
                     "issue.md",
+                    "issues",
                     "pr-1.md",
                     "pr-2.md"
                 ]

@@ -6,6 +6,8 @@
 //! round's files say how far it is: the same command again goes on from
 //! there, and makes no call that ended again.
 
+use super::super::binding::with_forge;
+use super::super::review_first::clean;
 use super::{BUSY_EXIT, FAILED_EXIT, STOPPED_EXIT, review_cli_verb, sorting::sort_findings_verb};
 use crate::implement_epic_commands::{
     Outcome, ReviewCliArgs, ReviewPanelArgs, Run, SortFindingsArgs, Verb,
@@ -462,11 +464,26 @@ pub fn review_panel_verb(args: &ReviewPanelArgs) -> Verb {
     logged(args, panel_by(review_cli_verb, args, &[]))
 }
 
-/// `outcome`, the round's `review` line logged when it ended `answered`.
+/// `outcome`, the round's `review` line logged when it ended `answered`, and a
+/// review with nothing left to triage given its two files.
 fn logged(args: &ReviewPanelArgs, outcome: Verb) -> Verb {
-    let outcome = outcome?;
-    if outcome.code == 0 {
-        log_review(&Run::open(&args.run)?, &args.step, args.round)?;
+    let mut outcome = outcome?;
+    if outcome.code != 0 {
+        return Ok(outcome);
+    }
+    let run = Run::open(&args.run)?;
+    log_review(&run, &args.step, args.round)?;
+    let dir = run.step_dir(&args.step)?;
+    let files = round_inputs::trusted(&dir)?;
+    if Role::parse(&args.role) == Some(Role::Review)
+        && files.contains_key(&Inputs::file(args.round))
+        && left(&files, args.round)?.is_empty()
+    {
+        let recorded = with_forge(&run.epic(), async |forge, _| {
+            clean::record(forge, &run, (&args.step, args.round), &files).await
+        })?;
+        outcome.lines.extend(recorded.lines);
+        outcome.code = recorded.code;
     }
     Ok(outcome)
 }

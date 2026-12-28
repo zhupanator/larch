@@ -95,6 +95,7 @@ use std::{
 };
 
 mod apart;
+pub mod context;
 pub mod panel;
 pub mod sorting;
 mod work;
@@ -2299,6 +2300,8 @@ struct StepRead {
     issue: Issue,
     comments: Vec<Comment>,
     changes: Vec<ChangeRequest>,
+    /// The epic and the other issues that the step's issue refers to.
+    context: Files,
 }
 
 async fn read_step(forge: &dyn RunForge, run: &Run, request: &Request) -> Result<StepRead, String> {
@@ -2316,6 +2319,13 @@ async fn read_step(forge: &dyn RunForge, run: &Run, request: &Request) -> Result
         .comments(&issue_ref)
         .await
         .map_err(|error| format!("cannot read {issue_ref}'s comments: {error}"))?;
+    let context = context::of_round(
+        forge,
+        run,
+        (&request.step, request.round),
+        (&issue, &comments),
+    )
+    .await?;
     let mut changes = Vec::with_capacity(request.prs.len());
     for pr in &request.prs {
         changes.push(
@@ -2330,6 +2340,7 @@ async fn read_step(forge: &dyn RunForge, run: &Run, request: &Request) -> Result
         issue,
         comments,
         changes,
+        context,
     })
 }
 
@@ -2469,8 +2480,8 @@ fn checked_clone<'a>(
     Ok((clone, heads, bases))
 }
 
-/// The staged files every call reads: the issue, the heads, the brief and
-/// each PR.
+/// The staged files every call reads: the issue, the heads, the brief, each
+/// PR, and the epic and other issues the issue refers to.
 fn step_texts(request: &Request, read: &StepRead, heads: &[Option<String>]) -> Files {
     let issue = &read.issue;
     let mut files = vec![
@@ -2484,6 +2495,7 @@ fn step_texts(request: &Request, read: &StepRead, heads: &[Option<String>]) -> F
     for (index, change) in read.changes.iter().enumerate() {
         files.push((format!("pr-{}.md", index + 1), pr_text(change)));
     }
+    files.extend(read.context.iter().cloned());
     files
 }
 

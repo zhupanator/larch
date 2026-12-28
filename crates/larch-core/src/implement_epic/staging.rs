@@ -7,6 +7,7 @@
 
 use super::forge::{ChangeRequest, ChangeState, Comment};
 use super::panel_pins::{Cli, Role};
+use super::publishing;
 use super::table::project_of;
 use std::fmt::Write as _;
 
@@ -134,13 +135,23 @@ pub fn holds(stage: &str, name: &str) -> bool {
             parse_round(Role::Sort, number).is_ok()
                 && matches!(
                     (what, kind),
-                    ("pr", "md") | ("diff" | "fix" | "resolution", "patch") | ("diff", "stat")
+                    ("pr" | "issue", "md")
+                        | ("diff" | "fix" | "resolution", "patch")
+                        | ("diff", "stat")
                 )
         })
     };
     matches!(
         name,
-        "issue.md" | "heads" | "brief.md" | "findings.md" | "answers.md" | "highest" | "thread.md"
+        "issue.md"
+            | "epic.md"
+            | "issues"
+            | "heads"
+            | "brief.md"
+            | "findings.md"
+            | "answers.md"
+            | "highest"
+            | "thread.md"
     ) || name.rsplit_once('.').is_some_and(of_pr)
 }
 
@@ -354,6 +365,87 @@ pub fn issue_text(url: &str, title: &str, body: &str, comments: &[Comment]) -> S
     text
 }
 
+/// Most issues staged beside a step's own, for what its text refers to.
+pub const REFERRED_MAX: usize = 10;
+
+/// The issues that `text`, of an issue of `projects`' first, refers to.
+///
+/// Each is given once, in the order named: `#<n>` of the issue's own project, and
+/// `<project>#<n>` or an issue's URL of any of `projects`. Another project's
+/// is none: its text may not be for this step's readers.
+#[must_use]
+pub fn issues_named(text: &str, projects: &[&str]) -> Vec<String> {
+    let in_project = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/');
+    let mut found: Vec<String> = Vec::new();
+    let mut marks: Vec<(usize, &str)> = ["#", "/issues/"]
+        .iter()
+        .flat_map(|mark| text.match_indices(mark))
+        .collect();
+    marks.sort_unstable();
+    for (at, mark) in marks {
+        let after = &text[at + mark.len()..];
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        let more = after[digits..].chars().next();
+        if digits == 0
+            || after.starts_with('0')
+            || more.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let before = &text[..at];
+        let start = before.rfind(|c: char| !in_project(c)).map_or(0, |last| {
+            last + before[last..].chars().next().map_or(1, char::len_utf8)
+        });
+        let named = &before[start..];
+        let project = if mark == "#" {
+            if named.is_empty() {
+                projects.first()
+            } else {
+                projects.iter().find(|project| **project == named)
+            }
+        } else {
+            let path = named.strip_suffix("/-").unwrap_or(named);
+            projects.iter().find(|project| {
+                path.strip_suffix(**project)
+                    .and_then(|host| host.strip_prefix("//")?.strip_suffix('/'))
+                    .is_some_and(|host| !host.is_empty() && !host.contains('/'))
+            })
+        };
+        if let Some(project) = project {
+            let reference = format!("{project}#{}", &after[..digits]);
+            if !found.contains(&reference) {
+                found.push(reference);
+            }
+        }
+    }
+    found
+}
+
+/// The first of a fix's words that names a round file of the step, which a
+/// checker is not given: by its name alone, or by a path of the run. A file of
+/// the repository named by its path is none.
+#[must_use]
+pub fn unstaged_file(fix: &str) -> Option<&str> {
+    fix.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/')))
+        .map(|word| word.trim_end_matches('.'))
+        .find(|word| {
+            let (dir, name) = word.rsplit_once('/').unwrap_or(("", word));
+            let of_run = dir.is_empty() && !word.starts_with('/')
+                || dir
+                    .rsplit_once('/')
+                    .is_some_and(|(above, _)| above == "steps" || above.ends_with("/steps"));
+            of_run && publishing::Kind::of(name).is_some()
+        })
+}
+
+/// The refusal of a fix that names `file`, saying what to write instead.
+#[must_use]
+pub fn unstaged_fault(what: &str, file: &str) -> String {
+    format!(
+        "{what} refers to `{file}`, a round file that no checker is given: write the places and the change in the fix itself, and name a file of the repository by its path"
+    )
+}
+
 /// The line `pr-<i>.md` holds for a PR merged already.
 pub const MERGED_LINE: &str =
     "This PR is merged already: its change is in its target, so no diff of it is staged.";
@@ -560,6 +652,42 @@ mod tests {
     }
 
     /// Only a call's own files are known in its two directories.
+    #[test]
+    fn an_issues_text_names_other_issues_of_its_projects() {
+        let text = "Part of #12, a/b#7's list, (c/d#8), other/x#9 and #12 again.\n\
+            See https://github.com/a/b/issues/13#issuecomment-1, https://gl.test/c/d/-/issues/14,\n\
+            https://github.com/z/a/b/issues/15, #abc, #0, #5x and a/b/pull/16.";
+        assert_eq!(
+            issues_named(text, &["a/b", "c/d"]),
+            ["a/b#12", "a/b#7", "c/d#8", "a/b#13", "c/d#14"]
+        );
+        assert_eq!(issues_named("nothing here", &["a/b"]), [""; 0]);
+    }
+
+    #[test]
+    fn a_fix_names_a_round_file_by_its_name_or_the_runs_path_alone() {
+        for (fix, file) in [
+            (
+                "Check the places in findings-3-codex.md.",
+                "findings-3-codex.md",
+            ),
+            ("as `triage-2.md` says", "triage-2.md"),
+            (
+                "see /tmp/run/steps/s7/findings-2.md",
+                "/tmp/run/steps/s7/findings-2.md",
+            ),
+        ] {
+            assert_eq!(unstaged_file(fix), Some(file), "{fix}");
+        }
+        for fix in [
+            "Name the findings in docs/findings-2.md.",
+            "Rename ./findings-2.md",
+            "Fix `src/triage.rs`, README.md and answers.md.",
+        ] {
+            assert_eq!(unstaged_file(fix), None, "{fix}");
+        }
+    }
+
     #[test]
     fn a_calls_directories_hold_its_files_alone() {
         let substitute = stage_name(Role::Check, "3", Cli::Codex, 1, Some(Cli::Cursor));

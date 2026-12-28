@@ -157,6 +157,43 @@ fn a_test_gets_no_setting_of_the_developer() {
     }
 }
 
+/// A live test needs the developer's login, so it alone keeps the terminal's settings.
+#[test]
+fn only_an_ignored_test_with_its_live_switch_runs_as_the_developer() {
+    const LIVE: &str = "LARCH_LIVE_ISOLATION";
+    for (ignored, setting, value, is_live) in [
+        (true, LIVE, "1", true),
+        (false, LIVE, "1", false),
+        (true, "LARCH_NEW", "own", false),
+        (true, LIVE, "0", false),
+        (true, "LARCH_LIVETEST", "1", false),
+    ] {
+        let developer = Developer::new();
+        let mut command = as_cargo_starts(Path::new("/bin/sh"));
+        command.args(["-c", "exec /usr/bin/env", "sh"]);
+        if ignored {
+            command.arg("--ignored");
+        }
+        let output = developer.runs(command.env(setting, value));
+        let environment = text(&output);
+        let case = format!("--ignored {ignored}, {setting}={value}: {environment}");
+        assert!(output.status.success(), "{case}");
+        let home = developer.home.path().display();
+        for line in [
+            format!("HOME={home}"),
+            format!("PATH={home}/.local/bin:{}", env::var("PATH").expect("PATH")),
+            format!("CODEX_HOME={home}/codex"),
+            "LARCH_ACCOUNT=own".to_owned(),
+            "USER=own".to_owned(),
+            "OPENAI_API_KEY=own".to_owned(),
+            format!("{setting}={value}"),
+        ] {
+            let kept = environment.lines().any(|given| given == line);
+            assert_eq!(kept, is_live, "{line}: {case}");
+        }
+    }
+}
+
 /// They reach a test only where someone set them, so a normal run writes no file.
 #[test]
 fn a_test_gets_the_switches_that_write_golden_files() {

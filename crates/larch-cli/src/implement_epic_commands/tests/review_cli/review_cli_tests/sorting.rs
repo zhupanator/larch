@@ -26,6 +26,7 @@ mod sorting_tests {
     use larch_core::{
         ChildEnvironment,
         implement_epic::{
+            cost::cli::USAGE_HEADER,
             forge::ForgeKind,
             inputs,
             panel_pins::{Cli, PanelPins},
@@ -33,6 +34,7 @@ mod sorting_tests {
             sorting::{Route, record},
         },
     };
+    use larch_test_support::{CallHook, FakeRunForge};
     use serde_json::json;
     use std::{
         cell::{Cell, RefCell},
@@ -40,6 +42,7 @@ mod sorting_tests {
         fs,
         future::{Future, pending, ready},
         os::unix::fs::{PermissionsExt as _, symlink},
+        panic::{AssertUnwindSafe, catch_unwind},
         path::{Path, PathBuf},
         sync::{Arc, Barrier, Mutex},
     };
@@ -1654,13 +1657,133 @@ mod sorting_tests {
             let calls = charged(&setup);
             assert_eq!(calls.len(), made + 1, "{by}: {calls:?}");
             assert!(calls[made].ends_with(" 1 lost"), "{by}: {calls:?}");
-            let dir = setup.dir().display().to_string();
-            let line = [
-                "checks", "merge", "--dir", &dir, "--round", "1", "--into", "2", "codex", "sonnet",
+            merges(&setup);
+        }
+    }
+
+    /// #10100: a check gone after its usage row, as it posts its Codex total,
+    /// the reviewer's own or a substitute's, goes through `checks merge` with no
+    /// CLI started again.
+    #[test]
+    fn a_check_cut_off_after_its_usage_row_is_merged() {
+        for substitute in [false, true] {
+            let setup = setup(ForgeKind::GitHub);
+            let clones = [setup.clone(), setup.clone()];
+            setup.answer(&settles(&setup, 1));
+            let own = [("sonnet:2", &*clones[0]), ("codex:1", &*clones[1])];
+            let mut calls = own;
+            let mut cut = "1";
+            if substitute {
+                setup.claude_steps(&[]);
+                let missing = panel(&setup, &check_of(&setup, &own));
+                assert_eq!(missing.code, 2, "{:?}", missing.lines);
+                calls = [own[1], ("codex/sonnet:2", own[0].1)];
+                cut = "2";
+                setup.answer(&settles(&setup, 2));
+            } else {
+                setup.claude_steps(&[reviews(&settles(&setup, 2))]);
+            }
+            let args = check_of(&setup, &calls);
+            panel_by(&setup, &args, |call| {
+                if call.only.as_deref() != Some(cut) {
+                    return Ok(setup.outcome(call));
+                }
+                let rows = charged(&setup).len();
+                let usage = setup.dir().join("cli-usage.tsv");
+                gone_at_post_past(&setup.world.forge, usage, rows + 1);
+                catch_unwind(AssertUnwindSafe(|| setup.outcome(call))).expect_err("gone");
+                assert_eq!(charged(&setup).len(), rows + 1);
+                Ok(Outcome::with_code(Vec::new(), 143))
+            });
+            let made = charged(&setup);
+            assert!(made.last().is_some_and(|row| row == "check codex 1 ok"));
+            let done = panel(&setup, &args);
+            assert_eq!(done.code, 0, "{substitute}: {:?}", done.lines);
+            assert_eq!(charged(&setup), made, "{substitute}");
+            merges(&setup);
+        }
+    }
+
+    /// The process is gone, unwound, at the first post made once `usage` has
+    /// `rows` rows.
+    fn gone_at_post_past(forge: &Arc<FakeRunForge>, usage: PathBuf, rows: usize) {
+        let next = Arc::clone(forge);
+        let hook = CallHook(Box::new(move || {
+            let text = fs::read_to_string(&usage).unwrap_or_default();
+            assert!(text.lines().count() <= rows, "the process is gone");
+            gone_at_post_past(&next, usage, rows);
+        }));
+        forge.state().before.insert("post_comment".to_owned(), hook);
+    }
+
+    /// `checks merge` takes the answers of check round 2.
+    fn merges(setup: &Setup) {
+        let dir = setup.dir().display().to_string();
+        let line = [
+            "checks", "merge", "--dir", &dir, "--round", "1", "--into", "2", "codex", "sonnet",
+        ];
+        let merge = ChecksCli::try_parse_from(line).expect("parses");
+        let merged = checks::checks(&merge.args).expect("merged");
+        assert_eq!(merged.lines[0], "wrote findings-2.md");
+    }
+
+    /// #10100: while the usage file can't be written, a failed call of the same
+    /// CLI, attempt and second as a lost one does not take its hold, whichever
+    /// record comes first.
+    #[test]
+    fn a_failed_call_never_takes_a_lost_ones_hold() {
+        for (failed, lost, held_part) in [
+            ("1-1-1", "9-1-1", "sonnet"),
+            ("9-1-1", "1-1-1", "sonnet"),
+            ("1-1-1", "9-1-1", "codex"),
+            ("9-1-1", "1-1-1", "codex"),
+        ] {
+            let setup = setup(ForgeKind::GitHub);
+            let clones = [setup.clone(), setup.clone()];
+            let calls = [
+                ("opus/codex:1", &*clones[0]),
+                ("opus/sonnet:2", &*clones[1]),
             ];
-            let merge = ChecksCli::try_parse_from(line).expect("parses");
-            let merged = checks::checks(&merge.args).expect("merged");
-            assert_eq!(merged.lines[0], "wrote findings-2.md", "{by}");
+            let args = check_of(&setup, &calls);
+            let launched = Arc::new(tokio::sync::Notify::new());
+            let (other, number) = if held_part == "sonnet" {
+                ("codex", 1)
+            } else {
+                ("sonnet", 2)
+            };
+            setup.claude_steps(&[hangs(&launched), reviews(&settles(&setup, number))]);
+            cut_panel(&setup, &args, &launched);
+            let dir = setup.dir();
+            let mut records = listed(&dir);
+            records.retain(|name| name.starts_with(".cli-call-"));
+            assert_eq!(records.len(), 1, "{records:?}");
+            let record = read(&dir, &records[0]);
+            let row = record.lines().nth(1).expect("a row");
+            fs::remove_file(dir.join(&records[0])).expect("the record");
+            let ended = row.replace("\tlost\t", "\tfailed\t");
+            for (name, text) in [
+                (
+                    failed,
+                    format!("ended\n{ended}\nassignment 0123456789ab for {other}\n"),
+                ),
+                (
+                    lost,
+                    format!("open\n{row}\nassignment 0123456789ab for {held_part}\n"),
+                ),
+            ] {
+                setup.step_file(&format!(".cli-call-{name}"), &text);
+            }
+            setup.step_file("cli-usage.tsv", &format!("{USAGE_HEADER}\n"));
+            let mode = fs::Permissions::from_mode(0o444);
+            fs::set_permissions(dir.join("cli-usage.tsv"), mode).expect("read-only");
+            for _ in 0..2 {
+                let held = panel(&setup, &args);
+                let lines = held_lines(&held);
+                assert_eq!(lines.len(), 1, "{lines:?}");
+                let start = format!("uncertain {held_part} attempt 1 of ");
+                assert!(lines[0].starts_with(&start), "{failed}: {lines:?}");
+            }
+            assert_eq!(setup.claude_calls().len(), 2, "{failed}: {held_part}");
         }
     }
 

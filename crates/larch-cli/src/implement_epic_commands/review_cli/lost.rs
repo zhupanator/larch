@@ -229,8 +229,9 @@ pub fn keep_saved(dir: &Path, files: &Files, round: u32, saved: &[Lost]) -> Resu
     Ok(())
 }
 
-/// Whose part each lost check call filled, the calls that `left` could not
-/// record among them.
+/// Whose part each lost check call filled, the lost calls that `left` could not
+/// record among them. A failed one of the same CLI, attempt and second is
+/// another's.
 ///
 /// # Errors
 /// As [`outstanding::lost_parts`].
@@ -240,7 +241,7 @@ pub(in crate::implement_epic_commands) fn lost_parts(
 ) -> Result<Vec<Known>, String> {
     let mut parts = outstanding::lost_parts(dir)?;
     for call in &left.unrecorded {
-        if !parts.contains(call) {
+        if call.row.status == LOST && !parts.contains(call) {
             parts.push(call.clone());
         }
     }

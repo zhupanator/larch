@@ -518,10 +518,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         let mut calls = Vec::new();
         for line in &prepared {
             if let Some(assignment) = line.strip_prefix("assignment ") {
-                let cells: Vec<&str> = assignment.split('\t').collect();
+                let parts: Vec<&str> = assignment.split('\t').collect();
                 calls.push([
-                    cells[0].to_owned(),
-                    cells[1].to_owned(),
+                    parts[0].to_owned(),
+                    parts[1].to_owned(),
                     owner.reviewer_clone(),
                 ]);
             }

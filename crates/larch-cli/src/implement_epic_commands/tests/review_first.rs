@@ -40,6 +40,7 @@ mod review_first_tests {
             world.forge.add_change(&pr, branch, head);
             let mut state = world.forge.state();
             state.changes.get_mut(&pr).expect("pr").merge_base = Some(BASE.to_owned());
+            drop(state);
             step.mr.push(pr);
             step.head.push(head.to_owned());
         }

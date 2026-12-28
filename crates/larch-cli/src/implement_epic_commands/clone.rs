@@ -26,7 +26,7 @@ use larch_adapters::{
     GitUrl, GixRepository, RemoteMutationRequest, runtime::Cancellation,
 };
 use larch_core::{
-    ExternalProcessRunner, RepositoryRead as _, Revision,
+    ExternalProcessRunner, ProcessOutput, RepositoryRead as _, Revision,
     implement_epic::{
         clone::{clone_name, cloned_line, parse_prs, plan, pr_line},
         forge::{ChangeState, RunForge},
@@ -237,22 +237,30 @@ pub fn failed(what: &str, error: &GitCliError) -> String {
 
 /// All that git printed for a refusal, in one line: its last line is often
 /// advice, such as after an unreadable remote or a failed checkout, and the
-/// cause is above it.
+/// cause is above it. For a git that was interrupted, as at its timeout, the
+/// reason comes first.
 pub fn printed(error: &GitCliError) -> String {
-    let GitCliError::Failed(result) = error else {
-        return error.to_string();
+    let (reason, output) = match error {
+        GitCliError::Failed(result) => (None, Some(result.output())),
+        GitCliError::Process(process) => (Some(error.to_string()), process.output()),
+        GitCliError::Input(_) | GitCliError::Request(_) => (None, None),
     };
-    let stderr = result.safe_stderr();
+    let stderr = output.map(ProcessOutput::safe_stderr);
     let lines: Vec<&str> = stderr
-        .as_str()
-        .lines()
+        .iter()
+        .flat_map(|text| text.as_str().lines())
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect();
     if lines.is_empty() {
         return error.to_string();
     }
-    lines.join("; ")
+    reason
+        .as_deref()
+        .into_iter()
+        .chain(lines)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 impl Git {

@@ -114,6 +114,69 @@ rust-deny:
 lint-only:
 	pre-commit run --all-files
 
+# Validation of a commit on the Mac (docs/validate.md). For larch development
+# only. The driver uses the standard library alone, so rustc builds it in
+# seconds, and the linters wait for no Cargo build.
+.PHONY: validate validate-wait validate-quick validate-tools validate-linters
+VALIDATE_DRIVER := target/validate/larch-validate
+VALIDATE_PINS := crates/larch-validate/src/pins.rs .github/workflows/requirements-lint.txt .github/workflows/requirements-agent-linters.txt
+# One directory for each set of versions, so that no version replaces another.
+VALIDATE_TOOLS = $(HOME)/.cache/larch-validate/tools/$(shell cat $(VALIDATE_PINS) | cksum | cut -d' ' -f1)
+VALIDATE_RUN = LARCH_VALIDATE_TOOLS="$(VALIDATE_TOOLS)" PATH="$(VALIDATE_TOOLS)/bin:$$PATH" $(VALIDATE_DRIVER)
+
+$(VALIDATE_DRIVER): $(wildcard crates/larch-validate/src/*.rs) rust-toolchain.toml
+	@mkdir -p target/validate
+	@rustc --edition=2024 --crate-name larch_validate crates/larch-validate/src/main.rs -o $(VALIDATE_DRIVER).$$PPID && mv $(VALIDATE_DRIVER).$$PPID $(VALIDATE_DRIVER)
+
+# Start in the background, or join an equal request. ARGS takes `--measure`,
+# `--threads N`, `--automatic`, `--progress DIR` and `--deadline EPOCH`.
+validate: $(VALIDATE_DRIVER)
+	@$(VALIDATE_RUN) start $(ARGS)
+
+validate-wait: $(VALIDATE_DRIVER)
+	@$(VALIDATE_RUN) wait
+
+validate-tools: $(VALIDATE_DRIVER)
+	@$(VALIDATE_RUN) tools
+
+# For use while working. It gives no receipt.
+validate-quick:
+	@$(MAKE) --no-print-directory -k -j 8 validate-linters VALIDATE_CHANGED=1
+	@$(MAKE) --no-print-directory $(VALIDATE_DRIVER)
+	@$(VALIDATE_RUN) quick
+
+# Every linter that CI runs, at CI's versions. Each prints its output whole, and
+# `make -k` runs the others after one fails. VALIDATE_CHANGED=1 gives the
+# linters that take files the changed ones only.
+VALIDATE_HOOKS := markdownlint jsonlint actionlint shellcheck bash-syntax-check
+VALIDATE_HOOK_TARGETS := $(addprefix validate-hook-,$(VALIDATE_HOOKS))
+VALIDATE_LINTERS := $(VALIDATE_HOOK_TARGETS) validate-lint-rust-fmt validate-lint-pipes validate-lint-agent-lint validate-lint-agnix validate-lint-lintlang
+.PHONY: $(VALIDATE_LINTERS)
+validate-linters: $(VALIDATE_LINTERS)
+VALIDATE_CHANGED ?=
+VALIDATE_FILES = $(if $(VALIDATE_CHANGED),--files $$( (git diff --name-only --no-renames --diff-filter=d "$$(git merge-base origin/main HEAD)"; git ls-files --others --exclude-standard) | sort -u),--all-files)
+VALIDATE_LINT = @export PATH="$(VALIDATE_TOOLS)/bin:$$PATH"; \
+	if ! test -x "$(VALIDATE_TOOLS)/bin/pre-commit"; then echo "FAIL $@: pinned tools are missing. Run 'make validate-tools' once."; exit 1; fi; \
+	if out="$$( ($(1)) 2>&1 )"; then echo "ok $@"; else printf 'FAIL %s\n%s\n' "$@" "$$out"; exit 1; fi
+
+$(VALIDATE_HOOK_TARGETS): validate-hook-%:
+	$(call VALIDATE_LINT,pre-commit run $* $(VALIDATE_FILES))
+
+validate-lint-rust-fmt:
+	$(call VALIDATE_LINT,cargo fmt --all -- --check)
+
+validate-lint-pipes:
+	$(call VALIDATE_LINT,bash scripts/test-pipe-sigpipe-safety.sh)
+
+validate-lint-agent-lint:
+	$(call VALIDATE_LINT,agent-lint --pedantic .)
+
+validate-lint-agnix:
+	$(call VALIDATE_LINT,agnix . --strict --target claude-code --config .agnix.toml)
+
+validate-lint-lintlang:
+	$(call VALIDATE_LINT,lintlang scan agents .claude/agents skills .claude/skills --min-severity high --fail-on fail)
+
 # Bash regression-harness shards (#1294, #1585, #1911, #2080, #2252, #2262, #2291, #2349, #2366,
 # #2386, #5429 — originally 20 shards mixing pytest wrappers with bash scripts; collapsed to 6, then 5
 # bash-only shards after pruning 193 pytest-wrapper targets; then to two
@@ -717,12 +780,14 @@ test-dispatch-plan-voters:
 	cargo build --locked --package larch-cli
 	$(HARNESS_MARK) --label $@ -- env LARCH_BINARY="$(CURDIR)/target/debug/larch" bash scripts/test-plan-review-dispatch.sh
 
+# `make validate` gives the larch it has built already.
+HARNESS_LARCH ?= $(CURDIR)/target/debug/larch
 build-larch-cli:
-	cargo build --locked --package larch-cli
+	$(if $(filter $(CURDIR)/target/debug/larch,$(HARNESS_LARCH)),cargo build --locked --package larch-cli,test -x "$(HARNESS_LARCH)")
 
 .PHONY: build-larch-cli
 test-prompt-template-invariants: build-larch-cli
-	$(HARNESS_MARK) --label $@ -- env LARCH_BINARY="$(CURDIR)/target/debug/larch" bash scripts/test-prompt-template-invariants.sh
+	$(HARNESS_MARK) --label $@ -- env LARCH_BINARY="$(HARNESS_LARCH)" bash scripts/test-prompt-template-invariants.sh
 
 
 test-collect-findings:
@@ -843,7 +908,7 @@ test-no-grouped-reuse-guard:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration waterfall_commands::dispatcher_carries_no_grouped_reuse_machinery
 
 test-external-tool-registry: build-larch-cli
-	$(HARNESS_MARK) --label $@ -- env LARCH_BINARY="$(CURDIR)/target/debug/larch" bash scripts/test-external-tool-registry.sh
+	$(HARNESS_MARK) --label $@ -- env LARCH_BINARY="$(HARNESS_LARCH)" bash scripts/test-external-tool-registry.sh
 
 test-launch-claude-subprocess:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration -- claude_commands::subprocess_

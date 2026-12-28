@@ -1,0 +1,537 @@
+//! One request, from its place in the queue to its result.
+
+use std::cell::Cell;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::checks::{self, Places};
+use crate::children;
+use crate::git::{Checkout, Git};
+use crate::host::{Ended, Host, Process, Step};
+use crate::pins::{
+    DEADLINE_S, EXPECTED_RUN_S, MACHINE_RETRIES, MACHINE_WAIT_S, MEMORY_LIMIT_KIB, RESUME_PERCENT,
+};
+use crate::queue::{Queue, Request, write_whole};
+
+/// Exists while the machine is not fit for a validation, with the reason.
+const HOLD: &str = "hold";
+const SIGN_OF_LIFE_S: u64 = 300;
+
+pub struct Settings {
+    pub threads: u32,
+    /// A measurement runs in full whatever receipt there is.
+    pub measure: bool,
+    pub memory_limit_kib: u64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            threads: crate::pins::TEST_THREADS,
+            measure: false,
+            memory_limit_kib: MEMORY_LIMIT_KIB,
+        }
+    }
+}
+
+pub struct Worker<'a> {
+    pub host: &'a dyn Host,
+    pub queue: &'a Queue,
+    pub request: Request,
+    pub root: PathBuf,
+    pub wanted: Checkout,
+    pub settings: Settings,
+    pub signs: Cell<(u32, u64)>,
+}
+
+/// Why a request ended without a pass.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// A check failed, or the request can't be answered.
+    Failed(String),
+    /// The machine needed protection, which says nothing about the code.
+    Machine(String),
+}
+
+impl From<String> for Stop {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
+}
+
+pub fn memory_kib(processes: &[Process]) -> u64 {
+    processes
+        .iter()
+        .filter(|process| process.program.rsplit('/').next() == Some("fseventsd"))
+        .map(|process| process.rss_kib)
+        .sum()
+}
+
+/// The reason to start nothing, unless the memory has fallen since.
+pub fn hold(host: &dyn Host, queue: &Queue, limit_kib: u64) -> Result<Option<String>, String> {
+    let path = queue.root.join(HOLD);
+    let Ok(why) = fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    if memory_kib(&host.processes()?) * 100 > limit_kib * RESUME_PERCENT {
+        return Ok(Some(why));
+    }
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+        _ => Ok(None),
+    }
+}
+
+impl Worker<'_> {
+    /// Do the request and write its status. The text is what a waiter prints.
+    pub fn work(&self) -> Result<(), String> {
+        let status = match self.validate() {
+            Ok(how) => format!("PASS {how}\n"),
+            Err(Stop::Failed(why)) => format!("FAIL {why}\n"),
+            Err(Stop::Machine(why)) => format!("MACHINE {why}\n"),
+        };
+        self.progress(status.lines().next().unwrap_or_default());
+        self.request.end(&status)?;
+        if status.starts_with("PASS") {
+            match self.git().prune(&self.wanted) {
+                Ok(0) => {}
+                Ok(count) => self.progress(&format!("removed {count} old receipts")),
+                Err(why) => self.progress(&format!("removed no old receipts: {why}")),
+            }
+        }
+        Ok(())
+    }
+
+    fn git(&self) -> Git<'_> {
+        Git::new(self.host, &self.root)
+    }
+
+    fn validate(&self) -> Result<String, Stop> {
+        self.unchanged()?;
+        if !self.settings.measure
+            && let Some(commit) = self.git().receipt(&self.wanted.tree)?
+        {
+            // The receipt covers the tree, not the commits on the way to it.
+            self.steps(&self.secret_scans()?)?;
+            self.unchanged()?;
+            return Ok(format!("the receipt of {commit} covers this tree"));
+        }
+        self.wait_for_turn()?;
+        let began = self.host.now();
+        let mut paused = 0;
+        for attempt in 0..=MACHINE_RETRIES {
+            self.unchanged()?;
+            let started = self.host.now();
+            match self.all_checks() {
+                Ok(()) => {
+                    self.unchanged()?;
+                    let seconds = self.host.now().saturating_sub(started);
+                    write_whole(
+                        &self.queue.root.join("last-run-seconds"),
+                        &seconds.to_string(),
+                    )?;
+                    let commit = self.git().publish(&self.wanted)?;
+                    return Ok(format!(
+                        "in {} s, with a receipt at {commit}",
+                        self.host.now().saturating_sub(began)
+                    ));
+                }
+                Err(Stop::Machine(why)) => {
+                    write_whole(&self.queue.root.join(HOLD), &why)?;
+                    self.progress(&why);
+                    if attempt == MACHINE_RETRIES {
+                        return Err(self.give_up(&why)?);
+                    }
+                    self.pause(&why, &mut paused)?;
+                }
+                Err(failed) => return Err(failed),
+            }
+        }
+        Err(Stop::Failed(
+            "the attempts ended without a result".to_owned(),
+        ))
+    }
+
+    fn unchanged(&self) -> Result<(), Stop> {
+        let now = self.git().checkout()?;
+        if now == self.wanted {
+            return Ok(());
+        }
+        Err(Stop::Failed(format!(
+            "the checkout moved from {} to {} meanwhile",
+            self.wanted.commit, now.commit
+        )))
+    }
+
+    /// Wait until every earlier request has ended, and stop what dead ones left.
+    fn wait_for_turn(&self) -> Result<(), Stop> {
+        self.progress("waiting for its turn");
+        loop {
+            if let Some(status) = self.request.status() {
+                return Err(ended_by_another(&status));
+            }
+            let (mine, dead) = self.queue.turn(&self.request)?;
+            for request in dead {
+                self.progress(&format!(
+                    "stopping what {} left",
+                    request.directory.display()
+                ));
+                children::stop(self.host, &request.directory)?;
+            }
+            if mine {
+                break;
+            }
+            self.sign_of_life("still waiting for its turn");
+            self.host.sleep(Duration::from_secs(2));
+        }
+        if let Some(why) = hold(self.host, self.queue, self.settings.memory_limit_kib)? {
+            self.pause(&why, &mut 0)?;
+        }
+        Ok(())
+    }
+
+    /// Wait for the memory to fall: 45 minutes at most over the whole request,
+    /// and never so long that the run after it would miss the nearest deadline.
+    fn pause(&self, why: &str, paused: &mut u64) -> Result<(), Stop> {
+        let expected = fs::read_to_string(self.queue.root.join("last-run-seconds"))
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(EXPECTED_RUN_S);
+        self.progress("paused until the memory has fallen");
+        loop {
+            if hold(self.host, self.queue, self.settings.memory_limit_kib)?.is_none() {
+                return Ok(());
+            }
+            if *paused >= MACHINE_WAIT_S || self.host.now() + expected >= self.deadline() {
+                return Err(self.give_up(why)?);
+            }
+            self.sign_of_life("still paused");
+            self.host.sleep(Duration::from_secs(30));
+            *paused += 30;
+        }
+    }
+
+    /// The nearest deadline of those who asked for this request.
+    fn deadline(&self) -> u64 {
+        fs::read_dir(self.request.path("deadlines"))
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                fs::read_to_string(entry.ok()?.path())
+                    .ok()?
+                    .trim()
+                    .parse()
+                    .ok()
+            })
+            .min()
+            .unwrap_or_else(|| self.host.now() + DEADLINE_S)
+    }
+
+    /// End this and every waiting request as a problem of the machine.
+    fn give_up(&self, why: &str) -> Result<Stop, String> {
+        let _lock = self.queue.lock()?;
+        for other in self.queue.requests()? {
+            if other != self.request && other.status().is_none() && other.is_alive()? {
+                other.end(&format!(
+                    "MACHINE reported by {}\n",
+                    self.request.directory.display()
+                ))?;
+            }
+        }
+        Ok(Stop::Machine(format!(
+            "{why}. The code was not judged and there is no receipt. Restart the Mac, or wait until the memory has fallen; until then no automatic request is accepted"
+        )))
+    }
+
+    fn secret_scans(&self) -> Result<Vec<Step>, String> {
+        let places = Places {
+            root: &self.root,
+            request: &self.request.directory,
+        };
+        Ok(checks::secret_scans(&places, &self.git().base()?))
+    }
+
+    fn all_checks(&self) -> Result<(), Stop> {
+        let places = Places {
+            root: &self.root,
+            request: &self.request.directory,
+        };
+        self.steps(&[checks::linters(&self.root)])?;
+        self.steps(&self.secret_scans()?)?;
+        self.steps(&checks::uninstrumented(&self.root))?;
+        let coverage = checks::coverage_environment(self.host, &self.root)?;
+        self.steps(&checks::instrumented(
+            &places,
+            &coverage,
+            self.settings.threads,
+        ))
+    }
+
+    fn steps(&self, steps: &[Step]) -> Result<(), Stop> {
+        for step in steps {
+            self.step(step)?;
+        }
+        Ok(())
+    }
+
+    fn step(&self, step: &Step) -> Result<(), Stop> {
+        let log = self.request.path("logs").join(format!("{}.log", step.name));
+        self.progress(&format!("{} started", step.name));
+        let began = self.host.now();
+        let mut memory = 0;
+        let mut unrecorded = None;
+        let ended = self.host.run(step, &log, &mut |root, processes| {
+            self.sign_of_life(&format!("{} still runs", step.name));
+            let running = children::family(root, processes);
+            memory = memory_kib(processes);
+            let recorded = children::record(&self.request.directory, &running);
+            if recorded.is_ok() && memory <= self.settings.memory_limit_kib {
+                return true;
+            }
+            unrecorded = recorded.err();
+            if let Err(why) = children::stop(self.host, &self.request.directory) {
+                unrecorded = Some(why);
+            }
+            // Its parent waits for this one next, so it must have ended.
+            self.host.signal("-KILL", &[root].into());
+            false
+        });
+        // What a passed step leaves running would disturb the next one too.
+        children::stop(self.host, &self.request.directory)?;
+        let seconds = self.host.now().saturating_sub(began);
+        match ended? {
+            Ended::Passed => {
+                self.progress(&format!("{} passed in {seconds} s", step.name));
+                Ok(())
+            }
+            Ended::Failed => Err(Stop::Failed(format!(
+                "{} failed, see {}\n{}",
+                step.name,
+                log.display(),
+                last_lines(&log)
+            ))),
+            Ended::Stopped => Err(unrecorded.map_or_else(
+                || {
+                    Stop::Machine(format!(
+                        "fseventsd grew to {} MB during {}",
+                        memory / 1024,
+                        step.name
+                    ))
+                },
+                Stop::Failed,
+            )),
+        }
+    }
+
+    /// Add a line to the request's `progress`, and a new file to each directory
+    /// that an asker named, since a new file there moves a step owner's deadline.
+    fn progress(&self, line: &str) {
+        let now = self.host.now();
+        let number = self.signs.get().0 + 1;
+        self.signs.set((number, now));
+        // Progress is telling, not checking: a full disk shows in the checks.
+        if let Ok(mut file) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.request.path("progress"))
+        {
+            let _ = writeln!(file, "{now} {line}");
+        }
+        for entry in fs::read_dir(self.request.path("keep"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if let Ok(directory) = fs::read_to_string(entry.path()) {
+                let name = self.request.directory.file_name().unwrap_or_default();
+                let name: String = name.to_string_lossy().chars().take(20).collect();
+                let name = format!("validate-{name}-{number:03}.txt");
+                let _ = fs::write(Path::new(directory.trim()).join(name), format!("{line}\n"));
+            }
+        }
+    }
+
+    fn sign_of_life(&self, line: &str) {
+        if self.host.now() >= self.signs.get().1 + SIGN_OF_LIFE_S {
+            self.progress(line);
+        }
+    }
+}
+
+fn ended_by_another(status: &str) -> Stop {
+    Stop::Machine(status.trim_start_matches("MACHINE").trim().to_owned())
+}
+
+/// The end of a failed check's log, whole lines only.
+pub fn last_lines(log: &Path) -> String {
+    const LINES: usize = 200;
+    let bytes = fs::read(log).unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let left_out = lines.len().saturating_sub(LINES);
+    let mut shown = lines[left_out..].join("\n");
+    if left_out > 0 {
+        shown = format!("[{left_out} earlier lines are only in the log]\n{shown}");
+    }
+    shown
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::FakeHost;
+    use std::fs::File;
+
+    const COMMIT: &str = "1111111111111111111111111111111111111111";
+    const TREE: &str = "2222222222222222222222222222222222222222";
+
+    struct Scene {
+        _home: tempfile::TempDir,
+        root: PathBuf,
+        queue: Queue,
+        request: Request,
+        _alive: File,
+        host: FakeHost,
+    }
+
+    /// A clean checkout at `COMMIT`, on a remote that keeps what is pushed.
+    fn scene(has_receipt: bool, failing: &'static str) -> Scene {
+        let home = tempfile::tempdir().expect("home");
+        let queue = Queue::open(home.path().join("state")).expect("queue");
+        let (request, alive) = queue.add("x").expect("request");
+        let host = FakeHost::default();
+        let pushed = Cell::new(has_receipt);
+        host.answers(move |line| {
+            if !failing.is_empty() && line.contains(failing) {
+                return Some((false, "it broke".to_owned()));
+            }
+            if line.starts_with("git push") {
+                pushed.set(true);
+            }
+            let text = match line {
+                _ if line.starts_with("git ls-remote") && pushed.get() => {
+                    format!("{COMMIT}\trefs/larch-validated/v1/{TREE}\n")
+                }
+                _ if line.ends_with("^{tree}") => TREE.to_owned(),
+                _ if line.starts_with("git rev-parse") => COMMIT.to_owned(),
+                _ if line.contains("show-env") => {
+                    "export LLVM_PROFILE_FILE='/x/larch-%4m.profraw'\n".to_owned()
+                }
+                _ => String::new(),
+            };
+            Some((true, text))
+        });
+        let root = home.path().to_owned();
+        Scene {
+            _home: home,
+            root,
+            queue,
+            request,
+            _alive: alive,
+            host,
+        }
+    }
+
+    fn result(scene: &Scene, measure: bool) -> String {
+        let worker = Worker {
+            host: &scene.host,
+            queue: &scene.queue,
+            request: scene.request.clone(),
+            root: scene.root.clone(),
+            wanted: Checkout {
+                commit: COMMIT.to_owned(),
+                tree: TREE.to_owned(),
+            },
+            settings: Settings {
+                measure,
+                ..Settings::default()
+            },
+            signs: Cell::new((0, 0)),
+        };
+        worker.work().expect("a result");
+        scene.request.status().expect("a status")
+    }
+
+    #[test]
+    fn a_full_pass_scans_for_secrets_before_it_pushes_the_receipt() {
+        let scene = scene(false, "");
+        assert!(result(&scene, false).starts_with("PASS"));
+        let asked = scene.host.asked.borrow();
+        let at = |part: &str| asked.iter().position(|line| line.contains(part));
+        let push = at("git push").expect("a push");
+        assert!(at("--remerge-diff").expect("a scan") < push);
+        assert!(at("llvm-cov report").expect("a coverage report") < push);
+        assert!(at("validate-linters").expect("linters") < at("clippy").expect("clippy"));
+    }
+
+    #[test]
+    fn a_receipt_is_used_again_only_after_a_scan_and_never_by_a_measurement() {
+        let reused = scene(true, "");
+        assert!(result(&reused, false).contains("covers this tree"));
+        assert!(reused.host.was_asked("--remerge-diff"));
+        assert!(!reused.host.was_asked("cargo"));
+
+        let leaking = scene(true, "--remerge-diff");
+        assert!(result(&leaking, false).starts_with("FAIL secrets failed"));
+
+        let measured = scene(true, "");
+        assert!(result(&measured, true).starts_with("PASS"));
+        assert!(measured.host.was_asked("llvm-cov report"));
+    }
+
+    #[test]
+    fn the_first_failure_is_named_and_ends_the_run_without_a_receipt() {
+        let scene = scene(false, "cargo deny");
+        let status = result(&scene, false);
+        assert!(
+            status.starts_with("FAIL dependency-policy failed"),
+            "{status}"
+        );
+        assert!(status.contains("it broke"), "{status}");
+        assert!(!scene.host.was_asked("rust-clippy"));
+        assert!(!scene.host.was_asked("git push"));
+    }
+
+    #[test]
+    fn grown_memory_ends_every_waiting_request_as_a_machine_problem() {
+        let scene = scene(false, "");
+        let (waiting, _alive) = scene.queue.add("y").expect("another request");
+        scene.host.memory.replace(vec![MEMORY_LIMIT_KIB + 1]);
+        assert!(result(&scene, false).starts_with("MACHINE fseventsd grew"));
+        assert!(waiting.status().expect("ended too").starts_with("MACHINE"));
+        assert!(!scene.host.was_asked("git push"));
+        let waited = scene.host.clock.get();
+        assert!(
+            (MACHINE_WAIT_S..MACHINE_WAIT_S + 120).contains(&waited),
+            "{waited}"
+        );
+        assert!(
+            hold(&scene.host, &scene.queue, MEMORY_LIMIT_KIB)
+                .expect("hold")
+                .is_some()
+        );
+        scene.host.memory.replace(vec![1]);
+        assert_eq!(hold(&scene.host, &scene.queue, MEMORY_LIMIT_KIB), Ok(None));
+    }
+
+    #[test]
+    fn a_near_deadline_shortens_the_wait_for_memory() {
+        let scene = scene(false, "");
+        fs::write(scene.request.path("deadlines/1"), "1500").expect("deadline");
+        scene.host.memory.replace(vec![MEMORY_LIMIT_KIB + 1]);
+        assert!(result(&scene, false).starts_with("MACHINE"));
+        assert!(scene.host.clock.get() <= 700, "{}", scene.host.clock.get());
+    }
+
+    #[test]
+    fn a_run_starts_again_once_the_memory_has_fallen() {
+        let scene = scene(false, "");
+        scene
+            .host
+            .memory
+            .replace(vec![MEMORY_LIMIT_KIB + 1, MEMORY_LIMIT_KIB + 1, 1]);
+        assert!(result(&scene, false).starts_with("PASS"));
+    }
+}

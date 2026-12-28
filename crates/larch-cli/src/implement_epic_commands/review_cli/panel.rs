@@ -9,7 +9,7 @@
 use super::{BUSY_EXIT, FAILED_EXIT, STOPPED_EXIT, review_cli_verb, sorting::sort_findings_verb};
 use crate::implement_epic_commands::{
     Outcome, ReviewCliArgs, ReviewPanelArgs, Run, SortFindingsArgs, Verb,
-    posting::UNCONFIRMED_EXIT, round_inputs, work::usage_rows,
+    posting::UNCONFIRMED_EXIT, round_inputs, step_log, work::usage_rows,
 };
 use larch_core::implement_epic::{
     calls::Calls,
@@ -19,7 +19,8 @@ use larch_core::implement_epic::{
     panel_answer,
     panel_pins::{Cli, Role},
     sorting::{Claim, Route, record},
-    step_panel::unread_ordinary,
+    step_panel::{ORDINARY, unread_ordinary},
+    timeline::{Review, Seat},
     utc_now, waiting,
 };
 use std::{
@@ -353,6 +354,68 @@ fn took(evidence: &Evidence, more: &[String]) -> Result<Took, String> {
     Ok(took)
 }
 
+/// Write into the step's log who answered round `round`, a review or a check,
+/// as its evidence says: its one `review` line (#9800). A stand-in is named once
+/// for each reviewer it stands in for, and a reviewer out after its retry as
+/// failed.
+///
+/// # Errors
+/// The round's record, its files or the log can't be read, or the log not
+/// written.
+pub fn log_review(run: &Run, step: &str, round: u32) -> Result<(), String> {
+    let dir = run.step_dir(step)?;
+    let evidence = Evidence::read(&dir, step, round)?;
+    let files = &evidence.files;
+    let check = inputs::of_round(files, round)?.is_some_and(|bound| !bound.plan.is_empty());
+    let (role, panel) = if check {
+        (Role::Check, Vec::new())
+    } else {
+        (Role::Review, panel_asked(&dir, files, round)?)
+    };
+    let mut took = took(&evidence, &panel)?;
+    let seat = |by: &str, name: &str| -> Result<Seat, String> {
+        let cli =
+            |name| Cli::parse(name).ok_or_else(|| format!("round {round} names no CLI: {name}"));
+        Ok(Seat {
+            cli: cli(by)?,
+            stands_for: (by != name).then(|| cli(name)).transpose()?,
+        })
+    };
+    let opus = Cli::Opus.as_str();
+    let mut ran = Vec::new();
+    for name in &took.ran {
+        let answer = panel_answer::file_name(Role::Review, &round.to_string(), name);
+        let by = files
+            .get(&answer)
+            .map_or(name.as_str(), |text| answered_by(role, name, text));
+        if !check && name == opus && !panel.contains(name) {
+            for out in took
+                .failed
+                .iter()
+                .filter(|out| ORDINARY.iter().any(|cli| cli.as_str() == out.as_str()))
+            {
+                ran.push(seat(opus, out)?);
+            }
+        } else {
+            ran.push(seat(by, name)?);
+        }
+    }
+    if check {
+        let calls = evidence.calls(role);
+        let out = took
+            .ran
+            .iter()
+            .filter(|name| calls.failed(name, name).is_some());
+        took.failed = out.cloned().collect();
+    }
+    let failed = took
+        .failed
+        .iter()
+        .map(|name| seat(name, name))
+        .collect::<Result<_, _>>()?;
+    step_log::review(run, step, &Review { round, ran, failed })
+}
+
 /// Whether the findings of round `round` are settled as they are: its record,
 /// an earlier larch's, asks for no sorting, and nothing sorted them.
 fn unfiltered(files: &Files, round: u32) -> bool {
@@ -394,13 +457,25 @@ fn named(names: &[String]) -> String {
     }
 }
 
+/// Run the round, and log its `review` line once it ends `answered`.
 pub fn review_panel_verb(args: &ReviewPanelArgs) -> Verb {
-    panel_by(review_cli_verb, args, &[])
+    logged(args, panel_by(review_cli_verb, args, &[]))
 }
 
-/// [`review_panel_verb`], which calls no reviewer of `held`, whose earlier
-/// call may still have an answer: without theirs the round ends `unanswered`.
-/// It logs each session that replaces another ([`noticed`]).
+/// `outcome`, the round's `review` line logged when it ended `answered`.
+fn logged(args: &ReviewPanelArgs, outcome: Verb) -> Verb {
+    let outcome = outcome?;
+    if outcome.code == 0 {
+        log_review(&Run::open(&args.run)?, &args.step, args.round)?;
+    }
+    Ok(outcome)
+}
+
+/// The round for `review-first`, with no call of a reviewer of `held`, whose
+/// earlier call may still have an answer: without theirs the round ends
+/// `unanswered`. It logs each session that replaces another ([`noticed`]), and
+/// leaves the `review` line to `review-first`, which writes it only once every
+/// charge and post of the round is confirmed.
 pub fn review_panel_holding(args: &ReviewPanelArgs, held: &[String]) -> Verb {
     panel_by(|call| noticed(args, review_cli_verb(call)), args, held)
 }
@@ -542,14 +617,14 @@ pub fn review_panel_with(
     Ok(Outcome::ok(lines))
 }
 
-/// [`review_panel_with`] no reviewer held.
+/// [`review_panel_verb`] with the calls by `all` and the sorting by `sort`.
 #[cfg(test)]
 pub fn review_panel(
     args: &ReviewPanelArgs,
     all: impl FnOnce(&ReviewPanelArgs, &Path, &[Part]) -> Vec<Ended>,
     sort: impl FnOnce(&SortFindingsArgs) -> Verb,
 ) -> Verb {
-    review_panel_with(args, &[], all, sort)
+    logged(args, review_panel_with(args, &[], all, sort))
 }
 
 #[cfg(test)]

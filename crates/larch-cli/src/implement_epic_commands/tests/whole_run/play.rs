@@ -258,6 +258,15 @@ impl Owner<'_> {
         self.verb("log", &["--phase", phase, "--text", text]);
     }
 
+    /// The command that made round `round`'s `phase` line logged it once, with
+    /// no `log` of the owner's.
+    pub fn one_line(&self, phase: &str, round: &str) {
+        let log = fs::read_to_string(self.session.step_dir(self.step).join("log.md"));
+        let log = log.expect("log");
+        let lead = format!("Z {phase}: {round} ");
+        assert_eq!(log.matches(&lead).count(), 1, "{lead}: {log}");
+    }
+
     pub fn post(&self, file: &str) {
         self.verb("round-post", &["--file", file, "--pr", self.first_pr()]);
     }
@@ -287,30 +296,49 @@ impl Owner<'_> {
         head
     }
 
-    /// Step 3: the first review at `head`, with no finding. The hand-back's
+    /// Step 3: the first review at `head`, with no finding, up to the
+    /// agreement the command itself reaches (#9800). The hand-back's
     /// `reviewers:` value.
     pub fn first_review_clean(&self, head: &str) -> String {
-        let end = self.first_review(&[]);
-        let round = end.split(' ').nth(1).expect("its round").to_owned();
-        self.close_clean(head, &round, end)
+        self.finished_clean(&self.review_first(&[]), head)
+    }
+
+    /// The hand-back's `reviewers:` value of the clean first review that `done`
+    /// gives, which the ordinary gate takes at `head`.
+    pub fn finished_clean(&self, done: &[String], head: &str) -> String {
+        assert!(done.contains(&format!("agreed {head}")), "{done:?}");
+        let next = done.last().expect("a next line");
+        assert!(next.starts_with("next "), "{next}");
+        let log = fs::read_to_string(self.session.step_dir(self.step).join("log.md"));
+        let log = log.expect("log");
+        for phase in ["review", "triage", "settled"] {
+            assert_eq!(log.matches(&format!("Z {phase}: ")).count(), 1, "{log}");
+        }
+        done.iter()
+            .find_map(|line| line.strip_prefix("handback reviewers: "))
+            .expect("its reviewers")
+            .to_owned()
+    }
+
+    /// The first review by `review-first` with `extra` words: the line that
+    /// says who answered.
+    pub fn first_review(&self, extra: &[&str]) -> String {
+        let done = self.review_first(extra);
+        done.into_iter()
+            .find(|line| line.starts_with("answered ") || line.starts_with("unanswered "))
+            .expect("its answers")
     }
 
     /// `review-first` with `extra` words, the wait it asks for, and the same
-    /// command again. The last line of the outcome.
-    pub fn first_review(&self, extra: &[&str]) -> String {
+    /// command again: its lines, each reviewer's clone kept for its checks.
+    pub fn review_first(&self, extra: &[&str]) -> Vec<String> {
         let mut words = vec!["--prs", self.pr];
         words.extend_from_slice(extra);
         let started = self.verb("review-first", &words);
         let wait = started.last().expect("a wait line");
         assert!(wait.starts_with("wait first-"), "{started:?}");
         self.session.harness.waited("review-first", usize::MAX);
-        self.collect_first(&words)
-    }
-
-    /// The outcome of the first review, by `review-first` with `words`: its
-    /// last line, each reviewer's clone kept for its checks.
-    fn collect_first(&self, words: &[&str]) -> String {
-        let done = self.verb("review-first", words);
+        let done = self.verb("review-first", &words);
         for line in &done {
             if let Some(outcome) = line.strip_prefix("outcome ") {
                 let cells: Vec<&str> = outcome.split('\t').collect();
@@ -318,7 +346,7 @@ impl Owner<'_> {
                 harness.keep_review_clone(self.step, cells[0], cells[4]);
             }
         }
-        done.last().expect("a last line").clone()
+        done
     }
 
     /// One reviewer's call as `role` in `round`, its brief filled for
@@ -486,7 +514,8 @@ impl Owner<'_> {
     }
 
     /// Review `round`, which no finding is left of, from its panel's last
-    /// line `end` to its compiled list. The hand-back's `reviewers:` value.
+    /// line `end` to its compiled list, as the owner of the baseline closed it,
+    /// its `triage` line logged by hand. The hand-back's `reviewers:` value.
     pub fn close_clean(&self, head: &str, round: &str, mut end: String) -> String {
         let failed: Vec<String> = end
             .split_once(" failed ")
@@ -505,20 +534,7 @@ impl Owner<'_> {
             .split(',')
             .map(str::to_owned)
             .collect();
-        let failed_text = if failed.is_empty() {
-            "-".to_owned()
-        } else {
-            failed.join(",")
-        };
         let dir = self.session.step_dir(self.step);
-        // `review-first` wrote the first review's line itself.
-        let log = fs::read_to_string(dir.join("log.md")).expect("log");
-        if !log.contains(&format!(" review: {round} ran ")) {
-            self.log(
-                "review",
-                &format!("{round} ran {} failed {failed_text}", ran.join(",")),
-            );
-        }
         let dir_text = dir.display().to_string();
         self.write(
             &format!("triage-{round}.md"),
@@ -560,13 +576,15 @@ impl Owner<'_> {
 
     /// The `agreed` log line at `head`.
     fn log_agreed(&self, head: &str, counts: &Counts) {
-        self.log(
-            "agreed",
-            &format!(
-                "{head} rounds {} blocking {} other {} capped {} decided_alone {}",
-                counts.rounds, counts.blocking, counts.other, counts.capped, counts.decided_alone
-            ),
+        let text = format!(
+            "{head} rounds {} blocking {} other {} capped {} decided_alone {}",
+            counts.rounds, counts.blocking, counts.other, counts.capped, counts.decided_alone
         );
+        let log = fs::read_to_string(self.session.step_dir(self.step).join("log.md"));
+        // `review-first` logs a clean first review's itself.
+        if !log.expect("log").contains(&format!(" agreed: {text}\n")) {
+            self.log("agreed", &text);
+        }
     }
 
     /// Step 7 where the session agent lands: agreed at `head`, and the
@@ -736,7 +754,7 @@ impl Owner<'_> {
         ]);
         assert_eq!(merged[0], format!("wrote findings-{next}.md"), "{merged:?}");
         self.post(&format!("findings-{next}.md"));
-        self.log("review", &format!("{next} ran codex failed -"));
+        self.one_line("review", &next);
     }
 
     /// The pipeline at `head`, green.

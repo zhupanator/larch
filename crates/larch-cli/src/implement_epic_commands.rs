@@ -69,6 +69,7 @@ mod rule;
 mod same;
 mod scripted;
 mod splitting;
+mod step_log;
 mod steps;
 mod unfinished;
 pub mod version;
@@ -2210,11 +2211,7 @@ impl Run {
             self.step_dir(step)?.join("log.md")
         };
         let line = round_names::in_log_line(self, step, line);
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let (mut file, _held) = step_log::open(&path)?;
         writeln!(file, "{line}").map_err(|error| format!("{}: {error}", path.display()))
     }
 

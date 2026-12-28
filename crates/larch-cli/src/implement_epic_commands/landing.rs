@@ -430,11 +430,19 @@ pub fn ci_wait_verb(args: &CiWaitArgs) -> Verb {
         };
         let text = pipeline_text(&result, &args.head);
         let mut lines = result.lines;
-        // The wait is over: a line that can't be logged never loses its answer.
-        if let Some(text) = text
-            && let Err(why) = log("pipeline", &text)
-        {
-            lines.push(format!("unlogged pipeline {text}: {why}"));
+        // First, so that the `pipeline` line says that the wait ended.
+        let waived = (!result.waived.is_empty()).then(|| timeline::Waived {
+            head: args.head.clone(),
+            jobs: result.waived,
+        });
+        let waived = waived.map(|note| ("note", note.to_string()));
+        if let Some(text) = text {
+            for (phase, text) in waived.into_iter().chain([("pipeline", text)]) {
+                // The wait is over: a line that can't be logged never loses its answer.
+                if let Err(why) = log(phase, &text) {
+                    lines.push(format!("unlogged {phase} {text}: {why}"));
+                }
+            }
         }
         Ok(Outcome::ok(lines))
     })

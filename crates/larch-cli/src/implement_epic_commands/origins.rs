@@ -149,10 +149,11 @@ pub fn record_word(
 fn running(dir: &Path) -> Result<Option<PathBuf>, String> {
     let rows = ledger(dir)?;
     let epic = fs::read_to_string(dir.join("epic")).unwrap_or_default();
-    Ok(rows
-        .last()
+    rows.last()
         .filter(|last| last.verdict == "-")
-        .and_then(|last| session_run(dir, None, epic.trim(), last.session, &last.id)))
+        .map_or(Ok(None), |last| {
+            session_run(dir, None, epic.trim(), last.session, &last.id)
+        })
 }
 
 pub fn report(args: &LoopReportArgs) -> Verb {

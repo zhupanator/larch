@@ -5,13 +5,13 @@ mod gating_tests {
     use super::super::{FakeWorkspace, World, block_on, check, names, rechecked};
     use crate::implement_epic_commands::{
         CiWaitArgs,
-        gating::gated_wait,
+        gating::{How, gated_wait, gated_wait_after},
         landing::{CiResult, CiStopKind, ci_wait_for, ci_wait_verb, land, land_given, patient},
         scripted::{reformat_make, reformat_settle},
     };
     use larch_core::implement_epic::{
         agreement::RECHECK_FILE,
-        ci::{CheckState, CiVerdict, Conclusion, Optional, RequiredCheck, require},
+        ci::{Check, CheckState, CiVerdict, Conclusion, Optional, RequiredCheck, require},
         forge::{AccessTier, ChangeState, Failure, FailureKind, ForgeKind, Mergeability},
         reformat::{self, Recheck},
         settings::limits,
@@ -723,17 +723,205 @@ mod gating_tests {
         ));
         assert_eq!(result.expect("a short SHA").verdict, CiVerdict::Green);
 
-        let refused = ci_wait_verb(&CiWaitArgs {
-            run: world.run.dir.clone(),
-            pr,
-            head: "abcdef1".to_owned(),
-            start: true,
-            step: None,
-        });
+        for (start, option) in [(true, "--start"), (false, "--ended")] {
+            let refused = ci_wait_verb(&CiWaitArgs {
+                run: world.run.dir.clone(),
+                pr: pr.clone(),
+                head: "abcdef1".to_owned(),
+                start,
+                ended: !start,
+                step: None,
+            });
+            assert_eq!(
+                refused.err(),
+                Some(format!(
+                    "{option} needs a protocol-2 run; this run is protocol 1"
+                ))
+            );
+        }
+    }
+
+    fn wait_ended(world: &World, pr: &str) -> CiResult {
+        let how = How {
+            start: false,
+            ended: true,
+        };
+        block_on(gated_wait_after(
+            world.dyn_forge(),
+            &world.pace,
+            (pr, HEAD),
+            how,
+            None,
+            &mut Vec::new(),
+        ))
+        .expect("a verdict")
+    }
+
+    /// #10044, as at PR #10037: a job fails while two others run, and they
+    /// fail 87 s and 155 s later. The wait ends at the first failure and names
+    /// the two; with `ended` it goes on until both have failed.
+    #[test]
+    fn a_red_names_the_jobs_that_still_run_or_waits_for_them() {
+        let job = |name: &str, state: CheckState| Check {
+            state,
+            required: false,
+            ..check(name, Conclusion::Success)
+        };
+        let failure = CheckState::Done(Conclusion::Failure);
+        let running = CheckState::Running;
+        let look = |shard_4, shard_3| {
+            vec![
+                job("policy", failure),
+                job("shard-4", shard_4),
+                job("shard-3", shard_3),
+            ]
+        };
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let early = || {
+                let (world, pr, project) = world(kind);
+                if kind == ForgeKind::GitLab {
+                    let pipeline = FakePipeline {
+                        change: pr.clone(),
+                        project: project.clone(),
+                        sha: Some(HEAD.to_owned()),
+                        git_ref: "feature".to_owned(),
+                        ..FakePipeline::default()
+                    };
+                    world.forge.set_head_pipeline(&pr, "50", pipeline);
+                }
+                (world, pr, project)
+            };
+            let snapshots = vec![
+                look(running, running),
+                look(failure, running),
+                look(failure, failure),
+            ];
+            let failed =
+                |name: &str| format!("failed {name}-1 ci/{name} failure https://ci/{name}");
+            let still = |name: &str| format!("running {name}-1 ci/{name} https://ci/{name}");
+
+            let (world, pr, project) = early();
+            world.forge.script_checks(&project, HEAD, snapshots.clone());
+            let result = wait(&world, &pr, HEAD, false).0.expect("red");
+            assert_eq!(result.verdict, CiVerdict::Red, "{kind:?}");
+            assert_eq!(
+                result.lines[1..],
+                [failed("policy"), still("shard-4"), still("shard-3")],
+                "{kind:?}"
+            );
+            assert_eq!(
+                waited(&world),
+                0,
+                "{kind:?}: no wait past the first failure"
+            );
+
+            let (world, pr, project) = early();
+            world.forge.script_checks(&project, HEAD, snapshots);
+            let whole = [failed("policy"), failed("shard-4"), failed("shard-3")];
+            assert_eq!(wait_ended(&world, &pr).lines[1..], whole, "{kind:?}");
+            assert_eq!(waited(&world), 60, "{kind:?}");
+
+            // Several that have ended: named at once, either way.
+            let (world, pr, project) = early();
+            world
+                .forge
+                .script_checks(&project, HEAD, vec![look(failure, failure)]);
+            let result = wait(&world, &pr, HEAD, false).0.expect("red");
+            assert_eq!(result.lines[1..], whole, "{kind:?}");
+            assert_eq!(wait_ended(&world, &pr).lines[1..], whole, "{kind:?}");
+            assert_eq!(waited(&world), 0, "{kind:?}");
+
+            // One that never ends: the red is given at the limit, not lost.
+            let (world, pr, project) = early();
+            world
+                .forge
+                .script_checks(&project, HEAD, vec![look(failure, running)]);
+            assert_eq!(
+                wait_ended(&world, &pr).lines[1..],
+                [failed("policy"), failed("shard-4"), still("shard-3")],
+                "{kind:?}"
+            );
+            assert_eq!(waited(&world), 7_200, "{kind:?}");
+        }
+    }
+
+    /// #10044: an optional check the wait no longer waits for still runs at the
+    /// red, so the red names it. It holds no `ended` wait past its time.
+    #[test]
+    fn a_red_names_a_stuck_optional_check_it_was_judged_without() {
+        let (world, pr, project) = world(ForgeKind::GitHub);
+        let mut polls = vec![vec![running("build"), stuck(Optional::Proven)]; 25];
+        polls.push(vec![
+            check("build", Conclusion::Failure),
+            stuck(Optional::Proven),
+        ]);
+        world.forge.script_checks(&project, HEAD, polls);
+        let red = [
+            "failed build-1 ci/build failure https://ci/build",
+            "running scan-1 ci/scan https://ci/scan",
+        ];
+        let result = wait(&world, &pr, HEAD, false).0.expect("red");
+        assert_eq!(result.lines[1..], red);
+        assert_eq!(result.waived.len(), 1);
+        let before = waited(&world);
+        assert_eq!(wait_ended(&world, &pr).lines[1..], red);
+        assert_eq!(waited(&world) - before, limits::CI_OPTIONAL_SECONDS);
+    }
+
+    /// #10044: the `ended` wait after a red retries no job, so a job gets its
+    /// infrastructure retries once.
+    #[test]
+    fn an_ended_wait_spends_no_retry_again() {
+        let (world, pr, project) = world(ForgeKind::GitHub);
+        let mut infra = check("build", Conclusion::Failure);
+        infra.infra = Some("runner_system_failure".to_owned());
+        let other = Check {
+            required: false,
+            ..running("shard")
+        };
+        world
+            .forge
+            .script_checks(&project, HEAD, vec![vec![infra, other]]);
+        let retries = usize::try_from(limits::CI_INFRA_RETRIES).expect("retries");
+        for ended in [false, true] {
+            let result = if ended {
+                wait_ended(&world, &pr)
+            } else {
+                wait(&world, &pr, HEAD, false).0.expect("red")
+            };
+            assert_eq!(result.verdict, CiVerdict::Red, "ended {ended}");
+            assert_eq!(retry_calls(&world), retries, "ended {ended}");
+        }
+    }
+
+    /// #10044: a required gate missing at the first red may run later and never
+    /// end. The `ended` wait gives the red at its limit, the gate named.
+    #[test]
+    fn an_ended_wait_gives_its_red_at_the_limit_though_a_required_gate_runs() {
+        let (world, pr, project) = world(ForgeKind::GitHub);
+        let failed = check("build", Conclusion::Failure);
+        let mut first = vec![failed.clone()];
+        let rule = RequiredCheck {
+            context: "gate".to_owned(),
+            app: None,
+        };
+        require(&mut first, &[rule]);
+        assert_eq!(first.len(), 2, "the gate is missing");
+        world
+            .forge
+            .script_checks(&project, HEAD, vec![first, vec![failed, running("gate")]]);
+        let result = wait(&world, &pr, HEAD, false).0.expect("red");
+        assert_eq!(result.verdict, CiVerdict::Red);
+        assert_eq!(waited(&world), 0);
+        assert!(running("gate").required);
         assert_eq!(
-            refused.err(),
-            Some("--start needs a protocol-2 run; this run is protocol 1".to_owned())
+            wait_ended(&world, &pr).lines[1..],
+            [
+                "failed build-1 ci/build failure https://ci/build",
+                "running gate-1 ci/gate https://ci/gate",
+            ]
         );
+        assert_eq!(waited(&world), 7_200);
     }
 
     /// Script the PR's mergeability reads: each read takes one, the last repeats.

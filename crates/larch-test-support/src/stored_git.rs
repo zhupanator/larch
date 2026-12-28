@@ -351,7 +351,12 @@ fn stored_file(file: &Path, path: &str, workspace: &str) -> io::Result<Contents>
         bytes = encoder.finish()?;
         mode = 0o444;
     } else if path.ends_with(".git/info/exclude") {
-        bytes.clear();
+        // The host's template of git gives it, its mode too.
+        return Ok(Contents::File {
+            bytes: Vec::new(),
+            mode,
+            placed: false,
+        });
     } else if let Ok(text) = std::str::from_utf8(&bytes) {
         bytes = text.replace(workspace, WORKSPACE).into_bytes();
     }
@@ -544,6 +549,20 @@ mod tests {
             archive_differences(&stored, &stored).expect("read"),
             [""; 0]
         );
+    }
+
+    /// The template on GitHub's runners has an executable one.
+    #[cfg(unix)]
+    #[test]
+    fn the_hosts_exclude_file_is_stored_empty_and_plain() {
+        let workspace = TestWorkspace::new().expect("workspace");
+        let file = workspace
+            .write("repo/.git/info/exclude", "# host\n")
+            .expect("write");
+        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("mode");
+        let stored = stored_file(&file, "repo/.git/info/exclude", "/").expect("read");
+        assert_eq!(stored.summary(), "mode 644, 0 bytes \"\"");
     }
 
     #[test]

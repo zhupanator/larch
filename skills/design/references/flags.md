@@ -36,7 +36,7 @@ Step 0-pre validation and positional classification use `scripts/larch.sh design
 
 Default `2` (positive integer; invalid values fall back to `2`). `scripts/larch.sh plan check-size` compares current plan and diff lines with `drift-baseline.env`; drift fires when either ratio exceeds the multiple. Merged `scripts/larch.sh design postplan-emit --with-plan-size` logs to `execution-issues.md` and exits `0` after hard-size and partition checks; drift no longer prompts or halts.
 
-Merged fence pause-save preludes and `_postplan_rc=11` `exec` arms thread `${REPO:+--repo "$REPO"}`; `scripts/larch.sh design postplan-emit` is not passed `--repo`.
+Merged fence pause-save preludes and `_postplan_rc=11` `exec` arms pass `--repo "$REPO"` when `REPO` is set; `scripts/larch.sh design postplan-emit` is not passed `--repo`.
 
 Mechanical evaluation lives in `scripts/larch.sh plan check-size` (sibling `check-plan-size.md`). Thresholds use **strict `>`**: 800 lines does **not** trip; 801 does.
 

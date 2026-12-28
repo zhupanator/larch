@@ -18,8 +18,13 @@ use crate::{
     git::{GitFixture, GitFixtureError, GitObjectFormat, GitRepository},
 };
 
+mod changes;
+
 /// Stands in a stored file for the workspace that a repository is unpacked for.
 const WORKSPACE: &str = "@WORKSPACE@";
+
+/// How many files of a commit a manifest lists; of more it gives the number.
+const LISTED: usize = 50;
 
 /// How many bytes of a file that differs are shown.
 const SHOWN: usize = 400;
@@ -39,7 +44,13 @@ pub enum StoredGit {
     /// `served.git`, whose `main` holds one commit with a README and the
     /// `Makefile` of a formatter.
     Project,
+    /// Heads of pull requests before and after an update, each a branch
+    /// `<case>/<name>` (part `repo`), with what `git` answers about them.
+    Changes,
 }
+
+/// A scenario made anew: the bytes of each of its files, by name.
+pub type Generated = Vec<(&'static str, Vec<u8>)>;
 
 struct Entry {
     path: String,
@@ -72,11 +83,12 @@ impl Contents {
 }
 
 impl StoredGit {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Refs,
         Self::RefsSha256,
         Self::ReviewStack,
         Self::Project,
+        Self::Changes,
     ];
 
     /// The scenario's folder in `test_data/git/`.
@@ -87,6 +99,7 @@ impl StoredGit {
             Self::RefsSha256 => "refs-sha256",
             Self::ReviewStack => "review-stack",
             Self::Project => "project",
+            Self::Changes => "changes",
         }
     }
 
@@ -100,6 +113,7 @@ impl StoredGit {
                 include_bytes!("../../../test_data/git/review-stack/repository.tar")
             }
             Self::Project => include_bytes!("../../../test_data/git/project/repository.tar"),
+            Self::Changes => include_bytes!("../../../test_data/git/changes/repository.tar"),
         }
     }
 
@@ -111,6 +125,17 @@ impl StoredGit {
             Self::RefsSha256 => include_str!("../../../test_data/git/refs-sha256/manifest.txt"),
             Self::ReviewStack => include_str!("../../../test_data/git/review-stack/manifest.txt"),
             Self::Project => include_str!("../../../test_data/git/project/manifest.txt"),
+            Self::Changes => include_str!("../../../test_data/git/changes/manifest.txt"),
+        }
+    }
+
+    /// What `git` answered about the stored repository: the lines that
+    /// `answers` in `stored_git/changes.rs` lists, none for another scenario.
+    #[must_use]
+    pub const fn answers(self) -> &'static str {
+        match self {
+            Self::Changes => include_str!("../../../test_data/git/changes/answers.txt"),
+            Self::Refs | Self::RefsSha256 | Self::ReviewStack | Self::Project => "",
         }
     }
 
@@ -118,7 +143,7 @@ impl StoredGit {
     #[must_use]
     pub const fn parts(self) -> &'static [&'static str] {
         match self {
-            Self::Refs | Self::RefsSha256 => &["repo"],
+            Self::Refs | Self::RefsSha256 | Self::Changes => &["repo"],
             Self::ReviewStack => &["repo", "served.git", "clone"],
             Self::Project => &["served.git"],
         }
@@ -143,24 +168,25 @@ impl StoredGit {
         write_part(entries, part, directory, workspace)
     }
 
-    /// Build the scenario with the installed `git`: its archive and manifest.
+    /// Build the scenario with the installed `git`: its files.
     /// Only `store-git` calls it.
     ///
     /// # Errors
     /// Returns filesystem and `git` errors.
-    pub fn generate(self) -> Result<(Vec<u8>, String), GitFixtureError> {
+    pub fn generate(self) -> Result<Generated, GitFixtureError> {
         let format = match self {
             Self::RefsSha256 => GitObjectFormat::Sha256,
-            Self::Refs | Self::ReviewStack | Self::Project => GitObjectFormat::Sha1,
+            Self::Refs | Self::ReviewStack | Self::Project | Self::Changes => GitObjectFormat::Sha1,
         };
         let repository = GitRepository::initialize(format)?;
-        if self == Self::Project {
-            build_project(&repository)?;
-        } else {
+        if self != Self::Project {
             repository.setup(GitFixture::Refs)?;
         }
-        if self == Self::ReviewStack {
-            build_review_stack(&repository)?;
+        match self {
+            Self::Refs | Self::RefsSha256 => {}
+            Self::ReviewStack => build_review_stack(&repository)?,
+            Self::Project => build_project(&repository)?,
+            Self::Changes => changes::build(&repository)?,
         }
         let mut manifest = format!(
             "The git repositories in repository.tar, written by `make store-git`.\n\
@@ -179,7 +205,14 @@ impl StoredGit {
             )?;
         }
         entries.sort_by(|one, other| one.path.cmp(&other.path));
-        Ok((write_archive(&entries)?, manifest))
+        let mut files = vec![
+            ("repository.tar", write_archive(&entries)?),
+            ("manifest.txt", manifest.into_bytes()),
+        ];
+        if self == Self::Changes {
+            files.push(("answers.txt", changes::answers(&repository)?.into_bytes()));
+        }
+        Ok(files)
     }
 }
 
@@ -407,6 +440,33 @@ fn clear_index_dates(repository: &GitRepository, directory: &Path) -> Result<(),
     }
 }
 
+/// A git config with its sections, and the settings in each, in one order: the
+/// order in which `git` writes them differs from one version to another. The
+/// values of one key keep theirs.
+#[must_use]
+pub fn sorted_config(text: &str) -> String {
+    let mut sections: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut section = "";
+    for line in text.lines() {
+        if line.starts_with('[') {
+            section = line;
+            sections.entry(section).or_default();
+        } else {
+            sections.entry(section).or_default().push(line);
+        }
+    }
+    let mut sorted = String::new();
+    for (section, mut settings) in sections {
+        settings.sort_by_key(|line| line.split('=').next().unwrap_or_default().trim());
+        for line in std::iter::once(section).chain(settings) {
+            if !line.is_empty() {
+                let _ = writeln!(sorted, "{line}");
+            }
+        }
+    }
+    sorted
+}
+
 /// Add to `manifest` what a reviewer can read of the repository `part`.
 fn describe(
     repository: &GitRepository,
@@ -422,6 +482,12 @@ fn describe(
     for key in ["core.ignorecase", "core.precomposeunicode"] {
         repository.run_at(directory, ["config", "--unset", key])?;
     }
+    let config = if directory.join(".git").is_dir() {
+        directory.join(".git/config")
+    } else {
+        directory.join("config")
+    };
+    fs::write(&config, sorted_config(&fs::read_to_string(&config)?))?;
     let mut section = |title: &str, text: &str| {
         let _ = writeln!(manifest, "\n{part}: {title}");
         for line in text.lines() {
@@ -443,10 +509,12 @@ fn describe(
         ])?,
     );
     for commit in git(&["rev-list", "--all", "--topo-order"])?.lines() {
-        section(
-            &format!("files of {commit}"),
-            &git(&["ls-tree", "-r", commit])?,
-        );
+        let mut files = git(&["ls-tree", "-r", commit])?;
+        let count = files.lines().count();
+        if count > LISTED {
+            files = format!("{count} files\n");
+        }
+        section(&format!("files of {commit}"), &files);
     }
     if directory.join(".git").is_dir() {
         section("index", &git(&["ls-files", "--stage"])?);
@@ -571,6 +639,21 @@ mod tests {
         assert!(!outside.exists());
         write("repo//a".to_owned()).expect("a confined path");
         assert!(copy.join("a").is_dir());
+    }
+
+    #[test]
+    fn a_config_is_stored_alike_whatever_order_git_wrote() {
+        let one =
+            "[core]\n\tbare = false\n\tfilemode = true\n[extensions]\n\tobjectformat = sha256\n";
+        let other =
+            "[extensions]\n\tobjectformat = sha256\n[core]\n\tfilemode = true\n\tbare = false\n";
+        assert_eq!(sorted_config(other), one);
+        assert_eq!(sorted_config(one), one);
+        // A setting of another value is still another config.
+        let changed = other.replace("filemode = true", "filemode = false");
+        assert_ne!(sorted_config(&changed), one);
+        let fetches = "[remote \"o\"]\n\tfetch = b\n\tfetch = a\n";
+        assert_eq!(sorted_config(fetches), fetches);
     }
 
     #[test]

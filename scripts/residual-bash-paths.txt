@@ -56,6 +56,7 @@ scripts/test-rust-integration-consumer.sh
 scripts/test-subskill-anchors.sh
 scripts/test-token-vendor-scrapers.sh
 scripts/test-triage-structure.sh
+scripts/validate-changed-files.sh
 fixtures/plan-commands/validate-plan-commands/demo-empty-help.sh
 fixtures/plan-commands/validate-plan-commands/demo-help-nonzero-rc.sh
 fixtures/plan-commands/validate-plan-commands/demo-stdout-help.sh

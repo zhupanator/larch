@@ -57,6 +57,7 @@ scripts/test-rust-integration-consumer.sh
 scripts/test-subskill-anchors.sh
 scripts/test-token-vendor-scrapers.sh
 scripts/test-triage-structure.sh
+scripts/validate-changed-files.sh
 skills/design/scripts/design-step3-entry.sh
 skills/design/scripts/design-step3-review.sh
 skills/design/scripts/design-step35.sh

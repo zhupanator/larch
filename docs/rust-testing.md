@@ -133,7 +133,13 @@ archive by its manifest.
 - `make store-git` writes every archive with the installed `git`, and
   `make check-stored-git` compares them with new ones. CI runs the check in
   `rust-lint`. No test runs either.
-- Two runs give the same bytes: names and dates are fixed, objects are stored
+- `test_data/git/changes/` also holds `answers.txt`: what `git` answered about
+  its commits, merge bases, merges and conflicts when it was stored. A test of
+  code that asks whether two heads make the same change takes these answers. One
+  test compares larch's own reading of the repository with them, and
+  `make check-stored-git` compares them with the installed `git`.
+- Two runs give the same bytes, with another version of `git` too: the settings
+  of a config are sorted, names and dates are fixed, objects are stored
   without compression, and the index holds no dates or inodes, as after
   `git read-tree`. Logs, hooks, locks and settings for the host's file system are
   left out.
@@ -141,6 +147,12 @@ archive by its manifest.
 To add a scenario, add it to `StoredGit` and its commands to `generate` in
 `crates/larch-test-support/src/stored_git.rs`, create its two files empty, since
 the build includes them, and run `make store-git`.
+
+`real_trees` in `crates/larch-cli/src/implement_epic_commands/tests/` holds the
+tests that prove with the real `git` that larch recognizes the same change after
+a merge or a rebase. Only the replay or the fetch under test starts it. A new
+behavior of the comparison gets a case in `stored_git/changes.rs` and one such
+test; a new caller of it gets the recorded answers.
 
 ### Recorded git in a whole run
 

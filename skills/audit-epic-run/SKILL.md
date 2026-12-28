@@ -42,18 +42,18 @@ The steps are the same on both forges. Where one differs, it says so.
 
 ## Step 0: Start
 
-If `$ARGUMENTS` leads with `--lifecycle-parent-context <absolute-context-path>`, consume that pair as the shared lifecycle contract describes and bind `LIFECYCLE_PARENT_CONTEXT`. Then start the shared lifecycle and require its success contract:
+If `$ARGUMENTS` leads with `--lifecycle-parent-context <absolute-context-path>`, consume that pair as the shared lifecycle contract describes and bind `LIFECYCLE_PARENT_CONTEXT`. Without that pair, leave `--lifecycle-parent-context` and its value out of the command below. Then start the shared lifecycle and require its success contract:
 
 ```bash
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" run-log lifecycle-start \
-  --repo-root "${CLAUDE_PROJECT_DIR:-$(pwd -P)}" \
+  --repo-root "${CLAUDE_PROJECT_DIR:-$PWD}" \
   --skill audit-epic-run \
-  ${LIFECYCLE_PARENT_CONTEXT:+--lifecycle-parent-context "$LIFECYCLE_PARENT_CONTEXT"}
+  --lifecycle-parent-context "$LIFECYCLE_PARENT_CONTEXT"
 ```
 
 Retain `RUN_ID` and the `--repo-root` value. After this succeeds, every hard failure terminalizes exactly once with `run-log lifecycle-failure`.
 
-Bind the other arguments. Remove `--dry-run` wherever it appears and bind `DRY_RUN=--dry-run`, or leave `DRY_RUN` empty without it. Exactly one argument must remain: bind it as `EPIC`. With none, with more than one, or with any other `--` argument, terminalize with `run-log lifecycle-failure`, tell the operator the usage `/audit-epic-run <epic> [--dry-run]`, and stop.
+Bind the other arguments. Remove `--dry-run` wherever it appears, and keep in mind whether it was given. Exactly one argument must remain: bind it as `EPIC`. With none, with more than one, or with any other `--` argument, terminalize with `run-log lifecycle-failure`, tell the operator the usage `/audit-epic-run <epic> [--dry-run]`, and stop.
 
 Create the session directory:
 
@@ -73,13 +73,13 @@ Activate the Write hook before the first Write call. Bind the `AUDIT_WRITE_SENTI
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" session write-hook-on --skill audit-epic-run --pid "$PPID"
 ```
 
-Then resolve the epic and claim the audit's run directory. Pass `EPIC` as one single-quoted word, because `#` and `&` mean something to the shell:
+Then resolve the epic and claim the audit's run directory. Pass `EPIC` as one single-quoted word, because `#` and `&` mean something to the shell. Leave out `--dry-run` when it was not given:
 
 ```bash
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" audit-epic-run start \
   --epic "$EPIC" \
   --scratch "$AUDIT_TMPDIR" \
-  ${DRY_RUN:+"$DRY_RUN"}
+  --dry-run
 ```
 
 It prints `run <dir>`, `audit <id>`, `epic <ref> <github|gitlab> <open|closed>`, `destination <ref|none>`, and, when there is no destination, `set <key>`. Go by the `set` line: `destination none` without one names a GitLab group called `none`. Bind the `run` line's directory as `RUN_DIR`. Every later command takes `--run "$RUN_DIR"` and reads the epic, the dry-run flag and the destination from there, so never pass them again from memory.

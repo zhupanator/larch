@@ -45,14 +45,15 @@ fn main() -> ExitCode {
 
 fn dispatch(arguments: &[String]) -> Result<ExitCode, String> {
     let root = std::env::current_dir().map_err(|error| error.to_string())?;
+    let machine = Machine { own_groups: false };
     let (verb, rest) = arguments
         .split_first()
         .ok_or("usage: larch-validate start|wait|quick|tools")?;
     match verb.as_str() {
-        "start" => start(&root, &Options::parse(rest)?)?,
-        "wait" => return wait(&root),
-        "quick" => quick::run(&Machine, &root)?,
-        "tools" => tools::install(&Machine, &tools::directory()?, &root)?,
+        "start" => start(&machine, &root, &Options::parse(rest)?)?,
+        "wait" => return wait(&machine, &root),
+        "quick" => quick::run(&machine, &root)?,
+        "tools" => tools::install(&machine, &tools::directory()?, &root)?,
         "worker" => work(&root, rest)?,
         _ => return Err(format!("unknown command {verb}")),
     }
@@ -113,14 +114,13 @@ fn open_queue() -> Result<Queue, String> {
     Queue::open(root)
 }
 
-fn start(root: &Path, options: &Options) -> Result<(), String> {
-    let host = Machine;
-    let git = Git::new(&host, root);
+fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
+    let git = Git::new(host, root);
     let wanted = git.checkout()?;
-    tools::refuse_missing(&host, &tools::directory()?, root)?;
+    tools::refuse_missing(host, &tools::directory()?, root)?;
     let queue = open_queue()?;
     if options.automatic
-        && let Some(why) = worker::hold(&host, &queue, pins::MEMORY_LIMIT_KIB)?
+        && let Some(why) = worker::hold(host, &queue, pins::MEMORY_LIMIT_KIB)?
     {
         return Err(format!(
             "MACHINE {why}: no automatic request until the memory has fallen"
@@ -134,11 +134,11 @@ fn start(root: &Path, options: &Options) -> Result<(), String> {
     }
     let lock = queue.lock()?;
     let (request, word) = if let Some(live) = queue.live(&identity)? {
-        note(&live, options, &host)?;
+        note(&live, options, host)?;
         (live, "joined")
     } else {
         let (request, alive) = queue.add(&identity)?;
-        note(&request, options, &host)?;
+        note(&request, options, host)?;
         spawn(root, &request, alive, options)?;
         (request, "started")
     };
@@ -199,7 +199,7 @@ fn work(root: &Path, arguments: &[String]) -> Result<(), String> {
     };
     let request = Request::at(PathBuf::from(directory)).ok_or("no request directory")?;
     let queue = open_queue()?;
-    let host = Machine;
+    let host = Machine { own_groups: true };
     let named = request
         .identity
         .split('-')
@@ -239,8 +239,7 @@ fn work(root: &Path, arguments: &[String]) -> Result<(), String> {
     ended
 }
 
-fn wait(root: &Path) -> Result<ExitCode, String> {
-    let host = Machine;
+fn wait(host: &Machine, root: &Path) -> Result<ExitCode, String> {
     let directory = fs::read_to_string(root.join(ASKED))
         .map_err(|_| "nothing was asked in this clone; run `make validate`")?;
     let request = Request::at(PathBuf::from(directory.trim())).ok_or("no request directory")?;
@@ -249,10 +248,10 @@ fn wait(root: &Path) -> Result<ExitCode, String> {
         // Look at the worker first: it writes the status before it ends.
         let alive = request.is_alive()?;
         if let Some(status) = request.status() {
-            return tell(&Git::new(&host, root), &request, &status);
+            return tell(&Git::new(host, root), &request, &status);
         }
         if !alive {
-            children::stop(&host, &request.directory)?;
+            children::stop(host, &request.directory)?;
             return Err(format!(
                 "the validation ended without a result, see {}; run `make validate` again",
                 request.path("worker.log").display()

@@ -75,6 +75,8 @@ pub fn run(host: &dyn Host, root: &Path) -> Result<(), String> {
     println!("affected packages: {}", list.join(", "));
     let directory = root.join("target/validate/quick");
     fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    // What a quick run that was killed has left would hold the build directory.
+    children::stop(host, &directory)?;
     let threads = TEST_THREADS.to_string();
     let selected: Vec<&str> = affected
         .iter()

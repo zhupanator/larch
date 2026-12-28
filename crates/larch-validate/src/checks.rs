@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::host::{Host, Step};
+use crate::host::Step;
 use crate::pins::{COVERAGE_IGNORE, MIN_LINES};
 
 /// Where a run keeps what it makes besides build output.
@@ -82,60 +82,33 @@ pub fn uninstrumented(root: &Path) -> Vec<Step> {
     ]
 }
 
-/// The environment that makes cargo build and run for coverage, as
-/// `cargo llvm-cov show-env` prints it for a build directory of its own.
-pub fn coverage_environment(host: &dyn Host, root: &Path) -> Result<Vec<(String, String)>, String> {
+/// Settings of `cargo llvm-cov` for a build directory of its own.
+fn coverage_settings(root: &Path) -> [(String, String); 5] {
     let target = root.join("target/llvm-cov-target").display().to_string();
-    let own = [
-        pair("CARGO_TARGET_DIR", target),
+    [
         // Processes of one program share four files, see the coverage action.
         pair("LLVM_PROFILE_FILE_NAME", "larch-%4m.profraw"),
+        pair("CARGO_TARGET_DIR", target),
         pair("CARGO_INCREMENTAL", "0"),
         pair("CARGO_PROFILE_TEST_DEBUG", "0"),
         pair("CARGO_PROFILE_TEST_OPT_LEVEL", "0"),
-    ];
-    let step =
-        Step::new("coverage", root, &["cargo", "llvm-cov", "show-env", "--sh"]).with_env(&own);
-    let (passed, text) = host.capture(&step)?;
-    if !passed {
-        return Err(format!("cargo llvm-cov show-env failed: {}", text.trim()));
-    }
-    let mut environment = own.to_vec();
-    environment.extend(parse_environment(&text)?);
-    if !environment
-        .iter()
-        .any(|(name, _)| name == "LLVM_PROFILE_FILE")
-    {
-        return Err("cargo llvm-cov show-env names no profile file".to_owned());
-    }
-    Ok(environment)
+    ]
 }
 
-pub fn parse_environment(text: &str) -> Result<Vec<(String, String)>, String> {
-    let mut environment = Vec::new();
-    for line in text.lines().filter(|line| line.starts_with("export ")) {
-        let (name, value) = line["export ".len()..]
-            .split_once('=') // lint-kv-codec: ok cargo-llvm-cov's shell output, read by a crate without dependencies
-            .ok_or_else(|| format!("unexpected line: {line}"))?;
-        let value = value
-            .strip_prefix('\'')
-            .and_then(|value| value.strip_suffix('\''))
-            .unwrap_or(value);
-        if value.contains('\'') {
-            return Err(format!("a quote in the value of {name}"));
-        }
-        // This one tells cargo-llvm-cov to run nothing itself.
-        if name != "CARGO_LLVM_COV_SHOW_ENV" {
-            environment.push(pair(name, value));
-        }
-    }
-    Ok(environment)
+/// A program that builds or runs with coverage and counts for the figure, in
+/// the environment that `cargo llvm-cov show-env` prints for a shell. Its
+/// marker is taken out, since it tells cargo-llvm-cov to run nothing itself.
+fn counted(name: &str, root: &Path, argv: &[&str]) -> Step {
+    let script = "settings=\"$(cargo llvm-cov show-env --sh)\"; eval \"$settings\"; \
+         unset CARGO_LLVM_COV_SHOW_ENV; test -n \"$LLVM_PROFILE_FILE\"; exec \"$@\"";
+    let mut whole = vec!["sh", "-ec", script, "coverage"];
+    whole.extend_from_slice(argv);
+    Step::new(name, root, &whole).with_env(&coverage_settings(root))
 }
 
-/// Everything that uses the one coverage build, with that build. `coverage` is
-/// from `coverage_environment`, whose second entry names the profiles; `clean`
-/// and `report` get that one alone, since they find the directory themselves.
-pub fn instrumented(places: &Places, coverage: &[(String, String)], threads: u32) -> Vec<Step> {
+/// Everything that uses the one coverage build, with that build. `clean` and
+/// `report` get the name of the profiles alone: they find the directory.
+pub fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
     let root = places.root;
     let larch = root
         .join("target/llvm-cov-target/debug/larch")
@@ -144,6 +117,7 @@ pub fn instrumented(places: &Places, coverage: &[(String, String)], threads: u32
     let plugin = places.request.join("plugin").display().to_string();
     let report = places.request.join("lcov.info").display().to_string();
     let threads = threads.to_string();
+    let profiles = &coverage_settings(root)[..1];
     let runtime = [
         pair("CLAUDE_PLUGIN_ROOT", root.display().to_string()),
         pair("LARCH_BINARY", &larch),
@@ -167,15 +141,13 @@ pub fn instrumented(places: &Places, coverage: &[(String, String)], threads: u32
         // Old executables in the directory can only lower the figure, so the
         // build is kept; profiles are this run's alone.
         Step::new("old-profiles", root, &["cargo", "llvm-cov", "clean", "--profraw-only"])
-            .with_env(&coverage[1..2]),
-        Step::new(
+            .with_env(profiles),
+        counted(
             "build",
             root,
             &["cargo", "test", "--workspace", "--all-features", "--locked", "--no-run"],
-        )
-        .with_env(coverage),
-        Step::new("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
-            .with_env(coverage)
+        ),
+        counted("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
             .with_env(&runtime),
         own(
             "agent-sync",
@@ -199,15 +171,14 @@ pub fn instrumented(places: &Places, coverage: &[(String, String)], threads: u32
             "shell-harnesses",
             "make --no-print-directory -k test-harnesses HARNESS_LARCH=\"$LARCH_BINARY\"",
         ),
-        Step::new(
+        counted(
             "tests-and-doctests",
             root,
             &[
                 "cargo", "test", "--workspace", "--all-features", "--locked", "--no-fail-fast",
                 "--", "--test-threads", &threads,
             ],
-        )
-        .with_env(coverage),
+        ),
         Step::new(
             "coverage",
             root,
@@ -216,7 +187,7 @@ pub fn instrumented(places: &Places, coverage: &[(String, String)], threads: u32
                 "--fail-under-lines", MIN_LINES, "--lcov", "--output-path", &report,
             ],
         )
-        .with_env(&coverage[1..2]),
+        .with_env(profiles),
         Step::new(
             "test-homes",
             root,
@@ -230,33 +201,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_environment_of_the_coverage_tool_is_read_without_its_marker() {
-        let text = "info: x\nexport RUSTFLAGS='-C a=b --cfg c'\nexport CARGO_LLVM_COV=1\n\
-                    export CARGO_LLVM_COV_SHOW_ENV=1\n";
-        assert_eq!(
-            parse_environment(text),
-            Ok(vec![
-                pair("RUSTFLAGS", "-C a=b --cfg c"),
-                pair("CARGO_LLVM_COV", "1")
-            ])
-        );
-        assert!(parse_environment("export A='it'\\''s'").is_err());
-    }
-
-    #[test]
     fn nothing_but_the_tests_and_the_policy_scan_adds_to_the_coverage() {
         let places = Places {
             root: Path::new("/clone"),
             request: Path::new("/request"),
         };
-        let coverage = [
-            pair("CARGO_TARGET_DIR", "/t"),
-            pair("LLVM_PROFILE_FILE_NAME", "counted"),
-            pair("LLVM_PROFILE_FILE", "/t/counted"),
-        ];
-        let counted: Vec<String> = instrumented(&places, &coverage, 8)
+        let counted: Vec<String> = instrumented(&places, 8)
             .into_iter()
-            .filter(|step| step.env.contains(&coverage[2]))
+            .filter(|step| step.argv.iter().any(|word| word.contains("show-env")))
             .map(|step| step.name)
             .collect();
         assert_eq!(counted, ["build", "policy-scan", "tests-and-doctests"]);

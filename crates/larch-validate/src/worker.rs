@@ -261,12 +261,7 @@ impl Worker<'_> {
         self.steps(&[checks::linters(&self.root)])?;
         self.steps(&self.secret_scans()?)?;
         self.steps(&checks::uninstrumented(&self.root))?;
-        let coverage = checks::coverage_environment(self.host, &self.root)?;
-        self.steps(&checks::instrumented(
-            &places,
-            &coverage,
-            self.settings.threads,
-        ))
+        self.steps(&checks::instrumented(&places, self.settings.threads))
     }
 
     fn steps(&self, steps: &[Step]) -> Result<(), Stop> {
@@ -416,9 +411,6 @@ mod tests {
                 }
                 _ if line.ends_with("^{tree}") => TREE.to_owned(),
                 _ if line.starts_with("git rev-parse") => COMMIT.to_owned(),
-                _ if line.contains("show-env") => {
-                    "export LLVM_PROFILE_FILE='/x/larch-%4m.profraw'\n".to_owned()
-                }
                 _ => String::new(),
             };
             Some((true, text))

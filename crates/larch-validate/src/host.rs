@@ -72,7 +72,11 @@ pub trait Host {
     fn sleep(&self, time: Duration);
 }
 
-pub struct Machine;
+pub struct Machine {
+    /// Give each check a process group of its own, for a run that nobody
+    /// watches. Without it, what stops the caller's group stops the check too.
+    pub own_groups: bool,
+}
 
 /// Settings of the caller that would change what is built or checked.
 fn foreign(name: &str) -> bool {
@@ -120,10 +124,13 @@ impl Host for Machine {
     ) -> Result<Ended, String> {
         let file = File::create(log).map_err(|error| format!("{}: {error}", log.display()))?;
         let errors = file.try_clone().map_err(|error| error.to_string())?;
-        let mut child = command(step)?
+        let mut command = command(step)?;
+        if self.own_groups {
+            command.process_group(0);
+        }
+        let mut child = command
             .stdout(file)
             .stderr(errors)
-            .process_group(0)
             .spawn()
             .map_err(|error| cannot_start(step, &error))?;
         let mut looked: Option<Instant> = None;

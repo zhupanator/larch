@@ -2196,3 +2196,117 @@
 {"id":"checks failure macro has raw `LOG_FILE`","path":"skills/implement/SKILL.md","kind":"contains","needle":"raw `LOG_FILE`","section":"## Checks Failure Entry Macro"}
 {"id":"checks failure macro has checks-repair-loop.md","path":"skills/implement/SKILL.md","kind":"contains","needle":"checks-repair-loop.md","section":"## Checks Failure Entry Macro"}
 {"id":"checks failure macro has pinned `--site` / `--checks-site` arguments","path":"skills/implement/SKILL.md","kind":"contains","needle":"pinned `--site` / `--checks-site` arguments","section":"## Checks Failure Entry Macro"}
+{"id":"public Step 5 text: README.md says hard ceiling","path":"README.md","kind":"regex_contains","needle":"(?i)hard ceiling"}
+{"id":"public Step 5 text: README.md says round-1 productivity","path":"README.md","kind":"regex_contains","needle":"(?i)round-1 productivity"}
+{"id":"public Step 5 text: README.md says specialists per vendor","path":"README.md","kind":"contains","needle":"specialists per vendor"}
+{"id":"public Step 5 text: docs/review-agents.md says hard ceiling","path":"docs/review-agents.md","kind":"regex_contains","needle":"(?i)hard ceiling"}
+{"id":"public Step 5 text: docs/review-agents.md says round-1 productivity","path":"docs/review-agents.md","kind":"regex_contains","needle":"(?i)round-1 productivity"}
+{"id":"public Step 5 text: docs/review-agents.md says specialists per vendor","path":"docs/review-agents.md","kind":"contains","needle":"specialists per vendor"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md says hard ceiling","path":"docs/workflow-lifecycle.md","kind":"regex_contains","needle":"(?i)hard ceiling"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md says round-1 productivity","path":"docs/workflow-lifecycle.md","kind":"regex_contains","needle":"(?i)round-1 productivity"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md says specialists per vendor","path":"docs/workflow-lifecycle.md","kind":"contains","needle":"specialists per vendor"}
+{"id":"public Step 5 text: docs/skills.md says hard ceiling","path":"docs/skills.md","kind":"regex_contains","needle":"(?i)hard ceiling"}
+{"id":"public Step 5 text: docs/skills.md says round-1 productivity","path":"docs/skills.md","kind":"regex_contains","needle":"(?i)round-1 productivity"}
+{"id":"public Step 5 text: docs/skills.md says specialists per vendor","path":"docs/skills.md","kind":"contains","needle":"specialists per vendor"}
+{"id":"public Step 5 text: skills/implement/SKILL.md says hard ceiling","path":"skills/implement/SKILL.md","kind":"regex_contains","needle":"(?i)hard ceiling"}
+{"id":"public Step 5 text: skills/implement/SKILL.md says round-1 productivity","path":"skills/implement/SKILL.md","kind":"regex_contains","needle":"(?i)round-1 productivity"}
+{"id":"public Step 5 text: skills/implement/SKILL.md says specialists per vendor","path":"skills/implement/SKILL.md","kind":"contains","needle":"specialists per vendor"}
+{"id":"public Step 5 text: README.md has no stale 6 Cursor specialists","path":"README.md","kind":"absent","needle":"6 Cursor specialists"}
+{"id":"public Step 5 text: README.md has no stale Four active archetypes","path":"README.md","kind":"absent","needle":"Four active archetypes"}
+{"id":"public Step 5 text: README.md has no stale 4 specialists per available vendor","path":"README.md","kind":"absent","needle":"4 specialists per available vendor"}
+{"id":"public Step 5 text: README.md has no stale 4 specialists per vendor","path":"README.md","kind":"absent","needle":"4 specialists per vendor"}
+{"id":"public Step 5 text: README.md has no stale 1 Claude Code Reviewer subagent, 1 round","path":"README.md","kind":"absent","needle":"1 Claude Code Reviewer subagent, 1 round"}
+{"id":"public Step 5 text: README.md has no stale up to 5 rounds","path":"README.md","kind":"absent","needle":"up to 5 rounds"}
+{"id":"public Step 5 text: README.md has no stale 3-judge panel on every round","path":"README.md","kind":"absent","needle":"3-judge panel on every round"}
+{"id":"public Step 5 text: README.md has no stale no external reviewers","path":"README.md","kind":"absent","needle":"no external reviewers"}
+{"id":"public Step 5 text: README.md has no stale no externals, no voting","path":"README.md","kind":"absent","needle":"no externals, no voting"}
+{"id":"public Step 5 text: README.md has no stale simple review panel","path":"README.md","kind":"absent","needle":"simple review panel"}
+{"id":"public Step 5 text: README.md has no stale /implement --quick","path":"README.md","kind":"absent","needle":"/implement --quick"}
+{"id":"public Step 5 text: README.md has no stale /implement --auto","path":"README.md","kind":"absent","needle":"/implement --auto"}
+{"id":"public Step 5 text: README.md has no stale /implement --hard","path":"README.md","kind":"absent","needle":"/implement --hard"}
+{"id":"public Step 5 text: README.md has no stale /implement --inline","path":"README.md","kind":"absent","needle":"/implement --inline"}
+{"id":"public Step 5 text: README.md has no stale /implement --no-issues","path":"README.md","kind":"absent","needle":"/implement --no-issues"}
+{"id":"public Step 5 text: README.md has no stale /implement --subagent","path":"README.md","kind":"absent","needle":"/implement --subagent"}
+{"id":"public Step 5 text: README.md has no stale /implement --full","path":"README.md","kind":"absent","needle":"/implement --full"}
+{"id":"public Step 5 text: README.md has no stale /implement --design-classification","path":"README.md","kind":"absent","needle":"/implement --design-classification"}
+{"id":"public Step 5 text: README.md has no stale /implement --branch-info","path":"README.md","kind":"absent","needle":"/implement --branch-info"}
+{"id":"public Step 5 text: README.md has no stale /implement --step-prefix","path":"README.md","kind":"absent","needle":"/implement --step-prefix"}
+{"id":"public Step 5 text: README.md has no stale unified hard panel","path":"README.md","kind":"absent","needle":"unified hard panel"}
+{"id":"public Step 5 text: README.md has no stale Unified hard panel","path":"README.md","kind":"absent","needle":"Unified hard panel"}
+{"id":"public Step 5 text: README.md has no stale hard review panel","path":"README.md","kind":"absent","needle":"hard review panel"}
+{"id":"public Step 5 text: README.md names no --design-only","path":"README.md","kind":"absent","needle":"--design-only"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale 6 Cursor specialists","path":"docs/review-agents.md","kind":"absent","needle":"6 Cursor specialists"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale Four active archetypes","path":"docs/review-agents.md","kind":"absent","needle":"Four active archetypes"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale 4 specialists per available vendor","path":"docs/review-agents.md","kind":"absent","needle":"4 specialists per available vendor"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale 4 specialists per vendor","path":"docs/review-agents.md","kind":"absent","needle":"4 specialists per vendor"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale 1 Claude Code Reviewer subagent, 1 round","path":"docs/review-agents.md","kind":"absent","needle":"1 Claude Code Reviewer subagent, 1 round"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale up to 5 rounds","path":"docs/review-agents.md","kind":"absent","needle":"up to 5 rounds"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale 3-judge panel on every round","path":"docs/review-agents.md","kind":"absent","needle":"3-judge panel on every round"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale no external reviewers","path":"docs/review-agents.md","kind":"absent","needle":"no external reviewers"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale no externals, no voting","path":"docs/review-agents.md","kind":"absent","needle":"no externals, no voting"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale simple review panel","path":"docs/review-agents.md","kind":"absent","needle":"simple review panel"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale /implement --quick","path":"docs/review-agents.md","kind":"absent","needle":"/implement --quick"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale /implement --auto","path":"docs/review-agents.md","kind":"absent","needle":"/implement --auto"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale /implement --hard","path":"docs/review-agents.md","kind":"absent","needle":"/implement --hard"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale /implement --inline","path":"docs/review-agents.md","kind":"absent","needle":"/implement --inline"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale /implement --design-only","path":"docs/review-agents.md","kind":"absent","needle":"/implement --design-only"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale /implement --no-issues","path":"docs/review-agents.md","kind":"absent","needle":"/implement --no-issues"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale /implement --subagent","path":"docs/review-agents.md","kind":"absent","needle":"/implement --subagent"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale /implement --full","path":"docs/review-agents.md","kind":"absent","needle":"/implement --full"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale /implement --design-classification","path":"docs/review-agents.md","kind":"absent","needle":"/implement --design-classification"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale /implement --branch-info","path":"docs/review-agents.md","kind":"absent","needle":"/implement --branch-info"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale /implement --step-prefix","path":"docs/review-agents.md","kind":"absent","needle":"/implement --step-prefix"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale unified hard panel","path":"docs/review-agents.md","kind":"absent","needle":"unified hard panel"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale Unified hard panel","path":"docs/review-agents.md","kind":"absent","needle":"Unified hard panel"}
+{"id":"public Step 5 text: docs/review-agents.md has no stale hard review panel","path":"docs/review-agents.md","kind":"absent","needle":"hard review panel"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale 6 Cursor specialists","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"6 Cursor specialists"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale Four active archetypes","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"Four active archetypes"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale 4 specialists per available vendor","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"4 specialists per available vendor"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale 4 specialists per vendor","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"4 specialists per vendor"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale 1 Claude Code Reviewer subagent, 1 round","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"1 Claude Code Reviewer subagent, 1 round"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale up to 5 rounds","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"up to 5 rounds"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale 3-judge panel on every round","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"3-judge panel on every round"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale no external reviewers","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"no external reviewers"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale no externals, no voting","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"no externals, no voting"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale simple review panel","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"simple review panel"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale /implement --quick","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"/implement --quick"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale /implement --auto","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"/implement --auto"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale /implement --hard","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"/implement --hard"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale /implement --inline","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"/implement --inline"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale /implement --no-issues","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"/implement --no-issues"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale /implement --subagent","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"/implement --subagent"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale /implement --full","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"/implement --full"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale /implement --design-classification","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"/implement --design-classification"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale /implement --branch-info","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"/implement --branch-info"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale /implement --step-prefix","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"/implement --step-prefix"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale unified hard panel","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"unified hard panel"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale Unified hard panel","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"Unified hard panel"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md has no stale hard review panel","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"hard review panel"}
+{"id":"public Step 5 text: docs/workflow-lifecycle.md names no --design-only","path":"docs/workflow-lifecycle.md","kind":"absent","needle":"--design-only"}
+{"id":"public Step 5 text: docs/skills.md has no stale 6 Cursor specialists","path":"docs/skills.md","kind":"absent","needle":"6 Cursor specialists"}
+{"id":"public Step 5 text: docs/skills.md has no stale Four active archetypes","path":"docs/skills.md","kind":"absent","needle":"Four active archetypes"}
+{"id":"public Step 5 text: docs/skills.md has no stale 4 specialists per available vendor","path":"docs/skills.md","kind":"absent","needle":"4 specialists per available vendor"}
+{"id":"public Step 5 text: docs/skills.md has no stale 4 specialists per vendor","path":"docs/skills.md","kind":"absent","needle":"4 specialists per vendor"}
+{"id":"public Step 5 text: docs/skills.md has no stale 1 Claude Code Reviewer subagent, 1 round","path":"docs/skills.md","kind":"absent","needle":"1 Claude Code Reviewer subagent, 1 round"}
+{"id":"public Step 5 text: docs/skills.md has no stale up to 5 rounds","path":"docs/skills.md","kind":"absent","needle":"up to 5 rounds"}
+{"id":"public Step 5 text: docs/skills.md has no stale 3-judge panel on every round","path":"docs/skills.md","kind":"absent","needle":"3-judge panel on every round"}
+{"id":"public Step 5 text: docs/skills.md has no stale no external reviewers","path":"docs/skills.md","kind":"absent","needle":"no external reviewers"}
+{"id":"public Step 5 text: docs/skills.md has no stale no externals, no voting","path":"docs/skills.md","kind":"absent","needle":"no externals, no voting"}
+{"id":"public Step 5 text: docs/skills.md has no stale simple review panel","path":"docs/skills.md","kind":"absent","needle":"simple review panel"}
+{"id":"public Step 5 text: docs/skills.md has no stale /implement --quick","path":"docs/skills.md","kind":"absent","needle":"/implement --quick"}
+{"id":"public Step 5 text: docs/skills.md has no stale /implement --auto","path":"docs/skills.md","kind":"absent","needle":"/implement --auto"}
+{"id":"public Step 5 text: docs/skills.md has no stale /implement --hard","path":"docs/skills.md","kind":"absent","needle":"/implement --hard"}
+{"id":"public Step 5 text: docs/skills.md has no stale /implement --inline","path":"docs/skills.md","kind":"absent","needle":"/implement --inline"}
+{"id":"public Step 5 text: docs/skills.md has no stale /implement --no-issues","path":"docs/skills.md","kind":"absent","needle":"/implement --no-issues"}
+{"id":"public Step 5 text: docs/skills.md has no stale /implement --subagent","path":"docs/skills.md","kind":"absent","needle":"/implement --subagent"}
+{"id":"public Step 5 text: docs/skills.md has no stale /implement --full","path":"docs/skills.md","kind":"absent","needle":"/implement --full"}
+{"id":"public Step 5 text: docs/skills.md has no stale /implement --design-classification","path":"docs/skills.md","kind":"absent","needle":"/implement --design-classification"}
+{"id":"public Step 5 text: docs/skills.md has no stale /implement --branch-info","path":"docs/skills.md","kind":"absent","needle":"/implement --branch-info"}
+{"id":"public Step 5 text: docs/skills.md has no stale /implement --step-prefix","path":"docs/skills.md","kind":"absent","needle":"/implement --step-prefix"}
+{"id":"public Step 5 text: docs/skills.md has no stale unified hard panel","path":"docs/skills.md","kind":"absent","needle":"unified hard panel"}
+{"id":"public Step 5 text: docs/skills.md has no stale Unified hard panel","path":"docs/skills.md","kind":"absent","needle":"Unified hard panel"}
+{"id":"public Step 5 text: docs/skills.md has no stale hard review panel","path":"docs/skills.md","kind":"absent","needle":"hard review panel"}
+{"id":"public Step 5 text: docs/skills.md names no --design-only","path":"docs/skills.md","kind":"absent","needle":"--design-only"}
+{"id":"docs/review-agents.md cites the voting protocol","path":"docs/review-agents.md","kind":"contains","needle":"skills/shared/voting-protocol.md"}
+{"id":"review diagram: specialists per vendor","path":"skills/review/diagram.svg","kind":"contains","needle":"specialists per vendor"}
+{"id":"review diagram: no 6 Cursor specialists","path":"skills/review/diagram.svg","kind":"absent","needle":"6 Cursor specialists"}

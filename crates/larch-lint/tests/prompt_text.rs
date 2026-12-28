@@ -7,18 +7,18 @@ use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
-const IMPLEMENT_SKILL: &str = "skills/implement/SKILL.md";
+pub const IMPLEMENT_SKILL: &str = "skills/implement/SKILL.md";
 const SUBSKILL_INVOCATION: &str = "skills/shared/subskill-invocation.md";
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn read(relative: &str) -> String {
+pub fn read(relative: &str) -> String {
     fs::read_to_string(root().join(relative)).unwrap_or_else(|error| panic!("{relative}: {error}"))
 }
 
-fn regex(pattern: &str) -> Regex {
+pub fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("test regex")
 }
 
@@ -53,7 +53,7 @@ fn is_harness(path: &str) -> bool {
     has_extension(path, "sh") && path.contains("/test-")
 }
 
-fn assert_none(violations: &[String], rule: &str) {
+pub fn assert_none(violations: &[String], rule: &str) {
     assert!(violations.is_empty(), "{rule}:\n{}", violations.join("\n"));
 }
 

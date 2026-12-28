@@ -142,6 +142,19 @@ fn read(pipe: Option<impl Read + Send + 'static>) -> Reader {
     })
 }
 
+/// Start a call with readers of its output. Its group tells what it started,
+/// even once the call has ended.
+fn start(step: &Step) -> Result<(Child, [Reader; 2]), String> {
+    let mut child = command(step)?
+        .process_group(0)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| cannot_start(step, &error))?;
+    let readers = [read(child.stdout.take()), read(child.stderr.take())];
+    Ok((child, readers))
+}
+
 impl Machine {
     /// Wait until nobody holds the output of a call and the call has ended. In
     /// that order: until its end is taken, no other program gets its pid.
@@ -166,40 +179,51 @@ impl Machine {
     }
 
     /// Stop a call with all it started, and make sure that they are gone.
-    fn stop(&self, step: &Step, child: &mut Child, readers: &[Reader; 2]) -> Result<(), String> {
+    /// `look` sees and stops them. Whatever fails, the call is waited for.
+    fn stop(
+        &self,
+        look: &dyn Host,
+        step: &Step,
+        child: &mut Child,
+        readers: &[Reader; 2],
+    ) -> Result<(), String> {
+        let mut wrong = Vec::new();
         if [PS, KILL].contains(&step.name.as_str()) {
             // They start nothing, and stopping others needs them.
-            child.kill().map_err(|error| error.to_string())?;
+            wrong.extend(child.kill().err().map(|error| error.to_string()));
+        } else if let Err(why) = children::stop_family(look, child.id()) {
+            wrong.push(why);
+            wrong.extend(self.stop_group(child).err());
+        }
+        if self.end_of(child, readers, GONE)?.is_none() {
+            wrong.push("a program still holds its output".to_owned());
+        }
+        if wrong.is_empty() {
+            Ok(())
         } else {
-            let host = Self {
-                own_groups: self.own_groups,
-                answer_within: CALL,
-            };
-            if let Err(why) = children::stop_family(&host, child.id()) {
-                // Without a look at the processes the group is all that is known.
-                let group = format!("-{}", child.id());
-                let step = Step::new(KILL, Path::new("/"), &[KILL, "-KILL", "--", &group]);
-                let _ = host.capture(&step);
-                return Err(why);
-            }
+            Err(wrong.join("; "))
         }
-        match self.end_of(child, readers, GONE)? {
-            Some(_) => Ok(()),
-            None => Err("a program still holds its output".to_owned()),
-        }
+    }
+
+    /// Stop the group of a call. Without a look at the processes it is all that
+    /// is known.
+    fn stop_group(&self, child: &mut Child) -> Result<(), String> {
+        let group = format!("-{}", child.id());
+        let step = Step::new(KILL, Path::new("/"), &[KILL, "-KILL", "--", &group]);
+        let why = match self.capture(&step) {
+            Ok((Some(0), _)) => return Ok(()),
+            Ok((_, text)) => text,
+            Err(error) => error,
+        };
+        // The call itself can be stopped without another program.
+        let _ = child.kill();
+        Err(format!("its group was not stopped: {}", why.trim()))
     }
 }
 
 impl Host for Machine {
     fn capture(&self, step: &Step) -> Result<(Option<i32>, String), String> {
-        // The group tells what the call started, even once the call has ended.
-        let mut child = command(step)?
-            .process_group(0)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| cannot_start(step, &error))?;
-        let readers = [read(child.stdout.take()), read(child.stderr.take())];
+        let (mut child, readers) = start(step)?;
         let Some(status) = self.end_of(&mut child, &readers, self.answer_within)? else {
             let call: Vec<&str> = step.argv.iter().take(2).map(String::as_str).collect();
             let late = format!(
@@ -207,7 +231,11 @@ impl Host for Machine {
                 call.join(" "),
                 self.answer_within.as_secs()
             );
-            return Err(match self.stop(step, &mut child, &readers) {
+            let host = Self {
+                own_groups: self.own_groups,
+                answer_within: CALL,
+            };
+            return Err(match host.stop(&host, step, &mut child, &readers) {
                 Ok(()) => format!("{late} and was stopped"),
                 Err(why) => format!("{late}, and what it started may still run: {why}"),
             });
@@ -325,7 +353,7 @@ pub fn parse_process(line: &str) -> Option<Process> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::starts;
+    use crate::fake::{FakeHost, starts};
     use std::fs;
 
     /// It needs real programs: only they show that nothing is left running.
@@ -361,6 +389,35 @@ mod tests {
                 "it still runs after `{script}`"
             );
         }
+    }
+
+    #[test]
+    fn a_call_is_waited_for_when_the_look_at_the_processes_fails() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let script = "sleep 600 & echo $! > nested";
+        let step = Step::new("git", home.path(), &["sh", "-c", script]);
+        let host = Machine {
+            own_groups: true,
+            answer_within: CALL,
+        };
+        let (mut child, readers) = start(&step).expect("started");
+        let nested: u32 = loop {
+            let text = fs::read_to_string(home.path().join("nested")).unwrap_or_default();
+            if text.ends_with('\n') {
+                break text.trim().parse().expect("a pid");
+            }
+            host.sleep(Duration::from_millis(2));
+        };
+        let blind = FakeHost::default();
+        blind.blind.set(true);
+        let why = host
+            .stop(&blind, &step, &mut child, &readers)
+            .expect_err("others may still run");
+        assert_eq!(why, "ps failed");
+        assert!(readers.iter().all(JoinHandle::is_finished));
+        let processes = host.processes().expect("processes");
+        assert!(processes.iter().all(|process| process.pid != nested));
     }
 
     #[test]

@@ -25,6 +25,8 @@ pub struct FakeHost {
     pub late: Cell<u64>,
     /// `fseventsd` in KiB at each look; the last value stays.
     pub memory: RefCell<Vec<u64>>,
+    /// Every look at the processes fails.
+    pub blind: Cell<bool>,
 }
 
 pub fn process(pid: u32, parent: u32, group: u32, program: &str) -> Process {
@@ -128,6 +130,9 @@ impl Host for FakeHost {
     }
 
     fn processes(&self) -> Result<Vec<Process>, String> {
+        if self.blind.get() {
+            return Err("ps failed".to_owned());
+        }
         let mut memory = self.memory.borrow_mut();
         let rss = if memory.len() > 1 {
             memory.remove(0)

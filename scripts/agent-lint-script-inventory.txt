@@ -24,19 +24,16 @@ scripts/resolve-upstream-larch-repo.sh
 scripts/sessionstart-health.sh
 scripts/sleep-seconds.sh
 scripts/test-anti-halt-banners.sh
-scripts/test-anti-improvised-wakeup.sh
 scripts/test-cache-key-discipline.sh
 scripts/test-cache-root-validation.sh
 scripts/test-check-stale-plugin.sh
 scripts/test-design-multi-round-integration.sh
-scripts/test-effort-prose.sh
 scripts/test-external-tool-registry.sh
 scripts/test-harness-shards-coverage.sh
 scripts/test-hook-anti-read-poll.sh
 scripts/test-implement-anti-halt.sh
 scripts/test-implement-cleanup-roundtrip.sh
 scripts/test-implement-fence-shape.sh
-scripts/test-implement-positional-issue.sh
 scripts/test-implement-rebase-macro.sh
 scripts/test-implement-step2-routing.sh
 scripts/test-implement-step8-exit3-first-fixer.sh
@@ -56,7 +53,6 @@ scripts/test-resolve-upstream-larch-repo.sh
 scripts/test-rust-integration-consumer.sh
 scripts/test-subskill-anchors.sh
 scripts/test-token-vendor-scrapers.sh
-scripts/test-triage-structure.sh
 skills/design/scripts/design-step3-entry.sh
 skills/design/scripts/design-step3-review.sh
 skills/design/scripts/design-step35.sh
@@ -67,7 +63,6 @@ fixtures/plan-commands/validate-plan-commands/demo-stdout-help.sh
 fixtures/plan-commands/validate-plan-commands/demo-tier3-dry.sh
 fixtures/plan-commands/validate-plan-commands/demo-tier3-fail.sh
 fixtures/plan-commands/validate-plan-commands/demo-tier3-validate-only.sh
-skills/design/scripts/test-brainstorm-prompts.sh
 skills/design/scripts/test-findings-classification.sh
 skills/design/scripts/test-gate-b-apply-mode.sh
 skills/design/scripts/test-step3-orchestrator-fence.sh
@@ -98,5 +93,4 @@ skills/implement/scripts/test-step-7a.sh
 skills/implement/scripts/test-write-final-report.sh
 skills/implement/scripts/write-final-report.sh
 skills/rejected-analysis/scripts/test-rejected-analysis.sh
-skills/research/scripts/test-research-angle-prompts.sh
 skills/research/scripts/test-synthesis-subagent.sh

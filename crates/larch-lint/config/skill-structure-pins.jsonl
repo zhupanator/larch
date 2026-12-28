@@ -1639,10 +1639,6 @@
 {"path":"skills/research/references/validation-phase.md","kind":"contains","needle":"env -u LARCH_TOKEN_LEDGER","id":"ported _structure_research_specialized.py:52 [fb25569c7f]"}
 {"path":"skills/research/scripts/step-name-registry.tsv","kind":"path_exists","id":"ported _structure_research_specialized.py:150 [2c86642184]"}
 {"path":"skills/research/scripts/step-name-registry.tsv","kind":"absent","needle":"run_in_background","id":"ported _structure_research_specialized.py:150 [9bdcd2aa25]"}
-{"path":"skills/research/scripts/test-research-angle-prompts.md","kind":"path_exists","id":"ported _structure_research_specialized.py:150 [58f1204713]"}
-{"path":"skills/research/scripts/test-research-angle-prompts.md","kind":"absent","needle":"run_in_background","id":"ported _structure_research_specialized.py:150 [a2255bf720]"}
-{"path":"skills/research/scripts/test-research-angle-prompts.sh","kind":"path_exists","id":"ported _structure_research_specialized.py:150 [3216553499]"}
-{"path":"skills/research/scripts/test-research-angle-prompts.sh","kind":"absent","needle":"run_in_background","id":"ported _structure_research_specialized.py:150 [45e97e8051]"}
 {"path":"skills/research/scripts/test-synthesis-subagent.md","kind":"path_exists","id":"ported _structure_research_specialized.py:150 [8e6f9640c5]"}
 {"path":"skills/research/scripts/test-synthesis-subagent.md","kind":"absent","needle":"run_in_background","id":"ported _structure_research_specialized.py:150 [e410d26527]"}
 {"path":"skills/research/scripts/test-synthesis-subagent.sh","kind":"absent","needle":"run_in_background","id":"ported _structure_research_specialized.py:150 [93fc89c8d9]"}
@@ -1738,3 +1734,69 @@
 {"id":"fm preset: makes one Skill call","path":"skills/fm/SKILL.md","kind":"exact_count","needle":"Invoke the Skill tool:","expected":1,"count_unit":"substring"}
 {"id":"issue: single mode refuses --blocked-by-issue","path":"skills/issue/SKILL.md","kind":"contains","needle":"- `MODE=single` + `--blocked-by-issue`: abort with `**ERROR: --blocked-by-issue requires --input-file (batch mode); single-mode is not supported in this release.**`"}
 {"id":"issue: skip paths write the policy edge before create-batch","path":"skills/issue/SKILL.md","kind":"contains","needle":"Only normal-mode skip paths synthesize their documented CREATE verdicts, empty edge lists, and any probe-validated policy edge before writing the file. Then invoke the Rust owner once:"}
+{"id":"triage: public arguments","path":"skills/triage/SKILL.md","kind":"contains","needle":"`/triage <issue-number> [--repo OWNER/REPO] [--report-only]`"}
+{"id":"triage: verdict grammar","path":"skills/triage/SKILL.md","kind":"contains","needle":"Verdicts are exactly `valid`, `already-fixed`, `duplicate`, `invalid`, and `inconclusive`."}
+{"id":"triage: failure grammar","path":"skills/triage/SKILL.md","kind":"contains","needle":"TRIAGE_FAILURE=<none|security-sensitive|protected-state|foreign-repository|insufficient-evidence|validation|authorization|stale-snapshot|redaction|mutation|postcondition|dependency-postcondition>"}
+{"id":"triage: anti-halt banner","path":"skills/triage/SKILL.md","kind":"contains","needle":"**Anti-halt continuation reminder.**"}
+{"id":"triage: child continuation reminder","path":"skills/triage/SKILL.md","kind":"contains","needle":"> **Continue after child returns.**"}
+{"id":"triage: initial security gate","path":"skills/triage/SKILL.md","kind":"contains","needle":"**First security gate (mandatory).**"}
+{"id":"triage: pre-mutation security gate","path":"skills/triage/SKILL.md","kind":"contains","needle":"**Second security gate (mandatory).**"}
+{"id":"triage: responsible disclosure routing","path":"skills/triage/SKILL.md","kind":"contains","needle":"print the responsible-disclosure guidance from `${CLAUDE_PLUGIN_ROOT}/SECURITY.md`"}
+{"id":"triage: report-only mutation prohibition","path":"skills/triage/SKILL.md","kind":"contains","needle":"`--report-only` is a hard no-mutation path."}
+{"id":"triage: inconclusive mutation prohibition","path":"skills/triage/SKILL.md","kind":"contains","needle":"An `inconclusive` verdict never mutates GitHub."}
+{"id":"triage: plan-authoring prohibition","path":"skills/triage/SKILL.md","kind":"contains","needle":"never authors a `larch:plan` block"}
+{"id":"triage: repository-edit prohibition","path":"skills/triage/SKILL.md","kind":"contains","needle":"never edits repository files"}
+{"id":"triage: untrusted evidence wrapping","path":"skills/triage/SKILL.md","kind":"contains","needle":"untrusted file-block"}
+{"id":"triage: immutable evidence boundary","path":"skills/triage/SKILL.md","kind":"contains","needle":"git show <immutable-sha>:<path>"}
+{"id":"triage: evidence-gap accounting","path":"skills/triage/SKILL.md","kind":"contains","needle":"Record missing refs, unavailable objects, rejected paths, truncation, omitted sources, unflushed logs, and moved lines as evidence gaps."}
+{"id":"triage: probe safety boundary","path":"skills/triage/SKILL.md","kind":"contains","needle":"Forbid issue-supplied credentials, arbitrary commands or arguments, arbitrary destinations, redirects, expansions, destructive operations, repository writes, and externally mutating calls."}
+{"id":"triage: stale-prefix close exception","path":"skills/triage/SKILL.md","kind":"contains","needle":"A title-only stale shared lifecycle prefix with no protected label or body block is not active lifecycle state"}
+{"id":"triage: close-verdict artifact routing","path":"skills/triage/SKILL.md","kind":"contains","needle":"replace `--body-file` with `--comment-file`"}
+{"id":"triage: dependency verification","path":"skills/triage/SKILL.md","kind":"contains","needle":"RELATION_VERIFIED=true"}
+{"id":"triage: dependency freshness advancement","path":"skills/triage/SKILL.md","kind":"contains","needle":"Advance the expected timestamp only from that verified read-back; an already-present relation may return the unchanged verified timestamp."}
+{"id":"triage: issue counter verification","path":"skills/triage/SKILL.md","kind":"contains","needle":"Parse `ISSUES_CREATED`, `ISSUES_FAILED`, `ISSUES_DEDUPLICATED`, and every per-issue result key."}
+{"id":"triage: issue sentinel verification","path":"skills/triage/SKILL.md","kind":"contains","needle":"verify skill-called --sentinel-file"}
+{"id":"triage: triage activation token","path":"skills/triage/SKILL.md","kind":"contains","needle":"session write-hook-on --skill triage --pid \"$PPID\""}
+{"id":"triage: activation cleanup","path":"skills/triage/SKILL.md","kind":"contains","needle":"--sentinel \"$TRIAGE_DENY_ACTIVE_SENTINEL\" --dir \"$TRIAGE_TMPDIR\""}
+{"id":"prompt sources: no hardcoded max-effort prose in crates/larch-cli/src/rendering_commands.rs","path":"crates/larch-cli/src/rendering_commands.rs","kind":"regex_absent","needle":"Work at (your )?maximum reasoning effort level[.]"}
+{"id":"prompt sources: no hardcoded max-effort prose in skills/design/SKILL.md","path":"skills/design/SKILL.md","kind":"regex_absent","needle":"Work at (your )?maximum reasoning effort level[.]"}
+{"id":"prompt sources: no hardcoded max-effort prose in skills/design/references/plan-review.md","path":"skills/design/references/plan-review.md","kind":"regex_absent","needle":"Work at (your )?maximum reasoning effort level[.]"}
+{"id":"prompt sources: no hardcoded max-effort prose in skills/design/references/plan-review-runtime.md","path":"skills/design/references/plan-review-runtime.md","kind":"regex_absent","needle":"Work at (your )?maximum reasoning effort level[.]"}
+{"id":"prompt sources: no hardcoded max-effort prose in skills/implement/SKILL.md","path":"skills/implement/SKILL.md","kind":"regex_absent","needle":"Work at (your )?maximum reasoning effort level[.]"}
+{"id":"prompt sources: no hardcoded max-effort prose in skills/review/SKILL.md","path":"skills/review/SKILL.md","kind":"regex_absent","needle":"Work at (your )?maximum reasoning effort level[.]"}
+{"id":"prompt sources: no hardcoded max-effort prose in skills/shared/voting-protocol.md","path":"skills/shared/voting-protocol.md","kind":"regex_absent","needle":"Work at (your )?maximum reasoning effort level[.]"}
+{"id":"implement: argument-hint is the positional issue form","path":"skills/implement/SKILL.md","kind":"count_at_least","needle":"argument-hint: \"[--merge] [--forked] [--draft] [--no-admin-fallback] [--no-logs-commit] [--coder <claude|codex|cursor>] [--run-id <ID>] [--force|-f] [--self-review] [--self-implement] [--difficulty <TRIVIAL|MODERATE|HARD>] <issue-N>\"","expected":1,"count_unit":"physical_line","match_mode":"exact_line"}
+{"id":"implement: rejects a verbal feature description","path":"skills/implement/SKILL.md","kind":"contains","needle":"**❌ /implement no longer accepts a verbal feature description. Run /design <issue-N> first to write a plan to the issue body, then re-run /implement <issue-N>.**"}
+{"id":"implement: lists the removed argv surfaces","path":"skills/implement/SKILL.md","kind":"contains","needle":"3. Removed argv surfaces (must not be accepted as flags here):"}
+{"id":"implement: the removed argv list is whole","path":"skills/implement/SKILL.md","kind":"contains","needle":"`--auto`, `--quick`, `--inline`, `--design-only`, `--no-issues`, `--hard`, `--issue`, `--session-env`, `--subagent`, `--design-classification`, `--branch-info`, `--step-prefix`, `--full`, `--dynamic-archetypes`, `--no-dynamic-archetypes`, `--emergency`"}
+{"id":"step-8-oos-checkpoint.sh: enters through the verified bootstrap","path":"skills/implement/scripts/step-8-oos-checkpoint.sh","kind":"contains","needle":"scripts/larch.sh"}
+{"id":"step-8-oos-checkpoint.sh: delegates to the Rust checkpoint router","path":"skills/implement/scripts/step-8-oos-checkpoint.sh","kind":"contains","needle":"implement step-8-oos-checkpoint \"$@\""}
+{"id":"step-8-oos-checkpoint.sh: starts no Python","path":"skills/implement/scripts/step-8-oos-checkpoint.sh","kind":"absent","needle":"python3"}
+{"id":"step-8-oos-checkpoint.sh: makes no direct disposition-checkpoint call","path":"skills/implement/scripts/step-8-oos-checkpoint.sh","kind":"absent","needle":"oos disposition-checkpoint"}
+{"id":"brainstorm-prompts: has <BRAINSTORM_FRAMING_PROMPT>","path":"skills/design/references/brainstorm-prompts.md","kind":"contains","needle":"<BRAINSTORM_FRAMING_PROMPT>"}
+{"id":"brainstorm: references <BRAINSTORM_FRAMING_PROMPT>","path":"skills/design/references/brainstorm.md","kind":"contains","needle":"<BRAINSTORM_FRAMING_PROMPT>"}
+{"id":"brainstorm-prompts: readability line in the section <BRAINSTORM_FRAMING_PROMPT>","path":"skills/design/references/brainstorm-prompts.md","kind":"regex_contains","needle":"(?m)^## `<BRAINSTORM_FRAMING_PROMPT>`.*\\n(?:(?:[^-\\n].*|-[^-\\n].*|-|)\\n)*?Style\\ requirements:\\ `<READABILITY_STYLE>`\\.$"}
+{"id":"brainstorm-prompts: has <BRAINSTORM_SCOPE_PROMPT>","path":"skills/design/references/brainstorm-prompts.md","kind":"contains","needle":"<BRAINSTORM_SCOPE_PROMPT>"}
+{"id":"brainstorm: references <BRAINSTORM_SCOPE_PROMPT>","path":"skills/design/references/brainstorm.md","kind":"contains","needle":"<BRAINSTORM_SCOPE_PROMPT>"}
+{"id":"brainstorm-prompts: readability line in the section <BRAINSTORM_SCOPE_PROMPT>","path":"skills/design/references/brainstorm-prompts.md","kind":"regex_contains","needle":"(?m)^## `<BRAINSTORM_SCOPE_PROMPT>`.*\\n(?:(?:[^-\\n].*|-[^-\\n].*|-|)\\n)*?Style\\ requirements:\\ `<READABILITY_STYLE>`\\.$"}
+{"id":"brainstorm-prompts: has <BRAINSTORM_PRAGMATIC_PROMPT>","path":"skills/design/references/brainstorm-prompts.md","kind":"contains","needle":"<BRAINSTORM_PRAGMATIC_PROMPT>"}
+{"id":"brainstorm: references <BRAINSTORM_PRAGMATIC_PROMPT>","path":"skills/design/references/brainstorm.md","kind":"contains","needle":"<BRAINSTORM_PRAGMATIC_PROMPT>"}
+{"id":"brainstorm-prompts: readability line in the section <BRAINSTORM_PRAGMATIC_PROMPT>","path":"skills/design/references/brainstorm-prompts.md","kind":"regex_contains","needle":"(?m)^## `<BRAINSTORM_PRAGMATIC_PROMPT>`.*\\n(?:(?:[^-\\n].*|-[^-\\n].*|-|)\\n)*?Style\\ requirements:\\ `<READABILITY_STYLE>`\\.$"}
+{"id":"brainstorm-prompts: three readability lines","path":"skills/design/references/brainstorm-prompts.md","kind":"exact_count","needle":"Style requirements: `<READABILITY_STYLE>`.","expected":3,"count_unit":"physical_line","match_mode":"exact_line"}
+{"id":"brainstorm: has the MANDATORY directive","path":"skills/design/references/brainstorm.md","kind":"contains","needle":"MANDATORY: READ ENTIRE FILE"}
+{"id":"brainstorm: names the readability style","path":"skills/design/references/brainstorm.md","kind":"contains","needle":"${CLAUDE_PLUGIN_ROOT}/skills/shared/readability-style.md"}
+{"id":"brainstorm: names the prompts file","path":"skills/design/references/brainstorm.md","kind":"contains","needle":"skills/design/references/brainstorm-prompts.md"}
+{"id":"research: Architecture lane has its angle prompt","path":"skills/research/references/research-phase.md","kind":"same_line","tokens":["Architecture lane","RESEARCH_PROMPT_ARCH"]}
+{"id":"research: Architecture lane is Codex-first","path":"skills/research/references/research-phase.md","kind":"same_line","tokens":["Architecture lane","Codex"]}
+{"id":"research: Edge cases lane has its angle prompt","path":"skills/research/references/research-phase.md","kind":"same_line","tokens":["Edge cases lane","RESEARCH_PROMPT_EDGE"]}
+{"id":"research: Edge cases lane is Codex-first","path":"skills/research/references/research-phase.md","kind":"same_line","tokens":["Edge cases lane","Codex"]}
+{"id":"research: External comparisons lane has its angle prompt","path":"skills/research/references/research-phase.md","kind":"same_line","tokens":["External comparisons lane","RESEARCH_PROMPT_EXT"]}
+{"id":"research: External comparisons lane is Codex-first","path":"skills/research/references/research-phase.md","kind":"same_line","tokens":["External comparisons lane","Codex"]}
+{"id":"research: Security lane has its angle prompt","path":"skills/research/references/research-phase.md","kind":"same_line","tokens":["Security lane","RESEARCH_PROMPT_SEC"]}
+{"id":"research: Security lane is Codex-first","path":"skills/research/references/research-phase.md","kind":"same_line","tokens":["Security lane","Codex"]}
+{"id":"research: per-lane Claude Agent fallback","path":"skills/research/references/research-phase.md","kind":"regex_contains","needle":"Per-lane Claude .?Agent.? fallback"}
+{"id":"no improvised wakeup: AGENTS.md","path":"AGENTS.md","kind":"contains","needle":"NEVER improvise ScheduleWakeup outside skill-script direction"}
+{"id":"no improvised wakeup: skills/shared/orchestrator-never.md","path":"skills/shared/orchestrator-never.md","kind":"contains","needle":"NEVER improvise ScheduleWakeup outside skill-script direction"}
+{"id":"research: MANDATORY at session start","path":"skills/research/SKILL.md","kind":"contains","needle":"MANDATORY at session start"}
+{"id":"implement: never calls ScheduleWakeup","path":"skills/implement/SKILL.md","kind":"contains","needle":"NEVER call `ScheduleWakeup` anywhere in the `/implement` orchestrator"}
+{"id":"implement: NEVER #12 is archived","path":"skills/implement/SKILL.md","kind":"contains","needle":"#2487; the post-/design boundary halt rule and its archival hook scripts were deleted"}

@@ -119,7 +119,7 @@ Defense in depth: stdout parsing of `ISSUES_*` is the primary post-`/issue` mech
 
 ## Anti-patterns
 
-1. **NEVER improvise ScheduleWakeup outside skill-script direction.** See `${CLAUDE_PLUGIN_ROOT}/skills/shared/orchestrator-never.md` (loaded via MANDATORY above). **CI-backed**: yes: `scripts/test-anti-improvised-wakeup.sh` pins the literal in the shared file.
+1. **NEVER improvise ScheduleWakeup outside skill-script direction.** See `${CLAUDE_PLUGIN_ROOT}/skills/shared/orchestrator-never.md` (loaded via MANDATORY above). **CI-backed**: yes: `crates/larch-lint/config/skill-structure-pins.jsonl` pins the literal in the shared file.
 
 <!-- step:0: Session Setup -->
 

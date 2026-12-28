@@ -684,7 +684,7 @@ Branch on `_autofix_status` per `validator-failure.md`. If auto-repair does not 
 
 <!-- compatibility grep note: `step2b-drafter` now owns Step 2a exact sentinel validation through the launcher mapping to `scripts/larch.sh design step2b-drafter`. -->
 <!-- compatibility grep note: `step2b-postplan --site step2b --snapshot-original --session-env-path "$SESSION_ENV_PATH" --claude-pid "$CLAUDE_PID" --plugin-root "${CLAUDE_PLUGIN_ROOT}"` maps to `scripts/larch.sh design step2b-postplan --site step2b --snapshot-original`. -->
-<!-- agent-lint references: scripts/check-plan-size.md, scripts/test-check-plan-size.md, scripts/scout-plan-archetypes-prompt.txt, scripts/test-brainstorm-prompts.md, scripts/test-brainstorm-prompts.sh -->
+<!-- agent-lint references: scripts/check-plan-size.md, scripts/test-check-plan-size.md, scripts/scout-plan-archetypes-prompt.txt -->
 
 <!-- agent-lint references:
 - skills/design/scripts/test-step3-orchestrator-fence.md

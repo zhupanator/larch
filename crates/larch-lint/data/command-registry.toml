@@ -2117,6 +2117,15 @@ migration_issue = 10052
 clean_install_test = "clean-install-design-pause-current"
 
 [[commands]]
+domain = "design"
+verb = "repo-root"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-design-repo-root"
+
+[[commands]]
 domain = "diagram"
 verb = "code-flow"
 machine_stdout = true
@@ -7703,7 +7712,7 @@ rust = ["design postplan-emit", "design render-gate", "design step2b-postplan", 
 [[callers]]
 path = "skills/design/references/approval-gates-gate-c.md"
 kind = "skill"
-rust = ["architectural-guidelines persist-design-assessment", "architectural-guidelines present-note", "architectural-invariants persist-design-assessment", "architectural-invariants present-note", "design dialectic-manual", "design read-result-env", "design render-gate", "design step35-settle", "plan-review filter-gate-b-skipped", "plan-review gate-b-dedup", "plan-review preview"]
+rust = ["architectural-guidelines persist-design-assessment", "architectural-guidelines present-note", "architectural-invariants persist-design-assessment", "architectural-invariants present-note", "design dialectic-manual", "design read-result-env", "design render-gate", "design repo-root", "design step35-settle", "plan-review filter-gate-b-skipped", "plan-review gate-b-dedup", "plan-review preview"]
 
 [[callers]]
 path = "skills/design/references/approval-gates.md"
@@ -7723,7 +7732,7 @@ rust = ["decompose prepare", "design step5c", "epic verify-completion"]
 [[callers]]
 path = "skills/design/references/design-outline.md"
 kind = "skill"
-rust = ["architectural-guidelines present-note", "architectural-guidelines read", "architectural-invariants present-note", "architectural-invariants read", "design render-final-summary"]
+rust = ["architectural-guidelines present-note", "architectural-guidelines read", "architectural-invariants present-note", "architectural-invariants read", "design render-final-summary", "design repo-root"]
 
 [[callers]]
 path = "skills/design/references/dialectic-clarifier.md"

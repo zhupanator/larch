@@ -1741,6 +1741,30 @@ pub fn resolve_owned_run_id(design_tmpdir: &Path) -> Option<String> {
         .find(|value| is_valid_owned_run_id(value))
 }
 
+/// Arguments of `design repo-root`.
+#[derive(clap::Args)]
+pub struct RepoRootArguments {
+    /// The `/design` session's directory.
+    #[arg(long, value_name = "DIR")]
+    design_tmpdir: PathBuf,
+    /// The step that needs the root, named in a refusal.
+    #[arg(long)]
+    step: String,
+}
+
+/// Print the repository root that Step 0 recorded, or refuse without one.
+pub fn repo_root(arguments: &RepoRootArguments) -> ExitCode {
+    if let Some(root) = resolve_persisted_repo_root(&arguments.design_tmpdir) {
+        println!("REPO_ROOT={}", root.display());
+        return ExitCode::SUCCESS;
+    }
+    println!(
+        "**⚠ {}: REPO_ROOT unavailable; repair Step 0 source-env.sh before architectural invariant/guideline presentation.**",
+        arguments.step
+    );
+    ExitCode::FAILURE
+}
+
 /// Port of `progress_file.resolve_persisted_repo_root`: the first absolute,
 /// existing `REPO_ROOT` persisted in `source-env.sh`/`session-env.sh`.
 pub fn resolve_persisted_repo_root(design_tmpdir: &Path) -> Option<PathBuf> {
@@ -3021,6 +3045,25 @@ mod tests {
                 answers.remove(0)
             }
         }
+    }
+
+    #[test]
+    fn the_recorded_repo_root_is_printed_or_refused() {
+        let root = tempfile::tempdir().expect("root");
+        let ask = || {
+            super::repo_root(&super::RepoRootArguments {
+                design_tmpdir: root.path().to_path_buf(),
+                step: "4b".to_owned(),
+            })
+        };
+        let refused = std::process::ExitCode::FAILURE;
+        assert_eq!(ask(), refused, "no source env");
+        let env = root.path().join("source-env.sh");
+        std::fs::write(&env, "export REPO_ROOT=\n").expect("empty");
+        assert_eq!(ask(), refused, "an empty root");
+        let row = format!("export REPO_ROOT='{}'\n", env!("CARGO_MANIFEST_DIR"));
+        std::fs::write(&env, row).expect("root");
+        assert_eq!(ask(), std::process::ExitCode::SUCCESS);
     }
 
     #[test]

@@ -2576,6 +2576,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "log-scout-manifest",
     ),
     CleanInstallCase::new(
+        "clean-install-design-repo-root",
+        "design",
+        "repo-root",
+    ),
+    CleanInstallCase::new(
         "clean-install-research-replace-report",
         "research",
         "replace-report",

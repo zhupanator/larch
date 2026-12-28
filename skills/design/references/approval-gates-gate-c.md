@@ -24,17 +24,13 @@ Read `SKIP_APPROVE_REQUESTED_GATEC`, rejected-findings marker/path KVs, `GATEC_P
 
 **Large-plan summary mode**: `scripts/larch.sh plan-review preview` owns threshold parsing, outline caps, fallback preview, and note text for Step 3 and Gate C. Structured **See full plan** MUST `cat` the full `$DESIGN_TMPDIR/plan.txt` into chat and re-fire Gate C by running `scripts/larch.sh design render-gate --gate C --design-tmpdir "$DESIGN_TMPDIR" --without-see-full-plan --accepted-audit-escalation "${STRONG_AUDIT_DISSENT:-false}"`, even if the preview already printed the full plan. If `Other` asks for the full plan, `cat` the full plan and re-fire Gate C with the same rendered option set unchanged.
 
-After the mandatory preview and before either Prompt or `--skip-approve` breadcrumb, bind `REPO_ROOT` from the Step 0 source env in the same Bash fence before any guideline helper call:
+After the mandatory preview and before either Prompt or `--skip-approve` breadcrumb, bind the `REPO_ROOT` that this command prints from the Step 0 source env, before any guideline helper call:
 
 ```bash
-. "$DESIGN_TMPDIR/source-env.sh"
-if [ -z "${REPO_ROOT:-}" ]; then
-  printf '%s\n' '**⚠ 4b: REPO_ROOT unavailable; repair Step 0 source-env.sh before architectural invariant/guideline presentation.**'
-  exit 1
-fi
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" design repo-root --design-tmpdir "$DESIGN_TMPDIR" --step 4b
 ```
 
-If `REPO_ROOT` is still empty or unavailable after binding, stop Gate C for repair before `present-note`, `persist-design-assessment`, `AskUserQuestion`, approval, auto-approval, or Step 5. Then run `scripts/larch.sh architectural-invariants present-note --repo-root "$REPO_ROOT"` before `scripts/larch.sh architectural-guidelines present-note --repo-root "$REPO_ROOT"`. A present-but-empty invariants file (the `read` command reports `ARCHITECTURAL_INVARIANTS_STATUS=present` but emits no parsed `I-*` entries) is a clean no-assessment no-op.
+If the command exits non-zero, stop Gate C for repair before `present-note`, `persist-design-assessment`, `AskUserQuestion`, approval, auto-approval, or Step 5. Then run `scripts/larch.sh architectural-invariants present-note --repo-root "$REPO_ROOT"` before `scripts/larch.sh architectural-guidelines present-note --repo-root "$REPO_ROOT"`. A present-but-empty invariants file (the `read` command reports `ARCHITECTURAL_INVARIANTS_STATUS=present` but emits no parsed `I-*` entries) is a clean no-assessment no-op.
 
 > **NOTE**: `architectural-invariants read` is for Step 2b plan drafting; Gate C requires `architectural-invariants present-note` followed by `persist-design-assessment`. Using `read` here is insufficient. The same distinction applies to guidelines: Gate C uses `architectural-guidelines present-note` + `persist-design-assessment`, never `read`.
 

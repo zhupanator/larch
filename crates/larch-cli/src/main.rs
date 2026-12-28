@@ -1743,6 +1743,8 @@ enum DesignCommand {
     PauseSave(RawCompatibilityArguments),
     /// Pause the `/design` session of one Claude process.
     PauseCurrent(design_pause_commands::PauseCurrentArguments),
+    /// Print the repository root that Step 0 recorded.
+    RepoRoot(design_step0_commands::RepoRootArguments),
     /// Render the /design Gate A/B/C prompt copy as KEY=value rows (#8581).
     #[command(name = "render-gate", disable_help_flag = true)]
     RenderGate(RawCompatibilityArguments),
@@ -1823,6 +1825,7 @@ impl DesignCommand {
             Self::GateB(_) => design_step3_commands::gate_b(&arguments),
             Self::FileOosAnnotate(_) => design_oos_commands::file_oos_annotate_main(&arguments),
             Self::PauseLoad(_) => design_pause_commands::pause_load_main(&arguments),
+            Self::RepoRoot(arguments) => design_step0_commands::repo_root(&arguments),
             Self::PauseCurrent(arguments) => design_pause_commands::pause_current(&arguments),
             Self::PauseSave(_) => design_pause_commands::pause_save_main(&arguments),
             Self::RenderGate(_) => design_gate_summary_commands::render_gate(&arguments),

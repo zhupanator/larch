@@ -648,7 +648,10 @@ mod review_first_tests {
                 // Its answers are given until a triage has read them.
                 let done = first(&world, &given, &[]).expect("collected");
                 let end = "answered 1 ran codex,sonnet failed -";
-                assert_eq!(done.lines.last().map(String::as_str), Some(end));
+                assert!(done.lines.contains(&end.to_owned()), "{:?}", done.lines);
+                // An answer that says nothing is no clean review.
+                stopped(&done, 8, "held 1: findings-1-codex.md holds neither");
+                assert!(!dir(&world).join("triage-1.md").exists());
             }
             fs::write(dir(&world).join("triage-1.md"), "x").expect("triage");
             for prs in [&[][..], &given] {

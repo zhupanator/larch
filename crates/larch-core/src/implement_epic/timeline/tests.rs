@@ -34,6 +34,7 @@ mod timeline_tests {
             Text::Panel(v) => v.to_string(),
             Text::Checked(v) => v.to_string(),
             Text::Conflict(v) => v.to_string(),
+            Text::Waived(v) => v.to_string(),
         };
         assert_eq!(again, text, "{phase}");
         assert_eq!(parse(phase, &again), Ok(Some(value.clone())));
@@ -462,6 +463,48 @@ mod timeline_tests {
         ] {
             refused("note", text, form);
         }
+    }
+
+    #[test]
+    fn a_wait_is_told_with_the_checks_it_left_out() {
+        let waived = format!("waived {HEAD}: 12,status-scan%2C%20all");
+        let Text::Waived(note) = round_trip("note", &waived) else {
+            panic!("waived");
+        };
+        assert!(note.jobs.contains("status-scan, all"), "{note:?}");
+        for free in ["waived it: too slow", &format!("waived {HEAD}: ")] {
+            assert_eq!(check(2, "note", free), Ok(None), "{free}");
+        }
+
+        let no_ci = |head: &str| format!("none - - - {head}");
+        let wait = |head: &str| format!("a/b#1 {head}");
+        let told = |lines: &[(&str, String)]| {
+            let log: Vec<String> = (lines.iter())
+                .map(|(phase, text)| line("2026-01-01T00:00:00Z", phase, text))
+                .collect();
+            let (entries, faults) = parse_timeline(&format!("### s1\n{}\n", log.join("\n")));
+            assert!(faults.is_empty(), "{faults:?}");
+            Waited::last(&entries, HEAD).map(|waited| waited.waived.len())
+        };
+        let ended = [
+            ("wait", wait(HEAD)),
+            ("note", waived),
+            ("pipeline", no_ci(OTHER)),
+            ("pipeline", no_ci(HEAD)),
+        ];
+        assert_eq!(told(&ended[..3]), None);
+        assert_eq!(told(&ended), Some(2));
+        // `ci-wait` takes a head in either case and logs it as given.
+        let upper = HEAD.to_ascii_uppercase();
+        let given = ended
+            .clone()
+            .map(|(phase, text)| (phase, text.replace(HEAD, &upper)));
+        assert!(given[0].1.contains(&upper));
+        assert_eq!(told(&given), Some(2));
+        // The next wait says anew what it left out, and one cut off says nothing.
+        let again = [("wait", wait(HEAD)), ("pipeline", no_ci(HEAD))];
+        assert_eq!(told(&[&ended[..], &again[..]].concat()), Some(0));
+        assert_eq!(told(&[&ended[..2], &again[..]].concat()), Some(0));
     }
 
     const MERGED: &str = "heads: abc\nsettled: 1, 3\nlater: 2\n\

@@ -15,7 +15,7 @@ use super::{
     publishing::{Destination, establish, hold_prs},
     review_first::{prepared_prs, still_prepared},
     round_inputs::drop_foreign,
-    round_names, unfinished, write_atomic,
+    round_names, step_log, unfinished, write_atomic,
 };
 use larch_adapters::atomic_write_in_with;
 use larch_core::implement_epic::{
@@ -795,26 +795,10 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
     if let Some(question) = &args.answered {
         return posting::resolve(args, question, pr);
     }
-    let context = Context::new(&run, &args.step, &[pr.to_owned()])?;
     with_forge(&run.epic(), async |forge, _| {
-        let what = args.what.as_deref();
-        let round = Kind::of(&args.file).and_then(Kind::round);
-        let to = establish(forge, &run, &args.step, pr, round).await?;
-        let text = to.read(&args.file);
-        // A post a predecessor made of what is now a carried copy is settled.
-        if let Err(why) = &text
-            && !posting::is_unknown(&to.dir, &args.file)?
-        {
-            return Err(why.clone());
-        }
-        match post_once(forge, &to, &context.prs, &args.file, text, what).await {
-            Ok(there) => {
-                let word = if there { "there" } else { "posted" };
-                if let Some(round) = round {
-                    round_names::note(&run, &args.step, round)?;
-                }
-                Ok(Outcome::ok(vec![format!("{word} {pr} {}", args.file)]))
-            }
+        let of = (args.step.as_str(), pr, args.file.as_str());
+        match posted(forge, &run, of, args.what.as_deref()).await {
+            Ok(line) => Ok(Outcome::ok(vec![line])),
             Err(Unposted::Pending(question)) => {
                 let line = format!("pending {pr} {} {question}", args.file);
                 Ok(Outcome::with_code(vec![line], UNCONFIRMED_EXIT))
@@ -822,6 +806,40 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
             Err(Unposted::Failed(why)) => Err(why),
         }
     })
+}
+
+/// Post `file` of `step` on its first PR `pr`, once, and log what the post of
+/// it makes sure of: its round's name and, for a triage, which is then the one
+/// that counts, its `triage` line. The `posted` or `there` line.
+///
+/// # Errors
+/// As [`post_once`], and a log not written.
+pub(super) async fn posted(
+    forge: &dyn RunForge,
+    run: &Run,
+    (step, pr, file): (&str, &str, &str),
+    what: Option<&str>,
+) -> Result<String, Unposted> {
+    let context = Context::new(run, step, &[pr.to_owned()])?;
+    let round = Kind::of(file).and_then(Kind::round);
+    let to = establish(forge, run, step, pr, round).await?;
+    let text = to.read(file);
+    // A post a predecessor made of what is now a carried copy is settled.
+    if let Err(why) = &text
+        && !posting::is_unknown(&to.dir, file)?
+    {
+        return Err(why.clone().into());
+    }
+    let here = text.is_ok();
+    let there = post_once(forge, &to, &context.prs, file, text, what).await?;
+    if here && let Some(round) = rounds::triage_round(file) {
+        step_log::triaged(run, step, round)?;
+    }
+    if let Some(round) = round {
+        round_names::note(run, step, round)?;
+    }
+    let word = if there { "there" } else { "posted" };
+    Ok(format!("{word} {pr} {file}"))
 }
 
 /// Post `content` as `file` on `pr`, once, saying what it is with `what` (else

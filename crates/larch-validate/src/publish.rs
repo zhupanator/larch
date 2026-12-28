@@ -255,6 +255,18 @@ mod tests {
         use std::os::unix::net::UnixListener;
 
         let _alone = starts();
+        // A full validation runs the tests in the sandbox already, and macOS puts
+        // no other inside it. `make validate-quick` and `cargo test` show this.
+        let host = Machine {
+            own_groups: true,
+            answer_within: CALL,
+        };
+        let argv = [SANDBOX, "-p", "(version 1)(allow default)", "/usr/bin/true"];
+        let free = host.capture(&Step::new("probe", Path::new("/"), &argv));
+        if free.expect("an end").0 != Some(0) {
+            println!("skipped: this runs in a sandbox already");
+            return;
+        }
         // The name of a socket has 104 characters at most.
         let home = tempfile::tempdir_in("/tmp").expect("home");
         let at = |name: &str| home.path().join(name);
@@ -271,10 +283,6 @@ mod tests {
             ("SSH_AUTH_SOCK", at("agent")),
         ]))
         .expect("a profile");
-        let host = Machine {
-            own_groups: true,
-            answer_within: CALL,
-        };
         let passes = |argv: &[&str]| {
             let step = closed_by(&Step::new("probe", home.path(), argv), &text);
             host.capture(&step).expect("an end").0 == Some(0)

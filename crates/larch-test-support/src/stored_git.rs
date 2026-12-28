@@ -35,6 +35,10 @@ pub enum StoredGit {
     /// (part `repo`), the bare repository that serves it (`served.git`), and a
     /// step's clone of that as `implement-epic clone` makes it (`clone`).
     ReviewStack,
+    /// A project as a whole run's forge serves it: the bare repository
+    /// `served.git`, whose `main` holds one commit with a README and the
+    /// `Makefile` of a formatter.
+    Project,
 }
 
 struct Entry {
@@ -68,7 +72,12 @@ impl Contents {
 }
 
 impl StoredGit {
-    pub const ALL: [Self; 3] = [Self::Refs, Self::RefsSha256, Self::ReviewStack];
+    pub const ALL: [Self; 4] = [
+        Self::Refs,
+        Self::RefsSha256,
+        Self::ReviewStack,
+        Self::Project,
+    ];
 
     /// The scenario's folder in `test_data/git/`.
     #[must_use]
@@ -77,6 +86,7 @@ impl StoredGit {
             Self::Refs => "refs",
             Self::RefsSha256 => "refs-sha256",
             Self::ReviewStack => "review-stack",
+            Self::Project => "project",
         }
     }
 
@@ -89,6 +99,7 @@ impl StoredGit {
             Self::ReviewStack => {
                 include_bytes!("../../../test_data/git/review-stack/repository.tar")
             }
+            Self::Project => include_bytes!("../../../test_data/git/project/repository.tar"),
         }
     }
 
@@ -99,6 +110,7 @@ impl StoredGit {
             Self::Refs => include_str!("../../../test_data/git/refs/manifest.txt"),
             Self::RefsSha256 => include_str!("../../../test_data/git/refs-sha256/manifest.txt"),
             Self::ReviewStack => include_str!("../../../test_data/git/review-stack/manifest.txt"),
+            Self::Project => include_str!("../../../test_data/git/project/manifest.txt"),
         }
     }
 
@@ -108,6 +120,7 @@ impl StoredGit {
         match self {
             Self::Refs | Self::RefsSha256 => &["repo"],
             Self::ReviewStack => &["repo", "served.git", "clone"],
+            Self::Project => &["served.git"],
         }
     }
 
@@ -138,10 +151,14 @@ impl StoredGit {
     pub fn generate(self) -> Result<(Vec<u8>, String), GitFixtureError> {
         let format = match self {
             Self::RefsSha256 => GitObjectFormat::Sha256,
-            Self::Refs | Self::ReviewStack => GitObjectFormat::Sha1,
+            Self::Refs | Self::ReviewStack | Self::Project => GitObjectFormat::Sha1,
         };
         let repository = GitRepository::initialize(format)?;
-        repository.setup(GitFixture::Refs)?;
+        if self == Self::Project {
+            build_project(&repository)?;
+        } else {
+            repository.setup(GitFixture::Refs)?;
+        }
         if self == Self::ReviewStack {
             build_review_stack(&repository)?;
         }
@@ -440,6 +457,27 @@ fn describe(
         "config",
         &git(&["config", "--local", "--list"])?.replace(&workspace, WORKSPACE),
     );
+    Ok(())
+}
+
+fn build_project(repository: &GitRepository) -> Result<(), GitFixtureError> {
+    repository.write("README.md", b"# A project\n")?;
+    // The formatter of a reformat block: `make fmt` rewrites the README.
+    repository.write("Makefile", b"fmt:\n\tprintf 'Formatted.\\n' > README.md\n")?;
+    repository.checked(["add", "README.md", "Makefile"])?;
+    repository.checked(["commit", "--quiet", "-m", "Start"])?;
+    let root = repository.root().display().to_string();
+    let served = repository.workspace_root().join("served.git");
+    let served = served.display().to_string();
+    repository.checked([
+        "clone",
+        "--quiet",
+        "--bare",
+        "-c",
+        "receive.autogc=false",
+        &root,
+        &served,
+    ])?;
     Ok(())
 }
 

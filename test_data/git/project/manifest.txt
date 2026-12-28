@@ -1,0 +1,22 @@
+The git repositories in repository.tar, written by `make store-git`.
+Paths in @WORKSPACE@ are those of the test that unpacks it.
+
+served.git: HEAD
+  refs/heads/main
+
+served.git: refs
+  2e87010e7626e18ed9f7e6bf4fc4d32aaaa97dab refs/heads/main
+
+served.git: commits, each with its parents
+  2e87010e7626e18ed9f7e6bf4fc4d32aaaa97dab [] Larch Fixture <fixture@example.invalid> 2001-02-03T04:05:06Z: Start
+
+served.git: files of 2e87010e7626e18ed9f7e6bf4fc4d32aaaa97dab
+  100644 blob 86a69c1ad34ab8d66af92ec7d294040c84cb3caa	Makefile
+  100644 blob 5a0b69ca53edf5e7e317889f3bc90c4ba76fa951	README.md
+
+served.git: config
+  core.repositoryformatversion=0
+  core.filemode=true
+  core.bare=true
+  receive.autogc=false
+  remote.origin.url=@WORKSPACE@/repo

@@ -2,9 +2,11 @@
 //! first time that this process meets it in repositories of this content, and
 //! what it printed and left there is recorded. The next time, in a copy of the
 //! same repositories, the record is written out and nothing starts. So no
-//! answer is made up: each is what git did to the same bytes. A merge, a
+//! answer is made up: each is what git did to the same bytes, or to the same
+//! ones of those it reads ([`read_by`]). A merge, a
 //! linked worktree and every command not in [`RECORDED`] always runs git.
 use super::{super::review_cli::review_cli_tests::programs::Programs, served::GIT};
+use crate::implement_epic_commands::file_names;
 use larch_core::{
     ExternalProcessRunner, ExternalProgram, ProcessCancellation, ProcessFuture, ProcessOutput,
     ProcessRequest, ProcessStatus,
@@ -42,8 +44,8 @@ const SERVED: [&str; 3] = ["clone", "fetch", "push"];
 /// named by its content, so it is kept without its bytes until it is recorded.
 type Tree = BTreeMap<String, Option<(u32, Vec<u8>)>>;
 
-/// The arguments, the repository, and the served ones by name.
-type Asked = (Vec<String>, Tree, BTreeMap<String, Tree>);
+/// The arguments, what they read of the repository, and the served ones.
+type Asked = (Vec<String>, Tree, Vec<Tree>);
 
 #[derive(Clone, Default)]
 pub struct Said {
@@ -57,7 +59,7 @@ pub struct Said {
 struct Did {
     said: Said,
     repository: Change,
-    served: BTreeMap<String, Change>,
+    served: Vec<Change>,
 }
 
 #[derive(Default)]
@@ -71,20 +73,26 @@ type Record = Arc<OnceLock<Did>>;
 static RECORDS: LazyLock<Mutex<HashMap<Asked, Record>>> = LazyLock::new(Mutex::default);
 
 /// Paths of one run, written as tokens in what is recorded.
-struct Places(Vec<(String, &'static str)>);
+struct Places(Vec<(String, String)>);
 
 impl Places {
-    fn of(repository: &Path, scratch: &Path) -> Self {
-        let mut places = Vec::new();
+    /// The `served` repositories, named by their order alone: so the records
+    /// of one forge's run serve the other's.
+    fn of(repository: &Path, scratch: &Path, served: &[String]) -> Self {
+        let mut places: Vec<(String, String)> = served
+            .iter()
+            .enumerate()
+            .map(|(index, name)| (format!("/served/{name}"), format!("/served/@{index}@")))
+            .collect();
         for (path, real, given) in [
             (repository, "@REAL-REPOSITORY@", "@REPOSITORY@"),
             (scratch, "@REAL-SCRATCH@", "@SCRATCH@"),
         ] {
             // The real path of a temporary folder on macOS ends in the given one.
             if let Ok(resolved) = fs::canonicalize(path) {
-                places.push((resolved.display().to_string(), real));
+                places.push((resolved.display().to_string(), real.to_owned()));
             }
-            places.push((path.display().to_string(), given));
+            places.push((path.display().to_string(), given.to_owned()));
         }
         Self(places)
     }
@@ -96,9 +104,12 @@ impl Places {
     }
 
     fn show(&self, text: &str) -> String {
-        self.0.iter().fold(text.to_owned(), |text, (path, token)| {
-            text.replace(token, path)
-        })
+        self.0
+            .iter()
+            .rev()
+            .fold(text.to_owned(), |text, (path, token)| {
+                text.replace(token, path)
+            })
     }
 }
 
@@ -142,6 +153,81 @@ fn undated(mut index: Vec<u8>) -> Option<Vec<u8>> {
     Some(index)
 }
 
+/// The refs a forge keeps of its PRs, by one name for both forges. Only the
+/// tests write them, so no record does.
+fn pr_refs(path: &str) -> String {
+    path.replace("refs/merge-requests", "refs/pull")
+}
+
+/// The part of `tree` that `command` reads, whose record then serves every
+/// repository with that part. What it writes doesn't depend on the rest, and
+/// none of these but `add` and `commit`, which keep everything, writes an
+/// object that the rest could have had already.
+fn read_by(command: &str, words: &[String], tree: &Tree, bare: bool) -> Tree {
+    let commits = words
+        .iter()
+        .all(|word| word.starts_with('-') || is_commit(word));
+    let text = |path: &str| {
+        let path = if bare {
+            path.to_owned()
+        } else {
+            format!(".git/{path}")
+        };
+        let file = tree.get(&path).and_then(Option::as_ref);
+        file.map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
+    };
+    let head = text("HEAD").unwrap_or_default();
+    // The branch that `HEAD` is on; with none, every ref counts.
+    let on = head.trim().strip_prefix("ref: ");
+    let names = |name: &str| {
+        on.is_none_or(|on| on == name)
+            || words.iter().any(|word| {
+                name.strip_suffix(word.as_str())
+                    .is_some_and(|rest| rest.ends_with('/'))
+            })
+    };
+    let mut part = Tree::new();
+    for (path, file) in tree {
+        let Some((mode, bytes)) = file else {
+            // A folder: only the working tree's own can matter.
+            if command == "checkout" && in_git(path, bare).is_none() && path != ".git" {
+                part.insert(path.clone(), None);
+            }
+            continue;
+        };
+        let mut bytes = bytes.clone();
+        let reads = match in_git(path, bare) {
+            Some("config" | "shallow") => true,
+            Some(name) if name.starts_with("objects/info/") => true,
+            Some(name) if name.starts_with("objects/") => false,
+            _ if matches!(command, "config" | "remote") => false,
+            None if command == "diff" && commits => path.ends_with(".gitattributes"),
+            Some(name) if command == "diff" && commits => name.starts_with("info/"),
+            None => matches!(command, "checkout" | "diff"),
+            Some("packed-refs") if matches!(command, "branch" | "checkout") => {
+                let text = String::from_utf8_lossy(&bytes);
+                let kept = text
+                    .lines()
+                    .filter(|line| line.split_once(' ').is_some_and(|(_, name)| names(name)));
+                bytes = kept.collect::<Vec<_>>().join("\n").into_bytes();
+                true
+            }
+            Some(name) if name.starts_with("refs/") => {
+                !matches!(command, "branch" | "checkout") || names(name)
+            }
+            Some(_) => true,
+        };
+        if reads {
+            part.insert(path.clone(), Some((*mode, bytes)));
+        }
+    }
+    part
+}
+
+fn is_commit(word: &str) -> bool {
+    word.len() == 40 && word.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 /// The tree at `root`, empty when there is none; `None` for one that isn't
 /// recorded: it holds a link, or an index of another version.
 fn read(root: &Path, bare: bool, places: &Places) -> Option<Tree> {
@@ -163,7 +249,8 @@ fn read(root: &Path, bare: bool, places: &Places) -> Option<Tree> {
             }
             let kind = entry.file_type().ok()?;
             if kind.is_dir() {
-                tree.insert(path.clone(), None);
+                let named = if bare { pr_refs(&path) } else { path.clone() };
+                tree.insert(named, None);
                 pending.push(path);
                 continue;
             }
@@ -179,6 +266,7 @@ fn read(root: &Path, bare: bool, places: &Places) -> Option<Tree> {
                     .into_bytes(),
                 _ => fs::read(entry.path()).ok()?,
             };
+            let path = if bare { pr_refs(&path) } else { path };
             tree.insert(path, Some((mode, bytes)));
         }
     }
@@ -224,6 +312,7 @@ fn make(root: &Path, bare: bool, change: &Change, places: &Places) {
             fs::create_dir_all(at).expect("folder");
             continue;
         };
+        fs::create_dir_all(at.parent().expect("parent")).expect("folder");
         if at.exists() {
             fs::remove_file(&at).expect("old file");
         }
@@ -291,37 +380,53 @@ fn recorded(scratch: &Path, directory: &Path, arguments: &[String]) -> Option<Sa
     if command != "clone" && !bare && !repository.join(".git").is_dir() {
         return None;
     }
-    let places = Places::of(&repository, scratch);
+    // The served repositories the command or the settings name.
+    let settings = repository.join(if bare { "config" } else { ".git/config" });
+    let mut named = fs::read_to_string(settings).unwrap_or_default();
+    named.push_str(&asked.join("\n"));
+    let mut served: Vec<String> = file_names(&scratch.join("served"))
+        .into_iter()
+        .filter(|name| named.contains(&format!("/served/{name}")))
+        .filter(|name| scratch.join("served").join(name) != repository)
+        .collect();
+    served.sort();
+    let mut places = Places::of(&repository, scratch, &served);
+    if command == "clone" {
+        // Git names the new folder as it was given: `Cloning into 's1-1'...`.
+        let target = arguments.last()?;
+        places
+            .0
+            .push((format!("'{target}'"), "'@TARGET@'".to_owned()));
+    }
+    if !SERVED.contains(&command) {
+        served.clear();
+    }
+    let words = &arguments[at + 1..];
     let asked: Vec<String> = asked.iter().map(|word| places.hide(word)).collect();
-    let served_roots: Vec<(String, PathBuf)> = if SERVED.contains(&command) {
-        fs::read_dir(scratch.join("served"))
-            .ok()?
-            .flatten()
-            .map(|entry| {
-                (
-                    entry.file_name().to_string_lossy().into_owned(),
-                    entry.path(),
-                )
-            })
-            .filter(|(name, path)| {
-                Path::new(name).extension().is_some_and(|end| end == "git") && *path != repository
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let trees = || -> Option<(Tree, BTreeMap<String, Tree>)> {
-        let served = served_roots
+    let trees = || -> Option<(Tree, Vec<Tree>)> {
+        let served = served
             .iter()
-            .map(|(name, root)| Some((name.clone(), read(root, true, &places)?)))
+            .map(|name| read(&scratch.join("served").join(name), true, &places))
             .collect::<Option<_>>()?;
         Some((read(&repository, bare, &places)?, served))
     };
     let (before, served_before) = trees()?;
+    let whole = matches!(command, "add" | "commit" | "clone" | "fetch" | "push");
+    let part = if whole {
+        before.clone()
+    } else {
+        read_by(command, words, &before, bare)
+    };
+    let mut served_part = served_before.clone();
+    if command != "push" && !asked.iter().any(|word| word.contains("refs/")) {
+        for tree in &mut served_part {
+            tree.retain(|path, _| !path.starts_with("refs/pull"));
+        }
+    }
     let record = RECORDS
         .lock()
         .expect("records")
-        .entry((asked, before.clone(), served_before.clone()))
+        .entry((asked, part, served_part))
         .or_default()
         .clone();
     let mut ran = false;
@@ -339,10 +444,10 @@ fn recorded(scratch: &Path, directory: &Path, arguments: &[String]) -> Option<Sa
             repository: change(&repository, bare, &before, after),
             served: served_after
                 .into_iter()
-                .map(|(name, after)| {
-                    let root = scratch.join("served").join(&name);
-                    let change = change(&root, true, &served_before[&name], after);
-                    (name, change)
+                .zip(&served)
+                .zip(&served_before)
+                .map(|((after, name), before)| {
+                    change(&scratch.join("served").join(name), true, before, after)
                 })
                 .collect(),
         }
@@ -350,7 +455,7 @@ fn recorded(scratch: &Path, directory: &Path, arguments: &[String]) -> Option<Sa
     if !ran {
         fs::create_dir_all(&repository).expect("repository");
         make(&repository, bare, &did.repository, &places);
-        for (name, change) in &did.served {
+        for (name, change) in served.iter().zip(&did.served) {
             make(&scratch.join("served").join(name), true, change, &places);
         }
     }

@@ -1083,8 +1083,39 @@ fn print_line(line: &str) {
     let _newline = handle.write_all(b"\n");
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// Which of this thread's next writes fails, counted from 1; 0 once it did.
+    static WRITES_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Fail the `nth` durable write of this thread from now on, and each after it,
+/// as a crash does, or none with `None`. Whether one failed since the last call.
+#[cfg(test)]
+pub fn fail_writes_from(nth: Option<usize>) -> bool {
+    WRITES_LEFT.replace(nth) == Some(0)
+}
+
+/// Refuse a write that [`fail_writes_from`] fails. The count is 0 only once
+/// one failed.
+#[cfg(test)]
+pub fn test_write(path: &Path) -> Result<(), String> {
+    match WRITES_LEFT.get() {
+        Some(left @ 0..=1) => {
+            WRITES_LEFT.set(Some(left.saturating_sub(1)));
+            Err(format!("cannot publish {}: a test's crash", path.display()))
+        }
+        left => {
+            WRITES_LEFT.set(left.map(|left| left - 1));
+            Ok(())
+        }
+    }
+}
+
 /// Publish exact text through the shared same-directory temporary file writer.
 pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    #[cfg(test)]
+    test_write(path)?;
     if let Some(parent) = path.parent()
         && let Err(error) = fs::create_dir_all(parent)
     {

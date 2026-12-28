@@ -7,12 +7,17 @@
 
 mod copy;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 use crate::{
     github_repository_resolution::parse_github_remote_url,
     implement_epic_commands::{
-        Outcome, Verb, binding::with_github_forge, bindings, emit, version::Release,
+        Outcome, Verb,
+        binding::{Pace, normalize_epic, with_github_forge},
+        bindings, emit,
+        installation::Side,
+        moving,
+        version::Release,
     },
     release_assets::{is_semver, sha256_bytes},
     release_build, release_plugin_runtime,
@@ -25,7 +30,10 @@ use larch_adapters::{
     GixRepository, RepositoryRoot, TokioProcessRunner,
     runtime::{Cancellation, LarchRuntime},
 };
-use larch_core::{GitPath, ObjectId, RepositoryRead as _, Revision, StatusOptions};
+use larch_core::{
+    GitPath, ObjectId, RepositoryRead as _, Revision, StatusOptions,
+    implement_epic::installation::Installation,
+};
 use std::{
     collections::BTreeMap,
     env,
@@ -71,7 +79,22 @@ pub struct BuildArgs {
 #[derive(Args)]
 pub struct UseArgs {
     /// The copy's folder, as `build` printed it.
-    folder: PathBuf,
+    #[arg(required_unless_present_any = ["undo", "give_up"])]
+    folder: Option<PathBuf>,
+    /// Move this epic's stopped run to the copy: its full reference.
+    #[arg(long)]
+    epic: Option<String>,
+    /// Take the epic's run back to the installation it had before.
+    #[arg(long, requires = "epic", conflicts_with = "folder")]
+    undo: bool,
+    /// Give up the epic's moved run, whose loop directory is lost, so that a
+    /// new run may start.
+    #[arg(long, requires_all = ["epic", "words"], conflicts_with_all = ["folder", "undo"])]
+    give_up: bool,
+    /// The operator's whole typed message: `give up the moved run of
+    /// <reference>`, with the epic's full reference.
+    #[arg(long, requires = "give_up")]
+    words: Option<String>,
 }
 
 #[derive(Args)]
@@ -85,11 +108,106 @@ pub struct ListArgs {
 pub fn run(command: PatchCommand) -> ExitCode {
     emit(match command {
         PatchCommand::Build(args) => built(&args),
-        PatchCommand::Use(args) => copy::patches_dir()
-            .and_then(|patches| in_place(&args.folder, &patches))
-            .map(|copy| Outcome::ok(use_lines(&copy))),
+        PatchCommand::Use(args) => used(&args, &Pace::real()),
         PatchCommand::List(args) => listed(args.release.as_deref()),
     })
+}
+
+fn used(args: &UseArgs, pace: &Pace) -> Verb {
+    let epic = args.epic.as_deref().map(full_reference).transpose()?;
+    let lines = match (&args.folder, epic) {
+        (Some(folder), epic) => {
+            let copy = in_place(folder, &copy::patches_dir()?)?;
+            let mut lines = use_lines(&copy);
+            if let Some(epic) = epic {
+                lines.extend(move_to(&epic, &copy, pace)?);
+            }
+            lines
+        }
+        (None, Some(epic)) if args.give_up => {
+            moving::give_up_here(&epic, args.words.as_deref().unwrap_or_default(), pace)?
+        }
+        (None, Some(epic)) => moving::undo(&epic, pace)?,
+        (None, None) => return Err("name the copy's folder".to_owned()),
+    };
+    Ok(Outcome::ok(lines))
+}
+
+/// The epic `text` names in full. A bare number would name one by the current
+/// directory's repository, which need not be the run's.
+fn full_reference(text: &str) -> Result<String, String> {
+    // The reference is resolved without the blanks around it.
+    let text = text.trim();
+    let full = text.starts_with("https://")
+        || text
+            .split_once('#')
+            .is_some_and(|(repo, _)| repo.contains('/'))
+        || text
+            .split_once('&')
+            .is_some_and(|(group, _)| !group.is_empty());
+    if full {
+        normalize_epic(text)
+    } else {
+        Err(format!(
+            "--epic {text} is no full reference: give <owner>/<repo>#<number>, <group>&<number> or the epic's URL"
+        ))
+    }
+}
+
+/// Prepare the move of `epic`'s stopped run to `copy`, a patch of the release
+/// the run has now.
+pub fn move_to(epic: &str, copy: &Copy, pace: &Pace) -> Result<Vec<String>, String> {
+    let to = Side {
+        root: copy.folder.clone(),
+        patch: Some(copy.manifest.id.clone()),
+        pin: None,
+    };
+    let base = &copy.manifest.base;
+    let fits = |own: &Installation| {
+        let of_run = match identifier(Path::new(&own.root))? {
+            Some(_) => verified(Path::new(&own.root))?.manifest.base,
+            None => Base {
+                version: own.version.clone(),
+                projection: own.projection.clone(),
+                source: own.source.clone(),
+            },
+        };
+        if of_run == *base {
+            Ok(())
+        } else {
+            Err(format!(
+                "the copy {} is of larch {} ({}), and the run of {epic} has larch {} ({}): build a copy of that release",
+                copy.manifest.id, base.version, base.projection, of_run.version, of_run.projection
+            ))
+        }
+    };
+    moving::prepare(epic, &to, &fits, pace)
+}
+
+/// The verified copy at `root`, in this machine's own place for them.
+pub fn verified(root: &Path) -> Result<Copy, String> {
+    in_place(root, &copy::patches_dir()?)
+}
+
+/// The identifier of the verified copy at `root`; none for a release.
+pub fn identifier(root: &Path) -> Result<Option<String>, String> {
+    if fs::symlink_metadata(root.join(MANIFEST)).is_err() {
+        return Ok(None);
+    }
+    verified(root).map(|copy| Some(copy.manifest.id))
+}
+
+/// The identifier of the copy whose place `root` is, though the copy be gone;
+/// none for a release.
+pub fn copy_at(root: &Path) -> Result<Option<String>, String> {
+    let patches = copy::patches_dir()?;
+    let patches = fs::canonicalize(&patches).unwrap_or(patches);
+    Ok(root
+        .parent()
+        .filter(|_| root.file_name() == Some(RUNTIME.as_ref()))
+        .filter(|folder| folder.parent() == Some(patches.as_path()))
+        .and_then(|folder| folder.file_name()?.to_str())
+        .map(str::to_owned))
 }
 
 /// What a build needs of the machine.

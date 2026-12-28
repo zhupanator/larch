@@ -11,7 +11,7 @@ use super::{
     binding::{Pace, epic_host, normalize_epic, with_forge},
     bindings::env,
     checkpoint::{clean_parts, post_parts},
-    locks::{EpicLocks, hold, lock_dir, unlock, write_line},
+    locks::{EpicLocks, lock_dir, unlock, write_line},
     read_file,
 };
 use larch_core::implement_epic::{
@@ -87,7 +87,7 @@ pub async fn write_rule(
         epic,
     );
     let line = write_line("rule", epic, "-");
-    hold(pace, &locks.write, &line).await?;
+    super::moving::hold_epic(pace, &locks.write, &line, epic, None).await?;
     let result = tries(forge, epic, entry).await;
     unlock(&locks.write, &line);
     let (word, left) = result?;

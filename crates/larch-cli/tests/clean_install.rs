@@ -1850,6 +1850,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "migrate",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-move-check",
+        "implement-epic",
+        "move-check",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-rows",
         "implement-epic",
         "rows",

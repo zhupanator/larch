@@ -8,6 +8,7 @@ use super::{
     bindings::read_binding,
     checkpoint::{update_from, write_comments},
     loop_driver::{LoopRow, recorded_late},
+    moving::{self, Ran},
     watching::{
         agent_files, check_transcript, cli_costs, price_table, recorded_agents, session_dir_of,
         step_names,
@@ -27,7 +28,7 @@ use larch_core::implement_epic::{
     forge::{Comment, RunForge},
     records::{Costs, gather, is_session_key, parse_costs},
     utc_now,
-    version::parse_skill_line,
+    version::{parse_patch_line, parse_skill_line, patch_line},
 };
 use std::path::{Path, PathBuf};
 
@@ -122,7 +123,8 @@ struct Priced {
 
 /// The costs comment's text: the session's tables from its transcripts,
 /// with the earlier rows' skills and step figures, the earlier checkpoint
-/// lines, the drain, and the earlier context, tripwire and skill lines kept.
+/// lines, the drain, and the earlier context, tripwire and skill lines kept,
+/// and the line of `patch`, the patched copy the session ran.
 fn compose(
     key: &str,
     session: u32,
@@ -130,6 +132,7 @@ fn compose(
     earlier: Option<&(Costs, String)>,
     draining: &str,
     note: &str,
+    patch: Option<&str>,
 ) -> String {
     let named = format!("{key}.{session}");
     let row = earlier.and_then(|(costs, _)| costs.session_row(key));
@@ -198,7 +201,8 @@ fn compose(
                 || parse_trip_line(line).is_some()
                 || parse_skill_line(line).is_some()
         })
-        .map(str::to_owned);
+        .map(str::to_owned)
+        .chain(patch.map(patch_line));
     let tagged = priced
         .driver
         .line()
@@ -217,6 +221,34 @@ fn compose(
         .chain([recorded_late_line(&utc_now())]);
     parts.extend(tagged.map(|line| line + "\n"));
     parts.join("\n")
+}
+
+/// The patched copy that the costs comment of the session `key` names: the one
+/// its installation's records say it `ran`, else the `earlier` comment's.
+///
+/// # Errors
+/// Refuses an earlier comment that names another copy than those records.
+fn patch_of(
+    ran: &Ran,
+    earlier: Option<&(Costs, String)>,
+    key: &str,
+) -> Result<Option<String>, String> {
+    let named = earlier.and_then(|(_, text)| text.lines().find_map(parse_patch_line));
+    match ran {
+        Ran::Copy(copy) if named.is_some() && named != *copy => Err(format!(
+            "the costs comment of session {key} names the patched copy {}, and this machine recorded {} for it: nothing was recorded",
+            named.unwrap_or_default(),
+            copy.as_deref().unwrap_or("a release")
+        )),
+        Ran::Copy(copy) => Ok(copy.clone()),
+        Ran::Unrecorded => {
+            eprintln!(
+                "this machine has no record of the installation of session {key}: its costs record names {}",
+                named.as_deref().unwrap_or("no patched copy")
+            );
+            Ok(named)
+        }
+    }
 }
 
 /// The step names of the state table the run kept in the epic's body,
@@ -348,6 +380,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
             "`{key}` is no session key (the session's start, YYYYMMDDTHHMMSSZ, or its id, YYYYMMDDTHHMMSSZ-<4 hex>)"
         ));
     }
+    let ran = moving::ran(&epic, run.as_ref(), &key)?;
     let anomalies = run
         .as_ref()
         .map(|run| update_from(run, "anomalies.md"))
@@ -402,6 +435,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
             read_date,
             transcript_id,
         };
+        let patch = patch_of(&ran, earlier.as_ref(), &key)?;
         let text = compose(
             &key,
             args.session,
@@ -409,6 +443,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
             earlier.as_ref(),
             &draining,
             &args.note,
+            patch.as_deref(),
         );
         write_comments(forge, &epic, "costs", &key, &text).await?;
         // The loop driver's cut is recorded once its comment is written.

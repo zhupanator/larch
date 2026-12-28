@@ -5,7 +5,9 @@ mod record_session_tests {
     use super::super::{World, block_on, lines, names};
     use crate::audit_epic_run_commands::audited::audited;
     use crate::implement_epic_commands::{
-        RecordSessionArgs, bindings::write_binding, record_session::record_session,
+        RecordSessionArgs,
+        bindings::{set_test_var, write_binding},
+        record_session::record_session,
     };
     use larch_core::implement_epic::{
         bindings::Binding,
@@ -640,6 +642,51 @@ mod record_session_tests {
                 assert_eq!(cells, ["≥ 2.0000", "≥ 7.0000", "≥ 9.0000"], "{costs}");
                 assert!(costs.contains("\nmissing "), "{costs}");
             }
+        }
+    }
+
+    /// The first costs record of a session, and one after it, name the copy of
+    /// the pin its run keeps, and never another one (#9917).
+    #[test]
+    fn a_record_names_the_copy_its_session_was_issued_under() {
+        let epic = names(ForgeKind::GitHub).epic;
+        for (installed, line) in [
+            (
+                "larch/patches/patch-1111111111111111/runtime",
+                Some("patch patch-1111111111111111"),
+            ),
+            ("cache/61.0.0", None),
+        ] {
+            let (world, transcript) = world(ForgeKind::GitHub, "claude-haiku-5-5");
+            let state = world.scratch().display().to_string();
+            set_test_var("XDG_STATE_HOME", &state);
+            fs::create_dir_all(world.scratch().join("larch/patches")).expect("patches");
+            let transcript = format!("{}\n", transcript.display());
+            world.run.write("transcript", &transcript).expect("record");
+            let pin = format!(
+                "installation\t1\nroot\t{state}/{installed}\nversion\t61.0.0\nprojection\t-\nsource\t-\nexecutable\t{none}\nfile\t{none}\tscripts/larch.sh\n",
+                none = "0".repeat(64)
+            );
+            world.run.write("installation.tsv", &pin).expect("pin");
+            let run = || Some(world.run.dir.clone());
+            for _ in 0..2 {
+                lines(record_session(&args(epic, run(), None)));
+                let costs = marked(&world, epic, "costs", KEY);
+                let named = costs[0]
+                    .body
+                    .lines()
+                    .find(|line| line.starts_with("patch "));
+                assert_eq!(named, line);
+            }
+            let mut state = world.forge.state();
+            state.issues.get_mut(epic).expect("epic").comments.clear();
+            drop(state);
+            earlier_costs_with(&world, epic, &[], "patch patch-2222222222222222\n");
+            let why = record_session(&args(epic, run(), None)).expect_err("another copy");
+            assert!(
+                why.contains("names the patched copy patch-2222222222222222"),
+                "{why}"
+            );
         }
     }
 }

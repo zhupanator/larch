@@ -1,0 +1,116 @@
+//! The private files of a check, with the failures no real program makes on
+//! request. `tests/checks_run.rs` runs the command itself.
+
+use super::*;
+use std::process::Command;
+
+struct Full;
+
+impl Write for Full {
+    fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
+        Err(io::Error::from(io::ErrorKind::StorageFull))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn prepared(home: &Path, target: &str) -> Result<Prepared, String> {
+    let repo = home.join("repo");
+    let run = home.join("run");
+    fs::create_dir_all(repo.join(".git")).expect("repo");
+    fs::create_dir_all(&run).expect("run");
+    fs::write(
+        repo.join("Makefile"),
+        "says:\n\t@echo a private word; exit 0\nfails:\n\t@echo a private word; exit 3\n",
+    )
+    .expect("makefile");
+    prepare(&RunArguments {
+        repo_root: repo,
+        tmpdir: run,
+        timeout_s: 60,
+        check: vec!["make".to_owned(), target.to_owned()],
+    })
+}
+
+#[test]
+fn a_failed_redaction_shows_no_output_and_is_no_pass() {
+    let home = tempfile::tempdir().expect("home");
+    let failing: &Redact = &|_, _| Err("the redactor broke".to_owned());
+    for (target, status, verdict) in [
+        ("says", 80, "incompletely recorded"),
+        ("fails", 2, "failed"),
+    ] {
+        let check = prepared(home.path(), target).expect("prepared");
+        let (answer, exit) = check.run(failing);
+        assert_eq!(exit, status, "{answer}");
+        assert!(
+            answer.starts_with(&format!("check {verdict}: ")),
+            "{answer}"
+        );
+        assert!(answer.contains("the redactor broke"), "{answer}");
+        assert!(!answer.contains("private word"), "{answer}");
+        assert!(!check.directory.join(VIEW_FILE).exists());
+        assert!(open_view(&check.directory).is_err());
+        let raw = fs::read_to_string(check.directory.join(STDOUT_FILE)).expect("raw");
+        assert_eq!(raw, "a private word\n");
+    }
+}
+
+#[test]
+fn a_full_disk_is_told_by_the_sink() {
+    let written = Arc::new(Mutex::new(Written::default()));
+    let mut sink = LogSink {
+        file: Full,
+        written: Arc::clone(&written),
+    };
+    assert!(sink.write_all(b"x").is_err());
+    let written = written.lock().expect("written").clone();
+    assert!(written.failure.is_some() && written.bytes == 0);
+}
+
+#[test]
+fn an_equal_check_under_way_is_refused_and_a_lost_one_is_settled() {
+    let home = tempfile::tempdir().expect("home");
+    let first = prepared(home.path(), "says").expect("prepared");
+    let refused = prepared(home.path(), "says").expect_err("refused");
+    assert!(refused.contains("the same check still runs"), "{refused}");
+    prepared(home.path(), "fails").expect("another check");
+    // What the check started holds the lock on, when larch itself is gone.
+    let directory = first.directory.clone();
+    let mut child = Command::new("sleep").arg("60").spawn().expect("sleep"); // lint-subprocess-via-runner: ok the test needs a child that inherits the lock
+    drop(first);
+    assert!(prepared(home.path(), "says").is_err());
+    child.kill().expect("kill");
+    child.wait().expect("wait");
+    // A program that another test starts now may hold the lock for a moment.
+    let start = Instant::now();
+    while let Err(why) = prepared(home.path(), "says") {
+        assert!(start.elapsed() < Duration::from_secs(20), "{why}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let record: CheckRecord =
+        serde_json::from_reader(open_file(&directory.join(RESULT_FILE)).expect("result"))
+            .expect("record");
+    assert_eq!(
+        (record.verdict, record.log_complete),
+        (Verdict::Lost, false)
+    );
+}
+
+#[test]
+fn a_line_becomes_plain_text_and_a_huge_one_is_cut_loudly() {
+    let read = |bytes: &[u8]| next_line(&mut io::Cursor::new(bytes)).expect("line");
+    assert_eq!(read(b""), None);
+    assert_eq!(read(b"\n"), Some(String::new()));
+    assert_eq!(
+        read(b"\x1b[1;31merror\x1b[0m: \xff\x07\r\n").expect("line"),
+        "error: \u{fffd}\u{fffd}"
+    );
+    let mut huge = vec![b'x'; 1024 * 1024 + 5];
+    huge.extend(b"\nnext\n");
+    let mut log = io::Cursor::new(huge);
+    let line = next_line(&mut log).expect("line").expect("some");
+    assert!(line.ends_with("[… 5 more bytes of this line only in the raw log]"));
+    assert_eq!(next_line(&mut log).expect("line").as_deref(), Some("next"));
+}

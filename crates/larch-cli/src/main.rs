@@ -41,6 +41,7 @@ mod calibration_commands;
 mod changed_files;
 mod checks_identity_commands;
 mod checks_lint_fix_commands;
+mod checks_run_commands;
 mod checks_run_relevant_commands;
 mod checks_rust_clippy_commands;
 mod child_process;
@@ -1367,6 +1368,12 @@ enum ChecksCommand {
     /// Run the relevant checks for one changed-file selection and capture a log.
     #[command(name = "run-relevant", disable_help_flag = true)]
     RunRelevant(RawCompatibilityArguments),
+    /// Run one supported check, keep its log and exit status, and answer shortly.
+    #[command(name = "run")]
+    Run(checks_run_commands::RunArguments),
+    /// Print further lines of a check's redacted output, running nothing.
+    #[command(name = "show")]
+    Show(checks_run_commands::ShowArguments),
     /// Assert that pinned `contains` literals are present in their targets.
     #[command(name = "contains-pins", disable_help_flag = true)]
     ContainsPins(RawCompatibilityArguments),
@@ -3343,6 +3350,8 @@ fn run(
         Domain::Checks(ChecksCommand::RunRelevant(arguments)) => Ok(
             checks_run_relevant_commands::checks_run_relevant(&arguments.arguments),
         ),
+        Domain::Checks(ChecksCommand::Run(arguments)) => Ok(checks_run_commands::run(&arguments)),
+        Domain::Checks(ChecksCommand::Show(arguments)) => Ok(checks_run_commands::show(&arguments)),
         Domain::Checks(ChecksCommand::FixerEvidence(arguments)) => Ok(
             checks_lint_fix_commands::checks_fixer_evidence(&arguments.arguments),
         ),

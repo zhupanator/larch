@@ -1,5 +1,6 @@
 //! Typed, injectable external-process execution port.
 
+use crate::checked_run::CheckProgram;
 use crate::{SafeText, env};
 use std::{
     error::Error,
@@ -354,6 +355,8 @@ pub enum ExternalProgram {
     GitHub(GitHubCliOperation),
     GitLab(GitLabCliOperation),
     HostUtility(HostUtilityProgram),
+    /// A check that `checks run` runs for an agent (#10053).
+    Check(CheckProgram),
     /// A fixed larch program derived from a validated plugin root.
     Larch(LarchProgram),
 }
@@ -442,6 +445,7 @@ impl ExternalProgram {
             Self::HostUtility(program) => OsStr::new(program.executable()),
             Self::Larch(program) => program.executable(),
             Self::Formatter(program) => OsStr::new(program.executable()),
+            Self::Check(program) => OsStr::new(program.executable()),
         }
     }
 
@@ -459,6 +463,7 @@ impl ExternalProgram {
             Self::HostUtility(program) => program.operation(),
             Self::Larch(program) => program.operation(),
             Self::Formatter(_) => "implement-epic.reformat-formatter",
+            Self::Check(_) => "checks.run",
         }
     }
 
@@ -475,6 +480,9 @@ impl ExternalProgram {
             Self::Larch(program) => program.reason(),
             Self::Formatter(_) => {
                 "an allow-listed formatter named by a trusted /implement-epic reformat block"
+            }
+            Self::Check(_) => {
+                "one supported check whose words `checks run` holds against a closed list of forms"
             }
         }
     }
@@ -495,6 +503,7 @@ impl ExternalProgram {
             | Self::Scanner(_)
             | Self::HostUtility(_)
             | Self::Larch(_)
+            | Self::Check(_)
             | Self::Formatter(_) => {}
         }
     }

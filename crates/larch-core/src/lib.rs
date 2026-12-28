@@ -8,6 +8,7 @@ mod audit_epic;
 pub mod audit_epic_run;
 mod bgjob;
 mod bgjob_daemon;
+pub mod checked_run;
 mod ci_failure;
 mod ci_monitor;
 mod ci_timing;

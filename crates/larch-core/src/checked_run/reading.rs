@@ -1,0 +1,627 @@
+//! Reading a check's output line by line: what it proves and where its
+//! diagnostics are. A line no rule knows is counted as unknown, and an unknown
+//! line makes any proof of success impossible.
+
+use super::{CheckCommand, CheckKind, Verdict};
+use serde::{Deserialize, Serialize};
+
+/// Most blocks whose place is kept. Later ones are still counted.
+const BLOCKS: usize = 2_000;
+
+/// Which stream of the check a line came from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Stream {
+    Stdout,
+    Stderr,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BlockClass {
+    Failure,
+    Warning,
+    /// A summary or note that is no failure of its own.
+    Note,
+}
+
+/// One diagnostic: its lines in the redacted view.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Block {
+    pub class: BlockClass,
+    pub first: u64,
+    pub last: u64,
+    pub bytes: usize,
+}
+
+/// Tests over every suite of a run.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct TestCounts {
+    pub suites: u64,
+    pub passed: u64,
+    pub failed: u64,
+    pub ignored: u64,
+    pub filtered_out: u64,
+}
+
+/// What a whole output says.
+#[derive(Clone, Debug, Default)]
+pub struct Reading {
+    /// The first line no rule knows.
+    pub unknown: Option<u64>,
+    pub blocks: Vec<Block>,
+    /// Failures counted, exact only without an unknown line.
+    failures: u64,
+    pub warnings: u64,
+    pub tests: Option<TestCounts>,
+    verdict: Option<(Verdict, String)>,
+}
+
+impl Reading {
+    /// How many failures the output reports, where that is known.
+    #[must_use]
+    pub const fn failures(&self) -> Option<u64> {
+        if self.unknown.is_some() || self.failures == 0 {
+            None
+        } else {
+            Some(self.failures)
+        }
+    }
+
+    /// What the output proves of a check that exited 0.
+    pub(super) fn proof(&self) -> (Verdict, String) {
+        self.verdict.clone().unwrap_or_else(|| {
+            (
+                Verdict::Unverified,
+                "the check printed no result that larch knows".to_owned(),
+            )
+        })
+    }
+}
+
+/// A line of the redacted view: a long line of output takes several.
+#[derive(Clone, Copy)]
+struct Place {
+    first: u64,
+    last: u64,
+    bytes: usize,
+}
+
+struct Suite {
+    announced: u64,
+    counts: TestCounts,
+    failing: bool,
+}
+
+#[derive(Default)]
+struct Hooks {
+    passed: u64,
+    failed: u64,
+    skipped: u64,
+    /// The lines under a hook's own line may be its details.
+    details: bool,
+    /// The hook now read failed, so its lines are its diagnostic.
+    failing: bool,
+}
+
+/// Reads the output of one check. Give it all of stdout, then all of stderr.
+pub struct Reader {
+    kind: CheckKind,
+    rust_check: bool,
+    reading: Reading,
+    open: Option<Block>,
+    stream: Stream,
+    lines: u64,
+    suite: Option<Suite>,
+    tests: TestCounts,
+    finished: u64,
+    test_programs: u64,
+    doc_tests: u64,
+    error_summaries: u64,
+    clippy_commands: u64,
+    clippy_ran: u64,
+    clippy_no_changes: u64,
+    clean_lines: u64,
+    hooks: Hooks,
+    contradiction: Option<String>,
+}
+
+/// The verbs Cargo right-aligns in its first twelve columns.
+const CARGO_VERBS: [&str; 15] = [
+    "Compiling",
+    "Checking",
+    "Finished",
+    "Running",
+    "Doc-tests",
+    "Downloading",
+    "Downloaded",
+    "Updating",
+    "Locking",
+    "Adding",
+    "Blocking",
+    "Fresh",
+    "Building",
+    "Installing",
+    "Dirty",
+];
+
+fn cargo_verb(line: &str) -> Option<&'static str> {
+    let (column, rest) = line.split_at_checked(12)?;
+    let verb = column.trim_start_matches(' ');
+    (rest.is_empty() || rest.starts_with(' '))
+        .then(|| CARGO_VERBS.into_iter().find(|known| *known == verb))
+        .flatten()
+}
+
+fn headed(line: &str, word: &str) -> bool {
+    line.strip_prefix(word).is_some_and(|rest| {
+        rest.starts_with(": ") || (rest.starts_with('[') && rest.contains("]: "))
+    })
+}
+
+/// Cargo's and rustc's own closing errors, which count failures already told.
+fn sums_up(line: &str) -> bool {
+    line.contains("could not compile `")
+        || line.contains("aborting due to ")
+        || line.starts_with("error: test failed, to rerun pass")
+        || line.starts_with("error: doctest failed, to rerun pass")
+        || (line.starts_with("error: ") && line.ends_with(" failed:") && line.contains(" target"))
+}
+
+/// The number before `label` in one part of a `test result:` line.
+fn counted(part: Option<&str>, label: &str) -> Option<u64> {
+    part?.trim().strip_suffix(label)?.trim_end().parse().ok()
+}
+
+impl Reader {
+    #[must_use]
+    pub fn new(command: &CheckCommand) -> Self {
+        Self {
+            kind: command.kind(),
+            rust_check: command.is_rust_check(),
+            reading: Reading::default(),
+            open: None,
+            stream: Stream::Stdout,
+            lines: 0,
+            suite: None,
+            tests: TestCounts::default(),
+            finished: 0,
+            test_programs: 0,
+            doc_tests: 0,
+            error_summaries: 0,
+            clippy_commands: 0,
+            clippy_ran: 0,
+            clippy_no_changes: 0,
+            clean_lines: 0,
+            hooks: Hooks::default(),
+            contradiction: None,
+        }
+    }
+
+    /// Read one line, which the view holds as lines `first` to `last`.
+    pub fn line(&mut self, stream: Stream, line: &str, first: u64, last: u64, bytes: usize) {
+        if stream != self.stream {
+            self.close();
+            self.stream = stream;
+        }
+        if !line.trim().is_empty() {
+            self.lines += 1;
+        }
+        let at = Place { first, last, bytes };
+        let known = match (self.kind, stream) {
+            (CheckKind::CargoTest, Stream::Stdout) => self.test_line(line, at),
+            (CheckKind::CargoFmt, Stream::Stdout) => self.fmt_line(line, at),
+            (
+                CheckKind::CargoTest
+                | CheckKind::CargoClippy
+                | CheckKind::CargoCheck
+                | CheckKind::CargoBuild
+                | CheckKind::CargoFmt,
+                _,
+            ) => self.cargo_line(line, at),
+            (CheckKind::PreCommit, _) => self.hook_line(line, at),
+            (CheckKind::AgentLint, _) => self.agent_lint_line(line),
+            (CheckKind::Make, _) => self.rust_check && self.rust_check_line(line, at),
+        };
+        if !known {
+            self.reading.unknown.get_or_insert(first);
+        }
+    }
+
+    fn close(&mut self) {
+        if let Some(block) = self.open.take()
+            && self.reading.blocks.len() < BLOCKS
+        {
+            self.reading.blocks.push(block);
+        }
+    }
+
+    fn start(&mut self, class: BlockClass, at: Place) {
+        self.close();
+        self.open = Some(Block {
+            class,
+            first: at.first,
+            last: at.last,
+            bytes: at.bytes,
+        });
+    }
+
+    /// Add the line to the open diagnostic, if there is one.
+    const fn extend(&mut self, at: Place) -> bool {
+        if let Some(block) = &mut self.open {
+            block.last = at.last;
+            block.bytes += at.bytes;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn contradict(&mut self, why: String) {
+        self.contradiction.get_or_insert(why);
+    }
+
+    fn cargo_line(&mut self, line: &str, at: Place) -> bool {
+        if let Some(verb) = cargo_verb(line) {
+            self.close();
+            match verb {
+                "Finished" => self.finished += 1,
+                "Running" => self.test_programs += 1,
+                "Doc-tests" => self.doc_tests += 1,
+                _ => {}
+            }
+        } else if headed(line, "error") {
+            if sums_up(line) {
+                self.error_summaries += 1;
+                self.start(BlockClass::Note, at);
+            } else {
+                self.reading.failures += 1;
+                self.start(BlockClass::Failure, at);
+            }
+        } else if headed(line, "warning") {
+            let summary = line.contains(" generated ") && line.contains(" warning");
+            if summary {
+                self.start(BlockClass::Note, at);
+            } else {
+                self.reading.warnings += 1;
+                self.start(BlockClass::Warning, at);
+            }
+        } else if line.is_empty() {
+            self.close();
+        } else if line == "Caused by:" || headed(line, "note") || headed(line, "help") {
+            if !self.extend(at) {
+                self.start(BlockClass::Note, at);
+            }
+        } else {
+            return self.extend(at)
+                || line.starts_with("For more information about ")
+                || line.starts_with("Some errors have detailed explanations: ");
+        }
+        true
+    }
+
+    fn test_line(&mut self, line: &str, at: Place) -> bool {
+        if let Some(result) = line.strip_prefix("test result: ") {
+            self.close();
+            return self.suite_end(result);
+        }
+        let Some(suite) = &mut self.suite else {
+            if let Some(count) = line
+                .strip_prefix("running ")
+                .and_then(|rest| {
+                    rest.strip_suffix(" tests")
+                        .or_else(|| rest.strip_suffix(" test"))
+                })
+                .and_then(|count| count.parse().ok())
+            {
+                self.suite = Some(Suite {
+                    announced: count,
+                    counts: TestCounts::default(),
+                    failing: false,
+                });
+                return true;
+            }
+            return line.is_empty() || line.starts_with("all doctests ran in ");
+        };
+        if line == "failures:" {
+            suite.failing = true;
+            self.close();
+            return true;
+        }
+        if suite.failing {
+            if line.starts_with("---- ") && line.ends_with(" ----") {
+                self.start(BlockClass::Failure, at);
+                return true;
+            }
+            // The list of the failed tests' names follows their output.
+            return self.extend(at) || line.is_empty() || line.starts_with("    ");
+        }
+        if line.is_empty() {
+            return true;
+        }
+        let Some((_, end)) = line
+            .strip_prefix("test ")
+            .and_then(|rest| rest.split_once(" ... "))
+        else {
+            return line.starts_with("test ") && line.contains(" has been running for over ");
+        };
+        match end {
+            "ok" => suite.counts.passed += 1,
+            "FAILED" => suite.counts.failed += 1,
+            _ if end == "ignored" || end.starts_with("ignored, ") => suite.counts.ignored += 1,
+            _ => return false,
+        }
+        true
+    }
+
+    /// The end of a suite, its numbers held against the lines before it.
+    fn suite_end(&mut self, result: &str) -> bool {
+        let Some((status, numbers)) = result.split_once(". ") else {
+            return false;
+        };
+        let mut parts = numbers.split(';');
+        let (Some(passed), Some(failed), Some(ignored), Some(measured), Some(filtered_out)) = (
+            counted(parts.next(), "passed"),
+            counted(parts.next(), "failed"),
+            counted(parts.next(), "ignored"),
+            counted(parts.next(), "measured"),
+            counted(parts.next(), "filtered out"),
+        ) else {
+            return false;
+        };
+        if !matches!(status, "ok" | "FAILED") || measured != 0 {
+            return false;
+        }
+        let Some(suite) = self.suite.take() else {
+            self.contradict("a test result has no suite before it".to_owned());
+            return true;
+        };
+        let seen = suite.counts;
+        if (seen.passed, seen.failed, seen.ignored) != (passed, failed, ignored)
+            || suite.announced != passed + failed + ignored
+            || (status == "ok") != (failed == 0)
+        {
+            self.contradict(format!(
+                "suite {} says {passed} passed, {failed} failed, {ignored} ignored of {} announced, and its lines show {} passed, {} failed, {} ignored",
+                self.tests.suites + 1,
+                suite.announced,
+                seen.passed,
+                seen.failed,
+                seen.ignored,
+            ));
+        }
+        self.tests.suites += 1;
+        self.tests.passed += passed;
+        self.tests.failed += failed;
+        self.tests.ignored += ignored;
+        self.tests.filtered_out += filtered_out;
+        self.reading.failures += failed;
+        true
+    }
+
+    fn fmt_line(&mut self, line: &str, at: Place) -> bool {
+        if line.starts_with("Diff in ") {
+            self.reading.failures += 1;
+            self.start(BlockClass::Failure, at);
+            return true;
+        }
+        self.extend(at)
+    }
+
+    /// `make rust-check`: larch's own marks around Cargo's output.
+    fn rust_check_line(&mut self, line: &str, at: Place) -> bool {
+        match line.split_once('=') {
+            Some((
+                "RUST_CLIPPY_CHANGED_PATHS"
+                | "RUST_CLIPPY_SELECTED_PACKAGES"
+                | "RUST_CLIPPY_SELECTED_TARGETS",
+                _,
+            )) => self.close(),
+            Some(("RUST_CLIPPY_COMMAND", _)) => {
+                self.close();
+                self.clippy_commands += 1;
+            }
+            Some(("RUST_CLIPPY_HOOK_RAN", "true")) => {
+                self.close();
+                self.clippy_ran += 1;
+            }
+            Some(("RUST_CLIPPY_HOOK_RAN", "false REASON=no-rust-changes")) => {
+                self.close();
+                self.clippy_no_changes += 1;
+            }
+            Some(("RUST_CLIPPY_HOOK_RAN", _)) => {
+                self.close();
+                self.error_summaries += 1;
+            }
+            _ if line.starts_with("make: *** ") => {
+                self.error_summaries += 1;
+                self.start(BlockClass::Note, at);
+            }
+            _ if line.starts_with("ERROR: ") => {
+                self.reading.failures += 1;
+                self.start(BlockClass::Failure, at);
+            }
+            _ => return self.cargo_line(line, at),
+        }
+        true
+    }
+
+    fn hook_line(&mut self, line: &str, at: Place) -> bool {
+        let status = ["Passed", "Failed", "Skipped"].into_iter().find(|status| {
+            line.strip_suffix(status).is_some_and(|name| {
+                name.ends_with("...")
+                    || (*status == "Skipped" && name.ends_with(')') && name.contains("...("))
+            })
+        });
+        if let Some(status) = status {
+            self.close();
+            self.hooks.details = status != "Skipped";
+            self.hooks.failing = status == "Failed";
+            match status {
+                "Passed" => self.hooks.passed += 1,
+                "Skipped" => self.hooks.skipped += 1,
+                _ => {
+                    self.hooks.failed += 1;
+                    self.reading.failures += 1;
+                    self.start(BlockClass::Failure, at);
+                }
+            }
+            return true;
+        }
+        if self.hooks.failing {
+            return self.extend(at);
+        }
+        if self.hooks.details {
+            if ["- hook id: ", "- duration: "]
+                .iter()
+                .any(|detail| line.starts_with(detail))
+            {
+                self.rust_check = line == "- hook id: cargo-clippy"
+                    || (self.rust_check && line.starts_with("- duration: "));
+                return true;
+            }
+            if self.rust_check && !line.is_empty() && self.rust_check_line(line, at) {
+                return true;
+            }
+        }
+        if line.starts_with("[WARNING] ") {
+            self.reading.warnings += 1;
+            self.start(BlockClass::Warning, at);
+            self.close();
+            return true;
+        }
+        if line.is_empty() {
+            self.close();
+            return true;
+        }
+        line.starts_with("[INFO] ")
+    }
+
+    fn agent_lint_line(&mut self, line: &str) -> bool {
+        if line == "Plugin structure OK" {
+            self.clean_lines += 1;
+            return true;
+        }
+        line.is_empty()
+            || line
+                .strip_prefix('(')
+                .and_then(|rest| rest.strip_suffix(" suppressed)"))
+                .is_some_and(|count| count.bytes().all(|byte| byte.is_ascii_digit()))
+    }
+
+    /// End the reading.
+    #[must_use]
+    pub fn finish(mut self) -> Reading {
+        self.close();
+        if self.kind == CheckKind::CargoTest && self.tests.suites > 0 {
+            self.reading.tests = Some(self.tests);
+        }
+        if self.reading.failures == 0 {
+            self.reading.failures = self.error_summaries;
+        }
+        self.reading.verdict = Some(self.verdict());
+        self.reading
+    }
+
+    fn verdict(&self) -> (Verdict, String) {
+        if let Some(line) = self.reading.unknown {
+            return (
+                Verdict::Unverified,
+                format!("larch doesn't know its output from line {line} on"),
+            );
+        }
+        if let Some(why) = &self.contradiction {
+            return (Verdict::Contradictory, why.clone());
+        }
+        if self.reading.failures > 0 {
+            return (
+                Verdict::Contradictory,
+                format!("its output reports {} failures", self.reading.failures),
+            );
+        }
+        let unverified = |why: &str| (Verdict::Unverified, why.to_owned());
+        let proven = if self.reading.warnings > 0 {
+            (
+                Verdict::PassedWithWarnings,
+                format!("{} warnings", self.reading.warnings),
+            )
+        } else {
+            (Verdict::Passed, String::new())
+        };
+        match self.kind {
+            CheckKind::CargoTest => {
+                let programs = self.test_programs + self.doc_tests;
+                if self.finished != 1 {
+                    unverified("Cargo reported no finished build")
+                } else if self.suite.is_some()
+                    || self.tests.suites < programs
+                    || (self.doc_tests == 0 && self.tests.suites != programs)
+                {
+                    (
+                        Verdict::Contradictory,
+                        format!(
+                            "Cargo started {programs} test programs and {} reported a result",
+                            self.tests.suites
+                        ),
+                    )
+                } else if self.tests.passed == 0 {
+                    (
+                        Verdict::NothingRan,
+                        format!(
+                            "no test was executed; {} ignored, {} filtered out",
+                            self.tests.ignored, self.tests.filtered_out
+                        ),
+                    )
+                } else {
+                    proven
+                }
+            }
+            CheckKind::CargoClippy | CheckKind::CargoCheck | CheckKind::CargoBuild => {
+                if self.finished == 1 {
+                    proven
+                } else {
+                    unverified("Cargo reported no finished build")
+                }
+            }
+            // `cargo fmt --check` says nothing when every file is formatted.
+            CheckKind::CargoFmt => proven,
+            CheckKind::PreCommit => {
+                if self.hooks.passed > 0 {
+                    proven
+                } else if self.hooks.skipped > 0 {
+                    (
+                        Verdict::NothingRan,
+                        format!("each of its {} hooks was skipped", self.hooks.skipped),
+                    )
+                } else {
+                    unverified("pre-commit reported no hook")
+                }
+            }
+            CheckKind::AgentLint if self.clean_lines == 1 => proven,
+            CheckKind::AgentLint => unverified("agent-lint didn't say that the structure is OK"),
+            CheckKind::Make if !self.rust_check => {
+                unverified("larch knows no complete result of this make target")
+            }
+            CheckKind::Make => self.rust_check_verdict(proven),
+        }
+    }
+
+    fn rust_check_verdict(&self, proven: (Verdict, String)) -> (Verdict, String) {
+        match (self.clippy_ran, self.clippy_no_changes) {
+            (0, 1) if self.clippy_commands == 0 && self.reading.warnings == 0 => (
+                Verdict::NotApplicable,
+                "no Rust file changed, so Clippy didn't run".to_owned(),
+            ),
+            (1, 0) if self.clippy_commands > 0 && self.finished == self.clippy_commands => proven,
+            (0, 0) => (
+                Verdict::Unverified,
+                "it gave no evidence that Clippy completed".to_owned(),
+            ),
+            _ => (
+                Verdict::Contradictory,
+                format!(
+                    "{} Clippy commands, {} finished builds, {} completions and {} reports of no Rust changes don't fit",
+                    self.clippy_commands, self.finished, self.clippy_ran, self.clippy_no_changes
+                ),
+            ),
+        }
+    }
+}

@@ -146,6 +146,12 @@ pub struct TokioProcessRunner {
     observer: Arc<dyn ProcessObserver>,
 }
 
+/// Where [`TokioProcessRunner::run_with_sinks`] writes a child's two streams.
+pub struct ProcessSinks {
+    pub stdout: Box<dyn Write + Send>,
+    pub stderr: Box<dyn Write + Send>,
+}
+
 /// Standard-input routing for a file-routed external process.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProcessStdinRouting {
@@ -277,6 +283,7 @@ impl TokioProcessRunner {
         &self,
         request: ProcessRequest,
         cancellation: &dyn ProcessCancellation,
+        sinks: Option<ProcessSinks>,
     ) -> Result<ProcessOutput, ProcessError> {
         if cancellation.is_cancelled() {
             self.observe(ProcessEventKind::Cancelled, &request, None);
@@ -287,7 +294,8 @@ impl TokioProcessRunner {
             ));
         }
         let launch = self.admit(&request, cancellation).await?;
-        self.run_prepared(request, &launch, cancellation).await
+        self.run_prepared(request, &launch, cancellation, sinks)
+            .await
     }
 
     /// Decide the child's sign-in. Every spawn of a request passes here.
@@ -436,7 +444,7 @@ impl TokioProcessRunner {
             executable: Some(executable.to_path_buf()),
             ..PreparedLaunch::default()
         };
-        self.run_prepared(check, &launch, cancellation)
+        self.run_prepared(check, &launch, cancellation, None)
             .await
             .map_err(|error| error.to_string())
     }
@@ -446,6 +454,7 @@ impl TokioProcessRunner {
         request: ProcessRequest,
         launch: &PreparedLaunch,
         cancellation: &dyn ProcessCancellation,
+        sinks: Option<ProcessSinks>,
     ) -> Result<ProcessOutput, ProcessError> {
         self.observe(ProcessEventKind::Started, &request, None);
         let mut child = match spawn_child(&request, launch) {
@@ -460,7 +469,7 @@ impl TokioProcessRunner {
             }
         };
         let deadline = time::Instant::now() + request.timeout();
-        let streams = match Captures::start(&mut child, &request) {
+        let streams = match Captures::start(&mut child, &request, sinks) {
             Ok(streams) => streams,
             Err(error) => {
                 let cleanup = shutdown_child(&mut child, request.shutdown_grace()).await;
@@ -608,6 +617,21 @@ impl TokioProcessRunner {
         routing: ProcessFileRouting,
     ) -> ProcessFuture<'a> {
         Box::pin(self.run_with_files_owned(request, cancellation, routing))
+    }
+
+    /// Run a typed process and write each stream to its sink as it arrives.
+    ///
+    /// Both pipes are drained to their end at once, in bounded memory and with
+    /// no output limit. The output returned holds no bytes. A stream of it is
+    /// `truncated` when its sink refused bytes: the pipe is drained all the
+    /// same, so a full disk neither blocks the child nor hides its status.
+    pub fn run_with_sinks<'a>(
+        &'a self,
+        request: ProcessRequest,
+        cancellation: &'a dyn ProcessCancellation,
+        sinks: ProcessSinks,
+    ) -> ProcessFuture<'a> {
+        Box::pin(self.run_owned(request, cancellation, Some(sinks)))
     }
 }
 
@@ -917,7 +941,7 @@ impl ExternalProcessRunner for TokioProcessRunner {
         request: ProcessRequest,
         cancellation: &'a dyn ProcessCancellation,
     ) -> ProcessFuture<'a> {
-        Box::pin(self.run_owned(request, cancellation))
+        Box::pin(self.run_owned(request, cancellation, None))
     }
 }
 
@@ -1373,15 +1397,27 @@ struct Captures {
 }
 
 impl Captures {
-    fn start(child: &mut OwnedChild, request: &ProcessRequest) -> Result<Self, ProcessError> {
+    fn start(
+        child: &mut OwnedChild,
+        request: &ProcessRequest,
+        sinks: Option<ProcessSinks>,
+    ) -> Result<Self, ProcessError> {
         let stdin = child.stdin().ok_or_else(|| missing_pipe("stdin"))?;
         let stdout = child.stdout().ok_or_else(|| missing_pipe("stdout"))?;
         let stderr = child.stderr().ok_or_else(|| missing_pipe("stderr"))?;
         let input = request.stdin().to_vec();
         let open = request.stdin_open();
+        let stdin = tokio::spawn(write_input(stdin, input, open));
+        if let Some(sinks) = sinks {
+            return Ok(Self {
+                stdin,
+                stdout: tokio::spawn(sink_stream(stdout, sinks.stdout)),
+                stderr: tokio::spawn(sink_stream(stderr, sinks.stderr)),
+            });
+        }
         let limit = request.output_limit().get();
         Ok(Self {
-            stdin: tokio::spawn(write_input(stdin, input, open)),
+            stdin,
             stdout: tokio::spawn(capture_stream(stdout, limit)),
             stderr: tokio::spawn(capture_stream(stderr, limit)),
         })
@@ -1506,6 +1542,26 @@ async fn capture_stream(
         truncated |= keep != read;
     }
     Ok(CapturedStream { bytes, truncated })
+}
+
+async fn sink_stream(
+    mut stream: impl AsyncRead + Unpin,
+    mut sink: Box<dyn Write + Send>,
+) -> io::Result<CapturedStream> {
+    let mut buffer = vec![0_u8; 64 * 1024];
+    let mut truncated = false;
+    loop {
+        let read = stream.read(&mut buffer).await?;
+        if read == 0 {
+            break;
+        }
+        truncated = truncated || sink.write_all(&buffer[..read]).is_err();
+    }
+    truncated |= sink.flush().is_err();
+    Ok(CapturedStream {
+        bytes: Vec::new(),
+        truncated,
+    })
 }
 
 async fn join_input(handle: JoinHandle<io::Result<()>>) -> Result<(), ProcessError> {

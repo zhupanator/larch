@@ -211,7 +211,8 @@ fn item_heading(line: &str, items: &mut BTreeMap<u32, Item>, faults: &mut Vec<St
     Place::Item(m)
 }
 
-/// The ids of a triage's `raised:` line, apart by commas, blanks or both.
+/// The ids of a triage's `raised:` line or of a fix line's parentheses, apart
+/// by commas, blanks or both.
 pub(super) fn raised_ids(line: &str) -> impl Iterator<Item = &str> {
     line.split([',', ' ', '\t']).filter(|id| !id.is_empty())
 }
@@ -256,7 +257,7 @@ fn parse_fix(rest: &str) -> Option<(u32, Fix)> {
     let item = number(id.strip_suffix(|letter: char| letter.is_ascii_lowercase())?)?;
     let (ids, after) = rest.strip_prefix('(')?.split_once(')')?;
     let text = after.strip_prefix(':')?.trim().to_owned();
-    let raisers = ids.split(',').filter(|id| !id.trim().is_empty()).count();
+    let raisers = raised_ids(ids).count();
     Some((
         item,
         Fix {

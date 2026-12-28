@@ -1477,13 +1477,24 @@ pub(super) fn write_logs(run: &Run, logs: &[waiting::LogLine]) -> Result<(), Str
 /// fixes (#9188). Version 58's answers by counts and its findings' review
 /// evidence went with protocol 1 (#9212).
 pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
+    // The kind comes first: a wrong one is told its form whatever else the
+    // call got wrong. `compiled` alone takes a directory, and no file.
+    let kind = args.kind.as_str();
+    let of_file = match kind {
+        "findings" | "answers" | "checked" => true,
+        "compiled" => false,
+        _ => return Err(kind_form(kind)),
+    };
+    if of_file != args.file.is_some() {
+        return Err(kind_form(kind));
+    }
     let Some(file) = &args.file else {
         let (Some(dir), Some(round)) = (&args.dir, args.round) else {
             unreachable!("clap requires --file unless --dir and --round are given");
         };
-        return check_compiled(dir, round, &args.kind);
+        return check_compiled(dir, round);
     };
-    if args.kind == "checked" {
+    if kind == "checked" {
         return super::checks::check_checked(args, file);
     }
     if args.blocking.is_some() || args.not_blocking.is_some() || args.only.is_some() {
@@ -1491,7 +1502,7 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
             "--blocking, --not-blocking and --only are protocol 2's --kind checked".to_owned(),
         );
     }
-    if args.kind == "answers" {
+    if kind == "answers" {
         return check_answers(args, file);
     }
     if args.fixed.is_some()
@@ -1511,7 +1522,7 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
     let counts: Vec<usize> = args
         .counts
         .as_deref()
-        .ok_or_else(|| "check-worker needs --counts".to_owned())?
+        .ok_or_else(|| kind_form(kind))?
         .split(',')
         .map(|count| {
             count
@@ -1520,12 +1531,12 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
                 .map_err(|_| format!("`{count}` is not a count"))
         })
         .collect::<Result<_, _>>()?;
-    let claim = match (args.kind.as_str(), counts.as_slice()) {
-        ("findings", [blocking, not_blocking]) => WorkerClaim::Findings {
-            blocking: *blocking,
-            not_blocking: *not_blocking,
-        },
-        (kind, _) => return Err(kind_form(kind)),
+    let [blocking, not_blocking] = counts[..] else {
+        return Err(kind_form(kind));
+    };
+    let claim = WorkerClaim::Findings {
+        blocking,
+        not_blocking,
     };
     check_counts(&text, claim)?;
     Ok(Outcome::ok(vec!["ok".to_owned()]))
@@ -1560,12 +1571,9 @@ pub(super) fn kind_form(kind: &str) -> String {
 /// check `findings-<n>.md` against the tally of `settle`, then append the
 /// round's records to the step's log, each once. The run is the step
 /// directory's `<run>/steps/<step>`.
-fn check_compiled(dir: &Path, round: u32, kind: &str) -> Verb {
+fn check_compiled(dir: &Path, round: u32) -> Verb {
     let (run, step) = step_of(dir)?;
     let step = step.as_str();
-    if kind != "compiled" {
-        return Err(kind_form(kind));
-    }
     if run.protocol()? != 2 {
         return Err("--kind compiled is protocol 2's".to_owned());
     }

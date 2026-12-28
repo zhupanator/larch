@@ -40,7 +40,7 @@ How:
 2. A settled fix that can't be made as written, because the code moved: make the nearest change that does what the finding asks, and say the difference in its answer.
 3. A conflict with the target: merge the target in, and say in the answer what was kept from each side. Never rewrite pushed history. The answer still names the fix's own last commit, never the merge, except for a finding that is itself `a conflict with …` or a failed job the merge repaired. A merge resolved by hand gets its own reading, which your owner arranges.
 4. A failed job: the line under the finding's heading is its URL, and its log is `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<id>/logs` (on GitLab `glab api projects/<the project, each / as %2F>/jobs/<id>/trace`), `<id>` the number after `/job/` (on GitLab `/jobs/`) in the job's URL: it works while the run goes on, when `gh run view --log-failed` refuses. Fix what failed. When the target's own fix repairs it, merge the target in and name that merge. When it failed for the infrastructure, answer it `disputed`, quoting the log line.
-5. Run the checks the repo's rules name for what changed, in the foreground with the timeout. Commit messages carry no closing keyword.
+5. Run the checks the repo's rules name for what changed: in the foreground with the timeout, or, one that may take past 170 s, as a job (above). Commit messages carry no closing keyword.
 6. Log each check and each push as a note, at once:
    `"/plugins/larch/59.0.0/scripts/larch.sh" implement-epic log --run <scratch>/run --step s1 --phase note --text 'ran <target>: <result>'`, and for a push `--text 'pushed <sha>: <what>'`, the sha all 40 hex digits.
 

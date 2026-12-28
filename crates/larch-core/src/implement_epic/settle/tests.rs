@@ -494,6 +494,19 @@ mod settle_tests {
         );
     }
 
+    /// #10040: `fix 1b (codex-1 cursor-1)` was counted as one raiser.
+    #[test]
+    fn a_fixs_raisers_are_apart_by_commas_or_blanks() {
+        for ids in ["codex-1,cursor-1", "codex-1 cursor-1", "codex-1 , cursor-1"] {
+            let files = base_world(&format!("fix 1a (codex-1): a\nfix 1b ({ids}): b\n"));
+            assert_eq!(
+                item(&files, 1),
+                "item\t1\tfix\t1b\tblocking\tagreed in round 1",
+                "{ids}"
+            );
+        }
+    }
+
     // Acceptance 7: what an amend may name.
 
     #[test]

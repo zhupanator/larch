@@ -59,6 +59,25 @@ mod checks_tests {
         );
     }
 
+    /// #10040: ids apart by blanks keep every raiser in the check's plan.
+    #[test]
+    fn raised_ids_apart_by_commas_or_blanks_keep_every_raiser() {
+        for ids in ["codex-4,opus-2", "codex-4 opus-2", "codex-4 , opus-2"] {
+            let step = files(&[
+                (
+                    "triage-1.md",
+                    &format!("reviewers: codex opus\n## 1. accepted: a\nraised: {ids}\n"),
+                ),
+                ("findings-1.md", "## 1. blocking: a\n"),
+            ]);
+            assert_eq!(
+                lines(&plan(1, &names(&["codex", "opus"]), &step).expect("plan")),
+                ["codex 1", "opus 1"],
+                "{ids}"
+            );
+        }
+    }
+
     /// A step after its first review: three findings of `triage-1.md`,
     /// codex and cursor raising 1, cursor 2 and opus 3, and codex's review
     /// numbering up to 4.

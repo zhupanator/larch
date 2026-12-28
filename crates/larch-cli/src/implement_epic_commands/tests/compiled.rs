@@ -174,31 +174,57 @@ pub(super) mod compiled_tests {
         );
     }
 
+    /// `check-worker` run on `argv`, parsed by clap, its refusal.
+    fn refusal(argv: &[&str]) -> String {
+        let argv = std::iter::once("check-worker").chain(argv.iter().copied());
+        let args = CheckWorkerCli::try_parse_from(argv)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .args;
+        steps::check_worker(&args)
+            .map(|outcome| outcome.lines)
+            .expect_err("refused")
+    }
+
     /// #10040: `--kind answers` or `--kind triage` with `--dir` and `--round`
-    /// was told "findings takes 2 counts".
+    /// was told "findings takes 2 counts", and with `--file` to give
+    /// `--counts`.
     #[test]
-    fn a_kind_given_the_compiled_arguments_is_told_its_own_form() {
-        for (kind, form) in [
-            (
-                "answers",
-                "--kind answers --run <run> --step <step> --file <answers> --findings <findings-<n>.md> [--decisions <file>] --fixed <n> --disputed <n> --later <n>",
-            ),
-            (
-                "checked",
-                "--kind checked --file <findings-<m>-<cli>.md> --findings <findings-<n>.md> --blocking <n> --not-blocking <n>",
-            ),
-            (
-                "findings",
-                "--kind findings --file <file> --counts <blocking>,<not blocking>",
-            ),
-            ("triage", "`settle --dir <step dir> --round <n>` checks it"),
-            (
-                "votes",
-                "no kind `votes`: check-worker takes `--kind findings",
-            ),
+    fn a_wrong_call_is_told_the_form_of_its_kind() {
+        const ANSWERS: &str = "--kind answers --run <run> --step <step> --file <answers> --findings <findings-<n>.md> [--decisions <file>] --fixed <n> --disputed <n> --later <n>";
+        const CHECKED: &str = "--kind checked --file <findings-<m>-<cli>.md> --findings <findings-<n>.md> --blocking <n> --not-blocking <n>";
+        const COMPILED: &str = "--kind compiled --dir <step dir> --round <n>";
+        const FINDINGS: &str = "--kind findings --file <file> --counts <blocking>,<not blocking>";
+        const TRIAGE: &str = "`settle --dir <step dir> --round <n>` checks it";
+        const UNKNOWN: &str = "no kind `votes`: check-worker takes `--kind findings";
+        let world = world("2\n");
+        let dir = world.run.dir.join("steps").join("s1");
+        let of_dir = ["--dir", dir.to_str().expect("path"), "--round", "1"];
+        let path = |name: &str| dir.join(name).to_str().expect("path").to_owned();
+        let (there, missing) = (path("triage-1.md"), path("missing.md"));
+        let of_file = ["--file", there.as_str()];
+        let of_missing = ["--file", missing.as_str()];
+        let counted = ["--file", there.as_str(), "--counts", "1,0"];
+        let one_count = ["--file", there.as_str(), "--counts", "1"];
+        for (kind, rest, form) in [
+            ("answers", &of_dir[..], ANSWERS),
+            ("checked", &of_dir, CHECKED),
+            ("findings", &of_dir, FINDINGS),
+            ("triage", &of_dir, TRIAGE),
+            ("votes", &of_dir, UNKNOWN),
+            ("answers", &of_file, ANSWERS),
+            ("checked", &of_file, CHECKED),
+            ("compiled", &of_file, COMPILED),
+            ("findings", &of_file, FINDINGS),
+            ("findings", &one_count, FINDINGS),
+            ("triage", &of_file, TRIAGE),
+            ("triage", &of_missing, TRIAGE),
+            ("triage", &counted, TRIAGE),
+            ("votes", &of_file, UNKNOWN),
+            ("votes", &of_missing, UNKNOWN),
         ] {
-            let refusal = steps::kind_form(kind);
-            assert!(refusal.contains(form), "{kind}: {refusal}");
+            let argv = [&["--kind", kind], rest].concat();
+            let refusal = refusal(&argv);
+            assert!(refusal.contains(form), "{argv:?}: {refusal}");
         }
     }
 

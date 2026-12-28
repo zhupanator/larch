@@ -8,7 +8,9 @@ use super::{
     binding::{Pace, is_gitlab, with_forge},
     carrying::is_past,
     checkpoint::{durable, not_adopted_line, session_start, unadopt},
-    finding, named_step, posting, read_file, read_optional_file,
+    finding,
+    handles::Holder,
+    named_step, posting, read_file, read_optional_file,
     recording::{StateLock, keep_line},
     recovering::refuse_hiding,
     round_names, step_log,
@@ -1065,9 +1067,9 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         .then(|| super::fixing::place_clone(at, role, attempt, &panel.changes, &mut values))
         .transpose()?
         .flatten();
-    if role == brief::Role::Owner {
-        owner_values(run, step, &template, &mut values)?;
-    }
+    owner_values(run, (role, step), &template, &mut values)?;
+    let agent = (role, number, round, attempt);
+    place_handle(run, &args.step, &template, agent, &mut values)?;
     let filled = brief::fill(&template, &values, &["context", "findings"])?;
     let part =
         super::debugging::brief_part(run, (&args.step, role.is_panel(), &description), root)?;
@@ -1097,6 +1099,31 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     Ok(Outcome::ok(lines))
 }
 
+/// The handle of an owner's or a fixer's calls, for a template that has one
+/// (#10050): `agent` is its role, its number, its round and its attempt.
+///
+/// # Errors
+/// Refuses another role's template, and names a record it can't write.
+fn place_handle(
+    run: &Run,
+    step: &str,
+    template: &str,
+    (role, number, round, attempt): (brief::Role, u32, u32, Option<u32>),
+    values: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    if !template.contains("{{handle}}") {
+        return Ok(());
+    }
+    let holder = match (role, attempt) {
+        (brief::Role::Owner, _) => Holder::Owner(number),
+        (brief::Role::Fixer, Some(attempt)) => Holder::Fixer { round, attempt },
+        _ => return Err(format!("no handle for a {}'s brief", role.word())),
+    };
+    let handle = super::handles::make(run, Some(step), holder)?;
+    values.insert("handle".to_owned(), handle);
+    Ok(())
+}
+
 /// Protocol 2's owner brief's values beyond the built-ins (#9207): the
 /// issue's URL, read from the forge, and `<clone>` for the clone the owner
 /// makes with `clone` after its brief.
@@ -1105,10 +1132,13 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
 /// Refuses a step with no issue, and an issue the forge cannot read.
 fn owner_values(
     run: &Run,
-    step: &Step,
+    (role, step): (brief::Role, &Step),
     template: &str,
     values: &mut BTreeMap<String, String>,
 ) -> Result<(), String> {
+    if role != brief::Role::Owner {
+        return Ok(());
+    }
     // #9207: the owner makes its clones with `clone`, after its brief, so
     // its clone-call sentence names the one `clone` printed.
     if template.contains("{{clone}}") {

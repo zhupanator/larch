@@ -1,0 +1,388 @@
+//! `--handle`: one short name for a call's `--run` and `--step` (#10050).
+//!
+//! `brief` gives an owner and a fixer theirs, `start-run` a session its own.
+//! A handle, `<step>.own.<n>.<8 hex>`, `<step>.fix-<round>.<n>.<8 hex>` or
+//! `-.session.<n>.<8 hex>`, names a record in `handles/` in the machine's
+//! lock directory. The record holds the run, step, role, attempt and
+//! installation the handle stands for, and the hex digits are its digest.
+//! [`expand`] checks the record and puts the arguments in the handle's place
+//! before the command line is parsed, so a verb does what it does with the
+//! explicit arguments. The run is only ever the record's: neither the working
+//! directory, the newest run nor a variable names it.
+
+use super::{
+    ImplementEpicCommand, Run, bindings, file_names, fixing,
+    ledger::{RUN_TSV, ledger, read_pairs, render_pairs},
+    locks::lock_dir,
+    real_dir, steps, write_atomic,
+};
+use clap::Subcommand as _;
+use larch_core::{
+    hex_lower,
+    implement_epic::{brief, installation::INSTALLATION_FILE, is_token},
+};
+use sha2::{Digest as _, Sha256};
+use std::{
+    cell::RefCell,
+    ffi::OsString,
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
+
+/// The flag, given once and before any `--`.
+const FLAG: &str = "--handle";
+/// The step of a session's handle.
+const NO_STEP: &str = "-";
+
+/// Whose calls a handle is for, with the number of the agent's attempt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Holder {
+    Session(u32),
+    Owner(u32),
+    Fixer { round: u32, attempt: u32 },
+}
+
+impl Holder {
+    /// The role's word and the attempt's number, as a handle spells them.
+    fn words(self) -> (String, u32) {
+        match self {
+            Self::Session(number) => ("session".to_owned(), number),
+            Self::Owner(number) => ("own".to_owned(), number),
+            Self::Fixer { round, attempt } => (format!("fix-{round}"), attempt),
+        }
+    }
+
+    fn parse(role: &str, attempt: &str) -> Option<Self> {
+        let attempt = attempt.parse().ok()?;
+        match role {
+            "session" => Some(Self::Session(attempt)),
+            "own" => Some(Self::Owner(attempt)),
+            _ => Some(Self::Fixer {
+                round: role.strip_prefix("fix-")?.parse().ok()?,
+                attempt,
+            }),
+        }
+    }
+}
+
+/// What a handle stands for.
+struct Record {
+    run: PathBuf,
+    /// [`NO_STEP`] for a session's.
+    step: String,
+    holder: Holder,
+    /// The plugin root of the installation that made it.
+    root: String,
+    /// The digest of the run's installation record then, `-` for none.
+    installation: String,
+}
+
+impl Record {
+    fn text(&self) -> String {
+        let (role, attempt) = self.holder.words();
+        render_pairs(&[
+            ("run", self.run.display().to_string()),
+            ("step", self.step.clone()),
+            ("role", role),
+            ("attempt", attempt.to_string()),
+            ("root", self.root.clone()),
+            ("installation", self.installation.clone()),
+        ])
+    }
+
+    fn name(&self) -> String {
+        let (role, attempt) = self.holder.words();
+        let digest = hex_lower(&Sha256::digest(self.text()));
+        format!("{}.{role}.{attempt}.{}", self.step, &digest[..8])
+    }
+
+    /// The record in the file at `path`; `None` when it is out of form.
+    fn read(path: &Path) -> Option<Self> {
+        let pairs = read_pairs(path);
+        let value = |key: &str| pairs.get(key).filter(|value| !value.is_empty()).cloned();
+        Some(Self {
+            run: value("run")?.into(),
+            step: value("step")?,
+            holder: Holder::parse(&value("role")?, &value("attempt")?)?,
+            root: value("root")?,
+            installation: value("installation")?,
+        })
+    }
+
+    /// Why the handle no longer stands for work under way: another
+    /// installation than its own runs, or its agent's attempt has ended.
+    fn check(&self) -> Result<(), String> {
+        let root = plugin_root()?;
+        if root != self.root {
+            return Err(format!(
+                "it is of the installation at {}, and the one at {root} runs: call its own \
+                 scripts/larch.sh",
+                self.root
+            ));
+        }
+        let run = Run::open(&self.run)?;
+        if installation_of(&run)? != self.installation {
+            return Err("its run keeps another installation now".to_owned());
+        }
+        match self.holder {
+            Holder::Session(number) => session_ended(&run, number),
+            Holder::Owner(number) => {
+                let dir = self.step_dir(&run)?;
+                let newest = newest_owner(&dir);
+                if newest != Some(number) {
+                    Err(format!(
+                        "owner {number} of step {} has ended: owner {} came after it",
+                        self.step,
+                        newest.unwrap_or_default()
+                    ))
+                } else if dir.join(steps::HANDBACK_RECORDED).exists() {
+                    Err(format!(
+                        "owner {number} of step {} has ended: its hand-back is recorded",
+                        self.step
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+            Holder::Fixer { round, attempt } => {
+                fixing::outstanding(&self.step_dir(&run)?, round, attempt)
+            }
+        }
+    }
+
+    fn step_dir(&self, run: &Run) -> Result<PathBuf, String> {
+        super::named_step(&run.table()?, &self.step)?;
+        run.step_dir(&self.step)
+    }
+}
+
+/// The running installation's plugin root.
+fn plugin_root() -> Result<String, String> {
+    let root = bindings::env("CLAUDE_PLUGIN_ROOT")
+        .ok_or_else(|| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
+    Ok(real_dir(Path::new(&root))?.display().to_string())
+}
+
+/// The digest of the installation record `run` keeps, `-` for none.
+fn installation_of(run: &Run) -> Result<String, String> {
+    let path = run.dir.join(INSTALLATION_FILE);
+    match fs::read(&path) {
+        Ok(bytes) => Ok(hex_lower(&Sha256::digest(bytes))),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok("-".to_owned()),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+fn newest_owner(dir: &Path) -> Option<u32> {
+    let names = file_names(dir);
+    names
+        .iter()
+        .filter_map(|name| brief::owner_brief_number(name))
+        .max()
+}
+
+/// Refuse the handle of a session whose hand-back `loop-end` has read, or
+/// after which its loop launched another.
+fn session_ended(run: &Run, number: u32) -> Result<(), String> {
+    if run.session().0 != number {
+        return Err(format!("its run is of session {}", run.session().0));
+    }
+    let Some(dir) = read_pairs(&run.dir.join(RUN_TSV)).get("loop").cloned() else {
+        return Ok(());
+    };
+    let over = ledger(Path::new(&dir))?
+        .iter()
+        .any(|row| row.session > number || (row.session == number && row.verdict != "-"));
+    if over {
+        return Err(format!("session {number} has ended"));
+    }
+    Ok(())
+}
+
+/// Where the records are, made by neither the caller nor the run: beside the
+/// machine-wide locks.
+fn records(root: &str) -> Result<PathBuf, String> {
+    Ok(lock_dir(&Run::settings()?, Path::new(root)).join("handles"))
+}
+
+/// Make the handle of `holder` in `run`, for `step` unless it is a session's.
+/// Made again, it is the same one.
+///
+/// # Errors
+/// Names a record that could not be written.
+pub(super) fn make(run: &Run, step: Option<&str>, holder: Holder) -> Result<String, String> {
+    let root = plugin_root()?;
+    let record = Record {
+        run: run.dir.clone(),
+        step: step.unwrap_or(NO_STEP).to_owned(),
+        holder,
+        installation: installation_of(run)?,
+        root,
+    };
+    let dir = records(&record.root)?;
+    fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let name = record.name();
+    write_atomic(&dir.join(&name), &record.text())?;
+    Ok(name)
+}
+
+fn find(name: &str) -> Result<Record, String> {
+    let refused = |why: &str| format!("handle `{name}`: {why}; nothing was changed");
+    // A step's name has no dot, so a handle always has these four parts.
+    if name.split('.').count() != 4
+        || !name
+            .split('.')
+            .all(|part| part == NO_STEP || is_token(part))
+    {
+        return Err(refused("it has not the form of one"));
+    }
+    let path = records(&plugin_root()?)?.join(name);
+    if !path.is_file() {
+        return Err(refused("unknown: no agent on this machine was given it"));
+    }
+    let record = Record::read(&path)
+        .filter(|record| record.name() == name)
+        .ok_or_else(|| refused("its record is damaged"))?;
+    record.check().map_err(|why| refused(&why))?;
+    Ok(record)
+}
+
+thread_local! {
+    /// The run of the handle this call was given.
+    static BY_HANDLE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Verbs whose `--dir` is a step's directory.
+const STEP_DIR_VERBS: [&str; 3] = ["settle", "decide", "checks"];
+
+/// The arguments `record` stands for in a call of `verb`, whose own
+/// arguments are those of `command`.
+fn stands_for(
+    record: &Record,
+    verb: &str,
+    command: &clap::Command,
+    words: &[String],
+) -> Result<Vec<OsString>, String> {
+    let has = |name: &str| {
+        command
+            .get_arguments()
+            .any(|argument| argument.get_long() == Some(name))
+    };
+    let gives = |name: &str| {
+        words
+            .iter()
+            .any(|text| text == name || text.starts_with(&format!("{name}=")))
+    };
+    let step = (record.step != NO_STEP).then_some(record.step.as_str());
+    let step_dir = |step: &str| record.run.join("steps").join(step);
+    // Of `check-worker`'s kinds, `compiled` alone reads a step's directory.
+    let compiled = verb == "check-worker"
+        && (words.iter().any(|text| text == "--kind=compiled")
+            || words
+                .windows(2)
+                .any(|pair| pair[0] == "--kind" && pair[1] == "compiled"));
+    let by_dir = compiled || (!has("run") && has("dir") && STEP_DIR_VERBS.contains(&verb));
+    let mut stands: Vec<(&str, OsString)> = Vec::new();
+    if by_dir {
+        let step = step.ok_or("a session's handle names no step: give --dir")?;
+        stands.push(("--dir", step_dir(step).into()));
+    } else if has("run") {
+        stands.push(("--run", record.run.clone().into()));
+        if let Some(step) = step.filter(|_| has("step")) {
+            stands.push(("--step", step.into()));
+        }
+    } else {
+        return Err(format!("{verb} takes no {FLAG}"));
+    }
+    if let Some((name, _)) = stands.iter().find(|(name, _)| gives(name)) {
+        return Err(format!("{FLAG} stands for {name}: give one of them"));
+    }
+    Ok(stands
+        .into_iter()
+        .flat_map(|(name, value)| [name.into(), value])
+        .collect())
+}
+
+/// A command line of `implement-epic`, `argv` from its verb on, with the
+/// arguments its handle stands for in the handle's place, and each argument
+/// `steps/…` under the handle's run. One without a handle is left as it is.
+///
+/// # Errors
+/// Refuses a handle that is unknown, damaged, of an ended attempt or of
+/// another installation, two handles, a handle beside an argument it stands
+/// for, and one given to a verb of no run.
+pub fn expand(argv: Vec<OsString>) -> Result<Vec<OsString>, String> {
+    BY_HANDLE.set(None);
+    let given: Vec<String> = argv
+        .iter()
+        .take_while(|text| *text != "--")
+        .map(|text| text.to_string_lossy().into_owned())
+        .collect();
+    let inline = format!("{FLAG}=");
+    let mut places = given
+        .iter()
+        .enumerate()
+        .filter(|(_, text)| *text == FLAG || text.starts_with(&inline));
+    let Some((at, text)) = places.next() else {
+        return Ok(argv);
+    };
+    if places.next().is_some() {
+        return Err(format!("{FLAG} is given twice"));
+    }
+    let (name, width) = match text.strip_prefix(&inline) {
+        Some(name) => (name, 1),
+        None => (
+            given
+                .get(at + 1)
+                .ok_or_else(|| format!("{FLAG} names no handle"))?
+                .as_str(),
+            2,
+        ),
+    };
+    let mut command =
+        ImplementEpicCommand::augment_subcommands(clap::Command::new("implement-epic"));
+    for word in &given {
+        let Some(next) = command.find_subcommand(word).cloned() else {
+            break;
+        };
+        command = next;
+    }
+    let record = find(name)?;
+    let stands = stands_for(&record, &given[0], &command, &given)?;
+    let in_run = |text: OsString| match text.to_str() {
+        Some(path) if path.starts_with("steps/") => record.run.join(path).into(),
+        _ => text,
+    };
+    let mut words = argv.into_iter();
+    let mut line: Vec<OsString> = words.by_ref().take(at).map(in_run).collect();
+    line.extend(stands);
+    line.extend(words.skip(width).map(in_run));
+    BY_HANDLE.set(Some(record.run.clone()));
+    Ok(line)
+}
+
+/// A line a call by handle prints: paths in its run are relative to it.
+/// A clone's stays absolute, for a `cd`, as do those of an agent's prompt and
+/// of a command that runs without the handle.
+pub(super) fn shown(line: &str) -> String {
+    let Some(run) = BY_HANDLE.with_borrow(Clone::clone) else {
+        return line.to_owned();
+    };
+    if line.starts_with("prompt ") || line.contains("larch.sh") || line.contains("bgjob start") {
+        return line.to_owned();
+    }
+    let base = format!("{}/", run.display());
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some((before, after)) = rest.split_once(&base) {
+        out.push_str(before);
+        let mut parts = after.split('/');
+        let clone = parts.next() == Some("steps") && parts.nth(1) == Some("clones");
+        if clone || before.ends_with(|last: char| last.is_alphanumeric() || last == '/') {
+            out.push_str(&base);
+        }
+        rest = after;
+    }
+    out + rest
+}

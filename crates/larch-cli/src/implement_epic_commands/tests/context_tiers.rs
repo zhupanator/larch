@@ -305,7 +305,7 @@ mod context_tier_tests {
         let first = wait(&world.run, "ci", &dir);
         assert_eq!(first[0], "context go-on 1000 1 s4 own", "{first:?}");
         assert!(
-            first.len() > 1 && first[1].starts_with("BGJOB_"),
+            first.len() > 1 && first[1].starts_with("lost "),
             "{first:?}"
         );
         let kept = world.run.dir.join("steps/s4/ci.context");
@@ -314,7 +314,7 @@ mod context_tier_tests {
             "context go-on 1000 1 s4 own\n"
         );
         let second = wait(&world.run, "ci", &dir);
-        assert!(second[0].starts_with("BGJOB_"), "{second:?}");
+        assert!(second[0].starts_with("lost "), "{second:?}");
         assert!(
             !second.iter().any(|line| line.starts_with("context")),
             "{second:?}"
@@ -329,7 +329,7 @@ mod context_tier_tests {
         let unread = wait(&world.run, "land", &missing);
         assert!(unread[0].starts_with("context unread: "), "{unread:?}");
         assert!(
-            unread.len() > 1 && unread[1].starts_with("BGJOB_"),
+            unread.len() > 1 && unread[1].starts_with("lost "),
             "{unread:?}"
         );
         assert!(world.run.dir.join("steps/s4/land.context").exists());

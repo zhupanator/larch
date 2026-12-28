@@ -528,11 +528,12 @@ Focused harnesses cover the /design auto-reporting port:
 ## Residual Bash lint scope
 
 Bash-targeting linters use the residual shell manifest instead of broad repo
-discovery. Runtime and local callers use
+discovery. The command that lists it is
 `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" residual-bash paths [--root PATH]`;
 fixture harnesses pass `--root` so they read the fixture manifest. CI
-shellcheck compiles the dependency-free `larch-residual-bash-paths` binary from
-the same canonical Rust module and enables existence checks unconditionally.
+shellcheck and the local `shellcheck` and `bash-syntax-check` hooks do not call
+it: they compile the dependency-free `larch-residual-bash-paths` binary from the
+same canonical Rust module, which enables existence checks unconditionally.
 
 The residual manifest covers kept hooks, non-shim wrappers, the approved
 `scripts/larch.sh` clean-install bootstrap, `scripts/sleep-seconds.sh`,

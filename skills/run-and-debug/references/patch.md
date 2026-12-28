@@ -45,7 +45,7 @@ Use this only for a run that a larch bug stopped, once the copy is built. It rep
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" patch use "<folder>" --epic "<full reference>"
 ```
 
-- It refuses while an agent or a job of the run works, an answer is pending, an approval restoration is outstanding, or the epic lacks the continuation. Do what the refusal says, and never work around it.
+- It refuses while an agent or a job of the run works, an answer is pending, an approval restoration is outstanding, or the epic lacks the continuation. Do what the refusal says, and never work around it. Run it under the Claude account the stopped session ran under.
 - On success the move is prepared. `restart` and the epic's full reference start the next session, with what is left of `--limit`. When none is left, or larch can't tell, ask the operator for a new `--limit`.
 - Until that session starts, every other command of the epic is refused. After it, so are those of the run before. `stop-jobs`, `loop-hold` and `approvals restore` always work.
 - If anything was interrupted, give the same command again.

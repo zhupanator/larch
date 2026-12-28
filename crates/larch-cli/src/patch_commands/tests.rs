@@ -1,7 +1,7 @@
 //! `larch patch` on a real repository and launcher, with a scripted compiler.
 
 #[cfg(test)]
-mod patch_commands_tests {
+pub mod patch_commands_tests {
     use super::super::*;
     use crate::release_plugin_runtime::write_runtime_inputs;
     use std::{
@@ -62,6 +62,29 @@ mod patch_commands_tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("mode");
     }
 
+    fn copy_tree(from: &Path, to: &Path) {
+        fs::create_dir_all(to).expect("directory");
+        for entry in fs::read_dir(from).expect("entries") {
+            let path = entry.expect("entry").path();
+            let to = to.join(path.file_name().expect("name"));
+            if path.is_dir() {
+                copy_tree(&path, &to);
+            } else {
+                fs::copy(&path, &to).expect("file");
+            }
+        }
+    }
+
+    /// `larch patch use` with these arguments: its lines.
+    pub fn use_with(folder: Option<&Path>, epic: &str, pace: &Pace) -> Result<Vec<String>, String> {
+        let args = UseArgs {
+            folder: folder.map(Path::to_owned),
+            epic: Some(epic.to_owned()),
+            undo: folder.is_none(),
+        };
+        used(&args, pace).map(|outcome| outcome.lines)
+    }
+
     impl Host for Scripted {
         fn missing(&self) -> Option<String> {
             self.missing.clone()
@@ -106,7 +129,7 @@ mod patch_commands_tests {
     }
 
     /// A clone with a release, two merged fixes and the installed release.
-    struct Fixture {
+    pub struct Fixture {
         directory: tempfile::TempDir,
         /// The patches directory by a path with a link in it.
         linked: Option<PathBuf>,
@@ -119,6 +142,27 @@ mod patch_commands_tests {
 
     impl Fixture {
         fn new() -> Self {
+            Self::with(None)
+        }
+
+        /// The release and its copies hold this checkout's `/implement-epic`,
+        /// and the copies are below `state` (#9917).
+        pub fn for_epics(state: &Path) -> Self {
+            let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/implement-epic");
+            let mut fixture = Self::with(Some(&skill));
+            fixture.linked = Some(state.join("larch/patches"));
+            fixture
+        }
+
+        /// The commits its release and its copies are of.
+        pub fn release(&self) -> Release {
+            Release {
+                projection: Some(self.base.projection.clone()),
+                source: Some(self.base.source.clone()),
+            }
+        }
+
+        fn with(skill: Option<&Path>) -> Self {
             let directory = tempfile::tempdir().expect("directory");
             let repo = directory.path().join("repo");
             fs::create_dir(&repo).expect("repository");
@@ -126,6 +170,9 @@ mod patch_commands_tests {
             git(&repo, &["config", "user.email", "test@example.invalid"]);
             git(&repo, &["config", "user.name", "Larch Test"]);
             write_runtime_inputs(&repo);
+            if let Some(skill) = skill {
+                copy_tree(skill, &repo.join("skills/implement-epic"));
+            }
             fs::write(
                 repo.join(".claude-plugin/plugin.json"),
                 format!("{{\n  \"name\": \"larch\",\n  \"version\": \"{VERSION}\"\n}}\n"),
@@ -188,7 +235,7 @@ mod patch_commands_tests {
             self.directory.path().join("repo")
         }
 
-        fn installed(&self) -> PathBuf {
+        pub fn installed(&self) -> PathBuf {
             let path = self.directory.path().join("installed");
             path.canonicalize().expect("installed release")
         }
@@ -221,7 +268,7 @@ mod patch_commands_tests {
             build(&worktrees, self.base.clone(), fixes, &self.patches(), host)
         }
 
-        fn one_fix(&self) -> Copy {
+        pub fn one_fix(&self) -> Copy {
             self.adapt(&self.fixes[0], "one half\n");
             self.build(&self.fixes[..1], &Scripted::default())
                 .expect("a copy")

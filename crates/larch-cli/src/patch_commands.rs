@@ -7,7 +7,7 @@
 
 mod copy;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 use crate::{
     github_repository_resolution::parse_github_remote_url,
@@ -100,24 +100,23 @@ pub struct ListArgs {
 pub fn run(command: PatchCommand) -> ExitCode {
     emit(match command {
         PatchCommand::Build(args) => built(&args),
-        PatchCommand::Use(args) => used(&args),
+        PatchCommand::Use(args) => used(&args, &Pace::real()),
         PatchCommand::List(args) => listed(args.release.as_deref()),
     })
 }
 
-fn used(args: &UseArgs) -> Verb {
-    let pace = Pace::real();
+fn used(args: &UseArgs, pace: &Pace) -> Verb {
     let epic = args.epic.as_deref().map(normalize_epic).transpose()?;
     let lines = match (&args.folder, epic) {
         (Some(folder), epic) => {
             let copy = in_place(folder, &copy::patches_dir()?)?;
             let mut lines = use_lines(&copy);
             if let Some(epic) = epic {
-                lines.extend(move_to(&epic, &copy, &pace)?);
+                lines.extend(move_to(&epic, &copy, pace)?);
             }
             lines
         }
-        (None, Some(epic)) => moving::undo(&epic, &pace)?,
+        (None, Some(epic)) => moving::undo(&epic, pace)?,
         (None, None) => return Err("name the copy's folder".to_owned()),
     };
     Ok(Outcome::ok(lines))

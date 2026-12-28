@@ -18,6 +18,7 @@ mod kept_installation_tests {
         moving,
         version::{Release, set_test_release},
     };
+    use crate::patch_commands::tests::patch_commands_tests::{Fixture, use_with};
     use clap::Parser;
     use larch_core::implement_epic::{
         blocks::{self, DurableState},
@@ -1345,5 +1346,152 @@ mod kept_installation_tests {
         fs::write(&brief, text).expect("brief");
         move_back(&kept, &first).expect("the way back");
         assert!(is_session(&kept.start(&kept.root).expect("back"), 3));
+    }
+
+    /// A run of the release that `fixture` made, which stopped `blocked`.
+    fn released(kind: ForgeKind) -> (Kept, Fixture) {
+        let mut kept = Kept::new(kind);
+        let scratch = fs::canonicalize(kept.world.scratch()).expect("scratch");
+        let fixture = Fixture::for_epics(&scratch);
+        kept.root = fixture.installed();
+        set_test_release(Some(fixture.release()));
+        (kept, fixture)
+    }
+
+    /// `patch use --epic` and `--undo --epic` with a copy that was built.
+    #[test]
+    fn patch_use_moves_a_run_to_a_copy_of_its_release_and_back() {
+        for kind in KINDS {
+            let (kept, fixture) = released(kind);
+            stopped(&kept, None);
+            let copy = fixture.one_fix().folder;
+            let pace = Pace::fake(0);
+            let root = kept.root.display();
+            let moved = use_with(Some(&copy), kept.epic, &pace).expect("moved");
+            for line in [
+                format!("moved\t{}\t{root}\t{}", kept.epic, copy.display()),
+                format!("loop\t{}", kept.dir().display()),
+                format!("restart\tclaude --plugin-dir '{}'", copy.display()),
+                format!("resume\t/implement-epic {}", kept.epic),
+            ] {
+                assert!(moved.contains(&line), "{line}: {moved:?}");
+            }
+            let cancelled = use_with(None, kept.epic, &pace).expect("cancelled");
+            let wanted = [
+                format!("cancelled\t{}", kept.epic),
+                format!("installation\t{root}"),
+            ];
+            assert_eq!(cancelled, wanted);
+            use_with(Some(&copy), kept.epic, &pace).expect("moved again");
+            // A copy that changed since is not run, and is again once whole.
+            let brief = copy.join(BRIEF);
+            let text = fs::read(&brief).expect("brief");
+            fs::write(&brief, "changed").expect("changed");
+            kept.refused(&copy);
+            fs::write(&brief, text).expect("brief");
+            assert!(is_session(&kept.start(&copy).expect("taken"), 2));
+            stop(&kept, "two");
+            let back = use_with(None, kept.epic, &pace).expect("back");
+            assert!(
+                back.contains(&format!("moved\t{}\t{}\t{root}", kept.epic, copy.display())),
+                "{back:?}"
+            );
+            assert!(is_session(&kept.start(&kept.root).expect("released"), 3));
+        }
+    }
+
+    #[test]
+    fn a_copy_of_another_release_gets_no_run() {
+        let (kept, fixture) = released(ForgeKind::GitHub);
+        set_test_release(Some(Release {
+            projection: Some("1".repeat(40)),
+            source: Some("2".repeat(40)),
+        }));
+        stopped(&kept, None);
+        let copy = fixture.one_fix().folder;
+        let why = use_with(Some(&copy), kept.epic, &Pace::fake(0)).expect_err("another base");
+        assert!(why.contains("build a copy of that release"), "{why}");
+        assert!(moving::standing(kept.epic).expect("no move").is_none());
+    }
+
+    /// Moves the run, or cancels its move, once a start was admitted.
+    struct Races<'a>(&'a dyn Fn());
+
+    impl Stops for Races<'_> {
+        fn watch(&self) -> Result<(), String> {
+            (self.0)();
+            Ok(())
+        }
+
+        fn stopped(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_start_that_races_a_move_or_its_cancel_issues_no_session() {
+        for kind in KINDS {
+            let kept = Kept::new(kind);
+            let cache = kept.root.parent().and_then(Path::parent).expect("cache");
+            let target = install(&cache.join("private"), "60.0.0", "patched build");
+            stopped(&kept, None);
+            let rows = kept.sessions();
+            let raced = |root: &Path, act: &dyn Fn()| {
+                let why = kept
+                    .start_by(root, None, None, &Races(act))
+                    .expect_err("raced");
+                assert!(why.contains("while this start began"), "{why}");
+                assert_eq!(kept.sessions(), rows, "no session is issued");
+            };
+            raced(&kept.root, &|| {
+                move_to(&kept, &target).expect("prepared");
+            });
+            raced(&target, &|| {
+                moving::undo(kept.epic, &Pace::fake(0)).expect("cancelled");
+            });
+            // The start let go of the loop's lock, so the move goes on.
+            move_to(&kept, &target).expect("prepared again");
+            assert!(is_session(&kept.start(&target).expect("taken"), 2));
+        }
+    }
+
+    /// A run that was never moved leaves nothing that an earlier launcher does
+    /// not know (#9917).
+    #[test]
+    fn a_run_that_was_never_moved_has_no_record_of_moves() {
+        let kept = Kept::new(ForgeKind::GitHub);
+        stopped(&kept, None);
+        assert!(is_session(&kept.start(&kept.root).expect("goes on"), 2));
+        assert!(moving::undo(kept.epic, &Pace::fake(0)).is_err());
+        let scratch = kept.world.scratch();
+        assert!(!scratch.join("larch/implement-epic/moves").exists());
+    }
+
+    /// The record is the machine's, so another Claude account follows the same
+    /// move. It can't prepare one: it can't read the stopped session (#9917).
+    #[test]
+    fn two_accounts_of_one_machine_share_a_move() {
+        let kept = Kept::new(ForgeKind::GitHub);
+        let cache = kept.root.parent().and_then(Path::parent).expect("cache");
+        let target = install(&cache.join("private"), "60.0.0", "patched build");
+        stopped(&kept, None);
+        let scratch = fs::canonicalize(kept.world.scratch()).expect("scratch");
+        let account = |dir: &str| {
+            let dir = scratch.join(dir).display().to_string();
+            set_test_var("CLAUDE_CONFIG_DIR", &dir);
+        };
+        account("other");
+        let why = move_to(&kept, &target).expect_err("the other account");
+        assert!(why.contains("outside the transcript root"), "{why}");
+        account("home/.claude");
+        move_to(&kept, &target).expect("the run's own account");
+        account("other");
+        let there = kept.start(&kept.root).expect("handed over");
+        assert!(there[0].starts_with("installation\t"), "{there:?}");
+        assert!(is_session(&kept.start(&target).expect("taken"), 2));
+        account("home/.claude");
+        let there = kept.start(&kept.root).expect("handed over");
+        assert!(there[0].starts_with("installation\t"), "{there:?}");
+        assert_eq!(kept.last(), 2, "one session");
     }
 }

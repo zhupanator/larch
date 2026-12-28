@@ -21,6 +21,7 @@ use crate::implement_epic_commands::{
     debugging::from_debugger,
     dispatch_verb,
     fixing::await_file_paced,
+    installation,
     ledger::v2_loop_dir,
     looping::{LoopPlace, Stops, end_loop, prepare, record_answer, start_loop, steps_line},
     refuse_protocol_one,
@@ -101,9 +102,27 @@ pub fn plugin_root() -> PathBuf {
     std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).expect("plugin root")
 }
 
+thread_local! {
+    /// The installation a moved run runs from (#9917); none is this checkout.
+    static INSTALLED: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Everything after this runs from the installation at `root` (#9917).
+pub fn run_from(root: &Path) {
+    set_test_var("CLAUDE_PLUGIN_ROOT", &root.display().to_string());
+    installation::set_test_executable(&root.join("bin/larch"));
+    INSTALLED.set(Some(root.to_owned()));
+}
+
+fn running_root() -> PathBuf {
+    INSTALLED
+        .with_borrow(Clone::clone)
+        .unwrap_or_else(plugin_root)
+}
+
 /// A shipped reference brief's path, `references/<name>`.
 pub fn reference(name: &str) -> String {
-    plugin_root()
+    running_root()
         .join("skills/implement-epic/references")
         .join(name)
         .display()
@@ -323,9 +342,14 @@ impl Harness {
         if !self.v58.get() {
             refuse_protocol_one(&line.verb)?;
         }
+        if INSTALLED.with_borrow(Option::is_some)
+            && let Some(root) = installation::admit_verb(&line.verb)?
+        {
+            return Err(installation::hand_over(&root));
+        }
         let outcome = match line.verb {
             ImplementEpicCommand::Brief(brief) => {
-                steps::brief_at(&brief, Some(&plugin_root().display().to_string()))
+                steps::brief_at(&brief, Some(&running_root().display().to_string()))
             }
             // The verb reads no environment under test: rule 4's settings,
             // on a clock that never sleeps.
@@ -435,7 +459,7 @@ impl Harness {
         self.record("loop-start");
         let epic = &normalize_epic(epic)?;
         let scratch = self.scratch();
-        let root = plugin_root();
+        let root = running_root();
         start_loop(
             &LoopPlace {
                 scratch: &scratch,

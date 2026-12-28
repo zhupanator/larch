@@ -401,7 +401,12 @@ pub(super) mod audit_epic_run_across_tests {
             timeline(&[
                 (
                     "s1",
-                    &["note: own 2: session the last one drained", "note: s1 own"],
+                    &[
+                        "note: own 2: session the last one drained",
+                        "note: s1 own",
+                        // The owner's own words, no start.
+                        "note: own 2: goes on in clone 10-1; its target is kept",
+                    ],
                 ),
                 ("s2", &["note: own 2: session the last one drained"]),
                 ("s3", &["note: own 2: more context"]),

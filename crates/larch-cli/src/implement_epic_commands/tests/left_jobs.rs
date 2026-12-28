@@ -9,7 +9,7 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
     use crate::implement_epic_commands::{
         JobWaitArgs, RecordArgs, StopJobsArgs,
         bindings::set_test_var,
-        replying::{record, stop_jobs},
+        replying::{newest_owner_of, record, stop_jobs},
         watching::job_wait,
     };
     use larch_adapters::SystemProcessIdentityHost;
@@ -64,6 +64,23 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
         set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
         set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.2");
         (world, registry)
+    }
+
+    /// #10074: a successor's brief that was listed but can't be read is an
+    /// error, never its predecessor's turn.
+    #[test]
+    fn a_listed_successor_whose_brief_is_unreadable_is_not_passed_over() {
+        let (world, _) = world();
+        let dir = world.run.step_dir("s4").expect("dir");
+        fs::create_dir_all(&dir).expect("dir");
+        fs::write(dir.join("brief-own.md"), "brief\n").expect("brief");
+        let listed = |names: &[&str]| {
+            let names = names.iter().map(|name| (*name).to_owned()).collect();
+            newest_owner_of(names, &dir, "s4")
+        };
+        assert!(listed(&["brief-own.md"]).is_ok());
+        let why = listed(&["brief-own-2.md", "brief-own.md"]).expect_err("unread");
+        assert!(why.ends_with("brief-own-2.md: no time"), "{why}");
     }
 
     /// Leave `job` running under the step directory `dir`, registered in

@@ -18,7 +18,7 @@ mod late_ci_tests {
     use larch_core::implement_epic::{
         ci::{Check, CheckState, CiVerdict, Conclusion, Optional, Producer},
         ci_absence::{Evidence, Expected, Unshown},
-        forge::ForgeKind,
+        forge::{ForgeKind, Mergeability},
         table::{StateTable, Step, StepKind, StepState, WaitingKind},
     };
     use larch_test_support::{CallHook, FakeRunForge, FakeState};
@@ -297,6 +297,33 @@ mod late_ci_tests {
         assert_eq!(result.expect("none").lines, ["none - - -"]);
         assert_eq!(waited, 600);
         assert_eq!(landed(&world).last().expect("end"), "merged s1");
+    }
+
+    /// #10074: a conflict or a pending merge status first read as the last
+    /// optional check is left out, at 600 s, is no `none`.
+    #[test]
+    fn a_merge_status_read_as_the_last_optional_check_is_left_out_is_asked_again() {
+        use Mergeability::{Clean, Conflict, Pending};
+        for (last, verdict, seconds) in [
+            (vec![Conflict], CiVerdict::Conflict, 630),
+            (vec![Pending, Conflict], CiVerdict::Conflict, 660),
+            (vec![Pending], CiVerdict::None, 630),
+            (vec![Conflict, Clean], CiVerdict::None, 630),
+        ] {
+            let (world, pr) = world(Expected::Nothing);
+            let lib = names(ForgeKind::GitHub).lib;
+            world.forge.script_checks(lib, &head(), vec![vec![scan()]]);
+            // One poll each 30 s before the one at 600 s.
+            let statuses = std::iter::repeat_n(Clean, 20).chain(last.iter().cloned());
+            world
+                .forge
+                .state()
+                .statuses
+                .insert(pr.clone(), statuses.map(|status| (status, false)).collect());
+            let (result, _, waited) = wait(&world, &pr);
+            let ended = result.expect("settled").verdict;
+            assert_eq!((ended, waited), (verdict, seconds), "{last:?}");
+        }
     }
 
     fn scan() -> Check {

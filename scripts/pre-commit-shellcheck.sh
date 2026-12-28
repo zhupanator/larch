@@ -10,77 +10,32 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 
-if [ -z "${CLAUDE_PLUGIN_ROOT:-}" ]; then
-    CLAUDE_PLUGIN_ROOT="$REPO_ROOT"
-fi
-export CLAUDE_PLUGIN_ROOT
+# The one parser of the inventory, built alone in a fraction of a second, so
+# the hook needs no built larch. CI's shellcheck job builds the same reader.
+# Its failure, or a failed build of it, fails the hook.
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+rustc --edition=2024 --crate-name larch_residual_bash_paths \
+  "$REPO_ROOT/crates/larch-harness-mark/src/residual_bash_main.rs" -o "$scratch/reader"
+"$scratch/reader" --root "$REPO_ROOT" >"$scratch/paths"
 
-if [ -z "${LARCH_BINARY:-}" ]; then
-    for candidate in "$REPO_ROOT/target/debug/larch" "$REPO_ROOT/target/release/larch"; do
-        if [ -x "$candidate" ]; then
-            LARCH_BINARY="$candidate"
-            break
-        fi
-    done
-fi
-if [ -n "${LARCH_BINARY:-}" ]; then
-    export LARCH_BINARY
-fi
-
-larch_residual_paths() {
-    "$CLAUDE_PLUGIN_ROOT/scripts/larch.sh" residual-bash paths --root "$REPO_ROOT"
-}
-
-filter_manifest_args() {
-    if [ "$#" -eq 0 ] || [ ! -f "$REPO_ROOT/scripts/residual-bash-paths.txt" ]; then
-        printf '%s\0' "$@"
-        return
-    fi
-    local argument relative manifest_output manifest_path
-    local manifest_paths=()
-    if ! manifest_output=$(larch_residual_paths); then
-        return 1
-    fi
-    while IFS= read -r manifest_path; do
-        manifest_paths[${#manifest_paths[@]}]="$manifest_path"
-    done <<<"$manifest_output"
-    for argument in "$@"; do
-        relative=$argument
-        case "$relative" in
-            "$REPO_ROOT"/*) relative=${relative#"$REPO_ROOT"/} ;;
-        esac
-        for manifest_path in "${manifest_paths[@]}"; do
-            if [ "$relative" = "$manifest_path" ]; then
-                printf '%s\0' "$argument"
-                break
-            fi
-        done
-    done
-}
-
-# Zero-args fast path: pre-commit may invoke us with no matching files
-# after type/file filtering. BSD xargs lacks --no-run-if-empty, so
-# return early to avoid spurious zero-arg shellcheck invocation.
-if [ "$#" -eq 0 ]; then
-  if [ -f "$REPO_ROOT/scripts/residual-bash-paths.txt" ]; then
-    manifest_paths=()
-    while IFS= read -r rel; do
-      manifest_paths+=("$REPO_ROOT/$rel")
-    done < <(larch_residual_paths)
-    set -- "${manifest_paths[@]}"
-  else
-    exit 0
+selected=()
+while IFS= read -r -d '' rel; do
+  if [ "$#" -eq 0 ]; then
+    selected+=("$REPO_ROOT/$rel")
+    continue
   fi
-else
-  filtered=()
-  while IFS= read -r -d '' item; do
-    filtered+=("$item")
-  done < <(filter_manifest_args "$@")
-  if [ "${#filtered[@]}" -eq 0 ]; then
-    exit 0
-  fi
-  set -- "${filtered[@]}"
+  for argument in "$@"; do
+    if [ "${argument#"$REPO_ROOT"/}" = "$rel" ]; then
+      selected+=("$argument")
+      break
+    fi
+  done
+done <"$scratch/paths"
+if [ "${#selected[@]}" -eq 0 ]; then
+  exit 0
 fi
+set -- "${selected[@]}"
 
 if ! command -v shellcheck >/dev/null 2>&1; then
   echo "pre-commit-shellcheck.sh: shellcheck binary not found on PATH" >&2

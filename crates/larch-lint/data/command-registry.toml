@@ -7429,16 +7429,6 @@ kind = "hook"
 rust = ["hook deny-run-in-background"]
 
 [[callers]]
-path = "scripts/pre-commit-bash-syntax.sh"
-kind = "script"
-rust = ["residual-bash paths"]
-
-[[callers]]
-path = "scripts/pre-commit-shellcheck.sh"
-kind = "script"
-rust = ["residual-bash paths"]
-
-[[callers]]
 path = "scripts/read-result-env.sh"
 kind = "script"
 rust = ["design read-result-env"]

@@ -36,9 +36,12 @@ pub const BGJOB_WAIT_MAX_CHUNK_S: i64 = 7200;
 /// Extra seconds before a wait abandons its chunk unconditionally.
 pub const BGJOB_WAIT_HARD_DEADLINE_GRACE_S: u64 = 30;
 /// Seconds a startup marker keeps a wait patient before it reports `DEAD`.
-pub const BGJOB_STARTUP_GRACE_S: i64 = 25;
+pub const BGJOB_STARTUP_GRACE_S: i64 = 60;
 /// Maximum foreground acknowledgement wait before coordinated startup recovery.
-pub const BGJOB_STARTUP_ACK_TIMEOUT_S: f64 = 25.0;
+///
+/// The daemon captures two identities before it acknowledges, and under heavy
+/// load each may take several `ps` calls that pass their time limit.
+pub const BGJOB_STARTUP_ACK_TIMEOUT_S: f64 = 60.0;
 /// Seconds an owner proven gone keeps its job alive before orphaning.
 pub const BGJOB_OWNER_GRACE_S: f64 = 120.0;
 /// Seconds a foreground-wait lease stays fresh after its last refresh (#8639).
@@ -1093,8 +1096,8 @@ mod tests {
     fn startup_marker_expires_after_its_grace_window() {
         let rows = ordered_rows(&render_rows(&startup_rows("demo-step", 1_000)));
         assert!(startup_in_progress(&rows, "demo-step", 1_000));
-        assert!(startup_in_progress(&rows, "demo-step", 1_025));
-        assert!(!startup_in_progress(&rows, "demo-step", 1_026));
+        assert!(startup_in_progress(&rows, "demo-step", 1_060));
+        assert!(!startup_in_progress(&rows, "demo-step", 1_061));
         assert!(!startup_in_progress(&rows, "demo-step", 999));
         assert!(!startup_in_progress(&rows, "other-step", 1_000));
         assert!(!startup_in_progress(&[], "demo-step", 1_000));

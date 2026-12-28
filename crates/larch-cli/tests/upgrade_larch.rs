@@ -150,7 +150,9 @@ fn auxiliary_commands_preserve_their_machine_output() {
         ])
         .assert()
         .failure()
-        .stderr(predicates::str::contains("an argument cannot be used with"));
+        .stderr(predicates::str::contains(
+            "cannot be used with '--current-version <CURRENT_VERSION>'",
+        ));
 }
 
 #[test]

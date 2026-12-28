@@ -215,11 +215,12 @@ mod audit_epic_run_figures_owners_tests {
                 none,
             ),
             (vec![ended, (FIRST, "09:59", "note", "own 2: stale")], none),
+            // A free note, another owner's, one logged too late, and none at
+            // all.
             (
                 vec![ended, (FIRST, "09:59", "note", "own 2: interrupted")],
-                none,
+                unknown,
             ),
-            // Another owner's, one logged too late, and none at all.
             (
                 vec![ended, (FIRST, "09:59", "note", "own 3: more")],
                 unknown,
@@ -324,7 +325,7 @@ mod audit_epic_run_figures_owners_tests {
             ),
             ("note", "own 2: other", "unknown: other"),
             ("own 2", "it went away", "unknown: it went away"),
-            ("note", "own 2: interrupted", "unknown: interrupted"),
+            ("note", "own 2: interrupted", "unknown: no line"),
         ] {
             let world = crafted(&owners, &[(FIRST, "09:30", phase, text)]);
             assert_eq!(why(&world, "b"), shown, "{phase}: {text}");

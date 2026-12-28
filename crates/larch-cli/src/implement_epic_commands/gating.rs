@@ -63,6 +63,8 @@ struct Waiter<'a> {
     unanswered: bool,
     /// Polls in a row that read the open change as conflicting.
     conflicts: u32,
+    /// The last poll read the open change's merge status as still pending.
+    pending: bool,
     /// What the last poll could not read or left out: a head the forge didn't
     /// give, or the gate's notes on its downstream pipelines.
     last_notes: Vec<String>,
@@ -180,6 +182,9 @@ impl<'a> Waiter<'a> {
         } else {
             self.conflicts = 0;
         }
+        let pending = open && change.mergeable == Mergeability::Pending;
+        let was_pending = std::mem::replace(&mut self.pending, pending);
+        let newly_pending = pending && !was_pending;
         if self.unanswered {
             self.adopt_or_start(open).await?;
         }
@@ -203,7 +208,7 @@ impl<'a> Waiter<'a> {
             let line = ci::conflict_line(&change.url);
             return Ok(Some(self.result(CiVerdict::Conflict, vec![line])));
         }
-        match gate {
+        let ended = match gate {
             // Nothing but requirements nobody answered yet.
             Gate::Ours { checks, .. } if !checks.is_empty() && !checked => {
                 self.name_missing(&checks);
@@ -228,22 +233,48 @@ impl<'a> Waiter<'a> {
                 }
                 // Only checks left out are there: the rest may still come.
                 if judged.is_empty() && self.forge.kind() == ForgeKind::GitHub {
-                    return self.unregistered(&change.base, &unshown, &present).await;
+                    self.unregistered(&change.base, &unshown, &present).await
+                } else {
+                    let url = url.unwrap_or_else(|| change.url.clone());
+                    let runs_in = project.unwrap_or_else(|| self.project.clone());
+                    let looks = (checks.as_slice(), judged.as_slice());
+                    self.decide(&change, settings, looks, &url, seconds, &runs_in)
+                        .await
                 }
-                let url = url.unwrap_or_else(|| change.url.clone());
-                let runs_in = project.unwrap_or_else(|| self.project.clone());
-                let looks = (checks.as_slice(), judged.as_slice());
-                self.decide(&change, settings, looks, &url, seconds, &runs_in)
-                    .await
             }
             Gate::NotYet | Gate::NoHead => Ok(None),
             Gate::Absent(unshown) => self.absent(&change, open, Some(&unshown)).await,
+        }?;
+        Ok(ended.and_then(|end| self.mergeable_end(end, &change, newly_pending)))
+    }
+
+    /// `end`, unless it passes a head that may not merge: no review may read
+    /// one, whatever found it passing. A conflict is told from a passing read
+    /// by the next poll, and a merge status the forge may still work out
+    /// (`newly_pending`) is asked once more, but not past the limit.
+    fn mergeable_end(
+        &self,
+        end: CiResult,
+        change: &ChangeRequest,
+        newly_pending: bool,
+    ) -> Option<CiResult> {
+        if !matches!(end.verdict, CiVerdict::Green | CiVerdict::None) {
+            return Some(end);
         }
+        if self.conflicts > 0 {
+            return (self.conflicts >= limits::CI_CONFLICT_POLLS).then(|| {
+                let line = ci::conflict_line(&change.url);
+                self.result(CiVerdict::Conflict, vec![line])
+            });
+        }
+        let asks_again = newly_pending && self.elapsed() < limits::CI_LIMIT_SECONDS;
+        (!asks_again).then_some(end)
     }
 
     /// The change was read with no head: said, and asked again at the next poll.
     fn no_head(&mut self) -> Option<CiResult> {
         self.conflicts = 0;
+        self.pending = false;
         self.note(vec![format!("{} was read with no head", self.pr)]);
         None
     }
@@ -378,7 +409,8 @@ impl<'a> Waiter<'a> {
         match evidence.decide(seconds, false) {
             Absence::Wait => Ok(None),
             Absence::NoCi(note) => {
-                if let Some(note) = note {
+                // Said once, though a conflict can hold this end back.
+                if let Some(note) = note.filter(|note| !self.notes.contains(note)) {
                     self.say(note);
                 }
                 Ok(Some(self.no_ci(evidence)))
@@ -558,10 +590,12 @@ fn none_line() -> String {
 /// Wait for the CI that gates `head` of `pr` (protocol 2): a 30 s poll and a
 /// 2 h limit, reads asked again, and with `start` the PR's CI started once
 /// where its configured head has none. A PR read as conflicting with its
-/// target on two polls in a row, with no gating checks at its head, ends the
-/// wait `conflict <PR URL>`. Each failure asked again, and each retry the
-/// forge holds back because the job's run is still going (no retry spent),
-/// is said on stderr and kept in `notes`.
+/// target on two polls in a row, with no gating checks at its head, with every
+/// check there passed or with none needed, ends the wait `conflict <PR URL>`.
+/// A passing poll that newly reads the merge status as pending is asked once
+/// more. Each failure asked again, and each retry the forge holds back because
+/// the job's run is still going (no retry spent), is said on stderr and kept in
+/// `notes`.
 ///
 /// A red ends the wait at the first failure that decides it, and names the
 /// jobs that still run; [`How::ended`] waits for those too, and retries none.
@@ -636,6 +670,7 @@ pub(super) async fn gated_wait_after(
         last_error: None,
         unanswered: false,
         conflicts: 0,
+        pending: false,
         last_notes: Vec::new(),
         patience: Patience::default(),
     };

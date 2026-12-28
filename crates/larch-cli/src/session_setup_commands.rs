@@ -21,7 +21,7 @@ use larch_adapters::{
 };
 use larch_core::{
     allowed_session_roots, cleanup_cache_sessions_root, implement_epic::version::Stale,
-    read_process_identity, validate_repo_root_value,
+    read_live_process_identity, validate_repo_root_value,
 };
 use std::{
     collections::BTreeMap,
@@ -666,7 +666,7 @@ fn setup_owner_identity() -> Result<SessionSetupOwner, String> {
     let process_id = i32::try_from(pid)
         .map_err(|_error| "failed to record session setup owner: invalid process ID".to_owned())?;
     let host = SystemProcessIdentityHost::new();
-    let identity = read_process_identity(&host, process_id, "")
+    let identity = read_live_process_identity(&host, process_id, "")
         .ok_or_else(|| "failed to record session setup owner identity".to_owned())?;
     let birth_identity = identity
         .birth_identity

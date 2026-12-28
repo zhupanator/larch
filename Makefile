@@ -698,6 +698,17 @@ test-dispatch-plan-voters:
 	cargo build --locked --package larch-cli
 	$(HARNESS_MARK) --label $@ -- env LARCH_BINARY="$(CURDIR)/target/debug/larch" bash scripts/test-plan-review-dispatch.sh
 
+# All Rust tests with plain `cargo test`: one process for each test program,
+# not for each test. Eight tests at a time were faster than sixteen (#10057).
+# The runner removes the homes of the ended run, whatever its result.
+RUST_TEST_THREADS ?= 8
+rust-test:
+	@result=0; \
+	cargo test --workspace --all-features --locked --tests --no-fail-fast -- --test-threads "$(RUST_TEST_THREADS)" || result=$$?; \
+	crates/larch-test-support/isolation/run-test.sh --clean; \
+	exit "$$result"
+
+.PHONY: rust-test
 build-larch-cli:
 	cargo build --locked --package larch-cli
 

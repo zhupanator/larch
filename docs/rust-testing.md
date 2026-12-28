@@ -305,8 +305,11 @@ Cargo starts every test through the runner that `.cargo/config.toml` names,
 `crates/larch-test-support/isolation/run-test.sh`. The test, and every program
 it starts, gets:
 
-- a new, empty `HOME` below `target/test-home`. The tests of one process share
-  it, so a test that reads its home makes one and passes it to what it tests;
+- a new, empty `HOME` below `target/test-home`, in a folder of its run. The tests
+  of one process share it, so a test that reads its home makes one and passes it
+  to what it tests. The first process of a run removes
+  the folders of ended and interrupted runs, and so does
+  `run-test.sh --clean`, which `make rust-test` calls at its end;
 - only the variables the runner lists. Your accounts, keys, tokens and `LARCH_*`
   settings aren't among them. A new switch for tests must be added there;
 - a `USER` and `LOGNAME` of its own process, since larch names locks and caches

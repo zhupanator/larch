@@ -565,10 +565,20 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Run `then` on this thread just before `who` first tries to take a round lock.
+/// Run `then` on this thread just before `who` first tries to take a round
+/// lock, or, for `the use of a look at <step>`, once [`round_state`] has read.
 #[cfg(test)]
 pub(super) fn set_test_before_lock(who: &str, then: impl FnOnce() + 'static) {
     BEFORE_LOCK.with(|slot| *slot.borrow_mut() = Some((who.to_owned(), Box::new(then))));
+}
+
+/// Run what [`set_test_before_lock`] set for `who`, once.
+#[cfg(test)]
+fn run_test_before(who: &str) {
+    if let Some((_, then)) = BEFORE_LOCK.with(|slot| slot.borrow_mut().take_if(|(of, _)| of == who))
+    {
+        then();
+    }
 }
 
 impl RoundLock {
@@ -579,11 +589,7 @@ impl RoundLock {
     /// Names the holder when the wait runs out, or the file that failed.
     pub(super) fn take(dir: &Path, who: &str, seconds: f64) -> Result<Self, String> {
         #[cfg(test)]
-        if let Some((_, then)) =
-            BEFORE_LOCK.with(|slot| slot.borrow_mut().take_if(|(of, _)| of == who))
-        {
-            then();
-        }
+        run_test_before(who);
         let path = dir.join(LOCK);
         let pid = std::process::id();
         let mark = uuid::Uuid::new_v4().simple();
@@ -760,7 +766,10 @@ pub(super) fn round_state(context: &Context) -> Result<RoundState, String> {
             reservations.insert(round, Reservation::parse(&text));
         }
     }
-    Ok((evidence_files(&context.dir)?, names, reservations))
+    let state = (evidence_files(&context.dir)?, names, reservations);
+    #[cfg(test)]
+    run_test_before(&format!("the use of a look at {}", context.step));
+    Ok(state)
 }
 
 /// Refuse a further round while a landing's recording is unfinished: the
@@ -900,18 +909,22 @@ pub fn round_review(args: &RoundFetchArgs) -> Verb {
     let mut lines = with_forge(&run.epic(), async |forge, _| {
         fetch(forge, &run, &context).await
     })?;
+    let unnamed = context.asked.is_empty();
     for _ in 0..LOOKS {
-        // With no PR given or listed, the prepared round's are the step's.
-        if context.asked.is_empty()
-            && let Some(prs) = prepared_prs(&context)?
-        {
-            context.prs.clone_from(&prs);
-            context.asked = prs;
-            lines.extend(with_forge(&run.epic(), async |forge, _| {
-                fetch(forge, &run, &context).await
-            })?);
-        }
         let seen = round_state(&context)?;
+        // With no PR given or listed, the prepared round's are the step's: of
+        // each look its own, and the fetch from them asks for another look.
+        if unnamed {
+            let prs = prepared_prs(&context, &seen)?;
+            if prs != context.asked {
+                context.prs.clone_from(&prs);
+                context.asked = prs;
+                lines.extend(with_forge(&run.epic(), async |forge, _| {
+                    fetch(forge, &run, &context).await
+                })?);
+                continue;
+            }
+        }
         let prepared = with_forge(&run.epic(), async |forge, _| {
             still_prepared(forge, &run, &context, &seen).await
         })?;

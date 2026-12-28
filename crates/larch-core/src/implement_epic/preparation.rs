@@ -82,7 +82,8 @@ impl Reservation {
 pub enum First {
     /// No round of it is open: it takes the next number.
     New,
-    /// Round `n` is open, prepared or not, its calls started or not.
+    /// Round `n` is open, prepared or not, its calls started or not, or its
+    /// answers not sorted yet.
     Open(u32),
     /// The review rounds that ran are at the cap.
     Capped(Vec<u32>),
@@ -113,7 +114,10 @@ pub fn first_review(
     let open = if let Some(round) = newest.filter(|round| !read(*round)) {
         // A round's record says what it is; only one with none asks the mark.
         let is_review = match inputs::of_round(files, round)? {
-            Some(record) => record.role == REVIEW && !whole_panel_answered(files, &record),
+            Some(record) => {
+                record.role == REVIEW
+                    && (!whole_panel_answered(files, &record) || unsorted(files, &record))
+            }
             None => {
                 !ran.contains(&round)
                     && reservations
@@ -149,6 +153,19 @@ fn whole_panel_answered(files: &Files, record: &Inputs) -> bool {
     let answer = |reviewer: &String| format!("findings-{}-{reviewer}.md", record.round);
     !record.panel.is_empty()
         && (record.panel.iter()).all(|reviewer| files.contains_key(&answer(reviewer)))
+}
+
+/// Whether only the sorting of the new findings is left of `record`'s round.
+///
+/// Its whole panel answered, and there is no `sort-<n>.md` yet. A sorting that
+/// can't be read is not done either: `review-panel` says what is wrong with it.
+#[must_use]
+pub fn unsorted(files: &Files, record: &Inputs) -> bool {
+    let round = record.round;
+    whole_panel_answered(files, record)
+        && inputs::asks_sorting(files, round)
+        && !files.contains_key(&record::file(round))
+        && record::state(files, round) != Ok(record::State::Empty)
 }
 
 /// Whether a reviewer answered round `round`.
@@ -316,6 +333,21 @@ mod tests {
         ] {
             assert_eq!(first(&one, past, false), First::Later(vec![1]));
         }
+        // Its sorting is still due, or was stopped before its record; one of an
+        // earlier larch's record never is.
+        let new = "## 1. blocking: wrong\nsrc/a.rs:1\n";
+        let (codex, sonnet) = (("findings-1-codex.md", new), ("findings-1-sonnet.md", "x"));
+        for open in [
+            &[bound, codex, sonnet][..],
+            &[bound, codex, sonnet, ("sort-1-opus-1.md", "x")],
+        ] {
+            assert_eq!(first(&one, open, false), First::Open(1));
+        }
+        let sorted = [bound, codex, sonnet, ("sort-1.md", "x")];
+        assert_eq!(first(&one, &sorted, false), First::Later(vec![1]));
+        let earlier = own.replace(&format!("{}\n", inputs::SORTING), "");
+        let earlier = [("inputs-1.md", earlier.as_str()), codex, sonnet];
+        assert_eq!(first(&one, &earlier, false), First::Later(vec![1]));
         // Answers with no record are an earlier larch's.
         assert_eq!(first(&one, &read[..1], false), First::Later(vec![1]));
         let full = [

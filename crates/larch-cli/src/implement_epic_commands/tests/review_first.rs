@@ -375,6 +375,53 @@ mod review_first_tests {
         assert_eq!(reservations(&world), 2);
     }
 
+    /// Step `s1` before its first hand-back: the state lists none of its PRs,
+    /// and their descriptions tell whose they are.
+    fn unlisted(kind: ForgeKind) -> (World, Vec<String>) {
+        let world = world(kind);
+        let given = prs(&world);
+        for change in world.forge.state().changes.values_mut() {
+            change.description = format!("part of {}#5", names(kind).app);
+        }
+        set_row(&world, |step| {
+            step.mr.clear();
+            step.head.clear();
+        });
+        (world, given)
+    }
+
+    /// With no PR given or listed, the PRs are of the look that the lock's
+    /// holder compares with, however the rounds change around it.
+    fn the_prs_are_those_of_the_look(kind: ForgeKind) {
+        // A preparation that ends right after the look, or before the lock.
+        for before in ["the use of a look at s1", "round-review of s1"] {
+            let (world, given) = unlisted(kind);
+            let run = world.run.dir.clone();
+            set_test_before_lock(before, move || {
+                assert_eq!(round(&first_of(&run, &given, &[]).expect("prepared")), 1);
+            });
+            assert_eq!(round(&reserve_for(&world, &[])), 1, "{before}");
+            assert_eq!(reservations(&world), 1);
+        }
+        // One of other PRs takes its place.
+        let (world, given) = unlisted(kind);
+        assert_eq!(round(&first(&world, &given, &[]).expect("one")), 1);
+        let other = [given[0].clone(), another(&world, kind, 12)];
+        let (run, prs) = (world.run.dir.clone(), other.clone());
+        set_test_before_lock("round-review of s1", move || {
+            let args = RoundFetchArgs {
+                run: run.clone(),
+                step: "s1".to_owned(),
+                prs: prs.to_vec(),
+            };
+            assert_eq!(round(&round_review(&args).expect("another")), 2);
+            assert_eq!(round(&first_of(&run, &prs, &[]).expect("two")), 2);
+        });
+        assert_eq!(round(&reserve_for(&world, &[])), 2);
+        assert_eq!(reservations(&world), 2);
+        assert_eq!(reserved_prs(&world, 2), other.join(","));
+    }
+
     /// An earlier larch's record that names no panel.
     fn a_record_with_no_panel_gets_the_logs(kind: ForgeKind) {
         for logged in [true, false] {
@@ -512,6 +559,29 @@ mod review_first_tests {
         }
     }
 
+    /// A round `round-review` took holds the order it was given too.
+    fn a_reorder_of_an_unbound_round_is_stale(kind: ForgeKind) {
+        let world = world(kind);
+        let mut given = prs(&world);
+        let third = another(&world, kind, 12);
+        set_row(&world, |step| {
+            step.mr.push(third.clone());
+            step.head.push(MOVED.to_owned());
+        });
+        given.push(third);
+        let mut other = given.clone();
+        other.swap(1, 2);
+        assert_eq!(round(&reserve_for(&world, &other)), 1);
+        let stale = first(&world, &given, &[]).expect("reordered");
+        stopped(&stale, 4, "stale 1: ");
+        assert!(!dir(&world).join("inputs-1.md").exists());
+        // The round is still good for its own order, and the way on for this.
+        assert_eq!(round(&first(&world, &other, &[]).expect("own order")), 1);
+        assert_eq!(take_printed(&world, &stale), 2);
+        assert_eq!(round(&first(&world, &given, &[]).expect("two")), 2);
+        assert_eq!(reserved_prs(&world, 2), given.join(","));
+    }
+
     /// A review that a reviewer answered before its change moved.
     fn an_answered_round_that_moved_has_a_way_on(kind: ForgeKind) {
         let world = world(kind);
@@ -567,6 +637,27 @@ mod review_first_tests {
         }
     }
 
+    /// A panel that stopped after its last answer, its sorting still due.
+    fn an_unsorted_review_goes_on_to_its_sorting(kind: ForgeKind) {
+        let world = world(kind);
+        let given = prs(&world);
+        let one = first(&world, &given, &[]).expect("one");
+        let new = "## 1. blocking: wrong\nsrc/a.rs:1\n";
+        for (file, text) in [("findings-1-codex.md", new), ("findings-1-sonnet.md", "x")] {
+            fs::write(dir(&world).join(file), text).expect("answer");
+        }
+        for prs in [&[][..], &given] {
+            let due = first(&world, prs, &[]).expect("due");
+            assert_eq!(round(&due), 1);
+            let said = |line: &String| line.starts_with("unsorted 1: ");
+            assert!(due.lines.iter().any(said), "{:?}", due.lines);
+            assert_eq!(due.lines.last(), one.lines.last());
+        }
+        assert_eq!(reservations(&world), 1);
+        fs::write(dir(&world).join("sort-1.md"), "x").expect("sorted");
+        stopped(&first(&world, &given, &[]).expect("later"), 6, "later 1: ");
+    }
+
     /// A PR the state lists since the preparation is reviewed too.
     fn a_pr_listed_since_makes_the_round_stale(kind: ForgeKind) {
         for recorded in [true, false] {
@@ -594,15 +685,7 @@ mod review_first_tests {
 
     /// Before the first hand-back the state lists no PR.
     fn a_preparations_prs_stand_for_none_given(kind: ForgeKind) {
-        let world = world(kind);
-        let given = prs(&world);
-        for change in world.forge.state().changes.values_mut() {
-            change.description = format!("part of {}#5", names(kind).app);
-        }
-        set_row(&world, |step| {
-            step.mr.clear();
-            step.head.clear();
-        });
+        let (world, given) = unlisted(kind);
         assert_eq!(round(&first(&world, &given, &[]).expect("one")), 1);
         assert_eq!(round(&reserve_for(&world, &[])), 1);
         assert_eq!(reservations(&world), 1);
@@ -808,5 +891,35 @@ mod review_first_tests {
     #[test]
     fn only_a_closed_pr_is_refused_on_gitlab() {
         only_a_closed_pr_is_refused(ForgeKind::GitLab);
+    }
+
+    #[test]
+    fn the_prs_are_those_of_the_look_on_github() {
+        the_prs_are_those_of_the_look(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn the_prs_are_those_of_the_look_on_gitlab() {
+        the_prs_are_those_of_the_look(ForgeKind::GitLab);
+    }
+
+    #[test]
+    fn a_reorder_of_an_unbound_round_is_stale_on_github() {
+        a_reorder_of_an_unbound_round_is_stale(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_reorder_of_an_unbound_round_is_stale_on_gitlab() {
+        a_reorder_of_an_unbound_round_is_stale(ForgeKind::GitLab);
+    }
+
+    #[test]
+    fn an_unsorted_review_goes_on_to_its_sorting_on_github() {
+        an_unsorted_review_goes_on_to_its_sorting(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn an_unsorted_review_goes_on_to_its_sorting_on_gitlab() {
+        an_unsorted_review_goes_on_to_its_sorting(ForgeKind::GitLab);
     }
 }

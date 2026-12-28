@@ -26,7 +26,7 @@ use larch_core::implement_epic::{
     forge::{ChangeRequest, ChangeState, Mergeability, RunForge},
     inputs::{self, Inputs, PrInput},
     panel_pins::Cli,
-    preparation::{First, Mark, Reservation, answered, first_review, prepared},
+    preparation::{First, Mark, Reservation, answered, first_review, prepared, unsorted},
     reformat,
     settings::reviewers_setting,
     staging::forge_merge_base,
@@ -167,7 +167,7 @@ async fn read_now(
 }
 
 /// What round `round` was prepared for and `now` is not, `None` while they
-/// agree. A round with no record yet was given PRs alone.
+/// agree. A round with no record yet was given PRs alone, by either command.
 fn moved(
     files: &Files,
     reservation: Option<&Reservation>,
@@ -177,7 +177,7 @@ fn moved(
         return Ok(record.differs(now));
     }
     let prs = now.references();
-    let had = reservation.filter(|had| had.mark == Some(Mark::First) && had.prs != prs);
+    let had = reservation.filter(|had| !had.prs.is_empty() && had.prs != prs);
     Ok(had.map(|had| format!("the PRs {}, not {}", had.prs.join(","), prs.join(","))))
 }
 
@@ -195,17 +195,19 @@ fn prs_of(
     ))
 }
 
-/// The PRs of the round prepared for a review that no reviewer was called for.
+/// The PRs of the round that `state` has prepared for a review and that no
+/// reviewer was called for; none without such a round.
 ///
 /// # Errors
-/// A file that can't be read.
-pub(super) fn prepared_prs(context: &Context) -> Result<Option<Vec<String>>, String> {
-    let (files, names, reservations) = round_files::round_state(context)?;
-    let Some(round) = prepared(&files, &names, &reservations, context.migrated)? else {
-        return Ok(None);
-    };
-    let had = prs_of(&files, reservations.get(&round), round)?;
-    Ok((!had.is_empty()).then_some(had))
+/// A round's record not in its form.
+pub(super) fn prepared_prs(
+    context: &Context,
+    (files, names, reservations): &RoundState,
+) -> Result<Vec<String>, String> {
+    prepared(files, names, reservations, context.migrated)?.map_or_else(
+        || Ok(Vec::new()),
+        |round| prs_of(files, reservations.get(&round), round),
+    )
 }
 
 /// The round that `round-review` gives again instead of a number of its own:
@@ -524,6 +526,7 @@ pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>) -> Verb {
     let files = round_inputs::trusted(&context.dir)?;
     let record = inputs::of_round(&files, round)?
         .ok_or_else(|| format!("round {round} has no {}", Inputs::file(round)))?;
+    let unsorted = unsorted(&files, &record);
     // The record posted first is the round's; an earlier larch's names none.
     let panel = if record.panel.is_empty() {
         panel
@@ -536,6 +539,11 @@ pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>) -> Verb {
     lines.push(format!("review {} of {REVIEW_CAP}", earlier + 1));
     lines.push(format!("round {round}"));
     lines.push(format!("panel {}", panel.join(" ")));
+    if unsorted {
+        lines.push(format!(
+            "unsorted {round}: every reviewer answered and the new findings are not sorted: go on with the review-panel call below, which sorts them and asks no reviewer again, before any triage"
+        ));
+    }
     let prs = prs.join(",");
     let mut next = format!(
         "next review-panel --run {} --step {} --role review --round {round} --prs {prs}",

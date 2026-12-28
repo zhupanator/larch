@@ -14,6 +14,7 @@
 use super::{
     Outcome, Run, Verb,
     binding::with_forge,
+    cleaning::CLONES,
     clone, locks,
     merge_target::change_and_url,
     rows,
@@ -41,6 +42,7 @@ use larch_core::{
 };
 use std::{
     collections::BTreeSet,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -69,10 +71,57 @@ fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+/// A worker's clone whose objects a bare clone reads in place, so that only
+/// what it lacks is fetched (#10045): a whole history took minutes. The shared
+/// lock keeps a cleaning from deleting it meanwhile.
+pub(super) struct Lender {
+    objects: PathBuf,
+    _lock: fs::File,
+}
+
+impl Lender {
+    /// The first clone of `url` in a step of a run beneath `runs` that no
+    /// cleaning holds. A clone that lacks objects of its own lends none.
+    pub(super) fn find(runs: &Path, url: &str) -> Option<Self> {
+        let below = |dir: &Path| {
+            let names = super::file_names(dir).into_iter();
+            names.map(|name| dir.join(name)).collect::<Vec<_>>()
+        };
+        let steps = below(runs)
+            .into_iter()
+            .flat_map(|run| below(&run.join("steps")));
+        steps.map(|step| step.join(CLONES)).find_map(|clones| {
+            if !fs::symlink_metadata(&clones).is_ok_and(|meta| meta.is_dir()) {
+                return None;
+            }
+            let lock = fs::File::open(&clones).ok()?;
+            lock.try_lock_shared().ok()?;
+            let git = clones
+                .join(clone::finished_clone(&clones, url)?)
+                .join(".git");
+            let objects = git.join("objects");
+            let partial = below(&objects.join("pack"))
+                .iter()
+                .any(|pack| pack.extension().is_some_and(|ext| ext == "promisor"));
+            (objects.is_dir() && !partial && !git.join("shallow").exists()).then_some(Self {
+                objects,
+                _lock: lock,
+            })
+        })
+    }
+}
+
+/// Where the skill keeps this machine's runs: `loop-start`'s `--scratch` is
+/// the temporary directory.
+fn runs_dir() -> PathBuf {
+    std::env::temp_dir().join("implement-epic")
+}
+
 /// A bare clone of the target project, with the PR's head at
 /// `refs/larch/head` and an open PR's target branch at `refs/larch/target`.
 pub(super) struct Bare {
     _scratch: tempfile::TempDir,
+    _lender: Option<Lender>,
     dir: PathBuf,
     git: rows::Git,
     /// Git with the user's configuration, for the fetches alone.
@@ -80,7 +129,22 @@ pub(super) struct Bare {
 }
 
 impl Bare {
+    /// With the objects of a clone of the project that a run on this machine
+    /// has, and without them when there is none or the fetch fails with them.
     pub(super) fn fetch(target: &ObjectSource) -> Result<Self, String> {
+        Self::fetch_beside(target, &runs_dir())
+    }
+
+    pub(super) fn fetch_beside(target: &ObjectSource, runs: &Path) -> Result<Self, String> {
+        if let Some(lender) = Lender::find(runs, &target.url)
+            && let Ok(bare) = Self::fetch_with(target, Some(lender))
+        {
+            return Ok(bare);
+        }
+        Self::fetch_with(target, None)
+    }
+
+    fn fetch_with(target: &ObjectSource, lender: Option<Lender>) -> Result<Self, String> {
         let scratch = tempfile::Builder::new()
             .prefix("implement-epic-carry-")
             .tempdir()
@@ -99,6 +163,11 @@ impl Bare {
         // that sets none of its own.
         git.set_config(&dir, "core.hooksPath", "/dev/null")
             .map_err(|error| format!("the bare clone's {error}"))?;
+        if let Some(lender) = &lender {
+            let list = dir.join("objects/info/alternates");
+            fs::write(&list, format!("{}\n", lender.objects.display()))
+                .map_err(|error| format!("{}: {error}", list.display()))?;
+        }
         let add = RemoteMutationRequest::Add {
             name: GitRemote::new("origin").map_err(text)?,
             url: GitUrl::new(target.url.as_str()).map_err(text)?,
@@ -111,6 +180,7 @@ impl Bare {
         // reaches a private project.
         let bare = Self {
             _scratch: scratch,
+            _lender: lender,
             remote: clone::Git::in_bare(&dir),
             dir,
             git,

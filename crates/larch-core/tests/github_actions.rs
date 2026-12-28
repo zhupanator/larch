@@ -34,6 +34,7 @@ struct FakeService {
     run: Result<WorkflowRun, GitHubActionsError>,
     archive: Result<WorkflowLogArchive, GitHubActionsError>,
     jobs: Result<Vec<WorkflowJob>, GitHubActionsError>,
+    recent_runs: Vec<WorkflowRun>,
 }
 
 fn unused_github<T>() -> GitHubFuture<'static, T> {
@@ -203,10 +204,23 @@ impl GitHubActionsService for FakeService {
     fn list_workflow_runs<'a>(
         &'a self,
         _repository: &'a GitHubRepositoryRef,
-        _filters: &'a WorkflowRunFilters,
+        filters: &'a WorkflowRunFilters,
         _cancellation: &'a dyn ProcessCancellation,
     ) -> GitHubActionsFuture<'a, Vec<WorkflowRun>> {
-        unused_actions()
+        // As GitHub does: newest first, and the limit counts matching runs only.
+        let runs = self
+            .recent_runs
+            .iter()
+            .filter(|run| {
+                filters
+                    .event
+                    .as_ref()
+                    .is_none_or(|event| *event == run.event)
+            })
+            .take(filters.effective_limit())
+            .cloned()
+            .collect();
+        Box::pin(async { Ok(runs) })
     }
 
     fn workflow_run<'a>(
@@ -307,7 +321,12 @@ const fn fake(
     archive: Result<WorkflowLogArchive, GitHubActionsError>,
     jobs: Result<Vec<WorkflowJob>, GitHubActionsError>,
 ) -> FakeService {
-    FakeService { run, archive, jobs }
+    FakeService {
+        run,
+        archive,
+        jobs,
+        recent_runs: Vec::new(),
+    }
 }
 
 #[test]
@@ -521,6 +540,47 @@ fn ci_timing_rust_jobs_keeps_the_legacy_monolithic_baseline() {
     assert_eq!(report.rows.len(), 1);
     assert_eq!(report.rows[0].shard, 1);
     assert_eq!(report.rows[0].seconds.to_bits(), 711.0_f64.to_bits());
+}
+
+#[test]
+fn ci_timing_samples_older_manual_runs_past_newer_push_runs() {
+    let recent = |database_id, event: &str| WorkflowRun {
+        database_id,
+        conclusion: Some("success".to_owned()),
+        event: event.to_owned(),
+        ..completed_run()
+    };
+    let mut service = fake(
+        Ok(completed_run()),
+        Ok(archive(&[])),
+        Ok(vec![WorkflowJob {
+            name: "rust-full shard 1".to_owned(),
+            status: "completed".to_owned(),
+            conclusion: Some("success".to_owned()),
+            wall_clock_seconds: Some(563.0),
+        }]),
+    );
+    service.recent_runs = vec![
+        recent(104, "push"),
+        recent(103, "push"),
+        recent(102, "push"),
+        recent(101, "workflow_dispatch"),
+    ];
+
+    let report = block_on(collect_rust_coverage_job_timing(
+        &service,
+        &repository(),
+        &CiTimingRunSelection::Recent {
+            branch: "main".to_owned(),
+            workflow: "ci.yaml".to_owned(),
+            limit: 2,
+        },
+        &NeverCancelled,
+    ))
+    .expect("collect timings of recent runs");
+
+    assert_eq!(report.sampled_run_ids, [101]);
+    assert_eq!(report.rows.len(), 1);
 }
 
 #[test]

@@ -55,7 +55,7 @@ fn is_larch(program: &str) -> bool {
 fn is_epic_verb(verb: &str) -> bool {
     matches!(
         verb,
-        "land" | "review-cli" | "review-panel" | "sort-findings"
+        "land" | "review-cli" | "review-first" | "review-panel" | "sort-findings"
     )
 }
 
@@ -76,21 +76,32 @@ pub fn entry_stop_grace(entry: &RegistryEntry) -> Result<Option<Duration>, Strin
     Ok(None)
 }
 
-/// Whether a worker's recorded command line, `<larch> bgjob start <command>`,
-/// runs an epic job. Its words are parted by spaces alone, so what stands before
-/// the verb may be a program with a space in its path or another program with
-/// arguments. It is the second only when a file shows it: a path an upgrade
-/// removed can't be told, and then the job has an epic job's stop.
+/// The `implement-epic` verb that the job of `entry` runs, by its recorded
+/// command; `None` for a job that is no epic job.
+#[must_use]
+pub fn entry_epic_verb(entry: &RegistryEntry) -> Option<&str> {
+    worker_verb(&entry.child.command_signature)
+}
+
 fn is_epic_worker(signature: &str) -> bool {
-    let Some((_, command)) = signature.split_once(" bgjob start ") else {
-        return false;
-    };
-    let Some((program, arguments)) = command.split_once(" implement-epic ") else {
-        return false;
-    };
-    is_larch(program)
-        && arguments.split(' ').next().is_some_and(is_epic_verb)
-        && (Path::new(program).is_file() || !is_program_with_arguments(program))
+    worker_verb(signature).is_some()
+}
+
+/// The verb of the epic job that a worker's recorded command line,
+/// `<larch> bgjob start <command>`, runs. Its words are parted by spaces alone,
+/// so what stands before the verb may be a program with a space in its path or
+/// another program with arguments. It is the second only when a file shows it:
+/// a path an upgrade removed can't be told, and then the job has an epic job's
+/// stop.
+fn worker_verb(signature: &str) -> Option<&str> {
+    let (_, command) = signature.split_once(" bgjob start ")?;
+    let (program, arguments) = command.split_once(" implement-epic ")?;
+    let verb = arguments
+        .split(' ')
+        .next()
+        .filter(|verb| is_epic_verb(verb))?;
+    (is_larch(program) && (Path::new(program).is_file() || !is_program_with_arguments(program)))
+        .then_some(verb)
 }
 
 /// Whether a part of `text` before one of its spaces is a program's file.
@@ -101,7 +112,7 @@ fn is_program_with_arguments(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_epic_command, is_epic_worker};
+    use super::{is_epic_command, is_epic_worker, worker_verb};
 
     #[test]
     fn only_larch_on_a_landing_or_a_reviewer_call_is_an_epic_job() {
@@ -121,6 +132,8 @@ mod tests {
             assert_eq!(is_epic_command(&words), epic, "{command}");
             let worker = format!("/p/bin/larch bgjob start {command}");
             assert_eq!(is_epic_worker(&worker), epic, "{worker}");
+            let verb = epic.then(|| words[2].as_str());
+            assert_eq!(worker_verb(&worker), verb, "{worker}");
         }
         assert!(!is_epic_worker("/p/larch.sh implement-epic land"));
     }

@@ -64,7 +64,8 @@ struct Posting {
     occurrence: usize,
     /// The SHA-256 of `body`.
     digest: String,
-    /// The SHA-256 of the local file's text, which no rule of redaction changes.
+    /// The SHA-256 of the local file's text, which no rule of redaction changes;
+    /// of the text of the comment that counts in its place, once there is one.
     source: String,
     state: State,
     /// How often it was sent.
@@ -215,9 +216,22 @@ impl Posting {
         let gives = self.state == State::Refused && gives_way(&self.file);
         if gives {
             let mut chosen = rounds::select(&self.step, comments, &self.account).chosen;
-            self.confirm(chosen.remove(&self.file));
+            self.replace(comments, chosen.remove(&self.file));
         }
         gives
+    }
+
+    /// Confirm it by the one of `comments` that counts in its place, whose text
+    /// is from then on what was posted.
+    fn replace(&mut self, comments: &[IdComment], id: Option<String>) {
+        let held = comments
+            .iter()
+            .find(|comment| Some(&comment.id) == id.as_ref())
+            .and_then(|comment| rounds::parse_comment(&self.step, &comment.body));
+        if let Some((_, text)) = held {
+            self.source = digest(&text);
+        }
+        self.confirm(id);
     }
 
     fn confirm(&mut self, comment: Option<String>) {
@@ -353,7 +367,7 @@ async fn settle_unknown(
     if counts.is_none() {
         return Err(row.pending());
     }
-    row.confirm(counts);
+    row.replace(comments, counts);
     Ok(())
 }
 
@@ -493,6 +507,19 @@ pub(super) fn open_posts(dir: &Path) -> Result<Vec<String>, String> {
 pub(super) fn is_unknown(dir: &Path, file: &str) -> Result<bool, String> {
     let rows = read(dir, file)?;
     Ok(rows.last().is_some_and(|row| row.state == State::Unknown))
+}
+
+/// Whether the last post of `file` is confirmed; `None` with no post recorded,
+/// or one confirmed of another text than `text`.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn confirmed(dir: &Path, file: &str, text: &str) -> Result<Option<bool>, String> {
+    let rows = read(dir, file)?;
+    Ok(rows.last().and_then(|row| match row.state {
+        State::Posted => (row.source == digest(text)).then_some(true),
+        State::Unknown | State::Refused => Some(false),
+    }))
 }
 
 /// Why a round of the step in `dir` can't go on: a file whose last post is

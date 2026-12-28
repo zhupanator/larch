@@ -85,14 +85,14 @@ impl Rule for CodexExecAuthRule {
         let mut findings = Vec::new();
         let vendors = Vendors::registered(repository)?;
         for path in repository.paths() {
-            let source = repository.read_utf8(path)?;
+            // Any other tracked file may be binary.
             if is_shell_path(path.as_str()) {
                 let syntax = repository.bash_syntax(path)?;
-                findings.extend(check_shell(path.as_str(), &source, &syntax)?);
+                findings.extend(check_shell(path.as_str(), &repository.read_utf8(path)?, &syntax)?);
             } else if is_markdown_path(path.as_str()) {
-                findings.extend(check_markdown(path.as_str(), &source)?);
+                findings.extend(check_markdown(path.as_str(), &repository.read_utf8(path)?)?);
             } else if has_lowercase_extension(path.as_str(), "rs") {
-                findings.extend(check_rust(path.as_str(), &source, &vendors)?);
+                findings.extend(check_rust(path.as_str(), &repository.read_utf8(path)?, &vendors)?);
             }
         }
         findings.sort();

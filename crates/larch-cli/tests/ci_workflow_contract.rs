@@ -171,7 +171,7 @@ fn required_rust_checks_cover_each_execution_shape_without_a_serial_full_gate() 
         &[
             "name: rust-coverage",
             "needs: [rust-selection, rust-full-lcov-tool, rust-full-shards, rust-full-policy, rust-partial, rust-skip]",
-            "if: always()",
+            "if: always() && github.event_name != 'push'",
             "FULL_SHARDS_RESULT",
             "FULL_POLICY_RESULT",
             "FULL_TOOL_RESULT",
@@ -192,7 +192,7 @@ fn required_rust_checks_cover_each_execution_shape_without_a_serial_full_gate() 
         &[
             "name: rust-gate",
             "needs: [rust-lint, rust-deny, rust-full-shards, rust-full-policy, rust-partial, rust-skip]",
-            "if: always()",
+            "if: always() && github.event_name != 'push'",
             "[ \"$lint_result\" = success ]",
             "[ \"$deny_result\" = success ]",
             "\"rust-full shard $full_shards_result\" \"rust-full policy $full_policy_result\"",
@@ -306,15 +306,16 @@ fn read(path: &str) -> String {
         .unwrap_or_else(|error| panic!("read {path}: {error}"))
 }
 
+const AFTER_MERGE: &str = ".github/workflows/after-merge.yaml";
 const COVERAGE_CACHE_LIMIT: &str = "COVERAGE_TARGET_CACHE_MAX_BYTES: \"2000000000\"";
 
 #[test]
 fn only_the_main_publisher_saves_rust_dependency_caches() {
-    let ci = read(".github/workflows/ci.yaml");
+    let ci = read(".github/workflows/ci.yaml") + &read(AFTER_MERGE);
     let publisher = read(".github/workflows/main-cache-publication.yaml");
     let coverage_action = read(".github/actions/rust-coverage/action.yaml");
 
-    // Pull request validation restores caches and never writes one.
+    // Validation restores caches and never writes one.
     assert!(!ci.contains("actions/cache/save@"));
     assert!(!ci.contains("uses: actions/cache@"));
     assert!(!ci.contains("COVERAGE_TARGET_CACHE_PUBLICATION: \"main-push\""));
@@ -385,7 +386,8 @@ fn only_the_main_publisher_saves_rust_dependency_caches() {
 
 #[test]
 fn rust_dependency_cache_consumers_match_the_published_profile() {
-    let ci_jobs = jobs(&read(".github/workflows/ci.yaml"));
+    let mut ci_jobs = jobs(&read(".github/workflows/ci.yaml"));
+    ci_jobs.extend(jobs(&read(AFTER_MERGE)));
     let consumers = ci_jobs
         .iter()
         .filter(|(_, job)| job.contains("uses: ./.github/actions/restore-rust-lint-deps"))
@@ -407,9 +409,16 @@ fn rust_dependency_cache_consumers_match_the_published_profile() {
         .collect::<Vec<_>>();
     assert_eq!(
         consumers,
-        ["test-harnesses", "rust-lint", "contains-pins", "agent-sync"]
+        [
+            "test-harnesses",
+            "rust-lint",
+            "contains-pins",
+            "agent-sync",
+            "build",
+            "rust-lint"
+        ]
     );
-    for id in ["rust-full-shards", "rust-full-policy"] {
+    for id in ["rust-full-shards", "rust-full-policy", "tests"] {
         let (_, job) = ci_jobs
             .iter()
             .find(|(job_id, _)| job_id == id)
@@ -445,6 +454,12 @@ fn rust_dependency_cache_consumers_match_the_published_profile() {
             // A red shard names all its failing tests, not only the first.
             "cargo llvm-cov nextest --no-report --no-fail-fast",
         ],
+    );
+    // Tests that share coverage files keep the report from reading one file
+    // for each process.
+    assert_contains_all(
+        before,
+        &["\n        LLVM_PROFILE_FILE_NAME: larch-%4m.profraw\n"],
     );
 
     // One reviewed size limit covers every producer.
@@ -874,4 +889,236 @@ fn a_pull_request_checkout_shows_the_scanners_what_the_full_history_shows() {
             assert_contains_all(&seen, &["+secret-merge", "+secret-octopus"]);
         }
     }
+}
+
+/// Each merge starts one run of everything, which the next merge can't cancel
+/// and which `larch ci main-health` finds as a push run of the `CI` workflow.
+#[test]
+fn a_push_to_main_starts_the_after_merge_checks_alone() {
+    let ci = read(".github/workflows/ci.yaml");
+    assert_contains_all(
+        &ci,
+        &[
+            "name: CI\n",
+            "\n  push:\n    branches:\n      - main\n",
+            "github.event_name == 'push' && format('push-{0}', github.sha)",
+            "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+        ],
+    );
+    for (id, job) in jobs(&ci) {
+        let condition = job
+            .lines()
+            .find_map(|line| line.strip_prefix("    if: "))
+            .unwrap_or_else(|| panic!("{id} runs on every event"));
+        if id == "after-merge" {
+            assert_eq!(condition, "github.event_name == 'push'");
+            assert_contains_all(&job, &["    uses: ./.github/workflows/after-merge.yaml\n"]);
+            continue;
+        }
+        assert!(
+            [
+                "github.event_name != 'push'",
+                "github.event_name == 'pull_request'",
+                "github.event_name == 'workflow_dispatch' && ",
+                // That job is skipped on a push.
+                "needs.rust-selection.result == 'success' && ",
+            ]
+            .iter()
+            .any(|start| {
+                condition
+                    .trim_start_matches("always() && ")
+                    .starts_with(start)
+            }),
+            "{id} runs on a push: {condition}"
+        );
+    }
+}
+
+#[test]
+fn the_after_merge_checks_leave_nothing_out() {
+    let workflow = read(AFTER_MERGE);
+    assert_contains_all(
+        &workflow,
+        &[
+            "  workflow_call:\n",
+            "make --keep-going -o build-larch-cli test-harnesses\n",
+            "scripts/larch.sh lint all ",
+            "scripts/larch.sh generate check\n",
+            "scripts/larch.sh checks contains-pins\n",
+            "scripts/larch.sh release plugin-runtime ",
+            "bash scripts/test-rust-integration-consumer.sh\n",
+            "make test-findings-classification\n",
+            "uses: ./.github/actions/rust-coverage\n",
+            "make rust-fmt\n",
+            "make rust-clippy\n",
+            "uses: EmbarkStudios/cargo-deny-action@",
+            "make lint-only\n",
+            "bash scripts/test-pipe-sigpipe-safety.sh\n",
+            "shellcheck -x --exclude=SC2329 --\n",
+            "agent-lint --pedantic .\n",
+            "agnix . --strict --target claude-code --config .agnix.toml\n",
+            "lintlang scan agents .claude/agents skills .claude/skills --min-severity high --fail-on fail\n",
+        ],
+    );
+
+    // A hook that `make lint-only` skips runs elsewhere in the workflow.
+    let skipped = workflow
+        .lines()
+        .find_map(|line| line.trim_start().strip_prefix("SKIP: "))
+        .expect("skipped hooks");
+    assert_eq!(
+        skipped,
+        "agnix,shellcheck,gitleaks,agent-lint,cargo-fmt,cargo-clippy,larch-lint,check-topology-rule-paths"
+    );
+
+    // Tools that start at once collide while they install the toolchain.
+    for (id, job) in jobs(&workflow) {
+        if id == "secrets" {
+            continue;
+        }
+        let steps = job.split("\n      - ").skip(1).collect::<Vec<_>>();
+        let install = steps
+            .iter()
+            .position(|step| step.starts_with("name: Install pinned Rust toolchain\n"))
+            .unwrap_or_else(|| panic!("{id} installs no toolchain"));
+        for step in &steps[..install] {
+            assert!(
+                [
+                    "uses: actions/checkout@",
+                    "id: main-cache-keys\n",
+                    "name: Start Rust coverage job timing\n"
+                ]
+                .iter()
+                .any(|start| step.starts_with(start)),
+                "{id} runs this before it installs the toolchain: {step}"
+            );
+        }
+    }
+}
+
+/// One job holds all tests to the floor and the exclusions of a pull request.
+#[test]
+fn the_after_merge_tests_keep_the_coverage_floor() {
+    let ci = jobs(&read(".github/workflows/ci.yaml"));
+    let after_merge = jobs(&read(AFTER_MERGE));
+    let job = |jobs: &[(String, String)], id: &str| {
+        jobs.iter()
+            .find(|(job_id, _)| job_id == id)
+            .unwrap_or_else(|| panic!("missing job {id}"))
+            .1
+            .clone()
+    };
+    let shards = job(&ci, "rust-full-shards");
+    let tests = job(&after_merge, "tests");
+    for name in [
+        "RUST_COVERAGE_MIN_LINES",
+        "RUST_COVERAGE_IGNORE_REGEX",
+        "CARGO_NEXTEST_VERSION",
+        "CARGO_NEXTEST_ARCHIVE_SHA256",
+        "CARGO_NEXTEST_BINARY_SHA256",
+        "CARGO_LLVM_COV_VERSION",
+        "CARGO_LLVM_COV_ARCHIVE_SHA256",
+        "CARGO_LLVM_COV_BINARY_SHA256",
+    ] {
+        let setting = shards
+            .lines()
+            .find(|line| line.trim_start().starts_with(&format!("{name}: ")))
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert_contains_all(&tests, &[&format!("{setting}\n")]);
+    }
+    assert_contains_all(
+        &tests,
+        &[
+            "\n      RUST_COVERAGE_MIN_LINES: \"88.000\"\n",
+            "\n      RUST_COVERAGE_EXECUTION_ROLE: test-shard\n",
+        ],
+    );
+    assert!(!tests.contains("RUST_COVERAGE_SHARD_COUNT"));
+    assert_contains_all(
+        &read(".github/actions/rust-coverage/action.yaml"),
+        &["combined:1|test-shard:1) coverage_apply_line_gate=true ;;"],
+    );
+}
+
+/// The shared `larch` is refused when it is missing, altered or of another commit.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_after_merge_checks_accept_only_the_larch_of_their_commit() {
+    let pack = step_script(AFTER_MERGE, "Pack larch with its commit and checksum");
+    let require = step_script(
+        AFTER_MERGE,
+        "Require the larch that this run built from this commit",
+    );
+    let accepts = |spoil: &dyn Fn(&Path)| {
+        let directory = tempfile::tempdir().expect("directory");
+        let root = directory.path();
+        fs::create_dir_all(root.join("target/debug")).expect("target");
+        fs::write(root.join("target/debug/larch"), "built").expect("larch");
+        let run = |script: &str| {
+            isolated("bash", root)
+                .args(["-c", script])
+                .env("GITHUB_SHA", "a".repeat(40))
+                .env("GITHUB_WORKSPACE", root)
+                .env("GITHUB_ENV", root.join("env"))
+                .env("RUNNER_TEMP", root)
+                .output()
+                .expect("run step")
+        };
+        assert!(run(&pack).status.success());
+        fs::remove_dir_all(root.join("target")).expect("another runner");
+        spoil(&root.join("larch"));
+        let accepted = run(&require).status.success();
+        assert_eq!(accepted, root.join("env").exists());
+        accepted
+    };
+    assert!(accepts(&|_| ()));
+    for name in ["larch", "commit", "SHA256SUMS"] {
+        assert!(!accepts(&|shared| {
+            fs::remove_file(shared.join(name)).expect("remove");
+        }));
+        assert!(!accepts(&|shared| {
+            fs::write(shared.join(name), "other").expect("alter");
+        }));
+    }
+    assert!(!accepts(&|shared| {
+        let status = isolated("bash", shared)
+            .args([
+                "-c",
+                "echo other > commit && sha256sum larch commit > SHA256SUMS",
+            ])
+            .status()
+            .expect("another commit");
+        assert!(status.success());
+    }));
+}
+
+/// After a merge both scanners read every commit that main holds.
+#[test]
+fn the_after_merge_secret_scans_read_the_full_history() {
+    let workflow = read(AFTER_MERGE);
+    let (_, secrets) = jobs(&workflow)
+        .into_iter()
+        .find(|(id, _)| id == "secrets")
+        .expect("secrets job");
+    assert_contains_all(
+        &secrets,
+        &[
+            "          fetch-depth: 0\n",
+            "          head: ${{ github.sha }}\n",
+            "          extra_args: --only-verified\n",
+        ],
+    );
+    // TruffleHog scans a range when it gets a base.
+    assert!(!secrets.contains("base:"));
+
+    let scans = |path: &str, step: &str| {
+        step_script(path, step)
+            .lines()
+            .filter(|line| line.starts_with("scan_history \""))
+            .map(|line| line.replace("${BASE}..", ""))
+            .collect::<Vec<_>>()
+    };
+    let full = scans(AFTER_MERGE, "Scan the full git history");
+    assert_eq!(full.len(), 2);
+    assert_eq!(full, scans(".github/workflows/ci.yaml", "Scan git history"));
 }

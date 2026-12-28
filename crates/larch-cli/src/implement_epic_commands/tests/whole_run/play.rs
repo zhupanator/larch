@@ -287,11 +287,38 @@ impl Owner<'_> {
         head
     }
 
-    /// Step 3: the risk and the panel, then the first review at `head`
-    /// with no finding. The hand-back's `reviewers:` value.
+    /// Step 3: the first review at `head`, with no finding. The hand-back's
+    /// `reviewers:` value.
     pub fn first_review_clean(&self, head: &str) -> String {
-        assert_eq!(self.verb("panel", &[]), ["panel codex sonnet"]);
-        self.review_clean(head)
+        let end = self.first_review(&[]);
+        let round = end.split(' ').nth(1).expect("its round").to_owned();
+        self.close_clean(head, &round, end)
+    }
+
+    /// `review-first` with `extra` words, the wait it asks for, and the same
+    /// command again. The last line of the outcome.
+    pub fn first_review(&self, extra: &[&str]) -> String {
+        let mut words = vec!["--prs", self.pr];
+        words.extend_from_slice(extra);
+        let started = self.verb("review-first", &words);
+        let wait = started.last().expect("a wait line");
+        assert!(wait.starts_with("wait first-"), "{started:?}");
+        self.session.harness.waited("review-first", usize::MAX);
+        self.collect_first(&words)
+    }
+
+    /// The outcome of the first review, by `review-first` with `words`: its
+    /// last line, each reviewer's clone kept for its checks.
+    fn collect_first(&self, words: &[&str]) -> String {
+        let done = self.verb("review-first", words);
+        for line in &done {
+            if let Some(outcome) = line.strip_prefix("outcome ") {
+                let cells: Vec<&str> = outcome.split('\t').collect();
+                let harness = self.session.harness;
+                harness.keep_review_clone(self.step, cells[0], cells[4]);
+            }
+        }
+        done.last().expect("a last line").clone()
     }
 
     /// One reviewer's call as `role` in `round`, its brief filled for
@@ -458,21 +485,6 @@ impl Owner<'_> {
         last
     }
 
-    /// A review round at `head` with no finding: the round reserved, each
-    /// reviewer called, Opus standing in when neither Codex nor Sonnet is
-    /// left, then a triage and compiled list with no finding. The
-    /// hand-back's `reviewers:` value.
-    pub fn review_clean(&self, head: &str) -> String {
-        let reserved = self.verb("round-review", &["--prs", self.pr]);
-        let round = reserved
-            .last()
-            .and_then(|line| line.strip_prefix("round "))
-            .unwrap_or_else(|| panic!("{reserved:?}"))
-            .to_owned();
-        let end = self.panel("review", (&round, &round), &["codex", "sonnet"], &[]);
-        self.close_clean(head, &round, end)
-    }
-
     /// Review `round`, which no finding is left of, from its panel's last
     /// line `end` to its compiled list. The hand-back's `reviewers:` value.
     pub fn close_clean(&self, head: &str, round: &str, mut end: String) -> String {
@@ -498,11 +510,15 @@ impl Owner<'_> {
         } else {
             failed.join(",")
         };
-        self.log(
-            "review",
-            &format!("{round} ran {} failed {failed_text}", ran.join(",")),
-        );
         let dir = self.session.step_dir(self.step);
+        // `review-first` wrote the first review's line itself.
+        let log = fs::read_to_string(dir.join("log.md")).expect("log");
+        if !log.contains(&format!(" review: {round} ran ")) {
+            self.log(
+                "review",
+                &format!("{round} ran {} failed {failed_text}", ran.join(",")),
+            );
+        }
         let dir_text = dir.display().to_string();
         self.write(
             &format!("triage-{round}.md"),

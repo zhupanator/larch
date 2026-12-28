@@ -7,7 +7,7 @@
 //! Each Agent call it plays is recorded with its description and model.
 use super::{
     super::{World, block_on, names},
-    host_calls::{Caller, Form, HostCall, Operation, cut_off, of_verb},
+    host_calls::{Caller, Form, HostCall, Operation, cut_off, of_verb, waits_of},
     panel::FakePanel,
     records::files_named,
     served::git_runs,
@@ -15,7 +15,7 @@ use super::{
 use crate::audit_epic_run_commands::audited::{Audited, audited};
 use crate::gitlab_service::with_test_gitlab;
 use crate::implement_epic_commands::{
-    ImplementEpicCommand, Outcome, Run,
+    ImplementEpicCommand, Outcome, ReviewFirstArgs, ReviewPanelArgs, Run, Verb,
     binding::{Pace, normalize_epic, set_test_checkout},
     bindings::{self, set_test_var},
     cleaning::CLONES,
@@ -26,7 +26,11 @@ use crate::implement_epic_commands::{
     ledger::v2_loop_dir,
     looping::{LoopPlace, Stops, end_loop, prepare, record_answer, start_loop, steps_line},
     refuse_protocol_one,
-    review_cli::sorting,
+    review_cli::{panel::review_panel_holding, sorting},
+    review_first::{
+        dispatch::{EFFECTS, Effects},
+        review_first_at,
+    },
     reviewers::{LOG, append_log},
     steps,
     watching::watch_once,
@@ -49,6 +53,7 @@ use larch_core::report::{InstructionDeliveries, InstructionUse};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::{Path, PathBuf},
 };
 
@@ -135,6 +140,9 @@ pub fn reference(name: &str) -> String {
         .to_string()
 }
 
+/// The words a cut job's unwinding carries: any other panic is a failure.
+const CUT: &str = "the job is cut off";
+
 /// A whole run on one fake forge: its world, its panel, and what it called.
 pub struct Harness {
     pub world: World,
@@ -161,6 +169,8 @@ pub struct Harness {
     recovering: Cell<bool>,
     /// The verbs now called are a job's own, not its caller's.
     in_job: Cell<bool>,
+    /// The next job of `review-first` is cut off after its first call.
+    cut_review: Cell<bool>,
     host_calls: RefCell<Vec<HostCall>>,
     /// Each filled brief of an agent not started yet, by its description.
     briefs: RefCell<BTreeMap<String, PathBuf>>,
@@ -211,6 +221,7 @@ impl Harness {
             caller: Cell::new(Caller::Driver),
             recovering: Cell::new(false),
             in_job: Cell::new(false),
+            cut_review: Cell::new(false),
             host_calls: RefCell::new(Vec::new()),
             briefs: RefCell::new(BTreeMap::new()),
             deliveries: RefCell::new(InstructionDeliveries::default()),
@@ -413,6 +424,92 @@ impl Harness {
         self.count(cut_off(self.caller.get(), job, waits));
     }
 
+    /// The caller waited for the job that `verb` started, `most` times at most.
+    pub fn waited(&self, verb: &str, most: usize) {
+        self.count(waits_of(self.caller.get(), verb, most));
+    }
+
+    /// Cut the next job of `review-first` off after its first reviewer's
+    /// call, as a killed process leaves it.
+    pub fn cut_next_review(&self) {
+        self.cut_review.set(true);
+    }
+
+    /// `review-first`, whose job runs here by its own command line and leaves
+    /// the files that a job leaves.
+    fn review_first(&self, args: &ReviewFirstArgs) -> Verb {
+        let start = |dir: &Path, name: &str, words: &[String]| {
+            let words: Vec<&str> = words[2..].iter().map(String::as_str).collect();
+            let jobs = dir.join("bgjob");
+            let write = |end: &str, text: String| {
+                std::fs::write(jobs.join(format!("{name}.{end}")), text).expect("job file");
+            };
+            std::fs::create_dir_all(&jobs).expect("bgjob");
+            write("stdout.log", String::new());
+            let job = AssertUnwindSafe(|| self.in_job(|| self.run(&words)));
+            match catch_unwind(job) {
+                Ok(done) => {
+                    let done = done?;
+                    write("stdout.log", done.lines.join("\n") + "\n");
+                    write("result.env", format!("BGJOB_RC={}\n", done.code));
+                }
+                Err(cut) if cut.downcast_ref::<&str>() == Some(&CUT) => self.in_job.set(false),
+                Err(failure) => resume_unwind(failure),
+            }
+            Ok(format!("BGJOB_STATUS=STARTED\nBGJOB_STEP={name}\n"))
+        };
+        let panel = |args: &ReviewPanelArgs, held: &[String]| self.job_panel(args, held);
+        let effects = Effects {
+            start: &start,
+            panel: &panel,
+            ..EFFECTS
+        };
+        let root = running_root().display().to_string();
+        review_first_at(args, Some(&root), &effects)
+    }
+
+    /// The panel of `review-first`'s job, or, cut off, its first call alone.
+    fn job_panel(&self, args: &ReviewPanelArgs, held: &[String]) -> Verb {
+        let round = args.round.to_string();
+        if self.cut_review.replace(false) {
+            let run = args.run.display().to_string();
+            self.ok(&[
+                "review-cli",
+                "--run",
+                &run,
+                "--step",
+                &args.step,
+                "--cli",
+                &args.call[0],
+                "--role",
+                "review",
+                "--round",
+                &round,
+                "--attempt",
+                "1",
+                "--brief",
+                &args.call[1],
+                "--clone",
+                &args.call[2],
+                "--prs",
+                &args.prs,
+                "--post",
+                &args.prs,
+            ]);
+            // No panic message: nothing went wrong.
+            resume_unwind(Box::new(CUT));
+        }
+        let before = self.panel.reads().len();
+        let done = review_panel_holding(args, held);
+        let mut calls = Vec::new();
+        for call in args.call.chunks(3) {
+            calls.push("--call");
+            calls.extend(call.iter().map(String::as_str));
+        }
+        self.deliver_to_panel(&calls, &self.panel.reads()[before..]);
+        done
+    }
+
     /// The caller sent `what` to an agent under way (`SendMessage`).
     pub fn message(&self, what: &str) {
         self.count([HostCall {
@@ -529,6 +626,7 @@ impl Harness {
                     block_on(await_file_paced(&wait, &Pace::fake(0), &settings, || {}))
                 })
             }
+            ImplementEpicCommand::ReviewFirst(first) => self.review_first(&first),
             verb => dispatch_verb(verb),
         };
         if matches!(argv[0], "review-cli" | "review-panel") {

@@ -6,7 +6,7 @@ mod review_first_tests {
     use super::super::{World, names};
     use crate::implement_epic_commands::{
         BriefArgs, Outcome, PanelArgs, ReviewFirstArgs, RoundFetchArgs, Verb,
-        review_first::review_first_at,
+        review_first::{dispatch::NO_JOB, review_first_at},
         round_files::{round_review, set_test_before_lock},
         steps::{brief_at, panel as panel_verb},
     };
@@ -84,6 +84,8 @@ mod review_first_tests {
             prs: prs.to_vec(),
             add: Vec::new(),
             context_file: None,
+            spent: Vec::new(),
+            in_job: false,
         }
     }
 
@@ -92,7 +94,7 @@ mod review_first_tests {
             add: add.iter().map(|name| (*name).to_owned()).collect(),
             ..arguments(run, prs)
         };
-        review_first_at(&args, root().to_str())
+        review_first_at(&args, root().to_str(), &NO_JOB)
     }
 
     fn first(world: &World, prs: &[String], add: &[&str]) -> Verb {
@@ -207,13 +209,11 @@ mod review_first_tests {
                 assert!(done.lines.iter().any(|had| had == line), "{:?}", done.lines);
             }
             let next = done.lines.last().expect("next");
-            assert!(next.starts_with("next review-panel --run "), "{next}");
+            assert!(next.starts_with("wait first-1-1\twait --run "), "{next}");
             for cli in panel.split(' ') {
                 let brief = dir(&world).join(format!("brief-review-{cli}-1.md"));
-                assert!(
-                    next.contains(&format!(" --call {cli} {} ", brief.display())),
-                    "{next}"
-                );
+                let line = format!("assignment {cli}\t{}\tfindings-1-{cli}.md", brief.display());
+                assert!(done.lines.contains(&line), "{:?}", done.lines);
                 let text = fs::read_to_string(&brief).expect("brief");
                 assert!(text.contains(LOWER) && text.contains(UPPER), "{text}");
             }
@@ -458,7 +458,8 @@ mod review_first_tests {
                 .iter()
                 .filter(|line| line.starts_with("assignment "));
             assert_eq!(assigned.count(), 3);
-            assert!(again.lines.last().expect("next").contains(" --call fable "));
+            let fable = |line: &String| line.starts_with("assignment fable\t");
+            assert!(again.lines.iter().any(fable), "{:?}", again.lines);
             let kept = fs::read_to_string(&path).expect("record");
             assert!(kept.contains("panel: -\n"), "{kept}");
         }
@@ -502,8 +503,12 @@ mod review_first_tests {
         recheck(LOWER);
         let limited = first(&world, &given, &[]).expect("limited");
         assert_eq!(round(&limited), 1);
-        let next = limited.lines.last().expect("next");
-        assert!(next.ends_with(" --paths src/a.rs"), "{next}");
+        let next = limited
+            .lines
+            .iter()
+            .find(|line| line.starts_with("paths "))
+            .expect("paths");
+        assert!(next.ends_with("paths src/a.rs"), "{next}");
         // An edit outside the paths, from the same merge base.
         set_head(&world, &pr, MOVED);
         let stale = first(&world, &given, &[]).expect("moved");
@@ -513,7 +518,7 @@ mod review_first_tests {
         assert_eq!(round(&whole), 2);
         let said = |line: &String| line.contains("whole change") && line.contains("reformat-check");
         assert!(whole.lines.iter().any(said), "{:?}", whole.lines);
-        assert!(!whole.lines.last().expect("next").contains("--paths"));
+        assert!(!whole.lines.iter().any(|line| line.starts_with("paths ")));
         assert_eq!(round(&reserve(&world)), 2);
         // The recheck at this head makes another round of it.
         recheck(MOVED);
@@ -521,8 +526,12 @@ mod review_first_tests {
         stopped(&stale, 4, "stale 2: ");
         assert_eq!(take_printed(&world, &stale), 3);
         let limited = first(&world, &[], &[]).expect("limited");
-        let next = limited.lines.last().expect("next");
-        assert!(next.ends_with(" --paths src/a.rs"), "{next}");
+        let next = limited
+            .lines
+            .iter()
+            .find(|line| line.starts_with("paths "))
+            .expect("paths");
+        assert!(next.ends_with("paths src/a.rs"), "{next}");
     }
 
     /// The order given is the round's, by either command.
@@ -622,7 +631,8 @@ mod review_first_tests {
         assert!(text.expect("brief").contains(MOVED));
     }
 
-    /// A review that ran whole, or that is sorted, is not ready to run.
+    /// A review that ran whole, or that is sorted, is not ready to run once a
+    /// triage has read it.
     fn a_finished_review_is_not_prepared_again(kind: ForgeKind) {
         for last in ["findings-1-sonnet.md", "sort-1.md"] {
             let world = world(kind);
@@ -631,6 +641,16 @@ mod review_first_tests {
             for file in ["findings-1-codex.md", last] {
                 fs::write(dir(&world).join(file), "x").expect("file");
             }
+            if last == "sort-1.md" {
+                // It is on no PR, so the review goes on until it is.
+                assert_eq!(round(&first(&world, &given, &[]).expect("owed")), 1);
+            } else {
+                // Its answers are given until a triage has read them.
+                let done = first(&world, &given, &[]).expect("collected");
+                let end = "answered 1 ran codex,sonnet failed -";
+                assert_eq!(done.lines.last().map(String::as_str), Some(end));
+            }
+            fs::write(dir(&world).join("triage-1.md"), "x").expect("triage");
             for prs in [&[][..], &given] {
                 stopped(&first(&world, prs, &[]).expect("later"), 6, "later 1: ");
             }
@@ -649,12 +669,10 @@ mod review_first_tests {
         for prs in [&[][..], &given] {
             let due = first(&world, prs, &[]).expect("due");
             assert_eq!(round(&due), 1);
-            let said = |line: &String| line.starts_with("unsorted 1: ");
-            assert!(due.lines.iter().any(said), "{:?}", due.lines);
             assert_eq!(due.lines.last(), one.lines.last());
         }
         assert_eq!(reservations(&world), 1);
-        fs::write(dir(&world).join("sort-1.md"), "x").expect("sorted");
+        fs::write(dir(&world).join("triage-1.md"), "x").expect("triage");
         stopped(&first(&world, &given, &[]).expect("later"), 6, "later 1: ");
     }
 
@@ -679,7 +697,8 @@ mod review_first_tests {
             assert_eq!(reserved_prs(&world, 2), prs(&world).join(","));
             let two = first(&world, &[], &[]).expect("two");
             assert_eq!(round(&two), 2);
-            assert!(two.lines.last().expect("next").contains(&third));
+            let record = fs::read_to_string(dir(&world).join("inputs-2.md")).expect("record");
+            assert!(record.contains(&third), "{record}");
         }
     }
 
@@ -702,7 +721,7 @@ mod review_first_tests {
             context_file: Some(file.to_path_buf()),
             ..arguments(&world.run.dir, &prs(&world))
         };
-        let call = |file: &Path| review_first_at(&args(file), root().to_str());
+        let call = |file: &Path| review_first_at(&args(file), root().to_str(), &NO_JOB);
         call(&file).expect_err("no such file");
         assert_eq!(reservations(&world), 0);
         let context = "PR 11 stacks on PR 10. slow: the job test took 40 minutes.";

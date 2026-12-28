@@ -63,11 +63,11 @@ runs:
             coverage_run_policy=true
             ;;
         esac
-        if [ "$RUST_COVERAGE_EXECUTION_ROLE" = combined ] && [ "$coverage_shard_count" -eq 1 ]; then
-          coverage_apply_line_gate=true
-        else
-          coverage_apply_line_gate=false
-        fi
+        # Only a run of all tests can be held to the floor.
+        case "$RUST_COVERAGE_EXECUTION_ROLE:$coverage_shard_count" in
+          combined:1|test-shard:1) coverage_apply_line_gate=true ;;
+          *) coverage_apply_line_gate=false ;;
+        esac
         if [ "$COVERAGE_TARGET_CACHE_ENABLED" = true ]; then
           target_cache_policy="$COVERAGE_TARGET_CACHE_PUBLICATION"
         else
@@ -339,7 +339,13 @@ runs:
         esac
         printf 'tool-setup\t%s\t%s\t%s\n' "$((finished - started))" "$outcome" "$outcomes" \
           >> "$COVERAGE_TIMING_FILE"
+    # cargo-llvm-cov puts this name into LLVM_PROFILE_FILE. With %4m the
+    # processes of one executable share four files and merge their counters into
+    # them under a lock. With %p every process leaves a file of its own, and the
+    # report has to read them all.
     - name: Run Rust coverage phases
+      env:
+        LLVM_PROFILE_FILE_NAME: larch-%4m.profraw
       shell: bash
       run: |
         set -euo pipefail
@@ -365,11 +371,11 @@ runs:
           return "$result"
         }
 
-        require_process_scoped_profile() {
+        require_pooled_profile() {
           case "${LLVM_PROFILE_FILE:?}" in
-            *%p*) ;;
+            */"${LLVM_PROFILE_FILE_NAME:?}") ;;
             *)
-              printf 'coverage profile path must include a process placeholder: %s\n' \
+              printf 'coverage profile path must be the shared pool: %s\n' \
                 "$LLVM_PROFILE_FILE" >&2
               return 1
               ;;
@@ -480,7 +486,7 @@ runs:
         run_doctests() (
           eval "$(cargo llvm-cov show-env --sh)" &&
           unset CARGO_LLVM_COV_SHOW_ENV &&
-          require_process_scoped_profile &&
+          require_pooled_profile &&
           cargo test --doc --workspace --all-features --locked \
             --target-dir "$coverage_target_dir"
         )
@@ -501,7 +507,7 @@ runs:
           test -x "$coverage_larch" &&
           eval "$(CARGO_TARGET_DIR="$coverage_target_dir" cargo llvm-cov show-env --sh)" &&
           unset CARGO_LLVM_COV_SHOW_ENV &&
-          require_process_scoped_profile &&
+          require_pooled_profile &&
           CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$coverage_larch" \
             "$GITHUB_WORKSPACE/scripts/larch.sh" --version &&
           CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$coverage_larch" \
@@ -512,7 +518,7 @@ runs:
         run_nextest() (
           eval "$(CARGO_TARGET_DIR="$coverage_target_dir" cargo llvm-cov show-env --sh)" &&
           unset CARGO_LLVM_COV_SHOW_ENV &&
-          require_process_scoped_profile &&
+          require_pooled_profile &&
           partition_arguments=() &&
           if [ "$COVERAGE_SHARD_COUNT" -gt 1 ]; then
             partition_arguments=(--partition "hash:${COVERAGE_SHARD_INDEX}/${COVERAGE_SHARD_COUNT}")
@@ -578,7 +584,7 @@ runs:
                   run_repository_policy "$test_threads"
                 ;;
               parallel)
-                # Both branches use a process-scoped profile path and write
+                # Both branches use the pooled profile path and write
                 # separate logs and timing rows. Wait for both before reporting
                 # so no profraw producer can race coverage collection.
                 run_parallel_coverage_phases "$test_threads"

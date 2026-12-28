@@ -494,6 +494,13 @@ mod timeline_tests {
         ];
         assert_eq!(told(&ended[..3]), None);
         assert_eq!(told(&ended), Some(2));
+        // `ci-wait` takes a head in either case and logs it as given.
+        let upper = HEAD.to_ascii_uppercase();
+        let given = ended
+            .clone()
+            .map(|(phase, text)| (phase, text.replace(HEAD, &upper)));
+        assert!(given[0].1.contains(&upper));
+        assert_eq!(told(&given), Some(2));
         // The next wait says anew what it left out, and one cut off says nothing.
         let again = [("wait", wait(HEAD)), ("pipeline", no_ci(HEAD))];
         assert_eq!(told(&[&ended[..], &again[..]].concat()), Some(0));

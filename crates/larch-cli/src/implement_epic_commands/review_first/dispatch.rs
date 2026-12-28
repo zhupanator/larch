@@ -522,8 +522,8 @@ async fn unposted(
 ///
 /// # Errors
 /// A round for which nothing names a panel, or whose panel has not one of the
-/// reviewers `added`, nothing then logged; and its files, the log or the PR
-/// can't be read, or the log not written.
+/// reviewers `added`, nothing then settled or logged; and its files, the log or
+/// the PR can't be read, or the log not written.
 async fn report(
     forge: &dyn RunForge,
     run: &Run,
@@ -533,10 +533,13 @@ async fn report(
     let mut files = round_inputs::trusted(dir)?;
     inputs::drop_strays(step, &mut files);
     // The files that are there tell some of the reviewers, never all.
-    if panel_asked(dir, &files, round)?.is_empty() {
+    let panel = panel_asked(dir, &files, round)?;
+    if panel.is_empty() {
         return Err(no_panel(step, round));
     }
-    // First, as a row cut short leaves the usage unread until it is whole.
+    not_lacking(step, &files, (round, &panel), added)?;
+    // Before the usage is read, which a row cut short prevents until it is
+    // whole.
     if let Some(why) = unrecorded(&outstanding::settle(dir), round) {
         return Ok(Some(Outcome::with_code(why, REFUSED_EXIT)));
     }
@@ -577,7 +580,6 @@ async fn report(
     lines.extend(left(&files, round)?);
     let (end, code) = took.end(round);
     lines.push(end);
-    not_lacking(step, dir, &files, (round, added))?;
     log_review(run, step, round)?;
     Ok(Some(Outcome::with_code(lines, code)))
 }

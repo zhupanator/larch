@@ -311,7 +311,15 @@ fn only_a_waived_check_is_left_out(kind: ForgeKind) {
         let running = format!("pipeline running {} {head}: run `ci-wait ", owner.pr);
         not_agreed(&owner, &owner.first(&[]), (9, &running));
 
-        let words = ["--pr", owner.pr.as_str(), "--head", &head];
+        // The wait takes the head in either case.
+        let given = if lone {
+            head.to_ascii_uppercase()
+        } else {
+            head.clone()
+        };
+        // The fake GitHub finds a head's checks by its spelling, a real one not.
+        forge.script_checks(project, &given, vec![checks.clone()]);
+        let words = ["--pr", owner.pr.as_str(), "--head", &given];
         let waited = owner.s1("ci-wait", &words);
         let verdict = if lone { "none " } else { "green " };
         assert!(waited[0].starts_with(verdict), "{waited:?}");
@@ -326,23 +334,36 @@ fn only_a_waived_check_is_left_out(kind: ForgeKind) {
 }
 
 /// A reviewer the bound panel lacks is refused as before the collection, with
-/// nothing written, and the same command without it goes on.
+/// nothing written, also while a call's usage row is still to be settled or its
+/// record can't be read, and the same command without it goes on.
 fn an_added_reviewer_is_refused_after_the_collection(kind: ForgeKind) {
     let owner = collected(kind);
     let words = ["--prs", owner.pr.as_str(), "--add", "fable"];
     let before = keep(&owner, "before-add");
     let log = owner.read("log.md");
-    let why = owner.refused(&words);
-    assert!(
-        why.contains("this review's panel is recorded as codex sonnet, without fable: its round is bound to that panel, so leave the `--add` out"),
-        "{why}"
-    );
+    let whole = owner.read("cli-usage.tsv");
+    let (rest, row) = whole.trim_end().rsplit_once('\n').expect("a row");
+    let (cut, call) = (format!("{rest}\n"), ".cli-call-9-1-1");
+    owner.write("cli-usage.tsv", &cut);
+    let ended = format!("ended\n{row}\nassignment 0123456789ab\n");
+    for record in ["no record\n", &ended] {
+        owner.write(call, record);
+        let why = owner.refused(&words);
+        assert!(
+            why.contains("this review's panel is recorded as codex sonnet, without fable: its round is bound to that panel, so leave the `--add` out"),
+            "{why}"
+        );
+        assert_eq!(owner.read(call), record);
+        assert_eq!(owner.read("cli-usage.tsv"), cut);
+    }
     assert_eq!(owner.read("log.md"), log);
     assert_eq!(comments(&owner).len(), before.comments.len());
     for name in RECORDS {
         assert!(!owner.dir.join(name).exists(), "{name}");
     }
     agreed(&owner, &owner.first(&["--add", "sonnet"]), "without it");
+    assert_eq!(owner.read("cli-usage.tsv"), whole);
+    assert!(!owner.dir.join(call).exists());
 }
 
 /// Acceptance 2: a record whose post nothing confirms gives no agreement, and

@@ -15,7 +15,6 @@ use super::{
     read_file, read_optional_file,
     replying::newest_owner,
     restricting::{self, Reader},
-    review_cli::panel::panel_asked,
     reviewers,
     round_files::{self, Context, RoundLock, RoundState},
     round_inputs, steps,
@@ -389,16 +388,15 @@ fn lacks_none(step: &str, (panel, bound): (&[String], bool), added: &[Cli]) -> R
     ))
 }
 
-/// [`lacks_none`] of round `round`, whose reviewers have answered.
+/// [`lacks_none`] of round `round`, whose `panel` is known.
 fn not_lacking(
     step: &str,
-    dir: &Path,
     files: &Files,
-    (round, added): (u32, &[Cli]),
+    (round, panel): (u32, &[String]),
+    added: &[Cli],
 ) -> Result<(), String> {
     let bound = inputs::of_round(files, round)?.is_some_and(|record| !record.panel.is_empty());
-    let panel = panel_asked(dir, files, round)?;
-    lacks_none(step, (&panel, bound), added)
+    lacks_none(step, (panel, bound), added)
 }
 
 /// Why the bound round `round` can go no further: nothing names its panel.

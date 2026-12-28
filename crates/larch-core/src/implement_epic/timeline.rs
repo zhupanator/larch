@@ -491,17 +491,19 @@ pub struct Waited {
 }
 
 impl Waited {
-    /// The last wait at `head` that `entries` tell the end of.
+    /// The last wait at `head` that `entries` tell the end of. The log has the
+    /// head as the wait was given it, in either case.
     #[must_use]
     pub fn last(entries: &[Entry], head: &str) -> Option<Self> {
+        let of = |logged: &str| logged.eq_ignore_ascii_case(head);
         let mut waived = BTreeSet::new();
         let mut last = None;
         for entry in entries {
             match entry.form() {
                 // A wait that was cut off leaves the next one nothing.
-                Ok(Some(Text::Wait(wait))) if wait.head == head => waived.clear(),
-                Ok(Some(Text::Waived(note))) if note.head == head => waived = note.jobs,
-                Ok(Some(Text::Pipeline(pipeline))) if pipeline.head == head => {
+                Ok(Some(Text::Wait(wait))) if of(&wait.head) => waived.clear(),
+                Ok(Some(Text::Waived(note))) if of(&note.head) => waived = note.jobs,
+                Ok(Some(Text::Pipeline(pipeline))) if of(&pipeline.head) => {
                     last = Some(Self {
                         pipeline,
                         waived: std::mem::take(&mut waived),

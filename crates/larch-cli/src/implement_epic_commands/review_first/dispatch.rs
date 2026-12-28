@@ -111,7 +111,7 @@ impl LiveJob {
     /// whatever its name.
     fn calls(&self) -> bool {
         let verb = self.verb.as_deref();
-        !self.first() && matches!(verb, Some("review-panel" | "review-cli" | "sort-findings"))
+        matches!(verb, Some("review-panel" | "review-cli" | "sort-findings"))
     }
 }
 
@@ -472,8 +472,9 @@ fn settled(dir: &Path, round: u32) -> Result<Outstanding, String> {
 
 /// Whether a file of round `round` is not confirmed on the PR: an answer, an
 /// addition to the round's record such as an ended call, a judge's call or the
-/// sorting record. The PR is read only for a file whose post no record here
-/// tells of, such as one that a fetch brought.
+/// sorting record. For all but an answer, the comment that counts must hold
+/// the text that is here, whatever the record of its post says. One that is on
+/// the PR no more is confirmed by the record that this very text was there.
 ///
 /// # Errors
 /// A record or the PR's comments that can't be read.
@@ -482,7 +483,7 @@ async fn unposted(
     (step, dir, files): (&str, &Path, &Files),
     round: u32,
 ) -> Result<bool, String> {
-    let mut untold = Vec::new();
+    let mut told = Vec::new();
     for (name, text) in files {
         if rounds::round_of_any(name) != Some(round) {
             continue;
@@ -494,14 +495,13 @@ async fn unposted(
         } else if name.starts_with("sort-")
             || name.starts_with("inputs-") && inputs::fault(step, name, text, files).is_none()
         {
-            match posting::confirmed(dir, name)? {
-                Some(true) => {}
+            match posting::confirmed(dir, name, text)? {
                 Some(false) => return Ok(true),
-                None => untold.push(name),
+                had => told.push((name, text, had.is_some())),
             }
         }
     }
-    if untold.is_empty() {
+    if told.is_empty() {
         return Ok(false);
     }
     let prs = inputs::of_round(files, round)?.map_or_else(Vec::new, |record| record.references());
@@ -511,12 +511,17 @@ async fn unposted(
     let there = counting_files(forge, step, first)
         .await
         .map_err(|why| format!("the PR's comments could not be read: {why}"))?;
-    Ok(untold.into_iter().any(|name| !there.contains_key(name)))
+    Ok(told.into_iter().any(|(name, text, had)| {
+        !there
+            .get(name)
+            .map_or(had, |posted| rounds::is_post_of(posted, text))
+    }))
 }
 
 /// What every assignment of round `round` came to, once each reviewer answered
 /// or is out, the new findings are sorted and every file of it is on the PR.
-/// The step's log gets its `review` line, once.
+/// The step's log gets its `review` line, once. While a call's charge can't be
+/// recorded, the lines say so instead, and nothing is logged.
 ///
 /// # Errors
 /// A round for which nothing names a panel; and its files, the log or the PR
@@ -539,6 +544,9 @@ async fn report(
         || unposted(forge, (step, dir, &files), round).await?
     {
         return Ok(None);
+    }
+    if let Some(why) = unrecorded(&outstanding::settle(dir), round) {
+        return Ok(Some(Outcome::with_code(why, REFUSED_EXIT)));
     }
     let rows = usage_rows(dir)?;
     let clones = clones(dir, round)?;
@@ -619,7 +627,7 @@ fn log_review(
 
 /// How far a review is whose answers no triage has read yet.
 pub(super) enum Collected {
-    /// Everything of it is done.
+    /// Everything of it is done, but for a charge that the lines may name.
     Done(Outcome),
     /// Something is still to do, or there is no such review: its round, when a
     /// file of it is not on the PR.

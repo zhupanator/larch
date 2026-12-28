@@ -13,8 +13,8 @@ use crate::implement_epic_commands::{
     },
 };
 use larch_core::implement_epic::{
-    forge::{FailureKind, ForgeKind},
-    inputs, panel_sessions,
+    forge::{Comment, FailureKind, ForgeKind},
+    inputs, panel_sessions, rounds,
 };
 use larch_test_support::{CallHook, FakeRunForge};
 use std::{
@@ -883,27 +883,33 @@ fn live_job(name: &str, verb: &str) -> LiveJob {
 }
 
 /// Behaviors 3 and 7: a reviewer job of another name, alive before its first
-/// record of a call, is waited for, and nothing starts beside it.
+/// record of a call, is waited for, and nothing starts beside it, whether or
+/// not its name begins as those of `review-first`'s own do.
 fn a_live_job_of_another_name_is_waited_for(kind: ForgeKind) {
-    for verb in ["review-panel", "review-cli", "sort-findings"] {
+    for (name, verb) in [
+        ("old-panel", "review-panel"),
+        ("old-panel", "review-cli"),
+        ("old-panel", "sort-findings"),
+        ("first-review", "review-panel"),
+    ] {
         let owner = ready(kind);
         let live = |job| owner.jobs.live.borrow_mut().push(job);
         live(live_job("ci-1", "land"));
-        live(live_job("old-panel", verb));
+        live(live_job(name, verb));
         let waiting = owner.first(&["--prs", &owner.pr]);
         assert_eq!(waiting.code, 0, "{:?}", waiting.lines);
         assert_eq!(waiting.lines.len(), 2, "{:?}", waiting.lines);
-        assert!(waiting.lines[1].starts_with("wait old-panel\twait --run "));
+        assert!(waiting.lines[1].starts_with(&format!("wait {name}\twait --run ")));
         assert!(owner.jobs.started.borrow().is_empty());
         // One that started once the job had is seen before its first call.
         owner.jobs.live.borrow_mut().clear();
-        owner.jobs.beside.replace(Some(live_job("old-panel", verb)));
+        owner.jobs.beside.replace(Some(live_job(name, verb)));
         owner.first(&["--prs", &owner.pr]);
         assert_eq!(owner.jobs.started.borrow().len(), 1);
         let printed = owner.read("bgjob/first-1-1.stdout.log");
-        assert!(printed.contains("\nwait old-panel\t"), "{printed}");
+        assert!(printed.contains(&format!("\nwait {name}\t")), "{printed}");
         assert_eq!(owner.cli_calls(), [0; 4]);
-        assert!(last(&owner.first(&[]).lines).starts_with("wait old-panel\t"));
+        assert!(last(&owner.first(&[]).lines).starts_with(&format!("wait {name}\t")));
         owner.jobs.live.borrow_mut().clear();
         assert_eq!(owner.first(&[]).code, 1);
         owner.first(&[]);
@@ -953,6 +959,55 @@ fn a_charge_that_is_not_recorded_holds_every_call(kind: ForgeKind) {
     let done = owner.first(&[]);
     assert_eq!(done.code, 0, "{:?}", done.lines);
     assert_eq!(owner.cli_calls(), [1, 2, 0, 1]);
+}
+
+/// Acceptance 3: a clean panel, each of whose files is on the PR, has no
+/// outcome while the charge of its last call can't be put into the usage file:
+/// neither the job nor the next call gives or logs one.
+fn a_whole_panel_waits_for_its_last_charge(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    let usage = owner.dir.join("cli-usage.tsv");
+    let claude = owner.bin.join("claude");
+    let script = fs::read_to_string(&claude).expect("claude");
+    let begin = "begin sonnet;";
+    assert!(script.contains(begin), "{script}");
+    let shut = format!("{begin} chmod 444 '{}';", usage.display());
+    fs::write(&claude, script.replace(begin, &shut)).expect("claude");
+    let held = |lines: &[String]| {
+        let text = lines.join("\n");
+        assert!(
+            text.contains("\nunsettled the usage of the call "),
+            "{text}"
+        );
+        assert!(last(lines).starts_with("again: "), "{text}");
+        assert!(!text.contains("\noutcome "), "{text}");
+        assert_eq!(owner.review_lines(), [] as [String; 0]);
+    };
+    for _ in 0..2 {
+        let ended = if owner.jobs.started.borrow().is_empty() {
+            to_the_end(&owner)
+        } else {
+            owner.first(&[])
+        };
+        assert_eq!(ended.code, 1, "{:?}", ended.lines);
+        held(&ended.lines);
+    }
+    let printed = owner.read("bgjob/first-1-1.stdout.log");
+    held(&printed.lines().map(str::to_owned).collect::<Vec<_>>());
+    assert_eq!(owner.read("bgjob/first-1-1.result.env"), "BGJOB_RC=1\n");
+    // Both answers, which are of one text.
+    assert_eq!(posted(&owner, "findings-1-sonnet.md"), 2);
+    fs::set_permissions(&usage, fs::Permissions::from_mode(0o644)).expect("mode");
+    let done = owner.first(&[]);
+    assert_eq!(done.code, 0, "{:?}", done.lines);
+    assert_eq!(
+        owner.outcomes(&done),
+        ["codex answered calls 1", "sonnet answered calls 1"]
+    );
+    assert_eq!(owner.review_rows(), 2);
+    assert_eq!(owner.review_lines(), ["1 ran codex,sonnet failed -"]);
+    assert_eq!(owner.cli_calls(), [1, 1, 0, 0]);
+    assert_eq!(owner.jobs.started.borrow().len(), 1);
 }
 
 /// Acceptance 3: a judge's call that was cut off is made again only once the
@@ -1100,6 +1155,110 @@ fn an_unconfirmed_record_holds_the_outcome(kind: ForgeKind) {
     }
 }
 
+/// What [`add_other`] adds to a file's text.
+const OTHER: &str = "another record's line";
+
+/// Post on `pr`, as the run's account, the round file at `file` with one line
+/// more.
+fn add_other(forge: &FakeRunForge, pr: &str, file: &Path) {
+    let name = file.file_name().expect("name").to_string_lossy();
+    let text = fs::read_to_string(file).expect("text") + OTHER;
+    let body = rounds::compose_protocol_two_comment("s1", &name, "x", &text).expect("comment");
+    let mut state = forge.state();
+    state.next_number += 1;
+    let id = state.next_number.to_string();
+    let comments = &mut state.changes.get_mut(pr).expect("pr").comments;
+    comments.push(Comment {
+        id,
+        author: "run-bot".to_owned(),
+        author_id: String::new(),
+        trusted: true,
+        body,
+        created_at: String::new(),
+        system: false,
+    });
+    drop(state);
+}
+
+/// Acceptance 3: a sorting record on the PR with another text than the one
+/// here confirms nothing, whatever the record of its post says: there is no
+/// outcome until that comment is gone and the PR has the one here.
+fn another_sorting_record_on_the_pr_holds_the_outcome(kind: ForgeKind) {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Other {
+        /// There before the post, of which no record is made.
+        Before,
+        /// Posted a moment before the post, which lands too.
+        Beside,
+        /// Posted once the post was refused.
+        Later,
+    }
+    for (other, name) in [
+        (Other::Before, "sort-1.md"),
+        (Other::Beside, "sort-1.md"),
+        (Other::Later, "sort-1.md"),
+        (Other::Before, "sort-1-opus-1.md"),
+    ] {
+        let case = format!("{other:?} {name}");
+        let owner = ready(kind);
+        let (forge, pr, file) = (
+            Arc::clone(&owner.world.forge),
+            owner.pr.clone(),
+            owner.dir.join(name),
+        );
+        let add = move || add_other(&forge, &pr, &file);
+        let there = owner.dir.join("sort-1.md");
+        match other {
+            Other::Before => owner.at_call("comments", there, 0, add.clone()),
+            Other::Beside => owner.at_call("post_comment", there, 1, add.clone()),
+            Other::Later => {
+                let forge = Arc::clone(&owner.world.forge);
+                owner.at_call("post_comment", there, 1, move || {
+                    forge.script_refusal("post_comment", FailureKind::Denied, "no");
+                });
+            }
+        }
+        let held = |done: &Outcome| {
+            assert_ne!(done.code, 0, "{case}: {:?}", done.lines);
+            assert_eq!(owner.outcomes(done), [] as [String; 0], "{case}");
+            assert_eq!(owner.review_lines(), [] as [String; 0], "{case}");
+        };
+        held(&to_the_end(&owner));
+        if other == Other::Later {
+            add();
+        }
+        for number in [2, 3] {
+            let started = owner.first(&[]);
+            let wait = format!("wait first-1-{number}\t");
+            assert!(
+                last(&started.lines).starts_with(&wait),
+                "{case}: {:?}",
+                started.lines
+            );
+            let ended = owner.first(&[]);
+            held(&ended);
+            let why = format!("unposted {name} {} holds another", owner.pr);
+            assert!(ended.lines.contains(&why), "{case}: {:?}", ended.lines);
+        }
+        let mut state = owner.world.forge.state();
+        let comments = &mut state.changes.get_mut(&owner.pr).expect("pr").comments;
+        comments.retain(|one| !one.body.contains(OTHER));
+        drop(state);
+        let next = owner.first(&[]);
+        let done = if last(&next.lines).starts_with("wait ") {
+            owner.first(&[])
+        } else {
+            next
+        };
+        assert_eq!(done.code, 0, "{case}: {:?}", done.lines);
+        assert_eq!(kept(&done), KEPT, "{case}");
+        assert_eq!(owner.cli_calls(), [1, 1, 0, 1], "{case}");
+        for name in ["sort-1.md", "sort-1-opus-1.md"] {
+            assert_eq!(posted(&owner, name), 1, "{case}: {name}");
+        }
+    }
+}
+
 /// Behavior 5: an answer saved by a call that was cut off before its records
 /// is that call's: it is posted, and nobody is called for it again.
 fn a_saved_answer_of_a_lost_call_is_used(kind: ForgeKind) {
@@ -1194,6 +1353,8 @@ on_both! {
     a_row_alone_on_github a_row_alone_on_gitlab a_failed_attempt_with_a_row_alone_is_not_made_again;
     another_name_on_github another_name_on_gitlab a_live_job_of_another_name_is_waited_for;
     unrecorded_on_github unrecorded_on_gitlab a_charge_that_is_not_recorded_holds_every_call;
+    a_last_charge_on_github a_last_charge_on_gitlab a_whole_panel_waits_for_its_last_charge;
+    another_record_on_github another_record_on_gitlab another_sorting_record_on_the_pr_holds_the_outcome;
     a_judge_on_github a_judge_on_gitlab an_uncertain_judge_is_not_asked_again_by_itself;
     a_clean_review_on_github a_clean_review_on_gitlab a_clean_review_stays_open_while_a_post_is_owed;
     unconfirmed_on_github unconfirmed_on_gitlab an_unconfirmed_record_holds_the_outcome;

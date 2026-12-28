@@ -1924,6 +1924,9 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "run-and-debug",
         "review",
     ),
+    CleanInstallCase::new("clean-install-patch-build", "patch", "build"),
+    CleanInstallCase::new("clean-install-patch-use", "patch", "use"),
+    CleanInstallCase::new("clean-install-patch-list", "patch", "list"),
     CleanInstallCase::new(
         "clean-install-untrusted-content-block",
         "untrusted",

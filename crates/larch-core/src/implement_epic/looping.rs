@@ -67,6 +67,9 @@ const KEYS: [&str; 6] = [
 ];
 /// A session hand-back is at most this many lines.
 pub const HANDBACK_LINES: usize = 30;
+/// The most of them that the notices of larch's bugs take (#9915), beside the
+/// keys and an ordinary report.
+pub const NOTICE_LINES: usize = 8;
 
 /// Parse a session hand-back for session `n` as version 58 does: the six
 /// key lines first, then the report. `limit` is no verdict of protocol 1.

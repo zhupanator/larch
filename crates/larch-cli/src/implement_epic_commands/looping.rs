@@ -132,6 +132,7 @@ pub fn start(args: &LoopStartArgs) -> Verb {
             root: Path::new(&root),
             workdir: &workdir,
             limit: args.limit.as_deref(),
+            debugged: super::debugging::from_debugger(args.parent_context.as_deref())?,
         },
         args.continuation.as_deref(),
         &|| driver_transcript(args.transcript.as_deref()),
@@ -228,6 +229,8 @@ pub struct LoopPlace<'a> {
     pub workdir: &'a Path,
     /// `--limit <n>` as given: a new limited run starts here (#9161).
     pub limit: Option<&'a str>,
+    /// `/run-and-debug` runs the epic (#9915).
+    pub debugged: bool,
 }
 
 /// The loop directory of `epic` under `scratch`.
@@ -499,8 +502,12 @@ fn start_two(
                 template: &template,
                 panel: admitted,
                 skill: &|first| skill_line(site, two.dir, body, first),
-                keep: &|id| {
-                    installation::keep_id(site.epic, id, two.pin)?;
+                keep: &|loop_id, id| {
+                    installation::keep_id(site.epic, loop_id, two.pin)?;
+                    // The id of a start that fails after this is no session's.
+                    if site.debugged {
+                        super::debugging::note_session(two.dir, id)?;
+                    }
                     // After every refusal of the start.
                     panel.bind(&locks.looping)
                 },

@@ -3,11 +3,11 @@
 //! `references/v2/`, every placeholder resolved, the note line left out with
 //! no note, the paths rule under a limit a recheck proved, and protocol 1's
 //! briefs unchanged. Golden files of each filled brief on both fake forges live in
-//! `tests/fixtures/implement-epic/v2-briefs/`; `LARCH_WRITE_V2_BRIEFS=1`
-//! writes them again.
+//! `tests/fixtures/implement-epic/v2-briefs/`; `LARCH_WRITE_V2_BRIEFS=1
+//! cargo test -p larch-cli --bin larch brief` in the checkout writes them again.
 #[cfg(test)]
 mod panel_brief_tests {
-    use super::super::{World, lines, names};
+    use super::super::{World, lines, names, writes_golden_briefs};
     use crate::implement_epic_commands::{BriefArgs, steps};
     use larch_core::implement_epic::{
         agreement::RECHECK_FILE,
@@ -286,7 +286,7 @@ mod panel_brief_tests {
             assert!(!text.contains("${CLAUDE_PLUGIN_ROOT}"), "{role}: {text}");
             assert_eq!(brief::lint_filled(&text), Vec::<String>::new(), "{role}");
             let golden = golden_dir.join(format!("{}.md", role.trim_end_matches("er")));
-            if std::env::var_os("LARCH_WRITE_V2_BRIEFS").is_some() {
+            if writes_golden_briefs() {
                 fs::create_dir_all(&golden_dir).expect("golden dir");
                 fs::write(&golden, &text).expect("golden");
             }
@@ -483,6 +483,34 @@ mod panel_brief_tests {
         }
     }
 
+    /// The two refusals of a check's round (#10026), and that `round` and
+    /// `round-review` reserve it alike.
+    #[test]
+    fn a_checks_brief_names_the_round_of_its_findings() {
+        let world = ready(ForgeKind::GitHub, "");
+        let check = |number: u32| {
+            let mut call = Call::new("check", "v2/check.md", Some("codex"));
+            call.number = Some(number);
+            brief(&world, &call)
+        };
+        assert_eq!(
+            check(2).expect_err("the check's own round"),
+            "--number is the round of the findings checked, not the check's own round: there is no findings-2.md, and findings are of round 1"
+        );
+        check(1).expect("round 2 is reserved");
+        fs::remove_file(dir(&world).join("round-2")).expect("unreserve");
+        for file in fs::read_dir(dir(&world)).expect("dir").flatten() {
+            let name = file.file_name().to_string_lossy().into_owned();
+            if name.starts_with("brief-") {
+                fs::remove_file(file.path()).expect("brief");
+            }
+        }
+        assert_eq!(
+            check(1).expect_err("nothing reserved"),
+            "reserve the check's round with round-review before its brief (with round for `checks after`): no round past 1 is reserved"
+        );
+    }
+
     #[test]
     fn a_reviewer_clis_brief_needs_its_reviewer_round_and_files() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
@@ -509,7 +537,7 @@ mod panel_brief_tests {
             );
             assert_eq!(
                 refused(&Call::new("check", "v2/check.md", Some("codex"))),
-                "reserve the check's round with round-review before its brief: no round past 1 is reserved"
+                "--number is the round of the findings checked, not the check's own round: there is no findings-1.md, and findings are of round none"
             );
             assert_eq!(
                 refused(&Call::new("fixer", "v2/fix.md", Some("codex"))),

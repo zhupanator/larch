@@ -264,7 +264,11 @@ pub fn brief(run: &Run, args: &BriefArgs, qref: &str, root: Option<&str>) -> Ver
             values.entry(key.to_owned()).or_insert(value);
         }
     }
-    let filled = brief::fill(&template, &values, &["context"])?;
+    let mut filled = brief::fill(&template, &values, &["context"])?;
+    // The work's `review` brief is its reviewer CLIs' (`review-cli --work`).
+    let told = (work::key(qref), args.role == "review");
+    let part = super::debugging::brief_part(run, (&told.0, told.1, &description), Some(root))?;
+    filled.push_str(&part);
     let path = dir.join(work::brief_name(&args.role, number));
     write_atomic(&path, &filled)?;
     let lines = super::steps::brief_lines(&path, &description, true);

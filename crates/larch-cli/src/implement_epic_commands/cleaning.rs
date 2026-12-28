@@ -32,7 +32,8 @@ use larch_adapters::{
     GitLsRemoteTarget, GitRemote, GixRepository, LsRemoteRequest, probe_working_directories,
 };
 use larch_core::{
-    Head, ObjectId, ReferenceTarget, RepositoryError, RepositoryRead as _, Revision, StatusOptions,
+    Head, HeldFile, ObjectId, ReferenceTarget, RepositoryError, RepositoryRead as _, Revision,
+    StatusOptions,
     implement_epic::{
         elsewhere,
         forge::{ChangeRequest, ChangeState, RunForge},
@@ -873,11 +874,11 @@ fn lock_held(clone: &Path) -> Result<Option<String>, String> {
         if !is_file(&lock).map_err(|error| unread(&lock, error))? {
             continue;
         }
-        match fs::File::open(&lock)
+        let probed = fs::File::open(&lock)
             .map_err(fs::TryLockError::Error)
-            .and_then(|file| file.try_lock())
-        {
-            Ok(()) => {}
+            .and_then(|file| HeldFile::try_lock(file).map_err(|(_, error)| error));
+        match probed {
+            Ok(_) => {}
             Err(fs::TryLockError::WouldBlock) => {
                 return Ok(Some(format!(
                     "a build may be under way: {}",
@@ -1182,15 +1183,15 @@ impl<'a> Pass<'a> {
 
 /// The scratch roots with clones of a step, each with the lock on them, or why
 /// they are not this cleaning's.
-struct Held {
-    roots: BTreeMap<PathBuf, Result<fs::File, String>>,
+pub(super) struct Held {
+    pub(super) roots: BTreeMap<PathBuf, Result<HeldFile, String>>,
 }
 
 /// Hold the step's clone directories against another cleaning of them, until
 /// what is returned is dropped. Every cleaning takes them in the order of their
 /// real paths, so no two wait for each other, and none waits past `until` or
 /// [`LOCK_WAIT`].
-fn hold_clones(run: &Run, step: &str, until: Option<Instant>) -> Held {
+pub(super) fn hold_clones(run: &Run, step: &str, until: Option<Instant>) -> Held {
     let last = Instant::now() + LOCK_WAIT;
     let last = until.map_or(last, |until| until.min(last));
     let real = |root: &PathBuf| fs::canonicalize(root).unwrap_or_else(|_| root.clone());
@@ -1199,20 +1200,21 @@ fn hold_clones(run: &Run, step: &str, until: Option<Instant>) -> Held {
         .filter(|root| clones_under(root, step).is_ok_and(|clones| !clones.is_empty()))
         .collect();
     roots.sort_by_cached_key(real);
-    let lock = |root: &Path| -> Result<fs::File, String> {
+    let lock = |root: &Path| -> Result<HeldFile, String> {
         let unheld = |error: &dyn std::fmt::Display| format!("its lock can't be taken: {error}");
-        let clones = fs::File::open(root.join("steps").join(step).join(CLONES))
+        let mut clones = fs::File::open(root.join("steps").join(step).join(CLONES))
             .map_err(|error| unheld(&error))?;
         loop {
-            match clones.try_lock() {
-                Ok(()) => return Ok(clones),
-                Err(fs::TryLockError::WouldBlock) if Instant::now() < last => {
+            match HeldFile::try_lock(clones) {
+                Ok(held) => return Ok(held),
+                Err((again, fs::TryLockError::WouldBlock)) if Instant::now() < last => {
+                    clones = again;
                     std::thread::sleep(Duration::from_millis(100));
                 }
-                Err(fs::TryLockError::WouldBlock) => {
+                Err((_, fs::TryLockError::WouldBlock)) => {
                     return Err("another cleaning is at work on it".to_owned());
                 }
-                Err(fs::TryLockError::Error(error)) => return Err(unheld(&error)),
+                Err((_, fs::TryLockError::Error(error))) => return Err(unheld(&error)),
             }
         }
     };

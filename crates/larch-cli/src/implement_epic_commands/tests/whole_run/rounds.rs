@@ -486,7 +486,7 @@ fn first_round(owner: &Owner, first: &str) {
         "{settled:?}"
     );
     assert!(
-        settled.contains(&"item\t3\tdrop\t-\t-\tagreed 2".to_owned()),
+        settled.contains(&"item\t3\tdrop\t-\t-\tagreed in round 2".to_owned()),
         "{settled:?}"
     );
     owner.log("settled", &settled[settled.len() - 2]);

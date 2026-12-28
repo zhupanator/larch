@@ -114,7 +114,7 @@ pub struct Check {
     pub completed: Option<i64>,
     pub url: String,
     /// The infrastructure reason of a failure, when the forge shows one and
-    /// the rule judging it lets the job be retried.
+    /// the rule judging it lets the job be retried, or it is [`NO_RUNNER`].
     pub infra: Option<String>,
     /// The forge's failure reason when `infra` is not set, shown in output
     /// lines; `None` when the forge gives none.
@@ -385,8 +385,9 @@ pub fn decide(
     let retry: Vec<Check> = failed
         .iter()
         .filter(|check| {
-            // The forge reruns such a job together with the one it needs.
-            check.infra.as_deref() != Some(NEEDS_FAILED)
+            // The forge reruns a gate together with the job it needs, and a
+            // job it found no runner for would wait for one again.
+            !matches!(check.infra.as_deref(), Some(NEEDS_FAILED | NO_RUNNER))
                 && retries.get(&check.label()).copied().unwrap_or(0) < limits::CI_INFRA_RETRIES
         })
         .map(|check| (*check).clone())
@@ -503,16 +504,23 @@ fn slow_lines(checks: &[Check], base: &BTreeMap<String, u64>) -> Vec<String> {
         .collect()
 }
 
+/// The infrastructure reason of a job no runner took. It is never retried:
+/// GitHub gives up only after some 15 minutes of its own attempts.
+pub const NO_RUNNER: &str = "no-runner";
+
+/// What GitHub Actions says of a job no runner took, in lower case.
+const NOT_ACQUIRED: &str = "the job was not acquired by runner";
+
 /// Runner messages GitHub Actions writes when the runner, not the code, failed.
-const GITHUB_RUNNER_MESSAGES: [(&str, &str); 4] = [
+const GITHUB_RUNNER_MESSAGES: [(&str, &str); 3] = [
     ("the runner has received a shutdown signal", "runner-lost"),
     ("lost communication with the server", "runner-lost"),
     ("the hosted runner encountered an error", "system-failure"),
-    ("the job was not acquired by runner", "system-failure"),
 ];
 
-/// Classify a failed GitHub Actions job (open question 3). A failure is
-/// infrastructure only when:
+/// Classify a failed GitHub Actions job (open question 3) that a runner took;
+/// the caller judges one no runner took first ([`github_not_acquired`]). A
+/// failure is infrastructure only when:
 ///
 /// * the job's messages carry one of the runner messages above;
 /// * the job failed in `Set up job`, before any script ran;
@@ -559,6 +567,18 @@ pub fn github_infra(
 pub fn github_checkout_step(step: &str) -> bool {
     let step = step.trim().to_ascii_lowercase();
     step.contains("actions/checkout") || step.starts_with("checkout")
+}
+
+/// Whether a GitHub Actions job's messages say no runner took it.
+///
+/// A job with a step had a runner whatever they say, so the caller asks this
+/// only of a job with none, ahead of [`github_infra`] and
+/// [`github_default_infra`]. Its reason is [`NO_RUNNER`].
+#[must_use]
+pub fn github_not_acquired(messages: &[String]) -> bool {
+    messages
+        .iter()
+        .any(|message| message.to_ascii_lowercase().contains(NOT_ACQUIRED))
 }
 
 /// Whether a GitHub Actions job's messages say its own time limit stopped it.
@@ -984,30 +1004,22 @@ pub fn gitlab_default_retryable(reason: &str, trace: Option<&str>) -> bool {
     GITLAB_DEFAULT_REASONS.contains(&reason) && trace.is_some_and(gitlab_stopped_before_script)
 }
 
-/// Classify a failed GitHub Actions job on the default branch (rule 3).
+/// Classify a failed GitHub Actions job on the default branch (rule 3) that a
+/// runner took. Each reason lets the job be retried ([`decide`]).
 ///
 /// Stricter than [`github_infra`], since a runner lost mid-job may have run a
-/// publishing step. Only a job not acquired by a runner, one failed in
-/// `Set up job`, or one failed in a checkout step (its time limit's
-/// cancellation of one included) or a container action's image build before
-/// any step of its own qualifies; a `timed_out` job never does.
+/// publishing step. Only a job failed in `Set up job`, or one failed in a
+/// checkout step (its time limit's cancellation of one included) or a
+/// container action's image build before any step of its own qualifies; a
+/// `timed_out` job never does.
 #[must_use]
 pub fn github_default_infra(
     failed_step: Option<&str>,
     ran_own_step_before: bool,
-    messages: &[String],
     timed_out: bool,
 ) -> Option<&'static str> {
     if timed_out {
         return None;
-    }
-    let acquired = messages.iter().any(|message| {
-        message
-            .to_ascii_lowercase()
-            .contains("the job was not acquired by runner")
-    });
-    if acquired {
-        return Some("system-failure");
     }
     github_infra(failed_step, ran_own_step_before, &[])
 }
@@ -1758,6 +1770,30 @@ mod tests {
     }
 
     #[test]
+    fn a_job_no_runner_took_is_infrastructure_and_never_retried() {
+        let retries = BTreeMap::new();
+        let mut unacquired = done("mac", Conclusion::Cancelled);
+        unacquired.infra = Some(NO_RUNNER.to_owned());
+        let mut gate = done("gate", Conclusion::Failure);
+        gate.infra = Some(NEEDS_FAILED.to_owned());
+        let checks = [unacquired.clone(), gate];
+        assert_eq!(
+            decide(&checks, &retries, 0, true),
+            Decision::Final(CiVerdict::Red)
+        );
+        let lines = render(CiVerdict::Red, &checks, &[], &BTreeMap::new(), "U", false);
+        assert_eq!(lines[1], "failed mac-id ci/mac no-runner u/mac");
+        assert_eq!(lines.last().map(String::as_str), Some("infra U"));
+        let mut setup = done("build", Conclusion::Failure);
+        setup.infra = Some("system-failure".to_owned());
+        assert_eq!(
+            decide(&[unacquired, setup.clone()], &retries, 0, true),
+            Decision::Retry(vec![setup]),
+            "another job's failure is still retried"
+        );
+    }
+
+    #[test]
     fn a_gate_takes_the_infrastructure_cause_of_the_job_it_needs() {
         let mut root = done("deny", Conclusion::Failure);
         root.infra = Some("action-image".to_owned());
@@ -2214,33 +2250,21 @@ mod tests {
     #[test]
     fn github_default_branch_failures_are_stricter() {
         assert_eq!(
-            github_default_infra(Some("Set up job"), false, &[], false),
+            github_default_infra(Some("Set up job"), false, false),
             Some("system-failure")
         );
-        let lost = ["The runner has received a shutdown signal.".to_owned()];
+        assert_eq!(github_default_infra(Some("Publish"), true, false), None);
         assert_eq!(
-            github_default_infra(Some("Publish"), true, &lost, false),
-            None
-        );
-        let queued = ["The job was not acquired by Runner of type hosted".to_owned()];
-        assert_eq!(
-            github_default_infra(None, false, &queued, false),
-            Some("system-failure")
-        );
-        assert_eq!(
-            github_default_infra(Some("Run actions/checkout@v4"), false, &[], false),
+            github_default_infra(Some("Run actions/checkout@v4"), false, false),
             Some("source-fetch")
         );
+        assert_eq!(github_default_infra(Some("Set up job"), false, true), None);
         assert_eq!(
-            github_default_infra(Some("Set up job"), false, &[], true),
-            None
-        );
-        assert_eq!(
-            github_default_infra(Some("Build o/a@v1"), false, &[], false),
+            github_default_infra(Some("Build o/a@v1"), false, false),
             Some("action-image")
         );
         assert_eq!(
-            github_default_infra(Some("Build o/a@v1"), true, &[], false),
+            github_default_infra(Some("Build o/a@v1"), true, false),
             None
         );
     }

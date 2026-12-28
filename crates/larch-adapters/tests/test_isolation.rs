@@ -157,6 +157,28 @@ fn a_test_gets_no_setting_of_the_developer() {
     }
 }
 
+/// They reach a test only where someone set them, so a normal run writes no file.
+#[test]
+fn a_test_gets_the_switches_that_write_golden_files() {
+    const SWITCHES: [&str; 2] = ["LARCH_UPDATE_RECORDED_GOLDENS", "LARCH_WRITE_V2_BRIEFS"];
+    for set in [true, false] {
+        let mut command = as_cargo_starts(Path::new("/usr/bin/env"));
+        for switch in SWITCHES {
+            command.env_remove(switch);
+            if set {
+                command.env(switch, "1");
+            }
+        }
+        let environment = text(&Developer::new().runs(&mut command));
+        for switch in SWITCHES {
+            let given = environment
+                .lines()
+                .any(|line| line == format!("{switch}=1"));
+            assert_eq!(given, set, "{switch}: {environment}");
+        }
+    }
+}
+
 /// The startup lock of the vendors is in `/tmp`, by the user's name.
 #[test]
 fn a_test_has_a_user_name_of_its_own_process() {

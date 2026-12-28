@@ -418,6 +418,10 @@ mod caps_tests {
                 "in round 2, not round 12's",
                 "in review 1 of 3 (round 2), not review 1 of 3 (round 12)'s",
             ),
+            (
+                "reviewers disagreed in round 4",
+                "reviewers disagreed in review 1 of 3 (round 4)",
+            ),
         ] {
             assert_eq!(named(text), want);
         }
@@ -425,6 +429,8 @@ mod caps_tests {
             "conflict (round 3)",
             "round 4 (its kind is unknown)",
             "discussion round 1",
+            "item\t1\tfix\t1a\tblocking\tagreed in round 1",
+            "agreed in round 1",
             "after round 2 of 3",
             "short (open after round 2)",
             "run `checks red --round 2` or `round 2 fix`",

@@ -32,7 +32,7 @@ KV binding:
 
 When `$DESIGN_TMPDIR/accepted-plan-findings.md` is empty, Gate B prints `⏩ 3.5: Gate B: no accepted findings; nothing to apply`. This fires before mode resolution, presentation, prompts, or plan apply.
 
-- **Loop mode** (`STEP3_REVIEW_LOOP_STATUS` is set): bind `STEP3_RESUME_ROUND="${FINAL_ROUND_NUM:-${STEP3_REVIEW_ROUND_NUM:-${ROUND_NUM:-}}}"` per `SKILL.md`'s shared Step 3 resume rule. If empty or non-numeric, treat that as a Step 3 routing error. Resume through `design-step3-review.sh --starting-round "$STEP3_RESUME_ROUND" --phase awaiting-continuation` using the Step 3 bgjob resume fence from `SKILL.md`; require `BGJOB_RC=0` plus route KVs.
+- **Loop mode** (`STEP3_REVIEW_LOOP_STATUS` is set): bind `STEP3_RESUME_ROUND` to the first of `FINAL_ROUND_NUM`, `STEP3_REVIEW_ROUND_NUM` and `ROUND_NUM` that is not empty, per `SKILL.md`'s shared Step 3 resume rule. If empty or non-numeric, treat that as a Step 3 routing error. Resume through `design-step3-review.sh --starting-round "$STEP3_RESUME_ROUND" --phase awaiting-continuation` using the Step 3 bgjob resume fence from `SKILL.md`; require `BGJOB_RC=0` plus route KVs.
 
 #### Gate B mode (auto-apply default; `--per-round-approval` for explicit)
 
@@ -104,7 +104,7 @@ After the chosen findings have been applied to `plan.txt` (full accepted set or 
 8. Settle-wrapper dispatch:
    1. **MANDATORY: READ ENTIRE FILE**: Read `skills/design/references/settle-rc-dispatch.md` completely.
    2. Require `SETTLE_NEXT_ACTION`; stop for repair if it is absent. If the action row and wrapper rc disagree, stop for repair. Branch only on the matching `SETTLE_NEXT_ACTION` row in `settle-rc-dispatch.md`.
-9. Before leaving the post-apply path, bind `STEP3_RESUME_ROUND="${FINAL_ROUND_NUM:-${STEP3_REVIEW_ROUND_NUM:-${ROUND_NUM:-}}}"` per `SKILL.md`'s shared Step 3 resume rule. If empty or non-numeric, stop for operator repair as a Step 3 routing error. Do not call `design-step3-review.sh` yet; step 9 only determines or binds `STEP3_RESUME_ROUND`.
+9. Before leaving the post-apply path, bind `STEP3_RESUME_ROUND` to the first of `FINAL_ROUND_NUM`, `STEP3_REVIEW_ROUND_NUM` and `ROUND_NUM` that is not empty, per `SKILL.md`'s shared Step 3 resume rule. If empty or non-numeric, stop for operator repair as a Step 3 routing error. Do not call `design-step3-review.sh` yet; step 9 only determines or binds `STEP3_RESUME_ROUND`.
 10. Only when the settle wrapper returns rc `0`, a retained drift Continue settles, or a non-exiting Split/Override path completes without skill exit, resume once through `design-step3-review.sh --starting-round "$STEP3_RESUME_ROUND" --phase awaiting-continuation` using the Step 3 bgjob resume fence from `SKILL.md`. The script-internal loop runs continuation from `awaiting-continuation` and owns any terminal Step 3b transition.
 
 ### Gate B plan revision and Step 2b.5

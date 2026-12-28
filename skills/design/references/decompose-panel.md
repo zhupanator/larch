@@ -29,13 +29,13 @@ Declare only necessary dependencies. Independent pieces stay independent.
 
 ## 2. Validate before the question
 
-Run:
+Run this command. Leave `--issue-number` and its value out when `ISSUE_NUMBER` is empty:
 
 ```bash
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" decompose prepare \
   --design-tmpdir "$DESIGN_TMPDIR" \
   --partition-file "$DESIGN_TMPDIR/decompose/inline-partition.md" \
-  ${ISSUE_NUMBER:+--issue-number "$ISSUE_NUMBER"}
+  --issue-number "$ISSUE_NUMBER"
 ```
 
 `prepare` rejects one-piece proposals, missing metadata or coverage, bad references, and cycles. It writes only proposal-declared edges to `partition-deps.tsv`; it never adds serial edges. Repair an invalid proposal inline and rerun. Do not ask the operator to resolve partition internals.

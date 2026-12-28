@@ -254,6 +254,8 @@ mod whole_audit {
                 .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
                 .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                // A detached maintenance would still work in the tree being read.
+                .args(["-c", "maintenance.auto=false"])
                 .args(args)
                 .output()
                 .expect("git");

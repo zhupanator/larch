@@ -6,6 +6,7 @@ members = [
     "crates/larch-harness-mark",
     "crates/larch-lint",
     "crates/larch-test-support",
+    "crates/larch-validate",
 ]
 resolver = "3"
 

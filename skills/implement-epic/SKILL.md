@@ -30,16 +30,16 @@ Every helper below is `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic <
 
 ## Step 1: Start
 
-A leading `--lifecycle-parent-context <path>` pair from a parent skill belongs to the shared lifecycle contract; consume it first. When this conversation is under `/run-and-debug`, bind `DEBUGGER` to that skill's `CONTEXT_FILE`, which is that path when it invoked you itself; otherwise leave it unset. Parse the rest of `$ARGUMENTS`: the epic reference, then an optional continuation file, and `--limit <n>` anywhere after the epic. Bind `EPIC`, `CONTINUATION` and `LIMIT`. Use `SCRATCH="${TMPDIR:-/tmp}"`. Pass the continuation file and `--limit` on this first pass only.
+A leading `--lifecycle-parent-context <path>` pair from a parent skill belongs to the shared lifecycle contract; consume it first. When this conversation is under `/run-and-debug`, bind `DEBUGGER` to that skill's `CONTEXT_FILE`, which is that path when it invoked you itself; otherwise leave it unset. Parse the rest of `$ARGUMENTS`: the epic reference, then an optional continuation file, and `--limit <n>` anywhere after the epic. Bind `EPIC`, `CONTINUATION` and `LIMIT`. Use `SCRATCH="${TMPDIR:-/tmp}"`. Pass the continuation file and `--limit` on this first pass only. Leave out `--continuation`, `--limit` or `--parent-context`, each with its value, where its variable is unset:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-start --scratch "$SCRATCH" --epic "$EPIC" ${CONTINUATION:+--continuation "$CONTINUATION"} ${LIMIT:+--limit "$LIMIT"} ${DEBUGGER:+--parent-context "$DEBUGGER"}
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-start --scratch "$SCRATCH" --epic "$EPIC" --continuation "$CONTINUATION" --limit "$LIMIT" --parent-context "$DEBUGGER"
 ```
 
-Every later pass runs `loop-start` with the epic alone, and with `DEBUGGER` where it is bound:
+Every later pass runs `loop-start` with the epic, and with `--parent-context` only where `DEBUGGER` is bound:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-start --scratch "$SCRATCH" --epic "$EPIC" ${DEBUGGER:+--parent-context "$DEBUGGER"} # lint-consecutive-bash: ok the first pass and each later pass run apart
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-start --scratch "$SCRATCH" --epic "$EPIC" --parent-context "$DEBUGGER" # lint-consecutive-bash: ok the first pass and each later pass run apart
 ```
 
 Its lines are tab-separated, `<key><TAB><value…>`, `protocol<TAB>2` first. One line `installation<TAB><root><TAB><file>` instead means that the run keeps another installation of larch, or was moved to a patched copy, and no session started: read `<file>` whole with `cat` and follow it in place of this text, from its Step 1 with the same arguments, with `<root>` as the plugin's directory, but each helper is `CLAUDE_PLUGIN_ROOT="<root>" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic <verb>`, this text's script, which checks that installation. Two parts stay this text's, whatever `<file>` says: the lifecycle this invocation has already started, so start no second one, and Step 4, which ends it. Bind `LOOP` from the `loop` line. Report to the operator, in a few lines:

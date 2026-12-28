@@ -4,7 +4,7 @@
 use super::{
     Outcome, ReformatRecordArgs, Run, StepOnlyArgs, Verb,
     binding::{Pace, with_forge},
-    clone::{changed_names, failed as git_failed},
+    clone::{changed_names, printed},
     landing::ci_wait_for,
     programs::{Programs, programs},
     recording::CheckedResult,
@@ -160,7 +160,7 @@ impl Clone {
         };
         cli.clone_repository(request, &clone.cancellation)
             .await
-            .map_err(|error| git_failed("clone the repository", &error))?;
+            .map_err(|error| format!("git cannot clone the repository: \"{}\"", printed(&error)))?;
         // A test machine may have no git identity (CI runners don't): the
         // clone's commits name a test committer.
         #[cfg(test)]
@@ -1717,8 +1717,21 @@ pub fn chore(args: &StepOnlyArgs) -> Verb {
 
 #[cfg(test)]
 mod tests {
-    use super::private_folder;
+    use super::{super::tests::block_on, Clone, private_folder};
     use std::{collections::BTreeSet, sync::Mutex, thread};
+
+    #[test]
+    fn a_failed_clone_shows_all_that_git_printed() {
+        let folder = private_folder().expect("folder");
+        let url = format!("file://{}/gone", folder.path().display());
+        let error = block_on(Clone::new(&url)).err().expect("refused");
+        assert!(
+            error.starts_with("git cannot clone the repository: \"")
+                && error.contains("does not appear to be a git repository; ")
+                && error.ends_with("and the repository exists.\""),
+            "{error}"
+        );
+    }
 
     #[test]
     fn clones_made_at_the_same_time_have_folders_of_their_own() {

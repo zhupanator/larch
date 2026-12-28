@@ -235,6 +235,26 @@ pub fn failed(what: &str, error: &GitCliError) -> String {
     format!("git cannot {what}: \"{last}\"")
 }
 
+/// All that git printed for a refusal, in one line: its last line is often
+/// advice, such as after an unreadable remote or a failed checkout, and the
+/// cause is above it.
+pub fn printed(error: &GitCliError) -> String {
+    let GitCliError::Failed(result) = error else {
+        return error.to_string();
+    };
+    let stderr = result.safe_stderr();
+    let lines: Vec<&str> = stderr
+        .as_str()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return error.to_string();
+    }
+    lines.join("; ")
+}
+
 impl Git {
     pub fn new(dir: &Path) -> Self {
         Self::run_by(programs(), dir)

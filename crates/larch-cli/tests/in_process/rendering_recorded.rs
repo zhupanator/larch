@@ -424,7 +424,7 @@ fn recorded_rendering_contract() {
 
 fn run_specialist(root: &Path, arguments: &[&str]) -> Output {
     output(
-        Command::new("larch")
+        Command::new("/larch")
             .args(["render", "specialist"])
             .args(arguments)
             .env("CLAUDE_PLUGIN_ROOT", repository_root())
@@ -525,7 +525,7 @@ fn specialist_plan_fidelity_keeps_context_in_every_review_mode() {
             0
         };
         let output = output(
-            Command::new("larch")
+            Command::new("/larch")
                 .args(arguments)
                 .env("CLAUDE_PLUGIN_ROOT", repository_root())
                 .env_remove("IMPLEMENT_TMPDIR")
@@ -570,7 +570,7 @@ fn specialist_uses_the_default_implementation_ledger() {
     .expect("write ledger");
     let agent = repository_root().join("agents/reviewer-structure.md");
     let output = output(
-        Command::new("larch")
+        Command::new("/larch")
             .args(["render", "specialist", "--agent-file"])
             .arg(&agent)
             .args(["--mode", "diff"])
@@ -614,7 +614,7 @@ fn specialist_cache_hits_and_payload_sidecars_keep_the_contract() {
         payload.to_str().expect("payload path"),
     ];
     let first = output(
-        Command::new("larch")
+        Command::new("/larch")
             .args(["render", "specialist"])
             .args(arguments)
             .env("CLAUDE_PLUGIN_ROOT", repository_root())
@@ -634,7 +634,7 @@ fn specialist_cache_hits_and_payload_sidecars_keep_the_contract() {
     fs::write(&cache_files[0], "cached specialist\n").expect("replace cached prompt");
 
     let second = output(
-        Command::new("larch")
+        Command::new("/larch")
             .args(["render", "specialist"])
             .args(arguments)
             .env("CLAUDE_PLUGIN_ROOT", repository_root())

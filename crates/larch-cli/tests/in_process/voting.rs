@@ -25,7 +25,7 @@ fn substitute(value: &str, sandbox: &Path) -> String {
     value.replace(SANDBOX_TOKEN, &sandbox.display().to_string()).replace("{remove-dir-error}", remove_error)
 }
 fn run(arguments: &[String], sandbox: &Path, environment: &BTreeMap<String, String>) -> Output {
-    let mut command = Command::new("larch");
+    let mut command = Command::new("/larch");
     command
         .arg("voting")
         .args(
@@ -134,7 +134,7 @@ fn self_review_write_tally_composes_exact_paired_artifacts() {
     let findings = sandbox.join("findings.jsonl");
     let log_root = sandbox.join("larch-logs");
     let output = output(
-        Command::new("larch")
+        Command::new("/larch")
             .args([
                 "voting",
                 "write-tally",

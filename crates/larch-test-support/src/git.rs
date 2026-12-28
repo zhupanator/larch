@@ -14,7 +14,7 @@ use std::os::unix::{
 };
 
 use crate::{
-    TestEnvironment, TestWorkspace,
+    StoredGit, TestEnvironment, TestWorkspace,
     filesystem::validate_relative,
     snapshot_util::{
         file_mode, fnv1a, hex, path_bytes, redact_matching_lines, replace_all, sorted_children,
@@ -128,6 +128,12 @@ impl GitRepositoryBuilder {
     /// # Errors
     /// Returns I/O, Git, or explicit capability-skip errors.
     pub fn build(self) -> Result<GitRepository, GitFixtureError> {
+        if self.fixture == GitFixture::Refs {
+            return GitRepository::stored(match self.object_format {
+                GitObjectFormat::Sha1 => StoredGit::Refs,
+                GitObjectFormat::Sha256 => StoredGit::RefsSha256,
+            });
+        }
         let repository = GitRepository::initialize(self.object_format)?;
         repository.setup(self.fixture)?;
         Ok(repository)
@@ -240,7 +246,18 @@ impl GitRepository {
         self.workspace.write(workspace_relative, contents)
     }
 
-    fn initialize(object_format: GitObjectFormat) -> Result<Self, GitFixtureError> {
+    /// A private copy of the part `repo` of a stored scenario. It starts no Git.
+    ///
+    /// # Errors
+    /// Returns filesystem errors.
+    pub fn stored(scenario: StoredGit) -> Result<Self, GitFixtureError> {
+        let repository = Self::empty()?;
+        scenario.unpack("repo", &repository.root, repository.workspace_root())?;
+        Ok(repository)
+    }
+
+    /// The folders and the environment of a fixture, without a repository.
+    fn empty() -> Result<Self, GitFixtureError> {
         let workspace = TestWorkspace::new()?;
         let root = workspace.create_dir("repo")?;
         let transcript_root = workspace.create_dir("transcripts")?;
@@ -280,13 +297,17 @@ impl GitRepository {
             .set("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
             .set("GIT_AUTHOR_DATE", "2001-02-03T04:05:06Z")
             .set("GIT_COMMITTER_DATE", "2001-02-03T04:05:06Z");
-        let repository = Self {
+        Ok(Self {
             workspace,
             root,
             transcript_root,
             git,
             environment,
-        };
+        })
+    }
+
+    pub(crate) fn initialize(object_format: GitObjectFormat) -> Result<Self, GitFixtureError> {
+        let repository = Self::empty()?;
         let output = repository.git([
             OsStr::new("init"),
             OsStr::new("--quiet"),
@@ -307,7 +328,7 @@ impl GitRepository {
         }
     }
 
-    fn setup(&self, fixture: GitFixture) -> Result<(), GitFixtureError> {
+    pub(crate) fn setup(&self, fixture: GitFixture) -> Result<(), GitFixtureError> {
         match fixture {
             GitFixture::Unborn => Ok(()),
             GitFixture::Detached => self.setup_detached(),
@@ -325,7 +346,11 @@ impl GitRepository {
         }
     }
 
-    fn run_at<I, S>(&self, directory: &Path, arguments: I) -> io::Result<GitCommandOutput>
+    pub(crate) fn run_at<I, S>(
+        &self,
+        directory: &Path,
+        arguments: I,
+    ) -> io::Result<GitCommandOutput>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
@@ -339,14 +364,19 @@ impl GitRepository {
         Ok(command_output(output.status, output.stdout, output.stderr))
     }
 
-    fn run_with_input<I, S>(&self, arguments: I, input: &[u8]) -> io::Result<GitCommandOutput>
+    pub(crate) fn run_with_input<I, S>(
+        &self,
+        directory: &Path,
+        arguments: I,
+        input: &[u8],
+    ) -> io::Result<GitCommandOutput>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
         let mut child = Command::new(&self.git) // lint-subprocess-via-runner: ok test-only installed-Git oracle from issue 7730
             .args(arguments)
-            .current_dir(&self.root)
+            .current_dir(directory)
             .env_clear()
             .envs(self.environment.iter())
             .stdin(Stdio::piped())
@@ -363,17 +393,12 @@ impl GitRepository {
         Ok(command_output(output.status, output.stdout, output.stderr))
     }
 
-    fn checked<I, S>(&self, arguments: I) -> Result<GitCommandOutput, GitFixtureError>
+    pub(crate) fn checked<I, S>(&self, arguments: I) -> Result<GitCommandOutput, GitFixtureError>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        let output = self.git(arguments)?;
-        if output.success() {
-            Ok(output)
-        } else {
-            Err(GitFixtureError::Git(output))
-        }
+        self.checked_at(&self.root, arguments)
     }
 
     fn seed_commit(&self) -> Result<(), GitFixtureError> {
@@ -551,14 +576,18 @@ impl GitRepository {
         Ok(())
     }
 
-    fn checked_at<I, S>(&self, directory: &Path, arguments: I) -> Result<(), GitFixtureError>
+    pub(crate) fn checked_at<I, S>(
+        &self,
+        directory: &Path,
+        arguments: I,
+    ) -> Result<GitCommandOutput, GitFixtureError>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
         let output = self.run_at(directory, arguments)?;
         if output.success() {
-            Ok(())
+            Ok(output)
         } else {
             Err(GitFixtureError::Git(output))
         }
@@ -618,6 +647,7 @@ impl GitRepository {
         self.checked(["config", "credential.helper", "!larch-credential-helper"])?;
         self.checked(["config", "core.askPass", "larch-askpass"])?;
         let credential = self.run_with_input(
+            &self.root,
             ["credential", "fill"],
             b"protocol=https\nhost=example.invalid\n\n",
         )?;

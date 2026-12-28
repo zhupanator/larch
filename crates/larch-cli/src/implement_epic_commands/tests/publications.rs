@@ -70,7 +70,9 @@ mod publications_tests {
             let long = format!("{token} ").repeat(4_000);
             write(&world, epic, "costs", &long).expect("write");
             let posted = bodies(&world, epic);
-            assert!(posted.iter().all(|body| !body.contains("aaaa")));
+            // Half a token: a part's random id may hold a short run of `a`.
+            let half = "a".repeat(12);
+            assert!(posted.iter().all(|body| !body.contains(&half)));
             write(&world, epic, "costs", &long).expect("again");
             assert_eq!(bodies(&world, epic), posted);
 

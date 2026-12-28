@@ -177,10 +177,10 @@ pub(super) mod compiled_tests {
     /// `check-worker` run on `argv`, parsed by clap, its refusal.
     fn refusal(argv: &[&str]) -> String {
         let argv = std::iter::once("check-worker").chain(argv.iter().copied());
-        let args = CheckWorkerCli::try_parse_from(argv)
+        let call = CheckWorkerCli::try_parse_from(argv)
             .unwrap_or_else(|error| panic!("{error}"))
             .args;
-        steps::check_worker(&args)
+        steps::check_worker(&call)
             .map(|outcome| outcome.lines)
             .expect_err("refused")
     }

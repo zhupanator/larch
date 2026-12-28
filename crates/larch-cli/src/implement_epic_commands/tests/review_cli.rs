@@ -2,7 +2,7 @@
 //! with a copy of a stored clone of the step, and the reviewer CLIs and git
 //! answered in the test's process, but where a test says that it runs them.
 #[cfg(test)]
-mod review_cli_tests {
+pub(super) mod review_cli_tests {
     use super::super::{
         World, block_on, lines, loop_ledger::loop_ledger_tests::Loop, names, panel,
     };
@@ -1832,7 +1832,7 @@ fi
         outcome.lines.last().map_or("", String::as_str)
     }
 
-    mod programs;
+    pub(in crate::implement_epic_commands::tests) mod programs;
     mod sorting;
 
     /// Acceptance 1: a Codex review giving the second head as 7 characters

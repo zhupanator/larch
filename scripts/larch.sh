@@ -1032,12 +1032,18 @@ move_records() {
 # the session $2, the loop id $3 and the loop directory $4 ended before one of
 # the moves (`before`), or has its session in the ledger (`since`) or not
 # (`none`), the loop's directory, the root and the pin's SHA-256 it goes to, and
-# what `larch patch use` cancels it with. Each move is judged by its own loop's
-# ledger, which one that is over needs no more. It is `Move::stage`,
-# `Move::supersedes` and `Move::takes_back` of
+# what `larch patch use` cancels it with. $5 is `key` for a session known by its
+# key alone. Each move is judged by its own loop's ledger, which one that is over
+# needs no more. It is `Move::stage`, `Move::supersedes` and
+# `Moves::is_way_back` of
 # crates/larch-core/src/implement_epic/installation_move.rs.
 read_move() {
-    awk -F '\t' -v id="$2" -v loop_id="$3" -v loop_dir="$4" '
+    awk -F '\t' -v id="$2" -v loop_id="$3" -v loop_dir="$4" -v by="$5" '
+        # Whether the first of two session ids has the earlier start.
+        function started_before(one, other) {
+            return one ~ /^[0-9]+T[0-9]+Z/ && other ~ /^[0-9]+T[0-9]+Z/ \
+                && substr(one, 1, 16) < substr(other, 1, 16)
+        }
         NR == 1 && $0 != "moves\t1" { bad = 1; exit }
         $1 != "move" { next }
         NF != 13 || $2 !~ /^\// || $10 !~ /^\// || length($8) != 64 || length($11) != 64 \
@@ -1064,7 +1070,7 @@ read_move() {
             else if (!since) now = "prepared"
             else now = ended || past ? "over" : "taken"
             if (at) gone = before
-            else gone = $13 == "over" && (id == $4 || loop_id == $5 || (loop_dir == $2 && !known))
+            else gone = $13 == "over" && (id == $4 || loop_id == $5 || (loop_dir == $2 && (by == "key" ? started_before(id, $4) : !known)))
             if (!at && $13 != "over" && loop_dir != "") lost = 1
             if (gone) superseded = 1
             to = $10 "\t" $11 "\t" $12
@@ -1073,8 +1079,9 @@ read_move() {
                 stage = now
                 ran = known ? "since" : "none"
                 loop = $2; root = $10; pin = $11; origin = $7
-                newest_from = from; newest_to = to
-            } else if (count == 2 && newest_from == to && newest_to == from) back = 1
+            } else if (!broken && $13 != "over" && later_from == to && later_to == from) back = !back
+            else broken = 1
+            later_from = from; later_to = to
         }
         END {
             if (bad || !count) { print "damaged\nnone\n-\n-\n-\n-"; exit }
@@ -1086,11 +1093,12 @@ read_move() {
 }
 
 # Read the newest move of the record $1 into the variables `move_<what>`, for
-# the run with the session $2, the loop id $3 and the loop directory $4.
+# the run with the session $2, the loop id $3 and the loop directory $4; $5 is as
+# `read_move` takes it.
 load_move() {
     { IFS= read -r move_stage; IFS= read -r move_ran; IFS= read -r move_loop
       IFS= read -r move_root; IFS= read -r move_sha; IFS= read -r move_cancel; } <<EOF_MOVE
-$(read_move "$1" "$2" "$3" "$4")
+$(read_move "$1" "$2" "$3" "$4" "${5:-}")
 EOF_MOVE
 }
 
@@ -1148,7 +1156,7 @@ EOF_LOOPS
 # the run before it does. An epic argument that does not say whose epic it is,
 # is left to larch, which checks the same once it has resolved it.
 check_moves() {
-    local verb="$1" records="" record="" epic="" loop="" run="$epic_run" shown="" of="" of_loop="" of_dir="" give_up=""
+    local verb="$1" records="" record="" epic="" loop="" run="$epic_run" shown="" of="" of_loop="" of_dir="" by="" bound="" give_up="" words=""
     records="$(records_of_command "$verb")"
     [ -n "$records" ] || return 0
     find_sha_command
@@ -1164,14 +1172,25 @@ check_moves() {
     elif [ "$verb" = record-session ] && [ -n "$epic_key" ]; then
         shown="session $epic_key"
         of="$epic_key"
+        by=key
+        # What the key is bound to on this machine; larch refuses one of no form.
+        case "$epic_key" in
+            *[!0-9A-Za-z-]*) ;;
+            *) bound="$(state_directory)/implement-epic/bindings/$epic_key" ;;
+        esac
     fi
     while IFS="$(printf '\t')" read -r record epic loop; do
         [ -f "$record" ] || refuse_moved "the run of $epic: larch cannot tell which installation it moved to. $record is missing: put it back as it was"
-        load_move "$record" "$of" "$of_loop" "$of_dir"
+        if [ -n "$bound" ] && [ "$(tab_value "$bound" epic)" = "$epic" ]; then
+            of_loop="$(tab_value "$bound" loop_id)"
+            of_dir="$(tab_value "$bound" loop)"
+        fi
+        load_move "$record" "$of" "$of_loop" "$of_dir" "$by"
         case "$move_stage" in
             damaged)
+                words="give up the moved run of $epic"
                 [ "$move_loop" = - ] || [ -e "$move_loop/sessions.tsv" ] \
-                    || give_up=". When they are lost for good, give the move up: \`larch patch use --give-up --epic $epic --words '<what the operator typed to give it up, which names $epic>'\`"
+                    || give_up=". When they are lost for good, give the move up: once the operator typed \`$words\` as a whole message, \`larch patch use --give-up --epic $epic --words '$words'\`"
                 refuse_moved "the run of $epic: larch cannot tell which installation it moved to. Put $record and the ledger $move_loop/sessions.tsv back as they were${give_up}"
                 ;;
             prepared)
@@ -1196,13 +1215,19 @@ EOF_COMMAND
 # root $1, by a pin that the move kept and that every file there still meets.
 # `approvals restore` names no epic, so any epic's move will do.
 root_of_move() {
-    local root="$1" records="" record="" rest="" sha="" pin="" kept=""
+    local root="$1" records="" record="" rest="" epic="" sha="" pin="" kept=""
     shift
     kept="$(state_directory)/implement-epic/moves/pins"
     find_sha_command
     read_epic_options "$@"
     if [ "$1" = approvals ] && [ "${2:-}" = restore ]; then
         records="$(move_records)"
+    elif [ "$1" = loop-start ]; then
+        # A number does not say whose epic it is. The root is still one that a
+        # move names, and larch judges the epic once it has resolved it.
+        records="$(move_records | while IFS="$(printf '\t')" read -r record epic; do
+            [ -z "$(epic_match "$epic_epic" "$epic" "$record")" ] || printf '%s\t%s\n' "$record" "$epic"
+        done)"
     else
         records="$(records_of_command "$1")"
         # A GitLab reference does not say its host, and is whole all the same.

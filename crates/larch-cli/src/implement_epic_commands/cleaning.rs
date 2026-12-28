@@ -110,7 +110,7 @@ pub(super) fn scratch_roots(run: &Run) -> Vec<PathBuf> {
 
 /// The directories in `parent` whose `epic` file names `epic`, by name, and a
 /// line for each place that could not be read, so may be one.
-fn roots_in(parent: &Path, epic: &str) -> (Vec<PathBuf>, Vec<String>) {
+pub(super) fn roots_in(parent: &Path, epic: &str) -> (Vec<PathBuf>, Vec<String>) {
     let (mut roots, mut unread) = (Vec::new(), Vec::new());
     let entries = match fs::read_dir(parent) {
         Ok(entries) => entries,

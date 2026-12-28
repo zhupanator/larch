@@ -91,8 +91,8 @@ pub struct UseArgs {
     /// new run may start.
     #[arg(long, requires_all = ["epic", "words"], conflicts_with_all = ["folder", "undo"])]
     give_up: bool,
-    /// The operator's whole typed message that gives the run up and names the
-    /// epic.
+    /// The operator's whole typed message: `give up the moved run of
+    /// <reference>`, with the epic's full reference.
     #[arg(long, requires = "give_up")]
     words: Option<String>,
 }
@@ -136,6 +136,8 @@ fn used(args: &UseArgs, pace: &Pace) -> Verb {
 /// The epic `text` names in full. A bare number would name one by the current
 /// directory's repository, which need not be the run's.
 fn full_reference(text: &str) -> Result<String, String> {
+    // The reference is resolved without the blanks around it.
+    let text = text.trim();
     let full = text.starts_with("https://")
         || text
             .split_once('#')

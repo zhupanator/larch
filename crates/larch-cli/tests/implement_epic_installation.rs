@@ -1054,7 +1054,9 @@ fn either_script_hands_a_moved_run_over() {
     assert!(!done && why.contains(same), "no move: {why}");
 
     record_move(&sandbox, epic, &of, (&release, &pin_two(&release)), (&copy, &copied));
-    for (verb, root) in [(&start[..], &copy), (&["approvals", "restore"], &release)] {
+    // A number does not say whose epic it is, and its move names the root.
+    let numbered = ["loop-start", "--scratch", &scratch, "--epic", "1"];
+    for (verb, root) in [(&start[..], &copy), (&numbered, &copy), (&["approvals", "restore"], &release)] {
         let script = if root == &copy { &release } else { &copy };
         let (done, why, ran) = by(script, root, verb);
         assert!(done && ran.starts_with(&format!("60.0.0 {} ", root.display())), "{verb:?}: {why}");
@@ -1067,7 +1069,7 @@ fn either_script_hands_a_moved_run_over() {
         (&release, &copy, vec!["loop-start", "--scratch", &scratch, "--epic", "a/app#2"]),
         (&release, &copy, vec!["move-check"]),
         (&copy, &later, start.to_vec()),
-        (&later, &copy, vec!["loop-start", "--scratch", &scratch, "--epic", "1"]),
+        (&later, &copy, vec!["loop-start", "--scratch", &scratch, "--epic", "2"]),
     ] {
         let (done, why, ran) = by(script, root, &verb);
         assert!(!done && why.contains(same) && ran.is_empty(), "{verb:?}: {why}");
@@ -1080,10 +1082,21 @@ fn either_script_hands_a_moved_run_over() {
 
     // The way back is cancelled by the copy it leaves, not by `--undo`.
     record_move(&sandbox, epic, &of, (&copy, &copied), (&release, &pin_two(&release)));
-    let (done, why, ran) = by(&copy, &release, &start);
-    assert!(done && ran.starts_with(&format!("60.0.0 {} ", release.display())), "{why}");
+    for start in [&start, &numbered] {
+        let (done, why, ran) = by(&copy, &release, start);
+        assert!(done && ran.starts_with(&format!("60.0.0 {} ", release.display())), "{why}");
+    }
     let (_, why, _) = by(&release, &release, &["log", "--run", &moved]);
     assert!(why.contains(&format!("patch use \"{}\" --epic {epic}", copy.display())), "{why}");
+    // Taken back, a move to the same copy again is a move forward.
+    let rows = "session\n1\ti\tl\tt\tepic\tblocked\t-\n2\tj\tj\tt\tepic\tblocked\t-\n3\tk\tk\tt\tepic\tblocked\t-\n";
+    put(&of.join("sessions.tsv"), rows.as_bytes());
+    record_move(&sandbox, epic, &of, (&release, &pin_two(&release)), (&copy, &copied));
+    let record = moves_of(&sandbox, LOOP);
+    let text = fs::read_to_string(&record).expect("record").replacen("\t2\tj\tj\t", "\t3\tk\tk\t", 1);
+    put(&record, text.as_bytes());
+    let (_, why, _) = by(&release, &release, &["log", "--run", &moved]);
+    assert!(why.contains(&format!("patch use --undo --epic {epic}")), "{why}");
 }
 
 /// What the script judges by every recorded move, and by the loop that each
@@ -1169,6 +1182,37 @@ fn the_script_judges_a_run_by_every_move_of_its_epic() {
     fs::remove_dir_all(&of).expect("lost");
     assert!(verb(&["loop-start", "--scratch", &scratch, "--epic", epic]).0);
     refused("is superseded", &["log", "--run", &stopped]);
+}
+
+/// Once a moved run is over and its ledger is lost, a key is judged by the loop
+/// that this machine bound it to (#9917).
+#[test]
+fn the_script_judges_a_key_by_its_binding() {
+    let temp = TempDir::new().expect("sandbox");
+    let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
+    let [release, _] = two_installed(&sandbox);
+    let copy = patched_copy(&sandbox, &release, &FILES);
+    let copied = pin(&copy, "60.0.0", &sha(&copy.join("bin/larch")), &FILES);
+    let epic = "a/app#1";
+    let of = looped(&sandbox, LOOP, epic, &release, "blocked");
+    record_move(&sandbox, epic, &of, (&release, &pin_two(&release)), (&copy, &copied));
+    let [before, stopped, after] = [1, 2, 3].map(|day| format!("2026010{day}T000000Z-000{day}"));
+    let record = moves_of(&sandbox, LOOP);
+    let text = fs::read_to_string(&record).expect("record");
+    let text = text.replace("\t1\ti\tl\t", &format!("\t1\t{stopped}\t{stopped}\t"));
+    let going = text.trim_end().strip_suffix('-').expect("going");
+    put(&record, format!("{going}over\n").as_bytes());
+    for key in [&before, &after] {
+        let text = format!("epic\t{epic}\nloop\t{}\nsession\t{key}\nloop_id\t{key}\n", of.display());
+        put(&sandbox.join(".local/state/larch/implement-epic/bindings").join(key), text.as_bytes());
+    }
+    fs::remove_dir_all(&of).expect("lost");
+    for (key, superseded) in [(&before, true), (&stopped, true), (&after, false)] {
+        let argv = ["record-session", "--epic", epic, "--session", "1", "--key", key];
+        let (done, why) = run_alone(&sandbox, &release.join("scripts/larch.sh"), &release, &argv);
+        assert_eq!((done, why.contains("is superseded")), (!superseded, superseded), "{key}: {why}");
+        assert_eq!(ran(&sandbox).is_empty(), superseded, "{key}");
+    }
 }
 
 /// The record of a GitLab run's moves is named after its loop, so a verb needs

@@ -15,7 +15,7 @@ use super::{
     looping::loop_dir,
     operator_answers::{hold_ledger, lift_begun, owed, reopen},
     origins::UNMATCHED,
-    read_file,
+    read_file, real_path,
     steps::check_continuation_file,
     write_atomic,
 };
@@ -1334,6 +1334,31 @@ pub(super) fn concluded_run(
         return Err(format!("session {n} left two runs of one time"));
     }
     Ok(newest.clone())
+}
+
+/// Refuse one of `roots`, the epic's directories beside the loop's `dir`, that
+/// may be a run of a session in `rows` and can't be read as one.
+///
+/// # Errors
+/// As [`started_in`].
+pub(super) fn check_runs(
+    dir: &Path,
+    epic: &str,
+    roots: &[PathBuf],
+    rows: &[LedgerRow],
+) -> Result<(), String> {
+    for root in roots {
+        // The loop of the same reference on another host is no run either.
+        if real_path(root)? == real_path(dir)?
+            || (root.join(LEDGER).exists() && !root.join(RUN_TSV).exists())
+        {
+            continue;
+        }
+        for row in rows {
+            started_in(root, epic, row.session, &row.id)?;
+        }
+    }
+    Ok(())
 }
 
 /// When session `n`, whose id is `id`, started the run `root` of `epic`; `None`

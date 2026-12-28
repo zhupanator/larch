@@ -6,6 +6,7 @@
 use super::{
     ImplementEpicCommand, Run, allowance,
     binding::{Pace, epic_host, normalize_epic, with_forge},
+    bindings, cleaning,
     installation::{self, Side as Found},
     ledger::{self, ledger, read_pairs},
     locks::{self, EpicLocks, LoopHolder, SystemProcesses, loop_holder},
@@ -15,6 +16,7 @@ use crate::patch_commands;
 use larch_core::{
     hex_lower,
     implement_epic::{
+        bindings::Binding,
         blocks,
         installation::{INSTALLATION_FILE, Installation},
         installation_move::{MOVES_DIR, Move, Moves, RunName, Side, Stage},
@@ -23,6 +25,7 @@ use larch_core::{
         operator_answers::{ASKED, parse_asked},
         origins::{Input, typed},
         read_optional,
+        records::is_session_key,
     },
 };
 use sha2::{Digest, Sha256};
@@ -56,25 +59,18 @@ fn name_of(dir: &Path) -> Option<String> {
     name.starts_with("loop-").then(|| name.to_owned())
 }
 
-/// The names of every record of `epic` on this machine, whichever host it is
-/// on: those there are, and those the evidence beside the pins has.
+/// The names that a record of `epic` may have on this machine, whichever host
+/// it is on: those the evidence beside the pins has, those of its loops, whose
+/// installation is recorded before any move, and that on its own forge. The
+/// record of another epic is never read.
 fn names_of(epic: &str) -> Result<BTreeSet<String>, String> {
     let mut names: BTreeSet<String> = installation::moved_names(epic)?.into_iter().collect();
-    let dir = moves_dir()?;
-    let failed = |error: std::io::Error| format!("{}: {error}", dir.display());
-    let entries = match fs::read_dir(&dir) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(names),
-        entries => entries.map_err(failed)?,
-    };
-    let line = format!("epic\t{epic}");
-    for entry in entries {
-        let path = entry.map_err(failed)?.path();
-        if let Some(name) = name_of(&path)
-            && read_optional(&path)?.is_some_and(|text| text.lines().any(|own| own == line))
-        {
-            names.insert(name);
-        }
-    }
+    names.extend(
+        installation::loop_dirs(epic)?
+            .iter()
+            .filter_map(|dir| name_of(dir)),
+    );
+    names.extend(epic_host(epic).ok().map(|host| name_on(&host, epic)));
     Ok(names)
 }
 
@@ -231,9 +227,15 @@ fn is_lost(one: &Move) -> bool {
 }
 
 fn give_up_command(epic: &str) -> String {
+    let words = give_up_words(epic);
     format!(
-        "`larch patch use --give-up --epic {epic} --words '<what the operator typed to give it up, which names {epic}>'`"
+        "once the operator typed `{words}` as a whole message, `larch patch use --give-up --epic {epic} --words '{words}'`"
     )
+}
+
+/// The one message by which the operator gives up the moved run of `epic`.
+fn give_up_words(epic: &str) -> String {
+    format!("give up the moved run of {epic}")
 }
 
 /// The run at `dir`, as its `run.tsv` names it.
@@ -244,7 +246,24 @@ fn run_name(dir: &Path) -> RunName {
         id: take("id"),
         loop_id: take("loop_id"),
         loop_dir: take("loop"),
+        by_key: false,
     }
+}
+
+/// The session `key` of `epic`, with the loop it is bound to on this machine.
+/// A key that is none is left to the verb, which refuses it.
+fn key_name(epic: &str, key: &str) -> Result<RunName, String> {
+    let bound = if is_session_key(key) {
+        bindings::read_binding(key, epic)?.unwrap_or_default()
+    } else {
+        Binding::default()
+    };
+    Ok(RunName {
+        id: key.to_owned(),
+        loop_id: bound.loop_id.unwrap_or_default(),
+        loop_dir: bound.loop_dir,
+        by_key: true,
+    })
 }
 
 /// The loop directories of `epic` that its moves name, where `dir` is the one
@@ -282,19 +301,10 @@ impl Standing {
         self.stage == Stage::Prepared
     }
 
-    /// Whether the newest move takes the run back to where it was before the
-    /// one before.
-    fn is_way_back(&self) -> bool {
-        self.moves
-            .list
-            .get(1)
-            .is_some_and(|earlier| self.newest().takes_back(earlier))
-    }
-
     /// The command that cancels a prepared move. A repeated `--undo` prepares
     /// the way back again, so that one is cancelled by the copy it leaves.
     fn cancel_command(&self) -> String {
-        let how = if self.is_way_back() {
+        let how = if self.moves.is_way_back() {
             quoted(&self.newest().from.root)
         } else {
             "--undo".to_owned()
@@ -491,7 +501,7 @@ fn admit(epic: &str, name: Option<String>, run: Option<(&RunName, &str)>) -> Res
 /// and `record-session --key`, whose key is its session.
 ///
 /// # Errors
-/// As [`admit_other`].
+/// As [`admit_other`], or a binding of the key that can't be read.
 pub fn admit_by_epic(command: &ImplementEpicCommand) -> Result<(), String> {
     let (epic, key) = match command {
         ImplementEpicCommand::Migrate(args) => (&args.epic, None),
@@ -505,13 +515,9 @@ pub fn admit_by_epic(command: &ImplementEpicCommand) -> Result<(), String> {
         return Ok(());
     };
     let name = epic_host(&epic).ok().map(|host| name_on(&host, &epic));
-    let run = key.map(|key| {
-        let run = RunName {
-            id: key.clone(),
-            ..RunName::default()
-        };
-        (run, format!("session {key}"))
-    });
+    let run = key
+        .map(|key| key_name(&epic, key).map(|run| (run, format!("session {key}"))))
+        .transpose()?;
     admit(
         &epic,
         name,
@@ -646,7 +652,8 @@ pub fn ran(epic: &str, run: Option<&Run>, key: &str) -> Result<Ran, String> {
 
 /// The SHA-256 of the pin that the session `key` of `epic` was issued under: a
 /// move of its loop after it names it, else the machine's record of the loop.
-/// `own` is the session's loop directory, when it is known.
+/// `own` is the session's loop directory, when it is known. A session that no
+/// ledger holds any more is of the loop its binding names.
 fn recorded_of(
     epic: &str,
     moves: &[Move],
@@ -673,8 +680,20 @@ fn recorded_of(
             |one| Ok(Some(one.from.pin.clone())),
         );
     }
-    let stopped = moves.iter().find(|one| one.id == key);
-    Ok(stopped.map(|one| one.from.pin.clone()))
+    let loop_id = key_name(epic, key)?.loop_id;
+    let mut pins: Vec<String> = moves
+        .iter()
+        .filter(|one| one.id == key || one.loop_id == loop_id)
+        .map(|one| one.from.pin.clone())
+        .collect();
+    pins.extend(installation::recorded_sha(epic, &loop_id)?);
+    pins.dedup();
+    if pins.len() > 1 {
+        return Err(format!(
+            "the records of session {key} name more than one installation: its loop {loop_id}"
+        ));
+    }
+    Ok(pins.pop())
 }
 
 /// The patched copy a checkpoint of `run`, the session `key`'s, names: the one
@@ -809,9 +828,9 @@ fn quiet(
         .ok_or_else(|| {
             format!("the last session of the run of {epic} is not concluded `blocked`: end it with `loop-end`, or let the run go on until it stops")
         })?;
-    let roots = ledger::run_root_dirs(dir)?;
+    let (roots, unread) = cleaning::roots_in(dir.parent().unwrap_or(dir), epic);
     let run = Run {
-        dir: ledger::concluded_run(dir, epic, &roots, &[])?,
+        dir: ledger::concluded_run(dir, epic, &roots, &unread)?,
     };
     if !super::granting::protocol_two(dir) || run.protocol()? != 2 {
         return Err(format!(
@@ -825,6 +844,13 @@ fn quiet(
             matches!(row.verdict.as_str(), "done" | "limit") || Some(row.id.as_str()) == earlier
         })
         .map_or(0, |at| at + 1);
+    // A run that can't be told from one of the loop's may have live jobs.
+    if let Some(place) = unread.first() {
+        return Err(format!(
+            "larch cannot tell whether a run of {epic} still works: {place}"
+        ));
+    }
+    ledger::check_runs(dir, epic, &roots, &rows[begun..])?;
     let acting = recovering::still_acting(&run, dir, &rows[begun..])?;
     if !acting.is_empty() {
         return Err(format!(
@@ -882,7 +908,7 @@ pub fn prepare(
     let earlier = standing(epic)?;
     if let Some(standing) = earlier.as_ref().filter(|one| one.is_prepared()) {
         let newest = standing.newest();
-        if standing.is_way_back() && Path::new(&newest.from.root) == to.root {
+        if standing.moves.is_way_back() && Path::new(&newest.from.root) == to.root {
             return cancel(epic, newest, pace);
         }
         standing.check_same(to)?;
@@ -1011,7 +1037,7 @@ pub fn undo(epic: &str, pace: &Pace) -> Result<Vec<String>, String> {
     let now = standing(epic)?.ok_or_else(nothing)?;
     let newest = now.newest();
     if now.is_prepared() {
-        return if now.is_way_back() {
+        return if now.moves.is_way_back() {
             again(epic, &now, pace)
         } else {
             cancel(epic, newest, pace)
@@ -1058,8 +1084,8 @@ fn cancel(epic: &str, newest: &Move, pace: &Pace) -> Result<Vec<String>, String>
 ///
 /// # Errors
 /// Refuses while the ledger is there or a loop of the epic lives, a run that
-/// ended, and words that `inputs`, the host's operator inputs, do not hold or
-/// that do not name the epic.
+/// ended, and words that are not [`give_up_words`], blanks and letter case
+/// aside, or that `inputs`, the host's operator inputs, do not hold.
 pub fn give_up(
     epic: &str,
     words: &str,
@@ -1086,12 +1112,18 @@ pub fn give_up(
         kept.map_or(Ok(moves), Err)
     };
     lost()?;
-    typed(inputs, words)?;
-    if !words.contains(epic) {
+    let wanted = give_up_words(epic).to_lowercase();
+    if !words
+        .to_lowercase()
+        .split_whitespace()
+        .eq(wanted.split_whitespace())
+    {
         return Err(format!(
-            "the operator's words do not name {epic}: ask for a message that gives up its moved run by that name"
+            "the operator's words do not give up the moved run of {epic}: ask them to type `{}`, and nothing else in that message",
+            give_up_words(epic)
         ));
     }
+    typed(inputs, words)?;
     let dir = moves_dir()?;
     locked(epic, &dir, false, pace, || {
         let mut moves = lost()?;

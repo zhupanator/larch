@@ -5,7 +5,7 @@
 //! session does, so no two files have to change at once. Once the moved run
 //! ended, its move says `over`, and needs that ledger no more.
 
-use super::ledger::LedgerRow;
+use super::ledger::{LedgerRow, is_start_key};
 use crate::is_sha256_hex;
 use std::fmt::Write as _;
 
@@ -54,6 +54,8 @@ pub struct RunName {
     pub id: String,
     pub loop_id: String,
     pub loop_dir: String,
+    /// It is known by its session's key alone, and what that is bound to.
+    pub by_key: bool,
 }
 
 /// Where a move stands.
@@ -79,6 +81,17 @@ pub struct Moves {
 
 fn is_word(text: &str) -> bool {
     !text.is_empty() && text != "-" && !text.chars().any(|c| c.is_control() || c == ' ')
+}
+
+/// Whether the session `id` started before the session `other`, by the UTC
+/// time each id begins with.
+fn started_before(id: &str, other: &str) -> bool {
+    let start = |id: &str| {
+        id.get(..16)
+            .filter(|time| is_start_key(time))
+            .map(str::to_owned)
+    };
+    matches!((start(id), start(other)), (Some(id), Some(other)) if id < other)
 }
 
 fn is_place(text: &str) -> bool {
@@ -141,8 +154,7 @@ impl Move {
     }
 
     /// Whether this move takes back `earlier`, the one before it.
-    #[must_use]
-    pub fn takes_back(&self, earlier: &Self) -> bool {
+    fn takes_back(&self, earlier: &Self) -> bool {
         self.from == earlier.to && self.to == earlier.from
     }
 
@@ -199,7 +211,10 @@ impl Move {
     /// Whether `run` ended before this move, so that its evidence permits no
     /// further work. Once the move is over, its ledger may be lost, or begun
     /// afresh in the same directory: then the stopped session's own loop is
-    /// superseded, and so is any run of that directory the ledger lacks.
+    /// superseded, and so is any run of that directory the ledger lacks. A run
+    /// known by its key alone may be one that a lost ledger held after the
+    /// move, so of that directory only a session that started before the
+    /// stopped one is.
     ///
     /// # Errors
     /// Refuses a ledger that does not fit a move that is not over.
@@ -207,15 +222,37 @@ impl Move {
         let known = |rows: &[LedgerRow]| rows.iter().any(|row| row.id == run.id);
         match self.stopped_at(rows) {
             Ok(stopped) => Ok(known(&rows[..=stopped])),
-            Err(_) if self.over => Ok(run.id == self.id
-                || run.loop_id == self.loop_id
-                || (run.loop_dir == self.loop_dir && !known(rows))),
+            Err(_) if self.over => {
+                let before = || {
+                    if run.by_key {
+                        started_before(&run.id, &self.id)
+                    } else {
+                        !known(rows)
+                    }
+                };
+                Ok(run.id == self.id
+                    || run.loop_id == self.loop_id
+                    || (run.loop_dir == self.loop_dir && before()))
+            }
             Err(why) => Err(why),
         }
     }
 }
 
 impl Moves {
+    /// Whether the newest move takes the run back to where it was before the
+    /// one before. A move does when it reverses the one before, whose run is
+    /// not over, and that one is no way back itself: so it goes by the
+    /// unbroken run of reversals from the newest move on.
+    #[must_use]
+    pub fn is_way_back(&self) -> bool {
+        let reversals = self
+            .list
+            .windows(2)
+            .take_while(|pair| !pair[1].over && pair[0].takes_back(&pair[1]));
+        reversals.count() % 2 == 1
+    }
+
     /// The record's text.
     ///
     /// # Errors
@@ -393,6 +430,7 @@ mod tests {
             id: id.to_owned(),
             loop_id: loop_id.to_owned(),
             loop_dir: one().loop_dir,
+            by_key: false,
         };
         let superseded = |id| one().supersedes(&rows, &run(id, ""));
         assert_eq!(superseded("s1"), Ok(true));
@@ -412,6 +450,7 @@ mod tests {
             id: "s1".to_owned(),
             loop_id: "f1".to_owned(),
             loop_dir: one().loop_dir,
+            by_key: false,
         };
         assert_eq!(over.supersedes(&fresh, &began), Ok(false));
         let elsewhere = RunName {
@@ -419,5 +458,59 @@ mod tests {
             ..run("s9", "s9")
         };
         assert_eq!(over.supersedes(&fresh, &elsewhere), Ok(false));
+    }
+
+    /// A key names its session alone: with the ledger lost, its start tells a
+    /// session before the move from one after it.
+    #[test]
+    fn a_key_is_superseded_by_its_start_once_the_ledger_is_lost() {
+        let over = Move {
+            id: "20260102T000000Z-0002".to_owned(),
+            loop_id: "20260102T000000Z-0002".to_owned(),
+            over: true,
+            ..one()
+        };
+        let superseded = |id: &str, loop_id: &str, loop_dir: &str| {
+            let run = RunName {
+                id: id.to_owned(),
+                loop_id: loop_id.to_owned(),
+                loop_dir: loop_dir.to_owned(),
+                by_key: true,
+            };
+            over.supersedes(&[], &run).expect("judged")
+        };
+        let (dir, before, after) = (
+            over.loop_dir.as_str(),
+            "20260101T000000Z-0001",
+            "20260103T000000Z-0003",
+        );
+        assert!(superseded(before, before, dir));
+        assert!(superseded("20260101T000000Z", "", dir));
+        assert!(superseded(before, &over.loop_id, ""));
+        assert!(!superseded(after, after, dir));
+        assert!(!superseded(before, before, "/another"));
+        assert!(!superseded("no time", "", dir));
+    }
+
+    #[test]
+    fn a_way_back_reverses_a_move_that_is_none_itself() {
+        let back = || Move {
+            from: one().to,
+            to: one().from,
+            ..one()
+        };
+        let over = |one: Move| Move { over: true, ..one };
+        for (list, wanted) in [
+            (vec![one()], false),
+            (vec![back(), one()], true),
+            (vec![one(), back(), one()], false),
+            (vec![back(), one(), back(), one()], true),
+            // The moved run ended, and a new one goes the same way.
+            (vec![one(), over(back()), over(one())], false),
+            (vec![back(), one(), over(back()), over(one())], true),
+            (vec![back(), over(one())], false),
+        ] {
+            assert_eq!(moves(list.clone()).is_way_back(), wanted, "{list:?}");
+        }
     }
 }

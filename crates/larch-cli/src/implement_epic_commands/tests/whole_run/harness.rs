@@ -26,6 +26,7 @@ use crate::implement_epic_commands::{
     ledger::v2_loop_dir,
     looping::{LoopPlace, Stops, end_loop, prepare, record_answer, start_loop, steps_line},
     refuse_protocol_one,
+    review_cli::sorting,
     reviewers::{LOG, append_log},
     steps,
     watching::watch_once,
@@ -37,10 +38,10 @@ use larch_core::implement_epic::{
     blocks::{self, DurableState},
     cost::cli::USAGE_FILE,
     forge::{AccessTier, ForgeKind},
+    inputs::PrInput,
     is_token,
     panel_pins::report_lines,
     settings::Settings,
-    sorting::CHANGE_BRIEF,
     table::{FoundRow, StateTable, Step, WaitingRow},
     utc_now,
 };
@@ -164,6 +165,8 @@ pub struct Harness {
     /// Each filled brief of an agent not started yet, by its description.
     briefs: RefCell<BTreeMap<String, PathBuf>>,
     deliveries: RefCell<InstructionDeliveries>,
+    /// Each reviewer's clone of a step's newest review, by step and CLI.
+    review_clones: RefCell<BTreeMap<(String, String), String>>,
     runs: RefCell<Vec<PathBuf>>,
     synced: RefCell<Option<Synced>>,
     priced: RefCell<BTreeMap<PathBuf, String>>,
@@ -211,6 +214,7 @@ impl Harness {
             host_calls: RefCell::new(Vec::new()),
             briefs: RefCell::new(BTreeMap::new()),
             deliveries: RefCell::new(InstructionDeliveries::default()),
+            review_clones: RefCell::new(BTreeMap::new()),
             runs: RefCell::new(Vec::new()),
             synced: RefCell::new(None),
             priced: RefCell::new(BTreeMap::new()),
@@ -333,7 +337,8 @@ impl Harness {
 
     /// Count the brief behind each of the panel's `reads`, made by the
     /// review verb `argv`: a reviewer asked twice got its brief twice. The
-    /// judge's is its fixed text, without the findings it sorts.
+    /// judge's is its brief as `sort-findings` writes it, for one PR of fixed
+    /// commits and without the findings it sorts.
     fn deliver_to_panel(&self, argv: &[&str], reads: &[String]) {
         for read in reads {
             // `review-<role>-<round>-<cli>-<attempt>-call<n>`.
@@ -341,7 +346,12 @@ impl Harness {
             let words: Vec<&str> = name.split('-').collect();
             let (role, cli) = (words[1], words[words.len() - 3]);
             if role == "sort" {
-                self.deliver("sort", "sort.md", CHANGE_BRIEF);
+                let pr = PrInput {
+                    base: "0".repeat(40),
+                    head: "1".repeat(40),
+                    ..PrInput::default()
+                };
+                self.deliver("sort", "sort.md", &sorting::brief("", &[pr]));
                 continue;
             }
             let brief = argv
@@ -401,6 +411,28 @@ impl Harness {
     /// The caller launched `job`, which was cut off after `waits` waits.
     pub fn launched(&self, job: &str, waits: usize) {
         self.count(cut_off(self.caller.get(), job, waits));
+    }
+
+    /// The caller sent `what` to an agent under way (`SendMessage`).
+    pub fn message(&self, what: &str) {
+        self.count([HostCall {
+            caller: self.caller.get(),
+            operation: Operation::Dispatch,
+            form: Form::Message,
+            what: what.to_owned(),
+        }]);
+    }
+
+    /// The clone `cli` reviewed `step` in, kept for its checks.
+    pub fn keep_review_clone(&self, step: &str, cli: &str, clone: &str) {
+        self.review_clones
+            .borrow_mut()
+            .insert((step.to_owned(), cli.to_owned()), clone.to_owned());
+    }
+
+    /// The clone [`Self::keep_review_clone`] kept last.
+    pub fn review_clone(&self, step: &str, cli: &str) -> String {
+        self.review_clones.borrow()[&(step.to_owned(), cli.to_owned())].clone()
     }
 
     /// The caller wrote the round file or hand-back `name` itself.

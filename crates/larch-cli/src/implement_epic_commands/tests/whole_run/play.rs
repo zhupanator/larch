@@ -60,8 +60,8 @@ impl Session<'_> {
         fs::read_to_string(path).expect("owner brief")
     }
 
-    /// A successor owner of `step`, started `--why why`: its brief, its
-    /// deadline, the pass's checkpoint, then the Agent call. Its
+    /// A successor owner of `step`, started `--why why`: its brief, `step
+    /// start`, its deadline, the pass's checkpoint, then the Agent call. Its
     /// description.
     pub fn start_successor(&self, step: &str, why: &str) -> String {
         let printed = self.verb(
@@ -81,6 +81,7 @@ impl Session<'_> {
             .strip_prefix("description ")
             .expect("description")
             .to_owned();
+        self.verb("step", &["start", step]);
         self.verb("deadline", &["--step", step, "--ci"]);
         self.checkpoint();
         self.harness.agent(&description, "opus");
@@ -264,6 +265,13 @@ impl Owner<'_> {
     /// Step 1 and 2: the clone and the PR closing `issue`, written from a
     /// fixture, and its pipeline green. The PR's head.
     pub fn implement(&self, issue: &str) -> String {
+        let head = self.open(issue);
+        self.green(&head);
+        head
+    }
+
+    /// [`Self::implement`] up to the push, its pipeline not waited for.
+    pub fn open(&self, issue: &str) -> String {
         let number = issue.rsplit_once(['#', '!']).expect("issue").1;
         let (clone, head) = open_pr(
             self.session.harness,
@@ -276,7 +284,6 @@ impl Owner<'_> {
         );
         self.log("note", &format!("clone {}", clone.display()));
         self.log("note", &format!("pushed {head}: the change"));
-        self.green(&head);
         head
     }
 
@@ -373,32 +380,42 @@ impl Owner<'_> {
         self.panel_of(role, round, &calls, extra)
     }
 
-    /// Each of `who`'s `--call` words: its brief of round `number`, filled,
-    /// and a clone of its own.
-    pub fn panel_calls(&self, role: &str, number: &str, who: &[&str]) -> Vec<[String; 3]> {
+    /// `cli`'s brief of round `number`, filled: its file.
+    pub fn panel_brief(&self, role: &str, number: &str, cli: &str) -> String {
         let prs = format!("prs={}", self.pr);
         let template = reference(&format!("v2/{role}.md"));
+        let printed = self.verb(
+            "brief",
+            &[
+                "--role",
+                role,
+                "--reviewer",
+                cli,
+                "--number",
+                number,
+                "--template",
+                &template,
+                "--set",
+                &prs,
+            ],
+        );
+        printed[0].strip_prefix("brief ").expect("brief").to_owned()
+    }
+
+    /// Each of `who`'s `--call` words: its brief of round `number`, filled,
+    /// and a clone of its own, which a review's reviewer keeps.
+    pub fn panel_calls(&self, role: &str, number: &str, who: &[&str]) -> Vec<[String; 3]> {
         let mut calls = Vec::new();
         for who in who {
             let cli = who.split([':', '/']).next().unwrap_or(who);
-            let printed = self.verb(
-                "brief",
-                &[
-                    "--role",
-                    role,
-                    "--reviewer",
-                    cli,
-                    "--number",
-                    number,
-                    "--template",
-                    &template,
-                    "--set",
-                    &prs,
-                ],
-            );
-            let brief = printed[0].strip_prefix("brief ").expect("brief").to_owned();
+            let brief = self.panel_brief(role, number, cli);
             let cloned = self.verb("clone", &["--prs", self.pr]);
             let clone = cloned[0].split('\t').nth(1).expect("clone").to_owned();
+            if role == "review" {
+                self.session
+                    .harness
+                    .keep_review_clone(self.step, cli, &clone);
+            }
             calls.push([(*who).to_owned(), brief, clone]);
         }
         calls

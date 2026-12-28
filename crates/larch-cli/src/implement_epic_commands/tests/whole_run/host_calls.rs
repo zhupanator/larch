@@ -1,9 +1,9 @@
 //! What a scripted owner and session ask of their host (#9797): each larch
-//! command in the foreground, each launch of a job or an agent, each bounded
-//! wait, each read of a job's output and each round file written by hand, by
-//! who made it and what it was for. One invocation counts once, however much
-//! the command behind it does. Reviewer CLI calls, git and the owner's
-//! judgments are no host calls and are not in the list.
+//! command in the foreground, each launch of a job or an agent, each message
+//! to an agent, each bounded wait, each read of a job's output and each round
+//! file written by hand, by who made it and what it was for. One invocation
+//! counts once, however much the command behind it does. Reviewer CLI calls,
+//! git and the owner's judgments are no host calls and are not in the list.
 use std::{
     collections::BTreeMap,
     fmt::{self, Write as _},
@@ -33,6 +33,8 @@ pub enum Operation {
 pub enum Form {
     Command,
     Launch,
+    /// A message to an agent under way.
+    Message,
     Wait,
     /// The read of an ended job's output, in a call of its own.
     Read,
@@ -79,12 +81,16 @@ const JOBS: [(&str, usize); 12] = [
 fn operation(verb: &str) -> Operation {
     match verb {
         "loop-start" | "start-run" | "next" | "step" | "deadline" | "brief" | "clone" | "panel"
-        | "round-review" | "round" | "context" | "checks plan" => Operation::Preparation,
+        | "round-review" | "round" | "context" | "checks plan" | "waiting-check" => {
+            Operation::Preparation
+        }
         "ci-wait" | "review-panel" | "review-cli" | "land" => Operation::Dispatch,
         "watch" | "wait" | "settle" | "check-worker" | "checks merge" | "post-merge" => {
             Operation::Collection
         }
-        "checkpoint" | "record" | "log" | "round-post" | "clean" => Operation::Recording,
+        "checkpoint" | "record" | "log" | "round-post" | "round-count" | "clean" => {
+            Operation::Recording
+        }
         _ => panic!("`{verb}` has no operation in host_calls.rs"),
     }
 }

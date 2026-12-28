@@ -4,6 +4,10 @@
 //! and where it is cut off. Each case's calls are listed in
 //! `fixtures/baseline/`, one kind a line, for a later procedure to be
 //! compared with by [`difference`].
+//!
+//! `session.md` gives the session's measure of its own context no count, so
+//! the schedule is fixed here: one scheduler pass ([`pass`]) a state change,
+//! before the owner's start and after each recorded hand-back.
 #[cfg(test)]
 mod baseline_tests {
     use super::super::{
@@ -13,6 +17,8 @@ mod baseline_tests {
         panel::Call,
         play::{Counts, Owner, Session},
         rounds::{check, compile, context_at, fix, reserve, settle},
+        scenario_a::at_context,
+        scenario_g::late,
         served::serve,
     };
     use larch_core::implement_epic::{
@@ -39,7 +45,9 @@ mod baseline_tests {
             harness: &harness,
             run,
         };
+        at_context(&harness, 1, 100_000);
         harness.count_host_calls();
+        assert_eq!(pass(&session), ["start s1 issue", "go"]);
         session.start_owner("s1");
         let pr = format!("{}{}7", n.app, n.change);
         let owner = Owner {
@@ -48,17 +56,42 @@ mod baseline_tests {
             pr: &pr,
         };
         harness.acting(Caller::Owner);
-        let head = owner.implement(&issue);
+        let head = owner.open(&issue);
+        context(&owner);
+        owner.green(&head);
         let (head, counts) = course(&owner, &head);
+        round_count(&owner, counts.rounds);
         owner.land(&head, &counts);
         harness.acting(Caller::Session);
         let recorded = session.record_handback("s1");
         assert_eq!(recorded.last().map(String::as_str), Some("next merged"));
+        pass(&session);
         harness.finish();
         harness
     }
 
-    /// The owner reads its context, as before each triage and each fix.
+    /// One scheduler pass of the session: the waiting list, `next`, whose
+    /// lines it gives, and the session's own context.
+    fn pass(session: &Session) -> Vec<String> {
+        session.verb("waiting-check", &[]);
+        let next = session.next();
+        session.verb("context", &["--description", "session 1", "--driver"]);
+        next
+    }
+
+    /// The owner reads the names and the number of its reviews, `rounds` so
+    /// far, before a hand-back.
+    fn round_count(owner: &Owner, rounds: u32) {
+        let counted = owner.verb("round-count", &["--prs", owner.pr]);
+        let reviews = format!("reviews {rounds} of 3");
+        assert!(
+            counted.iter().any(|line| line.starts_with(&reviews)),
+            "{counted:?}"
+        );
+    }
+
+    /// The owner reads its context, as after its first push and before each
+    /// triage and each fix.
     fn context(owner: &Owner) {
         context_at(owner, 100_000);
         owner.verb("context", &[]);
@@ -142,9 +175,10 @@ mod baseline_tests {
         (fixed, counts)
     }
 
-    /// The review's job is cut off after Codex's answer and before Sonnet's.
-    /// The owner hands back, and a successor runs the same command again,
-    /// which asks Sonnet alone.
+    /// The review's job is cut off after Codex's answer and before Sonnet's,
+    /// and the owner goes quiet past its deadline. The session asks it to
+    /// stop, it hands back, and a successor runs the same command again, which
+    /// asks Sonnet alone.
     fn interrupted(owner: &Owner, head: &str) -> (String, Counts) {
         let (session, harness) = (owner.session, owner.session.harness);
         assert_eq!(owner.verb("panel", &[]), ["panel codex sonnet"]);
@@ -178,7 +212,16 @@ mod baseline_tests {
         });
         let _left = leave(&session.step_dir("s1"), &bgjob_registry_root(), "review-1");
         harness.recovering(true);
+        harness.acting(Caller::Session);
+        // Two watches: the owner's last progress renews its deadline in the
+        // first, and the second ends `late`.
+        assert_eq!(late(session).0, "s1");
+        let asked = session.verb("deadline", &["--step", "s1", "--late"]);
+        assert!(asked[0].starts_with("stop s1 "), "{asked:?}");
+        harness.message("stop");
+        harness.acting(Caller::Owner);
         owner.log("note", "stopped: past my deadline, asked to stop");
+        round_count(owner, 1);
         owner.write(
             "handback.md",
             &format!(
@@ -192,6 +235,7 @@ mod baseline_tests {
             recorded.last().map(String::as_str),
             Some("stopped s1 review-1")
         );
+        assert_eq!(pass(session), ["start s1 issue", "go"]);
         assert_eq!(session.start_successor("s1", "stale"), "s1 own 2");
         harness.acting(Caller::Owner);
         let end = owner.panel_of("review", &round, &calls, &[]);

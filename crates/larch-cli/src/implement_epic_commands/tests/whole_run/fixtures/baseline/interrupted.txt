@@ -2,8 +2,11 @@
 # successor. `recovery` is all that the cut added.
 # <times> <caller> <operation> <form> <what>
 1 session preparation command brief
+2 session preparation command context
 1 session preparation command deadline
+2 session preparation command next
 1 session preparation command step
+2 session preparation command waiting-check
 1 session dispatch launch agent
 1 session collection launch post-merge
 2 session collection wait checkpoint
@@ -19,17 +22,22 @@
 1 session recording launch clean
 1 session recording launch record
 1 session recovery command brief
-1 session recovery command deadline
+1 session recovery command context
+2 session recovery command deadline
+1 session recovery command next
+1 session recovery command step
+1 session recovery command waiting-check
 1 session recovery launch agent
 2 session recovery launch checkpoint
 1 session recovery launch record
+1 session recovery message stop
 2 session recovery wait checkpoint
 1 session recovery wait record
-1 session recovery wait watch
+3 session recovery wait watch
 2 session recovery read checkpoint
 1 session recovery read record
 2 owner preparation command brief
-1 owner preparation command context
+2 owner preparation command context
 1 owner preparation command panel
 1 owner preparation command round-review
 3 owner preparation launch clone
@@ -48,12 +56,14 @@
 3 owner collection read clone
 1 owner collection read land
 5 owner recording command log
+1 owner recording command round-count
 2 owner recording command round-post
 1 owner recording launch clean
 1 owner recording file findings-1.md
 1 owner recording file handback.md
 1 owner recording file triage-1.md
 1 owner recovery command log
+1 owner recovery command round-count
 1 owner recovery launch review-panel
 4 owner recovery wait review-panel
 1 owner recovery read review-panel

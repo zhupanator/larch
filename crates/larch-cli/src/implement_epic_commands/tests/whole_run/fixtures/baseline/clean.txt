@@ -1,8 +1,11 @@
 # A first review that finds nothing.
 # <times> <caller> <operation> <form> <what>
 1 session preparation command brief
+2 session preparation command context
 1 session preparation command deadline
+2 session preparation command next
 1 session preparation command step
+2 session preparation command waiting-check
 1 session dispatch launch agent
 1 session collection launch post-merge
 2 session collection wait checkpoint
@@ -18,7 +21,7 @@
 1 session recording launch clean
 1 session recording launch record
 2 owner preparation command brief
-1 owner preparation command context
+2 owner preparation command context
 1 owner preparation command panel
 1 owner preparation command round-review
 3 owner preparation launch clone
@@ -38,6 +41,7 @@
 1 owner collection read land
 1 owner collection read review-panel
 5 owner recording command log
+1 owner recording command round-count
 2 owner recording command round-post
 1 owner recording launch clean
 1 owner recording file findings-1.md

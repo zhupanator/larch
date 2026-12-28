@@ -7,7 +7,7 @@
 
 use super::{
     COUNTED_FILE, LIMIT_FILE, Run, StartRunArgs,
-    ledger::{RUN_TSV, ledger, session_runs},
+    ledger::{RUN_TSV, cut_short, ledger, session_runs},
     recording::StateLock,
     write_atomic,
 };
@@ -62,11 +62,15 @@ fn shown(limit: Option<&RunLimit>) -> String {
 /// there.
 fn limit_file(dir: &Path) -> Result<Option<RunLimit>, String> {
     let path = dir.join(LIMIT_FILE);
-    read_optional(&path)?
-        .map(|text| {
-            RunLimit::parse(text.trim()).map_err(|why| format!("{}: {why}", path.display()))
-        })
-        .transpose()
+    limit_of(&path, read_optional(&path)?)
+}
+
+/// The limit in `text`, which `path` holds or held.
+fn limit_of(path: &Path, text: Option<String>) -> Result<Option<RunLimit>, String> {
+    text.map(|text| {
+        RunLimit::parse(text.trim()).map_err(|why| format!("{}: {why}", path.display()))
+    })
+    .transpose()
 }
 
 /// The value of `key` in key-tab-value `text`.
@@ -170,7 +174,11 @@ pub fn note_run(dir: &Path, n: u32, run: &Path) -> Result<(), String> {
 /// Names a record that can't be read, is malformed or says otherwise.
 pub fn loop_limit(dir: &Path, epic: &str, rows: &[LedgerRow]) -> Result<Option<RunLimit>, String> {
     let read = || {
-        let kept = limit_file(dir)?;
+        // A start cut short may have left its own limit in the file.
+        let kept = match cut_short(dir, rows)? {
+            Some(before) => limit_of(&dir.join(LIMIT_FILE), before.limit)?,
+            None => limit_file(dir)?,
+        };
         let last = rows.last().map(|row| row.loop_id.as_str());
         for row in rows
             .iter()

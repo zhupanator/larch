@@ -7,15 +7,18 @@ mod kept_installation_tests {
     use super::super::{World, left_jobs::left_jobs_tests::leave, names, panel};
     use crate::implement_commands::fail_writes_from;
     use crate::implement_epic_commands::{
-        ImplementEpicCommand, LoopEndArgs, LoopHoldArgs, Run,
-        binding::Pace,
+        ImplementEpicCommand, LoopEndArgs, LoopHoldArgs, Run, allowance,
+        binding::{Pace, with_forge},
         bindings::{set_test_env, set_test_var},
         dispatch,
         installation::{Side, set_test_executable, set_test_released},
-        ledger::v2_loop_dir,
+        ledger::{ledger, v2_loop_dir},
         locks::release_loop,
         looping::{LoopPlace, Stops, epic_locks, start_loop},
-        moving,
+        migrating,
+        moving::{self, Ran},
+        origins::typed_here,
+        rule::write_rule,
         version::{Release, set_test_release},
     };
     use crate::patch_commands::tests::patch_commands_tests::{Fixture, use_with};
@@ -24,7 +27,7 @@ mod kept_installation_tests {
         blocks::{self, DurableState},
         cost::AGENTS_HEADER,
         forge::{Comment, ForgeKind},
-        installation::INSTALLATION_FILE,
+        installation::{INSTALLATION_FILE, Installation},
     };
     use sha2::{Digest, Sha256};
     use std::{
@@ -32,6 +35,7 @@ mod kept_installation_tests {
         fs,
         os::unix::fs::PermissionsExt as _,
         path::{Path, PathBuf},
+        rc::Rc,
     };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -57,6 +61,8 @@ mod kept_installation_tests {
     struct Kept {
         world: World,
         root: PathBuf,
+        /// `--scratch` of its loops.
+        scratch: PathBuf,
         epic: &'static str,
     }
 
@@ -79,6 +85,7 @@ mod kept_installation_tests {
             let kept = Self {
                 world,
                 root,
+                scratch,
                 epic: n.epic,
             };
             Self::run_from(&kept.root);
@@ -112,7 +119,7 @@ mod kept_installation_tests {
             stops: &dyn Stops,
         ) -> Result<Vec<String>, String> {
             Self::run_from(root);
-            let scratch = self.world.scratch();
+            let scratch = &self.scratch;
             let pid = std::process::id().to_string();
             start_loop(
                 &LoopPlace {
@@ -141,13 +148,19 @@ mod kept_installation_tests {
         }
 
         fn dir(&self) -> PathBuf {
-            let scratch = fs::canonicalize(self.world.scratch()).expect("scratch");
-            v2_loop_dir(&scratch, "forge.test", self.epic)
+            v2_loop_dir(&self.scratch, "forge.test", self.epic)
         }
 
         /// The number of the last session, 1 before any.
         fn last(&self) -> usize {
             self.sessions().lines().count().saturating_sub(1).max(1)
+        }
+
+        /// The id of the last session.
+        fn last_id(&self) -> String {
+            let rows = self.sessions();
+            let id = rows.lines().last().and_then(|line| line.split('\t').nth(1));
+            id.expect("session id").to_owned()
         }
 
         /// The run directory of the last session, holding the loop's pin, and its
@@ -159,7 +172,7 @@ mod kept_installation_tests {
                 "epic\t{}\nsession\t{}\nid\t{}\nloop\t{}\nloop_id\t{}\n",
                 self.epic,
                 self.last(),
-                id.trim(),
+                self.last_id(),
                 self.dir().display(),
                 id.trim()
             );
@@ -215,12 +228,7 @@ mod kept_installation_tests {
 
         /// The session's costs comment names `skill`, by a trusted author or not.
         fn costs(&self, skill: &str, trusted: bool) {
-            let id = self
-                .sessions()
-                .lines()
-                .last()
-                .and_then(|line| line.split('\t').nth(1).map(str::to_owned))
-                .expect("session id");
+            let id = self.last_id();
             let body = format!(
                 "<!-- implement-epic:costs:{id} -->\n```text\ntable agents\n{AGENTS_HEADER}\n\n{skill}\n```\n"
             );
@@ -1041,10 +1049,9 @@ mod kept_installation_tests {
             kept.last()
         );
         put(&project, "driver/subagents/agent-a.meta.json", &meta);
-        let id = fs::read_to_string(kept.dir().join("loop")).expect("loop id");
         let binding = scratch
             .join("larch/implement-epic/bindings")
-            .join(id.trim());
+            .join(kept.last_id());
         let text = fs::read_to_string(&binding).expect("binding");
         let there = project.join("driver.jsonl").display().to_string();
         let lines: Vec<String> = text
@@ -1091,7 +1098,7 @@ mod kept_installation_tests {
         let to = Side {
             root: kept.root.clone(),
             patch: None,
-            pin: Some(moving::sha(pin)),
+            pin: Some(Installation::parse(pin).expect("pin")),
         };
         moving::prepare(kept.epic, &to, &|_| Ok(()), &Pace::fake(0))
     }
@@ -1336,13 +1343,14 @@ mod kept_installation_tests {
         assert!(is_session(&kept.start(&target).expect("taken"), 2));
         stop(&kept, "two");
         // The way back asks the earlier one the same.
-        let changed = move_back(&kept, "another pin").expect_err("another pin");
+        let other = fs::read_to_string(kept.dir().join(INSTALLATION_FILE)).expect("pin");
+        let changed = move_back(&kept, &other).expect_err("another pin");
         assert!(changed.contains("is not the one the run"), "{changed}");
         let brief = kept.root.join(BRIEF);
         let text = fs::read(&brief).expect("brief");
         fs::remove_file(&brief).expect("removed");
         let why = move_back(&kept, &first).expect_err("no brief");
-        assert!(why.contains("cannot go on with the run"), "{why}");
+        assert!(why.contains("is not the one the run"), "{why}");
         fs::write(&brief, text).expect("brief");
         move_back(&kept, &first).expect("the way back");
         assert!(is_session(&kept.start(&kept.root).expect("back"), 3));
@@ -1449,6 +1457,21 @@ mod kept_installation_tests {
             raced(&target, &|| {
                 moving::undo(kept.epic, &Pace::fake(0)).expect("cancelled");
             });
+            // While the start is admitted, once it has read the moves.
+            let kept = Rc::new(kept);
+            for (root, prepares) in [(&kept.root, true), (&target, false)] {
+                let (its, to) = (Rc::clone(&kept), target.clone());
+                moving::set_meanwhile(Rc::new(move || {
+                    if prepares {
+                        move_to(&its, &to).expect("prepared");
+                    } else {
+                        moving::undo(its.epic, &Pace::fake(0)).expect("cancelled");
+                    }
+                }));
+                let why = kept.start(root).expect_err("raced");
+                assert!(why.contains("while this start began"), "{why}");
+                assert_eq!(kept.sessions(), rows, "no session is issued");
+            }
             // The start let go of the loop's lock, so the move goes on.
             move_to(&kept, &target).expect("prepared again");
             assert!(is_session(&kept.start(&target).expect("taken"), 2));
@@ -1493,5 +1516,540 @@ mod kept_installation_tests {
         let there = kept.start(&kept.root).expect("handed over");
         assert!(there[0].starts_with("installation\t"), "{there:?}");
         assert_eq!(kept.last(), 2, "one session");
+    }
+
+    /// Another place of the plugin, which only a move goes to.
+    fn beside(kept: &Kept, name: &str) -> PathBuf {
+        let cache = kept.root.parent().and_then(Path::parent).expect("cache");
+        install(&cache.join(name), "60.0.0", &format!("{name} build"))
+    }
+
+    fn undo(kept: &Kept) -> Result<Vec<String>, String> {
+        moving::undo(kept.epic, &Pace::fake(0))
+    }
+
+    fn pin_text(kept: &Kept) -> String {
+        fs::read_to_string(kept.dir().join(INSTALLATION_FILE)).expect("pin")
+    }
+
+    /// The file `name` that larch keeps of the epic's moves or installations.
+    fn state_file(kept: &Kept, of: &str) -> PathBuf {
+        let state = kept.world.scratch().join("larch/implement-epic");
+        let name = if of == "moves" {
+            let dir = kept.dir();
+            dir.file_name().expect("name").to_owned()
+        } else {
+            larch_core::hex_lower(&Sha256::digest(kept.epic)).into()
+        };
+        state.join(of).join(name)
+    }
+
+    fn says<T: std::fmt::Debug>(done: Result<T, String>, wanted: &str) {
+        let why = done.expect_err(wanted);
+        assert!(why.contains(wanted), "{wanted}: {why}");
+    }
+
+    /// Two preparations at once, and a second one of another place (#9917).
+    #[test]
+    fn a_second_preparation_never_replaces_the_first() {
+        let kept = Rc::new(Kept::new(ForgeKind::GitHub));
+        let (one, two) = (beside(&kept, "one"), beside(&kept, "two"));
+        stopped(&kept, None);
+        let printed = move_to(&kept, &one).expect("prepared");
+        says(move_to(&kept, &two), "is to go on with larch at");
+        let record = || fs::read_to_string(state_file(&kept, "moves")).expect("record");
+        let was = record();
+        assert_eq!(move_to(&kept, &one), Ok(printed.clone()));
+        assert_eq!(record(), was);
+        undo(&kept).expect("cancelled");
+        assert!(!state_file(&kept, "moves").exists());
+        for (root, same) in [(&two, false), (&one, true)] {
+            let (its, first) = (Rc::clone(&kept), one.clone());
+            moving::set_meanwhile(Rc::new(move || {
+                move_to(&its, &first).expect("the first");
+            }));
+            let done = move_to(&kept, root);
+            if same {
+                assert_eq!(done, Ok(printed.clone()));
+            } else {
+                says(done, "is to go on with larch at");
+            }
+            assert_eq!(record().matches("\nmove\t").count(), 1);
+            assert!(record().contains(&one.display().to_string()));
+            undo(&kept).expect("cancelled");
+        }
+    }
+
+    /// A verb that was admitted before the move, and waited for its lock.
+    #[test]
+    fn a_verb_queued_behind_a_preparation_writes_nothing() {
+        for kind in KINDS {
+            let kept = Kept::new(kind);
+            let target = beside(&kept, "private");
+            let run = Run {
+                dir: stopped(&kept, None),
+            };
+            move_to(&kept, &target).expect("prepared");
+            let body = || kept.world.forge.state().issues[kept.epic].body.clone();
+            let was = body();
+            let settings = Run::settings().expect("settings");
+            let entry = ["- a rule".to_owned()];
+            let ruled = with_forge(kept.epic, async |forge, pace| {
+                write_rule(forge, pace, &settings, kept.epic, &entry).await
+            });
+            says(ruled.map(|done| done.lines), "is to go on with larch at");
+            let locks = epic_locks(kept.epic, &kept.scratch, &|_| None).expect("locks");
+            for own in [None, Some(&run)] {
+                let held = with_forge(kept.epic, async |_, pace| {
+                    moving::hold_epic(pace, &locks.write, "checkpoint", kept.epic, own).await
+                });
+                says(held, "is to go on with larch at");
+                assert!(!locks.write.exists(), "the lock is let go");
+            }
+            let args = migrating_args(&kept);
+            says(
+                migrating::migrate(&args).map(|done| done.lines),
+                "is to go on with larch at",
+            );
+            assert_eq!(body(), was);
+        }
+    }
+
+    fn migrating_args(kept: &Kept) -> crate::implement_epic_commands::MigrateArgs {
+        let scratch = kept.scratch.display().to_string();
+        let line = ["x", "migrate", "--epic", kept.epic, "--scratch", &scratch];
+        match Line::try_parse_from(line).expect("migrate").verb {
+            ImplementEpicCommand::Migrate(args) => args,
+            _ => panic!("migrate"),
+        }
+    }
+
+    /// The last session's run `run` has the loop's limit and counted `steps`.
+    fn spend(kept: &Kept, run: &Path, steps: &str) {
+        let limit = fs::read_to_string(kept.dir().join("limit")).expect("limit");
+        let pairs = fs::read_to_string(run.join("run.tsv")).expect("run");
+        let pairs = format!("{pairs}limit\t{}\n", limit.trim());
+        let session = format!("{} {}\n", kept.last(), kept.last_id());
+        for (name, text) in [
+            ("session", session.as_str()),
+            ("run.tsv", pairs.as_str()),
+            ("limit", limit.as_str()),
+            ("counted", steps),
+            ("counted-copy", steps),
+        ] {
+            put(run, name, text);
+        }
+    }
+
+    /// A start cut at any write leaves what is left of `--limit` known, for a
+    /// repeat and for a cancel, on the way there and back (#9917).
+    #[test]
+    fn a_crash_at_any_write_of_a_moved_start_keeps_the_allowance() {
+        let kept = Kept::new(ForgeKind::GitHub);
+        let target = beside(&kept, "private");
+        spend(&kept, &stopped(&kept, Some("5")), "s1\n");
+        let first = pin_text(&kept);
+        let left = || {
+            let rows = ledger(&kept.dir()).expect("ledger");
+            let body = kept.world.forge.state().issues[kept.epic].body.clone();
+            allowance::left(&kept.dir(), kept.epic, &rows, &body).line(kept.epic, "")
+        };
+        let files = || {
+            ["limit", "first"].map(|name| fs::read_to_string(kept.dir().join(name)).expect("kept"))
+        };
+        for (session, was, to) in [(2, 4, &target), (3, 3, &kept.root)] {
+            let prepare = || {
+                if session == 2 {
+                    move_to(&kept, to)
+                } else {
+                    move_back(&kept, &first)
+                }
+            };
+            let cancel = || {
+                if session == 2 {
+                    undo(&kept)
+                } else {
+                    move_to(&kept, &target)
+                }
+            };
+            let wanted = left();
+            assert!(wanted.contains(&format!("--limit {was}")), "{wanted}");
+            let (before, pin) = (files(), pin_text(&kept));
+            prepare().expect("prepared");
+            crash_each(
+                || kept.start(to),
+                || {
+                    if kept.last() < session {
+                        assert_eq!(left(), wanted, "a repeat");
+                        let printed = cancel().expect("cancelled");
+                        assert!(printed[0].starts_with("cancelled"), "{printed:?}");
+                        assert_eq!((files(), pin_text(&kept)), (before.clone(), pin.clone()));
+                        assert_eq!(left(), wanted, "a cancel");
+                        prepare().expect("prepared again");
+                    }
+                },
+            );
+            assert_eq!(kept.last(), session);
+            let now = files();
+            assert!(now[0].starts_with(&format!("{was}/")), "{now:?}");
+            assert_eq!(now[1], format!("{session}\n"));
+            let run = stop(&kept, &format!("run-{session}"));
+            spend(&kept, &run, "s2\n");
+        }
+    }
+
+    /// Without the record of a move, or with another pin than the move's at the
+    /// same root, nothing runs, from either installation (#9917).
+    #[test]
+    fn a_lost_record_or_another_pin_permits_nothing() {
+        for kind in KINDS {
+            let kept = Kept::new(kind);
+            let target = beside(&kept, "private");
+            stopped(&kept, None);
+            move_to(&kept, &target).expect("prepared");
+            let record = state_file(&kept, "moves");
+            let text = fs::read(&record).expect("record");
+            let nothing = |run: &Path, wanted: &str| {
+                for root in [&kept.root, &target] {
+                    assert!(kept.refused(root).contains(wanted));
+                    let run = run.display().to_string();
+                    let why = why(&["price", "--run", &run]);
+                    assert!(why.contains(wanted), "{why}");
+                }
+            };
+            let one = kept.scratch.join("implement-epic/one");
+            fs::remove_file(&record).expect("lost");
+            nothing(&one, "it is missing");
+            says(undo(&kept), "it is missing");
+            fs::write(&record, &text).expect("restored");
+            assert!(is_session(&kept.start(&target).expect("taken"), 2));
+            let two = kept.run("two");
+            fs::remove_file(&record).expect("lost");
+            nothing(&two, "it is missing");
+            fs::write(&record, &text).expect("restored");
+            let pin = pin_text(&kept);
+            for changed in [pin.replace(&"2".repeat(40), &"3".repeat(40)), String::new()] {
+                assert_ne!(changed, pin);
+                put(&kept.dir(), INSTALLATION_FILE, &changed);
+                nothing(&two, "is not the record of larch at");
+            }
+            put(&kept.dir(), INSTALLATION_FILE, &pin);
+            assert!(is_session(&kept.start(&target).expect("goes on"), 3));
+        }
+    }
+
+    /// The last session ends its run, as `loop-end` records it.
+    fn finish(kept: &Kept, run: &Path, verdict: &str) {
+        kept.hand_back(run, verdict);
+        let locks = epic_locks(kept.epic, &kept.scratch, &|_| None).expect("locks");
+        moving::keep_up(kept.epic, &kept.dir(), &Pace::fake(0), &locks).expect("noted");
+        release_loop(&Pace::fake(0), &locks, kept.epic, std::process::id()).expect("released");
+    }
+
+    /// Two moves of an epic, whose loops are in two scratch directories: the
+    /// run before either stays superseded, also once both are over and the
+    /// first loop is lost (#9917).
+    #[test]
+    fn the_run_before_each_move_stays_superseded() {
+        let mut kept = Kept::new(ForgeKind::GitHub);
+        let target = beside(&kept, "private");
+        let mut old = Vec::new();
+        for scratch in ["", "elsewhere"] {
+            kept.scratch = kept.scratch.join(scratch);
+            fs::create_dir_all(&kept.scratch).expect("scratch");
+            old.push(stopped(&kept, None));
+            move_to(&kept, &target).expect("prepared");
+            kept.start(&target).expect("taken");
+            for run in &old {
+                let text = run.display().to_string();
+                let why = why(&["price", "--run", &text]);
+                assert!(why.contains("is superseded"), "{why}");
+                let file = run.join("continue.md");
+                let started = kept.start_with(&target, Some(&file), None);
+                says(started, "is superseded");
+            }
+            let two = kept.run("two");
+            // Its limit ended the run, which goes on by its own continuation,
+            // named or not, and never by the one before the move.
+            finish(&kept, &two, "limit");
+            let body = kept.world.forge.state().issues[kept.epic].body.clone();
+            put(&two, "epic.md", &body);
+            for run in [&two, old.last().expect("run")] {
+                put(run, "continue.md", &format!("{CONTINUATION}unwritten\n"));
+            }
+            let rows = kept.sessions();
+            let carried = kept.start(&kept.root).expect("the copy's");
+            assert!(carried[0].starts_with("installation\t"), "{carried:?}");
+            let named = |run: &Path| run.join("continue.md").display().to_string();
+            let before = named(old.last().expect("run"));
+            let carries = rows.replace(&named(&two), &before);
+            let carries = carries.replace("\tlimit\t", "\tnext\t");
+            put(&kept.dir(), "sessions.tsv", &carries);
+            says(kept.start(&target), "is superseded");
+            put(
+                &kept.dir(),
+                "sessions.tsv",
+                &rows.replace("\tlimit\t", "\tdone\t"),
+            );
+        }
+        // Both are over, and a start in a third place finds the old owner.
+        kept.scratch = kept.scratch.join("third");
+        fs::create_dir_all(&kept.scratch).expect("scratch");
+        for run in &old {
+            let file = run.join("continue.md");
+            says(
+                kept.start_with(&kept.root, Some(&file), None),
+                "is superseded",
+            );
+        }
+        assert!(is_session(&kept.start(&kept.root).expect("a new run"), 1));
+        let text = old[0].display().to_string();
+        let loop_dir = old[0].with_file_name(kept.dir().file_name().expect("name"));
+        fs::remove_dir_all(loop_dir).expect("lost");
+        assert!(why(&["price", "--run", &text]).contains("is superseded"));
+    }
+
+    #[test]
+    fn the_same_reference_on_another_host_is_another_epic() {
+        let kept = Kept::new(ForgeKind::GitHub);
+        let target = beside(&kept, "private");
+        stopped(&kept, None);
+        let record = state_file(&kept, "installations");
+        let known = |dir: &Path| {
+            fs::create_dir_all(dir).expect("dir");
+            fs::copy(kept.dir().join("sessions.tsv"), dir.join("sessions.tsv")).expect("ledger");
+            let text = fs::read_to_string(&record).expect("record");
+            let line = format!("{}\t{}\n", dir.display(), "0".repeat(64));
+            fs::write(&record, text + &line).expect("record");
+        };
+        known(&v2_loop_dir(&kept.scratch, "other.test", kept.epic));
+        move_to(&kept, &target).expect("its own host's");
+        undo(&kept).expect("cancelled");
+        let second = v2_loop_dir(&kept.scratch.join("b"), "forge.test", kept.epic);
+        known(&second);
+        says(move_to(&kept, &target), "Choose the one that goes on");
+        fs::rename(&second, kept.scratch.join("aside")).expect("aside");
+        move_to(&kept, &target).expect("the one left");
+    }
+
+    #[test]
+    fn a_verb_that_names_only_its_epic_is_held_to_the_move() {
+        for kind in KINDS {
+            let kept = Kept::new(kind);
+            let target = beside(&kept, "private");
+            stopped(&kept, None);
+            let old = kept.last_id();
+            let scratch = kept.scratch.display().to_string();
+            let migrate = ["migrate", "--epic", kept.epic, "--scratch", &scratch];
+            let record = |key: &str| {
+                why(&[
+                    "record-session",
+                    "--epic",
+                    kept.epic,
+                    "--session",
+                    "1",
+                    "--key",
+                    key,
+                    "--note",
+                    "late",
+                ])
+            };
+            move_to(&kept, &target).expect("prepared");
+            for why in [why(&migrate), record(&old)] {
+                assert!(why.contains("is to go on with larch at"), "{why}");
+            }
+            kept.start(&target).expect("taken");
+            assert!(record(&old).contains("is superseded"));
+            for why in [why(&migrate), record(&kept.last_id())] {
+                assert!(!why.contains("larch at"), "{why}");
+            }
+        }
+    }
+
+    /// A job of a session that ended `next` still holds the run.
+    #[test]
+    fn work_an_earlier_concluded_session_left_holds_the_run() {
+        let kept = Kept::new(ForgeKind::GitHub);
+        let target = beside(&kept, "private");
+        let one = stopped(&kept, None);
+        let rows = kept.sessions().replace("\tblocked\t", "\tnext\t");
+        put(&kept.dir(), "sessions.tsv", &rows);
+        kept.start(&kept.root).expect("second");
+        // The first session's agent stays in the transcript.
+        let agents = kept
+            .world
+            .scratch()
+            .join("home/.claude/projects/p/driver/subagents");
+        for name in ["agent-b.jsonl", "agent-b.meta.json"] {
+            let from = agents.join(name.replace('b', "a"));
+            fs::copy(from, agents.join(name)).expect("the first agent");
+        }
+        stop(&kept, "two");
+        let registry = kept.scratch.join("registry");
+        set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
+        fs::create_dir_all(one.join("steps/s1")).expect("step");
+        let job = leave(&one.join("steps/s1"), &registry, "landing-1");
+        says(move_to(&kept, &target), "landing-1");
+        drop(job);
+        fs::remove_dir_all(&registry).expect("registry");
+        fs::remove_file(agents.join("agent-b.meta.json")).expect("lost");
+        fs::remove_file(agents.join("agent-b.jsonl")).expect("lost");
+        says(move_to(&kept, &target), "session 1 unsure");
+    }
+
+    #[test]
+    fn a_move_needs_protocol_2_and_answers_it_can_read() {
+        let kept = Kept::new(ForgeKind::GitHub);
+        let target = beside(&kept, "private");
+        let run = stopped(&kept, None);
+        for (file, text) in [
+            (kept.dir().join("protocol"), "1\n"),
+            (run.join("protocol"), "1\n"),
+            (kept.dir().join("answered.tsv"), "no header\n"),
+        ] {
+            let was = fs::read(&file).ok();
+            fs::write(&file, text).expect("changed");
+            let why = move_to(&kept, &target).expect_err(text);
+            let name = file.file_name().expect("name").to_string_lossy();
+            assert!(why.contains("protocol 2") || why.contains(&*name), "{why}");
+            match was {
+                Some(was) => fs::write(&file, was).expect("put back"),
+                None => fs::remove_file(&file).expect("removed"),
+            }
+        }
+        let answers = kept.dir().join("answers.md");
+        fs::create_dir(&answers).expect("unreadable");
+        says(move_to(&kept, &target), "answers.md");
+        fs::remove_dir(&answers).expect("removed");
+        let body = kept.world.forge.state().issues[kept.epic].body.clone();
+        let set = |body: &str| {
+            let mut state = kept.world.forge.state();
+            body.clone_into(&mut state.issues.get_mut(kept.epic).expect("epic").body);
+        };
+        set(&body.replace("Protocol: 2", "Protocol: 1"));
+        says(move_to(&kept, &target), "is not protocol 2's");
+        set(&body);
+        move_to(&kept, &target).expect("quiet");
+    }
+
+    /// The copy a session ran, by the pin it was issued under.
+    #[test]
+    fn a_session_ran_the_copy_its_own_pin_names() {
+        let (kept, fixture) = released(ForgeKind::GitHub);
+        let pace = Pace::fake(0);
+        let one = Run {
+            dir: stopped(&kept, None),
+        };
+        let first = kept.last_id();
+        let copy = fixture.one_fix();
+        use_with(Some(&copy.folder), kept.epic, &pace).expect("moved");
+        kept.start(&copy.folder).expect("taken");
+        let patch = Ran::Copy(Some(copy.manifest.id.clone()));
+        let second = kept.last_id();
+        let of = |run: Option<&Run>, key: &str| moving::ran(kept.epic, run, key);
+        assert_eq!(of(None, &second), Ok(patch));
+        let two = Run {
+            dir: stop(&kept, "two"),
+        };
+        use_with(None, kept.epic, &pace).expect("back");
+        kept.start(&kept.root).expect("released");
+        let third = kept.last_id();
+        for (run, key, wanted) in [
+            (Some(&one), &first, None),
+            (None, &first, None),
+            (Some(&two), &second, Some(copy.manifest.id.clone())),
+            (None, &second, Some(copy.manifest.id)),
+            (None, &third, None),
+        ] {
+            assert_eq!(of(run, key), Ok(Ran::Copy(wanted)), "{key}");
+        }
+        assert_eq!(of(None, "20200101T000000Z-abcd"), Ok(Ran::Unrecorded));
+        // The run's copy of its pin says otherwise.
+        fs::copy(
+            one.dir.join(INSTALLATION_FILE),
+            two.dir.join(INSTALLATION_FILE),
+        )
+        .expect("another pin");
+        says(of(Some(&two), &second), "more than one installation");
+    }
+
+    /// A moved run that ended needs its directory no more; one that did not is
+    /// given up on the operator's word, once its ledger is lost (#9917).
+    #[test]
+    fn a_lost_scratch_directory_does_not_hold_a_moved_epic_for_good() {
+        for ended in [true, false] {
+            let mut kept = Kept::new(ForgeKind::GitHub);
+            let target = beside(&kept, "private");
+            let one = stopped(&kept, None);
+            move_to(&kept, &target).expect("prepared");
+            kept.start(&target).expect("taken");
+            let run = kept.run("two");
+            let give_up =
+                |words: &str| moving::give_up(kept.epic, words, &typed_here(words), &Pace::fake(0));
+            let words = format!("Give up the run of {}.", kept.epic);
+            if ended {
+                finish(&kept, &run, "done");
+                says(give_up(&words), "has ended");
+            } else {
+                stop(&kept, "two");
+                says(give_up(&words), "it is not given up");
+            }
+            fs::remove_dir_all(kept.dir()).expect("lost");
+            if !ended {
+                let why = kept.refused(&target);
+                assert!(why.contains("patch use --give-up"), "{why}");
+                let unsaid = moving::give_up(kept.epic, &words, &[], &Pace::fake(0));
+                assert!(unsaid.is_err());
+                says(give_up("Give it up."), "do not name");
+                assert_eq!(
+                    give_up(&words),
+                    Ok(vec![format!("given-up\t{}", kept.epic)])
+                );
+            }
+            let text = one.display().to_string();
+            assert!(why(&["price", "--run", &text]).contains("is superseded"));
+            kept.scratch = kept.scratch.join("elsewhere");
+            fs::create_dir_all(&kept.scratch).expect("scratch");
+            let file = one.join("continue.md");
+            says(
+                kept.start_with(&kept.root, Some(&file), None),
+                "is superseded",
+            );
+            assert!(is_session(&kept.start(&kept.root).expect("a new run"), 1));
+        }
+    }
+
+    /// `--undo` again never cancels the way back; the copy it leaves does.
+    #[test]
+    fn a_repeated_undo_says_the_way_back_again() {
+        let (kept, fixture) = released(ForgeKind::GitHub);
+        let pace = Pace::fake(0);
+        stopped(&kept, None);
+        let copy = fixture.one_fix().folder;
+        use_with(Some(&copy), kept.epic, &pace).expect("moved");
+        kept.start(&copy).expect("taken");
+        stop(&kept, "two");
+        let printed = undo(&kept).expect("back");
+        let record = fs::read(state_file(&kept, "moves")).expect("record");
+        assert_eq!(undo(&kept), Ok(printed));
+        assert_eq!(
+            fs::read(state_file(&kept, "moves")).expect("record"),
+            record
+        );
+        let there = kept.start(&copy).expect("handed over");
+        assert!(there[0].starts_with(&format!("installation\t{}", kept.root.display())));
+        let cancelled = use_with(Some(&copy), kept.epic, &pace).expect("cancelled");
+        assert!(cancelled.contains(&format!("cancelled\t{}", kept.epic)));
+        assert!(is_session(&kept.start(&copy).expect("stays"), 3));
+    }
+
+    #[test]
+    fn a_bare_number_moves_nothing() {
+        for folder in [None, Some(Path::new("/x"))] {
+            for bare in ["9", "#9", "&9", "app#9"] {
+                let moved = use_with(folder, bare, &Pace::fake(0));
+                says(moved, "is no full reference");
+            }
+        }
     }
 }

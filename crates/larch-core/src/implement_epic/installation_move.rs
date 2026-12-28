@@ -2,7 +2,8 @@
 //! this machine records of them, and where a move stands by the loop's ledger.
 //!
 //! The record never says itself whether a move was taken: the ledger's next
-//! session does, so no two files have to change at once.
+//! session does, so no two files have to change at once. Once the moved run
+//! ended, its move says `over`, and needs that ledger no more.
 
 use super::ledger::LedgerRow;
 use crate::is_sha256_hex;
@@ -15,6 +16,9 @@ pub const MOVES_DIR: &str = "moves";
 
 /// The record's first line: its form's number.
 const FORM: &str = "moves\t1";
+
+/// The last cell of a move whose run ended or was given up.
+const OVER: &str = "over";
 
 /// One installation a move is from or to.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -39,6 +43,17 @@ pub struct Move {
     pub continuation: String,
     pub from: Side,
     pub to: Side,
+    /// The moved run ended `done` or at its limit, or was given up.
+    pub over: bool,
+}
+
+/// A run, as its `run.tsv` names it: its session, and its loop's id and
+/// directory, empty when they are not known.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RunName {
+    pub id: String,
+    pub loop_id: String,
+    pub loop_dir: String,
 }
 
 /// Where a move stands.
@@ -100,6 +115,7 @@ impl Move {
             to_root,
             to_pin,
             to_patch,
+            state,
         ] = cells.as_slice()
         else {
             return None;
@@ -110,6 +126,7 @@ impl Move {
             && is_word(id)
             && is_word(loop_id)
             && is_sha256_hex(continuation)
+            && matches!(*state, "-" | OVER)
             && from.root != to.root)
             .then_some(Self {
                 loop_dir: (*loop_dir).to_owned(),
@@ -119,7 +136,14 @@ impl Move {
                 continuation: (*continuation).to_owned(),
                 from,
                 to,
+                over: *state == OVER,
             })
+    }
+
+    /// Whether this move takes back `earlier`, the one before it.
+    #[must_use]
+    pub fn takes_back(&self, earlier: &Self) -> bool {
+        self.from == earlier.to && self.to == earlier.from
     }
 
     /// The place of the stopped session in the ledger `rows`.
@@ -148,6 +172,9 @@ impl Move {
     /// # Errors
     /// Refuses a ledger that does not fit the move.
     pub fn stage(&self, rows: &[LedgerRow]) -> Result<Stage, String> {
+        if self.over {
+            return Ok(Stage::Ended);
+        }
         let since = &rows[self.stopped_at(rows)? + 1..];
         let (Some(first), Some(last)) = (since.first(), since.last()) else {
             return Ok(Stage::Prepared);
@@ -169,14 +196,22 @@ impl Move {
         })
     }
 
-    /// Whether the run of session `id` ended before this move, so that its
-    /// evidence permits no further work.
+    /// Whether `run` ended before this move, so that its evidence permits no
+    /// further work. Once the move is over, its ledger may be lost, or begun
+    /// afresh in the same directory: then the stopped session's own loop is
+    /// superseded, and so is any run of that directory the ledger lacks.
     ///
     /// # Errors
-    /// Refuses a ledger that does not fit the move.
-    pub fn supersedes(&self, rows: &[LedgerRow], id: &str) -> Result<bool, String> {
-        let stopped = self.stopped_at(rows)?;
-        Ok(rows[..=stopped].iter().any(|row| row.id == id))
+    /// Refuses a ledger that does not fit a move that is not over.
+    pub fn supersedes(&self, rows: &[LedgerRow], run: &RunName) -> Result<bool, String> {
+        let known = |rows: &[LedgerRow]| rows.iter().any(|row| row.id == run.id);
+        match self.stopped_at(rows) {
+            Ok(stopped) => Ok(known(&rows[..=stopped])),
+            Err(_) if self.over => Ok(run.id == self.id
+                || run.loop_id == self.loop_id
+                || (run.loop_dir == self.loop_dir && !known(rows))),
+            Err(why) => Err(why),
+        }
     }
 }
 
@@ -191,14 +226,15 @@ impl Moves {
         for one in &self.list {
             let _ = writeln!(
                 text,
-                "move\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "move\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 one.loop_dir,
                 one.session,
                 one.id,
                 one.loop_id,
                 one.continuation,
                 one.from.cells().join("\t"),
-                one.to.cells().join("\t")
+                one.to.cells().join("\t"),
+                if one.over { OVER } else { "-" }
             );
         }
         if Self::parse(&text).as_ref() == Ok(self) {
@@ -273,6 +309,7 @@ mod tests {
             continuation: "b".repeat(64),
             from: side("/cache/1.0.0", None),
             to: side("/state/patches/patch-1/runtime", Some("patch-1")),
+            over: false,
         }
     }
 
@@ -291,7 +328,12 @@ mod tests {
             to: one().from,
             ..one()
         };
-        let record = moves(vec![back, one()]);
+        assert!(back.takes_back(&one()) && !one().takes_back(&one()));
+        let over = Move {
+            over: true,
+            ..one()
+        };
+        let record = moves(vec![back, over]);
         assert_eq!(Moves::parse(&record.render().unwrap()), Ok(record));
     }
 
@@ -324,6 +366,12 @@ mod tests {
         assert_eq!(stage(&[row(3, "s3", "limit")]), Ok(Stage::Ended));
         let later = [row(3, "s3", "done"), row(4, "s4", "-")];
         assert_eq!(stage(&later), Ok(Stage::Past));
+        // One that says it is over needs no ledger.
+        let over = Move {
+            over: true,
+            ..one()
+        };
+        assert_eq!(over.stage(&[]), Ok(Stage::Ended));
     }
 
     #[test]
@@ -341,10 +389,35 @@ mod tests {
             row(2, "s1", "blocked"),
             row(3, "s3", "-"),
         ];
-        let superseded = |id| one().supersedes(&rows, id);
+        let run = |id: &str, loop_id: &str| RunName {
+            id: id.to_owned(),
+            loop_id: loop_id.to_owned(),
+            loop_dir: one().loop_dir,
+        };
+        let superseded = |id| one().supersedes(&rows, &run(id, ""));
         assert_eq!(superseded("s1"), Ok(true));
         assert_eq!(superseded("s2"), Ok(true));
         assert_eq!(superseded("s3"), Ok(false));
-        assert!(one().supersedes(&rows[..1], "s1").is_err());
+        assert!(one().supersedes(&rows[..1], &run("s1", "")).is_err());
+        // The move is over, and its directory began a ledger afresh.
+        let over = Move {
+            over: true,
+            ..one()
+        };
+        let fresh = [row(1, "f1", "-")];
+        for (id, loop_id, wanted) in [("s2", "", true), ("s0", "s1", true), ("s9", "", true)] {
+            assert_eq!(over.supersedes(&fresh, &run(id, loop_id)), Ok(wanted));
+        }
+        let began = RunName {
+            id: "s1".to_owned(),
+            loop_id: "f1".to_owned(),
+            loop_dir: one().loop_dir,
+        };
+        assert_eq!(over.supersedes(&fresh, &began), Ok(false));
+        let elsewhere = RunName {
+            loop_dir: "/another".to_owned(),
+            ..run("s9", "s9")
+        };
+        assert_eq!(over.supersedes(&fresh, &elsewhere), Ok(false));
     }
 }

@@ -141,7 +141,7 @@ pub(super) fn pin_of(dir: &Path) -> Result<Option<u8>, String> {
         })
 }
 
-pub(super) fn answered(dir: &Path) -> bool {
+fn answered(dir: &Path) -> bool {
     !read(dir, "answers.md").trim().is_empty()
 }
 
@@ -631,10 +631,10 @@ fn issue(
     };
     Ok(Issued {
         session,
+        kept: Kept::read(start.dir, &id)?,
         id,
         loop_id,
         limit,
-        kept: Kept::read(start.dir),
     })
 }
 
@@ -689,7 +689,7 @@ pub fn start_session(
     let dir = start.dir;
     open_dir(start)?;
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing started"))?;
-    let mut rows = ledger(dir)?;
+    let mut rows = settled_ledger(dir)?;
     let continuation = choose_continuation(dir, start.epic, start.given, &rows, start.body)?;
     let state = blocks::read_state(start.body, 2)?.map(|read| read.state);
     let steps = state.as_ref().map_or_else(
@@ -746,7 +746,7 @@ pub fn start_session(
                 "stopped before printing the prompt: the loop's lock is put back".to_owned(),
             );
         }
-        keep_limit(dir, start, session, issued.limit.as_ref())?;
+        keep_limit(dir, start, &issued)?;
         (start.keep)(&issued.loop_id, &issued.id)?;
         rows.push(LedgerRow {
             session,
@@ -762,6 +762,8 @@ pub fn start_session(
     if let Err(why) = recorded {
         return Err(unstart(start, &answers, &issued, &brief_path, why));
     }
+    // Left behind, it is of a session the ledger has, so it says nothing.
+    let _ = remove_file(&dir.join(BEFORE));
     // The session is issued and its file holds these. Left behind, they are
     // only given again.
     let _ = remove_file(&dir.join("answers.md"));
@@ -796,50 +798,95 @@ pub fn start_session(
 /// (#9161).
 pub const FIRST: &str = "first";
 
-/// Keep the loop's limit for session `session` (#9161): a `--limit` writes
+/// What a start found in the `limit` and `first` files before it wrote its own,
+/// kept until the ledger has its session: a start cut short in between is
+/// undone from it (#9917).
+pub const BEFORE: &str = "limit-before-start";
+
+/// Keep the loop's limit for the session `issued` (#9161): a `--limit` writes
 /// the `limit` file and makes this session the `first`; a new loop with none
 /// removes the `limit` file and makes it the `first`; a loop that goes on
-/// keeps both. Each session's own record of it is written first (#9781).
-fn keep_limit(
-    dir: &Path,
-    start: &SessionStart,
-    session: u32,
-    limit: Option<&RunLimit>,
-) -> Result<(), String> {
+/// keeps both. Each session's own record of it is written first (#9781), then
+/// what the files held.
+fn keep_limit(dir: &Path, start: &SessionStart, issued: &Issued) -> Result<(), String> {
+    let (session, limit) = (issued.session, issued.limit.as_ref());
     allowance::issue(dir, session, limit)?;
-    match (limit, start.limit.is_some() || start.new_loop) {
-        (_, false) => return Ok(()),
-        (Some(limit), true) => {
-            write_atomic(&dir.join(LIMIT_FILE), &format!("{}\n", limit.render()))?;
-        }
-        (None, true) => remove_file(&dir.join(LIMIT_FILE))?,
+    if start.limit.is_none() && !start.new_loop {
+        return Ok(());
+    }
+    let before = serde_json::to_string(&issued.kept).map_err(|error| error.to_string())?;
+    write_atomic(&dir.join(BEFORE), &(before + "\n"))?;
+    match limit {
+        Some(limit) => write_atomic(&dir.join(LIMIT_FILE), &format!("{}\n", limit.render()))?,
+        None => remove_file(&dir.join(LIMIT_FILE))?,
     }
     write_atomic(&dir.join(FIRST), &format!("{session}\n"))
 }
 
-/// The loop's `limit` and `first` files as a start found them, put back when
-/// it fails.
-struct Kept {
-    limit: Option<String>,
+/// The loop's `limit` and `first` files as the start of the session `id` found
+/// them, put back when it fails.
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct Kept {
+    id: String,
+    pub limit: Option<String>,
     first: Option<String>,
 }
 
 impl Kept {
-    fn read(dir: &Path) -> Self {
-        Self {
-            limit: fs::read_to_string(dir.join(LIMIT_FILE)).ok(),
-            first: fs::read_to_string(dir.join(FIRST)).ok(),
-        }
+    fn read(dir: &Path, id: &str) -> Result<Self, String> {
+        Ok(Self {
+            id: id.to_owned(),
+            limit: read_optional(&dir.join(LIMIT_FILE))?,
+            first: read_optional(&dir.join(FIRST))?,
+        })
     }
 
-    fn put_back(&self, dir: &Path) {
+    fn put_back(&self, dir: &Path) -> Result<(), String> {
         for (name, text) in [(LIMIT_FILE, &self.limit), (FIRST, &self.first)] {
-            let _ = text.as_ref().map_or_else(
+            text.as_ref().map_or_else(
                 || remove_file(&dir.join(name)),
                 |text| write_atomic(&dir.join(name), text),
-            );
+            )?;
         }
+        remove_file(&dir.join(BEFORE))
     }
+}
+
+/// What the loop in `dir` kept of its limit before a start that was cut short;
+/// none when the ledger `rows` have that start's session.
+///
+/// # Errors
+/// Names the record when it can't be read or is malformed.
+pub fn cut_short(dir: &Path, rows: &[LedgerRow]) -> Result<Option<Kept>, String> {
+    let path = dir.join(BEFORE);
+    let Some(text) = read_optional(&path)? else {
+        return Ok(None);
+    };
+    let before: Kept =
+        serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(Some(before).filter(|before| rows.iter().all(|row| row.id != before.id)))
+}
+
+/// The ledger of the loop in `dir`, whose limit is put back as it was before a
+/// start that was cut short. The caller holds the ledger lock.
+///
+/// # Errors
+/// As [`cut_short`], or a file that can't be written.
+fn settled_ledger(dir: &Path) -> Result<Vec<LedgerRow>, String> {
+    let rows = ledger(dir)?;
+    settle_limit(dir, &rows)?;
+    Ok(rows)
+}
+
+/// [`settled_ledger`] for the ledger `rows` that were read.
+///
+/// # Errors
+/// As [`cut_short`], or a file that can't be written.
+pub fn settle_limit(dir: &Path, rows: &[LedgerRow]) -> Result<(), String> {
+    cut_short(dir, rows)?.map_or_else(
+        || remove_file(&dir.join(BEFORE)),
+        |before| before.put_back(dir),
+    )
 }
 
 /// The limit the loop keeps for its next session (#9155): its `tripwire`
@@ -898,6 +945,41 @@ fn delivery(
     Ok(given + &owed)
 }
 
+/// Whether an answer of the operator is in the loop directory `dir` that no
+/// published settle has finished with; `body` is the epic's description.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn owes_answer(dir: &Path, body: &str) -> Result<bool, String> {
+    if !super::granting::read_ledger(&dir.join("answers.md"))?
+        .trim()
+        .is_empty()
+    {
+        return Ok(true);
+    }
+    let answered = Evidence::<Answered>::read(dir)?;
+    let state = blocks::read_state(body, 2)?.map(|read| read.state);
+    let open = state.as_ref().map_or(&[][..], |state| &state.waiting);
+    for row in open.iter().filter(|row| answerable(row.kind)) {
+        // A used one too: the epic still lists its question.
+        if answered.last(&occurrence(dir, None, row)?).is_some() {
+            return Ok(true);
+        }
+    }
+    let unfinished = |step: &str| {
+        state
+            .as_ref()
+            .is_some_and(|state| state.table.unfinished(step))
+    };
+    for row in unpublished(dir, None, (open, body), &unfinished)? {
+        let asked = occurrence(dir, None, &row)?;
+        if lift_begun(dir, None, &asked)? || !owed(dir, &[asked], "")?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Where session `session` reads what it is `given`: a path, or `none`.
 fn answers_file(dir: &Path, session: u32, given: &str) -> String {
     if given.is_empty() {
@@ -927,7 +1009,8 @@ fn unstart(
     }
     let _ = fs::remove_file(brief);
     let _ = remove_file(&allowance::issued_path(dir, issued.session));
-    issued.kept.put_back(dir);
+    // Failing here, the next start does it.
+    let _ = issued.kept.put_back(dir);
     match (start.unkeep)() {
         Ok(()) => why,
         Err(left) => format!("{why}; and the epic's account record is not put back: {left}"),
@@ -1363,7 +1446,7 @@ pub fn conclude(
 ) -> Result<(Vec<String>, Option<Terminal>), String> {
     let epic = read(dir, "epic").trim().to_owned();
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing ended"))?;
-    let mut rows = ledger(dir)?;
+    let mut rows = settled_ledger(dir)?;
     let at = rows
         .len()
         .checked_sub(1)

@@ -79,7 +79,7 @@ pub struct BuildArgs {
 #[derive(Args)]
 pub struct UseArgs {
     /// The copy's folder, as `build` printed it.
-    #[arg(required_unless_present = "undo")]
+    #[arg(required_unless_present_any = ["undo", "give_up"])]
     folder: Option<PathBuf>,
     /// Move this epic's stopped run to the copy: its full reference.
     #[arg(long)]
@@ -87,6 +87,14 @@ pub struct UseArgs {
     /// Take the epic's run back to the installation it had before.
     #[arg(long, requires = "epic", conflicts_with = "folder")]
     undo: bool,
+    /// Give up the epic's moved run, whose loop directory is lost, so that a
+    /// new run may start.
+    #[arg(long, requires_all = ["epic", "words"], conflicts_with_all = ["folder", "undo"])]
+    give_up: bool,
+    /// The operator's whole typed message that gives the run up and names the
+    /// epic.
+    #[arg(long, requires = "give_up")]
+    words: Option<String>,
 }
 
 #[derive(Args)]
@@ -106,7 +114,7 @@ pub fn run(command: PatchCommand) -> ExitCode {
 }
 
 fn used(args: &UseArgs, pace: &Pace) -> Verb {
-    let epic = args.epic.as_deref().map(normalize_epic).transpose()?;
+    let epic = args.epic.as_deref().map(full_reference).transpose()?;
     let lines = match (&args.folder, epic) {
         (Some(folder), epic) => {
             let copy = in_place(folder, &copy::patches_dir()?)?;
@@ -116,10 +124,32 @@ fn used(args: &UseArgs, pace: &Pace) -> Verb {
             }
             lines
         }
+        (None, Some(epic)) if args.give_up => {
+            moving::give_up_here(&epic, args.words.as_deref().unwrap_or_default(), pace)?
+        }
         (None, Some(epic)) => moving::undo(&epic, pace)?,
         (None, None) => return Err("name the copy's folder".to_owned()),
     };
     Ok(Outcome::ok(lines))
+}
+
+/// The epic `text` names in full. A bare number would name one by the current
+/// directory's repository, which need not be the run's.
+fn full_reference(text: &str) -> Result<String, String> {
+    let full = text.starts_with("https://")
+        || text
+            .split_once('#')
+            .is_some_and(|(repo, _)| repo.contains('/'))
+        || text
+            .split_once('&')
+            .is_some_and(|(group, _)| !group.is_empty());
+    if full {
+        normalize_epic(text)
+    } else {
+        Err(format!(
+            "--epic {text} is no full reference: give <owner>/<repo>#<number>, <group>&<number> or the epic's URL"
+        ))
+    }
 }
 
 /// Prepare the move of `epic`'s stopped run to `copy`, a patch of the release
@@ -163,6 +193,19 @@ pub fn identifier(root: &Path) -> Result<Option<String>, String> {
         return Ok(None);
     }
     verified(root).map(|copy| Some(copy.manifest.id))
+}
+
+/// The identifier of the copy whose place `root` is, though the copy be gone;
+/// none for a release.
+pub fn copy_at(root: &Path) -> Result<Option<String>, String> {
+    let patches = copy::patches_dir()?;
+    let patches = fs::canonicalize(&patches).unwrap_or(patches);
+    Ok(root
+        .parent()
+        .filter(|_| root.file_name() == Some(RUNTIME.as_ref()))
+        .filter(|folder| folder.parent() == Some(patches.as_path()))
+        .and_then(|folder| folder.file_name()?.to_str())
+        .map(str::to_owned))
 }
 
 /// What a build needs of the machine.

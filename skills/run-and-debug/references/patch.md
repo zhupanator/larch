@@ -49,7 +49,8 @@ Use this only for a run that a larch bug stopped, once the copy is built. It rep
 - On success the move is prepared. `restart` and the epic's full reference start the next session, with what is left of `--limit`. When none is left, or larch can't tell, ask the operator for a new `--limit`.
 - Until that session starts, every other command of the epic is refused. After it, so are those of the run before. `stop-jobs`, `loop-hold` and `approvals restore` always work.
 - If anything was interrupted, give the same command again.
-- `patch use --undo --epic "<full reference>"` cancels a move that no session has taken yet. After progress on the copy it moves the run back, under the same conditions, and keeps the progress.
+- `patch use --undo --epic "<full reference>"` cancels a move that no session has taken yet. After progress on the copy it moves the run back, under the same conditions, and keeps the progress. Given again, it prints that move back again. To cancel a prepared move back, give `patch use "<folder>" --epic "<full reference>"` with the copy's folder.
+- When a refusal says that the moved run's ledger is lost for good, ask the operator to type a message that gives up the run and names the epic. Then run `patch use --give-up --epic "<full reference>" --words '<that whole message>'`. Never write those words yourself.
 
 ## Go back
 

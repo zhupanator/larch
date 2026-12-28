@@ -485,16 +485,22 @@ fn left_by(run: &Run, dir: &Path, row: &LedgerRow) -> Result<Vec<Hold>, String> 
     Broken::read(run, dir, row)?.left()
 }
 
-/// The agents and jobs of the session `row`, which stopped with the run `run`,
-/// and of the broken sessions before it, that may still act.
+/// The agents and jobs of the sessions `rows` that may still act, whatever
+/// their verdicts, but for those settled. `run` is the last one's.
 ///
 /// # Errors
 /// As [`left_by`].
-pub(super) fn still_acting(run: &Run, dir: &Path, row: &LedgerRow) -> Result<Vec<String>, String> {
-    let mut rows = broken_before(run, dir)?;
-    rows.push(row.clone());
+pub(super) fn still_acting(
+    run: &Run,
+    dir: &Path,
+    rows: &[LedgerRow],
+) -> Result<Vec<String>, String> {
+    let settled = settled(dir)?;
     let mut acting = Vec::new();
-    for row in &rows {
+    for row in rows {
+        if settled.contains(&(row.id.clone(), "-".to_owned())) {
+            continue;
+        }
         let holds = left_by(run, dir, row)?;
         acting.extend(
             holds

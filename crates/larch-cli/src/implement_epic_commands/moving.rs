@@ -4,27 +4,31 @@
 //! of a moved epic is held to.
 
 use super::{
-    Run, allowance,
-    binding::{Pace, epic_host, with_forge},
+    ImplementEpicCommand, Run, allowance,
+    binding::{Pace, epic_host, normalize_epic, with_forge},
     installation::{self, Side as Found},
     ledger::{self, ledger, read_pairs},
-    locks::{self, LoopHolder, SystemProcesses, loop_holder},
+    locks::{self, EpicLocks, LoopHolder, SystemProcesses, loop_holder},
     looping, real_path, recovering, write_atomic,
 };
+use crate::patch_commands;
 use larch_core::{
     hex_lower,
     implement_epic::{
         blocks,
-        installation::Installation,
-        installation_move::{MOVES_DIR, Move, Moves, Side, Stage},
+        installation::{INSTALLATION_FILE, Installation},
+        installation_move::{MOVES_DIR, Move, Moves, RunName, Side, Stage},
         ledger::{LedgerRow, loop_key, loop_name},
         lift::{disk, lift_settings},
         operator_answers::{ASKED, parse_asked},
+        origins::{Input, typed},
+        read_optional,
     },
 };
 use sha2::{Digest, Sha256};
 use std::{
-    fs, io,
+    collections::BTreeSet,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -40,8 +44,38 @@ fn moves_dir() -> Result<PathBuf, String> {
     Ok(super::bindings::state_dir()?.join(MOVES_DIR))
 }
 
-fn record_path(host: &str, epic: &str) -> Result<PathBuf, String> {
-    Ok(moves_dir()?.join(loop_name(&loop_key(host, epic))))
+/// The name of `epic`'s record: that of its loop directories.
+fn name_on(host: &str, epic: &str) -> String {
+    loop_name(&loop_key(host, epic))
+}
+
+/// The name of the record of the loop in `dir`; none for a directory that is
+/// not named as `loop-start` names it.
+fn name_of(dir: &Path) -> Option<String> {
+    let name = dir.file_name()?.to_str()?;
+    name.starts_with("loop-").then(|| name.to_owned())
+}
+
+/// The names of every record of `epic` on this machine, whichever host it is
+/// on: those there are, and those the evidence beside the pins has.
+fn names_of(epic: &str) -> Result<BTreeSet<String>, String> {
+    let mut names: BTreeSet<String> = installation::moved_names(epic)?.into_iter().collect();
+    let dir = moves_dir()?;
+    let failed = |error: std::io::Error| format!("{}: {error}", dir.display());
+    let entries = match fs::read_dir(&dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(names),
+        entries => entries.map_err(failed)?,
+    };
+    let line = format!("epic\t{epic}");
+    for entry in entries {
+        let path = entry.map_err(failed)?.path();
+        if let Some(name) = name_of(&path)
+            && read_optional(&path)?.is_some_and(|text| text.lines().any(|own| own == line))
+        {
+            names.insert(name);
+        }
+    }
+    Ok(names)
 }
 
 /// How to go on when a record of a move is damaged.
@@ -53,32 +87,45 @@ fn damaged(epic: &str, path: &Path, why: &str) -> String {
     )
 }
 
-/// The moves of `epic`; none for an epic that was never moved.
+/// The moves of `epic` in the record `name`; none for an epic that was never
+/// moved.
 ///
 /// # Errors
-/// Refuses a record that can't be read, is not whole, or is another epic's.
-fn read(epic: &str) -> Result<Option<Moves>, String> {
-    let host = epic_host(epic)?;
-    let path = record_path(&host, epic)?;
-    let text = match fs::read_to_string(&path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        text => text.map_err(|error| damaged(epic, &path, &error.to_string()))?,
+/// Refuses a record that can't be read, is not whole, is another epic's, or
+/// is gone while the evidence of it is there.
+fn read(epic: &str, name: &str) -> Result<Option<Moves>, String> {
+    let path = moves_dir()?.join(name);
+    let bad = |why: &str| damaged(epic, &path, why);
+    let Some(text) = read_optional(&path).map_err(|why| bad(&why))? else {
+        return if installation::moved_names(epic)?
+            .iter()
+            .any(|own| own == name)
+        {
+            Err(bad("it is missing"))
+        } else {
+            Ok(None)
+        };
     };
-    let moves = Moves::parse(&text).map_err(|why| damaged(epic, &path, &why))?;
-    if moves.epic != epic || moves.host != host {
-        let why = format!("it is of {} on {}", moves.epic, moves.host);
-        return Err(damaged(epic, &path, &why));
+    let moves = Moves::parse(&text).map_err(|why| bad(&why))?;
+    if moves.epic != epic || name_on(&moves.host, epic) != name {
+        return Err(bad(&format!("it is of {} on {}", moves.epic, moves.host)));
     }
     Ok(Some(moves))
 }
 
+/// Write the record of `moves`, then the evidence of it; without a move left,
+/// remove both the other way round. Cut short in between, the record alone is
+/// there, and the same command again completes either.
 fn write(moves: &Moves) -> Result<(), String> {
-    let path = record_path(&moves.host, &moves.epic)?;
+    let name = name_on(&moves.host, &moves.epic);
+    let dir = moves_dir()?;
     if moves.list.is_empty() {
-        return ledger::remove_file(&path);
+        installation::note_moved(&moves.epic, &name, false)?;
+        return ledger::remove_file(&dir.join(name));
     }
-    make_dir(&moves_dir()?)?;
-    write_atomic(&path, &moves.render()?)
+    make_dir(&dir)?;
+    write_atomic(&dir.join(&name), &moves.render()?)?;
+    installation::note_moved(&moves.epic, &name, true)
 }
 
 fn make_dir(dir: &Path) -> Result<(), String> {
@@ -130,19 +177,87 @@ pub fn seen(epic: &str) -> Result<Option<Seen>, String> {
 /// # Errors
 /// Refuses a move whose record and ledger are missing or do not agree.
 pub fn standing(epic: &str) -> Result<Option<Standing>, String> {
-    let Some(moves) = read(epic)? else {
+    standing_in(epic, &name_on(&epic_host(epic)?, epic))
+}
+
+/// [`standing`] by the name of the record, for a command that knows no host.
+fn standing_in(epic: &str, name: &str) -> Result<Option<Standing>, String> {
+    let Some(moves) = read(epic, name)? else {
         return Ok(None);
     };
-    let path = record_path(&moves.host, epic)?;
+    let path = moves_dir()?.join(name);
     // A parsed record has a move.
     let Some(newest) = moves.list.first() else {
         return Ok(None);
     };
-    let rows = ledger(Path::new(&newest.loop_dir)).map_err(|why| damaged(epic, &path, &why))?;
-    let stage = newest
-        .stage(&rows)
-        .map_err(|why| damaged(epic, &path, &why))?;
+    let rows = rows_of(newest).map_err(|why| damaged(epic, &path, &why))?;
+    let stage = newest.stage(&rows).map_err(|why| {
+        let lost = if is_lost(newest) {
+            format!(
+                " When they are lost for good, give the move up: {}.",
+                give_up_command(epic)
+            )
+        } else {
+            String::new()
+        };
+        damaged(epic, &path, &why) + &lost
+    })?;
     Ok(Some(Standing { moves, stage, rows }))
+}
+
+/// Every standing of `epic`: that of the record `name`, or without a name one
+/// for each host.
+fn standings(epic: &str, name: Option<String>) -> Result<Vec<Standing>, String> {
+    let names = name.map_or_else(|| names_of(epic), |name| Ok(BTreeSet::from([name])))?;
+    names
+        .iter()
+        .filter_map(|name| standing_in(epic, name).transpose())
+        .collect()
+}
+
+/// The ledger of the loop that `one` is of. One of a move that is over may be
+/// lost, and then says nothing.
+fn rows_of(one: &Move) -> Result<Vec<LedgerRow>, String> {
+    match ledger(Path::new(&one.loop_dir)) {
+        Err(_) if one.over => Ok(Vec::new()),
+        rows => rows,
+    }
+}
+
+/// Whether the ledger of the loop that `one` is of is gone.
+fn is_lost(one: &Move) -> bool {
+    let path = Path::new(&one.loop_dir).join(ledger::LEDGER);
+    fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn give_up_command(epic: &str) -> String {
+    format!(
+        "`larch patch use --give-up --epic {epic} --words '<what the operator typed to give it up, which names {epic}>'`"
+    )
+}
+
+/// The run at `dir`, as its `run.tsv` names it.
+fn run_name(dir: &Path) -> RunName {
+    let mut pairs = read_pairs(&dir.join(ledger::RUN_TSV));
+    let mut take = |key: &str| pairs.remove(key).unwrap_or_default();
+    RunName {
+        id: take("id"),
+        loop_id: take("loop_id"),
+        loop_dir: take("loop"),
+    }
+}
+
+/// The loop directories of `epic` that its moves name, where `dir` is the one
+/// that a start is of.
+///
+/// # Errors
+/// As [`read`].
+pub fn loops_moved(epic: &str, dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let moves = name_of(dir).map(|name| read(epic, &name)).transpose()?;
+    Ok(moves.flatten().map_or_default(|moves| {
+        let dirs = moves.list.into_iter().map(|one| one.loop_dir.into());
+        dirs.collect()
+    }))
 }
 
 impl Standing {
@@ -151,10 +266,15 @@ impl Standing {
         &self.moves.list[0]
     }
 
-    /// Whether session `id` ran before a move of this run. A record's older
-    /// moves are of the same ledger, or of a loop that is over.
-    fn superseded(&self, id: &str) -> Result<bool, String> {
-        self.newest().supersedes(&self.rows, id)
+    /// The newest of the recorded moves that `run` ended before, each judged
+    /// by its own loop's ledger.
+    fn superseding(&self, run: &RunName) -> Result<Option<&Move>, String> {
+        for one in &self.moves.list {
+            if one.supersedes(&rows_of(one)?, run)? {
+                return Ok(Some(one));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether the session that comes next is the move's own.
@@ -162,8 +282,24 @@ impl Standing {
         self.stage == Stage::Prepared
     }
 
-    fn undo_command(&self) -> String {
-        format!("`larch patch use --undo --epic {}`", self.moves.epic)
+    /// Whether the newest move takes the run back to where it was before the
+    /// one before.
+    fn is_way_back(&self) -> bool {
+        self.moves
+            .list
+            .get(1)
+            .is_some_and(|earlier| self.newest().takes_back(earlier))
+    }
+
+    /// The command that cancels a prepared move. A repeated `--undo` prepares
+    /// the way back again, so that one is cancelled by the copy it leaves.
+    fn cancel_command(&self) -> String {
+        let how = if self.is_way_back() {
+            quoted(&self.newest().from.root)
+        } else {
+            "--undo".to_owned()
+        };
+        format!("`larch patch use {how} --epic {}`", self.moves.epic)
     }
 
     /// The refusal of a command while the move waits for its first session.
@@ -171,53 +307,76 @@ impl Standing {
         let to = &self.newest().to.root;
         format!(
             "the run of {epic} is to go on with larch at {to}, and its next session is not started: start it with `claude --plugin-dir {to}` and `/implement-epic {epic}`, or cancel the move with {}. Nothing was changed.",
-            self.undo_command(),
+            self.cancel_command(),
             epic = self.moves.epic,
         )
     }
 
-    /// Refuse the run at `run` when it ended before the move, or is none of
-    /// the moved run's while that goes on.
-    fn check_run(&self, run: &Path) -> Result<(), String> {
-        let pairs = read_pairs(&run.join(ledger::RUN_TSV));
-        let id = pairs.get("id").map_or("", String::as_str);
-        let known = self.rows.iter().any(|row| row.id == id);
-        if self.superseded(id)? || (!known && self.stage == Stage::Taken) {
-            let newest = self.newest();
-            return Err(format!(
-                "{} is superseded: the run of {} went on from {} with larch at {}, so nothing more is done with that one. Go on in the loop {}.",
-                run.display(),
-                self.moves.epic,
-                newest.from.root,
-                newest.to.root,
-                newest.loop_dir
-            ));
+    /// Refuse `run`, shown as `shown`, when it ended before a move, or is none
+    /// of the moved run's while that goes on.
+    fn check_run(&self, run: &RunName, shown: &str) -> Result<(), String> {
+        let known = self.rows.iter().any(|row| row.id == run.id);
+        let superseding = self.superseding(run)?;
+        if superseding.is_none() && (known || self.stage != Stage::Taken) {
+            return Ok(());
         }
-        Ok(())
+        let one = superseding.unwrap_or_else(|| self.newest());
+        Err(format!(
+            "{shown} is superseded: the run of {} went on from {} with larch at {}, so nothing more is done with that one. Go on in the loop {}.",
+            self.moves.epic,
+            one.from.root,
+            one.to.root,
+            self.newest().loop_dir
+        ))
+    }
+
+    /// Refuse a loop that goes on with a move and keeps another installation
+    /// than that one's target, also at the same root.
+    fn check_pin(&self) -> Result<(), String> {
+        let newest = self.newest();
+        let path = Path::new(&newest.loop_dir).join(INSTALLATION_FILE);
+        if self.stage != Stage::Taken
+            || read_optional(&path)?.is_some_and(|text| sha(&text) == newest.to.pin)
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "{} is not the record of larch at {}, which the run of {} moved to: put it back as it was. Nothing was changed.",
+            path.display(),
+            newest.to.root,
+            self.moves.epic
+        ))
     }
 }
 
-/// Whether a move of `epic` names `pin` as an installation of its run: the
-/// one reason to run a larch outside the running one's plugin cache.
+/// One word for a POSIX shell.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// Whether a move of `epic`, whose loop is in `loop_dir`, names `pin` as an
+/// installation of its run: the one reason to run a larch outside the running
+/// one's plugin cache.
 ///
 /// # Errors
 /// As [`read`].
-pub fn names(epic: &str, pin: &Installation) -> Result<bool, String> {
+pub fn names(epic: &str, loop_dir: &Path, pin: &Installation) -> Result<bool, String> {
     let pinned = sha(&pin.render()?);
-    let Some(moves) = read(epic)? else {
-        return Ok(false);
-    };
-    let named = moves
-        .list
-        .iter()
-        .flat_map(|one| [&one.from, &one.to])
-        .find(|side| side.root == pin.root && side.pin == pinned);
-    Ok(match named {
-        Some(Side { patch: Some(_), .. }) => {
-            crate::patch_commands::verified(Path::new(&pin.root)).map(|_| true)?
+    let records = name_of(loop_dir).map_or_else(|| names_of(epic), |name| Ok([name].into()))?;
+    for name in records {
+        let list = read(epic, &name)?.map_or_default(|moves| moves.list);
+        let named = list
+            .iter()
+            .flat_map(|one| [&one.from, &one.to])
+            .find(|side| side.root == pin.root && side.pin == pinned);
+        if let Some(side) = named {
+            if side.patch.is_some() {
+                patch_commands::verified(Path::new(&pin.root))?;
+            }
+            return Ok(true);
         }
-        named => named.is_some(),
-    })
+    }
+    Ok(false)
 }
 
 /// What a `loop-start` of an epic with a move is held to.
@@ -243,8 +402,9 @@ pub fn admit_start(start: &installation::Start, carried: Option<&Path>) -> Resul
         return Ok(none);
     };
     if let Some(run) = carried {
-        standing.check_run(run)?;
+        standing.check_run(&run_name(run), &run.display().to_string())?;
     }
+    standing.check_pin()?;
     let newest = standing.newest();
     let going = matches!(standing.stage, Stage::Prepared | Stage::Taken);
     if going && real_path(start.dir)? != Path::new(&newest.loop_dir) {
@@ -274,7 +434,7 @@ pub fn admit_start(start: &installation::Start, carried: Option<&Path>) -> Resul
         return Err(format!(
             "the continuation of {} has changed since the move was prepared: cancel the move with {} and prepare it again. Nothing was changed.",
             start.epic,
-            standing.undo_command()
+            standing.cancel_command()
         ));
     }
     let limit = match start.limit {
@@ -292,18 +452,260 @@ pub fn admit_start(start: &installation::Start, carried: Option<&Path>) -> Resul
     })
 }
 
-/// The check of every other verb of the run `run` or the loop of `epic`.
+/// The check of every other verb of the run `run` or the loop in `dir`. The
+/// record is found by the loop directory's own name, never by the current
+/// directory's forge.
 ///
 /// # Errors
-/// Refuses any while a move waits for its session, and a superseded run's.
-pub fn admit_other(epic: &str, run: Option<&Path>) -> Result<(), String> {
-    let Some(standing) = standing(epic)? else {
+/// Refuses any while a move waits for its session, a superseded run's, and a
+/// moved loop with another pin than the move's.
+pub fn admit_other(epic: &str, dir: Option<&Path>, run: Option<&Path>) -> Result<(), String> {
+    let run = run.map(|run| (run_name(run), run.display().to_string()));
+    let of_run = run.as_ref().map(|(run, _)| Path::new(&run.loop_dir));
+    // Without a loop, the epic is the one of this name on its own forge.
+    let name = dir.or(of_run).map_or_else(
+        || epic_host(epic).ok().map(|host| name_on(&host, epic)),
+        name_of,
+    );
+    admit(
+        epic,
+        name,
+        run.as_ref().map(|(run, shown)| (run, shown.as_str())),
+    )
+}
+
+fn admit(epic: &str, name: Option<String>, run: Option<(&RunName, &str)>) -> Result<(), String> {
+    for standing in standings(epic, name)? {
+        if standing.is_prepared() {
+            return Err(standing.waits());
+        }
+        if let Some((run, shown)) = run {
+            standing.check_run(run, shown)?;
+        }
+        standing.check_pin()?;
+    }
+    Ok(())
+}
+
+/// The check of the verbs that name their epic, and no run or loop: `migrate`,
+/// and `record-session --key`, whose key is its session.
+///
+/// # Errors
+/// As [`admit_other`].
+pub fn admit_by_epic(command: &ImplementEpicCommand) -> Result<(), String> {
+    let (epic, key) = match command {
+        ImplementEpicCommand::Migrate(args) => (&args.epic, None),
+        ImplementEpicCommand::RecordSession(args) if args.run.is_none() => {
+            (&args.epic, args.key.as_ref())
+        }
+        _ => return Ok(()),
+    };
+    // The verb refuses an epic argument that is none, itself.
+    let Ok(epic) = normalize_epic(epic) else {
         return Ok(());
     };
-    if standing.is_prepared() {
-        return Err(standing.waits());
+    let name = epic_host(&epic).ok().map(|host| name_on(&host, &epic));
+    let run = key.map(|key| {
+        let run = RunName {
+            id: key.clone(),
+            ..RunName::default()
+        };
+        (run, format!("session {key}"))
+    });
+    admit(
+        &epic,
+        name,
+        run.as_ref().map(|(run, shown)| (run, shown.as_str())),
+    )
+}
+
+/// Hold `epic`'s write lock for a verb that writes the epic, of the run `run`
+/// if it is one's, and ask the moves again: a verb admitted before a move was
+/// prepared may have waited for that preparation. `checkpoint`, `rule` and
+/// `migrate` take the lock here. The others that take it are `loop-start`,
+/// which has the loop's lock that no move is prepared under, `loop-end`, which
+/// only lets that go, and the moves themselves.
+///
+/// # Errors
+/// As [`locks::hold`] and [`admit_other`]; the lock is let go then.
+pub async fn hold_epic(
+    pace: &Pace,
+    lock: &Path,
+    line: &str,
+    epic: &str,
+    run: Option<&Run>,
+) -> Result<(), String> {
+    locks::hold(pace, lock, line).await?;
+    admit_other(epic, None, run.map(|run| run.dir.as_path())).inspect_err(|_| {
+        locks::unlock(lock, line);
+    })
+}
+
+/// Keep the record of `epic`'s moves up with the loop in `dir`: a moved run
+/// that ended needs its ledger no more, and the evidence of the record is
+/// there. Under the epic's write lock; an epic never moved writes nothing.
+///
+/// # Errors
+/// Fails when the lock can't be had or a file can't be read or written.
+pub fn keep_up(epic: &str, dir: &Path, pace: &Pace, locks: &EpicLocks) -> Result<(), String> {
+    let Some(name) = name_of(dir) else {
+        return Ok(());
+    };
+    let up = || -> Result<Option<Moves>, String> {
+        let Some(mut moves) = read(epic, &name)? else {
+            return Ok(None);
+        };
+        let noted = installation::moved_names(epic)?.contains(&name);
+        Ok((end_over(&mut moves) || !noted).then_some(moves))
+    };
+    if up()?.is_none() {
+        return Ok(());
     }
-    run.map_or(Ok(()), |run| standing.check_run(run))
+    let line = locks::write_line("moves", epic, "-");
+    locks::hold_blocking(pace, &locks.write, &line)?;
+    let result = up().and_then(|moves| moves.map_or(Ok(()), |moves| write(&moves)));
+    locks::unlock(&locks.write, &line);
+    result
+}
+
+/// Mark each move whose run ended, by its own ledger; whether any was.
+fn end_over(moves: &mut Moves) -> bool {
+    let mut ended = false;
+    for one in moves.list.iter_mut().filter(|one| !one.over) {
+        let stage = rows_of(one).and_then(|rows| one.stage(&rows));
+        one.over = matches!(stage, Ok(Stage::Ended | Stage::Past));
+        ended |= one.over;
+    }
+    ended
+}
+
+/// The patched copy a session ran.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Ran {
+    /// This one, or none: the release.
+    Copy(Option<String>),
+    /// This machine has no record of the session's installation.
+    Unrecorded,
+}
+
+/// The patched copy the session `key` of `epic` ran, by the pin it was issued
+/// under: the copy its run `run` keeps, else what this machine recorded for
+/// its loop and that loop's moves.
+///
+/// # Errors
+/// Refuses a record that can't be read, and records that do not agree.
+pub fn ran(epic: &str, run: Option<&Run>, key: &str) -> Result<Ran, String> {
+    let disagree = |what: &str| {
+        format!("the records of session {key} name more than one installation: {what}")
+    };
+    let mut moves = Vec::new();
+    for name in names_of(epic)? {
+        moves.extend(read(epic, &name)?.map_or_default(|moves| moves.list));
+    }
+    let loop_dir = run.map(|run| PathBuf::from(run_name(&run.dir).loop_dir));
+    let recorded = recorded_of(epic, &moves, loop_dir.as_deref(), key)?;
+    let kept = run
+        .map(|run| installation::read_pin(&run.dir))
+        .transpose()?
+        .flatten();
+    let kept = match &kept {
+        Some(pin) => Some((sha(&pin.render()?), pin.root.clone())),
+        None => None,
+    };
+    if let (Some((own, root)), Some(recorded)) = (&kept, &recorded)
+        && own != recorded
+    {
+        return Err(disagree(root));
+    }
+    let Some(pinned) = recorded.or_else(|| kept.as_ref().map(|(own, _)| own.clone())) else {
+        return Ok(Ran::Unrecorded);
+    };
+    let side = moves
+        .iter()
+        .flat_map(|one| [&one.from, &one.to])
+        .find(|side| side.pin == pinned);
+    let root = match (side, kept) {
+        (Some(side), _) => Some(side.root.clone()),
+        (None, Some((_, root))) => Some(root),
+        (None, None) => installation::loop_dirs(epic)?
+            .iter()
+            .filter_map(|dir| installation::read_pin(dir).ok().flatten())
+            .find(|pin| pin.render().is_ok_and(|text| sha(&text) == pinned))
+            .map(|pin| pin.root),
+    };
+    let Some(root) = root else {
+        return Ok(Ran::Unrecorded);
+    };
+    let placed = patch_commands::copy_at(Path::new(&root))?;
+    match side {
+        Some(side) if placed.is_some() && placed != side.patch => Err(disagree(&root)),
+        Some(side) => Ok(Ran::Copy(side.patch.clone())),
+        None => Ok(Ran::Copy(placed)),
+    }
+}
+
+/// The SHA-256 of the pin that the session `key` of `epic` was issued under: a
+/// move of its loop after it names it, else the machine's record of the loop.
+/// `own` is the session's loop directory, when it is known.
+fn recorded_of(
+    epic: &str,
+    moves: &[Move],
+    own: Option<&Path>,
+    key: &str,
+) -> Result<Option<String>, String> {
+    let mut dirs = installation::loop_dirs(epic)?;
+    dirs.extend(own.map(Path::to_owned));
+    for dir in dirs {
+        if !dir.join(ledger::LEDGER).exists() {
+            continue;
+        }
+        let rows = ledger(&dir)?;
+        let Some(at) = rows.iter().position(|row| row.id == key) else {
+            continue;
+        };
+        // The first move that stopped the loop at the session or after it.
+        let after = moves.iter().rev().find(|one| {
+            let stopped = rows.iter().position(|row| row.id == one.id);
+            one.loop_id == rows[at].loop_id && stopped.is_some_and(|stopped| at <= stopped)
+        });
+        return after.map_or_else(
+            || installation::recorded_sha(epic, &rows[at].loop_id),
+            |one| Ok(Some(one.from.pin.clone())),
+        );
+    }
+    let stopped = moves.iter().find(|one| one.id == key);
+    Ok(stopped.map(|one| one.from.pin.clone()))
+}
+
+/// The patched copy a checkpoint of `run`, the session `key`'s, names: the one
+/// this larch runs from, which must be the one the session was issued under.
+///
+/// # Errors
+/// As [`ran`], or when the two differ or the running copy can't be verified.
+pub fn copy_of_checkpoint(epic: &str, run: &Run, key: &str) -> Result<Option<String>, String> {
+    if run.protocol()? != 2 {
+        return Ok(None);
+    }
+    let recorded = match ran(epic, Some(run), key)? {
+        Ran::Copy(copy) => Some(copy),
+        Ran::Unrecorded => None,
+    };
+    // An executable that runs from no plugin is known by its records alone.
+    if super::bindings::env("CLAUDE_PLUGIN_ROOT").is_none() {
+        return Ok(recorded.flatten());
+    }
+    let running = patch_commands::running_copy()?.map(|copy| copy.id);
+    match recorded {
+        Some(copy) if copy != running => {
+            let shown = |copy: Option<String>| copy.unwrap_or_else(|| "a release".to_owned());
+            Err(format!(
+                "session {key} was issued with {}, and this larch is {}: nothing was recorded",
+                shown(copy),
+                shown(running)
+            ))
+        }
+        _ => Ok(running),
+    }
 }
 
 /// `move-check`: whether this larch can go on with the loop in `args.at`. It
@@ -324,7 +726,7 @@ pub fn check(args: &super::MoveCheckArgs) -> super::Verb {
 
 fn readable(dir: &Path, epic: &str, body: &str) -> Result<(), String> {
     let rows = ledger(dir)?;
-    blocks::read_state(body, 2)?.ok_or_else(|| format!("{epic} holds no state"))?;
+    protocol_two_state(epic, body)?;
     ledger::choose_continuation(dir, epic, None, &rows, body)?;
     looping::read_template(
         &looping::session_template(Path::new(
@@ -333,6 +735,16 @@ fn readable(dir: &Path, epic: &str, body: &str) -> Result<(), String> {
         Path::new(&super::bindings::env("CLAUDE_PLUGIN_ROOT").unwrap_or_default()),
     )
     .map(|_| ())
+}
+
+/// Refuse a description whose state is missing or not protocol 2's.
+fn protocol_two_state(epic: &str, body: &str) -> Result<(), String> {
+    let state =
+        blocks::read_block(body, "state").ok_or_else(|| format!("{epic} holds no state"))?;
+    if blocks::state_protocol(&state)? != 2 {
+        return Err(format!("the state of {epic} is not protocol 2's"));
+    }
+    blocks::read_state(body, 2).map(|_| ())
 }
 
 /// The open epic's description, its parts put back.
@@ -349,11 +761,13 @@ fn body_of(epic: &str) -> Result<String, String> {
     })
 }
 
-/// The one loop directory on this machine whose run of `epic` stopped.
+/// The one loop directory on this machine whose run of `epic` stopped. The
+/// same reference on another host is another epic.
 fn stopped_loop(epic: &str) -> Result<PathBuf, String> {
+    let name = name_on(&epic_host(epic)?, epic);
     let mut found = Vec::new();
     for dir in installation::loop_dirs(epic)? {
-        if !dir.exists() {
+        if name_of(&dir).as_ref() != Some(&name) || !dir.exists() {
             continue;
         }
         let rows = ledger(&dir)?;
@@ -368,7 +782,7 @@ fn stopped_loop(epic: &str) -> Result<PathBuf, String> {
         [dir] => Ok(dir.clone()),
         [] => Err(format!("this machine holds no stopped run of {epic}")),
         many => Err(format!(
-            "this machine holds {} runs of {epic} that have not ended, and larch cannot tell which one to move: {}",
+            "this machine holds {} runs of {epic} that have not ended, and larch cannot tell which one to move: {}. Choose the one that goes on: move the directory of each other one, which no session is to go on with, away to another place, and give the command again",
             many.len(),
             many.iter()
                 .map(|dir| dir.display().to_string())
@@ -380,7 +794,14 @@ fn stopped_loop(epic: &str) -> Result<PathBuf, String> {
 
 /// Refuse a run of `epic` in `dir` that is not quiet, and return the row of
 /// its stopped session and the digest of the continuation the epic holds.
-fn quiet(dir: &Path, epic: &str, body: &str) -> Result<(LedgerRow, String), String> {
+/// `earlier` is the session an earlier move of the same run stopped at: it and
+/// those before were quiet then.
+fn quiet(
+    dir: &Path,
+    epic: &str,
+    body: &str,
+    earlier: Option<&str>,
+) -> Result<(LedgerRow, String), String> {
     let rows = ledger(dir)?;
     let last = rows
         .last()
@@ -392,7 +813,19 @@ fn quiet(dir: &Path, epic: &str, body: &str) -> Result<(LedgerRow, String), Stri
     let run = Run {
         dir: ledger::concluded_run(dir, epic, &roots, &[])?,
     };
-    let acting = recovering::still_acting(&run, dir, last)?;
+    if !super::granting::protocol_two(dir) || run.protocol()? != 2 {
+        return Err(format!(
+            "the run of {epic} is not protocol 2's, and no other one moves: let it end first"
+        ));
+    }
+    protocol_two_state(epic, body)?;
+    let begun = rows
+        .iter()
+        .rposition(|row| {
+            matches!(row.verdict.as_str(), "done" | "limit") || Some(row.id.as_str()) == earlier
+        })
+        .map_or(0, |at| at + 1);
+    let acting = recovering::still_acting(&run, dir, &rows[begun..])?;
     if !acting.is_empty() {
         return Err(format!(
             "the stopped run of {epic} is not quiet: {}. Wait for each, or stop the jobs with `implement-epic stop-jobs --run {}`",
@@ -401,7 +834,7 @@ fn quiet(dir: &Path, epic: &str, body: &str) -> Result<(LedgerRow, String), Stri
         ));
     }
     let asked = parse_asked(&super::granting::read_ledger(&dir.join(ASKED))?)?;
-    if ledger::answered(dir) || !asked.is_empty() {
+    if !asked.is_empty() || ledger::owes_answer(dir, body)? {
         return Err(format!(
             "an answer of the run of {epic} is pending: give it to a session of the installation the run has now, with `/implement-epic {epic}`, before the run moves"
         ));
@@ -448,28 +881,52 @@ pub fn prepare(
 ) -> Result<Vec<String>, String> {
     let earlier = standing(epic)?;
     if let Some(standing) = earlier.as_ref().filter(|one| one.is_prepared()) {
-        // The same command again: the move is there.
-        return if standing.newest().to.root == to.root.display().to_string() {
-            lines(standing)
-        } else {
-            Err(standing.waits())
-        };
+        let newest = standing.newest();
+        if standing.is_way_back() && Path::new(&newest.from.root) == to.root {
+            return cancel(epic, newest, pace);
+        }
+        standing.check_same(to)?;
+        return again(epic, standing, pace);
     }
-    let dir = match &earlier {
-        Some(one) if one.stage == Stage::Taken => PathBuf::from(&one.newest().loop_dir),
-        _ => stopped_loop(epic)?,
+    let taken = earlier.as_ref().filter(|one| one.stage == Stage::Taken);
+    let dir = match taken {
+        Some(one) => PathBuf::from(&one.newest().loop_dir),
+        None => stopped_loop(epic)?,
     };
+    let stopped = taken.map(|one| one.newest().id.as_str());
     // The check runs the target, so it comes before any lock.
-    quiet(&dir, epic, &body_of(epic)?)?;
+    quiet(&dir, epic, &body_of(epic)?, stopped)?;
+    if let Some(pin) = &to.pin {
+        // Nothing of an earlier installation runs before all of it is the one
+        // the move left; a new copy was verified by its receipt.
+        verify_left(to, pin).map_err(|why| {
+            format!(
+                "larch at {} is not the one the run of {epic} had before its move: {why}. Nothing was changed.",
+                to.root.display()
+            )
+        })?;
+    }
     let target = installation::ask(&to.root, &dir, epic).map_err(|why| {
         format!(
             "larch at {} cannot go on with the run of {epic}: {why}. Nothing was changed.",
             to.root.display()
         )
     })?;
-    locked(epic, &dir, pace, || {
+    if to.pin.as_ref().is_some_and(|pin| *pin != target) {
+        return Err(format!(
+            "larch at {} is not the one the run of {epic} had before its move",
+            target.root
+        ));
+    }
+    let body = locked(epic, &dir, true, pace, || {
+        // Another preparation may have come first.
+        if let Some(standing) = standing(epic)?.filter(Standing::is_prepared) {
+            standing.check_same(to)?;
+            write(&standing.moves)?;
+            return body_of(epic);
+        }
         let body = body_of(epic)?;
-        let (row, continuation) = quiet(&dir, epic, &body)?;
+        let (row, continuation) = quiet(&dir, epic, &body, stopped)?;
         let own = installation::kept_pin(&dir, epic)?;
         fits(&own)?;
         if own.root == target.root {
@@ -482,7 +939,7 @@ pub fn prepare(
             loop_id: row.loop_id,
             continuation,
             from: Side {
-                patch: crate::patch_commands::identifier(Path::new(&own.root))?,
+                patch: patch_commands::identifier(Path::new(&own.root))?,
                 root: own.root.clone(),
                 pin: keep_pin(&own)?,
             },
@@ -491,55 +948,100 @@ pub fn prepare(
                 pin: keep_pin(&target)?,
                 patch: to.patch.clone(),
             },
+            over: false,
         };
-        if to.pin.as_ref().is_some_and(|pin| *pin != newest.to.pin) {
-            return Err(format!(
-                "larch at {} is not the one the run of {epic} had before its move",
-                target.root
-            ));
-        }
-        let mut moves = read(epic)?.unwrap_or(Moves {
-            host: epic_host(epic)?,
+        let host = epic_host(epic)?;
+        let mut moves = read(epic, &name_on(&host, epic))?.unwrap_or_else(|| Moves {
+            host,
             epic: epic.to_owned(),
             list: Vec::new(),
         });
+        end_over(&mut moves);
         moves.list.insert(0, newest);
-        write(&moves)
+        write(&moves)?;
+        Ok(body)
     })?;
     let standing = standing(epic)?.ok_or("the move was not recorded")?;
-    lines(&standing)
+    Ok(lines(&standing, &body))
+}
+
+/// Refuse the installation `to` that a move left when it is not `pin`, as that
+/// move recorded it.
+fn verify_left(to: &Found, pin: &Installation) -> Result<(), String> {
+    if Path::new(&pin.root) != to.root {
+        return Err(format!("its record is of {}", pin.root));
+    }
+    installation::unchanged(pin)?;
+    if patch_commands::identifier(&to.root)? == to.patch {
+        Ok(())
+    } else {
+        Err("it is another patched copy".to_owned())
+    }
+}
+
+impl Standing {
+    /// Refuse to prepare a move to `to` while one to another place waits.
+    fn check_same(&self, to: &Found) -> Result<(), String> {
+        let target = &self.newest().to;
+        if Path::new(&target.root) == to.root && target.patch == to.patch {
+            Ok(())
+        } else {
+            Err(self.waits())
+        }
+    }
+}
+
+/// The same command again, for a move that is prepared: complete its record,
+/// and say how to go on.
+fn again(epic: &str, standing: &Standing, pace: &Pace) -> Result<Vec<String>, String> {
+    let dir = Path::new(&standing.newest().loop_dir);
+    let locks = looping::epic_locks(epic, dir, &super::bindings::env)?;
+    keep_up(epic, dir, pace, &locks)?;
+    Ok(lines(standing, &body_of(epic)?))
 }
 
 /// `larch patch use --undo --epic`: cancel a prepared move, or prepare the
-/// move back.
+/// move back. Repeated once the way back is prepared, it says how to go on
+/// with that again.
 ///
 /// # Errors
 /// Refuses an epic whose run is on no patched copy, and as [`prepare`].
 pub fn undo(epic: &str, pace: &Pace) -> Result<Vec<String>, String> {
     let nothing = || format!("the run of {epic} was not moved, so there is nothing to undo");
     let now = standing(epic)?.ok_or_else(nothing)?;
-    let newest = now.newest().clone();
-    if !now.is_prepared() {
-        if now.stage != Stage::Taken || newest.to.patch.is_none() {
-            return Err(nothing());
-        }
-        let to = Found {
-            root: PathBuf::from(&newest.from.root),
-            patch: newest.from.patch.clone(),
-            pin: Some(newest.from.pin),
+    let newest = now.newest();
+    if now.is_prepared() {
+        return if now.is_way_back() {
+            again(epic, &now, pace)
+        } else {
+            cancel(epic, newest, pace)
         };
-        return prepare(epic, &to, &|_| Ok(()), pace);
     }
+    if now.stage != Stage::Taken || newest.to.patch.is_none() {
+        return Err(nothing());
+    }
+    let to = Found {
+        root: PathBuf::from(&newest.from.root),
+        patch: newest.from.patch.clone(),
+        pin: Some(pin_of(&newest.from)?),
+    };
+    prepare(epic, &to, &|_| Ok(()), pace)
+}
+
+/// Cancel the prepared move `newest` of `epic`.
+fn cancel(epic: &str, newest: &Move, pace: &Pace) -> Result<Vec<String>, String> {
     let dir = Path::new(&newest.loop_dir);
-    locked(epic, dir, pace, || {
-        let mut now = standing(epic)?.ok_or_else(nothing)?;
-        if !now.is_prepared() || *now.newest() != newest {
+    locked(epic, dir, true, pace, || {
+        let now = standing(epic)?.filter(|now| now.is_prepared() && now.newest() == newest);
+        let Some(mut now) = now else {
             return Err(format!(
-                "the move of {epic} was just taken: undo that instead"
+                "the move of {epic} was just taken or cancelled: look again before you undo it"
             ));
-        }
-        // A start that failed late can have left the target's pin: put the
-        // run's own back first, so that a cancel cut short can be repeated.
+        };
+        // A start that was cut short can have left the target's pin and its
+        // own limit: put the run's back first, so that a cancel cut short can
+        // be repeated.
+        ledger::settle_limit(dir, &now.rows)?;
         installation::keep(dir, epic, &pin_of(&newest.from)?)?;
         now.moves.list.remove(0);
         write(&now.moves)
@@ -550,19 +1052,104 @@ pub fn undo(epic: &str, pace: &Pace) -> Result<Vec<String>, String> {
     ])
 }
 
-/// Run `act` under the epic's write lock and the ledger's lock of `dir`, with
-/// no live loop of the epic.
-fn locked(
+/// `larch patch use --give-up --epic --words`: end the moves of `epic` whose
+/// loop's ledger is lost, on the operator's typed `words`, so that a new run
+/// may start. The runs before stay superseded.
+///
+/// # Errors
+/// Refuses while the ledger is there or a loop of the epic lives, a run that
+/// ended, and words that `inputs`, the host's operator inputs, do not hold or
+/// that do not name the epic.
+pub fn give_up(
+    epic: &str,
+    words: &str,
+    inputs: &[Input],
+    pace: &Pace,
+) -> Result<Vec<String>, String> {
+    let name = name_on(&epic_host(epic)?, epic);
+    let lost = || -> Result<Moves, String> {
+        let moves = read(epic, &name)?.ok_or_else(|| {
+            format!("the run of {epic} was not moved: there is nothing to give up")
+        })?;
+        let mut open = moves.list.iter().filter(|one| !one.over).peekable();
+        if open.peek().is_none() {
+            return Err(format!(
+                "the moved run of {epic} has ended: a new one starts by the usual rules"
+            ));
+        }
+        let kept = open.find(|one| !is_lost(one)).map(|one| {
+            format!(
+                "the ledger of the moved run of {epic} is in {}, so it is not given up: go on with it, or undo the move with `larch patch use --undo --epic {epic}`",
+                one.loop_dir
+            )
+        });
+        kept.map_or(Ok(moves), Err)
+    };
+    lost()?;
+    typed(inputs, words)?;
+    if !words.contains(epic) {
+        return Err(format!(
+            "the operator's words do not name {epic}: ask for a message that gives up its moved run by that name"
+        ));
+    }
+    let dir = moves_dir()?;
+    locked(epic, &dir, false, pace, || {
+        let mut moves = lost()?;
+        for one in &mut moves.list {
+            one.over = true;
+        }
+        write(&moves)
+    })?;
+    Ok(vec![format!("given-up\t{epic}")])
+}
+
+/// [`give_up`] on the words the operator typed in this host.
+///
+/// # Errors
+/// As [`give_up`], or a transcript that can't be read.
+pub fn give_up_here(epic: &str, words: &str, pace: &Pace) -> Result<Vec<String>, String> {
+    give_up(epic, words, &super::origins::host_inputs()?, pace)
+}
+
+/// What a test does while a command is between its look and its lock.
+#[cfg(test)]
+type Act = std::rc::Rc<dyn Fn()>;
+
+#[cfg(test)]
+thread_local! {
+    static MEANWHILE: std::cell::RefCell<Option<Act>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Do `act` once: in this thread's next admission of a start once it read the
+/// moves, or before the lock of its next preparation or cancel.
+#[cfg(test)]
+pub fn set_meanwhile(act: Act) {
+    MEANWHILE.with(|slot| *slot.borrow_mut() = Some(act));
+}
+
+#[cfg(test)]
+pub fn meanwhile() {
+    if let Some(act) = MEANWHILE.with(|slot| slot.borrow_mut().take()) {
+        act();
+    }
+}
+
+/// Run `act` under the epic's write lock and, with `ledger`, the ledger's lock
+/// of `dir`, with no live loop of the epic.
+fn locked<T>(
     epic: &str,
     dir: &Path,
+    ledger: bool,
     pace: &Pace,
-    act: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
+    act: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     let locks = looping::epic_locks(epic, dir, &super::bindings::env)?;
     let line = locks::write_line("patch-use", epic, "-");
+    #[cfg(test)]
+    meanwhile();
     locks::hold_blocking(pace, &locks.write, &line)?;
     let result = (|| {
-        let holder = fs::read_to_string(&locks.looping).ok();
+        let holder = read_optional(&locks.looping)?;
         // No process has the number 0, so any live loop refuses the move.
         if let LoopHolder::Live { pid, dir } =
             loop_holder(holder.as_deref(), 0, &SystemProcesses::new())
@@ -571,24 +1158,25 @@ fn locked(
                 "a live loop of {epic} runs: process {pid}, loop {dir}. End it first"
             ));
         }
-        let _ledger = super::operator_answers::hold_ledger(pace, dir)?;
+        let _ledger = ledger
+            .then(|| super::operator_answers::hold_ledger(pace, dir))
+            .transpose()?;
         act()
     })();
     locks::unlock(&locks.write, &line);
     result
 }
 
-/// How to go on with a prepared move.
-fn lines(standing: &Standing) -> Result<Vec<String>, String> {
+/// How to go on with a prepared move; `body` is the epic's description.
+fn lines(standing: &Standing, body: &str) -> Vec<String> {
     let newest = standing.newest();
     let epic = &standing.moves.epic;
     let dir = Path::new(&newest.loop_dir);
-    let left = allowance::left(dir, epic, &standing.rows, &body_of(epic)?);
-    let quoted = newest.to.root.replace('\'', r"'\''");
-    Ok(vec![
+    let left = allowance::left(dir, epic, &standing.rows, body);
+    vec![
         format!("moved\t{epic}\t{}\t{}", newest.from.root, newest.to.root),
         format!("loop\t{}", newest.loop_dir),
-        format!("restart\tclaude --plugin-dir '{quoted}'"),
+        format!("restart\tclaude --plugin-dir {}", quoted(&newest.to.root)),
         left.line(epic, ""),
-    ])
+    ]
 }

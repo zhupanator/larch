@@ -81,6 +81,8 @@ pub mod patch_commands_tests {
             folder: folder.map(Path::to_owned),
             epic: Some(epic.to_owned()),
             undo: folder.is_none(),
+            give_up: false,
+            words: None,
         };
         used(&args, pace).map(|outcome| outcome.lines)
     }

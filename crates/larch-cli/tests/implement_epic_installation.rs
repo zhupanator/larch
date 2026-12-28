@@ -839,24 +839,61 @@ fn loop_end_prints_the_terminal_command_of_the_end() {
     }
 }
 
+/// The record of the moves of the epic whose loop is named `name`.
+fn moves_of(sandbox: &Path, name: &str) -> PathBuf {
+    sandbox.join(".local/state/larch/implement-epic/moves").join(name)
+}
+
 /// Record the move of `epic`'s loop in `of`, stopped after its session `i`,
-/// from `from` to `to`, each an installation and the text of its pin.
+/// from `from` to `to`, each an installation and the text of its pin, before
+/// any that is recorded, and the evidence of it.
 fn record_move(sandbox: &Path, epic: &str, of: &Path, from: (&Path, &str), to: (&Path, &str)) {
-    let moves = sandbox.join(".local/state/larch/implement-epic/moves");
+    let name = of.file_name().and_then(|name| name.to_str()).expect("name");
+    let record = moves_of(sandbox, name);
     let hex = |text: &str| larch_core::hex_lower(&Sha256::digest(text));
     let side = |(root, pin): (&Path, &str)| {
-        put(&moves.join("pins").join(hex(pin)), pin.as_bytes());
+        put(&record.with_file_name("pins").join(hex(pin)), pin.as_bytes());
         let patch = if root.ends_with("runtime") { "patch-0123456789abcdef" } else { "-" };
         format!("{}\t{}\t{patch}", root.display(), hex(pin))
     };
+    let earlier = fs::read_to_string(&record).unwrap_or_default();
+    let earlier: String = earlier.split_inclusive('\n').filter(|line| line.starts_with("move\t")).collect();
+    let host = if epic.contains('&') { "g.example" } else { "github.com" };
+    // The way back is of the session after.
+    let session = if earlier.is_empty() { "1\ti\tl" } else { "2\tj\tj" };
     let text = format!(
-        "moves\t1\nepic\t{epic}\nhost\tgithub.com\nmove\t{}\t1\ti\tl\t{}\t{}\t{}\n",
+        "moves\t1\nepic\t{epic}\nhost\t{host}\nmove\t{}\t{session}\t{}\t{}\t{}\t-\n{earlier}",
         of.display(),
         hex("x"),
         side(from),
         side(to)
     );
-    put(&moves.join(of.file_name().expect("name")), text.as_bytes());
+    put(&record, text.as_bytes());
+    let known = sandbox.join(".local/state/larch/implement-epic/installations").join(hex(epic));
+    let known = fs::read_to_string(known).unwrap_or_default();
+    if !known.contains("moved:") {
+        let line = format!("{known}moved:{name}\t{epic}\n");
+        put(&sandbox.join(".local/state/larch/implement-epic/installations").join(hex(epic)), line.as_bytes());
+    }
+}
+
+/// The session `j` of the copy at `copy` took the move of the loop `of`, and
+/// has `verdict`; its run's directory.
+fn taken(sandbox: &Path, epic: &str, of: &Path, copied: &str, verdict: &str) -> String {
+    let own = of.display().to_string();
+    let rows = format!("session\n1\ti\tl\tt\tepic\tblocked\t-\n2\tj\tj\tt\tepic\t{verdict}\t-\n");
+    put(&of.join("sessions.tsv"), rows.as_bytes());
+    put(&of.join("installation.tsv"), copied.as_bytes());
+    put(&of.join("loop"), b"j\n");
+    record_of(sandbox, epic, &own, copied);
+    record_of(sandbox, epic, "j", copied);
+    let moved = of.with_file_name("moved");
+    let pairs = format!("epic\t{epic}\nid\tj\nloop\t{own}\nloop_id\tj\n");
+    put(&moved.join("epic"), format!("{epic}\n").as_bytes());
+    put(&moved.join("run.tsv"), pairs.as_bytes());
+    put(&moved.join("continue.md"), b"x\n");
+    put(&moved.join("installation.tsv"), copied.as_bytes());
+    moved.display().to_string()
 }
 
 /// The script holds every command of a moved run to the move: the copy starts
@@ -941,17 +978,8 @@ fn the_script_follows_a_move_to_a_patched_copy_and_no_other_root() {
     // Taken: the loop's pin names the copy, and its sessions are its own.
     let sessions = of.join("sessions.tsv");
     let rows = "session\n1\ti\tl\tt\tepic\tblocked\t-\n2\tj\tj\tt\tepic\t";
-    put(&sessions, format!("{rows}-\t-\n").as_bytes());
-    put(&of.join("installation.tsv"), copied.as_bytes());
-    put(&of.join("loop"), b"j\n");
-    record(&sandbox, &own, &copied);
+    let moved = taken(&sandbox, epic, &of, &copied, "-");
     record(&sandbox, "l", &pin_two(&release));
-    let moved = of.with_file_name("moved");
-    let pairs = format!("epic\t{epic}\nid\tj\nloop\t{own}\nloop_id\tj\n");
-    put(&moved.join("epic"), b"a/app#1\n");
-    put(&moved.join("run.tsv"), pairs.as_bytes());
-    put(&moved.join("installation.tsv"), copied.as_bytes());
-    let moved = moved.display().to_string();
     for root in [&release, &later, &copy] {
         let (done, why) = verb(root, &["log", "--run", &moved]);
         assert!(done, "{why}");
@@ -964,15 +992,26 @@ fn the_script_follows_a_move_to_a_patched_copy_and_no_other_root() {
         );
         refused("another scratch directory", "goes on in ", verb(root, &start));
     }
-    // A pin alone, or one that disagrees with the move, never leaves the cache.
-    let record_file = sandbox.join(".local/state/larch/implement-epic/moves").join(LOOP);
+    // Without the record, or with a pin that disagrees with the move, nothing
+    // runs, whichever installation is asked.
+    let record_file = moves_of(&sandbox, LOOP);
     let recorded = fs::read_to_string(&record_file).expect("record");
     fs::remove_file(&record_file).expect("removed");
-    refused("no move", "it is installed at another place", verb(&release, &["log", "--run", &moved]));
+    for root in [&release, &copy] {
+        refused("no record", "is missing", verb(root, &["log", "--run", &moved]));
+        refused("no record", "is missing", start_loop(&sandbox, root, epic, &[]));
+    }
     let digest = larch_core::hex_lower(&Sha256::digest(&copied));
     put(&record_file, recorded.replace(&digest, &"0".repeat(64)).as_bytes());
-    refused("another pin", "it is installed at another place", verb(&release, &["log", "--run", &moved]));
+    refused("another pin", "is not the record of larch at", verb(&release, &["log", "--run", &moved]));
     put(&record_file, recorded.as_bytes());
+    let own_pin = of.join("installation.tsv");
+    put(&own_pin, copied.replace("version\t60.0.0", "version\t60.0.9").as_bytes());
+    for root in [&release, &copy] {
+        refused("another pin", "is not the record of larch at", verb(root, &["log", "--run", &moved]));
+        refused("another pin", "is not the record of larch at", start_loop(&sandbox, root, epic, &[]));
+    }
+    put(&own_pin, copied.as_bytes());
 
     // The moved run is over: the next start is a fresh one, on any larch.
     put(&sessions, format!("{rows}done\t-\n").as_bytes());
@@ -988,5 +1027,181 @@ fn the_script_follows_a_move_to_a_patched_copy_and_no_other_root() {
         refused("a start", tell, start_loop(&sandbox, &copy, epic, &[]));
         refused("a verb", tell, verb(&copy, &["log", "--run", &moved]));
         put(file, &before);
+    }
+}
+
+/// A session that was handed over still has the other installation's
+/// `CLAUDE_PLUGIN_ROOT`, by which the skill words each command: that script
+/// takes a root the epic's move names, there and back, and no other (#9917).
+#[test]
+fn either_script_hands_a_moved_run_over() {
+    let temp = TempDir::new().expect("sandbox");
+    let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
+    let [release, later] = two_installed(&sandbox);
+    let copy = patched_copy(&sandbox, &release, &FILES);
+    let copied = pin(&copy, "60.0.0", &sha(&copy.join("bin/larch")), &FILES);
+    let epic = "a/app#1";
+    let of = looped(&sandbox, LOOP, epic, &release, "blocked");
+    let scratch = sandbox.join("scratch").display().to_string();
+    // `CLAUDE_PLUGIN_ROOT="<root>" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" …`
+    let by = |script: &Path, root: &Path, verb: &[&str]| {
+        let (done, why) = run_alone(&sandbox, &script.join("scripts/larch.sh"), root, verb);
+        (done, why, ran(&sandbox))
+    };
+    let start = ["loop-start", "--scratch", &scratch, "--epic", epic];
+    let same = "must be of the same copy";
+    let (done, why, _) = by(&release, &copy, &start);
+    assert!(!done && why.contains(same), "no move: {why}");
+
+    record_move(&sandbox, epic, &of, (&release, &pin_two(&release)), (&copy, &copied));
+    for (verb, root) in [(&start[..], &copy), (&["approvals", "restore"], &release)] {
+        let script = if root == &copy { &release } else { &copy };
+        let (done, why, ran) = by(script, root, verb);
+        assert!(done && ran.starts_with(&format!("60.0.0 {} ", root.display())), "{verb:?}: {why}");
+    }
+    let moved = taken(&sandbox, epic, &of, &copied, "blocked");
+    let (done, why, ran_by) = by(&release, &copy, &["log", "--run", &moved]);
+    assert!(done && ran_by.starts_with(&format!("60.0.0 {} ", copy.display())), "{why}");
+    // Another epic, another command and another root go on as ever.
+    for (script, root, verb) in [
+        (&release, &copy, vec!["loop-start", "--scratch", &scratch, "--epic", "a/app#2"]),
+        (&release, &copy, vec!["move-check"]),
+        (&copy, &later, start.to_vec()),
+        (&later, &copy, vec!["loop-start", "--scratch", &scratch, "--epic", "1"]),
+    ] {
+        let (done, why, ran) = by(script, root, &verb);
+        assert!(!done && why.contains(same) && ran.is_empty(), "{verb:?}: {why}");
+    }
+    let brief = copy.join(BRIEF);
+    let text = fs::read(&brief).expect("brief");
+    fs::write(&brief, b"changed").expect("changed");
+    assert!(by(&release, &copy, &start).1.contains(same));
+    fs::write(&brief, text).expect("put back");
+
+    // The way back is cancelled by the copy it leaves, not by `--undo`.
+    record_move(&sandbox, epic, &of, (&copy, &copied), (&release, &pin_two(&release)));
+    let (done, why, ran) = by(&copy, &release, &start);
+    assert!(done && ran.starts_with(&format!("60.0.0 {} ", release.display())), "{why}");
+    let (_, why, _) = by(&release, &release, &["log", "--run", &moved]);
+    assert!(why.contains(&format!("patch use \"{}\" --epic {epic}", copy.display())), "{why}");
+}
+
+/// What the script judges by every recorded move, and by the loop that each
+/// one names, wherever the command's own scratch directory is (#9917).
+#[test]
+fn the_script_judges_a_run_by_every_move_of_its_epic() {
+    let temp = TempDir::new().expect("sandbox");
+    let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
+    let [release, _] = two_installed(&sandbox);
+    let copy = patched_copy(&sandbox, &release, &FILES);
+    let copied = pin(&copy, "60.0.0", &sha(&copy.join("bin/larch")), &FILES);
+    let epic = "a/app#1";
+    let of = looped(&sandbox, LOOP, epic, &release, "blocked");
+    let held = run_of(&of, "stopped", epic);
+    let stopped = of.with_file_name("stopped").display().to_string();
+    record_move(&sandbox, epic, &of, (&release, &pin_two(&release)), (&copy, &copied));
+    let verb = |verb: &[&str]| {
+        let (done, why) = run_alone(&sandbox, &release.join("scripts/larch.sh"), &release, verb);
+        (done, why, ran(&sandbox))
+    };
+    let refused = |says: &str, argv: &[&str]| {
+        let (done, why, ran) = verb(argv);
+        assert!(!done && why.contains(says) && ran.is_empty(), "{argv:?}: {why}");
+    };
+    let scratch = sandbox.join("scratch").display().to_string();
+    let elsewhere = sandbox.join("elsewhere").display().to_string();
+    let migrate = ["migrate", "--epic", epic, "--scratch", &elsewhere];
+    let record = ["record-session", "--epic", epic, "--session", "1", "--key", "i"];
+    refused("its next session is not started", &migrate);
+    refused("its next session is not started", &record);
+    let moved = taken(&sandbox, epic, &of, &copied, "limit");
+    refused("is superseded", &record);
+    assert!(verb(&migrate).0);
+
+    // The limit ended the run: its owner is found from any scratch directory,
+    // for the continuation that is given and the one `loop-end` left.
+    let start = |scratch: &str, extra: &[&str]| {
+        [&["loop-start", "--scratch", scratch, "--epic", epic], extra].concat().join("\n")
+    };
+    let split = |line: &str| line.split('\n').map(str::to_owned).collect::<Vec<_>>();
+    for scratch in [&scratch, &elsewhere] {
+        let line = split(&start(scratch, &["--continuation", &held]));
+        refused("is superseded", &line.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    let own = format!("{moved}/continue.md");
+    for scratch in [&scratch, &elsewhere] {
+        let line = split(&start(scratch, &["--continuation", &own]));
+        let argv: Vec<&str> = line.iter().map(String::as_str).collect();
+        let said = output(&sandbox, &release.join("scripts/larch.sh"), &release, &argv);
+        assert_eq!(String::from_utf8_lossy(&said.stdout), handover(&copy), "{said:?}");
+    }
+    put(&of.join("resume"), format!("/implement-epic {epic} {held} --limit 2\n").as_bytes());
+    refused("is superseded", &["loop-start", "--scratch", &scratch, "--epic", epic]);
+    fs::remove_file(of.join("resume")).expect("no command");
+
+    // A second move, of a loop in another scratch directory.
+    let second = sandbox.join("elsewhere/implement-epic").join(LOOP);
+    let first_record = fs::read_to_string(moves_of(&sandbox, LOOP)).expect("record");
+    let line = first_record.lines().last().expect("move").to_owned();
+    let newest = line.replace(&of.display().to_string(), &second.display().to_string());
+    let both = first_record.replace(&line, &format!("{newest}\n{line}"));
+    let ledger = "session\n1\ti\tl\tt\tepic\tblocked\t-\n2\tk\tk\tt\tepic\t-\t-\n";
+    put(&second.join("sessions.tsv"), ledger.replace("\ti\t", "\tm\t").as_bytes());
+    put(&second.join("epic"), b"a/app#1\n");
+    put(&second.join("installation.tsv"), copied.as_bytes());
+    let both = both.replacen("\t1\ti\t", "\t1\tm\t", 1);
+    put(&moves_of(&sandbox, LOOP), both.as_bytes());
+    refused("is superseded", &["log", "--run", &stopped]);
+
+    // An older move that says it is over needs its loop no more; one that does
+    // not stops everything of its run.
+    let (before, last) = both.trim_end().rsplit_once('\n').expect("moves");
+    let over = format!("{before}\n{}over\n", last.strip_suffix('-').expect("going"));
+    fs::remove_file(of.join("sessions.tsv")).expect("lost");
+    refused("cannot tell which installation", &["log", "--run", &stopped]);
+    put(&moves_of(&sandbox, LOOP), over.as_bytes());
+    refused("is superseded", &["log", "--run", &stopped]);
+    // The newest one is lost: the way out is named, and works.
+    fs::remove_file(second.join("sessions.tsv")).expect("lost");
+    refused("patch use --give-up", &["loop-start", "--scratch", &scratch, "--epic", epic]);
+    let ended = over.replacen("\t-\nmove", "\tover\nmove", 1);
+    put(&moves_of(&sandbox, LOOP), ended.as_bytes());
+    fs::remove_dir_all(&of).expect("lost");
+    assert!(verb(&["loop-start", "--scratch", &scratch, "--epic", epic]).0);
+    refused("is superseded", &["log", "--run", &stopped]);
+}
+
+/// The record of a GitLab run's moves is named after its loop, so a verb needs
+/// no GitLab checkout to find it (#9917).
+#[test]
+fn a_verb_of_a_gitlab_run_works_outside_a_checkout() {
+    let temp = TempDir::new().expect("sandbox");
+    let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
+    let (root, script, binary) = plugin_here(&sandbox);
+    make_run(&sandbox);
+    let epic = "g&3";
+    let files = [".claude-plugin/plugin.json", "scripts/larch.sh"];
+    let pinned = pin(&root, VERSION, &sha(&binary), &files);
+    let of = sandbox.join("implement-epic/loop-g.example_2fg_263");
+    let own = of.display().to_string();
+    for (name, text) in [("epic", "g&3\n"), ("protocol", "2\n"), ("installation.tsv", pinned.as_str())] {
+        put(&of.join(name), text.as_bytes());
+    }
+    put(&sandbox.join("run/epic"), b"g&3\n");
+    put(&sandbox.join("run/run.tsv"), format!("epic\t{epic}\nid\tj\nloop\t{own}\nloop_id\tj\n").as_bytes());
+    put(&sandbox.join("run/installation.tsv"), pinned.as_bytes());
+    record_of(&sandbox, epic, &own, &pinned);
+    let (done, why) = log(&sandbox, &script, &root, "never moved");
+    assert!(done, "{why}");
+    let from = pin(&root, "1.0.0", &sha(&binary), &files);
+    let rows = "session\tid\tloop\tlaunched\tcontinuation\tverdict\twhy\n1\ti\tl\tt\tepic\tblocked\t-\n2\tj\tj\tt\tepic\t-\t-\n";
+    put(&of.join("sessions.tsv"), rows.as_bytes());
+    record_move(&sandbox, epic, &of, (&sandbox.join("old"), &from), (&root, &pinned));
+    let (done, why) = log(&sandbox, &binary, &root, "moved");
+    assert!(done, "{why}");
+    put(&of.join("sessions.tsv"), rows.split_inclusive('\n').take(2).collect::<String>().as_bytes());
+    for by in [&script, &binary] {
+        let (done, why) = log(&sandbox, by, &root, "prepared");
+        assert!(!done && why.contains("its next session is not started"), "{why}");
     }
 }

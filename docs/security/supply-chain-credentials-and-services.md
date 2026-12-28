@@ -615,6 +615,10 @@ The copy's identifier derives from that manifest.
   executable. Then the usual version and target checks run. A release's script
   also refuses a `LARCH_BINARY` in a copy. It never downloads or installs into a
   copy. A refusal in hook mode is status 97, with the hook's own fallback.
+  One call may go by another installation's script (#9917): an `implement-epic`
+  command of an epic whose recorded move names that `CLAUDE_PLUGIN_ROOT`, when
+  every file there meets the pin the move kept. A copy on either side still
+  meets its receipt, and nothing is installed.
 - **`patch use`** also compares every other file's mode and digest, and refuses a
   missing or extra file and any link. The launcher doesn't repeat that on each
   call.

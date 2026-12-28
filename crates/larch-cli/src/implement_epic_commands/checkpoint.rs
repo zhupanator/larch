@@ -9,7 +9,7 @@ use super::{
     issuing::UNCOUNTED,
     ledger::{RUN_TSV, render_pairs},
     lifting::loop_dir,
-    locks::{EpicLocks, held, hold, lock_dir, unlock, write_line},
+    locks::{EpicLocks, held, lock_dir, unlock, write_line},
     loop_driver::{LoopRow, at_checkpoint},
     looping::loop_skill,
     operator_answers::{consume, hold_run_ledger, published, publishing, settling},
@@ -971,15 +971,15 @@ pub(super) fn step_logs(run: &Run) -> String {
 /// exit code, and protocol 2's loop driver row (#9158).
 type CostsText = (Option<String>, Vec<String>, u8, Option<LoopRow>);
 
-/// The costs comment: the session's rows, then the driver lines. Protocol
+/// The costs comment: the session's rows, then the driver lines, with the note
+/// and the patched copy it is `told`. Protocol
 /// 2 prices the loop driver over the session's interval, up to `now` (Unix
 /// milliseconds).
 fn costs(
     run: &Run,
     settings: &Settings,
     transcripts: Option<&std::path::Path>,
-    late: bool,
-    note: Option<&str>,
+    (late, told): (bool, (Option<&str>, Option<&str>)),
     now: i64,
 ) -> CostsText {
     let (session, key) = run.session();
@@ -1025,8 +1025,8 @@ fn costs(
         trip.lines
     };
     let description = format!("session {session}");
-    let context = measure(rows, &description, settings.driver_context)
-        .unwrap_or_else(|| "go-on 0 0".to_owned());
+    let context = measure(rows, &description, settings.driver_context);
+    let context = context.unwrap_or_else(|| "go-on 0 0".to_owned());
     let mut words = context.split(' ');
     let over = words.next() == Some("hand-back");
     let tokens = words.next().unwrap_or("0");
@@ -1051,7 +1051,7 @@ fn costs(
     if let Some(loop_row) = loop_row {
         let point = checkpoint_point(&last, requests, tokens, spent, finished);
         let (text, binding) =
-            protocol_two_text(run, &found, &loop_row, &pricing, point, over, &lines, note);
+            protocol_two_text(run, &found, &loop_row, &pricing, point, over, &lines, told);
         lines.extend(binding);
         return (Some(text), lines, exit, Some(loop_row));
     }
@@ -1141,7 +1141,8 @@ fn record_drain(run: &Run, two: bool, tokens: &str, over: bool) {
 /// Protocol 2's costs comment: the agents, session, checkpoints and drains
 /// tables, then each tagged line a part of its own (the loop driver's
 /// `driver-interval` line first), parts separated by one blank line. The
-/// checkpoint's line is added to the run's thinned lines. Also gives the
+/// checkpoint's line is added to the run's thinned lines. `patch` is the
+/// patched copy the session runs. Also gives the
 /// binding's refusal line, if any.
 #[allow(clippy::too_many_arguments)] // the comment's sources
 fn protocol_two_text(
@@ -1152,7 +1153,7 @@ fn protocol_two_text(
     point: CheckpointLine,
     over: bool,
     lines: &[String],
-    note: Option<&str>,
+    (note, patch): (Option<&str>, Option<&str>),
 ) -> (String, Option<String>) {
     let (session, key) = run.session();
     let rows = &found.rows;
@@ -1162,13 +1163,7 @@ fn protocol_two_text(
         context_line(&point.context.to_string(), over),
         identity.line(),
     ]);
-    // Every verb of a run is admitted by its installation's files first, so a
-    // copy that can't be read here changed since.
-    match crate::patch_commands::running_copy() {
-        Ok(copy) => tagged
-            .extend(copy.map(|copy| larch_core::implement_epic::version::patch_line(&copy.id))),
-        Err(why) => eprintln!("the costs record names no patched copy: {why}"),
-    }
+    tagged.extend(patch.map(larch_core::implement_epic::version::patch_line));
     let binding = protocol_two_costs(run, &key, rows, pricing, &found.dir, &mut tagged);
     tagged.extend(lines.iter().skip(1).cloned());
     let mut points: Vec<CheckpointLine> = run
@@ -1340,7 +1335,7 @@ async fn write_locked(
         &epic,
     );
     let line = write_line("checkpoint", &epic, &key);
-    hold(pace, &locks.write, &line).await?;
+    super::moving::hold_epic(pace, &locks.write, &line, &epic, Some(run)).await?;
     let result = write_tries(forge, run, &epic, epic_closed, &key, &started).await;
     let result = match result.and_then(|written| published(run).map(|()| written)) {
         Ok((changes, notes, written)) => {
@@ -1605,8 +1600,11 @@ pub async fn checkpoint_with(
     let epic = run.epic();
     let (_, key) = run.session();
     let counted = count_again(forge, &epic, run, &key).await?;
+    // A record that can't name the session's copy is not published.
+    let patch = super::moving::copy_of_checkpoint(&epic, run, &key)?;
+    let told = (late, (note, patch.as_deref()));
     let (costs_text, price_lines, mut exit, loop_row) =
-        costs(run, &settings, transcripts, late, note, pace.now_millis());
+        costs(run, &settings, transcripts, told, pace.now_millis());
     // Read before the body is written, so a malformed ledger writes nothing.
     let timeline_text = timeline(run)?;
     let (changes, notes, written) = if run.protocol()? == 2 {

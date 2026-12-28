@@ -636,6 +636,27 @@ fn the_skill_checks_the_loaded_directory_before_following_either_target() {
     }
 }
 
+/// When a combined issue's repair starts (#10107): the session's judgment
+/// too, so the text must give each case one action.
+#[test]
+fn the_skill_says_when_a_repair_starts() {
+    let skill = include_str!("../../../skills/run-and-debug/SKILL.md");
+    for part in [
+        "**At once**, whatever its size, when it holds a bug that blocks the target with no safe workaround, or whose fix a patched copy needs.",
+        "**Not yet**, while it holds only very small work. Leave it open and unstarted, so that later bugs can join.",
+        "at any point of the run and beside the target and other repairs, once it holds enough for one coherent PR",
+        "not the number of bugs",
+        "no agent, open PR or issue under way has the same files or behavior in hand",
+        "the target allows repairs now. Otherwise the issue waits and goes on collecting.",
+        "**At the end**, when the target's work is over, whatever its size.",
+        "None is dropped as too small.",
+        "Start no repair between its mandatory waits.",
+        "leave the repair and its start there",
+    ] {
+        assert!(skill.contains(part), "{part}");
+    }
+}
+
 const SEEDED: &str = include_str!("fixtures/run-and-debug/average");
 
 impl World {

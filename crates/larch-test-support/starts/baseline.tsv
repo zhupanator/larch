@@ -1,32 +1,31 @@
-total	all	64895
-asked by	tests	40200
-asked by	git	12059
-asked by	larch	6583
-asked by	shells	5747
-asked by	other programs	306
-program	git	37366
-program	ps	5988
-program	larch	4554
-program	sh	3872
+total	all	61830
+asked by	tests	37256
+asked by	git	11713
+asked by	larch	6824
+asked by	shells	5730
+asked by	other programs	307
+program	git	34997
+program	ps	6235
+program	larch	4552
+program	sh	3876
 program	bash	2382
-program	claude	1500
-program	codex	1497
+program	claude	1347
 program	uname	1268
 program	larch.sh	1069
-program	cat	713
-program	pgrep	630
+program	codex	1055
+program	cat	716
+program	pgrep	624
 program	verified-larch	396
-program	cp	318
-program	cursor-agent	309
+program	cursor-agent	314
 program	dirname	297
 program	sed	291
-program	sleep	258
+program	sleep	237
 program	grep	224
-program	cursor	169
 program	invented	150
 program	mkdir	146
 program	basename	140
 program	real-larch.sh	139
+program	cursor	109
 program	rm	102
 program	jq	97
 program	larch-fixture	90
@@ -35,10 +34,11 @@ program	chmod	77
 program	env	65
 program	tail	44
 program	tr	43
+program	cp	41
 program	gh	38
 program	cargo	33
 program	security	33
-program	python3	30
+program	python3	32
 program	self-check	30
 program	true	27
 program	run-test.sh	26
@@ -47,32 +47,32 @@ program	sort	22
 program	cut	20
 program	mktemp	20
 program	pre-commit	20
-program	(80 others)	294
+program	(80 others)	298
 family	implement_epic_commands::real_trees	9564
-family	implement_epic_commands::whole_run	7669
-family	(no test known)	6236
-family	implement_epic_commands::review_cli	3728
-family	implement_epic_commands::scripted_owner	3668
+family	implement_epic_commands::whole_run	7644
+family	(no test known)	6461
+family	implement_epic_commands::scripted_owner	3574
 family	release_driver_checkout	3237
 family	clean_install	2026
-family	git	1304
+family	git	1245
 family	implement_epic_commands::merge_target	1209
 family	implement_epic_commands::lift_carry	1106
-family	implement_epic_commands::clone	920
-family	account_setup	747
+family	implement_epic_commands::review_cli	870
+family	implement_epic_commands::clone	838
+family	account_setup	755
 family	implement_epic_commands::rows	727
-family	implement_epic_commands::recovering	687
+family	implement_epic_commands::recovering	690
 family	cli	681
 family	implement_epic_commands::elsewhere	673
 family	patch_commands::patch_commands_tests	655
-family	bgjob	585
-family	bgjob::claims	581
-family	audit_epic_run_panel	506
+family	bgjob::claims	592
+family	bgjob	581
+family	audit_epic_run_panel	503
 family	implement_epic_commands::kept_installation	477
 family	implement_commit_route	470
-family	git_commands	452
+family	git_commands	449
 family	implement_epic_commands::scripted_session	437
-family	implement_epic_commands::cleanup	434
+family	implement_epic_commands::cleanup	435
 family	release_worktree	412
 family	ship_pre_driver	406
 family	review_core_contract	396
@@ -83,23 +83,23 @@ family	plan_review_mav_commands	317
 family	implement_epic_commands::merge_in	300
 family	implement_epic_commands::same	286
 family	plan_review_loop_commands	264
-family	release_prepare::release_prepare_tests	254
-family	implement_epic_stop_jobs	239
+family	implement_epic_stop_jobs	246
 family	git_ownership	231
-family	git_repository	229
 family	implement_epic_commands::question_identity	220
 family	implement_epic_installation	220
 family	command_registry	208
-family	account_launches	205
+family	git_repository	205
+family	release_prepare::release_prepare_tests	202
 family	audit_epic_run_commands::panel	201
-family	account_launchers	198
+family	account_launches	198
 family	checks_lint_fix_commands	196
 family	rebalance_tests_workflow	196
 family	review_and_fix_commands::implementation	194
+family	account_launchers	190
 family	reserved_skill_names	188
-family	forked_repo_commands	184
 family	implement_epic_commands::loop_ledger	183
 family	approval_ledger_read	182
+family	forked_repo_commands	176
 family	service_ownership	161
 family	ci_workflow_contract	157
 family	waterfall_commands	152
@@ -110,12 +110,12 @@ family	implement_scope_disposition_parity	142
 family	implement_epic_commands::lifts	141
 family	implement_step2_commands::route_tests	141
 family	implement_epic_commands::grants	138
-family	implement_epic_reviewers	138
 family	implement_epic_commands::limited_run	136
 family	learn_from_bugs_commands	134
 family	residual_bash_shim	133
-family	account_login	127
+family	account_login	126
 family	upgrade_larch	123
+family	implement_epic_reviewers	121
 family	plan_review_dispatch	119
 family	skill_structure	119
 family	design_gate_summary_recorded	116
@@ -123,9 +123,9 @@ family	implement_step2_commands::impl_tests	115
 family	implement_epic_commands::trip_outcomes	114
 family	architectural_preparation_parity	113
 family	ci_selection	112
-family	implement_epic_commands::reformat_proof	112
 family	implement_epic_commands::lifts_landing	110
-family	release_build	107
+family	implement_epic_commands::reformat_proof	108
+family	release_build	104
 family	package_and_test_architecture	102
 family	validate_merged_commands	102
 family	architectural_assessment_write_parity	101
@@ -139,22 +139,21 @@ family	developer_tooling_guards	90
 family	agent_commands	89
 family	test_isolation	89
 family	design_step0_recorded	88
-family	voter_dispatch_commands	88
 family	changed_files	87
 family	session_closeout	87
-family	implement_epic_commands::migration	86
-family	implement_epic_commands::work_outside	86
+family	voter_dispatch_commands	87
+family	implement_epic_commands::migration	84
 family	larch_runtime_entrypoint	84
 family	timing	80
-family	panel_call	79
 family	release_stage	79
 family	env_via_config_constant	77
 family	plan_review_commands	75
 family	readability_preamble	75
 family	architectural_assessment	71
+family	implement_epic_commands::work_outside	71
 family	skill_step_commands	71
 family	release_assets	70
-family	collector_commands	68
+family	collector_commands	67
 family	implement_epic_commands::left_jobs	62
 family	process_identity	61
 family	pr_commands::coverage_tests	60
@@ -164,12 +163,12 @@ family	static_token_refusal_fanout	58
 family	design_step0_commands	57
 family	github_repository_resolution	56
 family	implement_closeout_recorded	55
+family	panel_call	55
 family	triage_inspect	54
 family	review_dispatch_panel	53
 family	topology_rule_paths	52
 family	plan_quality_coverage	51
 family	scout_migrated_parity	51
-family	hook_commands	50
 family	implement_epic_commands::epic_locks	50
 family	calibration_commands	49
 family	run_log_corpus_walkers	49
@@ -178,9 +177,10 @@ family	run_log_entry	48
 family	design_router_recorded	45
 family	implement_dispatch_commands	45
 family	forge_guard	44
-family	migration_governance_commands	44
+family	hook_commands	43
 family	session_setup	43
 family	design_settle_recorded	42
+family	migration_governance_commands	42
 family	process_and_github	42
 family	production_cargo_run	42
 family	codex_exec_auth	41
@@ -189,12 +189,11 @@ family	drafter_commands	40
 family	epic_commands	40
 family	implement_finalize_recorded	39
 family	audit_runs	38
-family	dirty_tree	38
 family	review_tally_commands	38
 family	accounts	36
 family	implement_epic_commands::landing_queue	35
 family	unreachable_branch	35
-family	analyze_bugs_commands	34
+family	dirty_tree	34
 family	checks_rust_clippy_commands	33
 family	stall_recovery_reporting	33
 family	ci_monitor	32
@@ -208,6 +207,7 @@ family	difficulty_commands	28
 family	voter_calibration_recorded	28
 family	pr_create_refusals	27
 family	execution_issues_contract	26
+family	analyze_bugs_commands	25
 family	implement_review	25
 family	release_version	25
 family	final_report	24
@@ -226,7 +226,8 @@ family	timing_task_kind_allowlist	21
 family	audit_epic_commands::github	20
 family	checks_identity_commands	20
 family	claude_commands	20
+family	filesystem	20
 family	implement_epic_commands::continuation_replay	20
 family	implement_review_commands	20
 family	kill_background	20
-family	(73 others)	579
+family	(73 others)	556

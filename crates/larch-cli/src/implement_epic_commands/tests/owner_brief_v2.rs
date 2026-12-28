@@ -295,18 +295,8 @@ mod owner_brief_v2_tests {
             Vec::<String>::new()
         );
         // #9209: the loop driver's text, `SKILL.md` since #9211, runs each
-        // command as written too; the first pass's optional flags are
-        // checked as given.
-        let driver = fs::read_to_string(references().join("../SKILL.md"))
-            .expect("driver")
-            .replace(
-                "${CONTINUATION:+--continuation \"$CONTINUATION\"} ${LIMIT:+--limit \"$LIMIT\"}",
-                "--continuation \"$CONTINUATION\" --limit \"$LIMIT\"",
-            )
-            .replace(
-                "${DEBUGGER:+--parent-context \"$DEBUGGER\"}",
-                "--parent-context \"$DEBUGGER\"",
-            );
+        // command as written too, its optional flags included.
+        let driver = fs::read_to_string(references().join("../SKILL.md")).expect("driver");
         assert_eq!(brief::check_arguments(&driver, parse), Vec::<String>::new());
         let short = driver.replacen(" --projects \"$PROJECTS\"", "", 1);
         assert_ne!(short, driver);

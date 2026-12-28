@@ -417,7 +417,7 @@ Only after `BGJOB_STATUS=DONE` with `BGJOB_RC=0` may Step 3 parse the result env
 
 `STEP3_REVIEW_LOOP_STATUS`, `LOOP_STATUS`, and tally fields remain diagnostic and resume-input fields. If `NEXT_ACTION` is missing after normalization, stop for operator repair instead of reconstructing prompt-side routing from raw status values.
 
-Before any Step 3 mid-loop resume, bind `STEP3_RESUME_ROUND="${FINAL_ROUND_NUM:-${STEP3_REVIEW_ROUND_NUM:-${ROUND_NUM:-}}}"`. If it is empty or non-numeric, treat that as a Step 3 routing error and do not launch the resume fence. Mid-loop returns use `NEXT_ACTION` plus `STEP3_REVIEW_LOOP_STATUS` to choose the one wrapper-owned state flag required for the resume. No migrated mid-loop resume uses `--starting-round` alone.
+Before any Step 3 mid-loop resume, bind `STEP3_RESUME_ROUND` to the first of `FINAL_ROUND_NUM`, `STEP3_REVIEW_ROUND_NUM` and `ROUND_NUM` that is not empty. If it is empty or non-numeric, treat that as a Step 3 routing error and do not launch the resume fence. Mid-loop returns use `NEXT_ACTION` plus `STEP3_REVIEW_LOOP_STATUS` to choose the one wrapper-owned state flag required for the resume. No migrated mid-loop resume uses `--starting-round` alone.
 
 If `NEXT_ACTION=mav`, delegate the MainAgent vote setup and re-tally directly to the Rust-owned `plan-review step3-mav --phase pre` and `plan-review step3-mav --phase post` command:
 

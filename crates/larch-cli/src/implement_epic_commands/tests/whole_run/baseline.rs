@@ -119,15 +119,16 @@ mod baseline_tests {
 
     /// Nothing is found.
     fn clean(owner: &Owner, head: &str) -> (String, Counts) {
-        nothing_found(owner, head, by_hand)
+        nothing_found(owner, head)
     }
 
     fn clean_first(owner: &Owner, head: &str) -> (String, Counts) {
-        nothing_found(owner, head, by_first)
+        let reviewers = owner.first_review_clean(head);
+        (head.to_owned(), Counts::clean(reviewers))
     }
 
-    fn nothing_found(owner: &Owner, head: &str, ask: fn(&Owner) -> String) -> (String, Counts) {
-        let end = ask(owner);
+    fn nothing_found(owner: &Owner, head: &str) -> (String, Counts) {
+        let end = by_hand(owner);
         context(owner);
         let reviewers = owner.close_clean(head, "1", end);
         (head.to_owned(), Counts::clean(reviewers))
@@ -142,14 +143,14 @@ mod baseline_tests {
     /// Codex finds one thing, which the owner accepts and fixes and Codex
     /// checks.
     fn finding(owner: &Owner, head: &str) -> (String, Counts) {
-        one_found(owner, head, by_hand)
+        one_found(owner, head, false)
     }
 
     fn finding_first(owner: &Owner, head: &str) -> (String, Counts) {
-        one_found(owner, head, by_first)
+        one_found(owner, head, true)
     }
 
-    fn one_found(owner: &Owner, head: &str, ask: fn(&Owner) -> String) -> (String, Counts) {
+    fn one_found(owner: &Owner, head: &str, first: bool) -> (String, Counts) {
         let panel = &owner.session.harness.panel;
         panel.script(
             "codex",
@@ -157,7 +158,12 @@ mod baseline_tests {
                 "## 1. blocking: the parser drops a line\ns1.txt:1\nit drops the last line\nFix: keep the last line\nblocking: 1   not blocking: 0",
             )],
         );
-        assert_eq!(ask(owner), "answered 1 ran codex,sonnet failed -");
+        let end = if first {
+            by_first(owner)
+        } else {
+            by_hand(owner)
+        };
+        assert_eq!(end, "answered 1 ran codex,sonnet failed -");
         context(owner);
         owner.write(
             "triage-1.md",
@@ -166,7 +172,9 @@ mod baseline_tests {
             ),
         );
         owner.post("triage-1.md");
-        owner.log("triage", "1 accepted 1 contested 0");
+        if !first {
+            owner.log("triage", "1 accepted 1 contested 0");
+        }
         assert_eq!(
             settle(owner, "1").last().map(String::as_str),
             Some("due compile")
@@ -194,6 +202,9 @@ mod baseline_tests {
             head,
             "settled: 1\nlater: none\nblocking: 0   not blocking: 0",
         );
+        if !first {
+            owner.log("review", "2 ran codex failed -");
+        }
         let counts = Counts {
             settled: "accepted 1 agreed 0 majority 0 tie 0 dropped 0".to_owned(),
             rounds: 2,
@@ -258,14 +269,17 @@ mod baseline_tests {
         assert_ne!(ended.code, 0, "{:?}", ended.lines);
         let last = ended.lines.last().expect("a last line");
         assert!(last.starts_with("again: "), "{:?}", ended.lines);
-        let end = owner.first_review(&[]);
-        after_the_cut(owner, head, end)
+        let done = owner.review_first(&[]);
+        harness.recovering(false);
+        let reviewers = owner.finished_clean(&done, head);
+        (head.to_owned(), Counts::clean(reviewers))
     }
 
     /// The review ended after the cut: nothing is left of it.
     fn after_the_cut(owner: &Owner, head: &str, end: String) -> (String, Counts) {
         assert_eq!(end, "answered 1 ran codex,sonnet failed -");
         owner.session.harness.recovering(false);
+        owner.log("review", "1 ran codex,sonnet failed -");
         context(owner);
         let reviewers = owner.close_clean(head, "1", end);
         (head.to_owned(), Counts::clean(reviewers))

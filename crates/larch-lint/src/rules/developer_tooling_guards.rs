@@ -51,6 +51,8 @@ const CLEAN_INSTALL_BOOTSTRAP_PATH: &str = "scripts/larch.sh";
 const SUBMODULE_GUARD_PATH: &str = "scripts/block-submodule-edit.sh";
 const STALE_PLUGIN_PATH: &str = "scripts/check-stale-plugin.sh";
 const SESSIONSTART_HEALTH_PATH: &str = "scripts/sessionstart-health.sh";
+/// It names files for the linters before anything is compiled (#10065).
+const VALIDATE_CHANGED_PATH: &str = "scripts/validate-changed-files.sh";
 const MAKEFILE_PATH: &str = "Makefile";
 const PRE_COMMIT_PATH: &str = ".pre-commit-config.yaml";
 const OTHER_DOMAIN_SKILL_PREFIXES: [&str; 1] = [".claude/skills/release/"];
@@ -390,7 +392,8 @@ fn documented_process_exception(path: &str, program: &str, residual: &BTreeSet<S
             PULL_REQUEST_HISTORY_PATH
                 | SUBMODULE_GUARD_PATH
                 | STALE_PLUGIN_PATH
-                | SESSIONSTART_HEALTH_PATH,
+                | SESSIONSTART_HEALTH_PATH
+                | VALIDATE_CHANGED_PATH,
             "git"
         )
     ) && (matches!(

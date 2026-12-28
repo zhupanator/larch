@@ -189,11 +189,11 @@ pub fn scenario_b(kind: ForgeKind) -> Harness {
     let anomalies =
         fs::read_to_string(Path::new(&session.run).join("anomalies.md")).expect("anomalies");
     assert!(
-        anomalies.contains("b1: review 1 codex, sonnet failed"),
+        anomalies.contains("b1: review 1 of 3 (round 1) codex, sonnet failed"),
         "{anomalies}"
     );
     assert!(
-        anomalies.contains("b2: review 1 opus, codex sonnet failed"),
+        anomalies.contains("b2: review 1 of 3 (round 1) opus, codex sonnet failed"),
         "{anomalies}"
     );
     assert!(!anomalies.contains("b3: "), "{anomalies}");

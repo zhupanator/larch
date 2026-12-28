@@ -3,6 +3,7 @@
 //! line makes any proof of success impossible.
 
 use super::{CheckCommand, CheckKind, Verdict};
+use crate::env_file::{ParseOptions, parse_single_kv_row};
 use serde::{Deserialize, Serialize};
 
 /// Most blocks whose place is kept. Later ones are still counted.
@@ -408,7 +409,8 @@ impl Reader {
 
     /// `make rust-check`: larch's own marks around Cargo's output.
     fn rust_check_line(&mut self, line: &str, at: Place) -> bool {
-        match line.split_once('=') {
+        let mark = parse_single_kv_row(line, ParseOptions::legacy());
+        match mark.as_ref().map(|row| (row.key(), row.value())) {
             Some((
                 "RUST_CLIPPY_CHANGED_PATHS"
                 | "RUST_CLIPPY_SELECTED_PACKAGES"

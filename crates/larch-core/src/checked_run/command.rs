@@ -175,23 +175,23 @@ fn read_options(
     mut other: impl FnMut(&str) -> bool,
 ) -> Result<(), String> {
     let mut words = words.iter().peekable();
-    while let Some(word) = words.next() {
-        let (name, given) = match word.split_once('=') {
+    while let Some(arg) = words.next() {
+        let (name, given) = match arg.split_once('=') {
             Some((name, value)) if name.starts_with("--") => (name, Some(value)),
-            _ => (word.as_str(), None),
+            _ => (arg.as_str(), None),
         };
         let Some((_, takes)) = options.iter().find(|(option, _)| *option == name) else {
             // `-Dwarnings` is `-D warnings`.
             let joined = options.iter().any(|(option, takes)| {
                 matches!(takes, Takes::Lint)
-                    && word
+                    && arg
                         .strip_prefix(option)
                         .is_some_and(|lint| fits(*takes, lint))
             });
-            if joined || (!word.starts_with('-') && other(word)) {
+            if joined || (!arg.starts_with('-') && other(arg)) {
                 continue;
             }
-            return Err(format!("`{word}` is not among the arguments it takes"));
+            return Err(format!("`{arg}` is not among the arguments it takes"));
         };
         match (takes, given) {
             (Takes::Nothing, None) => {}

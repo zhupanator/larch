@@ -89,18 +89,22 @@ fn emit(text: &str) -> bool {
 
 /// `checks run`.
 pub fn run(arguments: &RunArguments) -> ExitCode {
-    match prepare(arguments) {
+    match answer(arguments) {
         Err(why) => {
             eprintln!("checks run: refused, nothing was started: {why}");
             ExitCode::from(EXIT_REFUSED)
         }
-        Ok(prepared) => {
-            let (answer, exit) = prepared.run(&redact);
+        Ok((answer, exit)) => {
             // An answer nobody can read is no pass.
             let exit = if emit(&answer) { exit } else { exit.max(1) };
             ExitCode::from(exit)
         }
     }
+}
+
+/// The answer and exit status of `checks run`, or why it refuses.
+pub fn answer(arguments: &RunArguments) -> Result<(String, u8), String> {
+    prepare(arguments).map(|prepared| prepared.run(&redact))
 }
 
 /// `checks show`.

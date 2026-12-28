@@ -169,9 +169,11 @@ fn no_failure_reads_as_a_pass() {
 /// error after it.
 #[test]
 fn an_error_after_a_flood_on_both_streams_is_kept_and_shown() {
-    let sandbox = Sandbox::new(
-        "yes 'line of noise' | head -c 2097152 &\nyes 'more of noise' | head -c 34603008 >&2\nwait\necho 'error: the last word' >&2\nexit 9\n",
-    );
+    // Long lines, since the cost of reading a log is by the line.
+    let noise = "noise ".repeat(150);
+    let sandbox = Sandbox::new(&format!(
+        "yes '{noise}' | head -c 2097152 &\nyes '{noise}' | head -c 34603008 >&2\nwait\necho 'error: the last word' >&2\nexit 9\n",
+    ));
     let (code, answer) = sandbox.run(&["cargo", "build"]);
     assert_eq!(code, Some(9), "{answer}");
     assert!(answer.contains("error: the last word"), "{answer}");
@@ -190,13 +192,13 @@ fn an_error_after_a_flood_on_both_streams_is_kept_and_shown() {
             "--check".to_owned(),
             sandbox.path("step/checks/1").display().to_string(),
             "--from".to_owned(),
-            "1000000".to_owned(),
+            "30000".to_owned(),
         ])
         .output()
         .expect("show");
     let (code, page) = told(&shown);
     assert_eq!(code, Some(0), "{page}");
-    assert!(page.starts_with("lines 1000000-") && page.len() <= 8_000, "{page}");
+    assert!(page.starts_with("lines 30000-") && page.len() <= 8_000, "{page}");
 }
 
 /// A log that can't be finished: larch may write no file past the limit.
@@ -230,7 +232,8 @@ fn a_secret_is_only_in_the_raw_log() {
 #[test]
 fn a_time_limit_ends_the_check_and_all_it_started() {
     let sandbox = Sandbox::new(&format!("{PASS}{LINGER}"));
-    let (code, answer) = sandbox.run(&["--timeout-s", "2", "cargo", "test"]);
+    // Long enough for a busy machine to start the script.
+    let (code, answer) = sandbox.run(&["--timeout-s", "8", "cargo", "test"]);
     assert_eq!(code, Some(83), "{answer}");
     assert!(answer.starts_with("check timed out: "), "{answer}");
     assert_eq!(sandbox.record().verdict, Verdict::TimedOut);

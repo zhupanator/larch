@@ -1019,8 +1019,8 @@ closure-max-lines = 230
 closure-max-tokens = 13141
 closure-max-content-tokens = 13126
 conditional-max-lines = 163
-conditional-max-tokens = 3621
-conditional-max-content-tokens = 3611
+conditional-max-tokens = 3652
+conditional-max-content-tokens = 3642
 
 [[lint.prompt-source-budgets]]
 name = "epic-owner"

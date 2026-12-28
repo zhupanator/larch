@@ -32,7 +32,7 @@ mod scripted_session_tests {
     };
     use clap::Parser;
     use larch_core::implement_epic::{
-        forge::{ChangeState, FailureKind, ForgeKind},
+        forge::{ChangeState, FailureKind, ForgeKind, RunForge as _},
         limit::RunLimit,
         settings::Settings,
         table::{StateTable, Step, StepKind, StepState},
@@ -2329,7 +2329,8 @@ mod scripted_session_tests {
             "A step that another step can't go on without waits only for the last.",
             "with `set --run $RUN <step> blocked_by=<steps>`, each unfinished step that neither waits for it nor collects bugs",
             "Where none can serve, leave its `start` line unacted.",
-            "while a `start` is left unacted, after each `watch` and each inbox report run `next --run $RUN`, which prints it again, and judge the step again.",
+            "while a `start` is left unacted, run `watch` once nothing else is left to act on, though the verdict is `go`.",
+            "After each `watch` and each inbox report, look again at what holds the step, run `next --run $RUN`, which prints the `start` again, and judge the step again.",
             "With no step under way, go on so for an hour at most, then end `blocked` in order, with the step and what holds it in the why and in the continuation.",
             "When the send failed, leave it unmarked",
             "run `anomaly --run $RUN --open` and put each line it prints into the report",
@@ -2370,8 +2371,9 @@ mod scripted_session_tests {
     }
 
     /// #10107: another's PR holds the last step, which collects bugs, and no
-    /// owner runs. No `watch` ends on that PR, merged or not, so the step
-    /// starts only because the session runs `next` after each one.
+    /// owner runs. `next` prints `go`, never `wait`, and no `watch` ends on
+    /// that PR. So the session watches all the same and reads the PR after
+    /// each `watch`: open, it leaves the step unstarted; merged, it starts it.
     #[test]
     fn a_start_held_by_anothers_pr_is_judged_after_each_watch_on_both_forges() {
         for kind in KINDS {
@@ -2379,14 +2381,26 @@ mod scripted_session_tests {
             let n = names(kind);
             let pr = format!("{}{}77", n.app, n.change);
             session.world.forge.add_change(&pr, "another", HEAD);
+            let held = || {
+                let change = block_on(session.world.forge.read_change(&pr)).expect("PR");
+                change.state != ChangeState::Merged
+            };
             assert_eq!(session.next(), ["start s1 issue", "go"]);
-            for state in [ChangeState::Open, ChangeState::Merged] {
-                let mut forge = session.world.forge.state();
-                forge.changes.get_mut(&pr).expect("PR").state = state;
-                drop(forge);
+            assert!(held());
+            let mut watches = 0;
+            while held() {
+                assert_eq!(state(&session, "s1"), StepState::Todo);
+                watches += 1;
+                assert!(watches <= 2, "the merged PR released no step");
+                // The PR merges during the second `watch`.
+                if watches == 2 {
+                    let mut forge = session.world.forge.state();
+                    forge.changes.get_mut(&pr).expect("PR").state = ChangeState::Merged;
+                }
                 assert_eq!(watch_now(&session.world.run).lines, ["watch: waiting"]);
                 assert_eq!(session.next(), ["start s1 issue", "go"]);
             }
+            assert_eq!(watches, 2, "an open PR released the step");
             session.start_owner("s1", None);
             assert_eq!(session.next(), ["wait"]);
         }

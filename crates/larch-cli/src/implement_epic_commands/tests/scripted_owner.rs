@@ -8,7 +8,7 @@
 mod scripted_owner_tests {
     use super::super::{World, check, names};
     use crate::implement_epic_commands::{
-        ImplementEpicCommand, Outcome, ReviewCliArgs, Verb, dispatch,
+        ImplementEpicCommand, Outcome, ReviewCliArgs, SortFindingsArgs, Verb, dispatch,
         fixing::await_file_paced,
         review_cli::{
             CallSetup,
@@ -16,11 +16,14 @@ mod scripted_owner_tests {
             review_cli,
             sorting::sort_findings,
         },
-        review_first::{dispatch::NO_JOB, review_first_at},
         round_files::is_counted,
         steps,
     };
     use clap::Parser;
+
+    mod first_job;
+    use first_job::Jobs;
+
     use larch_core::{
         ChildEnvironment,
         implement_epic::{
@@ -91,6 +94,8 @@ mod scripted_owner_tests {
         run: String,
         dir: PathBuf,
         pr: String,
+        /// `review-first`'s jobs, which run inline.
+        jobs: Jobs,
     }
 
     impl Owner {
@@ -154,6 +159,7 @@ mod scripted_owner_tests {
                 run,
                 dir,
                 pr,
+                jobs: Jobs::default(),
             };
             owner.fake_codex();
             owner.context(1_000);
@@ -285,6 +291,18 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             })
         }
 
+        fn sorted(&self, sort: &SortFindingsArgs) -> Verb {
+            self.with_clis(|setup| {
+                super::super::block_on(sort_findings(
+                    self.world.dyn_forge(),
+                    &self.world.run,
+                    sort,
+                    (setup, &|_| Ok(())),
+                    std::future::pending(),
+                ))
+            })
+        }
+
         /// Run one command line: `brief` with the plugin root, a reviewer's or
         /// the judge's call with the fake CLIs, every other verb as the binary dispatches it.
         fn verb(&self, argv: &[&str]) -> Outcome {
@@ -294,24 +312,12 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let result =
                 match line.verb {
                     ImplementEpicCommand::Brief(brief) => steps::brief_at(&brief, Some(ROOT)),
-                    ImplementEpicCommand::ReviewFirst(first) => {
-                        review_first_at(&first, Some(&references("../../..")), &NO_JOB)
-                    }
+                    ImplementEpicCommand::ReviewFirst(first) => self.review_first(&first),
                     ImplementEpicCommand::ReviewCli(call) => self.review_cli(&call),
                     ImplementEpicCommand::ReviewPanel(panel) => review_panel(
                         &panel,
                         |args, dir, parts| in_turn(|call| self.review_cli(call), args, dir, parts),
-                        |sort| {
-                            self.with_clis(|setup| {
-                                super::super::block_on(sort_findings(
-                                    self.world.dyn_forge(),
-                                    &self.world.run,
-                                    sort,
-                                    (setup, &|_| Ok(())),
-                                    std::future::pending(),
-                                ))
-                            })
-                        },
+                        |sort| self.sorted(sort),
                     ),
                     ImplementEpicCommand::AwaitFile(wait) => super::super::block_on(
                         await_file_paced(&wait, &self.world.pace, &Settings::default(), || {}),
@@ -500,38 +506,24 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         (clone, head)
     }
 
-    /// Step 4's first review at `head`: both reviewers' briefs and calls,
-    /// Codex finding four things and Sonnet one of them. Two are left to
-    /// settle; the filed and the discarded one need nothing up to the landing.
+    /// Step 4's first review at `head` by `review-first` alone, Codex finding
+    /// four things and Sonnet one of them. Two are left to settle; the filed
+    /// and the discarded one need nothing up to the landing.
     fn first_review(owner: &Owner, head: &str) {
-        let prepared = owner.s1("review-first", &["--prs", &owner.pr]);
-        assert!(
-            prepared.contains(&"review 1 of 3".to_owned()),
-            "{prepared:?}"
-        );
         owner.codex_says(&format!(
             "heads: {head}\n## 1. blocking: X loses its last line\nx.txt:1\n## 2. not blocking: name it Y\nx.txt:1\n## 3. blocking: an old leak\ny.txt:1\n## 4. blocking: a wish\ny.txt:2\nblocking: 3   not blocking: 1"
         ));
         owner.sonnet_says(&format!(
             "heads: {head}\n## 1. an old leak\ny.txt:1\nfindings: 1"
         ));
-        let mut calls = Vec::new();
-        for line in &prepared {
-            if let Some(assignment) = line.strip_prefix("assignment ") {
-                let parts: Vec<&str> = assignment.split('\t').collect();
-                calls.push([
-                    parts[0].to_owned(),
-                    parts[1].to_owned(),
-                    owner.reviewer_clone(),
-                ]);
-            }
-        }
-        let mut argv = vec!["--role", "review", "--round", "1", "--prs", &owner.pr];
-        for call in &calls {
-            argv.push("--call");
-            argv.extend(call.iter().map(String::as_str));
-        }
-        let lines = owner.s1("review-panel", &argv);
+        let started = owner.s1("review-first", &["--prs", &owner.pr]);
+        assert!(started.contains(&"review 1 of 3".to_owned()), "{started:?}");
+        assert!(
+            last(&started).starts_with("wait first-1-1\t"),
+            "{started:?}"
+        );
+        // The one wait it names, then the same command again.
+        let lines = owner.s1("review-first", &[]);
         assert_eq!(
             last(&lines),
             "answered 1 ran codex,sonnet failed -",
@@ -553,7 +545,6 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 .read("sort-1.md")
                 .contains("raised B003: codex-3, sonnet-1\n")
         );
-        owner.log("review", "1 ran codex,sonnet failed -");
     }
 
     /// Triage of round 1 at `head` (finding 1 accepted, 2 contested), the

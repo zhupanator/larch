@@ -20,6 +20,7 @@ use larch_core::implement_epic::{
     panel_pins::{Cli, Role},
     sorting::{Route, record},
     step_panel::unread_ordinary,
+    utc_now, waiting,
 };
 use std::{
     path::{Path, PathBuf},
@@ -265,7 +266,23 @@ impl Took {
 /// # Errors
 /// Files, usage rows or a round's record that can't be read.
 pub fn standing(dir: &Path, step: &str, round: u32) -> Result<Took, String> {
-    took(&Evidence::read(dir, step, round)?, &[])
+    let evidence = Evidence::read(dir, step, round)?;
+    let logged = panel_asked(dir, &evidence.files, round)?;
+    took(&evidence, &logged)
+}
+
+/// The panel of review round `round`: its record's, else, for one an earlier
+/// larch began, whose record names none, the log's.
+///
+/// # Errors
+/// A record or a log that can't be read.
+pub fn panel_asked(dir: &Path, files: &Files, round: u32) -> Result<Vec<String>, String> {
+    let bound = inputs::of_round(files, round)?.map_or_else(Vec::new, |record| record.panel);
+    if bound.is_empty() {
+        round_inputs::panel(dir)
+    } else {
+        Ok(bound)
+    }
 }
 
 /// The reviewers a review's `parts` leave out: each of the round's panel with
@@ -286,8 +303,8 @@ fn left_out(args: &ReviewPanelArgs, dir: &Path, parts: &[Part]) -> Result<Vec<St
 }
 
 /// Who took part in the round of `evidence`, by its record, its files and its
-/// calls.
-fn took(evidence: &Evidence, parts: &[Part]) -> Result<Took, String> {
+/// calls. `more` were asked too, whether or not the record names them.
+fn took(evidence: &Evidence, more: &[String]) -> Result<Took, String> {
     let (files, round) = (&evidence.files, evidence.round);
     let bound = inputs::of_round(files, round)?
         .ok_or_else(|| format!("round {round} has no {}", Inputs::file(round)))?;
@@ -297,11 +314,13 @@ fn took(evidence: &Evidence, parts: &[Part]) -> Result<Took, String> {
     let there = |name: &str| evidence.answered(&calls, role, name);
     let mut asked: Vec<String> = if check {
         bound.plan.into_iter().map(|share| share.reviewer).collect()
+    } else if bound.panel.is_empty() {
+        more.to_vec()
     } else {
         bound.panel
     };
     let recorded = inputs::parts(files, round).map(|(reviewer, _)| reviewer);
-    for name in recorded.chain(parts.iter().map(|part| part.reviewer.as_str())) {
+    for name in recorded.chain(more.iter().map(String::as_str)) {
         if !asked.iter().any(|one| one == name) {
             asked.push(name.to_owned());
         }
@@ -362,22 +381,54 @@ fn named(names: &[String]) -> String {
 }
 
 pub fn review_panel_verb(args: &ReviewPanelArgs) -> Verb {
-    review_panel_holding(args, &[])
+    panel_by(review_cli_verb, args, &[])
 }
 
 /// [`review_panel_verb`], which calls no reviewer of `held`, whose earlier
 /// call may still have an answer: without theirs the round ends `unanswered`.
+/// It logs each session that replaces another ([`noticed`]).
 pub fn review_panel_holding(args: &ReviewPanelArgs, held: &[String]) -> Verb {
+    panel_by(|call| noticed(args, review_cli_verb(call)), args, held)
+}
+
+fn panel_by(
+    call: impl Fn(&ReviewCliArgs) -> Verb + Sync,
+    args: &ReviewPanelArgs,
+    held: &[String],
+) -> Verb {
     review_panel_with(
         args,
         held,
         // A test's forge is its own thread's.
         #[cfg(test)]
-        |args, dir, parts| in_turn(review_cli_verb, args, dir, parts),
+        |args, dir, parts| in_turn(&call, args, dir, parts),
         #[cfg(not(test))]
-        |args, dir, parts| at_once(review_cli_verb, args, dir, parts),
+        |args, dir, parts| at_once(&call, args, dir, parts),
         sort_findings_verb,
     )
+}
+
+/// Note in the step's log each session that `outcome`'s call says replaces
+/// another, as soon as the call ended: the panel's other calls may outlive
+/// the job.
+///
+/// # Errors
+/// The call's own.
+pub fn noticed(args: &ReviewPanelArgs, outcome: Verb) -> Verb {
+    let mut outcome = outcome?;
+    let mut unlogged = Vec::new();
+    for line in &outcome.lines {
+        if line.starts_with("session ") && line.contains(" replaces ") {
+            let logged = Run::open(&args.run).and_then(|run| {
+                let entry = waiting::log_line(&utc_now(), "note", line);
+                run.log(&args.step, &entry)
+            });
+            unlogged.extend(logged.err().map(|why| format!("unlogged {line}: {why}")));
+        }
+    }
+    // The call is made and paid for: its answer counts all the same.
+    outcome.lines.extend(unlogged);
+    Ok(outcome)
 }
 
 /// Run the round, its calls by `all` and its sorting by `sort`.
@@ -449,7 +500,10 @@ pub fn review_panel_with(
             return Ok(Outcome::with_code(lines, code));
         }
     }
-    let took = took(&Evidence::read(&dir, &args.step, args.round)?, &parts)?;
+    let given: Vec<String> = (parts.iter())
+        .map(|part| part.reviewer.as_str().to_owned())
+        .collect();
+    let took = took(&Evidence::read(&dir, &args.step, args.round)?, &given)?;
     let (end, code) = took.end(args.round);
     if code != 0 {
         lines.push(end);

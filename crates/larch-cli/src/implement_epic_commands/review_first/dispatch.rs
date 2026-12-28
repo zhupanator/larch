@@ -16,7 +16,7 @@ use crate::{
         outstanding::{self, Outstanding},
         posting::{UNCONFIRMED_EXIT, owes},
         read_optional_file,
-        review_cli::panel::{Took, left, review_panel_holding, standing},
+        review_cli::panel::{Took, left, panel_asked, review_panel_holding, standing},
         round_files::{self, RoundLock, write_durable},
         round_inputs,
         work::usage_rows,
@@ -348,7 +348,7 @@ fn report(run: &Run, step: &str, dir: &Path, round: u32) -> Result<Option<Outcom
         .ran
         .iter()
         .any(|name| owes(dir, &answer_file(round, name)));
-    // An earlier larch's record names no panel: nobody was asked yet.
+    // Neither the record nor the log names a panel: nobody was asked yet.
     let nobody = took.ran.is_empty() && took.failed.is_empty();
     if nobody
         || !took.missing.is_empty()
@@ -398,7 +398,7 @@ fn log_review(
     dir: &Path,
     (round, took, files): (u32, &Took, &Files),
 ) -> Result<(), String> {
-    let panel = inputs::of_round(files, round)?.map_or_else(Vec::new, |record| record.panel);
+    let panel = panel_asked(dir, files, round)?;
     let opus = Cli::Opus.as_str();
     let mut ran = Vec::new();
     for name in &took.ran {
@@ -626,16 +626,6 @@ pub(super) fn conduct(
             },
             &waits,
         )?;
-        for line in outcome
-            .lines
-            .iter()
-            .filter(|line| line.contains(" replaces "))
-        {
-            let now = utc_now();
-            prepared
-                .run
-                .log(step, &waiting::log_line(&now, "note", line))?;
-        }
         last = outcome.code.max(REFUSED_EXIT);
         // The report gives the findings and the last line again.
         lines.extend((outcome.lines.into_iter()).take_while(|line| !line.starts_with("## ")));

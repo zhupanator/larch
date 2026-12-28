@@ -95,6 +95,7 @@ crates/larch-cli/src/bgjob_adapt.rs	concurrent_adapt_clears_one_dead_entry_and_l
 crates/larch-cli/src/bgjob_adapt.rs	now	elapsed time	1	.duration_since(UNIX_EPOCH)
 crates/larch-cli/src/bgjob_commands.rs	a_failed_startup_can_clean_up_its_worker_only_once	sleep	1	let worker = Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the worker that the cleanup under test takes
 crates/larch-cli/src/bgjob_commands.rs	wire_rows_and_path_guards_match_the_published_contract	time limit	1	poll_sleep(0.5, Instant::now() + Duration::from_secs(30)),
+crates/larch-cli/src/cleanup_commands.rs	test_pause_before_removal	sleep	1	thread::sleep(TEST_PAUSE_INTERVAL);
 crates/larch-cli/src/debate_commands/tests.rs	unique_dir	elapsed time	1	.duration_since(UNIX_EPOCH)
 crates/larch-cli/src/hook_commands.rs	background_guard_preserves_wait_carveout_and_registry_fail_closed_behavior	sleep	1	"sleep 1 && ${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh bgjob wait --step leaf --tmpdir /tmp/x --max-wait-s 7200",
 crates/larch-cli/src/hook_commands.rs	background_guard_preserves_wait_carveout_and_registry_fail_closed_behavior	sleep	1	"tool_input": {"command": "sleep 1", "run_in_background": "true"},
@@ -104,6 +105,7 @@ crates/larch-cli/src/hook_commands.rs	cleanup_sessionstart_reaps_before_detached
 crates/larch-cli/src/hook_commands.rs	cleanup_sessionstart_reaps_before_detached_cleanup	time limit	1	let deadline = std::time::Instant::now() + Duration::from_secs(2);
 crates/larch-cli/src/hook_commands.rs	concurrent_updates_leave_one_complete_regular_row	barrier	2	barrier.wait();
 crates/larch-cli/src/implement_epic_commands/account.rs	of_two_accounts_first_calls_at_once_one_is_refused	barrier	1	barrier.wait();
+crates/larch-cli/src/implement_epic_commands/binding.rs	sleep	polling	1	tokio::task::yield_now().await;
 crates/larch-cli/src/implement_epic_commands/landing.rs	pause	sleep	1	pace.sleep(seconds).await;
 crates/larch-cli/src/implement_epic_commands/landing.rs	pause	sleep	1	std::thread::sleep(std::time::Duration::from_millis(millis));
 crates/larch-cli/src/implement_epic_commands/tests/cleanup.rs	a_busy_clone_is_kept_and_the_next_checkpoint_frees_it	child	1	let _ = child.wait();
@@ -185,7 +187,7 @@ crates/larch-cli/src/implement_epic_commands/tests/round_files.rs	the_round_lock
 crates/larch-cli/src/implement_epic_commands/tests/scripted_driver.rs	a_failure_recorded_during_a_watch_is_read_after_it	sleep	1	std::thread::sleep(std::time::Duration::from_millis(200));
 crates/larch-cli/src/implement_epic_commands/tests/timeline.rs	land_behind_a_holder	sleep	1	std::thread::sleep(Duration::from_millis(10));
 crates/larch-cli/src/implement_epic_commands/tests/tripwire_v2.rs	two_trips_at_once_keep_one_whole_line	barrier	1	barrier.wait();
-crates/larch-cli/src/implement_epic_commands/tests/whole_run/fixtures/review.sh	find_stage	sleep	1	sleep 60
+crates/larch-cli/src/implement_epic_commands/tests/whole_run/fixtures/review.sh	-	sleep	1	sleep 60
 crates/larch-cli/src/issue_dependency_commands.rs	the_pre_retry_pauses_are_ten_and_thirty_seconds_and_stop_there	elapsed time	1	assert_eq!(start.elapsed(), Duration::ZERO, "the first try never waits");
 crates/larch-cli/src/issue_dependency_commands.rs	the_pre_retry_pauses_are_ten_and_thirty_seconds_and_stop_there	elapsed time	2	assert_eq!(start.elapsed(), Duration::from_secs(40));
 crates/larch-cli/src/merge_commands.rs	wait_validates_and_requires_an_observed_merge	time limit	1	assert!(wait_for_merge(&mut Fake::default(), 0, "o/r").is_err());
@@ -213,6 +215,11 @@ crates/larch-cli/src/release_stage.rs	build_assets_uploads_before_it_dispatches_
 crates/larch-cli/src/release_worktree.rs	a_published_release_leaves_only_a_worktree_of_another_commit	elapsed time	1	start.elapsed() < LOCK_WAIT
 crates/larch-cli/src/research_commands.rs	parallel_fetch_results_handles_empty_and_missing_reports	sleep	1	std::thread::sleep(std::time::Duration::from_millis(1500));
 crates/larch-cli/src/scout_commands.rs	unique_root	elapsed time	1	.duration_since(UNIX_EPOCH)
+crates/larch-cli/src/session_env_commands.rs	test_pause_before_pointer_publication	sleep	1	thread::sleep(TEST_POINTER_PAUSE_INTERVAL);
+crates/larch-cli/src/session_setup_commands.rs	pause	sleep	1	thread::sleep(TEST_PAUSE_INTERVAL);
+crates/larch-cli/src/session_setup_commands.rs	test_setup_after_directory_creation	sleep	1	thread::sleep(TEST_PAUSE_INTERVAL);
+crates/larch-cli/src/session_setup_commands.rs	test_setup_after_transfer	sleep	1	thread::sleep(TEST_PAUSE_INTERVAL);
+crates/larch-cli/src/session_setup_commands.rs	test_setup_before_publication	sleep	1	thread::sleep(TEST_PAUSE_INTERVAL);
 crates/larch-cli/src/ship_pr_commands.rs	ci_failure_and_main_health_publish_typed_handoffs	time limit	1	let fields = wait_for_ci(&context, 12, 0, 0, 0).expect("CI verdict");
 crates/larch-cli/src/waterfall_commands.rs	-	sleep	1	trap 'sleep 0.4; : >"$root/ended"; exit 0' TERM
 crates/larch-cli/src/waterfall_commands.rs	-	sleep	1	while :; do sleep 0.1; done
@@ -519,6 +526,9 @@ crates/larch-cli/tests/waterfall_commands.rs	termination_leaves_no_orphan_slot_c
 crates/larch-core/src/bgjob.rs	concurrent_claimants_reconcile_one_malformed_lease_to_one_live_owner	barrier	1	barrier.wait();
 crates/larch-core/src/bgjob.rs	concurrent_claimants_reconcile_one_malformed_lease_to_one_live_owner	barrier	1	first_barrier.wait();
 crates/larch-core/src/bgjob.rs	concurrent_claimants_reconcile_one_malformed_lease_to_one_live_owner	barrier	1	second_barrier.wait();
+crates/larch-core/src/bgjob.rs	phase_barrier	sleep	1	thread::sleep(Duration::from_millis(10));
+crates/larch-core/src/bgjob.rs	phase_barrier	time limit	1	if Instant::now() >= deadline {
+crates/larch-core/src/bgjob.rs	phase_barrier	time limit	1	let deadline = Instant::now() + TEST_PHASE_BARRIER_TIMEOUT;
 crates/larch-core/src/github_auth.rs	block_on	polling	1	Poll::Pending => std::thread::yield_now(),
 crates/larch-core/src/gitlab/auth.rs	block_on	polling	1	Poll::Pending => std::thread::yield_now(),
 crates/larch-core/src/implement_epic/lift/tests.rs	twelve_takers_of_one_dead_lock_leave_exactly_one_holder	barrier	1	barrier.wait();
@@ -542,4 +552,4 @@ crates/larch-test-support/src/run_log.rs	unique_suffix	elapsed time	1	.duration_
 crates/larch-test-support/src/vendor.rs	replay_script	sleep	1	thread::sleep(Duration::from_millis(script.inter_chunk_delay_ms()));
 crates/larch-test-support/tests/vendor_process.rs	cancelled	sleep	1	Box::pin(tokio::time::sleep(self.0))
 crates/larch-test-support/tests/vendor_process.rs	timed_out_vendor_leaves_no_live_separate_group_descendant	sleep	1	std::thread::sleep(Duration::from_millis(10));
-scripts/test-hook-anti-read-poll.sh	assert_no_hook_state	child	1	wait
+scripts/test-hook-anti-read-poll.sh	-	child	1	wait

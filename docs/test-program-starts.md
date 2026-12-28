@@ -65,3 +65,4 @@ limits, locks, waits for a child, and checks of how long something took. A chang
 that converts a family of tests says what became of the waits of that family, and
 removes the rows of those that are gone. The list comes from a search for the
 calls that wait, so a wait behind a helper's name shows once, at the helper.
+It includes the waits in larch's own code that only a test switches on.

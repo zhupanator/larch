@@ -26,9 +26,11 @@ mod finding;
 mod fixing;
 mod gating;
 mod granting;
+pub mod handles;
 pub mod installation;
 mod installation_refusal;
 mod issuing;
+mod job_answer;
 mod land_check;
 mod landing;
 mod landing_left;
@@ -1743,12 +1745,15 @@ pub fn emit(result: Verb) -> ExitCode {
     match result {
         Ok(outcome) => {
             for line in &outcome.lines {
-                let _ = writeln!(stdout, "{line}");
+                let _ = writeln!(stdout, "{}", handles::shown(line));
             }
             ExitCode::from(outcome.code)
         }
         Err(error) => {
-            eprintln!("refused {}", error.replace(['\r', '\n'], " "));
+            eprintln!(
+                "refused {}",
+                handles::shown(&error.replace(['\r', '\n'], " "))
+            );
             ExitCode::from(1)
         }
     }

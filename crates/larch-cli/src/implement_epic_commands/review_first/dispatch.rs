@@ -188,7 +188,7 @@ fn newest_job(dir: &Path, round: u32) -> Result<Option<u32>, String> {
 fn wait_line(run: &Run, step: &str, job: &str) -> String {
     let run = run.dir.display();
     format!(
-        "wait {job}\twait --run {run} --step {step} --job {job}\tuntil BGJOB_STATUS=DONE, then {OWNED} review-first --run {run} --step {step}"
+        "wait {job}\twait --run {run} --step {step} --job {job}\tuntil it no longer says running, then {OWNED} review-first --run {run} --step {step}"
     )
 }
 

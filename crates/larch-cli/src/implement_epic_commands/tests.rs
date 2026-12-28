@@ -33,7 +33,9 @@ mod found_v2;
 mod gating;
 mod grants;
 mod handback_v2;
+mod handles;
 mod interrupted_lifts;
+mod job_answers;
 mod kept_installation;
 mod land_check;
 mod landing_queue;
@@ -249,6 +251,11 @@ impl World {
             )]
             .into(),
         ));
+        // A brief's handle names the installation that made it.
+        set_test_var(
+            "CLAUDE_PLUGIN_ROOT",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+        );
         let dir = scratch_path.join("run");
         std::fs::create_dir_all(dir.join("steps")).expect("run dir");
         super::locks::set_test_locks(Some(scratch_path.join("locks")));
@@ -420,6 +427,29 @@ pub const fn names(kind: ForgeKind) -> Names {
 /// where `LARCH_WRITE_V2_BRIEFS` is exactly `1`.
 pub fn writes_golden_briefs() -> bool {
     is_switched_on(std::env::var_os("LARCH_WRITE_V2_BRIEFS").as_deref())
+}
+
+/// `text` with the digest of its handle, which covers the run's directory,
+/// written `<digest>`.
+pub fn without_digest(text: &str) -> String {
+    let ends = |c: char| c == '`' || c.is_whitespace();
+    text.split_inclusive(ends)
+        .map(|word| {
+            let name = word.trim_end_matches(ends);
+            // Read from its end, since a step's name may have dots.
+            let parts: Vec<&str> = name.rsplitn(4, '.').collect();
+            match parts[..] {
+                [digest, attempt, role, step]
+                    if digest.len() == 8
+                        && digest.bytes().all(|b| b.is_ascii_hexdigit())
+                        && attempt.parse::<u32>().is_ok() =>
+                {
+                    word.replace(name, &format!("{step}.{role}.{attempt}.<digest>"))
+                }
+                _ => word.to_owned(),
+            }
+        })
+        .collect()
 }
 
 fn is_switched_on(value: Option<&std::ffi::OsStr>) -> bool {

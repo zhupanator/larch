@@ -1665,6 +1665,7 @@ pub fn reformat_line(role: Role, note: &str, paths: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::report::InstructionSize;
 
     fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs
@@ -2315,6 +2316,45 @@ mod tests {
         include_str!("../../../../skills/implement-epic/references/v2/session.md");
     const FIXER: &str = include_str!("../../../../skills/implement-epic/references/v2/fix.md");
     const DRIVER: &str = include_str!("../../../../skills/implement-epic/SKILL.md");
+
+    /// `template` filled with fixed one-word values, but for `given`.
+    fn rendered(template: &str, given: &[(&str, &str)]) -> String {
+        let mut filled: BTreeMap<String, String> = template
+            .split("{{")
+            .skip(1)
+            .filter_map(|rest| rest.split_once("}}"))
+            .map(|(key, _)| (key.trim().to_owned(), "value".to_owned()))
+            .collect();
+        for (key, value) in given {
+            filled.insert((*key).to_owned(), (*value).to_owned());
+        }
+        fill(template, &filled, &[]).expect("filled")
+    }
+
+    /// #9797 acceptance 2: the measurement is of the brief as its agent gets
+    /// it, so a longer command example grows it, whether the example stands
+    /// in the template or a placeholder's value brings it in.
+    #[test]
+    fn a_longer_command_example_grows_the_rendered_measurement() {
+        const EXAMPLE: &str = "`settle --dir {{step_dir}} --round <n>`";
+        let shipped = InstructionSize::of(&rendered(OWNER, &[]));
+        assert!(OWNER.contains(EXAMPLE), "the example moved");
+        let longer = OWNER.replacen(
+            EXAMPLE,
+            "`settle --dir {{step_dir}} --round <n> --all yes`",
+            1,
+        );
+        let grown = InstructionSize::of(&rendered(&longer, &[]));
+        assert_eq!(grown.words, shipped.words + 2);
+        assert_eq!(grown.lines, shipped.lines);
+        assert!(grown.estimated_tokens > shipped.estimated_tokens);
+
+        let template = "Run {{example}} once.\n";
+        let words =
+            |example| InstructionSize::of(&rendered(template, &[("example", example)])).words;
+        assert_eq!(words("`settle`"), 3);
+        assert_eq!(words("`settle --round 1`"), 5);
+    }
 
     /// #9209 acceptance 6, #9211 acceptance 6: the loop driver's text, in
     /// `SKILL.md` since the switch, passes the lint over `references/v2/` as

@@ -60,8 +60,8 @@ impl Session<'_> {
         fs::read_to_string(path).expect("owner brief")
     }
 
-    /// A successor owner of `step`, started `--why why`: its brief, its
-    /// deadline, the pass's checkpoint, then the Agent call. Its
+    /// A successor owner of `step`, started `--why why`: its brief, `step
+    /// start`, its deadline, the pass's checkpoint, then the Agent call. Its
     /// description.
     pub fn start_successor(&self, step: &str, why: &str) -> String {
         let printed = self.verb(
@@ -81,6 +81,7 @@ impl Session<'_> {
             .strip_prefix("description ")
             .expect("description")
             .to_owned();
+        self.verb("step", &["start", step]);
         self.verb("deadline", &["--step", step, "--ci"]);
         self.checkpoint();
         self.harness.agent(&description, "opus");
@@ -247,6 +248,12 @@ impl Owner<'_> {
         self.pr.split(',').next().unwrap_or(self.pr)
     }
 
+    /// The file `name` of the step, which the owner writes itself.
+    pub fn write(&self, name: &str, text: &str) {
+        fs::write(self.session.step_dir(self.step).join(name), text).expect(name);
+        self.session.harness.wrote(name);
+    }
+
     pub fn log(&self, phase: &str, text: &str) {
         self.verb("log", &["--phase", phase, "--text", text]);
     }
@@ -258,8 +265,15 @@ impl Owner<'_> {
     /// Step 1 and 2: the clone and the PR closing `issue`, written from a
     /// fixture, and its pipeline green. The PR's head.
     pub fn implement(&self, issue: &str) -> String {
+        let head = self.open(issue);
+        self.green(&head);
+        head
+    }
+
+    /// [`Self::implement`] up to the push, its pipeline not waited for.
+    pub fn open(&self, issue: &str) -> String {
         let number = issue.rsplit_once(['#', '!']).expect("issue").1;
-        let (_, head) = open_pr(
+        let (clone, head) = open_pr(
             self.session.harness,
             &self.session.run,
             self.step,
@@ -268,7 +282,8 @@ impl Owner<'_> {
             &format!("{}\n", self.step),
             &format!("Closes #{number}.\n\n## What is left\n\nnone\n"),
         );
-        self.green(&head);
+        self.log("note", &format!("clone {}", clone.display()));
+        self.log("note", &format!("pushed {head}: the change"));
         head
     }
 
@@ -361,31 +376,59 @@ impl Owner<'_> {
         who: &[&str],
         extra: &[&str],
     ) -> String {
+        let calls = self.panel_calls(role, number, who);
+        self.panel_of(role, round, &calls, extra)
+    }
+
+    /// `cli`'s brief of round `number`, filled: its file.
+    pub fn panel_brief(&self, role: &str, number: &str, cli: &str) -> String {
         let prs = format!("prs={}", self.pr);
         let template = reference(&format!("v2/{role}.md"));
+        let printed = self.verb(
+            "brief",
+            &[
+                "--role",
+                role,
+                "--reviewer",
+                cli,
+                "--number",
+                number,
+                "--template",
+                &template,
+                "--set",
+                &prs,
+            ],
+        );
+        printed[0].strip_prefix("brief ").expect("brief").to_owned()
+    }
+
+    /// Each of `who`'s `--call` words: its brief of round `number`, filled,
+    /// and a clone of its own, which a review's reviewer keeps.
+    pub fn panel_calls(&self, role: &str, number: &str, who: &[&str]) -> Vec<[String; 3]> {
         let mut calls = Vec::new();
         for who in who {
             let cli = who.split([':', '/']).next().unwrap_or(who);
-            let printed = self.verb(
-                "brief",
-                &[
-                    "--role",
-                    role,
-                    "--reviewer",
-                    cli,
-                    "--number",
-                    number,
-                    "--template",
-                    &template,
-                    "--set",
-                    &prs,
-                ],
-            );
-            let brief = printed[0].strip_prefix("brief ").expect("brief").to_owned();
+            let brief = self.panel_brief(role, number, cli);
             let cloned = self.verb("clone", &["--prs", self.pr]);
             let clone = cloned[0].split('\t').nth(1).expect("clone").to_owned();
+            if role == "review" {
+                self.session
+                    .harness
+                    .keep_review_clone(self.step, cli, &clone);
+            }
             calls.push([(*who).to_owned(), brief, clone]);
         }
+        calls
+    }
+
+    /// `review-panel` of `round` with `calls`. The last line.
+    pub fn panel_of(
+        &self,
+        role: &str,
+        round: &str,
+        calls: &[[String; 3]],
+        extra: &[&str],
+    ) -> String {
         let mut argv = vec![
             "review-panel",
             "--run",
@@ -399,7 +442,7 @@ impl Owner<'_> {
             "--prs",
             self.pr,
         ];
-        for call in &calls {
+        for call in calls {
             argv.push("--call");
             argv.extend(call.iter().map(String::as_str));
         }
@@ -426,7 +469,13 @@ impl Owner<'_> {
             .and_then(|line| line.strip_prefix("round "))
             .unwrap_or_else(|| panic!("{reserved:?}"))
             .to_owned();
-        let mut end = self.panel("review", (&round, &round), &["codex", "sonnet"], &[]);
+        let end = self.panel("review", (&round, &round), &["codex", "sonnet"], &[]);
+        self.close_clean(head, &round, end)
+    }
+
+    /// Review `round`, which no finding is left of, from its panel's last
+    /// line `end` to its compiled list. The hand-back's `reviewers:` value.
+    pub fn close_clean(&self, head: &str, round: &str, mut end: String) -> String {
         let failed: Vec<String> = end
             .split_once(" failed ")
             .and_then(|(_, rest)| rest.split_whitespace().next())
@@ -434,7 +483,7 @@ impl Owner<'_> {
             .map_or_default(|names| names.split(',').map(str::to_owned).collect());
         if end.starts_with("unanswered ") {
             // Opus stands in.
-            end = self.panel("review", (&round, &round), &["opus"], &[]);
+            end = self.panel("review", (round, round), &["opus"], &[]);
         }
         let ran: Vec<String> = end
             .strip_prefix(&format!("answered {round} ran "))
@@ -455,27 +504,22 @@ impl Owner<'_> {
         );
         let dir = self.session.step_dir(self.step);
         let dir_text = dir.display().to_string();
-        fs::write(
-            dir.join(format!("triage-{round}.md")),
-            format!("heads: {head}\nreviewers: {}\n", ran.join(" ")),
-        )
-        .expect("triage");
+        self.write(
+            &format!("triage-{round}.md"),
+            &format!("heads: {head}\nreviewers: {}\n", ran.join(" ")),
+        );
         self.post(&format!("triage-{round}.md"));
         self.log("triage", &format!("{round} accepted 0 contested 0"));
         let settled = self
             .session
             .harness
-            .ok(&["settle", "--dir", &dir_text, "--round", &round]);
+            .ok(&["settle", "--dir", &dir_text, "--round", round]);
         assert_eq!(
             settled.last().map(String::as_str),
             Some("due compile"),
             "{settled:?}"
         );
-        fs::write(
-            dir.join(format!("findings-{round}.md")),
-            format!("heads: {head}\n"),
-        )
-        .expect("compiled");
+        self.write(&format!("findings-{round}.md"), &format!("heads: {head}\n"));
         let checked = self.session.harness.ok(&[
             "check-worker",
             "--kind",
@@ -483,7 +527,7 @@ impl Owner<'_> {
             "--dir",
             &dir_text,
             "--round",
-            &round,
+            round,
         ]);
         assert_eq!(
             checked,
@@ -681,12 +725,8 @@ impl Owner<'_> {
 
     /// The pipeline at `head`, green.
     pub fn green(&self, head: &str) {
-        self.log("wait", &format!("{} {head}", self.pr));
-        let waited = self
-            .session
-            .verb("ci-wait", &["--pr", self.pr, "--head", head]);
+        let waited = self.verb("ci-wait", &["--pr", self.pr, "--head", head]);
         assert!(waited[0].starts_with("green "), "{waited:?}");
-        self.log("pipeline", &format!("{} {head}", waited[0]));
     }
 
     /// The hand-back `verdict` at `head`, with the review's counts.
@@ -706,7 +746,7 @@ impl Owner<'_> {
         let handback = format!(
             "step: {step}\nverdict: {verdict}\nmr: {pr}\nhead: {head}\nmerged: {merged}\nlanding: {landing}\napprovals: none\ndone_by: -\nred_after: 0\nrisk: {risk}\nreviewers: {reviewers}\ncontested: {contested}\nsettled: {settled}\nrounds: {rounds}\nblocking: {blocking}\nother: {other}\ncapped: {capped}\ndecided_alone: {decided_alone}\nescalate: none\nfound: none\nnext: -\nleft: none\n"
         );
-        fs::write(self.session.step_dir(step).join("handback.md"), handback).expect("hand-back");
+        self.write("handback.md", &handback);
     }
 }
 

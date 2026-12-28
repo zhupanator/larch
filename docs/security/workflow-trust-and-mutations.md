@@ -1025,8 +1025,9 @@ check, not against forging one: anyone who can push to the repository can write
 such a ref for any tree. It is no evidence against a malicious author, and no
 reader may treat it as such.
 
-- The checks run the commit's own code as the developer, with the developer's
-  logins in reach. Never run `make validate` on code from a fork.
+- The checks run the commit's own code as the developer. On macOS a sandbox
+  closes `~/.config/gh`, `~/.ssh`, the keychain and git's files of passwords to
+  them, and variables with logins are removed. Other files stay in reach. Never run `make validate` on code from a fork.
 - `gitleaks` reads the commits that a push would add before any ref is pushed,
   also when the tree has a receipt already.
 - The checkout must be clean, and its commit and tree the same before the run,
@@ -1035,6 +1036,11 @@ reader may treat it as such.
 - Old receipts are removed under a lease on the commit they name, and only after
   a complete list of open pull requests was read. The command changes no other
   ref.
+- `receipt-check` runs `main`'s copy of the check, never code of the pull
+  request. Its token may read contents and pull requests and write checks. It
+  refuses forks, and compares its merge of head and base with GitHub's.
+- The worker takes only the operator's own pull requests from this repository.
+  What it publishes of a log has no local paths, and `gitleaks` must pass it.
 - Tools are downloaded over HTTPS and used only with the pinned checksum. The
   Python linters have exact versions without checksums, as in CI.
 - It signals only processes that it recorded, each by pid and start time.

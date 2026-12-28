@@ -6,14 +6,18 @@
 
 mod checks;
 mod children;
+mod covered;
 #[cfg(test)]
 mod fake;
 mod git;
 mod host;
 mod pins;
+mod publish;
 mod queue;
 mod quick;
+mod report;
 mod tools;
+mod watch;
 mod worker;
 
 use std::cell::Cell;
@@ -51,12 +55,24 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
     };
     let (verb, rest) = arguments
         .split_first()
-        .ok_or("usage: larch-validate start|wait|quick|tools")?;
+        .ok_or("usage: larch-validate start|wait|quick|tools|check|watch")?;
     match verb.as_str() {
         "start" => start(&machine, &root, &Options::parse(rest)?)?,
         "wait" => println!("{}", wait(&machine, &root)?),
-        "quick" => quick::run(&machine, &root, memory_limit_kib()?)?,
+        "quick" => {
+            look_after_pull_requests(&machine, &root);
+            quick::run(&machine, &root, memory_limit_kib()?)?;
+        }
         "tools" => tools::install(&machine, &tools::directory()?, &root)?,
+        "check" => report::check(&machine, &root, rest)?,
+        "watch" => watch::ensure(&open_queue()?, &Git::new(&machine, &root).remote_url()?)?,
+        "supervise" => {
+            let [url] = rest else {
+                return Err("a supervisor is started by `watch` alone".to_owned());
+            };
+            watch::supervise(&machine, &open_queue()?, url)?;
+        }
+        "watch-worker" => watch::work(&machine, &open_queue()?, &root)?,
         "worker" => work(&root, rest)?,
         _ => return Err(format!("unknown command {verb}")),
     }
@@ -82,6 +98,8 @@ struct Options {
     automatic: bool,
     progress: Option<PathBuf>,
     deadline: Option<u64>,
+    /// The pull request whose checks the result answers.
+    pr: Option<u64>,
 }
 
 impl Options {
@@ -99,6 +117,7 @@ impl Options {
                         Some(value()?.parse().map_err(|_| "--threads needs a number")?);
                 }
                 "--deadline" => options.deadline = Some(number(value()?)?),
+                "--pr" => options.pr = Some(number(value()?)?),
                 "--progress" => options.progress = Some(PathBuf::from(value()?)),
                 _ => return Err(format!("unknown option {word}")),
             }
@@ -129,12 +148,25 @@ fn open_queue() -> Result<Queue, String> {
     Queue::open(root)
 }
 
+/// Start the supervisor of the worker, whose trouble is not the caller's.
+fn look_after_pull_requests(host: &Machine, root: &Path) {
+    let started = Git::new(host, root)
+        .remote_url()
+        .and_then(|url| watch::ensure(&open_queue()?, &url));
+    if let Err(why) = started {
+        println!("the worker for open pull requests was not started: {why}");
+    }
+}
+
 fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     let git = Git::new(host, root);
     let wanted = git.checkout()?;
     tools::refuse_missing(host, &tools::directory()?, root)?;
     let limit = memory_limit_kib()?;
     let queue = open_queue()?;
+    if !options.automatic {
+        look_after_pull_requests(host, root);
+    }
     if options.automatic
         && let Some(why) = worker::hold(host, &queue, limit)?
     {
@@ -178,6 +210,9 @@ fn note(request: &Request, options: &Options, host: &dyn Host) -> Result<(), Str
         &request.path("deadlines").join(&name),
         &deadline.to_string(),
     )?;
+    if let Some(number) = options.pr {
+        write_whole(&request.path("prs").join(number.to_string()), &name)?;
+    }
     if let Some(directory) = &options.progress {
         write_whole(
             &request.path("keep").join(&name),

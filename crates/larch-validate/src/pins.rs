@@ -16,6 +16,45 @@ pub const MIN_LINES: &str = "88.000";
 pub const COVERAGE_IGNORE: &str =
     r"(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$";
 
+/// What decides how a commit is validated. A merge of `main` that changes one
+/// of these needs a validation of its own.
+pub const VALIDATION: &[&str] = &[
+    ".agnix.toml",
+    ".cargo",
+    ".github",
+    ".gitleaks.toml",
+    ".gitleaksignore",
+    ".markdownlint.json",
+    ".markdownlintignore",
+    ".pre-commit-config.yaml",
+    "Makefile",
+    "agent-lint.toml",
+    "crates/larch-validate",
+    "deny.toml",
+    "rust-toolchain.toml",
+    "scripts/validate-changed-files.sh",
+];
+/// How many merges of `main` a receipt may lie behind a head.
+pub const MERGES: usize = 50;
+
+/// The required checks that a receipt answers: all but the two secret scans.
+pub const REPORTED: [&str; 9] = [
+    "agent-lint",
+    "agent-sync",
+    "contains-pins",
+    "lint",
+    "lint-local",
+    "rust-coverage",
+    "rust-gate",
+    "shellcheck",
+    "test-harnesses-gate",
+];
+/// The one that a confirmed failure is reported on.
+pub const FAILED: &str = "rust-coverage";
+/// Heads whose names begin so get the checks. Pull request CI still gives them
+/// to every other head, where the answer is only recorded. #10070 empties it.
+pub const REPORTED_HEADS: &str = "receipt-proof/";
+
 pub const TEST_THREADS: u32 = 8;
 
 /// `fseventsd` past this many KiB stops a validation, and one below

@@ -126,7 +126,7 @@ lint-only:
 # Validation of a commit on the Mac (docs/validate.md). For larch development
 # only. The driver uses the standard library alone, so rustc builds it in
 # seconds, and the linters wait for no Cargo build.
-.PHONY: validate validate-wait validate-quick validate-tools validate-linters
+.PHONY: validate validate-watch validate-watch-worker validate-wait validate-quick validate-tools validate-linters
 VALIDATE_DRIVER := target/validate/larch-validate
 VALIDATE_PINS := crates/larch-validate/src/pins.rs .github/workflows/requirements-lint.txt .github/workflows/requirements-agent-linters.txt
 # One directory for each set of versions, so that no version replaces another.
@@ -140,7 +140,15 @@ $(VALIDATE_DRIVER): $(wildcard crates/larch-validate/src/*.rs) rust-toolchain.to
 # Start in the background, or join an equal request. ARGS takes `--measure`,
 # `--threads N`, `--automatic`, `--progress DIR` and `--deadline EPOCH`.
 validate: $(VALIDATE_DRIVER)
-	@$(VALIDATE_RUN) start $(ARGS)
+	@$(VALIDATE_RUN) start $(if $(PR),--pr $(PR)) $(ARGS)
+
+# Start the supervisor of the worker that looks after open pull requests.
+validate-watch: $(VALIDATE_DRIVER)
+	@$(VALIDATE_RUN) watch
+
+validate-watch-worker: $(VALIDATE_DRIVER)
+	@$(VALIDATE_RUN) tools
+	@$(VALIDATE_RUN) watch-worker
 
 validate-wait: $(VALIDATE_DRIVER)
 	@$(VALIDATE_RUN) wait

@@ -11,10 +11,16 @@ use crate::children;
 use crate::git::{Checkout, Git};
 use crate::host::{Ended, Host, Process, Step};
 use crate::pins::{DEADLINE_S, EXPECTED_RUN_S, MACHINE_RETRIES, MACHINE_WAIT_S, RESUME_PERCENT};
+use crate::publish::{self, closed};
 use crate::queue::{Queue, Request, write_whole};
+use crate::report;
 
 /// Exists while the machine is not fit for a validation, with the reason.
 const HOLD: &str = "hold";
+/// Names the check that the code failed. Any other failure says nothing of it.
+pub const FAILED_CHECK: &str = "failed-check";
+/// Asks the worker to stop, since nobody needs the result any more.
+pub const CANCEL: &str = "cancel";
 const SIGN_OF_LIFE_S: u64 = 300;
 
 pub struct Settings {
@@ -82,6 +88,7 @@ impl Worker<'_> {
         };
         self.progress(status.lines().next().unwrap_or_default());
         self.request.end(&status)?;
+        self.start_checks(&status);
         if status.starts_with("PASS") {
             match self.git().prune(&self.wanted) {
                 Ok(0) => {}
@@ -90,6 +97,40 @@ impl Worker<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Start the check of each pull request that an asker named, once the code
+    /// has passed or failed.
+    fn start_checks(&self, status: &str) {
+        let failure = if status.starts_with("PASS") {
+            String::new()
+        } else if self.request.path(FAILED_CHECK).exists() {
+            publish::reason(self.host, &self.queue.root, status)
+        } else {
+            return;
+        };
+        for entry in fs::read_dir(self.request.path("prs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let Some(number) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse().ok())
+            else {
+                continue;
+            };
+            let started = report::start(&self.git(), number, &self.wanted.commit, &failure);
+            self.progress(&started.map_or_else(
+                |why| format!("the check of #{number} was not started: {why}"),
+                |()| format!("started the check of #{number}"),
+            ));
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.request.path(CANCEL).exists()
     }
 
     fn git(&self) -> Git<'_> {
@@ -162,6 +203,9 @@ impl Worker<'_> {
         loop {
             if let Some(status) = self.request.status() {
                 return Err(ended_by_another(&status));
+            }
+            if self.cancelled() {
+                return Err(Stop::Failed("cancelled before it began".to_owned()));
             }
             let (mine, dead) = self.queue.turn(&self.request)?;
             for request in dead {
@@ -276,12 +320,12 @@ impl Worker<'_> {
         let began = self.host.now();
         let mut memory = 0;
         let mut unrecorded = None;
-        let ended = self.host.run(step, &log, &mut |root, processes| {
+        let ended = self.host.run(&closed(step), &log, &mut |root, processes| {
             self.sign_of_life(&format!("{} still runs", step.name));
             let running = children::family(root, processes);
             memory = memory_kib(processes);
             let recorded = children::record(&self.request.directory, &running);
-            if recorded.is_ok() && memory <= self.settings.memory_limit_kib {
+            if recorded.is_ok() && memory <= self.settings.memory_limit_kib && !self.cancelled() {
                 return true;
             }
             unrecorded = recorded.err();
@@ -300,12 +344,18 @@ impl Worker<'_> {
                 self.progress(&format!("{} passed in {seconds} s", step.name));
                 Ok(())
             }
-            Ended::Failed => Err(Stop::Failed(format!(
-                "{} failed, see {}\n{}",
-                step.name,
-                log.display(),
-                last_lines(&log)
-            ))),
+            Ended::Failed => {
+                write_whole(&self.request.path(FAILED_CHECK), &step.name)?;
+                Err(Stop::Failed(format!(
+                    "{} failed, see {}\n{}",
+                    step.name,
+                    log.display(),
+                    last_lines(&log)
+                )))
+            }
+            Ended::Stopped if self.cancelled() => {
+                Err(Stop::Failed(format!("cancelled during {}", step.name)))
+            }
             Ended::Stopped => Err(unrecorded.map_or_else(
                 || {
                     Stop::Machine(format!(

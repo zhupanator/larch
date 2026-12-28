@@ -11,6 +11,8 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | `make validate-tools` | Installs the pinned tools. Needed once, and again when a pin changes. |
 | `make validate-quick` | For use while working. Runs the linters on the changed files and prints their results before anything is compiled, then Clippy and the tests of the affected packages. Gives no receipt. |
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
+| `make validate PR=<number>` | The same, and starts the receipt check of that pull request once the code passed or failed. |
+| `make validate-watch` | Starts the worker that does this for every open pull request, unless it runs. `make validate` and `make validate-quick` do so too. |
 | `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. |
 
 Run `make validate` before a branch's first push and after each later change to
@@ -69,6 +71,51 @@ an open pull request has that commit or its tree, or builds on it.
 
 A receipt guards against forgetting, not against forging. See
 [Workflow Trust and Mutations](security/workflow-trust-and-mutations.md).
+
+## The check on a pull request
+
+The workflow `receipt-check` looks for the receipt of a pull request's head and
+reports the nine required checks that aren't secret scans, through GitHub's
+checks API. It is started by hand or by the worker, on `main`, with the number
+of the pull request, its head and the tip of `main`. It drops a request when one
+of them has changed.
+
+A missing receipt is reported nowhere, so the checks stay missing and nobody
+starts to repair code that nothing is wrong with. A confirmed failure is
+reported on `rust-coverage`, with the reason.
+
+A receipt counts for the tree it names, and for clean merges of `main` after it
+that bring no other validation and no other workflow. So GitHub can update a
+branch without another run. Two changes that pass alone may still break
+together. That is accepted: the run after the merge finds it.
+
+When `main` has another validation or workflow than a pull request that is
+ready, the check gives nothing and the worker lets GitHub update the branch. A
+draft can't merge, so its own tree decides and nobody moves its branch. `main`'s
+rule that a branch be up to date covers it once it is ready.
+
+While pull request CI still gives these checks itself, the answer is only
+recorded in the workflow's run, except for branches that start with
+`receipt-proof/`. `REPORTED_HEADS` in `pins.rs` is the switch.
+
+GitHub gives reported checks to the oldest CI run of a head. When CI ran again
+at the same head, after a new label or a reopened pull request, they don't count
+until the older run is deleted (`gh run delete`). The worker says so on the pull
+request.
+
+## The worker
+
+It looks every 30 s at the operator's own open pull requests to `main`, none of
+forks, and validates the heads that no receipt covers, one at a time: first
+those that are ready, then the oldest. It uses `main`'s driver and a checkout of
+its own, and drops a head that was replaced.
+
+- A supervisor starts it again when it dies. There is one of each for a Mac.
+- A failure of the code counts once it came twice. Then the check reports it.
+- After three problems of the Mac at one head it says so in a comment and stops
+  there. While the memory guard holds, it tries nothing.
+- `~/.cache/larch-validate/watch/events.tsv` keeps the counts, and `worker.log`
+  what it did. `LARCH_VALIDATE_WATCH=0` keeps a command from starting it.
 
 ## One at a time
 

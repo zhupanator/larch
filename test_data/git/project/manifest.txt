@@ -15,8 +15,8 @@ served.git: files of 2e87010e7626e18ed9f7e6bf4fc4d32aaaa97dab
   100644 blob 5a0b69ca53edf5e7e317889f3bc90c4ba76fa951	README.md
 
 served.git: config
-  core.repositoryformatversion=0
-  core.filemode=true
   core.bare=true
+  core.filemode=true
+  core.repositoryformatversion=0
   receive.autogc=false
   remote.origin.url=@WORKSPACE@/repo

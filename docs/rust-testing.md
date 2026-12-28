@@ -388,6 +388,11 @@ it starts, gets:
 - a `PATH` on which refusing stand-ins for `claude`, `codex` and Cursor's
   executables come first. They exit with 97.
 
+Never start a built test executable directly: it then has your home and
+accounts, and one test's call went to the real Cursor by the operator's own
+account instead of the fake one (#10100). A test of `/implement-epic` that uses
+the shared `World` refuses to run so.
+
 Cargo reads that configuration only in the checkout, so start Cargo there, not
 with `--manifest-path` from elsewhere. Elsewhere the tests don't build:
 `larch-test-support` requires a variable that the same file sets. So every crate

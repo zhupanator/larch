@@ -92,6 +92,8 @@ fi
 mkdir -m 500 "$home"
 
 kept=(
+    # What a test asks that must not run without all this.
+    "LARCH_TEST_ISOLATED=1"
     "HOME=$home"
     "PATH=$here/bin:$PATH"
     # larch names locks and caches in the shared /tmp by the user.

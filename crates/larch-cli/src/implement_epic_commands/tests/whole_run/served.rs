@@ -2,14 +2,18 @@
 //! from a local bare repository, and the owner's code changes written from
 //! fixtures in its own clone, pushed, opened as a PR and given a green
 //! pipeline (#9210 rule 2: git in local clones only, never by judgment).
-use super::{super::check, harness::Harness};
-use larch_core::implement_epic::{
-    ci::Conclusion,
-    forge::{Branch, DefaultCi, Mergeability},
+use super::{super::check, harness::Harness, recorded::git_in};
+use larch_adapters::GixRepository;
+use larch_core::{
+    ObjectId, RepositoryRead as _, Revision,
+    implement_epic::{
+        ci::Conclusion,
+        forge::{Branch, DefaultCi, Mergeability},
+    },
 };
-use larch_test_support::{FakePipeline, FakeRunForge};
+use larch_test_support::{FakePipeline, FakeRunForge, StoredGit};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     fs,
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -18,7 +22,7 @@ use std::{
 /// The `git` program itself. macOS's `/usr/bin/git` is a stub that starts
 /// it, so a run by that name is two programs, and a whole run makes hundreds.
 #[cfg(test)]
-static GIT: LazyLock<PathBuf> = LazyLock::new(|| {
+pub static GIT: LazyLock<PathBuf> = LazyLock::new(|| {
     let output = std::process::Command::new("git") // lint-subprocess-via-runner: ok test-only git in the whole run's local clones
         .arg("--exec-path")
         .output()
@@ -29,6 +33,13 @@ static GIT: LazyLock<PathBuf> = LazyLock::new(|| {
 
 thread_local! {
     static GIT_RUNS: Cell<usize> = const { Cell::new(0) };
+    /// The folder of this thread's run.
+    static SCRATCH: RefCell<PathBuf> = const { RefCell::new(PathBuf::new()) };
+}
+
+/// This thread's run is in `scratch`.
+pub fn run_in(scratch: &Path) {
+    SCRATCH.set(scratch.to_owned());
 }
 
 /// How many times this thread ran [`git`].
@@ -36,58 +47,45 @@ pub fn git_runs() -> usize {
     GIT_RUNS.get()
 }
 
-/// `git` in `dir`, which must exit 0: its output, trimmed. It starts no
-/// maintenance of its own.
+/// `git` in `dir`, which must exit 0: its output, trimmed. A command
+/// that ran on the same repositories before is answered by its record.
 #[cfg(test)]
 pub fn git(dir: &Path, arguments: &[&str]) -> String {
     GIT_RUNS.set(GIT_RUNS.get() + 1);
-    let output = std::process::Command::new(&*GIT) // lint-subprocess-via-runner: ok test-only git in the whole run's local clones
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "user.name=Owner", "-c", "user.email=owner@test"])
-        .args(["-c", "maintenance.auto=false"])
-        .args(arguments)
-        .output()
-        .expect("git");
+    let words = ["-c", "user.name=Owner", "-c", "user.email=owner@test"];
+    let words: Vec<String> = words
+        .iter()
+        .chain(arguments)
+        .map(|word| (*word).to_owned())
+        .collect();
+    let said = SCRATCH.with_borrow(|scratch| git_in(scratch, dir, &words));
     assert!(
-        output.status.success(),
+        said.code == Some(0),
         "git {arguments:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&said.stderr)
     );
-    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    String::from_utf8_lossy(&said.stdout).trim().to_owned()
 }
 
-/// Serve `project` from a new bare repository whose `main` holds one
-/// commit, and add it to the fake forge with that clone URL.
+/// The commit `revision` names in the repository `dir`, read without git.
+pub fn commit_at(dir: &Path, revision: &str) -> String {
+    object_at(&GixRepository::open(dir).expect("repository"), revision).to_hex()
+}
+
+fn object_at(repository: &GixRepository, revision: &str) -> ObjectId {
+    repository
+        .resolve_revision(&Revision::new(revision))
+        .unwrap_or_else(|error| panic!("{revision}: {error}"))
+}
+
+/// Serve `project` from its copy of the stored bare repository, whose `main`
+/// holds one commit, and add it to the fake forge with that clone URL.
 pub fn serve(harness: &Harness, project: &str) {
-    let name = project.replace('/', "-");
-    let root = harness.world.scratch().join("served");
-    let work = root.join(format!("{name}-seed"));
-    fs::create_dir_all(&work).expect("seed");
-    git(&work, &["init", "--quiet", "-b", "main"]);
-    fs::write(work.join("README.md"), format!("# {project}\n")).expect("readme");
-    // The reformat block's formatter: `make fmt` rewrites the README.
-    fs::write(
-        work.join("Makefile"),
-        "fmt:\n\tprintf 'Formatted.\\n' > README.md\n",
-    )
-    .expect("makefile");
-    git(&work, &["add", "README.md", "Makefile"]);
-    git(&work, &["commit", "--quiet", "-m", "Start"]);
     let bare = bare_of(harness, project);
-    let (work_text, bare_text) = (work.display().to_string(), bare.display().to_string());
-    git(
-        &root,
-        &[
-            "clone",
-            "--quiet",
-            "--bare",
-            "-c",
-            "receive.autogc=false",
-            &work_text,
-            &bare_text,
-        ],
-    );
+    let root = bare.parent().expect("served");
+    StoredGit::Project
+        .unpack("served.git", &bare, root)
+        .expect("stored project");
     harness.world.forge.add_project(project);
     harness
         .world
@@ -96,8 +94,8 @@ pub fn serve(harness: &Harness, project: &str) {
         .settings
         .get_mut(project)
         .expect("project")
-        .clone_url = bare_text;
-    main_at(harness, project, &git(&work, &["rev-parse", "HEAD"]));
+        .clone_url = bare.display().to_string();
+    main_at(harness, project, &commit_at(&bare, "main"));
     // Heads are compared on the served repositories' own trees.
     harness.world.forge.state().tree_judge = Some(crate::implement_epic_commands::same::first_same);
 }
@@ -134,7 +132,7 @@ pub fn advance(harness: &Harness, project: &str, file: &str, text: &str) {
     }
     commit(&work, file, text);
     git(&work, &["push", "--quiet", "origin", "HEAD:main"]);
-    main_at(harness, project, &git(&work, &["rev-parse", "HEAD"]));
+    main_at(harness, project, &commit_at(&work, "HEAD"));
 }
 
 /// The bare repository `project` is served from.
@@ -173,9 +171,9 @@ pub fn open_pr(
     let number = number.trim_end_matches('.');
     let branch = format!("{number}-{step}");
     git(&clone, &["checkout", "--quiet", "-b", &branch]);
-    let base = git(&clone, &["rev-parse", "HEAD"]);
+    let base = commit_at(&clone, "HEAD");
     commit(&clone, file, text);
-    let head = git(&clone, &["rev-parse", "HEAD"]);
+    let head = commit_at(&clone, "HEAD");
     harness.world.forge.add_change(pr, &branch, &head);
     let mut state = harness.world.forge.state();
     let change = state.changes.get_mut(pr).expect("pr");
@@ -197,19 +195,22 @@ pub fn commit(clone: &Path, file: &str, text: &str) {
     );
 }
 
-/// Push `clone`'s branch and the PR's head ref a forge keeps, give `pr` its
+/// Push `clone`'s branch, write the PR's head ref as a forge does, give `pr` its
 /// new head and the base commit of its diff, the forge the commits
 /// pushed (`register`), and make the pipeline there green. The head.
 pub fn push(harness: &Harness, clone: &Path, pr: &str) -> String {
     let number = &pr[project_of(pr).len() + 1..];
     let served = if pr.contains('!') {
-        format!("HEAD:refs/merge-requests/{number}/head")
+        format!("refs/merge-requests/{number}/head")
     } else {
-        format!("HEAD:refs/pull/{number}/head")
+        format!("refs/pull/{number}/head")
     };
-    git(clone, &["push", "--quiet", "origin", "HEAD", &served]);
-    let head = git(clone, &["rev-parse", "HEAD"]);
-    let base = register(harness, clone, project_of(pr), &head);
+    git(clone, &["push", "--quiet", "origin", "HEAD"]);
+    let head = commit_at(clone, "HEAD");
+    let served = bare_of(harness, project_of(pr)).join(served);
+    fs::create_dir_all(served.parent().expect("folder")).expect("refs");
+    fs::write(served, format!("{head}\n")).expect("head ref");
+    let base = register(harness, project_of(pr), &head);
     let mut state = harness.world.forge.state();
     // The forge reads a pushed head as mergeable: a conflict's merge
     // commit holds the target.
@@ -224,34 +225,36 @@ pub fn push(harness: &Harness, clone: &Path, pr: &str) -> String {
 }
 
 /// What the forge answers about the commits `head` adds to `project`'s
-/// default branch, read from `clone` with git: each one's parents, and
+/// default branch, read from the served repository: each one's parents, and
 /// the history from `main` and from the merge base with it, which it gives.
-fn register(harness: &Harness, clone: &Path, project: &str, head: &str) -> String {
-    git(clone, &["fetch", "--quiet", "origin", "main"]);
-    // Each commit oldest first, then its parents.
-    let listed = git(
-        clone,
-        &[
-            "rev-list",
-            "--reverse",
-            "--parents",
-            &format!("origin/main..{head}"),
-        ],
-    );
-    let base = git(clone, &["merge-base", "origin/main", head]);
+fn register(harness: &Harness, project: &str, head: &str) -> String {
+    let repository = GixRepository::open(bare_of(harness, project)).expect("served");
+    let (main, tip) = (object_at(&repository, "main"), object_at(&repository, head));
+    let base = repository
+        .merge_base(&main, &tip)
+        .expect("merge base")
+        .to_hex();
+    let mut left = repository
+        .walk_commits_range(&main, &tip, usize::MAX)
+        .expect("commits");
+    // Each commit after its parents.
     let mut commits = Vec::new();
     let mut known = Vec::new();
-    for line in listed.lines() {
-        let mut ids = line.split(' ').map(str::to_owned);
-        let commit = ids.next().expect("commit");
-        commits.push(commit.clone());
-        let parents: Vec<String> = ids.collect();
-        // An earlier push gave the forge this commit.
-        let key = format!("{project}@{commit}");
-        if harness.world.forge.state().parents.contains_key(&key) {
-            continue;
+    while !left.is_empty() {
+        let ids: Vec<ObjectId> = left.iter().map(|commit| commit.id.clone()).collect();
+        let (ready, later): (Vec<_>, Vec<_>) = left
+            .into_iter()
+            .partition(|commit| !commit.parents.iter().any(|parent| ids.contains(parent)));
+        left = later;
+        for commit in ready {
+            let id = commit.id.to_hex();
+            commits.push(id.clone());
+            // An earlier push gave the forge this commit.
+            let key = format!("{project}@{id}");
+            if !harness.world.forge.state().parents.contains_key(&key) {
+                known.push((key, commit.parents.iter().map(ObjectId::to_hex).collect()));
+            }
         }
-        known.push((key, parents));
     }
     let mut state = harness.world.forge.state();
     for (key, parents) in known {

@@ -9,7 +9,7 @@
 //! it as a failed attempt; one whose answer was saved is made whole instead.
 //! With a call whose charge can't be recorded, nobody is called.
 
-use super::{OWNED, Outcome, ReviewFirstArgs, Run, Verb, brief, no_panel};
+use super::{OWNED, Outcome, ReviewFirstArgs, Run, Verb, brief, no_panel, not_lacking};
 use crate::{
     bgjob_commands::{entries_left_under, start_output},
     implement_epic_commands::{
@@ -17,12 +17,15 @@ use crate::{
         binding::with_forge,
         bindings,
         clone::clone_verb,
-        locks,
         outstanding::{self, Outstanding},
         posting::{self, UNCONFIRMED_EXIT},
         read_optional_file,
-        review_cli::panel::{Took, left, panel_asked, review_panel_holding, standing},
-        round_files::{self, RoundLock, counting_files, write_durable},
+        review_cli::{
+            lost::{self, Lost, cut_off, keep_saved, none_uncertain, settled, write_end},
+            panel::{Took, left, log_review, panel_asked, review_panel_holding, standing},
+            sorting::{self, JUDGE, UNCERTAIN_EXIT},
+        },
+        round_files::{counting_files, write_durable},
         round_inputs,
         work::usage_rows,
     },
@@ -32,18 +35,13 @@ use larch_core::{
     implement_epic::{
         calls::Calls,
         checks::Files,
-        cost::cli::{LOST, UsageRow},
         forge::RunForge,
         inputs::{self, Inputs},
         panel_pins::{Cli, Role},
-        panel_sessions::{Writer, writer_file},
-        preparation::{sorting_due, untriaged},
+        preparation::{finishing, sorting_due, untriaged},
         reviewed::reviewer_file,
         rounds,
         sorting::record::{self, Batch},
-        step_panel::ORDINARY,
-        timeline::parse_timeline,
-        utc_now, waiting,
     },
 };
 use std::{
@@ -51,12 +49,7 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
-    thread,
-    time::{Duration, Instant},
 };
-
-/// Exit status of a round held by a call whose outcome nobody knows.
-const UNCERTAIN_EXIT: u8 = 7;
 
 /// Exit status of a refusal no call was spent on, a clone's among them.
 const REFUSED_EXIT: u8 = 1;
@@ -67,17 +60,11 @@ const UNANSWERED_EXIT: u8 = 2;
 /// The budget of the job, as the instructions give a reviewer call's.
 const BUDGET_SECONDS: u32 = 7500;
 
-/// How long a job waits for a call another command has under way.
-const UNDER_WAY: Duration = Duration::from_mins(30);
-
 /// The dispatcher's lock in the step's directory: one job of it at a time.
 const LOCK: &str = ".review-first.lock";
 
 /// The job whose lines were given last.
 const TOLD: &str = ".review-first-told";
-
-/// What `--spent` names the judge's call by.
-const JUDGE: &str = Role::Sort.as_str();
 
 /// Starts a job of the step's directory by its name and its command's words.
 type Start<'a> = &'a dyn Fn(&Path, &str, &[String]) -> Result<String, String>;
@@ -201,7 +188,7 @@ fn newest_job(dir: &Path, round: u32) -> Result<Option<u32>, String> {
 fn wait_line(run: &Run, step: &str, job: &str) -> String {
     let run = run.dir.display();
     format!(
-        "wait {job}\twait --run {run} --step {step} --job {job}\tuntil BGJOB_STATUS=DONE, then {OWNED} review-first --run {run} --step {step}"
+        "wait {job}\twait --run {run} --step {step} --job {job}\tuntil it no longer says running, then {OWNED} review-first --run {run} --step {step}"
     )
 }
 
@@ -224,23 +211,6 @@ pub(super) fn under_way(
         .collect())
 }
 
-/// A call of the round whose process ended with no word of its outcome.
-struct Lost {
-    /// The reviewer, or [`JUDGE`].
-    who: String,
-    row: UsageRow,
-}
-
-impl Lost {
-    /// The attempt's number.
-    fn attempt(&self) -> Result<u8, String> {
-        let attempt = &self.row.attempt;
-        attempt
-            .parse()
-            .map_err(|_| format!("attempt `{attempt}` of {} is no number", self.who))
-    }
-}
-
 /// The round's calls that no end of their own settles.
 struct Unsettled {
     /// Those whose own answer is saved, each reviewer's newest.
@@ -252,86 +222,26 @@ struct Unsettled {
 
 /// The calls of round `round` that no end of their own settles.
 fn unsettled(dir: &Path, files: &Files, round: u32, took: &Took) -> Result<Unsettled, String> {
-    let named = round.to_string();
     let rows = usage_rows(dir)?;
     let calls = Calls::ended(files, round).with_reviews(&rows, round);
-    let mut left = Unsettled {
-        saved: Vec::new(),
-        uncertain: Vec::new(),
-    };
-    // The newest first: a CLI starts only where no answer is, so an answer
-    // that no ended call gave is the newest lost one's.
-    for row in rows.iter().rev() {
-        if row.status != LOST || row.round != named {
-            continue;
-        }
-        let name = row.reviewer.as_str();
-        let mut lost = Lost {
-            who: name.to_owned(),
-            row: row.clone(),
-        };
-        if row.role == Role::Sort {
-            JUDGE.clone_into(&mut lost.who);
-            let file = record::call_file(round, (row.reviewer, lost.attempt()?));
-            let due =
-                inputs::asks_sorting(files, round) && !files.contains_key(&record::file(round));
-            if due && !files.contains_key(&file) {
-                left.uncertain.push(lost);
-            }
-        } else if row.role == Role::Review {
-            let ended = inputs::ended(files, round).any(|call| {
-                call.by == name && call.attempt == row.attempt && call.start == row.start
-            });
-            if ended {
-                continue;
-            }
-            let answer = answer_file(round, name);
-            let writer = read_optional_file(&dir.join(writer_file(&answer)))?;
-            if files.contains_key(&answer)
-                && calls.answer_started(name, name).is_none()
-                && Writer::parse(&writer).is_some_and(|writer| writer.cli == name)
-            {
-                if left.saved.iter().all(|one| one.who != name) {
-                    left.saved.push(lost);
-                }
-            } else if took.missing.contains(&lost.who) {
-                left.uncertain.push(lost);
+    let known = (files, &calls);
+    let cut = cut_off((&rows, &[]), known, (Role::Review, round), &[]);
+    let saved = lost::saved(dir, known, round, &cut)?;
+    let mut uncertain: Vec<Lost> = (cut.iter())
+        .flat_map(|one| one.fits.iter().map(|who| one.of(who)))
+        .filter(|one| took.missing.contains(&one.who) && saved.iter().all(|had| had.who != one.who))
+        .collect();
+    if inputs::asks_sorting(files, round) && !files.contains_key(&record::file(round)) {
+        for row in &rows {
+            if sorting::lost(files, round, row)? {
+                uncertain.push(Lost {
+                    who: JUDGE.to_owned(),
+                    row: row.clone(),
+                });
             }
         }
     }
-    left.uncertain.reverse();
-    Ok(left)
-}
-
-/// Record each of the `saved` calls as answered: its answer is there, and is
-/// then posted with no CLI started.
-fn keep_saved(dir: &Path, files: &Files, round: u32, saved: &[Lost]) -> Result<(), String> {
-    for one in saved {
-        write_end(dir, files, round, one, "ok")?;
-    }
-    Ok(())
-}
-
-/// Write how the lost review call `one` of round `round` ended, in the round's
-/// own evidence, so that every reader counts it once.
-fn write_end(
-    dir: &Path,
-    files: &Files,
-    round: u32,
-    one: &Lost,
-    result: &str,
-) -> Result<(), String> {
-    let record = files
-        .get(&Inputs::file(round))
-        .ok_or_else(|| format!("round {round} has no {}", Inputs::file(round)))?;
-    let (file, text) = inputs::ended_call(
-        record,
-        (round, &one.who),
-        (&one.who, one.attempt()?),
-        (&one.row.start, &one.row.end),
-        result,
-    );
-    write_durable(dir, &file, text.as_bytes(), None)
+    Ok(Unsettled { saved, uncertain })
 }
 
 /// Why nobody may be called for round `round`, as lines, the way on last: a
@@ -350,14 +260,12 @@ fn unrecorded(left: &Outstanding, round: u32) -> Option<Vec<String>> {
 }
 
 fn uncertain_line(prepared: &Prepared<'_>, one: &Lost) -> String {
-    let (reviewer, row) = (&one.who, &one.row);
-    format!(
-        "uncertain {reviewer} attempt {} of {}: its process ended with no word, so its CLI may have run and been paid for: count it as a failed attempt with `{OWNED} review-first --run {} --step {} --spent {reviewer}`, which goes on with what is left",
-        row.attempt,
-        row.start,
+    one.line(&format!(
+        "with `{OWNED} review-first --run {} --step {} --spent {}`",
         prepared.run.dir.display(),
-        prepared.args.step
-    )
+        prepared.args.step,
+        one.who
+    ))
 }
 
 /// Count each `--spent` uncertain call as a failed attempt: a reviewer's in the
@@ -370,9 +278,7 @@ fn spend(prepared: &Prepared<'_>, held: &[Lost], files: &Files) -> Result<(), St
     for name in &prepared.args.spent {
         let mut calls = held.iter().filter(|one| one.who == *name).peekable();
         if calls.peek().is_none() {
-            return Err(format!(
-                "{name} has no uncertain call in round {round}: leave its --spent out"
-            ));
+            return Err(none_uncertain(name, round));
         }
         for one in calls {
             if one.row.role != Role::Sort {
@@ -381,12 +287,7 @@ fn spend(prepared: &Prepared<'_>, held: &[Lost], files: &Files) -> Result<(), St
             }
             let batch = Batch::of_round(files, round)?
                 .ok_or_else(|| format!("round {round} has nothing to sort"))?;
-            let why = Err("its process ended with no word".to_owned());
-            let text = batch.call_text((&one.row.start, &one.row.end), &why);
-            let file = batch.call_file((one.row.reviewer, one.attempt()?));
-            // The first of a call's files stands, as where the judge ended.
-            locks::create(&dir.join(&file), &text)
-                .map_err(|why| format!("{file} could not be written: {why}"))?;
+            sorting::count_failed(dir, &batch, &one.row)?;
         }
     }
     Ok(())
@@ -440,34 +341,6 @@ fn clone_of(
     let file = clones_file(prepared.round);
     write_durable(prepared.dir, &file, text.as_bytes(), None)?;
     Ok(path)
-}
-
-/// Settle the usage of the calls that ended, once none of the round is under
-/// way: another command's call may still answer. What could not be settled.
-///
-/// # Errors
-/// A call still under way after [`UNDER_WAY`].
-fn settled(dir: &Path, round: u32) -> Result<Outstanding, String> {
-    let until = Instant::now()
-        + if cfg!(test) {
-            Duration::ZERO
-        } else {
-            UNDER_WAY
-        };
-    let named = round.to_string();
-    loop {
-        let left = outstanding::settle(dir);
-        let Some(call) = left.running.iter().find(|call| call.row.round == named) else {
-            return Ok(left);
-        };
-        if Instant::now() >= until {
-            return Err(format!(
-                "a call of {} for round {round} is still under way, started {}: run review-first again once it ended",
-                call.reviewer, call.row.start
-            ));
-        }
-        thread::sleep(Duration::from_secs(2));
-    }
 }
 
 /// Whether a file of round `round` is not confirmed on the PR: an answer, an
@@ -524,21 +397,25 @@ async fn unposted(
 /// recorded, the lines say so instead, and nothing is logged.
 ///
 /// # Errors
-/// A round for which nothing names a panel; and its files, the log or the PR
-/// can't be read, or the log not written.
+/// A round for which nothing names a panel, or whose panel has not one of the
+/// reviewers `added`, nothing then settled or logged; and its files, the log or
+/// the PR can't be read, or the log not written.
 async fn report(
     forge: &dyn RunForge,
     run: &Run,
     (step, dir): (&str, &Path),
-    round: u32,
+    (round, added): (u32, &[Cli]),
 ) -> Result<Option<Outcome>, String> {
     let mut files = round_inputs::trusted(dir)?;
     inputs::drop_strays(step, &mut files);
     // The files that are there tell some of the reviewers, never all.
-    if panel_asked(dir, &files, round)?.is_empty() {
+    let panel = panel_asked(dir, &files, round)?;
+    if panel.is_empty() {
         return Err(no_panel(step, round));
     }
-    // First, as a row cut short leaves the usage unread until it is whole.
+    not_lacking(step, &files, (round, &panel), added)?;
+    // Before the usage is read, which a row cut short prevents until it is
+    // whole.
     if let Some(why) = unrecorded(&outstanding::settle(dir), round) {
         return Ok(Some(Outcome::with_code(why, REFUSED_EXIT)));
     }
@@ -579,7 +456,7 @@ async fn report(
     lines.extend(left(&files, round)?);
     let (end, code) = took.end(round);
     lines.push(end);
-    log_review(run, step, dir, (round, &took, &files))?;
+    log_review(run, step, round)?;
     Ok(Some(Outcome::with_code(lines, code)))
 }
 
@@ -587,75 +464,39 @@ fn answer_file(round: u32, reviewer: &str) -> String {
     format!("findings-{round}-{reviewer}.md")
 }
 
-/// Write the round's `review` line into the step's log unless it is there.
-fn log_review(
-    run: &Run,
-    step: &str,
-    dir: &Path,
-    (round, took, files): (u32, &Took, &Files),
-) -> Result<(), String> {
-    let panel = panel_asked(dir, files, round)?;
-    let opus = Cli::Opus.as_str();
-    let mut ran = Vec::new();
-    for name in &took.ran {
-        if name == opus && !panel.contains(name) {
-            let out = took
-                .failed
-                .iter()
-                .filter(|name| ORDINARY.iter().any(|cli| cli.as_str() == name.as_str()));
-            ran.extend(out.map(|name| format!("{opus} for {name}")));
-        } else {
-            ran.push(name.clone());
-        }
-    }
-    let words = |names: &[String]| {
-        if names.is_empty() {
-            "-".to_owned()
-        } else {
-            names.join(",")
-        }
-    };
-    let text = format!("{round} ran {} failed {}", words(&ran), words(&took.failed));
-    let who = format!("review-first of {step}");
-    let _lock = RoundLock::take(dir, &who, round_files::lock_seconds()?)?;
-    let log = read_optional_file(&dir.join("log.md"))?;
-    let (entries, _) = parse_timeline(&format!("### step\n{log}"));
-    let lead = format!("{round} ran ");
-    if entries
-        .iter()
-        .any(|entry| entry.phase == "review" && entry.text.starts_with(&lead))
-    {
-        return Ok(());
-    }
-    run.log(step, &waiting::log_line(&utc_now(), "review", &text))
-}
-
 /// How far a review is whose answers no triage has read yet.
 pub(super) enum Collected {
-    /// Everything of it is done, or a charge that the lines name holds it.
-    Done(Outcome),
+    /// Everything of its round is done, or a charge that the lines name holds
+    /// it.
+    Done(u32, Outcome),
     /// Something is still to do, or there is no such review: its round, when a
     /// file of it is not on the PR.
     Not { owing: Option<u32> },
 }
 
-/// How far the step's review is whose answers no triage has read yet.
+/// How far the step's review is whose answers no triage has read yet, or
+/// whose triage and list have no item. The call asks for the reviewers `added`.
 ///
 /// # Errors
 /// As [`report`].
 pub(super) async fn collected(
     forge: &dyn RunForge,
     run: &Run,
-    step: &str,
-    dir: &Path,
+    (step, dir): (&str, &Path),
+    added: &[Cli],
 ) -> Result<Collected, String> {
     let mut files = round_inputs::trusted(dir)?;
     let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let Some(round) = untriaged(&files, &names)? else {
+        if let Some(round) = finishing(&files, &names)?
+            && let Some(done) = report(forge, run, (step, dir), (round, added)).await?
+        {
+            return Ok(Collected::Done(round, done));
+        }
         return Ok(Collected::Not { owing: None });
     };
-    if let Some(done) = report(forge, run, (step, dir), round).await? {
-        return Ok(Collected::Done(done));
+    if let Some(done) = report(forge, run, (step, dir), (round, added)).await? {
+        return Ok(Collected::Done(round, done));
     }
     inputs::drop_strays(step, &mut files);
     let owing = unposted(forge, (step, dir, &files), round).await?;
@@ -813,7 +654,7 @@ pub(super) fn conduct(
     let mut last = UNANSWERED_EXIT;
     loop {
         // First, as a row cut short leaves the usage unread until it is whole.
-        if let Some(why) = unrecorded(&settled(dir, round)?, round) {
+        if let Some(why) = unrecorded(&settled(dir, round, "review-first")?, round) {
             lines.extend(why);
             return Ok(Outcome::with_code(lines, REFUSED_EXIT));
         }
@@ -826,7 +667,7 @@ pub(super) fn conduct(
             &unsettled(dir, &files, round, &took)?.saved,
         )?;
         let done = with_forge(&prepared.run.epic(), async |forge, _| {
-            report(forge, prepared.run, (step, dir), round).await
+            report(forge, prepared.run, (step, dir), (round, &[])).await
         })?;
         if let Some(done) = done {
             lines.extend(done.lines);
@@ -886,6 +727,7 @@ pub(super) fn conduct(
                 answers: None,
                 before: None,
                 paths: (!prepared.paths.is_empty()).then(|| prepared.paths.join(",")),
+                spent: Vec::new(),
             },
             &waits,
         )?;

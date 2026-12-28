@@ -68,13 +68,13 @@ pub struct Jobs {
 /// The words a cut's unwinding carries: any other panic is a test's failure.
 const CUT: &str = "the job is cut off";
 
-fn cut_off() -> ! {
+pub(super) fn cut_off() -> ! {
     // No panic message: nothing went wrong.
     resume_unwind(Box::new(CUT));
 }
 
 /// Copy all of `from` but the clones into `to`.
-fn copy(from: &Path, to: &Path) {
+pub(super) fn copy(from: &Path, to: &Path) {
     fs::create_dir_all(to).expect("copy");
     for entry in fs::read_dir(from).expect("dir").flatten() {
         if entry.file_name() == "clones" {
@@ -90,7 +90,7 @@ fn copy(from: &Path, to: &Path) {
 }
 
 /// Make `dir` what `copy` kept at `from`, its clones aside.
-fn restore(from: &Path, dir: &Path) {
+pub(super) fn restore(from: &Path, dir: &Path) {
     for entry in fs::read_dir(dir).expect("dir").flatten() {
         if entry.file_name() == "clones" {
             continue;
@@ -116,7 +116,7 @@ impl Owner {
         let panel = |args: &_, held: &[String]| {
             review_panel_with(
                 args,
-                held,
+                Some(held),
                 |args, dir, parts| {
                     in_turn(|call| noticed(args, self.job_call(call)), args, dir, parts)
                 },
@@ -287,7 +287,7 @@ impl Owner {
 
     /// Do `act` before the forge's `operation` that comes `skip` calls after
     /// the first one with the file `there` written.
-    fn at_call(
+    pub(super) fn at_call(
         &self,
         operation: &'static str,
         there: PathBuf,
@@ -401,24 +401,24 @@ impl Owner {
     }
 
     /// How often each CLI ran, in the order `codex sonnet opus judge`.
-    fn cli_calls(&self) -> [usize; 4] {
+    pub(super) fn cli_calls(&self) -> [usize; 4] {
         let calls = fs::read_to_string(self.bin.join("calls")).unwrap_or_default();
         ["codex", "sonnet", "opus", "judge"]
             .map(|name| calls.lines().filter(|line| *line == name).count())
     }
 
-    fn fails(&self, name: &str, times: usize) {
+    pub(super) fn fails(&self, name: &str, times: usize) {
         fs::write(self.bin.join(format!("{name}.fails")), "x\n".repeat(times)).expect(name);
     }
 
-    fn first(&self, rest: &[&str]) -> Outcome {
+    pub(super) fn first(&self, rest: &[&str]) -> Outcome {
         let mut argv = vec!["review-first", "--run", &self.run, "--step", "s1"];
         argv.extend_from_slice(rest);
         self.verb(&argv)
     }
 
     /// Why `review-first` with `rest` is refused.
-    fn refused(&self, rest: &[&str]) -> String {
+    pub(super) fn refused(&self, rest: &[&str]) -> String {
         let done = catch_unwind(AssertUnwindSafe(|| self.first(rest).lines));
         let why = done.expect_err("a refusal");
         why.downcast_ref::<String>().expect("why").clone()
@@ -426,7 +426,7 @@ impl Owner {
 
     /// The outcomes, as `<reviewer> <word> <calls>`, each successful one's
     /// answer and clone being there.
-    fn outcomes(&self, done: &Outcome) -> Vec<String> {
+    pub(super) fn outcomes(&self, done: &Outcome) -> Vec<String> {
         done.lines
             .iter()
             .filter_map(|line| line.strip_prefix("outcome "))
@@ -444,7 +444,7 @@ impl Owner {
             .collect()
     }
 
-    fn review_lines(&self) -> Vec<String> {
+    pub(super) fn review_lines(&self) -> Vec<String> {
         self.read("log.md")
             .lines()
             .filter_map(|line| line.split_once(" review: "))
@@ -463,7 +463,7 @@ impl Owner {
 }
 
 /// An owner whose PR waits for its first review, by the counting fakes.
-fn ready(kind: ForgeKind) -> Owner {
+pub(super) fn ready(kind: ForgeKind) -> Owner {
     let owner = Owner::new(kind);
     let (_, head) = implement(&owner);
     owner.counting_clis(&head);
@@ -471,7 +471,7 @@ fn ready(kind: ForgeKind) -> Owner {
 }
 
 /// The start's one action, and then the outcome.
-fn to_the_end(owner: &Owner) -> Outcome {
+pub(super) fn to_the_end(owner: &Owner) -> Outcome {
     let started = owner.first(&["--prs", &owner.pr]);
     assert_eq!(started.code, 0, "{:?}", started.lines);
     assert!(last(&started.lines).starts_with("wait first-1-1\twait --run "));
@@ -761,6 +761,7 @@ fn a_replaced_session_is_noted(kind: ForgeKind) {
         answers: None,
         before: None,
         paths: None,
+        spent: Vec::new(),
     };
     let lines = vec![line.to_owned(), "wrote findings-1-codex.md".to_owned()];
     let ended = noticed(&args, Ok(Outcome::ok(lines.clone()))).expect("noticed");
@@ -1126,7 +1127,7 @@ fn a_clean_review_stays_open_while_a_post_is_owed(kind: ForgeKind) {
 }
 
 /// An owner before its first review, whose reviewers find nothing.
-fn clean_panel(kind: ForgeKind) -> Owner {
+pub(super) fn clean_panel(kind: ForgeKind) -> Owner {
     let owner = ready(kind);
     let clean = |name: &str, claim: &str, none: &str| {
         let path = owner.bin.join(name);
@@ -1161,7 +1162,13 @@ fn goes_on_to_its_post(owner: &Owner, job: bool) {
     }
     let done = owner.first(&[]);
     assert_eq!(done.code, 0, "{:?}", done.lines);
-    assert_eq!(last(&done.lines), "answered 1 ran codex,sonnet failed -");
+    let end = "answered 1 ran codex,sonnet failed -".to_owned();
+    assert!(done.lines.contains(&end), "{:?}", done.lines);
+    assert!(
+        last(&done.lines).starts_with("next land "),
+        "{:?}",
+        done.lines
+    );
     assert_eq!(kept(&done), [] as [&str; 0]);
     assert_eq!(owner.cli_calls(), [1, 1, 0, 0]);
     // Each posted file has one comment, the last ones too.
@@ -1388,21 +1395,6 @@ fn a_failed_clone_spends_no_call(kind: ForgeKind) {
     owner.first(&[]);
     assert_eq!(owner.first(&[]).code, 0);
     assert_eq!(owner.cli_calls(), [1, 1, 0, 1]);
-}
-
-/// Each case on both forges.
-macro_rules! on_both {
-    ($($github:ident $gitlab:ident $case:ident;)*) => {$(
-        #[test]
-        fn $github() {
-            $case(ForgeKind::GitHub);
-        }
-
-        #[test]
-        fn $gitlab() {
-            $case(ForgeKind::GitLab);
-        }
-    )*};
 }
 
 on_both! {

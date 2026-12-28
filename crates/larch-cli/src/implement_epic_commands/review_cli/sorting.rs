@@ -9,22 +9,25 @@
 
 use super::{
     Apart, CallOutcome, CallSetup, Held, Request, STOPPED_EXIT, Staged, Stop, Unheld, apart,
-    call_inputs, checked_clone, last_head, read_step, real_clone, run_cli, step_texts,
-    still_admitted, stop_signal, transport_reason, usage_row, with_setup,
+    call_inputs, checked_clone, last_head,
+    lost::{Lost, all_rows, none_uncertain},
+    read_step, real_clone, run_cli, step_texts, still_admitted, stop_signal, transport_reason,
+    usage_row, with_setup,
 };
 use crate::implement_epic_commands::{
     Outcome, ReviewCliArgs, Run, SortFindingsArgs, Verb,
     account::login_stop,
     binding::with_forge,
-    locks, named_step,
+    locks, named_step, outstanding,
     publishing::{Destination, establish},
     round_inputs,
 };
+use larch_core::ExternalProcessRunner;
 use larch_core::implement_epic::{
     brief::shared_text,
     checks::Files,
     clone::parse_prs,
-    cost::cli::USAGE_FILE,
+    cost::cli::{LOST, USAGE_FILE, UsageRow},
     forge::RunForge,
     panel_pins::{Cli, Role},
     sorting::{
@@ -51,6 +54,63 @@ pub fn sort_findings_verb(args: &SortFindingsArgs) -> Verb {
     })
 }
 
+/// What `--spent` names the judge's call by.
+pub const JUDGE: &str = Role::Sort.as_str();
+
+/// Exit status of a round held by a call whose outcome nobody knows.
+pub const UNCERTAIN_EXIT: u8 = 7;
+
+/// What is known of a call that was cut off after its launch.
+pub const NO_WORD: &str = "its process ended with no word";
+
+/// Whether `row` is a judge's call of round `round` that was cut off after its
+/// launch and that no file of its own settles: whether it was paid for is not
+/// known, so no route makes it again by itself.
+///
+/// # Errors
+/// An attempt that is no number.
+pub fn lost(files: &Files, round: u32, row: &UsageRow) -> Result<bool, String> {
+    if row.role != Role::Sort || row.status != LOST || row.round != round.to_string() {
+        return Ok(false);
+    }
+    let call = (row.reviewer, attempt(row)?);
+    Ok(!files.contains_key(&record::call_file(round, call)))
+}
+
+fn attempt(row: &UsageRow) -> Result<u8, String> {
+    (row.attempt.parse()).map_err(|_| format!("attempt `{}` of {JUDGE} is no number", row.attempt))
+}
+
+/// Count the [`lost`] call of `row` as a failed attempt, in that call's own
+/// file. The first of a call's files stands, as where the judge ended.
+///
+/// # Errors
+/// The file could not be written.
+pub fn count_failed(dir: &Path, batch: &Batch, row: &UsageRow) -> Result<(), String> {
+    let text = batch.call_text((&row.start, &row.end), &Err(NO_WORD.to_owned()));
+    save(dir, &batch.call_file((row.reviewer, attempt(row)?)), &text).map(drop)
+}
+
+/// The [`lost`] calls of round `round`, its sorting lock held, so that none of
+/// them is still under way.
+///
+/// # Errors
+/// A call's record or the usage that can't be read: it may be such a call.
+fn lost_calls(dir: &Path, files: &Files, round: u32) -> Result<Vec<UsageRow>, String> {
+    let mut calls = Vec::new();
+    for row in all_rows(dir, outstanding::settle(dir))? {
+        if lost(files, round, &row)? {
+            calls.push(row);
+        }
+    }
+    Ok(calls)
+}
+
+fn uncertain_line(row: UsageRow) -> String {
+    let who = JUDGE.to_owned();
+    Lost { who, row }.line(&format!("by the same command with `--spent {JUDGE}`"))
+}
+
 /// Whether this judge's account and login may be used now, else why not.
 pub type Admitted<'a> = dyn Fn(Cli) -> Result<(), String> + Sync + 'a;
 
@@ -61,8 +121,8 @@ pub type Admitted<'a> = dyn Fn(Cli) -> Result<(), String> + Sync + 'a;
 ///
 /// # Errors
 /// Refuses, before a call, what `review-cli` refuses of a step, its PRs and
-/// the clone, a round no record binds, and an earlier call's file that is of
-/// other claims.
+/// the clone, a round no record binds, an earlier call's file that is of other
+/// claims, and a `--spent` with no uncertain call.
 pub async fn sort_findings(
     forge: &dyn RunForge,
     run: &Run,
@@ -82,6 +142,13 @@ pub async fn sort_findings(
     let mut lines = Vec::new();
     let mut stop = Stop::new(stop);
     let mut held: Option<(Held, Held)> = None;
+    let mut spent = args.spent.is_some();
+    if args.spent.as_deref().is_some_and(|who| who != JUDGE) {
+        return Err(format!(
+            "--spent takes `{JUDGE}` alone here, the judge's call"
+        ));
+    }
+    let none = || none_uncertain(JUDGE, args.round);
     loop {
         let files = round_inputs::trusted(&dir)?;
         let found = Batch::of_round(&files, args.round)?;
@@ -90,6 +157,7 @@ pub async fn sort_findings(
             .map_or(Ok(State::Empty), |batch| batch.state(&files))?;
         let (batch, (cli, attempt)) = match (found, state) {
             (Some(batch), State::Due(cli, attempt)) => (batch, (cli, attempt)),
+            _ if spent => return Err(none()),
             (_, State::Ended(sorted)) => {
                 keep(&dir, &record::file(args.round), &sorted.text)?;
                 return publish(forge, &to, &dir, args.round, &sorted, lines).await;
@@ -119,11 +187,25 @@ pub async fn sort_findings(
                 Err(why) => return Unheld::end(why, lines),
             }
         }
+        let cut = lost_calls(&dir, &files, args.round)?;
+        if std::mem::take(&mut spent) {
+            if cut.is_empty() {
+                return Err(none());
+            }
+            for row in &cut {
+                count_failed(&dir, &batch, row)?;
+            }
+            continue;
+        }
+        if !cut.is_empty() {
+            lines.extend(cut.into_iter().map(uncertain_line));
+            return Ok(Outcome::with_code(lines, UNCERTAIN_EXIT));
+        }
         if let Err(why) = admitted(cli) {
             lines.push(why);
             return Ok(Outcome::with_code(lines, super::BUSY_EXIT));
         }
-        let staged = stage(forge, run, &request, &files).await?;
+        let staged = stage(forge, run, (&request, setup.runner), &files).await?;
         if stop.arrived().await {
             staged.remove();
             lines.push("stopped".to_owned());
@@ -343,12 +425,12 @@ pub fn brief(claims: &str, prs: &[larch_core::implement_epic::inputs::PrInput]) 
 async fn stage(
     forge: &dyn RunForge,
     run: &Run,
-    request: &Request,
+    (request, runner): (&Request, &dyn ExternalProcessRunner),
     files: &Files,
 ) -> Result<Staged, String> {
     let read = read_step(forge, run, request).await?;
     let changes = &read.changes;
-    let (clone, heads, bases) = checked_clone(request, changes)?;
+    let (clone, heads, bases) = checked_clone(request, changes, runner)?;
     let tips = round_inputs::tips(forge, changes).await?;
     let dir = run.step_dir(&request.step)?;
     let now = call_inputs(&dir, request, changes, &heads, &bases, &tips, None)?.inputs;

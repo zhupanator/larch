@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 pub const NOTE: &str = "round name: ";
 
 /// The phase and the text of a log line [`timeline::line`] made.
-fn phase_and_text(line: &str) -> Option<(&str, &str)> {
+pub(super) fn phase_and_text(line: &str) -> Option<(&str, &str)> {
     let (_, rest) = line.strip_prefix("- ")?.split_once(' ')?;
     rest.split_once(": ")
 }

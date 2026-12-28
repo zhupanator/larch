@@ -8,8 +8,8 @@
 //! cargo test -p larch-cli --bin larch brief` in the checkout writes them again.
 #[cfg(test)]
 mod owner_brief_v2_tests {
-    use super::super::{World, lines, names, writes_golden_briefs};
-    use crate::implement_epic_commands::{BriefArgs, ImplementEpicCommand, Run, steps};
+    use super::super::{World, lines, names, without_digest, writes_golden_briefs};
+    use crate::implement_epic_commands::{BriefArgs, ImplementEpicCommand, Run, handles, steps};
     use clap::Subcommand as _;
     use larch_core::implement_epic::{
         brief::{self, Role},
@@ -68,9 +68,8 @@ mod owner_brief_v2_tests {
     /// written `<scratch>`.
     fn filled(world: &World, printed: &[String]) -> String {
         let path = printed[0].strip_prefix("brief ").expect("brief line");
-        fs::read_to_string(path)
-            .expect("brief")
-            .replace(&world.scratch().display().to_string(), "<scratch>")
+        let text = fs::read_to_string(path).expect("brief");
+        without_digest(&text.replace(&world.scratch().display().to_string(), "<scratch>"))
     }
 
     // Acceptance 1: under protocol 2 `references/owner.md`, which a session
@@ -106,7 +105,7 @@ mod owner_brief_v2_tests {
                 "**The step's note**: commits kept".to_owned(),
                 "**Start**: New step: start at the default branch.".to_owned(),
                 format!(
-                    "**Land**: You land this step: `\"{ROOT}/scripts/larch.sh\" implement-epic land --run <scratch>/run --step s1 --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits. The step keeps its commits."
+                    "**Land**: You land this step: `\"{ROOT}/scripts/larch.sh\" implement-epic land --handle <handle> --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits. The step keeps its commits."
                 ),
                 "start every call that builds, tests, lints, runs git or gh, or runs the repo's scripts with `cd <clone> &&`".to_owned(),
             ] {
@@ -203,10 +202,12 @@ mod owner_brief_v2_tests {
     /// Parse a code span's words as `larch implement-epic <verb>` does; a
     /// refusal for a required argument names it. A verb `--help` doesn't
     /// list is [`brief::check_verbs`]'s to refuse.
+    /// A handle is a session's as `$HANDLE`, else its step's.
     fn parse(verb: &str, words: &[String]) -> Result<(), String> {
         let Some(command) = verb_command(verb) else {
             return Ok(());
         };
+        let words = &handles::example(verb, words, !words.iter().any(|word| word == "$HANDLE"))?;
         let parses = |extra: &[&str]| {
             let argv = std::iter::once(verb)
                 .chain(words.iter().map(String::as_str))
@@ -295,18 +296,8 @@ mod owner_brief_v2_tests {
             Vec::<String>::new()
         );
         // #9209: the loop driver's text, `SKILL.md` since #9211, runs each
-        // command as written too; the first pass's optional flags are
-        // checked as given.
-        let driver = fs::read_to_string(references().join("../SKILL.md"))
-            .expect("driver")
-            .replace(
-                "${CONTINUATION:+--continuation \"$CONTINUATION\"} ${LIMIT:+--limit \"$LIMIT\"}",
-                "--continuation \"$CONTINUATION\" --limit \"$LIMIT\"",
-            )
-            .replace(
-                "${DEBUGGER:+--parent-context \"$DEBUGGER\"}",
-                "--parent-context \"$DEBUGGER\"",
-            );
+        // command as written too, its optional flags included.
+        let driver = fs::read_to_string(references().join("../SKILL.md")).expect("driver");
         assert_eq!(brief::check_arguments(&driver, parse), Vec::<String>::new());
         let short = driver.replacen(" --projects \"$PROJECTS\"", "", 1);
         assert_ne!(short, driver);
@@ -317,7 +308,7 @@ mod owner_brief_v2_tests {
             "{problems:?}"
         );
         for (verb, flag) in [("land-record", "--step"), ("post-merge", "--commit")] {
-            let span = span_from(&session, &format!("{verb} --run"));
+            let span = span_from(&session, &format!("{verb} --handle"));
             let at = span.find(flag).expect("flag");
             let end = span[at + flag.len() + 1..]
                 .find(' ')
@@ -334,14 +325,17 @@ mod owner_brief_v2_tests {
         }
         let cases = [
             (
-                span_from(&session, "step --run $RUN start <step>"),
-                "step --run $RUN <step>",
-                "`step --run $RUN <step>` runs `step` without its required `<STEP>`",
+                span_from(&session, "step --handle $HANDLE start <step>"),
+                "step --handle $HANDLE <step>",
+                "`step --handle $HANDLE <step>` runs `step` without its required `<STEP>`",
             ),
             (
-                span_from(&session, "brief --run $RUN --step <step> --role skill"),
-                "brief --run $RUN --role owner --template f",
-                "`brief --run $RUN --role owner --template f` runs `brief` without its required `--step`",
+                span_from(
+                    &session,
+                    "brief --handle $HANDLE --step <step> --role skill",
+                ),
+                "brief --handle $HANDLE --role owner --template f",
+                "`brief --handle $HANDLE --role owner --template f` runs `brief` without its required `--step`",
             ),
         ];
         for (span, short, problem) in cases {

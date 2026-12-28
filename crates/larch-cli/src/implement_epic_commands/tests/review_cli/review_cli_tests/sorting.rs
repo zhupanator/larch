@@ -1,13 +1,19 @@
 //! The judge of a round's new findings and the command that runs a whole
-//! round (#9990), with a fake Claude whose calls are scripted one by one.
+//! round (#9990), with a fake Claude whose calls are given one by one.
 #[cfg(test)]
 mod sorting_tests {
-    use super::super::{SONNET_SESSION, Setup, THREAD, block_on, last, read, setup, stop_when};
+    use super::super::{
+        SONNET_SESSION, Setup, THREAD, block_on, last, listed,
+        programs::{Answering, Reply},
+        read, setup, stop_when,
+    };
     use crate::implement_epic_commands::{
         Outcome, ReviewCliArgs, ReviewPanelArgs, ReviewedArgs, SortFindingsArgs, Verb,
         account::EpicAccount,
         binding::set_test_forge,
+        checks::{self, ChecksArgs},
         finding::sorted::{due_lines, file_sorted},
+        outstanding::settle,
         review_cli::{
             CallSetup,
             panel::{at_once, in_turn, review_panel},
@@ -16,9 +22,11 @@ mod sorting_tests {
         reviewing::reviewed,
         round_inputs,
     };
+    use clap::Parser;
     use larch_core::{
         ChildEnvironment,
         implement_epic::{
+            cost::cli::USAGE_HEADER,
             forge::ForgeKind,
             inputs,
             panel_pins::{Cli, PanelPins},
@@ -26,15 +34,17 @@ mod sorting_tests {
             sorting::{Route, record},
         },
     };
+    use larch_test_support::{CallHook, FakeRunForge};
     use serde_json::json;
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         ffi::OsString,
         fs,
         future::{Future, pending, ready},
         os::unix::fs::{PermissionsExt as _, symlink},
+        panic::{AssertUnwindSafe, catch_unwind},
         path::{Path, PathBuf},
-        sync::{Barrier, Mutex},
+        sync::{Arc, Barrier, Mutex},
     };
 
     /// The usage rows' role, CLI, attempt and status, in order.
@@ -50,23 +60,21 @@ mod sorting_tests {
     }
 
     impl Setup {
-        /// A fake Claude whose call `n`, counted from here, runs `steps[n - 1]`
-        /// as a script; each call past them fails to start.
-        fn claude_steps(&self, steps: &[String]) {
-            let at = |name: &str| self.record.with_extension(name).display().to_string();
-            let _ = fs::remove_file(at("count"));
-            let _ = fs::remove_file(at("claude-args"));
-            for number in 1..=9 {
-                let _ = fs::remove_file(at(&format!("step-{number}")));
-            }
-            for (index, step) in steps.iter().enumerate() {
-                fs::write(at(&format!("step-{}", index + 1)), step).expect("step");
-            }
-            self.claude_script(&format!(
-                "n=$(($(cat '{0}' 2>/dev/null || echo 0) + 1))\necho $n > '{0}'\nexec sh \"{1}-$n\"\n",
-                at("count"),
-                at("step"),
-            ));
+        /// A fake Claude whose call `n`, counted from here, ends as
+        /// `steps[n - 1]` says; each call past them fails to start.
+        fn claude_steps(&self, steps: &[Step]) {
+            let _ = fs::remove_file(self.record.with_extension("claude-args"));
+            let steps = steps.to_vec();
+            let steps = Mutex::new(steps.into_iter());
+            self.claude(move || {
+                let step = steps.lock().expect("steps").next();
+                async move {
+                    match step {
+                        Some(step) => step().await,
+                        None => Reply::exits(127, "no such step"),
+                    }
+                }
+            });
         }
 
         /// The command lines of the calls since [`Self::claude_steps`].
@@ -85,6 +93,7 @@ mod sorting_tests {
                 round: 1,
                 prs: self.prs.join(","),
                 clone: clone.to_path_buf(),
+                spent: None,
             }
         }
 
@@ -109,6 +118,7 @@ mod sorting_tests {
             let path = format!("{}:/usr/bin:/bin", self.bin.display());
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
             let call = CallSetup {
+                runner: &*self.programs,
                 pins: &PanelPins::shipped().expect("shipped pins"),
                 limits: &limits,
                 environment: &environment,
@@ -123,6 +133,31 @@ mod sorting_tests {
                 (&call, admitted),
                 stop,
             ))
+        }
+
+        /// [`Self::sort_as`], its process gone once `launched` is told.
+        fn cut_off(&self, args: &SortFindingsArgs, launched: &tokio::sync::Notify) {
+            let limits = cli_limits(|_| None).expect("limits");
+            let path = format!("{}:/usr/bin:/bin", self.bin.display());
+            let environment = [(ChildEnvironment::Path, OsString::from(path))];
+            let call = CallSetup {
+                runner: &*self.programs,
+                pins: &PanelPins::shipped().expect("shipped pins"),
+                limits: &limits,
+                environment: &environment,
+                codex_env_key: false,
+                codex_route: larch_core::accounts::AccountRoute::Login,
+                account: None,
+            };
+            block_on(async {
+                let forge = self.world.dyn_forge();
+                tokio::select! {
+                    ended = sort_findings(forge, &self.run, args, (&call, &|_| Ok(())), pending()) => {
+                        panic!("the judge's call ended: {:?}", ended.map(|one| one.lines));
+                    }
+                    () = launched.notified() => {}
+                }
+            });
         }
 
         fn sort(&self, clone: &Path) -> Outcome {
@@ -160,19 +195,90 @@ mod sorting_tests {
         }
     }
 
+    /// How one call of the fake Claude goes.
+    type Step = Arc<dyn Fn() -> Answering + Send + Sync>;
+
+    fn step(reply: Reply) -> Step {
+        Arc::new(move || Box::pin(ready(reply.clone())))
+    }
+
+    /// A step that fails and says nothing.
+    fn fails() -> Step {
+        step(Reply::exits(1, ""))
+    }
+
+    /// `then`, once `first` was done.
+    fn after(first: impl Fn() + Send + Sync + 'static, then: Step) -> Step {
+        Arc::new(move || {
+            first();
+            then()
+        })
+    }
+
     /// A step of the fake Claude that answers `text`.
-    fn answers(text: &str) -> String {
+    fn answers(text: &str) -> Step {
         let result = json!({"type": "result", "subtype": "success", "is_error": false,
             "result": text, "session_id": SONNET_SESSION,
             "usage": {"input_tokens": 5, "output_tokens": 2}});
-        format!("cat <<'EOF'\n{result}\nEOF\n")
+        step(Reply::says(format!("{result}\n")))
     }
 
     /// [`answers`] in the form a reviewer's answer has.
-    fn reviews(text: &str) -> String {
+    fn reviews(text: &str) -> Step {
         answers(&format!(
             "<<<IMPLEMENT-EPIC-ANSWER\n{text}\nIMPLEMENT-EPIC-ANSWER>>>"
         ))
+    }
+
+    /// #10100: a judge's call cut off after its launch is held, and never made
+    /// again until the owner counts it as a failed attempt; then the next one
+    /// sorts, and `--spent` has no call left to count.
+    #[test]
+    fn a_judges_call_cut_off_is_not_made_again_by_itself() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        setup.one_claim(&clone);
+        let launched = Arc::new(tokio::sync::Notify::new());
+        setup.claude_steps(&[hangs(&launched), answers(KEPT)]);
+        let args = setup.sorting_args(&clone);
+        setup.cut_off(&args, &launched);
+        assert_eq!(setup.claude_calls().len(), 1);
+        for _ in 0..2 {
+            let held = setup.sort(&clone);
+            assert_eq!(held.code, 7, "{:?}", held.lines);
+            assert!(
+                last(&held).starts_with("uncertain sort attempt 1 of "),
+                "{:?}",
+                held.lines
+            );
+        }
+        assert_eq!(setup.claude_calls().len(), 1, "no attempt is paid twice");
+        assert_eq!(
+            charged(&setup).last().map(String::as_str),
+            Some("sort opus 1 lost")
+        );
+        let mut spent = args;
+        spent.spent = Some("sort".to_owned());
+        let sorted = setup.sort_as(&spent, None, pending()).expect("sorted");
+        assert_eq!(
+            sorted.lines,
+            [
+                "call opus 2 ok",
+                "sorted sort-1.md: keep 1 file 0 discard 0"
+            ]
+        );
+        assert_eq!(setup.claude_calls().len(), 2);
+        let why = setup
+            .sort_as(&spent, None, pending())
+            .expect_err("none left");
+        assert!(
+            why.contains("sort has no uncertain call in round 1"),
+            "{why}"
+        );
+        spent.spent = Some("codex".to_owned());
+        setup
+            .sort_as(&spent, None, pending())
+            .expect_err("not the judge");
     }
 
     const KEPT: &str = "B001 | KEEP | harm | a.rs:1 is wrong";
@@ -192,12 +298,16 @@ mod sorting_tests {
         );
         let brief = setup.record.with_extension("brief");
         let lines = "B001 | KEEP | harm | a\nB002 | KEEP | requirement | b\nB003 | KEEP | ordinary | c\nB004 | FILE | older | d\nB005 | DISCARD | false | e\nB006 | DISCARD | older | f\nB007 | DISCARD | minor | g";
-        setup.claude_steps(&[format!(
-            "cat '{}'/.git/scratch/review-sort-*/brief.md > '{}'\n{}",
-            clone.display(),
-            brief.display(),
-            answers(lines)
-        )]);
+        let (scratch, copy) = (clone.join(".git/scratch"), brief.clone());
+        let read_brief = move || {
+            let mut stages = listed(&scratch).into_iter();
+            let stage = stages.find(|name| {
+                name.starts_with("review-sort-") && scratch.join(name).join("brief.md").exists()
+            });
+            let brief = scratch.join(stage.expect("a stage")).join("brief.md");
+            fs::copy(brief, &copy).expect("brief");
+        };
+        setup.claude_steps(&[after(read_brief, answers(lines))]);
         let outcome = setup.sort(&clone);
         assert_eq!(
             outcome.lines,
@@ -301,7 +411,7 @@ mod sorting_tests {
             let setup = setup(ForgeKind::GitHub);
             let clone = setup.clone();
             setup.one_claim(&clone);
-            let mut steps = vec!["exit 1\n".to_owned(); failures];
+            let mut steps = vec![fails(); failures];
             steps.push(answers(KEPT));
             setup.claude_steps(&steps);
             let outcome = setup.sort(&clone);
@@ -332,7 +442,11 @@ mod sorting_tests {
         setup.one_claim(&clone);
         let args = setup.sorting_args(&clone);
         let begun = setup.world.scratch().join("begun");
-        let slow = format!(": > '{}'\nsleep 30\n", begun.display());
+        let mark = begun.clone();
+        let slow: Step = Arc::new(move || {
+            fs::write(&mark, "").expect("begun");
+            Box::pin(pending())
+        });
 
         setup.claude_steps(&[]);
         let before = setup.sort_as(&args, None, ready(())).expect("stopped");
@@ -348,7 +462,7 @@ mod sorting_tests {
 
         // The first call ends with no answer, and the stop comes in the second.
         fs::remove_file(&begun).expect("begun");
-        setup.claude_steps(&["exit 1\n".to_owned(), slow]);
+        setup.claude_steps(&[fails(), slow]);
         let between = setup
             .sort_as(&args, None, stop_when(begun))
             .expect("stopped");
@@ -382,7 +496,7 @@ mod sorting_tests {
             let setup = setup(ForgeKind::GitHub);
             let clone = setup.clone();
             setup.one_claim(&clone);
-            setup.claude_steps(&["exit 1\n".to_owned(), answers(KEPT)]);
+            setup.claude_steps(&[fails(), answers(KEPT)]);
             setup.refuse_posts_after(passes);
             let refused = setup.sort(&clone);
             assert_eq!(refused.code, 5, "{passes}: {:?}", refused.lines);
@@ -410,7 +524,7 @@ mod sorting_tests {
         let account = setup.world.scratch().join("account");
         fs::create_dir_all(&account).expect("account");
         fs::write(account.join("selection"), "work").expect("selection");
-        setup.claude_steps(&["echo 'Not logged in' >&2\nexit 1\n".to_owned()]);
+        setup.claude_steps(&[step(Reply::exits(1, "Not logged in"))]);
         let ended = setup
             .sort_as(
                 &setup.sorting_args(&clone),
@@ -446,6 +560,7 @@ mod sorting_tests {
                 .collect(),
             findings: None,
             answers: None,
+            spent: Vec::new(),
             before: None,
             paths: None,
         }
@@ -457,17 +572,37 @@ mod sorting_tests {
         args: &ReviewPanelArgs,
         call: impl Fn(&ReviewCliArgs) -> Verb,
     ) -> Outcome {
+        try_panel_by(setup, args, call).expect("a round")
+    }
+
+    fn try_panel_by(
+        setup: &Setup,
+        args: &ReviewPanelArgs,
+        call: impl Fn(&ReviewCliArgs) -> Verb,
+    ) -> Verb {
         review_panel(
             args,
             |args, dir, parts| in_turn(call, args, dir, parts),
             |sort| setup.sort_as(sort, None, pending()),
         )
-        .expect("a round")
+    }
+
+    fn run_panel(setup: &Setup, args: &ReviewPanelArgs) -> Verb {
+        let pins = PanelPins::shipped().expect("shipped pins");
+        try_panel_by(setup, args, |call| setup.outcome_with(call, &pins))
     }
 
     fn panel(setup: &Setup, args: &ReviewPanelArgs) -> Outcome {
-        let pins = PanelPins::shipped().expect("shipped pins");
-        panel_by(setup, args, |call| setup.outcome_with(call, &pins))
+        run_panel(setup, args).expect("a round")
+    }
+
+    /// The step's `review` log lines.
+    fn review_lines(setup: &Setup) -> Vec<String> {
+        let log = read(&setup.dir(), "log.md");
+        log.lines()
+            .filter_map(|line| line.split_once(" review: "))
+            .map(|(_, text)| text.to_owned())
+            .collect()
     }
 
     /// #9990 item 8: one command makes the round's calls and its sorting. A
@@ -481,8 +616,8 @@ mod sorting_tests {
             setup.heads_line()
         ));
         setup.claude_steps(&[
-            "exit 1\n".to_owned(),
-            "exit 1\n".to_owned(),
+            fails(),
+            fails(),
             answers("B001 | KEEP | harm | a\nB002 | DISCARD | minor | b"),
         ]);
         let args = round_of(
@@ -500,9 +635,18 @@ mod sorting_tests {
             .filter(|line| line.starts_with("## "))
             .collect();
         assert_eq!(left, ["## codex-1: blocking: wrong"]);
+        // #9800: the round's one log line, whoever gives it again; another one
+        // of the round is corrected where it stands.
+        let line = "1 ran codex failed sonnet";
+        assert_eq!(review_lines(&setup), [line]);
+        setup.log("review", line);
+        assert_eq!(review_lines(&setup), [line]);
+        let log = read(&setup.dir(), "log.md");
+        setup.step_file("log.md", &log.replace(line, "1 ran codex,sonnet failed -"));
         let again = panel(&setup, &args);
         assert_eq!(last(&again), last(&outcome));
         assert_eq!(setup.claude_calls().len(), 3);
+        assert_eq!(read(&setup.dir(), "log.md"), log);
     }
 
     /// The landing gate's verdict on the step at its heads now.
@@ -581,11 +725,7 @@ mod sorting_tests {
 
     /// A fake Codex whose every call fails.
     fn no_codex(setup: &Setup) {
-        fs::write(
-            setup.bin.join("codex"),
-            "#!/bin/sh\ncat >/dev/null\nexit 1\n",
-        )
-        .expect("codex");
+        setup.failing("codex", "");
     }
 
     /// #9990: with every reviewer out the round is unanswered, never clean, and
@@ -625,7 +765,7 @@ mod sorting_tests {
                 setup.heads_line()
             ))
         };
-        let failed = "exit 1\n".to_owned();
+        let failed = fails();
         setup.claude_steps(&[
             failed.clone(),
             failed,
@@ -645,11 +785,16 @@ mod sorting_tests {
             "unanswered 1 ran fable failed codex,sonnet missing opus"
         );
         assert_eq!(setup.sorting_files(), Vec::<String>::new());
+        assert_eq!(review_lines(&setup), [] as [String; 0]);
 
         let opus = round_of(&setup, "review", 1, &[("opus", &clones[0])]);
         let then = panel(&setup, &opus);
         assert_eq!(then.code, 0, "{:?}", then.lines);
         assert_eq!(last(&then), "answered 1 ran fable,opus failed codex,sonnet");
+        assert_eq!(
+            review_lines(&setup),
+            ["1 ran fable,opus for codex,opus for sonnet failed codex,sonnet"]
+        );
         let record = read(&setup.dir(), "sort-1.md");
         assert!(record.contains("sorted: claims 2 keep 2 "), "{record}");
     }
@@ -695,7 +840,7 @@ mod sorting_tests {
                 "{}\n## 1. wrong\nsrc/a.rs:1\nfindings: 1",
                 setup.heads_line()
             ));
-            let failed = "exit 1\n".to_owned();
+            let failed = fails();
             setup.claude_steps(&[
                 failed.clone(),
                 failed,
@@ -801,11 +946,12 @@ mod sorting_tests {
         setup.one_claim(&clone);
         let file = setup.dir().join("findings-1-codex.md");
         let text = fs::read_to_string(&file).expect("findings");
-        setup.claude_steps(&[format!(
-            "sed 's/wrong/another defect/' '{0}' > '{0}.new'\nmv '{0}.new' '{0}'\n{1}",
-            file.display(),
-            answers(KEPT)
-        )]);
+        let raised = file.clone();
+        let edit = move || {
+            let text = fs::read_to_string(&raised).expect("findings");
+            fs::write(&raised, text.replace("wrong", "another defect")).expect("findings");
+        };
+        setup.claude_steps(&[after(edit, answers(KEPT))]);
         let why = setup
             .sort_as(&setup.sorting_args(&clone), None, pending())
             .map(|outcome| outcome.lines)
@@ -831,11 +977,15 @@ mod sorting_tests {
         let setup = setup(ForgeKind::GitHub);
         let clones = [setup.clone(), setup.clone()];
         setup.one_claim(&clones[0]);
-        setup.claude_steps(&[format!("sleep 1\n{}", answers(KEPT))]);
+        setup.claude_steps(&[answers(KEPT)]);
+        setup.programs.first("claude", || {
+            tokio::time::sleep(std::time::Duration::from_secs(1))
+        });
         let limits = cli_limits(|_| None).expect("limits");
         let path = format!("{}:/usr/bin:/bin", setup.bin.display());
         let environment = [(ChildEnvironment::Path, OsString::from(path))];
         let call = CallSetup {
+            runner: &*setup.programs,
             pins: &PanelPins::shipped().expect("shipped pins"),
             limits: &limits,
             environment: &environment,
@@ -869,7 +1019,7 @@ mod sorting_tests {
         let setup = setup(ForgeKind::GitHub);
         let clone = setup.clone();
         setup.one_claim(&clone);
-        setup.claude_steps(&["exit 1\n".to_owned(), answers(KEPT)]);
+        setup.claude_steps(&[fails(), answers(KEPT)]);
         let asked = Mutex::new(Vec::new());
         let admitted = |cli: Cli| {
             let count = {
@@ -925,11 +1075,15 @@ mod sorting_tests {
         }
         assert!(scratch.join("review-review-1-codex-1-call1.out").is_dir());
         let listed = setup.record.with_extension("listed");
-        let list = format!("ls '{}' >> '{}'\n", scratch.display(), listed.display());
-        setup.claude_steps(&[
-            format!("{list}exit 1\n"),
-            format!("{list}{}", answers(KEPT)),
-        ]);
+        let (from, to) = (scratch.clone(), listed.clone());
+        let list = move || {
+            let mut names = fs::read_to_string(&to).unwrap_or_default();
+            for name in super::super::listed(&from) {
+                names.extend([name.as_str(), "\n"]);
+            }
+            fs::write(&to, names).expect("listed");
+        };
+        setup.claude_steps(&[after(list.clone(), fails()), after(list, answers(KEPT))]);
         setup.sort(&clone);
         assert_eq!(
             fs::read_to_string(&listed)
@@ -976,6 +1130,7 @@ mod sorting_tests {
         let path = format!("{}:/usr/bin:/bin", setup.bin.display());
         let environment = [(ChildEnvironment::Path, OsString::from(path))];
         let call = CallSetup {
+            runner: &*setup.programs,
             pins: &PanelPins::shipped().expect("shipped pins"),
             limits: &limits,
             environment: &environment,
@@ -1101,6 +1256,585 @@ mod sorting_tests {
         }
     }
 
+    /// The panel's round `args`, its process gone in the Claude call that `cut`
+    /// is told of: each of Claude's calls before it ends by itself.
+    fn cut_panel(setup: &Setup, args: &ReviewPanelArgs, cut: &tokio::sync::Notify) {
+        let gone = Cell::new(false);
+        panel_by(setup, args, |call| {
+            // Nothing of a process that is gone starts another call.
+            let ended = if gone.get() {
+                None
+            } else {
+                setup.outcome_unless(call, cut)
+            };
+            ended.unwrap_or_else(|| {
+                gone.set(true);
+                Ok(Outcome::with_code(vec!["cut off".to_owned()], 143))
+            })
+        });
+        assert!(gone.get(), "no call was cut off");
+    }
+
+    /// A step that tells `launched` and then never ends.
+    fn hangs(launched: &Arc<tokio::sync::Notify>) -> Step {
+        let launched = Arc::clone(launched);
+        Arc::new(move || {
+            launched.notify_one();
+            Box::pin(pending())
+        })
+    }
+
+    /// #10100: a reviewer's call cut off after its launch is not made again by
+    /// itself: the others go on and the round is held, until the owner counts
+    /// the call as a failed attempt; a spent retry leaves the reviewer out.
+    #[test]
+    fn a_reviewers_call_cut_off_is_not_made_again_by_itself() {
+        let setup = setup(ForgeKind::GitHub);
+        let clones = [setup.clone(), setup.clone()];
+        let clean = format!("{}\nresult: none\nfindings: 0", setup.heads_line());
+        setup.answer(&clean);
+        let launched = Arc::new(tokio::sync::Notify::new());
+        setup.claude_steps(&[hangs(&launched)]);
+        let args = round_of(
+            &setup,
+            "review",
+            1,
+            &[("sonnet", &clones[0]), ("codex", &clones[1])],
+        );
+        let spent = |who: &[&str]| ReviewPanelArgs {
+            spent: who.iter().map(|who| (*who).to_owned()).collect(),
+            ..args.clone()
+        };
+        cut_panel(&setup, &args, &launched);
+        for _ in 0..2 {
+            let held = panel(&setup, &args);
+            assert_eq!(held.code, 7, "{:?}", held.lines);
+            let line = last(&held);
+            assert!(line.starts_with("uncertain sonnet attempt 1 of "), "{line}");
+            assert!(line.contains("`--spent sonnet`"), "{line}");
+        }
+        assert_eq!(setup.claude_calls().len(), 1, "no attempt is paid twice");
+        assert_eq!(
+            charged(&setup),
+            ["review sonnet 1 lost", "review codex 1 ok"]
+        );
+        for who in [&["codex"][..], &["sonnet", "codex"], &["sonnet", "sonnet"]] {
+            let refused = run_panel(&setup, &spent(who)).expect_err("no such call");
+            assert!(
+                refused.contains("has no uncertain call in round 1"),
+                "{refused}"
+            );
+        }
+        assert_eq!(panel(&setup, &args).code, 7, "a refusal counts none");
+        setup.claude_steps(&[hangs(&launched)]);
+        cut_panel(&setup, &spent(&["sonnet"]), &launched);
+        let held = panel(&setup, &args);
+        assert!(
+            last(&held).starts_with("uncertain sonnet attempt 2 of "),
+            "{:?}",
+            held.lines
+        );
+        let done = panel(&setup, &spent(&["sonnet"]));
+        assert_eq!(last(&done), "answered 1 ran codex failed sonnet");
+        assert_eq!(setup.claude_calls().len(), 1);
+        assert_eq!(review_lines(&setup), ["1 ran codex failed sonnet"]);
+    }
+
+    /// A check round 2 by `calls`, of round 1's two findings, one of Codex and
+    /// one of Sonnet.
+    fn check_of(setup: &Setup, calls: &[(&str, &Path)]) -> ReviewPanelArgs {
+        let heads = setup.heads_line();
+        for (cli, title) in [("codex", "one"), ("sonnet", "two")] {
+            setup.step_file(
+                &format!("findings-1-{cli}.md"),
+                &format!("{heads}\n## 1. blocking: {title}\n"),
+            );
+        }
+        let triage =
+            "## 1. accepted: one\nraised: codex-1\n## 2. accepted: two\nraised: sonnet-1\n";
+        setup.step_file("triage-1.md", triage);
+        let list = "## 1. blocking: one\n## 2. blocking: two\n";
+        ReviewPanelArgs {
+            findings: Some(setup.findings(list)),
+            before: Some(format!("{},{}", setup.head("low"), setup.head("up"))),
+            ..round_of(setup, "check", 2, calls)
+        }
+    }
+
+    /// A checker's answer that settles finding `number`.
+    fn settles(setup: &Setup, number: u32) -> String {
+        let heads = setup.heads_line();
+        format!("{heads}\nsettled: {number}\nlater: none\nopen: 0   new: 0")
+    }
+
+    /// `args`, counting the lost call of each of `who`.
+    fn spending(args: &ReviewPanelArgs, who: &[&str]) -> ReviewPanelArgs {
+        ReviewPanelArgs {
+            spent: who.iter().map(|who| (*who).to_owned()).collect(),
+            ..args.clone()
+        }
+    }
+
+    /// Settle the lost calls, and forget whose part each filled, as an older
+    /// larch or a run they were carried from leaves them.
+    fn forget_parts(setup: &Setup) {
+        assert_eq!(settle(&setup.dir()).unsettled, [] as [String; 0]);
+        let mut parts = listed(&setup.dir());
+        parts.retain(|name| name.starts_with(".cli-lost-"));
+        assert!(!parts.is_empty(), "no part was kept");
+        for name in parts {
+            fs::remove_file(setup.dir().join(name)).expect("a part");
+        }
+    }
+
+    /// The round's `uncertain` lines.
+    fn held_lines(held: &Outcome) -> Vec<&String> {
+        assert_eq!(held.code, 7, "{:?}", held.lines);
+        let lines = held.lines.iter();
+        lines
+            .filter(|line| line.starts_with("uncertain "))
+            .collect()
+    }
+
+    /// #10100: a check's lost call holds its own part alone, though its CLI
+    /// stands in for another reviewer too, whose call goes on.
+    #[test]
+    fn a_checkers_call_cut_off_is_not_made_again_by_itself() {
+        let setup = setup(ForgeKind::GitHub);
+        let clones = [setup.clone(), setup.clone()];
+        let calls = [
+            ("opus/codex:1", &*clones[0]),
+            ("opus/sonnet:2", &*clones[1]),
+        ];
+        let args = check_of(&setup, &calls);
+        let launched = Arc::new(tokio::sync::Notify::new());
+        setup.claude_steps(&[
+            hangs(&launched),
+            reviews(&settles(&setup, 2)),
+            reviews(&settles(&setup, 1)),
+        ]);
+        cut_panel(&setup, &args, &launched);
+        for _ in 0..2 {
+            let held = panel(&setup, &args);
+            let lines = held_lines(&held);
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(
+                lines[0].starts_with("uncertain codex attempt 1 of "),
+                "{lines:?}"
+            );
+        }
+        assert_eq!(setup.claude_calls().len(), 2, "no attempt is paid twice");
+        // A command that does not ask for its part is not held by it.
+        let other = panel(&setup, &check_of(&setup, &calls[1..]));
+        assert_eq!(other.code, 2, "{:?}", other.lines);
+        run_panel(&setup, &spending(&args, &["sonnet"])).expect_err("codex's call");
+        let done = panel(&setup, &spending(&args, &["codex"]));
+        assert_eq!(last(&done), "answered 2 ran codex,sonnet failed -");
+        assert_eq!(
+            charged(&setup),
+            ["check opus 1 lost", "check opus 1 ok", "check opus 2 ok"]
+        );
+    }
+
+    /// #10100: of two calls of one CLI cut off together, each `--spent` counts
+    /// its reviewer's own attempt, in either order, and by the attempt due where
+    /// nothing says whose part a call filled.
+    #[test]
+    fn a_spent_checkers_call_is_its_reviewers_own() {
+        for (order, recorded) in [
+            (["codex", "sonnet"], true),
+            (["sonnet", "codex"], true),
+            (["codex", "sonnet"], false),
+            (["sonnet", "codex"], false),
+        ] {
+            let setup = setup(ForgeKind::GitHub);
+            let clones = [setup.clone(), setup.clone()];
+            let calls = [
+                ("opus/codex:1", &*clones[0]),
+                ("opus/sonnet:2", &*clones[1]),
+            ];
+            let args = check_of(&setup, &calls);
+            let launched = Arc::new(tokio::sync::Notify::new());
+            // Codex's part is at its retry, Sonnet's at its first attempt.
+            setup.claude_steps(&[
+                fails(),
+                hangs(&launched),
+                hangs(&launched),
+                reviews(&settles(&setup, 2)),
+            ]);
+            panel_by(&setup, &args, |call| {
+                setup
+                    .outcome_unless(call, &launched)
+                    .unwrap_or_else(|| Ok(Outcome::with_code(Vec::new(), 143)))
+            });
+            if !recorded {
+                forget_parts(&setup);
+            }
+            let held = panel(&setup, &args);
+            let lines = held_lines(&held);
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            for word in ["codex attempt 2 of ", "sonnet attempt 1 of "] {
+                let word = format!("uncertain {word}");
+                assert!(
+                    lines.iter().any(|line| line.starts_with(&word)),
+                    "{lines:?}"
+                );
+            }
+            let done = panel(&setup, &spending(&args, &order));
+            assert_eq!(
+                last(&done),
+                "unanswered 2 ran sonnet failed - missing codex",
+                "{order:?}"
+            );
+            let mut calls = charged(&setup);
+            calls.sort();
+            assert_eq!(
+                calls,
+                [
+                    "check opus 1 failed",
+                    "check opus 1 lost",
+                    "check opus 2 lost",
+                    "check opus 2 ok"
+                ]
+            );
+        }
+    }
+
+    /// #10100: a lost call that may be of either of two parts has one line that
+    /// names both, and `--spent` takes one of them.
+    #[test]
+    fn a_lost_call_of_no_recorded_part_holds_each_it_may_be_of() {
+        let setup = setup(ForgeKind::GitHub);
+        let clones = [setup.clone(), setup.clone()];
+        let calls = [
+            ("opus/codex:1", &*clones[0]),
+            ("opus/sonnet:2", &*clones[1]),
+        ];
+        let args = check_of(&setup, &calls);
+        let launched = Arc::new(tokio::sync::Notify::new());
+        setup.claude_steps(&[
+            hangs(&launched),
+            reviews(&settles(&setup, 1)),
+            reviews(&settles(&setup, 2)),
+        ]);
+        cut_panel(&setup, &args, &launched);
+        forget_parts(&setup);
+        let both = spending(&args, &["codex", "sonnet"]);
+        run_panel(&setup, &both).expect_err("one call, two reviewers");
+        let held = panel(&setup, &args);
+        let lines = held_lines(&held);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("uncertain codex,sonnet attempt 1 of ")
+                && lines[0].contains("`--spent` of exactly one of codex,sonnet"),
+            "{lines:?}"
+        );
+        assert_eq!(setup.claude_calls().len(), 1);
+        let done = panel(&setup, &spending(&args, &["sonnet"]));
+        assert_eq!(last(&done), "answered 2 ran codex,sonnet failed -");
+        assert_eq!(
+            charged(&setup),
+            ["check opus 1 lost", "check opus 1 ok", "check opus 2 ok"]
+        );
+    }
+
+    /// Make `call`, its process gone once its answer was saved: it posted
+    /// nothing, and its record is as it was when its CLI started.
+    fn cut_once_saved(setup: &Setup, call: &ReviewCliArgs) -> Outcome {
+        let reviewer = call.for_cli.as_ref().or(call.cli.as_ref()).expect("whose");
+        let named = |value: &Option<String>| value.clone().expect("named");
+        // What a check's call posts before its CLI starts: its part.
+        let part = format!("inputs-{}-{reviewer}.md", named(&call.round));
+        let owes_part =
+            call.role.as_deref() == Some("check") && setup.on_pr(&setup.prs[0], &part) == 0;
+        setup.refuse_posts_after(u32::from(owes_part));
+        let ended = setup.outcome(call);
+        assert_eq!(ended.code, 5, "{:?}", ended.lines);
+        let dir = setup.dir();
+        let file = format!(
+            "inputs-{}-{reviewer}-{}-{}-",
+            named(&call.round),
+            named(&call.cli),
+            named(&call.attempt)
+        );
+        for name in listed(&dir) {
+            if name.starts_with(&file) {
+                fs::remove_file(dir.join(name)).expect("the end");
+            }
+        }
+        let usage = read(&dir, "cli-usage.tsv");
+        let (before, row) = usage.trim_end().rsplit_once('\n').expect("a row");
+        setup.step_file("cli-usage.tsv", &format!("{before}\n"));
+        let row = row.replace("\tok\t", "\tlost\t");
+        let whose = call
+            .for_cli
+            .as_ref()
+            .map_or_else(String::new, |of| format!(" for {of}"));
+        let record = format!("open\n{row}\nassignment 0123456789ab{whose}\n");
+        setup.step_file(".cli-call-9-1-1", &record);
+        let mut state = setup.world.forge.state();
+        state.before.remove("post_comment");
+        state.denied.clear();
+        drop(state);
+        Outcome::with_code(Vec::new(), 143)
+    }
+
+    /// #10100: a retry whose answer was saved before its process was gone is
+    /// answered: it is neither held, counted as failed nor made again.
+    #[test]
+    fn a_saved_answer_of_a_cut_off_retry_is_used() {
+        let setup = setup(ForgeKind::GitHub);
+        let clones = [setup.clone(), setup.clone()];
+        let clean = format!("{}\nresult: none\nfindings: 0", setup.heads_line());
+        setup.answer(&clean);
+        setup.claude_steps(&[fails(), reviews(&clean)]);
+        let args = round_of(
+            &setup,
+            "review",
+            1,
+            &[("codex", &clones[0]), ("sonnet", &clones[1])],
+        );
+        panel_by(&setup, &args, |call| {
+            if call.attempt.as_deref() == Some("2") {
+                Ok(cut_once_saved(&setup, call))
+            } else {
+                Ok(setup.outcome(call))
+            }
+        });
+        let refused = run_panel(&setup, &spending(&args, &["sonnet"])).expect_err("answered");
+        assert!(
+            refused.contains("sonnet has no uncertain call"),
+            "{refused}"
+        );
+        let done = panel(&setup, &args);
+        assert_eq!(done.code, 0, "{:?}", done.lines);
+        assert_eq!(last(&done), "answered 1 ran codex,sonnet failed -");
+        assert_eq!(setup.claude_calls().len(), 2);
+        assert_eq!(
+            charged(&setup),
+            [
+                "review codex 1 ok",
+                "review sonnet 1 failed",
+                "review sonnet 2 lost"
+            ]
+        );
+        assert_eq!(setup.on_pr(&setup.prs[0], "findings-1-sonnet.md"), 1);
+    }
+
+    #[derive(Parser)]
+    struct ChecksCli {
+        #[command(flatten)]
+        args: ChecksArgs,
+    }
+
+    /// #10100: a check whose one answer was saved before its process was gone,
+    /// the reviewer's own or a substitute's, goes through `checks merge`.
+    #[test]
+    fn a_saved_answer_of_a_cut_off_check_is_merged() {
+        for by in ["sonnet:2", "codex/sonnet:2"] {
+            let setup = setup(ForgeKind::GitHub);
+            let clones = [setup.clone(), setup.clone()];
+            setup.answer(&settles(&setup, 1));
+            let own = [("codex:1", &*clones[0]), ("sonnet:2", &*clones[1])];
+            if by != own[1].0 {
+                setup.claude_steps(&[]);
+                let missing = panel(&setup, &check_of(&setup, &own));
+                assert_eq!(missing.code, 2, "{:?}", missing.lines);
+            }
+            setup.claude_steps(&[reviews(&settles(&setup, 2))]);
+            let args = check_of(&setup, &[own[0], (by, &clones[1])]);
+            panel_by(&setup, &args, |call| {
+                if call.only.as_deref() == Some("1") {
+                    return Ok(setup.outcome(call));
+                }
+                setup.answer(&settles(&setup, 2));
+                Ok(cut_once_saved(&setup, call))
+            });
+            let made = charged(&setup).len();
+            let done = panel(&setup, &args);
+            assert_eq!(done.code, 0, "{by}: {:?}", done.lines);
+            assert_eq!(last(&done), "answered 2 ran codex,sonnet failed -");
+            let calls = charged(&setup);
+            assert_eq!(calls.len(), made + 1, "{by}: {calls:?}");
+            assert!(calls[made].ends_with(" 1 lost"), "{by}: {calls:?}");
+            merges(&setup);
+        }
+    }
+
+    /// #10100: a check gone after its usage row, as it posts its Codex total,
+    /// the reviewer's own or a substitute's, goes through `checks merge` with no
+    /// CLI started again.
+    #[test]
+    fn a_check_cut_off_after_its_usage_row_is_merged() {
+        for substitute in [false, true] {
+            let setup = setup(ForgeKind::GitHub);
+            let clones = [setup.clone(), setup.clone()];
+            setup.answer(&settles(&setup, 1));
+            let own = [("sonnet:2", &*clones[0]), ("codex:1", &*clones[1])];
+            let mut calls = own;
+            let mut cut = "1";
+            if substitute {
+                setup.claude_steps(&[]);
+                let missing = panel(&setup, &check_of(&setup, &own));
+                assert_eq!(missing.code, 2, "{:?}", missing.lines);
+                calls = [own[1], ("codex/sonnet:2", own[0].1)];
+                cut = "2";
+                setup.answer(&settles(&setup, 2));
+            } else {
+                setup.claude_steps(&[reviews(&settles(&setup, 2))]);
+            }
+            let args = check_of(&setup, &calls);
+            panel_by(&setup, &args, |call| {
+                if call.only.as_deref() != Some(cut) {
+                    return Ok(setup.outcome(call));
+                }
+                let rows = charged(&setup).len();
+                let usage = setup.dir().join("cli-usage.tsv");
+                gone_at_post_past(&setup.world.forge, usage, rows + 1);
+                catch_unwind(AssertUnwindSafe(|| setup.outcome(call))).expect_err("gone");
+                assert_eq!(charged(&setup).len(), rows + 1);
+                Ok(Outcome::with_code(Vec::new(), 143))
+            });
+            let made = charged(&setup);
+            assert!(made.last().is_some_and(|row| row == "check codex 1 ok"));
+            let done = panel(&setup, &args);
+            assert_eq!(done.code, 0, "{substitute}: {:?}", done.lines);
+            assert_eq!(charged(&setup), made, "{substitute}");
+            merges(&setup);
+        }
+    }
+
+    /// The process is gone, unwound, at the first post made once `usage` has
+    /// `rows` rows.
+    fn gone_at_post_past(forge: &Arc<FakeRunForge>, usage: PathBuf, rows: usize) {
+        let next = Arc::clone(forge);
+        let hook = CallHook(Box::new(move || {
+            let text = fs::read_to_string(&usage).unwrap_or_default();
+            assert!(text.lines().count() <= rows, "the process is gone");
+            gone_at_post_past(&next, usage, rows);
+        }));
+        forge.state().before.insert("post_comment".to_owned(), hook);
+    }
+
+    /// `checks merge` takes the answers of check round 2.
+    fn merges(setup: &Setup) {
+        let dir = setup.dir().display().to_string();
+        let line = [
+            "checks", "merge", "--dir", &dir, "--round", "1", "--into", "2", "codex", "sonnet",
+        ];
+        let merge = ChecksCli::try_parse_from(line).expect("parses");
+        let merged = checks::checks(&merge.args).expect("merged");
+        assert_eq!(merged.lines[0], "wrote findings-2.md");
+    }
+
+    /// #10100: while the usage file can't be written, a failed call of the same
+    /// CLI, attempt and second as a lost one does not take its hold, whichever
+    /// record comes first.
+    #[test]
+    fn a_failed_call_never_takes_a_lost_ones_hold() {
+        for (failed, lost, held_part) in [
+            ("1-1-1", "9-1-1", "sonnet"),
+            ("9-1-1", "1-1-1", "sonnet"),
+            ("1-1-1", "9-1-1", "codex"),
+            ("9-1-1", "1-1-1", "codex"),
+        ] {
+            let setup = setup(ForgeKind::GitHub);
+            let clones = [setup.clone(), setup.clone()];
+            let calls = [
+                ("opus/codex:1", &*clones[0]),
+                ("opus/sonnet:2", &*clones[1]),
+            ];
+            let args = check_of(&setup, &calls);
+            let launched = Arc::new(tokio::sync::Notify::new());
+            let (other, number) = if held_part == "sonnet" {
+                ("codex", 1)
+            } else {
+                ("sonnet", 2)
+            };
+            setup.claude_steps(&[hangs(&launched), reviews(&settles(&setup, number))]);
+            cut_panel(&setup, &args, &launched);
+            let dir = setup.dir();
+            let mut records = listed(&dir);
+            records.retain(|name| name.starts_with(".cli-call-"));
+            assert_eq!(records.len(), 1, "{records:?}");
+            let record = read(&dir, &records[0]);
+            let row = record.lines().nth(1).expect("a row");
+            fs::remove_file(dir.join(&records[0])).expect("the record");
+            let ended = row.replace("\tlost\t", "\tfailed\t");
+            for (name, text) in [
+                (
+                    failed,
+                    format!("ended\n{ended}\nassignment 0123456789ab for {other}\n"),
+                ),
+                (
+                    lost,
+                    format!("open\n{row}\nassignment 0123456789ab for {held_part}\n"),
+                ),
+            ] {
+                setup.step_file(&format!(".cli-call-{name}"), &text);
+            }
+            setup.step_file("cli-usage.tsv", &format!("{USAGE_HEADER}\n"));
+            let mode = fs::Permissions::from_mode(0o444);
+            fs::set_permissions(dir.join("cli-usage.tsv"), mode).expect("read-only");
+            for _ in 0..2 {
+                let held = panel(&setup, &args);
+                let lines = held_lines(&held);
+                assert_eq!(lines.len(), 1, "{lines:?}");
+                let start = format!("uncertain {held_part} attempt 1 of ");
+                assert!(lines[0].starts_with(&start), "{failed}: {lines:?}");
+            }
+            assert_eq!(setup.claude_calls().len(), 2, "{failed}: {held_part}");
+        }
+    }
+
+    /// #10100: the judge's call cut off within `review-panel` holds the round,
+    /// and `--spent sort` lets the next attempt sort it.
+    #[test]
+    fn a_judges_call_cut_off_in_a_round_holds_it() {
+        let setup = setup(ForgeKind::GitHub);
+        let clones = [setup.clone(), setup.clone()];
+        let text = format!(
+            "{}\n## 1. wrong\nsrc/a.rs:1\nfindings: 1",
+            setup.heads_line()
+        );
+        setup.answer(&text);
+        let launched = Arc::new(tokio::sync::Notify::new());
+        setup.claude_steps(&[reviews(&text), hangs(&launched), answers(KEPT)]);
+        let args = round_of(
+            &setup,
+            "review",
+            1,
+            &[("codex", &clones[0]), ("sonnet", &clones[1])],
+        );
+        let gone = review_panel(
+            &args,
+            |args, dir, parts| in_turn(|call| Ok(setup.outcome(call)), args, dir, parts),
+            |sort| {
+                setup.cut_off(sort, &launched);
+                Ok(Outcome::with_code(Vec::new(), 143))
+            },
+        )
+        .expect("a round");
+        assert_eq!(gone.code, 143, "{:?}", gone.lines);
+        for _ in 0..2 {
+            let held = panel(&setup, &args);
+            assert_eq!(held.code, 7, "{:?}", held.lines);
+            let line = last(&held);
+            assert!(line.starts_with("uncertain sort attempt 1 of "), "{line}");
+        }
+        assert_eq!(setup.claude_calls().len(), 2, "one review, one judge");
+        assert_eq!(review_lines(&setup), [] as [String; 0]);
+        let done = panel(&setup, &spending(&args, &["sort"]));
+        assert_eq!(done.code, 0, "{:?}", done.lines);
+        assert!(
+            done.lines.contains(&"call opus 2 ok".to_owned()),
+            "{:?}",
+            done.lines
+        );
+        assert_eq!(last(&done), "answered 1 ran codex,sonnet failed -");
+        assert_eq!(charged(&setup)[2..], ["sort opus 1 lost", "sort opus 2 ok"]);
+    }
+
     /// #9990: a check is answered only once each planned checker, or its
     /// substitute, answered, and a new finding in it is sorted.
     #[test]
@@ -1143,6 +1877,10 @@ mod sorting_tests {
         );
         assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
         assert_eq!(last(&outcome), "answered 2 ran codex,sonnet failed -");
+        assert_eq!(
+            review_lines(&setup),
+            ["2 ran codex,opus for sonnet failed sonnet"]
+        );
         assert!(
             outcome
                 .lines

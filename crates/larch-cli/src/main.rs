@@ -5260,9 +5260,33 @@ fn finish(ended: Result<ExitCode, larch_adapters::upgrade_larch::Failure>) -> Ex
     }
 }
 
+/// The process's arguments, an `implement-epic` call's `--handle` put as the
+/// arguments it stands for.
+fn arguments() -> Result<Vec<OsString>, String> {
+    let mut given: Vec<OsString> = env::args_os().collect();
+    if given
+        .get(1)
+        .is_some_and(|domain| domain == "implement-epic")
+    {
+        let call = given.split_off(2);
+        given.extend(implement_epic_commands::handles::expand(call)?);
+    }
+    Ok(given)
+}
+
 fn main() -> ExitCode {
     let metadata = larch_adapters::build_metadata();
-    let matches = match Cli::command().version(metadata.version()).try_get_matches() {
+    let arguments = match arguments() {
+        Ok(arguments) => arguments,
+        Err(why) => {
+            eprintln!("refused {why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let matches = match Cli::command()
+        .version(metadata.version())
+        .try_get_matches_from(arguments)
+    {
         Ok(matches) => matches,
         Err(error) => {
             let args: Vec<_> = env::args_os().collect();

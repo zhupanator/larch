@@ -23,7 +23,7 @@ repo: status
   ## main
 
 repo: config
-  core.repositoryformatversion=0
-  core.filemode=true
   core.bare=false
+  core.filemode=true
   core.logallrefupdates=true
+  core.repositoryformatversion=0

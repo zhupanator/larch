@@ -1017,6 +1017,28 @@ scheduled, merge-queue, and unknown events continue to run the full lane. The
 `full-rust-ci` label is a
 safe pull-request override because it can only force that same full path.
 
+### Validation receipts
+
+`make validate` checks a commit on a developer's Mac and pushes the ref
+`refs/larch-validated/v1/<tree id>`. The receipt guards against forgetting a
+check, not against forging one: anyone who can push to the repository can write
+such a ref for any tree. It is no evidence against a malicious author, and no
+reader may treat it as such.
+
+- The checks run the commit's own code as the developer, with the developer's
+  logins in reach. Never run `make validate` on code from a fork.
+- `gitleaks` reads the commits that a push would add before any ref is pushed,
+  also when the tree has a receipt already.
+- The checkout must be clean, and its commit and tree the same before the run,
+  after waiting and before the receipt is pushed. The receipt is read back, and
+  counts only if its commit has the tree in its name.
+- Old receipts are removed under a lease on the commit they name, and only after
+  a complete list of open pull requests was read. The command changes no other
+  ref.
+- Tools are downloaded over HTTPS and used only with the pinned checksum. The
+  Python linters have exact versions without checksums, as in CI.
+- It signals only processes that it recorded, each by pid and start time.
+
 ### Design
 
 Issue text, feature text, plan text, findings, ballots, scout output,

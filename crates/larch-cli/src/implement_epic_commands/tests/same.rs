@@ -4,8 +4,10 @@ mod same_tests {
     use crate::implement_epic_commands::{
         Verb,
         checks::{self, ChecksArgs},
+        same::LocalGit,
     };
     use clap::Parser;
+    use larch_core::implement_epic::same::SameGit as _;
     use std::{fs, path::Path, process::Command};
 
     #[derive(Parser)]
@@ -135,6 +137,20 @@ mod same_tests {
         assert_eq!(git(root, &["status", "--porcelain"]), status, "untouched");
         assert_eq!(git(root, &["rev-parse", "HEAD"]), at, "untouched");
         word.to_owned()
+    }
+
+    #[test]
+    fn a_replay_that_cannot_clone_shows_all_that_git_printed() {
+        let (dir, before) = clone(&[("f.txt", b"f\n")], &[("f.txt", b"g\n")], &[("h", b"h\n")]);
+        let git = LocalGit::open(dir.path()).expect("open");
+        fs::write(dir.path().join(".git/config"), "no config\n").expect("write");
+        let error = git.replay(&before, &before).expect_err("refused");
+        assert!(
+            error.starts_with("the replay's clone failed: ")
+                && error.contains("bad config line 1")
+                && error.ends_with("and the repository exists."),
+            "{error}"
+        );
     }
 
     #[test]

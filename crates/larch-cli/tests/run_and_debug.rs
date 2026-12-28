@@ -582,6 +582,81 @@ fn the_skill_says_when_a_bug_joins_an_open_issue() {
     }
 }
 
+/// Typed at the terminal, the documented form loads the target beside this
+/// skill and gives both the target's arguments (#10080). Claude Code does
+/// that, so only the text that tells the agent what to do can be tested here.
+#[test]
+fn the_skill_takes_a_target_that_the_same_message_loaded() {
+    let skill = include_str!("../../../skills/run-and-debug/SKILL.md");
+    for part in [
+        "That skill is the target, and `$ARGUMENTS` are its arguments.",
+        "the first after this one is the target only if that is certain. Otherwise ask.",
+        "**Neither:** ask which skill is meant.",
+        "Do nothing of the target's, its lifecycle included, before the command below accepts its name.",
+        "After a refusal, follow none of a text already loaded",
+        "`Base directory for this skill`, which must be the resolved file's.",
+        "Don't load it a second time, and don't ask for it to be typed again",
+        "follow it as if `--lifecycle-parent-context` and this run's `CONTEXT_FILE` came before them, so that its run has this one as its parent.",
+    ] {
+        assert!(skill.contains(part), "{part}");
+    }
+}
+
+/// A named target has no text to check until the Skill tool loads it, and a
+/// stacked one is loaded already: each is checked before it is followed.
+#[test]
+fn the_skill_checks_the_loaded_directory_before_following_either_target() {
+    let skill = include_str!("../../../skills/run-and-debug/SKILL.md");
+    let (_, start) = skill.split_once("Start the target:").expect("start");
+    for (branch, steps) in [
+        (
+            "- **Named:** ",
+            [
+                "invoke it here via the Skill tool",
+                "As soon as its text loads, before you follow any of it, check its base directory.",
+                "On a mismatch, stop and follow none of it.",
+            ],
+        ),
+        (
+            "- **Stacked:** ",
+            [
+                "check the loaded text's base directory first.",
+                "On a mismatch, stop and follow none of it.",
+                "Follow the loaded text with its arguments unchanged.",
+            ],
+        ),
+    ] {
+        let mut rest = start
+            .lines()
+            .find_map(|line| line.strip_prefix(branch))
+            .expect(branch);
+        for step in steps {
+            (_, rest) = rest.split_once(step).expect(step);
+        }
+    }
+}
+
+/// When a combined issue's repair starts (#10107): the session's judgment
+/// too, so the text must give each case one action.
+#[test]
+fn the_skill_says_when_a_repair_starts() {
+    let skill = include_str!("../../../skills/run-and-debug/SKILL.md");
+    for part in [
+        "**At once**, whatever its size, when it holds a bug that blocks the target with no safe workaround, or whose fix a patched copy needs.",
+        "**Not yet**, while it holds only very small work. Leave it open and unstarted, so that later bugs can join.",
+        "at any point of the run and beside the target and other repairs, once it holds enough for one coherent PR",
+        "not the number of bugs",
+        "no agent, open PR or issue under way has the same files or behavior in hand",
+        "the target allows repairs now. Otherwise the issue waits and goes on collecting.",
+        "**At the end**, when the target's work is over, whatever its size.",
+        "None is dropped as too small.",
+        "Start no repair between its mandatory waits.",
+        "leave the repair and its start there",
+    ] {
+        assert!(skill.contains(part), "{part}");
+    }
+}
+
 const SEEDED: &str = include_str!("fixtures/run-and-debug/average");
 
 impl World {

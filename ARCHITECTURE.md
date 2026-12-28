@@ -1,8 +1,8 @@
 # Rust Architecture
 
 Larch ships one released Rust executable named `larch`. The dependency-free
-`larch-harness-mark` and `larch-residual-bash-paths` developer/CI helpers are
-the narrow exceptions. The Rust workspace grows by domain, with one owner for
+`larch-harness-mark`, `larch-residual-bash-paths` and `larch-validate`
+developer/CI helpers are the narrow exceptions. The Rust workspace grows by domain, with one owner for
 each runtime behavior.
 
 ## Crates
@@ -15,6 +15,7 @@ each runtime behavior.
 | `larch-harness-mark` | Dependency-free developer/CI bootstrap helpers. Its library preserves the `timing harness-mark` child-row contract and owns residual-Bash manifest validation shared with `larch residual-bash paths`. Its standard-library-only binaries avoid Cargo workspace setup and compiling the released CLI before a harness child or shellcheck begins. Neither binary is a release artifact. | None. |
 | `larch-lint` | Library-only repository policy tooling exposed through `larch lint`. | None of the product crates. |
 | `larch-test-support` | Workspace-only fixture builders for files, environments, clocks, processes, HTTP responses, Git repositories, run-log corpora, and reporting parity snapshots. Product crates may use it only as a dev-dependency. | `larch-core`. |
+| `larch-validate` | The driver of `make validate`: the queue, the checks, the receipt and the protection of the Mac. It uses the standard library alone, so that `rustc` builds it without Cargo. It is no release artifact and no plugin runtime entrypoint. | None. |
 
 The product dependency direction is:
 
@@ -238,6 +239,9 @@ work:
   residual-Bash reader validates the shared manifest owner, checks every path
   exists, and emits NUL-delimited paths for shellcheck. Neither helper is a
   plugin runtime entrypoint or release artifact.
+- `larch-validate` can't use the adapters for the same reason. All programs that
+  it checks with start in `src/host.rs`, behind a trait that tests replace; its
+  one other process call starts its own worker. Its Git calls are in `src/git.rs`.
 
 Do not add Octocrab or Google clients until their implementation leaf lands.
 That leaf must centralize the reviewed version and rustls-only features in the

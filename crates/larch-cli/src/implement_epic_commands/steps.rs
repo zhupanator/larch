@@ -8,10 +8,12 @@ use super::{
     binding::{Pace, is_gitlab, with_forge},
     carrying::is_past,
     checkpoint::{durable, not_adopted_line, session_start, unadopt},
-    finding, named_step, read_file, read_optional_file,
+    finding,
+    handles::Holder,
+    named_step, posting, read_file, read_optional_file,
     recording::{StateLock, keep_line},
     recovering::refuse_hiding,
-    round_names,
+    round_names, step_log,
     version::Identity,
 };
 use larch_core::implement_epic::{
@@ -19,8 +21,9 @@ use larch_core::implement_epic::{
     forge::{ChangeState, Failure, RunForge},
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
     handback::{
-        OwnerHandback, Verdict, WorkerClaim, check_worker as check_counts, compiled, parse_owner,
-        record_owner,
+        OwnerHandback, Verdict, WorkerClaim, check_worker as check_counts,
+        compiled::{self, Compiled},
+        parse_owner, record_owner,
         recording::{RecordLine, digest},
     },
     limit,
@@ -853,19 +856,8 @@ fn start_line(
 
 /// The owner brief's land line: the session agent lands a step that merges
 /// after others or has a check around its merge; the owner lands any other.
-fn land_line(run: &Run, step: &Step) -> String {
-    let note = step.note.to_ascii_lowercase();
-    let check = ["before the merge", "after the merge", "around the merge"]
-        .iter()
-        .any(|phrase| note.contains(phrase));
-    let why = if !step.merge_after.is_empty() {
-        Some("it merges after other steps")
-    } else if check {
-        Some("a check runs around the merge")
-    } else {
-        None
-    };
-    if let Some(why) = why {
+fn land_line(step: &Step) -> String {
+    if let Some(why) = session_lands(step) {
         // #9207: the session agent, never a loop driver, lands it.
         return format!(
             "The session agent lands this step ({why}): at agreement, hand back `agreed`."
@@ -879,10 +871,23 @@ fn land_line(run: &Run, step: &Step) -> String {
     // #9207: the owner lands before the session records its PRs, so it
     // names them and their agreed heads.
     format!(
-        "You land this step: `\"${{CLAUDE_PLUGIN_ROOT}}/scripts/larch.sh\" implement-epic land --run {} --step {} --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits.{keep}",
-        run.dir.display(),
-        step.name
+        "You land this step: `\"${{CLAUDE_PLUGIN_ROOT}}/scripts/larch.sh\" implement-epic land --handle <handle> --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits.{keep}"
     )
+}
+
+/// Why the session agent lands `step`, `None` where its owner does.
+pub(super) fn session_lands(step: &Step) -> Option<&'static str> {
+    let note = step.note.to_ascii_lowercase();
+    let check = ["before the merge", "after the merge", "around the merge"]
+        .iter()
+        .any(|phrase| note.contains(phrase));
+    if !step.merge_after.is_empty() {
+        Some("it merges after other steps")
+    } else if check {
+        Some("a check runs around the merge")
+    } else {
+        None
+    }
 }
 
 pub(super) fn dashed(items: &[String]) -> String {
@@ -956,7 +961,7 @@ fn builtins(
                 &start_line(step, now, &super::file_names(dir), next, fix_round(dir)),
             ),
         ),
-        ("land_line", land_line(run, step)),
+        ("land_line", land_line(step)),
     ]
 }
 
@@ -1060,9 +1065,9 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         .then(|| super::fixing::place_clone(at, role, attempt, &panel.changes, &mut values))
         .transpose()?
         .flatten();
-    if role == brief::Role::Owner {
-        owner_values(run, step, &template, &mut values)?;
-    }
+    owner_values(run, (role, step), &template, &mut values)?;
+    let agent = (role, number, round, attempt);
+    place_handle(run, &args.step, &template, agent, &mut values)?;
     let filled = brief::fill(&template, &values, &["context", "findings"])?;
     let part =
         super::debugging::brief_part(run, (&args.step, role.is_panel(), &description), root)?;
@@ -1092,6 +1097,31 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     Ok(Outcome::ok(lines))
 }
 
+/// The handle of an owner's or a fixer's calls, for a template that has one
+/// (#10050): `agent` is its role, its number, its round and its attempt.
+///
+/// # Errors
+/// Refuses another role's template, and names a record it can't write.
+fn place_handle(
+    run: &Run,
+    step: &str,
+    template: &str,
+    (role, number, round, attempt): (brief::Role, u32, u32, Option<u32>),
+    values: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    if !template.contains("{{handle}}") {
+        return Ok(());
+    }
+    let holder = match (role, attempt) {
+        (brief::Role::Owner, _) => Holder::Owner(number),
+        (brief::Role::Fixer, Some(attempt)) => Holder::Fixer { round, attempt },
+        _ => return Err(format!("no handle for a {}'s brief", role.word())),
+    };
+    let handle = super::handles::make(run, Some(step), holder)?;
+    values.insert("handle".to_owned(), handle);
+    Ok(())
+}
+
 /// Protocol 2's owner brief's values beyond the built-ins (#9207): the
 /// issue's URL, read from the forge, and `<clone>` for the clone the owner
 /// makes with `clone` after its brief.
@@ -1100,10 +1130,13 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
 /// Refuses a step with no issue, and an issue the forge cannot read.
 fn owner_values(
     run: &Run,
-    step: &Step,
+    (role, step): (brief::Role, &Step),
     template: &str,
     values: &mut BTreeMap<String, String>,
 ) -> Result<(), String> {
+    if role != brief::Role::Owner {
+        return Ok(());
+    }
     // #9207: the owner makes its clones with `clone`, after its brief, so
     // its clone-call sentence names the one `clone` printed.
     if template.contains("{{clone}}") {
@@ -1412,13 +1445,24 @@ pub fn log(args: &LogArgs) -> Verb {
     }
     // A review's seats may be given apart by blanks: the log gets the form.
     let text = match timeline::check(protocol, &args.phase, &args.text)? {
-        Some(timeline::Text::Review(review)) => review.to_string(),
-        _ => args.text.clone(),
+        // An older brief's owner gives a line that is there already (#9800).
+        Some(timeline::Text::Review(review)) if args.step != "-" => {
+            step_log::review(&run, &args.step, &review)?;
+            None
+        }
+        Some(timeline::Text::Triage(triage)) if args.step != "-" => {
+            step_log::triage(&run, &args.step, &triage)?;
+            None
+        }
+        Some(timeline::Text::Review(review)) => Some(review.to_string()),
+        _ => Some(args.text.clone()),
     };
-    run.log(
-        &args.step,
-        &waiting::log_line(&utc_now(), &args.phase, &text),
-    )?;
+    if let Some(text) = text {
+        run.log(
+            &args.step,
+            &waiting::log_line(&utc_now(), &args.phase, &text),
+        )?;
+    }
     // These phases' texts start with their round's bare number.
     if protocol == 2
         && ["review", "triage", "discuss", "decided"].contains(&args.phase.as_str())
@@ -1758,20 +1802,33 @@ pub(super) fn kind_form(kind: &str) -> String {
 /// directory's `<run>/steps/<step>`.
 fn check_compiled(dir: &Path, round: u32) -> Verb {
     let (run, step) = step_of(dir)?;
-    let step = step.as_str();
     if run.protocol()? != 2 {
         return Err("--kind compiled is protocol 2's".to_owned());
     }
-    let migrated = super::checkpoint::migrated(&run, step);
-    let compiled = compiled::check(round, &settle_files(dir)?, migrated)
-        .map_err(|faults| faults.join("; "))?;
-    for note in &compiled.notes {
-        note_once(&run, step, note)?;
-    }
+    let compiled = checked_list(&run, &step, dir, round)?;
     Ok(Outcome::ok(vec![format!(
         "findings-{round}.md: {} blocking, {} not blocking",
         compiled.blocking, compiled.not_blocking
     )]))
+}
+
+/// Round `round`'s compiled list, checked, its records in the step's log.
+///
+/// # Errors
+/// A list that is not what the tally makes, and a log not read or written.
+pub(super) fn checked_list(
+    run: &Run,
+    step: &str,
+    dir: &Path,
+    round: u32,
+) -> Result<Compiled, String> {
+    let migrated = super::checkpoint::migrated(run, step);
+    let compiled = compiled::check(round, &settle_files(dir)?, migrated)
+        .map_err(|faults| faults.join("; "))?;
+    for note in &compiled.notes {
+        note_once(run, step, note)?;
+    }
+    Ok(compiled)
 }
 
 /// The run and step of a step directory, `<run>/steps/<step>`.
@@ -1965,6 +2022,12 @@ pub fn settle(args: &SettleArgs) -> Verb {
     if let Some((run, step)) = &step
         && run.protocol()? == 2
     {
+        // The line that a cut between the post and it left out.
+        let triage = format!("triage-{}.md", args.round);
+        let text = read_file(&args.dir.join(&triage))?;
+        if posting::confirmed(&args.dir, &triage, &text)? == Some(true) {
+            step_log::triaged(run, step, args.round)?;
+        }
         for line in lines.iter().filter(|line| line.starts_with("settled ")) {
             log_settled(run, step, line)?;
         }

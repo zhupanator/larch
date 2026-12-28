@@ -291,6 +291,10 @@ impl GitRepository {
             .set("GIT_CONFIG_NOSYSTEM", "1")
             .set("GIT_CONFIG_GLOBAL", null_device())
             .set("GIT_TERMINAL_PROMPT", "0")
+            // No upkeep after a commit: it would be a program for nothing.
+            .set("GIT_CONFIG_COUNT", "1")
+            .set("GIT_CONFIG_KEY_0", "maintenance.auto")
+            .set("GIT_CONFIG_VALUE_0", "false")
             .set("GIT_AUTHOR_NAME", "Larch Fixture")
             .set("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
             .set("GIT_COMMITTER_NAME", "Larch Fixture")

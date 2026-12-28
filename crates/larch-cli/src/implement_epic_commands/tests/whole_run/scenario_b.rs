@@ -1,11 +1,13 @@
-//! Scenario b, review paths (#9210 rule 5b), on both fake forges: one step
-//! whose Sonnet fails both attempts, so Codex reviews alone; one whose Codex
-//! and Sonnet both fail, so Opus stands in; one whose pipeline is red before
-//! its review, a round of its own; one through every review round
-//! (`rounds.rs`); and one with a round of every kind (`round_kinds.rs`). Each failed CLI is an anomaly by the outage rule, and the
-//! run goes on to `done`.
+//! Scenario b, review paths (#9210 rule 5b), on both fake forges, in three
+//! runs that can go on at the same time. In the first, one step whose Sonnet
+//! fails both attempts, so Codex reviews alone; one whose Codex and Sonnet
+//! both fail, so Opus stands in; and one whose pipeline is red before its
+//! review, a round of its own. Each failed CLI is an anomaly by the outage
+//! rule. In the second, one step through every review round (`rounds.rs`). In
+//! the third, one with a round of every kind (`round_kinds.rs`). Each run goes
+//! on to `done`.
 use super::{
-    super::{check, names},
+    super::{Names, check, names},
     harness::Harness,
     panel::Call,
     play::{Counts, Owner, Session},
@@ -142,15 +144,24 @@ fn red_first(owner: &Owner, issue: &str) -> (String, Counts) {
     (head, Counts::clean(reviewers))
 }
 
-/// The scenario on one forge; the harness, for the coverage gate.
-pub fn scenario_b(kind: ForgeKind) -> Harness {
+/// The run of `steps`, each with its issue's number and its review, to `done`
+/// on one forge, ended with `report`. `check` reads the session before the loop
+/// ends. The harness, for the coverage gate.
+fn run(
+    kind: ForgeKind,
+    asked: &[(&'static str, u32, Review)],
+    report: &str,
+    check: fn(&Session, &Names),
+) -> Harness {
     let harness = Harness::new(kind);
     let n = names(kind);
     serve(&harness, n.app);
     let mut issues = BTreeMap::new();
     let mut steps = Vec::new();
-    for (step, number) in [("b1", 5), ("b2", 6), ("b3", 7), ("b4", 8), ("b5", 9)] {
+    let mut reviews: BTreeMap<&'static str, Review> = BTreeMap::new();
+    for &(step, number, review) in asked {
         let issue = harness.child(n.app, number);
+        reviews.insert(step, review);
         steps.push(Step::new(step, StepKind::Issue, Some(&issue)));
         issues.insert(step, issue);
     }
@@ -164,14 +175,7 @@ pub fn scenario_b(kind: ForgeKind) -> Harness {
     };
     session.verb("waiting-check", &[]);
     session.verb("continuation-read", &[]);
-    let reviews: [(&str, Review); 5] = [
-        ("b1", sonnet_out),
-        ("b2", both_out),
-        ("b3", red_first),
-        ("b4", every_round),
-        ("b5", every_kind),
-    ];
-    let mut acts = Acts::new(&harness, kind, issues, reviews.into_iter().collect());
+    let mut acts = Acts::new(&harness, kind, issues, reviews);
     loop {
         match acts.pass(&session).as_str() {
             "go" => {}
@@ -179,31 +183,8 @@ pub fn scenario_b(kind: ForgeKind) -> Harness {
             verdict => panic!("ended `{verdict}`: {:?}", acts.done),
         }
     }
-    session.end_done(
-        1,
-        "Five steps landed through the panel's outages, a red, and every kind of round.\n",
-    );
-
-    // Each outage was logged as an anomaly, and each step's log says who
-    // reviewed and who failed.
-    let anomalies =
-        fs::read_to_string(Path::new(&session.run).join("anomalies.md")).expect("anomalies");
-    assert!(
-        anomalies.contains("b1: review 1 codex, sonnet failed"),
-        "{anomalies}"
-    );
-    assert!(
-        anomalies.contains("b2: review 1 opus, codex sonnet failed"),
-        "{anomalies}"
-    );
-    assert!(!anomalies.contains("b3: "), "{anomalies}");
-    let pr = format!("{}{}29", n.app, n.change);
-    let comments: Vec<String> = harness.world.forge.state().changes[&pr]
-        .comments
-        .iter()
-        .map(|comment| comment.body.clone())
-        .collect();
-    named_everywhere(&comments, &session.step_dir("b5"));
+    session.end_done(1, report);
+    check(&session, &n);
     drop(session);
     let ended = harness.loop_end().expect("loop-end");
     assert_eq!(ended[0], "done", "{ended:?}");
@@ -222,10 +203,77 @@ pub fn scenario_b(kind: ForgeKind) -> Harness {
     harness
 }
 
+/// The panel's outages and a red pipeline. Each outage was logged as an
+/// anomaly, and each step's log says who reviewed and who failed.
+pub fn outages(kind: ForgeKind) -> Harness {
+    run(
+        kind,
+        &[
+            ("b1", 5, sonnet_out),
+            ("b2", 6, both_out),
+            ("b3", 7, red_first),
+        ],
+        "Three steps landed through the panel's outages and a red.\n",
+        |session, _| {
+            let anomalies = fs::read_to_string(Path::new(&session.run).join("anomalies.md"))
+                .expect("anomalies");
+            assert!(
+                anomalies.contains("b1: review 1 of 3 (round 1) codex, sonnet failed"),
+                "{anomalies}"
+            );
+            assert!(
+                anomalies.contains("b2: review 1 of 3 (round 1) opus, codex sonnet failed"),
+                "{anomalies}"
+            );
+            assert!(!anomalies.contains("b3: "), "{anomalies}");
+        },
+    )
+}
+
+/// Every review round of a step, to the caps.
+pub fn rounds(kind: ForgeKind) -> Harness {
+    run(
+        kind,
+        &[("b4", 8, every_round)],
+        "One step landed through every review round.\n",
+        |_, _| {},
+    )
+}
+
+/// A round of every kind, each named the same everywhere.
+pub fn round_kinds(kind: ForgeKind) -> Harness {
+    run(
+        kind,
+        &[("b5", 9, every_kind)],
+        "One step landed through every kind of round.\n",
+        |session, n| {
+            let pr = format!("{}{}29", n.app, n.change);
+            let comments: Vec<String> = session.harness.world.forge.state().changes[&pr]
+                .comments
+                .iter()
+                .map(|comment| comment.body.clone())
+                .collect();
+            named_everywhere(&comments, &session.step_dir("b5"));
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::coverage::passes;
+
     #[test]
-    fn scenario_b_takes_every_review_path_to_done() {
-        super::super::coverage::passes("b. review paths");
+    fn scenario_b_goes_through_outages_and_a_red_to_done() {
+        passes("b. outages and a red");
+    }
+
+    #[test]
+    fn scenario_b_takes_every_review_round_to_done() {
+        passes("b. every review round");
+    }
+
+    #[test]
+    fn scenario_b_takes_every_kind_of_round_to_done() {
+        passes("b. every kind of round");
     }
 }

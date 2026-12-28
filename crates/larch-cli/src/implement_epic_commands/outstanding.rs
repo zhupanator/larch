@@ -9,12 +9,16 @@
 //! only once its row is durably in the file, so an append cut short anywhere
 //! is completed later, once, with no call made again.
 //!
+//! A `lost` row names the CLI that ran and not whose part of a check it filled,
+//! so before such a record goes, that word is kept beside the usage file, in a
+//! file of its own (#10100).
+//!
 //! The process of an `open` record holds a system lock on it, which ends with
 //! the process, so a call under way is never taken for a lost one.
 
 use super::{all_file_names, locks, read_optional_file, round_files::write_durable, round_inputs};
 use larch_core::{
-    HeldFile,
+    HeldFile, hex_lower,
     implement_epic::{
         calls::Call,
         cost::cli::{LOST, USAGE_FILE, USAGE_HEADER, UsageRow, parse_usage_row},
@@ -22,6 +26,7 @@ use larch_core::{
         panel_pins::Role,
     },
 };
+use sha2::{Digest as _, Sha256};
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io::{Read as _, Seek as _, SeekFrom, Write as _},
@@ -32,6 +37,11 @@ use std::{
 /// What a record's name begins with. No run carries a file whose name begins
 /// with a dot into another.
 const PREFIX: &str = ".cli-call-";
+
+/// What the name of the file begins with that keeps whose part of a check a
+/// lost call filled: its row and that reviewer, a line each. The rest is the
+/// record's own and the text's digest, so a record settled twice leaves one.
+const LOST_PREFIX: &str = ".cli-lost-";
 
 /// A call's own record, held as under way until dropped.
 pub(super) struct Started {
@@ -109,6 +119,7 @@ impl Started {
 
 /// A call whose row is not in the usage file: the row, and whose part of the
 /// round the call fills.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Known {
     pub(super) row: UsageRow,
     pub(super) reviewer: String,
@@ -129,6 +140,48 @@ pub(super) struct Outstanding {
     pub(super) unrecorded: Vec<Known>,
     /// The usage file's text.
     pub(super) usage: std::io::Result<String>,
+}
+
+/// The lost calls of checks whose part is kept in `dir`.
+///
+/// # Errors
+/// A file of one, or the list of them, that can't be read.
+pub(super) fn lost_parts(dir: &Path) -> Result<Vec<Known>, String> {
+    let mut names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    names.retain(|name| name.starts_with(LOST_PREFIX));
+    names.sort();
+    names
+        .iter()
+        .map(|name| {
+            let path = dir.join(name);
+            let failed = |why: String| format!("{}: {why}", path.display());
+            let text = read_optional_file(&path)?;
+            let lines: Vec<&str> = text.lines().collect();
+            let [row, reviewer] = *lines.as_slice() else {
+                return Err(failed("it names no lost call's part".to_owned()));
+            };
+            Ok(Known {
+                row: parse_usage_row(row).map_err(failed)?,
+                reviewer: reviewer.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// Keep whose part of a check the call of the record `name` filled, when it is
+/// lost: only the record says it.
+///
+/// # Errors
+/// The file could not be written.
+fn keep_part(dir: &Path, name: &str, record: &Record) -> Result<(), String> {
+    if record.usage.status != LOST || record.usage.role != Role::Check {
+        return Ok(());
+    }
+    let text = format!("{}\n{}\n", record.row, record.known().reviewer);
+    let digest = hex_lower(&Sha256::digest(text.as_bytes()));
+    let call = name.strip_prefix(PREFIX).unwrap_or(name);
+    let file = format!("{LOST_PREFIX}{call}-{}", &digest[..12]);
+    write_durable(dir, &file, text.as_bytes(), None)
 }
 
 /// Put the row of every ended call of `dir` that is still outstanding into
@@ -205,10 +258,12 @@ fn settle_with(
     for (name, mut record) in records {
         let put = match (&fault, &held) {
             (Some(why), _) => Err(why.clone()),
-            (None, Some(usage)) => put(dir, &name, &mut record, usage, all_read).and_then(|()| {
-                let path = dir.join(&name);
-                remove(&path).map_err(|error| format!("{}: {error}", path.display()))
-            }),
+            (None, Some(usage)) => keep_part(dir, &name, &record)
+                .and_then(|()| put(dir, &name, &mut record, usage, all_read))
+                .and_then(|()| {
+                    let path = dir.join(&name);
+                    remove(&path).map_err(|error| format!("{}: {error}", path.display()))
+                }),
             (None, None) => continue,
         };
         if let Err(why) = put {

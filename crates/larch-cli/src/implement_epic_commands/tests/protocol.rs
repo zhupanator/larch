@@ -307,6 +307,22 @@ mod protocol_tests {
         }
     }
 
+    /// #10100: each list of a stack's heads or merges may start with the `-`
+    /// of its merged first PR, given as the docs do.
+    #[test]
+    fn a_list_may_start_with_the_dash_of_a_merged_pr() {
+        use clap::Parser;
+        for line in [
+            "review-panel --run R --step s1 --role check --round 2 --prs a#1,a#2 --call codex b c --before -,abc",
+            "review-cli --before -,abc",
+            "reviewed --run R --step s1 --prs a#1,a#2 --heads -,abc --merged -,abc",
+            "land --run R --step s1 --prs a#1,a#2 --heads -,abc",
+        ] {
+            Line::try_parse_from(std::iter::once("implement-epic").chain(line.split(' ')))
+                .unwrap_or_else(|error| panic!("{line}: {error}"));
+        }
+    }
+
     #[test]
     fn protocols_and_records_meet_on_github() {
         records_meet(ForgeKind::GitHub);

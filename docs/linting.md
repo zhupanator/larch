@@ -41,6 +41,7 @@ Larch uses [pre-commit](https://pre-commit.com/) as the source of truth for lint
 | Live skill prompt structure | Paths declared in `crates/larch-lint/config/skill-structure-pins.jsonl` | Rust `larch lint rule skill-structure` evaluates the live contains, absence, count, order, line, proximity, and path contracts migrated from the retired test suite. It is separate from `skill-documentation`: that rule owns catalog identity, while this rule owns exact prompt structure and reports the manifest pin ID. Focused coverage lives in `crates/larch-lint/tests/skill_structure.rs`. |
 | Bash 3.2 portability | paths in `scripts/agent-lint-script-inventory.txt` | Agent-lint G010 is promoted to an error and scans the explicit inventory on every invocation, including pre-commit runs, independent of global exclusions. It rejects Bash 4+ constructs such as associative arrays, namerefs, `mapfile`/`readarray`, case-conversion expansions (`${var^^}` / `${var^}` / `${var,,}` / `${var,}`), `&>>`, coprocs, unsafe empty-array expansions, and direct `command <grep-family>` probes in `if`/`elif` conditions. Run via `make agent-lint` and CI's dedicated `agent-lint` job. |
 | Bash 3.2 non-ASCII expansion boundary | tracked `.sh` and `.inc.bash` files plus Bash, sh, and shell Markdown fences | Rust `larch lint rule bash32-nonascii-expansion` rejects a bare `$name` immediately followed by a non-ASCII character. Use `${name}` to make the expansion boundary explicit. Single-quoted literals, comments, braced expansions, and ASCII suffixes are accepted. Suppress a reviewed fixture on the same line with `lint-bash32-nonascii-expansion: ok <reason>`. Focused coverage lives in `crates/larch-lint/tests/bash32_nonascii_expansion.rs`. |
+| Expansions refused on Bash 3.2 | Bash, sh, and shell Markdown fences under `skills/`, `.claude/skills/` and `agents/` | Rust `larch lint rule bash32-refused-expansion` rejects a quoted string, a command substitution or another `${…}` inside `${…}`. Claude Code refuses to run such a Bash tool call on macOS's Bash 3.2. `BASH_AUTHORING.md` section 3 gives the replacements. Focused coverage lives in `crates/larch-lint/tests/bash32_refused_expansion.rs`. |
 | Renderer substitution safety | paths in `scripts/agent-lint-script-inventory.txt` | Agent-lint G009 rejects unsafe `${var//pattern/$replacement}` substitutions, including reason-bearing waivers and heredoc exclusions. |
 | SKILL.md flag signatures | `skills/**/SKILL.md` plus target `.sh` scripts | The pinned `agent-lint` rule S059 scans fenced shell invocations in public skill prompts, assembles multiline commands, and verifies each `--flag` has a matching case arm in the shipped target script. Run explicitly with `make agent-lint` or the manual pre-commit stage; CI runs `agent-lint`. |
 | SKILL.md awk field references | `skills/*/SKILL.md`, `.claude/skills/*/SKILL.md` | The pinned `agent-lint` rule S060 scans fenced `bash`, `sh`, and `shell` prompt snippets and rejects bare awk `$<digit>` field references. Prompt rendering may strip `$1`/`$2`; move KV parsing behind a typed `scripts/larch.sh` command. Run explicitly with `make agent-lint` or the manual pre-commit stage; CI runs `agent-lint`. |
@@ -184,6 +185,12 @@ There are four pre-commit-driven paths:
 by CI lint jobs. That utility environment does not run or test larch runtime
 code. `agent-sync` restores the
 trusted Cargo-input and lint-dependency caches, then runs `make agent-sync`.
+
+## Validation on the Mac
+
+`make validate` runs every check of this page and all tests on one commit, and
+publishes a receipt. `make validate-quick` runs the linters on the changed files
+before it compiles anything. See [Validation on the Mac](validate.md).
 
 ## Shellcheck Engine
 

@@ -1172,7 +1172,13 @@ mod tests {
         assert!(bootstrap.contains("sha256sum --check --strict --status -"));
         assert!(bootstrap.contains("--proto '=https' --proto-redir '=https'"));
         assert!(workflow.contains("detect --source . --config \"$GITHUB_WORKSPACE/.gitleaks.toml\" --redact --no-banner --no-git"));
-        assert!(workflow.contains("detect --source . --config \"$GITHUB_WORKSPACE/.gitleaks.toml\" --redact --no-banner --log-opts \"${BASE}..HEAD\""));
+        assert!(workflow.contains("detect --source . --config \"$GITHUB_WORKSPACE/.gitleaks.toml\" --redact --no-banner --no-color --log-opts \"$1\""));
+        assert!(workflow.contains("scan_history \"--remerge-diff ${BASE}..HEAD\""));
+        assert!(
+            workflow.contains(
+                "scan_history \"--diff-merges=first-parent --min-parents=3 ${BASE}..HEAD\""
+            )
+        );
         assert!(cache_publication.contains("Save verified gitleaks binary"));
         assert!(!workflow.contains("Save verified gitleaks binary"));
         assert!(!workflow.contains("scripts/larch.sh\" lint gitleaks"));

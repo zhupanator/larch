@@ -10,7 +10,12 @@
 //! Its prose names a round by its kind; a bare number is for a file or an
 //! argument.
 
-use super::{BriefArgs, Run, binding::with_forge, restricting, round_names::Rounds};
+use super::{
+    BriefArgs, Run,
+    binding::with_forge,
+    restricting::{self, Reader},
+    round_names::Rounds,
+};
 use larch_core::implement_epic::{
     brief::{self, Role},
     clone::parse_prs,
@@ -118,8 +123,12 @@ pub(super) fn panel(
         let (issue, lines, read) = forge_lines(run, step, set.get("prs").map(String::as_str))?;
         values.insert("issue_url", issue.url);
         values.insert("pr_lines", lines);
-        let fixes = (role == Role::Fixer).then_some(args.number.unwrap_or(1));
-        paths = restricting::limit(dir, &step.name, (&issue.body, &read), fixes)?;
+        let reader = if role == Role::Fixer {
+            Reader::Fixer(args.number.unwrap_or(1))
+        } else {
+            Reader::Reviewer
+        };
+        paths = restricting::limit(dir, &step.name, (&issue.body, &read), reader)?;
         read
     } else {
         Vec::new()

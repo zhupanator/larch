@@ -1201,11 +1201,120 @@ pub fn panel_cost(corpus_root: &Path) -> String {
     output
 }
 
+/// The size of one text, by the measures of agent-lint's closure report and
+/// by its words.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct InstructionSize {
+    pub lines: usize,
+    /// Characters over four, rounded up.
+    pub estimated_tokens: usize,
+    /// [`Self::estimated_tokens`] of the lines that are not blank.
+    pub content_tokens: usize,
+    pub words: usize,
+}
+
+impl InstructionSize {
+    #[must_use]
+    pub fn of(text: &str) -> Self {
+        let content: usize = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| line.chars().count() + 1)
+            .sum();
+        Self {
+            lines: text.lines().count(),
+            estimated_tokens: text.chars().count().div_ceil(4),
+            content_tokens: content.div_ceil(4),
+            words: text.split_whitespace().count(),
+        }
+    }
+
+    const fn add(&mut self, other: Self) {
+        self.lines += other.lines;
+        self.estimated_tokens += other.estimated_tokens;
+        self.content_tokens += other.content_tokens;
+        self.words += other.words;
+    }
+}
+
+/// How an instruction stands to the agent whose row it is in.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum InstructionUse {
+    /// Put in front of the agent as it started: a rendered brief.
+    Delivered,
+    /// Read by the agent because a condition of its brief held.
+    ConditionalRead,
+    /// Named by the brief, with no evidence that the agent read it.
+    Named,
+}
+
+impl InstructionUse {
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Delivered => "delivered",
+            Self::ConditionalRead => "conditional-read",
+            Self::Named => "named",
+        }
+    }
+}
+
+/// The instructions a scripted run gave its agents (#9797). Each delivery
+/// counts, so a brief given twice, or again to a successor, counts twice.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct InstructionDeliveries {
+    rows: BTreeMap<(String, InstructionUse, String), (usize, InstructionSize)>,
+}
+
+impl InstructionDeliveries {
+    /// Count `text`, as the agent got it, once more for `role`. A text only
+    /// named is listed and adds no size.
+    pub fn count(&mut self, role: &str, how: InstructionUse, source: &str, text: &str) {
+        let row = self
+            .rows
+            .entry((role.to_owned(), how, source.to_owned()))
+            .or_default();
+        row.0 += 1;
+        if how != InstructionUse::Named {
+            row.1.add(InstructionSize::of(text));
+        }
+    }
+
+    /// How often `source` was counted for `role`, and its size over all of
+    /// those times.
+    #[must_use]
+    pub fn of(&self, role: &str, how: InstructionUse, source: &str) -> (usize, InstructionSize) {
+        self.rows
+            .get(&(role.to_owned(), how, source.to_owned()))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// One tab-separated row for each role, use and source.
+    #[must_use]
+    pub fn report(&self) -> String {
+        let mut report =
+            "role\tuse\tsource\ttimes\tlines\testimated_tokens\tcontent_tokens\twords\n".to_owned();
+        for ((role, how, source), (times, size)) in &self.rows {
+            let _ = writeln!(
+                report,
+                "{role}\t{}\t{source}\t{times}\t{}\t{}\t{}\t{}",
+                how.word(),
+                size.lines,
+                size.estimated_tokens,
+                size.content_tokens,
+                size.words
+            );
+        }
+        report
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        checks_digest_savings, markdown_cost, ngram_duplication, panel_cost, realized_cost,
-        reference_heatmap, token_cache_efficiency_with_diagnostics, token_count,
+        InstructionDeliveries, InstructionSize, InstructionUse, checks_digest_savings,
+        markdown_cost, ngram_duplication, panel_cost, realized_cost, reference_heatmap,
+        token_cache_efficiency_with_diagnostics, token_count,
     };
     use serde_json::{Value, json};
     use std::{fs, path::Path};
@@ -1468,6 +1577,52 @@ mod tests {
                 "review\tagents/aggregator.md\taggregator\t1\t1\t1.000000\t70\t18\t70\t18\t0\t0\t30\t8\t100\t26\n"
             ),
             "{report}"
+        );
+    }
+
+    #[test]
+    fn an_instructions_size_follows_the_closure_reports_measures() {
+        // 13 characters, 10 of them on the lines that are not blank.
+        assert_eq!(
+            InstructionSize::of("one two\n\n \nx\n"),
+            InstructionSize {
+                lines: 4,
+                estimated_tokens: 4,
+                content_tokens: 3,
+                words: 3,
+            }
+        );
+    }
+
+    #[test]
+    fn deliveries_conditional_reads_and_named_documents_count_apart() {
+        let mut counted = InstructionDeliveries::default();
+        counted.count(
+            "owner",
+            InstructionUse::Delivered,
+            "owner.md",
+            "own step one",
+        );
+        // The successor's brief: a second delivery, one word longer.
+        counted.count(
+            "owner",
+            InstructionUse::Delivered,
+            "owner.md",
+            "own step one again",
+        );
+        counted.count(
+            "owner",
+            InstructionUse::ConditionalRead,
+            "bug-report.md",
+            "report it",
+        );
+        counted.count("owner", InstructionUse::Named, "contract.md", "ten words");
+        assert_eq!(
+            counted.report(),
+            "role\tuse\tsource\ttimes\tlines\testimated_tokens\tcontent_tokens\twords\n\
+             owner\tdelivered\towner.md\t2\t2\t8\t9\t7\n\
+             owner\tconditional-read\tbug-report.md\t1\t1\t3\t3\t2\n\
+             owner\tnamed\tcontract.md\t1\t0\t0\t0\t0\n"
         );
     }
 }

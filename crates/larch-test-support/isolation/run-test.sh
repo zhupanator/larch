@@ -5,10 +5,16 @@
 # PATH that finds a refusing stand-in before any installed vendor CLI. What the test starts inherits all three.
 set -euo pipefail
 
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# What this starts is paid for once a test under nextest, so it starts only
+# `mkdir` and `env`, and `rm` for what an ended run left.
+here="$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)"
 
 # `cargo run` comes here too: the programs it builds stand beside `build`.
-if [ -d "$(dirname "$1")/build" ]; then
+case "$1" in
+*/*) beside="${1%/*}" ;;
+*) beside=. ;;
+esac
+if [ -d "$beside/build" ]; then
     exec "$@"
 fi
 
@@ -23,31 +29,70 @@ case " $* " in
     ;;
 esac
 
-# One home a process, by its pid, which `exec` below keeps. The homes of ended
-# processes go here, since nothing runs after a test.
+# One folder a run, by the pid of the Cargo process that started this, and in it
+# one home a process, by its pid, which `exec` below keeps. Nothing runs after a
+# test, so the first process of a run removes the folders of ended runs, and
+# `run-test.sh --clean` does the same after the last.
 homes="${here%/crates/*}/target/test-home"
 if [ -L "$homes" ] || { [ -e "$homes" ] && [ ! -d "$homes" ]; }; then
     echo "$homes must be a directory, not a symlink or a file. Remove it." >&2
     exit 1
 fi
-mkdir -p "$homes"
-for home in "$homes"/*; do
-    pid="${home##*/}"
-    # Only what this runner made: a directory named by a pid.
-    case "$pid" in
-    *[!0-9]*) continue ;;
+
+# Whether the directory $1 is named by a pid. Nothing else here is the runner's.
+named_by_pid() {
+    case "${1##*/}" in
+    *[!0-9]*) return 1 ;;
     esac
-    if [ -L "$home" ] || [ ! -d "$home" ]; then
-        continue
+    [ ! -L "$1" ] && [ -d "$1" ]
+}
+
+# Whether the run $1, or a process it left behind, still runs.
+in_use() {
+    local home
+    if kill -0 "${1##*/}" 2>/dev/null; then
+        return 0
     fi
-    if [ "$pid" = "$$" ] || ! kill -0 "$pid" 2>/dev/null; then
-        rm -rf "$home" || true
+    for home in "$1"/*; do
+        if named_by_pid "$home" && kill -0 "${home##*/}" 2>/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+remove_ended_runs() {
+    local run
+    for run in "$homes"/*; do
+        if named_by_pid "$run" && ! in_use "$run"; then
+            rm -rf "$run" || true
+        fi
+    done
+}
+
+if [ "$1" = --clean ]; then
+    remove_ended_runs
+    exit 0
+fi
+
+run="$homes/$PPID"
+if [ ! -d "$run" ]; then
+    mkdir -p "$homes"
+    if mkdir "$run" 2>/dev/null; then
+        remove_ended_runs
     fi
-done
-mkdir "$homes/$$"
+fi
+home="$run/$$"
+# An ended process of this run may have had the same pid.
+if [ -d "$home" ]; then
+    rm -rf "$home"
+fi
+# The tests of one process share this home, so none may write to it: a test that
+# needs a home makes its own.
+mkdir -m 500 "$home"
 
 kept=(
-    "HOME=$homes/$$"
+    "HOME=$home"
     "PATH=$here/bin:$PATH"
     # larch names locks and caches in the shared /tmp by the user.
     "USER=larch-test-$$"

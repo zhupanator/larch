@@ -95,8 +95,8 @@ pub use session_lifecycle::{
     SessionIdOutcome, SessionSetupOwner, SessionSetupOwnerObserver, SessionSetupOwnerProbe,
     UNCOMMITTED_SESSION_SETUP_MARKER, append_cleanup_audit, commit_uncommitted_session_setup,
     lock_session_activity, parent_process_id, recover_uncommitted_session_setups,
-    remove_session_tmpdir, resolve_implement_tmpdir, validate_design_tmpdir, write_session_id,
-    write_uncommitted_session_setup_marker,
+    remove_session_tmpdir, remove_session_tmpdir_in, resolve_implement_tmpdir,
+    validate_design_tmpdir, write_session_id, write_uncommitted_session_setup_marker,
 };
 pub use vendor_reviewers::{
     CheckReviewersContext, PanelProbeContext, check_reviewers, prepare_codex_home, probe_panel,

@@ -7803,7 +7803,7 @@ exec "$(cat 'ROOT/real')/codex" "$@"
         fs::write(&codex, script).expect("codex");
         fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).expect("mode");
         let (_, module) = module_path!().split_once("::").expect("a crate's module");
-        let mut command = std::process::Command::new(env::current_exe().expect("test")); // lint-subprocess-via-runner: ok test-only child
+        let mut command = std::process::Command::new(env::current_exe().expect("test")); // lint-subprocess-via-runner: ok test-only child with an environment of its own
         for name in [
             "CLAUDECODE",
             "CLAUDE_CONFIG_DIR",

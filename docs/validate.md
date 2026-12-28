@@ -108,7 +108,8 @@ request.
 It looks every 30 s at the operator's own open pull requests to `main`, none of
 forks, and validates the heads that no receipt covers, one at a time: first
 those that are ready, then the oldest. It uses `main`'s driver and a checkout of
-its own, and drops a head that was replaced.
+its own, installs the tools that a head pins itself, and drops a head that was
+replaced.
 
 - A supervisor starts it again when it dies. There is one of each for a Mac.
 - A failure of the code counts once it came twice. Then the check reports it.

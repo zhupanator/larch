@@ -268,6 +268,7 @@ impl Watch<'_> {
 
     fn validate(&self, open: &Open) -> Result<(), String> {
         self.heads.switch(&open.head)?;
+        self.install_tools(open)?;
         let myself = std::env::current_exe().map_err(|error| error.to_string())?;
         let myself = myself.display().to_string();
         let argv = [myself.as_str(), "start", "--automatic"];
@@ -309,6 +310,22 @@ impl Watch<'_> {
         let why = publish::reason(self.host, &self.home, &status);
         report::start(&self.heads, open.number, &open.head, &why)?;
         self.event(&open.head, "final")
+    }
+
+    /// The linters take the versions that the head itself pins, which can differ
+    /// from those of main. Without them they would fail as if by the code.
+    fn install_tools(&self, open: &Open) -> Result<(), String> {
+        if self.count(&open.head, "tools")? > 0 {
+            return Ok(());
+        }
+        let argv = ["make", "--no-print-directory", "validate-tools"];
+        let step = publish::closed(&Step::new("tools", &self.heads.root, &argv));
+        let (code, text) = self.host.capture(&step)?;
+        if code != Some(0) {
+            self.tell_of_machine(open, &text)?;
+            return Err(format!("the tools were not installed: {}", text.trim()));
+        }
+        self.event(&open.head, "tools")
     }
 
     /// The result of a request. One for a head that was replaced is cancelled,
@@ -428,6 +445,7 @@ mod tests {
         checks: Cell<bool>,
         other_validation: Cell<bool>,
         starts: Cell<bool>,
+        has_tools: Cell<bool>,
         branch: Cell<&'static str>,
         /// The head was replaced, and the validation ends right after the look
         /// that shows it.
@@ -456,6 +474,7 @@ mod tests {
                 checks: Cell::new(false),
                 other_validation: Cell::new(false),
                 starts: Cell::new(true),
+                has_tools: Cell::new(true),
                 branch: Cell::new("receipt-proof/x"),
                 replaced: Cell::new(false),
             });
@@ -490,6 +509,9 @@ mod tests {
                     _ if line.contains("ls-tree") => "a directory".to_owned(),
                     _ if line.contains("diff --quiet") && known.other_validation.get() => {
                         return Some((Some(1), String::new()));
+                    }
+                    _ if line.ends_with("validate-tools") && !known.has_tools.get() => {
+                        return Some((Some(2), "FAIL no network".to_owned()));
                     }
                     _ if line.ends_with("start --automatic") && !known.starts.get() => {
                         return Some((Some(1), "FAIL MACHINE fseventsd grew".to_owned()));
@@ -622,6 +644,28 @@ mod tests {
         assert_eq!(scene.asked("start --automatic"), TRIES);
         assert_eq!(scene.asked("gh pr comment"), 2);
         assert_eq!(scene.asked("gh workflow run"), 0);
+    }
+
+    #[test]
+    fn a_head_gets_its_own_tools_before_it_is_judged() {
+        let scene = Scene::new();
+        scene.facts.has_tools.set(false);
+        scene.ends("FAIL tests failed\n", Some("tests"));
+        for _ in 0..3 {
+            scene.round();
+        }
+        assert_eq!(scene.asked("start --automatic"), 0);
+        assert_eq!(scene.asked("gh pr comment"), 1);
+        scene.facts.has_tools.set(true);
+        for _ in 0..3 {
+            scene.round();
+        }
+        assert_eq!(
+            scene.asked("validate-tools"),
+            4,
+            "once more, and it is kept"
+        );
+        assert_eq!(scene.asked("start --automatic"), CONFIRMED);
     }
 
     #[test]

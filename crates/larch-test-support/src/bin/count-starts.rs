@@ -71,20 +71,32 @@ fn prepare(folder: &Path) -> Result<(), String> {
             return Err(format!("cc could not build {name}"));
         }
     }
-    let shims = folder.join("bin");
-    fs::create_dir(&shims).map_err(|error| format!("bin: {error}"))?;
+    let [shims, real] = ["bin", "real"].map(|name| folder.join(name));
+    for directory in [&shims, &real] {
+        fs::create_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+    }
     let path = env::var_os("PATH").ok_or("PATH is not set")?;
-    let names: BTreeSet<_> = env::split_paths(&path)
+    let programs = env::split_paths(&path)
         .filter_map(|directory| fs::read_dir(directory).ok())
         .flatten()
-        .filter_map(Result::ok)
-        .map(|entry| entry.file_name())
-        .collect();
-    for name in names {
+        .filter_map(Result::ok);
+    let mut linked = BTreeSet::new();
+    for program in programs {
+        let name = program.file_name();
+        // The first one on PATH is the one that a caller starts.
+        if !is_program(&program.path()) || !linked.insert(name.clone()) {
+            continue;
+        }
         fs::hard_link(folder.join("shim"), shims.join(&name))
+            .and_then(|()| std::os::unix::fs::symlink(program.path(), real.join(&name)))
             .map_err(|error| format!("{}: {error}", name.display()))?;
     }
     Ok(())
+}
+
+fn is_program(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|data| data.is_file() && data.permissions().mode() & 0o111 != 0)
 }
 
 /// Print the starts by who asked, by program and by family of tests.

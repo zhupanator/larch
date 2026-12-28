@@ -27,32 +27,13 @@
 #define LIBRARY "DYLD_INSERT_LIBRARIES="
 #define TEST "LARCH_STARTS_TEST="
 
-// The folder of the recorder: the library, `starts.tsv`, and `bin` with the shims.
+// The folder of the recorder: the library, `starts.tsv`, `bin` with the shims, and
+// `real` with a link to the program that each shim hides.
 static char folder[PATH_MAX];
 
 static const char *base(const char *path) {
   const char *slash = strrchr(path, '/');
   return slash ? slash + 1 : path;
-}
-
-// The first executable `file` on `path`, past the shims; 0 when there is none.
-static int find(const char *path, const char *file, char *out) {
-  char shims[PATH_MAX];
-  snprintf(shims, sizeof shims, "%s/bin", folder);
-  if (strchr(file, '/')) {
-    strlcpy(out, file, PATH_MAX);
-    return access(out, X_OK) == 0;
-  }
-  while (path && *path) {
-    size_t n = strcspn(path, ":");
-    if (n != strlen(shims) || strncmp(path, shims, n)) {
-      snprintf(out, PATH_MAX, "%.*s/%s", (int)n, path, file);
-      if (access(out, X_OK) == 0) return 1;
-    }
-    path += n;
-    if (*path) path++;
-  }
-  return 0;
 }
 
 // The first argument that is neither an option nor the value of git's -C or -c.
@@ -86,15 +67,21 @@ extern char **environ;
 
 int main(int count, char *v[]) {
   (void)count;
-  char self[PATH_MAX], program[PATH_MAX], library[PATH_MAX + 64], parent[2 * MAXCOMLEN + 1] = "";
+  char self[PATH_MAX], link[2 * PATH_MAX], program[PATH_MAX], library[PATH_MAX + 64], parent[2 * MAXCOMLEN + 1] = "";
   uint32_t size = sizeof self;
   if (_NSGetExecutablePath(self, &size) || !realpath(self, folder)) return 126;
+  char name[NAME_MAX + 1];
+  strlcpy(name, base(folder), sizeof name);
   *strrchr(folder, '/') = 0;  // the shim's name
   *strrchr(folder, '/') = 0;  // `bin`
-  if (!find(getenv("PATH"), base(v[0]), program)) {
-    fprintf(stderr, "%s: command not found\n", v[0]);
-    return 127;
+  // The caller chose the program by its own PATH, so PATH here says nothing.
+  snprintf(link, sizeof link, "%s/real/%s", folder, name);
+  ssize_t n = readlink(link, program, sizeof program - 1);
+  if (n < 0) {
+    perror(link);
+    return 126;
   }
+  program[n] = 0;
   // With the library still there, the caller has it too and wrote the line.
   if (!getenv("DYLD_INSERT_LIBRARIES")) {
     proc_name(getppid(), parent, sizeof parent);
@@ -122,6 +109,20 @@ __attribute__((constructor)) static void start(void) {
   uint32_t size = sizeof self;
   snprintf(shims, sizeof shims, "%s/bin/", folder);
   if (!_NSGetExecutablePath(self, &size) && !strncmp(self, shims, strlen(shims))) inside = 1;
+}
+
+// Whether an exec of `file` finds a program, on `path` for a name.
+static int found(const char *path, const char *file) {
+  char program[PATH_MAX];
+  if (strchr(file, '/')) return access(file, X_OK) == 0;
+  while (path && *path) {
+    size_t n = strcspn(path, ":");
+    snprintf(program, sizeof program, "%.*s/%s", (int)n, path, file);
+    if (access(program, X_OK) == 0) return 1;
+    path += n;
+    if (*path) path++;
+  }
+  return 0;
 }
 
 static const char *variable(char *const env[], const char *name) {
@@ -188,16 +189,15 @@ static int my_spawnp(pid_t *pid, const char *file, const posix_spawn_file_action
 static int my_execve(const char *file, char *const v[], char *const env[]) {
   if (inside) return execve(file, v, env);
   PREPARED(env);
-  char program[PATH_MAX];
-  if (find(NULL, file, program)) record(getprogname(), test, file, v);
+  if (found(NULL, file)) record(getprogname(), test, file, v);
   return execve(file, v, with);
 }
 
 static int my_execvp(const char *file, char *const v[]) {
   extern char **environ;
   PREPARED(environ);
-  char program[PATH_MAX], **before = environ;
-  if (find(getenv("PATH"), file, program)) record(getprogname(), test, file, v);
+  char **before = environ;
+  if (found(getenv("PATH"), file)) record(getprogname(), test, file, v);
   environ = with;
   inside++;
   int rc = execvp(file, v);

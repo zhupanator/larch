@@ -135,12 +135,18 @@ Larch uses three distinct scanner layers:
    a minimal credential-free environment.
    It scans the working tree with `--no-git`, and every commit that the PR adds
    with its parents available. A secret that a later commit removes is still
-   found. This is the enforced backstop for the opt-in local scan.
+   found, also when only a merge commit added it: for a merge the scan reads the
+   difference from the merge that git makes of the same two parents, and for one
+   of three or more parents the difference from the first. The scan fails when
+   Gitleaks reports that Git failed. This is the enforced backstop for the
+   opt-in local scan.
 3. **CI live-credential verification**. The `trufflehog` job pins the action to
    an immutable commit and pins its Docker version. `--only-verified` reports
    credentials that authenticate against a live provider. It does not replace
    pattern scanning because revoked, synthetic, or otherwise unverifiable
-   token-shaped values may still be sensitive.
+   token-shaped values may still be sensitive. TruffleHog reads no difference
+   of a merge commit and has no option for it, so it misses what only a merge
+   adds. The Gitleaks history scan covers that, within its rules.
 
 The local Rust wrapper and CI installer both pin Gitleaks `v8.30.1`.
 TruffleHog currently pins the action commit corresponding to `v3.100.1` and

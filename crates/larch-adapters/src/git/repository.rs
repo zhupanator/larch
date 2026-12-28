@@ -717,11 +717,32 @@ impl GixRepository {
         let repository = self.local()?;
         let left = gix_id(left, repository.object_hash())?;
         let right = gix_id(right, repository.object_hash())?;
-        repository
-            .merge_bases_many(left, &[right])
-            .map(|bases| bases.iter().map(|id| object_id(id.as_ref())).collect())
-            .map_err(|_| error(RepositoryErrorKind::RevisionNotFound))
+        let bases = common_ancestors(&repository, left, right)?;
+        // gix keeps an ancestor of another base where commits share a second.
+        let mut best = Vec::new();
+        for base in &bases {
+            let mut below = false;
+            for other in bases.iter().filter(|other| *other != base) {
+                below |= common_ancestors(&repository, *base, *other)?.contains(base);
+            }
+            if !below {
+                best.push(object_id(base));
+            }
+        }
+        Ok(best)
     }
+}
+
+/// Every merge base of two commits, and perhaps ancestors of one.
+fn common_ancestors(
+    repository: &gix::Repository,
+    left: gix::ObjectId,
+    right: gix::ObjectId,
+) -> Result<Vec<gix::ObjectId>, RepositoryError> {
+    repository
+        .merge_bases_many(left, &[right])
+        .map(|bases| bases.iter().map(|id| id.detach()).collect())
+        .map_err(|_| error(RepositoryErrorKind::RevisionNotFound))
 }
 
 impl RepositoryRead for GixRepository {
@@ -979,11 +1000,7 @@ impl RepositoryRead for GixRepository {
         let repository = self.local()?;
         let ancestor = gix_id(ancestor, repository.object_hash())?;
         let descendant = gix_id(descendant, repository.object_hash())?;
-        match repository.merge_base(ancestor, descendant) {
-            Ok(Some(base)) => Ok(base.as_ref() == ancestor),
-            Ok(None) => Ok(false),
-            Err(_) => Err(error(RepositoryErrorKind::RevisionNotFound)),
-        }
+        Ok(common_ancestors(&repository, ancestor, descendant)?.contains(&ancestor))
     }
 
     fn worktrees(&self) -> Result<Vec<Worktree>, RepositoryError> {

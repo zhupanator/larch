@@ -15,7 +15,7 @@ mod baseline_tests {
     use super::super::{
         super::{super::bindings::bgjob_registry_root, left_jobs::left_jobs_tests::leave, names},
         harness::Harness,
-        host_calls::{Caller, Tally, difference, table, tally},
+        host_calls::{Caller, Form, Tally, difference, table, tally},
         panel::Call,
         play::{Counts, Owner, Session},
         rounds::{check, compile, context_at, fix, reserve, settle},
@@ -29,6 +29,8 @@ mod baseline_tests {
     };
     use std::{
         fs,
+        sync::OnceLock,
+        thread,
         time::{Duration, SystemTime},
     };
 
@@ -39,7 +41,13 @@ mod baseline_tests {
 
     /// Step `s1` from its owner's start to its recorded merge on `course`.
     fn step(kind: ForgeKind, course: Course) -> Harness {
+        step_by(kind, course, false)
+    }
+
+    /// [`step`], its session and owners calling by handle where `by_handle`.
+    fn step_by(kind: ForgeKind, course: Course, by_handle: bool) -> Harness {
         let harness = Harness::new(kind);
+        harness.by_handle.set(by_handle);
         let n = names(kind);
         serve(&harness, n.app);
         let issue = harness.child(n.app, 5);
@@ -119,15 +127,16 @@ mod baseline_tests {
 
     /// Nothing is found.
     fn clean(owner: &Owner, head: &str) -> (String, Counts) {
-        nothing_found(owner, head, by_hand)
+        nothing_found(owner, head)
     }
 
     fn clean_first(owner: &Owner, head: &str) -> (String, Counts) {
-        nothing_found(owner, head, by_first)
+        let reviewers = owner.first_review_clean(head);
+        (head.to_owned(), Counts::clean(reviewers))
     }
 
-    fn nothing_found(owner: &Owner, head: &str, ask: fn(&Owner) -> String) -> (String, Counts) {
-        let end = ask(owner);
+    fn nothing_found(owner: &Owner, head: &str) -> (String, Counts) {
+        let end = by_hand(owner);
         context(owner);
         let reviewers = owner.close_clean(head, "1", end);
         (head.to_owned(), Counts::clean(reviewers))
@@ -142,14 +151,14 @@ mod baseline_tests {
     /// Codex finds one thing, which the owner accepts and fixes and Codex
     /// checks.
     fn finding(owner: &Owner, head: &str) -> (String, Counts) {
-        one_found(owner, head, by_hand)
+        one_found(owner, head, false)
     }
 
     fn finding_first(owner: &Owner, head: &str) -> (String, Counts) {
-        one_found(owner, head, by_first)
+        one_found(owner, head, true)
     }
 
-    fn one_found(owner: &Owner, head: &str, ask: fn(&Owner) -> String) -> (String, Counts) {
+    fn one_found(owner: &Owner, head: &str, first: bool) -> (String, Counts) {
         let panel = &owner.session.harness.panel;
         panel.script(
             "codex",
@@ -157,7 +166,12 @@ mod baseline_tests {
                 "## 1. blocking: the parser drops a line\ns1.txt:1\nit drops the last line\nFix: keep the last line\nblocking: 1   not blocking: 0",
             )],
         );
-        assert_eq!(ask(owner), "answered 1 ran codex,sonnet failed -");
+        let end = if first {
+            by_first(owner)
+        } else {
+            by_hand(owner)
+        };
+        assert_eq!(end, "answered 1 ran codex,sonnet failed -");
         context(owner);
         owner.write(
             "triage-1.md",
@@ -166,7 +180,9 @@ mod baseline_tests {
             ),
         );
         owner.post("triage-1.md");
-        owner.log("triage", "1 accepted 1 contested 0");
+        if !first {
+            owner.log("triage", "1 accepted 1 contested 0");
+        }
         assert_eq!(
             settle(owner, "1").last().map(String::as_str),
             Some("due compile")
@@ -194,6 +210,9 @@ mod baseline_tests {
             head,
             "settled: 1\nlater: none\nblocking: 0   not blocking: 0",
         );
+        if !first {
+            owner.log("review", "2 ran codex failed -");
+        }
         let counts = Counts {
             settled: "accepted 1 agreed 0 majority 0 tie 0 dropped 0".to_owned(),
             rounds: 2,
@@ -258,14 +277,17 @@ mod baseline_tests {
         assert_ne!(ended.code, 0, "{:?}", ended.lines);
         let last = ended.lines.last().expect("a last line");
         assert!(last.starts_with("again: "), "{:?}", ended.lines);
-        let end = owner.first_review(&[]);
-        after_the_cut(owner, head, end)
+        let done = owner.review_first(&[]);
+        harness.recovering(false);
+        let reviewers = owner.finished_clean(&done, head);
+        (head.to_owned(), Counts::clean(reviewers))
     }
 
     /// The review ended after the cut: nothing is left of it.
     fn after_the_cut(owner: &Owner, head: &str, end: String) -> (String, Counts) {
         assert_eq!(end, "answered 1 ran codex,sonnet failed -");
         owner.session.harness.recovering(false);
+        owner.log("review", "1 ran codex,sonnet failed -");
         context(owner);
         let reviewers = owner.close_clean(head, "1", end);
         (head.to_owned(), Counts::clean(reviewers))
@@ -344,22 +366,86 @@ mod baseline_tests {
             .collect()
     }
 
+    /// What one run of a step did.
+    struct Seen {
+        calls: Tally,
+        /// How many calls of a reviewer CLI it made.
+        asked: usize,
+        judged: usize,
+        given: Vec<String>,
+    }
+
+    fn seen(kind: ForgeKind, course: Course) -> Seen {
+        let harness = step(kind, course);
+        Seen {
+            calls: tally(&harness.host_calls()),
+            asked: harness.panel.reads().len(),
+            judged: judgments(&harness),
+            given: given(&harness),
+        }
+    }
+
+    /// The runs of one course on both forges, each made once in this process
+    /// and shared by the tests that read it.
+    struct Runs(Course, [OnceLock<Seen>; 2]);
+
+    impl Runs {
+        const fn of(course: Course) -> Self {
+            Self(course, [const { OnceLock::new() }; 2])
+        }
+
+        fn on(&self, kind: ForgeKind) -> &Seen {
+            let slot = match kind {
+                ForgeKind::GitHub => 0,
+                ForgeKind::GitLab => 1,
+            };
+            self.1[slot].get_or_init(|| seen(kind, self.0))
+        }
+    }
+
+    static CLEAN: Runs = Runs::of(clean);
+    static FINDING: Runs = Runs::of(finding);
+    static INTERRUPTED: Runs = Runs::of(interrupted);
+
+    /// `test` on both forges, side by side.
+    fn on_both(test: impl Fn(ForgeKind) + Sync) {
+        thread::scope(|scope| {
+            for kind in FORGES {
+                let test = &test;
+                scope.spawn(move || test(kind));
+            }
+        });
+    }
+
     /// `course` on both forges: its host calls, then, apart from them, its
     /// reviewer CLI calls, the owner's judgments and the instructions given.
-    fn case(course: Course, calls: &str, (asked, judged): (usize, usize), briefs: &[&str]) {
-        for kind in FORGES {
-            let harness = step(kind, course);
-            assert_eq!(table(&tally(&harness.host_calls())), listed(calls));
-            assert_eq!(harness.panel.reads().len(), asked, "reviewer calls");
-            assert_eq!(judgments(&harness), judged, "judgments");
-            assert_eq!(given(&harness), briefs);
-        }
+    fn case(course: &Runs, calls: &str, (asked, judged): (usize, usize), briefs: &[&str]) {
+        on_both(|kind| {
+            let seen = course.on(kind);
+            assert_eq!(table(&seen.calls), listed(calls));
+            assert_eq!(seen.asked, asked, "reviewer calls");
+            assert_eq!(seen.judged, judged, "judgments");
+            assert_eq!(seen.given, briefs);
+        });
+    }
+
+    /// #9799: what `review-first` changes in a case is its calls alone. The
+    /// panel, the judgments and the instructions given stay the same.
+    fn review_first(before: &Runs, after: Course, listing: &str) {
+        on_both(|kind| {
+            let (before, after) = (before.on(kind), seen(kind, after));
+            let changed = difference(&before.calls, &after.calls);
+            assert_eq!(changed.join("\n") + "\n", listed(listing));
+            assert_eq!(before.asked, after.asked);
+            assert_eq!(before.judged, after.judged);
+            assert_eq!(before.given, after.given);
+        });
     }
 
     #[test]
     fn a_clean_first_review_makes_the_listed_calls_on_both_forges() {
         case(
-            clean,
+            &CLEAN,
             include_str!("fixtures/baseline/clean.txt"),
             (2, 0),
             &[
@@ -375,7 +461,7 @@ mod baseline_tests {
     #[test]
     fn a_first_review_with_a_finding_makes_the_listed_calls_on_both_forges() {
         case(
-            finding,
+            &FINDING,
             include_str!("fixtures/baseline/finding.txt"),
             (4, 2),
             &[
@@ -395,7 +481,7 @@ mod baseline_tests {
     #[test]
     fn an_interrupted_first_review_makes_the_listed_calls_on_both_forges() {
         case(
-            interrupted,
+            &INTERRUPTED,
             include_str!("fixtures/baseline/interrupted.txt"),
             (2, 0),
             &[
@@ -408,36 +494,70 @@ mod baseline_tests {
         );
     }
 
-    /// #9799: what `review-first` changes in each case is its calls alone.
-    /// The panel, the judgments and the instructions given stay the same.
     #[test]
-    fn review_first_changes_the_listed_calls_on_both_forges() {
-        let cases: [(Course, Course, &str); 3] = [
-            (
-                clean,
-                clean_first,
-                include_str!("fixtures/review-first/clean.txt"),
-            ),
-            (
-                finding,
-                finding_first,
-                include_str!("fixtures/review-first/finding.txt"),
-            ),
-            (
-                interrupted,
-                interrupted_first,
-                include_str!("fixtures/review-first/interrupted.txt"),
-            ),
-        ];
+    fn review_first_changes_the_listed_calls_of_a_clean_review_on_both_forges() {
+        let listing = include_str!("fixtures/review-first/clean.txt");
+        review_first(&CLEAN, clean_first, listing);
+    }
+
+    #[test]
+    fn review_first_changes_the_listed_calls_of_a_finding_on_both_forges() {
+        let listing = include_str!("fixtures/review-first/finding.txt");
+        review_first(&FINDING, finding_first, listing);
+    }
+
+    #[test]
+    fn review_first_changes_the_listed_calls_of_an_interrupted_review_on_both_forges() {
+        let listing = include_str!("fixtures/review-first/interrupted.txt");
+        review_first(&INTERRUPTED, interrupted_first, listing);
+    }
+
+    /// #10050, acceptance 1: by handle, the clean, disputed and interrupted
+    /// cases make the same calls, reviews and judgments and end in the same
+    /// state as with the explicit arguments. Run with `--nocapture` to read
+    /// what the calls took each way, and what the waits for the owner's jobs
+    /// did before `wait` answered with their output.
+    #[test]
+    fn calls_by_handle_end_as_the_explicit_ones_on_both_forges() {
         for kind in FORGES {
-            for (before, after, listing) in cases {
-                let (before, after) = (step(kind, before), step(kind, after));
-                let count = |harness: &Harness| tally(&harness.host_calls());
-                let changed = difference(&count(&before), &count(&after));
-                assert_eq!(changed.join("\n") + "\n", listed(listing));
-                assert_eq!(before.panel.reads().len(), after.panel.reads().len());
-                assert_eq!(judgments(&before), judgments(&after));
-                assert_eq!(given(&before), given(&after));
+            for course in [clean_first, finding_first, interrupted_first] as [Course; 3] {
+                let (plain, short) = (step(kind, course), step_by(kind, course, true));
+                assert_eq!(
+                    table(&tally(&plain.host_calls())),
+                    table(&tally(&short.host_calls()))
+                );
+                assert_eq!(plain.panel.reads().len(), short.panel.reads().len());
+                assert_eq!(judgments(&plain), judgments(&short));
+                assert_eq!(given(&plain), given(&short));
+                let row = |harness: &Harness| {
+                    let (table, waiting, found) = harness.synced().expect("a sync");
+                    let row = table.get("s1").expect("s1").clone();
+                    (
+                        row.state,
+                        row.mr,
+                        row.rounds,
+                        row.blocking,
+                        waiting.len(),
+                        found.len(),
+                    )
+                };
+                assert_eq!(row(&plain), row(&short));
+                let [before, after] = short.talk.get();
+                eprintln!("explicit {before:?}\nby handle {after:?}");
+                assert!(after.typed < before.typed && after.answered <= before.answered);
+                assert_eq!(plain.talk.get()[0].calls, 0);
+                let [before, after] = short.waits.get();
+                eprintln!("wait and read {before:?}\nanswered wait {after:?}");
+                // Before, the owner read what its brief let it read, no more.
+                let calls = short.host_calls();
+                let reads = calls
+                    .iter()
+                    .filter(|call| (call.caller, call.form) == (Caller::Owner, Form::Read))
+                    .count();
+                assert!(reads > 0 && before.calls == after.calls + reads);
+                // Characters answered may rise: the wait for `review-first`'s
+                // job gives its output, which the owner never read before.
+                assert!(after.typed < before.typed);
             }
         }
     }
@@ -447,12 +567,11 @@ mod baseline_tests {
     #[test]
     fn a_redundant_owner_command_changes_the_count_alone() {
         let kind = ForgeKind::GitHub;
-        let (before, after) = (step(kind, clean), step(kind, clean_with_one_more));
-        let count = |harness: &Harness| -> Tally { tally(&harness.host_calls()) };
+        let (before, after) = (CLEAN.on(kind), seen(kind, clean_with_one_more));
         assert_eq!(
-            difference(&count(&before), &count(&after)),
+            difference(&before.calls, &after.calls),
             ["+1 owner preparation command context"]
         );
-        assert_eq!(before.panel.reads().len(), after.panel.reads().len());
+        assert_eq!(before.asked, after.asked);
     }
 }

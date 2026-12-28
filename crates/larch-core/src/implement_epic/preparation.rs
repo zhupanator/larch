@@ -9,7 +9,7 @@ use super::{
     caps::REVIEW_CAP,
     checks::Files,
     inputs::{self, Inputs, REVIEW},
-    reviewed::reviewer_file,
+    reviewed::{heads_line, reviewer_file},
     rounds,
     sorting::record,
 };
@@ -193,6 +193,28 @@ pub fn untriaged(files: &Files, names: &[String]) -> Result<Option<u32>, String>
         .any(|kind| files.contains_key(&format!("{kind}-{round}.md")));
     let review = inputs::of_round(files, round)?.is_some_and(|record| record.role == REVIEW);
     Ok((review && !read).then_some(round))
+}
+
+/// The newest round, when it is a review's whose triage or compiled list is
+/// there and neither has an item: a clean review that `review-first` may have
+/// been cut off in finishing (#9800).
+///
+/// # Errors
+/// A round's record not in its form.
+pub fn finishing(files: &Files, names: &[String]) -> Result<Option<u32>, String> {
+    let Some(round) = newest(names) else {
+        return Ok(None);
+    };
+    let read: Vec<&String> = ["triage", "findings"]
+        .iter()
+        .filter_map(|kind| files.get(&format!("{kind}-{round}.md")))
+        .collect();
+    let empty = !read.is_empty()
+        && (read.iter()).all(|text| {
+            heads_line(text).is_some() && !text.lines().any(|line| line.starts_with("## "))
+        });
+    let review = inputs::of_round(files, round)?.is_some_and(|record| record.role == REVIEW);
+    Ok((review && empty).then_some(round))
 }
 
 /// Whether a reviewer answered round `round`.

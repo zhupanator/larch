@@ -35,6 +35,7 @@ scripts/test-review-dispatch-panel.sh
 scripts/test-resolve-upstream-larch-repo.sh
 scripts/test-rust-integration-consumer.sh
 scripts/test-token-vendor-scrapers.sh
+scripts/validate-changed-files.sh
 skills/design/scripts/design-step3-entry.sh
 skills/design/scripts/design-step3-review.sh
 skills/design/scripts/design-step35.sh

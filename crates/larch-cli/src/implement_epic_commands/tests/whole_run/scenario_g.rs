@@ -60,10 +60,25 @@ fn late_owner(session: &Session, issue: &str, pr: &str) {
     // `bgjob start --step green-1 --tmpdir <step dir>`, then `wait`: the
     // owner's context line at the job's first wait, and the job runs on.
     let _left = leave(&session.step_dir("g1"), &bgjob_registry_root(), "green-1");
-    let waited = owner.verb("wait", &["--job", "green-1"]);
+    let waited = session
+        .harness
+        .run(&[
+            "wait",
+            "--run",
+            &session.run,
+            "--step",
+            "g1",
+            "--job",
+            "green-1",
+        ])
+        .expect("wait");
+    assert_eq!(waited.code, 3, "{waited:?}");
+    let waited = waited.lines;
     assert!(waited[0].starts_with("context "), "{waited:?}");
     assert!(
-        waited.iter().any(|line| line == "BGJOB_STATUS=WAIT"),
+        waited
+            .iter()
+            .any(|line| line.starts_with("running green-1 ")),
         "{waited:?}"
     );
     let (step, log) = late(session);

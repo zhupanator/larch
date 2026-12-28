@@ -1,8 +1,8 @@
 //! `review-cli`'s staging (#9179) and its answer (#9180) on both forges,
-//! with a scratch clone made by `clone` from local bare repositories and a
-//! fake Codex and Cursor.
+//! with a copy of a stored clone of the step, and the reviewer CLIs and git
+//! answered in the test's process, but where a test says that it runs them.
 #[cfg(test)]
-mod review_cli_tests {
+pub(super) mod review_cli_tests {
     use super::super::{
         World, block_on, lines, loop_ledger::loop_ledger_tests::Loop, names, panel,
     };
@@ -53,16 +53,21 @@ mod review_cli_tests {
     };
     use larch_test_support::{
         CallHook, FakeRunForge, GitRepository, HttpResponse, HttpResponseBuilder, IssueServiceStub,
-        StoredGit, StubRequest,
+        StoredGit, StubRequest, sorted_config,
     };
+    use programs::{Called, Programs, Reply, until};
     use serde_json::{Value, json};
     use std::{
         collections::BTreeMap,
         env,
         ffi::OsString,
         fs,
+        future::Future,
         os::unix::fs::PermissionsExt,
         path::{Path, PathBuf},
+        pin::Pin,
+        sync::{Arc, Mutex},
+        time::Duration,
     };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -89,6 +94,8 @@ mod review_cli_tests {
         let output = std::process::Command::new("git") // lint-subprocess-via-runner: ok test-only setup and check of the reviewer's clone
             .arg("-C")
             .arg(dir)
+            // No upkeep after a fetch: it would be a program for nothing.
+            .args(["-c", "maintenance.auto=false"])
             .args(arguments)
             .output()
             .expect("git");
@@ -98,6 +105,13 @@ mod review_cli_tests {
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// The branch checked out in `clone`.
+    fn branch_of(clone: &Path) -> String {
+        let head = read(clone, ".git/HEAD");
+        let branch = head.trim_end().strip_prefix("ref: refs/heads/");
+        branch.expect("a branch is checked out").to_owned()
     }
 
     fn commit(repository: &GitRepository, files: &[&str]) -> String {
@@ -143,9 +157,101 @@ mod review_cli_tests {
         source: GitRepository,
         bare: String,
         prs: [String; 2],
+        programs: Arc<Programs>,
+        hook: Hooked,
         bin: PathBuf,
         record: PathBuf,
         brief: PathBuf,
+    }
+
+    /// What the fake Codex does with its staging directory while it runs, and
+    /// how it ends, if not by its answer.
+    type Hook =
+        dyn Fn(PathBuf) -> Pin<Box<dyn Future<Output = Option<Reply>> + Send>> + Send + Sync;
+    type Hooked = Arc<Mutex<Option<Arc<Hook>>>>;
+
+    /// A setup whose calls run the installed git: what is staged, what the
+    /// clone shows and what git refuses are git's own.
+    fn setup_with_git(kind: ForgeKind) -> Setup {
+        let setup = setup(kind);
+        setup.programs.with_git();
+        setup
+    }
+
+    /// The numbers of the items of `name` in the staging directory.
+    fn numbers(stage: &Path, name: &str) -> Vec<String> {
+        read(stage, name)
+            .lines()
+            .filter_map(|line| line.strip_prefix("## ")?.split_once(". "))
+            .map(|(number, _)| number.to_owned())
+            .filter(|number| number.bytes().all(|byte| byte.is_ascii_digit()))
+            .collect()
+    }
+
+    /// The lines of `file`, none when it is not there.
+    fn lines_in(file: &Path) -> usize {
+        fs::read_to_string(file).unwrap_or_default().lines().count()
+    }
+
+    /// The fake Codex of [`Setup::fake_codex`].
+    async fn codex(record: PathBuf, hook: Option<Arc<Hook>>, called: Called) -> Reply {
+        let at = |name: &str| record.with_extension(name);
+        let add = |name: &str, line: &str| {
+            let text = fs::read_to_string(at(name)).unwrap_or_default();
+            fs::write(at(name), format!("{text}{line}\n")).expect("record");
+        };
+        add("started", "started");
+        add("args", &called.arguments.join(" "));
+        fs::write(at("pwd"), format!("{}\n", called.directory.display())).expect("pwd");
+        fs::write(at("stdin"), &called.stdin).expect("stdin");
+        let stage = called
+            .stdin
+            .lines()
+            .find_map(|line| line.strip_prefix("Read ")?.split_once("/brief.md first"))
+            .map(|(stage, _)| PathBuf::from(stage))
+            .expect("a staging directory");
+        if let Some(hook) = hook
+            && let Some(end) = hook(stage.clone()).await
+        {
+            return end;
+        }
+        let out = called
+            .arguments
+            .iter()
+            .position(|argument| argument == "--output-last-message");
+        let out = &called.arguments[out.expect("an answer's file") + 1];
+        let answer = fs::read_to_string(at("answer")).unwrap_or_else(|_| {
+            let role = stage
+                .file_name()
+                .expect("a name")
+                .to_string_lossy()
+                .into_owned();
+            let body = if role.starts_with("review-check-") {
+                let settled = numbers(&stage, "findings.md").join(",");
+                let settled = if settled.is_empty() { "none" } else { &settled };
+                format!("settled: {settled}\nlater: none\nblocking: 0   not blocking: 0")
+            } else if role.starts_with("review-discuss-") {
+                let items = numbers(&stage, "thread.md");
+                let votes = items
+                    .iter()
+                    .map(|item| format!("## {item}. keep: fine\nseverity: blocking\n"))
+                    .collect::<Vec<_>>()
+                    .concat();
+                format!("{votes}keep: {}   drop: 0   amend: 0", items.len())
+            } else {
+                "result: none\nblocking: 0   not blocking: 0".to_owned()
+            };
+            let heads = read(&stage, "heads").lines().collect::<Vec<_>>().join(",");
+            format!("<<<IMPLEMENT-EPIC-ANSWER\nheads: {heads}\n{body}\nIMPLEMENT-EPIC-ANSWER>>>\n")
+        });
+        fs::write(out, answer).expect("the answer");
+        let thread = fs::read_to_string(at("thread")).unwrap_or_else(|_| THREAD.to_owned());
+        let usage = fs::read_to_string(at("usage")).unwrap_or_else(|_| turn(10, 4, 3));
+        let started = json!({"type": "thread.started", "thread_id": thread.trim_end()});
+        Reply {
+            stderr: "codex: a line of its own error output\n".to_owned(),
+            ..Reply::says(format!("{started}\n{usage}"))
+        }
     }
 
     fn setup(kind: ForgeKind) -> Setup {
@@ -156,6 +262,9 @@ mod review_cli_tests {
         StoredGit::ReviewStack
             .unpack("served.git", &bare, source.workspace_root())
             .expect("served repository");
+        // No upkeep after a push: it would be a program for nothing.
+        let settings = read(&bare, "config") + "[receive]\n\tautogc = false\n";
+        fs::write(bare.join("config"), settings).expect("settings");
         let bare = bare.display().to_string();
         world.forge.add_project(names.app);
         world
@@ -223,6 +332,8 @@ mod review_cli_tests {
             source,
             bare,
             prs,
+            programs: Arc::default(),
+            hook: Arc::default(),
             bin,
             record,
             brief,
@@ -296,7 +407,7 @@ mod review_cli_tests {
         }
 
         /// A fake Codex that records each start, its directory and its
-        /// prompt, runs `<record>.hook` with the staging directory, and
+        /// prompt, does what [`Self::hook`] says, and
         /// answers `<record>.answer`, else an answer in form for its role
         /// made from what was staged: a review with no finding, a check
         /// settling every finding, a vote keeping every item. It writes a
@@ -304,6 +415,18 @@ mod review_cli_tests {
         /// the one in `<record>.thread`, then the events of `<record>.usage`,
         /// else one turn's.
         fn fake_codex(&self) {
+            let (record, hook) = (self.record.clone(), self.hook.clone());
+            self.programs.answer("codex", move |called| {
+                let hook = hook.lock().expect("hook").clone();
+                codex(record.clone(), hook, called)
+            });
+        }
+
+        /// The fake Codex as a program that is started: it records what
+        /// [`Self::fake_codex`] does and reviews with no finding, or runs
+        /// `<record>.hook`, or answers `<record>.answer`.
+        fn real_codex(&self) {
+            self.programs.with_vendors();
             fs::create_dir_all(&self.bin).expect("bin");
             let script = r#"#!/bin/sh
 echo started >> 'RECORD.started'
@@ -315,21 +438,8 @@ while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
 stage=$(sed -n 's/^Read \(.*\)\/brief\.md first.*/\1/p' 'RECORD.stdin')
 if [ -f 'RECORD.hook' ]; then sh 'RECORD.hook' "$stage"; fi
 if [ -f 'RECORD.answer' ]; then cp 'RECORD.answer' "$out"; else
-numbers() { sed -n 's/^## \([0-9][0-9]*\)\. .*/\1/p' "$1"; }
-case "$stage" in
-*/review-check-*)
-  settled=$(numbers "$stage/findings.md" | paste -sd, -)
-  body="settled: ${settled:-none}
-later: none
-blocking: 0   not blocking: 0" ;;
-*/review-discuss-*)
-  body=$(numbers "$stage/thread.md" | while read -r m; do printf '## %s. keep: fine\nseverity: blocking\n' "$m"; done)
-  body="$body
-keep: $(numbers "$stage/thread.md" | wc -l | tr -d ' ')   drop: 0   amend: 0" ;;
-*)
-  body="result: none
-blocking: 0   not blocking: 0" ;;
-esac
+body="result: none
+blocking: 0   not blocking: 0"
 printf '<<<IMPLEMENT-EPIC-ANSWER\nheads: %s\n%s\nIMPLEMENT-EPIC-ANSWER>>>\n' "$(paste -sd, "$stage/heads")" "$body" > "$out"
 fi
 thread=THREAD; if [ -f 'RECORD.thread' ]; then thread=$(cat 'RECORD.thread'); fi
@@ -438,10 +548,34 @@ fi
 
         /// The call's outcome, whatever its exit.
         fn outcome_with(&self, args: &ReviewCliArgs, pins: &PanelPins) -> Result<Outcome, String> {
+            block_on(self.reviewing(args, pins))
+        }
+
+        /// The call's end, or none when its process is gone once `cut` is told.
+        fn outcome_unless(
+            &self,
+            args: &ReviewCliArgs,
+            cut: &tokio::sync::Notify,
+        ) -> Option<Result<Outcome, String>> {
+            let pins = PanelPins::shipped().expect("shipped pins");
+            block_on(async {
+                tokio::select! {
+                    ended = self.reviewing(args, &pins) => Some(ended),
+                    () = cut.notified() => None,
+                }
+            })
+        }
+
+        async fn reviewing(
+            &self,
+            args: &ReviewCliArgs,
+            pins: &PanelPins,
+        ) -> Result<Outcome, String> {
             let limits = cli_limits(|_| None).expect("limits");
             let path = format!("{}:/usr/bin:/bin", self.bin.display());
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
             let setup = CallSetup {
+                runner: &*self.programs,
                 pins,
                 limits: &limits,
                 environment: &environment,
@@ -449,13 +583,14 @@ fi
                 codex_route: larch_core::accounts::AccountRoute::Login,
                 account: None,
             };
-            block_on(review_cli(
+            review_cli(
                 self.world.dyn_forge(),
                 &self.run,
                 args,
                 &setup,
                 std::future::pending(),
-            ))
+            )
+            .await
         }
 
         fn call(&self, args: &ReviewCliArgs) -> Result<Vec<String>, String> {
@@ -502,7 +637,7 @@ fi
     #[test]
     fn a_review_of_two_prs_stages_the_issue_the_prs_and_their_diffs() {
         for kind in KINDS {
-            let setup = setup(kind);
+            let setup = setup_with_git(kind);
             let clone = setup.clone();
             let lines = setup
                 .call(&setup.args(&clone, "review", "1"))
@@ -617,16 +752,16 @@ fi
                 // Its name is the hash of what it holds.
                 bytes.clear();
             } else if below == "/.git/config" {
-                // What git adds for the host's file system.
-                bytes = String::from_utf8(bytes)
+                // What git adds for the host's file system, and its order.
+                let text = String::from_utf8(bytes)
                     .expect("text")
                     .lines()
                     .filter(|line| {
                         !line.contains("ignorecase") && !line.contains("precomposeunicode")
                     })
                     .flat_map(|line| [line, "\n"])
-                    .collect::<String>()
-                    .into_bytes();
+                    .collect::<String>();
+                bytes = sorted_config(&text).into_bytes();
             }
             files.insert(below, bytes);
         }
@@ -660,7 +795,7 @@ fi
     #[test]
     fn a_merged_lower_pr_stages_its_description_and_no_diff() {
         for kind in KINDS {
-            let setup = setup(kind);
+            let setup = setup_with_git(kind);
             git(
                 &setup.source,
                 &["merge", "--quiet", "--no-ff", "--no-edit", "low"],
@@ -776,7 +911,7 @@ fi
     #[test]
     fn a_check_stages_the_findings_checked_their_answers_and_the_fix() {
         for kind in KINDS {
-            let setup = setup(kind);
+            let setup = setup_with_git(kind);
             let before = setup.head("up");
             let read_at = setup.heads_line();
             git(&setup.source, &["checkout", "--quiet", "up"]);
@@ -899,7 +1034,7 @@ fi
     #[test]
     fn a_path_limit_is_proved_at_the_staged_head() {
         for kind in KINDS {
-            let setup = setup(kind);
+            let setup = setup_with_git(kind);
             let issue = format!("{}#5", names(kind).app);
             let body = "```reformat\nmake fmt\n```\n";
             let state = &setup.world.forge;
@@ -1014,7 +1149,7 @@ fi
     #[test]
     fn the_forges_newer_head_is_staged_and_checked_out() {
         for kind in KINDS {
-            let setup = setup(kind);
+            let setup = setup_with_git(kind);
             let clone = setup.clone();
             git(&setup.source, &["checkout", "--quiet", "up"]);
             commit(&setup.source, &["late.txt"]);
@@ -1029,6 +1164,7 @@ fi
             assert!(read(&dir, "heads").ends_with(&format!("{}\n", setup.head("up"))));
             assert!(read(&dir, "diff-2.patch").contains("late.txt"));
             assert_eq!(resolved(&clone, "HEAD"), setup.head("up"));
+            assert!(setup.programs.checked_out(), "a checkout is seen");
         }
     }
 
@@ -1036,7 +1172,7 @@ fi
     #[test]
     fn a_clone_that_cannot_show_the_staged_head_is_refused_unchanged() {
         for kind in KINDS {
-            let setup = setup(kind);
+            let setup = setup_with_git(kind);
             let clone = setup.clone();
             let args = setup.args(&clone, "review", "1");
             let up = setup.head("up");
@@ -1045,7 +1181,7 @@ fi
                 assert!(error.contains(why), "{error}");
                 assert!(!setup.started(), "no CLI started: {why}");
                 assert!(!stage(&clone, "review-review-1-codex-1").exists(), "{why}");
-                assert_eq!(in_clone(&clone, &["symbolic-ref", "--short", "HEAD"]), "up");
+                assert_eq!(branch_of(&clone), "up");
             };
             for (head, why) in [
                 ("f".repeat(40), "the clone has not"),
@@ -1072,10 +1208,7 @@ fi
             fs::write(clone.join("up.txt"), "mine\n").expect("ignored");
             let error = setup.call(&args).expect_err("ignored");
             assert!(error.contains("ignored up.txt"), "{error}");
-            assert_eq!(
-                in_clone(&clone, &["symbolic-ref", "--short", "HEAD"]),
-                "low"
-            );
+            assert_eq!(branch_of(&clone), "low");
             assert_eq!(
                 fs::read_to_string(clone.join("up.txt")).expect("kept"),
                 "mine\n"
@@ -1091,7 +1224,7 @@ fi
     #[test]
     fn a_stack_after_a_lower_fix_diffs_from_the_lower_head() {
         for kind in KINDS {
-            let setup = setup(kind);
+            let setup = setup_with_git(kind);
             let old_low = setup.head("low");
             git(&setup.source, &["checkout", "--quiet", "low"]);
             commit(&setup.source, &["low-fix.txt"]);
@@ -1286,6 +1419,8 @@ fi
         let clone = setup.clone();
         let stub =
             IssueServiceStub::start_with_handler(gitlab_answer(&setup, "")).expect("GitLab stub");
+        // Through the command itself, whose runner starts programs.
+        setup.real_codex();
         set_test_forge(None);
         set_test_var("PATH", &format!("{}:/usr/bin:/bin", setup.bin.display()));
         let origin = GitLabOrigin {
@@ -1361,6 +1496,7 @@ fi
     fn a_gitlab_target_that_cannot_be_read_starts_no_call() {
         for lost in ["main", "low"] {
             let setup = setup(ForgeKind::GitLab);
+            setup.real_codex();
             let clone = setup.clone();
             let stub = IssueServiceStub::start_with_handler(gitlab_answer(&setup, lost))
                 .expect("GitLab stub");
@@ -1495,7 +1631,7 @@ fi
             assert!(error.contains("forge down"), "{error}");
             assert!(!setup.started(), "no CLI started");
             assert!(!clone.join(".git/scratch").exists(), "nothing staged");
-            assert_eq!(in_clone(&clone, &["symbolic-ref", "--short", "HEAD"]), "up");
+            assert!(!setup.programs.checked_out(), "the clone was moved");
         }
     }
 
@@ -1558,10 +1694,27 @@ fi
             .expect("answer");
         }
 
-        /// A script the fake Codex runs with the staging directory while it
-        /// runs.
-        fn hook(&self, script: &str) {
-            fs::write(self.record.with_extension("hook"), script).expect("hook");
+        /// What the fake Codex does with its staging directory while it runs,
+        /// and how it then ends, if not by its answer.
+        fn hook<F>(&self, then: impl Fn(PathBuf) -> F + Send + Sync + 'static)
+        where
+            F: Future<Output = Option<Reply>> + Send + 'static,
+        {
+            let then: Arc<Hook> = Arc::new(move |stage| Box::pin(then(stage)));
+            *self.hook.lock().expect("hook") = Some(then);
+        }
+
+        /// The fake Codex only answers from now on.
+        fn unhook(&self) {
+            *self.hook.lock().expect("hook") = None;
+        }
+
+        /// What the fake Codex does while it runs, before it answers.
+        fn meanwhile(&self, then: impl Fn() + Send + Sync + 'static) {
+            self.hook(move |_| {
+                then();
+                std::future::ready(None)
+            });
         }
 
         /// A fake Cursor whose chat answers `text` between the markers.
@@ -1569,14 +1722,32 @@ fi
             let result = json!({"type": "result", "subtype": "success", "is_error": false,
                 "result": format!("<<<IMPLEMENT-EPIC-ANSWER\n{text}\nIMPLEMENT-EPIC-ANSWER>>>"),
                 "session_id": CHAT});
-            let json = self.record.with_extension("cursor.json");
-            fs::write(&json, result.to_string()).expect("cursor answer");
+            self.cursor_says(Reply::says(result.to_string()));
+        }
+
+        /// A fake Cursor that gives a chat and ends each call in it with `reply`.
+        fn cursor_says(&self, reply: Reply) {
+            self.programs.answer("cursor", move |called| {
+                let created = called
+                    .arguments
+                    .get(1)
+                    .is_some_and(|name| name == "create-chat");
+                let chat = Reply::says(format!("{CHAT}\n"));
+                std::future::ready(if created { chat } else { reply.clone() })
+            });
+        }
+
+        /// The started program `name` that prints `result`, and as Cursor
+        /// gives a chat first.
+        fn on_disk(&self, name: &str, result: &Value) {
+            let json = self.record.with_extension(format!("{name}.json"));
+            fs::write(&json, result.to_string()).expect("answer");
             let script = format!(
                 "#!/bin/sh\nif [ \"$2\" = create-chat ]; then echo '{CHAT}'; exit 0; fi\ncat '{}'\n",
                 json.display()
             );
-            let path = self.bin.join("cursor");
-            fs::write(&path, script).expect("fake cursor");
+            let path = self.bin.join(name);
+            fs::write(&path, script).expect("fake CLI");
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
         }
 
@@ -1685,6 +1856,7 @@ fi
         outcome.lines.last().map_or("", String::as_str)
     }
 
+    pub(in crate::implement_epic_commands::tests) mod programs;
     mod sorting;
 
     /// Acceptance 1: a Codex review giving the second head as 7 characters
@@ -1770,7 +1942,7 @@ fi
                 assert!(call.contains(given), "{given}: {call}");
             }
             assert!(!call.contains("--resume"), "{call}");
-            assert!(!setup.bin.join("cursor").exists(), "no Cursor is there");
+            assert!(!setup.programs.has("cursor"), "no Cursor is there");
             assert_eq!(
                 read(&setup.dir(), "session-sonnet.md").trim(),
                 SONNET_SESSION
@@ -1827,10 +1999,10 @@ fi
             assert!(setup.statuses().is_empty(), "no row");
 
             fs::remove_file(&file).expect("remove");
-            setup.hook(&format!(
-                "printf 'heads: {ANOTHER}\\nresult: none\\n' > '{}'\n",
-                file.display()
-            ));
+            let kept = file.clone();
+            setup.meanwhile(move || {
+                fs::write(&kept, format!("heads: {ANOTHER}\nresult: none\n")).expect("kept");
+            });
             let outcome = setup.outcome(&args);
             assert_eq!(
                 last(&outcome),
@@ -1852,11 +2024,10 @@ fi
                 .expect_err("refused");
             assert!(error.contains("is no regular file"), "{error}");
             fs::remove_file(&file).expect("remove");
-            setup.hook(&format!(
-                "ln -s '{}' '{}'\n",
-                setup.dir().join("nowhere").display(),
-                file.display()
-            ));
+            let (nowhere, linked) = (setup.dir().join("nowhere"), file.clone());
+            setup.meanwhile(move || {
+                std::os::unix::fs::symlink(&nowhere, &linked).expect("link");
+            });
             let outcome = setup.outcome(&args);
             assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
             assert!(
@@ -1871,10 +2042,8 @@ fi
             assert_eq!(setup.statuses(), ["kept", "failed"]);
 
             fs::remove_file(&file).expect("remove");
-            setup.hook(&format!(
-                ": > '{}'\n",
-                setup.dir().join("round-2").display()
-            ));
+            let later = setup.dir().join("round-2");
+            setup.meanwhile(move || fs::write(&later, "").expect("a later round"));
             let outcome = setup.outcome(&args);
             assert_eq!(
                 (outcome.code, last(&outcome)),
@@ -2166,11 +2335,7 @@ fi
                 assert!(!setup.dir().join("findings-1-codex.md").exists());
                 assert_eq!(setup.statuses().len(), index + 1);
             }
-            fs::write(
-                setup.bin.join("codex"),
-                "#!/bin/sh\ncat >/dev/null\necho 'boom: it broke' >&2\nexit 7\n",
-            )
-            .expect("failing codex");
+            setup.exits("codex", 7, "boom: it broke");
             // A first call: a resume answering nothing would be a lost session.
             fs::remove_file(setup.dir().join("session-codex.md")).expect("no session");
             let outcome = setup.outcome(&args);
@@ -2380,7 +2545,11 @@ fi
             let setup = setup(kind);
             let clone = setup.clone();
             let args = setup.args(&clone, "review", "1");
-            setup.hook("mkdir \"$1.out/answer.md\"\n");
+            setup.hook(|stage| {
+                let answer = format!("{}.out/answer.md", stage.display());
+                fs::create_dir(answer).expect("in the way");
+                std::future::ready(None)
+            });
             let outcome = setup.outcome(&args);
             assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
             assert!(
@@ -2391,7 +2560,7 @@ fi
             );
             assert!(!setup.dir().join("findings-1-codex.md").exists());
             assert_eq!(setup.statuses(), ["failed"]);
-            fs::remove_file(setup.record.with_extension("hook")).expect("no hook");
+            setup.unhook();
 
             let usage = setup.dir().join("cli-usage.tsv");
             fs::remove_file(&usage).expect("usage");
@@ -2481,11 +2650,7 @@ fi
                 .count();
             assert_eq!(sessions, 1, "the session posted once");
 
-            fs::write(
-                setup.bin.join("codex"),
-                "#!/bin/sh\ncat >/dev/null\necho 'Error: no conversation found' >&2\nexit 1\n",
-            )
-            .expect("lost codex");
+            setup.exits("codex", 1, "Error: no conversation found");
             args.round = Some("3".to_owned());
             let outcome = setup.outcome(&args);
             assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
@@ -2552,7 +2717,7 @@ fi
     #[test]
     fn a_check_starts_at_the_head_read_never_at_one_pushed_since() {
         for kind in KINDS {
-            let setup = setup(kind);
+            let setup = setup_with_git(kind);
             let clone = setup.clone();
             let read_at = format!("{},{}", setup.head("low"), setup.head("up"));
             setup
@@ -3139,7 +3304,7 @@ fi
             })
             .unwrap_or_else(|| panic!("no route for {reason}"));
         assert!(
-            route.contains("waiting-add --run $RUN --kind question --holds <step> "),
+            route.contains("waiting-add --handle $HANDLE --kind question --holds <step> "),
             "{route}"
         );
         assert!(!route.contains("found --run"), "{route}");
@@ -3311,17 +3476,27 @@ fi
             // The older call answers once the newer one runs, which dies a
             // second after the answer is in place: the call after them
             // starts later than both.
-            setup.hook(&format!(
-                "case \"$1\" in\n'{}'*) while [ ! -f '{}' ]; do sleep 0.05; done; sleep 1; kill -9 $PPID ;;\n*) while [ $(wc -l < '{}') -lt 2 ]; do sleep 0.05; done ;;\nesac\n",
-                fs::canonicalize(&two).expect("clone").display(),
-                file.display(),
-                started.display()
-            ));
+            let held = fs::canonicalize(&two).expect("clone");
+            let (answered, starts) = (file, started.clone());
+            setup.hook(move |stage| {
+                let (newer, answered, starts) =
+                    (stage.starts_with(&held), answered.clone(), starts.clone());
+                async move {
+                    if newer {
+                        until(|| answered.exists()).await;
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        return Some(Reply::killed(""));
+                    }
+                    until(|| lines_in(&starts) >= 2).await;
+                    None
+                }
+            });
             let limits = cli_limits(|_| None).expect("limits");
             let path = format!("{}:/usr/bin:/bin", setup.bin.display());
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
             let pins = super::super::spied_clis::known_pins();
             let with = CallSetup {
+                runner: &*setup.programs,
                 pins: &pins,
                 limits: &limits,
                 environment: &environment,
@@ -3678,7 +3853,7 @@ fi
     #[test]
     fn a_check_after_a_red_takes_a_rebased_lower_pr() {
         for kind in KINDS {
-            let setup = setup(kind);
+            let setup = setup_with_git(kind);
             let clone = setup.clone();
             setup
                 .call(&setup.args(&clone, "review", "1"))
@@ -3727,7 +3902,7 @@ fi
     #[test]
     fn a_check_stages_what_a_resolution_by_hand_changed() {
         for kind in KINDS {
-            let setup = setup(kind);
+            let setup = setup_with_git(kind);
             let source = &setup.source;
             let agreed = setup.heads_line();
             let before = setup.head("low");
@@ -3790,7 +3965,7 @@ fi
     #[test]
     fn a_check_stages_a_resolution_that_keeps_the_tree_git_left() {
         for kind in KINDS {
-            let setup = setup(kind);
+            let setup = setup_with_git(kind);
             let source = &setup.source;
             // `low` changes a file of the base, and the target deletes it.
             git(source, &["checkout", "--quiet", "main"]);
@@ -3862,15 +4037,23 @@ fi
                 .to_owned()
         }
 
-        /// A fake Claude that records its arguments, then runs `then`.
-        fn claude_script(&self, then: &str) {
-            let script = format!(
-                "#!/bin/sh\necho \"$*\" >> '{}'\ncat > /dev/null\n{then}",
-                self.record.with_extension("claude-args").display()
-            );
-            let path = self.bin.join("claude");
-            fs::write(&path, script).expect("fake claude");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        /// A fake Claude that records its arguments, then ends as `then` says.
+        fn claude<F: Future<Output = Reply> + Send + 'static>(
+            &self,
+            then: impl Fn() -> F + Send + Sync + 'static,
+        ) {
+            let calls = self.record.with_extension("claude-args");
+            self.programs.answer("claude", move |called| {
+                let text = fs::read_to_string(&calls).unwrap_or_default();
+                let call = called.arguments.join(" ");
+                fs::write(&calls, format!("{text}{call}\n")).expect("claude args");
+                then()
+            });
+        }
+
+        /// A fake Claude whose every call ends with `reply`.
+        fn claude_says(&self, reply: Reply) {
+            self.claude(move || std::future::ready(reply.clone()));
         }
 
         /// A fake Claude answering `text` between the markers in `session`.
@@ -3878,9 +4061,7 @@ fi
             let result = json!({"type": "result", "subtype": "success", "is_error": false,
                 "result": format!("<<<IMPLEMENT-EPIC-ANSWER\n{text}\nIMPLEMENT-EPIC-ANSWER>>>"),
                 "session_id": session, "usage": {"input_tokens": 5, "output_tokens": 2}});
-            let json = self.record.with_extension("claude.json");
-            fs::write(&json, result.to_string()).expect("claude answer");
-            self.claude_script(&format!("cat '{}'\n", json.display()));
+            self.claude_says(Reply::says(result.to_string()));
         }
 
         /// The fake Claude's last command line.
@@ -4027,9 +4208,10 @@ fi
             );
             assert_eq!(read(&setup.dir(), "session-opus.md"), format!("{OPUS}\n"));
 
-            setup.claude_script(&format!(
-                "echo 'No conversation found with session ID: {OPUS}' >&2\nexit 1\n"
-            ));
+            setup.failing(
+                "claude",
+                &format!("No conversation found with session ID: {OPUS}"),
+            );
             args.round = Some("2".to_owned());
             let outcome = setup.outcome(&args);
             assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
@@ -4071,7 +4253,7 @@ fi
             );
             assert!(!setup.dir().join(".session-opus.lost").exists());
 
-            setup.claude_script("echo 'API Error: 429 Too Many Requests' >&2\nexit 1\n");
+            setup.failing("claude", "API Error: 429 Too Many Requests");
             args.round = Some("3".to_owned());
             args.attempt = Some("1".to_owned());
             let outcome = setup.outcome(&args);
@@ -4109,15 +4291,10 @@ fi
         for kind in KINDS {
             let setup = setup(kind);
             let clone = setup.clone();
-            let path = setup.bin.join("cursor");
-            fs::write(
-                &path,
-                format!(
-                    "#!/bin/sh\nif [ \"$2\" = create-chat ]; then echo '{CHAT}'; exit 0; fi\nexit 1\n"
-                ),
-            )
-            .expect("failing cursor");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            setup.cursor_says(Reply {
+                code: Some(1),
+                ..Reply::default()
+            });
             let mut args = ReviewCliArgs {
                 cli: Some("cursor".to_owned()),
                 ..setup.args(&clone, "review", "1")
@@ -4145,13 +4322,18 @@ fi
             // A silent failure and a transport error say nothing of the chat.
             args.round = Some("2".to_owned());
             for why in [
-                "",
-                "echo 'connection reset by peer' >&2\n",
-                "echo 'thread resume failed: host not found' >&2\n",
-                "echo \"thread 'main' panicked: configuration file not found\" >&2\n",
-                "echo '{\"type\":\"result\",\"result\":\"chat not found\"}'\n",
+                Reply::exits(1, ""),
+                Reply::exits(1, "connection reset by peer"),
+                Reply::exits(1, "thread resume failed: host not found"),
+                Reply::exits(1, "thread 'main' panicked: configuration file not found"),
+                Reply {
+                    code: Some(1),
+                    ..Reply::says("{\"type\":\"result\",\"result\":\"chat not found\"}\n")
+                },
             ] {
-                fs::write(&path, format!("#!/bin/sh\n{why}exit 1\n")).expect("cursor");
+                setup
+                    .programs
+                    .answer("cursor", move |_| std::future::ready(why.clone()));
                 for attempt in ["1", "2"] {
                     args.attempt = Some(attempt.to_owned());
                     let outcome = setup.outcome(&args);
@@ -4159,8 +4341,7 @@ fi
                     assert!(!setup.dir().join(".session-cursor.lost").exists());
                 }
             }
-            let lost = "#!/bin/sh\necho 'chat not found' >&2\nexit 1\n";
-            fs::write(&path, lost).expect("lost cursor");
+            setup.failing("cursor", "chat not found");
             args.attempt = Some("1".to_owned());
             let outcome = setup.outcome(&args);
             assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
@@ -4204,17 +4385,15 @@ fi
                 for name in names {
                     fs::rename(dir.join(name), winner.join(name)).expect("aside");
                 }
-                let copies: Vec<String> = names[..linked]
+                let copies: Vec<_> = names[..linked]
                     .iter()
-                    .map(|name| {
-                        format!(
-                            "cp '{}' '{}'\n",
-                            winner.join(name).display(),
-                            dir.join(name).display()
-                        )
-                    })
+                    .map(|name| (winner.join(name), dir.join(name)))
                     .collect();
-                setup.hook(&copies.concat());
+                setup.meanwhile(move || {
+                    for (from, to) in &copies {
+                        fs::copy(from, to).expect("the winner's");
+                    }
+                });
                 fs::remove_file(setup.record.with_extension("thread")).expect("own thread");
                 let mut other = setup.args(&two, "review", "1");
                 other.post = Some(pr.clone());
@@ -4245,7 +4424,7 @@ fi
                         "nothing posted but the Codex total"
                     );
                 }
-                fs::remove_file(setup.record.with_extension("hook")).expect("no hook");
+                setup.unhook();
                 for name in names {
                     let _ = fs::remove_file(dir.join(name));
                 }
@@ -5017,7 +5196,7 @@ fi
             assert!(!setup.started(), "no CLI started");
             assert!(setup.statuses().is_empty(), "no row");
             assert!(!clone.join(".git/scratch").exists(), "nothing staged");
-            assert_eq!(in_clone(&clone, &["symbolic-ref", "--short", "HEAD"]), "up");
+            assert!(!setup.programs.checked_out(), "the clone was moved");
 
             // The same id posted meanwhile, read back after the post.
             let refused = "failed the PR's session-codex.md holds `abcd1234`, no codex session";
@@ -5034,7 +5213,7 @@ fi
             assert!(!setup.started(), "no CLI started");
             assert!(setup.statuses().is_empty(), "no row");
             assert!(!clone.join(".git/scratch").exists(), "nothing staged");
-            assert_eq!(in_clone(&clone, &["symbolic-ref", "--short", "HEAD"]), "up");
+            assert!(!setup.programs.checked_out(), "the clone was moved");
 
             // Read back after a first call: the answer is not posted.
             setup.clear_comments(&pr);
@@ -5280,14 +5459,17 @@ fi
         }
 
         /// A CLI that fails every call with `why` on its error output.
-        fn failing(&self, binary: &str, why: &str) {
-            let path = self.bin.join(binary);
-            fs::write(
-                &path,
-                format!("#!/bin/sh\ncat >/dev/null\necho '{why}' >&2\nexit 1\n"),
-            )
-            .expect("failing CLI");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        fn failing(&self, binary: &'static str, why: &str) {
+            self.exits(binary, 1, why);
+        }
+
+        fn exits(&self, binary: &'static str, code: i32, why: &str) {
+            let reply = Reply::exits(code, why);
+            if binary == "claude" {
+                return self.claude_says(reply);
+            }
+            self.programs
+                .answer(binary, move |_| std::future::ready(reply.clone()));
         }
     }
 
@@ -5556,7 +5738,7 @@ fi
             );
 
             fs::remove_file(setup.dir().join("vote-1-1-opus.md")).expect("rewind");
-            setup.claude_script("echo 'API Error: 500 Internal server error' >&2\nexit 1\n");
+            setup.failing("claude", "API Error: 500 Internal server error");
             for attempt in ["1", "2"] {
                 let outcome = setup.vote_call(&opus, "opus", "1-1", attempt);
                 assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
@@ -5653,7 +5835,7 @@ fi
             let log = read(&setup.dir(), "log.md");
             assert!(log.contains(&format!(" review: {line}\n")), "{log}");
 
-            setup.claude_script("echo 'API Error: 500 Internal server error' >&2\nexit 1\n");
+            setup.failing("claude", "API Error: 500 Internal server error");
             for cli in ["codex", "sonnet", "opus"] {
                 for attempt in ["1", "2"] {
                     let args = ReviewCliArgs {
@@ -5751,9 +5933,7 @@ fi
                 "usage": {"input_tokens": 5, "cache_read_input_tokens": 7,
                     "cache_creation_input_tokens": 30,
                     "cache_creation": {"ephemeral_1h_input_tokens": 20}, "output_tokens": 4}});
-            let json = self.record.with_extension("claude.json");
-            fs::write(&json, result.to_string()).expect("claude answer");
-            self.claude_script(&format!("cat '{}'\n", json.display()));
+            self.claude_says(Reply::says(result.to_string()));
         }
 
         /// The call's outcome in `run`, stopped by `stop`.
@@ -5768,6 +5948,7 @@ fi
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
             let pins = super::super::spied_clis::known_pins();
             let setup = CallSetup {
+                runner: &*self.programs,
                 pins: &pins,
                 limits: &limits,
                 environment: &environment,
@@ -6008,11 +6189,14 @@ fi
             let mut args = setup.args(&clone, "review", "1");
             args.post = Some(setup.prs[0].clone());
             let turned = setup.world.scratch().join("turned");
-            setup.hook(&format!(
+            // A real program: it prints in pieces, and a signal ends it.
+            setup.real_codex();
+            let script = format!(
                 "echo '{{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}'\necho '{}'\n: > '{}'\nsleep 30\n",
                 turn(10, 4, 3).trim_end(),
                 turned.display()
-            ));
+            );
+            fs::write(setup.record.with_extension("hook"), script).expect("hook");
             let outcome = setup
                 .outcome_in(&setup.run, &args, stop_when(turned))
                 .expect("a call");
@@ -6283,7 +6467,8 @@ fi
             let setup = setup(kind);
             let clone = setup.clone();
             let blocked = setup.dir().join(one_turn_total("review", "1", 1));
-            setup.hook(&format!("mkdir '{}'\n", blocked.display()));
+            let made = blocked.clone();
+            setup.meanwhile(move || fs::create_dir(&made).expect("in the way"));
             let outcome = setup.outcome(&setup.args(&clone, "review", "1"));
             assert_eq!(last(&outcome), "wrote findings-1-codex.md");
             assert!(
@@ -6312,6 +6497,15 @@ fi
     fn priced(setup: &Setup) -> CliCosts {
         let table = PriceTable::shipped().expect("prices");
         cli_costs(&setup.run, &Pricing::Table(table)).expect("priced")
+    }
+
+    /// The records of started calls in the step's directory `dir`.
+    fn records_in(dir: &Path) -> Vec<PathBuf> {
+        listed(dir)
+            .into_iter()
+            .filter(|name| name.starts_with(".cli-call-"))
+            .map(|name| dir.join(name))
+            .collect()
     }
 
     fn records(setup: &Setup) -> Vec<PathBuf> {
@@ -6383,11 +6577,15 @@ fi
         let clone = setup.clone();
         let args = setup.args(&clone, "review", "1");
         let kept = setup.record.with_extension("kept");
-        setup.hook(&format!(
-            "cp '{}'/.cli-call-* '{}'\nsleep 1\n",
-            setup.dir().display(),
-            kept.display()
-        ));
+        let (from, to) = (setup.dir(), kept.clone());
+        setup.hook(move |_| {
+            let started = records_in(&from);
+            fs::copy(&started[0], &to).expect("the record");
+            async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                None
+            }
+        });
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let (dir, ready, look) = (setup.dir(), kept.clone(), seen.clone());
         let pricing_meanwhile = stop_once(move || {
@@ -6456,11 +6654,12 @@ fi
         let clone = setup.clone();
         let kept = setup.record.with_extension("kept");
         fs::create_dir(&kept).expect("kept");
-        setup.hook(&format!(
-            "cp '{}'/.cli-call-* '{}/'\n",
-            setup.dir().display(),
-            kept.display()
-        ));
+        let (from, to) = (setup.dir(), kept.clone());
+        setup.meanwhile(move || {
+            for record in records_in(&from) {
+                fs::copy(&record, to.join(record.file_name().expect("a name"))).expect("kept");
+            }
+        });
         let mut args = setup.args(&clone, "check", "2");
         args.findings = Some(setup.raised_by_both(&["## 1. blocking: one"]));
         args.before = Some(format!("{},{}", setup.head("low"), setup.head("up")));
@@ -6581,11 +6780,7 @@ fi
         setup.usage(&turn(160, 0, 16));
         assert_eq!(last(&round("5")), "wrote findings-5-codex.md");
         // A failure before any turn, in the thread that has a baseline.
-        fs::write(
-            setup.bin.join("codex"),
-            "#!/bin/sh\ncat >/dev/null\necho 'no such model' >&2\nexit 1\n",
-        )
-        .expect("failing codex");
+        setup.exits("codex", 1, "no such model");
         assert_eq!(last(&round("6")), "failed exit 1: no such model");
         // A new thread reports its first total, all of it its own.
         setup.fake_codex();
@@ -6661,35 +6856,44 @@ fi
             let usage = setup.record.with_extension("usage");
             let totals = setup.record.with_extension("totals");
             let (low, high) = (turn(150, 0, 0), turn(180, 0, 0));
-            setup.hook(&format!(
-                "mkdir '{mark}' || touch '{mark}.twice'\necho x >> '{totals}'\nif [ $(wc -l < '{totals}') -eq 1 ]; then cat > '{usage}' <<'E'\n{low}\nE\nelse cat > '{usage}' <<'E'\n{high}\nE\nfi\nsleep 0.5\nwhile [ ! -f '{mark}.other' ]; do sleep 0.05; done\nrmdir '{mark}'\n",
-                mark = mark.display(),
-                totals = totals.display(),
-                usage = usage.display(),
-            ));
+            let (busy, other) = (mark.clone(), mark.with_extension("other"));
+            let twice = mark.with_extension("twice");
+            let overlapped = twice.clone();
+            setup.hook(move |_| {
+                if fs::create_dir(&busy).is_err() {
+                    fs::write(&overlapped, "").expect("twice");
+                }
+                let text = fs::read_to_string(&totals).unwrap_or_default();
+                fs::write(&totals, format!("{text}x\n")).expect("totals");
+                let total = if text.is_empty() { &low } else { &high };
+                fs::write(&usage, total).expect("usage");
+                let (busy, other) = (busy.clone(), other.clone());
+                async move {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    until(|| other.exists()).await;
+                    fs::remove_dir(&busy).expect("free");
+                    None
+                }
+            });
             setup.fake_cursor(&format!(
                 "{}\nresult: none\nblocking: 0   not blocking: 0",
                 setup.heads_line()
             ));
             // Cursor's call ends only while a Codex one runs, and frees it.
-            let cursor = setup.bin.join("cursor");
-            let script = fs::read_to_string(&cursor).expect("cursor");
-            fs::write(
-                &cursor,
-                script.replace(
-                    "\ncat ",
-                    &format!(
-                        "\nwhile [ ! -d '{0}' ]; do sleep 0.05; done; touch '{0}.other'\ncat ",
-                        mark.display()
-                    ),
-                ),
-            )
-            .expect("waiting cursor");
+            let (seen, other) = (mark.clone(), mark.with_extension("other"));
+            setup.programs.first("cursor", move || {
+                let (mark, other) = (seen.clone(), other.clone());
+                async move {
+                    until(|| mark.exists()).await;
+                    fs::write(&other, "").expect("other");
+                }
+            });
             let limits = cli_limits(|_| None).expect("limits");
             let path = format!("{}:/usr/bin:/bin", setup.bin.display());
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
             let pins = super::super::spied_clis::known_pins();
             let with = CallSetup {
+                runner: &*setup.programs,
                 pins: &pins,
                 limits: &limits,
                 environment: &environment,
@@ -6720,7 +6924,7 @@ fi
                 let outcome = outcome.expect("a call");
                 assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
             }
-            assert!(!mark.with_extension("busy.twice").exists(), "overlapped");
+            assert!(!twice.exists(), "overlapped");
             let mut codex: Vec<String> = setup
                 .rows()
                 .iter()
@@ -6748,6 +6952,7 @@ fi
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
             let pins = super::super::spied_clis::known_pins();
             let with = CallSetup {
+                runner: &*setup.programs,
                 pins: &pins,
                 limits: &limits,
                 environment: &environment,
@@ -6785,7 +6990,7 @@ fi
                 (format!("{name}/x"), name.to_owned()),
                 (name.to_owned(), format!("{name}/x")),
             ] {
-                let setup = setup(ForgeKind::GitHub);
+                let setup = setup_with_git(ForgeKind::GitHub);
                 let clone = setup.clone();
                 in_clone(&clone, &["checkout", "-q", "-b", "odd"]);
                 let file = clone.join(&tracked);
@@ -6852,6 +7057,7 @@ fi
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
             let pins = super::super::spied_clis::known_pins();
             let with = CallSetup {
+                runner: &*self.programs,
                 pins: &pins,
                 limits: &limits,
                 environment: &environment,
@@ -6896,13 +7102,22 @@ fi
             assert_eq!(last(&setup.outcome(&args)), "wrote findings-1-codex.md");
             let run_b = setup.successor("run-b");
             setup.fetch_into(&run_b);
-            setup.hook(&format!(
-                "if mkdir '{mark}' 2>/dev/null; then cat > '{usage}' <<'E'\n{low}\nE\nelse cat > '{usage}' <<'E'\n{high}\nE\nfi\nsleep 0.5\n",
-                mark = setup.record.with_extension("mark").display(),
-                usage = setup.record.with_extension("usage").display(),
-                low = turn(150, 0, 0),
-                high = turn(180, 0, 0),
-            ));
+            let (first, usage) = (
+                setup.record.with_extension("mark"),
+                setup.record.with_extension("usage"),
+            );
+            setup.hook(move |_| {
+                let total = if fs::create_dir(&first).is_ok() {
+                    150
+                } else {
+                    180
+                };
+                fs::write(&usage, turn(total, 0, 0)).expect("usage");
+                async {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    None
+                }
+            });
             let thread = setup.dir().join("thread-1.md");
             fs::write(&thread, "## 1. contested: one\nfix 1a (codex-1): do it\n").expect("thread");
             let vote = |run: &Run, clone: &Path, round: &str| {
@@ -6943,6 +7158,7 @@ fi
         let environment = [(ChildEnvironment::Path, OsString::from(path))];
         let pins = super::super::spied_clis::known_pins();
         let with = CallSetup {
+            runner: &*setup.programs,
             pins: &pins,
             limits: &limits,
             environment: &environment,
@@ -6996,8 +7212,10 @@ fi
                     setup.heads_line()
                 ),
             );
-            let json = setup.record.with_extension("claude.json");
-            setup.claude_script(&format!("sleep 0.5\ncat '{}'\n", json.display()));
+            let by = Duration::from_millis(500);
+            setup
+                .programs
+                .first("claude", move || tokio::time::sleep(by));
             let mut a = setup.args(&clone, "check", "2");
             a.cli = Some("opus".to_owned());
             a.findings = Some(setup.raised_by_both(&["## 1. blocking: one"]));
@@ -7030,7 +7248,10 @@ fi
         for kind in KINDS {
             let setup = setup(kind);
             let clone = setup.clone();
-            setup.hook("sleep 0.5\n");
+            setup.hook(|_| async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                None
+            });
             let args = setup.args(&clone, "review", "1");
             let outcomes = setup.overlap([(&setup.run, &args), (&setup.run, &args)]);
             let mut lasts = outcomes.each_ref().map(last);
@@ -7086,12 +7307,20 @@ fi
             let started = setup.record.with_extension("started");
             // The first answers in a form refused once both run; the other
             // then dies on its connection.
-            setup.hook(&format!(
-                "if mkdir '{mark}' 2>/dev/null; then while [ $(wc -l < '{started}') -lt 2 ]; do sleep 0.05; done\nelse while [ ! -f '{record}' ]; do sleep 0.05; done; echo 'connection reset by peer' >&2; kill -9 $PPID; fi\n",
-                mark = setup.record.with_extension("mark").display(),
-                started = started.display(),
-                record = record.display(),
-            ));
+            let mark = setup.record.with_extension("mark");
+            let refused = record.clone();
+            setup.hook(move |_| {
+                let first = fs::create_dir(&mark).is_ok();
+                let (started, refused) = (started.clone(), refused.clone());
+                async move {
+                    if first {
+                        until(|| lines_in(&started) >= 2).await;
+                        return None;
+                    }
+                    until(|| refused.exists()).await;
+                    Some(Reply::killed("connection reset by peer"))
+                }
+            });
             let (a, b) = (
                 setup.args(&one, "review", "1"),
                 setup.args(&two, "review", "1"),
@@ -7104,14 +7333,18 @@ fi
             let mut retry = a;
             retry.attempt = Some("2".to_owned());
             let runs = setup.record.with_extension("runs");
-            setup.hook(&format!("touch '{}'\nsleep 20\n", runs.display()));
+            let begun = runs.clone();
+            setup.hook(move |_| {
+                fs::write(&begun, "").expect("begun");
+                std::future::pending()
+            });
             let stopped = setup
                 .outcome_in(&setup.run, &retry, stop_when(runs))
                 .expect("a call");
             assert_eq!(last(&stopped), "stopped", "{:?}", stopped.lines);
             assert!(setup.prompt().contains("refused the form"));
             fs::remove_file(setup.record.with_extension("stdin")).expect("prompt");
-            fs::remove_file(setup.record.with_extension("hook")).expect("hook");
+            setup.unhook();
             fs::remove_file(setup.record.with_extension("answer")).expect("answer");
             assert_eq!(last(&setup.outcome(&retry)), "wrote findings-1-codex.md");
             assert!(setup.prompt().contains("refused the form"));
@@ -7130,13 +7363,14 @@ fi
             setup.malformed();
             assert_eq!(setup.outcome(&args).code, 2);
             args.attempt = Some("2".to_owned());
-            setup.hook("echo 'connection reset by peer' >&2\nkill -9 $PPID\n");
+            setup.hook(|_| std::future::ready(Some(Reply::killed("connection reset by peer"))));
             let stopped = setup
                 .outcome_in(&setup.run, &args, stop_once(|| setup.rows().len() == 2))
                 .expect("a call");
             assert_eq!(stopped.code, 143, "{:?}", stopped.lines);
             assert_eq!(setup.statuses(), ["failed", "failed"]);
-            for file in ["stdin", "hook", "answer"] {
+            setup.unhook();
+            for file in ["stdin", "answer"] {
                 fs::remove_file(setup.record.with_extension(file)).expect("removed");
             }
             assert_eq!(last(&setup.outcome(&args)), "wrote findings-1-codex.md");
@@ -7169,6 +7403,8 @@ fi
                 "{}\n## 1. not blocking: the key is {OPENAI}\nblocking: 0   not blocking: 1",
                 setup.heads_line()
             ));
+            // Real programs: their environment is what the test reads.
+            setup.real_codex();
             spy(&setup.bin, "codex");
             assert_eq!(run(OPENAI, &args), "wrote findings-1-codex.md");
             let calls = spied(&setup.bin, Some(openai));
@@ -7197,27 +7433,16 @@ fi
 
             let real = setup.bin.join("codex-real");
             let working = fs::read_to_string(&real).expect("fake codex");
+            let out = "Not logged in";
             for (error, key, why) in [
-                (
-                    "Not logged in",
-                    OPENAI,
-                    "failed not logged in (codex): OPENAI_API_KEY",
-                ),
-                (
-                    "Not logged in",
-                    "",
-                    "failed not logged in (codex): its own login",
-                ),
-                (
-                    "no conversation found",
-                    OPENAI,
-                    "failed session-lost (codex)",
-                ),
+                (out, OPENAI, "not logged in (codex): OPENAI_API_KEY"),
+                (out, "", "not logged in (codex): its own login"),
+                ("no conversation found", OPENAI, "session-lost (codex)"),
             ] {
                 let script = format!("#!/bin/sh\ncat >/dev/null\necho '{error}' >&2\nexit 1\n");
                 fs::write(&real, script).expect("failing codex");
                 let ended = run(key, &args);
-                assert!(ended.starts_with(why), "{ended}");
+                assert!(ended.starts_with(&format!("failed {why}")), "{ended}");
                 spied(&setup.bin, (!key.is_empty()).then_some(openai));
             }
             fs::write(&real, working).expect("fake codex");
@@ -7226,10 +7451,15 @@ fi
             let calls = spied(&setup.bin, Some(openai));
             assert!(!calls[0].contains(" resume "), "{calls:?}");
 
-            setup.fake_cursor(&format!(
-                "{}\nresult: none\nblocking: 0   not blocking: 0",
+            let text = format!(
+                "<<<IMPLEMENT-EPIC-ANSWER\n{}\nresult: none\nblocking: 0   not blocking: 0\nIMPLEMENT-EPIC-ANSWER>>>",
                 setup.heads_line()
-            ));
+            );
+            setup.on_disk(
+                "cursor",
+                &json!({"type": "result", "subtype": "success", "is_error": false,
+                    "result": text, "session_id": CHAT}),
+            );
             spy(&setup.bin, "cursor");
             for (round, count) in [("3", 2), ("4", 1)] {
                 let args = ReviewCliArgs {
@@ -7814,6 +8044,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
                 return None;
             };
             let setup = setup(ForgeKind::GitHub);
+            setup.real_codex();
             fs::write(home.join("real"), setup.bin.display().to_string()).expect("the real fake");
             let clone = setup.clone();
             // The scratch step's setup sets some of these.
@@ -7860,6 +8091,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
                 &given.accounts,
                 |account| {
                     let made = CallSetup {
+                        runner: &*self.setup.programs,
                         pins: &pins,
                         limits: &limits,
                         environment: &given.variables,

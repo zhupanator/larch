@@ -41,7 +41,8 @@ fn review(owner: &Owner, head: &str) {
         ),
     );
     owner.post("triage-2.md");
-    owner.log("triage", "2 accepted 1 contested 0");
+    owner.one_line("review", "2");
+    owner.one_line("triage", "2");
     settle(owner, "2");
     compile(
         owner,
@@ -72,7 +73,7 @@ fn vote(owner: &Owner, head: &str) {
         ),
     );
     owner.post("triage-6.md");
-    owner.log("triage", "6 accepted 0 contested 1");
+    owner.one_line("triage", "6");
     assert_eq!(
         settle(owner, "6").last().map(String::as_str),
         Some("due discuss 1")
@@ -90,7 +91,6 @@ fn vote(owner: &Owner, head: &str) {
         &format!("heads: {head}\n## 1. drop: the file keeps it\nseverity: blocking\n"),
     );
     assert_eq!(settled.last().map(String::as_str), Some("due compile"));
-    owner.log("settled", &settled[settled.len() - 2]);
     compile(
         owner,
         "6",

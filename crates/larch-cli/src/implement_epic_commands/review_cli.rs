@@ -20,6 +20,7 @@
 //! file of its own and posts it after the row, so a resumed call in any
 //! run counts only its own tokens.
 
+use super::programs::programs;
 use super::{
     Outcome, ReviewCliArgs, Run, Verb,
     account::{EpicAccount, held_by_another, login_stop, set_conversation_aside},
@@ -46,7 +47,6 @@ use super::{
 };
 use larch_adapters::{
     CheckoutRequest, ExactDiffRequest, GitPath, GixRepository, MergeTreeRequest,
-    NoopProcessObserver, TokioProcessRunner,
     accounts::{
         AccountContext, AccountError, decide_once, forget_evidence, key_under, require_vendor,
     },
@@ -54,8 +54,8 @@ use larch_adapters::{
     vendor_reviewers::{PanelCall, PanelCallResult, run_panel_call},
 };
 use larch_core::{
-    ChildEnvironment, CodexEnvAuth, RepositoryRead as _, Revision, StatusOptions, VendorProgram,
-    VendorSessionHandle, account_vendors,
+    ChildEnvironment, CodexEnvAuth, ExternalProcessRunner, RepositoryRead as _, Revision,
+    StatusOptions, VendorProgram, VendorSessionHandle, account_vendors,
     accounts::{AccountDecision, AccountRoute},
     codex_env_auth_from_key,
     implement_epic::{
@@ -90,11 +90,11 @@ use std::{
     num::NonZeroUsize,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::Arc,
     time::Instant,
 };
 
 mod apart;
+pub mod lost;
 pub mod panel;
 pub mod sorting;
 mod work;
@@ -148,6 +148,7 @@ fn with_setup(run: &Run, args: &ReviewCliArgs, call: impl FnOnce(&CallSetup<'_>)
     let given = call_environment();
     under_account(run, args, cli_of(args)?, &given.accounts, |account| {
         call(&CallSetup {
+            runner: &programs(),
             pins: &pins,
             limits: &limits,
             environment: &given.variables,
@@ -214,9 +215,11 @@ pub fn still_admitted(run: &Run, cli: Cli) -> Result<(), String> {
     })
 }
 
-/// What a call takes beyond its arguments: the pins, the time limits, and
-/// what its CLI's environment is made from.
+/// What a call takes beyond its arguments: what runs its programs, the pins,
+/// the time limits, and what its CLI's environment is made from.
 pub struct CallSetup<'a> {
+    /// What runs the CLI and the clone's git.
+    pub runner: &'a dyn ExternalProcessRunner,
     pub pins: &'a PanelPins,
     pub limits: &'a ProbeLimits,
     /// The caller's variables; the transport gives the CLI only its own.
@@ -606,7 +609,7 @@ pub async fn review_cli(
     let session = &taken.session;
     let read = read_step(forge, run, &request).await?;
     let source = start_check(&target.dir, &mut request, &read.changes)?;
-    let mut staged = stage(forge, run, &request, &read, source).await?;
+    let mut staged = stage(forge, run, (&request, setup.runner), &read, source).await?;
     apart::tell_fault(&mut staged, &target, &request, session.resume.as_deref());
     let mut stop = Stop::new(stop);
     // The first look catches the signals: from here on a stop waits for
@@ -1857,10 +1860,10 @@ enum End {
     Stopped,
 }
 
-/// Check the answer, write the reviewer's file, record the call's usage
-/// row, post the Codex total, then, unless a stop arrived, post the file. A
-/// stop that arrives during a post ends the call stopped once the post is
-/// done.
+/// Check the answer, write the reviewer's file, record how the call ended and
+/// its usage row, post the Codex total, then, unless a stop arrived, post the
+/// file. A stop that arrives during a post ends the call stopped once the post
+/// is done.
 async fn answer<F: Future<Output = ()>>(
     forge: &dyn RunForge,
     request: &Request,
@@ -1894,6 +1897,24 @@ async fn answer<F: Future<Output = ()>>(
         &request.reporter(),
         &result.answer,
     ));
+    // Before the usage row, which takes the place of the call's `lost` one: a
+    // saved answer of a process that is then gone is known by the one or the
+    // other (#10100).
+    let ended_call = staged
+        .inputs
+        .as_ref()
+        .filter(|_| request.role != Role::Discuss)
+        .map(|inputs| {
+            let (file, text) = inputs::ended_call(
+                inputs,
+                (request.round, request.reviewer().as_str()),
+                (request.cli.as_str(), request.attempt),
+                (&called.start, &called.end),
+                status,
+            );
+            let kept = round_files::write_durable(&target.dir, &file, text.as_bytes(), None);
+            (file, text, kept)
+        });
     lines.extend(unrecorded(&target.dir, request, ended, status));
     // A stop that arrived since the CLI ended is taken here, after the row;
     // one that arrives during a post is taken once the post is done.
@@ -1902,17 +1923,8 @@ async fn answer<F: Future<Output = ()>>(
         lines.push(post_codex_total(forge, to, file).await);
         stopped = stopped || stop.arrived().await;
     }
-    if let Some(inputs) = &staged.inputs
-        && request.role != Role::Discuss
-    {
-        let (file, text) = inputs::ended_call(
-            inputs,
-            (request.round, request.reviewer().as_str()),
-            (request.cli.as_str(), request.attempt),
-            (&called.start, &called.end),
-            status,
-        );
-        if let Err(why) = round_files::write_durable(&target.dir, &file, text.as_bytes(), None) {
+    if let Some((file, text, kept)) = ended_call {
+        if let Err(why) = kept {
             lines.push(format!("unrecorded {file} {why}"));
         } else if let (false, Some(to)) = (stopped, &target.to) {
             let addition = (file.as_str(), text.as_str());
@@ -2453,13 +2465,14 @@ type Commits = Vec<Option<String>>;
 
 /// The request's clone, checked for its PRs, with their heads and the bases
 /// their diffs are taken from.
-fn checked_clone(
+fn checked_clone<'a>(
     request: &Request,
     changes: &[ChangeRequest],
-) -> Result<(ReviewClone, Commits, Commits), String> {
+    runner: &'a dyn ExternalProcessRunner,
+) -> Result<(ReviewClone<'a>, Commits, Commits), String> {
     let heads = staged_heads(changes)?;
     let bases = diff_bases(changes, &heads)?;
-    let clone = ReviewClone::new(&request.clone);
+    let clone = ReviewClone::new(&request.clone, runner);
     clone.check(changes, &heads, &bases, request.before.as_deref())?;
     let bases = clone.stacked_bases(changes, &heads, bases)?;
     Ok((clone, heads, bases))
@@ -2495,12 +2508,12 @@ fn last_head(heads: &[Option<String>]) -> Result<String, String> {
 async fn stage(
     forge: &dyn RunForge,
     run: &Run,
-    request: &Request,
+    (request, runner): (&Request, &dyn ExternalProcessRunner),
     read: &StepRead,
     source: Option<u32>,
 ) -> Result<Staged, String> {
     let changes = &read.changes;
-    let (clone, heads, bases) = checked_clone(request, changes)?;
+    let (clone, heads, bases) = checked_clone(request, changes, runner)?;
     let dir = run.step_dir(&request.step)?;
     if let Some(paths) = &request.paths {
         let limited = Limited {
@@ -2622,7 +2635,7 @@ async fn call<F: Future<Output = ()>>(
         codex_route: setup.codex_route,
         codex_baseline: with.codex_baseline,
     };
-    run_call(&call, stop).await
+    run_call_by(&setup.runner, &call, stop).await
 }
 
 /// Run one call through the panel transport, stopping it on `stop`, and keep
@@ -2634,11 +2647,20 @@ pub async fn run_call<F: Future<Output = ()>>(
     call: &PanelCall<'_>,
     stop: &mut Stop<F>,
 ) -> Result<Called, String> {
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
+    run_call_by(&runner, call, stop).await
+}
+
+/// [`run_call`], the CLI run by `runner`.
+async fn run_call_by<F: Future<Output = ()>>(
+    runner: &impl ExternalProcessRunner,
+    call: &PanelCall<'_>,
+    stop: &mut Stop<F>,
+) -> Result<Called, String> {
     let cancellation = Cancellation::new();
     let start = utc_now();
     let started = Instant::now();
-    let called = run_panel_call(&runner, call, &cancellation);
+    let called = run_panel_call(runner, call, &cancellation);
     tokio::pin!(called);
     let result = tokio::select! {
         biased;
@@ -2748,16 +2770,16 @@ fn highest_of(step_dir: &Path, round: u32, findings: &str) -> Result<u32, String
 
 /// The reviewer's clone, read through gix and changed through larch's git
 /// layer.
-pub struct ReviewClone {
+pub struct ReviewClone<'a> {
     dir: PathBuf,
-    git: Git,
+    git: Git<&'a dyn ExternalProcessRunner>,
 }
 
-impl ReviewClone {
-    pub fn new(dir: &Path) -> Self {
+impl<'a> ReviewClone<'a> {
+    pub fn new(dir: &Path, runner: &'a dyn ExternalProcessRunner) -> Self {
         Self {
             dir: dir.to_path_buf(),
-            git: Git::new(dir)
+            git: Git::run_by(runner, dir)
                 .with_output_limit(NonZeroUsize::new(DIFF_LIMIT).unwrap_or(NonZeroUsize::MIN)),
         }
     }

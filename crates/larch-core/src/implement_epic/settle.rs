@@ -1083,6 +1083,21 @@ pub fn check_triage(
     read_triage(round, files, migrated).map(drop)
 }
 
+/// How many items round `round`'s triage accepts and how many it contests, once
+/// [`check_triage`] holds: what its `triage` log line says (#9800).
+///
+/// # Errors
+/// Every fault found, one per entry.
+pub fn triage_counts(
+    round: u32,
+    files: &BTreeMap<String, String>,
+    migrated: bool,
+) -> Result<(usize, usize), Vec<String>> {
+    let (triage, _) = read_triage(round, files, migrated)?;
+    let contested = triage.contested().len();
+    Ok((triage.items.len() - contested, contested))
+}
+
 /// Whether `text` alone, no other file read, is a triage in its form.
 pub(crate) fn triage_in_form(round: u32, text: &str) -> bool {
     let mut faults = Vec::new();

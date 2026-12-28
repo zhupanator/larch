@@ -13,12 +13,13 @@
 use super::{
     brief::{OWNER_REASONS, Role, description},
     ci::CiVerdict,
+    conflict_round::{parse_path_list, path_list},
     is_token, parse_utc,
     table::{one_line, reference_parts},
     utc_seconds,
 };
 use crate::fluff_analysis::parse_ascii_digits as number;
-use std::fmt;
+use std::{collections::BTreeSet, fmt};
 
 mod notes;
 pub use notes::{
@@ -79,6 +80,7 @@ pub enum Text {
     Panel(PanelNote),
     Checked(CheckedNote),
     Conflict(super::conflict_round::ConflictNote),
+    Waived(Waived),
 }
 
 fn read<T: Form>(claim: &str, text: &str, wrap: fn(T) -> Text) -> Result<Option<Text>, String> {
@@ -88,7 +90,7 @@ fn read<T: Form>(claim: &str, text: &str, wrap: fn(T) -> Text) -> Result<Option<
 }
 
 /// The note prefixes that claim a fixed form.
-pub const NOTE_PREFIXES: [&str; 10] = [
+pub const NOTE_PREFIXES: [&str; 11] = [
     "pushed ",
     "ran ",
     "context ",
@@ -99,6 +101,7 @@ pub const NOTE_PREFIXES: [&str; 10] = [
     "panel ",
     "checked ",
     "conflict ",
+    "waived ",
 ];
 
 /// The prefixes that are ordinary words too: such a note claims its form
@@ -148,6 +151,8 @@ fn parse_note(text: &str) -> Result<Option<Text>, String> {
         "context " => read(&claim, text, Text::Context),
         // Only `brief` writes the form, so any other text is a free note.
         "own " => Ok(Own::parse(text).map(Text::Own)),
+        // Likewise, of `ci-wait` alone.
+        "waived " => Ok(Waived::parse(text).map(Text::Waived)),
         "landing: " => read(&claim, text, Text::Landing),
         "rows: " => read(&claim, text, Text::Rows),
         "findings " => read(&claim, text, Text::Findings),
@@ -444,6 +449,70 @@ impl Form for Pipeline {
             }),
             head,
         })
+    }
+}
+
+/// `note`: `waived <head>: <ids>`, the optional checks that the `ci-wait` whose
+/// `pipeline` line comes next stopped waiting for at `<head>` (#9800).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Waived {
+    pub head: String,
+    /// The checks' ids.
+    pub jobs: BTreeSet<String>,
+}
+
+impl fmt::Display for Waived {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let jobs: Vec<String> = self.jobs.iter().cloned().collect();
+        write!(out, "waived {}: {}", self.head, path_list(&jobs))
+    }
+}
+
+impl Form for Waived {
+    const FORM: &'static str = "waived <head>: <ids>, the ids %-encoded and comma-separated";
+
+    fn parse(text: &str) -> Option<Self> {
+        let (head, jobs) = text.strip_prefix("waived ")?.split_once(": ")?;
+        let jobs: BTreeSet<String> = parse_path_list(jobs)?.into_iter().collect();
+        (!jobs.is_empty()).then_some(Self {
+            head: sha(head)?,
+            jobs,
+        })
+    }
+}
+
+/// What a step's last `ci-wait` at a head came to, as its log says.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Waited {
+    pub pipeline: Pipeline,
+    /// The optional checks it stopped waiting for, by id; none where the log
+    /// has no word of them.
+    pub waived: BTreeSet<String>,
+}
+
+impl Waited {
+    /// The last wait at `head` that `entries` tell the end of. The log has the
+    /// head as the wait was given it, in either case.
+    #[must_use]
+    pub fn last(entries: &[Entry], head: &str) -> Option<Self> {
+        let of = |logged: &str| logged.eq_ignore_ascii_case(head);
+        let mut waived = BTreeSet::new();
+        let mut last = None;
+        for entry in entries {
+            match entry.form() {
+                // A wait that was cut off leaves the next one nothing.
+                Ok(Some(Text::Wait(wait))) if of(&wait.head) => waived.clear(),
+                Ok(Some(Text::Waived(note))) if of(&note.head) => waived = note.jobs,
+                Ok(Some(Text::Pipeline(pipeline))) if of(&pipeline.head) => {
+                    last = Some(Self {
+                        pipeline,
+                        waived: std::mem::take(&mut waived),
+                    });
+                }
+                _ => {}
+            }
+        }
+        last
     }
 }
 

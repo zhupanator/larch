@@ -198,7 +198,7 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
         .expect("wait")
         .lines;
         assert!(
-            lines.iter().any(|line| line == "BGJOB_STATUS=WAIT"),
+            lines.iter().any(|line| line == "running ci 1 s"),
             "{lines:?}"
         );
         assert!(

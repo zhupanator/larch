@@ -38,6 +38,7 @@ use larch_core::implement_epic::{
 use std::path::{Path, PathBuf};
 
 pub mod dispatch;
+mod finish;
 
 use dispatch::{Collected, EFFECTS, Effects, Prepared};
 
@@ -359,26 +360,43 @@ fn keep_panel(
         run.log(&context.step, &line)?;
         return Ok(words(&panel));
     };
-    if let Some(other) = added
+    lacks_none(&context.step, (&panel, named.is_some()), added)?;
+    Ok(panel)
+}
+
+/// Refuse a reviewer of `added` that `panel` has not. `bound` says that the
+/// round's own record names that panel.
+fn lacks_none(step: &str, (panel, bound): (&[String], bool), added: &[Cli]) -> Result<(), String> {
+    let Some(other) = added
         .iter()
         .find(|cli| !panel.iter().any(|had| had == cli.as_str()))
-    {
-        let way_on = if named.is_some() {
-            "its round is bound to that panel, so leave the `--add` out".to_owned()
-        } else {
-            format!(
-                "leave the `--add` out, or record it with `panel --step {} --add {}` first",
-                context.step,
-                other.as_str()
-            )
-        };
-        return Err(format!(
-            "this review's panel is recorded as {}, without {}: {way_on}",
-            panel.join(" "),
+    else {
+        return Ok(());
+    };
+    let way_on = if bound {
+        "its round is bound to that panel, so leave the `--add` out".to_owned()
+    } else {
+        format!(
+            "leave the `--add` out, or record it with `panel --step {step} --add {}` first",
             other.as_str()
-        ));
-    }
-    Ok(panel)
+        )
+    };
+    Err(format!(
+        "this review's panel is recorded as {}, without {}: {way_on}",
+        panel.join(" "),
+        other.as_str()
+    ))
+}
+
+/// [`lacks_none`] of round `round`, whose `panel` is known.
+fn not_lacking(
+    step: &str,
+    files: &Files,
+    (round, panel): (u32, &[String]),
+    added: &[Cli],
+) -> Result<(), String> {
+    let bound = inputs::of_round(files, round)?.is_some_and(|record| !record.panel.is_empty());
+    lacks_none(step, (panel, bound), added)
 }
 
 /// Why the bound round `round` can go no further: nothing names its panel.
@@ -479,6 +497,24 @@ fn opened(args: &ReviewFirstArgs) -> Result<(Run, Context), String> {
     Ok((run, context))
 }
 
+/// What was collected of the step's review, gone on from outside its job.
+async fn collected(
+    forge: &dyn RunForge,
+    run: &Run,
+    context: &Context,
+    args: &ReviewFirstArgs,
+    added: &[Cli],
+) -> Result<Collected, String> {
+    match dispatch::collected(forge, run, (&args.step, &context.dir), added).await? {
+        Collected::Done(round, done) if !args.in_job => {
+            let of = (round, !args.prs.is_empty());
+            let done = finish::on_from(forge, run, context, of, done).await?;
+            Ok(Collected::Done(round, done))
+        }
+        collected => Ok(collected),
+    }
+}
+
 /// The reviewers that `--add` names.
 fn added(args: &ReviewFirstArgs) -> Result<Vec<Cli>, String> {
     if args.add.is_empty() {
@@ -520,8 +556,8 @@ pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>, effects: &Eff
             ));
         }
         // What was collected stands, whatever the PRs are now.
-        let owing = match dispatch::collected(forge, &run, &args.step, &context.dir).await? {
-            Collected::Done(done) => {
+        let owing = match collected(forge, &run, &context, args, &added).await? {
+            Collected::Done(_, done) => {
                 lines.extend(done.lines);
                 return Ok(Err((None, done.code)));
             }

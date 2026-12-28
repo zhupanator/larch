@@ -4,18 +4,25 @@ mod clone_tests {
     use super::super::{World, block_on, names};
     use crate::implement_epic_commands::{
         BriefArgs, CloneArgs, Run,
-        clone::{clone_step, clone_verb},
+        clone::{Git, clone_step, clone_verb, printed},
         steps,
     };
-    use larch_core::implement_epic::{
-        forge::{ChangeState, ForgeKind},
-        table::{StateTable, Step, StepKind},
+    use larch_adapters::{CloneRequest, GitUrl};
+    use larch_core::{
+        ExternalProcessRunner, ProcessCancellation, ProcessError, ProcessErrorKind, ProcessFuture,
+        ProcessRequest,
+        implement_epic::{
+            forge::{ChangeState, ForgeKind},
+            table::{StateTable, Step, StepKind},
+        },
     };
-    use larch_test_support::{GitFixture, GitRepository};
+    use larch_test_support::{FakeProcessRunner, GitFixture, GitRepository, ProcessOutputBuilder};
     use std::{
         path::{Path, PathBuf},
         sync::Arc,
+        time::Duration,
     };
+    use tokio::time::sleep;
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
 
@@ -523,6 +530,34 @@ mod clone_tests {
     }
 
     #[test]
+    fn a_timed_out_clone_shows_the_reason_and_all_that_git_printed() {
+        let stderr = "Cloning into 'app'...\n\nwarning: slow remote\nReceiving objects: 7%\n";
+        let refused = |output| {
+            let late = ProcessError::new(ProcessErrorKind::TimedOut, "process timed out", output);
+            let git = Git::run_by(FakeProcessRunner::new([Err(late)]), &std::env::temp_dir());
+            let request = CloneRequest {
+                url: GitUrl::new("https://github.com/o/app.git").expect("url"),
+                directory: None,
+                mirror: false,
+                shared: false,
+                reference: None,
+            };
+            let cli = git.cli().expect("cli");
+            printed(
+                &block_on(cli.clone_repository(request, &git.cancellation)).expect_err("timed out"),
+            )
+        };
+        let captured = ProcessOutputBuilder::failure(1).stderr(stderr).build();
+        assert_eq!(
+            refused(Some(captured)),
+            "process timed out; Cloning into 'app'...; warning: slow remote; Receiving objects: 7%"
+        );
+        let silent = ProcessOutputBuilder::failure(1).build();
+        assert_eq!(refused(Some(silent)), "process timed out");
+        assert_eq!(refused(None), "process timed out");
+    }
+
+    #[test]
     fn the_verb_refuses_with_exit_one() {
         let setup = setup(ForgeKind::GitHub);
         let args = CloneArgs {
@@ -599,6 +634,100 @@ mod clone_tests {
             assert!(!dir.join(".git/objects/info/alternates").exists());
             in_clone(&dir, &["fsck", "--connectivity-only"]);
             assert_eq!(in_clone(&dir, &["show", "HEAD:fmt.txt"]), "x");
+        }
+    }
+
+    /// #10100: the first clone of a step copies the objects that a clone of
+    /// another run has: the server has lost one.
+    #[test]
+    fn a_first_clone_copies_the_objects_of_another_run() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let bare = served(&setup);
+            let pr = setup.add(12, "fmt", "main");
+            let lines = setup.run_clone(Some(&pr), None).expect("clone");
+            let (first, commit) = cloned(&setup, &lines[0], 1);
+            let elsewhere = setup.world.scratch().join("another run/steps/s7/clones");
+            std::fs::create_dir_all(&elsewhere).expect("clones");
+            std::fs::rename(&first, elsewhere.join("s7-1")).expect("another run's");
+            lose(&bare, "refs/heads/fmt:fmt.txt");
+            let lines = setup.run_clone(Some(&pr), None).expect("clone");
+            let (dir, next) = cloned(&setup, &lines[0], 1);
+            assert_eq!(next, commit);
+            std::fs::remove_dir_all(&elsewhere).expect("the lender goes");
+            in_clone(&dir, &["fsck", "--connectivity-only"]);
+        }
+    }
+
+    /// A git that adds to its pack every 100 s, `writes` times, then ends, or
+    /// `hangs` until it is stopped. It keeps to its request's limit.
+    struct SlowGit {
+        pack: PathBuf,
+        writes: usize,
+        hangs: bool,
+    }
+
+    impl ExternalProcessRunner for SlowGit {
+        fn run<'a>(
+            &'a self,
+            request: ProcessRequest,
+            cancellation: &'a dyn ProcessCancellation,
+        ) -> ProcessFuture<'a> {
+            let ended = |kind| Err(ProcessError::new(kind, "ended", None));
+            Box::pin(async move {
+                let work = async {
+                    for number in 1..=self.writes {
+                        sleep(Duration::from_secs(100)).await;
+                        std::fs::write(&self.pack, "x".repeat(number)).expect("pack");
+                    }
+                    if self.hangs {
+                        std::future::pending::<()>().await;
+                    }
+                };
+                tokio::select! {
+                    () = work => Ok(ProcessOutputBuilder::success().build()),
+                    () = cancellation.cancelled() => ended(ProcessErrorKind::Cancelled),
+                    () = sleep(request.timeout()) => ended(ProcessErrorKind::TimedOut),
+                }
+            })
+        }
+    }
+
+    /// #10100: a clone that goes on is never cut off, however slow, and one
+    /// that stopped ends 10 minutes later. The clock is the test's.
+    #[test]
+    fn a_slow_clone_goes_on_and_a_stalled_one_ends() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("runtime");
+        for (writes, hangs) in [(30, false), (30, true), (0, true)] {
+            let clones = tempfile::tempdir().expect("clones"); // lint-tempfile-dir: ok a disposable clone per case
+            let packs = clones.path().join("s1-1/.git/objects/pack");
+            std::fs::create_dir_all(&packs).expect("packs");
+            let slow = SlowGit {
+                pack: packs.join("tmp_pack_1"),
+                writes,
+                hangs,
+            };
+            let git = Git::run_by(slow, clones.path());
+            let (ended, took) = runtime.block_on(async {
+                let start = tokio::time::Instant::now();
+                let ended = git
+                    .clone_into("https://forge.test/a/b.git", "s1-1", "a/b", None)
+                    .await;
+                (ended, start.elapsed().as_secs())
+            });
+            let moved = 100 * writes as u64;
+            if hangs {
+                let why = ended.expect_err("stalled");
+                assert_eq!(why, "git cannot clone a/b: it wrote nothing for 600 s");
+                assert!((moved + 600..=moved + 620).contains(&took), "{took}");
+            } else {
+                ended.expect("slow, not stalled");
+                assert_eq!(took, moved);
+            }
         }
     }
 

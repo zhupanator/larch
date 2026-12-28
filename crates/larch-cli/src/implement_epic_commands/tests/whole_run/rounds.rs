@@ -207,7 +207,7 @@ pub fn check(owner: &Owner, round: &str, only: &str, before: &str, says: &str) -
     ]);
     assert_eq!(merged[0], format!("wrote findings-{next}.md"), "{merged:?}");
     owner.post(&format!("findings-{next}.md"));
-    owner.log("review", &format!("{next} ran codex failed -"));
+    owner.one_line("review", &next);
     next
 }
 
@@ -454,7 +454,8 @@ fn first_round(owner: &Owner, first: &str) {
         ),
     );
     owner.post("triage-1.md");
-    owner.log("triage", "1 accepted 2 contested 1");
+    owner.one_line("review", "1");
+    owner.one_line("triage", "1");
     assert_eq!(
         settle(owner, "1").last().map(String::as_str),
         Some("due discuss 1")
@@ -488,7 +489,6 @@ fn first_round(owner: &Owner, first: &str) {
         settled.contains(&"item\t3\tdrop\t-\t-\tagreed in round 2".to_owned()),
         "{settled:?}"
     );
-    owner.log("settled", &settled[settled.len() - 2]);
     compile(
         owner,
         "1",
@@ -534,7 +534,7 @@ fn the_panel(owner: &Owner, third: &str) {
         ),
     );
     owner.post("triage-4.md");
-    owner.log("triage", "4 accepted 0 contested 1");
+    owner.one_line("triage", "4");
     assert_eq!(
         settle(owner, "4").last().map(String::as_str),
         Some("due discuss 1")
@@ -555,7 +555,6 @@ fn the_panel(owner: &Owner, third: &str) {
         Some("due compile"),
         "{settled:?}"
     );
-    owner.log("settled", &settled[settled.len() - 2]);
     compile(
         owner,
         "4",

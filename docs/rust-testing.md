@@ -133,7 +133,13 @@ archive by its manifest.
 - `make store-git` writes every archive with the installed `git`, and
   `make check-stored-git` compares them with new ones. CI runs the check in
   `rust-lint`. No test runs either.
-- Two runs give the same bytes: names and dates are fixed, objects are stored
+- `test_data/git/changes/` also holds `answers.txt`: what `git` answered about
+  its commits, merge bases, merges and conflicts when it was stored. A test of
+  code that asks whether two heads make the same change takes these answers. One
+  test compares larch's own reading of the repository with them, and
+  `make check-stored-git` compares them with the installed `git`.
+- Two runs give the same bytes, with another version of `git` too: the settings
+  of a config are sorted, names and dates are fixed, objects are stored
   without compression, and the index holds no dates or inodes, as after
   `git read-tree`. Logs, hooks, locks and settings for the host's file system are
   left out.
@@ -141,6 +147,29 @@ archive by its manifest.
 To add a scenario, add it to `StoredGit` and its commands to `generate` in
 `crates/larch-test-support/src/stored_git.rs`, create its two files empty, since
 the build includes them, and run `make store-git`.
+
+`real_trees` in `crates/larch-cli/src/implement_epic_commands/tests/` holds the
+tests that prove with the real `git` that larch recognizes the same change after
+a merge or a rebase. Only the replay or the fetch under test starts it. A new
+behavior of the comparison gets a case in `stored_git/changes.rs` and one such
+test; a new caller of it gets the recorded answers.
+
+### Recorded git in a whole run
+
+The `whole_run` tests of `/implement-epic` give each verb's thread a process
+runner (`programs.rs`) that answers Codex and Claude in the test's process and
+runs `git` through `whole_run/recorded.rs`:
+
+- The installed `git` runs a command the first time that the test process meets
+  it. The key is its arguments and the part of the repositories that it reads
+  (`read_by`). What it printed and wrote is then written out for the next
+  repository with the same key, and nothing starts.
+- So a record is what `git` did in this run of the tests, never a decision of the
+  tests. No record outlives the process.
+- A merge, a linked worktree and every command that `RECORDED` doesn't list always
+  start `git`. Before you add a command, or narrow what `read_by` keeps, run
+  `git` beside each record once and compare both repositories.
+- The tests' own reads of commits go through `GixRepository`.
 
 ## Run-log fixtures and reporting parity
 
@@ -358,6 +387,11 @@ it starts, gets:
   in `/tmp` by the user;
 - a `PATH` on which refusing stand-ins for `claude`, `codex` and Cursor's
   executables come first. They exit with 97.
+
+Never start a built test executable directly: it then has your home and
+accounts, and one test's call went to the real Cursor by the operator's own
+account instead of the fake one (#10100). A test of `/implement-epic` that uses
+the shared `World` refuses to run so.
 
 Cargo reads that configuration only in the checkout, so start Cargo there, not
 with `--manifest-path` from elsewhere. Elsewhere the tests don't build:

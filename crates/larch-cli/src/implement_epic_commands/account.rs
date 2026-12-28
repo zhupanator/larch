@@ -5,6 +5,7 @@
 //! directory, apart from the run directory and the forge. So a later session
 //! of the epic is held to them too, and nothing of an account is published.
 
+use super::programs::programs;
 use super::{
     Run, bindings,
     ledger::remove_file,
@@ -13,7 +14,6 @@ use super::{
 };
 use crate::child_process::ShutdownScope;
 use larch_adapters::{
-    NoopProcessObserver, TokioProcessRunner,
     account_health::{AccountAdmission, admit_accounts, evidence_path, lock_accounts},
     accounts::{AccountError, evidence_scope},
     runtime::LarchRuntime,
@@ -29,7 +29,6 @@ use sha2::{Digest as _, Sha256};
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 type Decision = Result<AccountDecision, AccountError>;
@@ -487,7 +486,7 @@ fn ask(accounts: &Decision, cli: Cli) -> Result<AccountAdmission, String> {
     let runtime = LarchRuntime::current_thread()
         .map_err(|_| "could not start the local runtime".to_owned())?;
     let admission = runtime.block_on(admit_accounts(
-        &TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
+        &programs(),
         accounts,
         &[cli.program()],
         evidence_path(&bindings::env_os).as_deref(),

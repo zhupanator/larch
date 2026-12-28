@@ -850,6 +850,10 @@ pub struct DeadlineArgs {
     /// The owner waits on CI.
     #[arg(long)]
     ci: bool,
+    /// The owner is late: ask it to stop, give its fixer more time, or say
+    /// whether the step's agents have ended.
+    #[arg(long, conflicts_with_all = ["minutes", "ci"])]
+    late: bool,
 }
 
 /// The arguments of `check-worker`'s other forms, which clap refuses with

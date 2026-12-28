@@ -262,7 +262,7 @@ fn words(panel: &[Cli]) -> Vec<String> {
 /// What the round lock's holder found or made.
 enum Taken {
     Round(u32),
-    Not(Vec<String>, u8),
+    Not(String, u8),
 }
 
 /// Take the first review's round under the round lock: the open one when it is
@@ -274,26 +274,26 @@ fn take(run: &Run, context: &Context, now: &Inputs, added: &[Cli]) -> Result<Tak
     let (files, names, reservations) = round_files::round_state(context)?;
     match first_review(&files, &names, &reservations, context.migrated)? {
         First::Capped(ran) => Ok(Taken::Not(
-            vec![format!(
+            format!(
                 "capped {REVIEW_CAP}: review rounds {}",
                 round_files::joined(&ran)
-            )],
+            ),
             CAPPED_EXIT,
         )),
         First::Later(ran) => Ok(Taken::Not(
-            vec![format!(
+            format!(
                 "later {}: a review of step {step} ran already: triage or check its findings, and take a further review's round with `round-review`",
                 round_files::joined(&ran)
-            )],
+            ),
             LATER_EXIT,
         )),
         First::Open(round) => {
             if let Some(why) = moved(&files, reservations.get(&round), (round, now))? {
                 return Ok(Taken::Not(
-                    vec![format!(
+                    format!(
                         "stale {round}: it was prepared for {why}: take a round of its own with `round-review --step {step} --prs {}`, then run review-first again",
                         now.references().join(",")
-                    )],
+                    ),
                     STALE_EXIT,
                 ));
             }
@@ -334,7 +334,7 @@ pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>) -> Verb {
     let (owner, _) = newest_owner(&context.dir, &args.step)
         .map_err(|why| format!("step {} has no owner: {why}", args.step))?;
     let mut lines = vec![format!("owner {owner}")];
-    let taken = with_forge(&run.epic(), async |forge, _| {
+    let (now, prs) = with_forge(&run.epic(), async |forge, _| {
         lines.extend(round_files::fetch(forge, &run, &context).await?);
         if round_files::carries_counted(&context.dir) {
             return Err(format!(
@@ -344,31 +344,28 @@ pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>) -> Verb {
         }
         let prs = asked(&run, &context, &args.prs)?;
         let now = read_now(forge, &run, &context, &prs).await?;
-        context.prs.clone_from(&prs);
-        let round = match take(&run, &context, &now.inputs, &added)? {
-            Taken::Round(round) => round,
-            Taken::Not(why, code) => return Ok((Err((why, code)), prs)),
-        };
-        let panel = round_inputs::review_panel(&context.dir, &args.step, round)?;
-        let call = round_inputs::Call {
-            inputs: Inputs {
-                round,
-                panel,
-                ..now.inputs
-            },
-            part: None,
-            pr: &prs[0],
-        };
-        round_inputs::bind(forge, &run, &call, &now.changes).await?;
-        Ok((Ok(round), prs))
+        Ok((now, prs))
     })?;
-    let (round, prs) = match taken {
-        (Ok(round), prs) => (round, prs),
-        (Err((why, code)), _) => {
-            lines.extend(why);
+    context.prs.clone_from(&prs);
+    let round = match take(&run, &context, &now.inputs, &added)? {
+        Taken::Round(round) => round,
+        Taken::Not(why, code) => {
+            lines.push(why);
             return Ok(Outcome::with_code(lines, code));
         }
     };
+    let call = round_inputs::Call {
+        inputs: Inputs {
+            round,
+            panel: round_inputs::review_panel(&context.dir, &args.step, round)?,
+            ..now.inputs
+        },
+        part: None,
+        pr: &prs[0],
+    };
+    with_forge(&run.epic(), async |forge, _| {
+        round_inputs::bind(forge, &run, &call, &now.changes).await
+    })?;
     let files = round_inputs::trusted(&context.dir)?;
     let record = inputs::of_round(&files, round)?
         .ok_or_else(|| format!("round {round} has no {}", Inputs::file(round)))?;

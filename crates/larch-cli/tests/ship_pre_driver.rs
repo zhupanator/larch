@@ -1023,7 +1023,7 @@ fn pre_driver_stops_when_the_real_oos_filer_refuses_the_cap() {
     .expect("accepted records");
     let bootstrap = fixture.plugin.join("scripts/larch.sh");
     let stub = fixture.plugin.join("scripts/stub.sh");
-    fs::rename(&bootstrap, &stub).expect("keep the stub");
+    larch_test_support::rename_program(&bootstrap, &stub);
     larch_test_support::write_program(&bootstrap, &format!(
             "#!/bin/sh\nif [ \"$1 $2\" = 'oos file' ]; then exec '{}' \"$@\"; fi\nexec '{}' \"$@\"\n",
             env!("CARGO_BIN_EXE_larch"),

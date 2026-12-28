@@ -581,11 +581,10 @@ mod sorting_tests {
 
     /// A fake Codex whose every call fails.
     fn no_codex(setup: &Setup) {
-        fs::write(
-            setup.bin.join("codex"),
+        larch_test_support::write_program(
+            &setup.bin.join("codex"),
             "#!/bin/sh\ncat >/dev/null\nexit 1\n",
-        )
-        .expect("codex");
+        );
     }
 
     /// #9990: with every reviewer out the round is unanswered, never clean, and

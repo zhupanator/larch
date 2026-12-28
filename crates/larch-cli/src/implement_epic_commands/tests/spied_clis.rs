@@ -70,7 +70,7 @@ pub fn try_call(world: &World, bin: &Path, openai: &str, args: &ReviewCliArgs) -
 /// keys on its error output, before it does what it did.
 pub fn spy(bin: &Path, name: &str) {
     let (path, real) = (bin.join(name), bin.join(format!("{name}-real")));
-    fs::rename(&path, &real).expect("fake CLI");
+    larch_test_support::rename_program(&path, &real);
     let script = format!(
         "#!/bin/sh\n{{ echo \"CALL {name} $*\"; env; }} >> '{0}/spied'\necho \"$OPENAI_API_KEY $CURSOR_API_KEY\" >&2\nexec '{0}/{name}-real' \"$@\"\n",
         bin.display()

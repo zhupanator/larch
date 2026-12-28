@@ -103,12 +103,20 @@ const SHARED_PROGRAM: &str = r#"case $0 in
 esac
 "#;
 
-/// Install a shell script that a test runs as a program.
+/// The same for a Python program.
+#[cfg(unix)]
+const SHARED_PYTHON_PROGRAM: &str = r#"with open(__file__ + ".text") as text:
+    code = compile(text.read(), __file__, "exec")
+exec(code)
+"#;
+
+/// Install a shell or Python script that a test runs as a program.
 ///
 /// macOS checks each new executable file when it first runs, and that is slow.
 /// So the name is a hard link to one shared, unchanged script for each
 /// interpreter, and the script's text is beside it, in `<path>.text`. Never
-/// write through the link: the shared script is read-only.
+/// write through the link: the shared script is read-only. Read the text by
+/// [`program_text`], and move the program by [`rename_program`].
 ///
 /// A script that replaces another one is a file of its own, as an update of a
 /// real program is.
@@ -117,35 +125,66 @@ esac
 /// When it can't be written.
 #[cfg(unix)]
 pub fn write_program(path: &Path, script: &str) {
+    let (interpreter, _) = script.split_once('\n').expect("script with a `#!` line");
+    assert!(interpreter.starts_with("#!"), "{interpreter}");
     let replaced = fs::symlink_metadata(path).is_ok();
     if replaced {
         fs::remove_file(path).expect("earlier program");
     }
-    let mut text = path.as_os_str().to_owned();
-    text.push(".text");
-    let (interpreter, _) = script.split_once('\n').expect("script with a `#!` line");
-    assert!(interpreter.starts_with("#!"), "{interpreter}");
-    if !replaced && fs::hard_link(shared_program(interpreter), path).is_ok() {
-        fs::write(text, script).expect("program text");
-    } else {
-        // Another file system, or a replaced program.
+    fs::write(text_path(path), script).expect("program text");
+    if replaced || fs::hard_link(shared_program(interpreter), path).is_err() {
+        // A replaced program, or another file system.
         copy_program(path, script, 0o755);
     }
 }
 
+/// Return the text of a program that [`write_program`] installed.
+///
+/// # Panics
+/// When there is none.
+#[cfg(unix)]
+#[must_use]
+pub fn program_text(path: &Path) -> String {
+    fs::read_to_string(text_path(path)).expect("program text")
+}
+
+/// Move a program that [`write_program`] installed, with its text.
+///
+/// # Panics
+/// When it can't be moved.
+#[cfg(unix)]
+pub fn rename_program(from: &Path, to: &Path) {
+    fs::rename(from, to).expect("program");
+    fs::rename(text_path(from), text_path(to)).expect("program text");
+}
+
+#[cfg(unix)]
+fn text_path(program: &Path) -> PathBuf {
+    let mut text = program.as_os_str().to_owned();
+    text.push(".text");
+    text.into()
+}
+
 /// Return the shared script of an interpreter, in the build's own directory.
+/// Its name tells its text, since the directory outlives a change of it.
 #[cfg(unix)]
 fn shared_program(interpreter: &str) -> PathBuf {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+
+    let body = if interpreter.contains("python") {
+        SHARED_PYTHON_PROGRAM
+    } else {
+        SHARED_PROGRAM
+    };
+    let script = format!("{interpreter}\n{body}");
+    let mut hasher = DefaultHasher::new();
+    script.hash(&mut hasher);
     let tests = std::env::current_exe().expect("test executable");
-    let name: String = interpreter
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    let shared = tests.with_file_name(format!("shared-program{name}"));
+    let shared = tests.with_file_name(format!("shared-program-{:016x}", hasher.finish()));
     if !shared.exists() {
         let own = tempfile::tempdir_in(tests.parent().expect("test directory")).expect("folder");
         let own = own.path().join("program");
-        copy_program(&own, &format!("{interpreter}\n{SHARED_PROGRAM}"), 0o555);
+        copy_program(&own, &script, 0o555);
         // Another test may have made it first. Its text is the same.
         let _ = fs::hard_link(&own, &shared);
     }
@@ -197,6 +236,8 @@ mod tests {
     use std::{io::ErrorKind, path::Path};
 
     use super::TestWorkspace;
+    #[cfg(unix)]
+    use super::{program_text, rename_program, write_program};
 
     #[test]
     fn workspace_builds_files_without_changing_process_state() {
@@ -215,6 +256,58 @@ mod tests {
             std::env::current_dir().expect("current directory"),
             original
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_is_a_link_that_behaves_as_its_own_script() {
+        use std::{
+            fs,
+            io::Write as _,
+            os::unix::fs::{MetadataExt as _, PermissionsExt as _},
+            process::{Command, Stdio},
+        };
+
+        let root = tempfile::tempdir().expect("root");
+        let run = |path: &Path| {
+            let mut child = Command::new(path) // lint-subprocess-via-runner: ok test-only script under test
+                .args(["a b", "c"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("start");
+            let mut input = child.stdin.take().expect("input");
+            input.write_all(b"in\n").expect("write input");
+            drop(input);
+            let output = child.wait_with_output().expect("end");
+            let said = String::from_utf8(output.stdout).expect("text");
+            (output.status.code(), said)
+        };
+        let shell = "#!/bin/sh\nread -r line\necho \"$0|$#|$1|$line\"\nexit 7\n";
+        let python = "#!/usr/bin/env python3\nimport sys\ndef said():\n    return sys.stdin.readline().strip()\nprint(sys.argv[0], len(sys.argv) - 1, sys.argv[1], said(), sep=\"|\")\nsys.exit(7)\n";
+        for (name, script) in [("shell", shell), ("python", python)] {
+            let (one, two) = (root.path().join(name), root.path().join("other"));
+            write_program(&one, script);
+            assert_eq!(program_text(&one), script);
+            let mode = fs::metadata(&one).expect("program").permissions().mode();
+            assert_eq!(mode & 0o777, 0o555);
+            let said = format!("{}|2|a b|in\n", one.display());
+            assert_eq!(run(&one), (Some(7), said));
+
+            rename_program(&one, &two);
+            write_program(&one, script);
+            let inode = |path: &Path| fs::metadata(path).expect("program").ino();
+            assert_eq!(inode(&one), inode(&two));
+            let said = format!("{}|2|a b|in\n", two.display());
+            assert_eq!(run(&two), (Some(7), said));
+
+            // A new script in its place is a new file, and changes no other.
+            let changed = script.replace('7', "8");
+            write_program(&one, &changed);
+            assert_ne!(inode(&one), inode(&two));
+            assert_eq!((run(&one).0, run(&two).0), (Some(8), Some(7)));
+            fs::remove_file(&two).expect("remove");
+        }
     }
 
     #[test]

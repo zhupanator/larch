@@ -1549,6 +1549,7 @@ mod tests {
     }
 
     fn write_exec(path: &Path, body: &str) {
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
         larch_test_support::write_program(path, body);
     }
 

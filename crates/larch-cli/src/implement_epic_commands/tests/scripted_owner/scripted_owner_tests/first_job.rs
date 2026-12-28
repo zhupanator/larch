@@ -967,11 +967,11 @@ fn a_whole_panel_waits_for_its_last_charge(kind: ForgeKind) {
     let owner = clean_panel(kind);
     let usage = owner.dir.join("cli-usage.tsv");
     let claude = owner.bin.join("claude");
-    let script = fs::read_to_string(&claude).expect("claude");
+    let script = larch_test_support::program_text(&claude);
     let begin = "begin sonnet;";
     assert!(script.contains(begin), "{script}");
     let shut = format!("{begin} chmod 444 '{}';", usage.display());
-    fs::write(&claude, script.replace(begin, &shut)).expect("claude");
+    larch_test_support::write_program(&claude, &script.replace(begin, &shut));
     let held = |lines: &[String]| {
         let text = lines.join("\n");
         assert!(

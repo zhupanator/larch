@@ -21,7 +21,7 @@ fn out(output:&Output)->String { String::from_utf8_lossy(&output.stdout).into_ow
 fn err(output:&Output)->String { String::from_utf8_lossy(&output.stderr).into_owned() }
 fn text(path:impl AsRef<Path>)->String { fs::read_to_string(path).expect("read text") }
 fn write_executable_plan(root:&Path) { fs::write(root.join("plan.txt"),"# Plan\n## Files to modify/create\n### UPDATED: README.md\n## Closed decisions and ownership\nKeep the existing owner.\n## Ordered implementation\n1. Apply the change.\n## Acceptance\nThe focused checks pass.\n## Breaking changes and migration\nNone.\n## Approach\nUse the existing command owner.\ndifficulty: TRIVIAL\ndiff_lines: 1\n").expect("plan"); }
-#[cfg(unix)] fn script(path:&Path, body:&str) { fs::write(path,format!("#!/usr/bin/env bash\nset -eu\n{body}\n")).expect("write script"); let mut mode=fs::metadata(path).expect("metadata").permissions(); mode.set_mode(0o755); fs::set_permissions(path,mode).expect("chmod"); }
+#[cfg(unix)] fn script(path:&Path, body:&str) { larch_test_support::write_program(path,&format!("#!/usr/bin/env bash\nset -eu\n{body}\n")); }
 
 #[cfg(unix)]
 #[test]

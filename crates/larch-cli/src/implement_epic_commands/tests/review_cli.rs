@@ -2046,11 +2046,10 @@ fi
                 assert!(!setup.dir().join("findings-1-codex.md").exists());
                 assert_eq!(setup.statuses().len(), index + 1);
             }
-            fs::write(
-                setup.bin.join("codex"),
+            larch_test_support::write_program(
+                &setup.bin.join("codex"),
                 "#!/bin/sh\ncat >/dev/null\necho 'boom: it broke' >&2\nexit 7\n",
-            )
-            .expect("failing codex");
+            );
             // A first call: a resume answering nothing would be a lost session.
             fs::remove_file(setup.dir().join("session-codex.md")).expect("no session");
             let outcome = setup.outcome(&args);
@@ -2361,11 +2360,10 @@ fi
                 .count();
             assert_eq!(sessions, 1, "the session posted once");
 
-            fs::write(
-                setup.bin.join("codex"),
+            larch_test_support::write_program(
+                &setup.bin.join("codex"),
                 "#!/bin/sh\ncat >/dev/null\necho 'Error: no conversation found' >&2\nexit 1\n",
-            )
-            .expect("lost codex");
+            );
             args.round = Some("3".to_owned());
             let outcome = setup.outcome(&args);
             assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
@@ -4031,7 +4029,7 @@ fi
                 "echo \"thread 'main' panicked: configuration file not found\" >&2\n",
                 "echo '{\"type\":\"result\",\"result\":\"chat not found\"}'\n",
             ] {
-                fs::write(&path, format!("#!/bin/sh\n{why}exit 1\n")).expect("cursor");
+                larch_test_support::write_program(&path, &format!("#!/bin/sh\n{why}exit 1\n"));
                 for attempt in ["1", "2"] {
                     args.attempt = Some(attempt.to_owned());
                     let outcome = setup.outcome(&args);
@@ -4040,7 +4038,7 @@ fi
                 }
             }
             let lost = "#!/bin/sh\necho 'chat not found' >&2\nexit 1\n";
-            fs::write(&path, lost).expect("lost cursor");
+            larch_test_support::write_program(&path, lost);
             args.attempt = Some("1".to_owned());
             let outcome = setup.outcome(&args);
             assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
@@ -6459,11 +6457,10 @@ fi
         setup.usage(&turn(160, 0, 16));
         assert_eq!(last(&round("5")), "wrote findings-5-codex.md");
         // A failure before any turn, in the thread that has a baseline.
-        fs::write(
-            setup.bin.join("codex"),
+        larch_test_support::write_program(
+            &setup.bin.join("codex"),
             "#!/bin/sh\ncat >/dev/null\necho 'no such model' >&2\nexit 1\n",
-        )
-        .expect("failing codex");
+        );
         assert_eq!(last(&round("6")), "failed exit 1: no such model");
         // A new thread reports its first total, all of it its own.
         setup.fake_codex();
@@ -6551,18 +6548,17 @@ fi
             ));
             // Cursor's call ends only while a Codex one runs, and frees it.
             let cursor = setup.bin.join("cursor");
-            let script = fs::read_to_string(&cursor).expect("cursor");
-            fs::write(
+            let script = larch_test_support::program_text(&cursor);
+            larch_test_support::write_program(
                 &cursor,
-                script.replace(
+                &script.replace(
                     "\ncat ",
                     &format!(
                         "\nwhile [ ! -d '{0}' ]; do sleep 0.05; done; touch '{0}.other'\ncat ",
                         mark.display()
                     ),
                 ),
-            )
-            .expect("waiting cursor");
+            );
             let limits = cli_limits(|_| None).expect("limits");
             let path = format!("{}:/usr/bin:/bin", setup.bin.display());
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
@@ -7074,7 +7070,7 @@ fi
             assert_eq!(state(), before);
 
             let real = setup.bin.join("codex-real");
-            let working = fs::read_to_string(&real).expect("fake codex");
+            let working = larch_test_support::program_text(&real);
             for (error, key, why) in [
                 (
                     "Not logged in",
@@ -7093,12 +7089,12 @@ fi
                 ),
             ] {
                 let script = format!("#!/bin/sh\ncat >/dev/null\necho '{error}' >&2\nexit 1\n");
-                fs::write(&real, script).expect("failing codex");
+                larch_test_support::write_program(&real, &script);
                 let ended = run(key, &args);
                 assert!(ended.starts_with(why), "{ended}");
                 spied(&setup.bin, (!key.is_empty()).then_some(openai));
             }
-            fs::write(&real, working).expect("fake codex");
+            larch_test_support::write_program(&real, &working);
             args.attempt = Some("2".to_owned());
             assert_eq!(run(OPENAI, &args), "wrote findings-3-codex.md");
             let calls = spied(&setup.bin, Some(openai));
@@ -7213,10 +7209,10 @@ fi
             return;
         };
         let real = signed.setup.bin.join("codex");
-        let working = fs::read_to_string(&real).expect("fake codex");
-        fs::write(
+        let working = larch_test_support::program_text(&real);
+        larch_test_support::write_program(
             &real,
-            format!(
+            &format!(
                 r#"#!/bin/sh
 cat >/dev/null
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
@@ -7225,8 +7221,7 @@ echo 'Not logged in' >&2
 exit 1
 "#
             ),
-        )
-        .expect("a login that ends midway");
+        );
         let stopped = signed.call("1", None).expect("a stop");
         let why = last(&stopped);
         assert!(
@@ -7243,7 +7238,7 @@ exit 1
         );
 
         // Nothing changed but who is signed in: the evidence was dropped.
-        fs::write(&real, working).expect("fake codex");
+        larch_test_support::write_program(&real, &working);
         fs::write(signed.home.join("who"), "bob@example.com").expect("another");
         let why = signed.call("1", None).expect_err("another user");
         assert!(why.contains("identity-mismatch"), "{why}");
@@ -7264,10 +7259,10 @@ exit 1
         };
         let setup = &signed.setup;
         let real = setup.bin.join("codex");
-        let working = fs::read_to_string(&real).expect("fake codex");
+        let working = larch_test_support::program_text(&real);
         let says = |error: &str| {
             let script = format!("#!/bin/sh\ncat >/dev/null\necho '{error}' >&2\nexit 1\n");
-            fs::write(&real, script).expect("failing codex");
+            larch_test_support::write_program(&real, &script);
         };
         says("connection reset by peer");
         assert_eq!(signed.attempt("1", "1", None).expect("a call").code, 2);
@@ -7293,7 +7288,7 @@ exit 1
         };
         assert_eq!(failed(), [false, false]);
 
-        fs::write(&real, working).expect("fake codex");
+        larch_test_support::write_program(&real, &working);
         let answered = signed.attempt("1", "2", None).expect("a call");
         assert_eq!(last(&answered), "wrote findings-1-codex.md");
         assert_eq!(setup.statuses(), ["failed", "stopped", "ok"]);
@@ -7406,7 +7401,7 @@ exit 1
         fs::write(home.join("claude/who"), "bob").expect("who");
         let why = start("work", &[]).expect_err("another user");
         assert!(why.contains("account claude identity-mismatch"), "{why}");
-        fs::write(home.join("bin/claude"), "#!/bin/sh\nexit 1\n").expect("claude");
+        larch_test_support::write_program(&home.join("bin/claude"), "#!/bin/sh\nexit 1\n");
         let why = start("work", &[]).expect_err("no answer");
         assert!(why.contains("account claude"), "{why}");
         assert!(!looped.dir().join("session-2-brief.md").exists());

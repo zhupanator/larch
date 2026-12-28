@@ -6,9 +6,6 @@
 
 use std::{fs, path::Path, process::Command};
 
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt as _;
-
 use tempfile::TempDir;
 
 fn repo_root() -> std::path::PathBuf {
@@ -17,7 +14,7 @@ fn repo_root() -> std::path::PathBuf {
 }
 
 fn write_stub(path: &Path) {
-    fs::write(
+    larch_test_support::write_program(
         path,
         "#!/usr/bin/env bash\n\
          set -euo pipefail\n\
@@ -31,10 +28,7 @@ fn write_stub(path: &Path) {
            printf '%s\\n' \"$out\" >> \"$paths\"\n\
          done < \"$slots\"\n\
          printf 'DISPATCH_OK=true\\nFALLBACK_COUNT=0\\nCOMBINED_FALLBACK_COUNT=0\\nSTATIC_DISPATCH_OK=true\\nALL_OUTPUT_FILES_PATH=%s\\n' \"$paths\"\n",
-    )
-    .expect("write stub");
-    #[cfg(unix)]
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod stub");
+    );
 }
 
 #[test]

@@ -7,6 +7,7 @@
 //! Each Agent call it plays is recorded with its description and model.
 use super::{
     super::{World, block_on, names},
+    host_calls::{Caller, Form, HostCall, Operation, cut_off, of_verb},
     panel::FakePanel,
     records::files_named,
     served::git_runs,
@@ -25,6 +26,7 @@ use crate::implement_epic_commands::{
     ledger::v2_loop_dir,
     looping::{LoopPlace, Stops, end_loop, prepare, record_answer, start_loop, steps_line},
     refuse_protocol_one,
+    review_cli::sorting,
     reviewers::{LOG, append_log},
     steps,
     watching::watch_once,
@@ -36,12 +38,14 @@ use larch_core::implement_epic::{
     blocks::{self, DurableState},
     cost::cli::USAGE_FILE,
     forge::{AccessTier, ForgeKind},
+    inputs::PrInput,
     is_token,
     panel_pins::report_lines,
     settings::Settings,
     table::{FoundRow, StateTable, Step, WaitingRow},
     utc_now,
 };
+use larch_core::report::{InstructionDeliveries, InstructionUse};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -50,6 +54,8 @@ use std::{
 
 /// The forge host the fake forges' loops are keyed by.
 const HOST: &str = "forge.test";
+/// The contract document the briefs name and do not ask to be read whole.
+const CONTRACT: &str = "docs/implement-epic.md";
 /// The loop driver's Claude Code session.
 const DRIVER_SESSION: &str = "0b6fd1c2-aaaa";
 
@@ -146,6 +152,21 @@ pub struct Harness {
     pub transcript: PathBuf,
     verbs: RefCell<Vec<String>>,
     agents: RefCell<Vec<AgentCall>>,
+    /// Whether [`Self::host_calls`] is kept: only by the cases of
+    /// `baseline.rs`, whose verbs `host_calls.rs` sorts.
+    counting: Cell<bool>,
+    /// Who the script now plays, for [`Self::host_calls`].
+    caller: Cell<Caller>,
+    /// The script now repairs what was cut off.
+    recovering: Cell<bool>,
+    /// The verbs now called are a job's own, not its caller's.
+    in_job: Cell<bool>,
+    host_calls: RefCell<Vec<HostCall>>,
+    /// Each filled brief of an agent not started yet, by its description.
+    briefs: RefCell<BTreeMap<String, PathBuf>>,
+    deliveries: RefCell<InstructionDeliveries>,
+    /// Each reviewer's clone of a step's newest review, by step and CLI.
+    review_clones: RefCell<BTreeMap<(String, String), String>>,
     runs: RefCell<Vec<PathBuf>>,
     synced: RefCell<Option<Synced>>,
     priced: RefCell<BTreeMap<PathBuf, String>>,
@@ -186,6 +207,14 @@ impl Harness {
             transcript,
             verbs: RefCell::new(Vec::new()),
             agents: RefCell::new(Vec::new()),
+            counting: Cell::new(false),
+            caller: Cell::new(Caller::Driver),
+            recovering: Cell::new(false),
+            in_job: Cell::new(false),
+            host_calls: RefCell::new(Vec::new()),
+            briefs: RefCell::new(BTreeMap::new()),
+            deliveries: RefCell::new(InstructionDeliveries::default()),
+            review_clones: RefCell::new(BTreeMap::new()),
             runs: RefCell::new(Vec::new()),
             synced: RefCell::new(None),
             priced: RefCell::new(BTreeMap::new()),
@@ -245,6 +274,8 @@ impl Harness {
         self.agent(&format!("session {n}"), "opus");
         let brief = std::fs::read_to_string(self.loop_dir().join(format!("session-{n}-brief.md")))
             .expect("session brief");
+        self.deliver("session", "session.md", &brief);
+        self.acting(Caller::Session);
         let (scratch, id) = (input(&brief, "Scratch"), input(&brief, "Session id"));
         let (dir, transcript) = (
             input(&brief, "Loop directory"),
@@ -293,7 +324,142 @@ impl Harness {
     }
 
     fn record(&self, verb: &str) {
+        self.record_as(verb, verb);
+    }
+
+    /// [`Self::record`], the host call named `call`.
+    fn record_as(&self, verb: &str, call: &str) {
         self.verbs.borrow_mut().push(verb.to_owned());
+        if self.counting.get() {
+            self.count(of_verb(self.caller.get(), call));
+        }
+    }
+
+    /// Count the brief behind each of the panel's `reads`, made by the
+    /// review verb `argv`: a reviewer asked twice got its brief twice. The
+    /// judge's is its brief as `sort-findings` writes it, for one PR of fixed
+    /// commits and without the findings it sorts.
+    fn deliver_to_panel(&self, argv: &[&str], reads: &[String]) {
+        for read in reads {
+            // `review-<role>-<round>-<cli>-<attempt>-call<n>`.
+            let name = read.rsplit('/').next().expect("a staging directory");
+            let words: Vec<&str> = name.split('-').collect();
+            let (role, cli) = (words[1], words[words.len() - 3]);
+            if role == "sort" {
+                let pr = PrInput {
+                    base: "0".repeat(40),
+                    head: "1".repeat(40),
+                    ..PrInput::default()
+                };
+                self.deliver("sort", "sort.md", &sorting::brief("", &[pr]));
+                continue;
+            }
+            let brief = argv
+                .windows(3)
+                .find(|args| args[0] == "--call" && args[1].starts_with(cli))
+                .map(|args| args[2])
+                .or_else(|| {
+                    argv.windows(2)
+                        .find(|args| args[0] == "--brief")
+                        .map(|args| args[1])
+                })
+                .expect("the reviewer's brief");
+            let text = std::fs::read_to_string(brief).expect("the reviewer's brief");
+            self.deliver(role, &format!("{cli}'s brief"), &text);
+        }
+    }
+
+    /// Keep [`Self::host_calls`] from here on.
+    pub fn count_host_calls(&self) {
+        self.counting.set(true);
+    }
+
+    /// The script goes on as `caller`.
+    pub fn acting(&self, caller: Caller) {
+        self.caller.set(caller);
+    }
+
+    /// Whether what follows is done only because something was cut off.
+    pub fn recovering(&self, on: bool) {
+        self.recovering.set(on);
+    }
+
+    /// `work` as the inside of a job: none of its verbs is a host call.
+    pub fn in_job<T>(&self, work: impl FnOnce() -> T) -> T {
+        self.in_job.set(true);
+        let done = work();
+        self.in_job.set(false);
+        done
+    }
+
+    /// Count `calls` as the script's caller made them.
+    pub fn count(&self, calls: impl IntoIterator<Item = HostCall>) {
+        if !self.counting.get() || self.in_job.get() {
+            return;
+        }
+        let recovering = self.recovering.get();
+        self.host_calls
+            .borrow_mut()
+            .extend(calls.into_iter().map(|mut call| {
+                if recovering {
+                    call.operation = Operation::Recovery;
+                }
+                call
+            }));
+    }
+
+    /// The caller launched `job`, which was cut off after `waits` waits.
+    pub fn launched(&self, job: &str, waits: usize) {
+        self.count(cut_off(self.caller.get(), job, waits));
+    }
+
+    /// The caller sent `what` to an agent under way (`SendMessage`).
+    pub fn message(&self, what: &str) {
+        self.count([HostCall {
+            caller: self.caller.get(),
+            operation: Operation::Dispatch,
+            form: Form::Message,
+            what: what.to_owned(),
+        }]);
+    }
+
+    /// The clone `cli` reviewed `step` in, kept for its checks.
+    pub fn keep_review_clone(&self, step: &str, cli: &str, clone: &str) {
+        self.review_clones
+            .borrow_mut()
+            .insert((step.to_owned(), cli.to_owned()), clone.to_owned());
+    }
+
+    /// The clone [`Self::keep_review_clone`] kept last.
+    pub fn review_clone(&self, step: &str, cli: &str) -> String {
+        self.review_clones.borrow()[&(step.to_owned(), cli.to_owned())].clone()
+    }
+
+    /// The caller wrote the round file or hand-back `name` itself.
+    pub fn wrote(&self, name: &str) {
+        self.count([HostCall {
+            caller: self.caller.get(),
+            operation: Operation::Recording,
+            form: Form::File,
+            what: name.to_owned(),
+        }]);
+    }
+
+    /// Every host call, in order.
+    pub fn host_calls(&self) -> Vec<HostCall> {
+        self.host_calls.borrow().clone()
+    }
+
+    /// An agent or reviewer in `role` got `text`, filled from `source`.
+    pub fn deliver(&self, role: &str, source: &str, text: &str) {
+        self.deliveries
+            .borrow_mut()
+            .count(role, InstructionUse::Delivered, source, text);
+    }
+
+    /// The instructions given so far.
+    pub fn deliveries(&self) -> InstructionDeliveries {
+        self.deliveries.borrow().clone()
     }
 
     /// Every session's run directory, in the order they started.
@@ -338,7 +504,12 @@ impl Harness {
         let line =
             Line::try_parse_from(std::iter::once("implement-epic").chain(argv.iter().copied()))
                 .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
-        self.record(argv[0]);
+        if argv[0] == "checks" {
+            self.record_as("checks", &argv[..2].join(" "));
+        } else {
+            self.record(argv[0]);
+        }
+        let read = self.panel.reads().len();
         if !self.v58.get() {
             refuse_protocol_one(&line.verb)?;
         }
@@ -360,6 +531,21 @@ impl Harness {
             }
             verb => dispatch_verb(verb),
         };
+        if matches!(argv[0], "review-cli" | "review-panel") {
+            self.deliver_to_panel(argv, &self.panel.reads()[read..]);
+        }
+        if argv[0] == "brief"
+            && let Ok(outcome) = &outcome
+            && let [path, description, ..] = outcome.lines.as_slice()
+            && let (Some(path), Some(description)) = (
+                path.strip_prefix("brief "),
+                description.strip_prefix("description "),
+            )
+        {
+            self.briefs
+                .borrow_mut()
+                .insert(description.to_owned(), PathBuf::from(path));
+        }
         if matches!(argv[0], "checkpoint" | "sync")
             && matches!(&outcome, Ok(outcome) if outcome.code == 0)
         {
@@ -586,6 +772,22 @@ impl Harness {
 
     /// One Agent call: a new agent, its description and model recorded.
     pub fn agent(&self, description: &str, model: &str) -> usize {
+        self.count([HostCall {
+            caller: self.caller.get(),
+            operation: Operation::Dispatch,
+            form: Form::Launch,
+            what: "agent".to_owned(),
+        }]);
+        if let Some(path) = self.briefs.borrow_mut().remove(description) {
+            let text = std::fs::read_to_string(path).expect("the agent's brief");
+            let role = description.split(' ').nth(1).unwrap_or(description);
+            self.deliver(role, &format!("{role}'s brief"), &text);
+            if text.contains(CONTRACT) {
+                self.deliveries
+                    .borrow_mut()
+                    .count(role, InstructionUse::Named, CONTRACT, "");
+            }
+        }
         let mut agents = self.agents.borrow_mut();
         let id = agents.len() + 1;
         agents.push(AgentCall {

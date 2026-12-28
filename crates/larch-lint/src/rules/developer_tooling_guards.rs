@@ -45,6 +45,8 @@ const PROCESS_DESCRIPTION: &str =
 const RESIDUAL_BASH_PATH: &str = "scripts/residual-bash-paths.txt";
 const RELEASE_WORKFLOW_PATH: &str = ".github/workflows/rust-release-assets.yaml";
 const GITHUB_AUTH_CONFIG_PATH: &str = ".github/actions/github-auth-config/action.yaml";
+/// The secret scans build nothing, so their history needs `git` itself.
+const PULL_REQUEST_HISTORY_PATH: &str = ".github/actions/pull-request-history/action.yaml";
 const CLEAN_INSTALL_BOOTSTRAP_PATH: &str = "scripts/larch.sh";
 const SUBMODULE_GUARD_PATH: &str = "scripts/block-submodule-edit.sh";
 const STALE_PLUGIN_PATH: &str = "scripts/check-stale-plugin.sh";
@@ -385,10 +387,16 @@ fn documented_process_exception(path: &str, program: &str, residual: &BTreeSet<S
                 | CLEAN_INSTALL_BOOTSTRAP_PATH,
             "gh"
         ) | (
-            SUBMODULE_GUARD_PATH | STALE_PLUGIN_PATH | SESSIONSTART_HEALTH_PATH,
+            PULL_REQUEST_HISTORY_PATH
+                | SUBMODULE_GUARD_PATH
+                | STALE_PLUGIN_PATH
+                | SESSIONSTART_HEALTH_PATH,
             "git"
         )
-    ) && (matches!(path, RELEASE_WORKFLOW_PATH | GITHUB_AUTH_CONFIG_PATH) || manifest_backed)
+    ) && (matches!(
+        path,
+        RELEASE_WORKFLOW_PATH | GITHUB_AUTH_CONFIG_PATH | PULL_REQUEST_HISTORY_PATH
+    ) || manifest_backed)
 }
 
 /// Return each `python/cli.py` selector with the line of its call, reading a

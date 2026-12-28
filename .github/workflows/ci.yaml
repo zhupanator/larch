@@ -1744,9 +1744,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       GITLEAKS_VERSION: "8.30.1"
       GITLEAKS_ARCHIVE_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
       GITLEAKS_BINARY_SHA256: "88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509"
@@ -1758,7 +1755,10 @@ jobs:
         id: gitleaks-checkout
         uses: actions/checkout@v6
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
+      - name: Fetch what the pull request adds
+        id: history
+        uses: ./.github/actions/pull-request-history
       - id: main-cache-keys
         uses: ./.github/actions/main-cache-keys
       - name: Record gitleaks checkout timing
@@ -1775,28 +1775,6 @@ jobs:
           checkout_seconds="$(( $(date +%s) - checkout_started ))"
           test "$checkout_seconds" -ge 0
           printf 'seconds=%s\n' "$checkout_seconds" >> "$GITHUB_OUTPUT"
-      # These trusted-main restores supply only Cargo inputs and pruned
-      # dependency products. Cargo still builds the current history resolver.
-      - name: Restore Cargo inputs for typed gitleaks history resolver
-        id: cargo-inputs-cache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
-      - name: Restore Rust lint dependencies for typed gitleaks history resolver
-        id: rust-lint-deps-cache
-        uses: ./.github/actions/restore-rust-lint-deps
-        with:
-          key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
-          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
-      - name: Build typed gitleaks history resolver
-        id: gitleaks-rust-bootstrap
-        run: |
-          set -euo pipefail
-          cargo build --locked --package larch-cli --bin larch
-          printf 'seconds=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
       # The named checkout, preparation, and scan steps expose the complete
       # cold/warm phase timing surface in GitHub Actions. The cache hit in the
       # summary below distinguishes warm scanner preparation from a download.
@@ -1831,14 +1809,13 @@ jobs:
           printf 'seconds=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
       - name: Scan git history
         id: scan-history
+        env:
+          # Only the new commits, to avoid false positives from historical
+          # test-fixture keys in the main branch.
+          BASE: ${{ steps.history.outputs.base }}
         run: |
           set -euo pipefail
-          # Limit scan to new commits in this PR to avoid false positives from
-          # historical test-fixture keys in the main branch.
-          history_larch="$GITHUB_WORKSPACE/target/debug/larch"
-          BASE="$(CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$history_larch" \
-            "$GITHUB_WORKSPACE/scripts/larch.sh" ci gitleaks-base \
-              --repo-root "$GITHUB_WORKSPACE" --base-ref origin/main)"
+          test -n "$BASE"
           gitleaks_binary="${HOME}/.cache/larch/tools/gitleaks/${GITLEAKS_VERSION}/linux-x64/gitleaks"
           run_gitleaks() {
             env -i \
@@ -1861,11 +1838,7 @@ jobs:
           {
             echo "## Gitleaks timing metadata"
             echo "- cache_hit: ${{ steps.gitleaks-cache.outputs.cache-hit }}"
-            echo "- cargo_inputs_cache_hit: ${{ steps.cargo-inputs-cache.outputs.cache-hit }}"
-            echo "- rust_lint_deps_cache_hit: ${{ steps.rust-lint-deps-cache.outputs.cache-hit }}"
             echo "- checkout_seconds: ${{ steps.gitleaks-checkout-timing.outputs.seconds }}"
-            echo "- rust_bootstrap_seconds: ${{ steps.gitleaks-rust-bootstrap.outputs.seconds }}"
-            echo "- rust_bootstrap: typed larch history resolver"
             echo "- verified_tool_preparation_seconds: ${{ steps.prepare-gitleaks.outputs.seconds }}"
             echo "- working_tree_scan_seconds: ${{ steps.scan-working-tree.outputs.seconds }}"
             echo "- history_scan_seconds: ${{ steps.scan-history.outputs.seconds }}"
@@ -1930,7 +1903,9 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
+      - name: Fetch what the pull request adds
+        uses: ./.github/actions/pull-request-history
       # Trufflehog verified-only scan. Independent of gitleaks — catches
       # credentials that authenticate against a live provider API even if
       # gitleaks' regex rules miss them. Action pinned to commit SHA

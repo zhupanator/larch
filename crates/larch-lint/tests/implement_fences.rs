@@ -8,6 +8,7 @@ const LAUNCHER: &str = r#""$HOME/.cache/larch/sessions/implement-run-$PPID.sh" "
 const EXPECTED_BEFORE_LAUNCHER: usize = 2;
 const EXPECTED_LAUNCHER: usize = 32;
 const BEST_EFFORT_TIMING: &str = r#""$HOME/.cache/larch/sessions/implement-run-$PPID.sh" scripts/larch.sh timing telemetry-mark --implement-tmpdir "$IMPLEMENT_TMPDIR" --label "Step 5 — code review" || true"#;
+const TELEMETRY_MARK: &str = "scripts/larch.sh timing telemetry-mark";
 const PRE_FIX_REBASE: &str = r#"ship pre-fix-rebase --implement-tmpdir "$IMPLEMENT_TMPDIR""#;
 const NORMALIZE: &str = r#"scripts/larch.sh ship normalize-assessment-handoff --implement-tmpdir "$IMPLEMENT_TMPDIR""#;
 
@@ -161,6 +162,8 @@ fn fence_problems(source: &str) -> (Vec<String>, usize, usize) {
             ("8-pre-ship", !body.contains("step-8-ship.sh")),
             ("ship seed-initial-state", true),
             ("session read-key", true),
+            ("scripts/larch.sh timing report", true),
+            (TELEMETRY_MARK, body != BEST_EFFORT_TIMING),
             ("plan-block read", body.contains("larch.sh")),
             ("gh issue view", true),
         ] {
@@ -229,6 +232,8 @@ fn a_bad_fence_is_found() {
         (format!("{LAUNCHER}scripts/timing-ledger.sh a"), "telemetry"),
         (format!("{LAUNCHER}scripts/larch.sh session read-key"), "must not call"),
         (format!("{LAUNCHER}scripts/larch.sh plan-block read"), "must not call"),
+        (format!("{LAUNCHER}scripts/larch.sh timing report"), "must not call"),
+        (format!("{LAUNCHER}{TELEMETRY_MARK} --label x"), "must not call"),
         (format!("{LAUNCHER}scripts/x.sh 8-pre-ship"), "must not call"),
         (
             r#""${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement preflight --issue 1"#.to_owned(),

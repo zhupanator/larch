@@ -27,7 +27,6 @@ scripts/test-check-stale-plugin.sh
 scripts/test-design-multi-round-integration.sh
 scripts/test-external-tool-registry.sh
 scripts/test-hook-anti-read-poll.sh
-scripts/test-implement-timing-rehydration.sh
 scripts/test-plan-review-dispatch.sh
 scripts/test-prompt-template-invariants.sh
 scripts/test-read-result-env.sh

@@ -2310,3 +2310,18 @@
 {"id":"docs/review-agents.md cites the voting protocol","path":"docs/review-agents.md","kind":"contains","needle":"skills/shared/voting-protocol.md"}
 {"id":"review diagram: specialists per vendor","path":"skills/review/diagram.svg","kind":"contains","needle":"specialists per vendor"}
 {"id":"review diagram: no 6 Cursor specialists","path":"skills/review/diagram.svg","kind":"absent","needle":"6 Cursor specialists"}
+{"id":"timing rehydration: no two-key token export","path":"skills/implement/SKILL.md","kind":"absent","needle":"export LARCH_TOKEN_SESSION_ID LARCH_CLAUDE_SOURCE_FILE"}
+{"id":"timing rehydration: the commit owner restores the token session","path":"crates/larch-cli/src/implement_commit_route_commands.rs","kind":"contains","needle":"LARCH_TOKEN_SESSION_ID"}
+{"id":"timing rehydration: the Step 5 owner marks the review handoff","path":"crates/larch-cli/src/implement_review_commands.rs","kind":"contains","needle":"fn record_step5_handoff_timing"}
+{"id":"timing rehydration: the label of the review handoff","path":"crates/larch-cli/src/implement_review_commands.rs","kind":"contains","needle":"OsString::from(\"Step 5: review handoff\")"}
+{"id":"timing rehydration: Step 18 restores the telemetry keys","path":"crates/larch-cli/src/implement_terminal_commands.rs","kind":"contains","needle":"rehydrate_session(&tmpdir)"}
+{"id":"timing rehydration: Step 18 marks implement timing","path":"crates/larch-cli/src/implement_terminal_commands.rs","kind":"contains","needle":"ChildEnvironment::LarchTimingSkill"}
+{"id":"timing rehydration: run-dispatch restores the telemetry keys","path":"crates/larch-cli/src/implement_step2_commands.rs","kind":"contains","needle":"rehydrate_session(&tmpdir)"}
+{"id":"timing rehydration: Step 2 telemetry is written once","path":"crates/larch-cli/src/implement_step2_commands_impl.rs","kind":"contains","needle":".step2-telemetry-marked"}
+{"id":"timing rehydration: an answers redispatch writes no telemetry","path":"crates/larch-cli/src/implement_step2_commands.rs","kind":"contains","needle":"answers.is_empty()"}
+{"id":"timing rehydration: the final report call of Step 18","path":"crates/larch-cli/src/implement_terminal_commands.rs","kind":"contains","needle":"\"final-report\","}
+{"id":"timing rehydration: the summary markers of Step 18","path":"crates/larch-cli/src/implement_terminal_commands.rs","kind":"contains","needle":"fn print_summary_markers"}
+{"id":"timing rehydration: the round timing probe reads the label column","path":"crates/larch-cli/src/implement_review_commands.rs","kind":"contains","needle":"cols[4] == \"Step 5 — code review\""}
+{"id":"timing rehydration: the round timing probe has no bare exit","path":"crates/larch-cli/src/implement_review_commands.rs","kind":"absent","needle":"END { exit found }"}
+{"id":"timing rehydration: the logs-flush mark is before the terminal snapshot","path":"crates/larch-cli/src/implement_terminal_commands.rs","kind":"ordered","needle":"Step 18 — logs flush","needle2":"complete_terminal_run_log(root, tmpdir","match_mode":"contains"}
+{"id":"timing rehydration: one Step 18 fence","path":"skills/implement/SKILL.md","kind":"exact_count","needle":"\"$HOME/.cache/larch/sessions/implement-run-$PPID.sh\" skills/implement/scripts/step-18.sh","expected":1,"count_unit":"matching_line","match_mode":"contains"}

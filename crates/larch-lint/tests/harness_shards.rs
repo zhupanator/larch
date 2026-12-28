@@ -1,9 +1,15 @@
 //! Every shell harness of the Makefile runs in exactly one `test-harnesses-N`
 //! shard. The shard lines are read literally, one line each.
+//!
+//! The Rust checks of repository text run in a shard too: CI builds no Rust
+//! tests for a pull request that changes only skills or documents.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::prompt_text::{assert_none, read, regex};
+
+/// The one Cargo target of the shards.
+const TEXT_CHECKS: &str = "test-prompt-text";
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Recipe {
@@ -89,6 +95,7 @@ fn problems(makefile: &str) -> Vec<String> {
             }
             match targets.get(member) {
                 Some(Recipe::Bash) => {}
+                Some(Recipe::Cargo) if member == TEXT_CHECKS => {}
                 kind => problems.push(format!("{member} in {name} is no shell harness: {kind:?}")),
             }
         }
@@ -98,6 +105,9 @@ fn problems(makefile: &str) -> Vec<String> {
     }
     if aggregate != [shards] {
         problems.push("test-harnesses must be declared once, with exactly the shards".to_owned());
+    }
+    if !members.contains(TEXT_CHECKS) {
+        problems.push(format!("{TEXT_CHECKS} is in no shard"));
     }
     let standard = regex(r"^test-[a-z0-9-]+$");
     for (&name, &recipe) in &targets {
@@ -128,7 +138,9 @@ const GOOD: &str = "\
   test-beta report-bash-harness
 test-harnesses: test-harnesses-1 test-harnesses-2
 test-harnesses-1: test-alpha report-bash-harness
-test-harnesses-2: test-beta
+test-harnesses-2: test-beta test-prompt-text
+test-prompt-text:
+	cargo test text
 test-alpha:
 	bash scripts/test-alpha.sh
 test-beta:
@@ -145,7 +157,7 @@ eval-research:
 #[test]
 fn a_broken_partition_is_found() {
     assert_eq!(problems(GOOD), [] as [&str; 0]);
-    let shard = "test-harnesses-2: test-beta";
+    let shard = "test-harnesses-2: test-beta test-prompt-text";
     let with = |member: &str, rule: &str| {
         format!("{}{rule}", GOOD.replace(shard, &format!("{shard} {member}")))
     };
@@ -177,6 +189,10 @@ fn a_broken_partition_is_found() {
         (with("test-x", "test-x:\n\t@cargo test\n"), "Some(Cargo)"),
         (with("test-x", "test-x:\n\t/usr/bin/cargo test\n"), "Some(Cargo)"),
         (with("test-x", "test-x:\n\t$(CARGO) test\n"), "Some(Cargo)"),
+        (
+            GOOD.replace("test-beta test-prompt-text", "test-beta"),
+            "test-prompt-text is in no shard",
+        ),
         (String::new(), "no shard is declared"),
     ] {
         let found = self::problems(&makefile);

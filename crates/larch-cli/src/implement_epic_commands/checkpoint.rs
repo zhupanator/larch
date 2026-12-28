@@ -7,7 +7,7 @@ use super::{
     bindings::record_agents,
     carrying,
     issuing::UNCOUNTED,
-    ledger::{RUN_TSV, render_pairs},
+    ledger::{RUN_TSV, render_pairs, run_slug},
     lifting::loop_dir,
     locks::{EpicLocks, held, lock_dir, unlock, write_line},
     loop_driver::{LoopRow, at_checkpoint},
@@ -148,7 +148,7 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
         } else {
             None
         };
-        let slug = epic.replace(['/', '#', '&', '!'], "-");
+        let slug = run_slug(&epic);
         // The run's paths are real, so larch's symlinked-ancestor guards
         // pass every path the run prints or fills into a brief.
         let parent = args.scratch.join("implement-epic");

@@ -12,7 +12,7 @@ use super::{
     AnomalyArgs, Outcome, Run, Verb,
     binding::Pace,
     granting::read_ledger,
-    ledger::{RUN_TSV, ledger, read_pairs, run_root_dirs},
+    ledger::{RUN_TSV, ledger, read_pairs, refuse_unread, run_root_dirs},
     operator_answers::{LedgerLock, hold_ledger},
     steps, write_atomic,
 };
@@ -222,6 +222,10 @@ impl Home {
 
 /// Every home of a debugged run, its own last, and the ids of the sessions
 /// that handed back in form; none of a run with no debugger.
+///
+/// # Errors
+/// Names a record, or a run that may be one of them, that can't be read: its
+/// reports are unknown, not absent (#10081).
 fn homes(run: &Run) -> Result<(Vec<Home>, BTreeSet<String>), String> {
     let (n, own) = run.session();
     let Some((dir, ids)) = noted(run)?.filter(|(_, ids)| ids.contains(&own)) else {
@@ -235,6 +239,7 @@ fn homes(run: &Run) -> Result<(Vec<Home>, BTreeSet<String>), String> {
         .collect();
     let mut runs: BTreeMap<String, Vec<(String, PathBuf)>> = BTreeMap::new();
     for path in run_root_dirs(&dir)? {
+        refuse_unread(&path, ids.iter().map(String::as_str))?;
         let mut pairs = read_pairs(&path.join(RUN_TSV));
         if let Some(id) = pairs.remove("id").filter(|id| ids.contains(id))
             && pairs.get("epic") == Some(&run.epic())
@@ -832,7 +837,7 @@ mod tests {
     /// ledger's `verdicts` of sessions 1 and on.
     fn session(first: &Run, n: u32, verdicts: &[&str]) -> Run {
         let root = first.dir.parent().expect("root");
-        let (looped, dir) = (root.join("loop"), root.join(format!("run-{n}")));
+        let (looped, dir) = (root.join("loop"), root.join(format!("o-r-1-key-{n}")));
         let rows: Vec<LedgerRow> = (1..)
             .zip(verdicts)
             .map(|(session, verdict)| LedgerRow {
@@ -905,6 +910,32 @@ mod tests {
         assert_eq!(open(&three), ["open none"]);
         bug(&two, "a straggler", "s2 own", false);
         assert_eq!(watched(&three), Ok(vec!["notice 2.A2".to_owned()]));
+    }
+
+    /// #10081: the reports of an earlier session whose directory can't be read
+    /// are unknown, and said to be.
+    #[test]
+    fn an_unread_run_directory_drops_no_report() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (_temp, base) = run("key-9");
+        let one = session(&base, 1, &["-"]);
+        bug(&one, "unseen", "s1 own", false);
+        let two = session(&base, 2, &["broken", "-"]);
+        let mode = |mode| {
+            fs::set_permissions(&one.dir, fs::Permissions::from_mode(mode)).expect("mode");
+        };
+        mode(0o000);
+        let shut = fs::read_dir(&one.dir).is_err();
+        let told = watched(&two);
+        let left = settle(&two, "1.A1", "o/r#7");
+        mode(0o755);
+        // The mode stops nobody who may read everything.
+        if shut {
+            for refused in [told.expect_err("unread"), left.expect_err("unread")] {
+                assert!(refused.contains("o-r-1-key-1/run.tsv"), "{refused}");
+            }
+        }
+        assert_eq!(watched(&two), Ok(vec!["notice 1.A1".to_owned()]));
     }
 
     /// Two runs of one session have an `A1` each: their notices name different

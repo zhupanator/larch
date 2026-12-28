@@ -113,16 +113,35 @@ pub fn run_is(run: &Path, epic: &str, n: u32, id: &str) -> bool {
 /// directory that `start-run` named for the session `id`: it may be its run
 /// (#10076).
 fn may_be_run(run: &Path, epic: &str, n: u32, id: &str) -> Result<bool, String> {
+    refuse_unread(run, [id])?;
+    Ok(run_is(run, epic, n, id))
+}
+
+/// Refuse a run directory whose `run.tsv` can't be read, but for one that is
+/// not there, when `start-run` named it for one of the sessions `ids`.
+///
+/// # Errors
+/// Names that file.
+pub(super) fn refuse_unread<'a>(
+    run: &Path,
+    ids: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
     let file = run.join(RUN_TSV);
     let name = run.file_name().unwrap_or_default().to_string_lossy();
     match fs::read_to_string(&file) {
         Err(error)
-            if error.kind() != std::io::ErrorKind::NotFound && name.contains(&format!("-{id}")) =>
+            if error.kind() != std::io::ErrorKind::NotFound
+                && ids.into_iter().any(|id| name.contains(&format!("-{id}"))) =>
         {
             Err(format!("{}: {error}", file.display()))
         }
-        _ => Ok(run_is(run, epic, n, id)),
+        _ => Ok(()),
     }
+}
+
+/// The name of `epic` that `start-run` begins its run directories' names with.
+pub(super) fn run_slug(epic: &str) -> String {
+    epic.replace(['/', '#', '&', '!'], "-")
 }
 
 /// The protocol-2 loop directory of `epic` on `host` under `scratch`.

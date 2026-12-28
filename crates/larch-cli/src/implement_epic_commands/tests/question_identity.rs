@@ -56,14 +56,49 @@ mod question_identity_tests {
     }
 
     fn ask_words(run: &Run, why: &str) -> Vec<String> {
-        lines(waiting_add(&WaitingAddArgs {
+        lines(add(run, why))
+    }
+
+    fn add(run: &Run, why: &str) -> Result<Outcome, String> {
+        waiting_add(&WaitingAddArgs {
             run: run.dir.clone(),
             kind: "question".to_owned(),
             reference: "-".to_owned(),
             holds: "a".to_owned(),
             why: why.to_owned(),
             lift: None,
-        }))
+        })
+    }
+
+    /// #10081: an earlier run that can't be read may have asked a question no
+    /// other record shows, so no number is given while it is unread.
+    #[test]
+    fn an_unread_run_directory_gives_no_number_twice() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for kind in KINDS {
+            let looped = epic(kind);
+            let (first, _) = session(&looped, 1);
+            looped.end();
+            let (second, _) = session(&looped, 2);
+            // As a run cut off before anything else recorded its question.
+            assert_eq!(ask(&first), ["waiting q1 added"]);
+            fs::remove_file(looped.dir().join("questions.tsv")).expect("issued");
+            let mode = |mode| {
+                let mode = fs::Permissions::from_mode(mode);
+                fs::set_permissions(&first.dir, mode).expect("mode");
+            };
+            mode(0o000);
+            let shut = fs::read_dir(&first.dir).is_err();
+            let asked = shut.then(|| add(&second, "Another?"));
+            mode(0o755);
+            // The mode stops nobody who may read everything.
+            if let Some(asked) = asked {
+                let refused = asked.err().expect("unread");
+                let run = first.dir.file_name().expect("name").to_string_lossy();
+                assert!(refused.contains(&format!("{run}/session")), "{refused}");
+            }
+            assert_eq!(ask_words(&second, "Another?"), ["waiting q2 added"]);
+        }
     }
 
     fn settle(run: &Run, lift: Option<&str>) -> Result<Vec<String>, String> {

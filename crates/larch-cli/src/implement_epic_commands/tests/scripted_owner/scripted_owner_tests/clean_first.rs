@@ -59,9 +59,11 @@ fn keep(owner: &Owner, name: &str) -> Kept {
 
 fn put_back(owner: &Owner, kept: &Kept) {
     restore(&kept.dir, &owner.dir);
-    let mut state = owner.world.forge.state();
-    let change = state.changes.get_mut(&owner.pr).expect("pr");
-    change.comments.clone_from(&kept.comments);
+    let comments = kept.comments.clone();
+    (owner.world.forge.state().changes)
+        .get_mut(&owner.pr)
+        .expect("pr")
+        .comments = comments;
 }
 
 /// The texts of the log's `phase` lines.

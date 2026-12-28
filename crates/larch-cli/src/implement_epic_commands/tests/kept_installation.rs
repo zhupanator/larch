@@ -4,7 +4,8 @@
 //! release records.
 #[cfg(test)]
 mod kept_installation_tests {
-    use super::super::{World, names, panel};
+    use super::super::{World, left_jobs::left_jobs_tests::leave, names, panel};
+    use crate::implement_commands::fail_writes_from;
     use crate::implement_epic_commands::{
         ImplementEpicCommand, LoopEndArgs, LoopHoldArgs, Run,
         binding::Pace,
@@ -143,14 +144,20 @@ mod kept_installation_tests {
             v2_loop_dir(&scratch, "forge.test", self.epic)
         }
 
-        /// The run directory of session 1, holding the loop's pin, and its
+        /// The number of the last session, 1 before any.
+        fn last(&self) -> usize {
+            self.sessions().lines().count().saturating_sub(1).max(1)
+        }
+
+        /// The run directory of the last session, holding the loop's pin, and its
         /// continuation file.
         fn run(&self, name: &str) -> PathBuf {
             let run = self.dir().with_file_name(name);
             let id = fs::read_to_string(self.dir().join("loop")).expect("loop id");
             let pairs = format!(
-                "epic\t{}\nsession\t1\nid\t{}\nloop\t{}\nloop_id\t{}\n",
+                "epic\t{}\nsession\t{}\nid\t{}\nloop\t{}\nloop_id\t{}\n",
                 self.epic,
+                self.last(),
                 id.trim(),
                 self.dir().display(),
                 id.trim()
@@ -175,13 +182,14 @@ mod kept_installation_tests {
             run
         }
 
-        /// Hand back session 1 from `run` with `verdict`, and end it.
+        /// Hand back the last session from `run` with `verdict`, and end it.
         fn hand_back(&self, run: &Path, verdict: &str) {
             let text = format!(
-                "session: 1\nverdict: {verdict}\nrun: {0}\ncontinuation: {0}/continue.md\nsummary: none\nwhy: a reason\n",
-                run.display()
+                "session: {1}\nverdict: {verdict}\nrun: {0}\ncontinuation: {0}/continue.md\nsummary: none\nwhy: a reason\n",
+                run.display(),
+                self.last()
             );
-            put(&self.dir(), "session-1.md", &text);
+            put(&self.dir(), &format!("session-{}.md", self.last()), &text);
             self.ended(verdict);
             // `loop-end` keeps the continuation handed back.
             let file = run.join("continue.md").display().to_string();
@@ -1015,14 +1023,23 @@ mod kept_installation_tests {
     /// Session 1 stopped `blocked`, its continuation on the epic: its run.
     fn stopped(kept: &Kept, limit: Option<&str>) -> PathBuf {
         kept.start_with(&kept.root, None, limit).expect("first");
+        stop(kept, "one")
+    }
+
+    /// The last session stops `blocked`, its continuation on the epic: its run
+    /// `name`.
+    fn stop(kept: &Kept, name: &str) -> PathBuf {
         // The session agent, which ended, under Claude Code's own directory.
         let scratch = fs::canonicalize(kept.world.scratch()).expect("scratch");
         let project = scratch.join("home/.claude/projects/p");
         put(&project, "driver.jsonl", "{}\n");
         let entry = "{\"timestamp\": \"2026-01-01T00:00:00Z\"}\n";
         put(&project, "driver/subagents/agent-a.jsonl", entry);
-        let meta = "{\"description\": \"session 1\", \"finished\": true}";
-        put(&project, "driver/subagents/agent-a.meta.json", meta);
+        let meta = format!(
+            "{{\"description\": \"session {}\", \"finished\": true}}",
+            kept.last()
+        );
+        put(&project, "driver/subagents/agent-a.meta.json", &meta);
         let id = fs::read_to_string(kept.dir().join("loop")).expect("loop id");
         let binding = scratch
             .join("larch/implement-epic/bindings")
@@ -1041,7 +1058,7 @@ mod kept_installation_tests {
         let locks = epic_locks(kept.epic, &scratch, &|_| None).expect("locks");
         let released = release_loop(&Pace::fake(0), &locks, kept.epic, std::process::id());
         assert_eq!(released, Ok(true));
-        let run = kept.run("one");
+        let run = kept.run(name);
         kept.hand_back(&run, "blocked");
         let state = DurableState::default();
         let body =
@@ -1064,6 +1081,16 @@ mod kept_installation_tests {
             root: root.to_owned(),
             patch: None,
             pin: None,
+        };
+        moving::prepare(kept.epic, &to, &|_| Ok(()), &Pace::fake(0))
+    }
+
+    /// The way back, as `moving::undo` prepares it from a patched copy.
+    fn move_back(kept: &Kept, pin: &str) -> Result<Vec<String>, String> {
+        let to = Side {
+            root: kept.root.clone(),
+            patch: None,
+            pin: Some(moving::sha(pin)),
         };
         moving::prepare(kept.epic, &to, &|_| Ok(()), &Pace::fake(0))
     }
@@ -1133,5 +1160,190 @@ mod kept_installation_tests {
         put(&run, "epic.md", "");
         put(&run, "continue.md", &format!("{CONTINUATION}more\n"));
         refused("does not hold the continuation");
+    }
+    /// Do `act` again and again, crashing at each durable write in turn, until
+    /// it gets through. After each crash `check` looks at what is left.
+    fn crash_each<T>(act: impl Fn() -> Result<T, String>, check: impl Fn()) -> T {
+        for writes in 1..60 {
+            fail_writes_from(Some(writes));
+            let done = act();
+            let crashed = fail_writes_from(None);
+            match done {
+                // What it still wrote then does without.
+                Ok(done) => return done,
+                Err(why) => assert!(crashed, "{why}"),
+            }
+            check();
+        }
+        panic!("it never got through");
+    }
+
+    /// Prepare, cancel, take and undo, each cut at every write and repeated.
+    #[test]
+    fn a_crash_at_any_write_of_a_move_issues_no_second_session() {
+        for kind in KINDS {
+            let kept = Kept::new(kind);
+            let cache = kept.root.parent().and_then(Path::parent).expect("cache");
+            let target = install(&cache.join("private"), "60.0.0", "patched build");
+            stopped(&kept, None);
+            let pin = || fs::read_to_string(kept.dir().join(INSTALLATION_FILE)).expect("pin");
+            let first = pin();
+            let rows = kept.sessions();
+            let same = || assert_eq!(kept.sessions(), rows);
+            crash_each(|| move_to(&kept, &target), same);
+            crash_each(|| moving::undo(kept.epic, &Pace::fake(0)), same);
+            assert_eq!(pin(), first, "the cancel put it back");
+
+            for (session, from, to) in [(2, &kept.root, &target), (3, &target, &kept.root)] {
+                if session == 2 {
+                    move_to(&kept, to).expect("prepared");
+                } else {
+                    let rows = kept.sessions();
+                    crash_each(
+                        || move_back(&kept, &first),
+                        || assert_eq!(kept.sessions(), rows),
+                    );
+                }
+                let printed = crash_each(
+                    || kept.start(to),
+                    || {
+                        assert!(kept.last() <= session, "one session at most");
+                        // The other one is never the run's meanwhile.
+                        let other = kept.start(from).unwrap_or_else(|why| vec![why]);
+                        assert!(
+                            !is_session(&other, 2) && !is_session(&other, 3),
+                            "{other:?}"
+                        );
+                        assert!(kept.last() <= session, "one session at most");
+                    },
+                );
+                assert!(
+                    is_session(&printed, u32::try_from(session).expect("n")),
+                    "{printed:?}"
+                );
+                assert_eq!(kept.last(), session);
+                stop(&kept, &format!("run-{session}"));
+            }
+            assert_eq!(pin(), first, "back on the release");
+            assert!(moving::undo(kept.epic, &Pace::fake(0)).is_err());
+        }
+    }
+
+    #[test]
+    fn work_that_goes_on_and_an_outstanding_lift_hold_the_run() {
+        let kept = Kept::new(ForgeKind::GitHub);
+        let cache = kept.root.parent().and_then(Path::parent).expect("cache");
+        let target = install(&cache.join("private"), "60.0.0", "patched build");
+        let run = stopped(&kept, None);
+        let scratch = fs::canonicalize(kept.world.scratch()).expect("scratch");
+        let refused = |wanted: &str| {
+            let why = move_to(&kept, &target).expect_err(wanted);
+            assert!(why.contains(wanted), "{why}");
+            assert!(
+                !scratch
+                    .join("larch/implement-epic/moves")
+                    .join(kept.dir().file_name().expect("name"))
+                    .exists()
+            );
+        };
+        let meta = scratch.join("home/.claude/projects/p/driver/subagents/agent-a.meta.json");
+        let ended = fs::read_to_string(&meta).expect("meta");
+        fs::write(&meta, "{\"description\": \"session 1\"}").expect("live");
+        refused("is not quiet");
+        fs::write(&meta, ended).expect("ended");
+        let registry = scratch.join("registry");
+        set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
+        fs::create_dir_all(run.join("steps/s1")).expect("step");
+        let job = leave(&run.join("steps/s1"), &registry, "landing-1");
+        refused("landing-1");
+        drop(job);
+        fs::remove_dir_all(&registry).expect("registry");
+        let lifts = scratch.join("larch-implement-epic-approvals");
+        put(&lifts, "forge.test_7.20260101T000000Z.5.json", "{}");
+        refused("an approval restoration is outstanding");
+        fs::remove_dir_all(&lifts).expect("lifts");
+        fs::write(&lifts, "").expect("no directory");
+        refused("larch cannot tell whether an approval restoration is outstanding");
+        fs::remove_file(&lifts).expect("lifts");
+        move_to(&kept, &target).expect("quiet");
+    }
+
+    /// What is left of `--limit` goes along; none left, or unknown, takes a
+    /// grant of the operator.
+    #[test]
+    fn a_move_carries_the_allowance_and_never_widens_it() {
+        for (damage, wanted) in [(false, "exhausted"), (true, "unknown")] {
+            let kept = Kept::new(ForgeKind::GitHub);
+            let cache = kept.root.parent().and_then(Path::parent).expect("cache");
+            let target = install(&cache.join("private"), "60.0.0", "patched build");
+            let run = stopped(&kept, Some("1"));
+            let limit = fs::read_to_string(kept.dir().join("limit")).expect("limit");
+            let pairs = fs::read_to_string(run.join("run.tsv")).expect("run");
+            put(
+                &run,
+                "run.tsv",
+                &format!("{pairs}limit\t{}\n", limit.trim()),
+            );
+            for (name, text) in [
+                ("limit", limit.as_str()),
+                ("counted", ""),
+                ("counted-copy", ""),
+            ] {
+                put(&run, name, text);
+            }
+            let printed = move_to(&kept, &target).expect("prepared").join("\n");
+            assert!(!printed.contains(wanted), "{printed}");
+            if damage {
+                fs::write(kept.dir().join("limit"), "?\n").expect("limit");
+            } else {
+                for name in ["counted", "counted-copy"] {
+                    put(&run, name, "s1\n");
+                }
+            }
+            let rows = kept.sessions();
+            let why = kept.start(&target).expect_err(wanted);
+            assert!(why.contains(wanted), "{why}");
+            assert_eq!(kept.sessions(), rows);
+        }
+    }
+
+    /// Another epic keeps its installation through a move, and an installation
+    /// that can't read the run's state or has changed gets no run (#9917).
+    #[test]
+    fn a_move_is_of_one_epic_and_needs_a_target_that_can_go_on() {
+        let kept = Kept::new(ForgeKind::GitHub);
+        let cache = kept.root.parent().and_then(Path::parent).expect("cache");
+        let target = install(&cache.join("private"), "60.0.0", "patched build");
+        stopped(&kept, None);
+        let first = fs::read_to_string(kept.dir().join(INSTALLATION_FILE)).expect("pin");
+        let brief = target.join(BRIEF);
+        let text = fs::read(&brief).expect("brief");
+        fs::remove_file(&brief).expect("removed");
+        let why = move_to(&kept, &target).expect_err("no brief");
+        assert!(why.contains("cannot go on with the run"), "{why}");
+        fs::write(&brief, &text).expect("brief");
+        move_to(&kept, &target).expect("prepared");
+        assert!(
+            moving::standing("a/other#9")
+                .expect("another epic")
+                .is_none()
+        );
+        fs::write(&brief, "changed").expect("changed");
+        let why = kept.refused(&kept.root);
+        assert!(why.contains("the required one has changed"), "{why}");
+        fs::write(&brief, &text).expect("brief");
+        assert!(is_session(&kept.start(&target).expect("taken"), 2));
+        stop(&kept, "two");
+        // The way back asks the earlier one the same.
+        let changed = move_back(&kept, "another pin").expect_err("another pin");
+        assert!(changed.contains("is not the one the run"), "{changed}");
+        let brief = kept.root.join(BRIEF);
+        let text = fs::read(&brief).expect("brief");
+        fs::remove_file(&brief).expect("removed");
+        let why = move_back(&kept, &first).expect_err("no brief");
+        assert!(why.contains("cannot go on with the run"), "{why}");
+        fs::write(&brief, text).expect("brief");
+        move_back(&kept, &first).expect("the way back");
+        assert!(is_session(&kept.start(&kept.root).expect("back"), 3));
     }
 }

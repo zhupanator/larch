@@ -863,6 +863,10 @@ fn record_move(sandbox: &Path, epic: &str, of: &Path, from: (&Path, &str), to: (
 /// it, nothing else of the epic goes on, and no root a pin names runs by that
 /// alone (#9917).
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one move, followed through each of its stages"
+)]
 fn the_script_follows_a_move_to_a_patched_copy_and_no_other_root() {
     let temp = TempDir::new().expect("sandbox");
     let sandbox = fs::canonicalize(temp.path()).expect("sandbox");

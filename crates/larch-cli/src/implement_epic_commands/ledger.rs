@@ -1715,6 +1715,8 @@ pub fn remove_asked(dir: &Path) -> Result<(), String> {
 /// # Errors
 /// Names the file when it is there and can't be removed.
 pub(super) fn remove_file(path: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    crate::implement_commands::test_write(path)?;
     match fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             Err(format!("{}: {error}", path.display()))

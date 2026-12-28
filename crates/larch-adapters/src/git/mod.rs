@@ -680,7 +680,7 @@ mod tests {
                 directory: Some(GitPath::new("s1-2").unwrap()),
                 mirror: false,
                 shared: false,
-                reference: Some(GitPath::new("s1-1").unwrap()),
+                reference: Some("s1-1".into()),
             },
             &[
                 "clone",

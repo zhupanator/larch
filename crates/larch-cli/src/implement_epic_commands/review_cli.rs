@@ -94,6 +94,7 @@ use std::{
 };
 
 mod apart;
+pub mod lost;
 pub mod panel;
 pub mod sorting;
 mod work;
@@ -1859,10 +1860,10 @@ enum End {
     Stopped,
 }
 
-/// Check the answer, write the reviewer's file, record the call's usage
-/// row, post the Codex total, then, unless a stop arrived, post the file. A
-/// stop that arrives during a post ends the call stopped once the post is
-/// done.
+/// Check the answer, write the reviewer's file, record how the call ended and
+/// its usage row, post the Codex total, then, unless a stop arrived, post the
+/// file. A stop that arrives during a post ends the call stopped once the post
+/// is done.
 async fn answer<F: Future<Output = ()>>(
     forge: &dyn RunForge,
     request: &Request,
@@ -1896,6 +1897,24 @@ async fn answer<F: Future<Output = ()>>(
         &request.reporter(),
         &result.answer,
     ));
+    // Before the usage row, which takes the place of the call's `lost` one: a
+    // saved answer of a process that is then gone is known by the one or the
+    // other (#10100).
+    let ended_call = staged
+        .inputs
+        .as_ref()
+        .filter(|_| request.role != Role::Discuss)
+        .map(|inputs| {
+            let (file, text) = inputs::ended_call(
+                inputs,
+                (request.round, request.reviewer().as_str()),
+                (request.cli.as_str(), request.attempt),
+                (&called.start, &called.end),
+                status,
+            );
+            let kept = round_files::write_durable(&target.dir, &file, text.as_bytes(), None);
+            (file, text, kept)
+        });
     lines.extend(unrecorded(&target.dir, request, ended, status));
     // A stop that arrived since the CLI ended is taken here, after the row;
     // one that arrives during a post is taken once the post is done.
@@ -1904,17 +1923,8 @@ async fn answer<F: Future<Output = ()>>(
         lines.push(post_codex_total(forge, to, file).await);
         stopped = stopped || stop.arrived().await;
     }
-    if let Some(inputs) = &staged.inputs
-        && request.role != Role::Discuss
-    {
-        let (file, text) = inputs::ended_call(
-            inputs,
-            (request.round, request.reviewer().as_str()),
-            (request.cli.as_str(), request.attempt),
-            (&called.start, &called.end),
-            status,
-        );
-        if let Err(why) = round_files::write_durable(&target.dir, &file, text.as_bytes(), None) {
+    if let Some((file, text, kept)) = ended_call {
+        if let Err(why) = kept {
             lines.push(format!("unrecorded {file} {why}"));
         } else if let (false, Some(to)) = (stopped, &target.to) {
             let addition = (file.as_str(), text.as_str());

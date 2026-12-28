@@ -93,3 +93,15 @@ cognitive_complexity = "deny"
 too_many_arguments = "deny"
 too_many_lines = "deny"
 type_complexity = "deny"
+
+# Libraries that the policy scan and the slowest tests spend their time in.
+# The test profile inherits these. Larch's own crates stay unoptimized.
+[profile.dev.package]
+aho-corasick.opt-level = 2
+memchr.opt-level = 2
+proc-macro2.opt-level = 2
+regex-automata.opt-level = 2
+sha1dc.opt-level = 2
+sha2.opt-level = 2
+syn.opt-level = 2
+tree-sitter.opt-level = 2

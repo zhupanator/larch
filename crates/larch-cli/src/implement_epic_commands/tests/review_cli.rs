@@ -94,6 +94,8 @@ mod review_cli_tests {
         let output = std::process::Command::new("git") // lint-subprocess-via-runner: ok test-only setup and check of the reviewer's clone
             .arg("-C")
             .arg(dir)
+            // No upkeep after a fetch: it would be a program for nothing.
+            .args(["-c", "maintenance.auto=false"])
             .args(arguments)
             .output()
             .expect("git");
@@ -252,6 +254,9 @@ mod review_cli_tests {
         StoredGit::ReviewStack
             .unpack("served.git", &bare, source.workspace_root())
             .expect("served repository");
+        // No upkeep after a push: it would be a program for nothing.
+        let settings = read(&bare, "config") + "[receive]\n\tautogc = false\n";
+        fs::write(bare.join("config"), settings).expect("settings");
         let bare = bare.display().to_string();
         world.forge.add_project(names.app);
         world

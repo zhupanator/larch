@@ -37,10 +37,10 @@ repo: status
   ## main
 
 repo: config
-  core.repositoryformatversion=0
-  core.filemode=true
   core.bare=false
+  core.filemode=true
   core.logallrefupdates=true
+  core.repositoryformatversion=0
 
 served.git: HEAD
   refs/heads/main
@@ -71,9 +71,9 @@ served.git: files of cd298dc11106884f3a4a799de5221f3edfbf4915
   100644 blob df967b96a579e45a18b8251732d16804b2e56a55	tracked.txt
 
 served.git: config
-  core.repositoryformatversion=0
-  core.filemode=true
   core.bare=true
+  core.filemode=true
+  core.repositoryformatversion=0
   remote.origin.url=@WORKSPACE@/repo
 
 clone: HEAD
@@ -118,15 +118,15 @@ clone: status
   ## up...origin/up
 
 clone: config
-  core.repositoryformatversion=0
-  core.filemode=true
-  core.bare=false
-  core.logallrefupdates=true
-  remote.origin.url=@WORKSPACE@/served.git
-  remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
-  branch.main.remote=origin
-  branch.main.merge=refs/heads/main
-  branch.up.remote=origin
-  branch.up.merge=refs/heads/up
-  branch.low.remote=origin
   branch.low.merge=refs/heads/low
+  branch.low.remote=origin
+  branch.main.merge=refs/heads/main
+  branch.main.remote=origin
+  branch.up.merge=refs/heads/up
+  branch.up.remote=origin
+  core.bare=false
+  core.filemode=true
+  core.logallrefupdates=true
+  core.repositoryformatversion=0
+  remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+  remote.origin.url=@WORKSPACE@/served.git

@@ -139,14 +139,6 @@ repos:
         stages: [manual]
         files: ^(skills/shared/topology\.tsv|crates/larch-lint/(src/rules/topology_rule_paths\.rs|tests/topology_rule_paths\.rs|migration-ledger/topology-rule-paths\.toml))$
 
-      - id: test-legacy-title-prefix-literals-scope
-        name: Check legacy title-prefix literal scope
-        entry: bash scripts/test-legacy-title-prefix-literals-scope.sh
-        language: system
-        pass_filenames: false
-        always_run: true
-        stages: [manual]
-
   - repo: local
     hooks:
       - id: agnix

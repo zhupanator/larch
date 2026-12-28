@@ -1,0 +1,389 @@
+//! Contracts of this repository's own prompts and shell harnesses that need
+//! more than a pin of `config/skill-structure-pins.jsonl`.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use regex::Regex;
+
+const IMPLEMENT_SKILL: &str = "skills/implement/SKILL.md";
+const SUBSKILL_INVOCATION: &str = "skills/shared/subskill-invocation.md";
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn read(relative: &str) -> String {
+    fs::read_to_string(root().join(relative)).unwrap_or_else(|error| panic!("{relative}: {error}"))
+}
+
+fn regex(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("test regex")
+}
+
+/// Return the names in a directory, sorted, with the directory before each.
+fn list(relative: &str) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(root().join(relative)) else {
+        return Vec::new();
+    };
+    let mut names: Vec<_> = entries
+        .map(|entry| {
+            let name = entry.expect("directory entry").file_name();
+            format!("{relative}/{}", name.to_str().expect("UTF-8 name"))
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// Return the files of `skills/<skill>/<directory>` for every skill.
+fn list_in_skills(directory: &str) -> Vec<String> {
+    list("skills")
+        .iter()
+        .flat_map(|skill| list(&format!("{skill}/{directory}")))
+        .collect()
+}
+
+fn is_harness(path: &str) -> bool {
+    path.rsplit('/')
+        .next()
+        .is_some_and(|name| name.starts_with("test-") && name.ends_with(".sh"))
+}
+
+fn assert_none(violations: &[String], rule: &str) {
+    assert!(violations.is_empty(), "{rule}:\n{}", violations.join("\n"));
+}
+
+#[test]
+fn references_have_their_three_headers_and_no_line_range() {
+    let references: Vec<_> = list_in_skills("references")
+        .into_iter()
+        .filter(|path| Path::new(path).extension().is_some_and(|kind| kind == "md"))
+        .collect();
+    assert!(!references.is_empty(), "no reference file found");
+    let mut violations = Vec::new();
+    for path in references {
+        let source = read(&path);
+        for header in ["**Consumer**:", "**Contract**:", "**When to load**:"] {
+            if !source.lines().any(|line| line.starts_with(header)) {
+                violations.push(format!("{path}: lacks {header}"));
+            }
+        }
+        violations.extend(
+            stale_line_ranges(&source)
+                .iter()
+                .map(|line| format!("{path}: the contract cites a line range: {line}")),
+        );
+    }
+    assert_none(&violations, "reference headers");
+}
+
+/// Return the lines of the `**Contract**:` paragraph that cite lines, as
+/// `L10-20`. Such a citation goes stale when the cited file changes (#322).
+fn stale_line_ranges(source: &str) -> Vec<&str> {
+    let range = regex(r"(^|[^[:alnum:]_])L[0-9]+(-|–|—)[0-9]+");
+    source
+        .lines()
+        .skip_while(|line| !line.starts_with("**Contract**:"))
+        .take_while(|line| {
+            !line.trim().is_empty()
+                && !line.starts_with("**Consumer**:")
+                && !line.starts_with("**When to load**:")
+        })
+        .filter(|line| range.is_match(line))
+        .collect()
+}
+
+#[test]
+fn stale_line_ranges_are_found_only_in_the_contract_paragraph() {
+    assert_eq!(
+        stale_line_ranges("L1-2\n**Contract**: see L10–20\n**Note**: L3-4\n**When to load**: L5-6\n"),
+        ["**Contract**: see L10–20", "**Note**: L3-4"]
+    );
+    assert!(stale_line_ranges("**Contract**: modelL5-10\n \nL7-8\n").is_empty());
+}
+
+#[test]
+fn every_checks_launch_of_implement_says_how_to_continue() {
+    let source = read(IMPLEMENT_SKILL);
+    let lines: Vec<_> = source.lines().collect();
+    let launcher = r#""$HOME/.cache/larch/sessions/implement-run-$PPID.sh" skills/implement/scripts/"#;
+    let mut sites = 0;
+    let mut violations = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        // The Step 5 launch with --record-only is a timing fence.
+        let launches = |script: &str| line.contains(&format!("{launcher}{script}"));
+        if !(launches("run-step-checks.sh")
+            || launches("step-6-entry.sh")
+            || (launches("step-5-resume.sh") && !line.contains("--record-only")))
+        {
+            continue;
+        }
+        sites += 1;
+        let before = lines[index.saturating_sub(5)..index].join("\n");
+        for (what, needles) in [
+            ("continuation opener", &["> **Continue after"][..]),
+            ("failure macro", &["Checks Failure Entry Macro"]),
+            (
+                "way on after success",
+                &[
+                    "RELEVANT_CHECKS_SKIPPED=true",
+                    "NEXT_ACTION=continue",
+                    "NEXT_ACTION=skip-to-7a",
+                    "checks pass",
+                ],
+            ),
+        ] {
+            if !needles.iter().any(|needle| before.contains(needle)) {
+                violations.push(format!("line {}: no {what} in the 5 lines above", index + 1));
+            }
+        }
+        if line.contains("checks-step5-resume")
+            && !before.contains("On checks pass, apply the composite stdout parsing slice and full resume envelope contract below.")
+        {
+            violations.push(format!("line {}: no Step 5 success line above", index + 1));
+        }
+    }
+    for retired in [
+        "Invoke `/relevant-checks` via the Skill tool",
+        "re-invoke `/relevant-checks` via the Skill tool",
+        "`/relevant-checks`; commit via",
+    ] {
+        if source.contains(retired) {
+            violations.push(format!("retired call of the checks skill: {retired}"));
+        }
+    }
+    assert_none(&violations, IMPLEMENT_SKILL);
+    assert_eq!(sites, 3, "launches of the checks in {IMPLEMENT_SKILL}");
+}
+
+/// The scope list tells an author which skills carry the banner. The pins
+/// enforce it. A skill added to one of them only is a defect.
+#[test]
+fn the_banner_scope_list_names_the_skills_that_the_pins_check() {
+    let document = read(SUBSKILL_INVOCATION);
+    let scope = document
+        .split_once("\n### Scope list\n")
+        .expect("scope list")
+        .1;
+    let scope = scope.split("\n## ").next().unwrap_or(scope);
+    let entry = regex(r"^- `(skills/[^`]+/SKILL\.md)`\s*$");
+    let listed = |heading: &str| -> BTreeSet<String> {
+        scope
+            .split_once(heading)
+            .unwrap_or_else(|| panic!("{heading}"))
+            .1
+            .lines()
+            .take_while(|line| !line.starts_with("The banner "))
+            .filter_map(|line| Some(entry.captures(line)?[1].to_owned()))
+            .collect()
+    };
+    let manifest = read("crates/larch-lint/config/skill-structure-pins.jsonl");
+    let pinned = |id: &str| -> BTreeSet<String> {
+        manifest
+            .lines()
+            .filter(|line| line.starts_with('{'))
+            .filter_map(|line| {
+                let pin: serde_json::Value = serde_json::from_str(line).expect("pin");
+                let path = pin["id"].as_str()?.strip_prefix(id)?;
+                assert_eq!(pin["path"], path, "the pin's id names its path");
+                Some(path.to_owned())
+            })
+            .collect()
+    };
+    for (heading, id) in [
+        (
+            "\nThe banner MUST appear in these orchestrator SKILL.md files:\n",
+            "anti-halt reminder: ",
+        ),
+        (
+            "\nThe banner MUST NOT appear in pure-delegator SKILL.md files:\n",
+            "anti-halt banner: a pure delegator has none: ",
+        ),
+    ] {
+        let listed = listed(heading);
+        assert!(!listed.is_empty(), "empty list: {heading}");
+        assert_eq!(listed, pinned(id), "{SUBSKILL_INVOCATION}: {heading}");
+    }
+}
+
+/// Return the one-based lines that match and lack the annotation in the three
+/// lines above. Changing text in a prompt defeats the vendor's prompt cache.
+fn unannotated(source: &str, matches: impl Fn(&str) -> bool) -> Vec<usize> {
+    let lines: Vec<_> = source.lines().collect();
+    (0..lines.len())
+        .filter(|&index| {
+            matches(lines[index])
+                && !lines[index.saturating_sub(3)..index]
+                    .iter()
+                    .any(|line| line.contains("intentionally non-stable:"))
+        })
+        .map(|index| index + 1)
+        .collect()
+}
+
+fn unstable(line: &str) -> bool {
+    ["$(date", "$(uuidgen", "$(openssl rand", "$$"]
+        .iter()
+        .any(|token| line.contains(token))
+        || regex(r"(^|[^A-Za-z0-9_])\$RANDOM([^A-Za-z0-9_]|$)").is_match(line)
+}
+
+#[test]
+fn changing_text_in_a_prompt_is_annotated() {
+    let mut surfaces = vec![
+        IMPLEMENT_SKILL.to_owned(),
+        "crates/larch-core/src/implement/checks_lint_fix.rs".to_owned(),
+        "crates/larch-cli/src/review_dispatch_panel_prompt.md".to_owned(),
+    ];
+    surfaces.extend(
+        list("agents")
+            .into_iter()
+            .filter(|path| Path::new(path).extension().is_some_and(|kind| kind == "md")),
+    );
+    let mut violations = Vec::new();
+    let mut check = |path: &str, matches: &dyn Fn(&str) -> bool| {
+        violations.extend(
+            unannotated(&read(path), matches)
+                .iter()
+                .map(|line| format!("{path}:{line}")),
+        );
+    };
+    for path in &surfaces {
+        check(path, &unstable);
+    }
+    check(IMPLEMENT_SKILL, &|line| {
+        line.contains("--prompt \"Review all code changes") && line.contains("$DIFF_FILE")
+    });
+    check("crates/larch-cli/src/rendering_commands.rs", &|line| {
+        line.contains("Review all code changes") || line.contains("canonical file list")
+    });
+    assert_none(
+        &violations,
+        "changing prompt text without `intentionally non-stable:` in the 3 lines above",
+    );
+}
+
+#[test]
+fn an_annotation_covers_the_three_lines_below_it() {
+    let source = "<!-- intentionally non-stable: id -->\na\nb\n$(date)\n$(date)\n$RANDOM_SEED $RANDOM\n";
+    assert_eq!(unannotated(source, unstable), [5, 6]);
+    assert!(!unstable("$RANDOM_SEED"));
+}
+
+#[test]
+fn every_cited_skill_section_exists() {
+    let source = read(SUBSKILL_INVOCATION);
+    let span = regex(r"`([^`]+SKILL\.md[^`]+)`");
+    let mut fenced = false;
+    let mut citations = 0;
+    let mut violations = Vec::new();
+    for (index, line) in source.lines().enumerate() {
+        if line.starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        for found in span.captures_iter(line) {
+            let Some((path, heading)) = found[1].split_once(" § ") else {
+                continue;
+            };
+            citations += 1;
+            let exists = fs::read_to_string(root().join(path)).is_ok_and(|target| {
+                target.lines().map(str::trim_end).any(|line| {
+                    line.strip_prefix("## ").or(line.strip_prefix("### ")) == Some(heading)
+                })
+            });
+            if !exists {
+                violations.push(format!("line {}: {path} § {heading}", index + 1));
+            }
+        }
+    }
+    assert_none(&violations, SUBSKILL_INVOCATION);
+    assert!(citations >= 10, "only {citations} citations found");
+}
+
+#[test]
+fn shell_harnesses_start_no_python() {
+    let probe = regex(r"(grep|assert_not_contains).*python3");
+    let mut violations = Vec::new();
+    let harnesses: Vec<_> = list("scripts")
+        .into_iter()
+        .chain(list_in_skills("scripts"))
+        .filter(|path| is_harness(path))
+        .collect();
+    assert!(!harnesses.is_empty(), "no shell harness found");
+    for path in harnesses {
+        for (index, line) in read(&path).lines().enumerate() {
+            if line.contains("python3")
+                && !line.trim_start().starts_with('#')
+                && !probe.is_match(line)
+            {
+                violations.push(format!("{path}:{}: {line}", index + 1));
+            }
+        }
+    }
+    assert_none(&violations, "a shell harness names python3");
+}
+
+/// Under `pipefail` a consumer that stops early, such as `head`, can end its
+/// producer by SIGPIPE and so fail the script.
+fn sigpipe_risk(line: &str) -> bool {
+    let has = |pattern: &str| regex(pattern).is_match(line);
+    if has(r"\|\|\s*true") {
+        return false;
+    }
+    let head = has(r"\|\s*head(\s|$)")
+        && !has(r"^\s*[#|]")
+        && !has(r"^\s*(echo|printf)\s")
+        && !has(r"\$\((echo|printf)\s")
+        && !has("<<<")
+        && !has(r"'[^']*\|\s*head");
+    head || (has(r#"bash\s+-c\s+""#) && has(r#""\s*\|\s*grep\s+-[a-zA-Z]*q"#))
+}
+
+#[test]
+fn shell_harnesses_are_safe_under_pipefail() {
+    let pipefail = regex(r"(?m)^\s*(set\s+-[a-zA-Z]*o\s+pipefail|set\s+-[a-zA-Z]*eu?o)");
+    let mut checked = 0;
+    let mut violations = Vec::new();
+    for path in list("scripts").iter().filter(|path| is_harness(path)) {
+        let source = read(path);
+        if !pipefail.is_match(&source) {
+            continue;
+        }
+        checked += 1;
+        for (index, line) in source.lines().enumerate() {
+            if sigpipe_risk(line) {
+                violations.push(format!("{path}:{}: {line}", index + 1));
+            }
+        }
+    }
+    assert!(checked > 0, "no harness with pipefail found");
+    assert_none(&violations, "a pipe that can end by SIGPIPE; use `grep -m N`");
+}
+
+#[test]
+fn sigpipe_risks_are_told_from_safe_pipes() {
+    for risk in [
+        "first=$(grep x file | head -1)",
+        r#"bash -c "run it" | grep -q done"#,
+    ] {
+        assert!(sigpipe_risk(risk), "{risk}");
+    }
+    for safe in [
+        "first=$(grep x file | head -1 || true)",
+        "# grep x file | head -1",
+        "  | head -1",
+        "printf '%s' \"$x\" | head -1",
+        "y=$(echo \"$x\" | head -1)",
+        "head -1 <<<\"$x\" | head -1",
+        "awk '{ print | head }'",
+        r#"bash -c "run it" | grep -q done || true"#,
+    ] {
+        assert!(!sigpipe_risk(safe), "{safe}");
+    }
+}

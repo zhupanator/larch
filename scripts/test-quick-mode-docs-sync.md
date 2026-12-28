@@ -98,11 +98,11 @@ bash scripts/test-quick-mode-docs-sync.sh --self-test # self-test mode
 make test-quick-mode-docs-sync                        # Makefile target (runs both default and --self-test)
 ```
 
-Listed in `Makefile` as a prerequisite of the `test-harnesses` target, alongside `test-orchestrator-scope-sync`, `test-implement-structure`, and other regression harnesses. `make lint` runs both `test-harnesses` and `lint-only`.
+Listed in `Makefile` as a prerequisite of the `test-harnesses` target, alongside `test-implement-structure` and other regression harnesses. `make lint` runs both `test-harnesses` and `lint-only`.
 
 ## agent-lint.toml wiring
 
-Listed in `agent-lint.toml`'s `exclude` list because `agent-lint` does not follow Makefile-only references and would otherwise flag the script as orphaned. Matches the pattern used by sibling harnesses such as `scripts/test-orchestrator-scope-sync.sh` (grep the exclude list for exact position — line numbers drift as entries are added). The sibling `scripts/test-quick-mode-docs-sync.md` does NOT need an explicit exclude — `scripts/test-orchestrator-scope-sync.md` is also not listed, and the same pre-existing convention is preserved here.
+Listed in `agent-lint.toml`'s `exclude` list because `agent-lint` does not follow Makefile-only references and would otherwise flag the script as orphaned. The sibling `scripts/test-quick-mode-docs-sync.md` does NOT need an explicit exclude.
 
 ## Edit-in-sync rules
 
@@ -115,7 +115,7 @@ Whenever any of the following change, update them in the same PR:
 
 ## CI & portability
 
-- `set -euo pipefail` and `export LC_ALL=C` at the top of the script. `LC_ALL=C` mirrors `scripts/test-orchestrator-scope-sync.sh` and normalizes grep behavior across GNU (Linux CI) and BSD (macOS dev).
+- `set -euo pipefail` and `export LC_ALL=C` at the top of the script. `LC_ALL=C` normalizes grep behavior across GNU (Linux CI) and BSD (macOS dev).
 - All file paths are resolved relative to `REPO_ROOT`, computed via `dirname "${BASH_SOURCE[0]}"`, so the script can be invoked from any working directory.
 - `grep -Fq` is used for all fixed-string checks (portable between GNU and BSD).
 - `mktemp -d` + `trap ... EXIT` ensures self-test fixtures are cleaned up even on failure paths.

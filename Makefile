@@ -14,7 +14,7 @@ CARGO_DENY_VERSION ?= 0.22.2
 # so the timer can emit a cold-or-warm bootstrap diagnostic before the child.
 HARNESS_MARK ?= sh -c 'timer=target/harness-mark/larch-harness-mark; LARCH_HARNESS_BOOTSTRAP_START_NS="$$(date +%s)000000000"; if test ! -x "$$timer" || test Makefile -nt "$$timer" || test crates/larch-harness-mark/src/main.rs -nt "$$timer" || test crates/larch-harness-mark/src/harness_mark.rs -nt "$$timer"; then LARCH_HARNESS_BOOTSTRAP_KIND=cold; else LARCH_HARNESS_BOOTSTRAP_KIND=warm; fi; export LARCH_HARNESS_BOOTSTRAP_START_NS LARCH_HARNESS_BOOTSTRAP_KIND; if test "$$LARCH_HARNESS_BOOTSTRAP_KIND" = cold; then mkdir -p target/harness-mark || exit 1; build_directory=$$(mktemp -d target/harness-mark/.build.XXXXXX) || exit 1; if ! rustc --edition=2024 --crate-name larch_harness_mark crates/larch-harness-mark/src/main.rs -o "$$build_directory/larch-harness-mark"; then rmdir "$$build_directory" || true; exit 1; fi; if ! mv "$$build_directory/larch-harness-mark" "$$timer"; then rmdir "$$build_directory" || true; exit 1; fi; rmdir "$$build_directory" || true; fi; exec "$$timer" "$$@"' --
 
-.PHONY: lint lint-only test-harnesses test-harnesses-1 test-harnesses-2 shellcheck markdownlint jsonlint actionlint agent-lint agnix gitleaks trufflehog setup test-pipe-sigpipe-safety test-redact test-scrub-log-secrets test-redact-tmpdir-paths test-append-tool-failure test-append-execution-issue test-collect-agent-results test-blocker test-audit-runs test-check-clean-tree test-check-main-sync test-check-scope-reduction-marker test-plan-review-scope-anchor test-persist-retally-step3-env test-lib-scope-anchor-handoff test-check-stale-plugin test-cache-root-validation test-cache-key-discipline test-finalize-sanity-check test-verify-skill-called test-hook-anti-read-poll test-extinct-notification-stack test-classify-bump test-git-push test-lint-no-raw-stderr-after-quiet-init test-lint-readability-preamble test-anti-halt test-orchestrator-scope-sync test-design-structure test-decompose-panel-dispatch test-decompose-aggregator test-decompose-file-issues test-design-driver test-design-clarify test-design-publish test-design-postplan-emit test-invoke-plan-validator test-file-design-oos test-emit-plan test-gate-b-dedup-plan test-trailer-helpers test-emit-design-plan-preview test-check-plan-size test-parse-plan-commands test-validate-plan-commands test-step3-review-cap test-run-step3-review test-plan-review-loop test-tally-plan-review test-finalize-plan test-step0b-router-flag-recovery test-scout-plan-archetypes-wrapper test-dispatch-plan-review-panel test-implement-rebase-macro test-phantom-probe-with-warn test-implement-step2-routing test-implement-structure test-implement-step8-exit3-first-fixer test-oos-disposition-gate test-plan-adequacy-audit test-implement-preflight test-implement-fence-shape test-architectural-guidelines-step test-implement-timing-rehydration test-implement-cleanup-roundtrip test-implement-relevant-checks-anti-halt test-implement-anti-halt test-step2-dispatch test-refresh-run-logs  test-run-negotiation-round test-launch-claude-subprocess test-launch-claude-review test-dispatch-with-waterfall test-run-external-agent test-run-external-agent-args test-quick-mode-docs-sync test-implement-bootstrap test-implement-bootstrap-invoke test-implement-finalize test-flush-execution-issues test-post-tracking-issue test-commit-implementation test-review-and-fix-commit-fixes test-generate-code-flow-diagram test-review-and-fix-write-rejected test-step-16-17 test-write-final-report write-final-report-rust-harness write-final-report-bash-harness test-step-18b-final-report test-token-cost test-render-cost-line test-harness-shards-coverage test-harness-no-python3 test-references-headers test-research-structure test-review-structure test-gather-context test-gather-branch-context test-review-core test-dispatch-panel-core test-dispatch-panel-core-dynamic test-dispatch-panel-reuse test-dispatch-panel-limits test-scout-dynamic-archetypes test-dispatch-plan-voters test-collect-findings test-aggregate-findings test-prune-nit-findings test-tally-code-votes test-check-reviewer-failure-threshold test-dispatch-code-voters test-emit-tally test-log-phase test-review-and-fix test-review-and-fix-dispatch test-review-and-fix-convergence test-review-and-fix-parsers test-synthesis-subagent test-subskill-anchors test-tracking-issue-write test-larch-log test-capture-session-transcript test-larch-logs-manifest test-larch-logs-batches test-compose-plan-goals-test test-compose-collector-failure-log test-tracking-issue-summary test-tracking-issue-read-sentinel test-compose-review-findings test-token-tally test-token-ledger test-token-report test-timing-ledger test-token-vendor-scrapers test-token-claude-source test-review-and-fix-check-changes test-check-mid-run-dirty-tree test-check-phantom-dirty test-check-reviewers test-degraded-tools-gate test-external-tool-registry test-get-issue-context eval-research test-wait-for-reviewers test-classify-diff-mode test-analyze test-compute-pr-line-counts test-review-and-fix-step5 test-run-step2-dispatch test-prompt-template-invariants test-verify-run-log-completeness test-design-log-publish test-legacy-title-prefix-literals-scope test-fluff-analysis test-rejected-analysis
+.PHONY: lint lint-only test-harnesses test-harnesses-1 test-harnesses-2 shellcheck markdownlint jsonlint actionlint agent-lint agnix gitleaks trufflehog setup test-redact test-scrub-log-secrets test-redact-tmpdir-paths test-append-tool-failure test-append-execution-issue test-collect-agent-results test-blocker test-audit-runs test-check-clean-tree test-check-main-sync test-check-scope-reduction-marker test-plan-review-scope-anchor test-persist-retally-step3-env test-lib-scope-anchor-handoff test-check-stale-plugin test-cache-root-validation test-finalize-sanity-check test-verify-skill-called test-hook-anti-read-poll test-classify-bump test-git-push test-lint-no-raw-stderr-after-quiet-init test-lint-readability-preamble test-design-structure test-decompose-panel-dispatch test-decompose-aggregator test-decompose-file-issues test-design-driver test-design-clarify test-design-publish test-design-postplan-emit test-invoke-plan-validator test-file-design-oos test-emit-plan test-gate-b-dedup-plan test-trailer-helpers test-emit-design-plan-preview test-check-plan-size test-parse-plan-commands test-validate-plan-commands test-step3-review-cap test-run-step3-review test-plan-review-loop test-tally-plan-review test-finalize-plan test-step0b-router-flag-recovery test-scout-plan-archetypes-wrapper test-dispatch-plan-review-panel test-phantom-probe-with-warn test-implement-structure test-oos-disposition-gate test-implement-preflight test-implement-fence-shape test-architectural-guidelines-step test-implement-timing-rehydration test-step2-dispatch test-refresh-run-logs  test-run-negotiation-round test-launch-claude-subprocess test-launch-claude-review test-dispatch-with-waterfall test-run-external-agent test-run-external-agent-args test-quick-mode-docs-sync test-implement-bootstrap test-implement-bootstrap-invoke test-implement-finalize test-flush-execution-issues test-post-tracking-issue test-commit-implementation test-review-and-fix-commit-fixes test-generate-code-flow-diagram test-review-and-fix-write-rejected test-step-16-17 test-write-final-report write-final-report-rust-harness write-final-report-bash-harness test-step-18b-final-report test-token-cost test-render-cost-line test-harness-shards-coverage test-research-structure test-review-structure test-gather-context test-gather-branch-context test-review-core test-dispatch-panel-core test-dispatch-panel-core-dynamic test-dispatch-panel-reuse test-dispatch-panel-limits test-scout-dynamic-archetypes test-dispatch-plan-voters test-collect-findings test-aggregate-findings test-prune-nit-findings test-tally-code-votes test-check-reviewer-failure-threshold test-dispatch-code-voters test-emit-tally test-log-phase test-review-and-fix test-review-and-fix-dispatch test-review-and-fix-convergence test-review-and-fix-parsers test-tracking-issue-write test-larch-log test-capture-session-transcript test-larch-logs-manifest test-larch-logs-batches test-compose-plan-goals-test test-compose-collector-failure-log test-tracking-issue-summary test-tracking-issue-read-sentinel test-compose-review-findings test-token-tally test-token-ledger test-token-report test-timing-ledger test-token-vendor-scrapers test-token-claude-source test-review-and-fix-check-changes test-check-mid-run-dirty-tree test-check-phantom-dirty test-check-reviewers test-degraded-tools-gate test-external-tool-registry test-get-issue-context eval-research test-wait-for-reviewers test-classify-diff-mode test-analyze test-compute-pr-line-counts test-review-and-fix-step5 test-run-step2-dispatch test-prompt-template-invariants test-verify-run-log-completeness test-design-log-publish test-fluff-analysis
 
 .PHONY: test-findings-classification test-review-findings-classification test-review-and-fix-step5-starting-round test-file-bug-structure test-learn-from-bugs-structure
 .PHONY: test-prompt-template-invariants
@@ -24,7 +24,7 @@ HARNESS_MARK ?= sh -c 'timer=target/harness-mark/larch-harness-mark; LARCH_HARNE
 .PHONY: test-git-commit-only
 .PHONY: test-promote-release test-release-finish test-release-prepare test-release-set-version
 .PHONY: test-auto-fix-plan-commands test-design-step2b-drafter test-gate-b-apply-mode
-.PHONY: test-token-report-dedup test-token-cost-per-bucket test-render-cost-line-realism test-render-cost-line-callsites test-token-report-summary-format test-parse-bootstrap-routing-envelope
+.PHONY: test-token-report-dedup test-token-cost-per-bucket test-render-cost-line-realism test-token-report-summary-format test-parse-bootstrap-routing-envelope
 .PHONY: agent-sync
 .PHONY: test-bgjob
 .PHONY: test-step-7a step-7a-bash-harness
@@ -130,10 +130,7 @@ test-harnesses: test-harnesses-1 test-harnesses-2
 
 test-harnesses-1: test-hook-anti-read-poll
 
-test-harnesses-2: test-harness-shards-coverage test-harness-no-python3 test-prompt-template-invariants test-gate-b-apply-mode test-read-result-env test-token-vendor-scrapers test-external-tool-registry test-resolve-upstream-larch-repo test-cache-root-validation test-cache-key-discipline test-architectural-guidelines-step test-references-headers test-extinct-notification-stack test-pipe-sigpipe-safety test-quick-mode-docs-sync test-check-stale-plugin oos-disposition-gate-bash-harness test-render-cost-line-callsites test-plan-adequacy-audit write-final-report-bash-harness step-7a-bash-harness test-implement-timing-rehydration flush-execution-issues-bash-harness test-subskill-anchors test-rejected-analysis test-implement-anti-halt test-implement-fence-shape test-legacy-title-prefix-literals-scope test-implement-step2-routing test-anti-halt test-implement-rebase-macro test-implement-step8-exit3-first-fixer test-orchestrator-scope-sync test-synthesis-subagent test-implement-cleanup-roundtrip test-implement-relevant-checks-anti-halt test-fluff-analysis-corpus
-
-test-pipe-sigpipe-safety:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-pipe-sigpipe-safety.sh
+test-harnesses-2: test-harness-shards-coverage test-prompt-template-invariants test-gate-b-apply-mode test-read-result-env test-token-vendor-scrapers test-external-tool-registry test-resolve-upstream-larch-repo test-cache-root-validation test-architectural-guidelines-step test-quick-mode-docs-sync test-check-stale-plugin oos-disposition-gate-bash-harness write-final-report-bash-harness step-7a-bash-harness test-implement-timing-rehydration flush-execution-issues-bash-harness test-implement-fence-shape test-fluff-analysis-corpus
 
 test-redact:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch redact_commands::tests
@@ -166,9 +163,6 @@ test-analyze:
 test-fluff-analysis:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch fluff_analysis_commands::tests
 
-test-rejected-analysis:
-	$(HARNESS_MARK) --label $@ -- bash skills/rejected-analysis/scripts/test-rejected-analysis.sh
-
 test-difficulty-calibration:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration difficulty_commands::
 
@@ -177,9 +171,6 @@ test-voter-calibration:
 
 test-fluff-analysis-corpus:
 	$(HARNESS_MARK) --label $@ -- bash skills/fluff-analysis/scripts/test-fluff-analysis-corpus.sh
-
-test-legacy-title-prefix-literals-scope:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-legacy-title-prefix-literals-scope.sh
 
 test-blocker:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-core --lib prose_blockers
@@ -218,9 +209,6 @@ test-check-stale-plugin:
 test-cache-root-validation:
 	$(HARNESS_MARK) --label $@ -- bash scripts/test-cache-root-validation.sh
 
-test-cache-key-discipline:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-cache-key-discipline.sh
-
 test-finalize-sanity-check:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch implement_finalize_commands::tests
 
@@ -241,9 +229,6 @@ test-token-cost-per-bucket:
 
 test-render-cost-line-realism:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-core --test integration token_cost::
-
-test-render-cost-line-callsites:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-render-cost-line-callsites.sh
 
 test-token-report-summary-format:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration token_commands::report_renders_recorded_json_markdown_and_compact_modes
@@ -271,9 +256,6 @@ test-token-claude-source:
 test-verify-skill-called:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration -- developer_tooling_commands::verify_skill_called
 
-
-test-extinct-notification-stack:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-extinct-notification-stack.sh
 
 test-hook-anti-read-poll:
 	$(HARNESS_MARK) --label $@ -- bash scripts/test-hook-anti-read-poll.sh
@@ -306,12 +288,6 @@ test-promote-release:
 test-git-push:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration git_commands::push_
 
-
-test-anti-halt:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-anti-halt-banners.sh
-
-test-orchestrator-scope-sync:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-orchestrator-scope-sync.sh
 
 
 test-file-bug-structure:
@@ -458,21 +434,12 @@ test-scout-plan-archetypes-wrapper:
 test-dispatch-plan-review-panel:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration plan_review_dispatch::
 
-test-implement-rebase-macro:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-implement-rebase-macro.sh
-
 test-phantom-probe-with-warn:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration cli::phantom_probe
-
-test-implement-step2-routing:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-implement-step2-routing.sh
 
 test-implement-structure:
 	$(HARNESS_MARK) --label $@ -- cargo run --quiet --locked --package larch-cli -- lint rule skill-structure
 
-
-test-implement-step8-exit3-first-fixer:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-implement-step8-exit3-first-fixer.sh
 
 # Behavioral authority moved to Rust with #8178: the five `oos` verbs are
 # covered by `cargo test --package larch-cli --bin larch oos_commands` and
@@ -484,9 +451,6 @@ test-oos-disposition-gate: oos-disposition-gate-bash-harness
 # crates/larch-cli/src/oos_commands.rs.
 oos-disposition-gate-bash-harness:
 	$(HARNESS_MARK) --label $@ -- bash skills/implement/scripts/test-oos-disposition-gate.sh
-
-test-plan-adequacy-audit:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-plan-adequacy-audit.sh
 
 test-implement-preflight:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration implement_admission::
@@ -500,15 +464,6 @@ test-architectural-guidelines-step:
 test-implement-timing-rehydration:
 	$(HARNESS_MARK) --label $@ -- bash scripts/test-implement-timing-rehydration.sh
 
-test-implement-cleanup-roundtrip:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-implement-cleanup-roundtrip.sh
-
-
-test-implement-relevant-checks-anti-halt:
-	$(HARNESS_MARK) --label $@ -- bash skills/implement/scripts/test-implement-relevant-checks-anti-halt.sh
-
-test-implement-anti-halt:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-implement-anti-halt.sh
 
 
 # Focused Rust aliases for the Rust-owned harness. The
@@ -657,12 +612,6 @@ test-harness-shards-coverage:
 	$(HARNESS_MARK) --label $@ -- bash scripts/test-harness-shards-coverage.sh
 	$(HARNESS_MARK) --label $@ -- bash scripts/test-harness-shards-coverage.sh --self-test
 
-test-harness-no-python3:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-harness-no-python3.sh
-
-test-references-headers:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-references-headers.sh
-
 test-research-structure:
 	$(HARNESS_MARK) --label $@ -- cargo run --quiet --locked --package larch-cli -- lint rule skill-structure
 
@@ -754,12 +703,6 @@ test-review-and-fix-step5-starting-round:
 
 test-review-and-fix-step5:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration review_and_fix_commands::implementation::step5_preflight_failure_persists_the_stall_envelope
-
-test-synthesis-subagent:
-	$(HARNESS_MARK) --label $@ -- bash skills/research/scripts/test-synthesis-subagent.sh
-
-test-subskill-anchors:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-subskill-anchors.sh
 
 test-larch-log:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration run_log_entry::

@@ -57,6 +57,7 @@ surface	owner	issue	operations
 .claude/skills/release/SKILL.md	later-domain	#7674	add,checkout,commit,fetch,ls-files,rev-parse,status,worktree
 .claude/skills/release/references/first-projection-release-runbook.md	later-domain	#7674	cat-file,diff,fetch,log,ls-remote,push,rev-parse,show,tag
 .pre-commit-config.yaml	later-domain	#7686	rev-parse
+.github/workflows/ci.yaml	later-domain	#7685	cat-file,merge-base,rev-parse
 agents/_implementer-base.md	later-domain	#7678	commit
 agents/claude-self-reviewer.md	later-domain	#7678	merge-base
 skills/implement/prompts/codex-implementer.md	later-domain	#7681	commit

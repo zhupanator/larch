@@ -89,7 +89,7 @@ missing or older cache costs time and skips no check. CI stops a stalled cache
 download after two minutes and deletes a partly extracted dependency cache
 before it compiles.
 
-The `gitleaks`, `agent-sync`, `contains-pins`, and `test-harnesses` jobs restore
+The `agent-sync`, `contains-pins`, and `test-harnesses` jobs restore
 the lint-dependency class read-only. All but `contains-pins` also look up the
 Cargo-input class. They use the producer's non-incremental, no-debug Cargo
 profile and then build or run the current checkout; no restored workspace
@@ -187,11 +187,15 @@ dispatch is validation-read-only except for the separately named, main-only
 target-cache benchmark described above. CI has no `cargo install` fallback for
 either tool.
 
-The dedicated `gitleaks` job builds the typed Rust history resolver, then uses
-`ci gitleaks-base` through `scripts/larch.sh` to derive the history boundary.
-That resolver proves the checked-out `HEAD`, resolves an ancestor merge base
-against `origin/main` when available, and falls back only to `HEAD^`; it fails
-closed if neither boundary can be proven. The scanner itself remains a fixed
+The dedicated `gitleaks` job derives the history boundary with `git` and builds
+nothing. It takes the merge base of the checked-out `HEAD` and `origin/main`
+when there is one, and falls back only to `HEAD^`; it fails closed if neither
+exists. On a pull request, `gitleaks` and `trufflehog` fetch only recent
+history, through `.github/actions/pull-request-history`. That action accepts a
+shallow history only when every commit that either job scans has its parents, so
+each diff is the same as in the full history. Otherwise it fetches the full
+history, and fails when it can't. Other events always fetch the full history.
+The gitleaks scanner itself remains a fixed
 Linux `v8.30.1` release with a fixed archive SHA-256 and extracted-binary
 SHA-256 in the workflow. The cache key binds the runner OS and architecture,
 scanner version, and binary digest. On every restore, the job requires real

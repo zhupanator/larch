@@ -173,9 +173,10 @@ pub enum ImplementEpicCommand {
     /// Protocol 2: count the step's review rounds and reserve the next, up to 3.
     #[command(name = "round-review")]
     RoundReview(RoundFetchArgs),
-    /// Protocol 2: prepare the step's first review, launching nothing: record
-    /// its panel, reserve its round, bind it to the PRs as they are, and write
-    /// each reviewer's brief. Again, it goes on in the same round.
+    /// Protocol 2: run the step's first review: record its panel, reserve its
+    /// round, bind it to the PRs as they are, write each reviewer's brief and
+    /// start the job that runs the panel. Again, it goes on in the same round
+    /// and gives each reviewer's outcome.
     #[command(name = "review-first")]
     ReviewFirst(ReviewFirstArgs),
     /// Protocol 2: count the step's review rounds, reserving nothing.

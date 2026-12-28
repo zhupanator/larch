@@ -19,8 +19,8 @@ mod landing_v2_tests {
     use larch_core::implement_epic::{
         ci::Conclusion,
         forge::{
-            Approvals, FailureKind, ForgeKind, MergeResult, Mergeability, RebaseResult, Review,
-            ReviewKind, UpdateResult,
+            Approvals, Branch, FailureKind, ForgeKind, MergeResult, Mergeability, RebaseResult,
+            Review, ReviewKind, UpdateResult,
         },
         landing::lock_name,
         reformat::Command,
@@ -359,6 +359,37 @@ mod landing_v2_tests {
         }
         drop(state);
         landing
+    }
+
+    /// #10081: a landing right after a push waits until the PR shows the
+    /// agreed head, and neither judges nor merges the earlier one.
+    #[test]
+    fn a_head_shown_late_is_no_moved_head() {
+        for kind in KINDS {
+            let landing = Landing::new(kind, &[("7", "feature", "main", &sha('a'))]);
+            landing.change(&sha('a'), &["one"]);
+            landing.change(&sha('b'), &["other"]);
+            let pr = landing.pr("7");
+            let project = pr.rsplit_once(['#', '!']).expect("project").0;
+            let mut state = landing.world.forge.state();
+            let tip = Branch {
+                head: sha('a'),
+                protected: false,
+                default: false,
+            };
+            state.branches.insert(format!("{project}:feature"), tip);
+            state.late_heads.insert(pr.clone(), vec![sha('b'); 6]);
+            drop(state);
+            let lines = landing.land();
+            assert_eq!(last(&lines), "merged s1", "{lines:?}");
+            let merges: Vec<String> = landing
+                .calls()
+                .into_iter()
+                .filter(|call| call.starts_with("merge "))
+                .collect();
+            assert_eq!(merges.len(), 1, "{merges:?}");
+            assert!(merges[0].starts_with(&format!("merge {pr} {} ", sha('a'))));
+        }
     }
 
     #[test]

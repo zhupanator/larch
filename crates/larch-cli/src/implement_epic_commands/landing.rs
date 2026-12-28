@@ -21,10 +21,10 @@ use larch_core::implement_epic::{
     ci_absence::Evidence,
     elsewhere::{self, Elsewhere, Standing, merged_at},
     forge::{
-        Approvals, Authorization, ChangeRequest, ChangeState, DefaultCi, Failure, FailureKind,
-        ForgeKind, Gate, LiftMerge, LiftReport, LiftRequest, MergeResult, Mergeability, RebaseWait,
-        Recovery, RepoSettings, Review, ReviewKind, RunForge, RunFuture, StillAuthorized,
-        UpdateResult,
+        Approvals, Authorization, Branch, ChangeRequest, ChangeState, DefaultCi, Failure,
+        FailureKind, ForgeKind, Gate, LiftMerge, LiftReport, LiftRequest, MergeResult,
+        Mergeability, RebaseWait, Recovery, RepoSettings, Review, ReviewKind, RunForge, RunFuture,
+        StillAuthorized, UpdateResult,
     },
     handback::{
         recording::{approval_line, digest},
@@ -236,6 +236,35 @@ pub(super) fn fetch_related(path: &str) -> bool {
         || path.starts_with(".githooks/")
 }
 
+/// The source project and branch to ask whether the open `change` shows its
+/// head late: none when it shows the full commit id `head`.
+pub(super) fn late_branch<'c>(change: &'c ChangeRequest, head: &str) -> Option<(&'c str, &'c str)> {
+    let other = change.state == ChangeState::Open
+        && ci::full_sha(head).is_ok()
+        && !change.head.eq_ignore_ascii_case(head);
+    let project = change.source_project.as_deref().filter(|_| other)?;
+    Some((project, change.branch.as_str()))
+}
+
+/// Whether the branch `tip` is at `head`.
+pub(super) fn is_at(tip: Option<&Branch>, head: &str) -> bool {
+    tip.is_some_and(|tip| tip.head.eq_ignore_ascii_case(head))
+}
+
+/// Whether the open `change` still shows an earlier head than its branch,
+/// which is at `head`: a forge shows a push some time after it took it
+/// (#10081).
+async fn shown_late(
+    forge: &dyn RunForge,
+    change: &ChangeRequest,
+    head: &str,
+) -> Result<bool, Failure> {
+    let Some((project, branch)) = late_branch(change, head) else {
+        return Ok(false);
+    };
+    Ok(is_at(forge.branch(project, branch).await?.as_ref(), head))
+}
+
 /// Wait for CI on `head` of `pr` (section 6, Wait for CI on one commit): a 30 s poll and a 2 h limit.
 /// A retry the forge holds back because the job's run is still going is
 /// asked again at the next poll, no retry spent.
@@ -267,7 +296,10 @@ pub async fn ci_wait(
         if change.state == ChangeState::Closed {
             return Err(CiStop::new(CiStopKind::Closed, format!("{pr} is closed")));
         }
-        if change.state == ChangeState::Open && change.head != head {
+        let late = shown_late(forge, &change, head)
+            .await
+            .map_err(|error| CiStop::read(&error))?;
+        if change.state == ChangeState::Open && change.head != head && !late {
             return Err(CiStop::new(
                 CiStopKind::MovedHead,
                 format!("{pr}'s head is no longer {head}"),
@@ -279,6 +311,8 @@ pub async fn ci_wait(
             .map_err(|error| CiStop::read(&error))?;
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
         match ci::decide(&checks, &retries, elapsed, requires_checks) {
+            // No verdict on a head the PR does not show yet.
+            Decision::Final(_) if late => {}
             Decision::Final(verdict) => {
                 let base = if verdict == CiVerdict::Green {
                     forge
@@ -2557,6 +2591,15 @@ impl Lander<'_> {
             return Ok(Next::Done(Some(end)));
         }
         let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
+        // A head shown late is not judged, and nothing merges on it: the wait
+        // for CI on the expected head ends once the PR shows that one.
+        if shown_late(self.forge, &change, &attempt.expected)
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            let next = self.project_ci(attempt, &project).await?;
+            return Ok(next.unwrap_or(Next::Again));
+        }
         if change.head != attempt.expected
             && let Some(end) = self.unexpected(attempt, &project, &change).await
         {

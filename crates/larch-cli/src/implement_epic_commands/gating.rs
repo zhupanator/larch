@@ -5,7 +5,9 @@
 
 use super::{
     binding::Pace,
-    landing::{CI_UNSTARTED, CiResult, CiStop, CiStopKind, fetch_related, patient},
+    landing::{
+        CI_UNSTARTED, CiResult, CiStop, CiStopKind, fetch_related, is_at, late_branch, patient,
+    },
 };
 use larch_core::implement_epic::{
     ci::{self, Check, CheckState, CiVerdict, Decision, Optional},
@@ -144,6 +146,27 @@ impl<'a> Waiter<'a> {
             .map_err(|why| CiStop::new(CiStopKind::Read, why))
     }
 
+    /// Whether the change still shows an earlier head than its branch, which
+    /// is at the head waited on, as just after a push (#10081). Said once.
+    async fn shown_late(&mut self, change: &ChangeRequest) -> Result<bool, CiStop> {
+        let (forge, pr, head) = (self.forge, self.pr, self.head);
+        let Some((project, branch)) = late_branch(change, head) else {
+            return Ok(false);
+        };
+        let what = format!("{pr}'s branch {branch}");
+        let tip = patient(self.pace, self.limit_at(), &what, self.notes, || {
+            forge.branch(project, branch)
+        })
+        .await
+        .map_err(|why| CiStop::new(CiStopKind::Read, why))?;
+        let late = is_at(tip.as_ref(), head);
+        if late {
+            let line = format!("{pr} does not show its branch's head {head} yet");
+            self.note(vec![line]);
+        }
+        Ok(late)
+    }
+
     /// One poll: `Some` ends the wait.
     async fn poll(&mut self, settings: &RepoSettings) -> Result<Option<CiResult>, CiStop> {
         let (forge, pr, head) = (self.forge, self.pr, self.head);
@@ -165,6 +188,9 @@ impl<'a> Waiter<'a> {
         // A short head is refused whatever the state: a prefix of a merged
         // change's head would otherwise wait to the limit.
         if change.state == ChangeState::Open || ci::full_sha(head).is_err() {
+            if self.shown_late(&change).await? {
+                return Ok(None);
+            }
             ci::head_check(head, pr, &change.head).map_err(|why| {
                 let kind = if ci::full_sha(head).is_ok() {
                     CiStopKind::MovedHead
@@ -397,8 +423,10 @@ impl<'a> Waiter<'a> {
         if self.evidence.is_none() {
             let what = format!("what CI {pr} should have");
             let read = self.read(&what, move || forge.ci_evidence(pr)).await?;
-            ci::head_check(head, pr, &read.head)
-                .map_err(|why| CiStop::new(CiStopKind::MovedHead, why))?;
+            // The next poll tells whether the head moved or is shown late.
+            if ci::head_check(head, pr, &read.head).is_err() {
+                return Ok(None);
+            }
             self.evidence = Some(read);
         }
         // Read of another target, other requirements or other checks than

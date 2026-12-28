@@ -13,7 +13,7 @@ mod gating_tests {
         agreement::RECHECK_FILE,
         ci::{Check, CheckState, CiVerdict, Conclusion, Optional, RequiredCheck, require},
         ci_absence::Evidence,
-        forge::{AccessTier, ChangeState, Failure, FailureKind, ForgeKind, Mergeability},
+        forge::{AccessTier, Branch, ChangeState, Failure, FailureKind, ForgeKind, Mergeability},
         reformat::{self, Recheck},
         settings::limits,
         table::{StateTable, Step, StepKind, StepState, project_of},
@@ -1538,6 +1538,55 @@ mod gating_tests {
             assert!(error.ends_with("read with no head"), "{error}");
             assert_eq!(notes, [format!("{pr} was read with no head")]);
             assert_eq!(starts(&world), 0);
+        }
+    }
+
+    /// #10081: the change shows a push some time after its branch took it.
+    #[test]
+    fn a_head_the_change_shows_late_is_waited_for() {
+        for (kind, protocol) in [
+            (ForgeKind::GitHub, 1),
+            (ForgeKind::GitHub, 2),
+            (ForgeKind::GitLab, 1),
+            (ForgeKind::GitLab, 2),
+        ] {
+            let late = |tip: &str, reads: usize| {
+                let (world, pr, project) = world(kind);
+                let mut state = world.forge.state();
+                let tip = Branch {
+                    head: tip.to_owned(),
+                    protected: false,
+                    default: false,
+                };
+                state.branches.insert(format!("{project}:feature"), tip);
+                state
+                    .late_heads
+                    .insert(pr.clone(), vec![MERGE.to_owned(); reads]);
+                drop(state);
+                let green = vec![check("ci", Conclusion::Success)];
+                world.forge.script_checks(&project, HEAD, vec![green]);
+                let pipeline = FakePipeline {
+                    change: pr.clone(),
+                    project,
+                    sha: Some(HEAD.to_owned()),
+                    git_ref: "feature".to_owned(),
+                    ..FakePipeline::default()
+                };
+                world.forge.set_head_pipeline(&pr, "60", pipeline);
+                let forge = world.dyn_forge();
+                let result = block_on(ci_wait_for(forge, &world.pace, protocol, &pr, HEAD, false));
+                (result, waited(&world))
+            };
+            let (result, seconds) = late(HEAD, 4);
+            assert_eq!(result.expect("green").verdict, CiVerdict::Green);
+            assert_eq!(seconds, 120, "{kind:?} {protocol}");
+            // Its usual limit holds.
+            let (result, _) = late(HEAD, 1000);
+            timed_out(result.map_err(String::from));
+            // The branch itself is at another commit.
+            let (result, seconds) = late(MERGE, 1000);
+            assert_eq!(result.expect_err("moved").kind, CiStopKind::MovedHead);
+            assert_eq!(seconds, 0, "{kind:?} {protocol}");
         }
     }
 

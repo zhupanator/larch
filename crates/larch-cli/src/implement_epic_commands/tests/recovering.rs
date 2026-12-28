@@ -318,23 +318,27 @@ mod recovering_tests {
     }
 
     /// Acceptance 2: a job the broken session left holds its step; `recover`
-    /// stops it once no agent that may need it is left.
+    /// stops it once no agent that may need it is left. A `record` runs as
+    /// such a job too (#10045).
     #[test]
     fn a_surviving_job_holds_its_step() {
-        for kind in KINDS {
+        for (kind, job) in KINDS
+            .into_iter()
+            .flat_map(|kind| ["landing-1", "record-1"].map(|job| (kind, job)))
+        {
             let (looped, old) = first(kind);
             agent(&looped, "s", "session 1", None, Says::Ended);
             agent(&looped, "o", "s1 own", Some("s"), Says::Working);
             let registry = looped.scratch().join("registry");
-            let _job = leave(&old.dir.join("steps/s1"), &registry, "landing-1");
+            let _job = leave(&old.dir.join("steps/s1"), &registry, job);
             break_off(&looped);
             let run = session(&looped, kind, 2);
-            assert_held(&run, "job landing-1");
+            assert_held(&run, &format!("job {job}"));
             let busy = recovered(&run, None);
             assert!(!busy.iter().any(|line| line.starts_with("stopped ")));
             agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
-            assert_held(&run, "job landing-1");
-            assert_eq!(recovered(&run, None)[0], "stopped s1 landing-1");
+            assert_held(&run, &format!("job {job}"));
+            assert_eq!(recovered(&run, None)[0], format!("stopped s1 {job}"));
             assert_free(&run);
         }
     }

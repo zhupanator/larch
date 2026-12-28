@@ -1090,9 +1090,20 @@ mod real_trees_tests {
         assert!(lent(&bare));
         assert_eq!(holds(&bare), [true; 3]);
         let blob = git(&clones.join("s1-1"), &["rev-parse", "main:g"]);
-        let loose = format!("objects/{}/{}", &blob[..2], &blob[2..]);
-        assert!(!bare.dir().join(loose).exists(), "read in place");
         assert!(cleaning.try_lock().is_err(), "a cleaning waits");
+        // Without the lender, only what was fetched is there, loose or packed.
+        fs::remove_file(bare.dir().join("objects/info/alternates")).expect("alternate");
+        let own = git(
+            bare.dir(),
+            &[
+                "cat-file",
+                "--batch-all-objects",
+                "--batch-check=%(objectname)",
+            ],
+        );
+        let own: Vec<_> = own.lines().collect();
+        assert!(!own.contains(&blob.as_str()), "read in place");
+        assert!(own.contains(&head.as_str()), "fetched");
         drop(bare);
 
         cleaning.try_lock().expect("free again");

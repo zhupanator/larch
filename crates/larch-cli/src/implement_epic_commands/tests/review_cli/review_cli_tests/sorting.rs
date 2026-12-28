@@ -11,7 +11,9 @@ mod sorting_tests {
         Outcome, ReviewCliArgs, ReviewPanelArgs, ReviewedArgs, SortFindingsArgs, Verb,
         account::EpicAccount,
         binding::set_test_forge,
+        checks::{self, ChecksArgs},
         finding::sorted::{due_lines, file_sorted},
+        outstanding::settle,
         review_cli::{
             CallSetup,
             panel::{at_once, in_turn, review_panel},
@@ -20,6 +22,7 @@ mod sorting_tests {
         reviewing::reviewed,
         round_inputs,
     };
+    use clap::Parser;
     use larch_core::{
         ChildEnvironment,
         implement_epic::{
@@ -1334,12 +1337,9 @@ mod sorting_tests {
         assert_eq!(review_lines(&setup), ["1 ran codex failed sonnet"]);
     }
 
-    /// #10100: a check's lost call names its CLI alone, so it holds each part
-    /// that CLI stands in for, and `--spent` says whose it was.
-    #[test]
-    fn a_checkers_call_cut_off_is_not_made_again_by_itself() {
-        let setup = setup(ForgeKind::GitHub);
-        let clones = [setup.clone(), setup.clone()];
+    /// A check round 2 by `calls`, of round 1's two findings, one of Codex and
+    /// one of Sonnet.
+    fn check_of(setup: &Setup, calls: &[(&str, &Path)]) -> ReviewPanelArgs {
         let heads = setup.heads_line();
         for (cli, title) in [("codex", "one"), ("sonnet", "two")] {
             setup.step_file(
@@ -1350,45 +1350,366 @@ mod sorting_tests {
         let triage =
             "## 1. accepted: one\nraised: codex-1\n## 2. accepted: two\nraised: sonnet-1\n";
         setup.step_file("triage-1.md", triage);
-        let list = setup.findings("## 1. blocking: one\n## 2. blocking: two\n");
-        let args = ReviewPanelArgs {
-            findings: Some(list),
+        let list = "## 1. blocking: one\n## 2. blocking: two\n";
+        ReviewPanelArgs {
+            findings: Some(setup.findings(list)),
             before: Some(format!("{},{}", setup.head("low"), setup.head("up"))),
-            ..round_of(
-                &setup,
-                "check",
-                2,
-                &[("opus/codex:1", &clones[0]), ("opus/sonnet:2", &clones[1])],
-            )
-        };
+            ..round_of(setup, "check", 2, calls)
+        }
+    }
+
+    /// A checker's answer that settles finding `number`.
+    fn settles(setup: &Setup, number: u32) -> String {
+        let heads = setup.heads_line();
+        format!("{heads}\nsettled: {number}\nlater: none\nopen: 0   new: 0")
+    }
+
+    /// `args`, counting the lost call of each of `who`.
+    fn spending(args: &ReviewPanelArgs, who: &[&str]) -> ReviewPanelArgs {
+        ReviewPanelArgs {
+            spent: who.iter().map(|who| (*who).to_owned()).collect(),
+            ..args.clone()
+        }
+    }
+
+    /// Settle the lost calls, and forget whose part each filled, as an older
+    /// larch or a run they were carried from leaves them.
+    fn forget_parts(setup: &Setup) {
+        assert_eq!(settle(&setup.dir()).unsettled, [] as [String; 0]);
+        let mut parts = listed(&setup.dir());
+        parts.retain(|name| name.starts_with(".cli-lost-"));
+        assert!(!parts.is_empty(), "no part was kept");
+        for name in parts {
+            fs::remove_file(setup.dir().join(name)).expect("a part");
+        }
+    }
+
+    /// The round's `uncertain` lines.
+    fn held_lines(held: &Outcome) -> Vec<&String> {
+        assert_eq!(held.code, 7, "{:?}", held.lines);
+        let lines = held.lines.iter();
+        lines
+            .filter(|line| line.starts_with("uncertain "))
+            .collect()
+    }
+
+    /// #10100: a check's lost call holds its own part alone, though its CLI
+    /// stands in for another reviewer too, whose call goes on.
+    #[test]
+    fn a_checkers_call_cut_off_is_not_made_again_by_itself() {
+        let setup = setup(ForgeKind::GitHub);
+        let clones = [setup.clone(), setup.clone()];
+        let calls = [
+            ("opus/codex:1", &*clones[0]),
+            ("opus/sonnet:2", &*clones[1]),
+        ];
+        let args = check_of(&setup, &calls);
         let launched = Arc::new(tokio::sync::Notify::new());
-        let settled = |number: u32| {
-            reviews(&format!(
-                "{heads}\nsettled: {number}\nlater: none\nopen: 0   new: 0"
-            ))
-        };
-        setup.claude_steps(&[hangs(&launched), settled(1), settled(2)]);
+        setup.claude_steps(&[
+            hangs(&launched),
+            reviews(&settles(&setup, 2)),
+            reviews(&settles(&setup, 1)),
+        ]);
         cut_panel(&setup, &args, &launched);
         for _ in 0..2 {
             let held = panel(&setup, &args);
-            assert_eq!(held.code, 7, "{:?}", held.lines);
-            for who in ["codex", "sonnet"] {
-                let word = format!("uncertain {who} attempt 1 of ");
-                let told = held.lines.iter().any(|line| line.starts_with(&word));
-                assert!(told, "{:?}", held.lines);
-            }
+            let lines = held_lines(&held);
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(
+                lines[0].starts_with("uncertain codex attempt 1 of "),
+                "{lines:?}"
+            );
         }
-        assert_eq!(setup.claude_calls().len(), 1, "no attempt is paid twice");
-        let spent = ReviewPanelArgs {
-            spent: vec!["codex".to_owned()],
-            ..args
-        };
-        let done = panel(&setup, &spent);
+        assert_eq!(setup.claude_calls().len(), 2, "no attempt is paid twice");
+        // A command that does not ask for its part is not held by it.
+        let other = panel(&setup, &check_of(&setup, &calls[1..]));
+        assert_eq!(other.code, 2, "{:?}", other.lines);
+        run_panel(&setup, &spending(&args, &["sonnet"])).expect_err("codex's call");
+        let done = panel(&setup, &spending(&args, &["codex"]));
         assert_eq!(last(&done), "answered 2 ran codex,sonnet failed -");
         assert_eq!(
             charged(&setup),
-            ["check opus 1 lost", "check opus 2 ok", "check opus 1 ok"]
+            ["check opus 1 lost", "check opus 1 ok", "check opus 2 ok"]
         );
+    }
+
+    /// #10100: of two calls of one CLI cut off together, each `--spent` counts
+    /// its reviewer's own attempt, in either order, and by the attempt due where
+    /// nothing says whose part a call filled.
+    #[test]
+    fn a_spent_checkers_call_is_its_reviewers_own() {
+        for (order, recorded) in [
+            (["codex", "sonnet"], true),
+            (["sonnet", "codex"], true),
+            (["codex", "sonnet"], false),
+            (["sonnet", "codex"], false),
+        ] {
+            let setup = setup(ForgeKind::GitHub);
+            let clones = [setup.clone(), setup.clone()];
+            let calls = [
+                ("opus/codex:1", &*clones[0]),
+                ("opus/sonnet:2", &*clones[1]),
+            ];
+            let args = check_of(&setup, &calls);
+            let launched = Arc::new(tokio::sync::Notify::new());
+            // Codex's part is at its retry, Sonnet's at its first attempt.
+            setup.claude_steps(&[
+                fails(),
+                hangs(&launched),
+                hangs(&launched),
+                reviews(&settles(&setup, 2)),
+            ]);
+            panel_by(&setup, &args, |call| {
+                setup
+                    .outcome_unless(call, &launched)
+                    .unwrap_or_else(|| Ok(Outcome::with_code(Vec::new(), 143)))
+            });
+            if !recorded {
+                forget_parts(&setup);
+            }
+            let held = panel(&setup, &args);
+            let lines = held_lines(&held);
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            for word in ["codex attempt 2 of ", "sonnet attempt 1 of "] {
+                let word = format!("uncertain {word}");
+                assert!(
+                    lines.iter().any(|line| line.starts_with(&word)),
+                    "{lines:?}"
+                );
+            }
+            let done = panel(&setup, &spending(&args, &order));
+            assert_eq!(
+                last(&done),
+                "unanswered 2 ran sonnet failed - missing codex",
+                "{order:?}"
+            );
+            let mut calls = charged(&setup);
+            calls.sort();
+            assert_eq!(
+                calls,
+                [
+                    "check opus 1 failed",
+                    "check opus 1 lost",
+                    "check opus 2 lost",
+                    "check opus 2 ok"
+                ]
+            );
+        }
+    }
+
+    /// #10100: a lost call that may be of either of two parts has one line that
+    /// names both, and `--spent` takes one of them.
+    #[test]
+    fn a_lost_call_of_no_recorded_part_holds_each_it_may_be_of() {
+        let setup = setup(ForgeKind::GitHub);
+        let clones = [setup.clone(), setup.clone()];
+        let calls = [
+            ("opus/codex:1", &*clones[0]),
+            ("opus/sonnet:2", &*clones[1]),
+        ];
+        let args = check_of(&setup, &calls);
+        let launched = Arc::new(tokio::sync::Notify::new());
+        setup.claude_steps(&[
+            hangs(&launched),
+            reviews(&settles(&setup, 1)),
+            reviews(&settles(&setup, 2)),
+        ]);
+        cut_panel(&setup, &args, &launched);
+        forget_parts(&setup);
+        let both = spending(&args, &["codex", "sonnet"]);
+        run_panel(&setup, &both).expect_err("one call, two reviewers");
+        let held = panel(&setup, &args);
+        let lines = held_lines(&held);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("uncertain codex,sonnet attempt 1 of ")
+                && lines[0].contains("`--spent` of exactly one of codex,sonnet"),
+            "{lines:?}"
+        );
+        assert_eq!(setup.claude_calls().len(), 1);
+        let done = panel(&setup, &spending(&args, &["sonnet"]));
+        assert_eq!(last(&done), "answered 2 ran codex,sonnet failed -");
+        assert_eq!(
+            charged(&setup),
+            ["check opus 1 lost", "check opus 1 ok", "check opus 2 ok"]
+        );
+    }
+
+    /// Make `call`, its process gone once its answer was saved: it posted
+    /// nothing, and its record is as it was when its CLI started.
+    fn cut_once_saved(setup: &Setup, call: &ReviewCliArgs) -> Outcome {
+        let reviewer = call.for_cli.as_ref().or(call.cli.as_ref()).expect("whose");
+        let named = |value: &Option<String>| value.clone().expect("named");
+        // What a check's call posts before its CLI starts: its part.
+        let part = format!("inputs-{}-{reviewer}.md", named(&call.round));
+        let owes_part =
+            call.role.as_deref() == Some("check") && setup.on_pr(&setup.prs[0], &part) == 0;
+        setup.refuse_posts_after(u32::from(owes_part));
+        let ended = setup.outcome(call);
+        assert_eq!(ended.code, 5, "{:?}", ended.lines);
+        let dir = setup.dir();
+        let file = format!(
+            "inputs-{}-{reviewer}-{}-{}-",
+            named(&call.round),
+            named(&call.cli),
+            named(&call.attempt)
+        );
+        for name in listed(&dir) {
+            if name.starts_with(&file) {
+                fs::remove_file(dir.join(name)).expect("the end");
+            }
+        }
+        let usage = read(&dir, "cli-usage.tsv");
+        let (before, row) = usage.trim_end().rsplit_once('\n').expect("a row");
+        setup.step_file("cli-usage.tsv", &format!("{before}\n"));
+        let row = row.replace("\tok\t", "\tlost\t");
+        let whose = call
+            .for_cli
+            .as_ref()
+            .map_or_else(String::new, |of| format!(" for {of}"));
+        let record = format!("open\n{row}\nassignment 0123456789ab{whose}\n");
+        setup.step_file(".cli-call-9-1-1", &record);
+        let mut state = setup.world.forge.state();
+        state.before.remove("post_comment");
+        state.denied.clear();
+        drop(state);
+        Outcome::with_code(Vec::new(), 143)
+    }
+
+    /// #10100: a retry whose answer was saved before its process was gone is
+    /// answered: it is neither held, counted as failed nor made again.
+    #[test]
+    fn a_saved_answer_of_a_cut_off_retry_is_used() {
+        let setup = setup(ForgeKind::GitHub);
+        let clones = [setup.clone(), setup.clone()];
+        let clean = format!("{}\nresult: none\nfindings: 0", setup.heads_line());
+        setup.answer(&clean);
+        setup.claude_steps(&[fails(), reviews(&clean)]);
+        let args = round_of(
+            &setup,
+            "review",
+            1,
+            &[("codex", &clones[0]), ("sonnet", &clones[1])],
+        );
+        panel_by(&setup, &args, |call| {
+            if call.attempt.as_deref() == Some("2") {
+                Ok(cut_once_saved(&setup, call))
+            } else {
+                Ok(setup.outcome(call))
+            }
+        });
+        let refused = run_panel(&setup, &spending(&args, &["sonnet"])).expect_err("answered");
+        assert!(
+            refused.contains("sonnet has no uncertain call"),
+            "{refused}"
+        );
+        let done = panel(&setup, &args);
+        assert_eq!(done.code, 0, "{:?}", done.lines);
+        assert_eq!(last(&done), "answered 1 ran codex,sonnet failed -");
+        assert_eq!(setup.claude_calls().len(), 2);
+        assert_eq!(
+            charged(&setup),
+            [
+                "review codex 1 ok",
+                "review sonnet 1 failed",
+                "review sonnet 2 lost"
+            ]
+        );
+        assert_eq!(setup.on_pr(&setup.prs[0], "findings-1-sonnet.md"), 1);
+    }
+
+    #[derive(Parser)]
+    struct ChecksCli {
+        #[command(flatten)]
+        args: ChecksArgs,
+    }
+
+    /// #10100: a check whose one answer was saved before its process was gone,
+    /// the reviewer's own or a substitute's, goes through `checks merge`.
+    #[test]
+    fn a_saved_answer_of_a_cut_off_check_is_merged() {
+        for by in ["sonnet:2", "codex/sonnet:2"] {
+            let setup = setup(ForgeKind::GitHub);
+            let clones = [setup.clone(), setup.clone()];
+            setup.answer(&settles(&setup, 1));
+            let own = [("codex:1", &*clones[0]), ("sonnet:2", &*clones[1])];
+            if by != own[1].0 {
+                setup.claude_steps(&[]);
+                let missing = panel(&setup, &check_of(&setup, &own));
+                assert_eq!(missing.code, 2, "{:?}", missing.lines);
+            }
+            setup.claude_steps(&[reviews(&settles(&setup, 2))]);
+            let args = check_of(&setup, &[own[0], (by, &clones[1])]);
+            panel_by(&setup, &args, |call| {
+                if call.only.as_deref() == Some("1") {
+                    return Ok(setup.outcome(call));
+                }
+                setup.answer(&settles(&setup, 2));
+                Ok(cut_once_saved(&setup, call))
+            });
+            let made = charged(&setup).len();
+            let done = panel(&setup, &args);
+            assert_eq!(done.code, 0, "{by}: {:?}", done.lines);
+            assert_eq!(last(&done), "answered 2 ran codex,sonnet failed -");
+            let calls = charged(&setup);
+            assert_eq!(calls.len(), made + 1, "{by}: {calls:?}");
+            assert!(calls[made].ends_with(" 1 lost"), "{by}: {calls:?}");
+            let dir = setup.dir().display().to_string();
+            let line = [
+                "checks", "merge", "--dir", &dir, "--round", "1", "--into", "2", "codex", "sonnet",
+            ];
+            let merge = ChecksCli::try_parse_from(line).expect("parses");
+            let merged = checks::checks(&merge.args).expect("merged");
+            assert_eq!(merged.lines[0], "wrote findings-2.md", "{by}");
+        }
+    }
+
+    /// #10100: the judge's call cut off within `review-panel` holds the round,
+    /// and `--spent sort` lets the next attempt sort it.
+    #[test]
+    fn a_judges_call_cut_off_in_a_round_holds_it() {
+        let setup = setup(ForgeKind::GitHub);
+        let clones = [setup.clone(), setup.clone()];
+        let text = format!(
+            "{}\n## 1. wrong\nsrc/a.rs:1\nfindings: 1",
+            setup.heads_line()
+        );
+        setup.answer(&text);
+        let launched = Arc::new(tokio::sync::Notify::new());
+        setup.claude_steps(&[reviews(&text), hangs(&launched), answers(KEPT)]);
+        let args = round_of(
+            &setup,
+            "review",
+            1,
+            &[("codex", &clones[0]), ("sonnet", &clones[1])],
+        );
+        let gone = review_panel(
+            &args,
+            |args, dir, parts| in_turn(|call| Ok(setup.outcome(call)), args, dir, parts),
+            |sort| {
+                setup.cut_off(sort, &launched);
+                Ok(Outcome::with_code(Vec::new(), 143))
+            },
+        )
+        .expect("a round");
+        assert_eq!(gone.code, 143, "{:?}", gone.lines);
+        for _ in 0..2 {
+            let held = panel(&setup, &args);
+            assert_eq!(held.code, 7, "{:?}", held.lines);
+            let line = last(&held);
+            assert!(line.starts_with("uncertain sort attempt 1 of "), "{line}");
+        }
+        assert_eq!(setup.claude_calls().len(), 2, "one review, one judge");
+        assert_eq!(review_lines(&setup), [] as [String; 0]);
+        let done = panel(&setup, &spending(&args, &["sort"]));
+        assert_eq!(done.code, 0, "{:?}", done.lines);
+        assert!(
+            done.lines.contains(&"call opus 2 ok".to_owned()),
+            "{:?}",
+            done.lines
+        );
+        assert_eq!(last(&done), "answered 1 ran codex,sonnet failed -");
+        assert_eq!(charged(&setup)[2..], ["sort opus 1 lost", "sort opus 2 ok"]);
     }
 
     /// #9990: a check is answered only once each planned checker, or its

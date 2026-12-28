@@ -2,19 +2,24 @@
 //!
 //! Whether such a call's CLI ran and was paid for is not known, so neither
 //! `review-first` nor `review-panel` makes it again by itself: it is held as
-//! `uncertain` until the owner counts it as a failed attempt.
+//! `uncertain` until the owner counts it as a failed attempt. One whose answer
+//! was saved is recorded as answered instead.
 
 use super::sorting::NO_WORD;
 use crate::implement_epic_commands::{
-    outstanding::{self, Outstanding},
+    outstanding::{self, Known, Outstanding},
+    read_optional_file,
     round_files::write_durable,
     work::usage_rows,
 };
 use larch_core::implement_epic::{
+    calls::Calls,
     checks::Files,
     cost::cli::{LOST, UsageRow},
     inputs::{self, Inputs},
-    panel_pins::Role,
+    panel_answer,
+    panel_pins::{Cli, Role},
+    panel_sessions::{Writer, writer_file},
 };
 use std::{
     path::Path,
@@ -80,38 +85,166 @@ pub fn write_end(
     write_durable(dir, &file, text.as_bytes(), None)
 }
 
-/// The lost calls among `rows` of round `round` and `role`, a review or a
-/// check, that no ended call's file settles, the oldest first. A row names the
-/// CLI that ran and not whose part it filled, so two calls of one CLI that
-/// began in one second are told apart by their number alone.
-pub fn unended<'a>(
-    rows: &'a [UsageRow],
+/// A reviewer's lost call that no ended call's file settles.
+pub struct Cut {
+    pub row: UsageRow,
+    /// Whose part it filled; each whose it may be, where nothing says which.
+    pub fits: Vec<String>,
+}
+
+impl Cut {
+    /// It as `who`'s.
+    pub fn of(&self, who: &str) -> Lost {
+        Lost {
+            who: who.to_owned(),
+            row: self.row.clone(),
+        }
+    }
+}
+
+/// The cut-off calls among `rows` of round `round` and `role`, a review or a
+/// check, the oldest first, whose part each filled by `parts` ([`lost_parts`]).
+/// One those do not name, an older larch's or one carried from another run,
+/// fits each of `asked`, a reviewer and the CLI that answers for it, whose due
+/// attempt by `calls` it is; one that fits none is left out.
+pub(in crate::implement_epic_commands) fn cut_off(
+    (rows, parts): (&[UsageRow], &[Known]),
+    (files, calls): (&Files, &Calls<'_>),
+    (role, round): (Role, u32),
+    asked: &[(&str, Cli)],
+) -> Vec<Cut> {
+    let mut cut = Vec::new();
+    for (row, who) in unended((rows, parts), files, (role, round)) {
+        let fits: Vec<String> = who.map_or_else(
+            || {
+                (asked.iter())
+                    .filter(|(of, by)| {
+                        *by == row.reviewer
+                            && (calls.due(of, by.as_str()))
+                                .is_some_and(|due| due.to_string() == row.attempt)
+                    })
+                    .map(|(of, _)| (*of).to_owned())
+                    .collect()
+            },
+            |who| vec![who],
+        );
+        if !fits.is_empty() {
+            let row = row.clone();
+            cut.push(Cut { row, fits });
+        }
+    }
+    // Calls cut off together are settled in no order.
+    cut.sort_by(|one, other| one.row.start.cmp(&other.row.start));
+    cut
+}
+
+/// The lost calls that no ended call's file settles, and whose part each
+/// filled, where that is known: a review's row names it. Two calls of one CLI
+/// that began in one second are told apart by that alone, and where it is not
+/// known by their number.
+fn unended<'a>(
+    (rows, parts): (&'a [UsageRow], &[Known]),
     files: &Files,
     (role, round): (Role, u32),
-) -> Vec<&'a UsageRow> {
+) -> Vec<(&'a UsageRow, Option<String>)> {
     let named = round.to_string();
-    let key = |row: &UsageRow| (row.reviewer, row.attempt.clone(), row.start.clone());
-    let of: Vec<&UsageRow> = rows
-        .iter()
-        .filter(|row| row.role == role && row.round == named)
-        .collect();
-    let mut left: Vec<&UsageRow> = Vec::new();
-    for row in of.iter().filter(|row| row.status == LOST) {
-        let same = of.iter().filter(|one| key(one) == key(row)).count();
-        let ended = inputs::ended(files, round)
+    let same = |one: &UsageRow, row: &UsageRow| {
+        (one.reviewer, &one.attempt, &one.start) == (row.reviewer, &row.attempt, &row.start)
+    };
+    let of_round = |row: &UsageRow| row.role == role && row.round == named;
+    let of: Vec<&UsageRow> = rows.iter().filter(|row| of_round(row)).collect();
+    let ended = |row: &UsageRow| -> Vec<&str> {
+        inputs::ended(files, round)
             .filter(|call| {
                 !call.ran_none
                     && call.by == row.reviewer.as_str()
                     && call.attempt == row.attempt
                     && call.start == row.start
             })
-            .count();
-        let taken = left.iter().filter(|one| key(one) == key(row)).count();
-        if taken + ended < same {
-            left.push(row);
+            .map(|call| call.reviewer)
+            .collect()
+    };
+    let mut parts: Vec<&Known> = (parts.iter())
+        .filter(|part| of_round(&part.row) && !ended(&part.row).contains(&part.reviewer.as_str()))
+        .collect();
+    let mut left: Vec<(&UsageRow, Option<String>)> = Vec::new();
+    for row in of.iter().filter(|row| row.status == LOST) {
+        let all = of.iter().filter(|one| same(one, row)).count();
+        let taken = left.iter().filter(|(one, _)| same(one, row)).count();
+        if taken + ended(row).len() < all {
+            let who = if role == Role::Review {
+                Some(row.reviewer.as_str().to_owned())
+            } else {
+                (parts.iter().position(|part| same(&part.row, row)))
+                    .map(|at| parts.remove(at).reviewer.clone())
+            };
+            left.push((row, who));
         }
     }
     left
+}
+
+/// Those of `cut` whose own answer is saved, each reviewer's newest: the answer
+/// is there, its writer record names the CLI, and no call of `calls` gave it.
+/// A CLI starts only where no answer is, so it is the newest lost call's.
+///
+/// # Errors
+/// A writer record that can't be read.
+pub fn saved(
+    dir: &Path,
+    (files, calls): (&Files, &Calls<'_>),
+    round: u32,
+    cut: &[Cut],
+) -> Result<Vec<Lost>, String> {
+    let mut saved: Vec<Lost> = Vec::new();
+    for one in cut.iter().rev() {
+        let by = one.row.reviewer.as_str();
+        for who in &one.fits {
+            let answer = panel_answer::file_name(Role::Review, &round.to_string(), who);
+            if saved.iter().any(|had| had.who == *who)
+                || !files.contains_key(&answer)
+                || calls.answer_started(who, by).is_some()
+            {
+                continue;
+            }
+            let writer = read_optional_file(&dir.join(writer_file(&answer)))?;
+            if Writer::parse(&writer).is_some_and(|writer| writer.cli == by) {
+                saved.push(one.of(who));
+                break;
+            }
+        }
+    }
+    Ok(saved)
+}
+
+/// Record each of the `saved` calls as answered: its answer is there, and is
+/// then posted with no CLI started.
+///
+/// # Errors
+/// As [`write_end`].
+pub fn keep_saved(dir: &Path, files: &Files, round: u32, saved: &[Lost]) -> Result<(), String> {
+    for one in saved {
+        write_end(dir, files, round, one, "ok")?;
+    }
+    Ok(())
+}
+
+/// Whose part each lost check call filled, the calls that `left` could not
+/// record among them.
+///
+/// # Errors
+/// As [`outstanding::lost_parts`].
+pub(in crate::implement_epic_commands) fn lost_parts(
+    dir: &Path,
+    left: &Outstanding,
+) -> Result<Vec<Known>, String> {
+    let mut parts = outstanding::lost_parts(dir)?;
+    for call in &left.unrecorded {
+        if !parts.contains(call) {
+            parts.push(call.clone());
+        }
+    }
+    Ok(parts)
 }
 
 /// The step's usage rows, those `left` could not record among them.

@@ -8,7 +8,9 @@
 
 use super::{
     BUSY_EXIT, FAILED_EXIT, STOPPED_EXIT,
-    lost::{Lost, all_rows, none_uncertain, settled, unended, write_end},
+    lost::{
+        Cut, all_rows, cut_off, keep_saved, lost_parts, none_uncertain, saved, settled, write_end,
+    },
     review_cli_verb,
     sorting::{JUDGE, UNCERTAIN_EXIT, sort_findings_verb},
 };
@@ -530,9 +532,9 @@ pub fn noticed(args: &ReviewPanelArgs, outcome: Verb) -> Verb {
 }
 
 /// The calls of `parts` that were cut off after their launch and that no
-/// evidence settles, by the part each holds; those that `--spent` names are
-/// counted as failed attempts first and hold no longer. A check's lost call
-/// names its CLI alone, so it holds each part that CLI is asked for here.
+/// evidence settles, each with whose of these parts it holds. One whose answer
+/// is saved is recorded as answered first, and holds none; then those that
+/// `--spent` names are counted as failed attempts and hold no longer.
 ///
 /// # Errors
 /// Evidence that can't be read or written, a call still under way, and a
@@ -541,46 +543,68 @@ fn uncertain(
     args: &ReviewPanelArgs,
     (dir, role): (&Path, Role),
     parts: &[Part],
-) -> Result<Vec<Lost>, String> {
-    let rows = all_rows(dir, settled(dir, args.round, "review-panel")?)?;
-    let evidence = Evidence::read(dir, &args.step, args.round)?;
-    let calls = evidence.calls(role);
-    let owing: Vec<&Part> = (parts.iter())
-        .filter(|part| {
-            let of = part.reviewer.as_str();
-            !evidence.answered(&calls, role, of) && calls.due(of, part.cli.as_str()).is_some()
-        })
+) -> Result<Vec<Cut>, String> {
+    let round = args.round;
+    let settled = settled(dir, round, "review-panel")?;
+    let whose = lost_parts(dir, &settled)?;
+    let rows = all_rows(dir, settled)?;
+    let asked: Vec<(&str, Cli)> = (parts.iter())
+        .map(|part| (part.reviewer.as_str(), part.cli))
         .collect();
-    let mut left = unended(&rows, &evidence.files, (role, args.round));
+    let evidence = Evidence::read(dir, &args.step, round)?;
+    let calls = evidence.calls(role);
+    let known = (&evidence.files, &calls);
+    let cut = cut_off((&rows, &whose), known, (role, round), &asked);
+    let answers = saved(dir, known, round, &cut)?;
+    keep_saved(dir, &evidence.files, round, &answers)?;
+    // Each look is at the round's evidence as it is by then.
+    let holding = || -> Result<Vec<Cut>, String> {
+        let evidence = Evidence::read(dir, &args.step, round)?;
+        let calls = evidence.calls(role);
+        let owing: Vec<(&str, Cli)> = (asked.iter().copied())
+            .filter(|(of, by)| {
+                !evidence.answered(&calls, role, of) && calls.due(of, by.as_str()).is_some()
+            })
+            .collect();
+        let known = (&evidence.files, &calls);
+        let mut cut = cut_off((&rows, &whose), known, (role, round), &owing);
+        for one in &mut cut {
+            let by = one.row.reviewer;
+            one.fits.retain(|who| owing.contains(&(who.as_str(), by)));
+        }
+        cut.retain(|one| !one.fits.is_empty());
+        Ok(cut)
+    };
+    let mut held = holding()?;
     let mut spent = Vec::new();
     for who in args.spent.iter().filter(|who| *who != JUDGE) {
-        let row = owing
-            .iter()
-            .find(|part| part.reviewer.as_str() == who)
-            .and_then(|part| left.iter().position(|row| row.reviewer == part.cli))
-            .map(|at| left.remove(at))
-            .ok_or_else(|| none_uncertain(who, args.round))?;
-        spent.push(Lost {
-            who: who.clone(),
-            row: row.clone(),
-        });
+        // The call that is surely its own before one that may be another's.
+        let (at, _) = (held.iter().enumerate())
+            .filter(|(_, one)| one.fits.contains(who))
+            .min_by_key(|(_, one)| one.fits.len())
+            .ok_or_else(|| none_uncertain(who, round))?;
+        spent.push(held.remove(at).of(who));
+    }
+    if spent.is_empty() {
+        return Ok(held);
     }
     for one in &spent {
-        write_end(dir, &evidence.files, args.round, one, "failed")?;
+        write_end(dir, &evidence.files, round, one, "failed")?;
     }
-    let mut held = Vec::new();
-    for part in owing {
-        let who = part.reviewer.as_str();
-        held.extend(
-            (left.iter())
-                .filter(|row| row.reviewer == part.cli)
-                .map(|row| Lost {
-                    who: who.to_owned(),
-                    row: (*row).clone(),
-                }),
-        );
-    }
-    Ok(held)
+    holding()
+}
+
+/// The `uncertain` line of a held call.
+fn uncertain_line(one: &Cut) -> String {
+    let who = named(&one.fits);
+    let how = if one.fits.len() == 1 {
+        format!("by the same command with `--spent {who}`")
+    } else {
+        format!(
+            "by the same command with `--spent` of exactly one of {who}, as nothing says whose part it was"
+        )
+    };
+    one.of(&who).line(&how)
 }
 
 /// Run the round, its calls by `all` and its sorting by `sort`. `held` are the
@@ -638,7 +662,10 @@ pub fn review_panel_with(
         None => uncertain(args, (&dir, role), &parts)?,
     };
     // The others go on.
-    parts.retain(|part| cut.iter().all(|one| one.who != part.reviewer.as_str()));
+    parts.retain(|part| {
+        let who = part.reviewer.as_str();
+        !cut.iter().any(|one| one.fits.iter().any(|of| of == who))
+    });
     let ended = all(args, &dir, &parts);
     let mut lines = Vec::new();
     let codes: Vec<u8> = ended.iter().map(|one| one.code).collect();
@@ -661,10 +688,7 @@ pub fn review_panel_with(
         }
     }
     if !cut.is_empty() {
-        lines.extend(
-            cut.iter()
-                .map(|one| one.line(&format!("by the same command with `--spent {}`", one.who))),
-        );
+        lines.extend(cut.iter().map(uncertain_line));
         return Ok(Outcome::with_code(lines, UNCERTAIN_EXIT));
     }
     let took = took(&Evidence::read(&dir, &args.step, args.round)?, &given)?;

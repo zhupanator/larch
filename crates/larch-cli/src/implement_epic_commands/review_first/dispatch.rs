@@ -21,7 +21,7 @@ use crate::{
         posting::{self, UNCONFIRMED_EXIT},
         read_optional_file,
         review_cli::{
-            lost::{Lost, none_uncertain, settled, unended, write_end},
+            lost::{self, Lost, cut_off, keep_saved, none_uncertain, settled, write_end},
             panel::{Took, left, log_review, panel_asked, review_panel_holding, standing},
             sorting::{self, JUDGE, UNCERTAIN_EXIT},
         },
@@ -35,11 +35,9 @@ use larch_core::{
     implement_epic::{
         calls::Calls,
         checks::Files,
-        cost::cli::LOST,
         forge::RunForge,
         inputs::{self, Inputs},
         panel_pins::{Cli, Role},
-        panel_sessions::{Writer, writer_file},
         preparation::{finishing, sorting_due, untriaged},
         reviewed::reviewer_file,
         rounds,
@@ -224,58 +222,26 @@ struct Unsettled {
 
 /// The calls of round `round` that no end of their own settles.
 fn unsettled(dir: &Path, files: &Files, round: u32, took: &Took) -> Result<Unsettled, String> {
-    let named = round.to_string();
     let rows = usage_rows(dir)?;
-    let reviews = unended(&rows, files, (Role::Review, round));
     let calls = Calls::ended(files, round).with_reviews(&rows, round);
-    let mut left = Unsettled {
-        saved: Vec::new(),
-        uncertain: Vec::new(),
-    };
-    // The newest first: a CLI starts only where no answer is, so an answer
-    // that no ended call gave is the newest lost one's.
-    for row in rows.iter().rev() {
-        if row.status != LOST || row.round != named {
-            continue;
-        }
-        let name = row.reviewer.as_str();
-        let mut lost = Lost {
-            who: name.to_owned(),
-            row: row.clone(),
-        };
-        if row.role == Role::Sort {
-            JUDGE.clone_into(&mut lost.who);
-            let due =
-                inputs::asks_sorting(files, round) && !files.contains_key(&record::file(round));
-            if due && sorting::lost(files, round, row)? {
-                left.uncertain.push(lost);
-            }
-        } else if row.role == Role::Review && reviews.contains(&row) {
-            let answer = answer_file(round, name);
-            let writer = read_optional_file(&dir.join(writer_file(&answer)))?;
-            if files.contains_key(&answer)
-                && calls.answer_started(name, name).is_none()
-                && Writer::parse(&writer).is_some_and(|writer| writer.cli == name)
-            {
-                if left.saved.iter().all(|one| one.who != name) {
-                    left.saved.push(lost);
-                }
-            } else if took.missing.contains(&lost.who) {
-                left.uncertain.push(lost);
+    let known = (files, &calls);
+    let cut = cut_off((&rows, &[]), known, (Role::Review, round), &[]);
+    let saved = lost::saved(dir, known, round, &cut)?;
+    let mut uncertain: Vec<Lost> = (cut.iter())
+        .flat_map(|one| one.fits.iter().map(|who| one.of(who)))
+        .filter(|one| took.missing.contains(&one.who) && saved.iter().all(|had| had.who != one.who))
+        .collect();
+    if inputs::asks_sorting(files, round) && !files.contains_key(&record::file(round)) {
+        for row in &rows {
+            if sorting::lost(files, round, row)? {
+                uncertain.push(Lost {
+                    who: JUDGE.to_owned(),
+                    row: row.clone(),
+                });
             }
         }
     }
-    left.uncertain.reverse();
-    Ok(left)
-}
-
-/// Record each of the `saved` calls as answered: its answer is there, and is
-/// then posted with no CLI started.
-fn keep_saved(dir: &Path, files: &Files, round: u32, saved: &[Lost]) -> Result<(), String> {
-    for one in saved {
-        write_end(dir, files, round, one, "ok")?;
-    }
-    Ok(())
+    Ok(Unsettled { saved, uncertain })
 }
 
 /// Why nobody may be called for round `round`, as lines, the way on last: a

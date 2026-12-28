@@ -111,4 +111,11 @@ for name in $(compgen -e); do
         ;;
     esac
 done
+# `count-starts` records each program the test starts (docs/test-program-starts.md).
+if [ -n "${LARCH_COUNT_STARTS:-}" ]; then
+    kept+=(
+        "PATH=$here/bin:$LARCH_COUNT_STARTS/bin:$PATH"
+        "DYLD_INSERT_LIBRARIES=$LARCH_COUNT_STARTS/record.dylib"
+    )
+fi
 exec /usr/bin/env -i "${kept[@]}" "$@"

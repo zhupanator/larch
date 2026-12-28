@@ -1533,7 +1533,7 @@
 {"path":"skills/research/SKILL.md","kind":"contains","needle":"--no-issue","id":"ported _structure_research_specialized.py:52 [143ffa8878]"}
 {"path":"skills/research/SKILL.md","kind":"contains","needle":"session write-hook-on --skill research --pid \"$PPID\"","id":"ported _structure_research_specialized.py:52 [2cc898787d]"}
 {"path":"skills/research/SKILL.md","kind":"contains","needle":"--sentinel \"$RESEARCH_DENY_ACTIVE_SENTINEL\" --dir \"$RESEARCH_TMPDIR\"","id":"ported _structure_research_specialized.py:52 [2d7fbc3b0d]"}
-{"path":"skills/research/SKILL.md","kind":"contains","needle":"scripts/larch.sh research render-findings-batch","id":"ported _structure_research_specialized.py:52 [316842345e]"}
+{"path":"skills/research/SKILL.md","kind":"contains","needle":"research finish-report","id":"ported _structure_research_specialized.py:52 [316842345e]"}
 {"path":"skills/research/SKILL.md","kind":"contains","needle":"scripts/larch.sh\" research validate-citations","id":"ported _structure_research_specialized.py:52 [45e0f74a29]"}
 {"path":"skills/research/SKILL.md","kind":"contains","needle":"Remove `\"$RESEARCH_DENY_ACTIVE_SENTINEL\"` before stopping.","id":"ported _structure_research_specialized.py:52 [628f1232d1]"}
 {"path":"skills/research/SKILL.md","kind":"contains","needle":"any other active path outcome denies.","id":"ported _structure_research_specialized.py:52 [642521cf5e]"}

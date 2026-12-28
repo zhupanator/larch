@@ -169,6 +169,7 @@ mod eval_commands;
 mod ledger_append;
 mod report_tokens_commands;
 mod research_commands;
+mod research_step_commands;
 mod review_and_fix_commands;
 mod review_commands;
 mod review_compose_commands;
@@ -758,6 +759,13 @@ enum ResearchCommand {
     /// Validate URL, DOI, and `file:line` citations into the sidecar.
     #[command(name = "validate-citations", disable_help_flag = true)]
     ValidateCitations(RawCompatibilityArguments),
+    /// Append the citation check to the written report, render its findings
+    /// batch, and print it.
+    FinishReport(research_step_commands::FinishReportArguments),
+    /// Replace the draft report with the revision on standard input.
+    ReplaceReport(research_step_commands::ReplaceReportArguments),
+    /// Rewrite the validation lanes' rows of the lane-status file.
+    SetValidationStatus(research_step_commands::SetValidationStatusArguments),
 }
 
 impl ResearchCommand {
@@ -768,6 +776,11 @@ impl ResearchCommand {
             Self::RunPlanner(_) => research_commands::run_planner(&arguments),
             Self::RenderFindingsBatch(_) => research_commands::render_findings_batch(&arguments),
             Self::ValidateCitations(_) => research_commands::validate_citations_command(&arguments),
+            Self::FinishReport(arguments) => research_step_commands::finish_report(&arguments),
+            Self::ReplaceReport(arguments) => research_step_commands::replace_report(&arguments),
+            Self::SetValidationStatus(arguments) => {
+                research_step_commands::set_validation_status(&arguments)
+            }
         }
     }
 }

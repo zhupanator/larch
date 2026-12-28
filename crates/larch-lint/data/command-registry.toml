@@ -4728,6 +4728,33 @@ migration_issue = 8499
 clean_install_test = "clean-install-research-validate-citations"
 
 [[commands]]
+domain = "research"
+verb = "finish-report"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-research-finish-report"
+
+[[commands]]
+domain = "research"
+verb = "replace-report"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-research-replace-report"
+
+[[commands]]
+domain = "research"
+verb = "set-validation-status"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10052
+clean_install_test = "clean-install-research-set-validation-status"
+
+[[commands]]
 domain = "residual-bash"
 verb = "paths"
 machine_stdout = true
@@ -8088,7 +8115,7 @@ rust = ["report-tokens analyze"]
 [[callers]]
 path = "skills/research/SKILL.md"
 kind = "skill"
-rust = ["agent degraded-tools-gate", "git branch-info", "render lane-status", "research banner", "research render-findings-batch", "research run-planner", "research validate-citations", "session setup", "session write-hook-off", "session write-hook-on", "token lane-report", "token lane-write", "verify skill-called"]
+rust = ["agent degraded-tools-gate", "git branch-info", "render lane-status", "research banner", "research finish-report", "research run-planner", "research validate-citations", "session setup", "session write-hook-off", "session write-hook-on", "token lane-report", "token lane-write", "verify skill-called"]
 
 [[callers]]
 path = "skills/research/references/citation-validation-phase.md"
@@ -8098,7 +8125,7 @@ rust = ["research render-findings-batch", "research validate-citations"]
 [[callers]]
 path = "skills/research/references/critique-loop-phase.md"
 kind = "skill"
-rust = ["research validate-citations", "token lane-write"]
+rust = ["research replace-report", "research validate-citations", "token lane-write"]
 
 [[callers]]
 path = "skills/research/references/eval-set.md"
@@ -8113,7 +8140,7 @@ rust = ["agent collect-results", "agent launch-codex-exec", "bgjob start", "bgjo
 [[callers]]
 path = "skills/research/references/validation-phase.md"
 kind = "skill"
-rust = ["agent collect-results", "agent cursor-auth-preflight", "agent cursor-wrap-prompt", "agent launch-codex-exec", "agent model-args", "agent run-external-agent", "bgjob start", "bgjob wait", "render reviewer", "research banner", "token append-record", "token lane-write", "token record-vendor-sidecar"]
+rust = ["agent collect-results", "agent cursor-auth-preflight", "agent cursor-wrap-prompt", "agent launch-codex-exec", "agent model-args", "agent run-external-agent", "bgjob start", "bgjob wait", "render reviewer", "research banner", "research set-validation-status", "token append-record", "token lane-write", "token record-vendor-sidecar"]
 
 [[callers]]
 path = "skills/review-and-fix/SKILL.md"

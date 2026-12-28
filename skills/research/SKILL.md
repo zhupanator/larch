@@ -279,42 +279,22 @@ Single authoritative emission: write the full templated report block (header lin
 
 The orchestrator writes the rendered report block to `$RESEARCH_TMPDIR/research-report-final.md` via Bash. Wrap the write in an explicit `if … ; then … ; fi` guard so a `cat >` failure (disk full, permission, etc.) does NOT abort the orchestrator block under `set -euo pipefail`: the cleanup at Step 4 must still run. On write failure, set a mental flag `SKIP_SIDECAR=true` and emit a warning. Also write the research question to `$RESEARCH_TMPDIR/research-question.txt` so the helper can embed it in the audit-context line.
 
-**Citation-validation splice** (Step 2.5 → Step 3 contract): after `research-report-final.md` is written successfully AND `SKIP_SIDECAR != true`, append the citation-validation sidecar to it when present. The sidecar already opens with the `## Citation Validation` header so no extra header is added; a single blank line separates the report block from the spliced section. On a missing/empty sidecar (Step 2.5 was skipped per its input gate), the splice is a no-op:
+**Mental flag init**: initialize `SKIP_SIDECAR=false` at the top of Step 3 before the guarded write above.
+
+Unless `SKIP_SIDECAR=true`, finish the report with one command:
 
 ```bash
-if [[ "$SKIP_SIDECAR" != "true" ]] && [[ -s "$RESEARCH_TMPDIR/citation-validation.md" ]]; then
-  printf '\n' >> "$RESEARCH_TMPDIR/research-report-final.md"
-  cat "$RESEARCH_TMPDIR/citation-validation.md" >> "$RESEARCH_TMPDIR/research-report-final.md"
-fi
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" research finish-report \
+  --tmpdir "$RESEARCH_TMPDIR" --branch "$CURRENT_BRANCH" --commit "$HEAD_SHA"
 ```
 
-The append happens BEFORE the `scripts/larch.sh research render-findings-batch` invocation below AND BEFORE the user-visible `cat`.
+It does three things in order:
 
-**Mental flag init**: initialize `SKIP_SIDECAR=false` at the top of Step 3 before the guarded write block above.
+1. **Citation-validation splice** (Step 2.5 → Step 3 contract): it appends `citation-validation.md` to `research-report-final.md` after one blank line. The sidecar opens with its own `## Citation Validation` header. A missing or empty sidecar (Step 2.5 was skipped per its input gate) adds nothing.
+2. It runs `research render-findings-batch` itself, which writes `research-findings-batch.md`. A failure there is not fatal, including exit 3 for empty findings: the command prints `**⚠ 3: report: render-findings-batch helper exited non-zero (likely empty findings: see warning above). Continuing.**` and goes on.
+3. It prints the whole report for the operator.
 
-After the write succeeds, invoke the helper to generate the sidecar:
-
-```bash
-if [[ "$SKIP_SIDECAR" != "true" ]]; then
-  if ! "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" research render-findings-batch \
-    --report "$RESEARCH_TMPDIR/research-report-final.md" \
-    --output "$RESEARCH_TMPDIR/research-findings-batch.md" \
-    --research-question-file "$RESEARCH_TMPDIR/research-question.txt" \
-    --branch "$CURRENT_BRANCH" --commit "$HEAD_SHA"; then
-    echo "**⚠ 3: report: render-findings-batch helper exited non-zero (likely empty findings: see warning above). Continuing.**"
-  fi
-fi
-```
-
-Helper exit 3 (empty findings) is non-fatal: the helper writes an empty sidecar and prints a warning to stderr. Exits 1 / 2 indicate operator/orchestrator bugs and are also logged but non-fatal here. See `crates/larch-cli/src/research_commands.rs` for the full contract; the offline regression tests live in `crates/larch-cli/src/research_commands/tests.rs`.
-
-Finally print the report for user visibility, gated on a successful write:
-
-```bash
-if [[ "$SKIP_SIDECAR" != "true" ]] && [[ -s "$RESEARCH_TMPDIR/research-report-final.md" ]]; then
-  cat "$RESEARCH_TMPDIR/research-report-final.md"
-fi
-```
+A non-zero exit means that the report is missing, empty or unwritable. Print the error as a warning and continue: the cleanup at Step 4 must still run. See `crates/larch-cli/src/research_step_commands.rs` for the contract.
 
 <!-- step:3.5: Auto-file Research Issue -->
 

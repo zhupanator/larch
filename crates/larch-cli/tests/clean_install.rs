@@ -335,6 +335,23 @@ impl CleanInstallCase {
             "clean-install-session-cleanup-tmpdir" => {
                 &["--dir", "/tmp/larch-clean-install-session-missing"]
             }
+            "clean-install-research-finish-report" => &[
+                "--tmpdir",
+                "/larch-clean-install",
+                "--branch",
+                "main",
+                "--commit",
+                "0",
+            ],
+            "clean-install-research-replace-report" => &["--tmpdir", "/larch-clean-install"],
+            "clean-install-research-set-validation-status" => &[
+                "--tmpdir",
+                "/larch-clean-install",
+                "--cursor-status",
+                "ok",
+                "--codex-status",
+                "ok",
+            ],
             "clean-install-session-write-hook-on" => &["--skill", "epic", "--pid", "1"],
             "clean-install-session-write-hook-off" => &[
                 "--skill",
@@ -2517,6 +2534,21 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "render-findings-batch",
     ),
     CleanInstallCase::new("clean-install-research-run-planner", "research", "run-planner"),
+    CleanInstallCase::new(
+        "clean-install-research-finish-report",
+        "research",
+        "finish-report",
+    ),
+    CleanInstallCase::new(
+        "clean-install-research-replace-report",
+        "research",
+        "replace-report",
+    ),
+    CleanInstallCase::new(
+        "clean-install-research-set-validation-status",
+        "research",
+        "set-validation-status",
+    ),
     CleanInstallCase::new(
         "clean-install-research-validate-citations",
         "research",

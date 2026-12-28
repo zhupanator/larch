@@ -22,21 +22,12 @@ For each external tool, if `cursor_binary_available` (resp. `codex_binary_availa
 
 If both `cursor_binary_available` and `codex_binary_available` are `true` at Step 2 entry, no update is needed.
 
-Otherwise, surgically update only the `VALIDATION_*` slice (preserve `RESEARCH_*` keys verbatim) using a read-filter-rewrite via temp + atomic `mv`. The append uses a **quoted heredoc** (`<<'EOF'`) so residual shell metacharacters in a substituted reason value are preserved literally rather than expanded. All three `VALIDATION_*` keys must be emitted on every rewrite (the `Code` lane is always `ok`):
+Otherwise, surgically update only the `VALIDATION_*` slice (preserve `RESEARCH_*` keys verbatim) with one command. Give each reason as one single-quoted word, so that its shell metacharacters stay literal. The command writes every `VALIDATION_*` key each time (the `Code` lane is always `ok`), and refuses an empty status:
 
 ```bash
-LANE_STATUS_FILE="$RESEARCH_TMPDIR/lane-status.txt"
-LANE_STATUS_TMP="$(mktemp "${LANE_STATUS_FILE}.XXXXXX")"
-command grep -v '^VALIDATION_' "$LANE_STATUS_FILE" > "$LANE_STATUS_TMP" || true
-cat >> "$LANE_STATUS_TMP" <<'EOF'
-VALIDATION_CODE_STATUS=ok
-VALIDATION_CODE_REASON=
-VALIDATION_CURSOR_STATUS=<cursor token>
-VALIDATION_CURSOR_REASON=<cursor reason>
-VALIDATION_CODEX_STATUS=<codex token>
-VALIDATION_CODEX_REASON=<codex reason>
-EOF
-mv "$LANE_STATUS_TMP" "$LANE_STATUS_FILE"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" research set-validation-status --tmpdir "$RESEARCH_TMPDIR" \
+  --cursor-status '<cursor token>' --cursor-reason '<cursor sanitized reason or empty>' \
+  --codex-status '<codex token>' --codex-reason '<codex sanitized reason or empty>'
 ```
 
 Token vocabulary is documented in `crates/larch-cli/src/rendering_commands.rs`.
@@ -284,21 +275,12 @@ Use `timeout: 1860000` on the foreground Bash tool call. The harness auto-backgr
    - `STATUS=FAILED` or `EMPTY_OUTPUT` or `CURSOR_EMPTY_RESPONSE` → token `fallback_runtime_failed`, reason = sanitized `FAILURE_REASON` and launch-class Claude fallback may replace the lane
    - `STATUS=NOT_SUBSTANTIVE` → token `fallback_runtime_failed`, reason = sanitized `FAILURE_REASON`, with no Claude replacement and no narrative merge
 
-   Read-filter-rewrite via temp + atomic `mv`; emit all three `VALIDATION_*` keys (`Code` always `ok`):
+   Rewrite the `VALIDATION_*` keys (`Code` is always `ok`):
 
 ```bash
-LANE_STATUS_FILE="$RESEARCH_TMPDIR/lane-status.txt"
-LANE_STATUS_TMP="$(mktemp "${LANE_STATUS_FILE}.XXXXXX")"
-command grep -v '^VALIDATION_' "$LANE_STATUS_FILE" > "$LANE_STATUS_TMP" || true
-cat >> "$LANE_STATUS_TMP" <<'EOF'
-VALIDATION_CODE_STATUS=ok
-VALIDATION_CODE_REASON=
-VALIDATION_CURSOR_STATUS=<cursor token>
-VALIDATION_CURSOR_REASON=<cursor sanitized reason or empty>
-VALIDATION_CODEX_STATUS=<codex token>
-VALIDATION_CODEX_REASON=<codex sanitized reason or empty>
-EOF
-mv "$LANE_STATUS_TMP" "$LANE_STATUS_FILE"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" research set-validation-status --tmpdir "$RESEARCH_TMPDIR" \
+  --cursor-status '<cursor token>' --cursor-reason '<cursor sanitized reason or empty>' \
+  --codex-status '<codex token>' --codex-reason '<codex sanitized reason or empty>'
 ```
 
 Token vocabulary is documented in `crates/larch-cli/src/rendering_commands.rs`.

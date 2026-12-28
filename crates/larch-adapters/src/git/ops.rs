@@ -4,6 +4,7 @@
 #![allow(clippy::struct_excessive_bools)] // ExactDiffRequest mirrors the Git flag surface
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 use larch_core::GitCliOperation;
 
@@ -753,8 +754,8 @@ pub struct CloneRequest {
     pub shared: bool,
     /// A clone beside the new one whose objects save fetching them, copied
     /// in so the new clone needs it no more (`--reference-if-able <path>
-    /// --dissociate`).
-    pub reference: Option<GitPath>,
+    /// --dissociate`). It may be outside the repository, so an absolute path.
+    pub reference: Option<PathBuf>,
 }
 impl CloneRequest {
     fn argv(&self) -> Result<Vec<OsString>, GitCliInputError> {

@@ -173,8 +173,8 @@ async fn clone_beside(
         Some(_) => None,
         None => Lender::find(runs, url),
     };
-    let lent = || Some(lender.as_ref()?.repository().display().to_string());
-    if let Some(reference) = sibling.or_else(lent) {
+    let lent = || Some(lender.as_ref()?.repository().to_path_buf());
+    if let Some(reference) = sibling.map(PathBuf::from).or_else(lent) {
         let (dir, directory) = claim(clones, step)?;
         let borrowed = git
             .clone_into(url, &directory, project, Some(&reference))
@@ -360,17 +360,14 @@ impl<R: ExternalProcessRunner> Git<R> {
         url: &str,
         directory: &str,
         project: &str,
-        reference: Option<&str>,
+        reference: Option<&Path>,
     ) -> Result<(), String> {
         let request = CloneRequest {
             url: GitUrl::new(url).map_err(|error| error.to_string())?,
             directory: Some(GitPath::new(directory).map_err(|error| error.to_string())?),
             mirror: false,
             shared: false,
-            reference: reference
-                .map(GitPath::new)
-                .transpose()
-                .map_err(|error| error.to_string())?,
+            reference: reference.map(Path::to_path_buf),
         };
         let git_dir = self.dir.join(directory).join(".git");
         self.transfer(&format!("clone {project}"), &git_dir, async |cli, stop| {

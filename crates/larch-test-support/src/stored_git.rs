@@ -1,0 +1,484 @@
+//! Git repositories prepared once and stored in `test_data/git/`, so that a
+//! test starts no `git` to build one. See `docs/rust-testing.md`.
+
+use std::{
+    ffi::OsStr,
+    fmt::Write as _,
+    fs,
+    io::{self, Read as _, Write as _},
+    path::Path,
+    sync::OnceLock,
+};
+
+use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
+
+use crate::{
+    filesystem::validate_relative,
+    git::{GitFixture, GitFixtureError, GitObjectFormat, GitRepository},
+};
+
+/// Stands in a stored file for the workspace that a repository is unpacked for.
+const WORKSPACE: &str = "@WORKSPACE@";
+
+/// A stored scenario: one or more repositories, each a part of its archive.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoredGit {
+    /// `GitFixture::Refs`: the part `repo`.
+    Refs,
+    /// The same with SHA-256 objects.
+    RefsSha256,
+    /// `GitFixture::Refs` with the branch `low` on `main` and `up` on `low`
+    /// (part `repo`), the bare repository that serves it (`served.git`), and a
+    /// step's clone of that as `implement-epic clone` makes it (`clone`).
+    ReviewStack,
+}
+
+struct Entry {
+    path: String,
+    contents: Contents,
+}
+
+enum Contents {
+    Directory,
+    File {
+        bytes: Vec<u8>,
+        mode: u32,
+        /// Whether the bytes name the workspace.
+        placed: bool,
+    },
+}
+
+impl StoredGit {
+    pub const ALL: [Self; 3] = [Self::Refs, Self::RefsSha256, Self::ReviewStack];
+
+    /// The scenario's folder in `test_data/git/`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Refs => "refs",
+            Self::RefsSha256 => "refs-sha256",
+            Self::ReviewStack => "review-stack",
+        }
+    }
+
+    /// The stored archive.
+    #[must_use]
+    pub const fn archive(self) -> &'static [u8] {
+        match self {
+            Self::Refs => include_bytes!("../../../test_data/git/refs/repository.tar"),
+            Self::RefsSha256 => include_bytes!("../../../test_data/git/refs-sha256/repository.tar"),
+            Self::ReviewStack => {
+                include_bytes!("../../../test_data/git/review-stack/repository.tar")
+            }
+        }
+    }
+
+    /// The stored manifest, which says what the archive holds.
+    #[must_use]
+    pub const fn manifest(self) -> &'static str {
+        match self {
+            Self::Refs => include_str!("../../../test_data/git/refs/manifest.txt"),
+            Self::RefsSha256 => include_str!("../../../test_data/git/refs-sha256/manifest.txt"),
+            Self::ReviewStack => include_str!("../../../test_data/git/review-stack/manifest.txt"),
+        }
+    }
+
+    /// The parts of the archive.
+    #[must_use]
+    pub const fn parts(self) -> &'static [&'static str] {
+        match self {
+            Self::Refs | Self::RefsSha256 => &["repo"],
+            Self::ReviewStack => &["repo", "served.git", "clone"],
+        }
+    }
+
+    /// Write a private copy of `part` to `directory`, new or empty. Its paths
+    /// to the other parts lead to those of `workspace`.
+    ///
+    /// # Errors
+    /// Refuses an unknown part, a damaged archive and a file that is there
+    /// already, and returns filesystem errors.
+    pub fn unpack(self, part: &str, directory: &Path, workspace: &Path) -> io::Result<()> {
+        static READ: [OnceLock<Result<Vec<Entry>, String>>; StoredGit::ALL.len()] =
+            [const { OnceLock::new() }; StoredGit::ALL.len()];
+        let entries = READ[self as usize]
+            .get_or_init(|| read_archive(self.archive()).map_err(|error| error.to_string()))
+            .as_ref()
+            .map_err(|error| invalid(format!("{}: {error}", self.name())))?;
+        if !self.parts().contains(&part) {
+            return Err(invalid(format!("{} has no part {part}", self.name())));
+        }
+        write_part(entries, part, directory, workspace)
+    }
+
+    /// Build the scenario with the installed `git`: its archive and manifest.
+    /// Only `store-git` calls it.
+    ///
+    /// # Errors
+    /// Returns filesystem and `git` errors.
+    pub fn generate(self) -> Result<(Vec<u8>, String), GitFixtureError> {
+        let format = match self {
+            Self::RefsSha256 => GitObjectFormat::Sha256,
+            Self::Refs | Self::ReviewStack => GitObjectFormat::Sha1,
+        };
+        let repository = GitRepository::initialize(format)?;
+        repository.setup(GitFixture::Refs)?;
+        if self == Self::ReviewStack {
+            build_review_stack(&repository)?;
+        }
+        let mut manifest = format!(
+            "The git repositories in repository.tar, written by `make store-git`.\n\
+             Paths in {WORKSPACE} are those of the test that unpacks it.\n"
+        );
+        let mut entries = Vec::new();
+        for part in self.parts() {
+            let directory = repository.workspace_root().join(part);
+            describe(&repository, part, &directory, &mut manifest)?;
+            clear_index_dates(&repository, &directory)?;
+            collect(
+                &directory,
+                part,
+                &repository.workspace_root().display().to_string(),
+                &mut entries,
+            )?;
+        }
+        entries.sort_by(|one, other| one.path.cmp(&other.path));
+        Ok((write_archive(&entries)?, manifest))
+    }
+}
+
+fn invalid(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// The files and folders of an archive.
+fn read_archive(bytes: &[u8]) -> io::Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    for entry in tar::Archive::new(bytes).entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?.into_owned();
+        validate_relative(&path)?;
+        let path = path
+            .to_str()
+            .ok_or_else(|| invalid("a stored path is not UTF-8".to_owned()))?
+            .to_owned();
+        let contents = match entry.header().entry_type() {
+            tar::EntryType::Directory => Contents::Directory,
+            tar::EntryType::Regular => {
+                let mode = entry.header().mode()?;
+                let mut bytes = Vec::new();
+                entry.read_to_end(&mut bytes)?;
+                let placed = std::str::from_utf8(&bytes).is_ok_and(|text| text.contains(WORKSPACE));
+                Contents::File {
+                    bytes,
+                    mode,
+                    placed,
+                }
+            }
+            other => return Err(invalid(format!("{path} is stored as {other:?}"))),
+        };
+        entries.push(Entry { path, contents });
+    }
+    Ok(entries)
+}
+
+fn write_part(entries: &[Entry], part: &str, directory: &Path, workspace: &Path) -> io::Result<()> {
+    fs::create_dir_all(directory)?;
+    for entry in entries {
+        let Some(relative) = entry
+            .path
+            .strip_prefix(part)
+            .and_then(|rest| rest.strip_prefix('/'))
+        else {
+            continue;
+        };
+        let path = directory.join(relative);
+        match &entry.contents {
+            Contents::Directory => fs::create_dir(path)?,
+            Contents::File {
+                bytes,
+                mode,
+                placed,
+            } => {
+                let mut options = fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut options, *mode);
+                let mut file = options.open(path)?;
+                if *placed {
+                    let text = String::from_utf8_lossy(bytes)
+                        .replace(WORKSPACE, &workspace.display().to_string());
+                    file.write_all(text.as_bytes())?;
+                } else {
+                    file.write_all(bytes)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_archive(entries: &[Entry]) -> io::Result<Vec<u8>> {
+    let mut archive = tar::Builder::new(Vec::new());
+    for entry in entries {
+        // A new header holds no date, owner or name of the host.
+        let mut header = tar::Header::new_ustar();
+        let bytes: &[u8] = match &entry.contents {
+            Contents::Directory => {
+                header.set_entry_type(tar::EntryType::Directory);
+                header.set_mode(0o755);
+                &[]
+            }
+            Contents::File { bytes, mode, .. } => {
+                header.set_mode(*mode);
+                bytes
+            }
+        };
+        header.set_mtime(0);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_size(bytes.len() as u64);
+        archive.append_data(&mut header, &entry.path, bytes)?;
+    }
+    archive.into_inner()
+}
+
+/// What of a git directory belongs to one host or one run, or is only a sample.
+fn left_out(directory: &str, name: &str) -> bool {
+    let in_git = directory.contains(".git");
+    in_git && Path::new(name).extension() == Some(OsStr::new("lock"))
+        || directory.strip_suffix(".git").is_some()
+            && matches!(
+                name,
+                "logs" | "hooks" | "branches" | "description" | "COMMIT_EDITMSG" | "FETCH_HEAD"
+            )
+}
+
+/// Add what `directory` holds to `entries`, under `stored`.
+fn collect(
+    directory: &Path,
+    stored: &str,
+    workspace: &str,
+    entries: &mut Vec<Entry>,
+) -> io::Result<()> {
+    for found in fs::read_dir(directory)? {
+        let found = found?;
+        let name = found
+            .file_name()
+            .into_string()
+            .map_err(|name| invalid(format!("{} is not UTF-8", name.display())))?;
+        if left_out(stored, &name) {
+            continue;
+        }
+        let path = format!("{stored}/{name}");
+        let kind = found.file_type()?;
+        let contents = if kind.is_dir() {
+            collect(&found.path(), &path, workspace, entries)?;
+            Contents::Directory
+        } else if kind.is_file() {
+            stored_file(&found.path(), &path, workspace)?
+        } else {
+            return Err(invalid(format!("{path} is neither a file nor a folder")));
+        };
+        entries.push(Entry { path, contents });
+    }
+    Ok(())
+}
+
+fn stored_file(file: &Path, path: &str, workspace: &str) -> io::Result<Contents> {
+    let mut bytes = fs::read(file)?;
+    let mut mode = 0o644;
+    if path.contains("/objects/pack/") {
+        return Err(invalid(format!("{path}: only loose objects are stored")));
+    } else if path.contains("/objects/") && !path.contains("/objects/info/") {
+        // Compressed bytes differ from one git to another, so store them plain.
+        let mut plain = Vec::new();
+        ZlibDecoder::new(bytes.as_slice()).read_to_end(&mut plain)?;
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::none());
+        encoder.write_all(&plain)?;
+        bytes = encoder.finish()?;
+        mode = 0o444;
+    } else if path.ends_with(".git/info/exclude") {
+        bytes.clear();
+    } else if let Ok(text) = std::str::from_utf8(&bytes) {
+        bytes = text.replace(workspace, WORKSPACE).into_bytes();
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::PermissionsExt::mode(&fs::metadata(file)?.permissions()) & 0o100 != 0 {
+        mode = 0o755;
+    }
+    Ok(Contents::File {
+        bytes,
+        mode,
+        placed: false,
+    })
+}
+
+/// Write the index again without the dates, sizes and inodes of its files,
+/// as `git read-tree` leaves it: git then compares the contents.
+fn clear_index_dates(repository: &GitRepository, directory: &Path) -> Result<(), GitFixtureError> {
+    let index = directory.join(".git/index");
+    if !index.exists() {
+        return Ok(());
+    }
+    let staged = repository.checked_at(directory, ["ls-files", "--stage", "-z"])?;
+    fs::remove_file(index)?;
+    let written = repository.run_with_input(
+        directory,
+        ["update-index", "-z", "--index-info"],
+        &staged.stdout,
+    )?;
+    if written.success() {
+        Ok(())
+    } else {
+        Err(GitFixtureError::Git(written))
+    }
+}
+
+/// Add to `manifest` what a reviewer can read of the repository `part`.
+fn describe(
+    repository: &GitRepository,
+    part: &str,
+    directory: &Path,
+    manifest: &mut String,
+) -> Result<(), GitFixtureError> {
+    let git = |arguments: &[&str]| -> Result<String, GitFixtureError> {
+        let output = repository.checked_at(directory, arguments)?;
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    // What a git adds for the host's file system.
+    for key in ["core.ignorecase", "core.precomposeunicode"] {
+        repository.run_at(directory, ["config", "--unset", key])?;
+    }
+    let mut section = |title: &str, text: &str| {
+        let _ = writeln!(manifest, "\n{part}: {title}");
+        for line in text.lines() {
+            let _ = writeln!(manifest, "  {line}");
+        }
+    };
+    section("HEAD", &git(&["symbolic-ref", "HEAD"])?);
+    section(
+        "refs",
+        &git(&["for-each-ref", "--format=%(objectname) %(refname)"])?,
+    );
+    section(
+        "commits, each with its parents",
+        &git(&[
+            "log",
+            "--all",
+            "--topo-order",
+            "--format=%H [%P] %an <%ae> %aI: %s",
+        ])?,
+    );
+    for commit in git(&["rev-list", "--all", "--topo-order"])?.lines() {
+        section(
+            &format!("files of {commit}"),
+            &git(&["ls-tree", "-r", commit])?,
+        );
+    }
+    if directory.join(".git").is_dir() {
+        section("index", &git(&["ls-files", "--stage"])?);
+        section("status", &git(&["status", "--porcelain", "--branch"])?);
+    }
+    let workspace = repository.workspace_root().display().to_string();
+    section(
+        "config",
+        &git(&["config", "--local", "--list"])?.replace(&workspace, WORKSPACE),
+    );
+    Ok(())
+}
+
+fn build_review_stack(repository: &GitRepository) -> Result<(), GitFixtureError> {
+    let commit = |branch: &str, files: &[&str]| -> Result<(), GitFixtureError> {
+        repository.checked(["checkout", "--quiet", "-b", branch])?;
+        for file in files {
+            repository.write(file, format!("{file}\n").as_bytes())?;
+            repository.checked(["add", "--", file])?;
+        }
+        repository.checked(["commit", "--quiet", "-m", files[0]])?;
+        Ok(())
+    };
+    commit("low", &["low.txt"])?;
+    commit("up", &["up.txt", "other.txt"])?;
+    repository.checked(["checkout", "--quiet", "main"])?;
+    let workspace = repository.workspace_root();
+    let root = repository.root().display().to_string();
+    let served = workspace.join("served.git").display().to_string();
+    let clone = workspace.join("clone").display().to_string();
+    repository.checked(["clone", "--quiet", "--bare", &root, &served])?;
+    // The commands of `clone_step` in larch-cli. A test there compares the two.
+    repository.checked(["clone", "--quiet", &served, &clone])?;
+    let clone = Path::new(&clone);
+    repository.checked_at(clone, ["checkout", "--quiet", "-B", "up", "origin/up"])?;
+    repository.checked_at(
+        clone,
+        [
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "origin",
+            "+refs/heads/low:refs/heads/low",
+        ],
+    )?;
+    repository.checked_at(
+        clone,
+        ["branch", "--quiet", "--set-upstream-to=origin/low", "low"],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TestWorkspace;
+
+    /// An archive with one entry, whose path the writer doesn't check.
+    fn archive_of(path: &str, kind: tar::EntryType) -> Vec<u8> {
+        let mut header = tar::Header::new_ustar();
+        header.as_mut_bytes()[..path.len()].copy_from_slice(path.as_bytes());
+        header.set_entry_type(kind);
+        header.set_mode(0o644);
+        header.set_size(0);
+        header.set_cksum();
+        let mut archive = tar::Builder::new(Vec::new());
+        archive.append(&header, io::empty()).expect("append");
+        archive.into_inner().expect("archive")
+    }
+
+    #[test]
+    fn a_path_that_leaves_the_folder_is_refused() {
+        assert_eq!(
+            read_archive(&archive_of("repo/a", tar::EntryType::Regular))
+                .expect("a confined path")
+                .len(),
+            1
+        );
+        for path in ["../a", "repo/../../a", "/etc/a"] {
+            assert!(
+                read_archive(&archive_of(path, tar::EntryType::Regular)).is_err(),
+                "{path}"
+            );
+        }
+        for kind in [tar::EntryType::Symlink, tar::EntryType::Link] {
+            assert!(read_archive(&archive_of("repo/a", kind)).is_err());
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_there_is_not_written_over() {
+        let workspace = TestWorkspace::new().expect("workspace");
+        let file = workspace.write("copy/tracked.txt", "mine").expect("write");
+        StoredGit::Refs
+            .unpack("repo", &workspace.root().join("copy"), workspace.root())
+            .expect_err("refused");
+        assert_eq!(fs::read(file).expect("read"), b"mine");
+    }
+
+    #[test]
+    fn an_unknown_part_is_refused() {
+        let workspace = TestWorkspace::new().expect("workspace");
+        StoredGit::Refs
+            .unpack("clone", &workspace.root().join("copy"), workspace.root())
+            .expect_err("refused");
+    }
+}

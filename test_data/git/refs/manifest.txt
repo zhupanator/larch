@@ -1,0 +1,29 @@
+The git repositories in repository.tar, written by `make store-git`.
+Paths in @WORKSPACE@ are those of the test that unpacks it.
+
+repo: HEAD
+  refs/heads/main
+
+repo: refs
+  cd298dc11106884f3a4a799de5221f3edfbf4915 refs/heads/main
+  cd298dc11106884f3a4a799de5221f3edfbf4915 refs/heads/topic
+  cd298dc11106884f3a4a799de5221f3edfbf4915 refs/remotes/origin/main
+  cd298dc11106884f3a4a799de5221f3edfbf4915 refs/tags/v1
+
+repo: commits, each with its parents
+  cd298dc11106884f3a4a799de5221f3edfbf4915 [] Larch Fixture <fixture@example.invalid> 2001-02-03T04:05:06Z: base
+
+repo: files of cd298dc11106884f3a4a799de5221f3edfbf4915
+  100644 blob df967b96a579e45a18b8251732d16804b2e56a55	tracked.txt
+
+repo: index
+  100644 df967b96a579e45a18b8251732d16804b2e56a55 0	tracked.txt
+
+repo: status
+  ## main
+
+repo: config
+  core.repositoryformatversion=0
+  core.filemode=true
+  core.bare=false
+  core.logallrefupdates=true

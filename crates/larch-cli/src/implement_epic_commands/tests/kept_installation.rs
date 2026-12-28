@@ -1782,9 +1782,9 @@ mod kept_installation_tests {
             assert!(carried[0].starts_with("installation\t"), "{carried:?}");
             let named = |run: &Path| run.join("continue.md").display().to_string();
             let before = named(old.last().expect("run"));
-            let carries = rows.replace(&named(&two), &before);
-            let carries = carries.replace("\tlimit\t", "\tnext\t");
-            put(&kept.dir(), "sessions.tsv", &carries);
+            let swapped = rows.replace(&named(&two), &before);
+            let swapped = swapped.replace("\tlimit\t", "\tnext\t");
+            put(&kept.dir(), "sessions.tsv", &swapped);
             says(kept.start(&target), "is superseded");
             put(
                 &kept.dir(),

@@ -24,8 +24,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct How {
     /// Start the CI a configured head lacks.
     pub start: bool,
-    /// End a red only once no check runs any more, not at the first failure
-    /// that decides it (#10044).
+    /// End a red only once no check it judges runs any more, not at the first
+    /// failure that decides it, or at the limit (#10044). It retries no job:
+    /// the wait that gave the red spent the retries.
     pub ended: bool,
 }
 
@@ -221,17 +222,18 @@ impl<'a> Waiter<'a> {
                 let present = ci::given(&checks);
                 let mut left_out = Vec::new();
                 let mut say = |note| left_out.push(note);
-                let checks = self.patience.judged(self.pace.now(), &checks, &mut say);
+                let judged = self.patience.judged(self.pace.now(), &checks, &mut say);
                 for note in left_out {
                     self.say(note);
                 }
                 // Only checks left out are there: the rest may still come.
-                if checks.is_empty() && self.forge.kind() == ForgeKind::GitHub {
+                if judged.is_empty() && self.forge.kind() == ForgeKind::GitHub {
                     return self.unregistered(&change.base, &unshown, &present).await;
                 }
                 let url = url.unwrap_or_else(|| change.url.clone());
                 let runs_in = project.unwrap_or_else(|| self.project.clone());
-                self.decide(&change, settings, &checks, &url, seconds, &runs_in)
+                let looks = (checks.as_slice(), judged.as_slice());
+                self.decide(&change, settings, looks, &url, seconds, &runs_in)
                     .await
             }
             Gate::NotYet | Gate::NoHead => Ok(None),
@@ -255,26 +257,30 @@ impl<'a> Waiter<'a> {
             .extend(missing.map(|check| format!("required check {} has no result", check.name)));
     }
 
+    /// Decide on the checks to judge (`checks`), and name those of all the
+    /// gate `gave` that still run at a red.
     async fn decide(
         &mut self,
         change: &ChangeRequest,
         settings: &RepoSettings,
-        checks: &[Check],
+        (gave, checks): (&[Check], &[Check]),
         url: &str,
         seconds: Option<u64>,
         runs_in: &str,
     ) -> Result<Option<CiResult>, CiStop> {
         let elapsed = self.elapsed();
         let requires_checks = !settings.merge_without_checks;
-        match ci::decide(checks, &self.retries, elapsed, requires_checks) {
-            // Past the limit the red is given as it is.
-            Decision::Final(CiVerdict::Red)
-                if self.how.ended
-                    && elapsed < limits::CI_LIMIT_SECONDS
-                    && checks.iter().any(Check::running) =>
-            {
-                Ok(None)
+        let decision = if self.how.ended && checks.iter().any(Check::failed) {
+            // At the limit the red is given as it is.
+            if elapsed < limits::CI_LIMIT_SECONDS && checks.iter().any(Check::running) {
+                Decision::Wait
+            } else {
+                Decision::Final(CiVerdict::Red)
             }
+        } else {
+            ci::decide(checks, &self.retries, elapsed, requires_checks)
+        };
+        match decision {
             Decision::Final(verdict) => {
                 let base = if verdict == CiVerdict::Green {
                     self.forge
@@ -300,7 +306,7 @@ impl<'a> Waiter<'a> {
                     seconds,
                 );
                 if verdict == CiVerdict::Red {
-                    lines.extend(ci::running_lines(checks));
+                    lines.extend(ci::running_lines(gave));
                 }
                 Ok(Some(self.result(verdict, lines)))
             }
@@ -558,7 +564,7 @@ fn none_line() -> String {
 /// is said on stderr and kept in `notes`.
 ///
 /// A red ends the wait at the first failure that decides it, and names the
-/// jobs that still run; [`How::ended`] waits for those too.
+/// jobs that still run; [`How::ended`] waits for those too, and retries none.
 ///
 /// # Errors
 /// Fails when `head` is no full SHA or no longer the PR's head, the PR is

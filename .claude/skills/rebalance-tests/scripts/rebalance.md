@@ -19,7 +19,7 @@ Invoke it through the verified bootstrap:
 |------|---------|-------------|
 | `--kind` | `all` | Selected leg: `harness`, `rust`, or `all`. |
 | `--repo` | origin remote | GitHub repository in `owner/name` form; must match `origin`. |
-| `--n-runs` | `5` | Successful baseline CI runs to sample, from 1 through 20. |
+| `--n-runs` | `5` | Successful manual (`workflow_dispatch`) baseline CI runs to sample, from 1 through 20. |
 | `--branch-prefix` | `rebalance-shards` | Prefix for the generated branch. |
 | `--n-verify-runs` | `3` | Successful verification workflow runs to dispatch. |
 | `--n-rust-shards` | configured | Expected `rust-full-shards` matrix count, from 1 through 32. |
@@ -38,7 +38,8 @@ The command fetches `origin/main`, then requires a clean, unstashed symbolic
 It repeats that check immediately before a candidate write. It reads the
 selected artifact state, fetches exact successful CI cohorts through the typed
 GitHub Actions service, and supplies those reports to
-`larch rebalance-tests plan`.
+`larch rebalance-tests plan`. The baseline cohort holds only manual
+(`workflow_dispatch`) runs, because a push run has no sharded jobs.
 
 The pure planner rejects stale, skipped, incomplete, or incompatible evidence.
 The harness leg also rejects target inventory drift and a modeled or observed

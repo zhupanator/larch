@@ -1151,6 +1151,8 @@ mod tests {
             .expect("pre-commit configuration");
         let workflow =
             fs::read_to_string(root.join(".github/workflows/ci.yaml")).expect("CI workflow");
+        let after_merge = fs::read_to_string(root.join(".github/workflows/after-merge.yaml"))
+            .expect("after-merge workflow");
         let bootstrap =
             fs::read_to_string(root.join(".github/actions/gitleaks-bootstrap/action.yaml"))
                 .expect("gitleaks bootstrap action");
@@ -1160,19 +1162,23 @@ mod tests {
         assert!(precommit.contains(
             "\"$CLAUDE_PLUGIN_ROOT/scripts/larch.sh\" lint gitleaks --mode working-tree"
         ));
-        assert!(workflow.contains("GITLEAKS_VERSION: \"8.30.1\""));
-        assert!(
-            workflow.contains("551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb")
-        );
-        assert!(
-            workflow.contains("88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509")
-        );
-        assert!(workflow.contains("uses: ./.github/actions/gitleaks-bootstrap"));
+        for workflow in [&workflow, &after_merge] {
+            assert!(workflow.contains("GITLEAKS_VERSION: \"8.30.1\""));
+            assert!(
+                workflow
+                    .contains("551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb")
+            );
+            assert!(
+                workflow
+                    .contains("88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509")
+            );
+            assert!(workflow.contains("uses: ./.github/actions/gitleaks-bootstrap"));
+            assert!(workflow.contains("detect --source . --config \"$GITHUB_WORKSPACE/.gitleaks.toml\" --redact --no-banner --no-git"));
+            assert!(workflow.contains("detect --source . --config \"$GITHUB_WORKSPACE/.gitleaks.toml\" --redact --no-banner --no-color --log-opts \"$1\""));
+        }
         assert!(bootstrap.contains("Prepare verified gitleaks release"));
         assert!(bootstrap.contains("sha256sum --check --strict --status -"));
         assert!(bootstrap.contains("--proto '=https' --proto-redir '=https'"));
-        assert!(workflow.contains("detect --source . --config \"$GITHUB_WORKSPACE/.gitleaks.toml\" --redact --no-banner --no-git"));
-        assert!(workflow.contains("detect --source . --config \"$GITHUB_WORKSPACE/.gitleaks.toml\" --redact --no-banner --no-color --log-opts \"$1\""));
         assert!(workflow.contains("scan_history \"--remerge-diff ${BASE}..HEAD\""));
         assert!(
             workflow.contains(

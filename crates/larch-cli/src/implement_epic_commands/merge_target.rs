@@ -26,7 +26,7 @@ use larch_core::{
     implement_epic::{
         conflict_round::{ConflictNote, Record, Target, conflict_findings, path_list},
         forge::{ChangeRequest, RunForge},
-        table::project_of,
+        table::{Review, project_of},
         timeline::{self, Agreed, Form as _, LandingNote},
         utc_now,
     },
@@ -320,8 +320,10 @@ struct Checked {
 /// ends in a conflict, is the step's. A round `land-record` wrote takes the
 /// state's heads, which the session's landing used; a round `round` reserved
 /// takes the step's last logged `agreed` line's, which the owner gave `land`.
-/// Either falls back to the other, and with neither (a conflict before
-/// agreement) to the PRs' current heads.
+/// Either falls back to the other, the state's only once the step agreed on
+/// them: a `more` hand-back records the heads it left, which its successor
+/// moves on from (#10074). With neither (a conflict before agreement), the
+/// record takes the PRs' current heads.
 fn checked_round(run: &Run, args: &MergeTargetArgs) -> Result<Checked, String> {
     let table = run.table()?;
     let step = table
@@ -355,7 +357,12 @@ fn checked_round(run: &Run, args: &MergeTargetArgs) -> Result<Checked, String> {
     let order = if written {
         [step.head.clone(), logged_heads(&dir)]
     } else {
-        [logged_heads(&dir), step.head.clone()]
+        let agreed = if step.review == Review::Agreed {
+            step.head.clone()
+        } else {
+            Vec::new()
+        };
+        [logged_heads(&dir), agreed]
     };
     let heads = order.into_iter().find(|heads| !heads.is_empty());
     Ok(Checked { prs, heads, why })

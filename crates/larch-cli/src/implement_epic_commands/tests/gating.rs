@@ -1028,6 +1028,49 @@ mod gating_tests {
         }
     }
 
+    /// #10074: the checks ended before the target moved, so they are green at
+    /// a head that can't merge any more.
+    fn a_conflict_beside_green_checks_ends_conflict(kind: ForgeKind) {
+        for (statuses, verdict, seconds) in [
+            (vec![Mergeability::Conflict], CiVerdict::Conflict, 30),
+            (
+                vec![Mergeability::Pending, Mergeability::Conflict],
+                CiVerdict::Conflict,
+                60,
+            ),
+            (vec![Mergeability::Pending], CiVerdict::Green, 30),
+            (
+                vec![Mergeability::Conflict, Mergeability::Clean],
+                CiVerdict::Green,
+                30,
+            ),
+            (vec![Mergeability::Clean], CiVerdict::Green, 0),
+        ] {
+            let (world, pr, project) = world(kind);
+            reads(&world, &pr, &statuses);
+            head_pipeline(&world, kind, &pr, &project);
+            let green = vec![check("build", Conclusion::Success)];
+            world.forge.script_checks(&project, HEAD, vec![green]);
+            let (result, _) = wait(&world, &pr, HEAD, false);
+            let result = result.expect("settled");
+            assert_eq!(result.verdict, verdict, "{statuses:?}");
+            assert_eq!(waited(&world), seconds, "{statuses:?}");
+            if verdict == CiVerdict::Conflict {
+                assert_eq!(result.lines, [format!("conflict https://forge.test/{pr}")]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_github_conflict_beside_green_checks_ends_conflict() {
+        a_conflict_beside_green_checks_ends_conflict(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_gitlab_conflict_beside_a_green_pipeline_ends_conflict() {
+        a_conflict_beside_green_checks_ends_conflict(ForgeKind::GitLab);
+    }
+
     #[test]
     fn a_github_conflict_with_no_checks_ends_conflict() {
         a_conflict_with_no_checks_ends_the_wait(ForgeKind::GitHub);

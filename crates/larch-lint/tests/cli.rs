@@ -869,7 +869,7 @@ fn malformed_cli_input_has_the_error_exit() {
         .arg("unknown-command")
         .assert()
         .code(2)
-        .stderr("error: unrecognized subcommand\n");
+        .stderr(predicates::str::starts_with("error: unrecognized subcommand"));
 }
 
 #[test]

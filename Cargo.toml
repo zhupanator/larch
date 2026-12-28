@@ -26,7 +26,7 @@ aws-smithy-runtime-api = { version = "=1.22.1", default-features = false, featur
 bytes = { version = "1.12.2", default-features = false, features = ["std"] }
 csv = { version = "1.4.0", default-features = false }
 cargo_metadata = { version = "0.23.1", default-features = false }
-clap = { version = "4.6.10", default-features = false, features = ["derive", "help", "std", "usage"] }
+clap = { version = "4.6.10", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 globset = { version = "0.4.22", default-features = false }
 gix = { version = "=0.91.0", default-features = false, features = ["revision", "sha1", "sha256", "status"] }

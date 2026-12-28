@@ -771,6 +771,16 @@ pub struct AddArgs {
     first: bool,
 }
 
+/// `brief --number`: a whole number. Its refusal says what the number is,
+/// since a discussion's files are named `<round>-<k>`.
+fn brief_number(text: &str) -> Result<u32, String> {
+    text.parse().map_err(|_| {
+        "want one whole number, a round's or a successor's; for --role discuss the review round \
+         alone, as 1 for discuss-1-1.md"
+            .to_owned()
+    })
+}
+
 #[derive(Args)]
 pub struct BriefArgs {
     #[arg(long)]
@@ -790,9 +800,10 @@ pub struct BriefArgs {
     /// Why a step with a predecessor gets a new owner.
     #[arg(long)]
     why: Option<String>,
-    /// A round number for a fixer or checker, or a successor's number. A
-    /// checker's is the round of the findings checked, not the check's own.
-    #[arg(long)]
+    /// A round number for a reviewer, fixer or checker, or a successor's
+    /// number. A checker's is the round of the findings checked, not the
+    /// check's own; a discussion's is the review round alone.
+    #[arg(long, value_parser = brief_number)]
     number: Option<u32>,
     /// A file whose text fills `{{context}}`, or the context line of
     /// `{{note_line}}` or `{{context_line}}`; refused for a template with

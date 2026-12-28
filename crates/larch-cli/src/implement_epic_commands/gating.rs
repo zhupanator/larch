@@ -281,6 +281,19 @@ impl<'a> Waiter<'a> {
             ci::decide(checks, &self.retries, elapsed, requires_checks)
         };
         match decision {
+            // No review may read a head that can't merge: a conflict is told
+            // from a passing read by the next poll, and a first read whose
+            // merge status GitHub may still work out is asked once more.
+            Decision::Final(CiVerdict::Green | CiVerdict::None)
+                if change.state == ChangeState::Open
+                    && (change.mergeable == Mergeability::Conflict
+                        || (change.mergeable == Mergeability::Pending && elapsed == 0)) =>
+            {
+                Ok((self.conflicts >= limits::CI_CONFLICT_POLLS).then(|| {
+                    let line = ci::conflict_line(&change.url);
+                    self.result(CiVerdict::Conflict, vec![line])
+                }))
+            }
             Decision::Final(verdict) => {
                 let base = if verdict == CiVerdict::Green {
                     self.forge

@@ -7445,6 +7445,24 @@ clean_install_test = "clean-install-implement-epic-rows"
 
 [[commands]]
 domain = "implement-epic"
+verb = "agent-id"
+machine_stdout = false
+owner = "rust"
+planning_issue = 10081
+migration_issue = 10081
+clean_install_test = "clean-install-implement-epic-agent-id"
+
+[[commands]]
+domain = "implement-epic"
+verb = "parallel"
+machine_stdout = false
+owner = "rust"
+planning_issue = 10081
+migration_issue = 10081
+clean_install_test = "clean-install-implement-epic-parallel"
+
+[[commands]]
+domain = "implement-epic"
 verb = "rule"
 machine_stdout = false
 owner = "rust"

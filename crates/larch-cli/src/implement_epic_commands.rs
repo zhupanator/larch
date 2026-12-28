@@ -8,6 +8,7 @@
 //! grammars. Only the session agent writes the state tables.
 
 pub mod account;
+mod addressing;
 mod allowance;
 mod approvals;
 mod attempts;
@@ -45,6 +46,7 @@ pub mod moving;
 mod operator_answers;
 mod origins;
 mod outstanding;
+mod pacing;
 mod panel_briefs;
 mod posting;
 mod publishing;
@@ -431,6 +433,16 @@ pub enum ImplementEpicCommand {
     /// `rule written <epic>`, or `rule there <epic>` when the section already
     /// holds the entry, tab-separated.
     Rule(RuleArgs),
+    /// Protocol 2: set a project's `Parallel:` limit in the epic's
+    /// description and for the run's next pass of `next` (#10081).
+    ///
+    /// Prints `parallel written <project> <n>`, or `parallel there …` when
+    /// the epic's line says so already, tab-separated.
+    Parallel(ParallelArgs),
+    /// Protocol 2: the id by which `SendMessage` reaches a step's owner or
+    /// the session agent at work, as `agent <id> <description>` (#10081).
+    #[command(name = "agent-id")]
+    AgentId(AgentIdArgs),
     /// Probe the review panel's CLIs against `reviewers.tsv` (#9176).
     Reviewers(ReviewersArgs),
     /// Print the per-step cost table of the run's session, or with `--all`
@@ -475,6 +487,33 @@ pub struct WorkRoundArgs {
     /// The operator said what happens at the cap: add no question.
     #[arg(long)]
     cap_rule: bool,
+}
+
+#[derive(Args)]
+pub struct ParallelArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The project's path, as the epic's `Parallel:` line gives it.
+    #[arg(long)]
+    project: String,
+    /// How many of its steps may be under way at once, 1 or more.
+    #[arg(long)]
+    n: usize,
+}
+
+#[derive(Args)]
+pub struct AgentIdArgs {
+    #[arg(long, requires = "step")]
+    run: Option<PathBuf>,
+    /// The step whose newest owner is sought.
+    #[arg(long, requires = "run")]
+    step: Option<String>,
+    /// The loop directory, for the session agent under way.
+    #[arg(long = "loop", conflicts_with = "run", required_unless_present = "run")]
+    dir: Option<PathBuf>,
+    /// The host's session directory, in place of the recorded one.
+    #[arg(long)]
+    transcripts: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -1825,6 +1864,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Move(MoveArgs { run, .. })
         | C::Anomaly(AnomalyArgs { run, .. })
         | C::Context(ContextArgs { run, .. })
+        | C::Parallel(ParallelArgs { run, .. })
         | C::Wait(JobWaitArgs { run, .. })
         | C::AwaitFile(AwaitFileArgs { run, .. })
         | C::FixerCheck(FixerCheckArgs { run, .. })
@@ -1875,6 +1915,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::LoopReport(_)
         | C::Migrate(_)
         | C::Rule(_)
+        | C::AgentId(_)
         | C::Approvals(ApprovalsCommand::Restore(_)) => None,
     }
 }
@@ -1963,6 +2004,8 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Resolution(args) => resolving::resolution(&args),
         C::LiftCarry(args) => lift_carry::lift_carry(&args),
         C::Rule(args) => rule::rule(&args),
+        C::Parallel(args) => pacing::parallel(&args),
+        C::AgentId(args) => addressing::agent_id_of(&args),
         C::Reviewers(args) => reviewers::reviewers(args.run.as_deref(), args.replace_account),
         C::Panel(args) => steps::panel(&args),
         C::WorkRound(args) => work::work_round(&args),

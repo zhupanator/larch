@@ -1903,6 +1903,16 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "rows",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-agent-id",
+        "implement-epic",
+        "agent-id",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-parallel",
+        "implement-epic",
+        "parallel",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-rule",
         "implement-epic",
         "rule",

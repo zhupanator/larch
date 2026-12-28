@@ -1012,11 +1012,11 @@ roots = [
   "skills/shared/run-lifecycle.md",
 ]
 root-max-lines = 363
-root-max-tokens = 7067
-root-max-content-tokens = 7038
+root-max-tokens = 7110
+root-max-content-tokens = 7081
 closure-max-lines = 363
-closure-max-tokens = 7067
-closure-max-content-tokens = 7038
+closure-max-tokens = 7110
+closure-max-content-tokens = 7081
 
 [[lint.prompt-source-budgets]]
 name = "epic-session"
@@ -1025,12 +1025,12 @@ conditional-sources = [
   "skills/shared/bgjob-wait.md",
   "skills/implement-epic/references/v2/debugged.md",
 ]
-root-max-lines = 230
-root-max-tokens = 13141
-root-max-content-tokens = 13126
-closure-max-lines = 230
-closure-max-tokens = 13141
-closure-max-content-tokens = 13126
+root-max-lines = 232
+root-max-tokens = 13319
+root-max-content-tokens = 13304
+closure-max-lines = 232
+closure-max-tokens = 13319
+closure-max-content-tokens = 13304
 conditional-max-lines = 163
 conditional-max-tokens = 3652
 conditional-max-content-tokens = 3642

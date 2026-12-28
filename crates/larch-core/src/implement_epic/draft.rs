@@ -324,6 +324,84 @@ pub fn render_parallel(body: &str) -> String {
         .collect()
 }
 
+/// The line that sets `project`'s limit to `n` (#10081).
+///
+/// # Errors
+/// Refuses a project or number that no `Parallel:` line takes.
+pub fn parallel_setting(project: &str, n: usize) -> Result<String, String> {
+    let line = format!("Parallel: {project} {n}");
+    match parallel_line(&line) {
+        Some(ParallelLine::Cap { project: read, .. }) if read == project => Ok(line),
+        _ => Err(malformed_parallel(&line)),
+    }
+}
+
+/// Whether `body` has one line for `project`, with the limit `n`.
+#[must_use]
+pub fn holds_parallel(body: &str, project: &str, n: usize) -> bool {
+    let limits: Vec<usize> = parallel_lines(body)
+        .into_iter()
+        .filter_map(|line| match line {
+            ParallelLine::Cap { project: of, n } if of == project => Some(n),
+            _ => None,
+        })
+        .collect();
+    limits == [n]
+}
+
+/// `body` with `project`'s limit set to `n` on one line.
+///
+/// Its first line is changed in place, its others go, and every other byte
+/// stays. With no line of its own the project gets one after the last
+/// `Parallel:` line, else at the top. A list marker stays, so that a list keeps its shape.
+#[must_use]
+pub fn set_parallel(body: &str, project: &str, n: usize) -> String {
+    let lines: Vec<&str> = body.split_inclusive('\n').collect();
+    let of = |line: &str| parallel_line(line.strip_suffix('\n').unwrap_or(line));
+    let own = |line: &str| matches!(of(line), Some(ParallelLine::Cap { project: of, .. }) if of == project);
+    let marker = |line: &str| {
+        let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+        let item = matches!(
+            line.as_bytes().get(indent..indent + 2),
+            Some([b'-' | b'*' | b'+', b' '])
+        );
+        line[..indent + if item { 2 } else { 0 }].to_owned()
+    };
+    let setting = |like: &str| {
+        let end = if like.ends_with("\r\n") { "\r\n" } else { "\n" };
+        format!("{}Parallel: {project} {n}{end}", marker(like))
+    };
+    if let Some(first) = lines.iter().position(|line| own(line)) {
+        return lines
+            .iter()
+            .enumerate()
+            .filter(|(at, line)| *at == first || !own(line))
+            .map(|(at, line)| {
+                if at == first {
+                    setting(line)
+                } else {
+                    (*line).to_owned()
+                }
+            })
+            .collect();
+    }
+    let Some(last) = lines.iter().rposition(|line| of(line).is_some()) else {
+        return format!("Parallel: {project} {n}\n\n{body}");
+    };
+    let (before, after) = lines.split_at(last + 1);
+    let gap = if before[last].ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    format!(
+        "{}{gap}{}{}",
+        before.concat(),
+        setting(before[last]),
+        after.concat()
+    )
+}
+
 /// The caps `parallel.tsv` gives `next`, and its warnings: a malformed line
 /// caps nothing, and a project given twice takes its smaller number.
 #[must_use]
@@ -359,6 +437,37 @@ mod tests {
 
     fn step(name: &str, kind: StepKind, issue: &str) -> Step {
         Step::new(name, kind, Some(issue))
+    }
+
+    #[test]
+    fn a_limit_is_set_on_one_line_and_nothing_else_moves() {
+        for (body, set) in [
+            ("Plan.\n", "Parallel: a/b 3\n\nPlan.\n"),
+            (
+                "Plan.\n* **Parallel:** `a/b` 1.\nx\nparallel: a/b 2\nParallel: a/c 4\nend",
+                "Plan.\n* Parallel: a/b 3\nx\nParallel: a/c 4\nend",
+            ),
+            (
+                "- Parallel: a/c 4\r\nend",
+                "- Parallel: a/c 4\r\n- Parallel: a/b 3\r\nend",
+            ),
+            ("Parallel: a/c 4", "Parallel: a/c 4\nParallel: a/b 3\n"),
+            ("**Parallel: a/b 9**", "Parallel: a/b 3\n"),
+        ] {
+            assert!(!holds_parallel(body, "a/b", 3), "{body}");
+            assert_eq!(set_parallel(body, "a/b", 3), set);
+            assert!(holds_parallel(set, "a/b", 3), "{set}");
+        }
+        assert_eq!(parallel_setting("a/b", 3).as_deref(), Ok("Parallel: a/b 3"));
+        for (project, n) in [
+            ("a/b", 0),
+            ("b", 1),
+            ("`a/b`", 1),
+            ("a/b c", 1),
+            ("a/b\n", 1),
+        ] {
+            assert!(parallel_setting(project, n).is_err(), "{project} {n}");
+        }
     }
 
     #[test]

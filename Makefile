@@ -212,7 +212,7 @@ test-token-ledger:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration token_commands::
 
 test-token-report:
-	$(HARNESS_MARK) --label $@ -- cargo nextest run --locked --package larch-cli --test integration -E 'test(/^token_commands::.*report_/)'
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration token_commands::
 
 test-token-report-dedup:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-core --test integration token_scan::historical_transcript_shapes_still_parse_and_deduplicate
@@ -551,7 +551,7 @@ test-git-commit-only:
 # Rust integration-test alias, not a test-harnesses prerequisite; see CARVE_OUTS
 # in scripts/test-harness-shards-coverage.sh.
 test-refresh-run-logs:
-	$(HARNESS_MARK) --label $@ -- cargo nextest run --locked --package larch-cli --test integration -E 'test(/^run_log_flush::.*refresh_/)'
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration run_log_flush::
 
 # This Rust-only entry point is a standalone alias, not a test-harnesses
 # prerequisite; see CARVE_OUTS in scripts/test-harness-shards-coverage.sh.
@@ -561,12 +561,12 @@ test-launch-ci-fixers:
 # This Rust-only entry point is a standalone alias, not a test-harnesses
 # prerequisite; see CARVE_OUTS in scripts/test-harness-shards-coverage.sh.
 test-launch-drafters:
-	$(HARNESS_MARK) --label $@ -- cargo nextest run --locked --package larch-cli --test integration -E 'test(/^drafter_commands::.*drafter/)'
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration drafter_commands:: -- --skip negotiation_round
 
 # This Rust-only entry point is a standalone alias, not a test-harnesses
 # prerequisite; see CARVE_OUTS in scripts/test-harness-shards-coverage.sh.
 test-run-negotiation-round:
-	$(HARNESS_MARK) --label $@ -- cargo nextest run --locked --package larch-cli --test integration -E 'test(/^drafter_commands::.*negotiation_round/)'
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration negotiation_round
 
 # This Rust-only entry point is a standalone alias, not a test-harnesses
 # prerequisite; see CARVE_OUTS in scripts/test-harness-shards-coverage.sh.
@@ -727,7 +727,7 @@ test-prune-nit-findings:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration review_commands::prune_nit_findings
 
 test-tally-code-votes:
-	$(HARNESS_MARK) --label $@ -- cargo nextest run --locked --package larch-cli --test integration -E 'test(/^review_tally_commands::.*tally_/)'
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration review_tally_commands::
 
 .PHONY: test-check-reviewer-failure-threshold
 test-check-reviewer-failure-threshold:
@@ -782,7 +782,7 @@ test-larch-log-write-round:
 # standalone Rust integration-test alias, not a test-harnesses prerequisite;
 # see CARVE_OUTS in scripts/test-harness-shards-coverage.sh.
 test-capture-session-transcript:
-	$(HARNESS_MARK) --label $@ -- cargo nextest run --locked --package larch-cli --test integration -E 'test(/^run_log_flush::.*capture_/)'
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration run_log_flush::
 
 # `run-log verify-completeness` is Rust-owned (#8073), so this is a standalone
 # Rust integration-test alias, not a test-harnesses prerequisite; see CARVE_OUTS

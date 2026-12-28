@@ -429,7 +429,7 @@ fn sweep_root(
             continue;
         }
         let removed_this = if refreshed_metadata.is_dir() {
-            remove_session_tmpdir(confined.path()).is_ok()
+            remove_directory(confined.path()).is_ok()
         } else {
             fs::remove_file(confined.path()).is_ok()
         };
@@ -438,6 +438,22 @@ fn sweep_root(
         }
     }
     removed
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The job registry of this test. The tests of one process share its
+    /// environment, and none may write to the home there.
+    static TEST_REGISTRY: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn remove_directory(directory: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    if let Some(registry) = TEST_REGISTRY.with(|registry| registry.borrow().clone()) {
+        return larch_adapters::remove_session_tmpdir_in(directory, &registry);
+    }
+    remove_session_tmpdir(directory)
 }
 
 fn active_contains(active: &ActiveSessions, path: &Path) -> bool {
@@ -696,6 +712,9 @@ mod tests {
     #[test]
     fn stale_cache_and_temporary_entries_are_removed_but_recent_activity_is_kept() {
         let root = tempfile::tempdir().expect("cleanup root");
+        let registry = root.path().join("registry");
+        fs::create_dir(&registry).expect("registry");
+        super::TEST_REGISTRY.with(|slot| *slot.borrow_mut() = Some(registry));
         let cache = root.path().join("cache");
         let stale_cache = cache.join("stale-cache");
         let fresh_child = cache.join("recent-activity/child.txt");

@@ -593,6 +593,16 @@ pub fn remove_session_tmpdir(target: &Path) -> Result<(), String> {
     remove_session_tmpdir_with(target, registry_root)
 }
 
+/// [`remove_session_tmpdir`] with the job registry at `registry`, not the one
+/// of the environment.
+///
+/// # Errors
+///
+/// As [`remove_session_tmpdir`].
+pub fn remove_session_tmpdir_in(target: &Path, registry: &Path) -> Result<(), String> {
+    remove_session_tmpdir_with(target, || Ok(registry.to_path_buf()))
+}
+
 fn remove_session_tmpdir_with(
     target: &Path,
     registry_root: impl FnOnce() -> Result<PathBuf, BgjobError>,

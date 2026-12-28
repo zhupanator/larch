@@ -268,9 +268,10 @@ debate_state`.
 - `larch-cli`, `larch-lint`, `larch-core`, and `larch-adapters` each expose one
   Cargo integration target named `integration`. Their `tests/main.rs` roots use
   `automod` to compile every other top-level Rust file as a module. Add new test
-  modules beside the existing files. Run a whole module without suffix-name
-  collisions with `cargo nextest run --locked --package <package> --test
-  integration -E 'test(/^<module>::/)'`.
+  modules beside the existing files. Run a whole module with
+  `cargo test --locked --package <package> --test integration <module>::`.
+  Cargo matches any part of a test's name, so a module whose name ends the same
+  way runs too.
 - Golden tests compare complete user-facing or wire-format bytes under
   `fixtures/`. Update goldens only for an intentional, reviewed contract
   change. Keep the update switch opt-in and disabled in CI. The runner of
@@ -299,6 +300,20 @@ Tests that need vendor process timing use `VendorProcessHarness` with
 `TokioProcessRunner`. Never append the ambient `PATH`; a missing fake must fail
 with `ProcessErrorKind::Spawn` even when a real vendor executable is installed.
 
+### One process for many tests
+
+`make rust-test` runs every test of the workspace with plain `cargo test`: one
+process for each test program, eight tests at a time (`RUST_TEST_THREADS=<n>`
+changes that). Pull request CI still runs them with `cargo nextest`, one process
+for each test, so a test must pass both ways.
+
+Tests that share a process never change its environment, working directory or
+signal handling, and never write to its home. A test that needs one of these to
+be its own starts `larch` or itself as a child, and says why at the test.
+
+Don't count tests by adding up the `test result` lines of a run. Some tests run
+other tests and print their results too.
+
 ### The environment of a test
 
 Cargo starts every test through the runner that `.cargo/config.toml` names,
@@ -306,8 +321,8 @@ Cargo starts every test through the runner that `.cargo/config.toml` names,
 it starts, gets:
 
 - a new, empty `HOME` below `target/test-home`, in a folder of its run. The tests
-  of one process share it, so a test that reads its home makes one and passes it
-  to what it tests. The first process of a run removes
+  of one process share it, so none can write to it: a test that needs a home
+  makes one and passes it to what it tests. The first process of a run removes
   the folders of ended and interrupted runs, and so does
   `run-test.sh --clean`, which `make rust-test` calls at its end;
 - only the variables the runner lists. Your accounts, keys, tokens and `LARCH_*`

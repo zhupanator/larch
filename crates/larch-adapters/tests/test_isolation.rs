@@ -262,6 +262,15 @@ fn the_cleanup_removes_only_the_folders_of_ended_runs() {
     }
 }
 
+/// The tests of one process share its home, so a test makes one to write to.
+#[test]
+fn no_test_can_write_to_the_home_of_its_process() {
+    let (_checkout, runner, _homes) = checkout_with_runner();
+    let script = "test -d \"$HOME\" && ! touch \"$HOME/file\" && ! mkdir \"$HOME/directory\"";
+    let output = runs(&runner, &["/bin/sh", "-c", script]);
+    assert!(output.status.success(), "{}", text(&output));
+}
+
 /// Only the first process of a run looks at what other runs left.
 #[test]
 fn a_later_process_of_a_run_removes_nothing() {

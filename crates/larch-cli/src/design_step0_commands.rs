@@ -773,12 +773,23 @@ pub fn load_wrapper_env(ns: &WrapperNs) -> Env {
 // Sessions cache + PID residual reaping (session_env.py, fs effects local)
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
+thread_local! {
+    /// The home of this test. The tests of one process share its environment,
+    /// and none may write to the home there.
+    static TEST_HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+fn home() -> PathBuf {
+    #[cfg(test)]
+    if let Some(home) = TEST_HOME.with(|home| home.borrow().clone()) {
+        return home;
+    }
+    PathBuf::from(env_or("HOME", ""))
+}
+
 fn sessions_dir() -> PathBuf {
-    let home = env_or("HOME", "");
-    PathBuf::from(home)
-        .join(".cache")
-        .join("larch")
-        .join("sessions")
+    home().join(".cache").join("larch").join("sessions")
 }
 
 fn step0_parsed_env_path(pid: &str) -> PathBuf {
@@ -3463,6 +3474,7 @@ mod tests {
         let session = DesignSession::builder(DesignFixture::Absent)
             .build()
             .expect("build design session");
+        super::TEST_HOME.with(|home| *home.borrow_mut() = Some(session.root().join("home")));
         let plugin_root = session.root().join("plugin");
         fs::create_dir_all(&plugin_root).expect("create plugin root");
         let outcome = |code| ChildOutcome {
@@ -3499,6 +3511,7 @@ mod tests {
         let session = DesignSession::builder(DesignFixture::Absent)
             .build()
             .expect("build design session");
+        super::TEST_HOME.with(|home| *home.borrow_mut() = Some(session.root().join("home")));
         let plugin_root = session.root().join("plugin");
         fs::create_dir_all(&plugin_root).expect("create plugin root");
         let design_tmpdir = session.root().join("session-tmpdir");

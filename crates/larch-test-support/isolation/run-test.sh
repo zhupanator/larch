@@ -87,7 +87,9 @@ home="$run/$$"
 if [ -d "$home" ]; then
     rm -rf "$home"
 fi
-mkdir "$home"
+# The tests of one process share this home, so none may write to it: a test that
+# needs a home makes its own.
+mkdir -m 500 "$home"
 
 kept=(
     "HOME=$home"

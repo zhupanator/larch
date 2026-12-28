@@ -232,7 +232,7 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
             let stopped = match succeeded(dir, step) {
                 Ok(true) => Ok(Vec::new()),
                 Ok(false) => stop_left(run, dir, &dirs),
-                Err(why) => Err(unstopped(&why)),
+                Err(why) => Err(unowned(&why)),
             };
             return with_stopped(Outcome::ok(lines), stopped, beside);
         }
@@ -282,6 +282,12 @@ fn with_stopped(
 /// Why a stop that failed leaves the owner's jobs, and what to do next.
 fn unstopped(why: &str) -> String {
     format!("{why}: the owner's jobs may still run; make the same record again to stop them")
+}
+
+/// Why a replay stops no job when it can't tell whether a successor was
+/// briefed, whose jobs they would be.
+fn unowned(why: &str) -> String {
+    format!("{why}: the jobs left may be a successor's, so none was stopped")
 }
 
 /// Stop the jobs left under `dirs`, then take [`UNSTOPPED`] off `dir`.

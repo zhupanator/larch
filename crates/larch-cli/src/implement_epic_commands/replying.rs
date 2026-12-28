@@ -108,7 +108,19 @@ fn owner_number(name: &str) -> Option<u32> {
 /// The newest owner brief in the step directory (`brief-own.md` is owner 1,
 /// `brief-own-<n>.md` owner `n`): its owner's description and its time.
 pub(super) fn newest_owner(dir: &Path, step: &str) -> Result<(String, SystemTime), String> {
-    let (number, name) = file_names(dir)
+    newest_owner_of(file_names(dir), dir, step)
+}
+
+/// [`newest_owner`] among the `names` read from the step directory.
+///
+/// # Errors
+/// Names with no owner brief; a newest brief whose time can't be read.
+pub(super) fn newest_owner_of(
+    names: Vec<String>,
+    dir: &Path,
+    step: &str,
+) -> Result<(String, SystemTime), String> {
+    let (number, name) = names
         .into_iter()
         .filter_map(|name| Some((owner_number(&name)?, name)))
         .max()
@@ -140,7 +152,9 @@ pub(super) fn succeeded(dir: &Path, step: &str) -> Result<bool, String> {
     if !names.iter().any(|name| owner_number(name).is_some()) {
         return Ok(false);
     }
-    let (owner, brief) = newest_owner(dir, step)?;
+    // From the listing that was read whole: a second one could miss the
+    // successor's brief and take its predecessor's.
+    let (owner, brief) = newest_owner_of(names, dir, step)?;
     let file = dir.join("handback.md");
     let written = modified(&file).ok_or_else(|| format!("{}: no time", file.display()))?;
     match brief.cmp(&written) {

@@ -303,7 +303,7 @@ fn a_record_made_again_stops_the_jobs_its_failed_stop_left() {
     );
     fs::write(dir.join("handback.md"), handback).expect("handback");
     sandbox.reviewed("s4");
-    let failed = |grace: &str| {
+    let failed = |grace: &str, reason: &str| {
         let output = sandbox
             .larch()
             .env("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", grace)
@@ -315,16 +315,17 @@ fn a_record_made_again_stops_the_jobs_its_failed_stop_left() {
             .clone();
         let why = String::from_utf8(output.stderr).expect("utf8");
         assert!(why.contains("the lines on stdout stand: "), "{why}");
-        assert!(why.contains("make the same record again"), "{why}");
+        assert!(why.contains(reason), "{why}");
         let stdout = String::from_utf8(output.stdout).expect("utf8");
         stdout.lines().map(str::to_owned).collect::<Vec<_>>()
     };
+    let again = "make the same record again";
     // What the session acts on is printed all the same.
-    let lines = failed("soon");
+    let lines = failed("soon", again);
     assert_eq!(lines, ["found the parser drops a tab", "next agreed"]);
     assert!(dir.join("recorded.tsv").exists(), "the hand-back was not saved");
     // A replay whose stop fails too keeps the jobs to be stopped.
-    let lines = failed("soon");
+    let lines = failed("soon", again);
     assert!(lines[0].starts_with("replay s4: "), "{lines:?}");
     assert!(group_alive(sleeper));
 
@@ -334,10 +335,11 @@ fn a_record_made_again_stops_the_jobs_its_failed_stop_left() {
     assert_eq!(sandbox.verb(&["record", "--step", "s4"]).len(), 1);
     assert!(group_alive(sleeper), "a successor's job was stopped");
     // A brief whose time can't be told is no reason to skip the stop in
-    // silence.
+    // silence, nor to stop what may be a successor's.
     fs::remove_file(&successor).expect("no successor");
     symlink(dir.join("brief-own.md"), &successor).expect("link");
-    assert!(failed("2")[0].starts_with("replay s4: "));
+    let unowned = "the jobs left may be a successor's, so none was stopped";
+    assert!(failed("2", unowned)[0].starts_with("replay s4: "));
     assert!(group_alive(sleeper));
     fs::remove_file(successor).expect("no successor");
 

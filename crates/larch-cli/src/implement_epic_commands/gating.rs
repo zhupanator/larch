@@ -233,13 +233,14 @@ impl<'a> Waiter<'a> {
                 }
                 // Only checks left out are there: the rest may still come.
                 if judged.is_empty() && self.forge.kind() == ForgeKind::GitHub {
-                    return self.unregistered(&change.base, &unshown, &present).await;
+                    self.unregistered(&change.base, &unshown, &present).await
+                } else {
+                    let url = url.unwrap_or_else(|| change.url.clone());
+                    let runs_in = project.unwrap_or_else(|| self.project.clone());
+                    let looks = (checks.as_slice(), judged.as_slice());
+                    self.decide(&change, settings, looks, &url, seconds, &runs_in)
+                        .await
                 }
-                let url = url.unwrap_or_else(|| change.url.clone());
-                let runs_in = project.unwrap_or_else(|| self.project.clone());
-                let looks = (checks.as_slice(), judged.as_slice());
-                self.decide(&change, settings, looks, &url, seconds, &runs_in)
-                    .await
             }
             Gate::NotYet | Gate::NoHead => Ok(None),
             Gate::Absent(unshown) => self.absent(&change, open, Some(&unshown)).await,

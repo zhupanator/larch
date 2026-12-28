@@ -1538,7 +1538,7 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
                 fs::create_dir_all(log.parent().expect("step")).expect("dir");
                 fs::write(&log, &own).expect("log");
             }
-            fs::set_permissions(&shut, fs::Permissions::from_mode(0)).expect("mode");
+            fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).expect("mode");
             let carried = format!("carried 1 {}", broken.dir.display());
             if named {
                 let file = looped.scratch().join("next.md");

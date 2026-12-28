@@ -2584,7 +2584,7 @@ mod tests {
                 ][..],
             ),
             (FIXER, &["--step fix-{{round}}-check-<k>", push, log][..]),
-            (SESSION, &["`post-merge`, `clean`, `reformat-do`"][..]),
+            (SESSION, &["`land-record`, `clean`, `reformat-do`"][..]),
         ] {
             for form in forms {
                 assert!(text.contains(form), "{form}");

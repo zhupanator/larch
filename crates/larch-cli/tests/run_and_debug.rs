@@ -557,6 +557,31 @@ fn a_stopped_review_goes_on_without_a_second_paid_call() {
 
 /// The seeded skill, in the operator's checkout and in the repair's clone.
 const PROGRAM: &str = ".claude/skills/average/average";
+/// A new bug joins an open issue not yet started (#10054). This is the
+/// session's judgment, so only the text that tells it can be tested here: a
+/// small bug, one whose only match has started, one too large to join, and
+/// what stays private or an epic session's own.
+#[test]
+fn the_skill_says_when_a_bug_joins_an_open_issue() {
+    let skill = include_str!("../../../skills/run-and-debug/SKILL.md");
+    for part in [
+        "**Add it to an open issue** where it fits",
+        "must report only bugs of this skill or its tools",
+        "its work must not have started: no agent, branch, PR, plan or title such as `[IMPLEMENTING]`",
+        "its title must cover this one too",
+        "put the whole report in a comment, with `\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" tracking-issue append-comment --issue <n> --repo <owner>/<repo> --body-file <file>`",
+        "**Otherwise file it** through `/larch:issue`: when no such issue fits, or the bug would make one too large.",
+        "Give the issue a title that names the area, not the one symptom",
+        "On GitLab, where larch has no command that adds to an issue, always file through `/larch:issue`, and put bugs not filed yet that fit together into one new issue.",
+        "One issue is one repair.",
+        "Count each bug of a combined issue on its own",
+        "never add one to a public issue",
+        "The session alone adds bugs to the issues of its steps.",
+    ] {
+        assert!(skill.contains(part), "{part}");
+    }
+}
+
 const SEEDED: &str = include_str!("fixtures/run-and-debug/average");
 
 impl World {

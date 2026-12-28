@@ -231,8 +231,14 @@ pub fn resume_tail(dir: &Path, epic: &str, body: Option<&str>) -> [String; 2] {
         return [String::new(), String::new()];
     };
     let own = handback_run(dir, last.session);
-    let run = session_run(dir, own.as_deref(), epic, last.session, &last.id);
-    let left_by_run = || run.as_deref().map_or_default(|run| read(run, "epic.md"));
+    // A run that can't be read left no body: the file is then named, and what
+    // is left is told by `allowance::left`, which reads the runs itself.
+    let left_by_run = || {
+        session_run(dir, own.as_deref(), epic, last.session, &last.id)
+            .ok()
+            .flatten()
+            .map_or_default(|run| read(&run, "epic.md"))
+    };
     let body = body.map_or_else(
         || read_epic(epic).map_or_else(|_| left_by_run(), |view| view.body),
         str::to_owned,
@@ -1202,20 +1208,13 @@ fn read_handback(
     Ok(handback)
 }
 
-/// Keep session `n`'s question rows for the operator's answers (#9159):
-/// write them to `asked.tsv` and carry each open answer recorded
+/// Keep the question rows of the session's `run` for the operator's answers
+/// (#9159): write them to `asked.tsv` and carry each open answer recorded
 /// mid-session, and each a settle cut short must finish with, into
 /// `answers.md`. The rows kept.
-fn keep_questions(
-    dir: &Path,
-    own: Option<&Path>,
-    epic: &str,
-    n: u32,
-    id: &str,
-) -> Result<Vec<WaitingRow>, String> {
-    let run = session_run(dir, own, epic, n, id);
-    let asked = questions(run.as_deref());
-    if let (Some(run), false) = (&run, asked.is_empty()) {
+fn keep_questions(dir: &Path, run: Option<&Path>) -> Result<Vec<WaitingRow>, String> {
+    let asked = questions(run);
+    if let (Some(run), false) = (run, asked.is_empty()) {
         let mut kept = asked_rows(&asked, &run.display().to_string());
         let mut occurrences = Vec::new();
         for (row, kept) in asked.iter().zip(&mut kept) {
@@ -1238,17 +1237,20 @@ fn keep_questions(
 /// answers: `own`, the hand-back's run, when its `run.tsv` names `epic`,
 /// session `n` and its id `id`, else the newest run directory beside the
 /// loop's that does. Never another session's run.
+///
+/// # Errors
+/// As [`session_runs`].
 pub fn session_run(
     dir: &Path,
     own: Option<&Path>,
     epic: &str,
     n: u32,
     id: &str,
-) -> Option<PathBuf> {
+) -> Result<Option<PathBuf>, String> {
     if let Some(own) = own.filter(|own| run_is(own, epic, n, id)) {
-        return Some(own.to_path_buf());
+        return Ok(Some(own.to_path_buf()));
     }
-    session_runs(dir, epic, n, id).ok()?.pop()
+    Ok(session_runs(dir, epic, n, id)?.pop())
 }
 
 /// Every directory of the run root that holds the loop directory `dir`,
@@ -1510,10 +1512,10 @@ pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
 /// Fails on a ledger lock that can't be taken, a malformed or empty
 /// ledger, a `grants.tsv` that is there but can't be read or is malformed,
 /// an `answers.md` or `answered.tsv` the same, an epic
-/// description that can't be read, or a file error. The lock, ledger and
-/// `grants.tsv` refusals come before any write; the other read refusals
-/// come after the last end's `asked.tsv` is removed and before any other
-/// write.
+/// description or a run of the session that can't be read (#10076), or a
+/// file error. The lock, ledger and `grants.tsv` refusals come before any
+/// write; the other read refusals come after the last end's `asked.tsv` is
+/// removed and before any other write.
 pub fn conclude(
     dir: &Path,
     epic_now: EpicNow<'_>,
@@ -1535,7 +1537,6 @@ pub fn conclude(
     let grants = Evidence::<Grant>::read(dir)?;
     let cancel = cancel || stopped(dir, &rows)?.as_deref() == Some(CANCELLED);
     remove_asked(dir)?;
-    let keep = |own: Option<&Path>| keep_questions(dir, own, &epic, n, &id);
     let left = || match limited {
         Ok(None) => Ok(Left::Unlimited),
         _ => epic_now(&epic).map(|now| allowance::left(dir, &epic, &rows, &now.body)),
@@ -1549,13 +1550,15 @@ pub fn conclude(
         &epic,
         epic_now,
     )?;
-    let own = read.as_ref().ok().map(|back| PathBuf::from(&back.run));
+    let own = read.as_ref().ok().map(|back| Path::new(&back.run));
+    let run = session_run(dir, own, &epic, n, &id)?;
+    let keep = || keep_questions(dir, run.as_deref());
     let (mut lines, verdict, why, continuation) = match read {
         Err(why) => {
             let resume = previous_broken
                 .then(|| left().map(|left| left.line(&epic, "")))
                 .transpose()?;
-            keep(None)?;
+            keep()?;
             let why = one_line(&why);
             let lines = broken_lines(&why, resume);
             (lines, BROKEN.to_owned(), why, None)
@@ -1581,7 +1584,6 @@ pub fn conclude(
                 let table = || limit_table(dir, &rows, &handback.run);
                 limit_end(known, &limited, &why, resumed, table)
             };
-            let keep = || keep(Some(run));
             let lines = verdict_lines(dir, &handback, cancel, keep, left, resume_line, limit)?;
             (lines, handback.verdict.as_str().to_owned(), why, file)
         }
@@ -1602,7 +1604,7 @@ pub fn conclude(
         dir,
         epic: &epic,
         rows: &rows,
-        run: session_run(dir, own.as_deref(), &epic, n, &id),
+        run,
         verdict: &verdict,
         why: &why,
         root,
@@ -1814,12 +1816,19 @@ impl Ended<'_> {
         }
         for row in self.rows.iter().rev().skip(1) {
             let own = handback_run(self.dir, row.session);
-            let run = session_run(self.dir, own.as_deref(), self.epic, row.session, &row.id);
+            let n = row.session;
+            let run = match session_run(self.dir, own.as_deref(), self.epic, n, &row.id) {
+                Ok(run) => run,
+                Err(why) => {
+                    let why = format!("a run of session {n} can't be read: {why}");
+                    return explain_trip(Err(&why), "").lines;
+                }
+            };
             if approvals_left(run.as_deref(), &row.why).is_empty() {
                 break;
             }
             if row.verdict == tripwire || run.as_deref().is_some_and(trips) {
-                return trip_lines(run.as_deref(), row.session, self.root);
+                return trip_lines(run.as_deref(), n, self.root);
             }
         }
         Vec::new()

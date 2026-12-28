@@ -19,13 +19,14 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
         dispatch,
         ledger::read_pairs,
         looping::record_answer,
+        origins::record_report,
         recovering::{admit, recover},
         steps::{self, next},
     };
     use larch_core::implement_epic::{
         blocks::write_block,
         forge::{ChangeState, ForgeKind},
-        table::{StateTable, Step, StepKind, StepState, WaitingRow},
+        table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
         utc_seconds,
     };
     use std::{
@@ -1962,6 +1963,145 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
             assert_eq!(read(&run, None).len(), 1);
             let given = fs::read_to_string(run.dir.join("continued.md")).expect("continued");
             assert_eq!(given.trim(), says("Newer.").trim());
+        }
+    }
+
+    /// Start a session given `file`, with a run when `n` numbers it, and
+    /// break it off once the file is gone.
+    fn given_and_gone(looped: &Loop, file: &Path, n: Option<u32>) -> Option<PathBuf> {
+        fs::write(file, says("Of a lost file.")).expect("file");
+        let printed = looped
+            .start_limited(&looped.scratch(), Some("2"), &[], Some(file), None)
+            .expect("loop-start");
+        let run = n.map(|n| looped.run(n, value(&printed, "id")));
+        fs::remove_file(file).expect("gone");
+        break_off(looped);
+        run
+    }
+
+    /// #10076: the file a broken session started from is gone, and the session
+    /// had copied it nowhere: the line says so, with a run or without, with a
+    /// continuation of the epic or without, and no earlier session's file
+    /// stands in for it.
+    #[test]
+    fn a_starting_continuation_that_is_gone_is_told_as_lost() {
+        for (kind, with_run, epics) in KINDS.into_iter().flat_map(|kind| {
+            [(true, true), (true, false), (false, true), (false, false)]
+                .map(|(with_run, epics)| (kind, with_run, epics))
+        }) {
+            let (looped, _) = first(kind);
+            break_off(&looped);
+            if epics {
+                on_epic(&looped, kind, &says("Of the epic."));
+            }
+            let earlier = looped.scratch().join("earlier.md");
+            fs::write(&earlier, says("Of an earlier session.")).expect("file");
+            let old = session(&looped, kind, 2);
+            lines(carrying::read(&old.dir, Some(&earlier)));
+            break_off(&looped);
+            let gone = looped.scratch().join("gone.md");
+            let lost = given_and_gone(&looped, &gone, with_run.then_some(3));
+            let run = session(&looped, kind, 4);
+            let own = run.dir.join("continued.md");
+            assert_eq!(
+                lines(carrying::read(&run.dir, None)),
+                [
+                    if epics {
+                        format!("continuation {}", own.display())
+                    } else {
+                        "continuation none".to_owned()
+                    },
+                    format!(
+                        "stale session 3 run {} continuation lost {}",
+                        lost.map_or_else(|| "none".to_owned(), |run| run.display().to_string()),
+                        gone.display()
+                    ),
+                ]
+            );
+            assert_eq!(own.exists(), epics);
+            if epics {
+                let read = fs::read_to_string(&own).expect("continued");
+                assert_eq!(read.trim(), says("Of the epic.").trim());
+            }
+        }
+    }
+
+    /// #10076: a starting continuation that is there and can't be read, the
+    /// run's copy or the file given, fails the read, which names it.
+    #[test]
+    fn a_starting_continuation_that_cannot_be_read_is_named() {
+        for (kind, copied) in KINDS
+            .into_iter()
+            .flat_map(|kind| [(kind, true), (kind, false)])
+        {
+            let (looped, _) = first(kind);
+            break_off(&looped);
+            on_epic(&looped, kind, &says("Of the epic."));
+            let given = looped.scratch().join("given.md");
+            let old = given_and_gone(&looped, &given, Some(2)).expect("run");
+            let file = if copied {
+                old.join("continued.md")
+            } else {
+                given
+            };
+            // A link to itself: there, and no metadata to be had.
+            std::os::unix::fs::symlink(&file, &file).expect("link");
+            let run = session(&looped, kind, 3);
+            let why = carrying::read(&run.dir, None)
+                .map(drop)
+                .expect_err("unread");
+            assert!(why.contains(&file.display().to_string()), "{why}");
+            assert!(!run.dir.join("continued.md").exists());
+        }
+    }
+
+    /// #10076: while the run of the session under way can't be read, an
+    /// answer, a report and the session's end each fail and name it, and
+    /// nothing is written; once it can, its question is kept.
+    #[test]
+    fn an_unread_run_fails_the_answer_the_report_and_the_end() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for kind in KINDS {
+            let (looped, run) = first(kind);
+            run.save_waiting(&[WaitingRow {
+                kind: WaitingKind::Question,
+                reference: "q1".to_owned(),
+                holds: vec!["s1".to_owned()],
+                since: "2026-01-01T00:00:00Z".to_owned(),
+                why: "Go on?".to_owned(),
+            }])
+            .expect("waiting");
+            let mode = |mode| {
+                fs::set_permissions(&run.dir, fs::Permissions::from_mode(mode)).expect("mode");
+            };
+            mode(0o600);
+            if fs::read(run.dir.join("run.tsv")).is_ok() {
+                mode(0o700);
+                continue; // The superuser reads all.
+            }
+            let (dir, pace) = (looped.dir(), Pace::fake(0));
+            let sessions = || fs::read_to_string(dir.join("sessions.tsv")).expect("ledger");
+            let before = sessions();
+            let refused = [
+                record_answer(&dir, "q1", "Yes.", None, &pace).map(drop),
+                record_report(&dir, "a", "A report.", looped.root(), &pace).map(drop),
+                looped.end_as(false).map(drop),
+            ];
+            mode(0o700);
+            let file = run.dir.join("run.tsv").display().to_string();
+            for refused in refused {
+                let why = refused.expect_err("unread");
+                assert!(why.contains(&file), "{why}");
+            }
+            assert_eq!(sessions(), before);
+            for name in ["asked.tsv", "answers.md", "answered.tsv", "reports.tsv"] {
+                assert!(!dir.join(name).exists(), "{name}");
+            }
+            record_answer(&dir, "q1", "Yes.", None, &pace).expect("answer");
+            break_off(&looped);
+            let kept = |name: &str| fs::read_to_string(dir.join(name)).expect(name);
+            assert!(kept("asked.tsv").contains("Go on?"));
+            assert!(kept("answers.md").contains("Yes."));
         }
     }
 

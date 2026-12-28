@@ -495,11 +495,12 @@ fn joined_log(
 
 /// `continuation-read --run <run> [--file <f>]` (rules 5 to 7). With no file,
 /// and the epic's continuation older than the newest broken session, it reads
-/// the one that session started from (#10076).
+/// the one that session started from, or the epic's when that one is gone
+/// (#10076).
 ///
 /// # Errors
-/// Refuses a protocol-1 run, a continuation that fails its check, and any
-/// carried path rule 6 refuses, copying nothing.
+/// Refuses a protocol-1 run, a continuation that can't be read or fails its
+/// check, and any carried path rule 6 refuses, copying nothing.
 pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
     let run = Run::open(run_dir)?;
     if run.protocol()? != 2 {
@@ -511,10 +512,14 @@ pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
         Some(_) => None,
         None => super::recovering::stale_continuation(&run)?,
     };
-    let text = match file.or_else(|| stale.as_ref()?.started_from.as_deref()) {
+    let text = match file.or_else(|| stale.as_ref()?.file()) {
         Some(path) => read_file(path)?,
         None if run.exists(EPIC_CONTINUATION) => run.read(EPIC_CONTINUATION),
-        None => return Ok(Outcome::ok(vec!["continuation none".to_owned()])),
+        None => {
+            let mut lines = vec!["continuation none".to_owned()];
+            lines.extend(stale.map(|stale| stale.line()));
+            return Ok(Outcome::ok(lines));
+        }
     };
     let named = check_continuation_for(&run, &text, false)?;
     run.write(CONTINUED, &text)?;

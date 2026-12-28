@@ -442,6 +442,8 @@ fn rust_dependency_cache_consumers_match_the_published_profile() {
         &[
             "cargo nextest run --workspace",
             "cargo build --locked --package larch-cli",
+            // A red shard names all its failing tests, not only the first.
+            "cargo llvm-cov nextest --no-report --no-fail-fast",
         ],
     );
 

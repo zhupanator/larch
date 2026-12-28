@@ -517,7 +517,8 @@ runs:
           if [ "$COVERAGE_SHARD_COUNT" -gt 1 ]; then
             partition_arguments=(--partition "hash:${COVERAGE_SHARD_INDEX}/${COVERAGE_SHARD_COUNT}")
           fi &&
-          cargo llvm-cov nextest --no-report \
+          # A red shard runs its other tests too, so one run names every failure.
+          cargo llvm-cov nextest --no-report --no-fail-fast \
             --workspace --all-features --locked --test-threads "$1" \
             --status-level slow --final-status-level slow "${partition_arguments[@]}"
         )

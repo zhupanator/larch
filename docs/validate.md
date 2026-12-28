@@ -16,6 +16,11 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 Run `make validate` before a branch's first push and after each later change to
 its code. The checkout must be clean, since the receipt is for a commit.
 
+For `make validate-quick`, a package is affected by its own files, by a file
+outside `crates/` that its Rust files name, and by the packages it is built on.
+`fixtures/`, `test_data/` and the workspace's own files affect every package. It
+names the changed files for which it ran no test.
+
 `FAIL` names the first check that failed and prints the end of its log.
 `FAIL machine problem, no failed test` says that the Mac was the reason, and
 nothing about the code.
@@ -43,8 +48,9 @@ It stops at the first failure, with what is cheap first:
    tests with the doctests, and the 88% limit with CI's exclusions.
 
 The checks don't see the caller's `LARCH_*`, `CARGO_*`, `RUST*`, `GIT_*`,
-`LLVM_*` and `MAKE*` settings. `crates/larch-validate/src/checks.rs` lists the
-checks, and `pins.rs` the versions and limits, which a test compares with CI's.
+`LLVM_*`, `MAKE*`, `VALIDATE_*`, `HARNESS_*`, `SKIP` and `PRE_COMMIT*` settings.
+`crates/larch-validate/src/checks.rs` lists the checks, and `pins.rs` the
+versions and limits, which a test compares with CI's.
 
 ## The receipt
 
@@ -55,11 +61,11 @@ and is then read back.
 
 A tree that has a receipt is not checked again. Only the commits that a push
 would add are still scanned for secrets, since the receipt covers the tree and
-not the way to it.
+not the way to it. That scan takes a turn in the queue like any other run.
 
 Raise `CONTRACT` in `pins.rs` when what is checked changes in a way that the
 tree doesn't show. A receipt is removed once its commit is 14 days old, unless
-an open pull request has that commit or builds on it.
+an open pull request has that commit or its tree, or builds on it.
 
 A receipt guards against forgetting, not against forging. See
 [Workflow Trust and Mutations](security/workflow-trust-and-mutations.md).
@@ -70,7 +76,8 @@ All clones on the machine share one queue in `~/.cache/larch-validate/`, and
 requests take turns in the order asked. Equal requests are joined: the same
 commit, remote, contract and number of threads. A worker holds a file lock for
 its whole life, so a dead one is noticed without trusting a pid, and the next
-worker stops the programs that it left.
+worker stops the programs that it left. A git or gh call that takes over 5
+minutes is stopped and fails the request, so it can't hold the queue.
 
 Each request keeps its progress and logs in a directory of its own. The last 20
 are kept.

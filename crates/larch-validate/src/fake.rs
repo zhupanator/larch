@@ -18,6 +18,8 @@ pub struct FakeHost {
     signalled: RefCell<BTreeSet<u32>>,
     answer: RefCell<Option<Answer>>,
     pub asked: RefCell<Vec<String>>,
+    /// The settings given to the last program.
+    pub env: RefCell<Vec<(String, String)>>,
     pub clock: Cell<u64>,
     /// `fseventsd` in KiB at each look; the last value stays.
     pub memory: RefCell<Vec<u64>>,
@@ -91,6 +93,7 @@ impl FakeHost {
     fn reply(&self, step: &Step) -> (bool, String) {
         let line = step.argv.join(" ");
         self.asked.borrow_mut().push(line.clone());
+        self.env.borrow_mut().clone_from(&step.env);
         self.answer
             .borrow()
             .as_ref()

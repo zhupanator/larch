@@ -6,9 +6,16 @@ use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::children;
+
 const LOOK_AT_PROCESSES: Duration = Duration::from_secs(5);
+const PS: &str = "ps";
+/// How long one call of git, gh, `ps` or an installer may take. One that hangs
+/// would hold the queue for every clone.
+pub const CALL: Duration = Duration::from_secs(300);
 
 /// One program to start.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -56,7 +63,8 @@ pub enum Ended {
 }
 
 pub trait Host {
-    /// Run a short program to its end: whether it passed, and its output.
+    /// Run a short program to its end: whether it passed, and its output. One
+    /// that doesn't end in time is stopped, and that is an error.
     fn capture(&self, step: &Step) -> Result<(bool, String), String>;
     /// Run a program with its output in `log`. `watch` sees the processes every
     /// few seconds, and ends the program by returning false.
@@ -76,12 +84,26 @@ pub struct Machine {
     /// Give each check a process group of its own, for a run that nobody
     /// watches. Without it, what stops the caller's group stops the check too.
     pub own_groups: bool,
+    /// How long a call of `capture` may take.
+    pub answer_within: Duration,
 }
 
 /// Settings of the caller that would change what is built or checked.
 fn foreign(name: &str) -> bool {
     [
-        "LARCH_", "CARGO_", "RUST", "GIT_", "LLVM_", "MAKE", "MFLAGS",
+        "LARCH_",
+        "CARGO_",
+        "RUST",
+        "GIT_",
+        "LLVM_",
+        "MAKE",
+        "MFLAGS",
+        // The Makefile takes these from the environment.
+        "VALIDATE_",
+        "HARNESS_",
+        // Pre-commit passes the hooks that SKIP names without running them.
+        "SKIP",
+        "PRE_COMMIT",
     ]
     .iter()
     .any(|prefix| name.starts_with(prefix))
@@ -106,9 +128,35 @@ fn command(step: &Step) -> Result<Command, String> {
 
 impl Host for Machine {
     fn capture(&self, step: &Step) -> Result<(bool, String), String> {
-        let output = command(step)?
-            .output()
+        let child = command(step)?
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|error| cannot_start(step, &error))?;
+        let root = child.id();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            // Nobody listens any more once the time is up.
+            let _ = sender.send(child.wait_with_output());
+        });
+        let Ok(output) = receiver.recv_timeout(self.answer_within) else {
+            let mut pids = BTreeSet::from([root]);
+            // The look at the processes is such a call itself.
+            if step.name != PS
+                && let Ok(processes) = self.processes()
+            {
+                let running = children::family(root, &processes);
+                pids.extend(running.iter().map(|process| process.pid));
+            }
+            self.signal("-KILL", &pids);
+            let call: Vec<&str> = step.argv.iter().take(2).map(String::as_str).collect();
+            return Err(format!(
+                "`{}` did not end within {} s and was stopped",
+                call.join(" "),
+                self.answer_within.as_secs()
+            ));
+        };
+        let output = output.map_err(|error| format!("{}: {error}", step.name))?;
         let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
         if !output.status.success() {
             text.push_str(&String::from_utf8_lossy(&output.stderr));
@@ -155,7 +203,7 @@ impl Host for Machine {
 
     fn processes(&self) -> Result<Vec<Process>, String> {
         let columns = "pid=,ppid=,pgid=,rss=,stat=,lstart=,comm=";
-        let mut step = Step::new("ps", Path::new("/"), &["ps", "-axo", columns]);
+        let mut step = Step::new(PS, Path::new("/"), &[PS, "-axo", columns]);
         step.env.push(("LC_ALL".to_owned(), "C".to_owned()));
         let (passed, text) = self.capture(&step)?;
         if !passed {
@@ -213,6 +261,42 @@ pub fn parse_process(line: &str) -> Option<Process> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::starts;
+    use std::fs;
+
+    /// It needs real programs: only they show that nothing is left running.
+    #[test]
+    fn a_call_that_does_not_end_is_stopped_with_what_it_started() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let nested = home.path().join("nested");
+        let script = "sleep 600 & echo $! > nested; wait";
+        let step = Step::new("git", home.path(), &["sh", "-c", script]);
+        let mut host = Machine {
+            own_groups: true,
+            answer_within: Duration::from_millis(100),
+        };
+        // On a loaded machine the program may have started nothing by then.
+        let nested: u32 = loop {
+            let why = host.capture(&step).expect_err("it never ends");
+            assert!(why.contains("`sh -c` did not end within"), "{why}");
+            let text = fs::read_to_string(&nested).unwrap_or_default();
+            if text.ends_with('\n') {
+                break text.trim().parse().expect("a pid");
+            }
+            host.answer_within *= 2;
+        };
+        host.answer_within = Duration::from_secs(60);
+        let began = Instant::now();
+        loop {
+            let processes = host.processes().expect("processes");
+            if processes.iter().all(|process| process.pid != nested) {
+                break;
+            }
+            assert!(began.elapsed() < Duration::from_secs(60), "it still runs");
+            host.sleep(Duration::from_millis(10));
+        }
+    }
 
     #[test]
     fn a_row_of_ps_keeps_spaces_in_the_program() {
@@ -234,6 +318,10 @@ mod tests {
             "LARCH_BINARY",
             "GIT_DIR",
             "MAKEFLAGS",
+            "SKIP",
+            "PRE_COMMIT_HOME",
+            "VALIDATE_CHANGED",
+            "HARNESS_LARCH",
         ] {
             assert!(foreign(name), "{name}");
         }

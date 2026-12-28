@@ -136,7 +136,10 @@ mod tests {
     fn what_a_dead_run_left_is_stopped_with_all_it_started() {
         let _alone = starts();
         let request = tempfile::tempdir().expect("request");
-        let host = Machine { own_groups: true };
+        let host = Machine {
+            own_groups: true,
+            answer_within: Duration::from_secs(60),
+        };
         let script = "sleep 60 & echo $! > nested; wait";
         let step = Step::new("left", request.path(), &["sh", "-c", script]);
         let nested = request.path().join("nested");

@@ -11,22 +11,48 @@ use crate::host::{Ended, Host, Step};
 use crate::pins::TEST_THREADS;
 use crate::worker::{last_lines, memory_kib};
 
-/// The packages that hold a changed file, and every package built on one.
-/// `packages` is each package with the workspace packages it depends on.
-pub fn affected(changed: &[String], packages: &[(String, Vec<String>)]) -> BTreeSet<String> {
-    let whole = |path: &String| {
-        ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"].contains(&path.as_str())
-            || path.starts_with(".cargo/")
-    };
-    let everything = changed.iter().any(whole);
-    let mut affected: BTreeSet<String> = packages
-        .iter()
-        .filter(|(name, _)| {
-            let directory = format!("crates/{name}/");
-            everything || changed.iter().any(|path| path.starts_with(&directory))
-        })
-        .map(|(name, _)| name.clone())
-        .collect();
+/// Files that every package is built or tested with.
+fn is_for_all(path: &str) -> bool {
+    ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"].contains(&path)
+        || [".cargo/", "fixtures/", "test_data/"]
+            .iter()
+            .any(|directory| path.starts_with(directory))
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The packages that the changed files affect, and the changed files that
+/// affect none. A package is affected by its own files, by a file outside
+/// `crates/` that its Rust files name, and by the packages it is built on.
+/// `packages` is each package with the workspace packages it depends on, and
+/// `named` is what `Git::named` found.
+pub fn affected(
+    changed: &[String],
+    packages: &[(String, Vec<String>)],
+    named: &[(String, String)],
+) -> (BTreeSet<String>, Vec<String>) {
+    let mut affected = BTreeSet::new();
+    let mut untested = Vec::new();
+    for path in changed {
+        let outside = !path.starts_with("crates/");
+        let before = untested.len();
+        untested.push(path.clone());
+        for (package, _) in packages {
+            let directory = format!("crates/{package}/");
+            // Where one name is a part of another, git reports the longer one.
+            let is_named = || {
+                named.iter().any(|(file, name)| {
+                    file.starts_with(&directory) && name.contains(file_name(path))
+                })
+            };
+            if is_for_all(path) || path.starts_with(&directory) || outside && is_named() {
+                affected.insert(package.clone());
+                untested.truncate(before);
+            }
+        }
+    }
     loop {
         let before = affected.len();
         for (name, dependencies) in packages {
@@ -35,7 +61,7 @@ pub fn affected(changed: &[String], packages: &[(String, Vec<String>)]) -> BTree
             }
         }
         if affected.len() == before {
-            return affected;
+            return (affected, untested);
         }
     }
 }
@@ -65,10 +91,27 @@ fn packages(root: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
 }
 
 pub fn run(host: &dyn Host, root: &Path, memory_limit_kib: u64) -> Result<(), String> {
-    let changed = Git::new(host, root).changed()?;
-    let affected = affected(&changed, &packages(root)?);
+    let git = Git::new(host, root);
+    let changed = git.changed()?;
+    let outside: BTreeSet<&str> = changed
+        .iter()
+        .filter(|path| !path.starts_with("crates/") && !is_for_all(path))
+        .map(|path| file_name(path))
+        .collect();
+    let named = if outside.is_empty() {
+        Vec::new()
+    } else {
+        git.named(&outside.into_iter().collect::<Vec<_>>())?
+    };
+    let (affected, untested) = affected(&changed, &packages(root)?, &named);
+    if !untested.is_empty() {
+        println!(
+            "no test is run for these, which no package holds or names: {}",
+            untested.join(", ")
+        );
+    }
     if affected.is_empty() {
-        println!("PASS: no changed file belongs to a package, so there is nothing to compile");
+        println!("PASS: no changed file affects a package, so there is nothing to compile");
         return Ok(());
     }
     let list: Vec<&str> = affected.iter().map(String::as_str).collect();
@@ -147,8 +190,10 @@ pub fn run(host: &dyn Host, root: &Path, memory_limit_kib: u64) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::FakeHost;
 
-    fn names(changed: &[&str]) -> Vec<String> {
+    /// The affected packages, and the files that affect none.
+    fn names(changed: &[&str]) -> (Vec<String>, Vec<String>) {
         let packages = [
             ("core".to_owned(), vec![]),
             ("adapters".to_owned(), vec!["core".to_owned()]),
@@ -156,17 +201,57 @@ mod tests {
             ("lint".to_owned(), vec![]),
         ];
         let changed: Vec<String> = changed.iter().map(|path| (*path).to_owned()).collect();
-        affected(&changed, &packages).into_iter().collect()
+        let named = [
+            ("crates/adapters/src/pins.rs", "Makefile"),
+            ("crates/lint/tests/docs.rs", "rust-linting.md"),
+        ]
+        .map(|(file, name)| (file.to_owned(), name.to_owned()));
+        let (affected, untested) = affected(&changed, &packages, &named);
+        (affected.into_iter().collect(), untested)
     }
 
     #[test]
     fn a_change_affects_every_package_built_on_it() {
         assert_eq!(
-            names(&["crates/core/src/lib.rs"]),
+            names(&["crates/core/src/lib.rs"]).0,
             ["adapters", "cli", "core"]
         );
-        assert_eq!(names(&["crates/lint/src/lib.rs"]), ["lint"]);
-        assert_eq!(names(&["docs/linting.md"]), Vec::<String>::new());
-        assert_eq!(names(&["Cargo.lock"]).len(), 4);
+        assert_eq!(names(&["crates/lint/src/lib.rs"]).0, ["lint"]);
+        for path in ["Cargo.lock", "fixtures/plan.md", "test_data/git/refs.tar"] {
+            assert_eq!(names(&[path]).0.len(), 4, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_a_package_names_affects_it_and_what_is_built_on_it() {
+        assert_eq!(names(&["Makefile"]).0, ["adapters", "cli"]);
+        assert_eq!(names(&["docs/linting.md"]).0, ["lint"]);
+        let (affected, untested) = names(&["docs/other.md", "Makefile"]);
+        assert_eq!(affected, ["adapters", "cli"]);
+        assert_eq!(untested, ["docs/other.md"]);
+    }
+
+    #[test]
+    fn a_run_tests_the_package_that_embeds_a_changed_file() {
+        let root = tempfile::tempdir().expect("root");
+        for name in ["larch-a", "larch-b"] {
+            let directory = root.path().join("crates").join(name);
+            fs::create_dir_all(&directory).expect("directory");
+            fs::write(directory.join("Cargo.toml"), "").expect("manifest");
+        }
+        let host = FakeHost::default();
+        host.answers(|line| {
+            let text = match line {
+                _ if line.starts_with("git diff") => "ci/ci.yaml\n",
+                _ if line.starts_with("git grep") && line.contains("-e ci.yaml --") => {
+                    "crates/larch-a/src/pins.rs\0ci.yaml\n"
+                }
+                _ => "",
+            };
+            Some((true, text.to_owned()))
+        });
+        run(&host, root.path(), 1).expect("a pass");
+        assert!(host.was_asked("cargo test --package larch-a --all-features"));
+        assert!(!host.was_asked("larch-b"));
     }
 }

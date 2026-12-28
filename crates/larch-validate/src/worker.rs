@@ -98,34 +98,11 @@ impl Worker<'_> {
 
     fn validate(&self) -> Result<String, Stop> {
         self.unchanged()?;
-        if !self.settings.measure
-            && let Some(commit) = self.git().receipt(&self.wanted.tree)?
-        {
-            // The receipt covers the tree, not the commits on the way to it.
-            self.steps(&self.secret_scans()?)?;
-            self.unchanged()?;
-            return Ok(format!("the receipt of {commit} covers this tree"));
-        }
-        self.wait_for_turn()?;
-        let began = self.host.now();
         let mut paused = 0;
+        self.wait_for_turn(&mut paused)?;
+        let began = self.host.now();
         for attempt in 0..=MACHINE_RETRIES {
-            self.unchanged()?;
-            let started = self.host.now();
-            match self.all_checks() {
-                Ok(()) => {
-                    self.unchanged()?;
-                    let seconds = self.host.now().saturating_sub(started);
-                    write_whole(
-                        &self.queue.root.join("last-run-seconds"),
-                        &seconds.to_string(),
-                    )?;
-                    let commit = self.git().publish(&self.wanted)?;
-                    return Ok(format!(
-                        "in {} s, with a receipt at {commit}",
-                        self.host.now().saturating_sub(began)
-                    ));
-                }
+            match self.attempt(began) {
                 Err(Stop::Machine(why)) => {
                     write_whole(&self.queue.root.join(HOLD), &why)?;
                     self.progress(&why);
@@ -134,11 +111,37 @@ impl Worker<'_> {
                     }
                     self.pause(&why, &mut paused)?;
                 }
-                Err(failed) => return Err(failed),
+                ended => return ended,
             }
         }
         Err(Stop::Failed(
             "the attempts ended without a result".to_owned(),
+        ))
+    }
+
+    /// Use the receipt of the tree, or do every check and publish one.
+    fn attempt(&self, began: u64) -> Result<String, Stop> {
+        self.unchanged()?;
+        if !self.settings.measure
+            && let Some(commit) = self.git().receipt(&self.wanted.tree)?
+        {
+            // The receipt covers the tree, not the commits on the way to it.
+            self.steps(&self.secret_scans()?)?;
+            self.unchanged()?;
+            return Ok(format!("the receipt of {commit} covers this tree"));
+        }
+        let started = self.host.now();
+        self.all_checks()?;
+        self.unchanged()?;
+        let seconds = self.host.now().saturating_sub(started);
+        write_whole(
+            &self.queue.root.join("last-run-seconds"),
+            &seconds.to_string(),
+        )?;
+        let commit = self.git().publish(&self.wanted)?;
+        Ok(format!(
+            "in {} s, with a receipt at {commit}",
+            self.host.now().saturating_sub(began)
         ))
     }
 
@@ -154,7 +157,7 @@ impl Worker<'_> {
     }
 
     /// Wait until every earlier request has ended, and stop what dead ones left.
-    fn wait_for_turn(&self) -> Result<(), Stop> {
+    fn wait_for_turn(&self, paused: &mut u64) -> Result<(), Stop> {
         self.progress("waiting for its turn");
         loop {
             if let Some(status) = self.request.status() {
@@ -175,20 +178,23 @@ impl Worker<'_> {
             self.host.sleep(Duration::from_secs(2));
         }
         if let Some(why) = hold(self.host, self.queue, self.settings.memory_limit_kib)? {
-            self.pause(&why, &mut 0)?;
+            self.pause(&why, paused)?;
         }
         Ok(())
     }
 
     /// Wait for the memory to fall: 45 minutes at most over the whole request,
     /// and never so long that the run after it would miss the nearest deadline.
+    /// `paused` is what the request has waited so far, in seconds.
     fn pause(&self, why: &str, paused: &mut u64) -> Result<(), Stop> {
         let expected = fs::read_to_string(self.queue.root.join("last-run-seconds"))
             .ok()
             .and_then(|text| text.trim().parse().ok())
             .unwrap_or(EXPECTED_RUN_S);
         self.progress("paused until the memory has fallen");
+        let (before, began) = (*paused, self.host.now());
         loop {
+            *paused = before + self.host.now().saturating_sub(began);
             if hold(self.host, self.queue, self.settings.memory_limit_kib)?.is_none() {
                 return Ok(());
             }
@@ -197,7 +203,6 @@ impl Worker<'_> {
             }
             self.sign_of_life("still paused");
             self.host.sleep(Duration::from_secs(30));
-            *paused += 30;
         }
     }
 
@@ -500,6 +505,53 @@ mod tests {
         );
         scene.host.memory.replace(vec![1]);
         assert_eq!(hold(&scene.host, &scene.queue, MEMORY_LIMIT_KIB), Ok(None));
+    }
+
+    #[test]
+    fn a_memory_stop_while_a_receipt_is_reused_protects_the_machine_too() {
+        let grown = scene(true, "");
+        let (waiting, _alive) = grown.queue.add("y").expect("another request");
+        grown.host.memory.replace(vec![MEMORY_LIMIT_KIB + 1]);
+        let status = result(&grown, false);
+        assert!(status.starts_with("MACHINE fseventsd grew"), "{status}");
+        assert!(status.contains("during secrets"), "{status}");
+        assert!(waiting.status().expect("ended too").starts_with("MACHINE"));
+        assert!(grown.queue.root.join(HOLD).exists());
+
+        let fallen = scene(true, "");
+        fallen
+            .host
+            .memory
+            .replace(vec![MEMORY_LIMIT_KIB + 1, MEMORY_LIMIT_KIB + 1, 1]);
+        assert!(result(&fallen, false).contains("covers this tree"));
+    }
+
+    #[test]
+    fn a_receipt_is_looked_for_only_in_turn() {
+        let mut later = scene(true, "");
+        let (request, _alive) = later.queue.add("y").expect("a later request");
+        // The first request goes on, so only this end lets the second one out.
+        request.end("MACHINE reported by the first\n").expect("end");
+        later.request = request;
+        assert!(result(&later, false).starts_with("MACHINE"));
+        assert!(!later.host.was_asked("git ls-remote"));
+    }
+
+    #[test]
+    fn a_hold_before_the_turn_counts_toward_the_wait_for_memory() {
+        let scene = scene(false, "");
+        fs::write(scene.queue.root.join(HOLD), "fseventsd grew").expect("hold");
+        // Half an hour of the hold, a look that ends it, and a new growth.
+        let mut memory = vec![MEMORY_LIMIT_KIB + 1; 60];
+        memory.extend([1, MEMORY_LIMIT_KIB + 1]);
+        scene.host.memory.replace(memory);
+        assert!(result(&scene, false).starts_with("MACHINE fseventsd grew"));
+        assert!(scene.host.was_asked("validate-linters"));
+        let waited = scene.host.clock.get();
+        assert!(
+            (MACHINE_WAIT_S..MACHINE_WAIT_S + 120).contains(&waited),
+            "{waited}"
+        );
     }
 
     #[test]

@@ -156,7 +156,8 @@ validate-quick:
 
 # Every linter that CI runs, at CI's versions. Each prints its output whole, and
 # `make -k` runs the others after one fails. VALIDATE_CHANGED=1 gives the
-# linters that take files the changed ones only.
+# linters that take files the changed ones only. What the caller set for
+# pre-commit is cleared, since it passes a hook that SKIP names unrun.
 VALIDATE_HOOKS := markdownlint jsonlint actionlint shellcheck bash-syntax-check
 VALIDATE_HOOK_TARGETS := $(addprefix validate-hook-,$(VALIDATE_HOOKS))
 VALIDATE_LINTERS := $(VALIDATE_HOOK_TARGETS) validate-lint-rust-fmt validate-lint-pipes validate-lint-agent-lint validate-lint-agnix validate-lint-lintlang
@@ -165,6 +166,7 @@ validate-linters: $(VALIDATE_LINTERS)
 VALIDATE_CHANGED ?=
 VALIDATE_FILES = $(if $(VALIDATE_CHANGED),--files $$files,--all-files)
 VALIDATE_LINT = @export PATH="$(VALIDATE_TOOLS)/bin:$$PATH"; \
+	unset SKIP $$(env | sed -n 's/^\(PRE_COMMIT[A-Za-z0-9_]*\)=.*/\1/p'); \
 	if ! test -x "$(VALIDATE_TOOLS)/bin/pre-commit"; then echo "FAIL $@: pinned tools are missing. Run 'make validate-tools' once."; exit 1; fi; \
 	if out="$$( ($(1)) 2>&1 )"; then echo "ok $@"; else printf 'FAIL %s\n%s\n' "$@" "$$out"; exit 1; fi
 

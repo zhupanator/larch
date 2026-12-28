@@ -45,7 +45,10 @@ fn main() -> ExitCode {
 
 fn dispatch(arguments: &[String]) -> Result<(), String> {
     let root = std::env::current_dir().map_err(|error| error.to_string())?;
-    let machine = Machine { own_groups: false };
+    let machine = Machine {
+        own_groups: false,
+        answer_within: host::CALL,
+    };
     let (verb, rest) = arguments
         .split_first()
         .ok_or("usage: larch-validate start|wait|quick|tools")?;
@@ -212,7 +215,10 @@ fn work(root: &Path, arguments: &[String]) -> Result<(), String> {
     };
     let request = Request::at(PathBuf::from(directory)).ok_or("no request directory")?;
     let queue = open_queue()?;
-    let host = Machine { own_groups: true };
+    let host = Machine {
+        own_groups: true,
+        answer_within: host::CALL,
+    };
     let named = request
         .identity
         .split('-')

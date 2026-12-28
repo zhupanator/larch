@@ -41,6 +41,14 @@ impl<'a> Git<'a> {
         let mut step = Step::new(program, &self.root, &argv);
         step.env
             .push(("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()));
+        if program == "git" && ["fetch", "ls-remote", "push"].contains(&arguments[0]) {
+            // The variable would replace the ssh that git is configured to use.
+            let (_, configured) = self.ask("git", &["config", "--get", "core.sshCommand"])?;
+            if configured.trim().is_empty() {
+                let ssh = "ssh -o BatchMode=yes".to_owned();
+                step.env.push(("GIT_SSH_COMMAND".to_owned(), ssh));
+            }
+        }
         self.host.capture(&step)
     }
 
@@ -97,6 +105,35 @@ impl<'a> Git<'a> {
             .lines()
             .chain(new.lines())
             .map(ToOwned::to_owned)
+            .collect())
+    }
+
+    /// Where the Rust files of the packages name one of the files `names`: the
+    /// Rust file, and what it names.
+    pub fn named(&self, names: &[&str]) -> Result<Vec<(String, String)>, String> {
+        let mut arguments = vec![
+            "grep",
+            // Git refuses the two together, and a user's settings can ask for both.
+            "--no-recurse-submodules",
+            "--untracked",
+            "--fixed-strings",
+            "--only-matching",
+            "--null",
+            "--no-color",
+            "--no-line-number",
+            "--no-column",
+        ];
+        arguments.extend(names.iter().flat_map(|name| ["-e", *name]));
+        arguments.extend(["--", "crates/*.rs"]);
+        let (passed, text) = self.ask("git", &arguments)?;
+        // Without a match git says nothing and fails.
+        if !passed && !text.is_empty() {
+            return Err(format!("git grep failed: {}", text.trim()));
+        }
+        Ok(text
+            .lines()
+            .filter_map(|line| line.split_once('\0'))
+            .map(|(file, name)| (file.to_owned(), name.to_owned()))
             .collect())
     }
 
@@ -195,6 +232,18 @@ impl<'a> Git<'a> {
         fetch.extend(heads.iter().copied());
         fetch.extend(receipts.iter().map(|(commit, _)| commit.as_str()));
         self.git(&fetch)?;
+        // A receipt covers a tree, and a rebased head can have the same one.
+        let trees = if heads.is_empty() {
+            String::new()
+        } else {
+            let mut show = vec!["show", "--no-patch", "--format=%T"];
+            show.extend(heads.iter().copied());
+            self.git(&show)?
+        };
+        let is_open = |name: &str| {
+            let tree = name.rsplit('/').next();
+            trees.lines().any(|open| Some(open) == tree)
+        };
         let mut old = Vec::new();
         for (commit, name) in &receipts {
             let date = self.git(&["show", "--no-patch", "--format=%ct", commit])?;
@@ -202,6 +251,7 @@ impl<'a> Git<'a> {
             if *commit != keep.commit
                 && *name != receipt_of(&keep.tree)
                 && date + RECEIPT_KEEP_S < self.host.now()
+                && !is_open(name)
                 && !self.is_built_on(commit, &heads)?
             {
                 old.push(format!("--force-with-lease={name}:{commit}"));
@@ -289,17 +339,18 @@ mod tests {
         assert!(why.contains("no right to push"), "{why}");
     }
 
-    /// Receipts of commits 1 to 4, of which 3 is new, 4 is built on by the open
-    /// pull request 9, and the request's own is 2.
+    /// Receipts of commits 1 to 5, of which 3 is new, 4 is built on by the open
+    /// pull request 9, which has the tree of 5, and the request's own is 2.
     fn receipts(open: &'static str) -> FakeHost {
         let host = FakeHost::default();
         host.clock.set(RECEIPT_KEEP_S * 2);
         host.answers(move |line| {
             let text = match line {
                 _ if line.starts_with("gh pr list") => open.to_owned(),
-                _ if line.starts_with("git ls-remote") => ['1', '2', '3', '4']
+                _ if line.starts_with("git ls-remote") => ['1', '2', '3', '4', '5']
                     .map(|commit| format!("{}\t{}\n", id(commit), receipt_of(&id(commit))))
                     .concat(),
+                _ if line.contains("--format=%T") => id('5'),
                 _ if line.starts_with("git show") && line.contains(&id('3')) => {
                     (RECEIPT_KEEP_S + 1).to_string()
                 }
@@ -327,6 +378,26 @@ mod tests {
                 id('1')
             )
         );
+    }
+
+    #[test]
+    fn ssh_asks_nothing_unless_git_has_a_command_of_its_own() {
+        let host = FakeHost::default();
+        let git = Git::new(&host, Path::new("/clone"));
+        let ssh = || {
+            let env = host.env.borrow();
+            env.iter()
+                .find(|(name, _)| name == "GIT_SSH_COMMAND")
+                .map(|(_, value)| value.clone())
+        };
+        git.listed("x").expect("a list");
+        assert_eq!(ssh().as_deref(), Some("ssh -o BatchMode=yes"));
+        host.answers(|line| {
+            line.ends_with("core.sshCommand")
+                .then(|| (true, "ssh -i key\n".to_owned()))
+        });
+        git.listed("x").expect("a list");
+        assert_eq!(ssh(), None);
     }
 
     #[test]

@@ -270,6 +270,7 @@ impl Owner {
         let mut state = self.world.forge.state();
         let comments = &mut state.changes.get_mut(&self.pr).expect("pr").comments;
         comments.retain(|comment| !names.iter().any(|name| comment.body.contains(name)));
+        drop(state);
     }
 
     /// Have the first comment posted once `answer` is written cut as `cut`.

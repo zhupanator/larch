@@ -32,7 +32,7 @@ mod scripted_session_tests {
     };
     use clap::Parser;
     use larch_core::implement_epic::{
-        forge::{FailureKind, ForgeKind},
+        forge::{ChangeState, FailureKind, ForgeKind},
         limit::RunLimit,
         settings::Settings,
         table::{StateTable, Step, StepKind, StepState},
@@ -2328,7 +2328,9 @@ mod scripted_session_tests {
             "No step under way forbids them now, as `/release` does between its mandatory waits.",
             "A step that another step can't go on without waits only for the last.",
             "with `set --run $RUN <step> blocked_by=<steps>`, each unfinished step that neither waits for it nor collects bugs",
-            "Where none can serve, leave its `start` line unacted and `watch`: `next` prints it again on a later pass.",
+            "Where none can serve, leave its `start` line unacted.",
+            "while a `start` is left unacted, after each `watch` and each inbox report run `next --run $RUN`, which prints it again, and judge the step again.",
+            "With no step under way, go on so for an hour at most, then end `blocked` in order, with the step and what holds it in the why and in the continuation.",
             "When the send failed, leave it unmarked",
             "run `anomaly --run $RUN --open` and put each line it prints into the report",
         ] {
@@ -2363,6 +2365,29 @@ mod scripted_session_tests {
                 assert_eq!(session.next(), ["start s2 issue", "go"]);
             }
             session.start_owner("s2", None);
+            assert_eq!(session.next(), ["wait"]);
+        }
+    }
+
+    /// #10107: another's PR holds the last step, which collects bugs, and no
+    /// owner runs. No `watch` ends on that PR, merged or not, so the step
+    /// starts only because the session runs `next` after each one.
+    #[test]
+    fn a_start_held_by_anothers_pr_is_judged_after_each_watch_on_both_forges() {
+        for kind in KINDS {
+            let session = Session::new(kind, &[("s1", 2)]);
+            let n = names(kind);
+            let pr = format!("{}{}77", n.app, n.change);
+            session.world.forge.add_change(&pr, "another", HEAD);
+            assert_eq!(session.next(), ["start s1 issue", "go"]);
+            for state in [ChangeState::Open, ChangeState::Merged] {
+                let mut forge = session.world.forge.state();
+                forge.changes.get_mut(&pr).expect("PR").state = state;
+                drop(forge);
+                assert_eq!(watch_now(&session.world.run).lines, ["watch: waiting"]);
+                assert_eq!(session.next(), ["start s1 issue", "go"]);
+            }
+            session.start_owner("s1", None);
             assert_eq!(session.next(), ["wait"]);
         }
     }

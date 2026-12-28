@@ -23,8 +23,8 @@ repo: status
   ## main
 
 repo: config
-  extensions.objectformat=sha256
-  core.repositoryformatversion=1
-  core.filemode=true
   core.bare=false
+  core.filemode=true
   core.logallrefupdates=true
+  core.repositoryformatversion=1
+  extensions.objectformat=sha256

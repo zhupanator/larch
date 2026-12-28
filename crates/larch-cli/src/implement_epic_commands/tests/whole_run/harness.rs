@@ -9,8 +9,9 @@ use super::{
     super::{World, block_on, names},
     host_calls::{Caller, Form, HostCall, Operation, cut_off, is_job, of_verb, waits_of},
     panel::FakePanel,
+    recorded::Started,
     records::files_named,
-    served::git_runs,
+    served::{git_runs, run_in},
 };
 use crate::audit_epic_run_commands::audited::{Audited, audited};
 use crate::gitlab_service::with_test_gitlab;
@@ -26,6 +27,7 @@ use crate::implement_epic_commands::{
     installation, job_answer,
     ledger::v2_loop_dir,
     looping::{LoopPlace, Stops, end_loop, prepare, record_answer, start_loop, steps_line},
+    programs::set_test_programs,
     refuse_protocol_one,
     review_cli::{panel::review_panel_holding, sorting},
     review_first::{
@@ -37,7 +39,7 @@ use crate::implement_epic_commands::{
     watching::watch_once,
 };
 use clap::{Parser, Subcommand as _, parser::ValueSource};
-use larch_adapters::forge::GitLabOrigin;
+use larch_adapters::{NoopProcessObserver, TokioProcessRunner, forge::GitLabOrigin};
 use larch_core::gitlab::{GitLabHost, GitLabProjectPath};
 use larch_core::implement_epic::{
     blocks::{self, DurableState},
@@ -56,6 +58,7 @@ use std::{
     collections::BTreeMap,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 /// The forge host the fake forges' loops are keyed by.
@@ -411,6 +414,12 @@ impl Harness {
         world.forge.add_issue(epic, "[EPIC] Ship it", "Plan.\n");
         let panel = FakePanel::new(&world.scratch().join("panel"));
         set_test_var("PATH", &panel.path());
+        run_in(world.scratch());
+        set_test_programs(Arc::new(Started {
+            scratch: world.scratch().to_owned(),
+            panel: panel.programs(),
+            real: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
+        }));
         for (name, value) in SHORT_SETTINGS {
             set_test_var(&format!("LARCH_IMPLEMENT_EPIC_{name}"), value);
         }

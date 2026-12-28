@@ -76,7 +76,15 @@ fn text(error: impl std::fmt::Display) -> String {
 /// lock keeps a cleaning from deleting it meanwhile.
 pub(super) struct Lender {
     objects: PathBuf,
-    _lock: fs::File,
+    lock: fs::File,
+}
+
+/// Unlocked by name: a child that another thread is starting has a copy of the
+/// open file until it becomes its program, and the lock would last as long.
+impl Drop for Lender {
+    fn drop(&mut self) {
+        let _ = self.lock.unlock();
+    }
 }
 
 impl Lender {
@@ -103,10 +111,8 @@ impl Lender {
             let partial = below(&objects.join("pack"))
                 .iter()
                 .any(|pack| pack.extension().is_some_and(|ext| ext == "promisor"));
-            (objects.is_dir() && !partial && !git.join("shallow").exists()).then_some(Self {
-                objects,
-                _lock: lock,
-            })
+            (objects.is_dir() && !partial && !git.join("shallow").exists())
+                .then_some(Self { objects, lock })
         })
     }
 }

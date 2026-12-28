@@ -117,13 +117,10 @@ jobs:
       - name: Run the policy scan
         if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'policy' }}
         run: scripts/larch.sh lint all --timing-file "$RUNNER_TEMP/policy-rules.tsv"
-      - name: Check generated files and reviewer metadata
+      # The policy scan above has the two rules on reviewer metadata.
+      - name: Check generated files
         if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'policy' }}
-        run: |
-          set -euo pipefail
-          scripts/larch.sh generate check
-          scripts/larch.sh lint rule topology-rule-paths
-          scripts/larch.sh lint rule focus-area-enum
+        run: scripts/larch.sh generate check
       - name: Run contains-pin scanner
         if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'policy' }}
         run: scripts/larch.sh checks contains-pins

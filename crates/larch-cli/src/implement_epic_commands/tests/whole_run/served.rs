@@ -2,14 +2,14 @@
 //! from a local bare repository, and the owner's code changes written from
 //! fixtures in its own clone, pushed, opened as a PR and given a green
 //! pipeline (#9210 rule 2: git in local clones only, never by judgment).
-use super::{super::check, harness::Harness};
+use super::{super::check, harness::Harness, recorded::git_in};
 use larch_core::implement_epic::{
     ci::Conclusion,
     forge::{Branch, DefaultCi, Mergeability},
 };
 use larch_test_support::{FakePipeline, FakeRunForge};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     fs,
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -18,7 +18,7 @@ use std::{
 /// The `git` program itself. macOS's `/usr/bin/git` is a stub that starts
 /// it, so a run by that name is two programs, and a whole run makes hundreds.
 #[cfg(test)]
-static GIT: LazyLock<PathBuf> = LazyLock::new(|| {
+pub static GIT: LazyLock<PathBuf> = LazyLock::new(|| {
     let output = std::process::Command::new("git") // lint-subprocess-via-runner: ok test-only git in the whole run's local clones
         .arg("--exec-path")
         .output()
@@ -29,6 +29,13 @@ static GIT: LazyLock<PathBuf> = LazyLock::new(|| {
 
 thread_local! {
     static GIT_RUNS: Cell<usize> = const { Cell::new(0) };
+    /// The folder of this thread's run.
+    static SCRATCH: RefCell<PathBuf> = const { RefCell::new(PathBuf::new()) };
+}
+
+/// This thread's run is in `scratch`.
+pub fn run_in(scratch: &Path) {
+    SCRATCH.set(scratch.to_owned());
 }
 
 /// How many times this thread ran [`git`].
@@ -36,25 +43,24 @@ pub fn git_runs() -> usize {
     GIT_RUNS.get()
 }
 
-/// `git` in `dir`, which must exit 0: its output, trimmed. It starts no
-/// maintenance of its own.
+/// `git` in `dir`, which must exit 0: its output, trimmed. A command
+/// that ran on the same repositories before is answered by its record.
 #[cfg(test)]
 pub fn git(dir: &Path, arguments: &[&str]) -> String {
     GIT_RUNS.set(GIT_RUNS.get() + 1);
-    let output = std::process::Command::new(&*GIT) // lint-subprocess-via-runner: ok test-only git in the whole run's local clones
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "user.name=Owner", "-c", "user.email=owner@test"])
-        .args(["-c", "maintenance.auto=false"])
-        .args(arguments)
-        .output()
-        .expect("git");
+    let words = ["-c", "user.name=Owner", "-c", "user.email=owner@test"];
+    let words: Vec<String> = words
+        .iter()
+        .chain(arguments)
+        .map(|word| (*word).to_owned())
+        .collect();
+    let said = SCRATCH.with_borrow(|scratch| git_in(scratch, dir, &words));
     assert!(
-        output.status.success(),
+        said.code == Some(0),
         "git {arguments:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&said.stderr)
     );
-    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    String::from_utf8_lossy(&said.stdout).trim().to_owned()
 }
 
 /// Serve `project` from a new bare repository whose `main` holds one

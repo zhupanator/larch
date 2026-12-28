@@ -13,12 +13,17 @@
 //! The objects another clone of the step has already are copied from it, not
 //! fetched again; the new clone doesn't depend on it afterwards.
 
-use super::{CloneArgs, Outcome, Run, Verb, binding::with_forge, cleaning::clones_dir, file_names};
+use super::{
+    CloneArgs, Outcome, Run, Verb,
+    binding::with_forge,
+    cleaning::clones_dir,
+    file_names,
+    programs::{Programs, programs},
+};
 use larch_adapters::{
     BranchMutationRequest, CheckoutRequest, CloneRequest, ExactDiffRequest, FetchMode,
     FetchRequest, GitCli, GitCliError, GitCliPolicy, GitPath, GitRef, GitRefspec, GitRemote,
-    GitUrl, GixRepository, NoopProcessObserver, RemoteMutationRequest, TokioProcessRunner,
-    runtime::Cancellation,
+    GitUrl, GixRepository, RemoteMutationRequest, runtime::Cancellation,
 };
 use larch_core::{
     ExternalProcessRunner, RepositoryRead as _, Revision,
@@ -32,7 +37,6 @@ use std::{
     io::ErrorKind,
     num::NonZeroUsize,
     path::{Path, PathBuf},
-    sync::Arc,
     time::Duration,
 };
 
@@ -204,7 +208,7 @@ pub fn claim(clones: &Path, step: &str) -> Result<(PathBuf, String), String> {
 }
 
 /// Git in one directory, through larch's git layer, run by `R`.
-pub struct Git<R = TokioProcessRunner> {
+pub struct Git<R = Programs> {
     dir: PathBuf,
     /// Whether `dir` is a bare repository, named to Git as such.
     bare: bool,
@@ -233,7 +237,7 @@ pub fn failed(what: &str, error: &GitCliError) -> String {
 
 impl Git {
     pub fn new(dir: &Path) -> Self {
-        Self::run_by(TokioProcessRunner::new(Arc::new(NoopProcessObserver)), dir)
+        Self::run_by(programs(), dir)
     }
 
     /// Git in the bare repository `dir`, which it is told of rather than

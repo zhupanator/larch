@@ -103,5 +103,5 @@ proc-macro2.opt-level = 2
 regex-automata.opt-level = 2
 sha1dc.opt-level = 2
 sha2.opt-level = 2
-syn.opt-level = 2
+"syn@3".opt-level = 2 # larch-lint's version; only macros use syn 2
 tree-sitter.opt-level = 2

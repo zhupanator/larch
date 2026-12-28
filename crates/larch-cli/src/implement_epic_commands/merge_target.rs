@@ -300,8 +300,8 @@ fn reserved_prs(dir: &Path, round: u32) -> Vec<String> {
 
 /// A round that passed `checked_round`.
 struct Checked {
-    /// The step's PRs, in order: the state's, else the reservation's, else
-    /// the PR whose landing the log ends in a conflict.
+    /// The step's PRs, in order: the reservation's when it has all of the
+    /// state's, else the state's; with neither, the PR whose landing the log ends in a conflict.
     prs: Vec<String>,
     /// The heads the round's file holds, else the agreed ones, or `None`
     /// before any agreement: then the PRs' current heads are the record's.
@@ -332,8 +332,11 @@ fn checked_round(run: &Run, args: &MergeTargetArgs) -> Result<Checked, String> {
         .ok_or_else(|| format!("no step `{}`", args.step))?;
     let dir = run.step_dir(&args.step)?;
     let round = args.round;
-    let mut prs = if step.mr.is_empty() {
-        reserved_prs(&dir, round)
+    // The state lists a PR opened since the last hand-back only at the next
+    // one. `round`, which reserved this round, took it as the step's (#10081).
+    let given = reserved_prs(&dir, round);
+    let mut prs = if step.mr.iter().all(|pr| given.contains(pr)) {
+        given
     } else {
         step.mr.clone()
     };
@@ -365,6 +368,8 @@ fn checked_round(run: &Run, args: &MergeTargetArgs) -> Result<Checked, String> {
             [logged_heads(&dir), agreed]
                 .into_iter()
                 .find(|heads| !heads.is_empty())
+                // Agreed before the step had each of its PRs.
+                .filter(|heads| heads.len() == prs.len())
         },
         |record| Some(record.heads),
     );

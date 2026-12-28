@@ -641,6 +641,63 @@ mod merge_target_tests {
         }
     }
 
+    /// #10081: a PR opened since the last hand-back is not in the state yet.
+    /// The round's reservation, which takes only a PR of the step, has it.
+    #[test]
+    fn a_pr_opened_since_the_last_hand_back_is_the_steps() {
+        for kind in KINDS {
+            let repos = repos(
+                Shape::default(),
+                &[("src/a.rs", "fn a() {}\n// ours\n")],
+                &[("g.txt", "g grew\n")],
+            );
+            let (world, pr, project) = world(kind, &repos, false);
+            let earlier = format!("{project}{}6", names(kind).change);
+            let recorded = "e".repeat(40);
+            world.forge.add_change(&earlier, "2-earlier", &recorded);
+            let mut table = world.run.table().expect("table");
+            let step = table.get_mut("s1").expect("s1");
+            step.mr = vec![earlier.clone()];
+            step.head = vec![recorded.clone()];
+            world.run.save_table(&table).expect("table");
+            let named = |branch: &str, words: &str| {
+                let mut state = world.forge.state();
+                let change = state.changes.get_mut(&pr).expect("pr");
+                branch.clone_into(&mut change.branch);
+                words.clone_into(&mut change.description);
+                drop(state);
+            };
+            let reserve = || {
+                round(&RoundArgs {
+                    dir: None,
+                    run: Some(world.run.dir.clone()),
+                    step: Some("s1".to_owned()),
+                    prs: vec![earlier.clone(), pr.clone()],
+                })
+            };
+            // Another step's PR gets no round, and without one is refused.
+            reserve().err().expect("not the step's");
+            reserve_round(&world.run, "s1").expect("round");
+            let refused = merge(&world, &repos, &pr, 1).err().expect("not listed");
+            assert!(refused.contains("is none of s1's PRs"), "{refused}");
+            named("2-feature", "part of #2");
+            assert_eq!(lines(reserve()).last(), Some(&"round 2".to_owned()));
+            named("feature", "part of #2");
+            assert_eq!(lines(merge(&world, &repos, &pr, 2)).len(), 2);
+            assert_eq!(
+                step_file(&world, "findings-2.md"),
+                findings(
+                    &format!("{recorded},{}", repos.feature),
+                    &project,
+                    "main",
+                    &repos.tip,
+                    "-",
+                    &format!("{pr} conflicts with main at landing")
+                )
+            );
+        }
+    }
+
     /// #9399: the state lists the PR at an earlier owner's head; the
     /// successor agrees at a newer head and gives it to `land`. Its conflict
     /// round, reserved by `round`, names the logged `agreed` head, not the

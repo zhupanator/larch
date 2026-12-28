@@ -33,10 +33,10 @@ Do nothing of the target's, its lifecycle included, before the command below acc
 - A project skill must come from a tracked file under `.claude/skills/` in this checkout.
 - Refuse personal and third-party skills, uncertain or ambiguous origins, this skill itself and `/upgrade-larch`.
 
-Name the skill and its repository. If a loaded text's `Base directory for this skill` is not the resolved file's, stop and follow none of it. Then start the target:
+Name the skill and its repository. The target's loaded text names its `Base directory for this skill`, which must be the resolved file's. Start the target:
 
-- **Named:** invoke it here via the Skill tool, qualifying shipped larch names and using the bare name for larch's checkout-only `/release`. Pass the remaining arguments unchanged, with the shared lifecycle parent context first where the command says `parent-context: yes`. If it says `started-by: operator`, ask them to type it here.
-- **Stacked:** don't load it a second time, and don't ask for it to be typed again, `started-by: operator` or not. Follow the loaded text with its arguments unchanged. Where the command says `parent-context: yes`, follow it as if `--lifecycle-parent-context` and this run's `CONTEXT_FILE` came before them, so that its run has this one as its parent.
+- **Named:** invoke it here via the Skill tool, qualifying shipped larch names and using the bare name for larch's checkout-only `/release`. Pass the remaining arguments unchanged, with the shared lifecycle parent context first where the command says `parent-context: yes`. If it says `started-by: operator`, ask them to type it here. As soon as its text loads, before you follow any of it, check its base directory. On a mismatch, stop and follow none of it.
+- **Stacked:** check the loaded text's base directory first. On a mismatch, stop and follow none of it. Don't load it a second time, and don't ask for it to be typed again, `started-by: operator` or not. Follow the loaded text with its arguments unchanged. Where the command says `parent-context: yes`, follow it as if `--lifecycle-parent-context` and this run's `CONTEXT_FILE` came before them, so that its run has this one as its parent.
 
 Continue debugging from the outcome you can verify.
 

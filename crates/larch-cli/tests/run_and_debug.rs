@@ -594,11 +594,45 @@ fn the_skill_takes_a_target_that_the_same_message_loaded() {
         "**Neither:** ask which skill is meant.",
         "Do nothing of the target's, its lifecycle included, before the command below accepts its name.",
         "After a refusal, follow none of a text already loaded",
-        "`Base directory for this skill` is not the resolved file's, stop and follow none of it.",
-        "don't load it a second time, and don't ask for it to be typed again",
+        "`Base directory for this skill`, which must be the resolved file's.",
+        "Don't load it a second time, and don't ask for it to be typed again",
         "follow it as if `--lifecycle-parent-context` and this run's `CONTEXT_FILE` came before them, so that its run has this one as its parent.",
     ] {
         assert!(skill.contains(part), "{part}");
+    }
+}
+
+/// A named target has no text to check until the Skill tool loads it, and a
+/// stacked one is loaded already: each is checked before it is followed.
+#[test]
+fn the_skill_checks_the_loaded_directory_before_following_either_target() {
+    let skill = include_str!("../../../skills/run-and-debug/SKILL.md");
+    let (_, start) = skill.split_once("Start the target:").expect("start");
+    for (branch, steps) in [
+        (
+            "- **Named:** ",
+            [
+                "invoke it here via the Skill tool",
+                "As soon as its text loads, before you follow any of it, check its base directory.",
+                "On a mismatch, stop and follow none of it.",
+            ],
+        ),
+        (
+            "- **Stacked:** ",
+            [
+                "check the loaded text's base directory first.",
+                "On a mismatch, stop and follow none of it.",
+                "Follow the loaded text with its arguments unchanged.",
+            ],
+        ),
+    ] {
+        let mut rest = start
+            .lines()
+            .find_map(|line| line.strip_prefix(branch))
+            .expect(branch);
+        for step in steps {
+            (_, rest) = rest.split_once(step).expect(step);
+        }
     }
 }
 

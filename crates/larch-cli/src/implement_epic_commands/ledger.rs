@@ -79,7 +79,7 @@ pub fn read_pairs(path: &Path) -> BTreeMap<String, String> {
     pairs_of(&fs::read_to_string(path).unwrap_or_default())
 }
 
-fn pairs_of(text: &str) -> BTreeMap<String, String> {
+pub(super) fn pairs_of(text: &str) -> BTreeMap<String, String> {
     text.lines()
         .filter_map(|line| line.split_once('\t'))
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
@@ -1408,7 +1408,7 @@ fn session_number(text: &str) -> Option<u32> {
 
 /// The number and the id in the text of a run's `session` file, only as larch
 /// writes it: `<number> <id>`, with no other blank but the line's end.
-fn session_of(text: &str) -> Option<(u32, &str)> {
+pub(super) fn session_of(text: &str) -> Option<(u32, &str)> {
     let (number, id) = text.strip_suffix('\n').unwrap_or(text).split_once(' ')?;
     (!id.is_empty() && !id.contains(char::is_whitespace)).then_some((session_number(number)?, id))
 }

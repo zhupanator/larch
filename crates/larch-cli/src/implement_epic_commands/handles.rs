@@ -3,23 +3,36 @@
 //! `brief` gives an owner and a fixer theirs, `start-run` a session its own.
 //! A handle, `<step>.own.<n>.<8 hex>`, `<step>.fix-<round>.<n>.<8 hex>` or
 //! `-.session.<n>.<8 hex>`, names a record in `handles/` in the machine's
-//! lock directory. The record holds the run, step, role, attempt and
-//! installation the handle stands for, and the hex digits are its digest.
+//! lock directory. The record holds the run, its session and loop, the step,
+//! role, attempt and installation the handle stands for, and the hex digits
+//! are its digest.
 //! [`expand`] checks the record and puts the arguments in the handle's place
 //! before the command line is parsed, so a verb does what it does with the
 //! explicit arguments. The run is only ever the record's: neither the working
 //! directory, the newest run nor a variable names it.
 
 use super::{
-    ImplementEpicCommand, Run, bindings, file_names, fixing,
-    ledger::{RUN_TSV, ledger, read_pairs, render_pairs},
+    ImplementEpicCommand, Run, all_file_names, bindings,
+    cleaning::CLONES,
+    file_names, fixing,
+    ledger::{
+        LEDGER, RUN_TSV, ledger, pairs_of, read_pairs, render_pairs, session_of, session_runs,
+    },
     locks::lock_dir,
-    real_dir, steps, write_atomic,
+    read_file, real_dir,
+    round_files::CARRIED,
+    steps, write_atomic,
 };
 use clap::Subcommand as _;
 use larch_core::{
     hex_lower,
-    implement_epic::{brief, installation::INSTALLATION_FILE, is_token},
+    implement_epic::{
+        brief,
+        installation::INSTALLATION_FILE,
+        is_token,
+        ledger::{BROKEN, LedgerRow},
+        read_optional, read_optional_file,
+    },
 };
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -34,6 +47,8 @@ use std::{
 const FLAG: &str = "--handle";
 /// The step of a session's handle.
 const NO_STEP: &str = "-";
+/// The loop of a run that has none.
+const NO_LOOP: &str = "-";
 
 /// Whose calls a handle is for, with the number of the agent's attempt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -72,6 +87,10 @@ struct Record {
     /// [`NO_STEP`] for a session's.
     step: String,
     holder: Holder,
+    /// The number of the run's session.
+    session: u32,
+    /// The run's loop directory, as its `run.tsv` names it, or [`NO_LOOP`].
+    looped: String,
     /// The plugin root of the installation that made it.
     root: String,
     /// The digest of the run's installation record then, `-` for none.
@@ -86,6 +105,8 @@ impl Record {
             ("step", self.step.clone()),
             ("role", role),
             ("attempt", attempt.to_string()),
+            ("session", self.session.to_string()),
+            ("loop", self.looped.clone()),
             ("root", self.root.clone()),
             ("installation", self.installation.clone()),
         ])
@@ -105,6 +126,8 @@ impl Record {
             run: value("run")?.into(),
             step: value("step")?,
             holder: Holder::parse(&value("role")?, &value("attempt")?)?,
+            session: value("session")?.parse().ok()?,
+            looped: value("loop")?,
             root: value("root")?,
             installation: value("installation")?,
         })
@@ -125,8 +148,15 @@ impl Record {
         if installation_of(&run)? != self.installation {
             return Err("its run keeps another installation now".to_owned());
         }
+        let looped = self.loop_now(&run)?;
+        let over = looped
+            .as_ref()
+            .map_or(Ok(false), |looped| self.session_over(looped))?;
+        if over {
+            return Err(format!("session {} has ended", self.session));
+        }
         match self.holder {
-            Holder::Session(number) => session_ended(&run, number),
+            Holder::Session(_) => Ok(()),
             Holder::Owner(number) => {
                 let dir = self.step_dir(&run)?;
                 let newest = newest_owner(&dir);
@@ -149,6 +179,71 @@ impl Record {
                 fixing::outstanding(&self.step_dir(&run)?, round, attempt)
             }
         }
+    }
+
+    /// The loop of the handle's session as the run's own records and the
+    /// loop's ledger give it now, `None` for a run that never had one.
+    ///
+    /// # Errors
+    /// Names the one that is missing, unreadable or no longer as the handle's
+    /// record has it: nothing then shows that the session is under way.
+    fn loop_now(&self, run: &Run) -> Result<Option<Loop>, String> {
+        let number = session_number(run)?;
+        if number != self.session {
+            return Err(format!(
+                "{} names session {number}, not {}",
+                run.path("session").display(),
+                self.session
+            ));
+        }
+        let file = run.path(RUN_TSV);
+        let differs = |why: &str| Err(format!("{}: {why}", file.display()));
+        let Some(text) = read_optional(&file)? else {
+            return if self.looped == NO_LOOP {
+                Ok(None)
+            } else {
+                differs("it is missing")
+            };
+        };
+        let pairs = pairs_of(&text);
+        let is = |key: &str, value: &str| pairs.get(key).is_some_and(|given| given == value);
+        if !is("loop", &self.looped) || !is("session", &self.session.to_string()) {
+            return differs(&format!(
+                "it does not name session {} of the loop {}",
+                self.session, self.looped
+            ));
+        }
+        let Some(epic) = pairs.get("epic").filter(|epic| !epic.is_empty()) else {
+            return differs("it names no epic");
+        };
+        let dir = PathBuf::from(&self.looped);
+        let mut rows = ledger(&dir)?;
+        let Some(at) = rows.iter().position(|row| row.session == self.session) else {
+            return Err(format!(
+                "{} has no session {}",
+                dir.join(LEDGER).display(),
+                self.session
+            ));
+        };
+        let later = rows.split_off(at + 1);
+        Ok(Some(Loop {
+            dir,
+            epic: epic.clone(),
+            verdict: rows.remove(at).verdict,
+            later,
+        }))
+    }
+
+    /// Whether the handle's session is over for its holder. A session's own is
+    /// once it has an end or another came after it. An owner or a fixer of one
+    /// that broke off may still be at work, and `recover` waits for it, until
+    /// a later session briefs the step.
+    fn session_over(&self, looped: &Loop) -> Result<bool, String> {
+        let ended = looped.verdict != "-";
+        if matches!(self.holder, Holder::Session(_)) {
+            return Ok(ended || !looped.later.is_empty());
+        }
+        Ok((ended && looped.verdict != BROKEN) || looped.briefed_later(&self.step)?)
     }
 
     fn step_dir(&self, run: &Run) -> Result<PathBuf, String> {
@@ -182,22 +277,73 @@ fn newest_owner(dir: &Path) -> Option<u32> {
         .max()
 }
 
-/// Refuse the handle of a session whose hand-back `loop-end` has read, or
-/// after which its loop launched another.
-fn session_ended(run: &Run, number: u32) -> Result<(), String> {
-    if run.session().0 != number {
-        return Err(format!("its run is of session {}", run.session().0));
+/// The loop of a handle's session.
+struct Loop {
+    dir: PathBuf,
+    epic: String,
+    /// The session's verdict, `-` until it has one.
+    verdict: String,
+    /// The sessions launched after it.
+    later: Vec<LedgerRow>,
+}
+
+impl Loop {
+    /// Whether a later session wrote an owner's brief of `step`: one in its
+    /// run that is not carried there from an earlier run.
+    ///
+    /// # Errors
+    /// Names what of a later run can't be read.
+    fn briefed_later(&self, step: &str) -> Result<bool, String> {
+        for row in &self.later {
+            for run in session_runs(&self.dir, &self.epic, row.session, &row.id)? {
+                let dir = run.join("steps").join(step);
+                let names = match all_file_names(&dir) {
+                    Ok(names) => names,
+                    Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                    Err(error) => return Err(format!("{}: {error}", dir.display())),
+                };
+                let carried = read_optional_file(&dir.join(CARRIED))?;
+                if names.iter().any(|name| {
+                    brief::owner_brief_number(name).is_some()
+                        && !carried.lines().any(|line| line == name)
+                }) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
-    let Some(dir) = read_pairs(&run.dir.join(RUN_TSV)).get("loop").cloned() else {
-        return Ok(());
+}
+
+/// The number in the `session` file of `run`.
+///
+/// # Errors
+/// Names the file when it is missing, can't be read or is damaged.
+fn session_number(run: &Run) -> Result<u32, String> {
+    let file = run.path("session");
+    session_of(&read_file(&file)?)
+        .map(|(number, _)| number)
+        .ok_or_else(|| format!("{} is damaged", file.display()))
+}
+
+/// The loop directory `run` names, [`NO_LOOP`] for a run that has none.
+///
+/// # Errors
+/// Names a `run.tsv` that names no loop, or that a run of a loop lost: such a
+/// run also keeps its loop's installation.
+fn loop_of(run: &Run) -> Result<String, String> {
+    let file = run.path(RUN_TSV);
+    let Some(text) = read_optional(&file)? else {
+        return if run.exists(INSTALLATION_FILE) {
+            Err(format!("{}: it is missing", file.display()))
+        } else {
+            Ok(NO_LOOP.to_owned())
+        };
     };
-    let over = ledger(Path::new(&dir))?
-        .iter()
-        .any(|row| row.session > number || (row.session == number && row.verdict != "-"));
-    if over {
-        return Err(format!("session {number} has ended"));
-    }
-    Ok(())
+    pairs_of(&text)
+        .remove("loop")
+        .filter(|dir| !dir.is_empty())
+        .ok_or_else(|| format!("{} names no loop", file.display()))
 }
 
 /// Where the records are, made by neither the caller nor the run: beside the
@@ -210,13 +356,16 @@ fn records(root: &str) -> Result<PathBuf, String> {
 /// Made again, it is the same one.
 ///
 /// # Errors
-/// Names a record that could not be written.
+/// Names a record of the run that can't be read, and one that could not be
+/// written.
 pub(super) fn make(run: &Run, step: Option<&str>, holder: Holder) -> Result<String, String> {
     let root = plugin_root()?;
     let record = Record {
         run: run.dir.clone(),
         step: step.unwrap_or(NO_STEP).to_owned(),
         holder,
+        session: session_number(run)?,
+        looped: loop_of(run)?,
         installation: installation_of(run)?,
         root,
     };
@@ -227,14 +376,25 @@ pub(super) fn make(run: &Run, step: Option<&str>, holder: Holder) -> Result<Stri
     Ok(name)
 }
 
+/// Whether `name` has a handle's form. It is read from its end, since a
+/// step's name may have dots.
+fn in_form(name: &str) -> bool {
+    let mut parts = name.rsplitn(4, '.');
+    let mut next = || parts.next().unwrap_or_default();
+    let (digest, attempt, role, step) = (next(), next(), next(), next());
+    digest.len() == 8
+        && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && Holder::parse(role, attempt).is_some()
+        && (step == NO_STEP || is_token(step))
+}
+
+fn refused(name: &str, why: &str) -> String {
+    format!("handle `{name}`: {why}; nothing was changed")
+}
+
 fn find(name: &str) -> Result<Record, String> {
-    let refused = |why: &str| format!("handle `{name}`: {why}; nothing was changed");
-    // A step's name has no dot, so a handle always has these four parts.
-    if name.split('.').count() != 4
-        || !name
-            .split('.')
-            .all(|part| part == NO_STEP || is_token(part))
-    {
+    let refused = |why: &str| refused(name, why);
+    if !in_form(name) {
         return Err(refused("it has not the form of one"));
     }
     let path = records(&plugin_root()?)?.join(name);
@@ -282,6 +442,16 @@ fn stands_for(
             .any(|text| text == name || text.starts_with(&format!("{name}=")))
     };
     let step = (record.step != NO_STEP).then_some(record.step.as_str());
+    // Neither an owner nor a fixer runs these, and a step given by its place
+    // could be another's.
+    let by_place = || {
+        command
+            .get_positionals()
+            .any(|argument| argument.get_id() == "step")
+    };
+    if step.is_some() && (brief::STATE_VERBS.contains(&verb) || by_place()) {
+        return Err(format!("{verb} is the session's to run, by its own handle"));
+    }
     let step_dir = |step: &str| record.run.join("steps").join(step);
     // Of `check-worker`'s kinds, `compiled` alone reads a step's directory.
     let compiled = verb == "check-worker"
@@ -316,9 +486,10 @@ fn stands_for(
 /// `steps/…` under the handle's run. One without a handle is left as it is.
 ///
 /// # Errors
-/// Refuses a handle that is unknown, damaged, of an ended attempt or of
-/// another installation, two handles, a handle beside an argument it stands
-/// for, and one given to a verb of no run.
+/// Refuses a handle that is unknown, damaged, of an ended attempt or session
+/// or of another installation, two handles, a handle beside an argument it
+/// stands for, one given to a verb of no run, and a step's given to a verb
+/// that writes the state tables.
 pub fn expand(argv: Vec<OsString>) -> Result<Vec<OsString>, String> {
     BY_HANDLE.set(None);
     let given: Vec<String> = argv
@@ -356,7 +527,8 @@ pub fn expand(argv: Vec<OsString>) -> Result<Vec<OsString>, String> {
         command = next;
     }
     let record = find(name)?;
-    let stands = stands_for(&record, &given[0], &command, &given)?;
+    let stands =
+        stands_for(&record, &given[0], &command, &given).map_err(|why| refused(name, &why))?;
     // A text of several words, as `log --text`, is no path.
     let in_run = |text: OsString| match text.to_str() {
         Some(path) if path.starts_with("steps/") && !path.contains(char::is_whitespace) => {
@@ -392,9 +564,11 @@ fn put_short(line: &str, long: &str, short: &str) -> String {
 }
 
 /// A line a call by handle prints: a command it names takes the same handle,
-/// and paths in its run are relative to it. A clone's stays absolute, for a
-/// `cd`, as does a `--dir`, and a line with an agent's prompt or a command
-/// that runs without the handle is left as it is.
+/// and a path under its run's `steps/`, which such a call takes back, is
+/// relative to the run. Each path that the caller opens itself stays
+/// absolute: the run's own files, a clone and a job's files. So does a
+/// `--dir`, and a line with an agent's prompt or a command that runs without
+/// the handle is left as it is.
 pub(super) fn shown(line: &str) -> String {
     let Some(given) = BY_HANDLE.with_borrow(Clone::clone) else {
         return line.to_owned();
@@ -416,8 +590,9 @@ pub(super) fn shown(line: &str) -> String {
     while let Some((before, after)) = rest.split_once(&base) {
         out.push_str(before);
         let mut parts = after.split('/');
-        let clone = parts.next() == Some("steps") && parts.nth(1) == Some("clones");
-        if clone
+        let taken_back =
+            parts.next() == Some("steps") && !matches!(parts.nth(1), Some(CLONES | "bgjob"));
+        if !taken_back
             || before.ends_with("--dir ")
             || before.ends_with(|last: char| last.is_alphanumeric() || last == '/')
         {
@@ -447,6 +622,8 @@ pub(super) fn example(verb: &str, words: &[String], step: bool) -> Result<Vec<St
         run: "r".into(),
         step: if step { "s" } else { NO_STEP }.to_owned(),
         holder: Holder::Session(1),
+        session: 1,
+        looped: NO_LOOP.to_owned(),
         root: "-".to_owned(),
         installation: "-".to_owned(),
     };

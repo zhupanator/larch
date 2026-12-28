@@ -430,13 +430,15 @@ pub fn without_digest(text: &str) -> String {
     text.split_inclusive(ends)
         .map(|word| {
             let name = word.trim_end_matches(ends);
-            match name.rsplit_once('.') {
-                Some((head, digest))
-                    if head.split('.').count() == 3
-                        && digest.len() == 8
-                        && digest.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            // Read from its end, since a step's name may have dots.
+            let parts: Vec<&str> = name.rsplitn(4, '.').collect();
+            match parts[..] {
+                [digest, attempt, role, step]
+                    if digest.len() == 8
+                        && digest.bytes().all(|b| b.is_ascii_hexdigit())
+                        && attempt.parse::<u32>().is_ok() =>
                 {
-                    word.replace(name, &format!("{head}.<digest>"))
+                    word.replace(name, &format!("{step}.{role}.{attempt}.<digest>"))
                 }
                 _ => word.to_owned(),
             }

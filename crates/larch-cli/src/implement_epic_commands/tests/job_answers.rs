@@ -127,30 +127,67 @@ mod job_answer_tests {
         assert_eq!(codes.len(), 6, "each state has its own exit code");
     }
 
-    /// A long log is cut at whole lines from its end, and says so.
-    #[test]
-    fn a_long_log_is_given_from_its_end() {
+    /// `job` ended well with `text` as its output: its answer, and the count
+    /// in the header that says what was left out.
+    fn ended_with(job: &str, text: &str) -> (Vec<String>, Option<usize>) {
         let (world, dir) = world();
         let logs = dir.join("bgjob");
         fs::write(
-            logs.join("long.result.env"),
-            "BGJOB_RC=0\nBGJOB_ELAPSED_S=7\nSTEP=long\n",
+            logs.join(format!("{job}.result.env")),
+            format!("BGJOB_RC=0\nBGJOB_ELAPSED_S=7\nSTEP={job}\n"),
         )
         .expect("result");
+        let log = logs.join(format!("{job}.stdout.log"));
+        fs::write(&log, text).expect("log");
+        let lines = wait(&world, job).lines;
+        let left = lines[1]
+            .strip_prefix('(')
+            .and_then(|line| line.strip_suffix(&format!(" earlier lines in {})", log.display())))
+            .map(|count| count.parse().expect("a count"));
+        (lines, left)
+    }
+
+    /// A review's findings: `count` of them, 1,000 characters each, with its
+    /// last line.
+    fn review(count: usize) -> String {
+        let text = "é".repeat(986);
+        (1..=count)
+            .map(|n| format!("## {n:04}: {text}\n"))
+            .chain(["answered 1 ran codex failed -\n".to_owned()])
+            .collect()
+    }
+
+    /// A larch job's output is its answer: whole while the Bash tool shows it.
+    #[test]
+    fn a_long_review_is_given_whole_up_to_what_the_tool_shows() {
+        let text = review(25);
+        let (lines, left) = ended_with("review-1", &text);
+        assert_eq!(left, None);
+        assert_eq!(lines[1..].join("\n") + "\n", text);
+
+        let (lines, left) = ended_with("review-1", &review(60));
+        let left = left.expect("a header");
+        let size: usize = lines.iter().map(|line| line.chars().count() + 1).sum();
+        assert!((27_000..29_000).contains(&size), "{size}");
+        assert_eq!(lines.len(), 2 + 61 - left);
+        assert!(lines[2].starts_with(&format!("## {:04}: ", left + 1)));
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("answered 1 ran codex failed -")
+        );
+    }
+
+    /// A check's log is cut at whole lines from its end, and says so.
+    #[test]
+    fn a_long_check_is_given_from_its_end() {
         let text: String = (0..2_000)
             .flat_map(|n| ["line ".to_owned(), n.to_string(), "\n".to_owned()])
             .collect();
-        fs::write(logs.join("long.stdout.log"), text).expect("log");
-        let lines = wait(&world, "long").lines;
+        let (lines, left) = ended_with("check-3", &text);
         let kept = lines.len() - 2;
-        assert_eq!(
-            lines[1],
-            format!(
-                "({} earlier lines in {})",
-                2_000 - kept,
-                logs.join("long.stdout.log").display()
-            )
-        );
+        assert_eq!(left, Some(2_000 - kept));
+        let size: usize = lines[2..].iter().map(|line| line.len() + 1).sum();
+        assert!((7_900..=8_000).contains(&size), "{size}");
         assert_eq!(lines[2], format!("line {}", 2_000 - kept));
         assert_eq!(lines.last().map(String::as_str), Some("line 1999"));
     }

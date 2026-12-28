@@ -3,16 +3,22 @@
 //! changed, and what a call by handle prints names the run by it.
 #[cfg(test)]
 mod handle_tests {
-    use super::super::{World, names};
+    use super::super::{World, names, without_digest};
     use crate::implement_epic_commands::{
-        Run,
+        ImplementEpicCommand, Run,
         bindings::set_test_var,
+        dispatch,
         handles::{Holder, expand, make, shown},
+        ledger::{LEDGER, RUN_TSV, render_pairs},
+        round_files::CARRIED,
         steps,
     };
+    use clap::Parser;
     use larch_core::implement_epic::{
+        brief::STATE_VERBS,
         forge::ForgeKind,
         installation::INSTALLATION_FILE,
+        ledger::{BROKEN, LedgerRow, render_ledger},
         table::{StateTable, Step, StepKind},
     };
     use std::{collections::BTreeMap, ffi::OsString, fs, path::Path};
@@ -33,6 +39,79 @@ mod handle_tests {
             fs::write(dir.join("brief-own.md"), "own\n").expect("brief");
         }
         world
+    }
+
+    /// Session `n`'s id in its loop.
+    fn id(n: u32) -> String {
+        format!("20260101T00000{n}Z-0000")
+    }
+
+    /// The records of the run `dir` as session `n`'s of the loop.
+    fn in_loop(world: &World, dir: &Path, n: u32) {
+        fs::create_dir_all(dir).expect("run");
+        let looped = world.scratch().join("loop").display().to_string();
+        let pairs = [
+            ("epic", world.run.epic()),
+            ("session", n.to_string()),
+            ("id", id(n)),
+            ("loop", looped),
+        ];
+        fs::write(dir.join(RUN_TSV), render_pairs(&pairs)).expect("run.tsv");
+        fs::write(dir.join("session"), format!("{n} {}\n", id(n))).expect("session");
+    }
+
+    /// The loop's ledger, a session for each of `verdicts`.
+    fn sessions(world: &World, verdicts: &[&str]) {
+        let rows: Vec<LedgerRow> = (1..)
+            .zip(verdicts)
+            .map(|(session, verdict)| LedgerRow {
+                session,
+                id: id(session),
+                verdict: (*verdict).to_owned(),
+                ..LedgerRow::default()
+            })
+            .collect();
+        let dir = world.scratch().join("loop");
+        fs::create_dir_all(&dir).expect("loop");
+        fs::write(dir.join(LEDGER), render_ledger(&rows)).expect("ledger");
+    }
+
+    /// [`world`], its run of session 1 of a loop, and the handles of the
+    /// session, of the owner of `s1` and of a fixer of `s2`, all at work.
+    fn looped() -> (World, [String; 3]) {
+        let world = world();
+        in_loop(&world, &world.run.dir, 1);
+        sessions(&world, &["-"]);
+        let dir = world.run.step_dir("s2").expect("step dir");
+        fs::write(dir.join("brief-fix-1.md"), "fix\n").expect("brief");
+        let fixer = Holder::Fixer {
+            round: 1,
+            attempt: 1,
+        };
+        let handles = [
+            make(&world.run, None, Holder::Session(1)).expect("handle"),
+            owner(&world.run, "s1"),
+            make(&world.run, Some("s2"), fixer).expect("handle"),
+        ];
+        for handle in &handles {
+            put(&["log", "--handle", handle]).expect("at work");
+        }
+        (world, handles)
+    }
+
+    #[derive(Parser)]
+    struct Line {
+        #[command(subcommand)]
+        verb: ImplementEpicCommand,
+    }
+
+    /// What the call `words` by handle prints.
+    fn printed(words: &[&str]) -> Vec<String> {
+        let mut line = put(words).expect("a call by handle");
+        line.insert(0, "implement-epic".to_owned());
+        let line = Line::try_parse_from(line).unwrap_or_else(|error| panic!("{error}"));
+        let outcome = dispatch(line.verb).expect("the verb");
+        outcome.lines.iter().map(|line| shown(line)).collect()
     }
 
     fn owner(run: &Run, step: &str) -> String {
@@ -67,9 +146,13 @@ mod handle_tests {
 
     /// `log` by `handle` is refused for `why`, and no file changed.
     fn refused(world: &World, handle: &str, why: &str) {
+        let call = ["log", "--handle", handle, "--phase", "note", "--text", "x"];
+        refused_call(world, &call, why);
+    }
+
+    fn refused_call(world: &World, call: &[&str], why: &str) {
         let before = files(world.scratch());
-        let error = put(&["log", "--handle", handle, "--phase", "note", "--text", "x"])
-            .expect_err("a refusal");
+        let error = put(call).expect_err("a refusal");
         assert!(error.contains(why), "{error}");
         assert!(error.ends_with("; nothing was changed"), "{error}");
         assert!(before == files(world.scratch()), "{why}: a file changed");
@@ -83,6 +166,16 @@ mod handle_tests {
         assert_eq!(one, owner(&world.run, "s1"), "made again, it is the same");
         // Two owners at once: each handle gives its own step.
         for (handle, step) in [(&one, "s1"), (&two, "s2")] {
+            assert_eq!(
+                put(&["decide", "--handle", handle, "--round", "4"]).expect("decide"),
+                [
+                    "decide",
+                    "--dir",
+                    &format!("{run}/steps/{step}"),
+                    "--round",
+                    "4"
+                ]
+            );
             assert_eq!(
                 put(&["context", "--handle", handle]).expect("context"),
                 ["context", "--run", &run, "--step", step]
@@ -117,6 +210,154 @@ mod handle_tests {
         assert_eq!(put(&plain).expect("plain"), plain);
     }
 
+    /// A step given by its place, or a state table that all steps share, is
+    /// out of an owner's and a fixer's reach.
+    #[test]
+    fn an_owner_or_a_fixer_changes_no_other_owners_step() {
+        let (world, [_, one, fixer]) = looped();
+        for handle in [&one, &fixer] {
+            for call in [
+                &["step", "--handle", handle, "give-up", "s2"][..],
+                &["step", "give-up", "s2", "--handle", handle],
+                &["set", "--handle", handle, "s2", "note=x"],
+            ] {
+                refused_call(&world, call, "is the session's to run");
+            }
+            for verb in STATE_VERBS {
+                refused_call(
+                    &world,
+                    &[verb, "--handle", handle],
+                    "is the session's to run",
+                );
+            }
+        }
+    }
+
+    /// A step's name may have dots.
+    #[test]
+    fn a_step_with_a_dot_has_handles_like_any_other() {
+        let world = world();
+        let mut table = world.run.table().expect("table");
+        table.steps.push(Step::new(
+            "api.v2",
+            StepKind::Issue,
+            Some(&format!("{}#6", names(ForgeKind::GitHub).app)),
+        ));
+        world.run.save_table(&table).expect("table");
+        let dir = world.run.step_dir("api.v2").expect("step dir");
+        fs::write(dir.join("brief-own.md"), "own\n").expect("brief");
+        fs::write(dir.join("brief-fix-2.md"), "fix\n").expect("brief");
+        let fixer = Holder::Fixer {
+            round: 2,
+            attempt: 1,
+        };
+        let run = world.run.dir.display().to_string();
+        for (holder, name) in [
+            (Holder::Owner(1), "api.v2.own.1"),
+            (fixer, "api.v2.fix-2.1"),
+        ] {
+            let handle = make(&world.run, Some("api.v2"), holder).expect("handle");
+            assert_eq!(
+                put(&["context", "--handle", &handle]).expect("context"),
+                ["context", "--run", &run, "--step", "api.v2"]
+            );
+            assert_eq!(
+                without_digest(&format!("is `{handle}`: x.y")),
+                format!("is `{name}.<digest>`: x.y")
+            );
+        }
+    }
+
+    #[test]
+    fn the_handles_of_an_ended_session_are_refused() {
+        let (world, handles) = looped();
+        for verdict in ["next", "blocked", "done"] {
+            sessions(&world, &[verdict]);
+            for handle in &handles {
+                refused(&world, handle, "session 1 has ended");
+            }
+        }
+    }
+
+    /// A session that broke off left its agents, whom `recover` waits for:
+    /// theirs pass until a later session briefs the step.
+    #[test]
+    fn the_handle_of_a_broken_sessions_owner_passes_until_a_later_brief() {
+        let (world, [session, one, fixer]) = looped();
+        sessions(&world, &[BROKEN, "-"]);
+        refused(&world, &session, "session 1 has ended");
+        let later = world.scratch().join("run-2");
+        in_loop(&world, &later, 2);
+        let at_work = |handle: &str| put(&["log", "--handle", handle]).expect("at work");
+        at_work(&one);
+        // The earlier owner's brief, carried there, is not the later session's.
+        let dir = later.join("steps/s1");
+        fs::create_dir_all(&dir).expect("step dir");
+        fs::write(dir.join("brief-own.md"), "own\n").expect("brief");
+        fs::write(dir.join(CARRIED), "brief-own.md\n").expect("carried");
+        at_work(&one);
+        fs::write(dir.join("brief-own-2.md"), "own 2\n").expect("brief");
+        refused(&world, &one, "session 1 has ended");
+        at_work(&fixer);
+        let dir = later.join("steps/s2");
+        fs::create_dir_all(&dir).expect("step dir");
+        fs::write(dir.join("brief-own-2.md"), "own 2\n").expect("brief");
+        refused(&world, &fixer, "session 1 has ended");
+    }
+
+    /// With a record of the session lost or damaged, nothing shows that it is
+    /// under way.
+    #[test]
+    fn a_lost_or_damaged_session_record_refuses_every_handle() {
+        let (world, handles) = looped();
+        for file in [
+            world.run.dir.join("session"),
+            world.run.dir.join(RUN_TSV),
+            world.scratch().join("loop").join(LEDGER),
+        ] {
+            let name = file.display().to_string();
+            let folder = file.parent().expect("a directory").display().to_string();
+            let text = fs::read_to_string(&file).expect("record");
+            let named = if name.ends_with(LEDGER) {
+                &folder
+            } else {
+                &name
+            };
+            let refuse = || {
+                for handle in &handles {
+                    refused(&world, handle, named);
+                }
+            };
+            fs::remove_file(&file).expect("lost");
+            refuse();
+            for damaged in [&b""[..], b"what\n", b"\xff\xfe"] {
+                fs::write(&file, damaged).expect("damaged");
+                refuse();
+            }
+            // Another session's, in form.
+            fs::write(&file, text.replace(&id(1), &id(2)).replace('1', "2")).expect("another");
+            refuse();
+            fs::write(&file, text).expect("restored");
+            for handle in &handles {
+                put(&["log", "--handle", handle]).expect("at work");
+            }
+        }
+    }
+
+    /// A run that had no loop when the handle was made has none now.
+    #[test]
+    fn a_run_that_names_a_loop_after_all_refuses_the_handle() {
+        let world = world();
+        fs::remove_file(world.run.dir.join(RUN_TSV)).expect("lost");
+        let lost = make(&world.run, Some("s1"), Holder::Owner(1)).expect_err("a loop's run");
+        assert!(lost.contains(RUN_TSV), "{lost}");
+        fs::remove_file(world.run.dir.join(INSTALLATION_FILE)).expect("no loop's");
+        let handle = owner(&world.run, "s1");
+        put(&["log", "--handle", &handle]).expect("no loop");
+        in_loop(&world, &world.run.dir, 1);
+        refused(&world, &handle, RUN_TSV);
+    }
+
     /// A session's names no step, so the caller still does.
     #[test]
     fn a_sessions_handle_stands_for_the_run_alone() {
@@ -137,7 +378,7 @@ mod handle_tests {
             .run
             .write("session", "2 20260102T000000Z\n")
             .expect("session");
-        refused(&world, &handle, "its run is of session 2");
+        refused(&world, &handle, "names session 2, not 1");
     }
 
     #[test]
@@ -216,6 +457,8 @@ mod handle_tests {
         assert_eq!(shown(&line), "file steps/s1/a.md");
         for same in [
             format!("cloned\t{run}/steps/s1/clones/s1-1\tabc"),
+            format!("(3 earlier lines in {run}/steps/s1/bgjob/ci.stdout.log)"),
+            format!("continuation {run}/continued.md"),
             format!("prompt Read {run}/steps/s1/brief-fix-1.md"),
             format!("run /p/scripts/larch.sh implement-epic log --run {run} --step s1"),
             format!("log --run {run} --step s12"),
@@ -228,6 +471,62 @@ mod handle_tests {
                 "then `settle --dir {run}/steps/s1 --round 1` and `log --run {run} --step s1`"
             )),
             format!("then `settle --handle {handle} --round 1` and `log --handle {handle}`")
+        );
+    }
+
+    /// What no verb takes back, the caller opens itself: it stays absolute.
+    #[test]
+    fn a_path_the_caller_opens_itself_stays_absolute() {
+        let world = world();
+        let run = world.run.dir.display().to_string();
+        let session = make(&world.run, None, Holder::Session(1)).expect("handle");
+        let file = world.run.dir.join("steps/continue.md");
+        fs::write(
+            &file,
+            "#### Where the run stands\n\nIt runs.\n\n#### First\n\nRun `next`.\n\n#### Instructions\n\nnone.\n",
+        )
+        .expect("continuation");
+        let read = printed(&[
+            "continuation-read",
+            "--handle",
+            &session,
+            "--file",
+            "steps/continue.md",
+        ]);
+        let continued = read
+            .iter()
+            .find_map(|line| line.strip_prefix("continuation "))
+            .unwrap_or_else(|| panic!("{read:?}"));
+        assert!(Path::new(continued).is_file(), "{continued}");
+        assert!(continued.starts_with(&run), "{continued}");
+
+        let jobs = world.run.step_dir("s1").expect("step dir").join("bgjob");
+        fs::create_dir_all(&jobs).expect("bgjob");
+        fs::write(
+            jobs.join("check-1.result.env"),
+            "BGJOB_RC=1\nBGJOB_ELAPSED_S=7\nSTEP=check-1\n",
+        )
+        .expect("result");
+        fs::write(jobs.join("check-1.stdout.log"), "a line\n".repeat(2_000)).expect("log");
+        fs::write(jobs.join("check-1.stderr.log"), "why\n").expect("log");
+        fs::write(jobs.join("torn-1.result.env"), "BGJOB_R").expect("damaged");
+        let owner = owner(&world.run, "s1");
+        let wait = |job: &str| printed(&["wait", "--handle", &owner, "--job", job]);
+        let failed = wait("check-1");
+        let jobs = jobs.display();
+        assert_eq!(failed[1], "failed check-1 rc 1 7 s");
+        assert!(
+            failed[2].ends_with(&format!(" earlier lines in {jobs}/check-1.stdout.log)")),
+            "{}",
+            failed[2]
+        );
+        assert!(
+            failed.contains(&format!("stderr {jobs}/check-1.stderr.log")),
+            "{failed:?}"
+        );
+        assert_eq!(
+            wait("torn-1")[1],
+            format!("unreadable torn-1: {jobs}/torn-1.result.env is damaged")
         );
     }
 }

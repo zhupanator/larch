@@ -18,7 +18,11 @@ pub(super) const EXIT_STOPPED: u8 = 4;
 pub(super) const EXIT_LOST: u8 = 5;
 pub(super) const EXIT_UNREADABLE: u8 = 6;
 
-/// Most bytes of a log an answer holds, in whole lines from its end.
+/// Most characters an answer has, short of the 30,000 of a call's output that
+/// the Bash tool shows, with room for the context line before it.
+const ANSWER_CHARS: usize = 29_000;
+/// Most bytes of the logs whose end tells enough: a check's output and any
+/// job's stderr.
 const LOG_BYTES: usize = 8_000;
 
 /// The keys of `bgjob wait`'s output the first line stands for.
@@ -36,9 +40,21 @@ fn value<'a>(rows: &[(&'a str, &'a str)], key: &str) -> Option<&'a str> {
         .map(|(_, value)| *value)
 }
 
-/// The end of the log at `path`, its whole last lines, headed by what was
-/// left out; nothing for an empty or missing one.
-fn log_end(path: &Path) -> Vec<String> {
+/// Whether `job` is a local check, `check-<k>`, by the owner's job names. Any
+/// other runs a command of larch's, whose whole output is its answer.
+fn is_check(job: &str) -> bool {
+    job.strip_prefix("check-")
+        .is_some_and(|k| !k.is_empty() && k.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn chars(line: &str) -> usize {
+    line.chars().count() + 1
+}
+
+/// The end of the log at `path`: its whole last lines that `most` holds as
+/// `size` measures them, headed by what was left out. Nothing for an empty or
+/// missing log.
+fn log_end(path: &Path, most: usize, size: fn(&str) -> usize) -> Vec<String> {
     if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
         return Vec::new();
     }
@@ -48,14 +64,14 @@ fn log_end(path: &Path) -> Vec<String> {
     };
     let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.lines().collect();
-    let mut size = 0;
+    let mut total = 0;
     let kept = lines
         .iter()
         .rev()
         .take_while(|line| {
-            let first = size == 0;
-            size += line.len() + 1;
-            first || size <= LOG_BYTES
+            let first = total == 0;
+            total += size(line);
+            first || total <= most
         })
         .count();
     let left = lines.len() - kept;
@@ -124,14 +140,24 @@ pub(super) fn answer(dir: &Path, job: &str, (output, code): (&str, u8)) -> Outco
     );
     if code != EXIT_RUNNING {
         let errors = logs.join(format!("{job}.stderr.log"));
-        lines.extend(log_end(&logs.join(format!("{job}.stdout.log"))));
-        let said = log_end(&errors);
+        let bytes = |line: &str| line.len() + 1;
+        let mut said = log_end(&errors, LOG_BYTES, bytes);
         if !said.is_empty() {
-            lines.push(format!("stderr {}", errors.display()));
+            if code == 0 {
+                said.clear();
+            }
+            said.insert(0, format!("stderr {}", errors.display()));
         }
-        if code != 0 {
-            lines.extend(said);
-        }
+        let output = logs.join(format!("{job}.stdout.log"));
+        lines.extend(if is_check(job) {
+            log_end(&output, LOG_BYTES, bytes)
+        } else {
+            // The line that says what was left out counts too.
+            let header = 40 + chars(&output.display().to_string());
+            let others: usize = lines.iter().chain(&said).map(|line| chars(line)).sum();
+            log_end(&output, ANSWER_CHARS.saturating_sub(others + header), chars)
+        });
+        lines.extend(said);
     }
     Outcome::with_code(lines, code)
 }

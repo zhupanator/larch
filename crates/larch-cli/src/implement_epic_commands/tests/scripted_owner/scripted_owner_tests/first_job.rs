@@ -5,7 +5,7 @@
 
 use super::{Owner, git, implement, last, references};
 use crate::implement_epic_commands::{
-    Outcome, ReviewCliArgs, ReviewFirstArgs, Verb,
+    Outcome, ReviewCliArgs, ReviewFirstArgs, ReviewPanelArgs, Verb,
     review_cli::panel::{in_turn, noticed, review_panel_with},
     review_first::{dispatch::Effects, review_first_at},
 };
@@ -573,11 +573,80 @@ fn an_uncertain_call_is_never_made_again_by_itself(kind: ForgeKind) {
     );
     assert_eq!(owner.cli_calls(), [2, 1, 0, 1]);
     assert_eq!(owner.review_lines(), ["1 ran codex,sonnet failed -"]);
+    // The first attempt's answer, come late, takes nothing's place.
+    let answer = owner.read("findings-1-codex.md");
+    fs::write(owner.bin.join("codex.says"), "late").expect("late");
+    late_answer(&owner, &done);
+    assert_eq!(owner.read("findings-1-codex.md"), answer);
+    let again = owner.first(&[]);
+    assert_eq!((again.lines, again.code), (done.lines, done.code));
+    assert_eq!(owner.cli_calls(), [2, 1, 0, 1]);
     // With no such call the word is refused, before any call.
     let other = ready(kind);
     let refused = other.refused(&["--prs", &other.pr, "--spent", "codex"]);
     assert!(refused.contains(why), "{refused}");
     assert_eq!(other.cli_calls(), [0; 4]);
+}
+
+/// Codex's first attempt made again by itself, in the clone `done` names.
+fn late_answer(owner: &Owner, done: &Outcome) {
+    let outcome = done
+        .lines
+        .iter()
+        .find(|line| line.starts_with("outcome codex\t"));
+    let clone = outcome
+        .and_then(|line| line.split('\t').nth(4))
+        .expect("clone");
+    let brief = owner.dir.join("brief-review-codex-1.md");
+    let brief = brief.display().to_string();
+    let late = owner.verb(&[
+        "review-cli",
+        "--run",
+        &owner.run,
+        "--step",
+        "s1",
+        "--cli",
+        "codex",
+        "--role",
+        "review",
+        "--round",
+        "1",
+        "--attempt",
+        "1",
+        "--brief",
+        &brief,
+        "--clone",
+        clone,
+        "--prs",
+        &owner.pr,
+        "--post",
+        &owner.pr,
+    ]);
+    assert_eq!(late.code, 0, "{:?}", late.lines);
+}
+
+/// A call's word that its session takes another's place is noted in the
+/// step's log as the call ends, and its lines stay as they were.
+fn a_replaced_session_is_noted(kind: ForgeKind) {
+    let owner = ready(kind);
+    let line = "session session-codex-1.md b replaces a";
+    let args = ReviewPanelArgs {
+        run: PathBuf::from(&owner.run),
+        step: "s1".to_owned(),
+        role: "review".to_owned(),
+        round: 1,
+        prs: owner.pr.clone(),
+        call: Vec::new(),
+        findings: None,
+        answers: None,
+        before: None,
+        paths: None,
+    };
+    let lines = vec![line.to_owned(), "wrote findings-1-codex.md".to_owned()];
+    let ended = noticed(&args, Ok(Outcome::ok(lines.clone()))).expect("noticed");
+    assert_eq!((ended.lines, ended.code), (lines, 0));
+    let log = owner.read("log.md");
+    assert_eq!(log.matches(&format!(" note: {line}\n")).count(), 1, "{log}");
 }
 
 /// An uncertain retry that the owner counts leaves the reviewer out.
@@ -671,6 +740,7 @@ on_both! {
     a_lost_reply_on_github a_lost_reply_on_gitlab a_lost_reply_is_no_second_post;
     a_post_on_github a_post_on_gitlab a_post_nobody_knows_of_is_held;
     uncertain_on_github uncertain_on_gitlab an_uncertain_call_is_never_made_again_by_itself;
+    a_replaced_session_on_github a_replaced_session_on_gitlab a_replaced_session_is_noted;
     a_spent_retry_on_github a_spent_retry_on_gitlab a_spent_retry_leaves_the_reviewer_out;
     an_older_review_on_github an_older_review_on_gitlab an_older_review_asks_only_who_is_left;
     a_failed_clone_on_github a_failed_clone_on_gitlab a_failed_clone_spends_no_call;

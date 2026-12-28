@@ -448,8 +448,7 @@ pub(super) fn collected(run: &Run, step: &str, dir: &Path) -> Result<Option<Outc
 /// Start the round's job, or say why none may start, with the way on.
 ///
 /// # Errors
-/// A `--spent` with no uncertain call, a call still under way, and a job that
-/// could not be started.
+/// A `--spent` with no uncertain call, and a job that could not be started.
 pub(super) fn launch(
     prepared: &Prepared<'_>,
     mut lines: Vec<String>,
@@ -457,7 +456,8 @@ pub(super) fn launch(
 ) -> Verb {
     let (dir, round) = (prepared.dir, prepared.round);
     let step = &prepared.args.step;
-    settled(dir, round)?;
+    // A call another command has under way is the job's to wait for.
+    outstanding::settle(dir);
     let files = round_inputs::trusted(dir)?;
     let took = standing(dir, step, round)?;
     let held = uncertain(dir, &files, round, &took)?;

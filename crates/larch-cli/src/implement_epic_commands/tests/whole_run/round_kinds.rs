@@ -29,12 +29,10 @@ const REVIEW: &str = "## 1. blocking: the parser drops a line\nb5.txt:1\nit drop
 fn review(owner: &Owner, head: &str) {
     let panel = &owner.session.harness.panel;
     panel.script("codex", &[Call::Says(REVIEW)]);
-    assert_eq!(reserve(owner, "round-review"), "2");
     assert_eq!(
-        owner.panel("review", ("2", "2"), &["codex", "sonnet", "opus"], &[]),
+        owner.first_review(&["--add", "opus"]),
         "answered 2 ran codex,sonnet,opus failed -"
     );
-    owner.log("review", "2 ran codex,sonnet,opus failed -");
     write(
         owner,
         "triage-2.md",
@@ -105,10 +103,6 @@ fn vote(owner: &Owner, head: &str) {
 pub fn every_kind(owner: &Owner, issue: &str) -> (String, Counts) {
     let harness = owner.session.harness;
     let (clone, first) = red_round(owner, issue);
-    assert_eq!(
-        owner.verb("panel", &["--add", "opus"]),
-        ["panel codex sonnet opus"]
-    );
     review(owner, &first);
     let second = fix(owner, &clone, "2", &[1], "fixed\nlast\n");
 

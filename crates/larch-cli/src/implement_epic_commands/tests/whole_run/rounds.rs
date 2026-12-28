@@ -347,10 +347,6 @@ pub fn every_round(owner: &Owner, issue: &str) -> (String, Counts) {
         &format!("Closes #{number}.\n\n## What is left\n\nnone\n"),
     );
     owner.green(&first);
-    assert_eq!(
-        owner.verb("panel", &["--add", "opus"]),
-        ["panel codex sonnet opus"]
-    );
     first_round(owner, &first);
     let third = checks_to_the_cap(owner, &clone, &first);
     the_panel(owner, &third);
@@ -438,9 +434,8 @@ fn first_round(owner: &Owner, first: &str) {
         "claude",
         &[Call::Says("result: none\nblocking: 0   not blocking: 0")],
     );
-    assert_eq!(reserve(owner, "round-review"), "1");
     assert_eq!(
-        owner.panel("review", ("1", "1"), &PANEL, &[]),
+        owner.first_review(&["--add", "opus"]),
         "answered 1 ran codex,sonnet,opus failed -"
     );
     // Every reviewer answered, which is not enough: the judge sorted too.
@@ -449,7 +444,6 @@ fn first_round(owner: &Owner, first: &str) {
         sorted.contains("sorted: claims 3 keep 3 file 0 discard 0 unfiltered 0\n"),
         "{sorted}"
     );
-    owner.log("review", "1 ran codex,sonnet,opus failed -");
 
     // Triage: Codex's two accepted, Sonnet's contested.
     write(

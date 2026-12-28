@@ -2675,7 +2675,7 @@ pub async fn run_call<F: Future<Output = ()>>(
 /// # Errors
 /// Refuses an open PR with no head or one that is no full commit id, and a
 /// step whose PRs are all merged.
-fn staged_heads(changes: &[ChangeRequest]) -> Result<Vec<Option<String>>, String> {
+pub(super) fn staged_heads(changes: &[ChangeRequest]) -> Result<Vec<Option<String>>, String> {
     let heads = changes
         .iter()
         .map(|change| {

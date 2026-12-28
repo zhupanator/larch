@@ -508,6 +508,45 @@ mod trip_outcomes_tests {
         }
     }
 
+    /// #10076: the run of the earlier session a restore stopped can't be read:
+    /// the end says so in the trip's place, and stands.
+    #[test]
+    fn an_earlier_run_that_cannot_be_read_is_told_as_its_trip() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let state = looped.break_restore();
+            let why = format!("failed: approvals failed {}", state.display());
+            let run = begin(&looped, 1);
+            fs::write(run.join("tripped"), "tripped 20.00 s1 25.00\n").expect("trip");
+            hand_back(&looped, 1, &run, "blocked", &why);
+            end(&looped, false);
+            let next = begin(&looped, 2);
+            hand_back(&looped, 2, &next, "blocked", &why);
+            let mode = |mode| {
+                fs::set_permissions(&run, fs::Permissions::from_mode(mode)).expect("mode");
+            };
+            mode(0o600);
+            if fs::read(run.join("run.tsv")).is_ok() {
+                mode(0o700);
+                continue; // The superuser reads all.
+            }
+            let printed = looped.end_as(false);
+            mode(0o700);
+            let printed = printed.expect("loop-end");
+            let unread = format!(
+                "tripped\t-\tunread: a run of session 1 can't be read: {}: ",
+                run.join("run.tsv").display()
+            );
+            assert!(printed[3].starts_with(&unread), "{printed:?}");
+            assert_eq!(
+                said(&printed),
+                ["approvals", "restore", "tripped", "explained"]
+            );
+            assert_eq!(terminals(&printed), ["lifecycle-failure"]);
+        }
+    }
+
     /// A `done` end tells the approvals still lifted, and no trip, before
     /// the summary; the invocation is a success all the same.
     #[test]

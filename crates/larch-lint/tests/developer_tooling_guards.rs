@@ -163,6 +163,10 @@ fn crate_process_passes_with_vendor_and_documented_exceptions() {
         b"runs:\n  using: composite\n  steps:\n    - run: gh auth status --hostname github.com\n",
     );
     repository.write(
+        ".github/actions/pull-request-history/action.yaml",
+        b"runs:\n  using: composite\n  steps:\n    - run: git fetch --depth=100 origin main\n",
+    );
+    repository.write(
         "scripts/vendor.sh",
         b"#!/usr/bin/env bash\nclaude -p hello\ncodex exec\ncursor agent\n",
     );
@@ -255,7 +259,11 @@ fn crate_process_rejects_retained_skill_prompt_and_workflow_git() {
     );
     repository.write(
         ".github/actions/unreviewed/action.yaml",
-        b"runs:\n  using: composite\n  steps:\n      - run: gcloud auth print-access-token\n",
+        b"runs:\n  using: composite\n  steps:\n      - run: gcloud auth print-access-token\n      - run: git fetch origin\n",
+    );
+    repository.write(
+        ".github/actions/pull-request-history/action.yaml",
+        b"runs:\n  using: composite\n  steps:\n    - run: gh api /user\n",
     );
     repository.write(
         ".pre-commit-config.yaml",
@@ -281,6 +289,12 @@ fn crate_process_rejects_retained_skill_prompt_and_workflow_git() {
         ))
         .stdout(predicate::str::contains(
             ".github/actions/unreviewed/action.yaml:4: developer tooling spawns gcloud; a Rust crate already provides this capability",
+        ))
+        .stdout(predicate::str::contains(
+            ".github/actions/unreviewed/action.yaml:5: developer tooling spawns git; a Rust crate already provides this capability",
+        ))
+        .stdout(predicate::str::contains(
+            ".github/actions/pull-request-history/action.yaml:4: developer tooling spawns gh; a Rust crate already provides this capability",
         ))
         .stderr(predicate::str::is_empty());
 }

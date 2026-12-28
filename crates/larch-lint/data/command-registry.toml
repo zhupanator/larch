@@ -1234,15 +1234,6 @@ clean_install_test = "clean-install-ci-failed-jobs"
 
 [[commands]]
 domain = "ci"
-verb = "gitleaks-base"
-machine_stdout = true
-owner = "rust"
-planning_issue = 8216
-migration_issue = 8344
-clean_install_test = "clean-install-ci-gitleaks-base"
-
-[[commands]]
-domain = "ci"
 verb = "main-health"
 machine_stdout = false
 owner = "rust"
@@ -6698,6 +6689,15 @@ clean_install_test = "clean-install-implement-epic-round-review"
 
 [[commands]]
 domain = "implement-epic"
+verb = "review-first"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9798
+migration_issue = 9798
+clean_install_test = "clean-install-implement-epic-review-first"
+
+[[commands]]
+domain = "implement-epic"
 verb = "round-count"
 machine_stdout = false
 owner = "rust"
@@ -7320,7 +7320,7 @@ rust = ["ci prepare-rust-integration-artifact", "ci stage-main-cache-candidate",
 [[callers]]
 path = ".github/workflows/ci.yaml"
 kind = "ci"
-rust = ["checks contains-pins", "ci gitleaks-base", "ci rust-select", "ci rust-select-summary", "ci stage-main-cache-candidate", "ci stage-rust-policy-candidate", "release plugin-runtime"]
+rust = ["checks contains-pins", "ci rust-select", "ci rust-select-summary", "ci stage-main-cache-candidate", "ci stage-rust-policy-candidate", "release plugin-runtime"]
 
 [[callers]]
 path = ".github/workflows/main-cache-publication.yaml"

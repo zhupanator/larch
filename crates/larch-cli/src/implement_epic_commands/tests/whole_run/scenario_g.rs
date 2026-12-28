@@ -31,7 +31,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 /// `watch` on a clock an hour further on each time until an owner is late:
 /// the step and its log's last line. An owner that showed progress since
 /// its deadline was set is renewed first, so it is late on a later look.
-fn late(session: &Session) -> (String, String) {
+pub fn late(session: &Session) -> (String, String) {
     for hours in 1..=3 {
         let watched = session
             .harness

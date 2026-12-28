@@ -72,6 +72,7 @@ mod reformat_proof;
 mod reply_left;
 mod resume;
 mod review_cli;
+mod review_first;
 mod reviewed_gate;
 mod round_files;
 mod rows;

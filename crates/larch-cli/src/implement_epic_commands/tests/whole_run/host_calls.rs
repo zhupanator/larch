@@ -78,6 +78,11 @@ const JOBS: [(&str, usize); 13] = [
     ("reformat-check", 1),
 ];
 
+/// Whether the briefs run `verb` as a job.
+pub fn is_job(verb: &str) -> bool {
+    JOBS.iter().any(|(job, _)| *job == verb)
+}
+
 /// What `verb` is for. A verb the comparison's cases do not call has no row
 /// yet: a case that starts to call one gives it its operation here.
 fn operation(verb: &str) -> Operation {

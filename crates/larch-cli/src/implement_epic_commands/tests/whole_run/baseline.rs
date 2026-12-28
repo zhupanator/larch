@@ -465,7 +465,8 @@ mod baseline_tests {
     /// #10050, acceptance 1: by handle, the clean, disputed and interrupted
     /// cases make the same calls, reviews and judgments and end in the same
     /// state as with the explicit arguments. Run with `--nocapture` to read
-    /// what the calls took each way.
+    /// what the calls took each way, and what the waits for the owner's jobs
+    /// did before `wait` answered with their output.
     #[test]
     fn calls_by_handle_end_as_the_explicit_ones_on_both_forges() {
         for kind in FORGES {
@@ -495,6 +496,10 @@ mod baseline_tests {
                 eprintln!("explicit {before:?}\nby handle {after:?}");
                 assert!(after.typed < before.typed && after.answered <= before.answered);
                 assert_eq!(plain.talk.get()[0].calls, 0);
+                let [before, after] = short.waits.get();
+                eprintln!("wait and read {before:?}\nanswered wait {after:?}");
+                assert!(after.calls > 0 && before.calls == 2 * after.calls);
+                assert!(after.typed < before.typed && after.answered < before.answered);
             }
         }
     }

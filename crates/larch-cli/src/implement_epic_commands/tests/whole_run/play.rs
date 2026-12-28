@@ -57,7 +57,8 @@ impl Session<'_> {
         self.checkpoint();
         self.harness.agent(description, "opus");
         let path = printed[0].strip_prefix("brief ").expect("brief");
-        fs::read_to_string(path).expect("owner brief")
+        // By handle, the path is from the run.
+        fs::read_to_string(Path::new(&self.run).join(path)).expect("owner brief")
     }
 
     /// A successor owner of `step`, started `--why why`: its brief, `step
@@ -114,7 +115,8 @@ impl Session<'_> {
         self.checkpoint();
         self.harness.agent(description, "opus");
         let path = printed[0].strip_prefix("brief ").expect("brief");
-        fs::read_to_string(path).expect("owner brief")
+        // By handle, the path is from the run.
+        fs::read_to_string(Path::new(&self.run).join(path)).expect("owner brief")
     }
 
     /// One step's hand-back, by `watch`: `record`, the checkpoint, `clean`
@@ -308,7 +310,11 @@ impl Owner<'_> {
     pub fn finished_clean(&self, done: &[String], head: &str) -> String {
         assert!(done.contains(&format!("agreed {head}")), "{done:?}");
         let next = done.last().expect("a next line");
-        assert!(next.starts_with("next "), "{next}");
+        let next = next
+            .strip_prefix("next ")
+            .unwrap_or_else(|| panic!("{next}"));
+        let words = next.split_whitespace().map(str::to_owned).collect();
+        *self.session.harness.next_call.borrow_mut() = words;
         let log = fs::read_to_string(self.session.step_dir(self.step).join("log.md"));
         let log = log.expect("log");
         for phase in ["review", "triage", "settled"] {
@@ -329,8 +335,9 @@ impl Owner<'_> {
             .expect("its answers")
     }
 
-    /// `review-first` with `extra` words, the wait it asks for, and the same
-    /// command again: its lines, each reviewer's clone kept for its checks.
+    /// `review-first` with `extra` words, then the two commands it prints, the
+    /// wait and the call after it: the last one's lines, each reviewer's clone
+    /// kept for its checks.
     pub fn review_first(&self, extra: &[&str]) -> Vec<String> {
         let mut words = vec!["--prs", self.pr];
         words.extend_from_slice(extra);
@@ -338,7 +345,18 @@ impl Owner<'_> {
         let wait = started.last().expect("a wait line");
         assert!(wait.starts_with("wait first-"), "{started:?}");
         self.session.harness.waited("review-first", usize::MAX);
-        let done = self.verb("review-first", &words);
+        let run = |call: &str| {
+            let words: Vec<&str> = call.split_whitespace().collect();
+            self.session.harness.ok(&words)
+        };
+        let cells: Vec<&str> = wait.split('\t').collect();
+        let answer = run(cells[1]);
+        assert!(
+            answer.iter().any(|line| line.starts_with("done first-")),
+            "{answer:?}"
+        );
+        let again = cells[2].find("review-first ").expect("the call after it");
+        let done = run(&cells[2][again..]);
         for line in &done {
             if let Some(outcome) = line.strip_prefix("outcome ") {
                 let cells: Vec<&str> = outcome.split('\t').collect();
@@ -600,7 +618,14 @@ impl Owner<'_> {
     /// `pr`, and their heads in `head`, each list comma-separated.
     pub fn land(&self, head: &str, counts: &Counts) {
         self.log_agreed(head, counts);
-        let landed = self.verb("land", &["--prs", self.pr, "--heads", head]);
+        // The command larch printed, unless the PRs have moved since.
+        let next = self.session.harness.next_call.take();
+        let next: Vec<&str> = next.iter().map(String::as_str).collect();
+        let landed = if next.first() == Some(&"land") && next.contains(&head) {
+            self.session.harness.ok(&next)
+        } else {
+            self.verb("land", &["--prs", self.pr, "--heads", head])
+        };
         let landing = landed.last().expect("landing").clone();
         if landing.starts_with("review-required ") {
             self.hand_back("review-required", head, "-", &landing, counts);

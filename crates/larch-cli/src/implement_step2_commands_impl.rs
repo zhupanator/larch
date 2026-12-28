@@ -1364,13 +1364,9 @@ mod fixtures {
     /// through a real `#!/usr/bin/env bash` script and sets the executable bit.
     #[cfg(unix)]
     pub(super) fn test_stub_larch_sh(plugin_root: &Path, body: &str) {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let script = plugin_root.join("scripts/larch.sh");
-        test_write_fixture(&script, body);
-        let mut permissions = fs::metadata(&script).expect("stub metadata").permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&script, permissions).expect("chmod stub");
+        fs::create_dir_all(script.parent().expect("scripts")).expect("fixture parent dir");
+        larch_test_support::write_program(&script, body);
     }
 
     pub(super) fn test_git(root: &Path, args: &[&str]) {

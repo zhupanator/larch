@@ -118,8 +118,8 @@ exec(code)
 /// write through the link: the shared script is read-only. Read the text by
 /// [`program_text`], and move the program by [`rename_program`].
 ///
-/// A script that replaces another one is a file of its own, as an update of a
-/// real program is.
+/// A script that replaces another one of the same interpreter changes only the
+/// text. A test of an updated executable calls [`replace_program`].
 ///
 /// # Panics
 /// When it can't be written.
@@ -127,15 +127,53 @@ exec(code)
 pub fn write_program(path: &Path, script: &str) {
     let (interpreter, _) = script.split_once('\n').expect("script with a `#!` line");
     assert!(interpreter.starts_with("#!"), "{interpreter}");
-    let replaced = fs::symlink_metadata(path).is_ok();
-    if replaced {
-        fs::remove_file(path).expect("earlier program");
+    let shared = shared_program(interpreter);
+    write_text(path, script);
+    if file_id(path).is_some_and(|id| Some(id) == file_id(&shared)) {
+        return;
     }
-    fs::write(text_path(path), script).expect("program text");
-    if replaced || fs::hard_link(shared_program(interpreter), path).is_err() {
-        // A replaced program, or another file system.
+    remove_program(path);
+    if fs::hard_link(shared, path).is_err() {
+        // Another file system.
         copy_program(path, script, 0o755);
     }
+}
+
+/// Install a script like [`write_program`], but as a new file of its own, as an
+/// update of a real program is.
+///
+/// # Panics
+/// When it can't be written.
+#[cfg(unix)]
+pub fn replace_program(path: &Path, script: &str) {
+    write_text(path, script);
+    remove_program(path);
+    copy_program(path, script, 0o755);
+}
+
+/// Write a program's text as a new file, so that a shell that still reads the
+/// earlier text goes on with it.
+#[cfg(unix)]
+fn write_text(path: &Path, script: &str) {
+    let directory = path.parent().expect("program directory");
+    let text = tempfile::NamedTempFile::new_in(directory).expect("program text");
+    fs::write(text.path(), script).expect("program text");
+    text.persist(text_path(path)).expect("program text");
+}
+
+#[cfg(unix)]
+fn remove_program(path: &Path) {
+    if fs::symlink_metadata(path).is_ok() {
+        fs::remove_file(path).expect("earlier program");
+    }
+}
+
+#[cfg(unix)]
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let file = fs::symlink_metadata(path).ok()?;
+    Some((file.dev(), file.ino()))
 }
 
 /// Return the text of a program that [`write_program`] installed.
@@ -237,7 +275,7 @@ mod tests {
 
     use super::TestWorkspace;
     #[cfg(unix)]
-    use super::{program_text, rename_program, write_program};
+    use super::{program_text, rename_program, replace_program, write_program};
 
     #[test]
     fn workspace_builds_files_without_changing_process_state() {
@@ -301,11 +339,16 @@ mod tests {
             let said = format!("{}|2|a b|in\n", two.display());
             assert_eq!(run(&two), (Some(7), said));
 
-            // A new script in its place is a new file, and changes no other.
+            // A new script in its place is a new text, and changes no other.
             let changed = script.replace('7', "8");
             write_program(&one, &changed);
-            assert_ne!(inode(&one), inode(&two));
+            assert_eq!(inode(&one), inode(&two));
             assert_eq!((run(&one).0, run(&two).0), (Some(8), Some(7)));
+
+            // An updated program is a new file.
+            replace_program(&one, &script.replace('7', "9"));
+            assert_ne!(inode(&one), inode(&two));
+            assert_eq!((run(&one).0, run(&two).0), (Some(9), Some(7)));
             fs::remove_file(&two).expect("remove");
         }
     }

@@ -263,7 +263,7 @@ async fn an_updated_cursor_is_checked_again_and_one_without_the_store_never_call
     said(VendorProgram::Cursor, &["agent", "-p"]).await;
     assert_eq!(checks(), 2);
     let agent = root.join("bin/cursor-agent");
-    executable(&agent, &format!("{CURSOR}# updated\n"));
+    larch_test_support::replace_program(&agent, &format!("{CURSOR}# updated\n"));
     said(VendorProgram::Cursor, &["agent", "-p"]).await;
     assert_eq!(checks(), 4);
     // The launcher stays, and what it starts was updated.

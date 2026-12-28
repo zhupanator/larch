@@ -330,7 +330,11 @@ fn a_command_replaced_after_its_check_is_not_run() {
     let cursor = vendor("cursor");
     let world = World::new(cursor, CURSOR);
     let ended = world.request(cursor, LONG, |runtime, request| {
-        world.script("cursor-agent", "#!/bin/sh\ntouch \"$ROOT/ran\"\n");
+        let ran = world.path("ran");
+        larch_test_support::replace_program(
+            &world.path("bin").join("cursor-agent"),
+            &format!("#!/bin/sh\ntouch \"{}\"\n", ran.display()),
+        );
         let cancellation = Cancellation::new();
         assert!(runtime.block_on(inspect(request)).is_none());
         runtime.block_on(sign_in(request, &NoOne, &world.record(), &cancellation))

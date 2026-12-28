@@ -9,8 +9,10 @@
 
 use super::{
     Apart, CallOutcome, CallSetup, Held, Request, STOPPED_EXIT, Staged, Stop, Unheld, apart,
-    call_inputs, checked_clone, last_head, read_step, real_clone, run_cli, step_texts,
-    still_admitted, stop_signal, transport_reason, usage_row, with_setup,
+    call_inputs, checked_clone, last_head,
+    lost::{Lost, all_rows, none_uncertain},
+    read_step, real_clone, run_cli, step_texts, still_admitted, stop_signal, transport_reason,
+    usage_row, with_setup,
 };
 use crate::implement_epic_commands::{
     Outcome, ReviewCliArgs, Run, SortFindingsArgs, Verb,
@@ -19,7 +21,6 @@ use crate::implement_epic_commands::{
     locks, named_step, outstanding,
     publishing::{Destination, establish},
     round_inputs,
-    work::usage_rows,
 };
 use larch_core::ExternalProcessRunner;
 use larch_core::implement_epic::{
@@ -96,16 +97,8 @@ pub fn count_failed(dir: &Path, batch: &Batch, row: &UsageRow) -> Result<(), Str
 /// # Errors
 /// A call's record or the usage that can't be read: it may be such a call.
 fn lost_calls(dir: &Path, files: &Files, round: u32) -> Result<Vec<UsageRow>, String> {
-    let left = outstanding::settle(dir);
-    if left.unread {
-        return Err(format!(
-            "no judge is called while an earlier call's record can't be read: {}",
-            left.unsettled.join("; ")
-        ));
-    }
     let mut calls = Vec::new();
-    let unrecorded = left.unrecorded.into_iter().map(|call| call.row);
-    for row in usage_rows(dir)?.into_iter().chain(unrecorded) {
+    for row in all_rows(dir, outstanding::settle(dir))? {
         if lost(files, round, &row)? {
             calls.push(row);
         }
@@ -113,11 +106,9 @@ fn lost_calls(dir: &Path, files: &Files, round: u32) -> Result<Vec<UsageRow>, St
     Ok(calls)
 }
 
-fn uncertain_line(row: &UsageRow) -> String {
-    format!(
-        "uncertain {JUDGE} attempt {} of {}: {NO_WORD}, so its CLI may have run and been paid for: count it as a failed attempt by the same command with `--spent {JUDGE}`, which goes on with what is left",
-        row.attempt, row.start
-    )
+fn uncertain_line(row: UsageRow) -> String {
+    let who = JUDGE.to_owned();
+    Lost { who, row }.line(&format!("by the same command with `--spent {JUDGE}`"))
 }
 
 /// Whether this judge's account and login may be used now, else why not.
@@ -157,12 +148,7 @@ pub async fn sort_findings(
             "--spent takes `{JUDGE}` alone here, the judge's call"
         ));
     }
-    let none = || {
-        format!(
-            "{JUDGE} has no uncertain call in round {}: leave its --spent out",
-            args.round
-        )
-    };
+    let none = || none_uncertain(JUDGE, args.round);
     loop {
         let files = round_inputs::trusted(&dir)?;
         let found = Batch::of_round(&files, args.round)?;
@@ -212,7 +198,7 @@ pub async fn sort_findings(
             continue;
         }
         if !cut.is_empty() {
-            lines.extend(cut.iter().map(uncertain_line));
+            lines.extend(cut.into_iter().map(uncertain_line));
             return Ok(Outcome::with_code(lines, UNCERTAIN_EXIT));
         }
         if let Err(why) = admitted(cli) {

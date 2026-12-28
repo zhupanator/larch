@@ -95,6 +95,7 @@ use std::{
 };
 
 mod apart;
+pub mod lost;
 pub mod panel;
 pub mod sorting;
 mod work;

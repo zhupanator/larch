@@ -548,6 +548,29 @@ fi
 
         /// The call's outcome, whatever its exit.
         fn outcome_with(&self, args: &ReviewCliArgs, pins: &PanelPins) -> Result<Outcome, String> {
+            block_on(self.reviewing(args, pins))
+        }
+
+        /// The call's end, or none when its process is gone once `cut` is told.
+        fn outcome_unless(
+            &self,
+            args: &ReviewCliArgs,
+            cut: &tokio::sync::Notify,
+        ) -> Option<Result<Outcome, String>> {
+            let pins = PanelPins::shipped().expect("shipped pins");
+            block_on(async {
+                tokio::select! {
+                    ended = self.reviewing(args, &pins) => Some(ended),
+                    () = cut.notified() => None,
+                }
+            })
+        }
+
+        async fn reviewing(
+            &self,
+            args: &ReviewCliArgs,
+            pins: &PanelPins,
+        ) -> Result<Outcome, String> {
             let limits = cli_limits(|_| None).expect("limits");
             let path = format!("{}:/usr/bin:/bin", self.bin.display());
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
@@ -560,13 +583,14 @@ fi
                 codex_route: larch_core::accounts::AccountRoute::Login,
                 account: None,
             };
-            block_on(review_cli(
+            review_cli(
                 self.world.dyn_forge(),
                 &self.run,
                 args,
                 &setup,
                 std::future::pending(),
-            ))
+            )
+            .await
         }
 
         fn call(&self, args: &ReviewCliArgs) -> Result<Vec<String>, String> {

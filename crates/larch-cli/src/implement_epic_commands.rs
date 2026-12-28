@@ -1159,10 +1159,10 @@ pub struct ReviewPanelArgs {
     /// As `review-cli` takes it.
     #[arg(long)]
     paths: Option<String>,
-    /// `sort`: count the judge's `uncertain` call as a failed attempt, as the
-    /// `uncertain` line says.
+    /// Whose call is `uncertain`, a reviewer or `sort`, the judge: count that
+    /// call as a failed attempt, as the `uncertain` line says; repeatable.
     #[arg(long)]
-    spent: Option<String>,
+    spent: Vec<String>,
 }
 
 /// `review-cli`'s options, every one checked by the command itself so a

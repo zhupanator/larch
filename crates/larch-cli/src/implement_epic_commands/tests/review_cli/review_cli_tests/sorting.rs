@@ -32,7 +32,7 @@ mod sorting_tests {
     };
     use serde_json::json;
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         ffi::OsString,
         fs,
         future::{Future, pending, ready},
@@ -233,12 +233,7 @@ mod sorting_tests {
         let clone = setup.clone();
         setup.one_claim(&clone);
         let launched = Arc::new(tokio::sync::Notify::new());
-        let of = Arc::clone(&launched);
-        let hangs: Step = Arc::new(move || {
-            of.notify_one();
-            Box::pin(pending())
-        });
-        setup.claude_steps(&[hangs, answers(KEPT)]);
+        setup.claude_steps(&[hangs(&launched), answers(KEPT)]);
         let args = setup.sorting_args(&clone);
         setup.cut_off(&args, &launched);
         assert_eq!(setup.claude_calls().len(), 1);
@@ -559,7 +554,7 @@ mod sorting_tests {
                 .collect(),
             findings: None,
             answers: None,
-            spent: None,
+            spent: Vec::new(),
             before: None,
             paths: None,
         }
@@ -571,17 +566,28 @@ mod sorting_tests {
         args: &ReviewPanelArgs,
         call: impl Fn(&ReviewCliArgs) -> Verb,
     ) -> Outcome {
+        try_panel_by(setup, args, call).expect("a round")
+    }
+
+    fn try_panel_by(
+        setup: &Setup,
+        args: &ReviewPanelArgs,
+        call: impl Fn(&ReviewCliArgs) -> Verb,
+    ) -> Verb {
         review_panel(
             args,
             |args, dir, parts| in_turn(call, args, dir, parts),
             |sort| setup.sort_as(sort, None, pending()),
         )
-        .expect("a round")
+    }
+
+    fn run_panel(setup: &Setup, args: &ReviewPanelArgs) -> Verb {
+        let pins = PanelPins::shipped().expect("shipped pins");
+        try_panel_by(setup, args, |call| setup.outcome_with(call, &pins))
     }
 
     fn panel(setup: &Setup, args: &ReviewPanelArgs) -> Outcome {
-        let pins = PanelPins::shipped().expect("shipped pins");
-        panel_by(setup, args, |call| setup.outcome_with(call, &pins))
+        run_panel(setup, args).expect("a round")
     }
 
     /// The step's `review` log lines.
@@ -1244,6 +1250,147 @@ mod sorting_tests {
         }
     }
 
+    /// The panel's round `args`, its process gone in the Claude call that `cut`
+    /// is told of: each of Claude's calls before it ends by itself.
+    fn cut_panel(setup: &Setup, args: &ReviewPanelArgs, cut: &tokio::sync::Notify) {
+        let gone = Cell::new(false);
+        panel_by(setup, args, |call| {
+            // Nothing of a process that is gone starts another call.
+            let ended = if gone.get() {
+                None
+            } else {
+                setup.outcome_unless(call, cut)
+            };
+            ended.unwrap_or_else(|| {
+                gone.set(true);
+                Ok(Outcome::with_code(vec!["cut off".to_owned()], 143))
+            })
+        });
+        assert!(gone.get(), "no call was cut off");
+    }
+
+    /// A step that tells `launched` and then never ends.
+    fn hangs(launched: &Arc<tokio::sync::Notify>) -> Step {
+        let launched = Arc::clone(launched);
+        Arc::new(move || {
+            launched.notify_one();
+            Box::pin(pending())
+        })
+    }
+
+    /// #10100: a reviewer's call cut off after its launch is not made again by
+    /// itself: the others go on and the round is held, until the owner counts
+    /// the call as a failed attempt; a spent retry leaves the reviewer out.
+    #[test]
+    fn a_reviewers_call_cut_off_is_not_made_again_by_itself() {
+        let setup = setup(ForgeKind::GitHub);
+        let clones = [setup.clone(), setup.clone()];
+        let clean = format!("{}\nresult: none\nfindings: 0", setup.heads_line());
+        setup.answer(&clean);
+        let launched = Arc::new(tokio::sync::Notify::new());
+        setup.claude_steps(&[hangs(&launched)]);
+        let args = round_of(
+            &setup,
+            "review",
+            1,
+            &[("sonnet", &clones[0]), ("codex", &clones[1])],
+        );
+        let spent = |who: &[&str]| ReviewPanelArgs {
+            spent: who.iter().map(|who| (*who).to_owned()).collect(),
+            ..args.clone()
+        };
+        cut_panel(&setup, &args, &launched);
+        for _ in 0..2 {
+            let held = panel(&setup, &args);
+            assert_eq!(held.code, 7, "{:?}", held.lines);
+            let line = last(&held);
+            assert!(line.starts_with("uncertain sonnet attempt 1 of "), "{line}");
+            assert!(line.contains("`--spent sonnet`"), "{line}");
+        }
+        assert_eq!(setup.claude_calls().len(), 1, "no attempt is paid twice");
+        assert_eq!(
+            charged(&setup),
+            ["review sonnet 1 lost", "review codex 1 ok"]
+        );
+        for who in [&["codex"][..], &["sonnet", "codex"], &["sonnet", "sonnet"]] {
+            let refused = run_panel(&setup, &spent(who)).expect_err("no such call");
+            assert!(
+                refused.contains("has no uncertain call in round 1"),
+                "{refused}"
+            );
+        }
+        assert_eq!(panel(&setup, &args).code, 7, "a refusal counts none");
+        setup.claude_steps(&[hangs(&launched)]);
+        cut_panel(&setup, &spent(&["sonnet"]), &launched);
+        let held = panel(&setup, &args);
+        assert!(
+            last(&held).starts_with("uncertain sonnet attempt 2 of "),
+            "{:?}",
+            held.lines
+        );
+        let done = panel(&setup, &spent(&["sonnet"]));
+        assert_eq!(last(&done), "answered 1 ran codex failed sonnet");
+        assert_eq!(setup.claude_calls().len(), 1);
+        assert_eq!(review_lines(&setup), ["1 ran codex failed sonnet"]);
+    }
+
+    /// #10100: a check's lost call names its CLI alone, so it holds each part
+    /// that CLI stands in for, and `--spent` says whose it was.
+    #[test]
+    fn a_checkers_call_cut_off_is_not_made_again_by_itself() {
+        let setup = setup(ForgeKind::GitHub);
+        let clones = [setup.clone(), setup.clone()];
+        let heads = setup.heads_line();
+        for (cli, title) in [("codex", "one"), ("sonnet", "two")] {
+            setup.step_file(
+                &format!("findings-1-{cli}.md"),
+                &format!("{heads}\n## 1. blocking: {title}\n"),
+            );
+        }
+        let triage =
+            "## 1. accepted: one\nraised: codex-1\n## 2. accepted: two\nraised: sonnet-1\n";
+        setup.step_file("triage-1.md", triage);
+        let list = setup.findings("## 1. blocking: one\n## 2. blocking: two\n");
+        let args = ReviewPanelArgs {
+            findings: Some(list),
+            before: Some(format!("{},{}", setup.head("low"), setup.head("up"))),
+            ..round_of(
+                &setup,
+                "check",
+                2,
+                &[("opus/codex:1", &clones[0]), ("opus/sonnet:2", &clones[1])],
+            )
+        };
+        let launched = Arc::new(tokio::sync::Notify::new());
+        let settled = |number: u32| {
+            reviews(&format!(
+                "{heads}\nsettled: {number}\nlater: none\nopen: 0   new: 0"
+            ))
+        };
+        setup.claude_steps(&[hangs(&launched), settled(1), settled(2)]);
+        cut_panel(&setup, &args, &launched);
+        for _ in 0..2 {
+            let held = panel(&setup, &args);
+            assert_eq!(held.code, 7, "{:?}", held.lines);
+            for who in ["codex", "sonnet"] {
+                let word = format!("uncertain {who} attempt 1 of ");
+                let told = held.lines.iter().any(|line| line.starts_with(&word));
+                assert!(told, "{:?}", held.lines);
+            }
+        }
+        assert_eq!(setup.claude_calls().len(), 1, "no attempt is paid twice");
+        let spent = ReviewPanelArgs {
+            spent: vec!["codex".to_owned()],
+            ..args
+        };
+        let done = panel(&setup, &spent);
+        assert_eq!(last(&done), "answered 2 ran codex,sonnet failed -");
+        assert_eq!(
+            charged(&setup),
+            ["check opus 1 lost", "check opus 2 ok", "check opus 1 ok"]
+        );
+    }
+
     /// #9990: a check is answered only once each planned checker, or its
     /// substitute, answered, and a new finding in it is sorted.
     #[test]
@@ -1263,7 +1410,6 @@ mod sorting_tests {
         let list = setup.findings("## 1. blocking: one\n## 2. blocking: two\n");
         let check = |calls: &[(&str, &Path)]| ReviewPanelArgs {
             findings: Some(list.clone()),
-            spent: None,
             before: Some(format!("{},{}", setup.head("low"), setup.head("up"))),
             ..round_of(&setup, "check", 2, calls)
         };

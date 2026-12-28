@@ -414,6 +414,10 @@ follows:
   executable and then run the findings-classification contract. The harness
   requires an explicit mode and rejects default profile files in the temporary
   client repository.
+- All coverage phases write to `larch-%4m.profraw`: the processes of one
+  executable share four files and merge their counters into them under a lock.
+  With a file for each process, the report took one to four minutes to read
+  them.
 - `rust-coverage-benchmark` runs only when a manual dispatch sets
   `coverage_profile_benchmark=true`. Its matrix keeps the profile sweep out of
   the protected production path and does not publish production integration
@@ -672,8 +676,8 @@ observational and cannot mutate the protected full-mode producers. A reviewed
 workflow change is required to promote a proven phase mode.
 
 After compilation and the required doctests, the candidate starts nextest and
-the one repository-policy scan together. Each branch requires the
-`LLVM_PROFILE_FILE` process placeholder, writes its timing row and complete
+the one repository-policy scan together. Each branch requires the pooled
+`LLVM_PROFILE_FILE`, writes its timing row and complete
 stdout/stderr to a distinct runner-temp file, and is explicitly awaited. The
 action emits both labeled logs and timing rows before deciding success. A
 failure from either branch fails the job before `cargo llvm-cov report`, so the
@@ -738,8 +742,8 @@ binary SHA-256
 
 The repository-policy `lint all` execution path writes only its supplied
 runner-temp timing file, so it has no concurrent target-tree mutation path.
-The candidate requires `%p` in `LLVM_PROFILE_FILE`, writes branch logs and
-timing rows separately, and waits for both before report. A source-extracted
+The candidate required `%p` in `LLVM_PROFILE_FILE`, wrote branch logs and
+timing rows separately, and waited for both before report. A source-extracted
 helper probe forced nextest to exit 23 while policy succeeded; it retained both
 labeled phase records and returned failure, confirming that a branch failure
 remains attributable and blocks the report.

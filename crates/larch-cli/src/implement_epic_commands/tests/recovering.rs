@@ -1914,8 +1914,9 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
     /// Write `text` as the epic's continuation block, as a checkpoint does.
     fn on_epic(looped: &Loop, kind: ForgeKind, text: &str) {
         let mut state = looped.world.forge.state();
-        let epic = state.issues.get_mut(names(kind).epic).expect("epic");
-        epic.body = write_block(&epic.body, "continuation", Some(text)).expect("block");
+        let body = &mut state.issues.get_mut(names(kind).epic).expect("epic").body;
+        *body = write_block(body, "continuation", Some(text)).expect("block");
+        drop(state);
     }
 
     /// #10076: an epic's continuation that the newest broken session had read

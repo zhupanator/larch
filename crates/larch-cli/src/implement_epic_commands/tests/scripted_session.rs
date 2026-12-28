@@ -12,7 +12,7 @@
 #[cfg(test)]
 mod scripted_session_tests {
     use super::super::approvals_restore::approvals_restore_tests::killed_lift;
-    use super::super::left_jobs::left_jobs_tests::leave;
+    use super::super::left_jobs::left_jobs_tests::{Left, leave};
     use super::super::loop_ledger::loop_ledger_tests::Loop;
     use super::super::recovering::recovering_tests::{
         Says, aged, agent, first, session as next_session,
@@ -611,16 +611,13 @@ mod scripted_session_tests {
         assert_eq!(late(&run), "handback s1");
     }
 
-    /// A session breaks off while two owners wait on CI, one of them at work a
-    /// little longer (#10076). Its successor asks one question, and after the
-    /// answer both steps go on, through the verbs alone; a recovery run again
-    /// changes nothing.
-    fn broken_while_two_owners_wait(kind: ForgeKind) {
+    /// A first session that broke off while the owners of `s1`, still at work,
+    /// and `s2` waited on CI, and those waits' jobs.
+    fn break_two_owners_off(kind: ForgeKind) -> (Loop, [Left; 2]) {
         let (looped, old) = first(kind);
         set_test_var("CLAUDE_PLUGIN_ROOT", &looped.root().display().to_string());
         let registry = looped.scratch().join("registry");
-        let mut jobs = Vec::new();
-        for step in ["s1", "s2"] {
+        let jobs = ["s1", "s2"].map(|step| {
             let dir = old.dir.join("steps").join(step);
             fs::create_dir_all(&dir).expect("step");
             fs::write(dir.join("brief-own.md"), "b\n").expect("brief");
@@ -631,13 +628,21 @@ mod scripted_session_tests {
                 "- 2026-01-01T00:00:00Z note: clone /old\n",
             )
             .expect("log");
-            jobs.push(leave(&dir, &registry, "green-1"));
-        }
+            leave(&dir, &registry, "green-1")
+        });
         agent(&looped, "s", "session 1", None, Says::Quiet);
         agent(&looped, "a", "s1 own", Some("s"), Says::Working);
         agent(&looped, "b", "s2 own", Some("s"), Says::Quiet);
         assert!(looped.end()[0].starts_with("start\tbroken\t"));
+        (looped, jobs)
+    }
 
+    /// A session breaks off while two owners wait on CI, one of them at work a
+    /// little longer (#10076). Its successor asks one question, and after the
+    /// answer both steps go on, through the verbs alone; a recovery run again
+    /// changes nothing.
+    fn broken_while_two_owners_wait(kind: ForgeKind) {
+        let (looped, _jobs) = break_two_owners_off(kind);
         let run = next_session(&looped, kind, 2);
         let path = run.dir.display().to_string();
         let recover = ["recover", "--run", &path];

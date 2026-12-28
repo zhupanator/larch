@@ -107,7 +107,15 @@ impl CleanInstallCase {
             | "clean-install-merge-wait"
             | "clean-install-pr-create"
             | "clean-install-pr-checks"
-            | "clean-install-pr-closes-issue" => 1,
+            | "clean-install-pr-closes-issue"
+            // The step commands of `/research` refuse a session without the
+            // file, input or workspace that they need.
+            | "clean-install-research-compose-issue-body"
+            | "clean-install-research-finish-report"
+            | "clean-install-research-replace-report"
+            | "clean-install-research-run-cursor-validation"
+            | "clean-install-research-set-validation-status"
+            | "clean-install-research-write-reviewer-inputs" => 1,
             // `design parse-flags` owns the frozen Step 0-pre grammar: the
             // clean-install `--help` token is an unrecognized public flag and
             // refuses with the Python validation exit code, matching the

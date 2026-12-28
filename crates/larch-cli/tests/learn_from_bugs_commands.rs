@@ -801,35 +801,32 @@ fn filing_dependency_translation_is_ready_for_issue_without_repair() {
     let preview_root = fs::canonicalize(fixture.path("out/issue-preview"))
         .expect("canonical preview directory");
     let parse_output = preview_root.join("parse-output.env");
-    let mut parse = fixture.command();
-    parse.args([
-        "issue",
-        "parse-input",
-        "--input-file",
-        fixture
-            .path("out/batch-issues.md")
-            .to_str()
-            .expect("UTF-8 input"),
-        "--output-dir",
-        preview_root.to_str().expect("UTF-8 output directory"),
-    ]);
-    fs::write(&parse_output, stdout(&parse.assert().success())).expect("parse output");
 
     let preview = fs::canonicalize(preview).expect("canonical preview decisions");
-    let mut dry_run = fixture.command();
-    dry_run.args([
-        "issue",
-        "create-batch",
-        "--parse-output",
-        parse_output.to_str().expect("UTF-8 parse output"),
-        "--edges-file",
-        preview.to_str().expect("UTF-8 preview decisions"),
-        "--repo",
-        "owner/repo",
-        "--operator-invoked",
-        "--dry-run",
-    ]);
-    let preview_output = stdout(&dry_run.assert().success());
+    let dry_run = |input: &str| {
+        let mut dry_run = fixture.command();
+        dry_run.args([
+            "issue",
+            "create-batch",
+            "--input-file",
+            fixture.path(input).to_str().expect("UTF-8 input"),
+            "--parse-output",
+            parse_output.to_str().expect("UTF-8 parse output"),
+            "--edges-file",
+            preview.to_str().expect("UTF-8 preview decisions"),
+            "--repo",
+            "owner/repo",
+            "--operator-invoked",
+            "--dry-run",
+        ]);
+        dry_run.assert()
+    };
+    // A batch that can't be parsed is never previewed.
+    let refused = dry_run("out/no-such-batch.md").failure();
+    assert!(!stdout(&refused).contains("ISSUES_CREATED="));
+    assert!(!parse_output.exists());
+    let preview_output = stdout(&dry_run("out/batch-issues.md").success());
+    assert!(parse_output.is_file());
     for expected in [
         "ISSUE_1_TITLE=First issue\n",
         "ISSUE_1_DRY_RUN_DEPS=true\n",

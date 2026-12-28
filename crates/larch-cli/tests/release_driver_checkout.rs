@@ -30,6 +30,7 @@ const FINISH: &str = "release finish";
 const START: &str = "make --silent release-begin";
 const RESTART_STATE: &str = "release restart-state ";
 const CLEAN_UP: &str = "release clean-up ";
+const INSTALL: &str = "release install-local ";
 
 /// Stands in for the commands that would reach GitHub or start a job, and
 /// records them. Everything else goes through the real bootstrap, which refuses
@@ -104,6 +105,12 @@ case "$1 $2" in
   "bgjob wait")
     printf 'BGJOB_STATUS=DONE\n'
     cat "$(name=--tmpdir flag "$@")/bgjob/$(name=--step flag "$@").result.env"
+    ;;
+  "upgrade-larch release-step7-root") printf 'RESOLVED_ROOT=%s\n' "$INSTALLED_ROOT" ;;
+  "upgrade-larch run")
+    printf 'larch %s expected=%s\n' "$*" "$LARCH_EXPECTED_STABLE_VERSION" >> "$CALLS"
+    printf '%s\n' "$UPGRADE_SAYS" >&2
+    exit "$UPGRADE_RC"
     ;;
   "release reconcile-notes")
     printf 'ADDED_PR_COUNT=%s\nADDED_PR_LIST_FILE=x\nPR_LIST_FILE=%s\n' "$ADDED" "$(dirname "$PR_LIST_FILE")/reconciled.tsv"
@@ -313,6 +320,10 @@ impl Fixture {
             .env("ADDED", "0")
             .env("FAILING", "none")
             .env("BROKEN", "none")
+            .env("CURRENT_VERSION", OLD)
+            .env("INSTALLED_ROOT", "/installed/larch")
+            .env("UPGRADE_SAYS", "")
+            .env("UPGRADE_RC", "0")
             .envs(extra.iter().copied())
             .env("NOTES_DIR", self.root.join("notes"))
             .env("PR_LIST_FILE", self.root.join("notes/prs.tsv"))
@@ -994,6 +1005,62 @@ fn the_restart_state_is_printed_for_a_later_shell() {
         assert!(!output.status.success(), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stderr).contains(reason));
     }
+}
+
+/// A release that is out goes on when the local install can't be refreshed, and
+/// what the upgrade said it changed is kept even when it then failed.
+#[test]
+fn the_local_install_is_refreshed_or_warned_about_and_its_state_is_kept() {
+    let release = Fixture::new();
+    release.succeed(DRIVER);
+    release.calls();
+    let state = release.root.join("notes/release-step7.env");
+    let install = |extra: &[(&str, &str)]| {
+        let output = release.run_with(&fence(INSTALL), "", extra);
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        (output.status.success(), said)
+    };
+    let rows = |installed: bool, root: &str| {
+        format!(
+            "MARKETPLACE_RECONCILED=false\nNEW_VERSION_INSTALLED={installed}\nRESTART_REQUIRED={installed}\nRESOLVED_ROOT={root}\n"
+        )
+    };
+    let installed = ("UPGRADE_SAYS", "LARCH_NEW_VERSION_INSTALLED=true");
+    let root = "/installed/larch";
+    let warning = "Warning: working-tree upgrade-larch failed";
+
+    let (done, said) = install(&[installed]);
+    assert!(done && !said.contains("Warning"), "{said}");
+    assert_eq!(fs::read_to_string(&state).expect("state"), rows(true, root));
+    let upgrade = format!("larch upgrade-larch run --plugin-root {root} expected={NEW}");
+    assert_eq!(release.calls(), [upgrade]);
+
+    // The upgrade fails after it changed the installed version.
+    let (done, said) = install(&[installed, ("UPGRADE_RC", "1")]);
+    assert!(done && said.contains(warning), "{said}");
+    assert_eq!(fs::read_to_string(&state).expect("state"), rows(true, root));
+
+    let (done, said) = install(&[("FAILING", "upgrade-larch run")]);
+    assert!(done && said.contains(warning), "{said}");
+    assert_eq!(fs::read_to_string(&state).expect("state"), rows(false, root));
+
+    // No root to upgrade: the lookup failed, or its answer is empty or repeated.
+    release.calls();
+    for lookup in [
+        ("FAILING", "upgrade-larch release-step7-root"),
+        ("INSTALLED_ROOT", ""),
+        ("INSTALLED_ROOT", "/a\nRESOLVED_ROOT=/b"),
+    ] {
+        let (done, said) = install(&[lookup, installed]);
+        assert!(done && said.contains("no unambiguous installed"), "{said}");
+        assert_eq!(fs::read_to_string(&state).expect("state"), rows(false, ""));
+    }
+    assert_eq!(release.calls(), Vec::<String>::new());
+
+    // State that can't be kept fails the step.
+    fs::remove_file(&state).expect("state");
+    fs::create_dir_all(state.join("in-the-way")).expect("directory");
+    assert!(!install(&[installed]).0);
 }
 
 #[test]

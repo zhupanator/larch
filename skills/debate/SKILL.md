@@ -47,7 +47,7 @@ Print the canonical separator and `> **🔶 /debate 0: setup**` from `skills/sha
 
 ```bash
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" run-log lifecycle-start \
-  --repo-root "${CLAUDE_PROJECT_DIR:-$(pwd -P)}" --skill debate
+  --repo-root "${CLAUDE_PROJECT_DIR:-$PWD}" --skill debate
 ```
 
 Parse the shared lifecycle KVs without `eval` or `source`, then parse `$ARGUMENTS`: accept one optional `-s` or `--vote-stalemates` and one nonempty remainder, rejecting duplicate flags, unknown flags, zero, signed numbers, and an empty subject. A remainder matching a positive decimal integer is issue mode; every other remainder is free-form mode. Before scratch allocation or GitHub mutation, confirm `SendMessage` is present in the current tool surface (do not test it by spawning an agent); if absent, terminalize with lifecycle failure and stop. If default mode is non-interactive, terminalize with lifecycle early return, emit the prompt-required envelope from the public contract, and stop — interactive means `AskUserQuestion` is available and the invocation is not CI, eval, autonomous-loop, or an explicitly non-interactive parent.

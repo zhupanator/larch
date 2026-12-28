@@ -219,7 +219,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
         assert!(!skill.contains("protocol 1"));
         assert!(!skill.contains("references/v2/driver.md"));
         assert!(skill.contains("[<continuation file>] [--limit <n>]\""));
-        assert!(skill.contains("${LIMIT:+--limit \"$LIMIT\"}"));
+        assert!(skill.contains("--limit \"$LIMIT\""));
         let text = driver_text();
         for key in [
             "`session` and its `id`",
@@ -1281,11 +1281,12 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
         let text = driver_text();
         assert!(text.contains("bind `DEBUGGER` to that skill's `CONTEXT_FILE`"));
         assert_eq!(
-            text.matches("${DEBUGGER:+--parent-context \"$DEBUGGER\"}")
-                .count(),
+            text.matches("--parent-context \"$DEBUGGER\"").count(),
             2,
             "the first pass and each later one"
         );
+        assert!(text.contains("Leave out `--continuation`, `--limit` or `--parent-context`, each with its value, where its variable is unset"));
+        assert!(text.contains("with `--parent-context` only where `DEBUGGER` is bound"));
         for kind in KINDS {
             for (skill, reports) in [("run-and-debug", true), ("im", false)] {
                 let parent = Invocation::of(skill, false);

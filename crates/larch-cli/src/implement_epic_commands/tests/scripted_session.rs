@@ -32,7 +32,7 @@ mod scripted_session_tests {
     };
     use clap::Parser;
     use larch_core::implement_epic::{
-        forge::{FailureKind, ForgeKind},
+        forge::{ChangeState, FailureKind, ForgeKind, RunForge as _},
         limit::RunLimit,
         settings::Settings,
         table::{StateTable, Step, StepKind, StepState},
@@ -2322,6 +2322,16 @@ mod scripted_session_tests {
             "After an uncertain write run the same command again before anything else: it posts the same text only once.",
             "Never do this with a private entry, or with one that blocks a step",
             "Every other bug is the debugger's to file",
+            "You alone start a step whose issue reports only bugs of larch. Judge it before every start of it, the first pass's and the last ones included",
+            "or nothing else in the epic can go on. While it is very small work, let later bugs join.",
+            "No step under way, open PR or repair of the debugger has the same files or behavior in hand. Of collecting steps that overlap, each is blocked by the one before",
+            "No step under way forbids them now, as `/release` does between its mandatory waits.",
+            "A step that another step can't go on without waits only for the last.",
+            "with `set --handle $HANDLE <step> blocked_by=<steps>`, each unfinished step that neither waits for it nor collects bugs",
+            "Where none can serve, leave its `start` line unacted.",
+            "while a `start` is left unacted, run `watch` once nothing else is left to act on, though the verdict is `go`.",
+            "After each `watch` and each inbox report, look again at what holds the step, run `next --handle $HANDLE`, which prints the `start` again, and judge the step again.",
+            "With no step under way, go on so for an hour at most, then end `blocked` in order, with the step and what holds it in the why and in the continuation.",
             "When the send failed, leave it unmarked",
             "run `anomaly --handle $HANDLE --open` and put each line it prints into the report",
         ] {
@@ -2329,6 +2339,70 @@ mod scripted_session_tests {
         }
         for kind in KINDS {
             one_owner_for_each_bug(kind);
+        }
+    }
+
+    /// #10107: `next` starts no step that collects bugs while it has the
+    /// blockers the session added, starts it once they are taken out, and
+    /// prints a `start` left unacted again.
+    #[test]
+    fn a_step_that_collects_bugs_is_held_by_added_blockers_on_both_forges() {
+        for kind in KINDS {
+            let session = Session::new(kind, &[("s1", 2), ("s2", 3), ("s3", 4)]);
+            let blocked = |step: &str, by: &str| {
+                let field = format!("blocked_by={by}");
+                ok(&["set", "--run", &session.run, step, &field]);
+            };
+            // `s2` and `s3` collect bugs and overlap; `s1` is other work.
+            blocked("s2", "s1");
+            blocked("s3", "s1,s2");
+            assert_eq!(session.next(), ["start s1 issue", "go"]);
+            session.start_owner("s1", None);
+            assert_eq!(session.next(), ["wait"]);
+            // Once `s2` may start, `s3` still waits for it.
+            blocked("s2", "-");
+            blocked("s3", "s2");
+            for _ in 0..2 {
+                assert_eq!(session.next(), ["start s2 issue", "go"]);
+            }
+            session.start_owner("s2", None);
+            assert_eq!(session.next(), ["wait"]);
+        }
+    }
+
+    /// #10107: another's PR holds the last step, which collects bugs, and no
+    /// owner runs. `next` prints `go`, never `wait`, and no `watch` ends on
+    /// that PR. So the session watches all the same and reads the PR after
+    /// each `watch`: open, it leaves the step unstarted; merged, it starts it.
+    #[test]
+    fn a_start_held_by_anothers_pr_is_judged_after_each_watch_on_both_forges() {
+        for kind in KINDS {
+            let session = Session::new(kind, &[("s1", 2)]);
+            let n = names(kind);
+            let pr = format!("{}{}77", n.app, n.change);
+            session.world.forge.add_change(&pr, "another", HEAD);
+            let held = || {
+                let change = block_on(session.world.forge.read_change(&pr)).expect("PR");
+                change.state != ChangeState::Merged
+            };
+            assert_eq!(session.next(), ["start s1 issue", "go"]);
+            assert!(held());
+            let mut watches = 0;
+            while held() {
+                assert_eq!(state(&session, "s1"), StepState::Todo);
+                watches += 1;
+                assert!(watches <= 2, "the merged PR released no step");
+                // The PR merges during the second `watch`.
+                if watches == 2 {
+                    let mut forge = session.world.forge.state();
+                    forge.changes.get_mut(&pr).expect("PR").state = ChangeState::Merged;
+                }
+                assert_eq!(watch_now(&session.world.run).lines, ["watch: waiting"]);
+                assert_eq!(session.next(), ["start s1 issue", "go"]);
+            }
+            assert_eq!(watches, 2, "an open PR released the step");
+            session.start_owner("s1", None);
+            assert_eq!(session.next(), ["wait"]);
         }
     }
 }

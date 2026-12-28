@@ -48,6 +48,12 @@ installed Git: the secret scans use it and build nothing. The rule
 `git-ownership` reads no actions, so the matrix has no row for it.
 `developer-tooling-crate-process` refuses Git in every other action.
 
+Issue #10065 adds `make validate`, which no release holds. Its driver,
+`crates/larch-validate`, is built by `rustc` alone and so can't use `GitCli`.
+All its Git calls are in `src/git.rs`, with object ids checked before they are
+arguments. `scripts/validate-changed-files.sh` names the changed files for the
+linters before anything is compiled.
+
 The rule `git-ownership` compares this block with live production Rust,
 skill, agent, hook, script, Makefile, and workflow surfaces. It also rejects
 direct installed-Git construction through aliases, qualified constructors, or
@@ -163,6 +169,7 @@ crates/larch-cli/src/oos_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/run_and_debug_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/run_and_debug_commands/review.rs	gix-read	#7671	typed-read
 scripts/check-stale-plugin.sh	later-domain	#7674	rev-parse
+scripts/validate-changed-files.sh	later-domain	#7686	diff,ls-files,merge-base
 skills/implement/references/checks-repair-loop.md	later-domain	#7681	rev-parse
 skills/implement/references/codex-manifest-schema.md	later-domain	#7681	commit
 skills/implement/references/step2-dispatch.md	later-domain	#7681	commit

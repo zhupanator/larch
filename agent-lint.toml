@@ -6,7 +6,7 @@
 # prefix set so D005 validates the same Tier-1 doc path pointers.
 desc-truncated-max-chars = 200
 error = ["S021", "G009", "G010", "G011"]
-claude-import-path-budgets = { "AGENTS.md" = 89, "KARPATHY_CLAUDE.md" = 54, "BASH_AUTHORING.md" = 115 }
+claude-import-path-budgets = { "AGENTS.md" = 89, "KARPATHY_CLAUDE.md" = 54, "BASH_AUTHORING.md" = 122 }
 inline-path-prefixes = [
   "skills/",
   "scripts/",
@@ -704,6 +704,16 @@ suppress = ["template-marker-missing"]
 reason = "These agents define assessor, fixer, implementer, deduplication, self-review, or aggregation roles; they are not derived from the shared code-reviewer templates and must not claim that marker."
 
 [[lint.overrides]]
+files = [
+  "skills/audit-epic/SKILL.md",
+  "skills/audit-epic-run/SKILL.md",
+  "skills/debate/SKILL.md",
+  "skills/run-and-debug/SKILL.md",
+]
+suppress = ["hardcoded-machine-path"]
+reason = "$PWD is only the fallback of CLAUDE_PROJECT_DIR, for a call that starts in the client repository, as skills/shared/run-lifecycle.md says. Claude Code refuses $(pwd -P) there on Bash 3.2 (#10080)."
+
+[[lint.overrides]]
 files = ["AGENTS.md"]
 suppress = ["instruction-file-path"]
 reason = "The reported `/report-tokens` token is a slash command, not a filesystem path; D005 still validates concrete Tier-1 path pointers in AGENTS.md."
@@ -863,9 +873,12 @@ closure-max-content-tokens = 26534
 # scripts/larch.sh, adding one estimated and two content conditional tokens.
 # Issue #9013 routes Step 5c recovery references through the same explicit
 # verified entrypoint and PID-keyed session pair.
+# Issue #10080 writes the optional issue number and the resume round without
+# expansions that Claude Code refuses on Bash 3.2, adding four measured
+# conditional tokens.
 conditional-max-lines = 779
-conditional-max-tokens = 19797
-conditional-max-content-tokens = 19729
+conditional-max-tokens = 19801
+conditional-max-content-tokens = 19733
 
 [[lint.prompt-source-budgets]]
 name = "implement"
@@ -999,11 +1012,11 @@ roots = [
   "skills/shared/run-lifecycle.md",
 ]
 root-max-lines = 363
-root-max-tokens = 7049
-root-max-content-tokens = 7020
+root-max-tokens = 7067
+root-max-content-tokens = 7038
 closure-max-lines = 363
-closure-max-tokens = 7049
-closure-max-content-tokens = 7020
+closure-max-tokens = 7067
+closure-max-content-tokens = 7038
 
 [[lint.prompt-source-budgets]]
 name = "epic-session"
@@ -1018,9 +1031,9 @@ root-max-content-tokens = 13371
 closure-max-lines = 230
 closure-max-tokens = 13387
 closure-max-content-tokens = 13371
-conditional-max-lines = 158
-conditional-max-tokens = 3237
-conditional-max-content-tokens = 3227
+conditional-max-lines = 163
+conditional-max-tokens = 3664
+conditional-max-content-tokens = 3654
 
 [[lint.prompt-source-budgets]]
 name = "epic-owner"

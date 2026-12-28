@@ -17,6 +17,7 @@ Use `scripts/larch.sh ship pr` for the live driver and `scripts/larch.sh report-
 
 - Respect `scripts/block-submodule-edit.sh`; if blocked, investigate. The guard ships through `hooks/hooks.json`, and contributors need larch loaded as a plugin to receive it.
 - Lint/test only changed files. CI runs the full sweep on push.
+- On a Mac, run `make validate` before a branch's first push and after each later change to its code, then `make validate-wait` until it says `PASS` or `FAIL`. While working, run `make validate-quick` after each change. See `docs/validate.md`.
 - Update the canonical document named by `docs/security/README.md` when
   security-relevant behavior changes.
 

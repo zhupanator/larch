@@ -190,6 +190,8 @@ mkdir -p "$review_tmp"
 git init -q "$review_repo"
 git -C "$review_repo" -c user.name=test -c user.email=test@example.invalid \
     commit -q --allow-empty -m start
+# A larch built for coverage writes these where it is started.
+printf '*.profraw\n' >> "$review_repo/.git/info/exclude"
 apply_exit=0
 apply_output="$(cd "$review_repo" && PATH="$stub_bin:$PATH" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \
     ANTHROPIC_API_KEY=dummy OPENAI_API_KEY=dummy CURSOR_API_KEY=dummy \
@@ -201,7 +203,7 @@ apply_output="$(cd "$review_repo" && PATH="$stub_bin:$PATH" CLAUDE_PLUGIN_ROOT="
 
 # No stand-in edits anything, so larch asks each coder and then gives the
 # findings to the main agent, which is a success.
-[[ "$apply_exit" == 0 ]] || fail "apply-findings exited $apply_exit: $apply_output"
+[[ "$apply_exit" == 0 ]] || fail "apply-findings exited $apply_exit: $apply_output $(cat "$review_tmp"/*.log)"
 grep -Fxq 'REVIEW_AND_FIX_STATUS=coder-main-agent-required' <<< "$apply_output" \
     || fail "apply-findings gave another status: $apply_output"
 [[ "$(sort "$vendor_starts" 2>/dev/null)" == $'claude\ncodex\ncursor' ]] \

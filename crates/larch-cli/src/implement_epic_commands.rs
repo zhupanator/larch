@@ -26,7 +26,7 @@ mod finding;
 mod fixing;
 mod gating;
 mod granting;
-mod installation;
+pub mod installation;
 mod installation_refusal;
 mod issuing;
 mod land_check;
@@ -41,6 +41,7 @@ mod loop_driver;
 mod looping;
 mod merge_target;
 mod migrating;
+pub mod moving;
 mod operator_answers;
 mod origins;
 mod outstanding;
@@ -376,6 +377,8 @@ pub enum ImplementEpicCommand {
     /// Prints `ended <g>` for each, or `ended none`.
     #[command(name = "loop-hold")]
     LoopHold(LoopHoldArgs),
+    /// Whether this larch can go on with a stopped run, for `patch use --epic`.
+    MoveCheck(MoveCheckArgs),
     /// Protocol 2: record a message of the operator's for the session
     /// (#9734), refused unless this host's transcript holds it as the
     /// operator's. Prints `word <w>`.
@@ -1598,6 +1601,15 @@ pub struct LoopGrantArgs {
 }
 
 #[derive(Args)]
+pub struct MoveCheckArgs {
+    #[arg(long)]
+    epic: String,
+    /// The stopped run's loop directory.
+    #[arg(long)]
+    at: PathBuf,
+}
+
+#[derive(Args)]
 pub struct LoopHoldArgs {
     #[arg(long = "loop")]
     dir: PathBuf,
@@ -1823,6 +1835,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::LoopAnswer(_)
         | C::LoopGrant(_)
         | C::LoopHold(_)
+        | C::MoveCheck(_)
         | C::LoopWord(_)
         | C::LoopReport(_)
         | C::Migrate(_)
@@ -1904,6 +1917,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::LoopAnswer(args) => looping::answer(&args),
         C::LoopGrant(args) => granting::grant(&args),
         C::LoopHold(args) => granting::hold(&args),
+        C::MoveCheck(args) => moving::check(&args),
         C::LoopWord(args) => origins::word(&args),
         C::LoopReport(args) => origins::report(&args),
         C::Inbox(args) => origins::inbox(&args),

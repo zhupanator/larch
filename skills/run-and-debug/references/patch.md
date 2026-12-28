@@ -9,7 +9,7 @@
 ## Before
 
 1. Merge the fix first. Then settle every agent and background job of the target, and keep its continuation.
-2. A pinned `/implement-epic` run can't move to a copy: its commands refuse another installation. Keep its continuation, report the blocker, and stop here.
+2. An `/implement-epic` run keeps the installation it started with, until you move it as *Move an epic run* says. Its session must have stopped `blocked`, with its continuation on the epic.
 
 ## Build
 
@@ -36,6 +36,21 @@ Give `--fix` once for each fix. The job's output names the copy's `folder`. A re
 - `restart` is the command that starts a session on the copy. The copy needs it when a `loaded-at-start` line is printed, and also when a fix repairs what a hook does: a hook's code is in the executable, so no such line shows it. Then give the operator the continuation and that command, and stop. In the new session, verify which skill text, hooks and agents loaded before resuming. Until a restart, hooks keep running the installed release.
 
 Verify the failing case with the copy where that is safe. Reconcile outside effects before retrying anything. Then resume from the target's continuation. If loading or resuming fails, keep the continuation and explain what remains.
+
+## Move an epic run
+
+Use this only for a run that a larch bug stopped, once the copy is built. It replaces the plain `patch use` for that epic:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" patch use "<folder>" --epic "<full reference>"
+```
+
+- It refuses while an agent or a job of the run works, an answer is pending, an approval restoration is outstanding, or the epic lacks the continuation. Do what the refusal says, and never work around it. Run it under the Claude account the stopped session ran under.
+- On success the move is prepared. `restart` and the epic's full reference start the next session, with what is left of `--limit`. When none is left, or larch can't tell, ask the operator for a new `--limit`.
+- Until that session starts, every other command of the epic is refused. After it, so are those of the run before. `stop-jobs`, `loop-hold` and `approvals restore` always work.
+- If anything was interrupted, give the same command again.
+- `patch use --undo --epic "<full reference>"` cancels a move that no session has taken yet. After progress on the copy it moves the run back, under the same conditions, and keeps the progress. Given again, it prints that move back again. To cancel a prepared move back, give `patch use "<folder>" --epic "<full reference>"` with the copy's folder.
+- When a refusal says that the moved run's ledger is lost for good, ask the operator to type `give up the moved run of <full reference>` as a whole message, with nothing else in it. Then run `patch use --give-up --epic "<full reference>" --words '<that whole message>'`. Never write those words yourself.
 
 ## Go back
 

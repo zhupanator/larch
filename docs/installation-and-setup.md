@@ -515,7 +515,7 @@ Check with `/status` that the session runs the copy.
 
 **Leave.** Start Claude Code without `--plugin-dir`, or call the installed release's `scripts/larch.sh` again. After an upgrade, `/upgrade-larch` and `/status` list the copies. `included` means that the release has the fix. For `unknown`, run the regression test named there on the new release first. larch never removes a copy. Delete its `patch-<id>` directory yourself once no session or run uses it.
 
-An `/implement-epic` run can't move to a copy: it keeps the installation it started with. See the [security contract of a copy](security/supply-chain-credentials-and-services.md#local-patched-copies).
+**Move an epic run.** An `/implement-epic` run keeps the installation it started with. When a larch bug stopped it `blocked`, `patch use <folder> --epic <full reference>` prepares its move to a copy and prints the command to restart with. `patch use --undo --epic <full reference>` cancels the move, or takes the run back later. Repeated, it prints that way back again. [The installation a run keeps](implement-epic.md#the-installation-a-run-keeps) has the conditions and the recovery. A new run never selects a copy by itself. See the [security contract of a copy](security/supply-chain-credentials-and-services.md#local-patched-copies).
 
 ### Moving from character-ai/larch
 

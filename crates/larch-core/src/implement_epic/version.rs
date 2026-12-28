@@ -76,6 +76,26 @@ pub fn parse_skill_line(line: &str) -> Option<[String; 3]> {
         .then(|| [version.to_owned(), projection.to_owned(), source.to_owned()])
 }
 
+/// The costs comment's line of a session that ran a local patched copy
+/// (#9917): `patch <identifier>`. Its `skill` line names the base release's
+/// version, so this one tells the copy from the release.
+#[must_use]
+pub fn patch_line(id: &str) -> String {
+    format!("patch {id}")
+}
+
+/// A [`patch_line`] read back: the copy's identifier.
+#[must_use]
+pub fn parse_patch_line(line: &str) -> Option<String> {
+    let id = line.strip_prefix("patch ")?;
+    let digits = id.strip_prefix("patch-")?;
+    (digits.len() == 16
+        && digits
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+    .then(|| id.to_owned())
+}
+
 /// The state block's line naming its last writer's version.
 #[must_use]
 pub fn written_line(version: &str) -> String {
@@ -234,6 +254,15 @@ mod tests {
 
     #[test]
     fn the_skill_line_reads_back() {
+        let patch = "patch-0123456789abcdef";
+        assert_eq!(parse_patch_line(&patch_line(patch)), Some(patch.to_owned()));
+        for bad in [
+            "patch 61.1.1",
+            "patch patch-0123",
+            "patch patch-0123456789ABCDEF",
+        ] {
+            assert_eq!(parse_patch_line(bad), None, "{bad}");
+        }
         let line = skill_line("58.1.0", SHA, SHA);
         assert_eq!(
             parse_skill_line(&line),

@@ -605,6 +605,33 @@ fn taken_before(run: &Run, dir: &Path) -> Result<Vec<Hold>, String> {
     Ok(holds)
 }
 
+/// The agents and jobs of the sessions `rows` that may still act, whatever
+/// their verdicts, but for those settled. `run` is the last one's.
+///
+/// # Errors
+/// As [`left_by`].
+pub(super) fn still_acting(
+    run: &Run,
+    dir: &Path,
+    rows: &[LedgerRow],
+) -> Result<Vec<String>, String> {
+    let settled = settled(dir)?;
+    let mut acting = Vec::new();
+    for row in rows {
+        if settled.contains(&(row.id.clone(), "-".to_owned())) {
+            continue;
+        }
+        let holds = left_by(run, dir, row)?;
+        acting.extend(
+            holds
+                .iter()
+                .filter(|hold| !hold.kind.left_behind())
+                .map(Hold::line),
+        );
+    }
+    Ok(acting)
+}
+
 fn all_holds(run: &Run) -> Result<Vec<Hold>, String> {
     let Some(dir) = loop_of(run) else {
         return Ok(Vec::new());

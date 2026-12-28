@@ -144,12 +144,14 @@ pub fn migrate(args: &MigrateArgs) -> Verb {
         dry_run: args.dry_run,
         answer,
     };
-    let migrated = run_migration(&Pace::real(), &locks, &request)?;
+    let migrated = run_migration(&Pace::real(), &locks, &request, || {
+        super::moving::admit_other(&epic, None, None)
+    })?;
     Ok(Outcome::ok(migrated.printed()))
 }
 
-/// Migrate under the epic's writers' lock: `loop-start`'s call and
-/// `migrate`'s.
+/// Migrate under the epic's writers' lock, once `admit` allows it there:
+/// `loop-start`'s call, whose lock lets no move be prepared, and `migrate`'s.
 ///
 /// # Errors
 /// `migration: <why>`, which `emit` prints after `refused`: as
@@ -158,10 +160,13 @@ pub fn run_migration(
     pace: &Pace,
     locks: &EpicLocks,
     request: &Request<'_>,
+    admit: impl FnOnce() -> Result<(), String>,
 ) -> Result<Migrated, String> {
     let line = write_line("migrate", request.epic, "-");
     hold_blocking(pace, &locks.write, &line).map_err(|why| format!("migration: {why}"))?;
-    let result = migrate_now(request).map_err(|why| format!("migration: {why}"));
+    let result = admit()
+        .and_then(|()| migrate_now(request))
+        .map_err(|why| format!("migration: {why}"));
     unlock(&locks.write, &line);
     result
 }

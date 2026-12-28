@@ -389,6 +389,8 @@ pub struct Costs {
     pub recorded_late: Option<String>,
     /// The larch the session ran: version, projection and source (#9153).
     pub skill: Option<[String; 3]>,
+    /// The local patched copy the session ran, if it was one (#9917).
+    pub patch: Option<String>,
     /// The loop driver row's interval (#9158).
     pub driver_interval: Option<super::cost::driver::IntervalLine>,
 }
@@ -653,7 +655,8 @@ pub fn parse_costs(text: &str) -> Result<(Costs, Vec<String>), String> {
 }
 
 /// Read one line outside the agent rows: a driver, context, tripwire,
-/// transcript, prices, `recorded-late`, `skill`, or `driver-interval` line;
+/// transcript, prices, `recorded-late`, `skill`, `patch`, or `driver-interval`
+/// line;
 /// any other is bad.
 pub(crate) fn tagged_line(line: &str, costs: &mut Costs, bad: &mut Vec<String>) {
     if line.trim().is_empty() || PRICE_PREFIXES.iter().any(|p| line.starts_with(p)) {
@@ -675,6 +678,8 @@ pub(crate) fn tagged_line(line: &str, costs: &mut Costs, bad: &mut Vec<String>) 
         costs.recorded_late = Some(time);
     } else if let Some(skill) = super::version::parse_skill_line(line) {
         costs.skill = Some(skill);
+    } else if let Some(patch) = super::version::parse_patch_line(line) {
+        costs.patch = Some(patch);
     } else if let Some(interval) = super::cost::driver::parse_interval_line(line) {
         costs.driver_interval = Some(interval);
     } else {

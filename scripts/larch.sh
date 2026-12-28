@@ -24,9 +24,12 @@ lock_dir=""
 lock_held=false
 sha_command=""
 # What `check_run_pins` reads and finds of an `implement-epic` command.
-epic_run="" epic_loop="" epic_scratch="" epic_epic="" epic_continuation="" epic_limit=""
-held_dir="" held_loop="" held_how="" kept_root=""
-# Whether the plugin root is a verified local patched copy.
+epic_run="" epic_loop="" epic_scratch="" epic_epic="" epic_continuation="" epic_limit="" epic_key=""
+held_dir="" held_loop="" held_how="" held_pin="" moved_pin="" kept_root=""
+# What `load_move` reads of an epic's newest move.
+move_stage="" move_ran="" move_loop="" move_root="" move_sha="" move_cancel=""
+# Whether a verified local patched copy is the plugin root or has this script, so
+# that nothing is installed.
 patched=false
 
 retry_hint() {
@@ -775,6 +778,25 @@ run_of_continuation() {
     esac
 }
 
+# The run directory that holds the continuation file $1 of the requested epic:
+# under this command's scratch directory, or under one whose loop a move of the
+# epic names.
+owner_of_continuation() {
+    local record="" match="" loop="" run=""
+    run="$(run_of_continuation "$epic_scratch" "$1")"
+    while [ -z "$run" ] && IFS="$(printf '\t')" read -r record match; do
+        [ -f "$record" ] && [ -n "$(epic_match "$epic_epic" "$match" "$record")" ] || continue
+        while [ -z "$run" ] && IFS= read -r loop; do
+            [ -z "$loop" ] || run="$(run_of_continuation "${loop%/*/*}" "$1")"
+        done <<EOF_MOVED
+$(awk -F '\t' '$1 == "move" { print $2 }' "$record")
+EOF_MOVED
+    done <<EOF_RECORDS
+$(move_records)
+EOF_RECORDS
+    [ -z "$run" ] || printf '%s\n' "$run"
+}
+
 # The pins that hold a verb of the run $1, or of the loop $2 alone, one
 # `<directory> <key> <loop>` line each. The loop's own counts, by its
 # directory, with the run's copy when that differs. Once the loop has begun a
@@ -813,7 +835,7 @@ pins_of() {
 # not of its epic, is held by its own copy alone, with the key `!`.
 pins_of_continuation() {
     local run="" epic="" loop="" how=""
-    run="$(run_of_continuation "$epic_scratch" "$1")"
+    run="$(owner_of_continuation "$1")"
     epic="$(first_line "$run/epic")"
     [ -n "$run" ] && [ -n "$epic" ] || return 0
     how="$(epic_match "$epic_epic" "$epic" "")"
@@ -826,6 +848,22 @@ pins_of_continuation() {
     elif [ -e "$run/installation.tsv" ]; then
         printf '%s\t!\t%s\t%s\n' "$run" "${loop:--}" "$how"
     fi
+}
+
+# The pins a `loop-start` in the loop $1 is held to, its epic matched as $2.
+# While a move waits for its first session that is the pin it goes to, with the
+# key `moved`. An epic argument that does not say whose epic it is chooses no
+# installation: another one than the target is held to the loop's own.
+pins_of_loop() {
+    local real=""
+    real="$(real_directory "$1")"
+    load_move "$(state_directory)/implement-epic/moves/${1##*/}" "" "" ""
+    if [ "$move_stage" = prepared ] && [ "$move_loop" = "$real" ] \
+        && { [ "$2" = sure ] || [ "$move_root" = "$(real_directory "$plugin_root")" ]; }; then
+        printf '%s\tmoved\t%s\t%s\n' "$real" "$real" "$2"
+        return 0
+    fi
+    pins_of "" "$1" | matched_as "$2"
 }
 
 # Each line of stdin with the cell $1 added.
@@ -854,21 +892,17 @@ read_epic_options() {
             --epic) epic_epic="$value" ;;
             --continuation) epic_continuation="$value" ;;
             --limit) epic_limit="$value" ;;
+            --key) epic_key="$value" ;;
         esac
         shift
     done
 }
 
 # The pins an `implement-epic` command is held to, as `pins_of` prints them,
-# each with `sure` or `unsure`, how its epic is matched. The verbs that work
-# with any installed larch have none.
+# each with `sure` or `unsure`, how its epic is matched.
 pins_of_command() {
     local verb="$1"
     local loops="" how="" loop="" file=""
-    case "$verb" in stop-jobs|loop-hold|migrate) return 0 ;; esac
-    if [ "$verb" = approvals ] && [ "${2:-}" = restore ]; then
-        return 0
-    fi
     if [ "$verb" != loop-start ]; then
         [ -z "$epic_run$epic_loop" ] || pins_of "$epic_run" "$epic_loop" | matched_as sure
         return 0
@@ -877,7 +911,7 @@ pins_of_command() {
     loops="$(loops_going_on "$epic_scratch" "$epic_epic")"
     while IFS="$(printf '\t')" read -r how loop file; do
         if [ "$file" = - ]; then
-            pins_of "" "$loop" | matched_as "$how"
+            pins_of_loop "$loop" "$how"
         elif [ -n "$file" ] && [ -z "$epic_continuation" ]; then
             pins_of_continuation "$file"
         fi
@@ -925,7 +959,7 @@ refuse_pinned() {
     local candidate="$3"
     local why="$4"
     local rejected="${5:-true}"
-    local pin="$dir/installation.tsv"
+    local pin="${moved_pin:-$dir/installation.tsv}"
     local root="" epic="" start="" resume="" restore="" session="" matched="" file="$epic_continuation" limit="$epic_limit"
     root="$(tab_value "$pin" root)"
     epic="$(first_line "$dir/epic")"
@@ -953,20 +987,287 @@ refuse_pinned() {
     if [ "$held_how" = unsure ]; then
         matched=" \`$epic_epic\` alone does not say whose epic it is, and it matched $epic: give the full reference or the URL of the epic you mean."
     fi
+    if [ -n "$moved_pin" ]; then
+        matched="$matched Or cancel the move to it with \`larch patch use $move_cancel --epic $epic\`."
+    fi
     printf 'refused the run of %s keeps the installation it started with: it needs larch %s (executable %s) at %s, as %s records; found %s (%s). First, in case an approval restoration is outstanding, %s. Restore the required installation, unchanged, then %s.%s Nothing was run, installed or changed.\n' \
         "$epic" "$(tab_value "$pin" version)" "$(tab_value "$pin" executable)" "$root" "$pin" \
         "$candidate" "$why" "$restore" "$resume" "$matched" >&2
     exit 1
 }
 
+# larch's state directory on this machine.
+state_directory() {
+    case "${XDG_STATE_HOME:-}" in
+        /*) printf '%s/larch\n' "$XDG_STATE_HOME" ;;
+        *) printf '%s/.local/state/larch\n' "${HOME:-}" ;;
+    esac
+}
+
 # Whether `loop-start` recorded, on this machine, the pin $3 for the loop or
 # the loop id $2 of the epic $1.
 is_recorded() {
-    local state="${XDG_STATE_HOME:-}"
-    case "$state" in /*) ;; *) state="${HOME:-}/.local/state" ;; esac
     awk -F '\t' -v key="$2" -v sha="$(sha256_file "$3")" \
         '$1 == key && $2 == sha { found = 1 } END { exit !found }' \
-        "$state/larch/implement-epic/installations/$(printf '%s' "$1" | sha256_file /dev/stdin)" 2>/dev/null
+        "$(state_directory)/implement-epic/installations/$(printf '%s' "$1" | sha256_file /dev/stdin)" 2>/dev/null
+}
+
+# Every record of an epic's moves, one `<file> <epic>` line each, and each one
+# that only the evidence beside the epic's pins says there was: its file is gone
+# or is of another epic.
+move_records() {
+    local state="" record="" name="" epic=""
+    state="$(state_directory)/implement-epic"
+    for record in "$state"/moves/loop-*; do
+        [ ! -f "$record" ] || printf '%s\t%s\n' "$record" "$(tab_value "$record" epic)"
+    done
+    { awk -F '\t' 'index($1, "moved:") == 1 { print substr($1, 7) "\t" $2 }' "$state"/installations/* 2>/dev/null || true; } \
+        | while IFS="$(printf '\t')" read -r name epic; do
+            [ "$(tab_value "$state/moves/$name" epic)" = "$epic" ] || printf '%s\t%s\n' "$state/moves/$name" "$epic"
+        done
+}
+
+# The newest move the record $1 holds, one value a line: where it stands by its
+# loop's ledger (`prepared`, `taken`, `over` or `damaged`), whether the run with
+# the session $2, the loop id $3 and the loop directory $4 ended before one of
+# the moves (`before`), or has its session in the ledger (`since`) or not
+# (`none`), the loop's directory, the root and the pin's SHA-256 it goes to, and
+# what `larch patch use` cancels it with, by the move's own word that `--undo`
+# prepared it. $5 is `key` for a session known by its key alone. Each move is
+# judged by its own loop's ledger, which one that is over needs no more. It is
+# `Move::stage` and `Move::supersedes` of
+# crates/larch-core/src/implement_epic/installation_move.rs.
+read_move() {
+    awk -F '\t' -v id="$2" -v loop_id="$3" -v loop_dir="$4" -v by="$5" '
+        # Whether the first of two session ids has the earlier start.
+        function started_before(one, other) {
+            return one ~ /^[0-9]+T[0-9]+Z/ && other ~ /^[0-9]+T[0-9]+Z/ \
+                && substr(one, 1, 16) < substr(other, 1, 16)
+        }
+        NR == 1 && $0 != "moves\t1" { bad = 1; exit }
+        $1 != "move" { next }
+        NF != 13 || $2 !~ /^\// || $10 !~ /^\// || length($8) != 64 || length($11) != 64 \
+            || ($13 != "-" && $13 != "undo" && $13 != "over") { bad = 1; exit }
+        {
+            file = $2 "/sessions.tsv"
+            at = since = past = ended = before = known = wrong = 0
+            while ((getline line < file) > 0) {
+                split(line, cell, "\t")
+                own = id != "" && cell[2] == id
+                if (own) known = 1
+                if (at) {
+                    if (!since++ && cell[2] != cell[3]) wrong = 1
+                    if (ended) past = 1
+                    ended = cell[6] == "done" || cell[6] == "limit"
+                    continue
+                }
+                if (own) before = 1
+                if (cell[1] == $3 && cell[2] == $4 && cell[3] == $5 && cell[6] == "blocked") at = 1
+            }
+            close(file)
+            if ($13 == "over") now = "over"
+            else if (!at || wrong) now = "damaged"
+            else if (!since) now = "prepared"
+            else now = ended || past ? "over" : "taken"
+            if (at) gone = before
+            else gone = $13 == "over" && (id == $4 || loop_id == $5 || (loop_dir == $2 && (by == "key" ? started_before(id, $4) : !known)))
+            if (!at && $13 != "over" && loop_dir != "") lost = 1
+            if (gone) superseded = 1
+            if (++count == 1) {
+                stage = now
+                ran = known ? "since" : "none"
+                loop = $2; root = $10; pin = $11; origin = $7
+                back = $13 == "undo"
+            }
+        }
+        END {
+            if (bad || !count) { print "damaged\nnone\n-\n-\n-\n-"; exit }
+            if (lost) stage = "damaged"
+            if (superseded) ran = "before"
+            print stage "\n" ran "\n" loop "\n" root "\n" pin
+            print back ? "\"" origin "\"" : "--undo"
+        }' "$1" 2>/dev/null || printf 'damaged\nnone\n-\n-\n-\n-\n'
+}
+
+# Read the newest move of the record $1 into the variables `move_<what>`, for
+# the run with the session $2, the loop id $3 and the loop directory $4; $5 is as
+# `read_move` takes it.
+load_move() {
+    { IFS= read -r move_stage; IFS= read -r move_ran; IFS= read -r move_loop
+      IFS= read -r move_root; IFS= read -r move_sha; IFS= read -r move_cancel; } <<EOF_MOVE
+$(read_move "$1" "$2" "$3" "$4" "${5:-}")
+EOF_MOVE
+}
+
+refuse_moved() {
+    printf 'refused %s. Nothing was run, installed or changed.\n' "$1" >&2
+    exit 1
+}
+
+# The records of the moves of the epic that the `implement-epic` command $1 is
+# of, one `<file> <epic> <its loop>` line each: by its run or its loop, else by
+# its epic argument when that says whose epic it is.
+records_of_command() {
+    local verb="$1" record="" match="" epic="" loop=""
+    if [ "$verb" != loop-start ] && [ -n "$epic_run" ]; then
+        loop="$(tab_value "$epic_run/run.tsv" loop)"
+        epic="$(first_line "$epic_run/epic")"
+    elif [ "$verb" != loop-start ] && [ -n "$epic_loop" ]; then
+        loop="$epic_loop"
+        epic="$(first_line "$loop/epic")"
+    elif [ -z "$epic_epic" ]; then
+        return 0
+    fi
+    while IFS="$(printf '\t')" read -r record match; do
+        [ -n "$record" ] || continue
+        if [ -n "$epic$loop" ]; then
+            [ "$match" = "$epic" ] || continue
+            # The same reference on another host is another epic.
+            case "${loop##*/}" in "${record##*/}") ;; loop-*) continue ;; esac
+            printf '%s\t%s\t%s\n' "$record" "$match" "$loop"
+        elif [ "$(epic_match "$epic_epic" "$match" "$record")" = sure ]; then
+            printf '%s\t%s\t%s\n' "$record" "$match" "$epic_scratch/implement-epic/${record##*/}"
+        fi
+    done <<EOF_RECORDS
+$(move_records)
+EOF_RECORDS
+}
+
+# The run directory of the continuation a `loop-start` goes on from: the one it
+# is given, else the one that `loop-end` left for a loop that ended at its limit.
+continued_run() {
+    local how="" loop="" file="$epic_continuation"
+    if [ -z "$file" ]; then
+        while IFS="$(printf '\t')" read -r how loop file; do
+            case "$file" in ''|-) file="" ;; *) break ;; esac
+        done <<EOF_LOOPS
+$(loops_going_on "$epic_scratch" "$epic_epic")
+EOF_LOOPS
+    fi
+    [ -z "$file" ] || owner_of_continuation "$file"
+}
+
+# Hold an `implement-epic` command to the moves of its epic's run to another
+# installation (#9917), whatever its scratch directory. While a move waits for
+# its first session, no verb of the run goes on; once it is taken, nothing of
+# the run before it does. An epic argument that does not say whose epic it is,
+# is left to larch, which checks the same once it has resolved it.
+check_moves() {
+    local verb="$1" records="" record="" epic="" loop="" run="$epic_run" shown="" of="" of_loop="" of_dir="" by="" bound="" give_up="" words=""
+    records="$(records_of_command "$verb")"
+    [ -n "$records" ] || return 0
+    find_sha_command
+    if [ "$verb" = loop-start ]; then
+        [ -n "$epic_scratch" ] || return 0
+        run="$(continued_run)"
+    fi
+    if [ -n "$run" ]; then
+        shown="$run"
+        of="$(tab_value "$run/run.tsv" id)"
+        of_loop="$(tab_value "$run/run.tsv" loop_id)"
+        of_dir="$(tab_value "$run/run.tsv" loop)"
+    elif [ "$verb" = record-session ] && [ -n "$epic_key" ]; then
+        shown="session $epic_key"
+        of="$epic_key"
+        by=key
+        # What the key is bound to on this machine; larch refuses one of no form.
+        case "$epic_key" in
+            *[!0-9A-Za-z-]*) ;;
+            *) bound="$(state_directory)/implement-epic/bindings/$epic_key" ;;
+        esac
+    fi
+    while IFS="$(printf '\t')" read -r record epic loop; do
+        [ -f "$record" ] || refuse_moved "the run of $epic: larch cannot tell which installation it moved to. $record is missing: put it back as it was"
+        if [ -n "$bound" ] && [ "$(tab_value "$bound" epic)" = "$epic" ]; then
+            of_loop="$(tab_value "$bound" loop_id)"
+            of_dir="$(tab_value "$bound" loop)"
+        fi
+        load_move "$record" "$of" "$of_loop" "$of_dir" "$by"
+        case "$move_stage" in
+            damaged)
+                words="give up the moved run of $epic"
+                [ "$move_loop" = - ] || [ -e "$move_loop/sessions.tsv" ] \
+                    || give_up=". When they are lost for good, give the move up: once the operator typed \`$words\` as a whole message, \`larch patch use --give-up --epic $epic --words '$words'\`"
+                refuse_moved "the run of $epic: larch cannot tell which installation it moved to. Put $record and the ledger $move_loop/sessions.tsv back as they were${give_up}"
+                ;;
+            prepared)
+                [ "$verb" = loop-start ] || refuse_moved "the run of $epic is to go on with larch at $move_root, and its next session is not started: start it with \`claude --plugin-dir $move_root\` and \`/implement-epic $epic\`, or cancel the move with \`larch patch use $move_cancel --epic $epic\`"
+                ;;
+        esac
+        if [ "$move_ran" = before ] || { [ -n "$shown" ] && [ "$move_ran" = none ] && [ "$move_stage" = taken ]; }; then
+            refuse_moved "$shown, which is superseded: the run of $epic went on with larch at $move_root in the loop $move_loop, so nothing more is done with that one"
+        fi
+        if [ "$move_stage" = taken ] && [ "$(sha256_file "$move_loop/installation.tsv" 2>/dev/null)" != "$move_sha" ]; then
+            refuse_moved "the run of $epic: $move_loop/installation.tsv is not the record of larch at $move_root, which the run moved to. Put it back as it was"
+        fi
+        if [ "$verb" = loop-start ] && [ "$move_stage" != over ] && [ "$(real_directory "$loop")" != "$move_loop" ]; then
+            refuse_moved "the run of $epic goes on in $move_loop with larch at $move_root: start it with the scratch directory ${move_loop%/*/*}"
+        fi
+    done <<EOF_COMMAND
+$records
+EOF_COMMAND
+}
+
+# Whether a move of the `implement-epic` command $2's epic names the plugin
+# root $1, by a pin that the move kept and that every file there still meets.
+# `approvals restore` names no epic, so any epic's move will do.
+root_of_move() {
+    local root="$1" records="" record="" rest="" epic="" sha="" pin="" kept=""
+    shift
+    kept="$(state_directory)/implement-epic/moves/pins"
+    find_sha_command
+    read_epic_options "$@"
+    if [ "$1" = approvals ] && [ "${2:-}" = restore ]; then
+        records="$(move_records)"
+    elif [ "$1" = loop-start ]; then
+        # A number does not say whose epic it is. The root is still one that a
+        # move names, and larch judges the epic once it has resolved it.
+        records="$(move_records | while IFS="$(printf '\t')" read -r record epic; do
+            [ -z "$(epic_match "$epic_epic" "$epic" "$record")" ] || printf '%s\t%s\n' "$record" "$epic"
+        done)"
+    else
+        records="$(records_of_command "$1")"
+        # A GitLab reference does not say its host, and is whole all the same.
+        case "$epic_epic" in
+            ?*"&"*)
+                [ -n "$records$epic_run$epic_loop" ] \
+                    || records="$(move_records | awk -F '\t' -v epic="$epic_epic" '$2 == epic')"
+                ;;
+        esac
+    fi
+    while IFS="$(printf '\t')" read -r record rest; do
+        [ -f "$record" ] || continue
+        while IFS= read -r sha; do
+            pin="$kept/$sha"
+            if [ -n "$sha" ] && [ "$(sha256_file "$pin" 2>/dev/null)" = "$sha" ] \
+                && [ "$(tab_value "$pin" root)" = "$root" ] && [ -z "$(installation_fault "$pin")" ]; then
+                return 0
+            fi
+        done <<EOF_PINS
+$(awk -F '\t' -v root="$root" '
+    $1 != "move" || NF != 13 { next }
+    $7 == root { print $8 }
+    $10 == root { print $11 }' "$record")
+EOF_PINS
+    done <<EOF_RECORDS
+$records
+EOF_RECORDS
+    return 1
+}
+
+# Whether a move of the epic $1, whose loop is $2, names the root $3 with the
+# very pin $4 as an installation of its run: the one reason to run a larch
+# outside this one's plugin cache. A patched copy also has to meet its receipt.
+named_by_move() {
+    local record="" patch=""
+    record="$(state_directory)/implement-epic/moves/${2##*/}"
+    [ -f "$record" ] && [ "$(tab_value "$record" epic)" = "$1" ] || return 1
+    patch="$(awk -F '\t' -v root="$3" -v pin="$(sha256_file "$4")" '
+        $1 != "move" || NF != 13 { next }
+        $7 == root && $8 == pin { print $9; exit }
+        $10 == root && $11 == pin { print $12; exit }' "$record")"
+    [ -n "$patch" ] || return 1
+    [ "$patch" = - ] || check_copy "$3"
 }
 
 # Each installed file of the plugin root $1 that a run reads, as `<sha> <path>`
@@ -1018,7 +1319,8 @@ installation_fault() {
 # An /implement-epic run keeps the installation it started with (#9735).
 # Before an executable is run or installed for a command of such a run, this
 # script finds the run's pin. With a pin of this plugin root, only that very
-# executable runs. With a pin of another root in the same plugin cache, whose
+# executable runs. With a pin of another root in the same plugin cache, or
+# one a move of the run names, whose
 # record `loop-start` left here, only that installation runs, once every file
 # of it is compared: `kept_root` is its root. An epic argument that does not
 # say whose epic it is never chooses one. Else nothing runs. `held_dir`,
@@ -1029,13 +1331,28 @@ check_run_pins() {
     shift
     [ "${1:-}" = implement-epic ] && [ "$#" -ge 2 ] || return 0
     shift
+    # These verbs work with any installed larch.
+    case "$1" in stop-jobs|loop-hold) return 0 ;; esac
+    if [ "$1" = approvals ] && [ "${2:-}" = restore ]; then
+        return 0
+    fi
     read_epic_options "$@"
+    check_moves "$1"
+    # It runs before a loop keeps any installation, and with any one after.
+    [ "$1" != migrate ] || return 0
     pins="$(pins_of_command "$@")"
     [ -n "$pins" ] || return 0
     here="$(real_directory "$plugin_root")"
     find_sha_command
     while IFS="$(printf '\t')" read -r dir key loop held_how; do
         pin="$dir/installation.tsv"
+        if [ "$key" = moved ]; then
+            load_move "$(state_directory)/implement-epic/moves/${dir##*/}" "" "" ""
+            pin="$(state_directory)/implement-epic/moves/pins/$move_sha"
+            moved_pin="$pin"
+            [ "$(sha256_file "$pin" 2>/dev/null)" = "$move_sha" ] \
+                || refuse_pinned "$dir" "$loop" "$candidate" "the record of the installation the run moves to is missing or has changed" false
+        fi
         root="$(tab_value "$pin" root)"
         digest="$(tab_value "$pin" executable)"
         epic="$(first_line "$dir/epic")"
@@ -1043,17 +1360,18 @@ check_run_pins() {
             refuse_pinned "$dir" "$loop" "$candidate" "the run's installation record cannot be read" false
         fi
         if [ -n "$held_dir" ] && [ "$(first_line "$held_dir/epic")" = "$epic" ] \
-            && ! cmp -s "$held_dir/installation.tsv" "$pin"; then
+            && ! cmp -s "$held_pin" "$pin"; then
             refuse_pinned "$dir" "$loop" "$candidate" "the run and its loop record two installations" false
         fi
         held_dir="$dir"
         held_loop="$loop"
+        held_pin="$pin"
         if [ "$key" = "!" ]; then
             refuse_pinned "$dir" "$loop" "$candidate" "the run, its run.tsv and its loop do not name the same epic" false
         fi
         # shellcheck disable=SC2016 # the backquotes are the message's own
         case "$key" in
-            /*) ;;
+            /*|moved) ;;
             # A run's copy is no authority, whichever root it names.
             *)
                 is_recorded "$epic" "$key" "$pin" \
@@ -1079,10 +1397,11 @@ check_run_pins() {
             refuse_pinned "$dir" "$loop" "$candidate" "it is another installation" false
         fi
         if [ "$(dirname -- "$root")" != "$(dirname -- "$here")" ]; then
-            refuse_pinned "$dir" "$loop" "$candidate" "it is installed at another place" false
+            named_by_move "$epic" "$loop" "$root" "$pin" \
+                || refuse_pinned "$dir" "$loop" "$candidate" "it is installed at another place" false
         fi
         # shellcheck disable=SC2016 # the backquotes are the message's own
-        is_recorded "$epic" "$key" "$pin" \
+        [ "$key" = moved ] || is_recorded "$epic" "$key" "$pin" \
             || refuse_pinned "$dir" "$loop" "$candidate" 'this machine has no record that `loop-start` wrote this installation record' false
         why="$(installation_fault "$pin")"
         [ -z "$why" ] || refuse_pinned "$dir" "$loop" "$candidate" "$why" false
@@ -1121,13 +1440,39 @@ refuse_patch() {
     die "refused the local patched copy: $1. Use the installed release, or build the copy again"
 }
 
-# Prove a patched copy's place, manifest and executable by its receipt, before
-# anything in it runs. Its receipt holds exactly the lines written here, by
-# `receipt` in crates/larch-cli/src/patch_commands/copy.rs. `larch patch use`
-# checks every other file.
+# Prove the place, manifest and executable of the patched copy at $1 by its
+# receipt, which holds exactly the lines written here, by `receipt` in
+# crates/larch-cli/src/patch_commands/copy.rs. `larch patch use` checks every
+# other file.
+check_copy() {
+    local root="$1" state="" copy="" receipt="" part="" digests=""
+    state="$(real_directory "$(state_directory)/patches")"
+    copy="${root%/runtime}"
+    [ -n "$state" ] && [ "$copy" != "$root" ] && [ "${copy%/*}" = "$state" ] \
+        || refuse_patch "it is not in this machine's own patches directory"
+    receipt="$copy/receipt"
+    for part in "$receipt" "$root/patch.json" "$root/bin/larch"; do
+        [ -f "$part" ] && [ ! -L "$part" ] && [ -O "$part" ] || refuse_patch "${part##*/} is missing or is no plain file of yours"
+    done
+    [ ! -L "$root/bin" ] || refuse_patch "its bin is a link"
+    find_sha_command
+    if [ "$sha_command" = sha256sum ]; then
+        digests="$(cd -- "$root" && sha256sum patch.json bin/larch)" || refuse_patch "its files cannot be read"
+    else
+        digests="$(cd -- "$root" && shasum -a 256 patch.json bin/larch)" || refuse_patch "its files cannot be read"
+    fi
+    # Byte for byte: a command substitution would drop line ends.
+    printf 'larch-patch-receipt 1\nroot %s\n%s\n' "$root" "$digests" | cmp -s - "$receipt" \
+        || refuse_patch "its receipt, manifest or executable has changed"
+    [ -n "$(find "$receipt" -prune -perm 600)" ] || refuse_patch "its receipt is not private (mode 600)"
+}
+
+# Hold a command of a patched copy to that copy, before anything in it runs.
+# One command goes by the script of another installation: an `implement-epic`
+# one of an epic whose move names this plugin root, for the session that was
+# handed over still has the other one's `CLAUDE_PLUGIN_ROOT` (#9917).
 check_patch() {
     local script_root="${BASH_SOURCE[0]:-$0}" override="${LARCH_BINARY:-}"
-    local state="${XDG_STATE_HOME:-}" copy="" receipt="" part="" digests=""
     case "$script_root" in
         /*) script_root="${script_root%/*}"; script_root="${script_root%/scripts}" ;;
         *) script_root="$(resolve_plugin_root_from_script)" ;;
@@ -1138,28 +1483,14 @@ check_patch() {
     fi
     is_patch_root "$plugin_root" || is_patch_root "$script_root" || return 0
     script_root="$(resolve_plugin_root_from_script)"
-    [ "$script_root" = "$plugin_root" ] || refuse_patch "its scripts/larch.sh and CLAUDE_PLUGIN_ROOT must be of the same copy"
-    [ -z "$override" ] || refuse_patch "LARCH_BINARY must be unset"
-    case "$state" in /*) ;; *) state="${HOME:-}/.local/state" ;; esac
-    state="$(real_directory "$state/larch/patches")"
-    copy="${plugin_root%/runtime}"
-    [ -n "$state" ] && [ "$copy" != "$plugin_root" ] && [ "${copy%/*}" = "$state" ] \
-        || refuse_patch "it is not in this machine's own patches directory"
-    receipt="$copy/receipt"
-    for part in "$receipt" "$plugin_root/patch.json" "$plugin_root/bin/larch"; do
-        [ -f "$part" ] && [ ! -L "$part" ] && [ -O "$part" ] || refuse_patch "${part##*/} is missing or is no plain file of yours"
-    done
-    [ ! -L "$plugin_root/bin" ] || refuse_patch "its bin is a link"
-    find_sha_command
-    if [ "$sha_command" = sha256sum ]; then
-        digests="$(cd -- "$plugin_root" && sha256sum patch.json bin/larch)" || refuse_patch "its files cannot be read"
-    else
-        digests="$(cd -- "$plugin_root" && shasum -a 256 patch.json bin/larch)" || refuse_patch "its files cannot be read"
+    if [ "$script_root" != "$plugin_root" ]; then
+        if [ "${1:-}" != implement-epic ] || [ "$#" -lt 2 ] || ! root_of_move "$plugin_root" "${@:2}"; then
+            refuse_patch "its scripts/larch.sh and CLAUDE_PLUGIN_ROOT must be of the same copy"
+        fi
+        ! is_patch_root "$script_root" || check_copy "$script_root"
     fi
-    # Byte for byte: a command substitution would drop line ends.
-    printf 'larch-patch-receipt 1\nroot %s\n%s\n' "$plugin_root" "$digests" | cmp -s - "$receipt" \
-        || refuse_patch "its receipt, manifest or executable has changed"
-    [ -n "$(find "$receipt" -prune -perm 600)" ] || refuse_patch "its receipt is not private (mode 600)"
+    [ -z "$override" ] || refuse_patch "LARCH_BINARY must be unset"
+    ! is_patch_root "$plugin_root" || check_copy "$plugin_root"
     patched=true
 }
 
@@ -1197,7 +1528,7 @@ main() {
     # Export the validated root so the exec'd binary and children see the same
     # value when the shim derived it (or stripped trailing slashes).
     export CLAUDE_PLUGIN_ROOT="$plugin_root"
-    check_patch
+    check_patch "$@"
     check_run_pins "${override:-$plugin_root/bin/larch}" "$@"
     if [ -n "$kept_root" ]; then
         if [ "$2" = loop-start ]; then

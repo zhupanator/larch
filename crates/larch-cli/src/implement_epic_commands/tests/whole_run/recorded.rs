@@ -178,9 +178,9 @@ fn pr_refs(path: &str) -> String {
 /// none of these but `add` and `commit`, which keep everything, writes an
 /// object that the rest could have had already.
 fn read_by(command: &str, words: &[String], tree: &Tree, bare: bool) -> Tree {
-    let commits = words
-        .iter()
-        .all(|word| word.starts_with('-') || is_commit(word));
+    // `git diff` of two commits reads neither the index nor the files.
+    let given: Vec<&String> = words.iter().filter(|word| !word.starts_with('-')).collect();
+    let commits = given.len() == 2 && given.iter().all(|word| is_commit(word));
     let text = |path: &str| {
         let path = if bare {
             path.to_owned()
@@ -472,6 +472,13 @@ fn recorded(scratch: &Path, directory: &Path, arguments: &[String]) -> Option<Sa
                 .collect(),
         }
     });
+    // Git's failure is no answer to a later caller, who asks git itself. An
+    // exit of 1 answers these: it differs, it is no ancestor, it isn't set.
+    let answered = did.said.code == Some(0)
+        || (did.said.code == Some(1) && matches!(command, "config" | "diff" | "merge-base"));
+    if !ran && !answered {
+        return None;
+    }
     if !ran {
         fs::create_dir_all(&repository).expect("repository");
         make(&repository, bare, &did.repository, &places);
@@ -528,5 +535,23 @@ impl ExternalProcessRunner for Started {
             return Box::pin(async move { Ok(output) });
         }
         self.real.run(request, cancellation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Tree, read_by};
+
+    #[test]
+    fn only_a_diff_of_two_commits_is_kept_without_the_index_and_the_files() {
+        let tree: Tree = [".git/index", "README.md"]
+            .map(|path| (path.to_owned(), Some((0o644, Vec::new()))))
+            .into();
+        let commit = "a".repeat(40);
+        let two = ["--name-only", &commit, &commit].map(str::to_owned);
+        assert!(read_by("diff", &two, &tree, false).is_empty());
+        for words in [&two[..1], &two[..2]] {
+            assert_eq!(read_by("diff", words, &tree, false), tree);
+        }
     }
 }

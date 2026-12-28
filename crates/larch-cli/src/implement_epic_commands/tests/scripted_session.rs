@@ -375,15 +375,15 @@ mod scripted_session_tests {
         ok(&[
             "log", "--run", &path, "--step", "s1", "--phase", "start", "--text", "s1 fix 2",
         ]);
-        let start = jiff::Timestamp::now().as_second() - ago;
-        fs::write(
-            dir.join("deadline"),
-            format!("{} 30 {start} {start}\n", start + 1_800),
-        )
-        .expect("deadline");
         for entry in fs::read_dir(&dir).expect("dir").flatten() {
             aged(&entry.path(), ago.unsigned_abs());
         }
+        // After the briefs' times: a deadline from before its brief, even by
+        // one tick of the clock, is a predecessor's.
+        let start = jiff::Timestamp::now().as_second() - ago;
+        let deadline = dir.join("deadline");
+        fs::write(&deadline, format!("{} 30 {start} {start}\n", start + 1_800)).expect("deadline");
+        aged(&deadline, ago.unsigned_abs());
         agent(&looped, "s", "session 1", None, Says::Working);
         agent(&looped, "o", "s1 own", Some("s"), Says::Working);
         (looped, run, dir)

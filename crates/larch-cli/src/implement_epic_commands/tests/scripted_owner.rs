@@ -21,6 +21,21 @@ mod scripted_owner_tests {
     };
     use clap::Parser;
 
+    /// Each case on both forges.
+    macro_rules! on_both {
+        ($($github:ident $gitlab:ident $case:ident;)*) => {$(
+            #[test]
+            fn $github() {
+                $case(ForgeKind::GitHub);
+            }
+
+            #[test]
+            fn $gitlab() {
+                $case(ForgeKind::GitLab);
+            }
+        )*};
+    }
+    mod clean_first;
     mod first_job;
     use first_job::Jobs;
 

@@ -297,9 +297,7 @@ impl Owner<'_> {
     /// The hand-back's `reviewers:` value of the clean first review that `done`
     /// gives, which the ordinary gate takes at `head`.
     pub fn finished_clean(&self, done: &[String], head: &str) -> String {
-        // A merged PR of the step is a `-` before the open one's head.
-        let agreed = |line: &String| line.starts_with("agreed ") && line.ends_with(head);
-        assert!(done.iter().any(agreed), "{done:?}");
+        assert!(done.contains(&format!("agreed {head}")), "{done:?}");
         let next = done.last().expect("a next line");
         assert!(next.starts_with("next "), "{next}");
         let log = fs::read_to_string(self.session.step_dir(self.step).join("log.md"));

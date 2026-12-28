@@ -226,11 +226,13 @@ impl Finish<'_> {
         if let blocked @ Verdict::Blocked { .. } = verdict.await? {
             return Err(held(round, &blocked.line(step)));
         }
+        // `land` and the log take each PR's own head, a merged one's too.
+        let own: Vec<String> = (now.changes.iter())
+            .map(|change| change.head.clone())
+            .collect();
+        let heads = own.join(",");
         let agreed = Agreed {
-            // The log's form has no place for a merged PR's `-`.
-            heads: (self.heads.iter().filter(|head| *head != "-"))
-                .cloned()
-                .collect(),
+            heads: own,
             rounds: 1,
             blocking: 0,
             other: 0,

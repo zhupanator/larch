@@ -188,6 +188,7 @@ Usage, with the paths as arguments:
 Or, with the paths in a file:
 
 ```bash
+# lint-consecutive-bash: ok two alternative forms of one call, never run in turn
 "$HOME/.cache/larch/sessions/implement-run-$PPID.sh" scripts/larch.sh implement commit --message "Recover implementation" --pathspec-from-file paths.nul --pathspec-file-nul
 ```
 

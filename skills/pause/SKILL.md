@@ -21,7 +21,8 @@ The command finds the session, saves it, and reports in one line. Exit 0 with
 When no live `/design` env is present, the command prints the "nothing to pause"
 line and exits 0 without saving anything.
 
-Run this single foreground Bash block:
+Run this single foreground Bash block, then verify its exit status and its line
+before you say that the session is paused:
 
 ```bash
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" design pause-current --claude-pid "$PPID"

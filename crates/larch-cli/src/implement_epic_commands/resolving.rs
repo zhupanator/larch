@@ -12,7 +12,7 @@ use larch_core::implement_epic::{
     conflict_round::{Record, Target, path_list},
     forge::RunForge,
     identity,
-    reviewed::Resolution,
+    reviewed::{HandMerge, Resolution},
     table::project_of,
 };
 use std::{collections::BTreeSet, fmt::Write as _, path::PathBuf};
@@ -72,6 +72,14 @@ async fn find(
 /// Refuses a round not reserved or with another findings file, a step the
 /// gate blocks for another reason, and one with nothing of the kind to read.
 pub fn resolution(args: &ResolutionArgs) -> Verb {
+    resolution_with(args, lift_carry::resolved_paths)
+}
+
+/// Reads the paths where each merge differs from git's own.
+pub(super) type ResolvedPaths =
+    fn(&identity::ObjectSource, &[HandMerge]) -> Result<Vec<String>, String>;
+
+pub(super) fn resolution_with(args: &ResolutionArgs, resolved_paths: ResolvedPaths) -> Verb {
     let run = Run::open(&args.run)?;
     let dir = run.step_dir(&args.step)?;
     let (prs, heads, found) = with_forge(&run.epic(), async |forge, _| {
@@ -98,7 +106,7 @@ pub fn resolution(args: &ResolutionArgs) -> Verb {
         let (Some(first), Some(last)) = (item.merges.first(), item.merges.last()) else {
             continue;
         };
-        let paths = lift_carry::resolved_paths(source, &item.merges)?;
+        let paths = resolved_paths(source, &item.merges)?;
         before[item.index].clone_from(&first.parent);
         target.get_or_insert_with(|| Target {
             project: project_of(pr).unwrap_or_default().to_owned(),

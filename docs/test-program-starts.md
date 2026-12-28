@@ -53,8 +53,8 @@ known tree of processes.
 `crates/larch-test-support/starts/baseline.tsv` holds the last recorded full run.
 A change that removes starts records it again. The numbers only go down.
 "Tests" are the test programs, with the code of larch that they call without
-starting `larch`. The first baseline is higher than the 36,000 starts measured for
-#10056: that recorder lost what shells start, and each program that was started
+starting `larch`. The first baseline is higher than the 36,000 starts measured
+for epic #10056: that recorder lost what shells start, and each program that was started
 with an environment of its own.
 
 ## The waits

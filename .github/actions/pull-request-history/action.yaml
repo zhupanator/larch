@@ -1,5 +1,10 @@
 name: Pull request history
-description: Fetch every commit that a pull request adds, with its parents, into a checkout of depth 1.
+description: On a pull request, fetch every commit that it adds, with its parents, into a checkout of depth 1. On every event, find the first commit's base.
+
+outputs:
+  base:
+    description: The merge base of HEAD and main, else the parent of HEAD.
+    value: ${{ steps.base.outputs.base }}
 
 # The secret scanners read the diff of each commit between the base and the head.
 # A shallow clone shows a commit at its edge as if it added its whole tree, and
@@ -11,6 +16,7 @@ runs:
   using: composite
   steps:
     - name: Fetch pull request history
+      if: github.event_name == 'pull_request'
       shell: bash
       env:
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -56,3 +62,21 @@ runs:
             fi
           fi
         fi
+
+    - name: Find the history base
+      id: base
+      shell: bash
+      run: |
+        set -euo pipefail
+        base_ref=refs/remotes/origin/main
+        base=""
+        if [ "$(git cat-file -t "$base_ref" 2>/dev/null)" = commit ]; then
+          base="$(git merge-base HEAD "$base_ref")" || base=""
+        fi
+        if [ -z "$base" ]; then
+          base="$(git rev-parse --verify --quiet HEAD^)" || {
+            echo "::error::history base is unavailable"
+            exit 1
+          }
+        fi
+        printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"

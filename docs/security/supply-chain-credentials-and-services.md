@@ -187,8 +187,8 @@ dispatch is validation-read-only except for the separately named, main-only
 target-cache benchmark described above. CI has no `cargo install` fallback for
 either tool.
 
-The dedicated `gitleaks` job derives the history boundary with `git` and builds
-nothing. It takes the merge base of the checked-out `HEAD` and `origin/main`
+The dedicated `gitleaks` job derives the history boundary with `git`, in the
+action named below, and builds nothing. It takes the merge base of the checked-out `HEAD` and `origin/main`
 when there is one, and falls back only to `HEAD^`; it fails closed if neither
 exists. On a pull request, `gitleaks` and `trufflehog` fetch only recent
 history, through `.github/actions/pull-request-history`. That action accepts a

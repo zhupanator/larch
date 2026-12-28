@@ -661,8 +661,8 @@ fn gitleaks_base(repository: &Path) -> Option<String> {
         .args([
             "-c",
             &step_script(
-                ".github/workflows/ci.yaml",
-                "Find the gitleaks history base",
+                ".github/actions/pull-request-history/action.yaml",
+                "Find the history base",
             ),
         ])
         .env("GITHUB_OUTPUT", output.path())
@@ -761,7 +761,7 @@ fn a_pull_request_checkout_shows_the_scanners_what_the_full_history_shows() {
                 &job,
                 &[
                     "fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}",
-                    "if: github.event_name == 'pull_request'\n        uses: ./.github/actions/pull-request-history",
+                    "uses: ./.github/actions/pull-request-history",
                 ],
             );
         }

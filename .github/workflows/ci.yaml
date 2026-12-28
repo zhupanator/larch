@@ -1757,7 +1757,7 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
       - name: Fetch what the pull request adds
-        if: github.event_name == 'pull_request'
+        id: history
         uses: ./.github/actions/pull-request-history
       - id: main-cache-keys
         uses: ./.github/actions/main-cache-keys
@@ -1807,28 +1807,12 @@ jobs:
           test -f .gitleaks.toml && test ! -L .gitleaks.toml
           run_gitleaks detect --source . --config "$GITHUB_WORKSPACE/.gitleaks.toml" --redact --no-banner --no-git
           printf 'seconds=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
-      # Limit scan to new commits in this PR to avoid false positives from
-      # historical test-fixture keys in the main branch.
-      - name: Find the gitleaks history base
-        id: gitleaks-base
-        run: |
-          set -euo pipefail
-          base_ref=refs/remotes/origin/main
-          base=""
-          if [ "$(git cat-file -t "$base_ref" 2>/dev/null)" = commit ]; then
-            base="$(git merge-base HEAD "$base_ref")" || base=""
-          fi
-          if [ -z "$base" ]; then
-            base="$(git rev-parse --verify --quiet HEAD^)" || {
-              echo "::error::gitleaks history base is unavailable"
-              exit 1
-            }
-          fi
-          printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
       - name: Scan git history
         id: scan-history
         env:
-          BASE: ${{ steps.gitleaks-base.outputs.base }}
+          # Only the new commits, to avoid false positives from historical
+          # test-fixture keys in the main branch.
+          BASE: ${{ steps.history.outputs.base }}
         run: |
           set -euo pipefail
           test -n "$BASE"
@@ -1921,7 +1905,6 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
       - name: Fetch what the pull request adds
-        if: github.event_name == 'pull_request'
         uses: ./.github/actions/pull-request-history
       # Trufflehog verified-only scan. Independent of gitleaks — catches
       # credentials that authenticate against a live provider API even if

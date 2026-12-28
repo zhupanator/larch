@@ -49,6 +49,7 @@ pub fn try_call(world: &World, bin: &Path, openai: &str, args: &ReviewCliArgs) -
     set_test_var("CURSOR_API_KEY", CURSOR);
     let given = call_environment();
     let setup = CallSetup {
+        runner: &larch_adapters::TokioProcessRunner::default(),
         pins: &known_pins(),
         limits: &cli_limits(|_| None).expect("limits"),
         environment: &given.variables,

@@ -229,6 +229,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let path = format!("{}:/usr/bin:/bin", self.bin.display());
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
             let setup = CallSetup {
+                runner: &larch_adapters::TokioProcessRunner::default(),
                 pins: &pins,
                 limits: &limits,
                 environment: &environment,

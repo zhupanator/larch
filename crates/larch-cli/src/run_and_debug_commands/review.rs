@@ -190,7 +190,7 @@ fn keep(dir: &Path, name: &str, text: &str) -> Result<(), String> {
 }
 
 /// The clean clone's head and the change's merge base.
-fn revisions(clone: &ReviewClone, base: &str) -> Result<(String, String), String> {
+fn revisions(clone: &ReviewClone<'_>, base: &str) -> Result<(String, String), String> {
     let repository = clone.repository()?;
     let status = repository
         .local_status(&StatusOptions {
@@ -244,7 +244,8 @@ pub fn review(args: &ReviewArgs) -> Verb {
     } else if args.answers.is_some() {
         return Err("round 1 has no findings to answer".to_owned());
     }
-    let read_clone = ReviewClone::new(&clone);
+    let runner = larch_adapters::TokioProcessRunner::default();
+    let read_clone = ReviewClone::new(&clone, &runner);
     let (base, head) = revisions(&read_clone, &args.base)?;
     let bound = inputs(args.round, (&base, &head), &report, &answers);
     let mut lines = Vec::new();

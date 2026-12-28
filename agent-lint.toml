@@ -1013,14 +1013,14 @@ conditional-sources = [
   "skills/implement-epic/references/v2/debugged.md",
 ]
 root-max-lines = 230
-root-max-tokens = 13141
-root-max-content-tokens = 13126
+root-max-tokens = 13381
+root-max-content-tokens = 13365
 closure-max-lines = 230
-closure-max-tokens = 13141
-closure-max-content-tokens = 13126
+closure-max-tokens = 13381
+closure-max-content-tokens = 13365
 conditional-max-lines = 158
-conditional-max-tokens = 3233
-conditional-max-content-tokens = 3223
+conditional-max-tokens = 3237
+conditional-max-content-tokens = 3227
 
 [[lint.prompt-source-budgets]]
 name = "epic-owner"

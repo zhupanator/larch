@@ -303,10 +303,10 @@ impl Worker<'_> {
             root: &self.root,
             request: &self.request.directory,
         };
-        self.steps(&[checks::linters(&self.root)])?;
+        self.steps(&[checks::linters(&places)])?;
         self.steps(&self.secret_scans()?)?;
-        self.steps(&[checks::fetch(&self.root)])?;
-        self.steps(&checks::uninstrumented(&self.root))?;
+        self.steps(&checks::dependencies(&places))?;
+        self.steps(&checks::uninstrumented(&places))?;
         self.steps(&checks::instrumented(&places, self.settings.threads))
     }
 
@@ -357,7 +357,9 @@ impl Worker<'_> {
                 );
                 // A shell gives 126 and 127 for a program that it can't start,
                 // and 128 and above for one that a signal ended.
-                if step.name == checks::FETCH || code.is_none_or(|code| code >= 126) {
+                if checks::FETCHES.contains(&step.name.as_str())
+                    || code.is_none_or(|code| code >= 126)
+                {
                     return Err(Stop::Broken(why));
                 }
                 write_whole(&self.request.path(FAILED_CHECK), &step.name)?;
@@ -546,10 +548,10 @@ mod tests {
 
     #[test]
     fn the_first_failure_is_named_and_ends_the_run_without_a_receipt() {
-        let scene = scene(false, "--offline");
+        let scene = scene(false, "cargo metadata --locked");
         let status = result(&scene, false);
         assert!(
-            status.starts_with("FAIL dependency-policy failed"),
+            status.starts_with("FAIL dependency-settings failed"),
             "{status}"
         );
         assert!(status.contains("it broke"), "{status}");
@@ -566,7 +568,11 @@ mod tests {
             ("rust-clippy", Some(126), false),
             ("rust-clippy", Some(127), false),
             ("rust-clippy", Some(137), false),
-            ("cargo fetch", Some(1), false),
+            ("cargo fetch", Some(101), false),
+            ("--all-features fetch", Some(1), false),
+            // A lock file that is out of date, and a `deny.toml` with a mistake.
+            ("cargo metadata --locked --offline", Some(101), true),
+            ("check sources", Some(1), true),
         ] {
             let scene = scene_with(false, failing, code);
             let (waiting, _alive) = scene.queue.add("y").expect("another request");

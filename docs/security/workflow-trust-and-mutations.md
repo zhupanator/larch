@@ -1046,8 +1046,8 @@ reader may treat it as such.
   a complete list of open pull requests was read. The command changes no other
   ref.
 - `receipt-check` runs `main`'s copy of the check, never code of the pull
-  request. Its token may read contents and pull requests and write checks. It
-  refuses forks, and compares its merge of head and base with GitHub's.
+  request. Its token may read contents, pull requests and workflow runs, and write
+  checks. It refuses forks, and compares its merge of head and base with GitHub's.
 - The worker takes only the operator's own pull requests from this repository.
   It runs the `make validate` of each head, with the developer's logins in reach
   of its Makefile and driver. What it publishes of a log has no local paths, and

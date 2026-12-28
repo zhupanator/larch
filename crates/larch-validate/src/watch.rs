@@ -9,7 +9,8 @@
 //! - `heads/`: the checkout in which heads are validated, with its build output.
 //! - `events.tsv`: `<time> <head> <event>` lines, so counts and places survive a
 //!   restart.
-//! - `<head>.failure`: why the validation of a head failed twice.
+//! - `<head>.failed`: the last failure of a head's code, as its validation told it.
+//! - `<head>.failure`: why a head failed twice, as it may be published.
 //! - `<head>.end`: what its pull request is told when nothing more is tried.
 
 use std::fs::{self, File, OpenOptions};
@@ -26,7 +27,7 @@ use crate::host::{Host, Machine, Step};
 use crate::pins::{DEADLINE_S, REPORTED_HEADS, VALIDATION};
 use crate::publish;
 use crate::queue::{Queue, Request, try_lock, write_whole};
-use crate::report::{self, Run, gh};
+use crate::report::{self, gh};
 use crate::worker::{CANCEL, FAILED_CHECK};
 
 const PAUSE: Duration = Duration::from_secs(30);
@@ -44,6 +45,8 @@ const DRIVER: &str = "crates/larch-validate/src/watch.rs";
 /// Set to `0`, nothing starts the supervisor.
 const SWITCH: &str = "LARCH_VALIDATE_WATCH";
 
+/// Begins the event of a failure of the code, before the name of the step.
+const FAILED_STEP: &str = "failed ";
 /// The event of a head that was first found without a receipt.
 const SEEN: &str = "seen";
 const MAIN: &str = "+refs/heads/main:refs/remotes/origin/main";
@@ -262,14 +265,37 @@ impl Watch<'_> {
         Ok(false)
     }
 
-    /// Why the validation of a head failed, once that is confirmed.
+    /// Why the validation of a head failed, once that is confirmed. It follows
+    /// from the recorded failures alone, so a worker that dies loses nothing.
     fn failure(&self, head: &str) -> Result<Option<String>, String> {
-        if self.count(head, "confirmed")? == 0 {
+        let failures = self.failures(head)?;
+        let times = |step: &String| failures.iter().filter(|one| *one == step).count();
+        if !failures.iter().any(|step| times(step) >= CONFIRMED) {
             return Ok(None);
         }
-        fs::read_to_string(self.file(head, "failure"))
-            .map(Some)
-            .map_err(|error| format!("the reason of the failure: {error}"))
+        let reason = self.file(head, "failure");
+        match fs::read_to_string(&reason) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            read => {
+                return read
+                    .map(Some)
+                    .map_err(|error| format!("the reason of the failure: {error}"));
+            }
+        }
+        let status = fs::read_to_string(self.file(head, "failed"))
+            .map_err(|error| format!("the last failure: {error}"))?;
+        let why = publish::reason(self.host, &self.home, &status);
+        write_whole(&reason, &why)?;
+        Ok(Some(why))
+    }
+
+    /// The step of each failure of the code of a head, the oldest first.
+    fn failures(&self, head: &str) -> Result<Vec<String>, String> {
+        let events = self.events()?.into_iter();
+        Ok(events
+            .filter(|event| event.head == head)
+            .filter_map(|event| event.name.strip_prefix(FAILED_STEP).map(ToOwned::to_owned))
+            .collect())
     }
 
     fn file(&self, head: &str, what: &str) -> PathBuf {
@@ -286,23 +312,25 @@ impl Watch<'_> {
         };
         let reported = open.branch.starts_with(REPORTED_HEADS);
         let kind = if reported {
-            let runs = report::runs_of_ci(&self.heads, &open.head)?;
+            let runs = report::runs_of_ci(&self.heads, open.number, &open.head, &open.branch)?;
             // Before CI runs there is no suite in which the checks would count.
-            let Some(newest) = runs.last() else {
+            let Some(newest) = report::newest(&runs) else {
                 return Ok(());
             };
-            if report::has_checks(&self.heads, &open.head, newest.suite, failure.is_some())? {
+            let suites = report::suites_with_checks(&self.heads, &open.head, failure.is_some())?;
+            if suites.contains(&newest.suite) {
                 return failure.map_or(Ok(()), |_| self.event(&open.head, "final"));
             }
-            if runs.len() > 1 {
-                return self.tell_of_older_runs(open, &runs);
+            if let Some(holder) = runs.iter().find(|run| suites.contains(&run.suite)) {
+                return self.tell_of_another_run(open, holder.id, newest.id);
             }
             format!("{what} for CI run {}", newest.id)
         } else {
             let kind = format!("{what} to record");
             // It compares itself with CI, so it waits for CI's own answer.
             if self.count(&open.head, &kind)? > 0
-                || report::answer_of_ci(&self.heads, &open.head)?.is_none()
+                || report::answer_of_ci(&self.heads, open.number, &open.head, &open.branch)?
+                    .is_none()
             {
                 return Ok(());
             }
@@ -347,23 +375,17 @@ impl Watch<'_> {
     }
 
     /// GitHub gives reported checks to the oldest CI run of a head, and only
-    /// those in the newest count. Once a person has deleted the older ones, the
-    /// check is started again.
-    fn tell_of_older_runs(&self, open: &Open, runs: &[Run]) -> Result<(), String> {
-        let (newest, older) = runs.split_last().ok_or("no CI run")?;
-        let event = format!("older than CI run {}", newest.id);
+    /// those in the pull request's newest one count. Once a person has deleted
+    /// the run that was seen to hold them, the check is started again.
+    fn tell_of_another_run(&self, open: &Open, holder: u64, newest: u64) -> Result<(), String> {
+        let event = format!("in CI run {holder} and not {newest}");
         if self.count(&open.head, &event)? > 0 {
             return Ok(());
         }
-        let older: Vec<String> = older
-            .iter()
-            .map(|run| format!("`gh run delete {}`", run.id))
-            .collect();
         self.comment(
             open,
             &format!(
-                "CI ran more than once at this head. GitHub gives the checks that the receipt answers to the oldest run, but only those in the newest run count. Delete what is older: {}. Then the checks are reported again.",
-                older.join(", ")
+                "CI ran more than once at this head. The checks that the receipt answers stand in run {holder}, but only those in run {newest}, the newest of this pull request, count. Delete the other one: `gh run delete {holder}`. Then the checks are reported again."
             ),
         )?;
         self.event(&open.head, &event)
@@ -412,15 +434,18 @@ impl Watch<'_> {
             }
             return Ok(false);
         }
-        let Some(request) = fs::read_to_string(asked)
-            .ok()
-            .and_then(|directory| Request::at(PathBuf::from(directory.trim())))
-        else {
-            let text = format!("It left no request.\n{text}");
-            self.failed_try(open, "the request of make validate", &text)?;
-            return Ok(false);
+        let ended = usable_request(&asked, &open.head).and_then(|request| {
+            let status = self.wait_for(&request, open)?;
+            Ok((request, status))
+        });
+        let (request, status) = match ended {
+            Ok(ended) => ended,
+            Err(why) => {
+                let text = format!("{why}\n{text}");
+                self.failed_try(open, "the request of make validate", &text)?;
+                return Ok(false);
+            }
         };
-        let status = self.wait_for(&request, open)?;
         if status.starts_with("PASS") {
             self.event(&open.head, "passed")?;
         } else if !request.path(CANCEL).exists() {
@@ -437,31 +462,22 @@ impl Watch<'_> {
         request: &Request,
         status: &str,
     ) -> Result<(), String> {
-        const FAILED: &str = "failed ";
         let head = &open.head;
         let Ok(step) = fs::read_to_string(request.path(FAILED_CHECK)) else {
-            self.tell_of_machine(open, status)?;
+            // It counts before anything is told, since a comment can fail.
             self.event(head, "machine")?;
             if self.count(head, "machine")? >= TRIES {
-                self.end(
+                return self.end_with(
                     open,
-                    "The Mac had a problem each time, so nothing more is tried at this head.",
-                )?;
+                    "The Mac had a problem each time, so nothing more is tried at this head. The last one:",
+                    status,
+                );
             }
-            return Ok(());
+            return self.tell_of_machine(open, status);
         };
-        let event = format!("{FAILED}{}", step.trim());
-        self.event(head, &event)?;
-        if self.count(head, &event)? >= CONFIRMED {
-            let why = publish::reason(self.host, &self.home, status);
-            write_whole(&self.file(head, "failure"), &why)?;
-            return self.event(head, "confirmed");
-        }
-        let all = self.events()?;
-        let failures = all
-            .iter()
-            .filter(|event| event.head == *head && event.name.starts_with(FAILED));
-        if failures.count() >= TRIES {
+        write_whole(&self.file(head, "failed"), status)?;
+        self.event(head, &format!("{FAILED_STEP}{}", step.trim()))?;
+        if self.failure(head)?.is_none() && self.failures(head)?.len() >= TRIES {
             return self.end_with(
                 open,
                 "The validation failed three times, each time in another step, so no failure is confirmed. The last one:",
@@ -630,6 +646,16 @@ impl Watch<'_> {
     }
 }
 
+/// The request that a start left for this head. One that is gone or of another
+/// commit has no result to wait for.
+fn usable_request(asked: &Path, head: &str) -> Result<Request, String> {
+    let directory = fs::read_to_string(asked).map_err(|_| "It left no request.")?;
+    Request::at(PathBuf::from(directory.trim()))
+        .filter(|request| request.directory.is_dir())
+        .filter(|request| request.identity.split('-').next() == Some(head))
+        .ok_or_else(|| "It left a request that is gone or of another commit.".to_owned())
+}
+
 struct Event {
     time: u64,
     head: String,
@@ -675,8 +701,9 @@ mod tests {
         /// The open pull requests: draft, number, head and branch.
         pulls: RefCell<Vec<(bool, u64, &'static str, &'static str)>>,
         receipts: RefCell<Vec<&'static str>>,
-        /// The CI runs of every head. The suite of a run has its number.
-        runs: RefCell<Vec<u64>>,
+        /// The CI runs of every head, with their events. The suite of a run has
+        /// its number.
+        runs: RefCell<Vec<(u64, &'static str)>>,
         /// The checks that stand in a suite: the suite, the name and its end.
         checks: RefCell<Vec<(u64, &'static str, &'static str)>>,
         other_validation: Cell<bool>,
@@ -685,6 +712,10 @@ mod tests {
         /// A command that fails, its exit code and what it prints.
         failing: RefCell<Option<(&'static str, i32, &'static str)>>,
         asks: Cell<bool>,
+        /// The request of a start is for this commit and not the head's.
+        other_commit: Cell<Option<&'static str>>,
+        /// The request of a start is gone.
+        gone: Cell<bool>,
         /// How each validation ends, and the step that failed. The last stays.
         ends: RefCell<Vec<(&'static str, Option<&'static str>)>>,
         /// How many looks a validation takes.
@@ -746,7 +777,10 @@ mod tests {
                 }
                 _ if line.contains("/ci.yaml/runs?") => {
                     let runs = self.runs.borrow();
-                    let rows = runs.iter().map(|run| format!("{run}\t{run}\n"));
+                    let (_, _, _, branch) = self.pulls.borrow()[0];
+                    let rows = runs
+                        .iter()
+                        .map(|(run, event)| format!("{run}\t{run}\t{event}\ttrue\t\t{branch}\n"));
                     rows.collect()
                 }
                 _ if line.contains("/check-runs?") => {
@@ -784,11 +818,18 @@ mod tests {
                 }
                 _ if line.contains(" validate ARGS=") && self.asks.get() => {
                     let queue = Queue::open(root.join("state")).expect("queue");
-                    let (request, alive) = queue.add("x").expect("request");
+                    let validated = self.validated.borrow();
+                    let head = validated.last().expect("a checkout").as_str();
+                    let commit = self.other_commit.get().unwrap_or(head);
+                    let (request, alive) = queue.add(&format!("{commit}-x")).expect("request");
                     fs::write(request.path("deadlines").join("1"), "1").expect("asker");
                     let asked = root.join(ASKED);
                     fs::create_dir_all(asked.parent().expect("parent")).expect("directory");
                     fs::write(asked, request.directory.display().to_string()).expect("asked");
+                    if self.gone.get() {
+                        fs::remove_dir_all(&request.directory).expect("gone");
+                        return (Some(0), String::new());
+                    }
                     *self.running.borrow_mut() = Some((request, alive, self.looks.get()));
                     if self.looks.get() == 0 {
                         self.go_on();
@@ -814,12 +855,14 @@ mod tests {
             let facts = Rc::new(Facts {
                 pulls: RefCell::new(vec![(false, 7, HEAD, PROOF)]),
                 receipts: RefCell::default(),
-                runs: RefCell::new(vec![1]),
+                runs: RefCell::new(vec![(1, "pull_request")]),
                 checks: RefCell::default(),
                 other_validation: Cell::new(false),
                 driver: Cell::new(true),
                 failing: RefCell::default(),
                 asks: Cell::new(true),
+                other_commit: Cell::default(),
+                gone: Cell::new(false),
                 ends: RefCell::new(vec![("PASS in 5 s\n", None)]),
                 looks: Cell::new(0),
                 replaced: Cell::new(false),
@@ -915,7 +958,7 @@ mod tests {
         scene.facts.receipts.borrow_mut().push(HEAD);
         scene.rounds(1);
         scene.facts.nine(1, "success");
-        scene.facts.runs.borrow_mut().push(2);
+        scene.facts.runs.borrow_mut().push((2, "pull_request"));
         scene.rounds(5);
         assert_eq!(scene.asked("gh workflow run"), 1);
         assert_eq!(scene.asked("gh pr comment"), 1);
@@ -928,6 +971,48 @@ mod tests {
         scene.facts.nine(2, "success");
         scene.rounds(5);
         assert_eq!(scene.asked("gh workflow run"), 2);
+    }
+
+    #[test]
+    fn only_a_run_that_holds_the_checks_is_named_for_deletion() {
+        let by_hand = (2, "workflow_dispatch");
+        // A later run by hand, which holds nothing, changes nothing.
+        let scene = Scene::new();
+        scene.facts.receipts.borrow_mut().push(HEAD);
+        scene.facts.runs.borrow_mut().push(by_hand);
+        scene.rounds(1);
+        scene.facts.nine(1, "success");
+        scene.rounds(5);
+        assert_eq!(scene.asked("gh workflow run"), 1);
+        assert_eq!(scene.asked("gh pr comment"), 0);
+
+        // An earlier one gets the checks.
+        let scene = Scene::new();
+        scene.facts.receipts.borrow_mut().push(HEAD);
+        *scene.facts.runs.borrow_mut() = vec![by_hand, (3, "pull_request")];
+        scene.rounds(1);
+        assert_eq!(scene.asked("gh workflow run"), 1);
+        assert_eq!(scene.asked("gh pr comment"), 0, "none is seen yet");
+        scene.facts.nine(2, "success");
+        scene.rounds(3);
+        assert_eq!(scene.asked("gh pr comment"), 1);
+        let told = scene.comment();
+        assert!(told.contains("`gh run delete 2`"), "{told}");
+        assert!(!told.contains("delete 3"), "{told}");
+    }
+
+    #[test]
+    fn a_queued_run_of_ci_is_waited_for_before_the_one_comparison() {
+        let scene = Scene::new();
+        scene.facts.receipts.borrow_mut().push(HEAD);
+        *scene.facts.pulls.borrow_mut() = vec![(false, 7, HEAD, "7-feature")];
+        scene.facts.nine(1, "success");
+        scene.facts.runs.borrow_mut().push((2, "pull_request"));
+        scene.rounds(3);
+        assert_eq!(scene.asked("gh workflow run"), 0, "the newest is queued");
+        scene.facts.nine(2, "success");
+        scene.rounds(3);
+        assert_eq!(scene.asked("gh workflow run"), 1);
     }
 
     #[test]
@@ -988,6 +1073,21 @@ mod tests {
         assert_eq!(scene.asked("gh workflow run"), 1);
         assert_eq!(scene.asked("gh pr comment"), 0);
         assert_eq!(scene.asked(" validate ARGS="), CONFIRMED);
+    }
+
+    #[test]
+    fn a_worker_that_dies_after_the_second_failure_loses_nothing() {
+        let scene = Scene::new();
+        scene.ends(&[("FAIL tests failed\nit broke\n", Some("tests"))]);
+        scene.round();
+        // The next worker records the second failure and dies at once.
+        let recorded = scene.watch().event(HEAD, "failed tests");
+        recorded.expect("an event");
+        assert!(!scene.watch().file(HEAD, "failure").exists());
+        scene.round();
+        assert_eq!(scene.asked(" validate ARGS="), 1);
+        assert_eq!(scene.asked("failure=tests failed"), 1);
+        assert_eq!(scene.asked("it broke"), 1);
     }
 
     #[test]
@@ -1108,6 +1208,32 @@ mod tests {
         assert_eq!(scene.asked(" validate ARGS="), TRIES);
         assert_eq!(scene.asked("gh pr comment"), 1);
         assert!(scene.comment().contains("It left no request"));
+        for (gone, other_commit) in [(true, None), (false, Some(OTHER))] {
+            let scene = Scene::new();
+            scene.facts.gone.set(gone);
+            scene.facts.other_commit.set(other_commit);
+            scene.rounds(6);
+            assert_eq!(scene.asked(" validate ARGS="), TRIES);
+            assert_eq!(scene.asked("gh pr comment"), 1);
+            let told = scene.comment();
+            assert!(told.contains("gone or of another commit"), "{told}");
+        }
+    }
+
+    #[test]
+    fn a_problem_of_the_machine_counts_though_its_comment_fails() {
+        let scene = Scene::new();
+        scene.ends(&[("MACHINE fseventsd grew\n", None)]);
+        *scene.facts.failing.borrow_mut() = Some(("gh pr comment", 1, "HTTP 502"));
+        scene.rounds(6);
+        assert_eq!(scene.asked(" validate ARGS="), TRIES);
+        *scene.facts.failing.borrow_mut() = None;
+        let before = scene.asked("gh pr comment");
+        scene.rounds(3);
+        assert_eq!(scene.asked("gh pr comment"), before + 1);
+        let told = scene.comment();
+        assert!(told.contains("each time"), "{told}");
+        assert!(told.contains("fseventsd grew"), "{told}");
     }
 
     #[test]

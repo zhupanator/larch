@@ -27,6 +27,8 @@ on:
         type: string
 
 permissions:
+  # To find the newest CI run of the pull request.
+  actions: read
   contents: read
   pull-requests: read
   checks: write

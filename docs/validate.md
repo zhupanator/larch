@@ -26,8 +26,10 @@ names the changed files for which it ran no test.
 `FAIL` names the first check that failed and prints the end of its log.
 `FAIL machine problem, no failed test` says that the Mac was the reason, and
 nothing about the code. That is also said when a check was ended by a signal,
-when a program could not be started (exit code 126, 127, or 128 and above), and
-when what `cargo deny` needs could not be fetched.
+when a program could not be started (exit code 126, 127, or 128 and above), also
+inside a recipe of `make`, when the pinned linters are missing, and when crates
+or advisories could not be fetched. A `Cargo.lock` that is out of date and a
+mistake in `deny.toml` are failures of the code.
 
 `ARGS` passes options to `make validate`:
 
@@ -46,7 +48,8 @@ It stops at the first failure, with what is cheap first:
 1. Every linter of CI, at CI's versions, with formatting. All of them run, so
    every lint problem shows at once.
 2. `gitleaks` over the commits that a push would add, and over the files.
-3. Dependency policy, once the crates and advisories were fetched, and Clippy.
+3. That `Cargo.lock` is up to date, dependency policy, once the crates and
+   advisories were fetched, and Clippy.
 4. One build for coverage, which serves the policy scan, `agent-sync`,
    `contains-pins`, plugin and bootstrap validation, the shell harnesses, all
    tests with the doctests, and the 88% limit with CI's exclusions.
@@ -107,16 +110,18 @@ rule that a branch be up to date covers it once it is ready.
 
 While pull request CI still gives these checks itself, the answer is only
 recorded in the workflow's run, except for branches that start with
-`receipt-proof/`. The run also says whether CI's newest run at the head agrees,
-and names each check that differs. The worker starts it once CI has ended the
-nine, so each head gets one comparison. `REPORTED_HEADS` in `pins.rs` is the
-switch.
+`receipt-proof/`. The run also says whether CI's newest run for the pull request
+agrees, and names each check that differs. Runs started by hand or for another
+pull request don't count. A failure is compared on `rust-coverage` alone, since
+it gives no answer on the others, whatever step failed. The worker starts the
+workflow once CI's newest run has ended the nine, so each head gets one
+comparison. `REPORTED_HEADS` in `pins.rs` is the switch.
 
 GitHub gives reported checks to the oldest CI run of a head, and only those in
 the newest run count. CI runs again at the same head after a new label or a
-reopened pull request. Until #10070, that needs a person: the worker names the
-runs to delete on the pull request (`gh run delete`), waits, and then starts the
-check again.
+reopened pull request. Until #10070, that needs a person: once the worker sees
+the checks in another run than the pull request's newest, it names that run on
+the pull request (`gh run delete`), waits, and then starts the check again.
 
 ### Before the switch
 
@@ -148,11 +153,13 @@ driver and the tools that it pins itself. A head without this worker in its
 driver is told to merge `main`. A head that was replaced is dropped.
 
 - A supervisor starts it again when it dies. There is one of each for a Mac.
-- A failure of the code counts once the same step failed twice. Then the worker
+- A failure of the code counts once the same step failed twice, also when the
+  worker died right after the second one. Then the worker
   starts the check with it, up to three times at most, until `rust-coverage` is
   seen as failed at the head. It never validates that head again.
 - Each thing is tried three times at a head: installing its tools, starting its
-  validation, a validation that ends without an answer, and starting the check.
+  validation, a start that leaves no request for this head, a validation that ends
+  without an answer, and starting the check.
   Then a comment gives the last output, and nothing more happens at this head.
 - A problem of the Mac is told in a comment the first time it holds up a head,
   since whoever waits for the checks has a deadline. A validation gets that

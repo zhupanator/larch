@@ -216,8 +216,11 @@ fn group_alive(pgid: i32) -> bool {
     nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pgid), None).is_ok()
 }
 
+/// Wait for `done`. The limit only bounds a hang: a verb first hashes the whole
+/// unoptimized larch, so a job of one can take past 20 s on a loaded CI runner.
+/// It is shorter than the 120 s the jobs sleep.
 fn wait_until(what: &str, done: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !done() {
         assert!(Instant::now() < deadline, "{what} never happened");
         sleep(Duration::from_millis(100));

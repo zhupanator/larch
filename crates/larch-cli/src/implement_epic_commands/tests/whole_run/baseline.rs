@@ -25,7 +25,10 @@ mod baseline_tests {
         forge::ForgeKind,
         table::{Step, StepKind},
     };
-    use std::fs;
+    use std::{
+        fs,
+        time::{Duration, SystemTime},
+    };
 
     const FORGES: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
 
@@ -211,6 +214,14 @@ mod baseline_tests {
             )
         });
         let _left = leave(&session.step_dir("s1"), &bgjob_registry_root(), "review-1");
+        // The watcher compares whole seconds, and all of the owner's work can
+        // fall in the one its deadline was set in, which is no progress. Its
+        // last log line is therefore a minute on.
+        fs::File::options()
+            .append(true)
+            .open(session.step_dir("s1").join("log.md"))
+            .and_then(|log| log.set_modified(SystemTime::now() + Duration::from_mins(1)))
+            .expect("the owner's progress");
         harness.recovering(true);
         harness.acting(Caller::Session);
         // Two watches: the owner's last progress renews its deadline in the

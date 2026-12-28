@@ -486,7 +486,7 @@ mod debate_commands_tests {
         std::fs::set_permissions(&codex, mode).expect("mode");
         let (_, module) = module_path!().split_once("::").expect("a crate's module");
         let test = format!("{module}::a_codex_turn_keeps_the_operators_codex_home");
-        let output = std::process::Command::new(std::env::current_exe().expect("test")) // lint-subprocess-via-runner: ok test-only child
+        let output = std::process::Command::new(std::env::current_exe().expect("test")) // lint-subprocess-via-runner: ok test-only child with an environment of its own
             .args([&test, "--exact"])
             .env_clear()
             .env("HOME", &home)

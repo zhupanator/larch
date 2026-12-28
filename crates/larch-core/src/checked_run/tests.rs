@@ -1,6 +1,11 @@
 //! Each kind of check against the output of its real program, and the outputs
 //! that other tools printed as a success.
 
+#![expect(
+    clippy::format_push_string,
+    reason = "the fixtures are clearer as text put together line by line"
+)]
+
 use super::*;
 use std::io;
 
@@ -127,6 +132,10 @@ fn a_proven_pass_is_one_line_with_every_count() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table of outputs and their verdicts"
+)]
 fn exit_zero_passes_only_on_the_kinds_complete_output() {
     let two = format!("{BUILT}   Doc-tests x\n");
     let passed = Verdict::Passed;
@@ -435,7 +444,7 @@ fn pages_give_every_line_once() {
             .filter(|line| line.starts_with("line "))
             .map(str::to_owned)
             .collect();
-        assert!(!lines.is_empty(), "{page}");
+        assert_ne!(lines.len(), 0, "{page}");
         from += lines.len() as u64;
         seen.extend(lines);
     }
@@ -513,6 +522,6 @@ fn only_the_forms_of_a_supported_check_are_taken() {
     ]);
     for words in refused {
         let why = CheckCommand::parse(&words).expect_err(&words.join(" "));
-        assert!(!why.is_empty());
+        assert_ne!(why, "");
     }
 }

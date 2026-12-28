@@ -213,7 +213,7 @@ fn a_full_disk_is_no_pass_and_keeps_what_was_written() {
         assert!(answer.contains("the log is incomplete: stdout.log"), "{answer}");
         let record = sandbox.record();
         assert_eq!((record.verdict, record.log_complete), (verdict, false));
-        assert!(!sandbox.bytes("stdout.log").is_empty());
+        assert_ne!(sandbox.bytes("stdout.log"), b"");
     }
 }
 

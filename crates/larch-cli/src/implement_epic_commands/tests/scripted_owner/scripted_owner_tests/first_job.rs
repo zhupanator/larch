@@ -1010,6 +1010,74 @@ fn a_whole_panel_waits_for_its_last_charge(kind: ForgeKind) {
     assert_eq!(owner.jobs.started.borrow().len(), 1);
 }
 
+/// Acceptance 3: a clean panel whose last usage row was cut short while it was
+/// written says so while the usage file takes no more, and is made whole once
+/// it does, with no other call. The row is cut short before the next call's
+/// look at the round (`report`), or between that look and the job's own
+/// (`conduct`), as a post is still owed.
+fn a_row_cut_short_is_made_whole_first(kind: ForgeKind) {
+    for conduct in [false, true] {
+        let owner = clean_panel(kind);
+        let usage = owner.dir.join("cli-usage.tsv");
+        if conduct {
+            owner.jobs.cut.set(Some(Cut::Saved(2)));
+        }
+        owner.first(&["--prs", &owner.pr]);
+        assert_eq!(owner.cli_calls(), [1, 1, 0, 0]);
+        assert_eq!(owner.review_rows(), 2);
+        let whole = owner.read("cli-usage.tsv");
+        let had = owner.review_lines();
+        let tear = {
+            let (dir, usage, whole) = (owner.dir.clone(), usage.clone(), whole.clone());
+            move || {
+                let (before, row) = whole.trim_end().rsplit_once('\n').expect("a row");
+                let at = before.len() + 1;
+                let record = format!("at {at}\n{row}\nassignment 0123456789ab\n");
+                fs::write(dir.join(".cli-call-9-1-1"), record).expect("record");
+                fs::write(&usage, &whole[..at + row.len() / 2]).expect("usage");
+                fs::set_permissions(&usage, fs::Permissions::from_mode(0o444)).expect("mode");
+            }
+        };
+        let held = |rest: &[&str]| {
+            let held = owner.first(rest);
+            assert_eq!(held.code, 1, "{:?}", held.lines);
+            let text = held.lines.join("\n");
+            assert!(
+                text.contains("\nunsettled the usage of the call "),
+                "{text}"
+            );
+            assert!(last(&held.lines).starts_with("again: "), "{text}");
+            assert_eq!(owner.outcomes(&held), [] as [String; 0]);
+            assert_eq!(owner.review_lines(), had);
+        };
+        if conduct {
+            owner.at_call("read_issue", usage.clone(), 0, tear);
+            held(&["--prs", &owner.pr, "--in-job"]);
+            assert_ne!(owner.read("cli-usage.tsv"), whole);
+        } else {
+            tear();
+        }
+        held(&[]);
+        held(&[]);
+        fs::set_permissions(&usage, fs::Permissions::from_mode(0o644)).expect("mode");
+        let mut done = owner.first(&[]);
+        if conduct {
+            // The cut job's end is told first, then another makes the post.
+            assert!(last(&done.lines).starts_with("again: "));
+            owner.first(&[]);
+            done = owner.first(&[]);
+        }
+        assert_eq!(done.code, 0, "{:?}", done.lines);
+        assert_eq!(
+            owner.outcomes(&done),
+            ["codex answered calls 1", "sonnet answered calls 1"]
+        );
+        assert_eq!(owner.read("cli-usage.tsv"), whole);
+        assert_eq!(owner.review_lines(), ["1 ran codex,sonnet failed -"]);
+        assert_eq!(owner.cli_calls(), [1, 1, 0, 0]);
+    }
+}
+
 /// Acceptance 3: a judge's call that was cut off is made again only once the
 /// owner counts it, as the judge's next attempt.
 fn an_uncertain_judge_is_not_asked_again_by_itself(kind: ForgeKind) {
@@ -1354,6 +1422,7 @@ on_both! {
     another_name_on_github another_name_on_gitlab a_live_job_of_another_name_is_waited_for;
     unrecorded_on_github unrecorded_on_gitlab a_charge_that_is_not_recorded_holds_every_call;
     a_last_charge_on_github a_last_charge_on_gitlab a_whole_panel_waits_for_its_last_charge;
+    a_cut_row_on_github a_cut_row_on_gitlab a_row_cut_short_is_made_whole_first;
     another_record_on_github another_record_on_gitlab another_sorting_record_on_the_pr_holds_the_outcome;
     a_judge_on_github a_judge_on_gitlab an_uncertain_judge_is_not_asked_again_by_itself;
     a_clean_review_on_github a_clean_review_on_gitlab a_clean_review_stays_open_while_a_post_is_owed;

@@ -538,6 +538,10 @@ async fn report(
     if panel_asked(dir, &files, round)?.is_empty() {
         return Err(no_panel(step, round));
     }
+    // First, as a row cut short leaves the usage unread until it is whole.
+    if let Some(why) = unrecorded(&outstanding::settle(dir), round) {
+        return Ok(Some(Outcome::with_code(why, REFUSED_EXIT)));
+    }
     let took = standing(dir, step, round)?;
     if !took.missing.is_empty()
         || (!took.ran.is_empty() && sorting_due(&files, round))
@@ -545,6 +549,7 @@ async fn report(
     {
         return Ok(None);
     }
+    // Again, for a call that was under way at the first look.
     if let Some(why) = unrecorded(&outstanding::settle(dir), round) {
         return Ok(Some(Outcome::with_code(why, REFUSED_EXIT)));
     }
@@ -627,7 +632,7 @@ fn log_review(
 
 /// How far a review is whose answers no triage has read yet.
 pub(super) enum Collected {
-    /// Everything of it is done, but for a charge that the lines may name.
+    /// Everything of it is done, or a charge that the lines name holds it.
     Done(Outcome),
     /// Something is still to do, or there is no such review: its round, when a
     /// file of it is not on the PR.
@@ -807,7 +812,11 @@ pub(super) fn conduct(
     let mut asked: Vec<String> = Vec::new();
     let mut last = UNANSWERED_EXIT;
     loop {
-        let unrecorded = unrecorded(&settled(dir, round)?, round);
+        // First, as a row cut short leaves the usage unread until it is whole.
+        if let Some(why) = unrecorded(&settled(dir, round)?, round) {
+            lines.extend(why);
+            return Ok(Outcome::with_code(lines, REFUSED_EXIT));
+        }
         let files = round_inputs::trusted(dir)?;
         let took = standing(dir, step, round)?;
         keep_saved(
@@ -822,10 +831,6 @@ pub(super) fn conduct(
         if let Some(done) = done {
             lines.extend(done.lines);
             return Ok(Outcome::with_code(lines, done.code));
-        }
-        if let Some(why) = unrecorded {
-            lines.extend(why);
-            return Ok(Outcome::with_code(lines, REFUSED_EXIT));
         }
         let files = round_inputs::trusted(dir)?;
         let took = standing(dir, step, round)?;

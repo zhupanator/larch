@@ -57,9 +57,14 @@ const BLOCKED_ENVIRONMENT_KEYS: &[&str] = &[
     "NO_PROXY",
 ];
 
+/// Runs a described command with its standard input, and starts no program.
+pub type Called = fn(&Command, &[u8]) -> Output;
+
 #[derive(Clone, Debug)]
 pub struct Program {
     executable: PathBuf,
+    /// Runs the command in this process, where one is given.
+    called: Option<Called>,
     arguments: Vec<String>,
     environment: BTreeMap<String, String>,
     stdin: Option<Vec<u8>>,
@@ -70,10 +75,20 @@ impl Program {
     pub fn new(executable: impl Into<PathBuf>) -> Self {
         Self {
             executable: executable.into(),
+            called: None,
             arguments: Vec::new(),
             environment: BTreeMap::new(),
             stdin: None,
             timeout: DEFAULT_TIMEOUT,
+        }
+    }
+
+    /// A `larch` command that `called` runs in this process.
+    #[allow(dead_code)]
+    pub fn called(called: Called) -> Self {
+        Self {
+            called: Some(called),
+            ..Self::new("/larch")
         }
     }
 
@@ -335,12 +350,11 @@ fn run_program(
     for (key, value) in &program.environment {
         command.env(key, expand_sandbox(value, sandbox.root()));
     }
-    let output = output_with_timeout(
-        command,
-        &program.executable,
-        program.stdin.as_deref(),
-        program.timeout,
-    )?;
+    let stdin = program.stdin.as_deref();
+    let output = match program.called {
+        Some(called) => called(&command, stdin.unwrap_or_default()),
+        None => output_with_timeout(command, &program.executable, stdin, program.timeout)?,
+    };
     let (files, side_effects) = capture_tree(sandbox.root(), record_paths)?;
     Ok(Capture {
         exit_code: output.status.code(),

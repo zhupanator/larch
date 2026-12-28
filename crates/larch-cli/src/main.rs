@@ -112,6 +112,9 @@ mod implement_ship_commands;
 mod implement_step2_commands;
 mod implement_step2_post_commands;
 mod implement_terminal_commands;
+#[cfg(test)]
+#[path = "../tests/in_process/mod.rs"]
+mod in_process_tests;
 mod issue_batch_create_commands;
 mod issue_commands;
 mod issue_create_commands;
@@ -135,6 +138,7 @@ mod plan_review_commands;
 mod plan_review_mav_commands;
 mod plan_review_step3_review;
 mod pr_commands;
+mod process_scope;
 mod progress_commands;
 mod push_network;
 mod push_rebase;
@@ -556,7 +560,7 @@ macro_rules! voting_commands {
         }
         impl VotingCommand {
             fn run(self) -> ExitCode {
-                let arguments = std::env::args_os().skip(3).collect::<Vec<_>>();
+                let arguments = process_scope::env::args_os().skip(3).collect::<Vec<_>>();
                 match self {
                     $(Self::$variant(_) => voting_commands::$handler(&arguments),)+
                 }
@@ -783,7 +787,7 @@ enum ResearchCommand {
 
 impl ResearchCommand {
     fn run(self) -> ExitCode {
-        let arguments = std::env::args_os().skip(3).collect::<Vec<_>>();
+        let arguments = process_scope::env::args_os().skip(3).collect::<Vec<_>>();
         match self {
             Self::Banner(_) => research_commands::banner(&arguments),
             Self::RunPlanner(_) => research_commands::run_planner(&arguments),
@@ -822,7 +826,7 @@ enum EvalCommand {
 
 impl EvalCommand {
     fn run(self) -> ExitCode {
-        let arguments = std::env::args_os().skip(3).collect::<Vec<_>>();
+        let arguments = process_scope::env::args_os().skip(3).collect::<Vec<_>>();
         match self {
             Self::ValidateResearchOutput(_) => {
                 eval_commands::validate_research_output_command(&arguments)
@@ -1587,7 +1591,7 @@ enum ClarifyCommand {
 impl ClarifyCommand {
     fn run(self) -> ExitCode {
         // Raw argv: the verbs own their `--flag value` parsing and error text.
-        let arguments = std::env::args_os().skip(3).collect::<Vec<_>>();
+        let arguments = process_scope::env::args_os().skip(3).collect::<Vec<_>>();
         match self {
             Self::State(_) => clarify_commands::clarify_state_main(&arguments),
             Self::CommentFetch(_) => clarify_commands::clarify_comment_fetch_main(&arguments),
@@ -1768,7 +1772,7 @@ impl DesignCommand {
     fn run(self) -> ExitCode {
         // Raw argv, not the clap-parsed compatibility vector: the Python
         // grammar treats `--` as a meaningful token, and clap would eat it.
-        let arguments = std::env::args_os().skip(3).collect::<Vec<_>>();
+        let arguments = process_scope::env::args_os().skip(3).collect::<Vec<_>>();
         match self {
             Self::Prelude(_) => design_step0_commands::prelude(&arguments),
             Self::Clarify(_) => clarify_orchestrator::design_clarify_main(&arguments),
@@ -5243,6 +5247,19 @@ fn dispatch_scope_anchor(command: ScopeAnchorCommand) -> ExitCode {
     }
 }
 
+/// Say a failed command's message, and return the exit code.
+fn finish(ended: Result<ExitCode, larch_adapters::upgrade_larch::Failure>) -> ExitCode {
+    match ended {
+        Ok(exit_code) => exit_code,
+        Err(error) => {
+            if !error.message.is_empty() {
+                process_scope::eprintln!("{}", error.message);
+            }
+            ExitCode::from(error.code)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let metadata = larch_adapters::build_metadata();
     let matches = match Cli::command().version(metadata.version()).try_get_matches() {
@@ -5264,15 +5281,7 @@ fn main() -> ExitCode {
         eprintln!("ERROR={error}");
         return ExitCode::FAILURE;
     }
-    let exit_code = match run(cli, metadata) {
-        Ok(exit_code) => exit_code,
-        Err(error) => {
-            if !error.message.is_empty() {
-                eprintln!("{}", error.message);
-            }
-            ExitCode::from(error.code)
-        }
-    };
+    let exit_code = finish(run(cli, metadata));
     // A command whose child a shutdown signal ended may return before the
     // watcher exits, with a code that names only the lost child.
     child_process::shutdown_exit_code().map_or(exit_code, ExitCode::from)

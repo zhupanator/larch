@@ -28,10 +28,7 @@ mod tests {
     /// from [`raw_argument_verbs`].
     fn dispatched_commands(domain: Option<&str>) -> BTreeSet<String> {
         let root = Cli::command();
-        let command = match domain {
-            None => Some(&root),
-            Some(domain) => root.find_subcommand(domain),
-        };
+        let command = domain.map_or(Some(&root), |domain| root.find_subcommand(domain));
         command
             .into_iter()
             .flat_map(clap::Command::get_subcommands)

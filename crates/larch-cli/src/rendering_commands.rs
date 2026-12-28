@@ -5,9 +5,9 @@
 //! specialist prompt stays here because it composes CLI-owned paths, cache
 //! files, and shared review-domain renderers.
 
+use crate::process_scope::{env, eprintln, print, stdin};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env,
     ffi::OsString,
     fmt::Write as _,
     fs,
@@ -2953,7 +2953,7 @@ fn read_strict_utf8(path: Option<&Path>) -> Result<String, String> {
         )
     } else {
         let mut buffer = Vec::new();
-        io::Read::read_to_end(&mut io::stdin().lock(), &mut buffer)
+        io::Read::read_to_end(&mut stdin().lock(), &mut buffer)
             .map_err(|error| error.to_string())?;
         (buffer, "standard input".to_owned())
     };

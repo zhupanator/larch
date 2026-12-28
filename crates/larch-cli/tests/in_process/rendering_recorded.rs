@@ -1,14 +1,13 @@
-#[path = "support/recorded.rs"]
-#[allow(dead_code)]
-mod recorded_support;
-
+use crate::process_scope::tests::output;
 use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
 
-use recorded_support::{NormalizationRule, RecordedCase, Program, SeedFile, assert_recorded_case};
+use super::recorded_support::{
+    NormalizationRule, Program, RecordedCase, SeedFile, assert_recorded_case,
+};
 use tempfile::TempDir;
 
 const FINDINGS_JSONL: &str = concat!(
@@ -79,14 +78,13 @@ fn fixture_directory() -> PathBuf {
     repository_root().join("crates/larch-cli/tests/fixtures/recorded")
 }
 
-
 fn recorded_case(name: &'static str, arguments: &[&str], seeds: Vec<SeedFile>) -> RecordedCase {
     let root = repository_root();
     let plugin_root = root.to_string_lossy().into_owned();
     let path = env::var("PATH").expect("PATH");
     RecordedCase {
         name,
-        program: Program::new(env!("CARGO_BIN_EXE_larch"))
+        program: Program::called(output)
             .args(
                 std::iter::once("render".to_owned())
                     .chain(arguments.iter().map(|argument| (*argument).to_owned())),
@@ -425,17 +423,18 @@ fn recorded_rendering_contract() {
 }
 
 fn run_specialist(root: &Path, arguments: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_larch"))
-        .args(["render", "specialist"])
-        .args(arguments)
-        .env("CLAUDE_PLUGIN_ROOT", repository_root())
-        .env_remove("IMPLEMENT_TMPDIR")
-        .env_remove("LARCH_RENDER_CACHE_DIR")
-        .env_remove("REVIEW_TMPDIR")
-        .env_remove("SESSION_ENV_PATH")
-        .current_dir(root)
-        .output()
-        .expect("run render specialist")
+    output(
+        Command::new("larch")
+            .args(["render", "specialist"])
+            .args(arguments)
+            .env("CLAUDE_PLUGIN_ROOT", repository_root())
+            .env_remove("IMPLEMENT_TMPDIR")
+            .env_remove("LARCH_RENDER_CACHE_DIR")
+            .env_remove("REVIEW_TMPDIR")
+            .env_remove("SESSION_ENV_PATH")
+            .current_dir(root),
+        b"",
+    )
 }
 
 #[test]
@@ -525,16 +524,17 @@ fn specialist_plan_fidelity_keeps_context_in_every_review_mode() {
             ]);
             0
         };
-        let output = Command::new(env!("CARGO_BIN_EXE_larch"))
-            .args(arguments)
-            .env("CLAUDE_PLUGIN_ROOT", repository_root())
-            .env_remove("IMPLEMENT_TMPDIR")
-            .env_remove("LARCH_RENDER_CACHE_DIR")
-            .env_remove("REVIEW_TMPDIR")
-            .env_remove("SESSION_ENV_PATH")
-            .current_dir(fixture.path())
-            .output()
-            .expect("render plan-fidelity specialist");
+        let output = output(
+            Command::new("larch")
+                .args(arguments)
+                .env("CLAUDE_PLUGIN_ROOT", repository_root())
+                .env_remove("IMPLEMENT_TMPDIR")
+                .env_remove("LARCH_RENDER_CACHE_DIR")
+                .env_remove("REVIEW_TMPDIR")
+                .env_remove("SESSION_ENV_PATH")
+                .current_dir(fixture.path()),
+            b"",
+        );
 
         assert!(
             output.status.success(),
@@ -569,18 +569,19 @@ fn specialist_uses_the_default_implementation_ledger() {
     )
     .expect("write ledger");
     let agent = repository_root().join("agents/reviewer-structure.md");
-    let output = Command::new(env!("CARGO_BIN_EXE_larch"))
-        .args(["render", "specialist", "--agent-file"])
-        .arg(&agent)
-        .args(["--mode", "diff"])
-        .env("CLAUDE_PLUGIN_ROOT", repository_root())
-        .env("IMPLEMENT_TMPDIR", fixture.path())
-        .env_remove("LARCH_RENDER_CACHE_DIR")
-        .env_remove("REVIEW_TMPDIR")
-        .env_remove("SESSION_ENV_PATH")
-        .current_dir(fixture.path())
-        .output()
-        .expect("render specialist with default ledger");
+    let output = output(
+        Command::new("larch")
+            .args(["render", "specialist", "--agent-file"])
+            .arg(&agent)
+            .args(["--mode", "diff"])
+            .env("CLAUDE_PLUGIN_ROOT", repository_root())
+            .env("IMPLEMENT_TMPDIR", fixture.path())
+            .env_remove("LARCH_RENDER_CACHE_DIR")
+            .env_remove("REVIEW_TMPDIR")
+            .env_remove("SESSION_ENV_PATH")
+            .current_dir(fixture.path()),
+        b"",
+    );
 
     assert!(
         output.status.success(),
@@ -610,19 +611,20 @@ fn specialist_cache_hits_and_payload_sidecars_keep_the_contract() {
         "--scope-files",
         "crates/**",
         "--payload-bytes-output",
-        "payload/bytes.txt",
+        payload.to_str().expect("payload path"),
     ];
-    let first = Command::new(env!("CARGO_BIN_EXE_larch"))
-        .args(["render", "specialist"])
-        .args(arguments)
-        .env("CLAUDE_PLUGIN_ROOT", repository_root())
-        .env("LARCH_RENDER_CACHE_DIR", &cache)
-        .env_remove("IMPLEMENT_TMPDIR")
-        .env_remove("REVIEW_TMPDIR")
-        .env_remove("SESSION_ENV_PATH")
-        .current_dir(fixture.path())
-        .output()
-        .expect("render cache miss");
+    let first = output(
+        Command::new("larch")
+            .args(["render", "specialist"])
+            .args(arguments)
+            .env("CLAUDE_PLUGIN_ROOT", repository_root())
+            .env("LARCH_RENDER_CACHE_DIR", &cache)
+            .env_remove("IMPLEMENT_TMPDIR")
+            .env_remove("REVIEW_TMPDIR")
+            .env_remove("SESSION_ENV_PATH")
+            .current_dir(fixture.path()),
+        b"",
+    );
     assert!(first.status.success());
     let cache_files = fs::read_dir(&cache)
         .expect("cache directory")
@@ -631,17 +633,18 @@ fn specialist_cache_hits_and_payload_sidecars_keep_the_contract() {
     assert_eq!(cache_files.len(), 1);
     fs::write(&cache_files[0], "cached specialist\n").expect("replace cached prompt");
 
-    let second = Command::new(env!("CARGO_BIN_EXE_larch"))
-        .args(["render", "specialist"])
-        .args(arguments)
-        .env("CLAUDE_PLUGIN_ROOT", repository_root())
-        .env("LARCH_RENDER_CACHE_DIR", &cache)
-        .env_remove("IMPLEMENT_TMPDIR")
-        .env_remove("REVIEW_TMPDIR")
-        .env_remove("SESSION_ENV_PATH")
-        .current_dir(fixture.path())
-        .output()
-        .expect("render cache hit");
+    let second = output(
+        Command::new("larch")
+            .args(["render", "specialist"])
+            .args(arguments)
+            .env("CLAUDE_PLUGIN_ROOT", repository_root())
+            .env("LARCH_RENDER_CACHE_DIR", &cache)
+            .env_remove("IMPLEMENT_TMPDIR")
+            .env_remove("REVIEW_TMPDIR")
+            .env_remove("SESSION_ENV_PATH")
+            .current_dir(fixture.path()),
+        b"",
+    );
 
     assert!(second.status.success());
     assert_eq!(second.stdout, b"cached specialist\n");

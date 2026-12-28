@@ -166,16 +166,10 @@ crates/larch-cli/src/implement_epic_commands/tests/record_once.rs	a_record_of_an
 crates/larch-cli/src/implement_epic_commands/tests/record_once.rs	two_records_at_once_record_one_and_replay_the_other	barrier	1	barrier.wait();
 crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	a_call_is_under_way_lost_or_never_launched	sleep	1	tokio::time::sleep(Duration::from_secs(1)).await;
 crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	a_call_stopped_while_its_cli_runs_still_gets_its_row	sleep	1	"echo '{{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}'\necho '{}'\n: > '{}'\nsleep 30\n",
-crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	a_correction_outlives_another_call_and_a_stopped_retry	polling	1	until(|| lines_in(&started) >= 2).await;
-crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	a_correction_outlives_another_call_and_a_stopped_retry	polling	1	until(|| refused.exists()).await;
 crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	a_duplicate_first_call_that_waited_keeps_the_answer	sleep	1	tokio::time::sleep(Duration::from_millis(500)).await;
 crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	a_first_call_that_waited_resumes_the_session_started_meanwhile	sleep	1	.first("claude", move || tokio::time::sleep(by));
-crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	a_kept_answer_clears_the_round_a_newer_failed_call_blocked	polling	1	until(|| answered.exists()).await;
-crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	a_kept_answer_clears_the_round_a_newer_failed_call_blocked	polling	1	until(|| lines_in(&starts) >= 2).await;
 crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	a_kept_answer_clears_the_round_a_newer_failed_call_blocked	sleep	1	tokio::time::sleep(Duration::from_secs(1)).await;
 crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	a_pairing_replaced_before_the_first_binding_binds_nothing	sleep	1	std::thread::sleep(std::time::Duration::from_millis(500));
-crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	overlapping_resumes_are_kept_apart_and_counted_once	polling	1	until(|| mark.exists()).await;
-crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	overlapping_resumes_are_kept_apart_and_counted_once	polling	1	until(|| other.exists()).await;
 crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	overlapping_resumes_are_kept_apart_and_counted_once	sleep	1	tokio::time::sleep(Duration::from_millis(500)).await;
 crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	stop_once	sleep	1	std::thread::sleep(std::time::Duration::from_millis(10));
 crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	two_runs_resuming_one_thread_charge_its_tokens_once	sleep	1	tokio::time::sleep(Duration::from_millis(500)).await;

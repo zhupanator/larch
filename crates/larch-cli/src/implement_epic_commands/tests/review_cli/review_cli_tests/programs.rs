@@ -113,8 +113,7 @@ impl Programs {
         self.vendors.lock().expect("vendors").contains_key(name)
     }
 
-    /// Whether a call asked git, which was not the installed one, to check
-    /// something out.
+    /// Whether a call asked git to check something out.
     pub fn checked_out(&self) -> bool {
         self.checked_out.load(Ordering::Relaxed)
     }
@@ -148,7 +147,12 @@ impl ExternalProcessRunner for Programs {
         cancellation: &'a dyn ProcessCancellation,
     ) -> ProcessFuture<'a> {
         let real = match request.program() {
-            ExternalProgram::Git(_) => &self.real_git,
+            ExternalProgram::Git(operation) => {
+                if operation.subcommand() == "checkout" {
+                    self.checked_out.store(true, Ordering::Relaxed);
+                }
+                &self.real_git
+            }
             _ => &self.real_vendors,
         };
         if real.load(Ordering::Relaxed) {
@@ -164,13 +168,7 @@ impl ExternalProcessRunner for Programs {
             directory: request.working_directory().to_path_buf(),
         };
         let name = match request.program() {
-            ExternalProgram::Git(operation) => {
-                let subcommand = operation.subcommand();
-                if subcommand == "checkout" {
-                    self.checked_out.store(true, Ordering::Relaxed);
-                }
-                Err(subcommand)
-            }
+            ExternalProgram::Git(operation) => Err(operation.subcommand()),
             ExternalProgram::Vendor(VendorProgram::Codex) => Ok("codex"),
             ExternalProgram::Vendor(VendorProgram::Claude) => Ok("claude"),
             ExternalProgram::Vendor(VendorProgram::Cursor) => Ok("cursor"),
@@ -179,6 +177,10 @@ impl ExternalProcessRunner for Programs {
         let vendor =
             name.map(|name: &str| self.vendors.lock().expect("vendors").get(name).cloned());
         Box::pin(async move {
+            if cancellation.is_cancelled() {
+                let kind = ProcessErrorKind::Cancelled;
+                return Err(ProcessError::new(kind, "cancelled", None));
+            }
             let reply = match vendor {
                 Err(subcommand) => recorded(subcommand, &called.arguments),
                 Ok(None) => {

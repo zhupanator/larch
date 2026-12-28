@@ -1140,6 +1140,7 @@ fi
             assert!(read(&dir, "heads").ends_with(&format!("{}\n", setup.head("up"))));
             assert!(read(&dir, "diff-2.patch").contains("late.txt"));
             assert_eq!(resolved(&clone, "HEAD"), setup.head("up"));
+            assert!(setup.programs.checked_out(), "a checkout is seen");
         }
     }
 
@@ -1471,6 +1472,7 @@ fi
     fn a_gitlab_target_that_cannot_be_read_starts_no_call() {
         for lost in ["main", "low"] {
             let setup = setup(ForgeKind::GitLab);
+            setup.real_codex();
             let clone = setup.clone();
             let stub = IssueServiceStub::start_with_handler(gitlab_answer(&setup, lost))
                 .expect("GitLab stub");
@@ -3453,10 +3455,10 @@ fi
             let held = fs::canonicalize(&two).expect("clone");
             let (answered, starts) = (file, started.clone());
             setup.hook(move |stage| {
-                let (older, answered, starts) =
+                let (newer, answered, starts) =
                     (stage.starts_with(&held), answered.clone(), starts.clone());
                 async move {
-                    if older {
+                    if newer {
                         until(|| answered.exists()).await;
                         tokio::time::sleep(Duration::from_secs(1)).await;
                         return Some(Reply::killed(""));
@@ -6832,9 +6834,10 @@ fi
             let (low, high) = (turn(150, 0, 0), turn(180, 0, 0));
             let (busy, other) = (mark.clone(), mark.with_extension("other"));
             let twice = mark.with_extension("twice");
+            let overlapped = twice.clone();
             setup.hook(move |_| {
                 if fs::create_dir(&busy).is_err() {
-                    fs::write(&twice, "").expect("twice");
+                    fs::write(&overlapped, "").expect("twice");
                 }
                 let text = fs::read_to_string(&totals).unwrap_or_default();
                 fs::write(&totals, format!("{text}x\n")).expect("totals");
@@ -6897,7 +6900,7 @@ fi
                 let outcome = outcome.expect("a call");
                 assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
             }
-            assert!(!mark.with_extension("busy.twice").exists(), "overlapped");
+            assert!(!twice.exists(), "overlapped");
             let mut codex: Vec<String> = setup
                 .rows()
                 .iter()

@@ -3,7 +3,7 @@
 //! step's first PR. The rules are [`larch_core::implement_epic::inputs`]'s.
 
 use super::{
-    Run,
+    Run, all_file_names,
     cleaning::clones_dir,
     file_names, posting,
     publishing::{Destination, establish, reserved},
@@ -161,6 +161,25 @@ pub(super) fn known(run: &Run, step: &str, files: &Files) -> Result<Vec<String>,
     let row = table.get(step).ok_or_else(|| format!("no step `{step}`"))?;
     let recorded = inputs::records(step, files).flat_map(|record| record.references());
     Ok(row.mr.iter().cloned().chain(recorded).collect())
+}
+
+/// The PRs of the newest round record of `step` in its directory, none with no
+/// record. One carried from an earlier session counts before it is verified:
+/// this tells an owner where to look, and shows no PR to be the step's.
+///
+/// # Errors
+/// A directory or a record that can't be read.
+pub(super) fn last_read(dir: &Path, step: &str) -> Result<Vec<String>, String> {
+    let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let mut files = Files::new();
+    for name in names.into_iter().filter(|name| inputs::is_record(name)) {
+        if let Some(text) = read_evidence(&dir.join(&name))? {
+            files.insert(name, text);
+        }
+    }
+    Ok(inputs::records(step, &files)
+        .max_by_key(|record| record.round)
+        .map_or_default(|record| record.references()))
 }
 
 /// Refuse a PR nothing but the call says is the step's: neither the table, an

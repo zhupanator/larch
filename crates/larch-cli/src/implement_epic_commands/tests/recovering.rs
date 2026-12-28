@@ -1250,6 +1250,11 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
 
     /// The brief of a next owner of `s1`, `--why session`.
     fn next_owner(looped: &Loop, run: &Run) -> String {
+        let printed = lines(try_next_owner(looped, run));
+        fs::read_to_string(printed[0].strip_prefix("brief ").expect("brief")).expect("file")
+    }
+
+    fn try_next_owner(looped: &Loop, run: &Run) -> Verb {
         let template = looped.scratch().join("owner.md");
         fs::write(&template, "{{description}}: {{start_line}}\n").expect("template");
         let args = BriefArgs {
@@ -1266,8 +1271,7 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
             size: None,
             reviewer: None,
         };
-        let printed = lines(steps::brief_at(&args, Some("/tmp/x/larch/58.1.0")));
-        fs::read_to_string(printed[0].strip_prefix("brief ").expect("brief")).expect("file")
+        steps::brief_at(&args, Some("/tmp/x/larch/58.1.0"))
     }
 
     fn answer(looped: &Loop, run: &Run, reference: &str) -> Vec<String> {
@@ -1346,6 +1350,220 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
                     "s1 own 2: In review at round 3 (its kind is unknown), {pr} at {pushed}: continue at that round.\n"
                 )
             );
+        }
+    }
+
+    /// #10077: a first owner that broke off left no PR in the state. Its
+    /// successor's brief takes them from the record of the round under way,
+    /// here with one reviewer's answer, each at its head on the forge; with no
+    /// record it says to look for them.
+    #[test]
+    fn a_first_owners_successor_is_told_its_prs_and_round() {
+        for kind in KINDS {
+            let (looped, old) = first(kind);
+            let n = names(kind);
+            let prs = [7, 8].map(|number| format!("{}{}{number}", n.app, n.change));
+            let forge = &looped.world.forge;
+            forge.add_project(n.app);
+            for (pr, head) in prs.iter().zip(["c", "d"]) {
+                forge.add_change(pr, "2-s1", &head.repeat(40));
+            }
+            let line = |pr: &String| {
+                let (head, base) = ("a".repeat(40), "b".repeat(40));
+                format!(
+                    "pr: {pr}\topen\t{head}\t{base}\t{}\t2-s1\tmain\t{base}\t-\n",
+                    n.app
+                )
+            };
+            let inputs = format!(
+                "step: s1\nround: 1\nrole: review\nsource: -\npanel: codex,opus\nplan: -\npaths: -\nbefore: -\nseverity: held\n{}{}",
+                line(&prs[0]),
+                line(&prs[1])
+            );
+            let dir = old.dir.join("steps/s1");
+            fs::create_dir_all(dir.join("round-1")).expect("dir");
+            for (name, text) in [
+                ("inputs-1.md", inputs.as_str()),
+                ("findings-1-codex.md", "f\n"),
+                ("round-1/reserved", "r\n"),
+            ] {
+                fs::write(dir.join(name), text).expect("file");
+            }
+            agent(&looped, "s", "session 1", None, Says::Ended);
+            agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
+            break_off(&looped);
+            let run = session(&looped, kind, 2);
+            assert!(recovered(&run, None)[0].starts_with("carried 3 "));
+            let brief = next_owner(&looped, &run);
+            assert!(brief.contains(": In review at round 1"), "{brief}");
+            let ends = format!(
+                ", {} at {}, {} at {}: continue at that round.\n",
+                prs[0],
+                "c".repeat(40),
+                prs[1],
+                "d".repeat(40)
+            );
+            assert!(brief.ends_with(&ends), "{brief}");
+            // A read with no head is no read.
+            forge
+                .state()
+                .changes
+                .get_mut(&prs[1])
+                .expect("change")
+                .head
+                .clear();
+            let refused = try_next_owner(&looped, &run)
+                .map(drop)
+                .expect_err("no head");
+            assert_eq!(
+                refused,
+                format!("cannot read {}: the forge gave no head of it", prs[1])
+            );
+            let own = run.dir.join("steps/s1");
+            fs::remove_file(own.join("inputs-1.md")).expect("record");
+            for (file, round) in [("findings-1.md", 1), ("answers-1.md", 2)] {
+                fs::write(own.join(file), "x\n").expect("file");
+                let brief = next_owner(&looped, &run);
+                assert!(
+                    brief.contains(&format!(": In review at round {round}")),
+                    "{brief}"
+                );
+                assert!(
+                    brief.contains(
+                        "with no PR recorded: look for an open PR and branch of the issue, then"
+                    ),
+                    "{brief}"
+                );
+            }
+        }
+    }
+
+    /// #10077: a step directory that can't be read, or one in it, may have
+    /// files: the step stays held, alone, until they are carried.
+    #[test]
+    fn an_unread_step_directory_holds_its_step() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for kind in KINDS {
+            for inner in [false, true] {
+                let (looped, old) = first(kind);
+                agent(&looped, "s", "session 1", None, Says::Ended);
+                let step = old.dir.join("steps/s1");
+                let sub = step.join("round-1");
+                fs::create_dir_all(&sub).expect("dir");
+                fs::write(sub.join("reserved"), "r\n").expect("file");
+                let shut = if inner { &sub } else { &step };
+                let mode = |mode| {
+                    fs::set_permissions(shut, fs::Permissions::from_mode(mode)).expect("mode");
+                };
+                mode(0o300);
+                break_off(&looped);
+                let run = session(&looped, kind, 2);
+                if fs::read_dir(shut).is_ok() {
+                    mode(0o700);
+                    continue; // The superuser reads all.
+                }
+                assert_held(&run, "files ");
+                let printed = recovered(&run, None);
+                assert!(printed[0].starts_with("uncarried s1 "), "{printed:?}");
+                assert_held(&run, "files ");
+                mode(0o700);
+                assert!(recovered(&run, None)[0].starts_with("carried 1 "));
+                assert!(run.dir.join("steps/s1/round-1/reserved").is_file());
+                assert_free(&run);
+            }
+        }
+    }
+
+    /// #10077: a `start-run` run again after a `recover` makes a directory
+    /// with none of the files the first one took: it takes them from there,
+    /// and so does a third from the second.
+    #[test]
+    fn a_further_run_of_the_session_takes_the_files_over() {
+        for kind in KINDS {
+            let (looped, old) = first(kind);
+            agent(&looped, "s", "session 1", None, Says::Ended);
+            agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
+            fs::write(old.dir.join("steps/s1/findings-1.md"), "f\n").expect("file");
+            break_off(&looped);
+            let mut run = session(&looped, kind, 2);
+            let table = run.table().expect("table");
+            assert!(recovered(&run, None)[0].starts_with("carried 1 "));
+            let id = read_pairs(&run.dir.join("run.tsv"))
+                .remove("id")
+                .expect("id");
+            for further in 1..=2 {
+                let before = run;
+                run = Run {
+                    dir: looped.run(2, &id),
+                };
+                // Each is made in a later second than the one before.
+                let file = run.dir.join("run.tsv");
+                let started = stamp(SystemTime::now() + Duration::from_mins(further));
+                let text: String = fs::read_to_string(&file)
+                    .expect("run.tsv")
+                    .lines()
+                    .map(|line| match line.strip_prefix("started\t") {
+                        Some(_) => format!("started\t{started}\n"),
+                        None => format!("{line}\n"),
+                    })
+                    .collect();
+                fs::write(&file, text).expect("run.tsv");
+                run.save_table(&table).expect("table");
+                assert_held(&run, "session 2 files ");
+                assert_free(&before);
+                assert!(recovered(&run, None)[0].starts_with("carried 1 "));
+                assert!(run.dir.join("steps/s1/findings-1.md").is_file());
+                assert_free(&run);
+                assert_eq!(recovered(&run, None), ["recovered"]);
+            }
+            // What the session's runs have goes on to the next session.
+            agent(&looped, "s2", "session 2", None, Says::Ended);
+            break_off(&looped);
+            let run = session(&looped, kind, 3);
+            assert_held(&run, "session 2 files ");
+            recovered(&run, None);
+            assert!(run.dir.join("steps/s1/findings-1.md").is_file());
+            assert_free(&run);
+        }
+    }
+
+    /// #10077: a question whose agents hold one of its steps no longer is
+    /// settled, and the rest asked about anew, unless its answer is recorded:
+    /// `--confirmed` still takes that one.
+    #[test]
+    fn a_question_is_asked_anew_once_one_of_its_steps_is_free() {
+        for kind in KINDS {
+            for answered in [false, true] {
+                let (looped, _) = first(kind);
+                agent(&looped, "s", "session 1", None, Says::Ended);
+                agent(&looped, "o", "s1 own", Some("s"), Says::Quiet);
+                agent(&looped, "p", "s2 own", Some("s"), Says::Quiet);
+                break_off(&looped);
+                let run = session(&looped, kind, 2);
+                assert_eq!(recovered(&run, None)[0], "asked q1 s1,s2");
+                if answered {
+                    record_answer(&looped.dir(), "q1", "both stopped", None, &Pace::fake(0))
+                        .expect("answer");
+                }
+                agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
+                let printed = recovered(&run, None);
+                let asked = run.waiting().expect("waiting");
+                assert_eq!(asked.len(), 1, "{asked:?}");
+                if answered {
+                    assert_eq!(asked[0].reference, "q1");
+                    assert!(!printed.iter().any(|line| line.starts_with("asked ")));
+                    recovered(&run, Some("q1"));
+                } else {
+                    assert_eq!(printed[0], "asked q2 s2");
+                    assert_eq!(asked[0].reference, "q2");
+                    assert_eq!(asked[0].holds, ["s2"]);
+                    assert!(asked[0].why.contains("(agent-p)"), "{asked:?}");
+                    assert!(!asked[0].why.contains("(agent-o)"), "{asked:?}");
+                    answer(&looped, &run, "q2");
+                }
+                assert_eq!(run.waiting().expect("waiting"), Vec::<WaitingRow>::new());
+                assert_free(&run);
+            }
         }
     }
 

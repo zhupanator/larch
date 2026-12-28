@@ -39,9 +39,13 @@ use std::{
 };
 
 /// The loop file of what was settled: `<session id>\t<what>\t<why>`, `<what>`
-/// an agent the operator said has stopped, the `<run dir>/<step>/files` that a
-/// later run has, or `-` for a session with nothing left.
+/// an agent the operator said has stopped, the `<run dir>/<step>/files` that
+/// the run `<why>` names after [`INTO`] took over, or `-` for a session with
+/// nothing left.
 const RECOVERED: &str = "recovered.tsv";
+
+/// The start of the `<why>` of files taken over, before the run's directory.
+const INTO: &str = "carried into ";
 
 /// Why `recover` stops a job a broken session's ended agents left.
 const STOP_REASON: &str = "its session broke off and its agents have ended";
@@ -141,13 +145,49 @@ fn settled(dir: &Path) -> Result<BTreeSet<(String, String)>, String> {
 }
 
 fn settle(dir: &Path, id: &str, who: &str, why: &str) -> Result<(), String> {
-    if settled(dir)?.contains(&(id.to_owned(), who.to_owned())) {
-        return Ok(());
-    }
     let path = dir.join(RECOVERED);
     let mut text = super::granting::read_ledger(&path)?;
-    let _ = writeln!(text, "{id}\t{who}\t{}", one_line(why));
+    let line = format!("{id}\t{who}\t{}", one_line(why));
+    if text.lines().any(|had| had == line) {
+        return Ok(());
+    }
+    let _ = writeln!(text, "{line}");
     write_atomic(&path, &text)
+}
+
+/// The files of a step that a run took over, as [`RECOVERED`] has them.
+struct Taken {
+    /// As [`files_of`] names them.
+    files: String,
+    /// The name of that run's directory.
+    by: String,
+}
+
+fn taken(dir: &Path) -> Result<Vec<Taken>, String> {
+    Ok(super::granting::read_ledger(&dir.join(RECOVERED))?
+        .lines()
+        .filter_map(|line| {
+            let mut cells = line.split('\t').skip(1);
+            let files = cells.next()?.to_owned();
+            let by = run_name(Path::new(cells.next()?.strip_prefix(INTO)?));
+            Some(Taken { files, by })
+        })
+        .collect())
+}
+
+fn run_name(run: &Path) -> String {
+    let name = run.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// Why the step directory `dir` of an earlier run holds its step until its
+/// files are carried; `None` with no file to carry.
+fn not_carried(dir: &Path) -> Option<String> {
+    match has_files(dir) {
+        Ok(false) => None,
+        Ok(true) => Some(format!("{} is not carried", dir.display())),
+        Err(why) => Some(format!("it can't be read, so is not carried: {why}")),
+    }
 }
 
 /// This run's unfinished and finished steps that the step `name` of the broken
@@ -409,6 +449,13 @@ impl<'a> Broken<'a> {
     /// What of the session may still act, or is still to be recorded.
     fn left(&self) -> Result<Vec<Hold>, String> {
         let confirmed = settled(self.dir)?;
+        let taken = taken(self.dir)?;
+        // Another run of the session itself, which broke off too, is no end.
+        let taken_over = |files: &str| {
+            taken.iter().any(|taken| {
+                taken.files == files && !self.runs.iter().any(|run| run_name(&run.dir) == taken.by)
+            })
+        };
         let mut holds = self.agent_holds(false)?;
         for (at, old) in self.runs.iter().enumerate() {
             let mut between: Vec<Run> = self.runs[at + 1..]
@@ -431,10 +478,9 @@ impl<'a> Broken<'a> {
                 }
                 let files = files_of(&old.dir, &step);
                 if self.now.get(&step).is_some_and(|now| !is_past(now.state))
-                    && !confirmed.contains(&(self.row.id.clone(), files.clone()))
-                    && has_files(&dir)
+                    && !taken_over(&files)
+                    && let Some(what) = not_carried(&dir)
                 {
-                    let what = format!("{} is not carried", dir.display());
                     holds.push(hold(Kind::Files, &files, &what));
                 }
             }
@@ -464,8 +510,7 @@ impl<'a> Broken<'a> {
 
 /// The name [`RECOVERED`] has for the files of `step` in the run `old`.
 fn files_of(old: &Path, step: &str) -> String {
-    let run = old.file_name().unwrap_or_default().to_string_lossy();
-    format!("{run}/{step}/files")
+    format!("{}/{step}/files", run_name(old))
 }
 
 /// The agent whose brief the step file `name` is: an owner's, a skill agent's
@@ -515,6 +560,51 @@ fn left_by(run: &Run, dir: &Path, row: &LedgerRow) -> Result<Vec<Hold>, String> 
     Broken::read(run, dir, row)?.left()
 }
 
+/// The files that an earlier run directory of this run's own session took from
+/// a broken one: a `start-run` run again makes a further directory, which has
+/// none of them.
+fn taken_before(run: &Run, dir: &Path) -> Result<Vec<Hold>, String> {
+    let taken = taken(dir)?;
+    if taken.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (session, id) = run.session();
+    let own = run_name(&run.dir);
+    let now = run.table()?;
+    let mut holds = Vec::new();
+    for old in session_runs(dir, &run.epic(), session, &id)?
+        .into_iter()
+        .take_while(|old| run_name(old) != own)
+    {
+        let by = run_name(&old);
+        let steps: BTreeSet<&str> = taken
+            .iter()
+            .filter(|taken| taken.by == by)
+            .filter_map(|taken| taken.files.split('/').nth(1))
+            .collect();
+        for step in steps {
+            let files = files_of(&old, step);
+            let here = |taken: &Taken| taken.files == files && taken.by == own;
+            if now.get(step).is_none_or(|now| is_past(now.state)) || taken.iter().any(here) {
+                continue;
+            }
+            if let Some(what) = not_carried(&old.join("steps").join(step)) {
+                holds.push(Hold {
+                    session,
+                    id: id.clone(),
+                    kind: Kind::Files,
+                    steps: vec![step.to_owned()],
+                    finished: Vec::new(),
+                    who: files,
+                    what: one_line(&what),
+                    old: Some(old.clone()),
+                });
+            }
+        }
+    }
+    Ok(holds)
+}
+
 fn all_holds(run: &Run) -> Result<Vec<Hold>, String> {
     let Some(dir) = loop_of(run) else {
         return Ok(Vec::new());
@@ -523,6 +613,7 @@ fn all_holds(run: &Run) -> Result<Vec<Hold>, String> {
     for row in broken_before(run, &dir)? {
         holds.extend(left_by(run, &dir, &row)?);
     }
+    holds.extend(taken_before(run, &dir)?);
     holds.retain(|hold| !hold.steps.is_empty() || !hold.finished.is_empty());
     Ok(holds)
 }
@@ -890,7 +981,7 @@ fn carry_left(run: &Run, dir: &Path) -> Result<Vec<String>, String> {
         match carry_step(run, &Run { dir: old.clone() }, step, handback) {
             Ok(carried) => {
                 lines.extend(carried);
-                let why = format!("carried into {}", run.dir.display());
+                let why = format!("{INTO}{}", run.dir.display());
                 settle(dir, id, &files_of(old, step), &why)?;
             }
             Err(why) => {

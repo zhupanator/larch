@@ -6,7 +6,7 @@
 //! copied only when no check refused: a refusal copies nothing.
 
 use super::{
-    Outcome, Run, Verb,
+    Outcome, Run, Verb, all_file_names,
     cleaning::CLONES,
     file_names,
     ledger::{RUN_TSV, read_pairs},
@@ -145,6 +145,9 @@ impl Plan<'_> {
                 None => return Ok(()),
             }
         }
+        if rel == LOG {
+            return self.log(source, step, path, bytes);
+        }
         if let Some(first) = self
             .copies
             .iter()
@@ -158,14 +161,8 @@ impl Plan<'_> {
             return Ok(());
         }
         let own = self.run.dir.join("steps").join(step).join(rel);
-        let mut time = modified(path)?;
-        if rel == LOG && own.is_file() {
-            // The run may have written to its log first (#10077).
-            if self.joined(&own, &bytes)? == fs::read(&own).map_err(|error| error.to_string())? {
-                return Ok(());
-            }
-            time = time.max(modified(&own)?);
-        } else if fs::symlink_metadata(&own).is_ok() {
+        let time = modified(path)?;
+        if fs::symlink_metadata(&own).is_ok() {
             // A recovery brings the hand-back whatever the age of the one it
             // replaces, which is accounted for, and replaces none moved aside.
             let replaces = self.newer
@@ -184,6 +181,53 @@ impl Plan<'_> {
             bytes,
             modified: time,
         });
+        source.copies += 1;
+        Ok(())
+    }
+
+    /// Plan the log of `step` at `path`, which has `bytes`, joined with the
+    /// logs the earlier directories gave (#10077), unless the run's own, which
+    /// it may have written to first, or a planned one has each of its lines.
+    fn log(
+        &mut self,
+        source: &mut Source,
+        step: &str,
+        path: &Path,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        let mut time = modified(path)?;
+        let own = self.run.dir.join("steps").join(step).join(LOG);
+        if own.is_file() {
+            let has = fs::read(&own).map_err(|error| format!("{}: {error}", own.display()))?;
+            if has_lines(&has, &bytes) {
+                return Ok(());
+            }
+            time = time.max(modified(&own)?);
+        }
+        let planned = self
+            .copies
+            .iter_mut()
+            .find(|copy| copy.step == step && copy.rel == LOG);
+        if let Some(first) = planned {
+            if has_lines(&first.bytes, &bytes) {
+                return Ok(());
+            }
+            // Neither is the run's own: only their times order them.
+            first.bytes = joined_log(
+                &String::from_utf8_lossy(&first.bytes),
+                &String::from_utf8_lossy(&bytes),
+                Some(jiff::Timestamp::MAX),
+            )
+            .into_bytes();
+            first.modified = first.modified.max(time);
+        } else {
+            self.copies.push(Copy {
+                step: step.to_owned(),
+                rel: LOG.to_owned(),
+                bytes,
+                modified: time,
+            });
+        }
         source.copies += 1;
         Ok(())
     }
@@ -209,8 +253,8 @@ impl Plan<'_> {
     ) -> Result<(), String> {
         let mut entries: Vec<_> = fs::read_dir(dir)
             .map_err(|error| format!("{}: {error}", dir.display()))?
-            .filter_map(Result::ok)
-            .collect();
+            .collect::<Result<_, _>>()
+            .map_err(|error| format!("{}: {error}", dir.display()))?;
         entries.sort_by_key(fs::DirEntry::file_name);
         for entry in entries {
             let path = entry.path();
@@ -358,6 +402,15 @@ impl Plan<'_> {
         }
         Ok(lines)
     }
+}
+
+/// Whether the log `log` has each line of `other`.
+fn has_lines(log: &[u8], other: &[u8]) -> bool {
+    let lines = |bytes| -> BTreeSet<String> {
+        let text = String::from_utf8_lossy(bytes);
+        text.lines().map(str::to_owned).collect()
+    };
+    lines(log).is_superset(&lines(other))
 }
 
 /// A step's log `own`, of a run started at `started`, with the log `theirs` of
@@ -731,13 +784,17 @@ pub fn own_waits(run: &Run, step: &str) -> Result<bool, String> {
 
 /// Whether the step directory `dir` has a file [`carry_step`] may bring with
 /// no hand-back.
-pub fn has_files(dir: &Path) -> bool {
-    file_names(dir).iter().any(|name| {
+///
+/// # Errors
+/// Names a directory that can't be read: it may have some.
+pub fn has_files(dir: &Path) -> Result<bool, String> {
+    let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    Ok(names.iter().any(|name| {
         !never_carried(name)
             && !in_never_carried_dir(name)
             && name != "handback.md"
             && name != HANDBACK_RECORDED
-    })
+    }))
 }
 
 /// Carry the directory of `step` from a broken session's run `old` into `run`,

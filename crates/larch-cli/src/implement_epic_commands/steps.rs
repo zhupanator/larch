@@ -703,29 +703,39 @@ fn fix_round(dir: &Path) -> Option<u32> {
         .ok()
 }
 
-/// The round the step files `names` show is under way: that of findings with
-/// no answers, else `next`.
-fn round_under_way(names: &[String], next: u32) -> u32 {
-    let last = next.saturating_sub(1);
-    let has = |kind: &str| names.contains(&format!("{kind}-{last}.md"));
-    if has("findings") && !has("answers") {
-        last
+/// The round the step files `names` show is under way: the last one with a
+/// file or a reservation, else, once it is answered, the next. `None` when no
+/// round began.
+fn round_under_way(names: &[String]) -> Option<u32> {
+    let last = names
+        .iter()
+        .filter_map(|name| rounds::round_of_any(name))
+        .max()?;
+    Some(if answered(names, last) {
+        last.saturating_add(1)
     } else {
-        next
-    }
+        last
+    })
+}
+
+fn answered(names: &[String], round: u32) -> bool {
+    names.contains(&format!("answers-{round}.md"))
 }
 
 /// The step as a new owner takes it over: each PR at the head it has on the
 /// forge, since an owner that broke off may have pushed past the state's
 /// (#10077). An agreed step keeps the heads that were agreed, a start line of
-/// `next-phase` those its hand-back recorded, any other agent's brief the
-/// state's, and a step with none recorded has none: its PR is not yet ready.
+/// `next-phase` those its hand-back recorded, and any other agent's brief the
+/// state's. An owner that left no hand-back left no PR in the state: those of
+/// its last round record stand in. A PR in the state with no head and no round
+/// is not yet ready, and stays so.
 ///
 /// # Errors
-/// Names a PR the forge cannot read.
+/// Names a PR the forge cannot read, or gives no head of.
 fn at_current_heads(
     run: &Run,
     step: &Step,
+    dir: &Path,
     role: brief::Role,
     values: &BTreeMap<String, String>,
 ) -> Result<Step, String> {
@@ -733,58 +743,107 @@ fn at_current_heads(
     if role != brief::Role::Owner
         || values.contains_key("start_line")
         || !matches!(step.state, StepState::Doing | StepState::Review)
-        || step.head.is_empty()
     {
+        return Ok(step);
+    }
+    if step.mr.is_empty() {
+        step.mr = super::round_inputs::last_read(dir, &step.name)?;
+    }
+    let unready = step.state == StepState::Doing
+        && step.head.is_empty()
+        && round_under_way(&super::file_names(dir)).is_none();
+    if step.mr.is_empty() || unready {
         return Ok(step);
     }
     step.head = with_forge(&run.epic(), async |forge, _| {
         let mut heads = Vec::new();
         for pr in &step.mr {
             let change = forge.read_change(pr).await;
-            heads.push(
-                change
-                    .map_err(|error| format!("cannot read {pr}: {error}"))?
-                    .head,
-            );
+            let head = change
+                .map_err(|error| format!("cannot read {pr}: {error}"))?
+                .head;
+            if head.is_empty() {
+                return Err(format!("cannot read {pr}: the forge gave no head of it"));
+            }
+            heads.push(head);
         }
         Ok(heads)
     })?;
     Ok(step)
 }
 
-fn start_line(step: &Step, names: &[String], round: u32, fix_round: Option<u32>) -> String {
-    let pr = step.mr.first().map_or("-", String::as_str);
-    let head = step.head.first().map_or("-", String::as_str);
-    // Each PR at the head the landing tested.
+/// Each PR of `step` at its head, `, ` between them.
+fn prs_at_heads(step: &Step) -> String {
     let prs = step.mr.iter().zip(&step.head);
-    let landed: Vec<String> = prs.map(|(pr, head)| format!("{pr} at {head}")).collect();
-    let landed = landed.join(", ");
-    // The owner makes each round's fixes itself.
-    if let Some(fix) = fix_round {
-        return format!(
-            "Agreed on {landed}, then red or in conflict at landing: round {fix} is next, its fix on findings-{fix}.md first (on a conflict, merge-target merges the PR's target branch in)."
-        );
+    let prs: Vec<String> = prs.map(|(pr, head)| format!("{pr} at {head}")).collect();
+    prs.join(", ")
+}
+
+/// The start line of a landing's fix round `fix`: each PR of `step` at the
+/// head the landing tested, and apart from them the heads pushed since.
+fn repair_line(step: &Step, now: &Step, fix: u32) -> String {
+    let landed = prs_at_heads(step);
+    let agreed = step.mr.iter().zip(&step.head);
+    let pushed: Vec<String> = now
+        .mr
+        .iter()
+        .zip(&now.head)
+        .filter(|at| !agreed.clone().any(|agreed| agreed == *at))
+        .map(|(pr, head)| format!("{pr} at {head}"))
+        .collect();
+    let since = if pushed.is_empty() {
+        String::new()
+    } else {
+        format!(" Pushed since, and not agreed on: {}.", pushed.join(", "))
+    };
+    format!(
+        "Agreed on {landed}, then red or in conflict at landing: round {fix} is next, its fix on findings-{fix}.md first (on a conflict, merge-target merges the PR's target branch in).{since}"
+    )
+}
+
+/// What an owner with no PR to name is told, after `with `.
+const LOOK: &str = "no PR recorded: look for an open PR and branch of the issue";
+
+/// The start line of the owner of `step`, which [`at_current_heads`] gives as
+/// `now`.
+fn start_line(
+    step: &Step,
+    now: &Step,
+    names: &[String],
+    next: u32,
+    fix_round: Option<u32>,
+) -> String {
+    // The owner makes each round's fixes itself. An answered fix is behind it:
+    // the marker stays until a hand-back is recorded.
+    if let Some(fix) = fix_round.filter(|fix| !answered(names, *fix)) {
+        return repair_line(step, now, fix);
     }
+    let prs = prs_at_heads(now);
+    let round = round_under_way(names);
     match step.state {
         StepState::Todo => "New step: start at the default branch.".to_owned(),
-        StepState::Doing | StepState::Review if round > 1 => {
-            let at = if landed.is_empty() {
-                String::new()
-            } else {
-                format!(", {landed}")
-            };
-            let round = round_under_way(names, round);
-            format!("In review at round {round}{at}: continue at that round.")
+        StepState::Doing if round.is_none() && now.mr.is_empty() => {
+            format!("An earlier session left the step under way with {LOOK}.")
         }
-        StepState::Doing if step.mr.is_empty() => {
-            "An earlier session left the step under way with no PR recorded: look for an open PR and branch of the issue.".to_owned()
-        }
-        StepState::Doing if step.head.is_empty() => format!("PR {pr}: continue the implementation on its branch."),
-        StepState::Doing => format!("PR {pr} ready at {head}: wait for CI, then the first review."),
-        StepState::Agreed => format!(
-            "Agreed on {landed}, then red or in conflict: round {round} is next, its fix on those findings first."
+        StepState::Doing if round.is_none() && now.head.is_empty() => format!(
+            "PR {}: continue the implementation on its branch.",
+            now.mr.join(", ")
         ),
-        _ => format!("In review at round {round}: continue at that round."),
+        StepState::Doing if round.is_none() => {
+            format!("PR {prs}, ready: wait for CI, then the first review.")
+        }
+        StepState::Doing | StepState::Review => {
+            let round = round.unwrap_or(1);
+            if now.mr.is_empty() {
+                format!("In review at round {round}, with {LOOK}, then continue at that round.")
+            } else {
+                format!("In review at round {round}, {prs}: continue at that round.")
+            }
+        }
+        StepState::Agreed => format!(
+            "Agreed on {prs}, then red or in conflict: round {next} is next, its fix on those findings first."
+        ),
+        _ => format!("In review at round {next}: continue at that round."),
     }
 }
 
@@ -830,10 +889,11 @@ pub(super) fn dashed(items: &[String]) -> String {
     }
 }
 
-/// The values every brief template may use.
+/// The values every brief template may use, for `step` as [`at_current_heads`]
+/// gives it, `now`.
 fn builtins(
     run: &Run,
-    step: &Step,
+    (step, now): (&Step, &Step),
     dir: &Path,
     description: &str,
     (round, next): (u32, u32),
@@ -874,8 +934,8 @@ fn builtins(
         ),
         // The session whose transcript `context` reads for the step's owner.
         ("session", run.session().0.to_string()),
-        ("prs", dashed(&step.mr)),
-        ("heads", dashed(&step.head)),
+        ("prs", dashed(&now.mr)),
+        ("heads", dashed(&now.head)),
         ("description", description.to_owned()),
         ("round", round.to_string()),
         ("next", next.to_string()),
@@ -889,7 +949,7 @@ fn builtins(
             round_names::in_text(
                 run,
                 &step.name,
-                &start_line(step, &super::file_names(dir), next, fix_round(dir)),
+                &start_line(step, now, &super::file_names(dir), next, fix_round(dir)),
             ),
         ),
         ("land_line", land_line(run, step)),
@@ -983,7 +1043,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     let round = args.number.filter(|_| role.is_worker()).unwrap_or(next);
     let builtins = builtins(
         run,
-        &at_current_heads(run, step, role, &values)?,
+        (step, &at_current_heads(run, step, &dir, role, &values)?),
         &dir,
         &description,
         (round, next),

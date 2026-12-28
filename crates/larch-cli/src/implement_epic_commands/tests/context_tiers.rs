@@ -460,16 +460,14 @@ mod context_tier_tests {
             ))
         );
 
+        let in_review = format!(
+            ": In review at round 1 (its kind is unknown), {pr} at {HEAD}: continue at that round.\n"
+        );
         // `--why stale`: a file older than another owner's brief is past.
         keep(&world, "implement the tests");
         age(&dir.join("next-phase"), 3_600);
         let stale = brief(&world, Some("stale"), &[]).expect("stale");
-        assert!(
-            stale.ends_with(
-                ": In review at round 1 (its kind is unknown): continue at that round.\n"
-            ),
-            "{stale}"
-        );
+        assert!(stale.ends_with(&in_review), "{stale}");
         keep(&world, "implement the tests");
         for name in crate::implement_epic_commands::file_names(&dir) {
             if name.starts_with("brief-own") {
@@ -480,12 +478,7 @@ mod context_tier_tests {
         assert!(late.contains("with this left: the tests."), "{late}");
         // Any other reason reads the state.
         let other = brief(&world, Some("conflict"), &[]).expect("conflict");
-        assert!(
-            other.ends_with(
-                ": In review at round 1 (its kind is unknown): continue at that round.\n"
-            ),
-            "{other}"
-        );
+        assert!(other.ends_with(&in_review), "{other}");
 
         // Reasons: a word then free words, never a colon.
         assert_eq!(
@@ -505,6 +498,46 @@ mod context_tier_tests {
     #[test]
     fn successors_start_at_the_phase_named_on_gitlab() {
         successors(ForgeKind::GitLab);
+    }
+
+    /// #10077: before the first round has a file, the start line names each PR
+    /// of a stack at the head the forge has.
+    #[test]
+    fn a_first_round_names_every_pr_at_its_current_head() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            for (state, begins, ends) in [
+                (
+                    StepState::Doing,
+                    "PR ",
+                    ", ready: wait for CI, then the first review.",
+                ),
+                (
+                    StepState::Review,
+                    "In review at round 1 (its kind is unknown), ",
+                    ": continue at that round.",
+                ),
+            ] {
+                let world = world(kind, 2, state, true);
+                let prs = [9, 10].map(|number| format!("{}{}{number}", n.app, n.change));
+                let heads = ["c".repeat(40), "d".repeat(40)];
+                world.forge.add_project(n.app);
+                for (pr, head) in prs.iter().zip(&heads) {
+                    world.forge.add_change(pr, "4-s4", head);
+                }
+                let mut table = world.run.table().expect("table");
+                table.steps[0].mr = prs.to_vec();
+                table.steps[0].head = vec![HEAD.to_owned(); 2];
+                world.run.save_table(&table).expect("table");
+                assert_eq!(
+                    brief(&world, Some("session"), &[]).expect("brief"),
+                    format!(
+                        "s4 own: {begins}{} at {}, {} at {}{ends}\n",
+                        prs[0], heads[0], prs[1], heads[1]
+                    )
+                );
+            }
+        }
     }
 
     #[test]

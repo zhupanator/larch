@@ -52,8 +52,8 @@ fn chars(line: &str) -> usize {
 }
 
 /// The end of the log at `path`: its whole last lines that `most` holds as
-/// `size` measures them, headed by what was left out. Nothing for an empty or
-/// missing log.
+/// `size` measures them, headed by what was left out, which is all of it when
+/// its last line alone is longer. Nothing for an empty or missing log.
 fn log_end(path: &Path, most: usize, size: fn(&str) -> usize) -> Vec<String> {
     if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
         return Vec::new();
@@ -69,9 +69,8 @@ fn log_end(path: &Path, most: usize, size: fn(&str) -> usize) -> Vec<String> {
         .iter()
         .rev()
         .take_while(|line| {
-            let first = total == 0;
             total += size(line);
-            first || total <= most
+            total <= most
         })
         .count();
     let left = lines.len() - kept;

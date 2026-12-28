@@ -177,6 +177,37 @@ mod job_answer_tests {
         );
     }
 
+    /// A line past its limit is left out too, and the header alone names the
+    /// log, for a larch job's output, a check's and any job's stderr.
+    #[test]
+    fn a_line_over_a_limit_leaves_the_header_alone() {
+        let (world, dir) = world();
+        let logs = dir.join("bgjob");
+        let text = "x".repeat(30_000);
+        for (job, end) in [
+            ("review-1", "stdout"),
+            ("check-1", "stdout"),
+            ("green-1", "stderr"),
+        ] {
+            fs::write(
+                logs.join(format!("{job}.result.env")),
+                format!("BGJOB_RC=1\nBGJOB_ELAPSED_S=7\nSTEP={job}\n"),
+            )
+            .expect("result");
+            let log = logs.join(format!("{job}.{end}.log"));
+            fs::write(&log, format!("{text}\n")).expect("log");
+            let mut said = vec![format!("failed {job} rc 1 7 s")];
+            if end == "stderr" {
+                said.push(format!("stderr {}", log.display()));
+            }
+            said.push(format!("(1 earlier lines in {})", log.display()));
+            assert_eq!(wait(&world, job).lines, said);
+        }
+        // One that just fits is given.
+        let (lines, left) = ended_with("check-1", &"x".repeat(7_999));
+        assert_eq!((lines[1].len(), left), (7_999, None));
+    }
+
     /// A check's log is cut at whole lines from its end, and says so.
     #[test]
     fn a_long_check_is_given_from_its_end() {

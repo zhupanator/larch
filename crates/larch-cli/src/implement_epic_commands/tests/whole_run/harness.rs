@@ -179,8 +179,9 @@ pub struct Harness {
     handles: RefCell<[String; 2]>,
     /// What those calls took, with the explicit arguments and by handle.
     pub talk: Cell<[Talk; 2]>,
-    /// What the waits for the owner's ended jobs took: `bgjob wait` and a read
-    /// of the job's output, and the `wait` that answers with it.
+    /// What the waits for the owner's ended jobs took: `bgjob wait` with the
+    /// read of the job's output, where the owner made one, and the `wait` that
+    /// answers with it.
     pub waits: Cell<[Talk; 2]>,
     /// The command larch named last as the owner's next, by its words.
     pub next_call: RefCell<Vec<String>>,
@@ -218,6 +219,22 @@ fn size(words: &[String]) -> usize {
 /// The result file of `job`, which exited with `code`.
 fn job_result(job: &str, code: u8) -> String {
     format!("BGJOB_RC={code}\nBGJOB_ELAPSED_S=7\nSTEP={job}\n")
+}
+
+/// The job the owner's brief has it run the verb line `words` as, up to its
+/// `<k>`.
+fn job_name(words: &[&str]) -> String {
+    let value = |name: &str| {
+        let at = words.iter().position(|word| *word == name);
+        words[at.unwrap_or_else(|| panic!("{words:?}")) + 1]
+    };
+    match words[0] {
+        verb @ ("clone" | "clean") => verb.to_owned(),
+        "ci-wait" => "green".to_owned(),
+        "land" => "landing".to_owned(),
+        "review-panel" => format!("cli-{}-{}-panel-1", value("--role"), value("--round")),
+        verb => panic!("`{verb}` has no job name in harness.rs"),
+    }
 }
 
 /// The call `typed` with what its handle stands for in the handle's place.
@@ -308,30 +325,29 @@ impl Harness {
         Some((line, typed))
     }
 
-    /// What the wait for the ended job of `verb` takes its owner in `step`:
-    /// before, `bgjob wait`'s lines and then the read of the job's output,
-    /// and after, `wait`'s answer. The job's files are the harness's own, so
-    /// the run holds nothing of it.
-    fn measure_wait(&self, verb: &str, step: &str, done: &Outcome) {
+    /// What the wait for the ended `job` takes its owner in `step`: before,
+    /// `bgjob wait`'s lines and then, where its brief had it `read` them, the
+    /// job's output, and after, `wait`'s answer. The job's files are the
+    /// harness's own, so the run holds nothing of it.
+    fn measure_wait(&self, job: &str, step: &str, done: &Outcome, read: bool) {
         if !self.by_handle.get() || !matches!(self.caller.get(), Caller::Owner) {
             return;
         }
         let run = self.runs.borrow().last().expect("a run").clone();
         let handle = self.handles.borrow()[1].clone();
-        let job = format!("{verb}-1");
-        let dir = self.world.scratch().join("waits");
+        let dir = self.waits_dir(step);
         let output = done.lines.join("\n") + "\n";
         let jobs = dir.join("bgjob");
         std::fs::create_dir_all(&jobs).expect("bgjob");
         std::fs::write(
             jobs.join(format!("{job}.result.env")),
-            job_result(&job, done.code),
+            job_result(job, done.code),
         )
         .expect("result");
         std::fs::write(jobs.join(format!("{job}.stdout.log")), &output).expect("output");
         let waited: Vec<std::ffi::OsString> = [
             "--step",
-            &job,
+            job,
             "--tmpdir",
             &dir.display().to_string(),
             "--max-wait-s",
@@ -342,22 +358,30 @@ impl Harness {
         let (said, code) =
             crate::bgjob_commands::wait_output_at(&waited, Some(&bindings::bgjob_registry_root()));
         assert!(said.starts_with("BGJOB_STATUS=DONE\n"), "{said}");
-        let answer = job_answer::answer(&dir, &job, (&said, code));
+        let answer = job_answer::answer(&dir, job, (&said, code));
         let run = run.display().to_string();
         let log = format!("{run}/steps/{step}/bgjob/{job}.stdout.log");
-        let before = [
-            &["wait", "--run", &run, "--step", step, "--job", &job][..],
-            &["cat", &log],
-        ];
         let [mut old, mut new] = self.waits.get();
-        old.calls += before.len();
-        old.typed += before.iter().map(|call| size(&owned(call))).sum::<usize>();
-        old.answered += said.chars().count() + output.chars().count();
+        old.calls += 1;
+        old.typed += size(&owned(&[
+            "wait", "--run", &run, "--step", step, "--job", job,
+        ]));
+        old.answered += said.chars().count();
+        if read {
+            old.calls += 1;
+            old.typed += size(&owned(&["cat", &log]));
+            old.answered += output.chars().count();
+        }
         new.calls += 1;
-        new.typed += size(&owned(&["wait", "--handle", &handle, "--job", &job]));
+        new.typed += size(&owned(&["wait", "--handle", &handle, "--job", job]));
         let shown: Vec<String> = answer.lines.iter().map(|line| shown(line)).collect();
         new.answered += size(&shown);
         self.waits.set([old, new]);
+    }
+
+    /// Where [`Self::measure_wait`] keeps the files of `step`'s jobs.
+    fn waits_dir(&self, step: &str) -> PathBuf {
+        self.world.scratch().join("waits").join(step)
     }
 
     /// Count the call `argv`, typed by handle as `typed`, and its answer
@@ -646,7 +670,8 @@ impl Harness {
                     let done = done?;
                     write("stdout.log", done.lines.join("\n") + "\n");
                     write("result.env", job_result(name, done.code));
-                    self.measure_wait("review-first", &args.step, &done);
+                    // Its brief forbids the read of this job's files.
+                    self.measure_wait(name, &args.step, &done, false);
                 }
                 Err(cut) if cut.downcast_ref::<&str>() == Some(&CUT) => self.in_job.set(false),
                 Err(failure) => resume_unwind(failure),
@@ -793,11 +818,18 @@ impl Harness {
         };
         let words: Vec<&str> = line.iter().map(String::as_str).collect();
         let mut outcome = self.run_line(&words).map_err(|error| shown(&error))?;
-        if words[0] != "review-first"
+        if matches!(self.caller.get(), Caller::Owner)
+            && words[0] != "review-first"
             && is_job(words[0])
             && let Some(at) = words.iter().position(|word| *word == "--step")
         {
-            self.measure_wait(words[0], words[at + 1], &outcome);
+            let (step, name) = (words[at + 1], job_name(&words));
+            let jobs = self.waits_dir(step).join("bgjob");
+            let job = (1..100)
+                .map(|k| format!("{name}-{k}"))
+                .find(|job| !jobs.join(format!("{job}.result.env")).exists())
+                .expect("a free number");
+            self.measure_wait(&job, step, &outcome, true);
         }
         let short: Vec<String> = outcome.lines.iter().map(|line| shown(line)).collect();
         // A wait is measured with the read it replaces, by `measure_wait`.

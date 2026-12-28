@@ -15,7 +15,7 @@ mod baseline_tests {
     use super::super::{
         super::{super::bindings::bgjob_registry_root, left_jobs::left_jobs_tests::leave, names},
         harness::Harness,
-        host_calls::{Caller, Tally, difference, table, tally},
+        host_calls::{Caller, Form, Tally, difference, table, tally},
         panel::Call,
         play::{Counts, Owner, Session},
         rounds::{check, compile, context_at, fix, reserve, settle},
@@ -498,8 +498,16 @@ mod baseline_tests {
                 assert_eq!(plain.talk.get()[0].calls, 0);
                 let [before, after] = short.waits.get();
                 eprintln!("wait and read {before:?}\nanswered wait {after:?}");
-                assert!(after.calls > 0 && before.calls == 2 * after.calls);
-                assert!(after.typed < before.typed && after.answered < before.answered);
+                // Before, the owner read what its brief let it read, no more.
+                let calls = short.host_calls();
+                let reads = calls
+                    .iter()
+                    .filter(|call| (call.caller, call.form) == (Caller::Owner, Form::Read))
+                    .count();
+                assert!(reads > 0 && before.calls == after.calls + reads);
+                // Characters answered may rise: the wait for `review-first`'s
+                // job gives its output, which the owner never read before.
+                assert!(after.typed < before.typed);
             }
         }
     }

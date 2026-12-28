@@ -1419,7 +1419,7 @@ pub(super) fn session_of(text: &str) -> Option<(u32, &str)> {
 /// # Errors
 /// What of its records is missing or malformed, or contradicts another, so that
 /// it may be a newer run of the session.
-fn started_in(root: &Path, epic: &str, n: u32, id: &str) -> Result<Option<i64>, String> {
+pub(super) fn started_in(root: &Path, epic: &str, n: u32, id: &str) -> Result<Option<i64>, String> {
     let file = root.join(RUN_TSV);
     let unsure = |why: &dyn std::fmt::Display| Err(format!("{}: {why}", file.display()));
     let text = match fs::read_to_string(&file) {

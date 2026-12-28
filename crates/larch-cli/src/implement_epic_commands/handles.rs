@@ -12,11 +12,14 @@
 //! directory, the newest run nor a variable names it.
 
 use super::{
-    ImplementEpicCommand, Run, all_file_names, bindings,
+    ImplementEpicCommand, Run, all_file_names,
+    allowance::issued_runs,
+    bindings,
     cleaning::CLONES,
     file_names, fixing,
     ledger::{
-        LEDGER, RUN_TSV, ledger, pairs_of, read_pairs, render_pairs, session_of, session_runs,
+        LEDGER, RUN_TSV, ledger, pairs_of, read_pairs, render_pairs, run_root_dirs, session_of,
+        started_in,
     },
     locks::lock_dir,
     read_file, real_dir,
@@ -89,6 +92,8 @@ struct Record {
     holder: Holder,
     /// The number of the run's session.
     session: u32,
+    /// That session's id: numbers restart in each loop.
+    id: String,
     /// The run's loop directory, as its `run.tsv` names it, or [`NO_LOOP`].
     looped: String,
     /// The plugin root of the installation that made it.
@@ -106,6 +111,7 @@ impl Record {
             ("role", role),
             ("attempt", attempt.to_string()),
             ("session", self.session.to_string()),
+            ("id", self.id.clone()),
             ("loop", self.looped.clone()),
             ("root", self.root.clone()),
             ("installation", self.installation.clone()),
@@ -127,6 +133,7 @@ impl Record {
             step: value("step")?,
             holder: Holder::parse(&value("role")?, &value("attempt")?)?,
             session: value("session")?.parse().ok()?,
+            id: value("id")?,
             looped: value("loop")?,
             root: value("root")?,
             installation: value("installation")?,
@@ -188,12 +195,13 @@ impl Record {
     /// Names the one that is missing, unreadable or no longer as the handle's
     /// record has it: nothing then shows that the session is under way.
     fn loop_now(&self, run: &Run) -> Result<Option<Loop>, String> {
-        let number = session_number(run)?;
-        if number != self.session {
+        let (number, id) = own_session(run)?;
+        if (number, &id) != (self.session, &self.id) {
             return Err(format!(
-                "{} names session {number}, not {}",
+                "{} names session {number} {id}, not {} {}",
                 run.path("session").display(),
-                self.session
+                self.session,
+                self.id
             ));
         }
         let file = run.path(RUN_TSV);
@@ -207,10 +215,13 @@ impl Record {
         };
         let pairs = pairs_of(&text);
         let is = |key: &str, value: &str| pairs.get(key).is_some_and(|given| given == value);
-        if !is("loop", &self.looped) || !is("session", &self.session.to_string()) {
+        if !is("loop", &self.looped)
+            || !is("session", &self.session.to_string())
+            || !is("id", &self.id)
+        {
             return differs(&format!(
-                "it does not name session {} of the loop {}",
-                self.session, self.looped
+                "it does not name session {} {} of the loop {}",
+                self.session, self.id, self.looped
             ));
         }
         let Some(epic) = pairs.get("epic").filter(|epic| !epic.is_empty()) else {
@@ -218,11 +229,15 @@ impl Record {
         };
         let dir = PathBuf::from(&self.looped);
         let mut rows = ledger(&dir)?;
-        let Some(at) = rows.iter().position(|row| row.session == self.session) else {
+        let Some(at) = rows
+            .iter()
+            .position(|row| row.session == self.session && row.id == self.id)
+        else {
             return Err(format!(
-                "{} has no session {}",
+                "{} has no session {} {}",
                 dir.join(LEDGER).display(),
-                self.session
+                self.session,
+                self.id
             ));
         };
         let later = rows.split_off(at + 1);
@@ -288,25 +303,32 @@ struct Loop {
 }
 
 impl Loop {
-    /// Whether a later session wrote an owner's brief of `step`: one in its
-    /// run that is not carried there from an earlier run.
+    /// Whether a later session briefed an owner of `step`.
     ///
     /// # Errors
-    /// Names what of a later run can't be read.
+    /// Names a later run that is gone, and what of a run with such a brief is
+    /// missing, unreadable or contradicts another, so that it may be a later
+    /// session's.
     fn briefed_later(&self, step: &str) -> Result<bool, String> {
+        if self.later.is_empty() {
+            return Ok(false);
+        }
         for row in &self.later {
-            for run in session_runs(&self.dir, &self.epic, row.session, &row.id)? {
-                let dir = run.join("steps").join(step);
-                let names = match all_file_names(&dir) {
-                    Ok(names) => names,
-                    Err(error) if error.kind() == ErrorKind::NotFound => continue,
-                    Err(error) => return Err(format!("{}: {error}", dir.display())),
-                };
-                let carried = read_optional_file(&dir.join(CARRIED))?;
-                if names.iter().any(|name| {
-                    brief::owner_brief_number(name).is_some()
-                        && !carried.lines().any(|line| line == name)
-                }) {
+            let runs = issued_runs(&self.dir, row.session)?;
+            if let Some(gone) = runs.iter().find(|run| !run.is_dir()) {
+                return Err(format!(
+                    "session {}'s run {} is gone",
+                    row.session,
+                    gone.display()
+                ));
+            }
+        }
+        for run in run_root_dirs(&self.dir)? {
+            if !briefed_in(&run, step)? || of_another_epic(&run, &self.epic)? {
+                continue;
+            }
+            for row in &self.later {
+                if started_in(&run, &self.epic, row.session, &row.id)?.is_some() {
                     return Ok(true);
                 }
             }
@@ -315,14 +337,43 @@ impl Loop {
     }
 }
 
-/// The number in the `session` file of `run`.
+/// Whether the run `run` wrote an owner's brief of `step`: one that is not
+/// carried there from an earlier run.
+///
+/// # Errors
+/// Names what of it can't be read.
+fn briefed_in(run: &Path, step: &str) -> Result<bool, String> {
+    let dir = run.join("steps").join(step);
+    let names = match all_file_names(&dir) {
+        Ok(names) => names,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("{}: {error}", dir.display())),
+    };
+    let carried = read_optional_file(&dir.join(CARRIED))?;
+    Ok(names.iter().any(|name| {
+        brief::owner_brief_number(name).is_some() && !carried.lines().any(|line| line == name)
+    }))
+}
+
+/// Whether the run `run` names an epic, and only others than `epic`.
+///
+/// # Errors
+/// Names a record of it that can't be read.
+fn of_another_epic(run: &Path, epic: &str) -> Result<bool, String> {
+    let own = read_optional(&run.join("epic"))?.map(|text| text.trim().to_owned());
+    let named = read_optional(&run.join(RUN_TSV))?.and_then(|text| pairs_of(&text).remove("epic"));
+    let mut epics = own.into_iter().chain(named).peekable();
+    Ok(epics.peek().is_some() && epics.all(|other| !other.is_empty() && other != epic))
+}
+
+/// The number and the id in the `session` file of `run`.
 ///
 /// # Errors
 /// Names the file when it is missing, can't be read or is damaged.
-fn session_number(run: &Run) -> Result<u32, String> {
+fn own_session(run: &Run) -> Result<(u32, String), String> {
     let file = run.path("session");
     session_of(&read_file(&file)?)
-        .map(|(number, _)| number)
+        .map(|(number, id)| (number, id.to_owned()))
         .ok_or_else(|| format!("{} is damaged", file.display()))
 }
 
@@ -360,11 +411,13 @@ fn records(root: &str) -> Result<PathBuf, String> {
 /// written.
 pub(super) fn make(run: &Run, step: Option<&str>, holder: Holder) -> Result<String, String> {
     let root = plugin_root()?;
+    let (session, id) = own_session(run)?;
     let record = Record {
         run: run.dir.clone(),
         step: step.unwrap_or(NO_STEP).to_owned(),
         holder,
-        session: session_number(run)?,
+        session,
+        id,
         looped: loop_of(run)?,
         installation: installation_of(run)?,
         root,
@@ -623,6 +676,7 @@ pub(super) fn example(verb: &str, words: &[String], step: bool) -> Result<Vec<St
         step: if step { "s" } else { NO_STEP }.to_owned(),
         holder: Holder::Session(1),
         session: 1,
+        id: "-".to_owned(),
         looped: NO_LOOP.to_owned(),
         root: "-".to_owned(),
         installation: "-".to_owned(),

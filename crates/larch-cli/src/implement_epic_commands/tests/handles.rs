@@ -5,7 +5,7 @@
 mod handle_tests {
     use super::super::{World, names, without_digest};
     use crate::implement_epic_commands::{
-        ImplementEpicCommand, Run,
+        ImplementEpicCommand, Run, allowance,
         bindings::set_test_var,
         dispatch,
         handles::{Holder, expand, make, shown},
@@ -55,6 +55,7 @@ mod handle_tests {
             ("session", n.to_string()),
             ("id", id(n)),
             ("loop", looped),
+            ("started", format!("2026-01-01T00:00:0{n}Z")),
         ];
         fs::write(dir.join(RUN_TSV), render_pairs(&pairs)).expect("run.tsv");
         fs::write(dir.join("session"), format!("{n} {}\n", id(n))).expect("session");
@@ -303,6 +304,70 @@ mod handle_tests {
         fs::create_dir_all(&dir).expect("step dir");
         fs::write(dir.join("brief-own-2.md"), "own 2\n").expect("brief");
         refused(&world, &fixer, "session 1 has ended");
+
+        // With the later run's records lost or at odds, its briefs still
+        // refuse both.
+        let refuse = |why: &str| {
+            for handle in [&one, &fixer] {
+                refused(&world, handle, why);
+            }
+        };
+        let (tsv, own) = (later.join(RUN_TSV), later.join("session"));
+        let [told, named] = [&tsv, &own].map(|file| fs::read_to_string(file).expect("record"));
+        let unsure = tsv.display().to_string();
+        fs::remove_file(&tsv).expect("lost");
+        refuse(&unsure);
+        fs::remove_file(&own).expect("lost");
+        refuse(&unsure);
+        fs::write(&own, &named).expect("restored");
+        for damaged in [
+            told.replace(&id(2), ""),
+            told.replace(&id(2), &id(1)),
+            told.replace("session\t2", "session\t1"),
+        ] {
+            fs::write(&tsv, damaged).expect("damaged");
+            refuse(&unsure);
+        }
+        fs::write(&tsv, &told).expect("restored");
+        refuse("session 1 has ended");
+    }
+
+    /// The briefs of another epic's run, whose steps may have the same names,
+    /// and of an earlier session's say nothing, whatever records it lost.
+    #[test]
+    fn another_runs_brief_leaves_a_broken_sessions_owner_its_handle() {
+        let (world, [_, one, _]) = looped();
+        sessions(&world, &[BROKEN, "-"]);
+        for (name, lost) in [("other", "epic"), ("other", RUN_TSV), ("earlier", RUN_TSV)] {
+            let run = world.scratch().join(name);
+            in_loop(&world, &run, 9);
+            fs::write(run.join("epic"), format!("{}\n", world.run.epic())).expect("epic");
+            if name == "other" {
+                fs::write(run.join("epic"), "x/other#1\n").expect("epic");
+                fs::write(run.join("session"), "2 x\n").expect("session");
+                fs::write(run.join(RUN_TSV), "epic\tx/other#1\n").expect("run.tsv");
+            }
+            fs::remove_file(run.join(lost)).expect("lost");
+            let dir = run.join("steps/s1");
+            fs::create_dir_all(&dir).expect("step dir");
+            fs::write(dir.join("brief-own.md"), "own\n").expect("brief");
+            put(&["log", "--handle", &one]).expect("at work");
+        }
+    }
+
+    /// A later run that the loop issued and is gone may have briefed the step.
+    #[test]
+    fn a_later_run_that_is_gone_refuses_a_broken_sessions_owner() {
+        let (world, [_, one, _]) = looped();
+        sessions(&world, &[BROKEN, "-"]);
+        let looped = world.scratch().join("loop");
+        let later = world.scratch().join("run-2");
+        in_loop(&world, &later, 2);
+        allowance::issue(&looped, 2, None).expect("issued");
+        allowance::note_run(&looped, 2, &later).expect("noted");
+        put(&["log", "--handle", &one]).expect("at work");
+        fs::remove_dir_all(&later).expect("gone");
+        refused(&world, &one, &format!("{} is gone", later.display()));
     }
 
     /// With a record of the session lost or damaged, nothing shows that it is
@@ -334,6 +399,9 @@ mod handle_tests {
                 fs::write(&file, damaged).expect("damaged");
                 refuse();
             }
+            // The same number's, in another loop.
+            fs::write(&file, text.replace(&id(1), &id(2))).expect("another id");
+            refuse();
             // Another session's, in form.
             fs::write(&file, text.replace(&id(1), &id(2)).replace('1', "2")).expect("another");
             refuse();
@@ -354,7 +422,9 @@ mod handle_tests {
         fs::remove_file(world.run.dir.join(INSTALLATION_FILE)).expect("no loop's");
         let handle = owner(&world.run, "s1");
         put(&["log", "--handle", &handle]).expect("no loop");
+        let session = world.run.read("session");
         in_loop(&world, &world.run.dir, 1);
+        world.run.write("session", &session).expect("session");
         refused(&world, &handle, RUN_TSV);
     }
 
@@ -378,7 +448,11 @@ mod handle_tests {
             .run
             .write("session", "2 20260102T000000Z\n")
             .expect("session");
-        refused(&world, &handle, "names session 2, not 1");
+        refused(
+            &world,
+            &handle,
+            "names session 2 20260102T000000Z, not 1 20260101T000000Z",
+        );
     }
 
     #[test]

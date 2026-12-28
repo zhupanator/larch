@@ -38,7 +38,8 @@ pub struct LogSourceArguments {
     /// Exact completed workflow run to read. Repeat for multiple runs.
     #[arg(long = "run-id", value_parser = parse_positive_u64)]
     run_ids: Vec<u64>,
-    /// Successful workflow runs to sample when --run-id is absent.
+    /// Successful manual (`workflow_dispatch`) runs to sample when --run-id is
+    /// absent. A push run has no sharded jobs, so none is sampled.
     #[arg(long, default_value_t = 5, value_parser = parse_run_count)]
     n_runs: usize,
     /// Workflow file used when --run-id is absent.

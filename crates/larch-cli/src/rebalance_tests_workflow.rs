@@ -72,6 +72,8 @@ pub struct RebalanceRunArguments {
     kind: RebalanceKind,
     #[arg(long, value_parser = crate::parse_repository)]
     repo: Option<GitHubRepositoryRef>,
+    /// Successful manual (`workflow_dispatch`) baseline runs to sample. A push
+    /// run has no sharded jobs, so none is sampled.
     #[arg(long, default_value_t = 5, value_parser = parse_run_count)]
     n_runs: usize,
     #[arg(long, default_value = "rebalance-shards", value_parser = parse_branch_prefix)]

@@ -206,17 +206,48 @@ fn the_research_steps_write_their_files_through_the_cli() {
     assert_eq!(fixture.read("research-report.txt"), "new `x`\n");
 
     let statuses = ["--cursor-status", "ok", "--codex-status", "ok"];
-    let set = |arguments: &[&str]| fixture.research("set-validation-status", arguments, "");
+    let reasons = "CURSOR_REASON=can't start\nCODEX_REASON=--no such flag\n";
+    let set_with = |arguments: &[&str], reasons: &str| {
+        fixture.research("set-validation-status", arguments, reasons)
+    };
+    let set = |arguments: &[&str]| set_with(arguments, reasons);
     refused(&set(&statuses), 1, "lane-status.txt");
     fixture.write("lane-status.txt", "RESEARCH_ARCH_STATUS=ok\n");
     refused(&set(&statuses[..2]), 2, "--codex-status");
     refused(&set(&[&statuses[..], &statuses[..2]].concat()), 2, "--cursor-status");
     refused(&set(&["--cursor-status", "", "--codex-status", "ok"]), 1, "is empty");
+    refused(&set_with(&statuses, "CURSOR_REASON=\n"), 1, "no CODEX_REASON");
+    let twice = format!("{reasons}CODEX_REASON=\n");
+    refused(&set_with(&statuses, &twice), 1, "duplicate");
     assert_eq!(fixture.read("lane-status.txt"), "RESEARCH_ARCH_STATUS=ok\n");
     succeeded(&set(&statuses));
     let rows = fixture.read("lane-status.txt");
     assert!(rows.starts_with("RESEARCH_ARCH_STATUS=ok\nVALIDATION_CODE_STATUS=ok\n"));
     assert_eq!(value(&rows, "VALIDATION_CODEX_STATUS"), "ok");
+    assert_eq!(value(&rows, "VALIDATION_CURSOR_REASON"), "can't start");
+    assert_eq!(value(&rows, "VALIDATION_CODEX_REASON"), "--no such flag");
+}
+
+/// Shell variables don't outlive a Bash call, so each step names the whole path.
+#[test]
+fn a_batch_of_issues_is_created_from_the_file_that_the_parser_wrote() {
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/issue/SKILL.md");
+    let skill = fs::read_to_string(skill).expect("issue skill");
+    let path = |command: &str, option: &str| {
+        let fences: Vec<&str> = skill
+            .split("```bash\n")
+            .skip(1)
+            .filter_map(|rest| rest.split("```").next())
+            .filter(|body| body.contains(command))
+            .collect();
+        assert_eq!(fences.len(), 1, "fences with {command}");
+        let mut words = fences[0].split_whitespace();
+        words.find(|word| *word == option).expect("option");
+        words.next().expect("path").to_owned()
+    };
+    let written = path("issue parse-input", "--output");
+    assert_eq!(written, "\"$ISSUE_TMPDIR/parse-output.env\"");
+    assert_eq!(path("issue create-batch", "--parse-output"), written);
 }
 
 #[test]

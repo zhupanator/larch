@@ -22,12 +22,14 @@ For each external tool, if `cursor_binary_available` (resp. `codex_binary_availa
 
 If both `cursor_binary_available` and `codex_binary_available` are `true` at Step 2 entry, no update is needed.
 
-Otherwise, surgically update only the `VALIDATION_*` slice (preserve `RESEARCH_*` keys verbatim) with one command. Give each reason as one single-quoted word, so that its shell metacharacters stay literal. The command writes every `VALIDATION_*` key each time (the `Code` lane is always `ok`), and refuses an empty status:
+Otherwise, surgically update only the `VALIDATION_*` slice (preserve `RESEARCH_*` keys verbatim) with one command. Give each reason as its own row of the quoted here-document, on one line and empty for none, so that any text in it stays literal. The command writes every `VALIDATION_*` key each time (the `Code` lane is always `ok`), and refuses an empty status and a missing or repeated reason row:
 
 ```bash
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" research set-validation-status --tmpdir "$RESEARCH_TMPDIR" \
-  --cursor-status '<cursor token>' --cursor-reason '<cursor sanitized reason or empty>' \
-  --codex-status '<codex token>' --codex-reason '<codex sanitized reason or empty>'
+  --cursor-status '<cursor token>' --codex-status '<codex token>' <<'LARCH_RESEARCH_END_a3f2b1'
+CURSOR_REASON=<cursor sanitized reason or empty>
+CODEX_REASON=<codex sanitized reason or empty>
+LARCH_RESEARCH_END_a3f2b1
 ```
 
 Token vocabulary is documented in `crates/larch-cli/src/rendering_commands.rs`.
@@ -207,8 +209,10 @@ Use `timeout: 1860000` on the foreground Bash tool call. The harness auto-backgr
 
 ```bash
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" research set-validation-status --tmpdir "$RESEARCH_TMPDIR" \
-  --cursor-status '<cursor token>' --cursor-reason '<cursor sanitized reason or empty>' \
-  --codex-status '<codex token>' --codex-reason '<codex sanitized reason or empty>'
+  --cursor-status '<cursor token>' --codex-status '<codex token>' <<'LARCH_RESEARCH_END_a3f2b1'
+CURSOR_REASON=<cursor sanitized reason or empty>
+CODEX_REASON=<codex sanitized reason or empty>
+LARCH_RESEARCH_END_a3f2b1
 ```
 
 Token vocabulary is documented in `crates/larch-cli/src/rendering_commands.rs`.

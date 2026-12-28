@@ -52,6 +52,7 @@ fn launcher(root: &Path) -> AssertCommand {
     command.env_remove("SESSION_ENV_PATH");
     command.env_remove("LARCH_EXECUTION_ISSUES_LOG");
     command.env_remove("LARCH_TOKEN_BUDGET_CAP_IMPLEMENT");
+    command.env_remove("LARCH_BINARY");
     command.current_dir(root);
     command
 }
@@ -633,6 +634,48 @@ fn the_cursor_launcher_wraps_the_prompt_and_publishes_the_outer_meta_record() {
     assert!(meta.contains("/max-mode on. Prompt: "), "meta: {meta}");
     assert!(meta.contains("--output-format"), "meta: {meta}");
     assert_eq!(fixture.artifact(".done"), "0\n");
+}
+
+/// A `--plugin-dir` checkout runs only with the executable of `LARCH_BINARY`,
+/// which the vendor child doesn't inherit.
+#[test]
+fn the_check_command_names_the_executable_that_the_launcher_was_given() {
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let checkout = checkout.canonicalize().expect("checkout");
+    let check = |binary: Option<&Path>| {
+        let fixture = ImplementFixture::create();
+        vendor_fixture(&fixture.path, "cursor", CURSOR_FIXTURE);
+        let mut command = fixture.command("launch-cursor-implement");
+        command.env("CURSOR_API_KEY", "test-cursor-api-key");
+        command.env("CLAUDE_PLUGIN_ROOT", &checkout);
+        if let Some(binary) = binary {
+            command.env("LARCH_BINARY", binary);
+        }
+        command.assert().success();
+        let prompt = fixture.artifact(".prompt");
+        let marker = "- Check the manifest before its rename with: ";
+        let line = prompt.lines().find_map(|line| line.strip_prefix(marker));
+        line.expect("check command").to_owned()
+    };
+    for unset in [None, Some(Path::new(""))] {
+        let bare = check(unset);
+        assert!(!bare.contains("LARCH_BINARY"), "{bare}");
+    }
+    let quoted = check(Some(Path::new("/a b/larch")));
+    assert!(quoted.starts_with("LARCH_BINARY='/a b/larch' /"), "{quoted}");
+    assert!(quoted.contains("/scripts/larch.sh implement check-manifest "));
+
+    // The command as it stands gets past the bootstrap, to the missing file.
+    let built = check(Some(Path::new(env!("CARGO_BIN_EXE_larch"))));
+    let output = std::process::Command::new("bash")
+        .args(["-c", &built])
+        .env_remove("LARCH_BINARY")
+        .env_remove("CLAUDE_PLUGIN_ROOT")
+        .output()
+        .expect("bash runs");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(said.contains("implement check-manifest: "), "{said}");
 }
 
 #[test]

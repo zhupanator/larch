@@ -56,7 +56,7 @@ This is a dev-only checkout skill. Before starting the shared lifecycle:
    ```
 
 It prints `DRY_RUN` and `SKIP_APPROVE` first, and then the output of
-`run-log lifecycle-start`. It refuses a flag that is retired, unknown, or without its value, and
+`run-log lifecycle-start`. It refuses a flag that is retired, unknown, repeated, or without a value that it takes, and
 a `--lifecycle-parent-context` left in the arguments. The build then ran, but no
 lifecycle started. Keep both values as `dry_run` and `skip_approve`.
 
@@ -465,7 +465,7 @@ Prefer the working-tree upgrade driver over the installed Skill implementation s
 
 `CURRENT_VERSION` from Step 2 is not proof of the active install and must not override a valid active session root. The allowlist and preflight bootstrap come from the working tree.
 
-In an uninterrupted run, the driver from Step 5 is still valid and needs no build. Otherwise run the `## Driver source` fence first. If that fails, skip this step with a warning. `release install-local` resolves the root, runs the upgrade there, and writes `release-step7.env` beside `PR_LIST_FILE`. Omit `--pr-list` when that file is lost; the command then warns and writes no state. A failed upgrade is a warning, and only restart state that cannot be written fails the command:
+In an uninterrupted run, the driver from Step 5 is still valid and needs no build. Otherwise run the `## Driver source` fence first. If that fails, skip this step with a warning. `release install-local` resolves the root, runs the upgrade there, and writes `release-step7.env` in the directory of `PR_LIST_FILE`, whether or not that file is there. Omit `--pr-list` when the directory is lost; the command then warns and writes no state. A failed upgrade is a warning, and only restart state that cannot be written fails the command:
 
 Do not Invoke the Skill tool as a Step 7 fallback from the Bash fence; without the same capture contract it cannot provide reliable restart state.
 
@@ -482,7 +482,7 @@ This is the final step. It runs after Step 6 publishes/promotes the release and 
 
 The cleanup fast-forwards local `main` to the new version. `scripts/larch.sh` then refuses the driver, which still has the old one. So do everything that needs the driver first, in this order.
 
-**1. Read the restart state.** This prints the three values that Step 7 recorded beside `PR_LIST_FILE`, all `false` when it recorded none. Omit `--pr-list` when that file is lost:
+**1. Read the restart state.** This prints the three values that Step 7 recorded in the directory of `PR_LIST_FILE`, all `false` when it recorded none. Omit `--pr-list` when that directory is lost:
 
 ```bash
 CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" release restart-state --pr-list "$PR_LIST_FILE"

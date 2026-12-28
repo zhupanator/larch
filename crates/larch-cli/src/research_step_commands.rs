@@ -15,7 +15,8 @@ use crate::{
 };
 use clap::Args;
 use larch_core::{
-    ChildEnvironment, CodexModelRole, ModelTool, VendorProgram, emit_kv, resolve_model_args,
+    ChildEnvironment, CodexModelRole, CommentPolicy, DuplicatePolicy, KvDocument, ModelTool,
+    ParseOptions, VendorProgram, emit_kv, resolve_model_args,
 };
 use std::{
     env,
@@ -69,15 +70,9 @@ pub struct SetValidationStatusArguments {
     /// The Cursor lane's status token.
     #[arg(long)]
     cursor_status: String,
-    /// Why the Cursor lane fell back, empty for none.
-    #[arg(long, default_value = "")]
-    cursor_reason: String,
     /// The Codex lane's status token.
     #[arg(long)]
     codex_status: String,
-    /// Why the Codex lane fell back, empty for none.
-    #[arg(long, default_value = "")]
-    codex_reason: String,
 }
 
 /// Arguments of `research compose-issue-body`.
@@ -211,18 +206,50 @@ fn replace_report_with(tmpdir: &Path, mut body: impl io::Read) -> Result<(), Str
 }
 
 /// Rewrite the `VALIDATION_*` rows of `lane-status.txt` and keep every other.
+/// Why a lane fell back is vendor text, so it comes on standard input.
 pub fn set_validation_status(arguments: &SetValidationStatusArguments) -> ExitCode {
-    finish("set-validation-status", replace_validation_rows(arguments))
+    finish(
+        "set-validation-status",
+        replace_validation_rows(arguments, io::stdin().lock()),
+    )
 }
 
-fn replace_validation_rows(arguments: &SetValidationStatusArguments) -> Result<(), String> {
+/// The Cursor and Codex reasons, from one row each. A reason may be empty.
+fn lane_reasons(mut input: impl io::Read) -> Result<[String; 2], String> {
+    let mut text = String::new();
+    let _read = input
+        .read_to_string(&mut text)
+        .map_err(|error| format!("standard input: {error}"))?;
+    let options = ParseOptions {
+        comments: CommentPolicy::Keep,
+        ..ParseOptions::environment()
+    };
+    let rows =
+        KvDocument::parse(&text, options).map_err(|error| format!("standard input: {error}"))?;
+    let mut rows = rows.select(DuplicatePolicy::Last);
+    let mut reason = |key: &str| {
+        rows.remove(key)
+            .ok_or_else(|| format!("standard input has no {key}"))
+    };
+    let reasons = [reason("CURSOR_REASON")?, reason("CODEX_REASON")?];
+    if let Some(key) = rows.keys().next() {
+        return Err(format!("standard input has {key}, which is no reason"));
+    }
+    Ok(reasons)
+}
+
+fn replace_validation_rows(
+    arguments: &SetValidationStatusArguments,
+    reasons: impl io::Read,
+) -> Result<(), String> {
+    let [cursor_reason, codex_reason] = lane_reasons(reasons)?;
     let rows = [
         ("CODE_STATUS", "ok"),
         ("CODE_REASON", ""),
         ("CURSOR_STATUS", &arguments.cursor_status),
-        ("CURSOR_REASON", &arguments.cursor_reason),
+        ("CURSOR_REASON", &cursor_reason),
         ("CODEX_STATUS", &arguments.codex_status),
-        ("CODEX_REASON", &arguments.codex_reason),
+        ("CODEX_REASON", &codex_reason),
     ];
     for (name, value) in rows {
         if value.contains(['\n', '\r']) || name.ends_with("_STATUS") && value.trim().is_empty() {
@@ -505,13 +532,11 @@ fn cursor_validation_launch(
 mod tests {
     use super::*;
 
-    fn status(tmpdir: &Path, cursor: &str, reason: &str) -> SetValidationStatusArguments {
+    fn status(tmpdir: &Path, cursor: &str) -> SetValidationStatusArguments {
         SetValidationStatusArguments {
             tmpdir: tmpdir.to_path_buf(),
             cursor_status: cursor.to_owned(),
-            cursor_reason: reason.to_owned(),
             codex_status: "ok".to_owned(),
-            codex_reason: String::new(),
         }
     }
 
@@ -519,23 +544,39 @@ mod tests {
     fn only_the_validation_rows_are_replaced() {
         let root = tempfile::tempdir().expect("root");
         let path = root.path().join("lane-status.txt");
-        assert!(replace_validation_rows(&status(root.path(), "ok", "")).is_err());
+        let none = "CURSOR_REASON=\nCODEX_REASON=\n";
+        let replace = |cursor: &str, reasons: &str| {
+            replace_validation_rows(&status(root.path(), cursor), reasons.as_bytes())
+        };
+        assert!(replace("ok", none).is_err(), "no lane-status.txt");
         fs::write(
             &path,
             "RESEARCH_ARCH_STATUS=ok\nVALIDATION_CURSOR_STATUS=ok\n",
         )
         .expect("rows");
-        let args = status(root.path(), "fallback_runtime_failed", "$(x) `y`");
-        replace_validation_rows(&args).expect("replaced");
-        replace_validation_rows(&args).expect("replaced again");
+        let reasons = "CURSOR_REASON=can't $(x) `y`=1\nCODEX_REASON=--no such flag\n";
+        for _ in 0..2 {
+            replace("fallback_runtime_failed", reasons).expect("replaced");
+        }
+        let kept = fs::read_to_string(&path).expect("rows");
         assert_eq!(
-            fs::read_to_string(&path).expect("rows"),
+            kept,
             "RESEARCH_ARCH_STATUS=ok\nVALIDATION_CODE_STATUS=ok\nVALIDATION_CODE_REASON=\n\
-             VALIDATION_CURSOR_STATUS=fallback_runtime_failed\nVALIDATION_CURSOR_REASON=$(x) `y`\n\
-             VALIDATION_CODEX_STATUS=ok\nVALIDATION_CODEX_REASON=\n"
+             VALIDATION_CURSOR_STATUS=fallback_runtime_failed\nVALIDATION_CURSOR_REASON=can't $(x) `y`=1\n\
+             VALIDATION_CODEX_STATUS=ok\nVALIDATION_CODEX_REASON=--no such flag\n"
         );
-        assert!(replace_validation_rows(&status(root.path(), "", "")).is_err());
-        assert!(replace_validation_rows(&status(root.path(), "ok", "a\nB=c")).is_err());
+        assert!(replace("", none).is_err(), "no status");
+        for wrong in [
+            "",
+            "CURSOR_REASON=\n",
+            "CODEX_REASON=\n",
+            "CURSOR_REASON=a\nCODEX_REASON=\nCURSOR_REASON=b\n",
+            "CURSOR_REASON=a\nB=c\nCODEX_REASON=\n",
+            "CURSOR_REASON=a\rb\nCODEX_REASON=\n",
+        ] {
+            assert!(replace("ok", wrong).is_err(), "{wrong}");
+        }
+        assert_eq!(fs::read_to_string(&path).expect("rows"), kept);
     }
 
     #[test]

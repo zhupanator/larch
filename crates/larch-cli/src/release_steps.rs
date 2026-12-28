@@ -152,6 +152,19 @@ impl Notes {
         })
     }
 
+    /// The directory that `pr_list` names, whether or not the list is there.
+    fn in_directory_of(pr_list: &Path) -> Result<Self, String> {
+        let directory = pr_list.parent().ok_or("the PR list has no directory")?;
+        let directory = if directory.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            directory
+        };
+        fs::canonicalize(directory)
+            .map(|directory| Self { directory })
+            .map_err(|error| format!("{} can't be read: {error}", directory.display()))
+    }
+
     fn file(&self, name: &str) -> PathBuf {
         self.directory.join(name)
     }
@@ -194,25 +207,45 @@ struct Flags {
 
 fn flags(arguments: &str) -> Result<Flags, String> {
     let mut found = Flags::default();
+    let mut seen = Vec::new();
     let mut words = arguments.split_whitespace();
     while let Some(word) = words.next() {
-        match word {
-            "--dry-run" => found.dry_run = true,
-            "--skip-approve" | "-s" => found.skip_approve = true,
+        let (name, given) = ["--bump", "--repo"]
+            .into_iter()
+            .find_map(|name| Some((name, word.strip_prefix(name)?.strip_prefix('=')?)))
+            .map_or((word, None), |(name, value)| (name, Some(value)));
+        let option = match name {
+            "--dry-run" => {
+                found.dry_run = true;
+                name
+            }
+            "--skip-approve" | "-s" => {
+                found.skip_approve = true;
+                "--skip-approve"
+            }
             "--approve" | "-a" => {
                 return Err("--approve and -a are retired. Use --skip-approve or -s.".to_owned());
             }
             "--bump" | "--repo" => {
-                if words.next().is_none_or(|value| value.starts_with('-')) {
-                    return Err(format!("{word} needs a value."));
+                let value = given.or_else(|| words.next()).unwrap_or_default();
+                // The words are the operator's text, so empty quotes stay in it.
+                if value.trim_matches(['"', '\'']).is_empty() || value.starts_with('-') {
+                    return Err(format!("{name} needs a value."));
                 }
+                if name == "--bump" && !matches!(value, "major" | "minor" | "patch") {
+                    return Err("--bump takes major, minor or patch.".to_owned());
+                }
+                name
             }
-            _ if word.starts_with("--bump=") || word.starts_with("--repo=") => {}
             _ if word.starts_with("--lifecycle-parent-context") => {
                 return Err("--lifecycle-parent-context must be the one leading pair.".to_owned());
             }
             _ => return Err(format!("{word} is not a flag of this skill.")),
+        };
+        if seen.contains(&option) {
+            return Err(format!("{option} is there more than once."));
         }
+        seen.push(option);
     }
     Ok(found)
 }
@@ -361,6 +394,11 @@ pub fn redact_notes(pr_list: &Path) -> Step {
 pub fn cut(candidate: &Candidate, baseline_tag: &str, release_sha: &str) -> Step {
     let version = &candidate.version;
     checked_version(version)?;
+    for (name, value) in [("baseline tag", baseline_tag), ("release SHA", release_sha)] {
+        if value.trim().is_empty() {
+            return Err(format!("the {name} is empty."));
+        }
+    }
     let checkout = Checkout::current()?;
     let notes = Notes::beside(&candidate.pr_list)?;
     let redacted = notes.require_redacted()?;
@@ -636,10 +674,12 @@ const RESTART_KEYS: [&str; 3] = [
 pub fn install_local(version: &str, current: &str, pr_list: Option<&Path>) -> Step {
     checked_version(version)?;
     let checkout = Checkout::current()?;
-    let state = if let Some(Ok(notes)) = pr_list.map(Notes::beside) {
+    let state = if let Some(Ok(notes)) = pr_list.map(Notes::in_directory_of) {
         Some(notes.file("release-step7.env"))
     } else {
-        println!("Warning: PR_LIST_FILE is unavailable; cannot write release-step7 restart state.");
+        println!(
+            "Warning: the directory of PR_LIST_FILE is unavailable; cannot write release-step7 restart state."
+        );
         None
     };
     let find = [
@@ -736,10 +776,12 @@ pub fn tagged_commit(version: &str, given: Option<String>) -> Result<String, Str
 
 /// Print the restart state of the local install, all false when none was kept.
 pub fn restart_state(pr_list: Option<&Path>) -> Step {
-    let state = if let Some(Ok(notes)) = pr_list.map(Notes::beside) {
+    let state = if let Some(Ok(notes)) = pr_list.map(Notes::in_directory_of) {
         notes.file("release-step7.env")
     } else {
-        println!("Warning: PR_LIST_FILE is unavailable; cannot read release-step7 restart state.");
+        println!(
+            "Warning: the directory of PR_LIST_FILE is unavailable; cannot read release-step7 restart state."
+        );
         PathBuf::new()
     };
     let kept = if state.is_file() {
@@ -807,11 +849,27 @@ mod tests {
         };
         assert_eq!(flags("--dry-run --bump minor -s --repo a/b"), Ok(both));
         assert_eq!(flags(""), Ok(Flags::default()));
+        for bump in ["major", "minor", "patch"] {
+            let given = format!("--bump={bump} --repo=a/b");
+            assert_eq!(flags(&given), Ok(Flags::default()));
+        }
         for refused in [
             "-a",
             "--approve",
             "--bump",
             "--bump --dry-run",
+            "--bump=",
+            "--bump \"\"",
+            "--bump huge",
+            "--bump=huge",
+            "--repo",
+            "--repo=",
+            "--repo ''",
+            "--repo=-s",
+            "--bump minor --bump=minor",
+            "--repo a/b --repo c/d",
+            "--dry-run --dry-run",
+            "--skip-approve -s",
             "--fast",
             "now",
         ] {

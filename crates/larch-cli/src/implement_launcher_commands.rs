@@ -529,9 +529,15 @@ fn implement_prompt(
     let cwd = env::current_dir().unwrap_or_else(|_error| PathBuf::from("."));
     let knowledge = architectural_knowledge_block(repo_root);
     // A vendor child gets neither CLAUDE_PLUGIN_ROOT nor IMPLEMENT_TMPDIR, so
-    // the command names all that it needs.
+    // the command names all that it needs. A `--plugin-dir` checkout runs only
+    // with the executable that the launcher was given.
+    let binary = env::var_os(larch_core::env::LARCH_BINARY)
+        .filter(|binary| !binary.is_empty())
+        .map_or_default(|binary| {
+            format!("LARCH_BINARY={} ", shell_quote(&binary.to_string_lossy()))
+        });
     let check = format!(
-        "{} implement check-manifest --manifest {} --knowledge-required {}",
+        "{binary}{} implement check-manifest --manifest {} --knowledge-required {}",
         shell_quote(&plugin_root()?.join("scripts/larch.sh").to_string_lossy()),
         shell_quote(&format!("{manifest}.tmp")),
         !knowledge.is_empty()

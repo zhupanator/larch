@@ -460,6 +460,26 @@ fn an_earlier_candidate_and_its_record_are_left_alone() {
     assert_eq!(git(&release.checkout, &["rev-parse", &branch]), candidate);
 }
 
+#[test]
+fn a_candidate_without_its_baseline_or_source_is_not_begun() {
+    let release = Fixture::new();
+    release.succeed(DRIVER);
+    release.calls();
+    for (missing, reason) in [
+        ("BASELINE_TAG", "the baseline tag is empty"),
+        ("RELEASE_SHA", "the release SHA is empty"),
+    ] {
+        let output = release.run_with(&fence(CUT), "", &[(missing, "")]);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason));
+    }
+    assert_eq!(release.calls(), Vec::<String>::new());
+    assert!(!release.worktree.exists());
+    assert!(!release.record(".env").parent().expect("parent").exists());
+    let branch = format!("release/v{NEW}");
+    assert_eq!(git(&release.checkout, &["branch", "--list", &branch]), "");
+}
+
 /// A record without its `.env` file is incomplete, so an abandoned candidate's
 /// record cannot pass for that of the next one.
 #[test]
@@ -926,6 +946,11 @@ fn approval_is_skipped_only_when_the_arguments_say_so() {
         "--bump minor --lifecycle-parent-context /tmp/context",
         "--approve",
         "--fast",
+        "--bump=",
+        "--bump huge",
+        "--repo=",
+        "--bump minor --bump minor",
+        "--repo a/b --repo=c/d",
     ] {
         let output = release.run_with(&fence(START), "", &[("ARGUMENTS", refused)]);
         assert!(!output.status.success(), "{refused}: {output:?}");
@@ -995,6 +1020,9 @@ fn the_restart_state_is_printed_for_a_later_shell() {
     write(&release.root.join("notes/release-step7.env"), state, 0o644);
 
     assert_eq!(release.succeed(RESTART_STATE), state);
+    // A new session has the directory, and may have no PR list.
+    fs::remove_file(release.root.join("notes/prs.tsv")).expect("PR list");
+    assert_eq!(release.succeed(RESTART_STATE), state);
     for (kept, reason) in [
         (state.replace("NEW_VERSION_INSTALLED=true", "NEW_VERSION_INSTALLED="), "is empty"),
         (state.replace("NEW_VERSION_INSTALLED=true\n", ""), "is missing"),
@@ -1056,6 +1084,15 @@ fn the_local_install_is_refreshed_or_warned_about_and_its_state_is_kept() {
         assert_eq!(fs::read_to_string(&state).expect("state"), rows(false, ""));
     }
     assert_eq!(release.calls(), Vec::<String>::new());
+
+    // A resumed release may have no PR list in its new directory.
+    fs::remove_file(release.root.join("notes/prs.tsv")).expect("PR list");
+    fs::remove_file(&state).expect("state");
+    let (done, said) = install(&[installed]);
+    assert!(done && !said.contains("Warning"), "{said}");
+    assert_eq!(fs::read_to_string(&state).expect("state"), rows(true, root));
+    let kept = release.succeed(RESTART_STATE);
+    assert!(kept.contains("RESTART_REQUIRED=true\n"), "{kept}");
 
     // State that can't be kept fails the step.
     fs::remove_file(&state).expect("state");

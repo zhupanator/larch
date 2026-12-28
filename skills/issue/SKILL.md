@@ -312,7 +312,7 @@ On every batch path, including a direct jump that skipped Step 5, first material
 
 ```bash
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" issue create-batch \
-  --parse-output "$ISSUE_PARSE_OUTPUT" \
+  --parse-output "$ISSUE_TMPDIR/parse-output.env" \
   --edges-file "$ISSUE_TMPDIR/edges.env" \
   --repo "$REPO" \
   --operator-invoked

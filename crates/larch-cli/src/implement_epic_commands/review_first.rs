@@ -32,7 +32,10 @@ use larch_core::implement_epic::{
     table::{StepKind, project_of},
     utc_now, waiting,
 };
-use std::path::{Path, PathBuf};
+use std::{
+    fmt::Write as _,
+    path::{Path, PathBuf},
+};
 
 /// Exit status of a step at the review cap, as `round-review` gives it.
 const CAPPED_EXIT: u8 = 3;
@@ -171,10 +174,10 @@ pub(super) async fn still_prepared(
     let Some(round) = prepared(&files, &names, &reservations, context.migrated)? else {
         return Ok(None);
     };
-    let had = match inputs::of_round(&files, round)? {
-        Some(record) => record.references(),
-        None => reservations[&round].prs.clone(),
-    };
+    let had = inputs::of_round(&files, round)?.map_or_else(
+        || reservations[&round].prs.clone(),
+        |record| record.references(),
+    );
     if had != context.prs {
         return Ok(None);
     }
@@ -391,13 +394,11 @@ pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>) -> Verb {
             run.dir.display(),
             args.step
         ));
-        next += &format!(
-            " --call {reviewer} {} <{reviewer}'s clone>",
-            brief.display()
-        );
+        let brief = brief.display();
+        let _ = write!(next, " --call {reviewer} {brief} <{reviewer}'s clone>");
     }
     if !record.paths.is_empty() {
-        next += &format!(" --paths {}", record.paths.join(","));
+        let _ = write!(next, " --paths {}", record.paths.join(","));
     }
     lines.push(next);
     Ok(Outcome::ok(lines))

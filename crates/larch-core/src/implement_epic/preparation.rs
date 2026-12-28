@@ -108,8 +108,7 @@ pub fn first_review(
             .iter()
             .any(|kind| files.contains_key(&format!("{kind}-{round}.md")))
     };
-    let mut open = None;
-    if let Some(round) = newest.filter(|round| !past(*round)) {
+    let open = if let Some(round) = newest.filter(|round| !past(*round)) {
         // A round's record says what it is; only one with none asks the mark.
         let is_review = match inputs::of_round(files, round)? {
             Some(record) => record.role == REVIEW,
@@ -120,8 +119,10 @@ pub fn first_review(
                         .is_some_and(|reservation| reservation.mark.is_some())
             }
         };
-        open = is_review.then_some(round);
-    }
+        is_review.then_some(round)
+    } else {
+        None
+    };
     let others: Vec<u32> = ran
         .iter()
         .copied()
@@ -140,8 +141,9 @@ pub fn first_review(
     })
 }
 
-/// The open round of a first review that `round-review` gives again instead of
-/// the next number: one `review-first` took, or one with a review's record,
+/// The open round that `round-review` gives again instead of the next number.
+///
+/// It is one `review-first` took, or one with a review's record,
 /// that no reviewer was called for. Two `round-review` calls with nothing
 /// recorded between them take two numbers, as before `review-first`.
 ///

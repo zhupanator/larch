@@ -15,7 +15,8 @@ mod review_cli_tests {
             binding::set_test_forge,
             bindings::set_test_var,
             carrying,
-            clone::clone_step,
+            cleaning::clones_dir,
+            clone::{claim, clone_step},
             ledger::admit,
             outstanding::settle,
             restricting,
@@ -27,9 +28,9 @@ mod review_cli_tests {
             watching::{CliCosts, cli_costs, driver_transcript},
         },
     };
-    use larch_adapters::{account_health::lock_accounts, forge::GitLabOrigin};
+    use larch_adapters::{GixRepository, account_health::lock_accounts, forge::GitLabOrigin};
     use larch_core::{
-        ChildEnvironment, HeldFile,
+        ChildEnvironment, HeldFile, RepositoryRead as _, Revision,
         gitlab::{GitLabHost, GitLabProjectPath},
         implement_epic::{
             agreement::RECHECK_FILE,
@@ -51,8 +52,8 @@ mod review_cli_tests {
         reviewer_panel::PanelUsage,
     };
     use larch_test_support::{
-        CallHook, FakeRunForge, GitFixture, GitRepository, HttpResponse, HttpResponseBuilder,
-        IssueServiceStub, StubRequest,
+        CallHook, FakeRunForge, GitRepository, HttpResponse, HttpResponseBuilder, IssueServiceStub,
+        StoredGit, StubRequest,
     };
     use serde_json::{Value, json};
     use std::{
@@ -107,7 +108,29 @@ mod review_cli_tests {
             git(repository, &["add", "--", file]);
         }
         git(repository, &["commit", "--quiet", "-m", files[0]]);
-        git(repository, &["rev-parse", "HEAD"])
+        resolved(repository.root(), "HEAD")
+    }
+
+    /// The commit that `revision` names in the repository `dir`.
+    fn resolved(dir: &Path, revision: &str) -> String {
+        GixRepository::open(dir)
+            .expect("repository")
+            .resolve_revision(&Revision::new(revision))
+            .expect(revision)
+            .to_hex()
+    }
+
+    fn merge_base(repository: &GitRepository, one: &str, other: &str) -> String {
+        let repository = GixRepository::open(repository.root()).expect("repository");
+        let id = |name| {
+            repository
+                .resolve_revision(&Revision::new(name))
+                .expect(name)
+        };
+        let bases = repository
+            .merge_bases(&id(one), &id(other))
+            .expect("merge bases");
+        bases.first().expect("a merge base").to_hex()
     }
 
     /// A test world: a protocol-2 run whose step `s1` is on issue `<app>#5`
@@ -128,18 +151,12 @@ mod review_cli_tests {
     fn setup(kind: ForgeKind) -> Setup {
         let names = names(kind);
         let world = World::new(kind, names.epic);
-        let source = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("fixture");
-        git(&source, &["checkout", "--quiet", "-b", "low"]);
-        commit(&source, &["low.txt"]);
-        git(&source, &["checkout", "--quiet", "-b", "up"]);
-        commit(&source, &["up.txt", "other.txt"]);
-        git(&source, &["checkout", "--quiet", "main"]);
+        let source = GitRepository::stored(StoredGit::ReviewStack).expect("fixture");
         let bare = source.workspace_root().join("served.git");
+        StoredGit::ReviewStack
+            .unpack("served.git", &bare, source.workspace_root())
+            .expect("served repository");
         let bare = bare.display().to_string();
-        let root = source.root().display().to_string();
-        git(&source, &["clone", "--quiet", "--bare", &root, &bare]);
         world.forge.add_project(names.app);
         world
             .forge
@@ -219,10 +236,7 @@ mod review_cli_tests {
 
     impl Setup {
         fn head(&self, branch: &str) -> String {
-            git(
-                &self.source,
-                &["rev-parse", &format!("refs/heads/{branch}")],
-            )
+            resolved(self.source.root(), &format!("refs/heads/{branch}"))
         }
 
         /// Add PR `index + 1` from `branch` into `base` at the branch's head,
@@ -230,7 +244,7 @@ mod review_cli_tests {
         fn add(&self, index: usize, branch: &str, base: &str) {
             let pr = &self.prs[index];
             self.world.forge.add_change(pr, branch, &self.head(branch));
-            let merge_base = git(&self.source, &["merge-base", base, branch]);
+            let merge_base = merge_base(&self.source, base, branch);
             let mut state = self.world.forge.state();
             let change = state.changes.get_mut(pr).expect("change");
             change.base = base.to_owned();
@@ -334,8 +348,46 @@ fi
             self.record.with_extension("started").exists()
         }
 
-        /// The reviewer's clone of the step, as `clone` makes it.
+        /// The reviewer's clone of the step. It is the stored one while the PRs
+        /// and what is served are as stored, else the one that `clone` makes.
         fn clone(&self) -> PathBuf {
+            let project = names(self.world.dyn_forge().kind()).app;
+            let state = self.world.forge.state();
+            let as_stored = [("low", "main"), ("up", "low")].iter().zip(&self.prs).all(
+                |((branch, base), pr)| {
+                    let change = &state.changes[pr];
+                    change.state == ChangeState::Open
+                        && change.source_project.as_deref() == Some(project)
+                        && change.branch == *branch
+                        && change.base == *base
+                },
+            );
+            drop(state);
+            if !(as_stored && self.serves_what_is_stored()) {
+                return self.clone_with_git();
+            }
+            let step = self.run.step_dir("s1").expect("step dir");
+            let clones = clones_dir(&step).expect("clones");
+            let (clone, _) = claim(&clones, "s1").expect("a directory");
+            StoredGit::ReviewStack
+                .unpack("clone", &clone, self.source.workspace_root())
+                .expect("clone");
+            clone
+        }
+
+        /// Whether nothing was pushed to the served repository, whose branches
+        /// are all packed as stored, and none was deleted.
+        fn serves_what_is_stored(&self) -> bool {
+            let bare = Path::new(&self.bare);
+            let packed = read(bare, "packed-refs");
+            listed(&bare.join("refs/heads")).is_empty()
+                && ["main", "low", "up"]
+                    .iter()
+                    .all(|branch| packed.contains(&format!(" refs/heads/{branch}\n")))
+        }
+
+        /// The clone of the step that `clone` makes.
+        fn clone_with_git(&self) -> PathBuf {
             let prs = self.prs.join(",");
             let lines = block_on(clone_step(
                 self.world.dyn_forge(),
@@ -512,7 +564,7 @@ fi
                 !up.contains("low.txt"),
                 "the stack's upper diff is its own: {up}"
             );
-            assert_eq!(in_clone(&clone, &["rev-parse", "HEAD"]), setup.head("up"));
+            assert_eq!(resolved(&clone, "HEAD"), setup.head("up"));
             assert!(
                 in_clone(&clone, &["status", "--porcelain=2", "--branch"])
                     .contains("# branch.head (detached)")
@@ -537,6 +589,72 @@ fi
         }
     }
 
+    /// The files under `dir`, by their paths, without what a stored
+    /// repository leaves out.
+    fn files_below(dir: &Path, below: &str, files: &mut BTreeMap<String, Vec<u8>>) {
+        for name in listed(dir) {
+            let (path, below) = (dir.join(&name), format!("{below}/{name}"));
+            if [
+                "/.git/logs",
+                "/.git/hooks",
+                "/.git/description",
+                "/.git/FETCH_HEAD",
+                // It holds the dates of the files.
+                "/.git/index",
+                "/.git/info/exclude",
+            ]
+            .contains(&below.as_str())
+            {
+                continue;
+            }
+            if path.is_dir() {
+                files_below(&path, &below, files);
+                continue;
+            }
+            let mut bytes = fs::read(&path).expect("read");
+            if below.starts_with("/.git/objects/") {
+                // Its name is the hash of what it holds.
+                bytes.clear();
+            } else if below == "/.git/config" {
+                // What git adds for the host's file system.
+                bytes = String::from_utf8(bytes)
+                    .expect("text")
+                    .lines()
+                    .filter(|line| {
+                        !line.contains("ignorecase") && !line.contains("precomposeunicode")
+                    })
+                    .flat_map(|line| [line, "\n"])
+                    .collect::<String>()
+                    .into_bytes();
+            }
+            files.insert(below, bytes);
+        }
+    }
+
+    /// The tests start from a stored clone, so it must be what `clone` makes.
+    #[test]
+    fn the_stored_clone_is_the_one_that_clone_makes() {
+        let setup = setup(ForgeKind::GitHub);
+        // The second in this order, since `clone` borrows from one that is there.
+        let [made, stored] = [setup.clone_with_git(), setup.clone()].map(|clone| {
+            assert_eq!(in_clone(&clone, &["status", "--porcelain"]), "");
+            let mut files = BTreeMap::new();
+            files_below(&clone, "", &mut files);
+            files
+        });
+        assert_eq!(
+            stored.keys().collect::<Vec<_>>(),
+            made.keys().collect::<Vec<_>>()
+        );
+        for (path, bytes) in stored {
+            assert_eq!(
+                String::from_utf8_lossy(&bytes),
+                String::from_utf8_lossy(&made[&path]),
+                "{path}"
+            );
+        }
+    }
+
     /// Acceptance 2: a stack whose lower PR merged and whose branch is gone.
     #[test]
     fn a_merged_lower_pr_stages_its_description_and_no_diff() {
@@ -552,7 +670,7 @@ fi
                 change.state = ChangeState::Merged;
                 change.merge_commit = Some("c".repeat(40));
             });
-            let merge_base = git(&setup.source, &["merge-base", "main", "up"]);
+            let merge_base = merge_base(&setup.source, "main", "up");
             setup.change(1, |change| {
                 change.base = "main".to_owned();
                 change.merge_base = Some(merge_base.clone());
@@ -803,7 +921,7 @@ fi
             let pr = setup.prs[0].clone();
             let mut args = two;
             args.prs = Some(pr.clone());
-            let base = git(&setup.source, &["rev-parse", "main"]);
+            let base = setup.head("main");
             let paths = ["[m]ore.txt".to_owned(), "hand.txt".to_owned()];
             let recheck = recheck_of(&clone, (&pr, &base, &proved), body, &paths);
             let first = format!("{}\n", recheck.line());
@@ -902,14 +1020,14 @@ fi
             git(&setup.source, &["checkout", "--quiet", "main"]);
             setup.push(1, "up");
             in_clone(&clone, &["fetch", "--quiet", "origin"]);
-            assert_ne!(in_clone(&clone, &["rev-parse", "up"]), setup.head("up"));
+            assert_ne!(resolved(&clone, "up"), setup.head("up"));
             setup
                 .call(&setup.args(&clone, "review", "1"))
                 .expect("review");
             let dir = stage(&clone, "review-review-1-codex-1");
             assert!(read(&dir, "heads").ends_with(&format!("{}\n", setup.head("up"))));
             assert!(read(&dir, "diff-2.patch").contains("late.txt"));
-            assert_eq!(in_clone(&clone, &["rev-parse", "HEAD"]), setup.head("up"));
+            assert_eq!(resolved(&clone, "HEAD"), setup.head("up"));
         }
     }
 
@@ -988,7 +1106,7 @@ fi
             let dir = stage(&clone, "review-review-1-codex-1");
             let up = read(&dir, "diff-2.patch");
             assert!(up.contains("up.txt") && !up.contains("low-fix.txt"), "{up}");
-            assert_eq!(in_clone(&clone, &["rev-parse", "HEAD"]), setup.head("up"));
+            assert_eq!(resolved(&clone, "HEAD"), setup.head("up"));
             git(&setup.source, &["checkout", "--quiet", "low"]);
             commit(&setup.source, &["low-late.txt"]);
             git(&setup.source, &["checkout", "--quiet", "main"]);
@@ -1061,7 +1179,7 @@ fi
     ) -> impl FnMut(&StubRequest) -> HttpResponse + Send + 'static {
         let low = setup.head("low");
         let up = setup.head("up");
-        let main_base = git(&setup.source, &["merge-base", "main", "low"]);
+        let main_base = merge_base(&setup.source, "main", "low");
         let note = |id: u64, author: &str, at: &str, body: &str, system: bool| {
             json!({"id": id, "body": body, "author": {"id": 10 + id, "username": author},
                 "system": system, "created_at": at})
@@ -1197,7 +1315,7 @@ fi
         );
         let up = read(&dir, "diff-2.patch");
         assert!(up.contains("up.txt") && !up.contains("low.txt"), "{up}");
-        assert_eq!(in_clone(&clone, &["rev-parse", "HEAD"]), setup.head("up"));
+        assert_eq!(resolved(&clone, "HEAD"), setup.head("up"));
         let requests = stub.finish().expect("stub");
         for wanted in [
             "/issues/5?",
@@ -2835,7 +2953,7 @@ fi
             setup.serve("main", &tip);
             setup.outcome(&post("review", "1"));
             let record = read(&setup.dir(), "inputs-1.md");
-            let base = git(&setup.source, &["merge-base", "main", "low"]);
+            let base = merge_base(&setup.source, "main", "low");
             assert!(record.contains(&format!("\t{base}\t{project}\tlow\tmain\t{tip}\t")));
             assert!(record.contains(&format!("\t{read_at}\t{}\t", setup.head("low"))));
             let digest = read(&setup.dir(), "inputs-1-codex.md");
@@ -2969,7 +3087,7 @@ fi
                 ],
             );
             in_clone(&own, &["push", "--quiet", "origin", "up"]);
-            let head = in_clone(&own, &["rev-parse", "HEAD"]);
+            let head = resolved(&own, "HEAD");
             setup.change(1, |change| change.head = head);
             in_clone(&clone, &["fetch", "--quiet", "origin"]);
             setup.call(&review("1")).expect("review");
@@ -3063,7 +3181,7 @@ fi
             );
             let _ = fs::remove_file(setup.record.with_extension("answer"));
             setup.outcome(&post("review", "3"));
-            setup.retarget("other", git(&setup.source, &["merge-base", "main", "low"]));
+            setup.retarget("other", merge_base(&setup.source, "main", "low"));
             check.round = Some("4".to_owned());
             let error = setup.refusal(&check);
             assert!(error.contains("needs a new review"), "{error}");
@@ -3582,14 +3700,11 @@ fi
             git(&setup.source, &["checkout", "--quiet", "main"]);
             setup.push(0, "low");
             for (index, base, branch) in [(0, "main", "low"), (1, "low", "up")] {
-                let at = git(&setup.source, &["merge-base", base, branch]);
+                let at = merge_base(&setup.source, base, branch);
                 setup.change(index, |change| change.merge_base = Some(at));
                 setup.serve(base, &setup.head(base));
             }
-            assert_ne!(
-                git(&setup.source, &["merge-base", "low", "up"]),
-                setup.head("low")
-            );
+            assert_ne!(merge_base(&setup.source, "low", "up"), setup.head("low"));
             in_clone(&clone, &["fetch", "--quiet", "origin"]);
             let mut check = setup.args(&clone, "check", "3");
             check.findings = Some(setup.dir().join("findings-2.md"));
@@ -6668,7 +6783,7 @@ fi
                 in_clone(&clone, &["add", "-A"]);
                 let identity = ["-c", "user.name=t", "-c", "user.email=t@t"];
                 in_clone(&clone, &[&identity[..], &["commit", "-qm", "odd"]].concat());
-                let head = in_clone(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+                let head = resolved(&clone, "HEAD").trim().to_owned();
                 in_clone(&clone, &["checkout", "-q", "HEAD~1"]);
                 fs::write(clone.join(".git/info/exclude"), "*\n").expect("exclude");
                 let file = clone.join(&ignored);

@@ -40,9 +40,14 @@ on:
   # candidate SHA before GitHub advances main.
   merge_group:
     types: [checks_requested]
+  # Each merge runs everything once more, in the `after-merge` job alone.
+  push:
+    branches:
+      - main
 
+# Each commit on main has a group of its own, so the next merge cancels none.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref) }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('push-{0}', github.sha) || format('ref-{0}', github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -67,6 +72,12 @@ env:
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
 
 jobs:
+  # Everything, once, on Linux, after each merge. The jobs below check pull
+  # requests and merge groups instead.
+  after-merge:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/after-merge.yaml
+
   # External-tool linters only: markdownlint, jsonlint, and actionlint.
   # Local bash linters run in the parallel `lint-local` job.
   # `agent-lint`, `agnix`, `lintlang`, and `shellcheck` run in their dedicated jobs.
@@ -74,6 +85,7 @@ jobs:
   # from this job's critical path. Test harnesses run in the separate
   # `test-harnesses` job.
   lint:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -138,6 +150,7 @@ jobs:
   # both halves run concurrently. Runs local hooks while `lint` runs the
   # external-tool hooks (markdownlint, jsonlint, agent-lint, actionlint).
   lint-local:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -185,6 +198,7 @@ jobs:
   # and the dev git-hook; CI skips it in `lint` and `lint-local` via SKIP.
   # shellcheck-py pinned to 0.11.0.1 — keep in sync with .pre-commit-config.yaml on bump.
   shellcheck:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -225,6 +239,7 @@ jobs:
   # a harness failure can be diagnosed and re-run without waiting on
   # pre-commit, and vice versa. No Python interpreter is required.
   test-harnesses:
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -292,7 +307,7 @@ jobs:
   test-harnesses-gate:
     name: test-harnesses-gate
     needs: [test-harnesses]
-    if: always()
+    if: always() && github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - name: Require all test-harnesses shards to pass
@@ -303,6 +318,7 @@ jobs:
   # Third-party agent/config linters run sequentially on one runner instead of
   # competing for separate runners.
   agent-lint:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -628,7 +644,7 @@ jobs:
   # execution lane, while cargo-deny remains independent.
   rust-lint:
     needs: [rust-selection]
-    if: always()
+    if: always() && github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -676,6 +692,9 @@ jobs:
       - name: Run Clippy with warnings denied
         if: env.RUST_CI_MODE == 'full'
         run: make rust-clippy
+      - name: Compare the stored git repositories with new ones
+        if: env.RUST_CI_MODE == 'full'
+        run: make check-stored-git
       - name: Run selected Clippy with warnings denied
         if: env.RUST_CI_MODE == 'partial'
         run: |
@@ -775,7 +794,7 @@ jobs:
   # parallel instead of extending the rust-lint critical path.
   rust-deny:
     needs: [rust-selection]
-    if: always()
+    if: always() && github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -806,7 +825,7 @@ jobs:
   rust-full-lcov-tool:
     name: rust-full LCOV tool
     needs: [rust-selection]
-    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full')
+    if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -920,7 +939,7 @@ jobs:
   rust-full-shards:
     name: rust-full shard ${{ matrix.shard }}
     needs: [rust-selection]
-    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full')
+    if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -1047,7 +1066,7 @@ jobs:
   rust-full-policy:
     name: rust-full policy
     needs: [rust-selection]
-    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full')
+    if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -1271,7 +1290,7 @@ jobs:
   rust-coverage:
     name: rust-coverage
     needs: [rust-selection, rust-full-lcov-tool, rust-full-shards, rust-full-policy, rust-partial, rust-skip]
-    if: always()
+    if: always() && github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -1670,7 +1689,7 @@ jobs:
   rust-gate:
     name: rust-gate
     needs: [rust-lint, rust-deny, rust-full-shards, rust-full-policy, rust-partial, rust-skip]
-    if: always()
+    if: always() && github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - name: Require every Rust lane to pass
@@ -1699,6 +1718,7 @@ jobs:
           esac
 
   contains-pins:
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # This profile matches the published dependencies.
@@ -1742,6 +1762,7 @@ jobs:
   # A pull request fetches only that history, every other event all of it.
   # CI uses a separate checksum-pinned release bootstrap from local pre-commit.
   gitleaks:
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -1861,6 +1882,7 @@ jobs:
   # Generator and local metadata drift checks. Uses a sparse checkout because
   # Legacy larch-logs fixtures are not part of the generated runtime surface.
   agent-sync:
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -1912,6 +1934,7 @@ jobs:
   # `agent-sync` so generated-file checks can use sparse checkout without
   # weakening scan scope. It doesn't see what only a merge adds; `gitleaks` does.
   trufflehog:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

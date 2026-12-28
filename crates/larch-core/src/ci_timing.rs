@@ -23,6 +23,8 @@ const JOBS_KIND: &str = "jobs";
 const RUST_JOBS_KIND: &str = "rust-jobs";
 const HARNESS_SENTINEL: &str = "LARCH_HARNESS_TIMING\t";
 const HARNESS_BOOTSTRAP_SENTINEL: &str = "LARCH_HARNESS_BOOTSTRAP\t";
+/// A manual run always has the sharded jobs. A push run has none of them.
+const SAMPLED_EVENT: &str = "workflow_dispatch";
 
 static HARNESS_JOB_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"test-harnesses \((\d+)\)").expect("valid harness job regex"));
@@ -36,7 +38,7 @@ pub const MAX_CI_TIMING_REQUIRED_TARGETS: usize = 4_096;
 /// Run selection shared by the harness and Rust-job collectors.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CiTimingRunSelection {
-    /// Fetch recent successful runs with the legacy branch and workflow filters.
+    /// Fetch recent successful manual runs of one workflow on one branch.
     Recent {
         branch: String,
         workflow: String,
@@ -336,6 +338,7 @@ async fn select_run_ids(
             let filters = WorkflowRunFilters {
                 branch: Some(branch.clone()),
                 workflow: Some(workflow.clone()),
+                event: Some(String::from(SAMPLED_EVENT)),
                 status: Some(String::from("success")),
                 limit: *limit,
                 ..WorkflowRunFilters::default()
@@ -346,7 +349,9 @@ async fn select_run_ids(
             Ok(runs
                 .into_iter()
                 .filter(|run| {
-                    run.status == "completed" && run.conclusion.as_deref() == Some("success")
+                    run.event == SAMPLED_EVENT
+                        && run.status == "completed"
+                        && run.conclusion.as_deref() == Some("success")
                 })
                 .take(*limit)
                 .map(|run| run.database_id)

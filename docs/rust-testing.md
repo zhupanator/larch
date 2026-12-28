@@ -115,6 +115,33 @@ duplicate owners, a new CLI exception, non-atomic command state, and inventory
 drift. The adapter and CLI suites supply the SHA-1/SHA-256, case, path, filter,
 hook, credential, worktree, interruption, recovery, and `git fsck` fixtures.
 
+## Prepared git repositories
+
+A test that needs a git repository copies a prepared one, so it starts no `git`
+to build it (#10056). `test_data/git/<scenario>/` holds `repository.tar` and
+`manifest.txt`, which lists the refs, commits, files with their modes, index,
+status and settings of each repository in the archive. Review a change of an
+archive by its manifest.
+
+- `GitRepository::stored(StoredGit::<scenario>)` gives a test its own copy of the
+  part `repo`, and `StoredGit::unpack` of any other part.
+  `GitRepository::builder(GitFixture::Refs)` uses a stored repository too, for
+  SHA-1 and for SHA-256.
+- An archive holds only files and folders. Unpacking refuses a path that leaves
+  the folder, and never links a file or writes over one. `@WORKSPACE@` in a
+  stored file becomes the folder of the test.
+- `make store-git` writes every archive with the installed `git`, and
+  `make check-stored-git` compares them with new ones. CI runs the check in
+  `rust-lint`. No test runs either.
+- Two runs give the same bytes: names and dates are fixed, objects are stored
+  without compression, and the index holds no dates or inodes, as after
+  `git read-tree`. Logs, hooks, locks and settings for the host's file system are
+  left out.
+
+To add a scenario, add it to `StoredGit` and its commands to `generate` in
+`crates/larch-test-support/src/stored_git.rs`, create its two files empty, since
+the build includes them, and run `make store-git`.
+
 ## Run-log fixtures and reporting parity
 
 `larch-test-support` owns offline run-log corpora for the #7683 reporting
@@ -427,6 +454,44 @@ follows:
   cache-off full shard and policy path as the control, uses the same coverage
   action and profile, and uploads a uniquely named verification artifact.
 
+### After each merge
+
+Every push to `main` starts the `CI` workflow, and there its `after-merge` job
+alone. That job calls `.github/workflows/after-merge.yaml`, which runs every
+check on Linux for that commit: the linters, format, Clippy, dependency policy,
+the policy scan, generated files, contains-pins, plugin validation, bootstrap
+integration, findings classification, the regression harnesses, all tests and
+doctests, and both secret scans over the full history. The caches are still
+published by `main-cache-publication.yaml`.
+
+- Each commit has a concurrency group of its own, so the next merge cancels
+  no run.
+- `build` compiles `larch` in the plain profile. The jobs that use it refuse it
+  when it is missing, when its checksum differs, or when it is of another commit.
+- `tests` compiles the instrumented `larch` itself and runs all tests in one job,
+  with the line floor and the exclusions of a pull request. The policy scan runs
+  with the plain `larch`, so the lines that only it executes count on a pull
+  request and not here.
+- A job runs its later checks even when an earlier one failed, so one run names
+  everything that is wrong. There are few jobs because pull requests share the
+  limit on jobs at one time.
+
+The jobs belong to the `CI` run, so `larch ci main-health` reads their result as
+that of any push run of `CI`. What installed versions do with it:
+
+- `/implement --merge` waits up to 600 s for the run of the newest commit on
+  `main` before it merges, and for the run of its own merge commit after that. A
+  run that is still pending then ends the step as stalled. Run the step again
+  once the run has ended.
+- When `main` is red before the merge, the merge stops with `main-ci-fail`, and
+  the repair goes on the feature branch. When the merge commit is red, the
+  failed jobs run again once. If they fail again, the run stops with
+  `postmerge-main-ci-fail` for the
+  [emergency repair](workflow-lifecycle.md#main-health-gate-and-post-merge-push-watch).
+- `/implement-epic` waits up to one hour for the merge commit's run in its
+  `post-merge` check, and treats a red run as a bug.
+- `/release` does not read this run.
+
 ### Rust coverage shard count
 
 The production matrix uses four hash partitions. This is a measured tradeoff,
@@ -575,7 +640,8 @@ The workflow enforces these modes after both live observation windows completed:
 - `full` runs format, full Clippy, dependency policy, full coverage, doctests,
   repository policy, plugin projection validation, and the Linux artifact for
   bootstrap integration tests. Manual dispatches and merge-queue runs always take
-  this path. A normal push to `main` runs only trusted cache publication.
+  this path. A push to `main` runs [everything once more](#after-each-merge)
+  in jobs of its own.
 - `partial` accepts only Rust-source changes whose Cargo-metadata package
   closure is a strict subset of the workspace and contains `larch-cli`. The
   closure includes every transitive normal, build, and dev reverse dependency edge,

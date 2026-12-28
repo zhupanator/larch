@@ -18,6 +18,7 @@ HARNESS_MARK ?= sh -c 'timer=target/harness-mark/larch-harness-mark; LARCH_HARNE
 
 .PHONY: test-findings-classification test-review-findings-classification test-review-and-fix-step5-starting-round test-file-bug-structure test-learn-from-bugs-structure
 .PHONY: test-prompt-template-invariants
+.PHONY: store-git check-stored-git
 .PHONY: test-larch-log-write-round
 .PHONY: test-scout-dynamic-archetypes
 .PHONY: test-plan-review test-plan-review-panel
@@ -102,6 +103,14 @@ rust-test:
 	cargo test --workspace --all-features --locked --no-fail-fast -- --test-threads "$(RUST_TEST_THREADS)" || result=$$?; \
 	crates/larch-test-support/isolation/run-test.sh --clean; \
 	exit "$$result"
+
+# The prepared git repositories of the tests (docs/rust-testing.md): write them
+# with the installed git, or compare the stored ones with new ones.
+store-git:
+	cargo run --quiet --locked --package larch-test-support --bin store-git -- write
+
+check-stored-git:
+	cargo run --quiet --locked --package larch-test-support --bin store-git -- check
 
 rust-lint:
 	cargo run --quiet --locked --package larch-cli -- lint all

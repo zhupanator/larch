@@ -2,6 +2,7 @@
 //! test starts no `git` to build one. See `docs/rust-testing.md`.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fmt::Write as _,
     fs,
@@ -19,6 +20,9 @@ use crate::{
 
 /// Stands in a stored file for the workspace that a repository is unpacked for.
 const WORKSPACE: &str = "@WORKSPACE@";
+
+/// How many bytes of a file that differs are shown.
+const SHOWN: usize = 400;
 
 /// A stored scenario: one or more repositories, each a part of its archive.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,6 +42,7 @@ struct Entry {
     contents: Contents,
 }
 
+#[derive(Eq, PartialEq)]
 enum Contents {
     Directory,
     File {
@@ -46,6 +51,20 @@ enum Contents {
         /// Whether the bytes name the workspace.
         placed: bool,
     },
+}
+
+impl Contents {
+    /// The kind, mode, size and first bytes, to tell one from another.
+    fn summary(&self) -> String {
+        match self {
+            Self::Directory => "a folder".to_owned(),
+            Self::File { bytes, mode, .. } => format!(
+                "mode {mode:o}, {} bytes \"{}\"",
+                bytes.len(),
+                bytes[..bytes.len().min(SHOWN)].escape_ascii()
+            ),
+        }
+    }
 }
 
 impl StoredGit {
@@ -145,6 +164,36 @@ impl StoredGit {
         entries.sort_by(|one, other| one.path.cmp(&other.path));
         Ok((write_archive(&entries)?, manifest))
     }
+}
+
+/// What differs between two archives, a line for each file or folder: `stored`
+/// is the one kept, `new` the one just made.
+///
+/// # Errors
+/// Refuses a damaged archive.
+pub fn archive_differences(stored: &[u8], new: &[u8]) -> io::Result<Vec<String>> {
+    let (stored, new) = (by_path(stored)?, by_path(new)?);
+    let mut lines = Vec::new();
+    for path in stored.keys().chain(new.keys()).collect::<BTreeSet<_>>() {
+        match (stored.get(path), new.get(path)) {
+            (Some(_), None) => lines.push(format!("{path}: only in the stored archive")),
+            (None, Some(_)) => lines.push(format!("{path}: only in the new archive")),
+            (Some(stored), Some(new)) if stored != new => lines.push(format!(
+                "{path}: stored {}, new {}",
+                stored.summary(),
+                new.summary()
+            )),
+            _ => {}
+        }
+    }
+    Ok(lines)
+}
+
+fn by_path(archive: &[u8]) -> io::Result<BTreeMap<String, Contents>> {
+    Ok(read_archive(archive)?
+        .into_iter()
+        .map(|entry| (entry.path, entry.contents))
+        .collect())
 }
 
 fn invalid(message: String) -> io::Error {
@@ -462,6 +511,37 @@ mod tests {
         for kind in [tar::EntryType::Symlink, tar::EntryType::Link] {
             assert!(read_archive(&archive_of("repo/a", kind)).is_err());
         }
+    }
+
+    #[test]
+    fn a_difference_names_its_file() {
+        let entry = |path: &str, bytes: &[u8]| Entry {
+            path: path.to_owned(),
+            contents: Contents::File {
+                bytes: bytes.to_vec(),
+                mode: 0o644,
+                placed: false,
+            },
+        };
+        let archive = |entries: &[Entry]| write_archive(entries).expect("archive");
+        let stored = archive(&[entry("repo/a", b"one"), entry("repo/b", b"\n")]);
+        let new = archive(&[
+            entry("repo/a", b"one"),
+            entry("repo/b", b""),
+            entry("repo/c", b""),
+        ]);
+        assert_eq!(
+            archive_differences(&stored, &new).expect("read"),
+            [
+                "repo/b: stored mode 644, 1 bytes \"\\n\", new mode 644, 0 bytes \"\"",
+                "repo/c: only in the new archive"
+            ]
+        );
+        assert!(
+            archive_differences(&stored, &stored)
+                .expect("read")
+                .is_empty()
+        );
     }
 
     #[test]

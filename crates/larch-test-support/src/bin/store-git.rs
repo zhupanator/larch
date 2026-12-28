@@ -3,7 +3,7 @@
 
 use std::{env, fs, path::Path, process::ExitCode};
 
-use larch_test_support::StoredGit;
+use larch_test_support::{StoredGit, archive_differences};
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = env::args().skip(1).collect();
@@ -36,10 +36,17 @@ fn main() -> ExitCode {
             ("manifest.txt", manifest.as_bytes()),
         ] {
             let path = folder.join(file);
-            if fs::read(&path).is_ok_and(|stored| stored == new) {
+            let stored = fs::read(&path).unwrap_or_default();
+            if stored == new {
                 continue;
             }
             println!("test_data/git/{}/{file} differs", scenario.name());
+            if file == "repository.tar" {
+                // An unreadable stored archive has no entries to compare.
+                for line in archive_differences(&stored, new).unwrap_or_default() {
+                    println!("  {line}");
+                }
+            }
             differs = true;
             if !check
                 && let Err(error) = fs::create_dir_all(&folder).and_then(|()| fs::write(&path, new))

@@ -84,6 +84,7 @@ crates/larch-cli/src/implement_epic_commands/review_cli.rs	gix-read	#7671	typed-
 crates/larch-cli/src/implement_epic_commands/rows.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/implement_epic_commands/same.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/implement_epic_commands/scripted.rs	git-cli	#7671	typed-cli,typed-read
+crates/larch-cli/src/implement_epic_commands/tests/real_trees.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/analyze_bugs_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/analyze_bugs_sweep.rs	gix-read	#7671	typed-read

@@ -431,7 +431,8 @@ fn clear_index_dates(repository: &GitRepository, directory: &Path) -> Result<(),
 /// A git config with its sections, and the settings in each, in one order: the
 /// order in which `git` writes them differs from one version to another. The
 /// values of one key keep theirs.
-fn sorted_config(text: &str) -> String {
+#[must_use]
+pub fn sorted_config(text: &str) -> String {
     let mut sections: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut section = "";
     for line in text.lines() {

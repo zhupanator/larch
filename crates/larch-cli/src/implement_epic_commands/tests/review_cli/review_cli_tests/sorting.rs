@@ -87,6 +87,7 @@ mod sorting_tests {
                 round: 1,
                 prs: self.prs.join(","),
                 clone: clone.to_path_buf(),
+                spent: None,
             }
         }
 
@@ -126,6 +127,31 @@ mod sorting_tests {
                 (&call, admitted),
                 stop,
             ))
+        }
+
+        /// [`Self::sort_as`], its process gone once `launched` is told.
+        fn cut_off(&self, args: &SortFindingsArgs, launched: &tokio::sync::Notify) {
+            let limits = cli_limits(|_| None).expect("limits");
+            let path = format!("{}:/usr/bin:/bin", self.bin.display());
+            let environment = [(ChildEnvironment::Path, OsString::from(path))];
+            let call = CallSetup {
+                runner: &*self.programs,
+                pins: &PanelPins::shipped().expect("shipped pins"),
+                limits: &limits,
+                environment: &environment,
+                codex_env_key: false,
+                codex_route: larch_core::accounts::AccountRoute::Login,
+                account: None,
+            };
+            block_on(async {
+                let forge = self.world.dyn_forge();
+                tokio::select! {
+                    ended = sort_findings(forge, &self.run, args, (&call, &|_| Ok(())), pending()) => {
+                        panic!("the judge's call ended: {:?}", ended.map(|one| one.lines));
+                    }
+                    () = launched.notified() => {}
+                }
+            });
         }
 
         fn sort(&self, clone: &Path) -> Outcome {
@@ -196,6 +222,62 @@ mod sorting_tests {
         answers(&format!(
             "<<<IMPLEMENT-EPIC-ANSWER\n{text}\nIMPLEMENT-EPIC-ANSWER>>>"
         ))
+    }
+
+    /// #10100: a judge's call cut off after its launch is held, and never made
+    /// again until the owner counts it as a failed attempt; then the next one
+    /// sorts, and `--spent` has no call left to count.
+    #[test]
+    fn a_judges_call_cut_off_is_not_made_again_by_itself() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        setup.one_claim(&clone);
+        let launched = Arc::new(tokio::sync::Notify::new());
+        let of = Arc::clone(&launched);
+        let hangs: Step = Arc::new(move || {
+            of.notify_one();
+            Box::pin(pending())
+        });
+        setup.claude_steps(&[hangs, answers(KEPT)]);
+        let args = setup.sorting_args(&clone);
+        setup.cut_off(&args, &launched);
+        assert_eq!(setup.claude_calls().len(), 1);
+        for _ in 0..2 {
+            let held = setup.sort(&clone);
+            assert_eq!(held.code, 7, "{:?}", held.lines);
+            assert!(
+                last(&held).starts_with("uncertain sort attempt 1 of "),
+                "{:?}",
+                held.lines
+            );
+        }
+        assert_eq!(setup.claude_calls().len(), 1, "no attempt is paid twice");
+        assert_eq!(
+            charged(&setup).last().map(String::as_str),
+            Some("sort opus 1 lost")
+        );
+        let mut spent = args;
+        spent.spent = Some("sort".to_owned());
+        let sorted = setup.sort_as(&spent, None, pending()).expect("sorted");
+        assert_eq!(
+            sorted.lines,
+            [
+                "call opus 2 ok",
+                "sorted sort-1.md: keep 1 file 0 discard 0"
+            ]
+        );
+        assert_eq!(setup.claude_calls().len(), 2);
+        let why = setup
+            .sort_as(&spent, None, pending())
+            .expect_err("none left");
+        assert!(
+            why.contains("sort has no uncertain call in round 1"),
+            "{why}"
+        );
+        spent.spent = Some("codex".to_owned());
+        setup
+            .sort_as(&spent, None, pending())
+            .expect_err("not the judge");
     }
 
     const KEPT: &str = "B001 | KEEP | harm | a.rs:1 is wrong";
@@ -477,6 +559,7 @@ mod sorting_tests {
                 .collect(),
             findings: None,
             answers: None,
+            spent: None,
             before: None,
             paths: None,
         }
@@ -1180,6 +1263,7 @@ mod sorting_tests {
         let list = setup.findings("## 1. blocking: one\n## 2. blocking: two\n");
         let check = |calls: &[(&str, &Path)]| ReviewPanelArgs {
             findings: Some(list.clone()),
+            spent: None,
             before: Some(format!("{},{}", setup.head("low"), setup.head("up"))),
             ..round_of(&setup, "check", 2, calls)
         };

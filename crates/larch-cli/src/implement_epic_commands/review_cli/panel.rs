@@ -606,6 +606,7 @@ pub fn review_panel_with(
             round: args.round,
             prs: args.prs.clone(),
             clone: judge,
+            spent: args.spent.clone(),
         })?;
         lines.extend(sorted.lines);
         if sorted.code != 0 {

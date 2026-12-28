@@ -17,11 +17,13 @@ use crate::{
         binding::with_forge,
         bindings,
         clone::clone_verb,
-        locks,
         outstanding::{self, Outstanding},
         posting::{self, UNCONFIRMED_EXIT},
         read_optional_file,
-        review_cli::panel::{Took, left, log_review, panel_asked, review_panel_holding, standing},
+        review_cli::{
+            panel::{Took, left, log_review, panel_asked, review_panel_holding, standing},
+            sorting::{self, JUDGE, NO_WORD, UNCERTAIN_EXIT},
+        },
         round_files::{counting_files, write_durable},
         round_inputs,
         work::usage_rows,
@@ -52,9 +54,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Exit status of a round held by a call whose outcome nobody knows.
-const UNCERTAIN_EXIT: u8 = 7;
-
 /// Exit status of a refusal no call was spent on, a clone's among them.
 const REFUSED_EXIT: u8 = 1;
 
@@ -72,9 +71,6 @@ const LOCK: &str = ".review-first.lock";
 
 /// The job whose lines were given last.
 const TOLD: &str = ".review-first-told";
-
-/// What `--spent` names the judge's call by.
-const JUDGE: &str = Role::Sort.as_str();
 
 /// Starts a job of the step's directory by its name and its command's words.
 type Start<'a> = &'a dyn Fn(&Path, &str, &[String]) -> Result<String, String>;
@@ -269,10 +265,9 @@ fn unsettled(dir: &Path, files: &Files, round: u32, took: &Took) -> Result<Unset
         };
         if row.role == Role::Sort {
             JUDGE.clone_into(&mut lost.who);
-            let file = record::call_file(round, (row.reviewer, lost.attempt()?));
             let due =
                 inputs::asks_sorting(files, round) && !files.contains_key(&record::file(round));
-            if due && !files.contains_key(&file) {
+            if due && sorting::lost(files, round, row)? {
                 left.uncertain.push(lost);
             }
         } else if row.role == Role::Review {
@@ -349,7 +344,7 @@ fn unrecorded(left: &Outstanding, round: u32) -> Option<Vec<String>> {
 fn uncertain_line(prepared: &Prepared<'_>, one: &Lost) -> String {
     let (reviewer, row) = (&one.who, &one.row);
     format!(
-        "uncertain {reviewer} attempt {} of {}: its process ended with no word, so its CLI may have run and been paid for: count it as a failed attempt with `{OWNED} review-first --run {} --step {} --spent {reviewer}`, which goes on with what is left",
+        "uncertain {reviewer} attempt {} of {}: {NO_WORD}, so its CLI may have run and been paid for: count it as a failed attempt with `{OWNED} review-first --run {} --step {} --spent {reviewer}`, which goes on with what is left",
         row.attempt,
         row.start,
         prepared.run.dir.display(),
@@ -378,12 +373,7 @@ fn spend(prepared: &Prepared<'_>, held: &[Lost], files: &Files) -> Result<(), St
             }
             let batch = Batch::of_round(files, round)?
                 .ok_or_else(|| format!("round {round} has nothing to sort"))?;
-            let why = Err("its process ended with no word".to_owned());
-            let text = batch.call_text((&one.row.start, &one.row.end), &why);
-            let file = batch.call_file((one.row.reviewer, one.attempt()?));
-            // The first of a call's files stands, as where the judge ended.
-            locks::create(&dir.join(&file), &text)
-                .map_err(|why| format!("{file} could not be written: {why}"))?;
+            sorting::count_failed(dir, &batch, &one.row)?;
         }
     }
     Ok(())
@@ -851,6 +841,7 @@ pub(super) fn conduct(
                 answers: None,
                 before: None,
                 paths: (!prepared.paths.is_empty()).then(|| prepared.paths.join(",")),
+                spent: None,
             },
             &waits,
         )?;

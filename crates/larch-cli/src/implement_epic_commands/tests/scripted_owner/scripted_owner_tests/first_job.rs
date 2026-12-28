@@ -761,6 +761,7 @@ fn a_replaced_session_is_noted(kind: ForgeKind) {
         answers: None,
         before: None,
         paths: None,
+        spent: None,
     };
     let lines = vec![line.to_owned(), "wrote findings-1-codex.md".to_owned()];
     let ended = noticed(&args, Ok(Outcome::ok(lines.clone()))).expect("noticed");

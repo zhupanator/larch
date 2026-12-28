@@ -626,7 +626,7 @@ pub struct LandArgs {
     #[arg(long, value_delimiter = ',')]
     prs: Vec<String>,
     /// Protocol 2: the agreed head of each `--prs` PR, 40 hex, in the same order.
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
     heads: Vec<String>,
     /// Protocol 2: run every check the landing makes and merge nothing; one
     /// line a PR. Writes nothing and takes no lock. Refused under protocol 1.
@@ -1032,10 +1032,15 @@ pub struct ReviewedArgs {
     prs: Vec<String>,
     /// One head per PR, comma-separated: 40 hexadecimal digits, or `-` for a
     /// merged PR.
-    #[arg(long, value_delimiter = ',', required = true)]
+    #[arg(
+        long,
+        value_delimiter = ',',
+        required = true,
+        allow_hyphen_values = true
+    )]
     heads: Vec<String>,
     /// One merge commit per PR, comma-separated, `-` for none (the default).
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
     merged: Vec<String>,
     /// Fetch the step's round files from all its PRs first when its files
     /// show no review or hold files carried from an earlier run directory.
@@ -1116,6 +1121,10 @@ pub struct SortFindingsArgs {
     /// The judge's clone, at the PRs' branches.
     #[arg(long)]
     clone: PathBuf,
+    /// `sort`: count the judge's `uncertain` call as a failed attempt, as the
+    /// `uncertain` line says.
+    #[arg(long)]
+    spent: Option<String>,
 }
 
 #[derive(Args, Clone, Debug)]
@@ -1145,11 +1154,15 @@ pub struct ReviewPanelArgs {
     #[arg(long)]
     answers: Option<PathBuf>,
     /// A check's heads the fix started from, one per PR, `-` for a merged PR.
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     before: Option<String>,
     /// As `review-cli` takes it.
     #[arg(long)]
     paths: Option<String>,
+    /// `sort`: count the judge's `uncertain` call as a failed attempt, as the
+    /// `uncertain` line says.
+    #[arg(long)]
+    spent: Option<String>,
 }
 
 /// `review-cli`'s options, every one checked by the command itself so a
@@ -1188,7 +1201,7 @@ pub struct ReviewCliArgs {
     #[arg(long)]
     answers: Option<PathBuf>,
     /// A check's heads the fix started from, one per PR, `-` for a merged PR.
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     before: Option<String>,
     /// The findings a check is limited to, comma-separated.
     #[arg(long)]

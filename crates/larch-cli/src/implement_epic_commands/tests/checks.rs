@@ -316,10 +316,7 @@ mod checks_tests {
         let dir = v1.run.step_dir("s1").expect("step");
         assert_eq!(
             checked(&dir, "findings-2-cursor.md", 2, 0, None),
-            Err(
-                "findings takes 2 counts; answers, compiled and checked take their own flags"
-                    .to_owned()
-            )
+            Err("--kind checked is protocol 2's".to_owned())
         );
         let v58 = steps::check_worker(&CheckWorkerArgs {
             prs: None,

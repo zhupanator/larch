@@ -125,6 +125,22 @@ pub fn parse_bash(source: &str) -> Result<tree_sitter::Tree, LintError> {
         .ok_or_else(|| LintError::new("cannot parse Bash source"))
 }
 
+/// Return the byte range of each Bash comment, in source order.
+#[must_use]
+pub fn bash_comments(tree: &tree_sitter::Tree) -> Vec<std::ops::Range<usize>> {
+    let mut comments = Vec::new();
+    let mut pending = vec![tree.root_node()];
+    while let Some(node) = pending.pop() {
+        if node.kind() == "comment" {
+            comments.push(node.byte_range());
+        }
+        let mut cursor = node.walk();
+        pending.extend(node.children(&mut cursor));
+    }
+    comments.sort_by_key(|range| range.start);
+    comments
+}
+
 /// Return leaf Bash commands, excluding heredoc payloads.
 #[must_use]
 pub fn leaf_bash_commands(tree: &tree_sitter::Tree) -> Vec<tree_sitter::Node<'_>> {

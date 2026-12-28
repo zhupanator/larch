@@ -421,7 +421,7 @@ post-change shard cohorts before it accepts the result.
 
 The Bash-harness matrix deliberately excludes Cargo-backed Make targets. The
 following focused local targets are covered by the stronger full-workspace
-`cargo llvm-cov nextest --no-report --workspace --all-features --locked`
+`cargo llvm-cov nextest --no-report --no-fail-fast --workspace --all-features --locked`
 execution in `rust-full-shards`:
 
 Each listed Make recipe is the shared `$(HARNESS_MARK) --label $@ --` prefix
@@ -464,7 +464,8 @@ environment exported by `cargo llvm-cov show-env`. The same environment then
 builds the `larch` CLI with Cargo's `--profile test`, which resolves to
 `target/llvm-cov-target/debug/larch`; it does not compile a second CLI with the
 dev profile or build an uninstrumented `target/debug/larch`. Each cell runs its
-`cargo llvm-cov nextest --no-report --partition hash:N/4` partition. Shard 1
+`cargo llvm-cov nextest --no-report --no-fail-fast --partition hash:N/4`
+partition. A red cell still runs all its tests and names each one that fails. Shard 1
 also runs a separate `cargo test --doc --workspace --all-features --locked
 --target-dir target/llvm-cov-target` command under the same
 `cargo llvm-cov show-env` environment. `--no-report` preserves the coverage

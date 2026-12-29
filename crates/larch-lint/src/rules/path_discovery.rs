@@ -63,7 +63,7 @@ fn workspace_package_prefixes(root: &Path) -> Result<Option<BTreeSet<String>>, L
         .manifest_path(&manifest)
         .current_dir(root)
         .no_deps()
-        .exec()
+        .exec() // lint-subprocess-via-runner: ok reads Cargo's own metadata
         .map_err(|error| LintError::new(format!("cannot read Cargo metadata: {error}")))?;
     let mut prefixes = BTreeSet::new();
     for package in metadata.packages {

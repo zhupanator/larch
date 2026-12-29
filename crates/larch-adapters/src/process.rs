@@ -2301,7 +2301,7 @@ mod tests {
             let temp = tempfile::tempdir().expect("temp");
             let ran = temp.path().join("ran");
             let name = std::thread::current().name().expect("name").to_owned();
-            let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            let status = std::process::Command::new(std::env::current_exe().expect("test binary")) // lint-subprocess-via-runner: ok test-only child, in which no other test starts a program
                 .args(["--exact", &name, "--nocapture"])
                 .env(ALONE, &ran)
                 .status()
@@ -2326,7 +2326,7 @@ mod tests {
         );
         let file = std::fs::File::create(&path).expect("file");
         assert_eq!(probe(), OpenFileHolderStatus::Absent);
-        let mut child = std::process::Command::new("/bin/sleep")
+        let mut child = std::process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the test needs a real process that holds a file or a folder
             .arg("600")
             .stdin(file)
             .spawn()
@@ -2373,7 +2373,7 @@ mod tests {
         let script =
             "exec 9<&0 0</dev/null; echo up; while [ $SECONDS -lt 600 ]; do : < /dev/null; done";
         let mut child = Ended(
-            std::process::Command::new("/bin/bash")
+            std::process::Command::new("/bin/bash") // lint-subprocess-via-runner: ok the test needs a real process that holds a file or a folder
                 .args(["-c", script])
                 .stdin(file)
                 .stdout(std::process::Stdio::piped())
@@ -2430,7 +2430,7 @@ mod tests {
     #[test]
     fn an_unread_process_is_read_again_until_it_leaves_the_accounts_list() {
         let own = std::process::id();
-        let mut child = std::process::Command::new("/bin/sleep")
+        let mut child = std::process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the test asks the kernel about a real process
             .arg("600")
             .spawn()
             .expect("sleep");
@@ -2493,7 +2493,7 @@ mod tests {
     #[test]
     fn a_process_missing_from_the_first_list_is_read() {
         let own = std::process::id();
-        let mut child = std::process::Command::new("/bin/sleep")
+        let mut child = std::process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the test asks the kernel about a real process
             .arg("600")
             .spawn()
             .expect("sleep");
@@ -2518,7 +2518,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_process_without_open_files_can_be_read() {
-        let mut child = std::process::Command::new("/bin/bash")
+        let mut child = std::process::Command::new("/bin/bash") // lint-subprocess-via-runner: ok the test asks the kernel about a real process
             .args([
                 "-c",
                 "i=3; while [ $i -lt 256 ]; do eval \"exec $i>&-\"; i=$((i + 1)); done; exec 0<&- 1>&- 2>&- /bin/sleep 600",
@@ -2582,7 +2582,7 @@ mod tests {
                 .map(|paths| paths.iter().filter(|path| **path == dir).count())
         };
         assert_eq!(works_in(), Some(0));
-        let mut child = std::process::Command::new("/bin/sleep")
+        let mut child = std::process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the test needs a real process that holds a file or a folder
             .arg("600")
             .current_dir(&dir)
             .spawn()
@@ -2599,7 +2599,7 @@ mod tests {
     fn a_live_process_that_stays_unreadable_leaves_no_working_directories() {
         let temp = tempfile::tempdir().expect("temp");
         let dir = temp.path().canonicalize().expect("real path");
-        let mut child = std::process::Command::new("/bin/sleep")
+        let mut child = std::process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the test needs a real process that holds a file or a folder
             .arg("600")
             .current_dir(&dir)
             .spawn()

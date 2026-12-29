@@ -762,6 +762,7 @@ mod tests {
 
     #[test]
     fn a_cargo_call_sees_only_its_own_environment_and_never_starts_after_a_cancellation() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let directory = tempfile::tempdir().expect("directory");
         let seen = directory.path().join("seen");
         let environment = fake_cargo(directory.path(), "/usr/bin/env > seen; exit $(cat code)");
@@ -792,6 +793,7 @@ mod tests {
 
     #[test]
     fn a_release_compiles_the_executable_and_starts_no_test() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let directory = tempfile::tempdir().expect("directory");
         let environment = fake_cargo(directory.path(), "echo \"$*\" >> ran");
         let roots = [("/Users/someone".to_owned(), "/build/home")];
@@ -819,6 +821,7 @@ mod tests {
 
     #[test]
     fn a_cancelled_cargo_call_stops_with_every_process_below_it() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let directory = tempfile::tempdir().expect("directory");
         let children = directory.path().join("children");
         // One child in the call's process group and one in its own group. Both
@@ -931,6 +934,7 @@ mod tests {
 
     #[test]
     fn a_finished_archive_is_reused_only_for_its_own_commit_and_unchanged() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let directory = tempfile::tempdir().expect("directory");
         let root = directory.path().join("cache");
         let binary = directory.path().join("larch");
@@ -983,6 +987,7 @@ mod tests {
 
     #[test]
     fn a_build_that_fails_after_the_compile_is_continued_by_the_next_call() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let fixture = Fixture::new();
         let (repo, root) = (fixture.repo(), fixture.root());
         let worktrees = fixture.worktrees(&repo);
@@ -1076,6 +1081,7 @@ mod tests {
 
     #[test]
     fn only_a_failure_that_says_nothing_against_the_executable_keeps_the_work() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let fixture = Fixture::new();
         let (repo, root) = (fixture.repo(), fixture.root());
         let worktrees = fixture.worktrees(&repo);
@@ -1180,6 +1186,7 @@ mod tests {
 
     #[test]
     fn a_cargo_call_that_kills_itself_leaves_no_work_for_the_next_call() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let directory = tempfile::tempdir().expect("directory");
         for (script, reusable) in [("kill -KILL $$", false), ("exit 101", true)] {
             let environment = fake_cargo(directory.path(), script);

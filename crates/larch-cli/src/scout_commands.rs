@@ -1553,6 +1553,7 @@ mod tests {
 
     #[test]
     fn dynamic_diff_mode_stages_context_and_publishes_the_claude_winner() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let root = unique_root("diff-mode");
         let diff = root.join("review.diff");
         let plan = root.join("plan.md");

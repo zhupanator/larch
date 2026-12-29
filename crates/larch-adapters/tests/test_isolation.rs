@@ -166,7 +166,7 @@ fn a_test_is_given_one_certificate_in_place_of_the_systems() {
         fs::canonicalize(own).expect("the checkout's file")
     );
     let trusted = fs::read_to_string(trusted).expect("certificates");
-    assert_eq!(trusted.matches("-----BEGIN ").count(), 1, "{trusted}");
+    assert_eq!(trusted.matches("-----BEGIN ").count(), 1);
     assert!(trusted.starts_with("-----BEGIN CERTIFICATE-----"));
 }
 

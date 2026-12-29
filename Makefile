@@ -2,14 +2,14 @@
 # Thin wrapper around pre-commit. Linter definitions live in .pre-commit-config.yaml.
 
 # No recipe gets a credential of the caller: what it runs is the code of a branch,
-# and its output is kept. The names are larch's own list, with the patterns of
-# `filter`. Only the driver of `make validate` keeps two, with which `gh` can sign
-# in; it withholds them from every check (`SIGN_IN` in its host.rs).
-SIGNING_IN := validate validate-watch validate-watch-worker validate-wait validate-quick
-CREDENTIALS := $(filter $(shell cat crates/larch-core/data/credential-names.txt),$(.VARIABLES))
-ifneq ($(filter $(SIGNING_IN),$(MAKECMDGOALS)),)
-CREDENTIALS := $(filter-out GH_TOKEN GITHUB_TOKEN,$(CREDENTIALS))
+# and its output is kept. `gh` signs in by `gh auth login`. Make 3.81 gives
+# `$(shell)` the caller's whole environment, so use none that starts such code.
+include crates/larch-core/data/credential-names.mk
+ifeq ($(strip $(CREDENTIAL_NAMES)),)
+$(error the list of credential names is empty)
 endif
+override CREDENTIALS := $(filter $(CREDENTIAL_NAMES),$(.VARIABLES))
+$(foreach name,$(CREDENTIALS),$(if $(filter command,$(origin $(name))),$(error make would give $(name) to every recipe; leave it out)))
 unexport $(CREDENTIALS)
 
 CARGO_DENY_VERSION ?= 0.22.2
@@ -152,10 +152,10 @@ lint-only:
 VALIDATE_DRIVER := target/validate/larch-validate
 VALIDATE_PINS := crates/larch-validate/src/pins.rs .github/workflows/requirements-lint.txt .github/workflows/requirements-agent-linters.txt
 # One directory for each set of versions, so that no version replaces another.
-VALIDATE_TOOLS = $(HOME)/.cache/larch-validate/tools/$(shell cat $(VALIDATE_PINS) | cksum | cut -d' ' -f1)
+VALIDATE_TOOLS = $(HOME)/.cache/larch-validate/tools/$$(cat $(VALIDATE_PINS) | cksum | cut -d' ' -f1)
 VALIDATE_RUN = LARCH_VALIDATE_TOOLS="$(VALIDATE_TOOLS)" PATH="$(VALIDATE_TOOLS)/bin:$$PATH" $(VALIDATE_DRIVER)
 
-$(VALIDATE_DRIVER): $(wildcard crates/larch-validate/src/*.rs) crates/larch-core/src/credential_names.rs crates/larch-core/data/credential-names.txt rust-toolchain.toml
+$(VALIDATE_DRIVER): $(wildcard crates/larch-validate/src/*.rs) crates/larch-core/src/credential_names.rs crates/larch-core/data/credential-names.mk rust-toolchain.toml
 	@mkdir -p target/validate
 	@rustc --edition=2024 --crate-name larch_validate crates/larch-validate/src/main.rs -o $(VALIDATE_DRIVER).$$PPID && mv $(VALIDATE_DRIVER).$$PPID $(VALIDATE_DRIVER)
 

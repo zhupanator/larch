@@ -72,7 +72,7 @@ Use `scripts/larch.sh ship pr` for the live driver and `scripts/larch.sh report-
 
 ## Environment variables
 
-Never print the value of an environment variable that you did not set yourself, in a command, log, file, issue, or prompt. A shell can hold a credential under any name, `LARCH_*` included, and what a command prints goes to the model's provider. `env`, `printenv`, `set`, and `export -p` print values, also through `grep`. List names only:
+List environment variables by name only, never with values. A shell can hold a credential under any name, `LARCH_*` included, and what a command prints goes to the model's provider. `env`, `printenv`, `export -p`, and `set` without arguments print every value, also through `grep`. Use:
 
 ```bash
 awk 'BEGIN { for (name in ENVIRON) print name }' | grep '^LARCH' | sort

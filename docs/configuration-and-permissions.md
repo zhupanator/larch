@@ -426,15 +426,15 @@ them.
 See the [Google ADC security contract](security/supply-chain-credentials-and-services.md#google-application-default-credentials)
 for the canonical trust boundary.
 
-### Look at settings without showing secrets
+### List settings by name only
 
-`env | grep LARCH` prints values, and in an agent's session they go to the
-model's provider. A shell can hold a credential under any name. List the names,
-and then ask only for a setting that you know:
+A shell can hold a credential under any name, `LARCH_*` included, and in an
+agent's session what a command prints goes to the model's provider. `env`,
+`printenv`, `export -p`, and `set` without arguments print every value, also
+through `grep`. List names only:
 
 ```bash
 awk 'BEGIN { for (name in ENVIRON) print name }' | grep '^LARCH' | sort
-printf '%s\n' "${LARCH_CODEX_MODEL-not set}"
 ```
 
 ### GitHub CLI authentication

@@ -1029,7 +1029,7 @@ reader may treat it as such.
   closes `~/.config/gh`, `~/.ssh`, the keychain, git's files of passwords, the
   directories that `GH_CONFIG_DIR` and `XDG_CONFIG_HOME` name, and the sockets of
   ssh agents to them. Variables with logins are removed: no check, on any
-  system, gets one that `crates/larch-core/data/credential-names.txt` lists, and
+  system, gets one that `crates/larch-core/data/credential-names.mk` lists, and
   neither does a recipe of the Makefile. When `XDG_CONFIG_HOME`
   names `~/.config` or a directory above it, only the logins in it are closed,
   since git can't run without its settings. Without `HOME` or the sandbox, no

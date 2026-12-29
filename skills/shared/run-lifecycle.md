@@ -7,6 +7,9 @@ Before running a lifecycle command, resolve `<name>` in the machine-checked
 generic start and terminal commands below. A named row selects its registered
 owners instead. Do not run a second lifecycle path for a named skill.
 
+In every skill, list environment variables by name only, never with values
+(`env`, `printenv`): see rule 6 of `skills/shared/orchestrator-never.md`.
+
 Only for a skill resolved through the `*` row, run this command at invocation
 start before the skill performs work:
 

@@ -519,8 +519,8 @@ mod tests {
         }
     }
 
-    /// Prints the made-up credentials as each kind of step gets them. It runs in
-    /// a process of its own, to which the next test gives them.
+    /// Says which of the made-up variables each kind of step gets, never a value.
+    /// The next test starts it, in a process of its own.
     #[test]
     #[ignore = "the next test starts it"]
     fn what_a_step_gets() {
@@ -529,7 +529,7 @@ mod tests {
             own_groups: true,
             answer_within: CALL,
         };
-        let shows = "echo ${ODD_TOKEN-none} ${OPENAI_API_KEY-none} ${GH_TOKEN-none} ${PLAIN-none}";
+        let shows = "echo ${ODD_TOKEN+odd} ${GH_TOKEN+gh} ${GITHUB_TOKEN+github} ${PLAIN+plain}";
         let step = Step::new("shows", Path::new("/"), &["sh", "-c", shows]);
         let home = tempfile::tempdir().expect("home");
         let log = home.path().join("log");
@@ -542,58 +542,69 @@ mod tests {
         println!("signs in: {signs_in}");
     }
 
+    /// A program with made-up credentials and none of the caller's.
+    fn given(program: impl AsRef<std::ffi::OsStr>) -> Command {
+        let mut command = Command::new(program); // lint-subprocess-via-runner: ok the test needs made-up credentials in the environment of a caller
+        command.env_clear();
+        for name in ["PATH", "HOME", "TMPDIR"] {
+            command.envs(std::env::var_os(name).map(|value| (name, value)));
+        }
+        for name in ["ODD_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "PLAIN"] {
+            command.env(name, "made-up");
+        }
+        command
+    }
+
     #[test]
-    fn a_check_gets_no_credential_and_gh_only_its_own() {
+    fn a_check_gets_no_credential_and_what_signs_in_only_its_own() {
         let _alone = starts();
-        let output = Command::new(std::env::current_exe().expect("this program")) // lint-subprocess-via-runner: ok the test needs made-up credentials in the environment of a caller
+        let output = given(std::env::current_exe().expect("this program"))
             .args(["--exact", "host::tests::what_a_step_gets", "--ignored"])
             .args(["--nocapture", "--test-threads", "1"])
-            .envs([
-                ("ODD_TOKEN", "made-up-1"),
-                ("OPENAI_API_KEY", "made-up-2"),
-                ("GH_TOKEN", "made-up-3"),
-                ("PLAIN", "plain"),
-            ])
             .output()
             .expect("a run");
         let text = String::from_utf8(output.stdout).expect("text");
-        assert!(text.contains("check: none none none plain\n"), "{text}");
-        assert!(
-            text.contains("signs in: none none made-up-3 plain\n"),
-            "{text}"
-        );
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains("check: plain\n"), "{text}");
+        assert!(text.contains("signs in: gh github plain\n"), "{text}");
     }
 
     #[test]
     fn make_gives_no_recipe_a_credential() {
         let _alone = starts();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let home = tempfile::tempdir().expect("home");
         let file = home.path().join("Makefile");
-        // `cd` of `-C` comes first, so this includes the repository's own.
-        let shows = "include Makefile\nshows:\n\t@echo $${ODD_TOKEN-none} $${GH_TOKEN-none} $${PLAIN-none}\n";
-        fs::write(&file, shows).expect("makefile");
-        for (goals, seen) in [
-            (&["shows"][..], "none none plain"),
-            // Beside a goal that signs in, whose driver is `true` here.
-            (&["shows", "validate-wait"], "none made-up-2 plain"),
-        ] {
-            let output = Command::new("make") // lint-subprocess-via-runner: ok the test needs made-up credentials in the environment of a caller
+        // `-C` comes first, so this includes the repository's own.
+        let shows =
+            "echo $${ODD_TOKEN+odd} $${GH_TOKEN+gh} $${GITHUB_TOKEN+github} $${PLAIN+plain}";
+        let text = format!("include Makefile\nVALIDATE_RUN = {shows}; true\nshows:\n\t@{shows}\n");
+        fs::write(&file, text).expect("makefile");
+        let make = |arguments: &[&str]| {
+            given("make")
                 .args(["--no-print-directory", "-C"])
-                .arg(&root)
-                .arg("-f")
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+                .args(["-o", "target/validate/larch-validate", "-f"])
                 .arg(&file)
-                .args(["VALIDATE_DRIVER=/usr/bin/true", "VALIDATE_RUN=true"])
-                .args(goals)
-                .envs([
-                    ("ODD_TOKEN", "made-up-1"),
-                    ("GH_TOKEN", "made-up-2"),
-                    ("PLAIN", "plain"),
-                ])
+                .args(arguments)
                 .output()
-                .expect("a run");
-            let text = String::from_utf8(output.stdout).expect("text");
-            assert_eq!(text.lines().next(), Some(seen), "{goals:?}");
+                .expect("a run")
+        };
+        let output = make(&["shows", "validate"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "plain\nplain\n");
+        for (setting, why) in [
+            // Make hands its command line on in MAKEFLAGS.
+            ("ODD_TOKEN=made-up", "give ODD_TOKEN to every recipe"),
+            // Nobody can empty the list.
+            ("CREDENTIAL_NAMES=", ""),
+            ("CREDENTIALS=", ""),
+        ] {
+            let output = make(&["shows", setting]);
+            let told = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.success(), why.is_empty(), "{setting}: {told}");
+            assert!(told.contains(why) && !told.contains("made-up"), "{told}");
+            let seen = String::from_utf8_lossy(&output.stdout);
+            assert!(["", "plain\n"].contains(&&*seen), "{setting}: {seen}");
         }
     }
 }

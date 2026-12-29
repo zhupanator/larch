@@ -93,6 +93,8 @@ Note the ordering: because `Skill(larch:...)` begins with `l` followed by `a`, a
 
 ## Permission of `checks run`
 
+`/implement-epic` starts its step owners as the agent type `larch:epic-owner` and their fixers as `larch:epic-fixer`, at medium effort. An `Agent(...)` permission rule that names allowed types must allow both and `general-purpose`. `CLAUDE_CODE_EFFORT_LEVEL`, when set, outranks the effort the launch asks for. `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` must stay 3 or more, since a fixer is the third layer below the operator's session.
+
 The step owners and fixers of `/implement-epic` run their local checks through
 `scripts/larch.sh checks run`, which needs no entry beyond the one that permits
 `scripts/larch.sh`. It starts `cargo`, `pre-commit`, `agent-lint` and `make`
@@ -423,6 +425,17 @@ them.
 
 See the [Google ADC security contract](security/supply-chain-credentials-and-services.md#google-application-default-credentials)
 for the canonical trust boundary.
+
+### List settings by name only
+
+A shell can hold a credential under any name, `LARCH_*` included, and in an
+agent's session what a command prints goes to the model's provider. `env`,
+`printenv`, `export -p`, and `set` without arguments print every value, also
+through `grep`. List names only:
+
+```bash
+awk 'BEGIN { for (name in ENVIRON) print name }' | grep '^LARCH' | sort
+```
 
 ### GitHub CLI authentication
 

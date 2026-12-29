@@ -408,10 +408,8 @@ fn validate_plan_command_rows(
         if !help_cache.contains_key(script) {
             let mut command = Command::new(&abs_path); // lint-subprocess-via-runner: ok plan-command help probes arbitrary consumer scripts without a typed owner
             command.arg("--help").env("LARCH_QUIET_DISABLE", "1");
-            let output = command
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output();
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            let output = crate::commands::output(&mut command);
             let (code, text, empty) = match output {
                 Ok(output) => {
                     let text = String::from_utf8_lossy(&output.stdout).into_owned()
@@ -495,7 +493,7 @@ fn validate_plan_command_rows(
             command.env("LARCH_DRY_RUN", "1");
         }
         let _ = dry_run_timeout;
-        let (dry_rc, cap) = match command.output() {
+        let (dry_rc, cap) = match crate::commands::output(&mut command) {
             Ok(output) => captured_process_text(&output),
             Err(_) => (127, String::new()),
         };
@@ -1660,21 +1658,11 @@ invocation_no_flags\t11\tscripts/demo.sh\t\t\t\tu2\n",
 
     #[test]
     fn validate_plan_command_rows_covers_skip_defect_and_tier3() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let root = unique_root("validate-rows");
-        write_exec(
-            &root.join("scripts/demo.sh"),
-            "#!/bin/sh\nif [ \"$1\" = --help ]; then echo 'usage --mode --help'; exit 0; fi\nif [ \"$1\" = --validate-only ]; then exit 0; fi\nexit 1\n",
-        );
-        write_exec(
-            &root.join("scripts/new.sh"),
-            "#!/bin/sh\necho help\nexit 0\n",
-        );
-        write_exec(&root.join("scripts/badhelp.sh"), "#!/bin/sh\nexit 99\n");
-        write_exec(
-            &root.join("scripts/weird.sh"),
-            "#!/bin/sh\necho 'usage --x'\nexit 0\n",
-        );
+        write_exec(&root.join("scripts/demo.sh"), "#!/bin/sh\n");
+        write_exec(&root.join("scripts/new.sh"), "#!/bin/sh\n");
+        write_exec(&root.join("scripts/badhelp.sh"), "#!/bin/sh\n");
+        write_exec(&root.join("scripts/weird.sh"), "#!/bin/sh\n");
         let registry = root.join("scripts/dry-runnable-scripts.tsv");
         fs::write(
             &registry,
@@ -1764,14 +1752,61 @@ invocation_no_flags\t11\tscripts/demo.sh\t\t\t\tu2\n",
                 cmd_uid: "u1".into(),
             },
         ];
-        let summary =
-            validate_plan_command_rows(&rows, &root, Some(&registry), "plan", 1.0, 1.0, None);
+        // What the scripts do. Only their files are there.
+        let scripts = |command: &Command| {
+            use crate::commands::printed;
+            let words = crate::commands::words(command);
+            let script = words[0].rsplit('/').next().expect("a name");
+            match (script, words[1].as_str()) {
+                ("demo.sh", "--help") => printed(0, "usage --mode --help\n"),
+                ("demo.sh", "--validate-only") => printed(0, ""),
+                ("demo.sh", "--mode") => printed(1, ""),
+                ("badhelp.sh", _) => printed(99, ""),
+                ("weird.sh", "--help") => printed(0, "usage --x\n"),
+                _ => panic!("no answer for {words:?}"),
+            }
+        };
+        let validate = |kind: &str| {
+            let (summary, asked) = crate::commands::answering(scripts, || {
+                validate_plan_command_rows(&rows, &root, Some(&registry), kind, 1.0, 1.0, None)
+            });
+            let scripts = root.canonicalize().expect("root").join("scripts/");
+            let scripts = scripts.to_str().expect("text");
+            let asked: Vec<_> = asked
+                .into_iter()
+                .map(|mut words| {
+                    words[0] = words[0].strip_prefix(scripts).expect("a script").into();
+                    words
+                })
+                .collect();
+            (summary, asked)
+        };
+        let (summary, asked) = validate("plan");
+        // Each script is asked for its help once.
+        assert_eq!(
+            asked,
+            [
+                vec!["demo.sh", "--help"],
+                vec!["demo.sh", "--mode", "--validate-only"],
+                vec!["badhelp.sh", "--help"],
+                vec!["badhelp.sh", "--mode", "--validate-only"],
+                vec!["weird.sh", "--help"],
+                vec!["demo.sh", "--validate-only"],
+            ]
+        );
         assert!(summary.log_text.contains("SKIPPED"));
         assert!(summary.log_text.contains("DEFECT"));
         assert!(summary.defect_count >= 1);
 
-        let composed =
-            validate_plan_command_rows(&rows, &root, Some(&registry), "composed", 1.0, 1.0, None);
+        let (composed, asked) = validate("composed");
+        assert_eq!(
+            asked,
+            [
+                ["demo.sh", "--help"],
+                ["badhelp.sh", "--help"],
+                ["weird.sh", "--help"]
+            ]
+        );
         assert!(composed.log_text.contains("VALIDATE_STATUS="));
         let _ = fs::remove_dir_all(&root);
     }
@@ -1967,7 +2002,6 @@ invocation_no_flags\t11\tscripts/demo.sh\t\t\t\tu2\n",
 
     #[test]
     fn parse_validate_and_compose_entrypoints() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let root = unique_root("entry");
         let plan = root.join("plan.txt");
         let body = format!(
@@ -2050,7 +2084,7 @@ invocation_no_flags\t11\tscripts/demo.sh\t\t\t\tu2\n",
             ExitCode::from(RC2)
         );
         assert_eq!(
-            captured_process_text(&Command::new("true").output().expect("true")).0, // lint-subprocess-via-runner: ok the test reads what a real process printed
+            captured_process_text(&crate::commands::printed(0, "").expect("an end")).0,
             0
         );
         assert_eq!(plugin_root_for_commands(), plugin_root());

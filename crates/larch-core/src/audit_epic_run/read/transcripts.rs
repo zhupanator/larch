@@ -2,7 +2,8 @@
 //! two drivers, their compactions, the drain, the operator's messages by
 //! time, and the loop driver's turns and requests.
 //!
-//! [`agents`] reads those of its owners and skill-step agents (#9220).
+//! [`agents`] reads those of its owners and skill-step agents (#9220), and
+//! [`work`] what its owners and fixers did (#9827).
 //!
 //! The CLI finds the files, only through the binding `/implement-epic` wrote
 //! on this machine, and hands their text over as a [`Found`]. A request
@@ -12,6 +13,7 @@
 
 pub mod agents;
 pub mod lines;
+pub mod work;
 
 use super::{
     Session,
@@ -66,7 +68,8 @@ pub struct Found {
     /// The text of each driver's transcript.
     pub loop_driver: Option<String>,
     pub session_agent: Option<String>,
-    /// The text of each owner's and skill-step agent's transcript, by id.
+    /// The text of each owner's, fixer's and skill-step agent's transcript,
+    /// by id.
     pub agents: BTreeMap<String, String>,
     /// The same of each agent a skill-step agent was told waits.
     pub children: BTreeMap<String, String>,
@@ -85,6 +88,8 @@ pub struct DriverTables {
     pub requests: Vec<Vec<String>>,
     /// Whether a binding of the session counts.
     pub is_bound: bool,
+    /// Whether that binding has an earlier reference of the epic.
+    pub is_earlier: bool,
     /// How many of its drivers the binding names, and how many were read.
     pub bound: usize,
     pub read: usize,
@@ -263,14 +268,14 @@ enum Drain {
     Unknown,
 }
 
-/// The verdicts a checkpoint of `epic` printed in `text`: under its line
+/// The verdicts a checkpoint of one of `epics` printed in `text`: under its line
 /// `checkpoint <time> <epic>`, the line `driver <tokens> <ok|over>`.
-fn verdicts(text: &str, epic: &str) -> Vec<(u64, bool)> {
+fn verdicts(text: &str, epics: &[&str]) -> Vec<(u64, bool)> {
     let mut ours = false;
     let mut found = Vec::new();
     for line in text.lines() {
         match line.split(' ').collect::<Vec<_>>()[..] {
-            ["checkpoint", time, of] if parse_utc(time).is_some() => ours = of == epic,
+            ["checkpoint", time, of] if parse_utc(time).is_some() => ours = epics.contains(&of),
             ["driver", tokens, verdict @ ("ok" | "over")] if ours => {
                 if let Ok(tokens) = tokens.parse() {
                     found.push((tokens, verdict == "over"));
@@ -283,7 +288,7 @@ fn verdicts(text: &str, epic: &str) -> Vec<(u64, bool)> {
     found
 }
 
-fn drain(transcript: &Transcript, epic: &str) -> Drain {
+fn drain(transcript: &Transcript, epics: &[&str]) -> Drain {
     let ran = |id: &str| {
         transcript
             .calls
@@ -309,7 +314,7 @@ fn drain(transcript: &Transcript, epic: &str) -> Drain {
             if !waiting.remove(id) || text.starts_with("<tool_use_error>") {
                 continue;
             }
-            let said = verdicts(&text, epic);
+            let said = verdicts(&text, epics);
             if let Some((tokens, _)) = said.iter().find(|(_, over)| *over) {
                 return Drain::Over(line.time, *tokens);
             }
@@ -330,7 +335,7 @@ fn drain(transcript: &Transcript, epic: &str) -> Drain {
 fn drain_cells(
     session: &Session,
     transcript: Option<&Transcript>,
-    epic: &str,
+    epics: &[&str],
     limit: u64,
 ) -> [String; 3] {
     let costs = session.costs.as_ref();
@@ -338,7 +343,7 @@ fn drain_cells(
     if let Some([time, context]) = recorded.first().map(Vec::as_slice) {
         return [time.clone(), context.clone(), "recorded".to_owned()];
     }
-    match transcript.map_or(Drain::Unknown, |transcript| drain(transcript, epic)) {
+    match transcript.map_or(Drain::Unknown, |transcript| drain(transcript, epics)) {
         Drain::Over(time, tokens) => {
             return [utc(time), tokens.to_string(), "transcript".to_owned()];
         }
@@ -377,7 +382,7 @@ fn names_epic(prompt: &str, epic: &str, loop_dir: &str) -> bool {
 
 /// The rows of `messages.tsv`: the operator's messages by time alone, and the
 /// session agents started for the audited epic.
-fn message_rows(transcript: &Transcript, epic: &str, loop_dir: &str) -> Vec<Vec<String>> {
+fn message_rows(transcript: &Transcript, epics: &[&str], loop_dir: &str) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     for line in &transcript.lines {
         if matches!(line.message(Driver::Loop), Some((Sender::Operator, _))) {
@@ -387,7 +392,9 @@ fn message_rows(transcript: &Transcript, epic: &str, loop_dir: &str) -> Vec<Vec<
             let call = &transcript.calls[id];
             if let Some(number) = session_number(call.input("description"))
                 && call.is_agent()
-                && names_epic(call.input("prompt"), epic, loop_dir)
+                && epics
+                    .iter()
+                    .any(|epic| names_epic(call.input("prompt"), epic, loop_dir))
             {
                 rows.push(vec![
                     utc(line.time),
@@ -586,13 +593,14 @@ fn turn_rows(
 
 impl DriverTables {
     /// `session`'s rows, from what was `found` of its drivers, and a fault
-    /// for each refusal. `agents` are the ids of every session's agent, and
-    /// `limit` the context at which a session agent drains.
+    /// for each refusal. `epics` are the references the audited epic has had,
+    /// `agents` the ids of every session's agent, and `limit` the context at
+    /// which a session agent drains.
     #[must_use]
     pub fn read(
         session: &Session,
         found: &Found,
-        epic: &str,
+        epics: &[&str],
         agents: &BTreeSet<&str>,
         limit: u64,
     ) -> (Self, Vec<Fault>) {
@@ -646,14 +654,14 @@ impl DriverTables {
             ];
             cells.extend(match driver {
                 Driver::Loop => [dash(), dash(), dash()],
-                Driver::Session => drain_cells(session, transcript.as_ref(), epic, limit),
+                Driver::Session => drain_cells(session, transcript.as_ref(), epics, limit),
             });
             tables.drivers.push(cells);
             tables.read += usize::from(transcript.is_some());
             if driver == Driver::Loop {
                 tables.messages = transcript.as_ref().zip(found.binding.as_ref()).map_or_else(
                     || vec![dashes(MESSAGE_COLUMNS.len())],
-                    |(transcript, binding)| message_rows(transcript, epic, &binding.loop_dir),
+                    |(transcript, binding)| message_rows(transcript, epics, &binding.loop_dir),
                 );
                 (tables.turns, tables.requests) = counted.map_or_else(
                     || {
@@ -668,6 +676,9 @@ impl DriverTables {
         }
         if let Some(binding) = &found.binding {
             tables.is_bound = true;
+            tables.is_earlier = !epics
+                .first()
+                .is_some_and(|epic| epic.eq_ignore_ascii_case(&binding.epic));
             tables.bound = 1 + usize::from(
                 session_agent(session)
                     .is_some_and(|id| binding.agents.iter().any(|agent| agent == id)),

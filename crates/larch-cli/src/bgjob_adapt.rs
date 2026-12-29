@@ -16,8 +16,8 @@ use larch_adapters::{
 use larch_core::{
     BGJOB_INPUT_FP_SUFFIX, BGJOB_RC_KEY, BGJOB_STATUS_DONE, BGJOB_STATUS_KEY, BGJOB_STATUS_STARTED,
     BgjobError, JobSpec, KvDocument, LivenessVerdict, MalformedLinePolicy, OwnerIdentity,
-    ParseOptions, RecordedProcessIdentity, RegistryEntry, SlotLock, bgjob_dir, checked_dir,
-    child_liveness, cleanup_cache_sessions_root, clear_completion_residue,
+    ParseOptions, ProcessIdentityHost, RecordedProcessIdentity, RegistryEntry, SlotLock, bgjob_dir,
+    checked_dir, child_liveness, cleanup_cache_sessions_root, clear_completion_residue,
     completion_result_is_visible, daemon_liveness, ensure_under, entry_expired, job_groups,
     kv_row_value, log_paths, parse_allowlisted_env_line, parse_single_kv_row, phase_barrier,
     private_atomic_write, read_entry, read_live_process_identity, registry_path, registry_root,
@@ -558,23 +558,7 @@ impl SystemAdapterHost {
     }
 
     fn validated_owner_pid(&self, raw: &str) -> DecisionResult<String> {
-        let candidates = [
-            raw.to_owned(),
-            env::var("LARCH_BGJOB_OWNER_PID").unwrap_or_default(),
-            env::var("LARCH_CLAUDE_PID").unwrap_or_default(),
-            env::var("CLAUDE_PID").unwrap_or_default(),
-        ];
-        let candidate = candidates
-            .into_iter()
-            .find(|value| !value.is_empty())
-            .ok_or_else(|| DecisionError::token("invalid-input"))?;
-        let pid = candidate
-            .parse::<i32>()
-            .map_err(|_| DecisionError::token("invalid-input"))?;
-        read_live_process_identity(&self.identity_host, pid, "")
-            .is_some()
-            .then_some(candidate)
-            .ok_or_else(|| DecisionError::token("invalid-input"))
+        validated_owner_pid(&self.identity_host, raw)
     }
 
     /// Bind the owner identity, not the bare pid, before the daemon detaches.
@@ -587,6 +571,27 @@ impl SystemAdapterHost {
         read_live_process_identity(&self.identity_host, pid, "")
             .ok_or_else(|| DecisionError::token("daemon-start-failed"))
     }
+}
+
+/// The first owner that is named, when `host` has it as a live process.
+fn validated_owner_pid(host: &dyn ProcessIdentityHost, raw: &str) -> DecisionResult<String> {
+    let candidates = [
+        raw.to_owned(),
+        env::var("LARCH_BGJOB_OWNER_PID").unwrap_or_default(),
+        env::var("LARCH_CLAUDE_PID").unwrap_or_default(),
+        env::var("CLAUDE_PID").unwrap_or_default(),
+    ];
+    let candidate = candidates
+        .into_iter()
+        .find(|value| !value.is_empty())
+        .ok_or_else(|| DecisionError::token("invalid-input"))?;
+    let pid = candidate
+        .parse::<i32>()
+        .map_err(|_| DecisionError::token("invalid-input"))?;
+    read_live_process_identity(host, pid, "")
+        .is_some()
+        .then_some(candidate)
+        .ok_or_else(|| DecisionError::token("invalid-input"))
 }
 
 impl AdapterHost for SystemAdapterHost {
@@ -1395,6 +1400,7 @@ mod tests {
     use larch_core::{
         ParseOptions, ProcessBirthIdentity, RecordedProcessIdentity, shell_quote, write_entry_at,
     };
+    use larch_test_support::{FakeProcess, FakeProcessHost};
     use std::{
         env,
         ffi::OsString,
@@ -2644,7 +2650,6 @@ mod tests {
 
     #[test]
     fn top_level_and_system_owner_paths_have_stable_outcomes() {
-        let _starts = larch_unit_test_starts::starting_programs();
         assert_eq!(
             adapt(&[OsString::from("--help")]),
             std::process::ExitCode::SUCCESS
@@ -2667,11 +2672,14 @@ mod tests {
                 .token,
             "invalid-input"
         );
-        let current_pid = std::process::id().to_string();
+        let host = FakeProcessHost::new(&[(11, FakeProcess::Live)]);
+        assert_eq!(super::validated_owner_pid(&host, "11").expect("live"), "11");
+        let gone = FakeProcessHost::new(&[]);
         assert_eq!(
-            host.validated_owner_pid(&current_pid)
-                .expect("current owner"),
-            current_pid
+            super::validated_owner_pid(&gone, "11")
+                .expect_err("gone")
+                .token,
+            "invalid-input"
         );
 
         let sandbox = tempfile::tempdir().expect("tempdir");

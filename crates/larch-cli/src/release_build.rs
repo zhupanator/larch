@@ -709,9 +709,8 @@ fn capture(
     arguments: &[&str],
     environment: &[(OsString, OsString)],
 ) -> Result<String, BuildFailure> {
-    let output = command(worktree, program, arguments, environment)
-        .stderr(Stdio::inherit())
-        .output()
+    let mut command = command(worktree, program, arguments, environment);
+    let output = crate::commands::output(command.stderr(Stdio::inherit()))
         .map_err(|error| format!("{program} could not start: {error}"))?;
     if !output.status.success() {
         return Err(BuildFailure {

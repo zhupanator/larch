@@ -22,8 +22,9 @@ use std::time::Duration;
 
 use crate::ASKED;
 use crate::covered::{Answer, covered};
+use crate::fsevents;
 use crate::git::{Git, is_id};
-use crate::host::{Host, Machine, Step};
+use crate::host::{Host, Machine, Step, withhold_credentials};
 use crate::pins::{DEADLINE_S, REPORTED_HEADS, VALIDATION};
 use crate::publish;
 use crate::queue::{Queue, Request, try_lock, write_whole};
@@ -80,6 +81,7 @@ pub fn ensure(queue: &Queue, url: &str) -> Result<(), String> {
         .stderr(log.try_clone().map_err(|error| error.to_string())?)
         .stdout(log)
         .process_group(0);
+    withhold_credentials(&mut command, true);
     command.spawn().map_err(|error| error.to_string())?;
     println!("started the worker that validates open pull requests, see docs/validate.md");
     Ok(())
@@ -95,7 +97,8 @@ pub fn supervise(host: &Machine, queue: &Queue, url: &str) -> Result<(), String>
         });
         let ended = main.and_then(|main| {
             let argv = ["make", "--no-print-directory", "validate-watch-worker"];
-            Machine::follow(&Step::new("worker", &main, &argv), &home.join("worker.log"))
+            let step = Step::new("worker", &main, &argv);
+            Machine::follow(&step, &home.join("worker.log"))
         });
         println!("{} the worker ended: {ended:?}", host.now());
         host.sleep(PAUSE);
@@ -439,7 +442,7 @@ impl Watch<'_> {
         }
         let ended = usable_request(&asked, &open.head).and_then(|request| {
             let status = self.wait_for(&request, open)?;
-            Ok((request, status))
+            Ok((request, fsevents::without_line(&status).to_owned()))
         });
         let (request, status) = match ended {
             Ok(ended) => ended,
@@ -906,7 +909,7 @@ mod tests {
         fn failed() -> Self {
             let scene = Self::new();
             scene.ends(&[(
-                "FAIL tests failed, see /Users/a/log\nit broke\n",
+                "FAIL tests failed, see /Users/a/log\nit broke\nfseventsd of this Mac: 1M\n",
                 Some("tests"),
             )]);
             for _ in 0..CONFIRMED {
@@ -1127,6 +1130,7 @@ mod tests {
         scene.rounds(1);
         assert_eq!(scene.asked("failure=tests failed"), 1);
         assert_eq!(scene.asked("/Users/a"), 0);
+        assert_eq!(scene.asked("of this Mac"), 0);
         scene
             .facts
             .checks
@@ -1231,10 +1235,11 @@ mod tests {
     #[test]
     fn a_problem_of_the_machine_is_told_at_once_and_reports_no_check() {
         let scene = Scene::new();
-        scene.ends(&[("MACHINE fseventsd grew\n", None)]);
+        scene.ends(&[("MACHINE fseventsd grew\nfseventsd of this Mac: 1M\n", None)]);
         scene.round();
         assert_eq!(scene.asked("gh pr comment"), 1);
         assert!(scene.comment().contains("fseventsd grew"));
+        assert!(!scene.comment().contains("of this Mac"));
         scene.rounds(5);
         assert_eq!(scene.asked(" validate ARGS="), TRIES);
         assert_eq!(scene.asked("gh pr comment"), 2);

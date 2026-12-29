@@ -180,7 +180,7 @@ These guidelines are aspirational. Surface meaningful deviations in design or im
 
 ### G-Det-2: Pin every environment-resolved input in a golden or parity fixture
 - Why: goldens that embed live-resolved values break when the environment moves, not when the code regresses: a terminal-snapshot golden embedded the live plugin version and failed on every release bump (#8428); a parity case compared against live `python3` argparse help and broke on the Python 3.13 metavar format, at release time only, on macOS only (#8636); a session-env golden encoded the Linux temp root and stayed permanently red on macOS, where `/tmp` and `/var` are symlinks (#8202).
-- Guidance: when a fixture's expected bytes depend on a value resolved from the environment (a plugin or interpreter version, a platform temp root, live help output), inject a fixed value through a test override such as `LARCH_TEST_PLUGIN_VERSION`, or normalize the variable region before comparing. Run any platform-conditional fixture in the CI lane for every platform it ships on, not only in a release-tag job.
+- Guidance: when a fixture's expected bytes depend on a value resolved from the environment (a plugin or interpreter version, a platform temp root, live help output), inject a fixed value through a test override such as `LARCH_TEST_PLUGIN_VERSION`, or normalize the variable region before comparing. Run any platform-conditional fixture on every platform it ships on, not only in a release-tag job: CI covers Linux, and `make validate` covers macOS.
 - Deviate when: the fixture exists to detect environment drift; then document which environment fact it pins and which lane runs it.
 
 ## Orchestration and panels
@@ -277,7 +277,7 @@ These guidelines are aspirational. Surface meaningful deviations in design or im
 
 ### G-Bash-3: Keep committed shell scripts compatible with macOS system Bash 3.2 unless the script documents a narrower runtime
 - Mechanized: agent-lint G009 covers renderer replacement hazards and G010 covers Bash 3.2 constructs through `make agent-lint`.
-- Why: contributors and CI run on macOS, where `/bin/bash` is 3.2.57, so a Bash 4+ construct fails only there, often late or silently. Avoid associative arrays, namerefs, `mapfile`/`readarray`, case conversion (`${var^^}`/`${var,,}`), `&>>`, and coprocs; use `while IFS= read -r`, `case`/`tr`, and `>>file 2>&1`.
+- Why: larch ships for macOS and contributors run it there, where `/bin/bash` is 3.2.57, while CI runs on Linux, so a Bash 4+ construct fails only on a Mac, often late or silently. Avoid associative arrays, namerefs, `mapfile`/`readarray`, case conversion (`${var^^}`/`${var,,}`), `&>>`, and coprocs; use `while IFS= read -r`, `case`/`tr`, and `>>file 2>&1`.
 - Deviate when: a script documents a narrower runtime at its top and is excluded from the inventory. Note: agent-lint G010 mechanizes the construct list (`# lint-bash32: ok <reason>` suppresses a fixture); the residue is the renderer `&`-substitution hazard, where `${var//pat/$repl}` differs between 3.2 and 5.x (BASH_AUTHORING.md §3).
 
 ### G-Bash-4: Start an executable shell script with strict mode, `set -euo pipefail`, so an unset variable, a failed command, or a broken pipe stage aborts instead of running on stale state

@@ -642,7 +642,6 @@ mod tests {
             url: format!("https://forge.test/{reference}"),
             global_id: None,
             mergeable: Mergeability::Clean,
-            stale_base: false,
             behind: false,
             queue: false,
             merge_base: Some("b".repeat(40)),

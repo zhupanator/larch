@@ -291,7 +291,8 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
         }
         let refused = |what: &str, (done, why): (bool, String)| {
             assert!(!done, "{what} ran");
-            assert!(why.starts_with("refused the run of "), "{what}: {why}");
+            assert!(why.starts_with("refused "), "{what}: {why}");
+            assert!(why.contains("the run of "), "{what}: {why}");
             let needs = format!("it needs larch {VERSION} (executable ");
             assert!(why.contains(&needs), "{what}: {why}");
             assert!(why.contains("approvals restore`"), "{what}: {why}");
@@ -792,12 +793,20 @@ fn a_number_never_chooses_an_installation() {
     let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
     let [old, new] = two_installed(&sandbox);
     let other = looped(&sandbox, "loop-github.com_2fb_2fapp_231", "b/app#1", &old, "tripwire");
+    let kept = fs::read(other.join("sessions.tsv")).expect("ledger");
     let start = |epic: &str| start_said(&sandbox, &new, epic, &[]);
     let refused = |epic: &str, named: &str| {
         let (said, why) = start(epic);
         assert_eq!(said, "", "{why}");
-        assert!(why.starts_with(&format!("refused the run of {named} ")), "{why}");
-        assert!(why.contains("the full reference or the URL"), "{why}");
+        // What the reference must say comes first (#10130): the commands after
+        // it are those of the loop it matched.
+        let first = format!("refused `{epic}` alone does not say whose epic it is. Give the full reference, ");
+        assert!(why.starts_with(&first), "{why}");
+        let matched = why.split("It matched the stopped run of ").nth(1).expect("the loops");
+        let (matched, _) = matched.split_once(". ").expect("sentence");
+        assert!(matched.split(", ").any(|epic| epic == named), "{why}");
+        assert!(why.contains(&format!(": the run of {named} keeps")), "{why}");
+        assert!(why.contains("`implement-epic loop-relocate --loop /"), "{why}");
         assert_eq!(ran(&sandbox), "", "nothing ran");
     };
     let git = sandbox.join(".git");
@@ -823,6 +832,7 @@ fn a_number_never_chooses_an_installation() {
             assert!(ran(&sandbox).starts_with("61.0.0 "), "{epic}: {why}");
         }
         assert_eq!(start("b/app#1").0, handover(&old));
+        assert_eq!(fs::read(other.join("sessions.tsv")).expect("ledger"), kept, "left as it was");
     }
     // A number goes on with the running installation when that is the one.
     fs::remove_dir_all(other).expect("other");
@@ -834,6 +844,19 @@ fn a_number_never_chooses_an_installation() {
     looped(&sandbox, "loop-two.test_3a8443_2fg_2fsub_261", "g/sub&1", &new, "tripwire");
     refused("g/sub&1", "g/sub&1");
     refused("&1", "g/sub&1");
+    // One that ended at its limit counts too, by the continuation that this
+    // machine alone holds.
+    let limited = looped(&sandbox, "loop-github.com_2fc_2fapp_231", "c/app#1", &old, "limit");
+    let held = run_of(&limited, "c-app-1", "c/app#1");
+    put(&limited.join("resume"), format!("/implement-epic c/app#1 {held} --limit 2\n").as_bytes());
+    looped(&sandbox, "loop-github.com_2fd_2fapp_231", "d/app#1", &old, "tripwire");
+    for named in ["c/app#1", "d/app#1"] {
+        let (said, why) = start("1");
+        assert_eq!(said, "", "{why}");
+        let matched = why.split("It matched the stopped run of ").nth(1).expect("the loops");
+        let (matched, _) = matched.split_once(". ").expect("sentence");
+        assert_eq!(matched.matches(named).count(), 1, "{matched}");
+    }
     assert_eq!(start("https://one.test/groups/g/sub/-/epics/1").0, handover(&old));
     for url in ["https://Two.test:8443/groups/g/sub/-/work_items/1/", "https://three.test/groups/g/sub/-/epics/1"] {
         let (_, why) = start(url);

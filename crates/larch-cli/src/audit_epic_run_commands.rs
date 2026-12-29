@@ -45,6 +45,7 @@ use larch_core::{
             ACCOUNTS_FILE, EVIDENCE_FILE, Records, SESSIONS_DIR, SESSIONS_FILE, STATE_TEXT,
             TIMELINE_FILE,
             body::{read_body, recorded_protocol},
+            earlier::Earlier,
             evidence::round_id,
             forge_part::{self, ForgePart},
             rounds::{choose, step_protocol},
@@ -376,23 +377,31 @@ pub fn read(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
     }
     let limit = driver_context_setting(bindings::env)?;
     let epic = &facts.epic;
-    let (view, mut records, part, now) = with_recorded_forge(&facts, async |forge, pace| {
-        let view = forge
-            .read_epic(epic)
-            .await
-            .map_err(|error| error.to_string())?;
-        let body = read_body(forge, epic, &view.body).await?;
-        let comments = session_comments(forge, epic).await?;
-        // When the epic was read: the forge part may pause long after it.
-        let now = pace.now();
-        let records = Records::read(body, &comments);
-        let part = ForgePart::ask(forge, &facts.host, &records, pages, async |seconds| {
-            pace.sleep(seconds).await;
-        })
-        .await;
-        Ok((view, records, part, now))
-    })?;
-    records.read_transcripts(epic, limit, |session| transcripts::find(session, epic));
+    let (view, mut records, earlier, part, now) =
+        with_recorded_forge(&facts, async |forge, pace| {
+            let view = forge
+                .read_epic(epic)
+                .await
+                .map_err(|error| error.to_string())?;
+            let body = read_body(forge, epic, &view.body).await?;
+            let comments = session_comments(forge, epic).await?;
+            // When the epic was read: the forge part may pause long after it.
+            let now = pace.now();
+            let records = Records::read(body, &comments);
+            let recorded = transcripts::recorded_epics(&records.sessions);
+            let earlier = Earlier::ask(forge, epic, recorded, async |seconds| {
+                pace.sleep(seconds).await;
+            })
+            .await;
+            let part = ForgePart::ask(forge, &facts.host, &records, pages, async |seconds| {
+                pace.sleep(seconds).await;
+            })
+            .await;
+            Ok((view, records, earlier, part, now))
+        })?;
+    records.read_transcripts(&earlier.references(), limit, |session| {
+        transcripts::find(session, &earlier)
+    });
     // larch ships from GitHub, whatever the audited epic's forge is. Without a
     // login there the part is unknown, and the other tables stand.
     let skill = with_github_forge(async |forge, pace| {

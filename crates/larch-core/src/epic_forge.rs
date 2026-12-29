@@ -224,6 +224,7 @@ impl From<GitLabError> for EpicForgeError {
             GitLabErrorKind::PersonalNamespace => EpicForgeErrorKind::PersonalNamespace,
             GitLabErrorKind::InvalidInput => EpicForgeErrorKind::InvalidInput,
             GitLabErrorKind::Rejected
+            | GitLabErrorKind::Moved
             | GitLabErrorKind::NotMergeable
             | GitLabErrorKind::HeadMismatch
             | GitLabErrorKind::MergeFailed => EpicForgeErrorKind::Rejected,

@@ -71,6 +71,7 @@ mod record_once;
 mod record_session;
 mod recovering;
 mod reformat_proof;
+mod relocating;
 mod reply_left;
 mod resume;
 mod review_cli;
@@ -453,6 +454,26 @@ pub fn without_digest(text: &str) -> String {
         .collect()
 }
 
+/// A filled brief as its agent reads it: each name of its **Paths** line
+/// (`brief::name_paths`) replaced by its path, and the line left out.
+fn expanded(brief: &str) -> String {
+    let Some(line) = brief.lines().find(|line| line.starts_with("**Paths**")) else {
+        return brief.to_owned();
+    };
+    let words: Vec<&str> = line.split('`').collect();
+    let names = words
+        .iter()
+        .zip(words.iter().skip(2))
+        .filter(|(name, _)| name.starts_with('<') && name.ends_with('>'));
+    names.fold(
+        brief.replacen(&format!("\n{line}\n"), "", 1),
+        |text, (name, path)| {
+            let path = path.replace("<plugin>", words[3]);
+            text.replace(name, &path)
+        },
+    )
+}
+
 fn is_switched_on(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|value| value == "1")
 }
@@ -511,7 +532,8 @@ mod protocol_tests {
         )
         .expect("template");
         assert_eq!(
-            read_template(&template, Path::new("/tmp/x/larch/59.0.0")),
+            read_template(&template, Path::new("/tmp/x/larch/59.0.0"))
+                .map(|text| super::expanded(&text)),
             Ok("Session {{session}}: `\"/tmp/x/larch/59.0.0/scripts/larch.sh\" implement-epic loop-end`.\n".to_owned())
         );
         let refused = read_template(&template, Path::new("/tmp/x\"y")).expect_err("refused");

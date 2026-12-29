@@ -232,20 +232,13 @@ mod land_check_tests {
     }
 
     #[test]
-    fn a_stale_base_and_red_ci_are_the_landings_blocked_lines() {
+    fn a_base_behind_and_red_ci_are_the_landings_blocked_lines() {
         for kind in KINDS {
             let (world, pr) = agreed(kind);
             set(&world, &pr, Mergeability::Behind, false);
-            world
-                .forge
-                .state()
-                .changes
-                .get_mut(&pr)
-                .expect("pr")
-                .stale_base = true;
             assert_eq!(
                 checked(&world, &pr),
-                [format!("blocked stale_base {}", url(&world, &pr))],
+                [format!("blocked behind {}", url(&world, &pr))],
                 "{kind:?}"
             );
             let (world, pr) = agreed(kind);

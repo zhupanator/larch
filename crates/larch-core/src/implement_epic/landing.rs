@@ -245,14 +245,13 @@ pub enum BringUp {
     MergeIn,
 }
 
-/// The way to bring a stale head up. On GitLab a step that keeps its commits,
-/// or a stale base the forge would merge anyway, merges the target in and is
-/// never rebased.
+/// The way to bring a stale head up. On GitLab a step that keeps its commits
+/// merges the target in and is never rebased.
 #[must_use]
-pub const fn bring_up(forge: ForgeKind, keeps_commits: bool, stale_base: bool) -> BringUp {
+pub const fn bring_up(forge: ForgeKind, keeps_commits: bool) -> BringUp {
     match forge {
         ForgeKind::GitHub => BringUp::UpdateBranch,
-        ForgeKind::GitLab if keeps_commits || stale_base => BringUp::MergeIn,
+        ForgeKind::GitLab if keeps_commits => BringUp::MergeIn,
         ForgeKind::GitLab => BringUp::Rebase,
     }
 }
@@ -407,7 +406,8 @@ pub enum MergeCall {
 /// a refusal that claimed no review stays a refusal. A queue lookup that fails
 /// is read again and never says the change is not queued. An unknown outcome
 /// the reads don't resolve stays unknown, and so does any answer once a read
-/// showed the change merged with no full revision.
+/// showed the change merged with no full revision. A repository that moved
+/// meanwhile is [`MergeResult::Moved`], beside what the answer came to.
 ///
 /// # Errors
 /// A failure that says the request was not taken: a missing right, or a
@@ -433,12 +433,23 @@ pub async fn settle_merge(
         return Ok(answer);
     }
     let mut unrevised = false;
+    // No later read answers for a repository that moved.
+    let moved = |answer, unrevised, failure| {
+        Ok(MergeResult::Moved {
+            answer: Box::new(unread(answer, unrevised)),
+            failure,
+        })
+    };
     for tried in 0..approvals::TRIES {
         if tried > 0 {
             forge.read_pause().await;
         }
-        let Ok(change) = forge.read_change(pr).await else {
-            continue;
+        let change = match forge.read_change(pr).await {
+            Ok(change) => change,
+            Err(failure) if failure.kind == FailureKind::Moved => {
+                return moved(answer, unrevised, failure);
+            }
+            Err(_) => continue,
         };
         if let Some(outcome) = sent_outcome(&change, head) {
             return Ok(outcome);
@@ -452,6 +463,9 @@ pub async fn settle_merge(
             match forge.queued(pr).await {
                 Ok(true) => return Ok(MergeResult::Queued),
                 Ok(false) => {}
+                Err(failure) if failure.kind == FailureKind::Moved => {
+                    return moved(answer, unrevised, failure);
+                }
                 Err(_) => continue,
             }
         }
@@ -481,16 +495,20 @@ pub async fn settle_merge(
             _ => {}
         }
     }
-    if unrevised {
-        return Ok(MergeResult::Unknown(
-            "it is merged, but no full commit id is shown".to_owned(),
-        ));
-    }
-    // A refusal that no read could explain stays one; it is no approval hold.
-    Ok(match answer {
+    Ok(unread(answer, unrevised))
+}
+
+/// What a merge's `answer` comes to when no read settled it; `unrevised` says
+/// that one showed the change merged with no full revision.
+fn unread(answer: MergeResult, unrevised: bool) -> MergeResult {
+    match answer {
+        _ if unrevised => {
+            MergeResult::Unknown("it is merged, but no full commit id is shown".to_owned())
+        }
+        // A refusal that no read could explain stays one; it is no approval hold.
         MergeResult::ReviewRequired(review) => MergeResult::Refused(review.why),
         other => other,
-    })
+    }
 }
 
 /// How long after it was sent a merge with an unknown outcome may still
@@ -911,7 +929,7 @@ pub enum Checked {
     /// `review-required <why> <URL>`: a review of the PR's own, which never
     /// leads to a lift.
     ReviewRequired(String),
-    /// `blocked stale_base|behind <URL>`: the target is brought in.
+    /// `blocked behind <URL>`: the target is brought in.
     BringUp,
     /// `blocked pipeline <status> <URL>`: the landing waits for CI.
     Pipeline,
@@ -933,7 +951,7 @@ impl Checked {
             "mergeable" | "merged" => Self::Again,
             "review-required" => Self::ReviewRequired(why.to_owned()),
             "blocked" => match why {
-                "stale_base" | "behind" => Self::BringUp,
+                "behind" => Self::BringUp,
                 "conflict" => Self::Conflict,
                 "draft" | "head-moved" | "closed" => Self::Again,
                 _ if why.starts_with("pipeline ") => Self::Pipeline,
@@ -1080,7 +1098,6 @@ mod tests {
             url: "u".into(),
             global_id: None,
             mergeable: Mergeability::Clean,
-            stale_base: false,
             behind: false,
             queue: false,
             merge_base: None,
@@ -1154,14 +1171,10 @@ mod tests {
     }
 
     #[test]
-    fn bring_up_never_rebases_kept_commits_or_a_stale_base() {
-        assert_eq!(bring_up(ForgeKind::GitLab, false, false), BringUp::Rebase);
-        assert_eq!(bring_up(ForgeKind::GitLab, true, false), BringUp::MergeIn);
-        assert_eq!(bring_up(ForgeKind::GitLab, false, true), BringUp::MergeIn);
-        assert_eq!(
-            bring_up(ForgeKind::GitHub, true, true),
-            BringUp::UpdateBranch
-        );
+    fn bring_up_never_rebases_kept_commits() {
+        assert_eq!(bring_up(ForgeKind::GitLab, false), BringUp::Rebase);
+        assert_eq!(bring_up(ForgeKind::GitLab, true), BringUp::MergeIn);
+        assert_eq!(bring_up(ForgeKind::GitHub, true), BringUp::UpdateBranch);
         assert_eq!(
             after_rebase(&RebaseResult::Current("h".into())),
             AfterRebase::Adopt("h".into())
@@ -1481,7 +1494,6 @@ mod tests {
                 format!("review-required unresolved threads {url}"),
                 Checked::ReviewRequired("unresolved threads".to_owned()),
             ),
-            (format!("blocked stale_base {url}"), Checked::BringUp),
             (format!("blocked behind {url}"), Checked::BringUp),
             (format!("blocked pipeline running {url}"), Checked::Pipeline),
             (format!("blocked conflict {url}"), Checked::Conflict),

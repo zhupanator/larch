@@ -1,0 +1,25 @@
+# The variables that hold a credential, or name the file of one, for the Makefile
+# and credential_names.rs. `%` stands for any beginning.
+override CREDENTIAL_NAMES :=
+override CREDENTIAL_NAMES += %_ACCESS_KEY
+override CREDENTIAL_NAMES += %_ACCESS_KEY_ID
+override CREDENTIAL_NAMES += %_API_KEY
+override CREDENTIAL_NAMES += %_API_KEY_FILE
+override CREDENTIAL_NAMES += %_AUTHTOKEN
+override CREDENTIAL_NAMES += %_CREDENTIALS
+override CREDENTIAL_NAMES += %_CREDENTIALS_FILE
+override CREDENTIAL_NAMES += %_PASSPHRASE
+override CREDENTIAL_NAMES += %_PASSWORD
+override CREDENTIAL_NAMES += %_PRIVATE_KEY
+override CREDENTIAL_NAMES += %_SECRET
+override CREDENTIAL_NAMES += %_SECRET_KEY
+override CREDENTIAL_NAMES += %_TOKEN
+override CREDENTIAL_NAMES += %_TOKEN_FILE
+override CREDENTIAL_NAMES += API_KEY
+override CREDENTIAL_NAMES += AUTHORIZATION
+override CREDENTIAL_NAMES += AWS_CONFIG_FILE
+override CREDENTIAL_NAMES += CLOUDSDK_CONFIG
+override CREDENTIAL_NAMES += PASSWORD
+override CREDENTIAL_NAMES += PRIVATE_KEY
+override CREDENTIAL_NAMES += SECRET
+override CREDENTIAL_NAMES += TOKEN

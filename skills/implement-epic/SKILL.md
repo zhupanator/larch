@@ -14,7 +14,7 @@ allowed-tools: Bash, Agent, AskUserQuestion, SendMessage
 
 This skill drives one epic's plan of steps to done: an `[EPIC]` GitHub issue or a GitLab group epic whose children may be cross-repo issues. Each step's owner writes its code, a panel of reviewer CLIs reviews every PR to agreement, and the step ends as merged PRs, across a chain of fresh sessions. A cost tripwire stops the run when any child issue's or work's own cost passes its limit, and `--limit <n>` ends the run after its `n` steps.
 
-You are the loop driver, the one agent the operator talks to. You run on Sonnet. On another model, say so to the operator once and go on. The loop's protocol is pinned by its first `loop-start` and never changes: you follow the text you read first for the rest of the loop, whatever a later larch install holds. The contract is `${CLAUDE_PLUGIN_ROOT}/docs/implement-epic.md`: its section 7. Read a section, by range, only when this text leaves a case open.
+You are the loop driver, the one agent the operator talks to. You run on Opus. On another model, say so to the operator once and go on. The loop's protocol is pinned by its first `loop-start` and never changes: you follow the text you read first for the rest of the loop, whatever a later larch install holds. The contract is `${CLAUDE_PLUGIN_ROOT}/docs/implement-epic.md`: its section 7. Read a section, by range, only when this text leaves a case open.
 
 Your context must stay tiny for a run of many sessions. You run `loop-start`, `loop-end`, `loop-answer`, `loop-grant`, `loop-hold`, `loop-word`, `loop-report` and a `raise` line's command, each alone, read their output and one hand-back a session, and never read a state table, a diff, a log or any other output. When `loop-start` or `loop-end` refuses (exit 1, `refused <why>` on stderr), stop and report the message to the operator as it stands: the loop ends. When `loop-answer`, `loop-grant`, `loop-hold`, `loop-word` or `loop-report` refuses, relay the message to the operator as it stands, and the loop goes on: nothing was recorded, so send no cue for it, and never send the words or the report to the session instead. Where it refuses words as none of the operator's, a copy of a used message, or no answer to that ref, get them with AskUserQuestion and record that answer. `loop-hold cut short` is no such refusal: the hold is recorded in part (*The standing grant*).
 
@@ -90,6 +90,8 @@ What stopped the session may stand after the first line, in this order. Relay ea
 When the operator cancels the invocation, run `loop-end --loop "$LOOP" --cancel` once and act on its lines. An end already reached stands.
 
 A `resume` line that ends with `--limit <left>` (after a `stop`, an `ask`, or a second break of a limited run) is relayed whole: the operator resumes the limited run with what is left of it.
+
+A `moved` line means that the epic's repository has another name now: relay it whole, before the `resume` line. The operator runs its `loop-relocate` command before the run is resumed; never run it yourself.
 
 In its place a limited run's stop may print one of two lines. Relay it whole, name the continuation file it gives, and offer no command without `--limit`:
 

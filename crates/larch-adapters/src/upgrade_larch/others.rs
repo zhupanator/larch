@@ -267,6 +267,11 @@ impl Install {
         one_line(self.version.as_deref().unwrap_or("an unknown version"))
     }
 
+    fn is_gone(&self) -> bool {
+        let directory = self.project_path.as_deref();
+        directory.is_some_and(|directory| !directory.is_dir())
+    }
+
     fn is_same(&self, other: &Self) -> bool {
         self.scope == other.scope && self.project_path == other.project_path
     }
@@ -438,7 +443,7 @@ impl Others {
             })
             .collect();
         eprintln!("Other larch installs{of}:");
-        let after = match registry.installs(context) {
+        let mut after = match registry.installs(context) {
             Ok(after) => after,
             Err(why) => {
                 self.warnings.push(format!(
@@ -457,16 +462,15 @@ impl Others {
         // A row that can't be read may be one that is missed below.
         let is_whole = after.faults.is_empty();
         self.name_faults(&of, after.faults);
+        // An install whose directory is there comes first, since a release's
+        // files are repaired by the first one that names them.
+        after.installs.sort_by_key(Install::is_gone);
         for install in &after.installs {
             // Each row of the list stands for one of the earlier ones.
             let was = earlier.iter().position(|was| was.install.is_same(install));
             let was = was.map(|place| earlier.remove(place));
             let shown = install.shown(registry);
-            let gone = install
-                .project_path
-                .as_deref()
-                .is_some_and(|it| !it.is_dir());
-            let gone = if gone {
+            let gone = if install.is_gone() {
                 " (its directory is not there)"
             } else {
                 ""
@@ -720,8 +724,12 @@ fn can_bootstrap(root: &Path, version: &str) -> bool {
     let is_own = |name: &str| {
         fs::symlink_metadata(root.join(name)).is_ok_and(|directory| directory.is_dir())
     };
+    // The bootstrap makes `bin` where it is missing.
+    let bin = fs::symlink_metadata(root.join("bin"));
+    let has_no_bin = bin.is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
     is_own("scripts")
         && is_own(".claude-plugin")
+        && (has_no_bin || is_own("bin"))
         && executable_file(&root.join("scripts/larch.sh"))
         && manifest.is_some_and(|manifest| manifest["version"].as_str() == Some(version))
 }

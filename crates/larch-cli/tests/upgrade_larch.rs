@@ -1150,6 +1150,7 @@ fn the_registry_of_another_account_is_upgraded_and_its_executable_verified() {
         ("no-bootstrap", "could not be verified"),
         ("other-release", "Its files are incomplete"),
         ("linked-scripts", "Its files are incomplete"),
+        ("linked-bin", "Its files are incomplete"),
         ("no-directory", "is not in the directory that the plugin list names"),
         ("legacy", "its marketplace larch-local is not https://"),
     ] {
@@ -1162,10 +1163,11 @@ fn the_registry_of_another_account_is_upgraded_and_its_executable_verified() {
         match state {
             "no-bootstrap" => fs::remove_file(root.join("scripts/larch.sh")).expect("removed"),
             "no-directory" => fs::rename(&root, root.with_extension("moved")).expect("moved"),
-            "linked-scripts" => {
-                let elsewhere = own.join("scripts");
-                fs::rename(root.join("scripts"), &elsewhere).expect("moved");
-                std::os::unix::fs::symlink(&elsewhere, root.join("scripts")).expect("link");
+            "linked-scripts" | "linked-bin" => {
+                let name = state.trim_start_matches("linked-");
+                let elsewhere = own.join(name);
+                fs::rename(root.join(name), &elsewhere).expect("moved");
+                std::os::unix::fs::symlink(&elsewhere, root.join(name)).expect("link");
             }
             "other-release" => fs::write(
                 root.join(".claude-plugin/plugin.json"),

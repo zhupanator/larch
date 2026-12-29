@@ -55,11 +55,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){mergeQueue(branch:"main"){id}}}'
+          query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){ref(qualifiedName:"refs/heads/main"){id} mergeQueue(branch:"main"){id}}}'
           for attempt in 1 2 3; do
             if answer="$(gh api graphql -f query="$query" -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}")" &&
               merge_queue="$(jq -er '.data.repository |
-                if has("mergeQueue") | not then error("the answer says nothing of a merge queue")
+                if (.ref.id | type) != "string" then error("the answer does not show main")
+                elif has("mergeQueue") | not then error("the answer says nothing of a merge queue")
                 elif .mergeQueue == null then "false"
                 elif (.mergeQueue.id | type) == "string" then "true"
                 else error("the merge queue has no id") end' <<< "$answer")"; then

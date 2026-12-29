@@ -336,7 +336,7 @@ particular, `rust-selection`, `rust-lint`, `rust-deny`,
 `rust-skip` are inputs to the stable Rust aggregates, not proof that every
 required Rust obligation ran.
 
-The ruleset requires a merge queue with `ALLGREEN`, a 60-minute check-response
+With a merge queue, the ruleset uses `ALLGREEN`, a 60-minute check-response
 timeout, `max_entries_to_build=1`, `max_entries_to_merge=1`,
 `min_entries_to_merge=1`, `min_entries_to_merge_wait_minutes=0`, and squash
 merges. The workflow receives `merge_group` `checks_requested` events and runs
@@ -347,10 +347,10 @@ cache only from a successful `CI` merge-group source with the exact final main
 SHA, or, when `main` has no merge queue, by compiling the dependencies
 from the `main` checkout. Merge-group validation itself cannot write a cache. The publisher's
 lightweight cache jobs do not run validation checks. `strict_required_status_checks_policy`
-remains false: the merge queue, rather than a stale branch-head check, validates
+then remains false: the merge queue, rather than a stale branch-head check, validates
 the integrated candidate against the current queued base.
 
-If GitHub cannot provide a merge queue, enable
+Without a merge queue, enable
 `strict_required_status_checks_policy` with this same source-bound context list
 and record the reason in the tracking issue. Keep the `merge_group` trigger so
 the workflow remains ready for a later queue activation.

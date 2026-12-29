@@ -945,8 +945,9 @@ fn merge_queue_lookup(answer: &str, failures: usize) -> (Option<String>, usize) 
 
 #[test]
 fn the_publisher_reads_the_merge_queue_or_fails() {
-    let none = r#"{"data":{"repository":{"mergeQueue":null}}}"#;
-    let queue = r#"{"data":{"repository":{"mergeQueue":{"id":"MQ_1"}}}}"#;
+    let none = r#"{"data":{"repository":{"ref":{"id":"REF_1"},"mergeQueue":null}}}"#;
+    let queue =
+        r#"{"data":{"repository":{"ref":{"id":"REF_1"},"mergeQueue":{"id":"MQ_1"}}}}"#;
     assert_eq!(merge_queue_lookup(none, 0), (Some("false".into()), 1));
     assert_eq!(merge_queue_lookup(queue, 0), (Some("true".into()), 1));
     assert_eq!(merge_queue_lookup(none, 2), (Some("false".into()), 3));
@@ -956,8 +957,10 @@ fn the_publisher_reads_the_merge_queue_or_fails() {
         "<html>",
         "{}",
         r#"{"data":{"repository":null}}"#,
-        r#"{"data":{"repository":{}}}"#,
-        r#"{"data":{"repository":{"mergeQueue":{}}}}"#,
+        r#"{"data":{"repository":{"ref":{"id":"REF_1"}}}}"#,
+        r#"{"data":{"repository":{"ref":{"id":"REF_1"},"mergeQueue":{}}}}"#,
+        // GitHub answers like this for a branch that does not exist.
+        r#"{"data":{"repository":{"ref":null,"mergeQueue":null}}}"#,
     ] {
         assert_eq!(merge_queue_lookup(unclear, 0), (None, 3), "{unclear:?}");
     }
@@ -977,12 +980,16 @@ fn rust_cache_jobs_that_run(queue: Option<&str>, all_hit: bool) -> Vec<String> {
             .map_or_else(Vec::new, |(list, _)| list.split(", ").collect());
         let mut condition = field("if").map_or_else(
             || "true".to_owned(),
-            |rest| match rest.strip_prefix(">-\n") {
-                Some(block) => block
-                    .lines()
-                    .take_while(|line| line.starts_with("      "))
-                    .collect(),
-                None => rest.lines().next().expect("condition").to_owned(),
+            |rest| {
+                rest.strip_prefix(">-\n").map_or_else(
+                    || rest.lines().next().expect("condition").to_owned(),
+                    |block| {
+                        block
+                            .lines()
+                            .take_while(|line| line.starts_with("      "))
+                            .collect()
+                    },
+                )
             },
         );
         let always = condition.contains("always()");
@@ -991,23 +998,30 @@ fn rust_cache_jobs_that_run(queue: Option<&str>, all_hit: bool) -> Vec<String> {
                 .iter()
                 .any(|(id, result)| id == need && *result == "success")
         });
-        // A skipped or failed job has no outputs.
-        let ran = |id: &str| results.iter().any(|(job, result)| job == id && *result == "success");
-        let candidates = match (ran("main-cache-probe"), all_hit) {
-            (false, _) => "",
-            (true, true) => "false",
-            (true, false) => "true",
-        };
-        condition = condition
-            .replace("always()", "true")
-            .replace(
-                "needs.main-cache-production-path.outputs.merge-queue",
-                &format!("'{}'", queue.unwrap_or_default()),
-            )
-            .replace(
-                "needs.main-cache-probe.outputs.rust-candidates-needed",
-                &format!("'{candidates}'"),
+        // Only a job that is named in `needs` and ran has outputs to give.
+        let candidates = if all_hit { "false" } else { "true" };
+        for (need, output, value) in [
+            (
+                "main-cache-production-path",
+                "merge-queue",
+                queue.unwrap_or_default(),
+            ),
+            ("main-cache-probe", "rust-candidates-needed", candidates),
+        ] {
+            let ran = results
+                .iter()
+                .any(|(id, result)| id == need && *result == "success");
+            let value = if ran && needs.contains(&need) {
+                value
+            } else {
+                ""
+            };
+            condition = condition.replace(
+                &format!("needs.{need}.outputs.{output}"),
+                &format!("'{value}'"),
             );
+        }
+        condition = condition.replace("always()", "true");
         for need in &needs {
             let result = results
                 .iter()
@@ -1067,7 +1081,10 @@ fn the_merge_queue_alone_picks_who_produces_rust_caches() {
             rust_cache_jobs_that_run(Some("false"), all_hit),
             ["main-cache-rust-lint-deps", "main-cache-coverage-target"]
         );
-        assert!(rust_cache_jobs_that_run(None, all_hit).is_empty());
+        assert_eq!(
+            rust_cache_jobs_that_run(None, all_hit),
+            Vec::<String>::new()
+        );
     }
     assert_eq!(
         rust_cache_jobs_that_run(Some("true"), false),
@@ -1095,9 +1112,18 @@ fn the_merge_queue_alone_picks_who_produces_rust_caches() {
         &[
             "needs: [main-cache-admission]",
             "    permissions:\n      contents: read\n    ",
+            "      merge-queue: ${{ steps.lookup.outputs.merge-queue }}\n",
+            "- name: Look up the merge queue of main\n        id: lookup\n",
         ],
     );
     assert!(!lookup.contains("cargo") && !lookup.contains("uses:"));
+    assert_contains_all(
+        &publisher,
+        &[
+            "      rust-candidates-needed: ${{ steps.evaluate.outputs.rust-candidates-needed }}\n",
+            "      - id: evaluate\n",
+        ],
+    );
 }
 
 /// Each merge starts one run of everything, which the next merge can't cancel

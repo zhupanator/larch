@@ -145,8 +145,9 @@ have none. `main-cache-production-path` asks GitHub once, with `contents: read`,
 through the GraphQL field `mergeQueue(branch: "main")`. That field shows a queue
 from a ruleset and one from classic branch protection. The REST endpoint for
 branch rules leaves out the classic one, whose own endpoint refuses the workflow's
-token. An answer that is missing, refused, or malformed after three attempts
-fails the job. Then the publisher neither compiles nor promotes a Rust cache.
+token. The same query has to show `main` itself, since a missing branch also
+answers that it has no queue. An answer that is missing, refused, or malformed
+after three attempts fails the job. Then the publisher neither compiles nor promotes a Rust cache.
 
 With a queue, the publisher promotes candidates as described above. Without one,
 it skips the probe, merge-group resolution and candidate promotion. Two jobs

@@ -257,16 +257,3 @@ pub fn live(kind: ForgeKind) -> Harness {
     harness.finish();
     harness
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_finished_version_58_epic_migrates_and_reads_done() {
-        super::super::coverage::passes("7. the finished v58 epic");
-    }
-
-    #[test]
-    fn the_live_version_58_epic_migrates_and_resumes_to_done() {
-        super::super::coverage::passes("7. the live v58 epic");
-    }
-}

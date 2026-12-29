@@ -176,11 +176,3 @@ pub fn body_cap(kind: ForgeKind) -> Harness {
     assert_eq!(rows, planned);
     harness
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_worst_case_folds_on_github_and_fits_on_gitlab() {
-        super::super::coverage::passes("6. the body cap's worst case");
-    }
-}

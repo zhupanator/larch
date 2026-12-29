@@ -233,10 +233,19 @@ impl Running for Piped {
     }
 
     fn told(&mut self) -> Result<String, String> {
+        // A program that nobody saw could still hold the pipe.
+        let began = Instant::now();
+        while self.reader.as_ref().is_some_and(|one| !one.is_finished()) {
+            if began.elapsed() >= GONE {
+                return Err("a program still holds its output".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
         let reader = self.reader.take().ok_or("its output was read before")?;
         let bytes = reader.join().map_err(|_| "its output was not read")?;
         let bytes = bytes.map_err(|error| error.to_string())?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        // Changed bytes would change what the list says, and nobody is told them.
+        String::from_utf8(bytes).map_err(|_| "its output is no text".to_owned())
     }
 }
 
@@ -478,6 +487,32 @@ mod tests {
                 "it still runs after `{script}`"
             );
         }
+    }
+
+    #[test]
+    fn a_pipe_gives_whole_text_and_waits_for_no_program_that_holds_it() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let host = Machine {
+            own_groups: true,
+            answer_within: CALL,
+        };
+        let told = |script: &str| {
+            let step = Step::new("list", home.path(), &["sh", "-c", script]);
+            let mut program = host.pipe(&step).expect("a start");
+            while program.ended().expect("an end").is_none() {
+                host.sleep(Duration::from_millis(2));
+            }
+            let told = program.told();
+            children::stop_family(&host, program.pid()).expect("nothing is left");
+            told
+        };
+        let kept = told("echo out; echo secret >&2");
+        assert_eq!(kept, Ok("out\n".to_owned()));
+        let why = told("printf '\\377'").expect_err("no text");
+        assert_eq!(why, "its output is no text");
+        let why = told("echo out; sleep 600 &").expect_err("it is held");
+        assert_eq!(why, "a program still holds its output");
     }
 
     #[test]

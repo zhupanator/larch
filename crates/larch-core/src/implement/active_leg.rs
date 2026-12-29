@@ -20,7 +20,8 @@ use crate::{
     process_identity::{
         KillLogEvent, KillTargetSnapshot, ProcessIdentityHost, RecordedProcessIdentity,
         TerminateSignal, ValidationResult, collect_descendants, collect_process_group_members,
-        log_signal, probe_process_identity, validate_process_identity_allowing_absent_birth,
+        collect_process_group_members_checked, log_signal, probe_process_identity,
+        validate_process_identity_allowing_absent_birth,
     },
 };
 
@@ -180,7 +181,11 @@ pub fn terminate_active_leg_group(
     let kill_descendants = if validation.ok {
         collect_descendants(host, recorded.pid)
     } else {
-        collect_process_group_members(host, recorded.pgid)
+        match collect_process_group_members_checked(host, recorded.pgid) {
+            Some(members) => members,
+            // Not proven to be over, so the record has to stay.
+            None => return validation,
+        }
     };
     if !validation.ok && kill_descendants.is_empty() {
         return cleaned(current);

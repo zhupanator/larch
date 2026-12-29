@@ -946,8 +946,8 @@ impl StdinHold {
     /// The answer in `line`, or `None` for anything else a server says: other
     /// answers, notifications, its own requests, and what is no message.
     #[must_use]
-    pub fn answer_in(self, line: &[u8]) -> Option<Value> {
-        let message: Value = serde_json::from_slice(line).ok()?;
+    pub fn answer_in(self, line: &str) -> Option<Value> {
+        let message: Value = serde_json::from_str(line).ok()?;
         let answers = message.get("result").is_some() || message.get("error").is_some();
         let asked = message.get("id").and_then(Value::as_i64) == Some(self.answer);
         (answers && asked).then_some(message)

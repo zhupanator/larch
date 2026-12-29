@@ -496,7 +496,7 @@ impl AccountVendor for CodexAccounts {
     fn read_inspection(&self, stdout: &str) -> AccountReading {
         let answer = stdout
             .lines()
-            .find_map(|line| CODEX_ACCOUNT_READ.answer_in(line.as_bytes()));
+            .find_map(|line| CODEX_ACCOUNT_READ.answer_in(line));
         let Some(result) = answer.as_ref().and_then(|answer| answer.get("result")) else {
             return AccountReading::unread();
         };
@@ -754,7 +754,7 @@ mod tests {
             r#"{"id":1,"result":{"account":null}}"#,
             r#"{"id":1,"error":{"code":-32603,"message":"no"}}"#,
         ] {
-            assert!(hold.answer_in(answer.as_bytes()).is_some(), "{answer}");
+            assert!(hold.answer_in(answer).is_some(), "{answer}");
         }
         for other in [
             r#"{"id":0,"result":{}}"#,
@@ -765,7 +765,7 @@ mod tests {
             "listening",
             "",
         ] {
-            assert!(hold.answer_in(other.as_bytes()).is_none(), "{other}");
+            assert!(hold.answer_in(other).is_none(), "{other}");
         }
     }
 

@@ -645,6 +645,8 @@ impl TokioProcessRunner {
     /// error after the child's end holds that status too. It is `TimedOut` only
     /// when the deadline stopped the child, and `Capture` when the child had
     /// ended by itself and something still held its pipes at the deadline.
+    /// Nothing looks for an answer in the output, so only its limit ends a
+    /// [`StdinHold`].
     pub fn run_with_sinks<'a>(
         &'a self,
         request: ProcessRequest,
@@ -1553,7 +1555,9 @@ impl AnswerWatch {
             .zip(&captured[new..])
             .filter(|(_, byte)| **byte == b'\n')
         {
-            if self.found.is_some() && self.hold.answer_in(&captured[self.line..end]).is_some() {
+            // Read as the readers of the whole output do.
+            let line = String::from_utf8_lossy(&captured[self.line..end]);
+            if self.found.is_some() && self.hold.answer_in(&line).is_some() {
                 self.found = None;
             }
             self.line = end + 1;
@@ -1820,7 +1824,11 @@ mod tests {
             asked.read_exact(&mut question).await.expect("question");
             assert_eq!(&question, b"ask");
             for piece in pieces {
-                time::sleep(Duration::from_millis(100)).await;
+                tokio::select! {
+                    biased;
+                    _ = asked.read(&mut question) => panic!("closed before {piece:?}"),
+                    () = time::sleep(Duration::from_millis(100)) => {}
+                }
                 said.write_all(piece.as_bytes()).await.expect("answer");
             }
             assert_eq!(asked.read(&mut question).await.expect("end"), 0);
@@ -1860,6 +1868,22 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_answer_with_bytes_that_are_no_text_closes_held_input() {
+        let begun = time::Instant::now();
+        let (input, _asked) = tokio::io::duplex(64);
+        let (mut said, output) = tokio::io::duplex(64);
+        let (watch, answered) = watch_for_answer(Some(HOLD));
+        said.write_all(b"{\"id\":1,\"result\":\"\xff\"}\n")
+            .await
+            .expect("answer");
+        tokio::select! {
+            written = write_input(input, Vec::new(), Some(HOLD), answered) => written.expect("input"),
+            _ = capture_stream(output, 64, watch) => panic!("the output is still open"),
+        }
+        assert_eq!(begun.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn held_input_closes_at_its_limit_without_the_answer() {
         for pieces in [
             &[][..],
@@ -1891,13 +1915,13 @@ mod tests {
         assert_eq!(begun.elapsed(), Duration::ZERO);
     }
 
-    /// A child that says `line`, then lives as long as its input is open, which
-    /// only its answer can close in time.
+    /// A child that takes its question, does what `then` says, and lives as long
+    /// as its input is open, which only its answer can close in time.
     #[cfg(unix)]
-    fn server(place: &Path, line: &str) -> ProcessRequest {
+    fn server(place: &Path, then: &str) -> ProcessRequest {
         std::fs::write(
             place.join("Makefile"),
-            format!("all:\n\t@echo '{line}'; cat\n"),
+            format!("all:\n\t@read -r question; {then}; cat\n"),
         )
         .expect("makefile");
         ProcessRequest::new(
@@ -1909,6 +1933,7 @@ mod tests {
             NonZeroUsize::new(4096).expect("limit"),
         )
         .expect("request")
+        .with_stdin("ask\n")
         .with_stdin_hold(Some(StdinHold {
             answer: 1,
             limit: Duration::from_secs(3600),
@@ -1919,12 +1944,10 @@ mod tests {
     #[test]
     fn a_server_ends_after_its_answer() {
         let place = tempfile::tempdir().expect("place");
+        let request = server(place.path(), &format!("echo '{}'", ANSWER.trim_end()));
         let output = LarchRuntime::new()
             .expect("runtime")
-            .block_on(TokioProcessRunner::default().run(
-                server(place.path(), ANSWER.trim_end()),
-                &Cancellation::new(),
-            ))
+            .block_on(TokioProcessRunner::default().run(request, &Cancellation::new()))
             .expect("the answer closes the input");
         assert!(output.status().success());
         assert_eq!(output.stdout(), ANSWER.as_bytes());
@@ -1933,22 +1956,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stop_ends_a_server_that_does_not_answer() {
-        struct StopAtStart(Cancellation);
-        impl ProcessObserver for StopAtStart {
-            fn observe(&self, event: ProcessEvent) {
-                if event.kind() == ProcessEventKind::Started {
-                    self.0.cancel();
-                }
-            }
-        }
         let place = tempfile::tempdir().expect("place");
+        let asked = place.path().join("asked");
+        nix::unistd::mkfifo(&asked, nix::sys::stat::Mode::S_IRWXU).expect("pipe");
         let cancellation = Cancellation::new();
-        let runner = TokioProcessRunner::new(Arc::new(StopAtStart(cancellation.clone())));
+        let stop = cancellation.clone();
+        // Reads what the child writes once it has its question.
+        let stopper = std::thread::spawn(move || {
+            assert_eq!(std::fs::read(asked).expect("asked"), b"asked\n");
+            stop.cancel();
+        });
+        let request = server(place.path(), "echo asked > asked");
         let error = LarchRuntime::new()
             .expect("runtime")
-            .block_on(runner.run(server(place.path(), "still thinking"), &cancellation))
+            .block_on(TokioProcessRunner::default().run(request, &cancellation))
             .expect_err("stopped");
         assert_eq!(error.kind(), ProcessErrorKind::Cancelled);
+        stopper.join().expect("stopper");
     }
 
     /// Run `recipe` by `make` in `place`, its output going to sinks.

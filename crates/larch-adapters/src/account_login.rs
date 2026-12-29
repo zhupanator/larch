@@ -708,18 +708,20 @@ mod tests {
     /// question, says each of `pieces` a tenth of a second after the last and
     /// ends with its input.
     async fn conversation(pieces: &[&str]) -> (Option<String>, Duration) {
+        let longest = pieces.iter().map(|piece| piece.len()).max();
         let begun = Instant::now();
         let (input, mut asked) = tokio::io::duplex(64);
-        let (mut said, output) = tokio::io::duplex(64);
+        let (mut said, output) = tokio::io::duplex(longest.unwrap_or(1));
         let command = async move {
             let mut question = [0_u8; 3];
             asked.read_exact(&mut question).await.expect("question");
             for piece in pieces {
-                sleep(Duration::from_millis(100)).await;
-                // larch stops reading what is too long.
-                if said.write_all(piece.as_bytes()).await.is_err() {
-                    return;
+                tokio::select! {
+                    biased;
+                    _ = asked.read(&mut question) => panic!("closed before {piece:?}"),
+                    () = sleep(Duration::from_millis(100)) => {}
                 }
+                said.write_all(piece.as_bytes()).await.expect("answer");
             }
             let _end = asked.read(&mut question).await;
         };

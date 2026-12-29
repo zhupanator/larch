@@ -18,39 +18,49 @@ use wait_timeout::ChildExt as _;
 
 use assert_cmd::Command;
 use larch_test_support::{
-    ExecutionSnapshot, ExitClass, GitFixture, GitRepository, SemanticSnapshot,
+    ExecutionSnapshot, ExitClass, GitFixture, GitRepository, RunFolder, SemanticSnapshot, git,
+    installed_git, prepared,
 };
 use predicates::prelude::PredicateBooleanExt as _;
-use tempfile::TempDir;
 
 fn larch() -> Command {
     Command::cargo_bin("larch").expect("larch binary should build")
 }
 
-fn git(cwd: &Path, args: &[&str]) {
-    let status = StdCommand::new("git")
-        .args(args)
-        .current_dir(cwd)
-        .status()
-        .expect("git should run");
-    assert!(status.success(), "git {args:?} failed");
+/// A repository `repo` with one commit on `main`.
+fn repository() -> (RunFolder, PathBuf) {
+    let (folder, ()) = prepared("main", init_repo);
+    let repo = folder.path().join("repo");
+    (folder, repo)
 }
 
-fn init_repo(root: &Path) -> PathBuf {
+/// The same, with `main` published to the bare `origin.git`.
+fn published() -> (RunFolder, PathBuf) {
+    let (folder, ()) = prepared("published", |root| {
+        init_repo(root);
+        let repo = root.join("repo");
+        let bare = add_bare_origin(root, &repo);
+        installed_git(&repo, &["push", "-u", "origin", "main"]);
+        installed_git(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    });
+    let repo = folder.path().join("repo");
+    (folder, repo)
+}
+
+fn init_repo(root: &Path) {
     let repo = root.join("repo");
     fs::create_dir_all(&repo).expect("create repo");
-    git(&repo, &["init", "-b", "main"]);
-    git(&repo, &["config", "user.email", "test@example.com"]);
-    git(&repo, &["config", "user.name", "Test"]);
+    installed_git(&repo, &["init", "-b", "main"]);
+    installed_git(&repo, &["config", "user.email", "test@example.com"]);
+    installed_git(&repo, &["config", "user.name", "Test"]);
     fs::write(repo.join("file.txt"), "base\n").expect("write file");
-    git(&repo, &["add", "file.txt"]);
-    git(&repo, &["commit", "-m", "init"]);
-    repo
+    installed_git(&repo, &["add", "file.txt"]);
+    installed_git(&repo, &["commit", "-m", "init"]);
 }
 
 fn add_bare_origin(root: &Path, repo: &Path) -> PathBuf {
     let bare = root.join("origin.git");
-    git(root, &["init", "--bare", bare.to_str().expect("bare path")]);
+    git(root, &["init", "--bare", "origin.git"]);
     git(
         repo,
         &["remote", "add", "origin", bare.to_str().expect("bare path")],
@@ -58,10 +68,16 @@ fn add_bare_origin(root: &Path, repo: &Path) -> PathBuf {
     bare
 }
 
+/// Write `file.txt` and commit it.
+fn commit_file(repo: &Path, contents: &str, message: &str) {
+    fs::write(repo.join("file.txt"), contents).expect("write file");
+    git(repo, &["add", "file.txt"]);
+    git(repo, &["commit", "-m", message]);
+}
+
 #[test]
 fn push_branch_uses_an_explicit_destination_and_sets_upstream() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (temp, repo) = repository();
     let bare = add_bare_origin(temp.path(), &repo);
     git(&repo, &["checkout", "-b", "feature/push"]);
 
@@ -87,8 +103,7 @@ fn push_branch_uses_an_explicit_destination_and_sets_upstream() {
 
 #[test]
 fn push_branch_refuses_dirty_and_detached_worktrees() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (temp, repo) = repository();
     add_bare_origin(temp.path(), &repo);
     fs::write(repo.join("dirty.txt"), "dirty\n").expect("dirty write");
     larch()
@@ -109,8 +124,7 @@ fn push_branch_refuses_dirty_and_detached_worktrees() {
 
 #[test]
 fn push_commands_preserve_the_original_branch_guard_and_force_failure_envelopes() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (temp, repo) = repository();
     add_bare_origin(temp.path(), &repo);
     let state = temp.path().join("ship-pr-state.sh");
     fs::write(&state, "BRANCH_NAME=main\nORIGINAL_BRANCH_FORBIDDEN=true\n").expect("write state");
@@ -143,8 +157,7 @@ fn push_commands_preserve_the_original_branch_guard_and_force_failure_envelopes(
 
 #[test]
 fn force_push_reports_a_successful_leased_update() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (temp, repo) = repository();
     add_bare_origin(temp.path(), &repo);
     larch()
         .args(["push", "branch"])
@@ -161,9 +174,7 @@ fn force_push_reports_a_successful_leased_update() {
         .expect("remote oid is utf-8")
         .trim()
         .to_owned();
-    fs::write(repo.join("file.txt"), "changed\n").expect("write change");
-    git(&repo, &["add", "file.txt"]);
-    git(&repo, &["commit", "-m", "changed"]);
+    commit_file(&repo, "changed\n", "changed");
     larch()
         .args([
             "push",
@@ -180,8 +191,7 @@ fn force_push_reports_a_successful_leased_update() {
 
 #[test]
 fn push_network_failures_preserve_the_command_contracts() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
 
     larch()
         .args(["push", "branch", "--unexpected"])
@@ -222,8 +232,7 @@ fn push_network_failures_preserve_the_command_contracts() {
 
 #[test]
 fn current_branch_emits_branch_on_named_head() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
     git(&repo, &["checkout", "-b", "feature/x"]);
 
     larch()
@@ -237,8 +246,7 @@ fn current_branch_emits_branch_on_named_head() {
 
 #[test]
 fn current_branch_fails_when_detached() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
     git(&repo, &["checkout", "--detach", "HEAD"]);
 
     larch()
@@ -252,7 +260,7 @@ fn current_branch_fails_when_detached() {
 
 #[test]
 fn current_branch_emits_branch_when_unborn() {
-    let temp = TempDir::new().expect("tempdir");
+    let temp = RunFolder::new();
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     git(&repo, &["init", "-b", "unborn-topic"]);
@@ -268,8 +276,7 @@ fn current_branch_emits_branch_when_unborn() {
 
 #[test]
 fn branch_info_emits_head_and_branch() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
     git(&repo, &["checkout", "-b", "topic"]);
 
     let output = larch()
@@ -286,8 +293,7 @@ fn branch_info_emits_head_and_branch() {
 
 #[test]
 fn branch_info_allows_detached_with_empty_branch() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
     git(&repo, &["checkout", "--detach", "HEAD"]);
 
     let output = larch()
@@ -303,8 +309,7 @@ fn branch_info_allows_detached_with_empty_branch() {
 
 #[test]
 fn count_commits_reports_zero_on_main_without_origin() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
 
     larch()
         .args(["git", "count-commits"])
@@ -317,15 +322,11 @@ fn count_commits_reports_zero_on_main_without_origin() {
 
 #[test]
 fn count_commits_missing_main_ref_warns_and_writes_status() {
-    let temp = TempDir::new().expect("tempdir");
+    let temp = RunFolder::new();
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     git(&repo, &["init", "-b", "topic"]);
-    git(&repo, &["config", "user.email", "test@example.com"]);
-    git(&repo, &["config", "user.name", "Test"]);
-    fs::write(repo.join("file.txt"), "base\n").expect("write file");
-    git(&repo, &["add", "file.txt"]);
-    git(&repo, &["commit", "-m", "init"]);
+    commit_file(&repo, "base\n", "init");
     let status = temp.path().join("status.txt");
 
     larch()
@@ -346,12 +347,9 @@ fn count_commits_missing_main_ref_warns_and_writes_status() {
 
 #[test]
 fn count_commits_counts_commits_ahead_of_main() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
     git(&repo, &["checkout", "-b", "feature"]);
-    fs::write(repo.join("file.txt"), "change\n").expect("write");
-    git(&repo, &["add", "file.txt"]);
-    git(&repo, &["commit", "-m", "change"]);
+    commit_file(&repo, "change\n", "change");
 
     larch()
         .args(["git", "count-commits"])
@@ -364,8 +362,7 @@ fn count_commits_counts_commits_ahead_of_main() {
 
 #[test]
 fn count_commits_writes_status_file_when_configured() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (temp, repo) = repository();
     let status = temp.path().join("status.txt");
 
     larch()
@@ -380,16 +377,11 @@ fn count_commits_writes_status_file_when_configured() {
 
 #[test]
 fn show_stage_reads_conflict_ours_blob() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
     git(&repo, &["checkout", "-b", "feature"]);
-    fs::write(repo.join("file.txt"), "feature\n").expect("write");
-    git(&repo, &["add", "file.txt"]);
-    git(&repo, &["commit", "-m", "feature"]);
+    commit_file(&repo, "feature\n", "feature");
     git(&repo, &["checkout", "main"]);
-    fs::write(repo.join("file.txt"), "main\n").expect("write");
-    git(&repo, &["add", "file.txt"]);
-    git(&repo, &["commit", "-m", "main"]);
+    commit_file(&repo, "main\n", "main");
     let merge = StdCommand::new("git")
         .args(["merge", "feature"])
         .current_dir(&repo)
@@ -416,8 +408,7 @@ fn show_stage_reads_conflict_ours_blob() {
 
 #[test]
 fn show_stage_missing_stage_exits_nonzero() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
 
     larch()
         .args(["git", "show-stage", "--stage", "2", "--file", "file.txt"])
@@ -429,24 +420,9 @@ fn show_stage_missing_stage_exits_nonzero() {
 
 #[test]
 fn check_remote_branch_reports_present_for_local_path_remote() {
-    let temp = TempDir::new().expect("tempdir");
-    let bare = temp.path().join("bare.git");
-    let repo = init_repo(temp.path());
-    git(
-        temp.path(),
-        &[
-            "clone",
-            "--bare",
-            repo.to_str().unwrap(),
-            bare.to_str().unwrap(),
-        ],
-    );
-    git(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
-    git(&repo, &["push", "-u", "origin", "main"]);
+    let (_temp, repo) = published();
     git(&repo, &["checkout", "-b", "feat"]);
-    fs::write(repo.join("file.txt"), "feat\n").expect("write");
-    git(&repo, &["add", "file.txt"]);
-    git(&repo, &["commit", "-m", "feat"]);
+    commit_file(&repo, "feat\n", "feat");
     git(&repo, &["push", "-u", "origin", "feat"]);
 
     larch()
@@ -466,25 +442,9 @@ fn check_remote_branch_reports_present_for_local_path_remote() {
         .stderr("");
 }
 
-fn attach_origin(repo: &Path, bare: &Path) {
-    git(
-        repo,
-        &["remote", "add", "origin", bare.to_str().expect("bare path")],
-    );
-    git(repo, &["push", "-u", "origin", "main"]);
-    git(bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-}
-
 #[test]
 fn check_main_sync_covers_in_sync_non_main_and_missing_remote_ref() {
-    let temp = TempDir::new().expect("tempdir");
-    let bare = temp.path().join("origin.git");
-    let repo = init_repo(temp.path());
-    git(
-        temp.path(),
-        &["init", "--bare", bare.to_str().expect("bare path")],
-    );
-    attach_origin(&repo, &bare);
+    let (temp, repo) = published();
 
     larch()
         .args(["git", "check-main-sync"])
@@ -512,7 +472,7 @@ fn check_main_sync_covers_in_sync_non_main_and_missing_remote_ref() {
         .stderr("");
 
     let linked = temp.path().join("linked");
-    git(
+    installed_git(
         &repo,
         &[
             "worktree",
@@ -530,7 +490,7 @@ fn check_main_sync_covers_in_sync_non_main_and_missing_remote_ref() {
         .stdout("SYNC_STATUS=not-main\n")
         .stderr("");
 
-    let no_remote = init_repo(temp.path().join("no-remote").as_path());
+    let (_no_remote, no_remote) = repository();
     larch()
         .args(["git", "check-main-sync"])
         .current_dir(&no_remote)
@@ -542,17 +502,8 @@ fn check_main_sync_covers_in_sync_non_main_and_missing_remote_ref() {
 
 #[test]
 fn check_main_sync_blocks_all_ahead_commits() {
-    let temp = TempDir::new().expect("tempdir");
-    let bare = temp.path().join("origin.git");
-    let repo = init_repo(temp.path());
-    git(
-        temp.path(),
-        &["init", "--bare", bare.to_str().expect("bare path")],
-    );
-    attach_origin(&repo, &bare);
-    fs::write(repo.join("file.txt"), "real change\n").expect("write change");
-    git(&repo, &["add", "file.txt"]);
-    git(&repo, &["commit", "-m", "feat: real change"]);
+    let (_temp, repo) = published();
+    commit_file(&repo, "real change\n", "feat: real change");
 
     larch()
         .args(["git", "check-main-sync"])
@@ -567,30 +518,26 @@ fn check_main_sync_blocks_all_ahead_commits() {
 
 #[test]
 fn sync_local_main_updates_a_feature_checkout() {
-    let temp = TempDir::new().expect("tempdir");
-    let bare = temp.path().join("origin.git");
-    let repo = init_repo(temp.path());
-    git(
-        temp.path(),
-        &["init", "--bare", bare.to_str().expect("bare path")],
-    );
-    attach_origin(&repo, &bare);
+    let (temp, repo) = published();
     let updater = temp.path().join("updater");
     git(
         temp.path(),
         &[
             "clone",
-            bare.to_str().expect("bare path"),
+            temp.path().join("origin.git").to_str().expect("bare path"),
             updater.to_str().expect("updater path"),
         ],
     );
-    git(&updater, &["config", "user.email", "test@example.com"]);
-    git(&updater, &["config", "user.name", "Test"]);
-    fs::write(updater.join("file.txt"), "advanced\n").expect("advance main");
-    git(&updater, &["add", "file.txt"]);
-    git(&updater, &["commit", "-m", "advance main"]);
+    commit_file(&updater, "advanced\n", "advance main");
     git(&updater, &["push", "origin", "main"]);
-    git(&repo, &["fetch", "origin", "main"]);
+    git(
+        &repo,
+        &[
+            "fetch",
+            "origin",
+            "+refs/heads/main:refs/remotes/origin/main",
+        ],
+    );
     git(&repo, &["checkout", "-b", "feature"]);
 
     larch()
@@ -614,19 +561,12 @@ fn sync_local_main_updates_a_feature_checkout() {
             .expect("remote main")
             .stdout
     );
-    git(&repo, &["fsck", "--full", "--no-dangling"]);
+    installed_git(&repo, &["fsck", "--full", "--no-dangling"]);
 }
 
 #[test]
 fn sync_local_main_reports_noop_absence_and_argument_failures() {
-    let temp = TempDir::new().expect("tempdir");
-    let bare = temp.path().join("origin.git");
-    let repo = init_repo(temp.path());
-    git(
-        temp.path(),
-        &["init", "--bare", bare.to_str().expect("bare path")],
-    );
-    attach_origin(&repo, &bare);
+    let (temp, repo) = published();
     git(&repo, &["checkout", "-b", "feature"]);
 
     larch()
@@ -654,8 +594,7 @@ fn sync_local_main_reports_noop_absence_and_argument_failures() {
 
 #[test]
 fn git_command_argument_and_remote_probe_failures_are_stable() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
 
     larch()
         .args(["git", "check-main-sync", "--unexpected"])
@@ -742,8 +681,7 @@ fn commit_requires_a_nonempty_message() {
 
 #[test]
 fn missing_git_preserves_command_not_found_exit_class() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
     fs::write(repo.join("file.txt"), "changed\n").expect("write");
 
     larch()
@@ -757,8 +695,7 @@ fn missing_git_preserves_command_not_found_exit_class() {
 
 #[test]
 fn stage_commit_and_amend_add_preserve_public_behavior() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
     let spaced = repo.join("space name.txt");
     fs::write(&spaced, "first\n").expect("write spaced path");
 
@@ -844,8 +781,7 @@ fn commit_matches_the_shared_semantic_snapshot_oracle() {
 
 #[test]
 fn commit_no_trailer_does_not_add_the_default_trailer() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
     fs::write(repo.join("file.txt"), "changed\n").expect("write");
 
     larch()
@@ -862,8 +798,7 @@ fn commit_no_trailer_does_not_add_the_default_trailer() {
 
 #[test]
 fn pathspec_file_nul_without_a_pathspec_file_remains_a_noop_flag() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
     fs::write(repo.join("file.txt"), "changed\n").expect("write");
 
     larch()
@@ -887,8 +822,7 @@ fn pathspec_file_nul_without_a_pathspec_file_remains_a_noop_flag() {
 
 #[test]
 fn nul_pathspec_only_commit_preserves_unrelated_staged_content() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (temp, repo) = repository();
     fs::write(repo.join("staged.txt"), "base\n").expect("write");
     fs::create_dir(repo.join("dir with space")).expect("mkdir");
     fs::write(repo.join("dir with space/new file.txt"), "base\n").expect("write");
@@ -928,8 +862,7 @@ fn nul_pathspec_only_commit_preserves_unrelated_staged_content() {
 
 #[test]
 fn zero_byte_index_lock_is_removed_and_the_stage_retries_once() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
     fs::write(repo.join("file.txt"), "changed\n").expect("write");
     let lock = repo.join(".git/index.lock");
     fs::write(&lock, b"").expect("stale lock");
@@ -957,8 +890,7 @@ fn zero_byte_index_lock_is_removed_and_the_stage_retries_once() {
 #[cfg(target_os = "macos")]
 fn a_stale_index_lock_is_removed_without_lsof() {
 
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (temp, repo) = repository();
     fs::write(repo.join("file.txt"), "changed\n").expect("write");
     let lock = repo.join(".git/index.lock");
     fs::write(&lock, b"").expect("stale lock");
@@ -981,8 +913,7 @@ fn a_stale_index_lock_is_removed_without_lsof() {
 
 #[test]
 fn nonempty_index_lock_is_never_removed() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
     fs::write(repo.join("file.txt"), "changed\n").expect("write");
     let lock = repo.join(".git/index.lock");
     fs::write(&lock, b"owned").expect("live-shaped lock");
@@ -1000,8 +931,7 @@ fn nonempty_index_lock_is_never_removed() {
 #[test]
 #[cfg(unix)]
 fn live_zero_byte_index_lock_is_never_removed() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
     fs::write(repo.join("file.txt"), "changed\n").expect("write");
     let lock = repo.join(".git/index.lock");
     let mut holder = StdCommand::new("sh")
@@ -1033,8 +963,7 @@ fn live_zero_byte_index_lock_is_never_removed() {
 
 #[test]
 fn protected_original_branch_refuses_staging() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (temp, repo) = repository();
     fs::write(repo.join("file.txt"), "changed\n").expect("write");
     let state = temp.path().join("ship-pr-state.sh");
     fs::write(&state, "ORIGINAL_BRANCH_FORBIDDEN=true\nBRANCH_NAME=main\n").expect("state");
@@ -1054,8 +983,7 @@ fn protected_original_branch_refuses_staging() {
 #[cfg(unix)]
 fn rejected_pre_commit_hook_preserves_git_stderr_and_exit() {
 
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
     fs::write(repo.join("file.txt"), "changed\n").expect("write");
     let hook = repo.join(".git/hooks/pre-commit");
     fs::create_dir_all(repo.join(".git/hooks")).expect("hooks");
@@ -1075,8 +1003,7 @@ fn rejected_pre_commit_hook_preserves_git_stderr_and_exit() {
 #[cfg(unix)]
 fn interrupted_commit_cleans_up_children_and_temporary_message() {
 
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (temp, repo) = repository();
     fs::write(repo.join("file.txt"), "changed\n").expect("write");
     let messages = temp.path().join("messages");
     fs::create_dir(&messages).expect("message directory");
@@ -1111,14 +1038,13 @@ fn interrupted_commit_cleans_up_children_and_temporary_message() {
     assert_eq!(status.code(), Some(130));
     assert_eq!(git_stdout(&repo, &["log", "-1", "--format=%s"]), "init\n");
     assert!(fs::read_dir(&messages).expect("messages").next().is_none());
-    git(&repo, &["fsck", "--no-dangling"]);
+    installed_git(&repo, &["fsck", "--no-dangling"]);
 }
 
 #[test]
 #[cfg(unix)]
 fn required_clean_filter_failure_stops_staging() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
     fs::write(repo.join(".gitattributes"), "filtered.txt filter=fail\n").expect("attributes");
     git(&repo, &["config", "filter.fail.clean", "false"]);
     git(&repo, &["config", "filter.fail.required", "true"]);
@@ -1140,8 +1066,7 @@ fn stage_preserves_non_utf8_path_bytes() {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt as _;
 
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_temp, repo) = repository();
     let name = OsString::from_vec(b"non-utf8-\xff.txt".to_vec());
     fs::write(repo.join(&name), b"bytes\n").expect("non-UTF-8 path");
 
@@ -1165,8 +1090,7 @@ fn stage_preserves_non_utf8_path_bytes() {
 #[cfg(unix)]
 fn signing_failure_preserves_git_failure_and_repository_state() {
 
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (temp, repo) = repository();
     let signer = temp.path().join("reject-signing");
     larch_test_support::write_program(&signer, "#!/bin/sh\necho signing-rejected >&2\nexit 1\n");
     git(&repo, &["config", "commit.gpgSign", "true"]);

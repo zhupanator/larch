@@ -14,7 +14,9 @@
 use std::{fmt::Write as _, fs, path::PathBuf};
 
 use assert_cmd::Command as AssertCommand;
-use larch_test_support::{RunFolder, installed_git, prepared};
+use larch_test_support::RunFolder;
+
+use crate::implement_repository::{ImplementRepository, implement_repository};
 
 struct Fixture {
     _root: RunFolder,
@@ -25,23 +27,14 @@ struct Fixture {
 
 /// Seed a committed repository, an implement tmpdir, and a stub plugin root.
 fn fixture(stub_body: &str) -> Fixture {
-    let (root, ()) = prepared("", |root| {
-        let repo = root.join("repo");
-        for folder in ["repo", "tmp", "plugin/scripts"] {
-            fs::create_dir_all(root.join(folder)).expect("fixture folder");
-        }
-        installed_git(&repo, &["init", "--quiet", "-b", "main"]);
-        installed_git(&repo, &["config", "user.email", "larch@example.invalid"]);
-        installed_git(&repo, &["config", "user.name", "larch"]);
-        installed_git(&repo, &["config", "commit.gpgsign", "false"]);
-        fs::write(repo.join("README.md"), "base\n").expect("readme");
-        installed_git(&repo, &["add", "README.md"]);
-        installed_git(&repo, &["commit", "--quiet", "-m", "base"]);
-    });
-
-    let repo = fs::canonicalize(root.path().join("repo")).expect("canonical repo");
-    let tmpdir = fs::canonicalize(root.path().join("tmp")).expect("canonical tmpdir");
-    let plugin_root = fs::canonicalize(root.path().join("plugin")).expect("canonical plugin");
+    let ImplementRepository {
+        root,
+        repo,
+        tmpdir,
+        ..
+    } = implement_repository("main");
+    let plugin_root = repo.with_file_name("plugin");
+    fs::create_dir_all(plugin_root.join("scripts")).expect("plugin scripts");
     fs::write(
         tmpdir.join("session-env.sh"),
         format!("REPO_ROOT={}\n", repo.display()),

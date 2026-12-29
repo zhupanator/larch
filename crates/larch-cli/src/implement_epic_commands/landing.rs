@@ -1743,11 +1743,17 @@ impl Lander<'_> {
             Err(failure) if failure.kind == FailureKind::Moved => return Err(failure),
             Err(_) => return Ok(false),
         };
-        Ok(change.state == ChangeState::Open
+        let untouched = change.state == ChangeState::Open
             && change.head == sent.head
             && change.mergeable != Mergeability::Conflict
-            && !change.checking
-            && (!sent.queue || self.forge.queued(&sent.pr).await == Ok(false)))
+            && !change.checking;
+        if !untouched || !sent.queue {
+            return Ok(untouched);
+        }
+        match self.forge.queued(&sent.pr).await {
+            Err(failure) if failure.kind == FailureKind::Moved => Err(failure),
+            queued => Ok(queued == Ok(false)),
+        }
     }
 
     /// A PR this landing sent a merge for, or meant to, merged at another

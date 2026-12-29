@@ -9,19 +9,21 @@ mod relocating_tests {
         reviewed_at,
     };
     use crate::implement_epic_commands::{
-        CheckpointArgs, LoopRelocateArgs, RoundFetchArgs, Run,
+        CheckpointArgs, LoopRelocateArgs, RoundFetchArgs, Run, WaitingAddArgs,
         account::EpicAccount,
         attempts::land,
         binding::Pace,
         checkpoint::checkpoint_verb,
+        granting::give,
         installation,
-        ledger::ledger,
+        ledger::{self, ledger},
         locks, looping, moving,
         programs::set_test_programs,
         recording::keep_line_in,
         recovering::RECOVERED,
         relocating::{relocate, set_test_break},
         round_files::round_fetch,
+        steps::waiting_add,
     };
     use larch_adapters::accounts::AccountError;
     use larch_core::accounts::AccountDecision;
@@ -34,6 +36,7 @@ mod relocating_tests {
         },
         landing::{SentMerge, lock_line},
         last_line,
+        ledger::ledger_running,
         relocation::rename_project,
         rounds::compose_protocol_two_comment,
         table::{StateTable, Step, StepKind, StepState},
@@ -135,6 +138,11 @@ mod relocating_tests {
     /// With `ended` false the session has no hand-back and no end, as when the
     /// larch the loop is pinned to is too old to end it, and its driver is gone.
     fn stopped_as(ended: bool) -> Stopped {
+        stopped_with(ended, None)
+    }
+
+    /// As [`stopped_as`], in a loop of `limit` steps.
+    fn stopped_with(ended: bool, limit: Option<&str>) -> Stopped {
         // The one program the relocation starts: it sets a clone's `origin`.
         let sets_url = |line: &[&str]| line.contains(&"set-url");
         set_test_programs(Arc::new(AnsweringRunner::git_in_process(sets_url)));
@@ -157,8 +165,11 @@ mod relocating_tests {
             .get_mut(looped.epic)
             .expect("epic")
             .body = body;
-        let started = looped.start();
-        let (run, _) = looped.run_limited(1, value(&started, "id"), None);
+        let started = looped
+            .start_limited(&looped.scratch(), Some("2"), &[], None, limit)
+            .expect("loop-start");
+        let since = limit.map(|_| value(&started, "limit"));
+        let (run, _) = looped.run_limited(1, value(&started, "id"), since);
         let file = run.join("continue.md");
         fs::write(&file, CONTINUATION).expect("continuation");
         let step = run.join("steps/1");
@@ -210,19 +221,31 @@ mod relocating_tests {
         /// Leave the recording of step 1's hand-back, whose PR is in `project`,
         /// broken off.
         fn leave_recording(&self, project: &str) {
+            let run = self.run.display().to_string();
+            self.leave_recording_of(project, ("agreed", StepState::Agreed), run);
+        }
+
+        /// As [`Self::leave_recording`], of a `verdict` that leads to `state`,
+        /// begun in `run`.
+        fn leave_recording_of(
+            &self,
+            project: &str,
+            (verdict, state): (&str, StepState),
+            run: String,
+        ) {
             let mut start = Step::new("1", StepKind::Issue, Some(&format!("{project}#5")));
             start.state = StepState::Review;
             let mut end = start.clone();
-            end.state = StepState::Agreed;
+            end.state = state;
             end.mr = vec![format!("{project}#8")];
             end.head = vec!["1".repeat(40)];
             let step = self.run.join("steps/1");
             let text = format!("mr: {project}#8\n");
             let kept = Unfinished {
-                run: self.run.display().to_string(),
+                run,
                 digest: digest(text.as_bytes()),
                 owner: "-".to_owned(),
-                verdict: "agreed".to_owned(),
+                verdict: verdict.to_owned(),
                 began: jiff::Timestamp::now(),
                 moves: vec![format!("the comment on {project}#5")],
                 whole: true,
@@ -236,6 +259,24 @@ mod relocating_tests {
             fs::write(step.join("handback.md"), &text).expect("hand-back");
             fs::write(step.join("recording.md"), &text).expect("copy");
             fs::write(step.join("recording.json"), kept.render()).expect("recording");
+        }
+
+        /// Hand back the session with a continuation in form: no step has a
+        /// receipt that the last checkpoint lacks.
+        fn hand_back(&self, verdict: &str) {
+            fs::remove_file(self.run.join("steps/1/recorded.tsv")).expect("receipt");
+            let file = self.run.join("continue.md").display().to_string();
+            self.looped.hand_back(1, verdict, &self.run, &file, "none");
+        }
+
+        /// Save step 1 as done.
+        fn finish_step(&self) {
+            let run = Run {
+                dir: self.run.clone(),
+            };
+            let mut table = run.saved_table().expect("table");
+            table.get_mut("1").expect("row").state = StepState::Done;
+            run.save_recorded(&table, "1").expect("table");
         }
 
         fn relocate(&self, to: &str, dry_run: bool) -> Result<Vec<String>, String> {
@@ -368,8 +409,7 @@ mod relocating_tests {
         let pin = fs::read(stopped.old.join("installation.tsv")).expect("pin");
         assert_eq!(verdict(&stopped.old), "-");
         let before = stopped.all();
-        let said =
-            "conclude\tsession 1 has no end: it gets the one that `loop-end` gives after a move";
+        let said = "conclude\tsession 1 has no end: it gets a `broken` one, which stops the loop";
         let shown = stopped.relocate("new/r", true).expect("dry run");
         assert!(shown.contains(&said.to_owned()), "{shown:?}");
         assert_eq!(stopped.all(), before);
@@ -395,6 +435,81 @@ mod relocating_tests {
             .relocate_step("b/lib", "c/lib")
             .expect_err("not moved");
         assert!(why.contains("nothing shows"), "{why}");
+    }
+
+    /// Whatever the session with no end handed back, its end is `broken`, the
+    /// loop is stopped and its standing grant is over. A continuation and a
+    /// question that no checkpoint wrote are kept for the resumed loop.
+    #[test]
+    fn a_session_ended_by_the_relocation_stops_its_loop() {
+        for verdict in [None, Some("next"), Some("blocked"), Some("tripwire")] {
+            let stopped = stopped_as(false);
+            let file = stopped.run.join("continue.md").display().to_string();
+            waiting_add(&WaitingAddArgs {
+                run: stopped.run.clone(),
+                kind: "question".to_owned(),
+                reference: "-".to_owned(),
+                holds: "1".to_owned(),
+                why: "Which way?".to_owned(),
+                lift: None,
+            })
+            .expect("question");
+            if let Some(verdict) = verdict {
+                stopped.hand_back(verdict);
+            }
+            let words = "lift approvals for a/app";
+            give(&stopped.old, "a/app", words, &Pace::fake(0)).expect("grant");
+            let told = stopped.relocate("new/r", false).expect("loop-relocate");
+            let epic = format!("new/r#{}", stopped.number);
+            let named = verdict.map_or_default(|_| format!(" {file}"));
+            let resume = format!("resume\t/implement-epic {epic}{named}");
+            assert_eq!(told.last(), Some(&resume), "{verdict:?}");
+            let [dir] = &installation::loop_dirs(&epic).expect("record")[..] else {
+                panic!("one loop");
+            };
+            let rows = ledger(dir).expect("ledger");
+            let row = rows.last().expect("row");
+            assert_eq!(row.verdict, "broken", "{verdict:?}");
+            assert!(row.why.contains(verdict.unwrap_or("handed back no")));
+            let stop = ledger::stopped(dir, &rows).expect("stop");
+            assert_eq!(stop.as_deref(), Some("moved"), "{verdict:?}");
+            assert!(!ledger_running(&rows, false, true));
+            let read = |name: &str| fs::read_to_string(dir.join(name)).expect(name);
+            let grants = read("grants.tsv");
+            assert!(grants.contains("loop ended: broken"), "{grants}");
+            assert!(read("held.tsv").contains("Which way?"), "{verdict:?}");
+        }
+    }
+
+    /// Broken off after each write, the relocation of a limited session with a
+    /// continuation that the epic lacks names the same command to go on.
+    #[test]
+    fn a_break_never_loses_the_command_to_go_on() {
+        for writes in 1.. {
+            let stopped = stopped_with(false, Some("3"));
+            let file = stopped.run.join("continue.md").display().to_string();
+            stopped.hand_back("next");
+            set_test_break(Some(writes));
+            let told = stopped.relocate("new/r", false);
+            set_test_break(None);
+            let whole = told.is_ok();
+            let told = told.or_else(|_| stopped.relocate("new/r", false));
+            let told = told.expect("loop-relocate");
+            let resume = format!(
+                "resume\t/implement-epic new/r#{} {file} --limit <a new allowance>",
+                stopped.number
+            );
+            // After the last write only the answer was lost.
+            let already = told[0].starts_with("relocated already");
+            assert!(
+                already || told.last() == Some(&resume),
+                "{writes}: {told:?}"
+            );
+            if whole {
+                assert!(!already && writes > 18, "{writes} writes");
+                break;
+            }
+        }
     }
 
     /// Broken off after each write, the end of a session with none and the
@@ -446,6 +561,39 @@ mod relocating_tests {
                 assert!(told.contains(&line.to_owned()), "{line}: {told:?}");
             }
         }
+    }
+
+    /// A recording that saved its step's end but not its receipt, and one
+    /// carried in from an earlier run, are open too. One that its step went
+    /// past since is not.
+    #[test]
+    fn a_recording_is_open_until_its_receipt() {
+        let done = ("already-done", StepState::Done);
+        let own = |stopped: &Stopped, project: &str| {
+            let run = stopped.run.display().to_string();
+            stopped.leave_recording_of(project, done, run);
+            stopped.finish_step();
+        };
+        let carried = |stopped: &Stopped, project: &str| {
+            let run = format!("{}-earlier", stopped.run.display());
+            stopped.leave_recording_of(project, done, run);
+        };
+        let open = "the recording of its `already-done` result";
+        for leave in [&own as &dyn Fn(&Stopped, &str), &carried] {
+            let words = format!("{open}, of step 1, is not settled");
+            refused(&|stopped| leave(stopped, "b/lib"), "new/r", &words);
+            let stopped = stopped();
+            leave(&stopped, "a/app");
+            let told = stopped.relocate("new/r", false).expect("loop-relocate");
+            let line =
+                format!("kept\t1\t{open} is not settled: under the new name, run `record` again");
+            assert!(told.contains(&line), "{told:?}");
+        }
+        let stopped = stopped();
+        carried(&stopped, "b/lib");
+        stopped.finish_step();
+        let told = stopped.relocate("new/r", false).expect("loop-relocate");
+        assert!(!told.iter().any(|line| line.contains(open)), "{told:?}");
     }
 
     /// A hand-back that was recorded and not written since stays as it was.

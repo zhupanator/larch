@@ -284,29 +284,32 @@ fn unsettled(roots: &[PathBuf], one: &Relocation, begun: bool) -> Result<Vec<Str
             dir: root.to_owned(),
         };
         let table = run.saved_table()?;
-        let Some(row) = table.get(&step).filter(|row| !row.state.is_finished()) else {
+        let Some(row) = table.get(&step) else {
             continue;
         };
         let dir = root.join("steps").join(&step);
         // What is open, whether the moved repository has it, and what settles it.
         let mut open = Vec::new();
-        if let Some(line) = read_optional(&dir.join(MERGE_SENT))? {
-            let sent = SentMerge::parse(&line)
-                .ok_or_else(|| format!("{}: no sent merge", dir.join(MERGE_SENT).display()))?;
-            open.push((
-                format!("the merge sent for {}", now(&sent.pr)),
-                moved(&sent.pr),
-                "run `land`, which checks it first".to_owned(),
-            ));
+        if !row.state.is_finished() {
+            if let Some(line) = read_optional(&dir.join(MERGE_SENT))? {
+                let sent = SentMerge::parse(&line)
+                    .ok_or_else(|| format!("{}: no sent merge", dir.join(MERGE_SENT).display()))?;
+                open.push((
+                    format!("the merge sent for {}", now(&sent.pr)),
+                    moved(&sent.pr),
+                    "run `land`, which checks it first".to_owned(),
+                ));
+            }
+            for post in posting::unknown_posts(&dir)? {
+                open.push((
+                    format!("the post of {} on {}", post.file, now(&post.pr)),
+                    moved(&post.pr),
+                    post.again.to_owned(),
+                ));
+            }
         }
-        for post in posting::unknown_posts(&dir)? {
-            open.push((
-                format!("the post of {} on {}", post.file, now(&post.pr)),
-                moved(&post.pr),
-                post.again.to_owned(),
-            ));
-        }
-        if let Some(record) = unfinished::begun(&run, row)? {
+        // One of a finished step may have saved its end, and not its receipt.
+        if let Some(record) = unfinished::outstanding(&run, row)? {
             let its = |row: &Step| row.issue.iter().chain(&row.mr).any(|name| moved(name));
             let verb = if record.landing.is_some() {
                 "land-record"
@@ -489,25 +492,26 @@ impl Change {
         Ok(())
     }
 
-    /// Give the loop's last session, number `n`, the end that `loop-end` gives
-    /// one whose epic it can't read since the move.
+    /// Give the loop's last session, number `n`, the `broken` end of a move,
+    /// which stops the loop. The command to go on is kept before the end is: a
+    /// break between the two leaves the session open, and it is ended again.
     fn conclude(&mut self, dir: &Path, epic: &str, n: u32, pace: &Pace) -> Result<(), String> {
         self.lines.push(format!(
-            "conclude\tsession {n} has no end: it gets the one that `loop-end` gives after a move"
+            "conclude\tsession {n} has no end: it gets a `broken` one, which stops the loop"
         ));
         if !self.write {
             return Ok(());
         }
-        let unread = |_: &str| {
-            Err(Unread::Moved(Box::new(Moved {
-                from: self.one.from.clone(),
-                id: Some(self.one.id),
-                to: Some(self.one.to.clone()),
-            })))
+        let moved = Moved {
+            from: self.one.from.clone(),
+            id: Some(self.one.id),
+            to: Some(self.one.to.clone()),
         };
-        let (lines, _) = ledger::conclude(dir, &unread, pace, None, false)?;
-        wrote()?;
-        write_atomic(&dir.join("resume"), &allowance::kept_command(epic, &lines))?;
+        let keep = |lines: &[String]| {
+            write_atomic(&dir.join("resume"), &allowance::kept_command(epic, lines))?;
+            wrote()
+        };
+        ledger::conclude_moved(dir, &moved, pace, &keep)?;
         wrote()
     }
 

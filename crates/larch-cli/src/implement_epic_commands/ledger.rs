@@ -432,7 +432,7 @@ fn handback_run(dir: &Path, n: u32) -> Option<PathBuf> {
 /// The continuation of the next session (rule 12): the file given, else the
 /// last session's when it handed back `next` or an answered `blocked`, or
 /// when a `blocked`, `tripwire`, `denied` or `limit` session's last
-/// checkpoint never wrote it; else `epic`.
+/// checkpoint never wrote it, or that of one a move ended `broken`; else `epic`.
 ///
 /// # Errors
 /// Refuses a given file that can't be read or fails the continuation check.
@@ -458,11 +458,10 @@ pub fn choose_continuation(
     let taken = match last.verdict.as_str() {
         "next" => true,
         "blocked" if answered(dir) => true,
-        "blocked" | "tripwire" | "denied" | "limit" => {
-            handback_run(dir, last.session).is_some_and(|run| {
+        "blocked" | "tripwire" | "denied" | "limit" | BROKEN => handback_run(dir, last.session)
+            .is_some_and(|run| {
                 unwritten(&run, epic, last.session, &last.id, Path::new(&file), body)
-            })
-        }
+            }),
         _ => false,
     };
     Ok(if taken { file } else { "epic".to_owned() })
@@ -1196,7 +1195,17 @@ struct EpicRead<'a> {
     unchecked: RefCell<Vec<&'static str>>,
 }
 
-impl EpicRead<'_> {
+impl<'a> EpicRead<'a> {
+    /// `epic` as `now` reads it, its repository `moved` when that is proved.
+    fn new(epic: &'a str, now: EpicNow<'a>, moved: Option<&Moved>) -> Self {
+        Self {
+            epic,
+            now,
+            moved: RefCell::new(moved.cloned()),
+            unchecked: RefCell::default(),
+        }
+    }
+
     /// The epic read to tell `what`; `None` when its repository has moved.
     ///
     /// # Errors
@@ -1650,6 +1659,63 @@ pub fn conclude(
     root: Option<&str>,
     cancel: bool,
 ) -> Result<(Vec<String>, Option<Terminal>), String> {
+    conclude_as(dir, epic_now, pace, root, cancel, None)
+}
+
+/// What `loop-relocate` gives the end of a session: the proved move, and how
+/// it keeps the end's lines, called just before the ledger is written.
+type Relocated<'a> = (&'a Moved, &'a dyn Fn(&[String]) -> Result<(), String>);
+
+/// End the last session of the loop in `dir`, whose epic's repository is
+/// proved to have moved as `now` says: `broken` whatever it handed back, and the loop
+/// stopped. A valid hand-back's continuation and questions are kept.
+///
+/// # Errors
+/// As [`conclude`], and where `keep` fails: the session then has no end yet.
+pub(super) fn conclude_moved(
+    dir: &Path,
+    now: &Moved,
+    pace: &Pace,
+    keep: &dyn Fn(&[String]) -> Result<(), String>,
+) -> Result<(), String> {
+    let unread = |_: &str| Err(Unread::Moved(Box::new(now.clone())));
+    conclude_as(dir, &unread, pace, None, false, Some((now, keep))).map(|_| ())
+}
+
+/// The lines, verdict, why and continuation of the end that a move gives a
+/// session with a valid `handback`.
+fn moved_end(
+    handback: SessionHandback,
+    resume: String,
+) -> (Vec<String>, String, String, Option<String>) {
+    let why = format!(
+        "the epic's repository has moved, and the session had handed back {}: {}",
+        handback.verdict.as_str(),
+        one_line(&handback.why)
+    );
+    let lines = broken_lines(&why, Some(resume));
+    (lines, BROKEN.to_owned(), why, handback.continuation)
+}
+
+/// The lines of an end that the operator cancelled, whose own were `lines`: a
+/// `valid` hand-back's last one names its continuation, else `resume` does.
+fn cancelled_lines(mut lines: Vec<String>, valid: bool, resume: String) -> Vec<String> {
+    let resume = lines.pop().filter(|_| valid).unwrap_or(resume);
+    vec![
+        "stop\tcancelled\tthe operator cancelled the invocation".to_owned(),
+        resume,
+    ]
+}
+
+/// [`conclude`], or with `relocated` [`conclude_moved`].
+fn conclude_as(
+    dir: &Path,
+    epic_now: EpicNow<'_>,
+    pace: &Pace,
+    root: Option<&str>,
+    cancel: bool,
+    relocated: Option<Relocated<'_>>,
+) -> Result<(Vec<String>, Option<Terminal>), String> {
     let epic = read(dir, "epic").trim().to_owned();
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing ended"))?;
     let mut rows = settled_ledger(dir)?;
@@ -1663,12 +1729,7 @@ pub fn conclude(
     let grants = Evidence::<Grant>::read(dir)?;
     let cancel = cancel || stopped(dir, &rows)?.as_deref() == Some(CANCELLED);
     remove_asked(dir)?;
-    let now = EpicRead {
-        epic: &epic,
-        now: epic_now,
-        moved: RefCell::default(),
-        unchecked: RefCell::default(),
-    };
+    let now = EpicRead::new(&epic, epic_now, relocated.map(|(place, _)| place));
     let left = || match limited {
         Ok(None) => Ok(Left::Unlimited),
         _ => now.read("what is left of the limit").map(|read| {
@@ -1698,6 +1759,11 @@ pub fn conclude(
             let lines = broken_lines(&why, resume);
             (lines, BROKEN.to_owned(), why, None)
         }
+        Ok(handback) if relocated.is_some() => {
+            let resume = now.resume(&left()?, &handback, (n, &id))?;
+            keep()?;
+            moved_end(handback, resume)
+        }
         Ok(handback) => {
             let why = one_line(&handback.why);
             let file = handback.continuation.clone();
@@ -1718,12 +1784,7 @@ pub fn conclude(
         && (goes_on(&lines) || verdict == BROKEN)
     {
         stop = Some(CANCELLED);
-        // A valid hand-back's own last line names its continuation.
-        let resume = lines.pop().filter(|_| verdict != BROKEN).unwrap_or(resume);
-        lines = vec![
-            "stop\tcancelled\tthe operator cancelled the invocation".to_owned(),
-            resume,
-        ];
+        lines = cancelled_lines(lines, verdict != BROKEN, resume);
     }
     let ended = Ended {
         dir,
@@ -1753,14 +1814,17 @@ pub fn conclude(
         rows[at].continuation = file;
     }
     keep_stop(dir, &rows[at], ended.as_deref(), stop)?;
+    if let Some((_, keep_lines)) = relocated {
+        keep_lines(&lines)?;
+    }
     write_atomic(&dir.join(LEDGER), &render_ledger(&rows))?;
     let terminal = Terminal::of(&lines, waits);
     Ok((lines, terminal))
 }
 
 /// Keep why the end of the session `row` stopped a loop that would go on, if
-/// it did. A `blocked` end stopped so asked none of the questions of `run`,
-/// which are held back for the resumed loop.
+/// it did. A `blocked` end stopped so, or any after a move, asked none of the
+/// questions of `run`, which are held back for the resumed loop.
 fn keep_stop(
     dir: &Path,
     row: &LedgerRow,
@@ -1770,7 +1834,8 @@ fn keep_stop(
     let Some(why) = stop else {
         return remove_file(&dir.join(STOPPED));
     };
-    if let (Some(run), true) = (run, row.verdict == SessionVerdict::Blocked.as_str()) {
+    let unasked = why == MOVED || row.verdict == SessionVerdict::Blocked.as_str();
+    if let (Some(run), true) = (run, unasked) {
         super::issuing::hold_back(dir, run)?;
     }
     write_atomic(&dir.join(STOPPED), &format!("{} {why}\n", row.id))

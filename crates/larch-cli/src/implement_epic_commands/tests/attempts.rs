@@ -197,28 +197,43 @@ mod attempts_tests {
         }
     }
 
-    /// Have `o/r` moved from the `reads`th next read of a PR on.
-    fn moves_after(forge: &Arc<FakeRunForge>, reads: u32) {
+    /// Have `o/r` moved from the `reads`th next `read` of a PR on. A read of
+    /// it after that is logged as `asked again`.
+    fn moves_after(forge: &Arc<FakeRunForge>, read: &'static str, reads: u32) {
         let own = Arc::clone(forge);
         let hook = CallHook(Box::new(move || {
             if reads > 1 {
-                return moves_after(&own, reads - 1);
+                return moves_after(&own, read, reads - 1);
             }
-            own.state().moved = Some(Moved {
+            let mut state = own.state();
+            state.moved = Some(Moved {
                 from: "o/r".to_owned(),
                 id: Some(7),
                 to: Some("new/r".to_owned()),
             });
+            for later in ["read_change", "queued"] {
+                let own = Arc::clone(&own);
+                let again = move || own.state().calls.push("asked again".to_owned());
+                let again = CallHook(Box::new(again));
+                state.before.insert(later.to_owned(), again);
+            }
         }));
         let before = &mut forge.state().before;
-        before.insert("read_change".to_owned(), hook);
+        before.insert(read.to_owned(), hook);
     }
 
-    /// Whichever read of a landing meets the move, its last line is the
-    /// documented one, and an earlier landing's merge that was not settled
-    /// before stays kept as sent (#10130).
+    /// Whichever read of a landing meets the move, of a PR or of its place in
+    /// the queue, its last line is the documented one, and an earlier landing's
+    /// merge that was not settled before stays kept as sent. Nothing is read
+    /// after a look at the queue that met it (#10130).
     #[test]
     fn a_move_met_by_any_read_of_a_landing_is_its_last_line() {
+        for (read, queue) in [("read_change", false), ("queued", true)] {
+            moves_at_each(read, queue);
+        }
+    }
+
+    fn moves_at_each(read: &'static str, queue: bool) {
         let mut checked = 0;
         for reads in 1.. {
             let world = stacks(ForgeKind::GitHub);
@@ -227,11 +242,11 @@ mod attempts_tests {
                 pr: pr(&world, 11),
                 head: sha(11),
                 agreed: sha(11),
-                queue: false,
+                queue,
                 at: 0,
             };
             fs::write(step.join("merge-sent.tsv"), sent.line()).expect("sent");
-            moves_after(&world.forge, reads);
+            moves_after(&world.forge, read, reads);
             let output = landed(&world, "s1");
             if last_line(&output) == "merged s1" {
                 assert!(reads > 4, "{reads} reads");
@@ -239,6 +254,10 @@ mod attempts_tests {
             }
             let last = last_line(&output);
             assert!(last.starts_with("blocked moved: "), "{reads}: {output}");
+            assert!(last.contains("loop-relocate"), "{reads}: {output}");
+            let again = |call: &String| call == "asked again";
+            let again = world.forge.state().calls.iter().any(again);
+            assert!(!(queue && again), "{reads}");
             let kept = fs::read_to_string(step.join("merge-sent.tsv")).ok();
             let log = fs::read_to_string(step.join("log.md")).unwrap_or_default();
             if log.contains("sent by an earlier landing") {

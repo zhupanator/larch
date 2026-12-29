@@ -434,18 +434,21 @@ pub async fn settle_merge(
         return Ok(answer);
     }
     let mut unrevised = false;
+    // No later read answers for a repository that moved.
+    let moved = |answer, unrevised, failure| {
+        Ok(MergeResult::Moved {
+            answer: Box::new(unread(answer, unrevised)),
+            failure,
+        })
+    };
     for tried in 0..approvals::TRIES {
         if tried > 0 {
             forge.read_pause().await;
         }
         let change = match forge.read_change(pr).await {
             Ok(change) => change,
-            // No later read answers for a repository that moved.
             Err(failure) if failure.kind == FailureKind::Moved => {
-                return Ok(MergeResult::Moved {
-                    answer: Box::new(unread(answer, unrevised)),
-                    failure,
-                });
+                return moved(answer, unrevised, failure);
             }
             Err(_) => continue,
         };
@@ -461,6 +464,9 @@ pub async fn settle_merge(
             match forge.queued(pr).await {
                 Ok(true) => return Ok(MergeResult::Queued),
                 Ok(false) => {}
+                Err(failure) if failure.kind == FailureKind::Moved => {
+                    return moved(answer, unrevised, failure);
+                }
                 Err(_) => continue,
             }
         }

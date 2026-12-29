@@ -122,14 +122,34 @@ fn superseded(kept: &Unfinished, row: &Step) -> bool {
     is_past(row.state) && row.state != kept.rows[0].state
 }
 
-/// Whether the step directory `dir` holds an unfinished recording that `run`,
-/// where the step's row is `row`, has still to go on with.
+/// The unfinished recording in the step directory `dir` that `run`, where the
+/// step's row is `row`, has still to go on with.
+///
+/// # Errors
+/// As [`read`].
+fn standing(run: &Run, dir: &Path, row: &Step) -> Result<Option<Unfinished>, String> {
+    let here = run.dir.display().to_string();
+    Ok(read(dir)?.filter(|kept| kept.run == here || !superseded(kept, row)))
+}
+
+/// Whether [`standing`] finds one.
 ///
 /// # Errors
 /// As [`read`].
 pub(super) fn stands(run: &Run, dir: &Path, row: &Step) -> Result<bool, String> {
-    let here = run.dir.display().to_string();
-    Ok(read(dir)?.is_some_and(|kept| kept.run == here || !superseded(&kept, row)))
+    Ok(standing(run, dir, row)?.is_some())
+}
+
+/// The recording of the saved `row`'s hand-back or landing that `run` has
+/// still to go on with: begun in it, by whichever larch, or carried into it.
+///
+/// # Errors
+/// As [`read`].
+pub(super) fn outstanding(run: &Run, row: &Step) -> Result<Option<Unfinished>, String> {
+    if let Some(kept) = standing(run, &dir_of(run, &row.name), row)? {
+        return Ok(Some(kept));
+    }
+    Ok(partial(run, row)?.map(|left| left.kept))
 }
 
 /// What an earlier larch, which kept no [`RECORDING`], left of the step's

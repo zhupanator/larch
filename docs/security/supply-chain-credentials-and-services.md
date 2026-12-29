@@ -1081,8 +1081,9 @@ runtime credential fallback.
 
 `actions/checkout` stores the job's token for later steps unless a workflow
 sets `persist-credentials: false`. Every checkout sets it, but for the jobs that
-fetch again: `receipt-check`, and on pull requests `gitleaks` and `trufflehog`.
-A test in `crates/larch-cli/tests/ci_workflow_contract.rs` names these three.
+fetch again: `receipt-check`, `receipt-recall`, and on pull requests `gitleaks`
+and `trufflehog`. A test in `crates/larch-cli/tests/ci_workflow_contract.rs`
+names these four.
 
 Redirects and retries are disabled. Larch sets `User-Agent` and `Accept`.
 Pinned Octocrab supplies one API-version header. Both bases are pinned to

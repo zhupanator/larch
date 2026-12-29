@@ -759,7 +759,7 @@ follows:
 ### After each merge
 
 Every push to `main` starts the `CI` workflow, and there its `after-merge` job
-alone. That job calls `.github/workflows/after-merge.yaml`, which runs every
+and `receipt-recall` ([Validation on the Mac](validate.md)). The first calls `.github/workflows/after-merge.yaml`, which runs every
 check on Linux for that commit: the linters, format, Clippy, dependency policy,
 the policy scan, generated files, contains-pins, plugin validation, bootstrap
 integration, findings classification, the regression harnesses, all tests and

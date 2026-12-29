@@ -64,9 +64,12 @@ pub const REPORTED: [&str; 9] = [
 ];
 /// The one that a confirmed failure is reported on.
 pub const FAILED: &str = "rust-coverage";
-/// Heads whose names begin so get the checks. Pull request CI still gives them
-/// to every other head, where the answer is only recorded. #10070 empties it.
-pub const REPORTED_HEADS: &str = "receipt-proof/";
+/// Says who gives them on a pull request: `ci`, whose jobs then have these
+/// names, or `receipt`. Only `main`'s copy counts, so no branch can choose.
+pub const GIVER: &str = ".github/pull-request-checks";
+/// Heads whose names begin so get them from a receipt whatever `main` says, to
+/// prove the check on GitHub.
+pub const PROOF_HEADS: &str = "receipt-proof/";
 
 /// How many tests one test program runs at a time, and all of them together.
 pub const TEST_THREADS: u32 = 8;

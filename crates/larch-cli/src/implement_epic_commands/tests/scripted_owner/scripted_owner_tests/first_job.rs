@@ -372,15 +372,17 @@ impl Owner {
         ] {
             fs::write(self.bin.join(format!("{name}.says")), text).expect(name);
         }
+        if !self.real {
+            super::programs::counting(&self.programs, &self.bin, &self.dir);
+            return;
+        }
         let common = format!(
             "cd '{bin}' || exit 9\ncat > \"stdin.$$\"\n\
              brief=$(sed -n 's/^Read \\(.*\\) first, and do.*/\\1/p' \"stdin.$$\")\n\
              [ -z \"$brief\" ] || cat \"$brief\" > \"stdin.$$\"\n\
              begin() {{\n echo \"$1\" >> calls\n\
-             [ -e keep ] && rm keep && mkdir kept && (cd '{dir}' && for f in * .[!.]*; do [ \"$f\" = clones ] || [ ! -e \"$f\" ] || cp -R \"$f\" '{bin}/kept/'; done)\n\
              if [ -s \"$1.fails\" ]; then sed -i.old 1d \"$1.fails\"; echo down >&2; exit 1; fi\n}}\n",
             bin = self.bin.display(),
-            dir = self.dir.display()
         );
         let codex = format!(
             "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --output-last-message ] && out=\"$2\"; shift; done\n{common}begin codex\ncp codex.says \"$out\"\n\
@@ -464,7 +466,11 @@ impl Owner {
 
 /// An owner whose PR waits for its first review, by the counting fakes.
 pub(super) fn ready(kind: ForgeKind) -> Owner {
-    let owner = Owner::new(kind);
+    ready_by(Owner::new(kind))
+}
+
+/// [`ready`] with `owner`, which nothing was done with.
+pub(super) fn ready_by(owner: Owner) -> Owner {
     let (_, head) = implement(&owner);
     owner.counting_clis(&head);
     owner
@@ -514,16 +520,29 @@ fn one_entry_collects_the_panel(kind: ForgeKind) {
     assert_eq!(owner.jobs.started.borrow().len(), 1);
 }
 
+/// How often Codex, Sonnet and Opus fail, and what the round comes to: the
+/// calls of each and of the judge, the outcomes, the log's line and the code.
+pub(super) type Failing = (
+    [usize; 3],
+    [usize; 4],
+    &'static [&'static str],
+    &'static str,
+    u8,
+);
+
+/// Codex fails once and answers its second call.
+pub(super) const RETRIED: Failing = (
+    [1, 0, 0],
+    [2, 1, 0, 1],
+    &["codex answered calls 2", "sonnet answered calls 1"],
+    "1 ran codex,sonnet failed -",
+    0,
+);
+
 /// Acceptance 2: how often each reviewer fails, and what the round came to.
 fn failures_are_retried_then_stood_in_for(kind: ForgeKind) {
-    for (fails, calls, outcomes, log, code) in [
-        (
-            [1, 0, 0],
-            [2, 1, 0, 1],
-            &["codex answered calls 2", "sonnet answered calls 1"][..],
-            "1 ran codex,sonnet failed -",
-            0,
-        ),
+    for failing in [
+        RETRIED,
         (
             [0, 2, 0],
             [1, 2, 0, 1],
@@ -554,23 +573,26 @@ fn failures_are_retried_then_stood_in_for(kind: ForgeKind) {
             2,
         ),
     ] {
-        let owner = ready(kind);
-        for (name, times) in ["codex", "sonnet", "opus"].into_iter().zip(fails) {
-            owner.fails(name, times);
-        }
-        let done = to_the_end(&owner);
-        let printed = owner.read("bgjob/first-1-1.stdout.log");
-        assert_eq!(done.code, code, "{printed}");
-        assert_eq!(owner.outcomes(&done), outcomes, "{:?}", done.lines);
-        assert_eq!(owner.cli_calls(), calls, "{fails:?}");
-        assert_eq!(owner.review_rows(), calls[..3].iter().sum::<usize>());
-        assert_eq!(owner.review_lines(), [log]);
-        // Nothing is called again, whatever the round came to.
-        let again = owner.first(&[]);
-        assert_eq!((again.lines, again.code), (done.lines, done.code));
-        assert_eq!(owner.cli_calls(), calls, "{fails:?}");
-        assert_eq!(owner.review_lines(), [log]);
+        a_failing_panel(&ready(kind), failing);
     }
+}
+
+pub(super) fn a_failing_panel(owner: &Owner, (fails, calls, outcomes, log, code): Failing) {
+    for (name, times) in ["codex", "sonnet", "opus"].into_iter().zip(fails) {
+        owner.fails(name, times);
+    }
+    let done = to_the_end(owner);
+    let printed = owner.read("bgjob/first-1-1.stdout.log");
+    assert_eq!(done.code, code, "{printed}");
+    assert_eq!(owner.outcomes(&done), outcomes, "{:?}", done.lines);
+    assert_eq!(owner.cli_calls(), calls, "{fails:?}");
+    assert_eq!(owner.review_rows(), calls[..3].iter().sum::<usize>());
+    assert_eq!(owner.review_lines(), [log]);
+    // Nothing is called again, whatever the round came to.
+    let again = owner.first(&[]);
+    assert_eq!((again.lines, again.code), (done.lines, done.code));
+    assert_eq!(owner.cli_calls(), calls, "{fails:?}");
+    assert_eq!(owner.review_lines(), [log]);
 }
 
 /// How many comments on the PR hold `name`'s text.
@@ -968,12 +990,10 @@ fn a_charge_that_is_not_recorded_holds_every_call(kind: ForgeKind) {
 fn a_whole_panel_waits_for_its_last_charge(kind: ForgeKind) {
     let owner = clean_panel(kind);
     let usage = owner.dir.join("cli-usage.tsv");
-    let claude = owner.bin.join("claude");
-    let script = larch_test_support::program_text(&claude);
-    let begin = "begin sonnet;";
-    assert!(script.contains(begin), "{script}");
-    let shut = format!("{begin} chmod 444 '{}';", usage.display());
-    larch_test_support::write_program(&claude, &script.replace(begin, &shut));
+    let shut = usage.clone();
+    super::programs::at_start(&owner.programs, "claude", move || {
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o444)).expect("mode");
+    });
     let held = |lines: &[String]| {
         let text = lines.join("\n");
         assert!(

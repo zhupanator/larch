@@ -3,9 +3,10 @@
 //! --check`, the landing, recording a landed head, and the reuse of an
 //! operator's lift.
 //!
-//! The comparison itself is proved with the real `git` on the stored
-//! repository `StoredGit::Changes`: [`compared`] and [`fetched`] replay and
-//! fetch. Everything that asks for it gets [`recorded_same`], which judges by
+//! The comparison itself is proved on the stored repository
+//! `StoredGit::Changes`: [`compared`] and [`fetched`] replay and fetch with
+//! [`RecordedGit`], whose answers `tests/recorded_git.rs` of `larch-test-support`
+//! compares with the installed `git`. Everything that asks for it gets [`recorded_same`], which judges by
 //! the answers `git` gave when that repository was stored, and starts nothing.
 #[cfg(test)]
 mod real_trees_tests {
@@ -21,6 +22,7 @@ mod real_trees_tests {
         landing::{land_verb, record_landing},
         lift_carry::{Bare, resolved_paths},
         locks::set_test_locks,
+        programs::set_test_programs,
         resolving::{ResolutionArgs, resolution_with},
         reviewing::reviewed,
         same::{LocalGit, first_same},
@@ -40,14 +42,14 @@ mod real_trees_tests {
             table::StepKind,
         },
     };
-    use larch_test_support::StoredGit;
+    use larch_test_support::{RecordedGit, StoredGit};
     use std::{
         collections::BTreeMap,
         env, fs,
         os::unix::fs::PermissionsExt as _,
         path::{Path, PathBuf},
         process::Command,
-        sync::LazyLock,
+        sync::{Arc, LazyLock},
     };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -199,8 +201,16 @@ mod real_trees_tests {
         repo: PathBuf,
     }
 
+    /// Set for the child process of
+    /// [`the_users_hooks_and_the_callers_environment_reach_no_temporary_repository`],
+    /// whose subject is what the installed `git` does.
+    const WITH_GIT: &str = "LARCH_TEST_REAL_TREES_WITH_GIT";
+
     impl Stored {
         fn new() -> Self {
+            if env::var_os(WITH_GIT).is_none() {
+                set_test_programs(Arc::new(RecordedGit::new("real_trees")));
+            }
             let dir = tempfile::tempdir().expect("tempdir");
             let repo = dir.path().join("repo");
             let unpacked = StoredGit::Changes.unpack("repo", &repo, dir.path());
@@ -319,7 +329,7 @@ mod real_trees_tests {
         last(&outcome.lines)
     }
 
-    /// The comparison with the real `git`, and by its recorded answers.
+    /// The comparison that replays, and the one by the stored answers.
     fn compared(case: Case, reviewed: &str, head: &str, want: Want) {
         let found = Stored::new().checks_same(case, reviewed, head);
         assert_eq!(found, want, "{}: checks same", case.0);
@@ -1067,6 +1077,7 @@ mod real_trees_tests {
                 format!("{module}::a_conflict_of_table_rows_alone_is_the_same_change"),
                 "--exact".to_owned(),
             ])
+            .env(WITH_GIT, "1")
             .env("HOME", home)
             .env("GIT_WORK_TREE", home.join("other"))
             .env("GIT_INDEX_FILE", home.join("other/.git/index"))
@@ -1239,7 +1250,7 @@ mod real_trees_tests {
         fs::remove_file(clone.join("shallow")).expect("whole");
 
         let other = ObjectSource {
-            url: format!("file://{}", source.url),
+            url: format!("{}/../repo", source.url),
             ..source
         };
         let bare = Bare::fetch_beside(&other, &runs).expect("another project");

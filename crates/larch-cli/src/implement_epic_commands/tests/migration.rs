@@ -14,6 +14,7 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
     use crate::implement_epic_commands::{
         looping::loop_dir,
         migrating::{Answer, Migrated, Request, migrate_now, pr_history, set_test_histories},
+        programs::set_test_programs,
     };
     use larch_core::implement_epic::{
         blocks::{self, DurableState, parts},
@@ -21,10 +22,10 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
         migrate::{HeadResolution, resolve_head},
         table::{Review, StepState, WaitingKind},
     };
-    use larch_test_support::{BodyEdit, GitFixture, GitRepository};
+    use larch_test_support::{BodyEdit, GitFixture, GitRepository, RecordedGit, git, git_try};
     use std::fmt::Write as _;
     use std::path::{Path, PathBuf};
-    use std::{collections::BTreeMap, fs};
+    use std::{collections::BTreeMap, fs, sync::Arc};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
 
@@ -419,14 +420,24 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
         }
     }
 
-    fn git(repository: &GitRepository, arguments: &[&str]) -> String {
-        let output = repository.git(arguments).expect("run git");
-        assert!(
-            output.success(),
-            "git {arguments:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    /// `tip` and every commit before it.
+    fn before(repository: &Path, tip: &str) -> Vec<String> {
+        let mut found = vec![tip.to_owned()];
+        for at in 0.. {
+            let Some(commit) = found.get(at).cloned() else {
+                break;
+            };
+            for parent in 1.. {
+                let name = format!("{commit}^{parent}");
+                let Ok(id) = git_try(repository, &["rev-parse", "--verify", &name]) else {
+                    break;
+                };
+                if !found.contains(&id) {
+                    found.push(id);
+                }
+            }
+        }
+        found
     }
 
     /// Rule 8's lookup: a bare clone of the PR's project with the PR's own
@@ -440,22 +451,22 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
             let source = GitRepository::builder(GitFixture::Refs)
                 .build()
                 .expect("fixture");
-            git(&source, &["checkout", "--quiet", "-b", "pr-7"]);
+            git(source.root(), &["checkout", "-q", "-b", "pr-7"]);
             source.write("topic.txt", b"x\n").expect("write");
-            git(&source, &["add", "--", "topic.txt"]);
-            git(&source, &["commit", "--quiet", "-m", "topic"]);
-            let tip = git(&source, &["rev-parse", "HEAD"]);
+            git(source.root(), &["add", "--", "topic.txt"]);
+            git(source.root(), &["commit", "-q", "-m", "topic"]);
+            let tip = git(source.root(), &["rev-parse", "HEAD"]);
             let bare = source.workspace_root().join("served.git");
             let bare_text = bare.display().to_string();
             let root = source.root().display().to_string();
-            git(&source, &["clone", "--quiet", "--bare", &root, &bare_text]);
+            git(source.root(), &["clone", "-q", "--bare", &root, &bare_text]);
             let head_ref = match kind {
                 ForgeKind::GitHub => "refs/pull/7/head",
                 ForgeKind::GitLab => "refs/merge-requests/7/head",
             };
             git(
-                &source,
-                &["push", "--quiet", &bare_text, &format!("pr-7:{head_ref}")],
+                source.root(),
+                &["push", "-q", &bare_text, &format!("pr-7:{head_ref}")],
             );
             world.forge.add_project(n.app);
             world
@@ -466,6 +477,7 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
                 .expect("project")
                 .clone_url = bare_text;
             set_test_histories(None);
+            set_test_programs(Arc::new(RecordedGit::new("none")));
             let pr = format!("{}{}7", n.app, n.change);
             let mut history =
                 block_on(pr_history(world.dyn_forge(), world.scratch(), &pr)).expect("history");
@@ -474,10 +486,7 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
                 resolve_head(&tip[..7], &history),
                 Ok(HeadResolution::Full(tip.clone()))
             );
-            let mut expected: Vec<String> = git(&source, &["rev-list", "pr-7"])
-                .lines()
-                .map(str::to_owned)
-                .collect();
+            let mut expected = before(source.root(), &tip);
             history.sort();
             expected.sort();
             assert_eq!(history, expected);

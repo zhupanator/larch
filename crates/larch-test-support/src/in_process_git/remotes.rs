@@ -276,7 +276,6 @@ impl Call<'_> {
         if parsed.has("--shared") {
             let objects = objects.canonicalize().map_err(failed)?;
             let list = made_objects.join("info");
-            fs::create_dir(&list).map_err(failed)?;
             fs::write(list.join("alternates"), format!("{}\n", objects.display()))
                 .map_err(failed)?;
         } else {
@@ -291,8 +290,9 @@ impl Call<'_> {
     }
 }
 
-/// Bring the objects of the refs that `specs` name, as `git` would, and with
-/// `tags` those of the tags on them. The fetch then finds all there: by itself
+/// Bring the objects of the refs that `specs` name, as `git` would, which leaves
+/// out what a ref here or of a lender of objects reaches, and with `tags` those of
+/// the tags on them. The fetch then finds all there: by itself
 /// libgit2 takes from a folder what any ref of it reaches.
 pub fn bring(
     served: &Repository,
@@ -320,12 +320,20 @@ pub fn bring(
             walk.push(found.id()).map_err(said)?;
         }
     }
-    for here in repository.references().map_err(said)? {
-        // What a commit here reaches is here too.
-        if let Ok(here) = here.and_then(|here| here.peel_to_commit())
-            && served.find_commit(here.id()).is_ok()
-        {
-            walk.hide(here.id()).map_err(said)?;
+    let list = repository.commondir().join("objects/info/alternates");
+    let mut near = Vec::new();
+    for lender in fs::read_to_string(list).unwrap_or_default().lines() {
+        let lender = Path::new(lender).parent().unwrap_or_else(|| Path::new(""));
+        near.push(Repository::open_bare(lender).map_err(said)?);
+    }
+    for near in near.iter().chain([repository]) {
+        for here in near.references().map_err(said)? {
+            // What a commit here reaches is here too.
+            if let Ok(here) = here.and_then(|here| here.peel_to_commit())
+                && served.find_commit(here.id()).is_ok()
+            {
+                walk.hide(here.id()).map_err(said)?;
+            }
         }
     }
     let mut builder = served.packbuilder().map_err(said)?;

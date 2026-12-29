@@ -4,7 +4,7 @@ use std::{
     ffi::OsStr, fmt::Write as _, fs, io::Write as _, os::unix::ffi::OsStrExt as _, path::Path,
 };
 
-use git2::{Delta, Direction, FetchOptions, Oid, Remote, Repository};
+use git2::{Delta, Direction, FetchOptions, Oid, Patch, Remote, Repository};
 
 use super::{
     Answer, Call, SKIP_WORKTREE, commit_of, failed, parse,
@@ -77,6 +77,9 @@ impl Call<'_> {
 
     /// `diff --no-ext-diff --name-only`: the files that differ from the index.
     fn diff(&self, rest: &[&str]) -> Answer {
+        if matches!(rest, ["--cached", _, "--numstat", "-z", ..]) {
+            return self.staged_lines(rest);
+        }
         let ["--no-ext-diff", "--name-only"] = rest else {
             unsupported("diff of something else than the files, or with their lines");
         };
@@ -112,6 +115,34 @@ impl Call<'_> {
                     let _ = writeln!(printed, "{path}");
                 }
             }
+        }
+        Ok(printed)
+    }
+
+    /// `diff --cached --no-ext-diff --numstat -z -M50%`: the lines that each staged
+    /// file gains and loses, of files that no rename can be made of.
+    fn staged_lines(&self, rest: &[&str]) -> Answer {
+        if rest != ["--cached", "--no-ext-diff", "--numstat", "-z", "-M50%"] {
+            unsupported("another form of diff --cached");
+        }
+        let repository = self.open()?;
+        let tree = commit_of(&repository, "HEAD")?.tree().map_err(said)?;
+        let staged = repository
+            .diff_tree_to_index(Some(&tree), None, None)
+            .map_err(said)?;
+        let mut printed = String::new();
+        for (at, change) in staged.deltas().enumerate() {
+            let lines = Patch::from_diff(&staged, at).map_err(said)?;
+            let (Delta::Modified, Some(lines)) = (change.status(), lines) else {
+                unsupported("diff --cached of more than changed texts");
+            };
+            if lines.delta().flags().is_binary() {
+                unsupported("diff --cached of more than changed texts");
+            }
+            let (_, gained, lost) = lines.line_stats().map_err(said)?;
+            let path = change.new_file().path_bytes().unwrap_or_default();
+            let path = std::str::from_utf8(path).map_err(|error| error.to_string())?;
+            let _ = write!(printed, "{gained}\t{lost}\t{path}\0");
         }
         Ok(printed)
     }

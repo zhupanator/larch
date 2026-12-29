@@ -1220,6 +1220,52 @@ fn a_diff_of_the_files_names_those_that_git_names() {
 }
 
 #[test]
+fn a_diff_of_the_index_counts_the_lines_that_git_counts() {
+    const LINE: &str = "diff --cached --no-ext-diff --numstat -z -M50%";
+    same(&["repo"], |side| {
+        begin(side);
+        side.write("repo/one", "a\nb\nc\nd\n");
+        side.write("repo/with space", "a\nb");
+        side.git("repo", "add -A");
+        side.git("repo", "commit -q -m files");
+        side.git("repo", LINE);
+        side.write("repo/one", "a\nB\nc\nd\ne\nf\n");
+        side.git("repo", LINE);
+        side.write("repo/with space", "a");
+        side.git("repo", "add -A");
+        side.git("repo", LINE);
+    });
+}
+
+/// A clone that borrows from another gets only what neither has.
+#[test]
+fn a_fetch_leaves_out_what_a_lender_has() {
+    same(&["bare.git"], |side| {
+        serve(side);
+        side.git(".", "clone -q @/served.git near");
+        side.write("repo/new", "new");
+        side.git("repo", "checkout -q main");
+        side.git("repo", "add new");
+        side.git("repo", "commit -q -m new");
+        side.git("repo", "push -q @/served.git main");
+        let old = side.git("repo", "rev-parse HEAD~1");
+        side.git(".", "init -q --bare bare.git");
+        let list = side.path("bare.git").join("objects/info/alternates");
+        let lender = side.path("near/.git/objects");
+        fs::write(&list, format!("{}\n", lender.display())).expect("alternates");
+        side.git("bare.git", "remote add origin @/served.git");
+        side.git(
+            "bare.git",
+            "fetch --no-tags --quiet origin +refs/heads/main:refs/larch/head",
+        );
+        side.git("bare.git", "rev-parse refs/larch/head");
+        fs::remove_file(&list).expect("alternates");
+        side.refuses("bare.git", &format!("rev-parse --verify {old}^{{commit}}"));
+        fs::write(&list, format!("{}\n", lender.display())).expect("alternates");
+    });
+}
+
+#[test]
 fn files_written_over_a_conflict_end_it() {
     for add in ["add -A", "add -- :(literal)a.txt", "add a.txt"] {
         same(&["repo"], |side| {

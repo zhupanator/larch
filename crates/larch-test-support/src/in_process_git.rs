@@ -17,6 +17,7 @@ mod create;
 mod merges;
 mod reads;
 mod remotes;
+mod worktrees;
 
 use arguments::{Parsed, parse};
 pub use merges::merge_conflicts;
@@ -158,6 +159,7 @@ impl<'a> Call<'a> {
             "tag" => self.tag(rest),
             "update-index" => self.update_index(rest),
             "update-ref" => self.update_ref(rest),
+            "worktree" => self.worktree(rest),
             other => unsupported(other),
         }
     }

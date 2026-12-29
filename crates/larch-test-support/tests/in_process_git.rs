@@ -98,6 +98,7 @@ impl Side {
         if matches!(verb, "rev-parse" | "ls-files" | "status")
             || line.contains("--show")
             || line.contains("get-url")
+            || line.starts_with("worktree list")
         {
             self.said
                 .push(format!("{line}: {}", self.without_folder(&printed)));
@@ -133,9 +134,11 @@ impl Side {
             let text = fs::read_to_string(repository.path().join(name)).unwrap_or_default();
             format!("## {name}\n{}\n", self.without_folder(&text))
         };
-        let config = fs::read_to_string(repository.path().join("config")).expect("config");
+        let config = repository.commondir().join("config");
+        let config = fs::read_to_string(config).expect("config");
         let config = self.without_folder(&sorted_config(&config));
         let mut state = read("HEAD") + &read("MERGE_HEAD") + &read("MERGE_MSG");
+        state += &(read("commondir") + &read("gitdir"));
         state += &read("MERGE_MODE");
         state += &read("ORIG_HEAD");
         let _ = writeln!(state, "## config\n{config}## refs");
@@ -1091,4 +1094,87 @@ fn a_setup_whose_files_name_its_folder_is_refused() {
     let _ = prepared("named", |at| {
         fs::write(at.join("note"), at.display().to_string()).expect("write");
     });
+}
+
+#[test]
+fn a_detached_worktree_is_added_listed_and_removed() {
+    same(&["repo", "one/work", "two/work"], |side| {
+        begin(side);
+        side.git("repo", "tag first HEAD^");
+        side.git("repo", "worktree list --porcelain");
+        for at in ["two", "one", "gone", "removed"] {
+            side.git("repo", &format!("worktree add --detach @/{at}/work first"));
+        }
+        side.refuses("repo", "worktree add --detach @/one/work first");
+        side.refuses("repo", "worktree add --detach @/none/work no-such-commit");
+        side.git("repo", "worktree remove --force @/removed/work");
+        assert!(!side.path("removed/work").exists());
+        side.refuses("repo", "worktree remove --force @/removed/work");
+        side.refuses("repo", "worktree remove --force @/repo");
+        fs::remove_dir_all(side.path("gone/work")).expect("gone");
+        side.git("repo", "worktree list --porcelain");
+        side.refuses("repo", "worktree add --detach @/gone/work first");
+        assert!(!side.path("gone/work").exists());
+        // Another folder where the worktree was is nobody's to delete.
+        side.write("gone/work/other.txt", "other\n");
+        side.refuses("repo", "worktree remove --force @/gone/work");
+        let kept = fs::read_to_string(side.path("gone/work/other.txt"));
+        assert_eq!(kept.expect("the other folder's file"), "other\n");
+        fs::remove_dir_all(side.path("gone/work")).expect("another folder");
+        side.write("repo/.git/worktrees/work/locked", "");
+        side.refuses("repo", "worktree remove --force @/two/work");
+        fs::remove_file(side.path("repo/.git/worktrees/work/locked")).expect("unlocked");
+        // Its HEAD, index and files are its own.
+        side.git("one/work", "checkout -q --detach main");
+        side.write("two/work/a.txt", "changed\n");
+        side.git("two/work", "add a.txt");
+        side.git("two/work", "commit -q -m in_the_worktree");
+        side.git("repo", "rev-parse HEAD");
+        side.git("two/work", "worktree list --porcelain");
+        side.git("repo", "worktree remove --force @/gone/work");
+        side.git("repo", "worktree list --porcelain");
+    });
+}
+
+#[test]
+fn the_last_worktree_leaves_nothing() {
+    same(&["repo"], |side| {
+        begin(side);
+        side.git("repo", "worktree add --detach @/work HEAD");
+        side.git("repo", "worktree remove --force @/work");
+        assert!(!side.path("repo/.git/worktrees").exists());
+    });
+}
+
+#[test]
+#[should_panic(expected = "doesn't carry out a command under attributes")]
+fn a_worktree_of_a_commit_with_attributes_is_refused() {
+    let folder = RunFolder::new();
+    let root = folder.path().join("repo");
+    fs::create_dir(&root).expect("folder");
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "none"]);
+    let commit = {
+        let repository = git2::Repository::open(&root).expect("repository");
+        let blob = repository.blob(b"* text\n").expect("blob");
+        let mut tree = repository.treebuilder(None).expect("tree");
+        tree.insert(".gitattributes", blob, 0o100_644)
+            .expect("entry");
+        let tree = repository
+            .find_tree(tree.write().expect("tree"))
+            .expect("tree");
+        let who = git2::Signature::now("T", "t@example.invalid").expect("name");
+        repository
+            .commit(
+                Some("refs/heads/other"),
+                &who,
+                &who,
+                "attributes",
+                &tree,
+                &[],
+            )
+            .expect("commit")
+            .to_string()
+    };
+    git(&root, &["worktree", "add", "--detach", "../work", &commit]);
 }

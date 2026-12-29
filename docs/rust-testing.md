@@ -197,8 +197,8 @@ repositories, which larch and the installed `git` read.
 - It carries out a closed list of forms, and panics on any other: `init`, `config`
   to set a value, `add`, `commit`, `checkout`, `branch`, `tag`, `reset`, `merge`,
   `clone`, `fetch`, `push`, `remote`, `update-ref`, `symbolic-ref` to
-  set one, `update-index`, `rev-parse`, `ls-files` and `status --porcelain`, each
-  with the switches that its code in
+  set one, `update-index`, `rev-parse`, `ls-files`, `status --porcelain`, and
+  `worktree` to add, list and remove a detached one, each with the switches that its code in
   `crates/larch-test-support/src/in_process_git/` names.
 - A new form needs a contract in `crates/larch-test-support/tests/in_process_git.rs`,
   which runs it with the installed `git` (2.38 or later) too and compares refs,
@@ -208,13 +208,18 @@ repositories, which larch and the installed `git` read.
   another, and one date, so the same commands give the same ids each time.
 - It refuses a command under a setting of the repository that it doesn't know, and
   under attributes.
-- Conflicts, hooks, filters, signing, linked worktrees, locks, SHA-256, partial and
-  shallow clones and networks stay with the real `git` in an integration test, or
-  with a stored repository. `merge_conflicts` only tells whether two commits
-  conflict. A test that needs a merge that somebody resolved runs
+- Conflicts, hooks, filters, signing, locks, SHA-256, partial and shallow clones and
+  networks stay with the real `git` in an integration test, or with a stored
+  repository. `merge_conflicts` only tells whether two commits conflict. A test that needs a merge that somebody resolved runs
   `merge -s ours --no-commit <commit>`, writes the files and commits them.
 - `init` and `clone` leave out the samples of `git`: hooks, a description and an
   empty `info/exclude`.
+
+A unit test also answers the `git` calls of larch itself. `AskedCommand::git`
+carries out what a command would have changed. An answer is for one whole command
+line, or hands the line that larch gave to the in-process `git`, so that a wrong
+command has its wrong effect. What such an answer relies on in `git` is held by a
+test of the installed one, in the `*_git.rs` files of `crates/larch-cli/tests/`.
 
 `prepared(key, build)` builds a setup once in a process and gives each test a
 private copy, on macOS as one `clonefile` of the whole folder. Give the key all
@@ -235,8 +240,9 @@ checkout. A test whose subject is deletion deletes its own.
 
 The `whole_run` tests of `/implement-epic` give each verb's thread a process
 runner (`programs.rs`) that answers Codex and Claude in the test's process and
-`git` through `whole_run/recorded.rs`. No scenario starts `git`, except for the
-patched copy that scenario j builds with the fixture of `larch patch`:
+`git` through `whole_run/recorded.rs`. No scenario starts `git`. The patched copy
+that scenario j builds has the fixture of `larch patch`, whose worktrees are made
+in process:
 
 - `test_data/git/whole-run.txt` holds what the installed `git` said and wrote
   for each request (#10146). The key of a request is its arguments, the

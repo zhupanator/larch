@@ -33,13 +33,13 @@ use larch_core::{
     epic_stop_grace_from_env, epoch_now, finish_completion_transaction, is_epic_command,
     is_same_job, iter_entries, job_groups, log_paths, log_tail_bytes, merge_rows, ordered_rows,
     orphan_diagnostic, owner_grace_s, owner_pid_candidate, parse_daemon_status,
-    parse_single_kv_row, phase_barrier, prepare_completion_transaction, private_atomic_write,
-    read_confined_regular_tail, read_confined_result_env, read_for_at, read_live_process_identity,
-    read_merge_result_env, read_process_identity, read_row, refresh_wait_lease, registry_path,
-    registry_root, render_rows, request_stop, resolve_run_id, result_env_path, result_rows,
-    startup_ack_timeout_s, startup_env_path, startup_in_progress, startup_rows, stop_is_requested,
-    unlink_entry, validate_merge_result_env, validate_run_id, validate_slug,
-    validate_terminal_stdout_key, validate_timing_overrides, wait_lease_is_fresh_at,
+    parse_single_kv_row, patience, phase_barrier, prepare_completion_transaction,
+    private_atomic_write, read_confined_regular_tail, read_confined_result_env, read_for_at,
+    read_live_process_identity, read_merge_result_env, read_process_identity, read_row,
+    refresh_wait_lease, registry_path, registry_root, render_rows, request_stop, resolve_run_id,
+    result_env_path, result_rows, startup_ack_timeout_s, startup_env_path, startup_in_progress,
+    startup_rows, stop_is_requested, unlink_entry, validate_merge_result_env, validate_run_id,
+    validate_slug, validate_terminal_stdout_key, validate_timing_overrides, wait_lease_is_fresh_at,
     worker_status_path, write_entry, write_merge_result_env as write_merge_result_env_file,
 };
 use nix::{
@@ -445,7 +445,7 @@ fn stop_once(host: &dyn ProcessIdentityHost, parsed: &StopArguments) -> Result<S
     // An earlier stop of this worker was cut short, or its daemon still ends
     // the job: the worker may be gone by now, and the stop goes on.
     let asked = stop_is_requested(&entry).map_err(|error| one_line(&error))?;
-    let verified_by = Instant::now() + STOP_VERIFY_TIME;
+    let verified_by = Instant::now() + patience(STOP_VERIFY_TIME);
     loop {
         let child = child_liveness(host, &entry);
         // A group that outlived its worker is as good a proof of the job.

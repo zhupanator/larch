@@ -59,7 +59,9 @@ at the same time:
 5. With that build, all at once: the policy scan, `agent-sync`, `contains-pins`,
    plugin and bootstrap validation, the shell harnesses, and all tests with the
    doctests.
-6. After the policy scan and the tests, the 88% limit with CI's exclusions.
+6. After the policy scan and the tests, the 88% limit with CI's exclusions. It
+   counts the programs of this run's build alone. Those of earlier builds stay in
+   the directory, so that a commit with their dependencies needn't build them again.
 
 The list goes from cheap to dear. A failure stands in `progress` at once. It ends
 the steps that come after it in the list, and starts none of them. Those before

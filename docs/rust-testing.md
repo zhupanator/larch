@@ -1200,7 +1200,7 @@ making that final claim.
 A final production claim needs three comparable warm full-path successful
 `push` runs on `refs/heads/main` after the relevant repair. Record each run's
 direct URL and the results for every `rust-full shard N` cell, `rust-full
-policy`, `rust-full whole-run-git`, `rust-full LCOV tool`, `rust-coverage`, `rust-gate`, and
+policy`, `rust-full LCOV tool`, `rust-coverage`, `rust-gate`, and
 the selected producer's bootstrap integration step.
 For every sample, link each producer's coverage-timing TSV and LCOV artifact,
 and the merged LCOV artifact. Record each job duration, cache hit

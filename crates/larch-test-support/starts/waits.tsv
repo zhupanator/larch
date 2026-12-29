@@ -165,7 +165,7 @@ crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	stop_once	sleep
 crates/larch-cli/src/implement_epic_commands/tests/review_cli/review_cli_tests/programs.rs	run	time limit	1	() = tokio::time::sleep(request.timeout()) => {
 crates/larch-cli/src/implement_epic_commands/tests/review_cli/review_cli_tests/programs.rs	until	sleep	1	tokio::time::sleep(Duration::from_millis(5)).await;
 crates/larch-cli/src/implement_epic_commands/tests/review_cli/review_cli_tests/programs.rs	until_seen	time limit	1	tokio::time::timeout(Duration::from_mins(1), until(there))
-crates/larch-cli/src/implement_epic_commands/tests/review_cli/review_cli_tests/sorting.rs	the_calls_of_a_round_run_at_once	barrier	1	both.wait();
+crates/larch-cli/src/implement_epic_commands/tests/review_cli/review_cli_tests/sorting.rs	the_calls_of_a_round_run_at_once	time limit	1	.wait_timeout_while(begun.lock().expect("begun"), limit, |calls| {
 crates/larch-cli/src/implement_epic_commands/tests/round_files.rs	a_busy_take_over_of_a_dead_round_lock_is_waited_for_only_as_long_as_the_lock	elapsed time	1	let took = started.elapsed();
 crates/larch-cli/src/implement_epic_commands/tests/round_files.rs	rounds_are_never_given_twice	barrier	1	barrier.wait();
 crates/larch-cli/src/implement_epic_commands/tests/round_files.rs	takers_racing_a_dead_round_lock_beside_a_dead_reclaim_guard_go_one_at_a_time	barrier	1	start.wait();

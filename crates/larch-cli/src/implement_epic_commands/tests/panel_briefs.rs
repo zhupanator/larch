@@ -280,6 +280,8 @@ mod panel_brief_tests {
             if reviewer.is_none() {
                 want_lines.push("model opus".to_owned());
                 want_lines.push(format!("prompt {}", brief::prompt_line(&path)));
+                want_lines.push("agent-type larch:epic-fixer".to_owned());
+                want_lines.push("effort medium".to_owned());
             }
             assert_eq!(lines, want_lines, "{role}");
             assert!(!text.contains("{{"), "{role}: {text}");

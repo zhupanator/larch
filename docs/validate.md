@@ -224,3 +224,16 @@ waiting request ends as a problem of the machine, and `--automatic` requests
 are refused until the memory has fallen.
 
 `LARCH_VALIDATE_MEMORY_MB` sets another limit.
+
+When `fseventsd` once grew past the limit here, it went on growing and its memory
+didn't fall for over an hour, so restart the Mac then. Others report the same,
+and guess that it comes after a number of clean-ups since the service started, at
+very roughly 150 million of its context switches. Apple has confirmed neither
+(#10207). So a validation writes the switches and the memory into its `progress`,
+before its checks and at the end, and into its result. That memory is the
+footprint that `top` shows. The limit above goes by the resident size from `ps`,
+so the two can differ. From 80 million switches on it advises to restart the Mac
+at the next convenient moment. This is a hint: no validation fails or waits
+because of the count, and a look that takes over 5 s is given up. A request that ends before its turn has no such line.
+`~/.cache/larch-validate/fseventsd.log` keeps the lines of all runs. What the
+worker writes on a pull request leaves them out.

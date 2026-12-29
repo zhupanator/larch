@@ -11,6 +11,7 @@ mod covered;
 mod credential_names;
 #[cfg(test)]
 mod fake;
+mod fsevents;
 mod git;
 mod host;
 mod pins;

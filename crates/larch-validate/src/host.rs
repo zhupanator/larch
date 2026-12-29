@@ -14,6 +14,7 @@ use crate::credential_names::is_credential;
 
 const PS: &str = "ps";
 const KILL: &str = "kill";
+pub const TOP: &str = "top";
 /// How long one call of git, gh, `ps` or an installer may take. One that hangs
 /// would hold the queue for every clone.
 pub const CALL: Duration = Duration::from_secs(300);
@@ -31,6 +32,8 @@ pub struct Step {
     pub needs: Vec<String>,
     /// It asks GitHub, or starts what does, so it keeps `SIGN_IN`.
     pub signs_in: bool,
+    /// How long a call may take, where it is less than for others.
+    pub within: Option<Duration>,
 }
 
 impl Step {
@@ -42,6 +45,7 @@ impl Step {
             cwd: cwd.to_owned(),
             needs: Vec::new(),
             signs_in: false,
+            within: None,
         }
     }
 
@@ -255,8 +259,8 @@ impl Machine {
         readers: &[Reader; 2],
     ) -> Result<(), String> {
         let mut wrong = Vec::new();
-        if [PS, KILL].contains(&step.name.as_str()) {
-            // They start nothing, and stopping others needs them.
+        if [PS, KILL, TOP].contains(&step.name.as_str()) {
+            // They start nothing, and stopping others needs the first two.
             wrong.extend(child.kill().err().map(|error| error.to_string()));
         } else if let Err(why) = children::stop_family(look, child.id()) {
             wrong.push(why);
@@ -291,12 +295,13 @@ impl Machine {
 impl Host for Machine {
     fn capture(&self, step: &Step) -> Result<(Option<i32>, String), String> {
         let (mut child, readers) = call(step)?;
-        let Some(status) = self.end_of(&mut child, &readers, self.answer_within)? else {
+        let within = step.within.unwrap_or(self.answer_within);
+        let Some(status) = self.end_of(&mut child, &readers, within)? else {
             let call: Vec<&str> = step.argv.iter().take(2).map(String::as_str).collect();
             let late = format!(
                 "`{}` did not end within {} s",
                 call.join(" "),
-                self.answer_within.as_secs()
+                within.as_secs()
             );
             let host = Self {
                 own_groups: self.own_groups,

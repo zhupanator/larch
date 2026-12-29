@@ -20,7 +20,7 @@
 //! file of its own and posts it after the row, so a resumed call in any
 //! run counts only its own tokens.
 
-use super::programs::programs;
+use super::programs::{handed_on, programs};
 use super::{
     Outcome, ReviewCliArgs, Run, Verb,
     account::{EpicAccount, held_by_another, login_stop, set_conversation_aside},
@@ -212,7 +212,7 @@ pub fn still_admitted(run: &Run, cli: Cli) -> Result<(), String> {
     let account = bound_account(run, cli, &accounts)?;
     // The question runs in a runtime of its own, which can't start in another.
     std::thread::scope(|scope| {
-        let asked = scope.spawn(|| account.recheck(&accounts, cli));
+        let asked = scope.spawn(handed_on(|| account.recheck(&accounts, cli)));
         asked
             .join()
             .unwrap_or_else(|_| Err("the login's question ended without an answer".to_owned()))

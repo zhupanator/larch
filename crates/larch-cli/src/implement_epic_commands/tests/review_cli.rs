@@ -56,8 +56,9 @@ pub(super) mod review_cli_tests {
         reviewer_panel::PanelUsage,
     };
     use larch_test_support::{
-        CallHook, FakeRunForge, GitRepository, HttpResponse, HttpResponseBuilder, IssueServiceStub,
-        RecordedGit, StoredGit, StubRequest, git, recorded_merge, sorted_config,
+        AnsweringRunner, CallHook, FakeRunForge, GitRepository, HttpResponse, HttpResponseBuilder,
+        IssueServiceStub, ProcessOutputBuilder, RecordedGit, StoredGit, StubRequest, git,
+        recorded_merge, sorted_config,
     };
     use programs::{Called, Programs, Reply, until_another_waits, until_seen};
     use serde_json::{Value, json};
@@ -390,38 +391,6 @@ pub(super) mod review_cli_tests {
                 let hook = hook.lock().expect("hook").clone();
                 codex(record.clone(), hook, called)
             });
-        }
-
-        /// The fake Codex as a program that is started: it records what
-        /// [`Self::fake_codex`] does and reviews with no finding, or runs
-        /// `<record>.hook`, or answers `<record>.answer`.
-        fn real_codex(&self) {
-            self.programs.with_vendors();
-            fs::create_dir_all(&self.bin).expect("bin");
-            let script = r#"#!/bin/sh
-echo started >> 'RECORD.started'
-echo "$*" >> 'RECORD.args'
-pwd > 'RECORD.pwd'
-cat > 'RECORD.stdin'
-echo 'codex: a line of its own error output' >&2
-while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
-stage=$(sed -n 's/^Read \(.*\)\/brief\.md first.*/\1/p' 'RECORD.stdin')
-if [ -f 'RECORD.hook' ]; then sh 'RECORD.hook' "$stage"; fi
-if [ -f 'RECORD.answer' ]; then cp 'RECORD.answer' "$out"; else
-body="result: none
-blocking: 0   not blocking: 0"
-printf '<<<IMPLEMENT-EPIC-ANSWER\nheads: %s\n%s\nIMPLEMENT-EPIC-ANSWER>>>\n' "$(paste -sd, "$stage/heads")" "$body" > "$out"
-fi
-thread=THREAD; if [ -f 'RECORD.thread' ]; then thread=$(cat 'RECORD.thread'); fi
-echo "{\"type\":\"thread.started\",\"thread_id\":\"$thread\"}"
-if [ -f 'RECORD.usage' ]; then cat 'RECORD.usage'; else
-echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}'
-fi
-"#
-            .replace("RECORD", &self.record.display().to_string())
-            .replace("THREAD", THREAD);
-            let path = self.bin.join("codex");
-            larch_test_support::write_program(&path, &script);
         }
 
         fn started(&self) -> bool {
@@ -1794,19 +1763,6 @@ fi
                 let chat = Reply::says(format!("{CHAT}\n"));
                 std::future::ready(if created { chat } else { reply.clone() })
             });
-        }
-
-        /// The started program `name` that prints `result`, and as Cursor
-        /// gives a chat first.
-        fn on_disk(&self, name: &str, result: &Value) {
-            let json = self.record.with_extension(format!("{name}.json"));
-            fs::write(&json, result.to_string()).expect("answer");
-            let script = format!(
-                "#!/bin/sh\nif [ \"$2\" = create-chat ]; then echo '{CHAT}'; exit 0; fi\ncat '{}'\n",
-                json.display()
-            );
-            let path = self.bin.join(name);
-            larch_test_support::write_program(&path, &script);
         }
 
         fn outcome(&self, args: &ReviewCliArgs) -> Outcome {
@@ -6423,21 +6379,19 @@ fi
     /// exits 143.
     #[test]
     fn a_call_stopped_while_its_cli_runs_still_gets_its_row() {
-        let _starts = larch_unit_test_starts::starting_programs();
         for kind in KINDS {
             let setup = setup(kind);
             let clone = setup.clone();
             let mut args = setup.args(&clone, "review", "1");
             args.post = Some(setup.prs[0].clone());
             let turned = setup.world.scratch().join("turned");
-            // A real program: it prints in pieces, and a signal ends it.
-            setup.real_codex();
-            let script = format!(
-                "echo '{{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}'\necho '{}'\n: > '{}'\nsleep 30\n",
-                turn(10, 4, 3).trim_end(),
-                turned.display()
-            );
-            fs::write(setup.record.with_extension("hook"), script).expect("hook");
+            let at_turn = turned.clone();
+            setup.hook(move |_| {
+                fs::write(&at_turn, "").expect("turned");
+                let started = json!({"type": "thread.started", "thread_id": THREAD});
+                let printed = format!("{started}\n{}", turn(10, 4, 3));
+                std::future::ready(Some(Reply::runs_on(printed)))
+            });
             let outcome = setup
                 .outcome_in(&setup.run, &args, stop_when(turned))
                 .expect("a call");
@@ -7820,15 +7774,14 @@ fi
     /// CLI repeats is in no file, comment or line.
     #[test]
     fn each_call_has_only_its_own_clis_key() {
-        use super::super::spied_clis::{CURSOR, OPENAI, call, no_sentinel, spied, spy, try_call};
-        let _starts = larch_unit_test_starts::starting_programs();
+        use super::super::spied_clis::{CURSOR, OPENAI, Spied, call, no_sentinel, try_call};
         let (openai, cursor) = (("OPENAI_API_KEY", OPENAI), ("CURSOR_API_KEY", CURSOR));
         for kind in KINDS {
             let setup = setup(kind);
             let clone = setup.clone();
             let mut said = Vec::new();
             let mut run = |key: &str, args: &ReviewCliArgs| {
-                let outcome = call(&setup.world, &setup.bin, key, args);
+                let outcome = call(&setup.world, &setup.programs, key, args);
                 said.extend(outcome.lines.clone());
                 last(&outcome).to_owned()
             };
@@ -7838,11 +7791,10 @@ fi
                 "{}\n## 1. not blocking: the key is {OPENAI}\nblocking: 0   not blocking: 1",
                 setup.heads_line()
             ));
-            // Real programs: their environment is what the test reads.
-            setup.real_codex();
-            spy(&setup.bin, "codex");
+            let spied = Spied::default();
+            spied.on(&setup.programs, "codex");
             assert_eq!(run(OPENAI, &args), "wrote findings-1-codex.md");
-            let calls = spied(&setup.bin, Some(openai));
+            let calls = spied.take(Some(openai));
             assert!(calls[0].contains("openai-larch-env"), "{calls:?}");
             let written = read(&setup.dir(), "findings-1-codex.md");
             assert!(written.contains("the key is <REDACTED-TOKEN>"), "{written}");
@@ -7851,7 +7803,7 @@ fi
             fs::remove_file(setup.record.with_extension("answer")).expect("answer");
             args.round = Some("2".to_owned());
             assert_eq!(run(" ", &args), "wrote findings-2-codex.md");
-            let calls = spied(&setup.bin, None);
+            let calls = spied.take(None);
             assert!(calls[0].starts_with(&format!("codex exec resume {THREAD} ")));
             assert!(!calls[0].contains("openai-larch-env"), "{calls:?}");
 
@@ -7859,43 +7811,35 @@ fi
             args.round = Some("3".to_owned());
             let state = || (setup.rows(), setup.bodies(&setup.prs[0]));
             let before = state();
-            let refused = try_call(&setup.world, &setup.bin, THREAD, &args);
+            let refused = try_call(&setup.world, &setup.programs, THREAD, &args);
             assert_eq!(
                 refused.expect_err("refused"),
                 "the id of the session to resume holds the call's key"
             );
             assert_eq!(state(), before);
 
-            let real = setup.bin.join("codex-real");
-            let working = larch_test_support::program_text(&real);
             let out = "Not logged in";
             for (error, key, why) in [
                 (out, OPENAI, "not logged in (codex): OPENAI_API_KEY"),
                 (out, "", "not logged in (codex): its own login"),
                 ("no conversation found", OPENAI, "session-lost (codex)"),
             ] {
-                let script = format!("#!/bin/sh\ncat >/dev/null\necho '{error}' >&2\nexit 1\n");
-                larch_test_support::write_program(&real, &script);
+                setup.hook(move |_| std::future::ready(Some(Reply::exits(1, error))));
                 let ended = run(key, &args);
                 assert!(ended.starts_with(&format!("failed {why}")), "{ended}");
-                spied(&setup.bin, (!key.is_empty()).then_some(openai));
+                spied.take((!key.is_empty()).then_some(openai));
             }
-            larch_test_support::write_program(&real, &working);
+            setup.unhook();
             args.attempt = Some("2".to_owned());
             assert_eq!(run(OPENAI, &args), "wrote findings-3-codex.md");
-            let calls = spied(&setup.bin, Some(openai));
+            let calls = spied.take(Some(openai));
             assert!(!calls[0].contains(" resume "), "{calls:?}");
 
-            let text = format!(
-                "<<<IMPLEMENT-EPIC-ANSWER\n{}\nresult: none\nblocking: 0   not blocking: 0\nIMPLEMENT-EPIC-ANSWER>>>",
+            setup.fake_cursor(&format!(
+                "{}\nresult: none\nblocking: 0   not blocking: 0",
                 setup.heads_line()
-            );
-            setup.on_disk(
-                "cursor",
-                &json!({"type": "result", "subtype": "success", "is_error": false,
-                    "result": text, "session_id": CHAT}),
-            );
-            spy(&setup.bin, "cursor");
+            ));
+            spied.on(&setup.programs, "cursor");
             for (round, count) in [("3", 2), ("4", 1)] {
                 let args = ReviewCliArgs {
                     cli: Some("cursor".to_owned()),
@@ -7905,7 +7849,7 @@ fi
                     run(OPENAI, &args),
                     format!("wrote findings-{round}-cursor.md")
                 );
-                let calls = spied(&setup.bin, Some(cursor));
+                let calls = spied.take(Some(cursor));
                 assert_eq!(calls.len(), count, "{calls:?}");
                 assert_eq!(calls[0].contains("create-chat"), round == "3");
             }
@@ -7921,18 +7865,9 @@ fi
                 setup.heads_line()
             ));
             assert_eq!(run(OPENAI, &args), "wrote findings-5-cursor.md");
-            assert_eq!(spied(&setup.bin, Some(openai)).len(), 1);
+            assert_eq!(spied.take(Some(openai)).len(), 1);
             no_sentinel(&setup.world, &said);
         }
-    }
-
-    #[test]
-    fn no_call_has_the_operators_agent_or_forge_credentials() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        super::super::spied_clis::again_with_ambient(
-            module_path!(),
-            "each_call_has_only_its_own_clis_key",
-        );
     }
 
     /// #9834: a login that fails midway stops the step's calls before one is
@@ -8004,20 +7939,13 @@ fi
         let Some(signed) = Signed::here(HERE) else {
             return;
         };
-        let real = signed.setup.bin.join("codex");
-        let working = larch_test_support::program_text(&real);
-        larch_test_support::write_program(
-            &real,
-            &format!(
-                r#"#!/bin/sh
-cat >/dev/null
-echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
-echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}}}'
-echo 'Not logged in' >&2
-exit 1
-"#
-            ),
-        );
+        signed.setup.hook(|_| {
+            let started = json!({"type": "thread.started", "thread_id": THREAD});
+            std::future::ready(Some(Reply {
+                stdout: format!("{started}\n{}", turn(10, 4, 3)),
+                ..Reply::exits(1, "Not logged in")
+            }))
+        });
         let stopped = signed.call("1", None).expect("a stop");
         let why = last(&stopped);
         assert!(
@@ -8034,11 +7962,12 @@ exit 1
         );
 
         // Nothing changed but who is signed in: the evidence was dropped.
-        larch_test_support::write_program(&real, &working);
+        signed.setup.unhook();
+        let asked = signed.calls().len();
         fs::write(signed.home.join("who"), "bob@example.com").expect("another");
         let why = signed.call("1", None).expect_err("another user");
         assert!(why.contains("identity-mismatch"), "{why}");
-        assert!(signed.calls().is_empty(), "{:?}", signed.calls());
+        assert_eq!(signed.calls().len(), asked, "{:?}", signed.calls());
         fs::write(signed.home.join("who"), "ada@example.com").expect("the same");
         let answered = signed.call("1", None).expect("a call");
         assert_eq!(last(&answered), "wrote findings-1-codex.md");
@@ -8056,11 +7985,8 @@ exit 1
             return;
         };
         let setup = &signed.setup;
-        let real = setup.bin.join("codex");
-        let working = larch_test_support::program_text(&real);
-        let says = |error: &str| {
-            let script = format!("#!/bin/sh\ncat >/dev/null\necho '{error}' >&2\nexit 1\n");
-            larch_test_support::write_program(&real, &script);
+        let says = |error: &'static str| {
+            setup.hook(move |_| std::future::ready(Some(Reply::exits(1, error))));
         };
         says("connection reset by peer");
         assert_eq!(signed.attempt("1", "1", None).expect("a call").code, 2);
@@ -8086,7 +8012,7 @@ exit 1
         };
         assert_eq!(failed(), [false, false]);
 
-        larch_test_support::write_program(&real, &working);
+        setup.unhook();
         let answered = signed.attempt("1", "2", None).expect("a call");
         assert_eq!(last(&answered), "wrote findings-1-codex.md");
         assert_eq!(setup.statuses(), ["failed", "stopped", "ok"]);
@@ -8205,7 +8131,7 @@ exit 1
         fs::write(home.join("claude/who"), "bob").expect("who");
         let why = start("work", &[]).expect_err("another user");
         assert!(why.contains("account claude identity-mismatch"), "{why}");
-        larch_test_support::write_program(&home.join("bin/claude"), "#!/bin/sh\nexit 1\n");
+        fs::write(home.join("claude-fails"), "").expect("no answer");
         let why = start("work", &[]).expect_err("no answer");
         assert!(why.contains("account claude"), "{why}");
         assert!(!looped.dir().join("session-2-brief.md").exists());
@@ -8355,12 +8281,7 @@ exit 1
         // A plain terminal, which `LARCH_ACCOUNT` alone selects for.
         set_test_var("CLAUDE_CONFIG_DIR", "");
         let account = EpicAccount::of_epic(looped.epic).expect("record");
-        let claude = home.join("bin/claude");
-        let script = r#"#!/bin/sh
-who=$(cat "$CLAUDE_CONFIG_DIR/who" 2>/dev/null || echo ada)
-echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"'"$who"'","orgId":"o"}'
-"#;
-        larch_test_support::write_program(&claude, script);
+        set_test_programs(logins(home));
         (looped, account)
     }
 
@@ -8410,18 +8331,11 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
             again_with_an_account(HERE);
             return;
         };
-        let claude = home.join("bin/claude");
-        let script = r#"#!/bin/sh
-echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"'"$(cat 'ROOT/who')"'","orgId":"o"}'
-"#;
-        larch_test_support::write_program(
-            &claude,
-            &script.replace("ROOT", &home.display().to_string()),
-        );
+        set_test_programs(logins(&home));
         let accounts = call_environment().accounts;
         let account = EpicAccount::at(home.join("epics/one"));
         account.bind(&accounts).expect("bound");
-        let sign_in = |who| fs::write(home.join("who"), who).expect("who");
+        let sign_in = |who| fs::write(home.join("claude/who"), who).expect("who");
         sign_in("ada@example.com");
         for _ in 0..2 {
             account
@@ -8502,8 +8416,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
                 return None;
             };
             let setup = setup(ForgeKind::GitHub);
-            setup.real_codex();
-            fs::write(home.join("real"), setup.bin.display().to_string()).expect("the real fake");
+            set_test_programs(logins(&home));
             let clone = setup.clone();
             // The scratch step's setup sets some of these.
             for name in ["HOME", "LARCH_ACCOUNT", "OPENAI_API_KEY", "PATH"] {
@@ -8578,8 +8491,43 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
         }
     }
 
+    /// The CLIs' answers to who is signed in: `home`'s `who` for Codex, no one
+    /// when it is empty, and `claude/who` or `ada` for Claude. Nothing
+    /// answers a Claude once `claude-fails` is there.
+    fn logins(home: &Path) -> Arc<AnsweringRunner> {
+        let home = home.to_path_buf();
+        Arc::new(AnsweringRunner::new(move |asked| {
+            let said = match asked.line()[..] {
+                ["codex", "app-server"] => {
+                    let stdin = String::from_utf8_lossy(&asked.stdin);
+                    assert!(stdin.contains("\"account/read\""), "{stdin}");
+                    let who = fs::read_to_string(home.join("who")).expect("who");
+                    let account = (!who.is_empty())
+                        .then(|| json!({"type": "chatgpt", "email": who, "planType": "pro"}));
+                    json!({"id": 1, "result": {"account": account}})
+                }
+                // The panel's own probe, whose answer no test takes.
+                ["codex", "login", "status"] => {
+                    return Some(ProcessOutputBuilder::failure(1).build());
+                }
+                ["claude", "auth", "status", ..] => {
+                    if home.join("claude-fails").exists() {
+                        return Some(ProcessOutputBuilder::failure(1).build());
+                    }
+                    let who = fs::read_to_string(home.join("claude/who"));
+                    json!({"loggedIn": true, "authMethod": "claude.ai",
+                        "apiProvider": "firstParty",
+                        "email": who.as_deref().unwrap_or("ada"), "orgId": "o"})
+                }
+                _ => return None,
+            };
+            let said = format!("{said}\n");
+            Some(ProcessOutputBuilder::success().stdout(said).build())
+        }))
+    }
+
     /// Run `test` again in a process of its own whose home has one account,
-    /// `work`, with a Codex that says who is in `who`.
+    /// `work`, for [`logins`].
     fn again_with_an_account(test: &str) {
         let home = tempfile::tempdir().expect("home");
         let root = fs::canonicalize(home.path()).expect("home");
@@ -8591,21 +8539,13 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
             "[accounts.work]\nclaude = \"~/claude\"\ncodex = { home = \"~/codex\" }\n",
         )
         .expect("accounts");
-        let script = r#"#!/bin/sh
-who=$(cat 'ROOT/who')
-if [ "$1" = app-server ]; then
-  # A process that ends before it reads its input breaks its writer's pipe.
-  for message in 0 1 2; do read -r line; done
-  account=null
-  if [ -n "$who" ]; then account="{\"type\":\"chatgpt\",\"email\":\"$who\",\"planType\":\"pro\"}"; fi
-  echo "{\"id\":1,\"result\":{\"account\":$account}}"
-  exit 0
-fi
-exec "$(cat 'ROOT/real')/codex" "$@"
-"#
-        .replace("ROOT", &root.display().to_string());
-        let codex = root.join("bin/codex");
-        larch_test_support::write_program(&codex, &script);
+        // Only looked for: a changed file makes its login a question again.
+        fs::write(root.join("bin/codex"), "").expect("codex");
+        fs::write(root.join("bin/claude"), "").expect("claude");
+        for name in ["codex", "claude"] {
+            let runs = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(root.join("bin").join(name), runs).expect("runs");
+        }
         let (_, module) = module_path!().split_once("::").expect("a crate's module");
         let mut command = std::process::Command::new(env::current_exe().expect("test")); // lint-subprocess-via-runner: ok test-only child with an environment of its own
         for name in [

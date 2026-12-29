@@ -327,7 +327,7 @@ fn check_attributes(repository: &Repository) -> Result<(), String> {
         let plain = plain_line_endings(repository, top)?;
         let mut folders = BTreeSet::from([PathBuf::new()]);
         for entry in repository.index().map_err(said)?.iter() {
-            let path = PathBuf::from(String::from_utf8_lossy(&entry.path).into_owned());
+            let path = PathBuf::from(OsStr::from_bytes(&entry.path));
             there |=
                 path.ends_with(".gitattributes") && !(plain && path == Path::new(".gitattributes"));
             folders.extend(path.ancestors().skip(1).map(Path::to_owned));

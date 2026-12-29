@@ -114,7 +114,7 @@ fn tar_gives_a_saved_clone_back_and_git_reads_all_of_its_work() {
                 "diff",
                 "diff --cached",
                 "stash list -p",
-                "log --all --format=%H",
+                "log --all --format=%H%x20%D",
                 "ls-files --stage",
             ]
             .map(|line| git(clone, line))

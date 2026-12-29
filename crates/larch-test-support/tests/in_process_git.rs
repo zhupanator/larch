@@ -1278,7 +1278,17 @@ fn line_ending_attributes_change_nothing_where_no_line_ends_otherwise() {
     });
 }
 
-/// Where that can't be told, or isn't so, they are refused.
+#[test]
+#[should_panic(expected = "doesn't carry out a command under attributes")]
+fn line_ending_attributes_are_refused_beside_a_carriage_return() {
+    let folder = RunFolder::new();
+    git(folder.path(), &["init", "-q"]);
+    fs::write(folder.path().join(".gitattributes"), "* text=auto eol=lf\n").expect("write");
+    fs::write(folder.path().join("one"), "one\r\n").expect("write");
+    git(folder.path(), &["add", "."]);
+}
+
+/// Where that can't be told, or isn't so, a later command refuses them too.
 #[cfg(unix)]
 #[test]
 fn line_ending_attributes_are_refused_beside_anything_but_plain_files() {
@@ -1310,7 +1320,13 @@ fn line_ending_attributes_are_refused_beside_anything_but_plain_files() {
         fs::write(at.join("one"), "one\n").expect("write");
         git(at, &["add", "."]);
         change(at);
-        let refused = std::panic::catch_unwind(|| git(at, &["status", "--porcelain"]));
-        assert!(refused.is_err(), "{what}");
+        let said = *std::panic::catch_unwind(|| git(at, &["status", "--porcelain"]))
+            .expect_err(what)
+            .downcast::<String>()
+            .expect("text");
+        assert!(
+            said.contains("a command under attributes"),
+            "{what}: {said}"
+        );
     }
 }

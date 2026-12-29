@@ -1773,10 +1773,10 @@ invocation_no_flags\t11\tscripts/demo.sh\t\t\t\tu2\n",
             let scripts = root.canonicalize().expect("root").join("scripts/");
             let scripts = scripts.to_str().expect("text");
             let asked: Vec<_> = asked
-                .iter()
-                .map(|words| {
-                    let line = words.join(" ");
-                    line.strip_prefix(scripts).expect("a script").to_owned()
+                .into_iter()
+                .map(|mut words| {
+                    words[0] = words[0].strip_prefix(scripts).expect("a script").into();
+                    words
                 })
                 .collect();
             (summary, asked)
@@ -1786,12 +1786,12 @@ invocation_no_flags\t11\tscripts/demo.sh\t\t\t\tu2\n",
         assert_eq!(
             asked,
             [
-                "demo.sh --help",
-                "demo.sh --mode --validate-only",
-                "badhelp.sh --help",
-                "badhelp.sh --mode --validate-only",
-                "weird.sh --help",
-                "demo.sh --validate-only",
+                vec!["demo.sh", "--help"],
+                vec!["demo.sh", "--mode", "--validate-only"],
+                vec!["badhelp.sh", "--help"],
+                vec!["badhelp.sh", "--mode", "--validate-only"],
+                vec!["weird.sh", "--help"],
+                vec!["demo.sh", "--validate-only"],
             ]
         );
         assert!(summary.log_text.contains("SKIPPED"));
@@ -1801,7 +1801,11 @@ invocation_no_flags\t11\tscripts/demo.sh\t\t\t\tu2\n",
         let (composed, asked) = validate("composed");
         assert_eq!(
             asked,
-            ["demo.sh --help", "badhelp.sh --help", "weird.sh --help"]
+            [
+                ["demo.sh", "--help"],
+                ["badhelp.sh", "--help"],
+                ["weird.sh", "--help"]
+            ]
         );
         assert!(composed.log_text.contains("VALIDATE_STATUS="));
         let _ = fs::remove_dir_all(&root);

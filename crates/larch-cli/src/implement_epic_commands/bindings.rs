@@ -16,6 +16,10 @@ use larch_core::{
         settings::ENV_PREFIX,
     },
 };
+#[cfg(test)]
+use larch_test_support::{FakeProcessHost, FakeProcesses};
+#[cfg(test)]
+use std::sync::Arc;
 use std::{
     collections::BTreeMap,
     fs,
@@ -92,23 +96,31 @@ pub(super) fn from_process<T>(name: &str, read: impl FnOnce() -> Option<T>) -> O
 
 #[cfg(test)]
 thread_local! {
-    static TEST_HOST: std::cell::RefCell<Option<Rc<dyn ProcessIdentityHost>>> =
+    static TEST_PROCESSES: std::cell::RefCell<Option<Arc<FakeProcesses>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// Give this thread's `wait` the processes and the clock of `host`, or the
-/// machine's again with `None`.
+/// Let the jobs that this thread waits for, finds or stops run in `processes`,
+/// or on the machine again with `None`.
 #[cfg(test)]
-pub fn set_test_host(host: Option<Rc<dyn ProcessIdentityHost>>) {
-    TEST_HOST.with(|slot| *slot.borrow_mut() = host);
+pub fn set_test_processes(processes: Option<Arc<FakeProcesses>>) {
+    TEST_PROCESSES.set(processes);
 }
 
-/// The processes and the clock `wait` goes by: the machine's.
+/// What [`set_test_processes`] gave this thread, for one that works for it.
+#[cfg(test)]
+pub fn test_processes() -> Option<Arc<FakeProcesses>> {
+    TEST_PROCESSES.with_borrow(Clone::clone)
+}
+
+/// The processes that jobs are waited for, found and stopped by, the machine's,
+/// with a clock and probe limits of the caller's own. A command that asks on
+/// another thread makes that one a `handed_on`.
 #[must_use]
 pub fn process_host() -> Rc<dyn ProcessIdentityHost> {
     #[cfg(test)]
-    if let Some(host) = TEST_HOST.with(|slot| slot.borrow().clone()) {
-        return host;
+    if let Some(processes) = test_processes() {
+        return Rc::new(FakeProcessHost::on(processes));
     }
     Rc::new(SystemProcessIdentityHost::new())
 }
@@ -119,8 +131,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Let processes work in exactly `directories` for this thread, or in the
-/// machine's again with `None`.
+/// Let processes work in exactly `directories` for this thread, or again with
+/// `None` where those of [`set_test_processes`] do, else the machine's.
 #[cfg(test)]
 pub fn set_test_working_directories(directories: Option<Vec<PathBuf>>) {
     TEST_WORKING.set(directories);
@@ -132,6 +144,10 @@ pub fn working_directories() -> Option<Vec<PathBuf>> {
     #[cfg(test)]
     if let Some(given) = TEST_WORKING.with_borrow(Clone::clone) {
         return Some(given);
+    }
+    #[cfg(test)]
+    if let Some(processes) = test_processes() {
+        return Some(processes.directories());
     }
     probe_working_directories()
 }

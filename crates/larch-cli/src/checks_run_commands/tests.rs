@@ -8,6 +8,7 @@ mod private_file_tests {
         ProcessStatus,
         checked_run::{EXIT_AMBIGUOUS, EXIT_NO_RECORD},
     };
+    use larch_test_support::{run_past_limit, write_program};
     use std::process::Command;
 
     struct Full;
@@ -83,6 +84,106 @@ mod private_file_tests {
         nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).expect("TERM");
         // `make` exits 2 for a recipe that failed.
         assert_eq!(process.wait().expect("the process").code(), Some(2));
+    }
+
+    /// Set in the process of a test below that finds its `cargo` on `PATH`.
+    const APART: &str = "LARCH_TEST_CHECK_APART";
+    const PASS: &str = "printf '\\nrunning 1 test\\ntest a ... ok\\n\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n\\n'\nprintf '    Finished `test` profile [unoptimized] target(s) in 0.50s\\n     Running unittests src/lib.rs (x)\\n' >&2\n";
+
+    /// Run `test` in a process of its own, whose `PATH` begins with the `bin` of
+    /// a private directory, and give it that directory. It is the calling test,
+    /// started again.
+    fn apart(test: impl FnOnce(&Path)) {
+        if let Some(home) = std::env::var_os(APART) {
+            let home = PathBuf::from(home);
+            test(&home);
+            fs::write(home.join("passed"), "").expect("mark");
+            return;
+        }
+        let home = tempfile::tempdir().expect("home");
+        fs::create_dir(home.path().join("bin")).expect("bin");
+        let name = std::thread::current().name().expect("name").to_owned();
+        let path = format!("{}:/usr/bin:/bin", home.path().join("bin").display());
+        let status = Command::new(std::env::current_exe().expect("test binary")) // lint-subprocess-via-runner: ok only a process of its own can have another PATH
+            .args(["--exact", &name, "--nocapture"])
+            .env(APART, home.path())
+            .env("PATH", path)
+            .status()
+            .expect("a process of its own");
+        assert!(status.success(), "{status}");
+        assert!(home.path().join("passed").exists(), "no test {name} ran");
+    }
+
+    /// Run `cargo test` with `script` for `cargo`. Its time limit passes once the
+    /// file `mark` in the checkout ends with the line "ready", however long the
+    /// machine takes to start the script. What a script starts must sleep longer
+    /// than [`run_past_limit`] waits in all, or its own end would pass for the stop.
+    fn stopped_at_its_limit(home: &Path, script: &str, mark: &str) -> (String, u8, CheckRecord) {
+        write_program(&home.join("bin/cargo"), &format!("#!/bin/sh\n{script}"));
+        let mut asked = asking(home, &["cargo", "test"], None);
+        asked.timeout_s = 600;
+        let mark = asked.repo_root.join(mark);
+        let _ = fs::remove_file(&mark);
+        let check = prepare(&asked).expect("prepared");
+        let ready = move || fs::read_to_string(&mark).is_ok_and(|text| text.ends_with("ready\n"));
+        let (answer, exit) = check.run_by(&redact, |call| {
+            Ok(run_past_limit(check.timeout, ready, call))
+        });
+        let record = result_of(&check.directory).expect("read").expect("result");
+        (answer, exit, record)
+    }
+
+    #[test]
+    fn a_time_limit_ends_the_check_and_all_it_started() {
+        apart(|home| {
+            let linger = "sleep 900 &\nprintf '%s\\n%s\\nready\\n' $$ $! > pids\nwait\n";
+            let (answer, exit, record) =
+                stopped_at_its_limit(home, &format!("{PASS}{linger}"), "pids");
+            assert_eq!(exit, 83, "{answer}");
+            assert!(answer.starts_with("check timed out: "), "{answer}");
+            assert_eq!(record.verdict, Verdict::TimedOut);
+            let pids = fs::read_to_string(home.join("repo/pids")).expect("pids");
+            let pids: Vec<i32> = pids.lines().filter_map(|line| line.parse().ok()).collect();
+            assert_eq!(pids.len(), 2, "{pids:?}");
+            let live =
+                |pid: i32| nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok();
+            let start = Instant::now();
+            while pids.iter().any(|pid| live(*pid)) {
+                // The limit only ends a hang; what lingers would sleep 900 s.
+                assert!(
+                    start.elapsed() < Duration::from_mins(1),
+                    "still running: {pids:?}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+    }
+
+    /// No summary before the limit, and a check that answers the stop with a
+    /// status of its own, which stays the failure it is.
+    #[test]
+    fn a_time_limit_hides_no_status_and_needs_no_summary() {
+        apart(|home| {
+            for (script, status, verdict, shown) in [
+                (
+                    "echo building >&2\necho ready > mark\nexec sleep 900\n",
+                    83,
+                    Verdict::TimedOut,
+                    "building",
+                ),
+                (
+                    "trap 'exit 7' TERM\nsleep 900 &\necho ready > mark\nwait\n",
+                    7,
+                    Verdict::Failed,
+                    "why: ",
+                ),
+            ] {
+                let (answer, exit, record) = stopped_at_its_limit(home, script, "mark");
+                assert_eq!(exit, status, "{answer}");
+                assert_eq!(record.verdict, verdict);
+                assert!(answer.contains(shown), "{answer}");
+            }
+        });
     }
 
     /// Two checks at once whose shown words and start are the same.

@@ -17,7 +17,7 @@ use super::stop_evidence::{StopEvidence, StopRecord};
 use super::{
     ProcessIdentityHost, ProcessIdentityValidationPolicy, RecordedProcessIdentity, SignalRequest,
     TERMINATE_CONFIRM_TIMEOUT, TerminateSignal, TerminationResult, ValidationResult,
-    collect_descendants, confirm_process_group_absent_by, confirmation_deadline,
+    collect_descendants, confirm_process_group_absent_by, confirmation_deadline, patience,
     read_process_identity, signal_group_and_descendants, signal_group_from_anchor,
     validate_process_identity_with_policy,
 };
@@ -222,7 +222,7 @@ impl<'a> JobGroups<'a> {
             match self.look(host) {
                 Err(reason)
                     if host.monotonic_now()
-                        >= started.saturating_add(TERMINATE_CONFIRM_TIMEOUT) =>
+                        >= started.saturating_add(patience(TERMINATE_CONFIRM_TIMEOUT)) =>
                 {
                     return Err(reason);
                 }
@@ -283,7 +283,9 @@ impl<'a> JobGroups<'a> {
                 match look {
                     Ok(_) => break,
                     // What the KILL would leave behind is not known.
-                    Err(reason) if now >= deadline.saturating_add(TERMINATE_CONFIRM_TIMEOUT) => {
+                    Err(reason)
+                        if now >= deadline.saturating_add(patience(TERMINATE_CONFIRM_TIMEOUT)) =>
+                    {
                         return Err(reason);
                     }
                     Err(_) => {}

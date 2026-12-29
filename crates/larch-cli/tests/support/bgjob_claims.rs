@@ -455,7 +455,7 @@ fn every_direct_cleanup_keeps_the_directory_of_a_registered_job() {
         assert!(settled.contains("BGJOB_RC=0"), "{settled}");
         let deadline = Instant::now() + DEADLINE;
         while row.exists() && Instant::now() < deadline {
-            sleep(POLL);
+            sleep(QUICK_POLL);
         }
         let removed = clean();
         assert!(removed.status.success(), "{removed:?}");
@@ -604,7 +604,7 @@ fn an_unacknowledged_epic_start_ends_a_separately_grouped_child() {
 
     let deadline = Instant::now() + DEADLINE;
     while row.exists() && Instant::now() < deadline {
-        sleep(POLL);
+        sleep(QUICK_POLL);
     }
     assert!(!row.exists(), "the row of an unacknowledged start stayed");
     assert!(!group_is_live(nested), "{nested} runs on without a row");
@@ -670,7 +670,10 @@ fn recovery_trusts_no_registry_that_others_can_write() {
     let journal = write_stop_journal(&row, &entry, entry.child.pgid);
     for planted in [&row, &journal] {
         fs::set_permissions(planted, fs::Permissions::from_mode(0o666)).expect("mode");
-        let refused = reap_process(&sandbox).output().expect("reap");
+        let refused = reap_process(&sandbox)
+            .env(ENV_TEST_PATIENCE_S, "1")
+            .output()
+            .expect("reap");
         assert!(!refused.status.success(), "{refused:?}");
         assert!(group_is_live(entry.child.pgid), "a planted file was obeyed");
         assert!(row.exists() && journal.exists());
@@ -824,15 +827,16 @@ fn no_directory_is_removed_during_the_preparation_of_a_launch() {
             .spawn()
             .expect("launch");
         wait_for_file(&barriers.join("launch-preparation.reached"), verb);
-        let remove = || {
+        let remove = |patience_s: &str| {
             raw_larch(&sandbox)
                 .env("HOME", sandbox.session("home"))
+                .env(ENV_TEST_PATIENCE_S, patience_s)
                 .args(["session", "cleanup-tmpdir", "--dir"])
                 .arg(&tmpdir)
                 .output()
                 .expect("cleanup-tmpdir")
         };
-        let kept = remove();
+        let kept = remove("1");
         assert!(!kept.status.success(), "{verb}: {kept:?}");
         assert!(text(&kept.stderr).contains("being started"), "{kept:?}");
         assert!(tmpdir.join("session-id").is_file(), "{verb}");
@@ -845,9 +849,9 @@ fn no_directory_is_removed_during_the_preparation_of_a_launch() {
         // A launch that comes after the removal makes nothing of it again.
         let deadline = Instant::now() + DEADLINE;
         while has_job_row(&sandbox.registry()) && Instant::now() < deadline {
-            sleep(POLL);
+            sleep(QUICK_POLL);
         }
-        let removed = remove();
+        let removed = remove("");
         assert!(removed.status.success(), "{verb}: {removed:?}");
         let refused = launch(&sandbox, verb, &tmpdir).output().expect("launch");
         assert_eq!(refused.status.code(), Some(2), "{verb}: {refused:?}");

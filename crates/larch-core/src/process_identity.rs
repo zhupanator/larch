@@ -38,6 +38,11 @@ pub const TERMINATE_ESCALATION_SLEEP: Duration = Duration::from_secs(2);
 const TERMINATE_KILL_ALLOWANCE: Duration = Duration::from_secs(1);
 /// Maximum time spent proving a signaled process group is gone.
 pub const TERMINATE_CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
+/// Debug-build-only cap in seconds on [`patience`].
+///
+/// A test sets it for one command whose subject is what the command says once
+/// it gives up. A production release ignores this value.
+pub const ENV_TEST_PATIENCE_S: &str = "LARCH_TEST_PATIENCE_S";
 /// Delay between process-group absence probes after signaling.
 pub const TERMINATE_CONFIRM_POLL: Duration = Duration::from_millis(50);
 
@@ -1312,12 +1317,28 @@ pub fn confirm_process_group_absent(
     confirm_process_group_absent_by(host, recorded, policy, None)
 }
 
+/// How long a command looks again at a job it can't verify, or waits for a
+/// launch to end, before it gives up: `usual`, which only a debug build lets a
+/// test shorten.
+#[must_use]
+#[allow(unexpected_cfgs)] // `cargo llvm-cov` supplies the coverage-only test cfg.
+pub fn patience(usual: Duration) -> Duration {
+    if !cfg!(any(debug_assertions, coverage)) {
+        return usual;
+    }
+    std::env::var(ENV_TEST_PATIENCE_S)
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .map_or(usual, |cap| usual.min(cap))
+}
+
 /// When a confirmation that starts now ends: after the usual time, or at
 /// `until` when that is sooner.
 fn confirmation_deadline(host: &dyn ProcessIdentityHost, until: Option<Duration>) -> Duration {
     let usual = host
         .monotonic_now()
-        .saturating_add(TERMINATE_CONFIRM_TIMEOUT);
+        .saturating_add(patience(TERMINATE_CONFIRM_TIMEOUT));
     until.map_or(usual, |until| until.min(usual))
 }
 

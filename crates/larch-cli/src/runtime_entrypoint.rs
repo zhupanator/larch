@@ -5,8 +5,8 @@
 //! reuse an already-owned verb.  They must not guess at `bin/larch`: the shell
 //! bootstrap owns first-use installation and version verification.
 
+use crate::process_scope::env;
 use std::{
-    env,
     ffi::OsString,
     fs,
     path::{Path, PathBuf},

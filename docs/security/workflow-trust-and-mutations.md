@@ -1060,6 +1060,11 @@ reader may treat it as such.
   request. Its token may read contents and pull requests and write checks, and
   nothing else: the worker names the CI run to compare with. It refuses forks, and
   compares its merge of head and base with GitHub's.
+- `receipt-recall` runs `main`'s own code after a push to `main`, with a token of
+  the same rights. It gives no good check: it only sets one back to waiting.
+- `main`'s copy of `.github/pull-request-checks`, or a branch name that starts
+  with `receipt-proof/`, decides that a receipt gives the checks. Both need the
+  receipt of the tree. No other branch can ask for that way.
 - The worker takes only the operator's own pull requests from this repository.
   It runs the `make validate` of each head, with the developer's logins in reach
   of its Makefile and driver. What it publishes of a log has no local paths, and

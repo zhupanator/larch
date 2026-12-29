@@ -1145,7 +1145,7 @@ fn the_merge_queue_alone_picks_who_produces_rust_caches() {
 /// Each merge starts one run of everything, which the next merge can't cancel
 /// and which `larch ci main-health` finds as a push run of the `CI` workflow.
 #[test]
-fn a_push_to_main_starts_the_after_merge_checks_alone() {
+fn a_push_to_main_starts_the_after_merge_checks_and_the_recall_alone() {
     let ci = read(".github/workflows/ci.yaml");
     assert_contains_all(
         &ci,
@@ -1164,6 +1164,17 @@ fn a_push_to_main_starts_the_after_merge_checks_alone() {
         if id == "after-merge" {
             assert_eq!(condition, "github.event_name == 'push'");
             assert_contains_all(&job, &["    uses: ./.github/workflows/after-merge.yaml\n"]);
+            continue;
+        }
+        if id == "receipt-recall" {
+            assert_eq!(condition, "github.event_name == 'push'");
+            assert_contains_all(
+                &job,
+                &[
+                    "    permissions:\n      contents: read\n      pull-requests: read\n      checks: write\n    steps:\n",
+                    "          target/validate/larch-validate recall\n",
+                ],
+            );
             continue;
         }
         assert!(
@@ -1426,10 +1437,11 @@ fn a_checkout_keeps_the_token_only_for_a_job_that_fetches() {
             keeping.push(format!("{name} {job}"));
         }
     }
-    // The scans fetch history, and the check of receipts reads a partial clone.
+    // The scans fetch history, and both looks at receipts read a partial clone.
     assert_eq!(
         keeping,
         [
+            "workflows/ci.yaml receipt-recall",
             "workflows/ci.yaml gitleaks",
             "workflows/ci.yaml trufflehog",
             "workflows/receipt-check.yaml receipt-check"

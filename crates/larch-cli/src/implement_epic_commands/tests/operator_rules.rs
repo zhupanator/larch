@@ -8,7 +8,7 @@ mod operator_rules_tests {
     use crate::implement_epic_commands::{
         RuleArgs,
         locks::EpicLocks,
-        rule::{CHANGED_FIVE_TIMES, NEEDS_PUBLIC_WORDING, rule, write_failed},
+        rule::{NEEDS_PUBLIC_WORDING, changed_five_times, rule, write_failed},
     };
     use larch_core::implement_epic::{
         blocks::{self, parts},
@@ -190,7 +190,7 @@ mod operator_rules_tests {
         }
         assert_eq!(
             rule(&args(&world, kind, RULE)),
-            Err(CHANGED_FIVE_TIMES.to_owned())
+            Err(changed_five_times("rule"))
         );
         assert_eq!(writes(&world), 0);
     }
@@ -242,7 +242,7 @@ mod operator_rules_tests {
             .insert("write_epic_body".to_owned());
         assert_eq!(
             rule(&args(&world, kind, RULE)),
-            Err(write_failed("failed: write_epic_body returned 502"))
+            Err(write_failed("rule", "failed: write_epic_body returned 502"))
         );
         assert_eq!(body(&world, kind), start);
 
@@ -266,7 +266,7 @@ mod operator_rules_tests {
         }
         assert_eq!(
             rule(&args(&world, kind, RULE)),
-            Err(CHANGED_FIVE_TIMES.to_owned())
+            Err(changed_five_times("rule"))
         );
         assert_eq!(writes(&world), 0);
     }

@@ -416,6 +416,26 @@ mod panel_answer_tests {
     }
 
     #[test]
+    fn a_votes_new_fix_names_no_round_file() {
+        let vote = |fix: &str| {
+            let ballots = [
+                "## 1. keep: a",
+                "severity: blocking",
+                "## 3. amend new: b",
+                "severity: blocking",
+                fix,
+            ];
+            vote_with(1, &ballots, "keep: 1   drop: 0   amend: 1")
+        };
+        vote("fix: change docs/findings-2.md").expect("a file of the repository");
+        let fault = vote("fix: as triage-1.md lists").expect_err("a round file");
+        assert!(
+            fault.contains("item 3's `fix:` refers to `triage-1.md`"),
+            "{fault}"
+        );
+    }
+
+    #[test]
     fn every_vote_fault_is_named() {
         let cases: [(&[&str], &str); 7] = [
             (

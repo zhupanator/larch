@@ -6,7 +6,7 @@
 //! on the step's first PR, and the step's log.
 
 use super::{
-    DecideArgs, Outcome, Verb,
+    DecideArgs, Outcome, Run, Verb,
     binding::{is_gitlab, with_forge},
     bindings,
     checkpoint::migrated,
@@ -14,6 +14,7 @@ use super::{
     publishing::{Destination, establish},
     read_file,
     round_files::{RoundLock, comments_of, evidence_files, post_once, run_account},
+    round_inputs::{hold_own, listed, round_prs},
     steps::step_of,
     write_atomic,
 };
@@ -21,7 +22,7 @@ use larch_core::implement_epic::{
     caps,
     checks::Files,
     forge::RunForge,
-    inputs::{drop_strays, records},
+    inputs::{self, drop_strays},
     reviewed,
     settings::round_lock_seconds_setting,
     table::{Step, reference_parts},
@@ -71,25 +72,31 @@ fn files_of(dir: &Path, step: &str, round: u32) -> Result<Files, String> {
 }
 
 /// The full id and the PR of a last fix the forge shows, for a new decision.
-/// The step's PRs are the state's, else those its newest record names, else
-/// `pr` alone, each at the head the forge gives now.
+/// The step's PRs are those of the round `round`, whose heads its files give in
+/// that order, else those its newest record names, when they hold the state's;
+/// else the state's, else `pr` alone. Each is at the head the forge gives now.
 fn verified(
-    epic: &str,
+    run: &Run,
+    (dir, round): (&Path, u32),
     row: &Step,
     files: &Files,
     pr: &str,
     migrated: bool,
     fix: &caps::LastFix,
 ) -> Result<(String, String), String> {
-    let prs = if row.mr.is_empty() {
-        records(&row.name, files)
+    let mut given = round_prs(dir, files, round)?;
+    if given.is_empty() {
+        given = inputs::records(&row.name, files)
             .max_by_key(|record| record.round)
-            .map_or_else(|| vec![pr.to_owned()], |record| record.references())
-    } else {
-        row.mr.clone()
-    };
-    let heads = vec!["-".to_owned(); prs.len()];
-    with_forge(epic, async |forge, _| {
+            .map_or_default(|record| record.references());
+    }
+    let mut prs = listed(row, &given);
+    with_forge(&run.epic(), async |forge, _| {
+        hold_own(forge, run, row, &prs).await?;
+        if prs.is_empty() {
+            prs.push(pr.to_owned());
+        }
+        let heads = vec!["-".to_owned(); prs.len()];
         let step = reviewed::Step {
             name: &row.name,
             kind: row.kind,
@@ -113,7 +120,7 @@ type Proof = (caps::LastFix, (String, String));
 /// The decision's last fix and where the forge shows it, read before anything
 /// is written; `None` for a decision there already, which is only posted again.
 fn proof(
-    epic: &str,
+    run: &Run,
     row: &Step,
     dir: &Path,
     args: &DecideArgs,
@@ -126,7 +133,7 @@ fn proof(
     }
     caps::decidable(&files, args.round, args.finding, &args.why)?;
     let fix = caps::last_fix(&files, args.round, args.finding, migrated)?;
-    let found = verified(epic, row, &files, pr, migrated, &fix)?;
+    let found = verified(run, (dir, args.round), row, &files, pr, migrated, &fix)?;
     Ok(Some((fix, found)))
 }
 
@@ -185,7 +192,7 @@ pub fn decide(args: &DecideArgs) -> Verb {
     with_forge(&run.epic(), async |forge, _| {
         establish(forge, &run, &step, &pr, Some(args.round)).await
     })?;
-    let fix = proof(&run.epic(), row, &dir, args, &pr, migrated)?;
+    let fix = proof(&run, row, &dir, args, &pr, migrated)?;
     let mut lines = Vec::new();
     let after;
     {

@@ -325,13 +325,21 @@ fn the_folders_of_ended_runs_are_removed_in_the_background() {
         // This process stands for a test that outlived its run.
         let orphaned = folders.join("999999997").join(std::process::id().to_string());
         fs::create_dir_all(&orphaned).expect("directory");
+        // What a cleanup had renamed when it was killed.
+        let begun = folders.join("ended-1-2");
+        fs::create_dir_all(begun.join("3")).expect("directory");
         runs("");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while ended.exists() {
+        while ended.exists() || begun.exists() {
             assert!(std::time::Instant::now() < deadline, "{argument}");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(orphaned.exists());
+        let left = fs::read_dir(&folders).expect("folders").map(|entry| {
+            let name = entry.expect("entry").file_name();
+            name.to_string_lossy().starts_with("ended-")
+        });
+        assert_eq!(left.filter(|ended| *ended).count(), 0);
         let given = runs("printf %s \"$LARCH_TEST_RUN_FOLDER\"");
         assert_eq!(given, folders.join(std::process::id().to_string()).display().to_string());
     }

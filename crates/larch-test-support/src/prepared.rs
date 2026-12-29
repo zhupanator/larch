@@ -68,7 +68,7 @@ pub fn prepared<T: Clone + Send + Sync + 'static>(
     });
     let copy = RunFolder::unmade();
     setup
-        .copy_to(&copy)
+        .copy_to(&copy, copy_folder)
         .unwrap_or_else(|error| panic!("copy the setup to {}: {error}", copy.display()));
     let returned = setup.returned.downcast_ref::<T>().expect("one type a line");
     (RunFolder::at(copy), returned.clone())
@@ -290,8 +290,8 @@ fn worktree(repository: &Repository, folder: &Path) -> io::Result<Option<Worktre
 }
 
 impl Setup {
-    fn copy_to(&self, copy: &Path) -> io::Result<()> {
-        copy_folder(&self.folder, copy)?;
+    fn copy_to(&self, copy: &Path, with: fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
+        with(&self.folder, copy)?;
         let (old, new) = (spellings(&self.folder)?, spellings(copy)?);
         for file in &self.named {
             let file = copy.join(file);
@@ -378,4 +378,108 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
         fs::set_permissions(to, kept.permissions())?;
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{
+        os::unix::fs::PermissionsExt as _,
+        sync::{
+            Barrier,
+            atomic::{AtomicUsize, Ordering},
+        },
+        thread,
+    };
+
+    use super::*;
+    use crate::git;
+
+    /// What a volume without clones, another volume and Linux get.
+    #[test]
+    fn a_copy_of_single_files_is_like_a_clone() {
+        let folder = RunFolder::new().path().to_owned();
+        git(&folder, &["init", "-q", "repo"]);
+        let repo = folder.join("repo");
+        fs::write(repo.join("run"), "run").expect("write");
+        fs::set_permissions(repo.join("run"), fs::Permissions::from_mode(0o755)).expect("mode");
+        std::os::unix::fs::symlink("run", repo.join("link")).expect("link");
+        fs::create_dir(repo.join("empty")).expect("folder");
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+        git(
+            &repo,
+            &["remote", "add", "origin", &repo.display().to_string()],
+        );
+        let date = fs::metadata(repo.join("run")).expect("run").modified();
+        let setup = finish(folder, Box::new(())).expect("setup");
+        for with in [copy_folder, copy_files] {
+            let copy = RunFolder::unmade();
+            setup.copy_to(&copy, with).expect("copy");
+            let copied = copy.join("repo");
+            let run = fs::metadata(copied.join("run")).expect("run");
+            assert_eq!(run.permissions().mode() & 0o777, 0o755);
+            assert_eq!(run.modified().ok(), date.as_ref().ok().copied());
+            assert_eq!(
+                fs::read_link(copied.join("link")).expect("link"),
+                Path::new("run")
+            );
+            assert!(copied.join("empty").is_dir());
+            let url = git(&copied, &["remote", "get-url", "origin"]);
+            assert_eq!(url, copied.display().to_string());
+            let index = Index::open(&copied.join(".git/index")).expect("index");
+            for entry in index.iter() {
+                let path = copied.join(std::str::from_utf8(&entry.path).expect("path"));
+                let stat = Stat::of(&path).expect("stat");
+                assert!(stat.is_of(&entry), "{}", path.display());
+            }
+            assert_eq!(git(&copied, &["status", "--porcelain"]), "");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_is_there_is_no_copy() {
+        let (from, to) = (RunFolder::new(), RunFolder::new());
+        assert!(copy_folder(from.path(), to.path()).is_err());
+    }
+
+    /// Tests that ask at the same moment wait for one build. One that panics
+    /// fails its own test alone, and another then builds the setup.
+    #[test]
+    fn a_setup_is_built_once_however_many_ask() {
+        let (builds, together) = (AtomicUsize::new(0), Barrier::new(8));
+        let ask = || {
+            together.wait();
+            prepared("shared", |at| {
+                let build = builds.fetch_add(1, Ordering::SeqCst);
+                fs::write(at.join("file"), "text").expect("write");
+                assert!(build > 0, "the first build fails");
+                build
+            })
+        };
+        let given: Vec<_> = thread::scope(|scope| {
+            #[expect(
+                clippy::needless_collect,
+                reason = "all start before the first is waited for"
+            )]
+            let asked: Vec<_> = (0..8).map(|_| scope.spawn(ask)).collect();
+            asked
+                .into_iter()
+                .map(thread::ScopedJoinHandle::join)
+                .collect()
+        });
+        assert_eq!(builds.load(Ordering::SeqCst), 2);
+        let copies: Vec<_> = given.into_iter().filter_map(Result::ok).collect();
+        assert_eq!(copies.len(), 7);
+        let mut paths: Vec<_> = copies.iter().map(|(copy, _)| copy.path()).collect();
+        paths.sort();
+        paths.dedup();
+        assert_eq!(paths.len(), 7);
+        for (copy, build) in &copies {
+            assert_eq!(*build, 1);
+            assert_eq!(
+                fs::read_to_string(copy.path().join("file")).expect("file"),
+                "text"
+            );
+        }
+    }
 }

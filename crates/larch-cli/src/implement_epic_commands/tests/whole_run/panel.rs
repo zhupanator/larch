@@ -27,6 +27,7 @@ use std::{
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 
 /// The directories no real CLI may be found in: the rest of the fake `PATH`.
@@ -45,7 +46,7 @@ pub enum Call<'a> {
     Says(&'a str),
     /// An error, exit 1.
     Fail,
-    /// A sleep past the watchdog.
+    /// A call that ends only by its time limit.
     TimeOut,
     /// A resumed session that is gone.
     Lose,
@@ -113,13 +114,7 @@ impl FakePanel {
             let told = told.clone();
             programs.answer(program, move |called| {
                 let reply = answer(&mut told.lock().expect("told"), program, &called);
-                async move {
-                    match reply {
-                        Some(reply) => reply,
-                        // Only the watchdog ends it.
-                        None => std::future::pending().await,
-                    }
-                }
+                async move { reply }
             });
         }
         Self {
@@ -162,6 +157,11 @@ impl FakePanel {
                 .or_default()
                 .push_back(Scripted { name, does });
         }
+    }
+
+    /// The time limits that calls ran out of, in order.
+    pub fn overrun(&self) -> Vec<Duration> {
+        self.programs.overrun()
     }
 
     /// Every review call, one `<program> <resumed session or new> <call>
@@ -252,8 +252,8 @@ fn models(program: &str) -> Vec<String> {
     models
 }
 
-/// What `program` answers to `called`; none runs until it is stopped.
-fn answer(told: &mut Told, program: &str, called: &Called) -> Option<Reply> {
+/// What `program` answers to `called`.
+fn answer(told: &mut Told, program: &str, called: &Called) -> Reply {
     let arguments = called.arguments.join(" ");
     told.calls.push(format!("{program} {arguments}"));
     let out = told.modes.get(program) == Some(&Mode::LoggedOut);
@@ -263,7 +263,7 @@ fn answer(told: &mut Told, program: &str, called: &Called) -> Option<Reply> {
         .take(2)
         .map(String::as_str)
         .collect();
-    Some(match (program, words.as_slice()) {
+    match (program, words.as_slice()) {
         ("codex", ["login", "status"]) if out => Reply {
             stdout: "Not logged in\n".to_owned(),
             ..Reply::exits(1, "")
@@ -283,8 +283,8 @@ fn answer(told: &mut Told, program: &str, called: &Called) -> Option<Reply> {
         ("claude", ["auth", "status"]) => {
             Reply::says("{\"loggedIn\": true, \"authMethod\": \"claude.ai\"}\n")
         }
-        _ => return review(told, program, called),
-    })
+        _ => review(told, program, called),
+    }
 }
 
 /// The argument after `name`.
@@ -304,7 +304,7 @@ fn stage_of(called: &Called) -> String {
 }
 
 /// A review call of `program`, as its script says.
-fn review(told: &mut Told, program: &str, called: &Called) -> Option<Reply> {
+fn review(told: &mut Told, program: &str, called: &Called) -> Reply {
     let arguments = &called.arguments;
     // Claude is two reviewers: a call of a Sonnet model is `sonnet`'s.
     let sonnet = after(arguments, "--model").is_some_and(|m| m.starts_with("claude-sonnet-"));
@@ -331,14 +331,11 @@ fn review(told: &mut Told, program: &str, called: &Called) -> Option<Reply> {
     ));
     let body = match (step.does, resumed) {
         (Does::Fail, _) => {
-            return Some(Reply::exits(1, "error: the reviewer's server hung up"));
+            return Reply::exits(1, "error: the reviewer's server hung up");
         }
-        (Does::TimeOut, _) => return None,
+        (Does::TimeOut, _) => return Reply::overruns(),
         (Does::Lose, Some(session)) => {
-            return Some(Reply::exits(
-                1,
-                &format!("error: no such session: {session}"),
-            ));
+            return Reply::exits(1, &format!("error: no such session: {session}"));
         }
         (Does::Answer(Some(body)), _) => body,
         (Does::Answer(None) | Does::Lose, _) => in_form(&stage),
@@ -365,11 +362,11 @@ fn review(told: &mut Told, program: &str, called: &Called) -> Option<Reply> {
             "cached_input_tokens": turns * 20,
             "output_tokens": turns * 30,
         });
-        return Some(Reply::says(format!(
+        return Reply::says(format!(
             "{}\n{}\n",
             json!({"type": "thread.started", "thread_id": id}),
             json!({"type": "turn.completed", "usage": usage}),
-        )));
+        ));
     }
     let (input, output) = if sonnet { (40, 10) } else { (50, 20) };
     let result = json!({
@@ -380,7 +377,7 @@ fn review(told: &mut Told, program: &str, called: &Called) -> Option<Reply> {
         "session_id": id,
         "usage": {"input_tokens": input, "output_tokens": output},
     });
-    Some(Reply::says(format!("{result}\n")))
+    Reply::says(format!("{result}\n"))
 }
 
 /// One more of what `name` counts.

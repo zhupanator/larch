@@ -726,7 +726,7 @@ fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::release_worktree::tests::Fixture;
+    use crate::release_worktree::tests::{Fixture, short_lock_waits};
     use larch_core::HeldFile;
     use std::{
         cell::Cell,
@@ -1059,7 +1059,9 @@ mod tests {
         // A kept worktree that another process holds is never shared.
         call(failure()).err().expect("failure");
         let held = HeldFile::lock(fs::File::open(root.join("lock")).expect("lock")).expect("held");
+        short_lock_waits(true);
         let refused = call(Ok(())).err();
+        short_lock_waits(false);
         assert_eq!(refused, Some("nothing else builds".to_owned()));
         assert_eq!(compiled().len(), 2);
         forget(&root, &worktrees, &identity);

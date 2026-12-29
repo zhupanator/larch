@@ -1296,7 +1296,7 @@ mod cleanup_tests {
             merge(&world, &pr);
             let registry = world.scratch().join("registry");
             set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
-            set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.2");
+            set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.05");
             let dir = world.run.step_dir("s1").expect("dir");
             let clone = repo_in(&dir, "s1");
             let _left = leave_in(&dir, &registry, "ci", &clone);
@@ -1697,7 +1697,7 @@ mod cleanup_tests {
         let (world, dir) = merged_world();
         let registry = world.scratch().join("registry");
         set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
-        set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.2");
+        set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.05");
         let clone = pushed_in(&dir, "s1");
         let _left = leave_in(&dir, &registry, "ci", &clone);
         let log = "- 2026-01-02T00:00:00Z start: s1 fix 2\n";
@@ -1851,7 +1851,7 @@ mod cleanup_tests {
         let (world, dir) = merged_world();
         let registry = world.scratch().join("registry");
         set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
-        set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.2");
+        set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.05");
         let clone = pushed_in(&dir, "s1");
         let _left = leave_in(&dir, &registry, "ci", &clone);
         let builds = |until| {

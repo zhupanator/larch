@@ -21,6 +21,13 @@ crate-local tests where the dependency graph permits it.
   slow probes move. `bgjob wait` takes its limits and pauses from the host, so a
   test reaches the end of a wait at once. `bindings::set_test_host` gives a host
   to `implement-epic wait` on the test's thread.
+- `programs::set_test_watchdog` lets a program that `implement-epic` or
+  `audit-epic-run` starts with one given time limit run out of it after a
+  moment. `Reply::overruns` does the same for a program answered in the test's
+  process.
+- A test waits for an event, not for a time: `until_another_waits` holds a
+  review call until another one waits for it. A test that still spends a second
+  or more on the machine's clock says why, at the wait.
 - `FakeProcessRunner` records typed requests and returns queued outcomes.
   `ProcessOutputBuilder` creates byte-exact success and failure results.
 - `VendorProcessHarness` installs the Cargo-built fake `claude`, `codex`, and

@@ -32,13 +32,30 @@ use std::{
 #[derive(Debug, Default)]
 pub struct Pace {
     fake: Option<Arc<AtomicI64>>,
+    #[cfg(test)]
+    slept: Option<Slept>,
+}
+
+/// What a test does after each sleep of a fake clock, told its seconds.
+#[cfg(test)]
+struct Slept(Box<dyn Fn(i64) + Send + Sync>);
+
+#[cfg(test)]
+impl std::fmt::Debug for Slept {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Slept")
+    }
 }
 
 impl Pace {
     /// The wall clock, with real sleeps.
     #[must_use]
     pub const fn real() -> Self {
-        Self { fake: None }
+        Self {
+            fake: None,
+            #[cfg(test)]
+            slept: None,
+        }
     }
 
     /// A clock that starts at `start` and advances only by its sleeps, and by
@@ -48,6 +65,18 @@ impl Pace {
     pub fn fake(start: i64) -> Self {
         Self {
             fake: Some(Arc::new(AtomicI64::new(start))),
+            slept: None,
+        }
+    }
+
+    /// [`Self::fake`], which calls `then` with its seconds after each sleep:
+    /// what others do while one waits, at a time of the test's choice.
+    #[cfg(test)]
+    #[must_use]
+    pub fn fake_then(start: i64, then: impl Fn(i64) + Send + Sync + 'static) -> Self {
+        Self {
+            slept: Some(Slept(Box::new(then))),
+            ..Self::fake(start)
         }
     }
 
@@ -81,6 +110,10 @@ impl Pace {
         match &self.fake {
             Some(clock) => {
                 clock.fetch_add(i64::try_from(seconds).unwrap_or(i64::MAX), Ordering::SeqCst);
+                #[cfg(test)]
+                if let Some(slept) = &self.slept {
+                    (slept.0)(self.now());
+                }
                 // As a real sleep does, let the rest of the task look around.
                 tokio::task::yield_now().await;
             }

@@ -23,7 +23,7 @@ use std::time::Duration;
 use crate::ASKED;
 use crate::covered::{Answer, covered};
 use crate::git::{Git, is_id};
-use crate::host::{Host, Machine, Step};
+use crate::host::{Host, Machine, Step, withhold_credentials};
 use crate::pins::{DEADLINE_S, REPORTED_HEADS, VALIDATION};
 use crate::publish;
 use crate::queue::{Queue, Request, try_lock, write_whole};
@@ -80,6 +80,7 @@ pub fn ensure(queue: &Queue, url: &str) -> Result<(), String> {
         .stderr(log.try_clone().map_err(|error| error.to_string())?)
         .stdout(log)
         .process_group(0);
+    withhold_credentials(&mut command, true);
     command.spawn().map_err(|error| error.to_string())?;
     println!("started the worker that validates open pull requests, see docs/validate.md");
     Ok(())
@@ -95,7 +96,8 @@ pub fn supervise(host: &Machine, queue: &Queue, url: &str) -> Result<(), String>
         });
         let ended = main.and_then(|main| {
             let argv = ["make", "--no-print-directory", "validate-watch-worker"];
-            Machine::follow(&Step::new("worker", &main, &argv), &home.join("worker.log"))
+            let step = Step::new("worker", &main, &argv).that_signs_in();
+            Machine::follow(&step, &home.join("worker.log"))
         });
         println!("{} the worker ended: {ended:?}", host.now());
         host.sleep(PAUSE);
@@ -427,7 +429,7 @@ impl Watch<'_> {
         let deadline = self.first(&open.head, SEEN)? + DEADLINE_S;
         let arguments = format!("ARGS=--automatic --deadline {deadline}");
         let argv = ["make", "--no-print-directory", "validate", &arguments];
-        let (code, text) = self.call(&Step::new("start", &self.heads.root, &argv));
+        let (code, text) = self.call(&Step::new("start", &self.heads.root, &argv).that_signs_in());
         if code != Some(0) {
             if let Some(held) = text.lines().find(|line| line.starts_with(HELD)) {
                 // The guard holds the machine: no try.

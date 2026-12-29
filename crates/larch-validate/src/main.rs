@@ -7,6 +7,8 @@
 mod checks;
 mod children;
 mod covered;
+#[path = "../../larch-core/src/credential_names.rs"]
+mod credential_names;
 #[cfg(test)]
 mod fake;
 mod git;
@@ -246,6 +248,7 @@ fn spawn(root: &Path, request: &Request, alive: File, options: &Options) -> Resu
         .stdout(log)
         .stderr(errors)
         .process_group(0);
+    host::withhold_credentials(&mut command, true);
     command.spawn().map_err(|error| error.to_string())?;
     Ok(())
 }

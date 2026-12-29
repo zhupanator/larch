@@ -80,6 +80,13 @@ The checks don't see the caller's `LARCH_*`, `CARGO_*`, `RUST*`, `GIT_*`,
 `crates/larch-validate/src/checks.rs` lists the checks, and `pins.rs` the
 versions and limits, which a test compares with CI's.
 
+Nor do they get a credential. `crates/larch-core/data/credential-names.txt` lists
+the variables that hold one. The Makefile exports none of them to a recipe of any
+target, and the driver withholds them from every program it starts. Two are kept,
+`GH_TOKEN` and `GITHUB_TOKEN`, and only for the driver itself, for `git` and for
+`gh`, which read pull requests, fetch, and push the receipt. A developer who has
+run `gh auth login` needs neither.
+
 ## The receipt
 
 A receipt is the ref `refs/larch-validated/v1/<tree id>` on `origin`, which

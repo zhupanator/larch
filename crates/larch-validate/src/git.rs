@@ -38,7 +38,7 @@ impl<'a> Git<'a> {
     pub fn ask(&self, program: &str, arguments: &[&str]) -> Result<(Option<i32>, String), String> {
         let mut argv = vec![program];
         argv.extend_from_slice(arguments);
-        let mut step = Step::new(program, &self.root, &argv);
+        let mut step = Step::new(program, &self.root, &argv).that_signs_in();
         step.env
             .push(("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()));
         if program == "git" && ["clone", "fetch", "ls-remote", "push"].contains(&arguments[0]) {

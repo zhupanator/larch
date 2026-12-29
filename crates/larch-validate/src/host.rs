@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::children;
+use crate::credential_names::is_credential;
 
 const PS: &str = "ps";
 const KILL: &str = "kill";
@@ -28,6 +29,8 @@ pub struct Step {
     pub cwd: PathBuf,
     /// The steps that must have passed before this one starts.
     pub needs: Vec<String>,
+    /// It asks GitHub, or starts what does, so it keeps `SIGN_IN`.
+    pub signs_in: bool,
 }
 
 impl Step {
@@ -38,7 +41,13 @@ impl Step {
             env: Vec::new(),
             cwd: cwd.to_owned(),
             needs: Vec::new(),
+            signs_in: false,
         }
+    }
+
+    pub const fn that_signs_in(mut self) -> Self {
+        self.signs_in = true;
+        self
     }
 
     pub fn after(mut self, needs: &[&str]) -> Self {
@@ -122,6 +131,26 @@ fn foreign(name: &str) -> bool {
         && !matches!(name, "CARGO_HOME" | "RUSTUP_HOME" | "LARCH_VALIDATE_TOOLS")
 }
 
+/// The credentials that validation needs, each of them for `gh`, and for `git`
+/// where `gh` is its credential helper: they read pull requests, fetch, and push
+/// a receipt. `gh auth login` needs neither variable, but GitHub's own runners
+/// sign in by one.
+const SIGN_IN: [&str; 2] = ["GH_TOKEN", "GITHUB_TOKEN"];
+
+/// Keep the caller's credentials from a program, but for `SIGN_IN` if it signs
+/// in. A check runs the code of a branch, and what it prints gets into a log.
+pub fn withhold_credentials(command: &mut Command, signs_in: bool) {
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(|name| withheld(name, signs_in)) {
+            command.env_remove(name);
+        }
+    }
+}
+
+fn withheld(name: &str, signs_in: bool) -> bool {
+    is_credential(name) && !(signs_in && SIGN_IN.contains(&name))
+}
+
 fn command(step: &Step) -> Result<Command, String> {
     let (program, arguments) = step.argv.split_first().ok_or("a step without a program")?;
     let mut command = Command::new(program); // lint-subprocess-via-runner: ok the one runner of a crate without dependencies
@@ -130,6 +159,7 @@ fn command(step: &Step) -> Result<Command, String> {
             command.env_remove(name);
         }
     }
+    withhold_credentials(&mut command, step.signs_in);
     command
         .args(arguments)
         .current_dir(&step.cwd)
@@ -481,6 +511,84 @@ mod tests {
         }
         for name in ["PATH", "HOME", "CARGO_HOME", "LARCH_VALIDATE_TOOLS"] {
             assert!(!foreign(name), "{name}");
+        }
+    }
+
+    /// Prints the made-up credentials as each kind of step gets them. It runs in
+    /// a process of its own, to which the next test gives them.
+    #[test]
+    #[ignore = "the next test starts it"]
+    fn what_a_step_gets() {
+        let _alone = starts();
+        let host = Machine {
+            own_groups: true,
+            answer_within: CALL,
+        };
+        let shows = "echo ${ODD_TOKEN-none} ${OPENAI_API_KEY-none} ${GH_TOKEN-none} ${PLAIN-none}";
+        let step = Step::new("shows", Path::new("/"), &["sh", "-c", shows]);
+        let home = tempfile::tempdir().expect("home");
+        let log = home.path().join("log");
+        let mut check = host.start(&step, &log).expect("a start");
+        while check.ended().expect("an end").is_none() {
+            host.sleep(Duration::from_millis(2));
+        }
+        println!("check: {}", fs::read_to_string(log).expect("log"));
+        let (_, signs_in) = host.capture(&step.that_signs_in()).expect("an answer");
+        println!("signs in: {signs_in}");
+    }
+
+    #[test]
+    fn a_check_gets_no_credential_and_gh_only_its_own() {
+        let _alone = starts();
+        let output = Command::new(std::env::current_exe().expect("this program")) // lint-subprocess-via-runner: ok the test needs made-up credentials in the environment of a caller
+            .args(["--exact", "host::tests::what_a_step_gets", "--ignored"])
+            .args(["--nocapture", "--test-threads", "1"])
+            .envs([
+                ("ODD_TOKEN", "made-up-1"),
+                ("OPENAI_API_KEY", "made-up-2"),
+                ("GH_TOKEN", "made-up-3"),
+                ("PLAIN", "plain"),
+            ])
+            .output()
+            .expect("a run");
+        let text = String::from_utf8(output.stdout).expect("text");
+        assert!(text.contains("check: none none none plain\n"), "{text}");
+        assert!(
+            text.contains("signs in: none none made-up-3 plain\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn make_gives_no_recipe_a_credential() {
+        let _alone = starts();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let home = tempfile::tempdir().expect("home");
+        let file = home.path().join("Makefile");
+        // `cd` of `-C` comes first, so this includes the repository's own.
+        let shows = "include Makefile\nshows:\n\t@echo $${ODD_TOKEN-none} $${GH_TOKEN-none} $${PLAIN-none}\n";
+        fs::write(&file, shows).expect("makefile");
+        for (goals, seen) in [
+            (&["shows"][..], "none none plain"),
+            // Beside a goal that signs in, whose driver is `true` here.
+            (&["shows", "validate-wait"], "none made-up-2 plain"),
+        ] {
+            let output = Command::new("make") // lint-subprocess-via-runner: ok the test needs made-up credentials in the environment of a caller
+                .args(["--no-print-directory", "-C"])
+                .arg(&root)
+                .arg("-f")
+                .arg(&file)
+                .args(["VALIDATE_DRIVER=/usr/bin/true", "VALIDATE_RUN=true"])
+                .args(goals)
+                .envs([
+                    ("ODD_TOKEN", "made-up-1"),
+                    ("GH_TOKEN", "made-up-2"),
+                    ("PLAIN", "plain"),
+                ])
+                .output()
+                .expect("a run");
+            let text = String::from_utf8(output.stdout).expect("text");
+            assert_eq!(text.lines().next(), Some(seen), "{goals:?}");
         }
     }
 }

@@ -1,6 +1,17 @@
 # Larch Makefile
 # Thin wrapper around pre-commit. Linter definitions live in .pre-commit-config.yaml.
 
+# No recipe gets a credential of the caller: what it runs is the code of a branch,
+# and its output is kept. The names are larch's own list, with the patterns of
+# `filter`. Only the driver of `make validate` keeps two, with which `gh` can sign
+# in; it withholds them from every check (`SIGN_IN` in its host.rs).
+SIGNING_IN := validate validate-watch validate-watch-worker validate-wait validate-quick
+CREDENTIALS := $(filter $(shell cat crates/larch-core/data/credential-names.txt),$(.VARIABLES))
+ifneq ($(filter $(SIGNING_IN),$(MAKECMDGOALS)),)
+CREDENTIALS := $(filter-out GH_TOKEN GITHUB_TOKEN,$(CREDENTIALS))
+endif
+unexport $(CREDENTIALS)
+
 CARGO_DENY_VERSION ?= 0.22.2
 # `timing harness-mark` is Rust-owned (#8083). The dependency-free
 # `larch-harness-mark` boundary lets developer and CI harnesses start that timer
@@ -144,7 +155,7 @@ VALIDATE_PINS := crates/larch-validate/src/pins.rs .github/workflows/requirement
 VALIDATE_TOOLS = $(HOME)/.cache/larch-validate/tools/$(shell cat $(VALIDATE_PINS) | cksum | cut -d' ' -f1)
 VALIDATE_RUN = LARCH_VALIDATE_TOOLS="$(VALIDATE_TOOLS)" PATH="$(VALIDATE_TOOLS)/bin:$$PATH" $(VALIDATE_DRIVER)
 
-$(VALIDATE_DRIVER): $(wildcard crates/larch-validate/src/*.rs) rust-toolchain.toml
+$(VALIDATE_DRIVER): $(wildcard crates/larch-validate/src/*.rs) crates/larch-core/src/credential_names.rs crates/larch-core/data/credential-names.txt rust-toolchain.toml
 	@mkdir -p target/validate
 	@rustc --edition=2024 --crate-name larch_validate crates/larch-validate/src/main.rs -o $(VALIDATE_DRIVER).$$PPID && mv $(VALIDATE_DRIVER).$$PPID $(VALIDATE_DRIVER)
 

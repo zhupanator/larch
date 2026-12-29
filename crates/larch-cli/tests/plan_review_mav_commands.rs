@@ -2,7 +2,7 @@
 mod tests {
     use std::{
         fs,
-        os::unix::fs::{PermissionsExt as _, symlink},
+        os::unix::fs::symlink,
         path::{Path, PathBuf},
         process::{Command, Output},
     };
@@ -35,10 +35,7 @@ mod tests {
     }
 
     fn write_executable(path: &Path, body: &str) {
-        fs::write(path, body).expect("write executable");
-        let mut permissions = fs::metadata(path).expect("metadata").permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(path, permissions).expect("chmod executable");
+        larch_test_support::write_program(path, body);
     }
 
     fn fake_binary_body() -> String {

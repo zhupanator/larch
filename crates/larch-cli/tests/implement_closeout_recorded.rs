@@ -11,7 +11,7 @@
 #[allow(dead_code)]
 mod recorded_support;
 
-use std::{env, fs, os::unix::fs::PermissionsExt as _, path::PathBuf, process::Command};
+use std::{env, fs, path::PathBuf, process::Command};
 
 use recorded_support::{NormalizationRule, RecordedCase, Program, SeedFile, assert_recorded_case};
 
@@ -242,12 +242,7 @@ fn closeout_forwards_the_webhook_only_to_the_slack_child() {
     fs::create_dir_all(&scripts).expect("scripts directory");
     fs::create_dir_all(&session).expect("session directory");
     let entrypoint = scripts.join("larch.sh");
-    fs::write(&entrypoint, STUB).expect("write closeout stub");
-    let mut permissions = fs::metadata(&entrypoint)
-        .expect("inspect closeout stub")
-        .permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&entrypoint, permissions).expect("make closeout stub executable");
+    larch_test_support::write_program(&entrypoint, STUB);
     fs::write(
         session.join("session-env.sh"),
         "LARCH_RUN_ID=run\nLARCH_TOKEN_SESSION_ID=token\n",

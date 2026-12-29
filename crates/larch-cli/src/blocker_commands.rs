@@ -7,15 +7,15 @@
 //! posture `/implement` documents as known limitation D3.
 
 use crate::github_repository_resolution::{ambient_repo, repository_ref};
+use crate::programs::programs;
 use larch_adapters::{
-    NoopProcessObserver, TokioProcessRunner,
     github::OctocrabGitHubService,
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
     GitHubIssueState, GitHubRepositoryRef, GitHubService, emit_kv, parse_prose_blockers,
 };
-use std::{env, ffi::OsString, process::ExitCode, sync::Arc};
+use std::{env, ffi::OsString, process::ExitCode};
 
 /// Emit the space-joined open blockers for one issue.
 ///
@@ -71,7 +71,7 @@ pub fn open_blockers(issue: u64, repo: &str) -> Vec<u64> {
         return Vec::new();
     };
     runtime.block_on(async {
-        let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+        let runner = programs();
         let cancellation = Cancellation::new();
         let Ok(service) =
             OctocrabGitHubService::from_gh(&runner, &working_directory, &cancellation).await

@@ -11,6 +11,7 @@
 //! through the verified bootstrap, and those launchers own the vendor process.
 
 use crate::child_process::ShutdownScope;
+use crate::programs::{handed_on, joined, programs};
 use std::{
     collections::BTreeMap,
     env,
@@ -19,12 +20,11 @@ use std::{
     num::NonZeroUsize,
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::Arc,
     thread::{self, JoinHandle},
     time::Duration,
 };
 
-use larch_adapters::{NoopProcessObserver, TokioProcessRunner, runtime::LarchRuntime};
+use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
     ChildEnvironment, CursorCredential, DuplicatePolicy, EXTERNAL_TOOL_NAMES,
     ExternalProcessRunner as _, ExternalProgram, FAILED_AGENT_STDERR_TAIL_BYTE_CAP,
@@ -1214,14 +1214,14 @@ fn build_retry_request(
 
 /// Run one retry child on its own thread; its streams are captured and dropped.
 fn spawn_retry_worker(request: ProcessRequest) -> JoinHandle<()> {
-    thread::spawn(move || {
+    thread::spawn(handed_on(move || {
         let Ok(runtime) = LarchRuntime::current_thread() else {
             return;
         };
-        let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+        let runner = programs();
         let scope = ShutdownScope::enter();
         let _ignored = runtime.block_on(runner.run(request, scope.cancellation()));
-    })
+    }))
 }
 
 /// Wait for every launched retry child to exit.
@@ -1234,7 +1234,7 @@ fn spawn_retry_worker(request: ProcessRequest) -> JoinHandle<()> {
 fn wait_retry_plans(plans: &mut [RetryPlan]) {
     for plan in plans {
         if let Some(worker) = plan.worker.take() {
-            let _joined = worker.join();
+            let _joined = joined(worker.join(), "the retry");
         }
     }
 }

@@ -875,11 +875,12 @@ mod clone_tests {
         let lines = fixer_brief(setup, round, prs, given).expect("brief");
         let brief = std::fs::read_to_string(lines[0].strip_prefix("brief ").expect("brief"))
             .expect("the brief");
-        let clone = brief
+        let clone = super::super::expanded(&brief)
             .lines()
             .next()
             .and_then(|line| line.strip_prefix("In "))
-            .expect("clone");
+            .expect("clone")
+            .to_owned();
         (PathBuf::from(clone), lines)
     }
 
@@ -905,7 +906,7 @@ mod clone_tests {
 
             let (clone, lines) = fixer_clone(&setup, 1, &prs, &own);
             assert_eq!(clone, own);
-            assert_eq!(lines.len(), 4, "{lines:?}");
+            assert_eq!(lines.len(), 6, "{lines:?}");
             assert!(!setup.clones().join("fix-1").exists());
 
             let mut round = 1;
@@ -999,7 +1000,7 @@ mod clone_tests {
             let _ = std::fs::remove_file(&scratch);
             std::os::unix::fs::symlink(&elsewhere, &scratch).expect("link");
             let (_, lines) = fixer_clone(&setup, round, &pr, &own);
-            assert!(lines[4].contains("no directory"), "{lines:?}");
+            assert!(lines[6].contains("no directory"), "{lines:?}");
         }
     }
 
@@ -1024,7 +1025,7 @@ mod clone_tests {
         let (clone, lines) = fixer_clone(&setup, 1, &pr, &link);
         assert_ne!(clone, own);
         assert!(
-            lines[4].contains("no clone of the step's owner"),
+            lines[6].contains("no clone of the step's owner"),
             "{lines:?}"
         );
         let moved = setup.world.scratch().join("moved");

@@ -2,7 +2,8 @@
 //! two drivers, their compactions, the drain, the operator's messages by
 //! time, and the loop driver's turns and requests.
 //!
-//! [`agents`] reads those of its owners and skill-step agents (#9220).
+//! [`agents`] reads those of its owners and skill-step agents (#9220), and
+//! [`work`] what its owners and fixers did (#9827).
 //!
 //! The CLI finds the files, only through the binding `/implement-epic` wrote
 //! on this machine, and hands their text over as a [`Found`]. A request
@@ -12,6 +13,7 @@
 
 pub mod agents;
 pub mod lines;
+pub mod work;
 
 use super::{
     Session,
@@ -66,7 +68,8 @@ pub struct Found {
     /// The text of each driver's transcript.
     pub loop_driver: Option<String>,
     pub session_agent: Option<String>,
-    /// The text of each owner's and skill-step agent's transcript, by id.
+    /// The text of each owner's, fixer's and skill-step agent's transcript,
+    /// by id.
     pub agents: BTreeMap<String, String>,
     /// The same of each agent a skill-step agent was told waits.
     pub children: BTreeMap<String, String>,

@@ -6,15 +6,18 @@
 mod interrupted_lifts_tests {
     use super::super::{
         FakeWorkspace, block_on, check,
-        landing_queue::landing_queue_tests::{Sleeper, gone_pid},
         lifts_landing::lifts_landing_tests::{By, Lifting, agreed_step, at_call},
         reviewed_at,
     };
     use crate::implement_epic_commands::{
         Run,
         landing::{land, set_test_pid, set_test_stop},
-        locks::lock_dir,
+        locks::{
+            alive, lock_dir,
+            stand_ins::{StandIn, gone_pid, runs},
+        },
     };
+    use larch_adapters::lift_holder_by;
     use larch_core::implement_epic::{
         ci::{CheckState, Conclusion},
         forge::{ApprovalSetting, AutoMerge, ChangeState, ForgeKind, MergeResult},
@@ -310,24 +313,30 @@ mod interrupted_lifts_tests {
 
     #[test]
     fn the_next_landing_restores_what_a_killed_one_left_before_it_merges() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let gone = gone_pid();
         lands_after_the_restore(&killed(gone, gone));
     }
 
     #[test]
     fn a_dead_lift_s_process_number_that_another_program_has_now_holds_nothing() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let sleeper = Sleeper::new();
-        let lifting = killed(gone_pid(), sleeper.pid());
-        lifting.world.forge.state().lift_env.holds = larch_adapters::lift_holder;
+        static LOOKED: AtomicBool = AtomicBool::new(false);
+        let process = StandIn::new();
+        let lifting = killed(gone_pid(), process.pid());
+        // `a_reused_pid_holds_no_lock` of larch-adapters asks about real processes.
+        lifting.world.forge.state().lift_env.holds = |line| {
+            lift_holder_by(line, &|_| None, &alive, &|pid| {
+                assert_eq!(runs(pid), Some(true), "{line}");
+                LOOKED.store(true, Ordering::SeqCst);
+                Some("/bin/sleep".to_owned())
+            })
+        };
         lands_after_the_restore(&lifting);
+        assert!(LOOKED.load(Ordering::SeqCst), "the live process's program");
     }
 
     #[test]
     fn a_project_not_known_to_be_clean_is_not_landed_in() {
         type Damage = fn(&Lifting);
-        let _starts = larch_unit_test_starts::starting_programs();
         let damages: [(&str, Damage); 5] = [
             ("the state directory", |lifting| {
                 let dir = state_dir(lifting);
@@ -376,7 +385,6 @@ mod interrupted_lifts_tests {
 
     #[test]
     fn a_stop_during_the_recovery_waits_for_the_restore_and_lands_nothing() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let gone = gone_pid();
         let lifting = killed(gone, gone);
         let term = term(&lifting);
@@ -392,7 +400,6 @@ mod interrupted_lifts_tests {
 
     #[test]
     fn a_stop_during_the_recovery_waits_for_no_queue() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let gone = gone_pid();
         let lifting = killed(gone, gone);
         let world = &lifting.world;

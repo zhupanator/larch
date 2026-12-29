@@ -12,7 +12,11 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             land, record_landing, set_test_endless_queue, set_test_pid, set_test_poll_millis,
             set_test_stop,
         },
-        locks::{TAKEOVER_WAIT, Taken, held, lock_dir, set_test_locks, started, take, take_over},
+        locks::{
+            TAKEOVER_WAIT, Taken, held, lock_dir, set_test_locks,
+            stand_ins::{StandIn, gone_pid},
+            started, take, take_over,
+        },
     };
     use larch_core::HeldFile;
     use larch_core::implement_epic::{
@@ -27,7 +31,6 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
     use std::{
         fs,
         path::{Path, PathBuf},
-        process::Child,
         sync::{Arc, Mutex},
         thread::JoinHandle,
         time::{Duration, Instant},
@@ -35,41 +38,6 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
     const START: i64 = 1_000_000;
-
-    /// A live process whose pid stands for a landing's.
-    pub(in crate::implement_epic_commands::tests) struct Sleeper(Child);
-
-    impl Sleeper {
-        pub(in crate::implement_epic_commands::tests) fn new() -> Self {
-            Self(
-                std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a landing's live process
-                    .arg("120")
-                    .spawn()
-                    .expect("sleep"),
-            )
-        }
-
-        pub(in crate::implement_epic_commands::tests) fn pid(&self) -> u32 {
-            self.0.id()
-        }
-    }
-
-    impl Drop for Sleeper {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
-    /// The pid of a process that is gone.
-    pub(in crate::implement_epic_commands::tests) fn gone_pid() -> u32 {
-        let mut child = std::process::Command::new("true") // lint-subprocess-via-runner: ok test-only process that ends at once
-            .spawn()
-            .expect("true");
-        let pid = child.id();
-        child.wait().expect("wait");
-        pid
-    }
 
     /// A protocol-2 world whose steps `(name, project)` are agreed, each on
     /// its own PR at `HEAD` with green CI and a review that passes the gate.
@@ -246,17 +214,16 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_second_landing_waits_behind_the_holder_and_a_third_project_runs() {
-        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
             let world = world(kind, &[("s1", n.lib), ("s2", n.app)]);
             let held = hold(&world, n.lib);
-            let sleeper = Sleeper::new();
+            let process = StandIn::new();
             let first = spawn(
                 &world,
                 "s1",
                 As {
-                    pid: sleeper.pid(),
+                    pid: process.pid(),
                     start: START,
                     ..As::default()
                 },
@@ -275,7 +242,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             assert_eq!(last(&lines), "merged s1");
             let text = log(&world, "s1");
             let epic = world.run.epic();
-            let pid = sleeper.pid();
+            let pid = process.pid();
             for note in [
                 format!(
                     "landing: asks for the lock of {} as driver, asked 1970-01-12T13:46:40Z, process {pid}",
@@ -304,15 +271,14 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn landings_take_the_lock_in_the_order_they_asked() {
-        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
             let steps = [("s1", n.lib), ("s2", n.lib), ("s3", n.lib)];
             // Three landings asked in one second take the lock in pid order.
             let world = world(kind, &steps);
             let held = hold(&world, n.lib);
-            let sleepers = [Sleeper::new(), Sleeper::new(), Sleeper::new()];
-            let mut pids: Vec<u32> = sleepers.iter().map(Sleeper::pid).collect();
+            let processes = [StandIn::new(), StandIn::new(), StandIn::new()];
+            let mut pids: Vec<u32> = processes.iter().map(StandIn::pid).collect();
             pids.sort_unstable();
             // The lowest pid polls slowest and is started last.
             let threads: Vec<_> = [(2, "s3", 0), (1, "s2", 0), (0, "s1", 20)]
@@ -386,7 +352,6 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_dead_waiters_ticket_is_passed_over_and_a_stopped_waiter_gives_up() {
-        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
             let world = world(kind, &[("s1", n.lib)]);
@@ -400,13 +365,13 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
                 .expect("ticket");
 
             // A TERM'd waiter gives its request up and removes its ticket.
-            let sleeper = Sleeper::new();
+            let process = StandIn::new();
             let stop = Arc::new(Mutex::new(None));
             let waiter = spawn(
                 &world,
                 "s1",
                 As {
-                    pid: sleeper.pid(),
+                    pid: process.pid(),
                     start: START,
                     stop: Some(stop.clone()),
                     ..As::default()
@@ -446,7 +411,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
                 text.contains(&format!(
                     "landing: gives up the lock of {} as driver, asked 1970-01-12T13:46:40Z, process {}, after ",
                     n.lib,
-                    sleeper.pid()
+                    process.pid()
                 )) && text.trim_end().ends_with(": stopped by TERM"),
                 "{text}"
             );
@@ -470,13 +435,12 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_landing_whose_ticket_is_removed_takes_another_at_the_back() {
-        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
             let world = world(kind, &[("s1", n.lib), ("s2", n.lib)]);
             let held = hold(&world, n.lib);
             let queue = tickets(&world, n.lib);
-            let (one, two) = (Sleeper::new(), Sleeper::new());
+            let (one, two) = (StandIn::new(), StandIn::new());
             let first = spawn(
                 &world,
                 "s1",
@@ -527,7 +491,6 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_dead_holders_lock_is_taken_over_and_a_late_reader_spares_a_live_one() {
-        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
             let world = world(kind, &[("s1", n.lib)]);
@@ -565,7 +528,6 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn three_takers_racing_a_dead_holders_lock_leave_it_to_one() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let dir = tempfile::tempdir().expect("dir");
         let path = dir.path().join("forge.test_lib.lock");
         let dead = format!("{} s8 of e\n", gone_pid());
@@ -602,7 +564,6 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_take_over_under_way_holds_off_another_and_a_dead_takers_marker_does_not() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let dir = tempfile::tempdir().expect("dir");
         let path = dir.path().join("forge.test_lib.lock");
         let dead = format!("{} s8 of e\n", gone_pid());
@@ -638,13 +599,12 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_reused_pid_holds_neither_the_lock_nor_a_place_in_the_queue() {
-        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
             let world = world(kind, &[("s1", n.lib)]);
             let epic = world.run.epic();
-            let sleeper = Sleeper::new();
-            let pid = sleeper.pid();
+            let process = StandIn::new();
+            let pid = process.pid();
             let path = lock(&world, n.lib);
             let queue = tickets(&world, n.lib);
             fs::create_dir_all(&queue).expect("queue");
@@ -707,7 +667,6 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_long_wait_for_the_lock_leaves_a_whole_ci_wait() {
-        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
             let world = world(kind, &[("s1", n.lib)]);
@@ -718,7 +677,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             snapshots.push(vec![check("test", Conclusion::Success)]);
             world.forge.script_checks(n.lib, HEAD, snapshots);
             let held = hold(&world, n.lib);
-            let sleeper = Sleeper::new();
+            let process = StandIn::new();
             let clock = Arc::new(Pace::fake(START));
             let stop = Arc::new(Mutex::new(None));
             // The landing's first pause ends once the test lets go of `stop`.
@@ -727,7 +686,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
                 &world,
                 "s1",
                 As {
-                    pid: sleeper.pid(),
+                    pid: process.pid(),
                     clock: Some(clock.clone()),
                     stop: Some(stop.clone()),
                     ..As::default()
@@ -747,7 +706,6 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_line_with_an_unreadable_start_keeps_another_users_live_process() {
-        let _starts = larch_unit_test_starts::starting_programs();
         // Process 1 is another user's, so a signal to it is refused, unless
         // the tests run as root.
         assert!(held("1 s8 of e\tstarted ?\n"));
@@ -757,7 +715,6 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_lock_let_go_in_the_last_poll_is_not_taken_past_the_limit() {
-        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             // The time waited when the landing looks again, and whether the
             // lock and the landing's ticket are gone by then. At 7195 s the
@@ -770,7 +727,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
                 let n = names(kind);
                 let world = world(kind, &[("s1", n.lib)]);
                 let held = hold(&world, n.lib);
-                let sleeper = Sleeper::new();
+                let process = StandIn::new();
                 let clock = Arc::new(Pace::fake(START));
                 let stop = Arc::new(Mutex::new(None));
                 // The landing's first pause ends once the test lets go of
@@ -780,7 +737,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
                     &world,
                     "s1",
                     As {
-                        pid: sleeper.pid(),
+                        pid: process.pid(),
                         clock: Some(clock.clone()),
                         stop: Some(stop.clone()),
                         ..As::default()
@@ -793,7 +750,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
                 }
                 let queue = tickets(&world, n.lib);
                 if ticket_gone {
-                    fs::remove_file(queue.join(format!("{START}.{}", sleeper.pid())))
+                    fs::remove_file(queue.join(format!("{START}.{}", process.pid())))
                         .expect("remove");
                 }
                 drop(paused);
@@ -812,12 +769,11 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_dead_holders_lock_taken_over_past_the_limit_is_let_go() {
-        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
             let world = world(kind, &[("s1", n.lib)]);
             let path = hold(&world, n.lib);
-            let sleeper = Sleeper::new();
+            let process = StandIn::new();
             let clock = Arc::new(Pace::fake(START));
             let stop = Arc::new(Mutex::new(None));
             let paused = stop.lock().expect("stop");
@@ -825,7 +781,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
                 &world,
                 "s1",
                 As {
-                    pid: sleeper.pid(),
+                    pid: process.pid(),
                     clock: Some(clock.clone()),
                     stop: Some(stop.clone()),
                     ..As::default()

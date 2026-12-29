@@ -64,7 +64,8 @@ pub const NOTICE_COLUMNS: [&str; 7] = [
     "operation",
 ];
 
-const OWNER: &str = "own";
+pub(super) const OWNER: &str = "own";
+pub(super) const FIXER: &str = "fix";
 const SKILL: &str = "skill";
 
 /// The kinds of `owner-contexts.tsv`, in the order of its rows.
@@ -104,7 +105,7 @@ pub struct AgentTables {
     pub skill_agents: Counted,
 }
 
-fn rows_of<'a>(session: &'a Session, role: &'a str) -> impl Iterator<Item = &'a Row> {
+pub(super) fn rows_of<'a>(session: &'a Session, role: &'a str) -> impl Iterator<Item = &'a Row> {
     session
         .costs
         .iter()
@@ -112,10 +113,12 @@ fn rows_of<'a>(session: &'a Session, role: &'a str) -> impl Iterator<Item = &'a 
         .filter(move |row| cell(row, "role") == role)
 }
 
-/// The ids of the session's owners and skill-step agents that are plain names.
+/// The ids of the session's owners, fixers and skill-step agents that are
+/// plain names.
 #[must_use]
 pub fn agent_ids(session: &Session) -> BTreeSet<&str> {
     rows_of(session, OWNER)
+        .chain(rows_of(session, FIXER))
         .chain(rows_of(session, SKILL))
         .filter_map(|row| plain_id(cell(row, "agent")))
         .collect()

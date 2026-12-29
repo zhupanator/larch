@@ -854,9 +854,10 @@ fn drop_editor_lines(text: &str) -> String {
     kept
 }
 
-/// State each path of an owner's or a fixer's brief once (#9827): `template`,
-/// its plugin root filled, with a line of names after its title and those
-/// names in place of the paths. Any other role's template is unchanged.
+/// State each path of an owner's or a fixer's brief once (#9827).
+///
+/// It is `template`, its plugin root filled, with a line of names after its
+/// title and those names in place of the paths. Any other role's template is unchanged.
 #[must_use]
 pub fn name_paths(role: Role, template: &str, root: &str) -> String {
     let clone = match role {

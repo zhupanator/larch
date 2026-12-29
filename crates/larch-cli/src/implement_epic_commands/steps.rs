@@ -1074,13 +1074,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     let filled = brief::fill(&template, &values, &["context", "findings"])?;
     let part =
         super::debugging::brief_part(run, (&args.step, role.is_panel(), &description), root)?;
-    let part = match root {
-        Some(root) if matches!(role, brief::Role::Owner | brief::Role::Fixer) => {
-            brief::name_root(&part, root).replace(&run.dir.display().to_string(), "<run>")
-        }
-        _ => part,
-    };
-    let filled = filled + &part;
+    let filled = filled + &named_part(run, role, part, root);
     let suffix = if number > 1 {
         format!("-{number}")
     } else {
@@ -1102,8 +1096,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         run.save_lists(&lists)?;
     }
     let mut lines = brief_lines(&path, &description, !role.is_panel());
-    lines.extend(launch_lines(role));
-    lines.extend(clone_note);
+    lines.extend(launch_lines(role).into_iter().chain(clone_note));
     Ok(Outcome::ok(lines))
 }
 
@@ -1193,6 +1186,17 @@ fn owner_template(template: &Path, role: brief::Role, v2: bool) -> PathBuf {
     match newer {
         Some(newer) if v2 && role == brief::Role::Owner && shipped && newer.is_file() => newer,
         _ => template.to_path_buf(),
+    }
+}
+
+/// The debugger's `part` of a brief, by the names of [`brief::name_paths`]
+/// where the role's brief gives them.
+fn named_part(run: &Run, role: brief::Role, part: String, root: Option<&str>) -> String {
+    match root {
+        Some(root) if role.launch().is_some() => {
+            brief::name_root(&part, root).replace(&run.dir.display().to_string(), "<run>")
+        }
+        _ => part,
     }
 }
 

@@ -430,9 +430,9 @@ impl GixRepository {
         &self,
         options: &StatusOptions,
     ) -> Result<Option<RepositoryStatus>, RepositoryError> {
-        let repository = self.local()?;
+        let mut repository = self.local()?;
         self.known_index(&repository)?
-            .map(|index| Self::status_of(&repository, options, &index))
+            .map(|index| Self::status_of(&mut repository, options, &index))
             .transpose()
     }
 
@@ -479,18 +479,18 @@ impl GixRepository {
         options: &StatusOptions,
         reject_unsupported_semantics: bool,
     ) -> Result<RepositoryStatus, RepositoryError> {
-        let repository = self.local()?;
+        let mut repository = self.local()?;
         if reject_unsupported_semantics {
             reject_unsupported_status_semantics(&repository)?;
         }
         let index = repository
             .index_or_empty()
             .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?;
-        Self::status_of(&repository, options, &index)
+        Self::status_of(&mut repository, options, &index)
     }
 
     fn status_of(
-        repository: &gix::Repository,
+        repository: &mut gix::Repository,
         options: &StatusOptions,
         index: &gix::worktree::Index,
     ) -> Result<RepositoryStatus, RepositoryError> {
@@ -502,12 +502,12 @@ impl GixRepository {
         } else {
             gix::status::UntrackedFiles::None
         };
+        let compared = index_to_compare(repository, index)?;
+        let repository = &*repository;
         let mut platform = repository
             .status(gix::progress::Discard)
             .map_err(|_| error(RepositoryErrorKind::MalformedConfig))?
-            .index(gix::worktree::IndexPersistedOrInMemory::Persisted(
-                index.clone(),
-            ))
+            .index(compared)
             .untracked_files(untracked);
         if options.include_ignored {
             platform = platform.dirwalk_options(|dirwalk| {
@@ -1356,6 +1356,58 @@ fn reject_external_diff_drivers(repository: &gix::Repository) -> Result<(), Repo
     Ok(())
 }
 
+/// `index` as a status is to compare it with the files, by their whole times.
+///
+/// A file whose recorded length and times are those on disk counts as unchanged
+/// unread, unless it is "racy": as new as the index. By itself `gix` compares
+/// whole seconds. That is safe only while each program that writes the index
+/// again marks the entries of the index's own second first. The usual builds of
+/// `git` do. One built with `USE_NSEC` and libgit2 mark by nanoseconds, and
+/// `gix` marks nothing: a change of the same length in the second of the entry
+/// was then missed for good.
+///
+/// So the nanoseconds count too, and another one only means that the file is
+/// read. What is racy is still told by the second, as the files may be on a
+/// file system that keeps no more, and the index on another.
+///
+/// The writer of an index without nanoseconds can't have marked by them, and
+/// each of its files would be read each time: that one is compared by seconds.
+/// So is any index where `gitoxide.core.useNsec` is off. `core.trustctime` and
+/// `core.checkStat` keep their meaning. The status of a submodule is `gix`'s
+/// own, by seconds.
+fn index_to_compare(
+    repository: &mut gix::Repository,
+    index: &gix::worktree::Index,
+) -> Result<gix::worktree::IndexPersistedOrInMemory, RepositoryError> {
+    const NANOSECONDS: &str = "gitoxide.core.useNsec";
+    let wanted = repository
+        .config_snapshot()
+        .try_boolean(NANOSECONDS)
+        .map_err(|_| error(RepositoryErrorKind::MalformedConfig))?;
+    let kept = || {
+        index
+            .entries()
+            .iter()
+            .any(|entry| entry.stat.mtime.nsecs != 0 || entry.stat.ctime.nsecs != 0)
+    };
+    // Before 1970 there is no second to go down to.
+    let second = u64::try_from(index.timestamp().unix_seconds()).ok();
+    let (true, Some(second)) = (wanted.unwrap_or_else(kept), second) else {
+        return Ok(index.clone().into());
+    };
+    let mut config = repository.config_snapshot_mut();
+    config
+        .set_raw_value(NANOSECONDS, "true")
+        .map_err(|_| error(RepositoryErrorKind::MalformedConfig))?;
+    config
+        .commit()
+        .map_err(|_| error(RepositoryErrorKind::MalformedConfig))?;
+    let mut index = gix::index::File::clone(index);
+    let second = std::time::UNIX_EPOCH + std::time::Duration::from_secs(second);
+    index.set_timestamp(second.into());
+    Ok(index.into())
+}
+
 fn index_paths(index: &gix::index::State) -> Vec<GitPath> {
     let mut paths: Vec<GitPath> = index
         .entries()
@@ -2003,9 +2055,140 @@ const fn config_scope(source: gix::config::Source) -> ConfigScope {
 
 #[cfg(test)]
 mod tests {
-    use super::{map_open_error, map_status_error};
-    use larch_core::RepositoryErrorKind;
-    use std::path::PathBuf;
+    use super::{GixRepository, map_open_error, map_status_error};
+    use larch_core::{GitPath, RepositoryErrorKind, StatusOptions};
+    use larch_test_support::{GitFixture, GitRepository, git};
+    use std::{
+        fs::File,
+        path::{Path, PathBuf},
+        time::{Duration, UNIX_EPOCH},
+    };
+
+    /// The second in which the files and the index of these tests were written.
+    const SECOND: u64 = 1_700_000_000;
+
+    /// Date `path` `millis` after the start of [`SECOND`].
+    fn date(path: &Path, millis: u64) {
+        let time = UNIX_EPOCH + Duration::from_secs(SECOND) + Duration::from_millis(millis);
+        let file = File::options().write(true).open(path).expect("a file");
+        file.set_modified(time).expect("its date");
+    }
+
+    fn write(fixture: &GitRepository, text: &[u8], millis: u64) {
+        date(&fixture.write("file.txt", text).expect("a file"), millis);
+    }
+
+    /// A repository with `one` in file.txt and in the index, written at `file`
+    /// and `index` milliseconds of the second.
+    fn recorded(file: u64, index: u64) -> GitRepository {
+        let fixture = GitRepository::in_process(GitFixture::Unborn);
+        write(&fixture, b"one\n", file);
+        git(fixture.root(), &["add", "file.txt"]);
+        date(&fixture.root().join(".git/index"), index);
+        fixture
+    }
+
+    fn changed(fixture: &GitRepository) -> Vec<GitPath> {
+        changed_with(fixture, "")
+    }
+
+    /// The changed files under more `settings`. The date of the last status
+    /// change, which no test can set, isn't compared. The tests' in-process git
+    /// knows no such setting, so the configuration is put back.
+    fn changed_with(fixture: &GitRepository, settings: &str) -> Vec<GitPath> {
+        let path = fixture.root().join(".git/config");
+        let config = std::fs::read_to_string(&path).expect("the configuration");
+        let more = format!("{config}\n[core]\n\ttrustctime = false\n{settings}");
+        std::fs::write(&path, more).expect("the settings");
+        let status = GixRepository::open(fixture.root())
+            .expect("the repository")
+            .local_status(&StatusOptions::default())
+            .expect("its status");
+        std::fs::write(&path, config).expect("the configuration");
+        status.index_to_worktree.paths().cloned().collect()
+    }
+
+    fn file() -> Vec<GitPath> {
+        vec![GitPath::new("file.txt")]
+    }
+
+    /// Write the index again as `gix` does, which marks no entry. `edit` changes
+    /// the recorded times.
+    fn write_index(fixture: &GitRepository, edit: impl Fn(&mut gix::index::entry::Stat)) {
+        let mut index = gix::open(fixture.root())
+            .expect("the repository")
+            .open_index()
+            .expect("the index");
+        for entry in index.entries_mut() {
+            edit(&mut entry.stat);
+        }
+        let mut written = Vec::new();
+        index
+            .write_to(&mut written, gix::index::write::Options::default())
+            .expect("the index is written");
+        std::fs::write(index.path(), written).expect("the index is stored");
+    }
+
+    #[test]
+    fn a_change_in_the_second_of_its_entry_outlives_a_later_index() {
+        // libgit2 marks the entries as new as the old index by nanoseconds: none.
+        let fixture = recorded(100, 150);
+        write(&fixture, b"two\n", 200);
+        assert_eq!(changed(&fixture), file(), "with the first index");
+        fixture.write("other.txt", b"other\n").expect("a file");
+        git(fixture.root(), &["add", "other.txt"]);
+        assert_eq!(changed(&fixture), file(), "with one libgit2 wrote later");
+
+        let fixture = recorded(100, 150);
+        write(&fixture, b"two\n", 200);
+        write_index(&fixture, |_| {});
+        assert_eq!(changed(&fixture), file(), "with one gix wrote later");
+    }
+
+    #[test]
+    fn another_nanosecond_alone_is_no_change() {
+        let fixture = recorded(100, 150);
+        write(&fixture, b"one\n", 200);
+        write_index(&fixture, |_| {});
+        assert_eq!(changed(&fixture), []);
+    }
+
+    #[test]
+    fn a_file_system_without_nanoseconds_hides_no_change() {
+        // The files are dated by the second, the index by the nanosecond.
+        let fixture = recorded(0, 500);
+        write(&fixture, b"two\n", 0);
+        assert_eq!(changed(&fixture), file());
+    }
+
+    /// A change that is missed shows that its file wasn't read.
+    #[test]
+    fn an_index_without_nanoseconds_is_compared_by_seconds() {
+        let fixture = recorded(100, 150);
+        write(&fixture, b"two\n", 200);
+        write_index(&fixture, |stat| {
+            stat.mtime.nsecs = 0;
+            stat.ctime.nsecs = 0;
+        });
+        assert_eq!(changed(&fixture), []);
+        // Another second is a change there too.
+        write(&fixture, b"two\n", 1_200);
+        assert_eq!(changed(&fixture), file());
+    }
+
+    #[test]
+    fn the_settings_of_the_comparison_hold() {
+        let fixture = recorded(100, 150);
+        write(&fixture, b"two\n", 200);
+        write_index(&fixture, |_| {});
+        assert_eq!(changed(&fixture), file());
+        for setting in [
+            "[gitoxide \"core\"]\n\tuseNsec = false\n",
+            "[core]\n\tcheckStat = minimal\n",
+        ] {
+            assert_eq!(changed_with(&fixture, setting), [], "{setting}");
+        }
+    }
 
     fn config_key_error() -> gix::Error {
         gix::error::validation("Invalid configuration value")

@@ -1401,6 +1401,9 @@ library diagnostics.
 
 Status and typed tree changes follow the same reopen rule. Status uses the full
 configured `gix` iterator and never writes its optional index-stat refreshes.
+It compares recorded file times to the nanosecond where the index holds them, so
+that a change of the same length in the second of its index entry counts whatever
+program wrote the index.
 The strict `RepositoryRead::status` operation returns `UnsupportedSemantics`
 before iteration for repository and worktree clean or process filter config. It
 also rejects repository attributes that select conversion or configured filter

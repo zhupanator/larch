@@ -18,6 +18,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         },
         reviewers::StartPanel,
         steps::{settle_two, waiting_settle},
+        watching::limit_cents,
     };
     use larch_core::implement_epic::{
         bindings::parse_binding,
@@ -31,7 +32,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         looping::raise_line,
         operator_answers::{ANSWERED, ANSWERED_HEADER, ASKED_HEADER, BOUND, BOUND_HEADER},
         panel_pins::{Cli, ReviewerProbe},
-        settings::{protocol_1_loop_removed, protocol_1_removed},
+        settings::{Settings, protocol_1_loop_removed, protocol_1_removed},
         table::StepState,
     };
     use sha2::{Digest, Sha256};
@@ -657,6 +658,10 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             brief.contains("described exactly `<step> own`, a successor `<step> own <k>`"),
             "{brief}"
         );
+        // #9827: the plugin root and the loop's directory are given once.
+        let root = looped.root.path().display().to_string();
+        assert_eq!(brief.matches(&root).count(), 1, "{brief}");
+        let brief = super::super::expanded(&brief);
         assert!(
             brief.contains(&format!(
                 "--protocol 2 --session-id {} --loop {} --transcript {}",
@@ -1954,7 +1959,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     }
 
     /// Acceptance 3 and 5: a limit set in a session reaches the loop's next
-    /// session, in its line and its brief, until the loop ends `done`.
+    /// session, in its line, its brief and its run, until the loop ends `done`.
     #[test]
     fn a_set_limit_holds_for_the_loop_until_done() {
         for kind in KINDS {
@@ -1989,8 +1994,19 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let printed = looped.start();
             assert_eq!(value(&printed, "tripwire"), "40.00");
             let brief = fs::read_to_string(looped.dir().join("session-2-brief.md")).expect("brief");
-            assert_eq!(brief, "Session 2. Tripwire: 40.00.\n");
+            assert_eq!(
+                super::super::expanded(&brief),
+                "Session 2. Tripwire: 40.00.\n"
+            );
+            // As its brief says, the next session sets the limit it was told,
+            // which then wins over the setting (#9827).
             let run = looped.run(2, value(&printed, "id"));
+            set_limit(&run, value(&printed, "tripwire"));
+            let settings = Settings {
+                tripwire_cents: Some(20_00),
+                ..Settings::default()
+            };
+            assert_eq!(limit_cents(&Run { dir: run.clone() }, &settings), 40_00);
             let summary = finished(&run);
             looped.hand_back(2, "done", &run, "none", &summary.display().to_string());
             assert_eq!(looped.end()[0], "done");

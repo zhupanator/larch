@@ -1,11 +1,5 @@
 # Check: s1 check opus
 
-**Consumer**: One reviewer CLI of a step's panel under protocol 2, called by `implement-epic review-cli --role check`, in its own session of the step.
-
-**Contract**: Judge whether each fix does what was settled and answer with the findings still open, in the form below.
-
-**When to load**: Filled by `implement-epic brief --role check` under protocol 2 and staged as `brief.md`.
-
 You check the fixes of review 1 of 3 (round 1) of step s1 of epic a/app#1, in review 2 of 3 (round 2). The PRs implement issue a/app#5 of a/app (<https://forge.test/a/app#5>):
 
 - a/app#10: branch `s1-lower` into `main` at -, merged

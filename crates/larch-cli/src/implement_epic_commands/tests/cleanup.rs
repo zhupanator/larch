@@ -886,7 +886,8 @@ mod cleanup_tests {
             lines(steps::brief_at(&brief, Some("/tmp/x/larch/58.1.0")));
             let path = dir.join("clones").join(clone);
             assert!(path.is_dir(), "{clone}");
-            let filled = fs::read_to_string(dir.join(file)).expect("brief");
+            let filled =
+                super::super::expanded(&fs::read_to_string(dir.join(file)).expect("brief"));
             assert_eq!(filled, format!("Clone into {}.\n", path.display()));
         }
     }

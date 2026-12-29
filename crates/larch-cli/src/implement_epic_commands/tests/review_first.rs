@@ -12,6 +12,7 @@ mod review_first_tests {
     };
     use larch_core::implement_epic::{
         agreement::RECHECK_FILE,
+        brief::STAGED_HEAD,
         forge::{Branch, ChangeState, ForgeKind, Mergeability},
         inputs::{Inputs, assignment},
         reformat::{Recheck, instructions, parse_block},
@@ -215,9 +216,12 @@ mod review_first_tests {
                 let line = format!("assignment {cli}\t{}\tfindings-1-{cli}.md", brief.display());
                 assert!(done.lines.contains(&line), "{:?}", done.lines);
                 let text = fs::read_to_string(&brief).expect("brief");
-                assert!(text.contains(LOWER) && text.contains(UPPER), "{text}");
+                // The heads are the record's and the staged ones (#10115).
+                assert_eq!(text.matches(STAGED_HEAD).count(), 2, "{text}");
+                assert!(!text.contains(LOWER) && !text.contains(UPPER), "{text}");
             }
             let record = fs::read_to_string(dir(&world).join("inputs-1.md")).expect("record");
+            assert!(record.contains(LOWER) && record.contains(UPPER), "{record}");
             assert!(
                 record.contains(&format!("panel: {}\n", panel.replace(' ', ","))),
                 "{record}"
@@ -628,7 +632,11 @@ mod review_first_tests {
         );
         brief.expect("brief");
         let text = fs::read_to_string(dir(&world).join("brief-review-codex-2.md"));
-        assert!(text.expect("brief").contains(MOVED));
+        let text = text.expect("brief");
+        assert!(
+            text.contains(&given[1]) && text.contains(STAGED_HEAD),
+            "{text}"
+        );
     }
 
     /// A review that ran whole, or that is sorted, is not ready to run once a

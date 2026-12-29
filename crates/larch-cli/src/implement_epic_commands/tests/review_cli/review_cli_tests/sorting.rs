@@ -1367,6 +1367,50 @@ mod sorting_tests {
         format!("{heads}\nsettled: {number}\nlater: none\nopen: 0   new: 0")
     }
 
+    /// #10115: the command makes no call of a round that a later one passed,
+    /// and says why for each reviewer; the round it is run as again does.
+    #[test]
+    fn a_passed_round_pays_for_no_call() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let setup = setup(kind);
+            let clones = [setup.clone(), setup.clone()];
+            let calls = [("codex:1", &*clones[0]), ("sonnet:2", &*clones[1])];
+            let review = round_of(
+                &setup,
+                "review",
+                1,
+                &[("codex", &clones[0]), ("sonnet", &clones[1])],
+            );
+            let check = check_of(&setup, &calls);
+            for cli in ["codex", "sonnet"] {
+                fs::remove_file(setup.dir().join(format!("findings-1-{cli}.md"))).expect("removed");
+            }
+            setup.step_file("round-3", "");
+            for (args, passed) in [
+                (&review, "round 1 was passed by round 3"),
+                (&check, "round 2 was passed by round 3"),
+            ] {
+                let refused = panel(&setup, args);
+                assert_eq!(refused.code, 1, "{:?}", refused.lines);
+                assert!(last(&refused).starts_with("unfinished: "), "{refused:?}");
+                for cli in ["codex", "sonnet"] {
+                    let said = |line: &&String| line.contains(passed) && line.contains(cli);
+                    assert_eq!(
+                        refused.lines.iter().filter(said).count(),
+                        1,
+                        "{:?}",
+                        refused.lines
+                    );
+                }
+            }
+            assert!(!setup.started(), "Codex was called");
+            assert!(setup.claude_calls().is_empty(), "Sonnet was called");
+            let usage = setup.dir().join("cli-usage.tsv");
+            assert!(!usage.exists(), "no attempt spent");
+            assert!(review_lines(&setup).is_empty(), "no round ran");
+        }
+    }
+
     /// `args`, counting the lost call of each of `who`.
     fn spending(args: &ReviewPanelArgs, who: &[&str]) -> ReviewPanelArgs {
         ReviewPanelArgs {
@@ -1543,10 +1587,9 @@ mod sorting_tests {
     fn cut_once_saved(setup: &Setup, call: &ReviewCliArgs) -> Outcome {
         let reviewer = call.for_cli.as_ref().or(call.cli.as_ref()).expect("whose");
         let named = |value: &Option<String>| value.clone().expect("named");
-        // What a check's call posts before its CLI starts: its part.
+        // What a reviewer's first call posts before its CLI starts: its part.
         let part = format!("inputs-{}-{reviewer}.md", named(&call.round));
-        let owes_part =
-            call.role.as_deref() == Some("check") && setup.on_pr(&setup.prs[0], &part) == 0;
+        let owes_part = setup.on_pr(&setup.prs[0], &part) == 0;
         setup.refuse_posts_after(u32::from(owes_part));
         let ended = setup.outcome(call);
         assert_eq!(ended.code, 5, "{:?}", ended.lines);
@@ -1619,6 +1662,57 @@ mod sorting_tests {
             ]
         );
         assert_eq!(setup.on_pr(&setup.prs[0], "findings-1-sonnet.md"), 1);
+    }
+
+    /// #10115: a call cut off in a round that a later one passed is neither
+    /// held nor counted by `--spent`, and an answer saved there is still posted.
+    #[test]
+    fn a_call_cut_off_in_a_passed_round_spends_no_attempt() {
+        for who in [&[][..], &["sonnet"]] {
+            let setup = setup(ForgeKind::GitHub);
+            let clones = [setup.clone(), setup.clone()];
+            setup.answer(&format!(
+                "{}\nresult: none\nfindings: 0",
+                setup.heads_line()
+            ));
+            let launched = Arc::new(tokio::sync::Notify::new());
+            setup.claude_steps(&[hangs(&launched)]);
+            let args = round_of(
+                &setup,
+                "review",
+                1,
+                &[("sonnet", &clones[0]), ("codex", &clones[1])],
+            );
+            panel_by(&setup, &args, |call| {
+                if call.cli.as_deref() == Some("codex") {
+                    return Ok(cut_once_saved(&setup, call));
+                }
+                setup
+                    .outcome_unless(call, &launched)
+                    .unwrap_or_else(|| Ok(Outcome::with_code(Vec::new(), 143)))
+            });
+            assert_eq!(setup.on_pr(&setup.prs[0], "findings-1-codex.md"), 0);
+            setup.step_file("round-2", "");
+
+            let refused = panel(&setup, &spending(&args, who));
+            assert_eq!(refused.code, 1, "{:?}", refused.lines);
+            assert!(last(&refused).starts_with("unfinished: "), "{refused:?}");
+            let said = |line: &String| {
+                line.contains("round 1 was passed by round 2") && line.contains("sonnet")
+            };
+            assert!(refused.lines.iter().any(said), "{:?}", refused.lines);
+            assert!(
+                !refused.lines.iter().any(|line| line.contains("--spent")),
+                "{:?}",
+                refused.lines
+            );
+            assert_eq!(setup.on_pr(&setup.prs[0], "findings-1-codex.md"), 1);
+            let ends: Vec<String> = (listed(&setup.dir()).into_iter())
+                .filter(|name| name.starts_with("inputs-1-sonnet-"))
+                .collect();
+            assert_eq!(ends, [] as [String; 0], "no attempt spent");
+            assert_eq!(setup.claude_calls().len(), 1, "Sonnet was called again");
+        }
     }
 
     #[derive(Parser)]

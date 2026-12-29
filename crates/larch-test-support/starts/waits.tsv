@@ -533,8 +533,8 @@ crates/larch-test-support/src/git.rs	run_with_input	child	1	let output = child.w
 crates/larch-test-support/src/held_limit.rs	on_moved_clock	elapsed time	1	if is_over.load(Ordering::Acquire) || started.elapsed() >= HANGS {
 crates/larch-test-support/src/held_limit.rs	on_moved_clock	time limit	1	let output = timeout(end, call).await;
 crates/larch-test-support/src/held_limit.rs	on_moved_clock	sleep	1	thread::sleep(Duration::from_millis(10));
-crates/larch-test-support/src/held_limit.rs	without_time	time limit	1	ending.recv_timeout(hangs) == Err(RecvTimeoutError::Disconnected)
-crates/larch-test-support/src/held_limit.rs	without_time	time limit	1	let _ = timeout(CLEANUP, call).await;
+crates/larch-test-support/src/held_limit.rs	time_while	time limit	1	&& ending.recv_timeout(STEP) == Err(RecvTimeoutError::Timeout)
+crates/larch-test-support/src/held_limit.rs	time_while	time limit	1	let _ = timeout(CLEANUP, call).await;
 crates/larch-test-support/src/issue.rs	finish	time limit	1	let _ = self.completed.recv_timeout(Duration::from_secs(1));
 crates/larch-test-support/src/issue.rs	read_issue_request	time limit	1	socket.set_read_timeout(Some(Duration::from_secs(5)))?;
 crates/larch-test-support/src/issue.rs	serve_issue_stub	time limit	1	match shutdown.recv_timeout(Duration::from_millis(5)) {

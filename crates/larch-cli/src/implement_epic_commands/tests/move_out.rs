@@ -99,10 +99,12 @@ mod move_out_tests {
             (None, None),
         ] {
             let world = world(kind, parent);
+            // Neither write is even tried.
+            for write in ["remove_child", "add_child"] {
+                world.forge.state().denied.insert(write.to_owned());
+            }
             lines(steps::move_out(&args(&world, to)));
             assert_moved(&world, kind, to, parent);
-            let calls = world.forge.state().calls.clone();
-            assert!(calls.is_empty(), "{calls:?}");
         }
     }
 

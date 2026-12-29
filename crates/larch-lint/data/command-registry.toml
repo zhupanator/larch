@@ -1189,6 +1189,15 @@ clean_install_test = "clean-install-checks-run"
 
 [[commands]]
 domain = "checks"
+verb = "find"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10053
+clean_install_test = "clean-install-checks-find"
+
+[[commands]]
+domain = "checks"
 verb = "show"
 machine_stdout = false
 owner = "rust"

@@ -503,7 +503,7 @@ impl TokioProcessRunner {
         }
         let (finished, cut_off) = finish_streams(&mut child, streams, &request, deadline).await;
         if cut_off {
-            interrupted = interrupted.or(Some(ProcessErrorKind::TimedOut));
+            interrupted = interrupted.or_else(|| Some(late_capture(keeps_status)));
         }
         let captured_pair = match finished {
             Ok(captured) => captured,
@@ -525,11 +525,11 @@ impl TokioProcessRunner {
                     true,
                     true,
                 );
-                return Err(ProcessError::new(
-                    error.kind(),
-                    error.message(),
-                    Some(ended),
-                ));
+                let (kind, why) = interrupted.map_or_else(
+                    || (error.kind(), error.message()),
+                    |kind| (kind, interruption_message(kind)),
+                );
+                return Err(ProcessError::new(kind, why, Some(ended)));
             }
         };
         let output = ProcessOutput::new(
@@ -641,7 +641,9 @@ impl TokioProcessRunner {
     /// no output limit. The output returned holds no bytes. A stream of it is
     /// `truncated` when its sink refused bytes: the pipe is drained all the
     /// same, so a full disk neither blocks the child nor hides its status. An
-    /// error after the child's end holds that status too.
+    /// error after the child's end holds that status too. It is `TimedOut` only
+    /// when the deadline stopped the child, and `Capture` when the child had
+    /// ended by itself and something still held its pipes at the deadline.
     pub fn run_with_sinks<'a>(
         &'a self,
         request: ProcessRequest,
@@ -1635,10 +1637,21 @@ fn process_io_error(kind: ProcessErrorKind, context: &str, error: &io::Error) ->
     ProcessError::new(kind, format!("{context}: {error}"), None)
 }
 
+/// The error of a child that had ended by itself when its capture ran out of
+/// time. A caller that keeps the status is told so.
+const fn late_capture(keeps_status: bool) -> ProcessErrorKind {
+    if keeps_status {
+        ProcessErrorKind::Capture
+    } else {
+        ProcessErrorKind::TimedOut
+    }
+}
+
 const fn interruption_message(kind: ProcessErrorKind) -> &'static str {
     match kind {
         ProcessErrorKind::Cancelled => "external process cancelled",
         ProcessErrorKind::TimedOut => "external process timed out",
+        ProcessErrorKind::Capture => "its output was still open at the time limit",
         _ => "external process failed",
     }
 }
@@ -1727,6 +1740,55 @@ mod tests {
             .expect("Git version should exit");
         assert_eq!(output.stdout().len(), 4);
         assert!(output.stdout_truncated());
+    }
+
+    /// Run `recipe` by `make` in `place`, its output going to sinks.
+    #[cfg(unix)]
+    fn sunk(place: &Path, recipe: &str, timeout: Duration) -> ProcessError {
+        std::fs::write(place.join("Makefile"), format!("all:\n\t@{recipe}\n")).expect("makefile");
+        let request = ProcessRequest::new(
+            ExternalProgram::Check(larch_core::checked_run::CheckProgram::Make),
+            ["all"],
+            place.to_path_buf(),
+            timeout,
+            Duration::from_millis(50),
+            NonZeroUsize::MIN,
+        )
+        .expect("request");
+        let sinks = ProcessSinks {
+            stdout: Box::new(io::sink()),
+            stderr: Box::new(io::sink()),
+        };
+        LarchRuntime::new()
+            .expect("runtime")
+            .block_on(TokioProcessRunner::default().run_with_sinks(
+                request,
+                &Cancellation::new(),
+                sinks,
+            ))
+            .expect_err("no whole output")
+    }
+
+    /// A deadline that stops the child is a time-out. One that only ends the
+    /// wait for the output of a child that has ended by itself is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_deadline_past_the_childs_own_end_is_a_capture_failure_with_its_status() {
+        let place = tempfile::tempdir().expect("place"); // lint-tempfile-dir: ok a test's own directory
+        // In a session of its own, the holder of the pipes outlives its group.
+        let recipe = "perl -MPOSIX -e 'POSIX::setsid(); open(F, \">pid\"); print F $$$$; close F; sleep 60' & while ! test -s pid; do sleep 0.02; done";
+        // The runner's clock is the machine's: this has to outlast the start of
+        // `make` and `perl` on a busy machine.
+        let error = sunk(place.path(), recipe, Duration::from_secs(4));
+        let pid = std::fs::read_to_string(place.path().join("pid")).expect("pid");
+        let pid = nix::unistd::Pid::from_raw(pid.parse().expect("pid"));
+        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL).expect("holder");
+        assert_eq!(error.kind(), ProcessErrorKind::Capture, "{error:?}");
+        let output = error.output().expect("the status");
+        assert_eq!(output.status().code(), Some(0));
+        assert!(output.stdout_truncated() && output.stderr_truncated());
+        let error = sunk(place.path(), "exec sleep 60", Duration::from_millis(500));
+        assert_eq!(error.kind(), ProcessErrorKind::TimedOut, "{error:?}");
     }
 
     #[test]

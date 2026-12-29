@@ -11,7 +11,7 @@ mod reading;
 #[cfg(test)]
 mod tests;
 
-pub use answer::{ANSWER_BYTES, LineSource, about, one_line, page, render};
+pub use answer::{ANSWER_BYTES, LineSource, about, one_line, page, render, several};
 pub use command::{CheckCommand, CheckKind, CheckProgram};
 pub use reading::{Block, BlockClass, HookCounts, Reader, Reading, Stream, TestCounts};
 
@@ -36,6 +36,10 @@ pub const EXIT_LOST: u8 = 85;
 pub const EXIT_REFUSED: u8 = 86;
 /// The words are no supported check. Nothing was started.
 pub const EXIT_UNSUPPORTED: u8 = 2;
+/// `checks find` knows no record of the launch.
+pub const EXIT_NO_RECORD: u8 = 3;
+/// `checks find` knows several records that may be the launch's.
+pub const EXIT_AMBIGUOUS: u8 = 4;
 
 /// How the check itself ended.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -47,6 +51,23 @@ pub enum CheckEnd {
     Cancelled,
     NotStarted(String),
     Lost(String),
+}
+
+impl CheckEnd {
+    /// The failing status that the check itself gave, if any. An exit status is
+    /// one byte; what isn't one is still a failure.
+    #[must_use]
+    pub fn failing_status(&self) -> Option<u8> {
+        match self {
+            Self::Exited(0)
+            | Self::Signal
+            | Self::TimedOut
+            | Self::Cancelled
+            | Self::NotStarted(_)
+            | Self::Lost(_) => None,
+            Self::Exited(code) => Some(u8::try_from(*code).unwrap_or(1)),
+        }
+    }
 }
 
 /// What larch makes of the check. Only the first three are no failure.
@@ -129,6 +150,21 @@ pub struct CheckStart {
     pub head: String,
     /// Seconds since the Unix epoch.
     pub started_at: u64,
+    /// The caller's own name of this launch, which no other check of the same
+    /// private directory has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<String>,
+}
+
+impl CheckStart {
+    /// Whether `other` is the same check: every word, the checkout and the
+    /// directory. The launch may be another.
+    #[must_use]
+    pub fn is_same_check(&self, other: &Self) -> bool {
+        self.command == other.command
+            && self.repo_root == other.repo_root
+            && self.working_directory == other.working_directory
+    }
 }
 
 /// The typed result of one check, for code. Agents read [`render`]'s text.
@@ -163,6 +199,16 @@ pub enum CheckState {
     Unfinished(CheckStart),
 }
 
+impl CheckState {
+    #[must_use]
+    pub const fn start(&self) -> &CheckStart {
+        match self {
+            Self::Ended(record) => &record.start,
+            Self::Running(start) | Self::Unfinished(start) => start,
+        }
+    }
+}
+
 /// Judge one ended check. `log` and `view` say why the raw log or the redacted
 /// view is not whole, if so. `stopped` says why larch stopped a check that
 /// still gave a status of its own.
@@ -187,12 +233,11 @@ pub fn judge(
     };
     match end {
         CheckEnd::Exited(0) => {}
-        // An exit status is one byte; what isn't one is still a failure.
-        CheckEnd::Exited(code) => {
+        CheckEnd::Exited(_) => {
             return ended(
                 Verdict::Failed,
                 stopped.unwrap_or(""),
-                u8::try_from(*code).unwrap_or(1),
+                end.failing_status().unwrap_or(1),
             );
         }
         CheckEnd::Signal => return ended(Verdict::Signal, "", EXIT_SIGNAL),

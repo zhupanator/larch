@@ -32,6 +32,20 @@ const HOST_UTILITY_OUTPUT_LIMIT: usize = 16 * 1024;
 const SHUTDOWN_DRAIN: Duration = Duration::from_secs(10);
 const SHUTDOWN_POLL: Duration = Duration::from_millis(20);
 
+#[cfg(not(test))]
+const fn shutdown_drain() -> Duration {
+    SHUTDOWN_DRAIN
+}
+
+/// [`SHUTDOWN_DRAIN`], which a test may shorten in a process of its own.
+#[cfg(test)]
+fn shutdown_drain() -> Duration {
+    env::var("LARCH_TEST_SHUTDOWN_DRAIN_MS")
+        .ok()
+        .and_then(|drain| drain.parse().ok())
+        .map_or(SHUTDOWN_DRAIN, Duration::from_millis)
+}
+
 /// What a shutdown signal to this process has to end.
 struct Shutdown {
     /// The children this process runs now, each by its own cancellation.
@@ -97,8 +111,8 @@ pub fn shutdown_exit_code() -> Option<u8> {
 }
 
 /// End this process with `exit_code` also when a shutdown signal comes: the
-/// status of its one child, which the signal's own must not hide. Call it
-/// before the child's [`ShutdownScope`] is dropped.
+/// status of its one child, which the signal's own must not hide. Call it as
+/// soon as that status is known: the watcher waits only so long for the rest.
 pub fn keep_exit_code(exit_code: u8) {
     shutdown().kept = Some(exit_code);
 }
@@ -134,7 +148,7 @@ fn exit_on_shutdown_signal(ready: &std::sync::mpsc::SyncSender<()>) {
         ShutdownSignal::Terminate => 143,
     };
     shutdown().exit_code = Some(exit_code);
-    let deadline = Instant::now() + SHUTDOWN_DRAIN;
+    let deadline = Instant::now() + shutdown_drain();
     while Instant::now() < deadline {
         let shutdown = shutdown();
         if shutdown.children.is_empty() {

@@ -63,6 +63,7 @@ mod checked_run_tests {
                 working_directory: "/repo".to_owned(),
                 head: "-".to_owned(),
                 started_at: 0,
+                launch: None,
             },
             seconds: 4,
             end,
@@ -520,6 +521,63 @@ mod checked_run_tests {
             let left = format!("failures not shown: {},", failures - shown);
             assert!(answer.contains(&left), "{left}\n{answer}");
         }
+    }
+
+    /// Nor does a wide final diagnostic vanish when the log's path is long.
+    #[test]
+    fn a_final_error_too_wide_for_its_share_is_cut_loudly() {
+        let directory = format!("/{}", "d".repeat(849));
+        let errors: String = many(2_100, |n| format!("error[E0308]: bad type {n}.\n\n"));
+        let last = format!("error: the final word é{}", "w".repeat(900 - 24));
+        assert_eq!(last.len(), 900);
+        let progress: String = many(3_000, |n| {
+            format!("   Compiling package-{n} v0.1.0 (/repo)\n")
+        });
+        let (reading, text) = read("cargo build", "", &format!("{errors}{last}\n\n{progress}"));
+        let record = record("cargo build", CheckEnd::Exited(101), &reading);
+        let answer = render(&record, &reading, &directory, Some(&text));
+        assert!(answer.len() <= ANSWER_BYTES, "{}", answer.len());
+        assert!(answer.contains("bad type 0.\n"), "{answer}");
+        let cut = answer
+            .lines()
+            .find(|line| line.starts_with("error: the final word é"))
+            .expect("the final error");
+        assert!(
+            cut.ends_with("w [… the rest of this line isn't shown]"),
+            "{cut}"
+        );
+        // A line that is cut is not shown.
+        let shown = answer.matches("bad type ").count();
+        let left = format!("failures not shown: {},", 2_101 - shown);
+        assert!(answer.contains(&left), "{left}\n{answer}");
+    }
+
+    #[test]
+    fn records_that_may_be_the_launch_are_listed_within_the_limit() {
+        let (reading, _) = read("cargo build", "", ERROR);
+        let ended = record("cargo build", CheckEnd::Exited(101), &reading);
+        let mut start = ended.start.clone();
+        start.launch = Some("check-2".to_owned());
+        let mut records = vec![
+            (CheckState::Running(start), "/run/checks/900".to_owned()),
+            (
+                CheckState::Ended(Box::new(ended)),
+                "/run/checks/899".to_owned(),
+            ),
+        ];
+        let text = several(&records);
+        assert!(text.starts_with("2 records are of this very check, "));
+        assert!(
+            text.ends_with("don't run it again on their word\n/run/checks/900: started 1970-01-01T00:00:00Z, launch check-2: still running\n/run/checks/899: started 1970-01-01T00:00:00Z: failed\n"),
+            "{text}"
+        );
+        while records.len() < 900 {
+            records.push(records[1].clone());
+        }
+        let text = several(&records);
+        assert!(text.len() <= ANSWER_BYTES);
+        let listed = text.matches("/run/checks/").count();
+        assert!(text.ends_with(&format!("\nand {} older ones\n", 900 - listed)));
     }
 
     #[test]

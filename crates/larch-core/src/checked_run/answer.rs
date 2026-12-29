@@ -4,7 +4,11 @@
 use super::{Block, BlockClass, CheckEnd, CheckRecord, CheckStart, CheckState, Reading, Verdict};
 use crate::timestamp::utc_seconds_z;
 use jiff::Timestamp;
-use std::{collections::BTreeMap, fmt::Write as _, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    io,
+};
 
 /// Most bytes of an answer, so at most as many characters. It stays under what
 /// the host cuts, and under what `implement-epic wait` shows of a check.
@@ -14,6 +18,8 @@ pub const ANSWER_BYTES: usize = 7_900;
 const GROUP_BYTES: usize = 128;
 const NAME_CHARS: usize = 300;
 const WHY_CHARS: usize = 600;
+/// What ends a line of which only the start is shown.
+const CUT: &str = " [… the rest of this line isn't shown]";
 
 /// The redacted view of a check's output: stdout's lines, then stderr's.
 pub trait LineSource {
@@ -44,6 +50,8 @@ pub fn one_line(text: &str, most: usize) -> String {
 struct Shown<'a> {
     view: &'a dyn LineSource,
     lines: BTreeMap<u64, String>,
+    /// The lines of which only the start is shown. They count as not shown.
+    cut: BTreeSet<u64>,
     room: usize,
 }
 
@@ -69,13 +77,14 @@ impl Shown<'_> {
         }
         let mut used = 0;
         for (number, line) in lines {
-            if self.lines.contains_key(&number) {
+            if self.lines.contains_key(&number) && !self.cut.contains(&number) {
                 continue;
             }
             if used + line.len() + 1 > most {
                 break;
             }
             used += line.len() + 1;
+            self.cut.remove(&number);
             self.lines.insert(number, line);
         }
         if used > 0 {
@@ -84,8 +93,38 @@ impl Shown<'_> {
         Ok(())
     }
 
+    /// Show the start of `block` in at most `most` bytes: whole lines, or a
+    /// marked excerpt of its first line when that line alone is too wide.
+    fn take_start(&mut self, block: &Block, most: usize) -> io::Result<()> {
+        self.take(block.first, block.last, most, false)?;
+        if self.lines.range(block.first..=block.last).next().is_some() {
+            return Ok(());
+        }
+        let most = most
+            .min(self.room)
+            .saturating_sub(GROUP_BYTES + CUT.len() + 1);
+        let Some(line) = self.view.lines(block.first, block.first)?.pop() else {
+            return Ok(());
+        };
+        let part = &line[..line.floor_char_boundary(most)];
+        if !part.is_empty() {
+            let line = format!("{part}{CUT}");
+            self.room = self.room.saturating_sub(line.len() + 1 + GROUP_BYTES);
+            self.cut.insert(block.first);
+            self.lines.insert(block.first, line);
+        }
+        Ok(())
+    }
+
+    /// How many lines are shown whole.
+    fn whole_lines(&self) -> u64 {
+        (self.lines.len() - self.cut.len()) as u64
+    }
+
     fn holds(&self, block: &Block) -> bool {
-        self.lines.range(block.first..=block.last).count() as u64 == block.last - block.first + 1
+        let lines = block.first..=block.last;
+        self.lines.range(lines.clone()).count() as u64 == block.last - block.first + 1
+            && self.cut.range(lines).next().is_none()
     }
 
     fn text(&self) -> String {
@@ -134,11 +173,12 @@ fn excerpt(shown: &mut Shown<'_>, reading: &Reading) -> io::Result<()> {
         .next();
     let last = of(BlockClass::Failure).next_back();
     let (border, total) = (shown.view.stdout_lines(), shown.view.total_lines());
+    // Both keep their share before any other line takes room.
     if let Some(block) = first {
-        shown.take(block.first, block.last, room / 3, false)?;
+        shown.take_start(block, room / 3)?;
     }
     if let Some(block) = last {
-        shown.take(block.first, block.last, room / 6, false)?;
+        shown.take_start(block, room / 6)?;
     }
     if let Some(unknown) = reading.unknown {
         shown.take(unknown, total, room / 6, false)?;
@@ -254,15 +294,55 @@ pub fn about(state: &CheckState, directory: &str) -> String {
             start,
         ),
     };
-    let started = i64::try_from(start.started_at)
-        .ok()
-        .and_then(|seconds| Timestamp::from_second(seconds).ok())
-        .map_or_else(|| "at an unknown time".to_owned(), utc_seconds_z);
     let _ = writeln!(
         text,
-        "started {started} in {}",
-        one_line(&start.working_directory, NAME_CHARS)
+        "started {} in {}{}",
+        started(start),
+        one_line(&start.working_directory, NAME_CHARS),
+        launch_words(start)
     );
+    text
+}
+
+fn started(start: &CheckStart) -> String {
+    i64::try_from(start.started_at)
+        .ok()
+        .and_then(|seconds| Timestamp::from_second(seconds).ok())
+        .map_or_else(|| "at an unknown time".to_owned(), utc_seconds_z)
+}
+
+fn launch_words(start: &CheckStart) -> String {
+    start
+        .launch
+        .as_ref()
+        .map_or_else(String::new, |launch| format!(", launch {launch}"))
+}
+
+/// The records that may each be of the launch looked for, the newest first.
+#[must_use]
+pub fn several(records: &[(CheckState, String)]) -> String {
+    let mut text = format!(
+        "{} records are of this very check, and which one is of your launch can't be told: don't run it again on their word\n",
+        records.len()
+    );
+    for (at, (state, directory)) in records.iter().enumerate() {
+        let end = match state {
+            CheckState::Ended(record) => record.verdict.words(),
+            CheckState::Running(_) => "still running",
+            CheckState::Unfinished(_) => "without a result, and nothing of it runs any more",
+        };
+        let start = state.start();
+        let line = format!(
+            "{directory}: started {}{}: {end}\n",
+            started(start),
+            launch_words(start)
+        );
+        if text.len() + line.len() + GROUP_BYTES > ANSWER_BYTES {
+            let _ = writeln!(text, "and {} older ones", records.len() - at);
+            break;
+        }
+        text.push_str(&line);
+    }
     text
 }
 
@@ -309,6 +389,7 @@ pub fn render(
     let mut shown = Shown {
         view,
         lines: BTreeMap::new(),
+        cut: BTreeSet::new(),
         room,
     };
     let whole =
@@ -325,7 +406,7 @@ pub fn render(
         );
         return text;
     }
-    let left = total - shown.lines.len() as u64;
+    let left = total - shown.whole_lines();
     if left == 0 && hidden.is_empty() {
         text.push_str("not shown: nothing\n");
     } else if left == 0 {
@@ -368,6 +449,7 @@ pub fn page(view: &dyn LineSource, from: u64, about: &str, directory: &str) -> i
     let mut shown = Shown {
         view,
         lines: BTreeMap::new(),
+        cut: BTreeSet::new(),
         room: ANSWER_BYTES.saturating_sub(200 + directory.len() + about.len()),
     };
     shown.take(from.max(1), total, usize::MAX, false)?;

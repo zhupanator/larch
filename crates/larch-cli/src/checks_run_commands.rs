@@ -27,9 +27,9 @@ use larch_core::{
     ChildEnvironment, ExternalProgram, Head, ProcessError, ProcessErrorKind, ProcessOutput,
     ProcessRequest, RepositoryRead as _,
     checked_run::{
-        CHECK_SCHEMA_VERSION, CheckCommand, CheckEnd, CheckRecord, CheckStart, CheckState,
-        EXIT_REFUSED, EXIT_UNPROVEN, EXIT_UNSUPPORTED, LineSource, Reader, Reading, Stream,
-        Verdict, about, judge, one_line, page, render,
+        CHECK_SCHEMA_VERSION, CheckCommand, CheckEnd, CheckProgram, CheckRecord, CheckStart,
+        CheckState, EXIT_REFUSED, EXIT_UNPROVEN, EXIT_UNSUPPORTED, LineSource, Reader, Reading,
+        Stream, Verdict, about, judge, one_line, page, render,
     },
     durable::flush,
     private_key_line, redact_output_line, redact_secrets_streaming,
@@ -37,6 +37,10 @@ use larch_core::{
 use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
 
 use crate::child_process::{ShutdownScope, keep_exit_code, shutdown_exit_code};
+
+mod find;
+
+pub use find::find;
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 /// Longest line read whole, so that a secret is never cut in two. The rest of a
@@ -69,13 +73,15 @@ const STDOUT_FILE: &str = "stdout.log";
 const STDERR_FILE: &str = "stderr.log";
 const VIEW_FILE: &str = "redacted.log";
 
-/// Arguments of `checks run`.
+/// Arguments of `checks run`, and of `checks find`, which looks for the record
+/// of a `checks run` with the same ones.
 #[derive(Args, Debug)]
 pub struct RunArguments {
     /// The checkout the check runs in: its top directory, absolute.
     #[arg(long)]
     repo_root: PathBuf,
-    /// Run the check in this directory of the checkout, not in its top one.
+    /// Run the check in this directory of the checkout, not in its top one. Not
+    /// for make, which would take another makefile there.
     #[arg(long)]
     directory: Option<PathBuf>,
     /// The run's or step's private directory, absolute and outside the
@@ -85,6 +91,10 @@ pub struct RunArguments {
     /// Stop the check after so many seconds.
     #[arg(long, default_value_t = 3600, value_parser = clap::value_parser!(u64).range(1..))]
     timeout_s: u64,
+    /// The caller's name for this one launch, new in the private directory:
+    /// `checks find` tells its record from every other by it.
+    #[arg(long, value_parser = launch_name)]
+    launch: Option<String>,
     /// The check's words: cargo test, clippy, check, build or fmt --check,
     /// pre-commit run, agent-lint or make <target>, with their arguments.
     #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
@@ -100,6 +110,15 @@ pub struct ShowArguments {
     /// The first line to print.
     #[arg(long, default_value_t = 1)]
     from: u64,
+}
+
+fn launch_name(name: &str) -> Result<String, String> {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte);
+    if (1..=64).contains(&name.len()) && name.bytes().all(plain) {
+        Ok(name.to_owned())
+    } else {
+        Err("a launch's name has 1 to 64 letters, digits, `_`, `-` and `.`".to_owned())
+    }
 }
 
 fn emit(text: &str) -> bool {
@@ -184,8 +203,7 @@ fn state_of(directory: &Path) -> Result<CheckState, String> {
     if let Some(record) = result_of(&real).map_err(failed)? {
         return Ok(CheckState::Ended(Box::new(record)));
     }
-    let start: CheckStart = open_file(&real.join(START_FILE))
-        .and_then(|file| Ok(serde_json::from_reader(file)?))
+    let start = start_of(&real)
         .map_err(|error| format!("{} tells of no check: {error}", directory.display()))?;
     // While this is held no check starts, so none takes this look for a run.
     let starting = open_file(&real.with_file_name(LOCK_FILE)).map_err(failed)?;
@@ -288,7 +306,17 @@ fn canonical_directory(path: &Path, name: &str) -> Result<PathBuf, String> {
     }
 }
 
-fn prepare(arguments: &RunArguments) -> Result<Prepared, Refusal> {
+/// What the arguments ask for, held against the forms and places a check may
+/// have. Nothing is written yet.
+struct Asked {
+    command: CheckCommand,
+    start: CheckStart,
+    working_directory: PathBuf,
+    /// Where the records are.
+    checks: PathBuf,
+}
+
+fn asked(arguments: &RunArguments) -> Result<Asked, Refusal> {
     let command = CheckCommand::parse(&arguments.check).map_err(|why| Refusal {
         exit: EXIT_UNSUPPORTED,
         why,
@@ -320,6 +348,13 @@ fn prepare(arguments: &RunArguments) -> Result<Prepared, Refusal> {
     if !working_directory.starts_with(&repo_root) {
         return Err("--directory is outside the checkout".to_owned().into());
     }
+    if command.program() == CheckProgram::Make && working_directory != repo_root {
+        return Err(Refusal {
+            exit: EXIT_UNSUPPORTED,
+            why: "make: it runs in the checkout's top directory alone; another one has another makefile"
+                .to_owned(),
+        });
+    }
     let tmpdir = canonical_directory(&arguments.tmpdir, "--tmpdir")?;
     if tmpdir.starts_with(&repo_root) {
         return Err(
@@ -346,8 +381,24 @@ fn prepare(arguments: &RunArguments) -> Result<Prepared, Refusal> {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs(),
+        launch: arguments.launch.clone(),
     };
-    let (directory, lock) = reserve(&tmpdir.join("checks"), &start)?;
+    Ok(Asked {
+        command,
+        start,
+        working_directory,
+        checks: tmpdir.join("checks"),
+    })
+}
+
+fn prepare(arguments: &RunArguments) -> Result<Prepared, Refusal> {
+    let Asked {
+        command,
+        start,
+        working_directory,
+        checks,
+    } = asked(arguments)?;
+    let (directory, lock) = reserve(&checks, &start)?;
     Ok(Prepared {
         command,
         start,
@@ -380,17 +431,17 @@ fn reserve(checks: &Path, start: &CheckStart) -> Result<(PathBuf, File), String>
         .map_err(failed)?;
     starting.lock().map_err(failed)?;
     let mut next = 1;
-    for entry in fs::read_dir(checks).map_err(failed)? {
-        let entry = entry.map_err(failed)?;
-        let Some(number) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<u64>().ok())
-        else {
-            continue;
-        };
+    for (number, directory) in numbered(checks).map_err(failed)? {
         next = next.max(number + 1);
-        settle_unfinished(&entry.path(), start)?;
+        settle_unfinished(&directory, start)?;
+        // An unreadable start is no obstacle once nothing runs there.
+        let earlier = start_of(&directory).ok().and_then(|start| start.launch);
+        if start.launch.is_some() && start.launch == earlier {
+            return Err(format!(
+                "this launch has a record already ({}); read that one, and give a new launch a new name",
+                directory.display()
+            ));
+        }
     }
     let directory = checks.join(next.to_string());
     fs::DirBuilder::new()
@@ -404,6 +455,27 @@ fn reserve(checks: &Path, start: &CheckStart) -> Result<(PathBuf, File), String>
         .map_err(|error| format!("{}: {error}", directory.display()))?;
     write_json(&directory, START_FILE, start).map_err(failed)?;
     Ok((directory, lock))
+}
+
+/// The numbered directories in `checks`, by their numbers.
+fn numbered(checks: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(checks)? {
+        let entry = entry?;
+        if let Some(number) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u64>().ok())
+        {
+            found.push((number, entry.path()));
+        }
+    }
+    found.sort_unstable();
+    Ok(found)
+}
+
+fn start_of(directory: &Path) -> io::Result<CheckStart> {
+    open_file(&directory.join(START_FILE)).and_then(|file| Ok(serde_json::from_reader(file)?))
 }
 
 /// A check that started and has no result either still runs, and then an equal
@@ -429,9 +501,7 @@ fn settle_with(lock: &File, directory: &Path, start: &CheckStart) -> Result<(), 
     if fs::symlink_metadata(directory.join(RESULT_FILE)).is_ok() {
         return Ok(());
     }
-    let earlier = open_file(&directory.join(START_FILE))
-        .and_then(|file| Ok(serde_json::from_reader::<_, CheckStart>(file)?));
-    let earlier = match earlier {
+    let earlier = match start_of(directory) {
         Ok(earlier) => earlier,
         // Nothing runs there, and there is no start to give a result to.
         Err(_) if free => return Ok(()),
@@ -443,14 +513,7 @@ fn settle_with(lock: &File, directory: &Path, start: &CheckStart) -> Result<(), 
         }
     };
     if !free {
-        let what = |start: &CheckStart| {
-            (
-                start.command.clone(),
-                start.repo_root.clone(),
-                start.working_directory.clone(),
-            )
-        };
-        if what(&earlier) == what(start) {
+        if earlier.is_same_check(start) {
             return Err(format!(
                 "the same check still runs ({}); wait for its result",
                 directory.display()
@@ -577,9 +640,9 @@ fn end_of(result: Result<ProcessOutput, ProcessError>) -> Ended {
     let gap = output.map_or_else(|| Some("the output was cut off".to_owned()), cut);
     match output.and_then(|output| output.status().code()) {
         // The check ended by itself, and only its output was lost.
-        Some(0) if !stopped => {
+        Some(code) if !stopped => {
             return Ended {
-                end: CheckEnd::Exited(0),
+                end: CheckEnd::Exited(code),
                 gap: Some(why),
                 stopped: None,
             };
@@ -628,6 +691,11 @@ impl Prepared {
                 stopped: None,
             },
         };
+        // Before the logs are read, which may take longer than a signal waits:
+        // the check's own failure stays the end of the command.
+        if let Some(status) = ended.end.failing_status() {
+            keep_exit_code(status);
+        }
         let [stdout, stderr] = written.map(|written| {
             written
                 .lock()
@@ -667,15 +735,11 @@ impl Prepared {
             log.as_deref(),
             view.as_ref().err().map(String::as_str),
         );
-        let exit = match end {
-            // The check's own failure stays the end of the command.
-            CheckEnd::Exited(code) if code != 0 => {
-                keep_exit_code(exit);
-                exit
-            }
-            // Else a signal to larch gives its own status to it.
-            _ => shutdown_exit_code().unwrap_or(exit),
-        };
+        // Without a failure of the check's own, a signal to larch gives its status.
+        let exit = end
+            .failing_status()
+            .or_else(shutdown_exit_code)
+            .unwrap_or(exit);
         let mut record = CheckRecord {
             start: self.start.clone(),
             seconds: clock.elapsed().as_secs(),

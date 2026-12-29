@@ -1373,6 +1373,9 @@ enum ChecksCommand {
     /// Run one supported check, keep its log and exit status, and answer shortly.
     #[command(name = "run")]
     Run(checks_run_commands::RunArguments),
+    /// Find the record of one `checks run` by the same arguments, running nothing.
+    #[command(name = "find")]
+    Find(checks_run_commands::RunArguments),
     /// Print further lines of a check's redacted output, running nothing.
     #[command(name = "show")]
     Show(checks_run_commands::ShowArguments),
@@ -3353,6 +3356,7 @@ fn run(
             checks_run_relevant_commands::checks_run_relevant(&arguments.arguments),
         ),
         Domain::Checks(ChecksCommand::Run(arguments)) => Ok(checks_run_commands::run(&arguments)),
+        Domain::Checks(ChecksCommand::Find(arguments)) => Ok(checks_run_commands::find(&arguments)),
         Domain::Checks(ChecksCommand::Show(arguments)) => Ok(checks_run_commands::show(&arguments)),
         Domain::Checks(ChecksCommand::FixerEvidence(arguments)) => Ok(
             checks_lint_fix_commands::checks_fixer_evidence(&arguments.arguments),

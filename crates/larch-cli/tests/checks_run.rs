@@ -447,6 +447,45 @@ fn a_check_runs_in_a_directory_of_the_checkout_alone() {
     assert!(sandbox.show(1, "1").1.contains(&format!(" in {place}\n")));
 }
 
+/// Another directory has another makefile, which larch knows nothing of.
+#[test]
+fn make_runs_in_the_top_directory_alone() {
+    let sandbox = Sandbox::new("");
+    fs::create_dir(sandbox.path("repo/sub")).expect("sub");
+    let makefile = "rust-check:\n\t@touch ran; echo RUST_CLIPPY_HOOK_RAN=false REASON=no-rust-changes\n";
+    for place in ["repo", "repo/sub"] {
+        fs::write(sandbox.path(place).join("Makefile"), makefile).expect("makefile");
+    }
+    let (code, answer) = sandbox.run(&["--directory", "sub", "make", "rust-check"]);
+    assert_eq!(code, Some(2), "{answer}");
+    assert!(answer.contains("unsupported, nothing was started: make: "), "{answer}");
+    assert!(!sandbox.path("repo/sub/ran").exists() && !sandbox.path("step/checks").exists());
+    let (code, answer) = sandbox.run(&["--directory", ".", "make", "rust-check"]);
+    assert_eq!(code, Some(0), "{answer}");
+}
+
+#[test]
+fn find_tells_of_a_launch_by_the_words_of_its_run() {
+    let sandbox = Sandbox::new("echo 'error: no build' >&2; exit 3\n");
+    let ask = |launch: &str| {
+        let mut words = sandbox.command(&["--launch", launch, "cargo", "build"]);
+        words[2] = "find".to_owned();
+        told(&sandbox.spawnable(&words).output().expect("find"))
+    };
+    let (code, none) = ask("check-1");
+    assert!(code == Some(3) && none.starts_with("no record of this launch"), "{none}");
+    let (code, _) = sandbox.run(&["--launch", "check-1", "cargo", "build"]);
+    assert_eq!(code, Some(3));
+    let (code, one) = ask("check-1");
+    assert_eq!(code, Some(0), "{one}");
+    assert!(one.starts_with("check failed: cargo build: the check itself exited 3; "), "{one}");
+    assert!(one.ends_with(", launch check-1\n"), "{one}");
+    let (code, twice) = sandbox.run(&["--launch", "check-1", "cargo", "build"]);
+    assert!(code == Some(86) && twice.contains("has a record already"), "{twice}");
+    let (code, bad) = sandbox.run(&["--launch", "a b", "cargo", "build"]);
+    assert!(code == Some(2) && bad.contains("a launch's name"), "{bad}");
+}
+
 /// A key is left out from mark to mark wherever they stand, and what is left
 /// out is told.
 #[test]

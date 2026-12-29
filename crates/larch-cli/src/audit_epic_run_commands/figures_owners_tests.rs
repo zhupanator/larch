@@ -838,9 +838,10 @@ mod audit_epic_run_figures_owners_tests {
         );
     }
 
-    /// One transcript with a gap leaves each sum it belongs in unknown.
+    /// What one transcript with a gap leaves out may belong in any row of its
+    /// role, one its agent has no part in too: the owner `b` may have waited.
     #[test]
-    fn a_gap_leaves_the_sums_it_belongs_in_unknown() {
+    fn a_gap_leaves_the_figures_of_its_role_lower_bounds() {
         let world = crafted(
             &[
                 (FIRST, "a", "s1 own", "08:00", "09:00"),
@@ -866,6 +867,7 @@ mod audit_epic_run_figures_owners_tests {
                 "a s1 own s1_own wait 3 2 4 1 2 3 0.2500",
                 "b s2 own s2_own edit - - - - - - -",
                 "b s2 own s2_own unread - - - - - - -",
+                "c s1 fix s1_fix wait 1 1 1 1 2 3 0.5000",
             ],
         );
         of(
@@ -894,8 +896,9 @@ mod audit_epic_run_figures_owners_tests {
             &shown,
             WORK[1],
             &[
-                "| owner | wait | 1 | 3 | - | 2 | 4 | 2 | 3 | 0.25 |",
-                "| owner | edit | 2 | - | - | - | - | - | - | ≥ 1.00 |",
+                "| owner | edit | 2 | ≥ 6 | - | ≥ 6 | ≥ 6 | ≥ 2 | ≥ 3 | ≥ 1.00 |",
+                "| owner | wait | ≥ 1 | ≥ 3 | - | ≥ 2 | ≥ 4 | ≥ 2 | ≥ 3 | ≥ 0.25 |",
+                "| fixer | wait | 1 | 1 | 100.0% | 1 | 1 | 2 | 3 | 0.50 |",
                 "| owner | unread | 1 | - | - | - | - | - | - | - |",
             ],
         );
@@ -903,7 +906,7 @@ mod audit_epic_run_figures_owners_tests {
             &shown,
             WORK[2],
             &[
-                "| owner | push | 2 | 2 | 1000 | - |",
+                "| owner | push | 2 | ≥ 2 | 1000 | ≥ 1000 |",
                 "| owner | unread | 1 | - | - | - |",
             ],
         );
@@ -911,7 +914,7 @@ mod audit_epic_run_figures_owners_tests {
             &shown,
             WORK[3],
             &[
-                "| owner | source | 2 | - | - | - | - | - | - |",
+                "| owner | source | 2 | ≥ 4 | ≥ 200 | ≥ 1 | ≥ 1 | ≥ 50 | - |",
                 "| owner | unread | 1 | - | - | - | - | - | - |",
             ],
         );

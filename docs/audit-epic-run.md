@@ -324,7 +324,7 @@ These tables hold no text of a message beyond the agents' descriptions and the v
 The four `agent-` tables come from the transcripts of each session's owners and fixers (roles `own` and `fix`), found and read as above. An agent whose transcript isn't found has one row in `agent-work.tsv`, with `transcript` `no` and `-` for what only its transcript tells, and none in the other three. A figure that isn't known is `-`, never 0. That holds for each figure a gap in a transcript touches, the gaps being those that [the costs](implement-epic.md#whether-a-cost-is-known) are read with:
 
 - **A request whose usage is incomplete** (no `input_tokens`, say) is counted, and its tokens aren't known: neither are its `context`, the `opening` when it is the first, nor the `output`, `read`, `written` and `cost` of its operation.
-- **A request that is left out** (no usage or no id, or a malformed line that may be one, as the last line of a running agent's can be) leaves unknown every count, token and cost of the agent, its `work` unless another request shows it is `engineering`, and the `opening` when it may come before the first request read. The agent has a row `unread` in `agent-operations.tsv` and `agent-moments.tsv` for what is left out. A malformed line does the same to `agent-reads.tsv`.
+- **A request that is left out** (no usage on any of its lines, a `null` being none, or no id, or a malformed line that may be one, as the last line of a running agent's can be) leaves unknown every count, token and cost of the agent, its `work` unless another request shows it is `engineering`, and the `opening` when it may come before the first request read. The agent has a row `unread` in `agent-operations.tsv` and `agent-moments.tsv` for what is left out. A malformed line does the same to `agent-reads.tsv`.
 - **A tier or speed the prices aren't for** leaves each `cost` unknown.
 
 The rest stays, such as the model observed.
@@ -530,12 +530,12 @@ They stand under *Owners*. An owner is a cost row of role `own` with an item, na
 - ***Owners' gaps, by the call before***: the owners' requests sent more than 300 seconds after the one before, and those that wrote their context again, by the tool call before them, from `owner-gaps.tsv`. A gap's time alone doesn't show that the cache lapsed; a context written again does.
 
 - ***Engineering agents by kind***: owners and fixers from `agent-work.tsv`, by whether an owner was its step's first or a successor, and engineering or procedural. A successor is told as in *Successors' start*: another owner of the step, of any session, sent its first request before it. Its name doesn't tell, since each session may count a step's owners from the start again. An owner is of *place unknown* when its own first request isn't recorded, or that of another owner of its step that may have come before it. An owner whose transcript wasn't read, or leaves out a request that may have been engineering, is of unknown work. *Dollars* are the recorded costs of all the row's agents. The means, the counts and the waits, with their dollars, are of the transcripts read alone.
-- ***Engineering requests by operation***: `agent-operations.tsv` by role and operation.
+- ***Engineering requests by operation***: `agent-operations.tsv` by role and operation. With an `unread` row, each figure of its role's rows is `≥` what is known, since what was left out may belong in any of them; a share is `-`. The two tables below do the same.
 - ***Context at pushes and repair decisions***: `agent-moments.tsv` by role and moment, with the mean and the highest context.
 - ***Text read again***: `agent-reads.tsv` by role and source.
 - ***Asked and observed assignments***: the agents of `agent-work.tsv` by the type, model and effort asked for and observed, with their mean opening context, which compares one agent type's start with another's.
 
-In these five, a sum is `-` when a transcript read doesn't tell its part, and a mean is of the figures known.
+In *Engineering agents by kind*, a count is `-` when a transcript read doesn't tell its part. In the three tables after it, such a sum is `≥` the parts that are known, or `-` with none. A mean is of the figures known.
 
 **Why an owner was started.** The last reason logged between the previous owner's first request and its own decides, by its first word. A reason is a note `own <n>: <reason>`, or version 58's line of phase `own <n>`. The previous owner's own, a line of its session with its number, is passed over.
 

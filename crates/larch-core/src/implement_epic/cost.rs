@@ -491,11 +491,11 @@ pub(crate) fn request_id(entry: &Value, two: bool) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
-/// The request an `assistant` line records, priced or not: one with usage,
-/// an id, and a model an API request named.
+/// The request an `assistant` line records, priced or not: one with usage (a
+/// `null` is none), an id, and a model an API request named.
 pub(crate) fn read_request(entry: &Value, two: bool) -> Option<Request> {
     let message = entry.get("message")?;
-    let usage = message.get("usage")?;
+    let usage = message.get("usage").filter(|usage| !usage.is_null())?;
     if message.get("model").and_then(Value::as_str) == Some(SYNTHETIC) {
         return None;
     }

@@ -552,6 +552,37 @@ mod agent_transcript_tests {
     }
 
     #[test]
+    fn a_null_usage_is_none() {
+        let mut bare = pushed();
+        bare["message"]["usage"] = Value::Null;
+        let unread = "unread - - - - - - -";
+        on_owner(&[bare.clone(), done()], |world| {
+            assert_eq!(did(world), "- - - - - claude-opus-5-6");
+            assert_eq!(
+                rest(world, "agent-operations.tsv"),
+                ["text - - - - - - -", unread]
+            );
+            assert_eq!(rest(world, "agent-moments.tsv"), ["- unread -"]);
+        });
+        // A later line of the request gives it: the push has that context,
+        // whether the line before says `null` or nothing.
+        for first in [bare, without(pushed(), "usage")] {
+            let usage = sent("03:06:01", "r1", 100, &text("pushed"));
+            on_owner(&[first, usage, done()], |world| {
+                assert_eq!(did(world), "engineering 100 2 1 1 claude-opus-5-6");
+                let rows = rest(world, "agent-operations.tsv");
+                assert_eq!(rows.len(), 2);
+                assert!(rows[0].starts_with("push 1 1 1 7 69 30 0."), "{rows:?}");
+                assert!(rows[1].starts_with("text 1 0 0 7 169 30 0."), "{rows:?}");
+                assert_eq!(
+                    rest(world, "agent-moments.tsv"),
+                    ["2026-01-02T03:06:00Z push 100"]
+                );
+            });
+        }
+    }
+
+    #[test]
     fn a_usage_short_of_a_count_leaves_its_tokens_and_dollars_unknown() {
         for key in ["input_tokens", "output_tokens"] {
             on_owner(&[without(pushed(), key), done()], |world| {

@@ -185,7 +185,8 @@ fn unended<'a>(
 }
 
 /// Those of `cut` whose own answer is saved, each reviewer's newest: the answer
-/// is there, its writer record names the CLI, and no call of `calls` gave it.
+/// is there, its writer record names the CLI, and no call of `calls` that began
+/// as late gave it: one that began before gave an answer since set aside.
 /// A CLI starts only where no answer is, so it is the newest lost call's.
 ///
 /// # Errors
@@ -203,7 +204,9 @@ pub fn saved(
             let answer = panel_answer::file_name(Role::Review, &round.to_string(), who);
             if saved.iter().any(|had| had.who == *who)
                 || !files.contains_key(&answer)
-                || calls.answer_started(who, by).is_some()
+                || calls
+                    .answer_started(who, by)
+                    .is_some_and(|start| start >= one.row.start.as_str())
             {
                 continue;
             }

@@ -14,6 +14,7 @@ use super::{
     read_step, real_clone, run_cli, step_texts, still_admitted, stop_signal, transport_reason,
     usage_row, with_setup,
 };
+use crate::implement_epic_commands::posting::owes_key;
 use crate::implement_epic_commands::{
     Outcome, ReviewCliArgs, Run, SortFindingsArgs, Verb,
     account::login_stop,
@@ -30,8 +31,9 @@ use larch_core::implement_epic::{
     cost::cli::{LOST, USAGE_FILE, UsageRow},
     forge::RunForge,
     panel_pins::{Cli, Role},
+    rounds,
     sorting::{
-        CHANGE_BRIEF, Route,
+        CHANGE_BRIEF, Inventory, Route,
         record::{self, Batch, State},
     },
     staging::stage_name,
@@ -111,6 +113,21 @@ fn uncertain_line(row: UsageRow) -> String {
     Lost { who, row }.line(&format!("by the same command with `--spent {JUDGE}`"))
 }
 
+/// Refuse to sort round `round` while an answer of it is to be replaced, whose
+/// claims would not be those of the one that takes its place (#10119).
+fn none_unfit(dir: &Path, files: &Files, round: u32) -> Result<(), String> {
+    files
+        .iter()
+        .find(|(name, text)| {
+            rounds::round_of_any(name) == Some(round) && owes_key(dir, name, text)
+        })
+        .map_or(Ok(()), |(name, _)| {
+            Err(format!(
+                "{name} is owed and has the BEGIN mark of a private key: make its `review-cli` call again, which asks its reviewer again, and then sort"
+            ))
+        })
+}
+
 /// Whether this judge's account and login may be used now, else why not.
 pub type Admitted<'a> = dyn Fn(Cli) -> Result<(), String> + Sync + 'a;
 
@@ -151,6 +168,7 @@ pub async fn sort_findings(
     let none = || none_uncertain(JUDGE, args.round);
     loop {
         let files = round_inputs::trusted(&dir)?;
+        none_unfit(&dir, &files, args.round)?;
         let found = Batch::of_round(&files, args.round)?;
         let state = found
             .as_ref()
@@ -340,7 +358,8 @@ async fn publish(
         unposted |= why.is_some();
         lines.extend(why);
     }
-    for claim in sorted.routed(Route::File) {
+    let filed: Vec<_> = sorted.routed(Route::File).cloned().collect();
+    for claim in (Inventory { claims: filed }).shown().claims {
         lines.push(format!("file {} {}", claim.id, claim.title));
     }
     let count = |route| sorted.routed(route).count();
@@ -384,7 +403,7 @@ fn request(
         round: args.round,
         attempt,
         prs: prs.to_vec(),
-        brief: brief(&batch.inventory.blinded(), &bound.prs),
+        brief: brief(&batch.inventory.shown().blinded(), &bound.prs),
         clone: real_clone(&args.clone)?,
         findings: None,
         answers: None,

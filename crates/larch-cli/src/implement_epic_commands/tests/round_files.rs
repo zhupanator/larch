@@ -459,6 +459,54 @@ mod round_files_tests {
         assert_eq!(bodies(&world, &pr).len(), 1);
     }
 
+    /// #10119: a file with a private key's BEGIN mark, in prose or before a key,
+    /// whole or cut off, is refused by its line, with what its writer does
+    /// next, and holds nothing up once that is done.
+    #[test]
+    fn a_file_with_a_key_mark_is_refused_by_its_line() {
+        const FILE: &str = "answers-1.md";
+        let [begin, end] =
+            ["-----BEGIN ", "-----END "].map(|side| format!("{side}PRIVATE KEY-----"));
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            let write =
+                |file: &str, text: &str| fs::write(dir(&world).join(file), text).expect(file);
+            write("findings-1.md", "## 1. not blocking: a\n");
+            let refused = |text: &str| {
+                write(FILE, text);
+                let why = try_post(&world, &pr, FILE).expect_err("refused");
+                let said = format!("{FILE} was not posted: its line 2 has the BEGIN mark");
+                assert!(why.starts_with(&said), "{why}");
+                assert!(why.ends_with("and post the file again"), "{why}");
+                assert!(!why.contains("-----"), "{why}");
+                assert!(!why.contains("MADE-UP-KEY"), "{why}");
+            };
+            let cut = format!("## 1. later: no\n{begin}\nMADE-UP-KEY\n");
+            refused(&format!("## 1. later: no\nsee `{begin}`\n"));
+            refused(&format!("{cut}{end}\n"));
+            refused(&cut);
+            assert_eq!(bodies(&world, &pr), [""; 0]);
+
+            // An older larch posted the last one, cut: it is there and no file.
+            let what = "Answers of review 1";
+            let whole = compose_protocol_two_comment("s1", FILE, what, &cut).expect("body");
+            let posted = redact_issue_text_outbound(&whole).expect("redacted");
+            assert_eq!(parse_comment("s1", &posted), None);
+            own(&world, &pr, FILE, "x");
+            let comments = |world: &World, body: String| {
+                let mut state = world.forge.state();
+                state.changes.get_mut(&pr).expect("pr").comments[0].body = body;
+                drop(state);
+            };
+            comments(&world, posted);
+            refused(&cut);
+            write(FILE, "## 1. later: no\na private key's BEGIN mark\n");
+            assert_eq!(post(&world, &pr, FILE), [format!("posted {pr} {FILE}")]);
+            assert_eq!(bodies(&world, &pr).len(), 2);
+            assert_eq!(posting::open_posts(&dir(&world)), Ok(Vec::new()));
+        }
+    }
+
     /// #9851: a triage is judged by every PR of the step, as a fetch reads
     /// them: the round's thread on one PR fixes the triage on the other.
     #[test]

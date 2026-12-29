@@ -555,7 +555,11 @@ impl Site {
         } else {
             directory.to_path_buf()
         };
-        let bare = asked.iter().any(|word| word == "--bare") || is_bare(&repository);
+        let bare = if target.is_some() {
+            asked.iter().any(|word| word == "--bare")
+        } else {
+            is_bare(&repository)
+        };
         let git = if bare {
             repository.clone()
         } else {

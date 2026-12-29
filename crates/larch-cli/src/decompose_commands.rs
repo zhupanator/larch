@@ -2181,9 +2181,7 @@ mod tests {
 
     #[cfg(unix)]
     fn write_executable(path: &Path, body: &str) {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::write(path, body).expect("write stub");
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod stub");
+        larch_test_support::write_program(path, body);
     }
 
     #[cfg(unix)]

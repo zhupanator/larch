@@ -8,8 +8,8 @@
 //! launcher never re-derives one.
 
 use crate::child_process::ShutdownScope;
+use crate::process_scope::env;
 use std::{
-    env,
     ffi::OsString,
     fs,
     io::Read as _,

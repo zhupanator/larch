@@ -607,10 +607,9 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             .open(dir.path().join("forge.test_lib.lock.takeover"))
             .expect("marker");
         let marker = HeldFile::lock(marker).expect("hold the marker");
-        assert_eq!(
-            take_over(&path, &dead, "1 s3 of e\n", TAKEOVER_WAIT),
-            Ok(Taken::No)
-        );
+        let (wait, start) = (Duration::from_millis(50), Instant::now());
+        assert_eq!(take_over(&path, &dead, "1 s3 of e\n", wait), Ok(Taken::No));
+        assert!(start.elapsed() >= wait, "it gave way too soon");
         assert_eq!(fs::read_to_string(&path).expect("lock"), dead);
         // The system lets go of a taker's marker when it ends; the file
         // itself, left behind, holds nobody off.

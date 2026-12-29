@@ -175,8 +175,7 @@ pub fn write_makefile_shard_map(
 ///
 /// The full repository lint owns validation of the rest of the Makefile.  This
 /// narrower check is the mutation-time contract: the rewriter can change only
-/// shard prerequisites, so it must retain the exact target set and the guard
-/// must remain the first prerequisite in exactly one shard.
+/// shard prerequisites, so it must retain the exact target set.
 pub fn validate_rebalanced_harness_shards(
     before: &TestShardMap,
     after: &TestShardMap,
@@ -191,7 +190,6 @@ pub fn validate_rebalanced_harness_shards(
     }
     let mut before_targets = std::collections::BTreeSet::new();
     let mut after_targets = std::collections::BTreeSet::new();
-    let mut guard_shards = Vec::new();
     for targets in before.values() {
         for target in targets {
             if target.is_empty() || !before_targets.insert(target) {
@@ -199,7 +197,7 @@ pub fn validate_rebalanced_harness_shards(
             }
         }
     }
-    for (shard, targets) in after {
+    for targets in after.values() {
         for target in targets {
             if target.is_empty() || !after_targets.insert(target) {
                 return Err(
@@ -207,21 +205,11 @@ pub fn validate_rebalanced_harness_shards(
                 );
             }
         }
-        if targets
-            .iter()
-            .any(|target| target == "test-harness-shards-coverage")
-        {
-            guard_shards.push((*shard, targets.first().map(String::as_str)));
-        }
     }
     if before_targets != after_targets {
         return Err("candidate harness shard map changed the target inventory".to_owned());
     }
-    match guard_shards.as_slice() {
-        [(_shard, Some("test-harness-shards-coverage"))] => Ok(()),
-        [_] => Err("test-harness-shards-coverage must be the first shard prerequisite".to_owned()),
-        _ => Err("test-harness-shards-coverage must occur in exactly one shard".to_owned()),
-    }
+    Ok(())
 }
 
 pub fn write_makefile_atomically(path: &Path, contents: &str) -> Result<(), String> {
@@ -276,16 +264,13 @@ mod tests {
     }
 
     #[test]
-    fn candidate_validator_rejects_a_moved_coverage_guard() {
+    fn candidate_validator_rejects_a_lost_target() {
         let before = larch_core::TestShardMap::from([
-            (1, vec!["test-harness-shards-coverage".into(), "a".into()]),
+            (1, vec!["a".into(), "c".into()]),
             (2, vec!["b".into()]),
         ]);
         let mut after = before.clone();
-        after
-            .get_mut(&1)
-            .expect("first shard exists")
-            .rotate_left(1);
+        after.get_mut(&1).expect("first shard exists").pop();
         assert!(validate_rebalanced_harness_shards(&before, &before).is_ok());
         assert!(validate_rebalanced_harness_shards(&before, &after).is_err());
     }

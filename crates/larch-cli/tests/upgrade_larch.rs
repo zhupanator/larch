@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 use assert_cmd::Command;
+use larch_test_support::write_program;
 use predicates::prelude::*;
 use std::{
     fs,
@@ -50,7 +51,7 @@ impl Harness {
         let new_root = cache.join("2.0.0");
         install_root(&old_root, "1.0.0", &state, &registry, &log);
         install_root(&new_root, "2.0.0", &state, &registry, &log);
-        write_executable(
+        write_program(
             &fake_bin.join("claude"),
             &claude_script(&state, &registry, &log, &old_root, &new_root),
         );
@@ -159,7 +160,9 @@ fn auxiliary_commands_preserve_their_machine_output() {
 fn no_op_repairs_and_verifies_the_binary_without_python() {
     let harness = Harness::new();
     harness.set_installed("2.0.0");
-    fs::remove_file(harness.new_root.join("bin/larch")).expect("remove broken binary");
+    for part in ["bin/larch", "bin/larch.text"] {
+        fs::remove_file(harness.new_root.join(part)).expect("remove broken binary");
+    }
     harness
         .command()
         .env("CLAUDE_PLUGIN_ROOT", &harness.new_root)
@@ -276,7 +279,7 @@ fn preflight_uses_the_driver_root_when_the_install_target_predates_the_flag() {
     // `--preflight-release` (e.g. 53.x), which errors on the flag. The preflight
     // must still succeed by running the driver's (CLAUDE_PLUGIN_ROOT) larch.sh,
     // not the install target's.
-    write_executable(
+    write_program(
         &harness.old_root.join("scripts/larch.sh"),
         "#!/bin/sh\ncase \"$1\" in\n--preflight-release) echo 'unexpected argument' >&2; exit 1 ;;\nesac\n",
     );
@@ -913,9 +916,9 @@ fn install_root(root: &Path, version: &str, state: &Path, registry: &Path, log: 
     )
     .expect("manifest");
     let binary = identity_script(version, log);
-    write_executable(&root.join("bin-template"), &binary);
-    write_executable(&root.join("bin/larch"), &binary);
-    write_executable(
+    write_program(&root.join("bin-template"), &binary);
+    write_program(&root.join("bin/larch"), &binary);
+    write_program(
         &root.join("scripts/larch.sh"),
         &bootstrap_script(root, version, state, registry, log),
     );
@@ -957,8 +960,8 @@ case "${{1:-}}" in
       exec /bin/sleep 60
     fi
     if [ ! -x '{root}/bin/larch' ]; then
-      /bin/cp '{root}/bin-template' '{root}/bin/larch'
-      /bin/chmod 755 '{root}/bin/larch'
+      /bin/ln '{root}/bin-template' '{root}/bin/larch'
+      /bin/cp '{root}/bin-template.text' '{root}/bin/larch.text'
     fi
     exec '{root}/bin/larch' "$@"
     ;;
@@ -1056,11 +1059,4 @@ esac
         new_root = new_root.display(),
         source = SOURCE
     )
-}
-
-fn write_executable(path: &Path, body: &str) {
-    fs::write(path, body).expect("script write");
-    let mut permissions = fs::metadata(path).expect("script metadata").permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(path, permissions).expect("script permissions");
 }

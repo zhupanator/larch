@@ -8,19 +8,20 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
     use super::super::{World, names};
     use crate::implement_epic_commands::{
         JobWaitArgs, RecordArgs, StopJobsArgs,
-        bindings::set_test_var,
+        bindings::{set_test_host, set_test_var},
         replying::{newest_owner_of, record, stop_jobs},
         watching::job_wait,
     };
     use larch_adapters::SystemProcessIdentityHost;
     use larch_core::{
-        RegistryEntry, checked_dir, epoch_now,
+        ProcessIdentityHost as _, RegistryEntry, checked_dir, epoch_now,
         implement_epic::{
             forge::ForgeKind,
             table::{StateTable, Step, StepKind, StepState},
         },
         log_paths, read_process_identity, resolve_run_id, result_env_path, write_entry_at,
     };
+    use larch_test_support::{FAKE_DAEMON_PID, FakeProcess, FakeProcessHost, fake_registry_entry};
     use nix::{
         sys::signal::{Signal, killpg},
         unistd::Pid,
@@ -30,6 +31,7 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
         os::unix::process::CommandExt as _,
         path::{Path, PathBuf},
         process::Command,
+        rc::Rc,
         thread,
         time::{Duration, Instant},
     };
@@ -62,7 +64,7 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
             .expect("table");
         let registry = world.scratch().join("registry");
         set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
-        set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.2");
+        set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.05");
         (world, registry)
     }
 
@@ -85,7 +87,10 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
 
     /// Leave `job` running under the step directory `dir`, registered in
     /// `registry` as `bgjob start` registers it: a shell in its own process
-    /// group that ignores TERM, so only the KILL after the grace ends it.
+    /// group that ignores TERM, so only the KILL after the grace ends it. The
+    /// processes are real, so each stop takes a pause or two of a tenth of a
+    /// second between looks at them, in the sessions with many jobs a second
+    /// or more in all.
     pub fn leave(dir: &Path, registry: &Path, job: &str) -> Left {
         leave_in(dir, registry, job, &env::current_dir().expect("cwd"))
     }
@@ -156,6 +161,23 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
         left
     }
 
+    /// Register `job` in `registry` as a job under `dir` that runs on and on,
+    /// and give this thread's `wait` the host it runs on, whose clock only
+    /// the wait moves. No process is started.
+    pub fn runs_on(dir: &Path, registry: &Path, job: &str) -> Rc<FakeProcessHost> {
+        let tmpdir = checked_dir(dir, "tmpdir", true).expect("tmpdir");
+        let run_id = resolve_run_id("", &tmpdir, &tmpdir);
+        let mut entry = fake_registry_entry(&tmpdir, &run_id, job);
+        entry.clone_path = tmpdir;
+        write_entry_at(&entry, Some(registry)).expect("registry row");
+        let host = Rc::new(FakeProcessHost::new(&[(
+            FAKE_DAEMON_PID,
+            FakeProcess::Live,
+        )]));
+        set_test_host(Some(host.clone()));
+        host
+    }
+
     /// `wait` reads the job's row under the thread's registry root: with no
     /// row there it names that root's path.
     #[test]
@@ -185,10 +207,9 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
     #[test]
     fn wait_on_a_live_job_waits_the_chunk_the_test_sets() {
         let (world, registry) = world();
-        set_test_var("LARCH_IMPLEMENT_EPIC_AWAIT_SECONDS", "1");
+        set_test_var("LARCH_IMPLEMENT_EPIC_AWAIT_SECONDS", "7");
         let dir = world.run.step_dir("s4").expect("dir");
-        let _left = leave(&dir, &registry, "ci");
-        let started = Instant::now();
+        let host = runs_on(&dir, &registry, "ci");
         let lines = job_wait(&JobWaitArgs {
             run: world.run.dir.clone(),
             step: "s4".to_owned(),
@@ -198,14 +219,10 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
         .expect("wait")
         .lines;
         assert!(
-            lines.iter().any(|line| line == "running ci 1 s"),
+            lines.iter().any(|line| line == "running ci 7 s"),
             "{lines:?}"
         );
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "{:?}",
-            started.elapsed()
-        );
+        assert_eq!(host.monotonic_now(), Duration::from_secs(7));
     }
 
     /// `stop-jobs` finds the job left in the thread's registry and stops it

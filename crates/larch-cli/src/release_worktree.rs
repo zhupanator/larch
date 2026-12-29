@@ -423,7 +423,11 @@ fn failed(path: &Path, error: &io::Error) -> String {
 
 /// Try briefly to lock `root`. `None` means another process holds it.
 pub fn lock(root: &Path) -> Result<Option<HeldFile>, String> {
-    lock_within(root, LOCK_WAIT)
+    #[cfg(test)]
+    let limit = tests::LOCK_LIMIT.get().unwrap_or(LOCK_WAIT);
+    #[cfg(not(test))]
+    let limit = LOCK_WAIT;
+    lock_within(root, limit)
 }
 
 /// Try to lock `root` until `limit` has passed, and at least once.
@@ -594,6 +598,18 @@ pub mod tests {
         process::Command,
         time::SystemTime,
     };
+
+    thread_local! {
+        /// How long this thread's tries at a lock last, when not
+        /// [`LOCK_WAIT`].
+        pub(super) static LOCK_LIMIT: Cell<Option<Duration>> = const { Cell::new(None) };
+    }
+
+    /// While a test holds a lock that others must be refused, let their tries
+    /// at it last a moment, not [`LOCK_WAIT`].
+    pub fn short_lock_waits(short: bool) {
+        LOCK_LIMIT.set(short.then_some(Duration::from_millis(20)));
+    }
 
     /// What the scripted compile makes.
     const LIBRARY: &str = "target/release/library";
@@ -1026,6 +1042,7 @@ pub mod tests {
 
         let running = lock(&root).expect("lock");
         assert!(running.is_some());
+        short_lock_waits(true);
         KeptWorktree::create(&root, &worktrees, &fixture.early, |_| {
             panic!("two builds share a directory")
         })
@@ -1087,8 +1104,7 @@ pub mod tests {
         );
         let hook = hooks.join("post-checkout");
         fs::create_dir_all(&hooks).expect("hooks");
-        fs::write(&hook, "#!/bin/sh\nexit 1\n").expect("hook");
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&hook, "#!/bin/sh\nexit 1\n");
         let unused = |_: &Path| -> Result<(), String> { panic!("no checkout") };
         fixture
             .worktrees(&repo)

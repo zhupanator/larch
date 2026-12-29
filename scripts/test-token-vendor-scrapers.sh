@@ -20,6 +20,8 @@ unset LARCH_EXECUTION_ISSUES_LOG SESSION_ENV_PATH LARCH_TOKEN_LEDGER
 unset LARCH_TOKEN_SESSION_ID LARCH_CLAUDE_SOURCE_FILE LARCH_TIMING_LEDGER
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+# shellcheck source=crates/larch-test-support/isolation/write-program.sh
+source "$REPO_ROOT/crates/larch-test-support/isolation/write-program.sh"
 # scripts/larch.sh is the only approved Rust entrypoint and reads this root.
 export CLAUDE_PLUGIN_ROOT="$REPO_ROOT"
 PASS=0
@@ -121,14 +123,14 @@ eq "claude_sub malformed fallback" "0 0 0 0" "$claude_bad"
 
 STUB_BIN="$TMP/bin"
 mkdir -p "$STUB_BIN"
-cat > "$STUB_BIN/cursor" <<'EOF'
+# larch starts the second name instead when the machine has managed accounts.
+for name in cursor cursor-agent; do
+    write_program "$STUB_BIN/$name" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '{"result":"reviewer prose only","usage":{"inputTokens":5,"outputTokens":6,"cacheReadTokens":7,"cacheWriteTokens":8}}\n'
 EOF
-chmod +x "$STUB_BIN/cursor"
-# larch starts the second name instead when the machine has managed accounts.
-cp "$STUB_BIN/cursor" "$STUB_BIN/cursor-agent"
+done
 
 OUT_FILE="$TMP/cursor-review.txt"
 # `agent launch-review` is Rust-owned (#8115), so retain this launcher smoke
@@ -158,15 +160,15 @@ fi
 if command -v jq >/dev/null 2>&1; then
     LCI_BIN="$TMP/lci-bin"
     mkdir -p "$LCI_BIN"
-    cat > "$LCI_BIN/cursor" <<'STUB_EOF'
+    for name in cursor cursor-agent; do
+        write_program "$LCI_BIN/$name" <<'STUB_EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '{"result":"stub","usage":{"inputTokens":1,"outputTokens":2,"cacheReadTokens":3,"cacheWriteTokens":4}}\n'
 STUB_EOF
-    chmod +x "$LCI_BIN/cursor"
-    cp "$LCI_BIN/cursor" "$LCI_BIN/cursor-agent"
+    done
 
-    cat > "$LCI_BIN/codex" <<'STUB_EOF'
+    write_program "$LCI_BIN/codex" <<'STUB_EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 output_path=""
@@ -179,7 +181,6 @@ done
 printf 'stub codex transcript payload\n' > "$output_path"
 printf '{"type":"token_usage","usage":{"input_tokens":7777,"cached_input_tokens":7000,"output_tokens":222}}\n'
 STUB_EOF
-    chmod +x "$LCI_BIN/codex"
 
     LCI_SCRATCH="$TMP/lci-scratch"
     mkdir -p "$LCI_SCRATCH"

@@ -138,6 +138,10 @@ pub(super) fn take(path: &Path, line: &str) -> Result<Taken, String> {
 /// way.
 pub(super) const TAKEOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// Between two tries at a take-over; shorter in the tests, which race many.
+const TAKEOVER_POLL: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 1 } else { 10 });
+
 /// Take over the lock at `path` from the dead holder whose line `read` was.
 /// Take-overs of one lock go one at a time, under `<lock>.takeover`, an
 /// advisory lock of the system's that is let go when its holder's process
@@ -173,7 +177,7 @@ pub(super) fn take_over(
                     return Ok(Taken::No);
                 }
                 marker = again;
-                std::thread::sleep(left.min(std::time::Duration::from_millis(10)));
+                std::thread::sleep(left.min(TAKEOVER_POLL));
             }
             Err((_, fs::TryLockError::Error(error))) => {
                 return Err(format!("{}: {error}", marker_path.display()));

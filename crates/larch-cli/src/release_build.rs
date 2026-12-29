@@ -726,7 +726,7 @@ fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::release_worktree::tests::Fixture;
+    use crate::release_worktree::tests::{Fixture, short_lock_waits};
     use larch_core::HeldFile;
     use std::{
         cell::Cell,
@@ -749,8 +749,7 @@ mod tests {
 
     fn fake_tool(directory: &Path, name: &str, script: &str) {
         let tool = directory.join(name);
-        fs::write(&tool, format!("#!/bin/bash\n{script}\n")).expect("tool");
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&tool, &format!("#!/bin/bash\n{script}\n"));
     }
 
     /// Make a `cargo` of this script and return an environment that finds it.
@@ -935,8 +934,8 @@ mod tests {
         let directory = tempfile::tempdir().expect("directory");
         let root = directory.path().join("cache");
         let binary = directory.path().join("larch");
-        fs::write(&binary, "#!/bin/sh\nprintf 'larch 1.2.3\\n'\n").expect("binary");
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).expect("mode");
+        // The archive holds the file alone, so it can't be a link that needs its text.
+        larch_test_support::replace_program(&binary, "#!/bin/sh\nprintf 'larch 1.2.3\\n'\n");
         fs::write(directory.path().join("LICENSE"), "license\n").expect("license");
         let builds = Cell::new(0);
         let get = |identity: &BuildIdentity<'_>| {
@@ -1060,7 +1059,9 @@ mod tests {
         // A kept worktree that another process holds is never shared.
         call(failure()).err().expect("failure");
         let held = HeldFile::lock(fs::File::open(root.join("lock")).expect("lock")).expect("held");
+        short_lock_waits(true);
         let refused = call(Ok(())).err();
+        short_lock_waits(false);
         assert_eq!(refused, Some("nothing else builds".to_owned()));
         assert_eq!(compiled().len(), 2);
         forget(&root, &worktrees, &identity);

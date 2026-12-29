@@ -480,8 +480,8 @@ pub use process::{
 };
 pub use process_identity::{
     COMMAND_LOG_LIMIT, DESIGN_STEP3_KILL_LOG_FILE, DESIGN_STEP3_LOOP_IDENTITY_FILE,
-    DESIGN_STEP3_MISSING_PID_GRACE, DESIGN_STEP3_WRAPPER_DETACHED_FILE, EVIDENCE_NOT_STORED,
-    IMPLEMENT_STEP5_KILL_LOG_FILE, IMPLEMENT_STEP5_LOOP_IDENTITY_FILE,
+    DESIGN_STEP3_MISSING_PID_GRACE, DESIGN_STEP3_WRAPPER_DETACHED_FILE, ENV_TEST_PATIENCE_S,
+    EVIDENCE_NOT_STORED, IMPLEMENT_STEP5_KILL_LOG_FILE, IMPLEMENT_STEP5_LOOP_IDENTITY_FILE,
     IMPLEMENT_STEP5_WRAPPER_DETACHED_FILE, IdentityProbeOutput, JobGroups, JobStopRequest,
     KillLogEvent, KillTargetSnapshot, PROBE_ATTEMPTS, PROCESS_IDENTITY_CAPTURE_ATTEMPTS,
     PROCESS_IDENTITY_CAPTURE_SLEEP, PROCESS_IDENTITY_PS_TIMEOUT, PS_LSTART_FIELD_COUNT,
@@ -493,7 +493,7 @@ pub use process_identity::{
     bounded_command, collect_descendants, collect_process_group_members,
     collect_process_group_members_checked, confirm_process_group_absent,
     confirm_process_group_absent_by, identity_to_json, normalize_command_signature,
-    parse_ps_identity, probe_process_identity, processes_naming, read_identity_record,
+    parse_ps_identity, patience, probe_process_identity, processes_naming, read_identity_record,
     read_live_process_identity, read_process_identity, read_stable_process_identity,
     result_env_has_step3_status, teardown_loop_identity, teardown_step5_loop_identity,
     terminate_validated_process_group, terminate_validated_process_group_and_confirm,

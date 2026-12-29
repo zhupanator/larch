@@ -5,7 +5,6 @@ use larch_adapters::accounts::process_account_decision;
 use larch_core::{VendorProgram, account_vendor};
 use std::{
     env, fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -40,11 +39,6 @@ fn as_cargo_starts(program: &Path) -> Command {
     let mut command = Command::new(repository().join(runner));
     command.arg(program);
     command
-}
-
-fn executable(path: &Path, script: &str) {
-    fs::write(path, script).expect("script");
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("mode");
 }
 
 /// A developer's home, whose accounts and CLIs record that they were used.
@@ -89,7 +83,7 @@ impl Developer {
             .map(|vendor| account_vendor(vendor).executables())
             .concat()
         {
-            executable(
+            larch_test_support::write_program(
                 &developer.home.path().join(".local/bin").join(name),
                 &script,
             );
@@ -296,6 +290,73 @@ fn the_cleanup_removes_only_the_folders_of_ended_runs() {
         for directory in kept {
             assert!(directory.exists(), "{}", directory.display());
         }
+    }
+}
+
+/// The folders of tests go once their process has ended, and nobody waits.
+#[test]
+fn the_folders_of_ended_processes_are_removed_in_the_background() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for argument in ["/usr/bin/true", "--clean"] {
+        let (checkout, runner, _homes) = checkout_with_runner();
+        let runs = |arguments: &[&str]| {
+            let output = Command::new(&runner)
+                .args(arguments)
+                .env("TMPDIR", checkout.path())
+                .output()
+                .expect("a run");
+            assert!(output.status.success(), "{}", text(&output));
+            String::from_utf8(output.stdout).expect("text")
+        };
+        let folders = checkout
+            .path()
+            .join(format!("larch-test-runs-{}", nix::unistd::Uid::current()));
+        // This process stands for a test of another run that still goes.
+        let kept = [
+            format!("{}-7", std::process::id()),
+            ENDED.to_owned(),
+            format!("{ENDED}-7-8"),
+            format!("{ENDED}-7x"),
+        ]
+        .map(|name| folders.join(name));
+        let ended = [format!("{ENDED}-7"), format!("{ENDED_TEST}-7")].map(|name| folders.join(name));
+        for folder in kept.iter().chain(&ended) {
+            fs::create_dir_all(folder.join("0")).expect("directory");
+        }
+        fs::set_permissions(&folders, fs::Permissions::from_mode(0o700)).expect("mode");
+        runs(&[argument]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while ended.iter().any(|folder| folder.exists()) {
+            assert!(std::time::Instant::now() < deadline, "{argument}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        for folder in &kept {
+            assert!(folder.join("0").exists(), "{}", folder.display());
+        }
+        let given = runs(&["/bin/sh", "-c", "printf %s \"$LARCH_TEST_RUN_FOLDER\""]);
+        assert_eq!(given, folders.display().to_string());
+    }
+}
+
+/// The folders are never made or removed through what another user could place.
+#[test]
+fn a_symlink_in_place_of_the_folders_is_refused() {
+    let (checkout, runner, _homes) = checkout_with_runner();
+    let elsewhere = checkout.path().join("elsewhere");
+    fs::create_dir_all(elsewhere.join(ENDED)).expect("directory");
+    let folders = checkout
+        .path()
+        .join(format!("larch-test-runs-{}", nix::unistd::Uid::current()));
+    std::os::unix::fs::symlink(&elsewhere, folders).expect("symlink");
+    for argument in ["/usr/bin/true", "--clean"] {
+        let output = Command::new(&runner)
+            .arg(argument)
+            .env("TMPDIR", checkout.path())
+            .output()
+            .expect("a run");
+        assert!(!output.status.success(), "{}", text(&output));
+        assert!(elsewhere.join(ENDED).exists());
     }
 }
 

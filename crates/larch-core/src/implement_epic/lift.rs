@@ -392,7 +392,40 @@ pub fn bypassed(line: &str) -> Option<(String, String)> {
     (!what.is_empty()).then(|| (what.to_owned(), url.trim().to_owned()))
 }
 
-/// `note` with `added` after it and a `; `.
+/// Parts the notes that a step's note is made of (#10081).
+pub const NOTE_SEPARATOR: &str = " ; ";
+
+/// The parts of a step's `note`, trimmed: a reader finds its own whether
+/// [`NOTE_SEPARATOR`] parts them or the bare `; ` of earlier runs.
+pub fn note_parts(note: &str) -> impl Iterator<Item = &str> {
+    note.split("; ").map(str::trim)
+}
+
+/// `note` without the [`note_parts`] that `gone` names. What was on both
+/// sides of one is parted by [`NOTE_SEPARATOR`]; any other semicolon, which
+/// may be a sentence's own, stays as it was.
+#[must_use]
+pub fn note_without(note: &str, gone: impl Fn(&str) -> bool) -> String {
+    let mut kept = String::new();
+    let mut cut = false;
+    for part in note.split("; ") {
+        if gone(part.trim()) {
+            cut = true;
+            continue;
+        }
+        if cut && !kept.is_empty() {
+            kept.truncate(kept.trim_end().len());
+            kept.push_str(NOTE_SEPARATOR);
+        } else if !kept.is_empty() {
+            kept.push_str("; ");
+        }
+        kept.push_str(part);
+        cut = false;
+    }
+    kept.trim().to_owned()
+}
+
+/// `note` with `added` after it and a [`NOTE_SEPARATOR`].
 ///
 /// A note of `-` or none becomes `added` alone. A note that has `added` as an
 /// entry already, wherever it stands, is kept, so a record made again adds
@@ -403,10 +436,11 @@ pub fn with_note(note: &str, added: &str) -> String {
     if note.is_empty() || note == "-" {
         return added.to_owned();
     }
-    if format!("; {note}; ").contains(&format!("; {added}; ")) {
+    let parts = |text| note_parts(text).collect::<Vec<_>>().join("; ");
+    if format!("; {}; ", parts(note)).contains(&format!("; {}; ", parts(added))) {
         return note.to_owned();
     }
-    format!("{note}; {added}")
+    format!("{note}{NOTE_SEPARATOR}{added}")
 }
 
 /// GitHub's lift (#9199): one admin merge at the agreed head.

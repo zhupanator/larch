@@ -42,8 +42,7 @@ impl World {
         }
         fs::create_dir_all(root.join("bin")).expect("bin");
         let agent = root.join("bin/cursor-agent");
-        fs::write(&agent, "#!/bin/sh\n").expect("agent");
-        fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&agent, "#!/bin/sh\n");
         let mut vendors = account_vendors();
         vendors.push(&Invented);
         let world = Self {

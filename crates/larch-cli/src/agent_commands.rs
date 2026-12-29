@@ -1,9 +1,9 @@
 //! Vendor-agent commands composed over typed core and adapter boundaries.
 
 use crate::child_process::ShutdownScope;
+use crate::process_scope::env;
 use std::{
     collections::BTreeMap,
-    env,
     ffi::{OsStr, OsString},
     fmt::Write as _,
     fs,
@@ -613,7 +613,7 @@ fn admission(
         user_home: Path::new(&home),
         variable,
     });
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = crate::implement_epic_commands::programs::programs();
     let programs: Vec<_> = VENDOR_DESCRIPTORS
         .values()
         .map(larch_core::VendorDescriptor::program)

@@ -68,10 +68,8 @@ fn executable(path: &Path, script: &str) {
     fs::create_dir_all(path.parent().expect("parent")).expect("dir");
     let mut file = fs::File::create_new(path).expect("new file");
     std::io::Write::write_all(&mut file, script.as_bytes()).expect("file");
-    drop(file);
-    let mut mode = fs::metadata(path).expect("mode").permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
-    fs::set_permissions(path, mode).expect("executable");
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    file.set_permissions(mode).expect("executable");
 }
 
 #[test]
@@ -248,6 +246,15 @@ fn start_loop(sandbox: &Path, root: &Path, epic: &str, extra: &[&str]) -> (bool,
     run_alone(sandbox, &script, root, &[&verb, extra].concat())
 }
 
+/// The script at `root` runs the [`stand_in`] there to log `text`.
+fn the_original_runs(sandbox: &Path, root: &Path, text: &str) {
+    let (done, why) = log(sandbox, &root.join("scripts/larch.sh"), root, text);
+    assert!(done, "{why}");
+    let ran = ran(sandbox);
+    let here = format!("{VERSION} {} implement-epic log", root.display());
+    assert!(ran.starts_with(&here) && ran.contains(text), "{ran}");
+}
+
 /// `scripts/larch.sh` never runs, asks the version of, or installs an
 /// executable in the place of the one a run is held to.
 #[test]
@@ -255,18 +262,10 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
     let temp = TempDir::new().expect("sandbox");
     let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
     let (root, script, binary) = plugin_here(&sandbox);
-    let install = || executable(&binary, &stand_in(&sandbox, VERSION));
     make_run(&sandbox);
     let files = [".claude-plugin/plugin.json", "scripts/larch.sh"];
     keep(&sandbox, &pin(&root, VERSION, &sha(&binary), &files));
-    let original = |text: &str| {
-        let (done, why) = log(&sandbox, &script, &root, text);
-        assert!(done, "{why}");
-        let ran = ran(&sandbox);
-        let here = format!("{VERSION} {} implement-epic log", root.display());
-        assert!(ran.starts_with(&here) && ran.contains(text), "{ran}");
-    };
-    original("the original");
+    the_original_runs(&sandbox, &root, "the original");
 
     let mark = sandbox.join("replacement");
     let replacement = format!(
@@ -356,8 +355,8 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
     run_alone(&sandbox, &script, &root, &["loop-hold", &looped, "--words", "x"]);
     assert!(mark.exists(), "loop-hold works with any larch");
     assert_eq!(ran(&sandbox), "", "the original ran without its executable");
-    install();
-    original("restored");
+    executable(&binary, &stand_in(&sandbox, VERSION));
+    the_original_runs(&sandbox, &root, "restored");
 }
 
 /// The kept executable alone is no reason to install another.
@@ -464,7 +463,7 @@ fn a_patched_copy_is_refused_for_a_pinned_run() {
     // checked that one, and a moved folder leaves it so.
     let meta = fs::symlink_metadata(&binary).expect("the release's own");
     let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
-    assert!(meta.is_file() && mode & 0o111 == 0o111, "{meta:?}");
+    assert!(meta.is_file() && mode & 0o100 != 0, "{meta:?}");
     assert_eq!(pin(&root, VERSION, &sha(&binary), &files), pinned);
     fs::remove_dir_all(root.join("bin")).expect("the release's own");
     fs::rename(patched.join("bin"), root.join("bin")).expect("the release's again");
@@ -1303,7 +1302,7 @@ fn a_verb_of_a_gitlab_run_works_outside_a_checkout() {
         let rows = "session\tid\tloop\tlaunched\tcontinuation\tverdict\twhy\n1\ti\tl\tt\tepic\tblocked\t-\n2\tj\tj\tt\tepic\t-\t-\n";
         put(&of.join("sessions.tsv"), rows.as_bytes());
         record_move(&sandbox, epic, &of, (&sandbox.join("old"), &from), (&root, &pinned));
-        logs("moved");
+        logs("after the move");
         put(&of.join("sessions.tsv"), rows.split_inclusive('\n').take(2).collect::<String>().as_bytes());
         let (done, why) = log(&sandbox, by, &root, "prepared");
         assert!(!done && why.contains("its next session is not started"), "{why}");

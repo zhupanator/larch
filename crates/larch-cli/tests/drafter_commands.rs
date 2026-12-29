@@ -400,31 +400,105 @@ fn codex_exec_promotes_its_sentinel_and_records_outer_launcher_metadata() {
     );
 }
 
-/// Without the setting that the test runner makes, each launch keeps the startup
-/// lock for half a second. So the second of two gets it after the first's, and
-/// both together take a second at least.
+/// Two launches with a long delay, ended and unlocked with the test.
+#[cfg(target_os = "macos")]
+struct LockedLaunches {
+    lock: PathBuf,
+    user: String,
+    children: Vec<std::process::Child>,
+}
+
+#[cfg(target_os = "macos")]
+impl LockedLaunches {
+    /// Start a launch whose vendor writes the inode of the lock it starts under.
+    fn start(&mut self, fixture: &DraftFixture) {
+        let body = format!(
+            "ls -di '{}' > '{1}.new'\nmv '{1}.new' '{1}'\n",
+            self.lock.display(),
+            fixture.path.join("lock-seen").display()
+        );
+        let vendor = codex_writing("done\n").replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{body}"), 1);
+        vendor_fixture(&fixture.path, "codex", &vendor);
+        let prepared = launcher(&fixture.path);
+        let mut command = Command::new(prepared.get_program());
+        for (name, value) in prepared.get_envs() {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        let child = command
+            .env("USER", &self.user)
+            .env("LARCH_EXTERNAL_STARTUP_LOCK_DELAY", "600")
+            .args(["agent", "launch-codex-exec", "--output"])
+            .arg(fixture.path.join("output.txt"))
+            .args(["--timeout", "60", "--prompt", "do work", "--workdir"])
+            .arg(&fixture.repo)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("launch");
+        self.children.push(child);
+    }
+
+    fn inode(&self) -> Option<u64> {
+        use std::os::unix::fs::MetadataExt as _;
+        fs::metadata(&self.lock).ok().map(|lock| lock.ino())
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for LockedLaunches {
+    fn drop(&mut self) {
+        for child in &mut self.children {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = fs::remove_dir(&self.lock);
+    }
+}
+
+/// The inode in a vendor's note, once it is there.
+#[cfg(target_os = "macos")]
+fn lock_seen(fixture: &DraftFixture) -> u64 {
+    let note = fixture.path.join("lock-seen");
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !note.exists() {
+        assert!(std::time::Instant::now() < limit, "no vendor started");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let text = fs::read_to_string(note).expect("note");
+    let inode = text.split_whitespace().next().expect("a lock at the vendor's start");
+    inode.parse().expect("inode")
+}
+
+/// Each vendor starts under a lock of its own launch, so the second launch waited
+/// for the first one's to go. A launch that took no lock would show none, or the
+/// other's. No speed of the machine changes that.
 #[cfg(target_os = "macos")]
 #[test]
-fn two_launches_at_once_start_their_vendors_one_after_the_other() {
-    let fixtures = [DraftFixture::new(), DraftFixture::new()];
-    let started = std::time::Instant::now();
-    std::thread::scope(|scope| {
-        for fixture in &fixtures {
-            vendor_fixture(&fixture.path, "codex", &codex_writing("done\n"));
-            scope.spawn(|| {
-                launcher(&fixture.path)
-                    .env("USER", format!("larch-test-two-{}", std::process::id()))
-                    .env_remove("LARCH_EXTERNAL_STARTUP_LOCK_DELAY")
-                    .args(["agent", "launch-codex-exec", "--output"])
-                    .arg(fixture.path.join("output.txt"))
-                    .args(["--timeout", "60", "--prompt", "do work", "--workdir"])
-                    .arg(&fixture.repo)
-                    .assert()
-                    .success();
-            });
-        }
-    });
-    assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+fn a_second_launch_waits_for_the_lock_that_the_first_keeps_for_its_delay() {
+    let user = format!("larch-test-two-{}", std::process::id());
+    let mut launches = LockedLaunches {
+        lock: PathBuf::from(format!("/tmp/larch-external-startup-{user}.lock")),
+        user,
+        children: Vec::new(),
+    };
+    let (first, second) = (DraftFixture::new(), DraftFixture::new());
+    launches.start(&first);
+    let firsts = lock_seen(&first);
+    // Longer than the default delay of 0.5 s, which would have let it go.
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    assert_eq!(launches.inode(), Some(firsts), "the delay of the setting");
+
+    launches.start(&second);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(launches.inode(), Some(firsts), "the second took no lock");
+    assert!(!second.path.join("lock-seen").exists(), "the second waits");
+    fs::remove_dir(&launches.lock).expect("let the first's lock go");
+    let seconds = lock_seen(&second);
+    assert_ne!(seconds, firsts);
+    assert_eq!(launches.inode(), Some(seconds));
 }
 
 #[test]

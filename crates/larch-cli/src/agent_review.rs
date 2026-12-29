@@ -1245,7 +1245,7 @@ fn launch_cursor(
         );
         return 1;
     };
-    let Ok(startup_lock) = startup_lock_config(VendorProgram::Cursor, Some("0")) else {
+    let Ok(startup_lock) = startup_lock_config(VendorProgram::Cursor) else {
         preflight_failure(
             args,
             artifacts,
@@ -1624,7 +1624,7 @@ fn external_agent_poll_interval() -> Duration {
 
 fn acquire_startup_lock(program: VendorProgram) -> Option<StartupLockRelease> {
     let root = shared_startup_lock_root()?;
-    let config = startup_lock_config(program, None).ok()?;
+    let config = startup_lock_config(program).ok()?;
     external_startup_lock_acquire(&root, &config)
         .ok()
         .and_then(|state| external_startup_lock_release_after(state, &config).ok())

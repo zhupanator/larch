@@ -317,24 +317,17 @@ fn auth_retry_limit() -> usize {
         .unwrap_or(DEFAULT_AUTH_RETRIES)
 }
 
-/// The shared startup lock as the operator's settings make it. `release_delay` is
-/// for a caller that doesn't follow `LARCH_EXTERNAL_STARTUP_LOCK_DELAY`.
+/// The shared startup lock as the operator's settings make it.
 ///
 /// # Errors
 /// Returns [`StartupLockError::UnsafeUser`] for a `USER` that is no file name.
-pub fn startup_lock_config(
-    program: VendorProgram,
-    release_delay: Option<&str>,
-) -> Result<StartupLockConfig, StartupLockError> {
-    startup_lock_config_from(program, platform_name(), release_delay, |name| {
-        env::var(name).ok()
-    })
+pub fn startup_lock_config(program: VendorProgram) -> Result<StartupLockConfig, StartupLockError> {
+    startup_lock_config_from(program, platform_name(), |name| env::var(name).ok())
 }
 
 fn startup_lock_config_from(
     program: VendorProgram,
     platform: &str,
-    release_delay: Option<&str>,
     setting: impl Fn(&str) -> Option<String>,
 ) -> Result<StartupLockConfig, StartupLockError> {
     StartupLockConfig::from_values(
@@ -343,10 +336,7 @@ fn startup_lock_config_from(
         setting(env_names::USER).as_deref(),
         setting("LARCH_EXTERNAL_STARTUP_LOCK_TTL").as_deref(),
         setting("LARCH_EXTERNAL_STARTUP_LOCK_TRIES").as_deref(),
-        release_delay
-            .map(str::to_owned)
-            .or_else(|| setting("LARCH_EXTERNAL_STARTUP_LOCK_DELAY"))
-            .as_deref(),
+        setting("LARCH_EXTERNAL_STARTUP_LOCK_DELAY").as_deref(),
     )
 }
 
@@ -358,7 +348,7 @@ fn hold_startup_lock(
     program: VendorProgram,
 ) -> Option<larch_adapters::vendor_lifecycle::StartupLockRelease> {
     let root = shared_startup_lock_root()?;
-    let config = startup_lock_config(program, None).ok()?;
+    let config = startup_lock_config(program).ok()?;
     let state = external_startup_lock_acquire(&root, &config).ok()?;
     external_startup_lock_release_after(state, &config).ok()
 }
@@ -386,9 +376,7 @@ pub fn cursor_preflight_verdict(caller: &str) -> ReviewAuthVerdict {
             "{caller}: could not resolve the shared vendor startup-lock directory"
         ));
     };
-    // Release delay `0`: the preflight holds the shared vendor startup lock only
-    // for its own keychain read and must not add latency to a concurrent launch.
-    let Ok(startup_lock) = startup_lock_config(VendorProgram::Cursor, Some("0")) else {
+    let Ok(startup_lock) = startup_lock_config(VendorProgram::Cursor) else {
         return refuse(format!(
             "{caller}: USER is unusable as a startup-lock path component"
         ));
@@ -1096,7 +1084,7 @@ mod startup_lock_tests {
     }
 
     #[test]
-    fn a_launch_follows_the_operators_settings_and_a_caller_may_fix_the_delay() {
+    fn a_launch_follows_the_operators_settings() {
         let set = |name: &str| {
             let value = match name {
                 "USER" => "operator",
@@ -1107,11 +1095,10 @@ mod startup_lock_tests {
             };
             Some(value.to_owned())
         };
-        let config = |delay| {
-            startup_lock_config_from(VendorProgram::Codex, "Darwin", delay, set).expect("config")
-        };
-        assert_eq!(config(None), expected(Some("7"), Some("9"), Some("0.25")));
-        assert_eq!(config(Some("0")), expected(Some("7"), Some("9"), Some("0")));
+        assert_eq!(
+            startup_lock_config_from(VendorProgram::Codex, "Darwin", set).expect("config"),
+            expected(Some("7"), Some("9"), Some("0.25"))
+        );
     }
 
     #[test]
@@ -1130,7 +1117,7 @@ mod startup_lock_tests {
                 }
                 value.map(str::to_owned)
             };
-            let config = startup_lock_config_from(VendorProgram::Codex, "Darwin", None, set);
+            let config = startup_lock_config_from(VendorProgram::Codex, "Darwin", set);
             assert_eq!(
                 config.expect("config"),
                 expected(None, None, None),

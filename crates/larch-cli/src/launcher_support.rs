@@ -836,8 +836,7 @@ pub fn cursor_launch_credential(
             format!("{prefix}: could not resolve the shared vendor startup-lock directory"),
         )
     })?;
-    // Held for the keychain read alone: a launch at the same time must not wait longer.
-    let startup_lock = startup_lock_config(VendorProgram::Cursor, Some("0")).map_err(|_error| {
+    let startup_lock = startup_lock_config(VendorProgram::Cursor).map_err(|_error| {
         (
             1,
             format!("{prefix}: USER is unusable as a startup-lock path component"),

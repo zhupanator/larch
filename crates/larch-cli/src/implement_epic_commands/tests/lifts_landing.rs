@@ -1040,7 +1040,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     }
 
     #[test]
-    fn an_authorized_lift_brings_a_stale_base_in_first() {
+    fn an_authorized_lift_brings_a_base_behind_in_first() {
         for kind in KINDS {
             for by in [By::Answer, By::Nothing] {
                 let lifting = Lifting::new(kind, StepKind::Issue, by);

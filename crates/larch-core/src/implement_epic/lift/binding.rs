@@ -633,7 +633,7 @@ impl Lifting<'_, '_> {
     }
 
     /// The MR read now is still the one to merge: open, ready, at `head`,
-    /// into `base`, with the target's tip in the head.
+    /// into `base`, not behind a target GitLab insists on.
     async fn stands(&self, head: &str, base: &str) -> Result<(), Stop> {
         let now = self
             .run

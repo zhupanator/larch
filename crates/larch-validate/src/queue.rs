@@ -154,6 +154,17 @@ impl Queue {
         Ok((request, alive))
     }
 
+    /// The requests whose worker died and left programs.
+    pub fn dead(&self) -> Result<Vec<Request>, String> {
+        let mut dead = Vec::new();
+        for request in self.requests()? {
+            if request.path("children").exists() && !request.is_alive()? {
+                dead.push(request);
+            }
+        }
+        Ok(dead)
+    }
+
     /// Whether every request asked before this one has ended. The dead ones
     /// among them are returned, for their programs have to be stopped first.
     pub fn turn(&self, request: &Request) -> Result<(bool, Vec<Request>), String> {

@@ -391,7 +391,12 @@ fn patched_copy(sandbox: &Path, root: &Path, files: &[&str]) -> PathBuf {
     for file in files.iter().chain(&["bin/larch"]) {
         let to = patched.join(file);
         fs::create_dir_all(to.parent().expect("parent")).expect("dir");
-        fs::copy(root.join(file), to).expect("copied");
+        match fs::read_to_string(root.join(file)) {
+            Ok(script) if script.starts_with("#!") => install_script(&to, &script),
+            _ => {
+                fs::copy(root.join(file), to).expect("copied");
+            }
+        }
     }
     put(&patched.join("patch.json"), b"{}\n");
     let receipt = format!(

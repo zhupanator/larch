@@ -255,7 +255,7 @@ jobs:
           report() { cargo llvm-cov report --ignore-filename-regex '(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$' --lcov --output-path "$1"; awk -F: -v n="$2" '$1=="LF"{f+=$2} $1=="LH"{h+=$2} END{printf "RESULT coverage %s %.3f%% (%d of %d)\n",n,100*h/f,h,f}' "$1"; }
           report target/llvm-cov/lcov.info all
           echo "RESULT first report done after $(($(date +%s) - m))"
-          rm $T/policy-*.profraw
+          rm $T/integ-policy-*.profraw
           report "$RUNNER_TEMP/tests.info" tests-alone
           find $T/debug -type f -perm -u+x -size +1M | sort
           echo "RESULT report unpack=$((m - s)) export=$(($(date +%s) - m))"

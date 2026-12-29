@@ -395,7 +395,7 @@ fn count_start(
 }
 
 /// The steps a scripted job of a live process holds, without an agent.
-fn scripted_steps(run: &Run, table: &StateTable) -> Vec<String> {
+pub(super) fn scripted_steps(run: &Run, table: &StateTable) -> Vec<String> {
     table
         .steps
         .iter()

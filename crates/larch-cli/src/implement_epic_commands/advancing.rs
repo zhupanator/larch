@@ -17,8 +17,8 @@ use super::{
     },
     reviewers, reviewing, round_files, round_inputs,
     scripted::claim_script,
-    steps::HANDBACK_RECORDED,
-    watching::owner_context,
+    steps::{HANDBACK_RECORDED, scripted_steps},
+    watching::{newest_progress, owner_context},
     write_atomic,
 };
 use crate::bgjob_commands::entries_left_under;
@@ -39,7 +39,11 @@ use larch_core::implement_epic::{
     timeline::Tier,
     utc_now, waiting,
 };
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 /// Exit status of an operation that something holds: it goes on later.
 const HELD_EXIT: u8 = 8;
@@ -155,6 +159,60 @@ pub(super) fn operations(
         }
     }
     (found, unsure)
+}
+
+/// What the session's watch says of the steps that go on without an owner:
+/// `advanced` for each hand-back to record, else, once in `wake` seconds, what
+/// nobody works on: a due operation whose step showed nothing new for as long
+/// and that nothing holds, and one whose records can't tell.
+///
+/// # Errors
+/// Fails on a file error.
+pub(super) fn watched(
+    run: &Run,
+    now: i64,
+    last_wake: Option<i64>,
+    wake: u64,
+) -> Result<Vec<String>, String> {
+    if !run.exists("state.tsv") {
+        return Ok(Vec::new());
+    }
+    let table = run.table()?;
+    let (found, unsure) = operations(run, &table, &scripted_steps(run, &table));
+    let ended: Vec<String> = found
+        .iter()
+        .filter(|(_, standing)| **standing == Standing::Unrecorded)
+        .map(|(step, _)| format!("advanced {step}: run `record --step {step}`"))
+        .collect();
+    let wake = i64::try_from(wake).unwrap_or(600);
+    if !ended.is_empty() || last_wake.is_some_and(|time| now - time < wake) {
+        return Ok(ended);
+    }
+    let held = scheduler::held(&table, &run.waiting()?)
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    let mut lines: Vec<String> = unsure.into_iter().map(|(_, line)| line).collect();
+    for step in found
+        .iter()
+        .filter(|(step, standing)| **standing == Standing::Due && !held.contains(*step))
+        .map(|(step, _)| step)
+        .filter(|_| !run.exists("draining"))
+    {
+        let dir = run.dir.join("steps").join(step);
+        if newest_progress(&dir).is_some_and(|time| now - time < wake) {
+            continue;
+        }
+        let job =
+            kept(&dir, ADVANCE_FILE, Advance::parse)?.map_or_else(|| "-".to_owned(), |had| had.job);
+        lines.push(format!(
+            "idle {step} {job}: nothing takes its operation on: run `next`"
+        ));
+    }
+    if !lines.is_empty() {
+        run.write("last-wake", &format!("{now}\n"))?;
+    }
+    Ok(lines)
 }
 
 /// Refuse an owner for a step that goes on without one.

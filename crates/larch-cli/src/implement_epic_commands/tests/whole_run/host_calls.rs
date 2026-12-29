@@ -61,7 +61,9 @@ impl fmt::Display for HostCall {
 /// The wait schedule: each command the briefs run as a job, and the bounded
 /// waits of 150 s it is given in every scripted run. The numbers are fixed,
 /// not measured, so two sides of a comparison wait alike.
-const JOBS: [(&str, usize); 13] = [
+const JOBS: [(&str, usize); 14] = [
+    // The waits of its `ci-wait` and its `review-first`, each one `watch`.
+    ("advance", 18),
     ("clone", 2),
     ("ci-wait", 10),
     ("review-panel", 4),
@@ -92,12 +94,11 @@ fn operation(verb: &str) -> Operation {
             Operation::Preparation
         }
         "checks run" | "shell check" | "ci-wait" | "review-first" | "review-panel"
-        | "review-cli" | "land" => Operation::Dispatch,
+        | "review-cli" | "land" | "advance" => Operation::Dispatch,
         "checks show" | "watch" | "wait" | "settle" | "check-worker" | "checks merge"
         | "post-merge" => Operation::Collection,
-        "checkpoint" | "record" | "log" | "round-post" | "round-count" | "clean" => {
-            Operation::Recording
-        }
+        "checkpoint" | "record" | "log" | "round-post" | "round-count" | "clean" | "transfer"
+        | "land-record" => Operation::Recording,
         _ => panic!("`{verb}` has no operation in host_calls.rs"),
     }
 }
@@ -122,7 +123,10 @@ pub fn of_verb(caller: Caller, verb: &str) -> Vec<HostCall> {
     };
     let mut calls = vec![call(operation(verb), Form::Launch)];
     calls.extend(vec![call(Operation::Collection, Form::Wait); *waits]);
-    calls.push(call(Operation::Collection, Form::Read));
+    // `watch` says how an `advance` ended.
+    if verb != "advance" {
+        calls.push(call(Operation::Collection, Form::Read));
+    }
     calls
 }
 

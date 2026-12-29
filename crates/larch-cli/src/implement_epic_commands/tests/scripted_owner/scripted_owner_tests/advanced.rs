@@ -10,11 +10,15 @@ use super::{
 use crate::implement_epic_commands::{
     AdvanceArgs, Outcome, Run, Verb,
     advancing::{Ports, advance_at, refuse_owner},
+    binding::Pace,
+    tests::block_on,
+    watching::watch_once,
 };
 use larch_core::implement_epic::{
     advance::{ADVANCE_FILE, TRANSFER_FILE, Transfer},
     ci::Conclusion,
-    forge::{ForgeKind, Mergeability},
+    forge::{ChangeState, ForgeKind, Mergeability},
+    settings::Settings,
 };
 use std::{fs, path::PathBuf};
 
@@ -226,7 +230,69 @@ fn a_damaged_record_is_named(kind: ForgeKind) {
     assert!(next(&owner).contains(&"start s1 issue".to_owned()));
 }
 
+/// One look of the session's watch, `ahead` seconds from now.
+fn watch(owner: &Owner, ahead: i64) -> Vec<String> {
+    let run = Run::open(&PathBuf::from(&owner.run)).expect("run");
+    let pace = Pace::fake(jiff::Timestamp::now().as_second() + ahead);
+    let settings = Settings {
+        await_seconds: 0,
+        ..Settings::default()
+    };
+    let looked = block_on(watch_once(&run, &pace, &settings, None, true));
+    looked.expect("watch").lines
+}
+
+/// Acceptance 5: the session's one watch tells of an operation that ended,
+/// and, once in a while, of one that nobody takes on or can tell.
+fn the_watch_sees_operations(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    let waiting = ["watch: waiting"];
+    assert_eq!(watch(&owner, 0), waiting);
+    let idle = ["idle s1 -: nothing takes its operation on: run `next`"];
+    assert_eq!(watch(&owner, 700), idle);
+    assert_eq!(watch(&owner, 710), waiting);
+    let draining = PathBuf::from(&owner.run).join("draining");
+    fs::write(&draining, "\n").expect("draining");
+    assert_eq!(watch(&owner, 1400), waiting);
+    fs::remove_file(&draining).expect("draining");
+
+    let made = owner.read(TRANSFER_FILE);
+    owner.write(TRANSFER_FILE, "{");
+    let said = watch(&owner, 2100);
+    assert!(said[0].starts_with("uncertain s1 "), "{said:?}");
+    owner.write(TRANSFER_FILE, &made);
+    advance(&owner);
+    let ended = ["advanced s1: run `record --step s1`"];
+    assert_eq!(watch(&owner, 2110), ended);
+    owner.s1("record", &[]);
+    assert_eq!(watch(&owner, 2120), waiting);
+}
+
+/// Acceptance 6: a target that moved, or a PR closed, is an owner's again.
+fn a_moved_target_is_an_owners(kind: ForgeKind) {
+    for closed in [false, true] {
+        let owner = clean_panel(kind);
+        transferred(&owner);
+        {
+            let mut state = owner.world.forge.state();
+            let change = state.changes.get_mut(&owner.pr).expect("pr");
+            if closed {
+                change.state = ChangeState::Closed;
+            } else {
+                change.base = "other".to_owned();
+            }
+        }
+        advance(&owner);
+        let said = handback(&owner, "next");
+        assert!(said.starts_with("first review: "), "{said}");
+        assert_eq!(owner.cli_calls(), [0; 4]);
+    }
+}
+
 on_both! {
+    watched_on_github watched_on_gitlab the_watch_sees_operations;
+    target_on_github target_on_gitlab a_moved_target_is_an_owners;
     clean_on_github clean_on_gitlab a_clean_step_is_agreed;
     findings_on_github findings_on_gitlab findings_are_an_owners;
     red_on_github red_on_gitlab a_red_and_a_conflict_are_fixed;

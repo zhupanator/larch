@@ -22,9 +22,10 @@ mod baseline_tests {
         rounds::{check, compile, context_at, fix, reserve, settle},
         scenario_a::at_context,
         scenario_g::{late, progressed},
-        served::serve,
+        served::{default_green, serve},
     };
     use larch_core::implement_epic::{
+        advance,
         forge::ForgeKind,
         table::{Step, StepKind},
     };
@@ -42,6 +43,21 @@ mod baseline_tests {
 
     /// [`step`], its session and owners calling by handle where `by_handle`.
     fn step_by(kind: ForgeKind, course: Course, by_handle: bool) -> Harness {
+        opened(kind, by_handle, |owner, head| {
+            context(owner);
+            owner.green(head);
+            let (head, counts) = course(owner, head);
+            round_count(owner, counts.rounds);
+            owner.land(&head, &counts);
+            owner.session.harness.acting(Caller::Session);
+            let recorded = owner.session.record_handback("s1");
+            assert_eq!(recorded.last().map(String::as_str), Some("next merged"));
+        })
+    }
+
+    /// Step `s1` from its owner's start to its open PR, then `rest`, which
+    /// gets the owner and the PR's head and ends with the merge recorded.
+    fn opened(kind: ForgeKind, by_handle: bool, rest: impl FnOnce(&Owner, &str)) -> Harness {
         let harness = Harness::new(kind);
         harness.by_handle.set(by_handle);
         let n = names(kind);
@@ -66,17 +82,69 @@ mod baseline_tests {
         };
         harness.acting(Caller::Owner);
         let head = owner.open(&issue);
-        context(&owner);
-        owner.green(&head);
-        let (head, counts) = course(&owner, &head);
-        round_count(&owner, counts.rounds);
-        owner.land(&head, &counts);
-        harness.acting(Caller::Session);
-        let recorded = session.record_handback("s1");
-        assert_eq!(recorded.last().map(String::as_str), Some("next merged"));
+        rest(&owner, &head);
         pass(&session);
         harness.finish();
         harness
+    }
+
+    /// A step whose owner transfers its push (#9828): the session takes it
+    /// through CI and a clean first review, and lands it, with no other owner.
+    fn transferred(kind: ForgeKind) -> Harness {
+        opened(kind, false, |owner, head| {
+            let (session, pr) = (owner.session, owner.pr);
+            context_at(owner, 160_000);
+            owner.verb("context", &[]);
+            let headings = advance::HEADINGS.map(|heading| format!("## {heading}\nnone\n"));
+            owner.write("evidence.md", &headings.concat());
+            let file = session.step_dir("s1").join("evidence.md");
+            let file = file.display().to_string();
+            let said = owner.verb("transfer", &["--prs", pr, "--heads", head, "--file", &file]);
+            assert!(said[0].starts_with("transfer 160"), "{said:?}");
+            owner.write("handback.md", &format!(
+                "step: s1\nverdict: more\nmr: {pr}\nhead: {head}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: -\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 0\nblocking: -\nother: -\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: first review\nleft: none\n"
+            ));
+            session.harness.acting(Caller::Session);
+            session.record_handback("s1");
+            returned(session.harness, "s1");
+            assert_eq!(pass(session), ["advance s1", "go"]);
+            session.verb("advance", &["--step", "s1", "--job", "advance-1"]);
+            let line = "advanced s1: run `record --step s1`";
+            assert_eq!(session.verb("watch", &[]), [line]);
+            session.verb("record", &["--step", "s1"]);
+            session.checkpoint();
+            assert_eq!(pass(session), ["land s1", "go"]);
+            let landed = session.verb("land", &["--step", "s1", "--prs", pr, "--heads", head]);
+            let file = session.step_dir("s1").join("land-1.out");
+            fs::write(&file, landed.join("\n") + "\n").expect("output");
+            let file = file.display().to_string();
+            let recorded = session.verb("land-record", &["--step", "s1", "--file", &file]);
+            let landed = recorded
+                .iter()
+                .find_map(|line| line.strip_prefix("landed "));
+            let (project, commit) = landed
+                .and_then(|line| line.split_once(' '))
+                .expect("landed");
+            default_green(session.harness, project, commit);
+            session.verb("post-merge", &["--project", project, "--commit", commit]);
+            session.verb("clean", &["--step", "s1"]);
+            session.checkpoint();
+        })
+    }
+
+    /// The Agent call of `step`'s first owner has ended, by Claude Code's record.
+    fn returned(harness: &Harness, step: &str) {
+        let dir = harness.transcript.with_extension("").join("subagents");
+        let meta = dir.join(format!("agent-{step}.meta.json"));
+        let text = fs::read_to_string(&meta).expect("meta");
+        let mut value: serde_json::Value = serde_json::from_str(&text).expect("json");
+        value["finished"] = serde_json::Value::Bool(true);
+        fs::write(&meta, value.to_string()).expect("meta");
+        // Only an agent that started after its brief is that brief's.
+        let log = dir.join(format!("agent-{step}.jsonl"));
+        let text = fs::read_to_string(&log).expect("transcript");
+        let now = jiff::Timestamp::now().to_string();
+        fs::write(&log, text.replace("2026-01-01T00:02:00Z", &now)).expect("transcript");
     }
 
     /// One scheduler pass of the session: the waiting list, `next`, whose
@@ -497,6 +565,21 @@ mod baseline_tests {
                 "session delivered session.md 1",
             ],
         );
+    }
+
+    /// #9828: against [`CLEAN_FIRST`] the owner makes fewer calls and the
+    /// session more; the panel, what each agent gets and the end stay the same.
+    #[test]
+    fn a_transferred_clean_step_changes_the_listed_calls_on_both_forges() {
+        on_both(|kind| {
+            let (before, after) = (CLEAN_FIRST.on(kind), seen_in(&transferred(kind)));
+            let changed = difference(&before.calls, &after.calls);
+            let listing = include_str!("fixtures/transferred/clean.txt");
+            assert_eq!(changed.join("\n") + "\n", listed(listing));
+            assert_eq!(before.asked, after.asked);
+            assert_eq!(before.given, after.given);
+            assert_eq!(before.end, after.end);
+        });
     }
 
     #[test]

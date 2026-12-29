@@ -252,10 +252,13 @@ fn wait_until_settled(sandbox: &Sandbox, step: &str, tmpdir: &Path) -> String {
 fn wait_for_second_poll(lease: &Path) {
     wait_for_file(lease, "the running wait");
     // Its second lease shows that the first poll, which saw the row, is over.
-    let modified = || fs::metadata(lease).and_then(|metadata| metadata.modified());
-    let first = modified().expect("first lease");
+    let modified = || {
+        let lease = fs::metadata(lease).expect("wait lease");
+        lease.modified().expect("time of the wait lease")
+    };
+    let first = modified();
     let deadline = Instant::now() + DEADLINE;
-    while modified().is_ok_and(|now| now == first) {
+    while modified() == first {
         assert!(Instant::now() < deadline, "the wait never polled again");
         sleep(QUICK_POLL);
     }

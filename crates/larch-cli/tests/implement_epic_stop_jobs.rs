@@ -415,11 +415,15 @@ fn a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone() {
         &[
             "/bin/sh",
             "-c",
-            "cd \"$0\" && exec /bin/sleep 120",
+            "cd \"$0\" && : > ../../inside && exec /bin/sleep 120",
             clone.to_str().expect("utf8 path"),
         ],
     );
-    sleep(Duration::from_millis(500));
+    // `clean` stops the step's jobs only when a process works in the clone. One
+    // that comes there later finds the clone gone.
+    wait_until("the worker in its clone", || {
+        sandbox.step("s5").join("inside").exists()
+    });
     let cleaned = sandbox.verb_job("s5", "clean");
     assert_eq!(cleaned[0], "stopped s5 worker", "{cleaned:?}");
     assert!(!cleaned.iter().any(|line| line.contains("clean-1")), "{cleaned:?}");

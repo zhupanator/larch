@@ -7,6 +7,7 @@
 
 use super::forge::{Issue, Parent};
 use super::is_token;
+use super::lift::NOTE_SEPARATOR;
 use super::table::{
     AGREED_SUFFIX, StateTable, Step, StepKind, StepState, project_of, reference_parts,
 };
@@ -360,8 +361,8 @@ pub fn note_mark(issue: &str) -> String {
 
 /// The step's note after the split.
 ///
-/// It is `<note>; split: part 1 of the split posted on <issue>; parts
-/// <steps>; left: parts <steps>`, without the leading `<note>; ` for an
+/// It is `<note> ; split: part 1 of the split posted on <issue>; parts
+/// <steps>; left: parts <steps>`, without the leading `<note> ; ` for an
 /// empty note. A note that already holds the mark is kept as it is.
 #[must_use]
 pub fn split_note(note: &str, issue: &str, parts: &[String]) -> String {
@@ -374,7 +375,7 @@ pub fn split_note(note: &str, issue: &str, parts: &[String]) -> String {
     if note.is_empty() || note == "-" {
         added
     } else {
-        format!("{note}; {added}")
+        format!("{note}{NOTE_SEPARATOR}{added}")
     }
 }
 

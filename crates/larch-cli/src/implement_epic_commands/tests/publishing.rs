@@ -1,7 +1,7 @@
 //! What `round-post`, `decide`, `round-adopt` and a fetch take for a step's
 //! round files, and on which PR (#9786), on both fake forges.
 #[cfg(test)]
-mod publishing_tests {
+pub mod publishing_tests {
     use super::super::{World, lines, names};
     use crate::implement_epic_commands::{
         DecideArgs, Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs,
@@ -344,7 +344,7 @@ mod publishing_tests {
     }
 
     /// The record of a review of `prs`.
-    fn inputs(round: u32, prs: &[String]) -> Inputs {
+    pub fn inputs(round: u32, prs: &[String]) -> Inputs {
         let read = |pr: &String| PrInput {
             reference: pr.clone(),
             head: HEAD.to_owned(),

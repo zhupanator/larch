@@ -34,8 +34,8 @@ clean_install_test = "clean-install-agent-model-args"
   production caller, development skills included, requires one unique matching
   case. So does every Rust-owned agent, state, background-job, release,
   upgrade, plugin, issue, tracking, review, reporting, and analysis command,
-  called or not, except `bootstrap self-check`, which the launcher runs before
-  every command. `INSTALLED_CASE_DOMAINS` lists the exact domains.
+  called or not, except `bootstrap self-check`, which the launcher itself
+  runs. `INSTALLED_CASE_DOMAINS` lists the exact domains.
 
 The registry also contains one `[[callers]]` row per production path:
 

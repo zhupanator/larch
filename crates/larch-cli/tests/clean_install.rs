@@ -3676,7 +3676,7 @@ const THROUGH_THE_LAUNCHER: [&str; 4] = [
 /// Record what the executable answers to the launcher's two questions.
 ///
 /// The launcher asks them before every command. The wrapper repeats the answers,
-/// so the cases of one partition start the executable once each for them.
+/// so all cases together start the executable once each for them.
 fn record_launcher_answers(fixture: &CleanInstallFixture) -> PathBuf {
     let answers = fixture.home.with_file_name("answers");
     fs::create_dir(&answers).expect("create launcher answers");
@@ -3701,6 +3701,7 @@ fn record_launcher_answers(fixture: &CleanInstallFixture) -> PathBuf {
 /// domains but one (#10063).
 fn assert_clean_install_partition(partition: usize) {
     let fixture = clean_install_fixture();
+    fs::write(&fixture.events, b"").expect("clear clean-install event log");
     for (index, case) in CLEAN_INSTALL_CASES.iter().copied().enumerate() {
         if index % CLEAN_INSTALL_PARTITION_COUNT != partition {
             continue;
@@ -3723,6 +3724,9 @@ fn assert_clean_install_partition(partition: usize) {
             case.id,
             String::from_utf8_lossy(&output.stderr)
         );
+        let events = fs::read_to_string(&fixture.events).expect("read clean-install events");
+        assert_eq!(events, "", "{} started larch again", case.id);
+        assert!(!fixture.root.join("bin/larch").exists(), "{}", case.id);
     }
 }
 
@@ -3766,27 +3770,67 @@ fn the_verified_clean_install_script_dispatches_what_it_is_given() {
     assert!(ran[1] > 0, "no case of {LAUNCHER_READS}");
 }
 
-/// So a case of any other domain needs no launcher of its own.
+/// Every line of `scripts/larch.sh` that a command's words reach before its domain
+/// is known. Only [`LAUNCHER_READS`] and the script's own three actions are asked
+/// for, and `kept_root`, before the `$2`, is a run's. So a case of any other
+/// domain needs no launcher of its own. A new line here needs one if it asks more.
 #[test]
 fn the_launcher_reads_the_words_of_one_domain_alone() {
     let launcher = fs::read_to_string(repo_root().join("scripts/larch.sh")).expect("launcher");
-    // The end of `"${1:-}"`, which the script compares its first word by.
-    let first = "1:-}\"";
-    let compared: std::collections::BTreeSet<&str> = launcher
-        .match_indices(first)
-        .map(|(at, _)| {
-            let rest = &launcher[at + first.len()..];
-            rest.split([']', '\n']).next().expect("a comparison").trim()
-        })
-        .collect();
+    let words = regex::Regex::new(r"\$\{?[#!]?[0-9@*#]|\bshift\b|\bBASH_ARG").expect("pattern");
+    let reads = |function: &str| -> Vec<&str> {
+        let start = format!("\n{function}() {{\n");
+        let (_, body) = launcher.split_once(&start).expect("function");
+        let (body, _) = body.split_once("\n}\n").expect("its end");
+        let lines = body.lines().map(str::trim);
+        lines.filter(|line| words.is_match(line)).collect()
+    };
+    assert_eq!(launcher.lines().last(), Some("main \"$@\""));
     assert_eq!(
-        compared.into_iter().collect::<Vec<_>>(),
+        reads("main"),
         [
-            "!= implement-epic",
-            "= \"--latest-stable-version\"",
-            "= \"--preflight-release\"",
-            "= \"--release-executable\"",
-            "= implement-epic",
+            r#"if [ "${1:-}" = "--preflight-release" ]; then"#,
+            r#"[ "$#" -eq 2 ] || die "--preflight-release requires exactly one version""#,
+            r#"preflight_release "$2" true"#,
+            r#"if [ "${1:-}" = "--release-executable" ]; then"#,
+            r#"[ "$#" -eq 2 ] || die "--release-executable requires exactly one version""#,
+            r#"preflight_release "$2" false"#,
+            r#"if [ "${1:-}" = "--latest-stable-version" ]; then"#,
+            r#"[ "$#" -eq 1 ] || die "--latest-stable-version accepts no arguments""#,
+            r#"check_patch "$@""#,
+            r#"check_run_pins "${override:-$plugin_root/bin/larch}" "$@""#,
+            r#"if [ "$2" = loop-start ]; then"#,
+            r#"run_binary "$kept_root/bin/larch" "$@""#,
+            r#"run_binary "$override" "$@""#,
+            r#"run_binary "$binary_path" "$@""#,
+            r#"run_binary "$binary_path" "$@""#,
+            r#"run_binary "$binary_path" "$@""#,
+        ]
+    );
+    assert_eq!(
+        reads("check_patch"),
+        [
+            r#"local script_root="${BASH_SOURCE[0]:-$0}" override="${LARCH_BINARY:-}""#,
+            r#"if [ "${1:-}" != implement-epic ] || [ "$#" -lt 2 ] || ! root_of_move "$plugin_root" "${@:2}"; then"#,
+        ]
+    );
+    // Every other domain leaves the function at the third line.
+    assert_eq!(
+        reads("check_run_pins")[..3],
+        [
+            r#"local candidate="$1""#,
+            "shift",
+            r#"[ "${1:-}" = implement-epic ] && [ "$#" -ge 2 ] || return 0"#,
+        ]
+    );
+    assert_eq!(
+        reads("run_binary"),
+        [
+            r#"local candidate="$1""#,
+            "shift",
+            r#"if [ "${1:-}" = implement-epic ] && [ "${2:-}" = loop-end ] && [ -f "$epic_loop/sessions.tsv" ] \"#,
+            r#"run_loop_end "$candidate" "$@""#,
+            r#"exec "$candidate" "$@""#,
         ]
     );
 }
@@ -5511,7 +5555,7 @@ fi
 exec "$real_larch" "$@"
 "#;
     let real_larch = shell_quote(path_text(Path::new(env!("CARGO_BIN_EXE_larch"))));
-    // Every selector of the matrix starts it three times.
+    // Every case that goes through the launcher starts it three times.
     write_program(
         &wrapper,
         &wrapper_source.replace("__REAL_LARCH__", &real_larch),

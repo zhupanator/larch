@@ -564,9 +564,10 @@ plugin cache or data files. Runtime lints reject `cargo run` and `cargo install`
 in production. They also reject `bin/larch` and
 `target/{debug,release}/larch` execution. The GCS adapter confines its
 `cargo build` output and does not execute the resulting binary directly. Only
-verified bootstrap owners may do that. The command registry requires each live Rust-owned
-selector to name a unique shared clean-install fixture, which the built
-executable must dispatch. The fixtures of `implement-epic`, the one domain whose
+verified bootstrap owners may do that. The command registry requires a unique shared
+clean-install fixture for each live Rust-owned selector that has a production
+caller or belongs to one of its `INSTALLED_CASE_DOMAINS`. The built executable
+must dispatch each fixture. The fixtures of `implement-epic`, the one domain whose
 words `scripts/larch.sh` reads, and four others also start without `bin/larch`
 and go through that script, which verifies version and target before dispatch.
 A test holds the script to passing on every other command unread. Issue-registry audit input is typed

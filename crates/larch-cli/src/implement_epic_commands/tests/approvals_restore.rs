@@ -310,7 +310,7 @@ pub(in crate::implement_epic_commands::tests) mod approvals_restore_tests {
             block_on(record_landing(world.dyn_forge(), &world.run, "s1", &output)).expect("record");
         let table = world.run.table().expect("table");
         let step = table.get("s1").expect("s1");
-        assert_eq!(step.note, "x; approvals restored rule r (1), lifted 12s");
+        assert_eq!(step.note, "x ; approvals restored rule r (1), lifted 12s");
         assert_eq!(step.state, StepState::Merged);
         assert!(
             printed.contains(&"approvals\tmerged in the window\t!15".to_owned()),

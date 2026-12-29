@@ -5,10 +5,11 @@
 
 use super::{
     AwaitFileArgs, FixerCheckArgs, Outcome, Run, Verb,
-    binding::Pace,
+    binding::{Pace, with_forge},
     cleaning::{self, CLONES},
     file_names, named_step, read_file,
     replying::modified,
+    round_inputs::{hold_own, round_prs, trusted, whole},
     steps::settle_files,
     watching::{find_transcripts, first_context_line, fixers_ended},
 };
@@ -20,7 +21,7 @@ use larch_core::{
         forge::{ChangeRequest, ChangeState},
         handback::fixer,
         settings::Settings,
-        table::one_line,
+        table::{Step, one_line},
         timeline::{self, Tier},
         utc_now,
     },
@@ -530,12 +531,7 @@ pub fn fixer_check(args: &FixerCheckArgs) -> Verb {
             handback.round
         )]);
     }
-    // A new step's PRs are its owner's until the state records them.
-    let prs = if step.mr.is_empty() {
-        &args.prs
-    } else {
-        &step.mr
-    };
+    let prs = prs_of(&run, step, &dir, args)?;
     if handback.heads.len() != prs.len() {
         return refuse(vec![format!(
             "{name}: it gives {} heads for the step's {} PRs",
@@ -606,6 +602,25 @@ pub fn fixer_check(args: &FixerCheckArgs) -> Verb {
     ];
     lines.extend(cleaning::free_fixers(&run, &args.step)?);
     Ok(Outcome::ok(lines))
+}
+
+/// The step's PRs a fixer worked on, in order: [`whole`] of the round's PRs and
+/// `--prs`. The state lists a PR opened since the last hand-back only at the
+/// next one.
+fn prs_of(
+    run: &Run,
+    step: &Step,
+    dir: &Path,
+    args: &FixerCheckArgs,
+) -> Result<Vec<String>, String> {
+    let round = round_prs(dir, &trusted(dir)?, args.round)?;
+    let prs = whole(step, &round, &args.prs);
+    if prs != step.mr {
+        with_forge(&run.epic(), async |forge, _| {
+            hold_own(forge, run, step, &prs).await
+        })?;
+    }
+    Ok(prs)
 }
 
 /// Append the `handback` line `text` to the step's log unless it is there.

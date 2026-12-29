@@ -186,7 +186,7 @@ mod lift_tests {
         assert_eq!(with_note("", added), added);
         assert_eq!(
             with_note("risk: hard", added),
-            "risk: hard; approvals bypassed x"
+            "risk: hard ; approvals bypassed x"
         );
         assert_eq!(
             with_note("risk: hard; approvals bypassed x", added),
@@ -196,8 +196,15 @@ mod lift_tests {
         assert_eq!(with_note(followed, added), followed);
         assert_eq!(
             with_note("approvals bypassed xy", added),
-            "approvals bypassed xy; approvals bypassed x"
+            "approvals bypassed xy ; approvals bypassed x"
         );
+        // #10081: an entry is found again with either separator around it.
+        for before in ["; ", " ; "] {
+            for after in ["; ", " ; "] {
+                let note = format!("a rule{before}{added}{after}another");
+                assert_eq!(with_note(&note, added), note);
+            }
+        }
     }
 }
 

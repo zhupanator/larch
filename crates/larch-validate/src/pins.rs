@@ -34,6 +34,7 @@ pub const VALIDATION: &[&str] = &[
     ".pre-commit-config.yaml",
     "Makefile",
     "agent-lint.toml",
+    "clippy.toml",
     "crates/larch-test-support/isolation",
     "crates/larch-validate",
     "deny.toml",

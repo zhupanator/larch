@@ -508,9 +508,9 @@ pub fn write_run_log_file(path: &Path, text: &str) -> Result<(), String> {
             .suffix(".tmp")
             .tempfile_in(parent)?;
         temporary.write_all(text.as_bytes())?;
-        temporary.as_file().sync_all()?;
+        larch_core::durable::flush(temporary.as_file())?;
         temporary.persist(path).map_err(|error| error.error)?;
-        fs::File::open(parent).and_then(|directory| directory.sync_all())
+        larch_core::durable::flush_directory(parent)
     };
     publish().map_err(|error| format!("{}: {error}", path.display()))
 }

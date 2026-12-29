@@ -16,7 +16,13 @@ use crate::run::{End, Report, Run};
 
 /// Files that every package is built or tested with.
 fn is_for_all(path: &str) -> bool {
-    ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"].contains(&path)
+    [
+        "Cargo.toml",
+        "Cargo.lock",
+        "clippy.toml",
+        "rust-toolchain.toml",
+    ]
+    .contains(&path)
         || [".cargo/", "fixtures/", "test_data/"]
             .iter()
             .any(|directory| path.starts_with(directory))

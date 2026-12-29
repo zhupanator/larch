@@ -618,7 +618,7 @@ mod clone_tests {
             let pr = setup.add(12, "fmt", "main");
             let lines = setup.run_clone(Some(&pr), None).expect("clone");
             let (first, commit) = cloned(&setup, &lines[0], 1);
-            assert_eq!(*lending.lenders.lock().expect("lenders"), [""; 0]);
+            assert!(lending.lenders.lock().expect("lenders").is_empty());
             let lines = setup.run_clone(Some(&pr), None).expect("clone");
             let (_, next) = cloned(&setup, &lines[0], 2);
             assert_eq!(next, commit);

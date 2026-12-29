@@ -44,27 +44,31 @@ fn one_address(repository: &Repository, name: &str) -> Result<(), String> {
 
 /// Refuse to move or remove a remote where libgit2 would touch another one's
 /// settings, or leave some of its own.
-fn usual(repository: &Repository, name: &str) -> Result<(), String> {
+fn usual(repository: &Repository, name: &str, renamed: bool) -> Result<(), String> {
     let remote = repository.find_remote(name).map_err(said)?;
     let specs = format!("+refs/heads/*:refs/remotes/{name}/*");
-    for spec in &remote.fetch_refspecs().map_err(said)? {
-        if spec.map_err(said)? != specs {
-            unsupported("a change of a remote that fetches elsewhere");
-        }
+    let fetched = remote.fetch_refspecs().map_err(said)?;
+    if fetched.len() != 1 || fetched.get(0).map_err(said)? != Some(&specs) {
+        unsupported("a change of a remote that fetches elsewhere");
     }
     let config = repository.config().map_err(said)?;
     let mut settings = config.entries(None).map_err(said)?;
     while let Some(setting) = settings.next() {
         let setting = setting.map_err(said)?;
         let key = setting.name().map_err(said)?;
-        let Some(key) = key.strip_prefix(&format!("remote.{name}.")) else {
+        // libgit2 looks for this anywhere in a key.
+        let section = format!("remote.{name}.");
+        if !key.contains(&section) {
             continue;
-        };
-        if key.contains('.') {
+        }
+        if key
+            .strip_prefix(&section)
+            .is_none_or(|key| key.contains('.'))
+        {
             unsupported("a change of a remote beside one of its name and a dot");
         }
-        if needs_quotes(setting.value().map_err(said)?) {
-            unsupported("a change of a remote with a setting that needs quotes");
+        if renamed && needs_quotes(setting.value().map_err(said)?) {
+            unsupported("remote rename with a setting that needs quotes");
         }
     }
     Ok(())
@@ -82,7 +86,7 @@ impl Call<'_> {
             }
             ["remove", name] => {
                 // Where libgit2 would delete more than `git`, or leave a setting.
-                usual(&repository, name)?;
+                usual(&repository, name, false)?;
                 for branch in repository.branches(Some(BranchType::Local)).map_err(said)? {
                     let (branch, _) = branch.map_err(said)?;
                     if branch.name().map_err(said)?.contains('.') {
@@ -94,7 +98,7 @@ impl Call<'_> {
                 Ok(())
             }
             ["rename", from, to] => {
-                usual(&repository, from)?;
+                usual(&repository, from, true)?;
                 repository.remote_rename(from, to).map_err(said)?;
                 drop_empty_sections(&repository.commondir().join("config"))?;
                 Ok(())

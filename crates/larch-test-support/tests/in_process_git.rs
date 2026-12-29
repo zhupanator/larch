@@ -713,6 +713,13 @@ fn what_libgit2_does_otherwise_with_a_remote_is_refused() {
     let beside: &[&str] = &["remote", "add", "origin.backup", "/two.git"];
     // What is left of it is no remote for libgit2.
     let without_address: &[&str] = &["config", "--unset-all", "remote.origin.backup.url"];
+    let around: &[&str] = &["remote", "add", "backup.remote.origin", "/two.git"];
+    let twice: &[&str] = &[
+        "config",
+        "--add",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ];
     let odd: &[&str] = &["remote", "add", "origin", "/one\\two.git"];
     let second: &[&str] = &["config", "--add", "remote.origin.url", "/two.git"];
     let elsewhere: &[&str] = &[
@@ -727,8 +734,10 @@ fn what_libgit2_does_otherwise_with_a_remote_is_refused() {
         not_carried_out(&[origin, beside], change);
         not_carried_out(&[origin, elsewhere], change);
         not_carried_out(&[origin, beside, without_address], change);
-        not_carried_out(&[odd], change);
+        not_carried_out(&[origin, around], change);
+        not_carried_out(&[origin, twice], change);
     }
+    not_carried_out(&[odd], &["remote", "rename", "origin", "upstream"]);
     for use_of in [
         &["fetch", "-q", "origin"][..],
         &["push", "-q", "origin", "main"],

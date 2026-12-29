@@ -1151,7 +1151,8 @@ mod tests {
                     let listed = match git_try(bare, &["rev-parse", "--verify", MAIN_REF]) {
                         Ok(id) => format!("{id}\t{MAIN_REF}\n"),
                         Err(why) => {
-                            assert!(why.contains("not found"), "{why}");
+                            let absent = format!("revspec '{MAIN_REF}' not found");
+                            assert!(why.contains(&absent), "{why}");
                             String::new()
                         }
                     };

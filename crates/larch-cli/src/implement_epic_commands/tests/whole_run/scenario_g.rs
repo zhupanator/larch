@@ -27,7 +27,12 @@ use larch_core::implement_epic::{
     table::{Step, StepKind},
 };
 use serde_json::json;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    time::{Duration, SystemTime},
+};
 
 /// `watch` on a clock an hour further on each time until an owner is late:
 /// the step and its log's last line. An owner that showed progress since
@@ -45,6 +50,18 @@ pub fn late(session: &Session) -> (String, String) {
         assert_eq!(watched.lines, ["watch: waiting"], "{}", watched.code);
     }
     panic!("no owner was late");
+}
+
+/// The owner of `step` showed progress since its deadline was set. The watcher
+/// compares whole seconds, and all of an owner's work can fall in the one its
+/// deadline was set in, which is no progress: its last log line is therefore a
+/// minute on.
+pub fn progressed(session: &Session, step: &str) {
+    fs::File::options()
+        .append(true)
+        .open(session.step_dir(step).join("log.md"))
+        .and_then(|log| log.set_modified(SystemTime::now() + Duration::from_mins(1)))
+        .expect("the owner's progress");
 }
 
 /// The host's own record of an agent at work, which `parent` started.
@@ -94,6 +111,7 @@ fn late_owner(session: &Session, issue: &str, pr: &str) {
             .any(|line| line.starts_with("running green-1 ")),
         "{waited:?}"
     );
+    progressed(session, "g1");
     let (step, log) = late(session);
     assert_eq!(step, "g1");
     assert!(log.contains(" pipeline: green "), "{log}");
@@ -178,8 +196,10 @@ fn late_twice(session: &Session, issue: &str, pr: &str) -> (String, String, Left
     let head = owner.implement(issue);
     let (registry, dir) = (bgjob_registry_root(), session.step_dir("g3"));
     let _first = leave(&dir, &registry, "green-3");
+    progressed(session, "g3");
     assert_eq!(late(session).0, "g3");
     session.verb("deadline", &["--step", "g3", "--minutes", "10"]);
+    progressed(session, "g3");
     assert_eq!(late(session).0, "g3", "late again with no hand-back");
     session.verb(
         "anomaly",

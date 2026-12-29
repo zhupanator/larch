@@ -1089,8 +1089,6 @@ jobs:
     if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' && needs.rust-full-other-programs.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    env:
-      LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-git-%4m.profraw
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
@@ -1105,6 +1103,7 @@ jobs:
       - name: Compare the stored git answers of the whole runs
         env:
           LARCH_COLLECT_GIT: ${{ runner.temp }}/whole-run-git.txt
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-git-%4m.profraw
         run: |
           set -euo pipefail
           target="$GITHUB_WORKSPACE/target/llvm-cov-target"
@@ -1117,6 +1116,8 @@ jobs:
           "$target/debug/store-git" whole-run check "$LARCH_COLLECT_GIT"
       - name: Compare the stored git repositories with new ones
         if: ${{ !cancelled() }}
+        env:
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-git-%4m.profraw
         run: target/llvm-cov-target/debug/store-git check
 
   # The one full policy scan. It needs `larch` alone, so it starts before the

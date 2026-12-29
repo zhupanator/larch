@@ -1857,6 +1857,8 @@ mod tests {
         zombies: HashSet<i32>,
         children: HashMap<i32, Vec<i32>>,
         groups: HashMap<i32, Vec<i32>>,
+        /// Whether the checked probe of a group fails.
+        groups_unread: bool,
         parents: HashMap<i32, i32>,
         processes: Option<Vec<(i32, String)>>,
         signals: RefCell<Vec<(i32, TerminateSignal, bool)>>,
@@ -1914,6 +1916,9 @@ mod tests {
         }
         fn pgrep_group(&self, pgid: i32) -> Vec<i32> {
             self.groups.get(&pgid).cloned().unwrap_or_default()
+        }
+        fn pgrep_group_checked(&self, pgid: i32) -> Option<Vec<i32>> {
+            (!self.groups_unread).then(|| self.pgrep_group(pgid))
         }
         fn signal_process(&self, pid: i32, signal: TerminateSignal) -> bool {
             self.signals.borrow_mut().push((pid, signal, false));
@@ -2078,6 +2083,40 @@ mod tests {
             validate_process_identity(&host, &bad_command).reason,
             "command-mismatch"
         );
+    }
+
+    /// The leader is gone and one member is left. After the TERM, larch has to
+    /// know who still runs before it calls the leg over.
+    #[test]
+    fn an_active_leg_is_not_over_when_its_group_cannot_be_read() {
+        for (groups_unread, over) in [(true, false), (false, true)] {
+            let mut host = FakeHost {
+                groups_unread,
+                ..FakeHost::default()
+            };
+            host.groups.insert(123, vec![9]);
+            host.pgid.insert(9, 123);
+            let member = IdentityProbeOutput::Stdout(format!(
+                "{} {}",
+                recorded().start_time,
+                recorded().command_signature
+            ));
+            host.ps.borrow_mut().insert(9, vec![member; 4]);
+            let ended = crate::implement::terminate_active_leg_group(
+                &host,
+                &recorded(),
+                None,
+                "test",
+                "test",
+            );
+            assert_eq!(ended.ok, over, "{ended:?}");
+            let killed = host
+                .signals
+                .borrow()
+                .iter()
+                .any(|(_, signal, _)| *signal == TerminateSignal::Kill);
+            assert_eq!(killed, over);
+        }
     }
 
     #[test]

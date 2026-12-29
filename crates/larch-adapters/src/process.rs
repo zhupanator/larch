@@ -728,27 +728,24 @@ pub async fn probe_open_file_holder_in_kernel(
     path: &Path,
     cancellation: &Cancellation,
 ) -> Option<OpenFileHolderStatus> {
-    holder_in_kernel_within(OPEN_FILE_PROBE_LIMIT, path, cancellation).await
-}
-
-/// [`probe_open_file_holder_in_kernel`] with another time limit.
-async fn holder_in_kernel_within(
-    limit: Duration,
-    path: &Path,
-    cancellation: &Cancellation,
-) -> Option<OpenFileHolderStatus> {
     #[cfg(target_os = "macos")]
-    let status = {
-        let path = path.to_path_buf();
-        let search = move || darwin_open_file_holder(&path);
-        Some(bounded_holder_search(cancellation, limit, search).await)
-    };
+    let status = Some(darwin_holder_within(OPEN_FILE_PROBE_LIMIT, path, cancellation).await);
     #[cfg(not(target_os = "macos"))]
     let status = {
-        let _ = (limit, path, cancellation);
+        let _ = (path, cancellation);
         None
     };
     status
+}
+
+#[cfg(target_os = "macos")]
+async fn darwin_holder_within(
+    limit: Duration,
+    path: &Path,
+    cancellation: &Cancellation,
+) -> OpenFileHolderStatus {
+    let path = path.to_path_buf();
+    bounded_holder_search(cancellation, limit, move || darwin_open_file_holder(&path)).await
 }
 
 /// Run `search` off the runtime thread, so that a signal is seen meanwhile.
@@ -1762,10 +1759,14 @@ mod tests {
         // took over a second on a busy machine: larch's own limit of three
         // could pass. What a passed limit means is the next test's subject.
         let hangs = Duration::from_mins(5);
-        let probe = || runtime.block_on(holder_in_kernel_within(hangs, &path, &cancellation));
-        assert_eq!(probe(), Some(OpenFileHolderStatus::Unverifiable));
+        let probe = || runtime.block_on(darwin_holder_within(hangs, &path, &cancellation));
+        // No file, so there is no search that could take long.
+        assert_eq!(
+            runtime.block_on(probe_open_file_holder_in_kernel(&path, &cancellation)),
+            Some(OpenFileHolderStatus::Unverifiable)
+        );
         let file = std::fs::File::create(&path).expect("file");
-        assert_eq!(probe(), Some(OpenFileHolderStatus::Absent));
+        assert_eq!(probe(), OpenFileHolderStatus::Absent);
         let mut child = std::process::Command::new("/bin/sleep")
             .arg("600")
             .stdin(file)
@@ -1774,16 +1775,16 @@ mod tests {
         let held = probe();
         child.kill().expect("kill");
         child.wait().expect("wait");
-        assert_eq!(held, Some(OpenFileHolderStatus::Held));
-        assert_eq!(probe(), Some(OpenFileHolderStatus::Absent));
+        assert_eq!(held, OpenFileHolderStatus::Held);
+        assert_eq!(probe(), OpenFileHolderStatus::Absent);
 
         let target = temp.path().join("target");
         std::fs::rename(&path, &target).expect("rename");
         std::os::unix::fs::symlink(&target, &path).expect("symlink");
-        assert_eq!(probe(), Some(OpenFileHolderStatus::Unverifiable));
+        assert_eq!(probe(), OpenFileHolderStatus::Unverifiable);
         std::fs::remove_file(&path).expect("remove");
         nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).expect("fifo");
-        assert_eq!(probe(), Some(OpenFileHolderStatus::Unverifiable));
+        assert_eq!(probe(), OpenFileHolderStatus::Unverifiable);
     }
 
     #[test]

@@ -609,7 +609,8 @@ struct Ended {
     end: CheckEnd,
     /// Why its output is not whole, if so.
     gap: Option<String>,
-    /// Why larch stopped a check that then gave a failing status of its own.
+    /// What the stop and the check's own failing status have to do with each
+    /// other, for a check that gave one while larch stopped it.
     stopped: Option<String>,
 }
 
@@ -635,15 +636,24 @@ fn end_of(result: ChildEnd) -> Ended {
         Err(error) => error,
     };
     let why = error.message().to_owned();
-    let stopped = matches!(
-        error.kind(),
-        ProcessErrorKind::TimedOut | ProcessErrorKind::Cancelled
-    );
+    let cancelled = error.kind() == ProcessErrorKind::Cancelled;
     let output = error.output();
     let gap = output.map_or_else(|| Some("the output was cut off".to_owned()), cut);
     match output.and_then(|output| output.status().code()) {
+        // At its limit larch ends the check, and nobody else: 83 whatever status
+        // the check gives then. `make` dies of the TERM or, when its recipe goes
+        // first, exits 2, by chance.
+        code if error.kind() == ProcessErrorKind::TimedOut => {
+            return Ended {
+                end: CheckEnd::TimedOut,
+                gap,
+                stopped: code
+                    .filter(|code| *code != 0)
+                    .map(|code| format!("it exited {code} on being stopped")),
+            };
+        }
         // The check ended by itself, and only its output was lost.
-        Some(code) if !stopped => {
+        Some(code) if !cancelled => {
             return Ended {
                 end: CheckEnd::Exited(code),
                 gap: Some(why),
@@ -668,7 +678,6 @@ fn end_of(result: ChildEnd) -> Ended {
     }
     Ended {
         end: match error.kind() {
-            ProcessErrorKind::TimedOut => CheckEnd::TimedOut,
             ProcessErrorKind::Cancelled => CheckEnd::Cancelled,
             _ => CheckEnd::Lost(why),
         },

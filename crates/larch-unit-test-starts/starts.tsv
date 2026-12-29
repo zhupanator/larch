@@ -33,12 +33,6 @@ implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_
 implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	-	git	37	the owner's whole way with the installed git and real programs, once a forge
 implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	-	make	2	the owner's whole way with the installed git and real programs, once a forge
 implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	-	sh	1	the owner's whole way with the installed git and real programs, once a forge
-patch_commands::tests::patch_commands_tests::a_copy_below_a_linked_state_directory_is_built_used_and_listed	-	bash	1	what larch.sh and the printed commands do in bash
-patch_commands::tests::patch_commands_tests::a_copy_runs_through_its_own_launcher_beside_an_unchanged_release	-	bash	4	what larch.sh and the printed commands do in bash
-patch_commands::tests::patch_commands_tests::sessions_on_a_copy_and_on_the_release_run_side_by_side_under_two_accounts	-	bash	16	what larch.sh and the printed commands do in bash
-patch_commands::tests::patch_commands_tests::the_launcher_refuses_an_override_and_a_foreign_root	-	bash	15	what larch.sh and the printed commands do in bash
-patch_commands::tests::patch_commands_tests::the_launcher_refuses_changed_evidence_before_it_runs_the_copy	-	bash	13	what larch.sh and the printed commands do in bash
-patch_commands::tests::patch_commands_tests::use_prints_the_exact_call_and_what_to_read_or_restart_for	-	bash	1	what larch.sh and the printed commands do in bash
 pr_commands::coverage_tests::compact::lifecycle_commands_cover_git_and_github_success_paths	-	self	4	runs itself again in a process with an environment of its own
 rejected_analysis_commands::tests::a_live_run_stores_its_ledger_and_verdicts_where_calibration_reads_them	-	self	1	runs itself again in a process with an environment of its own
 unit_test_starts::tests::a_start_by_larchs_own_runner_fails_the_run	-	self	1	runs itself again with a start that fails the run

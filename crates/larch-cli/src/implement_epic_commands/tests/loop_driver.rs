@@ -69,6 +69,21 @@ mod loop_driver_tests {
         .to_string()
     }
 
+    /// An Opus request of `output` output tokens.
+    fn opus(id: &str, output: u32) -> String {
+        json!({
+            "type": "assistant",
+            "timestamp": "2026-01-01T00:02:30Z",
+            "message": {
+                "id": id,
+                "model": "claude-opus-5-5",
+                "content": [],
+                "usage": {"input_tokens": 0, "output_tokens": output},
+            },
+        })
+        .to_string()
+    }
+
     /// The loop driver's transcript: a conversation before the loop on an
     /// unpriced model, the operator's `/implement-epic` prompt just before
     /// the first launch, a prompt 300 ms after it, and a request a minute
@@ -210,6 +225,20 @@ mod loop_driver_tests {
         }
 
         /// Checkpoint session `n` (0-based) at `time`: its exit and lines.
+        /// The first session's owner of s1, with one request of 5 dollars.
+        fn owner_of_s1(&self) {
+            let owner = self
+                .transcript
+                .with_extension("")
+                .join("subagents/agent-o1.jsonl");
+            fs::write(&owner, opus("m-o1", 250_000) + "\n").expect("owner");
+            fs::write(
+                owner.with_extension("meta.json"),
+                json!({"description": "s1 own", "parentAgentId": "s0"}).to_string(),
+            )
+            .expect("meta");
+        }
+
         fn checkpoint(&self, n: usize, time: &str) -> (u8, Vec<String>) {
             let outcome = block_on(checkpoint_with(
                 self.world.dyn_forge(),
@@ -1047,33 +1076,11 @@ mod loop_driver_tests {
     fn the_loop_line_moves_no_average_on_both_forges() {
         for kind in KINDS {
             let fixture = Fixture::new(kind, 1, &[0]);
-            let opus = |id: &str, output: u32| {
-                json!({
-                    "type": "assistant",
-                    "timestamp": "2026-01-01T00:02:30Z",
-                    "message": {
-                        "id": id,
-                        "model": "claude-opus-5-5",
-                        "content": [],
-                        "usage": {"input_tokens": 0, "output_tokens": output},
-                    },
-                })
-                .to_string()
-            };
             let mut lines = driver_lines(&[]);
             lines.push(opus("big", 7_500_000));
             fixture.write_driver(&lines);
             fixture.session_agent(0, "2026-01-01T00:03:00Z");
-            let owner = fixture
-                .transcript
-                .with_extension("")
-                .join("subagents/agent-o1.jsonl");
-            fs::write(&owner, opus("m-o1", 250_000) + "\n").expect("owner");
-            fs::write(
-                owner.with_extension("meta.json"),
-                json!({"description": "s1 own", "parentAgentId": "s0"}).to_string(),
-            )
-            .expect("meta");
+            fixture.owner_of_s1();
             let (code, printed) = fixture.checkpoint(0, "2026-01-01T00:05:00Z");
             assert_eq!(code, 0, "{printed:?}");
             let at = printed

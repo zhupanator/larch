@@ -340,8 +340,9 @@ mod agent_transcript_tests {
         entry
     }
 
-    #[test]
-    fn what_owners_and_fixers_did_is_told_apart() {
+    /// An owner that reads a file four times, checks, pushes, and starts and
+    /// waits for a fixer.
+    fn working_owner() -> Vec<Value> {
         let file_text = "one\ntwo\nthree\nfour\nfive\nsix";
         let changed = "one\ntwo\nthree\nfour\nFIVE\nsix";
         let launch = json!({
@@ -350,6 +351,51 @@ mod agent_transcript_tests {
         });
         let mut launched = result("03:06:14", "a7", "Async agent launched");
         launched["toolUseResult"] = json!({"status": "async_launched", "agentId": "fix1"});
+        vec![
+            observed(sent(
+                "03:06:00",
+                "r1",
+                1_000,
+                &bash("a1", "cat -n src/x.rs"),
+            )),
+            result("03:06:01", "a1", &file_text.replace('\n', "\n9\t")),
+            observed(sent(
+                "03:06:02",
+                "r2",
+                2_000,
+                &bash("a2", "sed -n 1,6p src/x.rs"),
+            )),
+            result("03:06:03", "a2", file_text),
+            observed(sent("03:06:04", "r3", 3_000, &file("a3", "/c/src/x.rs"))),
+            result("03:06:05", "a3", &format!("{file_text}\nseven")),
+            observed(sent("03:06:06", "r4", 4_000, &bash("a4", "tail src/x.rs"))),
+            result("03:06:07", "a4", changed),
+            observed(sent(
+                "03:06:08",
+                "r5",
+                5_000,
+                &bash("a5", "larch checks run -- cargo test; git status"),
+            )),
+            observed(sent(
+                "03:06:09",
+                "r6",
+                6_000,
+                &bash("a6", "git -C /c commit -m x && git -C /c push origin b"),
+            )),
+            observed(sent("03:06:13", "r7", 7_000, &call("a7", "Agent", &launch))),
+            launched,
+            observed(sent(
+                "03:06:15",
+                "r8",
+                8_000,
+                &bash("a8", "larch implement-epic await-file --file f"),
+            )),
+            observed(sent("03:06:16", "r9", 9_000, &text(PRIVATE))),
+        ]
+    }
+
+    #[test]
+    fn what_owners_and_fixers_did_is_told_apart() {
         on_each_forge(&body(&state_text()), |world| {
             world.bind_agents(&[
                 ("own1", "s1", "own"),
@@ -357,50 +403,7 @@ mod agent_transcript_tests {
                 ("fix1", "s1", "fix"),
                 ("fix2", "s2", "fix"),
             ]);
-            world.lay(
-                "own1",
-                &[
-                    observed(sent(
-                        "03:06:00",
-                        "r1",
-                        1_000,
-                        &bash("a1", "cat -n src/x.rs"),
-                    )),
-                    result("03:06:01", "a1", &file_text.replace('\n', "\n9\t")),
-                    observed(sent(
-                        "03:06:02",
-                        "r2",
-                        2_000,
-                        &bash("a2", "sed -n 1,6p src/x.rs"),
-                    )),
-                    result("03:06:03", "a2", file_text),
-                    observed(sent("03:06:04", "r3", 3_000, &file("a3", "/c/src/x.rs"))),
-                    result("03:06:05", "a3", &format!("{file_text}\nseven")),
-                    observed(sent("03:06:06", "r4", 4_000, &bash("a4", "tail src/x.rs"))),
-                    result("03:06:07", "a4", changed),
-                    observed(sent(
-                        "03:06:08",
-                        "r5",
-                        5_000,
-                        &bash("a5", "larch checks run -- cargo test; git status"),
-                    )),
-                    observed(sent(
-                        "03:06:09",
-                        "r6",
-                        6_000,
-                        &bash("a6", "git -C /c commit -m x && git -C /c push origin b"),
-                    )),
-                    observed(sent("03:06:13", "r7", 7_000, &call("a7", "Agent", &launch))),
-                    launched.clone(),
-                    observed(sent(
-                        "03:06:15",
-                        "r8",
-                        8_000,
-                        &bash("a8", "larch implement-epic await-file --file f"),
-                    )),
-                    observed(sent("03:06:16", "r9", 9_000, &text(PRIVATE))),
-                ],
-            );
+            world.lay("own1", &working_owner());
             world.lay(
                 "own2",
                 &[

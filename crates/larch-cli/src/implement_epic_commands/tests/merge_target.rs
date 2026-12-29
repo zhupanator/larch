@@ -144,6 +144,21 @@ mod merge_target_tests {
         [feature, tip, main]
     }
 
+    /// The clone's `feature` as `2-feature`, which still follows `origin/feature`.
+    fn rename_feature(repos: &Repos) {
+        let clone = repos.clone();
+        git(&clone, &["checkout", "-q", "-b", "2-feature"]);
+        git(&clone, &["branch", "--set-upstream-to", "origin/feature"]);
+        git(&clone, &["branch", "-q", "-D", "feature"]);
+    }
+
+    /// The sections of the clone's remotes in its settings.
+    fn remotes(clone: &Path) -> Vec<String> {
+        let config = fs::read_to_string(clone.join(".git/config")).expect("config");
+        let sections = config.lines().filter(|line| line.starts_with("[remote "));
+        sections.map(str::to_owned).collect()
+    }
+
     /// A protocol-2 run on `kind` whose step `s1` is in review at the PR
     /// from `repos`, its agreed head `feature`.
     fn world(kind: ForgeKind, repos: &Repos, stacked: bool) -> (World, String, String) {
@@ -601,7 +616,7 @@ mod merge_target_tests {
                 prs: vec![pr.clone()],
             }));
             assert_eq!(reserved.last(), Some(&"round 1".to_owned()), "{reserved:?}");
-            git(&repos.clone(), &["branch", "-q", "-m", "2-feature"]);
+            rename_feature(&repos);
             assert_eq!(lines(merge(&world, &repos, &pr, 1)).len(), 2);
             assert_eq!(
                 step_file(&world, "findings-1.md"),
@@ -722,7 +737,7 @@ mod merge_target_tests {
             let refused = merge(&world, &repos, &pr, 1).expect_err("not listed");
             assert!(refused.contains("is none of s1's PRs"), "{refused}");
             named("2-feature", &words);
-            git(&repos.clone(), &["branch", "-q", "-m", "2-feature"]);
+            rename_feature(&repos);
             assert_eq!(lines(reserve()).last(), Some(&"round 2".to_owned()));
             let step_dir = world.run.step_dir("s1").expect("dir");
             let mixed = format!("2026-01-01T00:00:00Z\t{earlier},{pr},{theirs}\n");
@@ -731,7 +746,7 @@ mod merge_target_tests {
                 let refused = merge(&world, &repos, of, 3).expect_err("a sibling's");
                 assert!(refused.contains("it is step s2's"), "{refused}");
             }
-            assert_eq!(git(&repos.clone(), &["remote"]), "origin");
+            assert_eq!(remotes(&repos.clone()), ["[remote \"origin\"]"]);
             assert_eq!(lines(merge(&world, &repos, &pr, 2)).len(), 2);
             assert_eq!(
                 step_file(&world, "findings-2.md"),

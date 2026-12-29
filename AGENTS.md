@@ -70,6 +70,14 @@ Use `scripts/larch.sh ship pr` for the live driver and `scripts/larch.sh report-
 - **NEVER improvise ScheduleWakeup outside skill-script direction.** End every one-shot skill after its terminal `✅`. Schedule another turn only when that skill's script explicitly directs it; otherwise, do not call `ScheduleWakeup`, narrate loop-sleep prose, or schedule another turn. See `skills/shared/orchestrator-never.md`.
 - **NEVER write `$IMPLEMENT_TMPDIR/session-env.sh` from prompt-side orchestrator code.** Treat it read-only like `finalize-state.sh`; use the guarded `scripts/larch.sh session write-*` verbs or `scripts/larch.sh session setup`. If plan materialization drops keys, fix the upstream writer.
 
+## Environment variables
+
+Never print the value of an environment variable that you did not set yourself, in a command, log, file, issue, or prompt. A shell can hold a credential under any name, `LARCH_*` included, and what a command prints goes to the model's provider. `env`, `printenv`, `set`, and `export -p` print values, also through `grep`. List names only:
+
+```bash
+awk 'BEGIN { for (name in ENVIRON) print name }' | grep '^LARCH' | sort
+```
+
 ## Honesty
 
 Follow `KARPATHY_CLAUDE.md` §1 for thinking before coding. Also keep these reporting rules:

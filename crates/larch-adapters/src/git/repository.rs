@@ -1361,20 +1361,21 @@ fn reject_external_diff_drivers(repository: &gix::Repository) -> Result<(), Repo
 /// A file whose recorded length and times are those on disk counts as unchanged
 /// unread, unless it is "racy": as new as the index. By itself `gix` compares
 /// whole seconds. That is safe only while each program that writes the index
-/// again marks the entries of the index's own second first. The usual builds of
-/// `git` do. One built with `USE_NSEC` and libgit2 mark by nanoseconds, and
-/// `gix` marks nothing: a change of the same length in the second of the entry
-/// was then missed for good.
+/// again marks the entries of the index's own second first. `git` does, unless
+/// it is built with `USE_NSEC`: then it marks by nanoseconds, as libgit2 does.
+/// An index that `gix` writes as it was read has no new mark. A change of the
+/// same length in the second of the entry was then missed for good.
 ///
 /// So the nanoseconds count too, and another one only means that the file is
-/// read. What is racy is still told by the second, as the files may be on a
-/// file system that keeps no more, and the index on another.
+/// read. (One over 4 GiB is then a change to `gix`, as after any new date.)
+/// What is racy is still told by the second, as the files may be on a file
+/// system that keeps no more, and the index on another.
 ///
-/// The writer of an index without nanoseconds can't have marked by them, and
-/// each of its files would be read each time: that one is compared by seconds.
-/// So is any index where `gitoxide.core.useNsec` is off. `core.trustctime` and
-/// `core.checkStat` keep their meaning. The status of a submodule is `gix`'s
-/// own, by seconds.
+/// An index without nanoseconds is compared by seconds, since each of its files
+/// would be read each time. That this misses nothing is likely, not certain: a
+/// writer that leaves them out can hardly mark by them. So is any index where
+/// `gitoxide.core.useNsec` is off. `core.trustctime` and `core.checkStat` keep
+/// their meaning. `gix` compares the files of a submodule itself, by seconds.
 fn index_to_compare(
     repository: &mut gix::Repository,
     index: &gix::worktree::Index,

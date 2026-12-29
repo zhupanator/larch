@@ -14,7 +14,7 @@ use tempfile::TempDir;
 mod vendor_end;
 
 const SOURCE: &str =
-    "https://raw.githubusercontent.com/zhupanov/larch/main/.claude-plugin/marketplace.json";
+    "https://raw.githubusercontent.com/zhupanator/larch/main/.claude-plugin/marketplace.json";
 
 struct Harness {
     _temp: TempDir,

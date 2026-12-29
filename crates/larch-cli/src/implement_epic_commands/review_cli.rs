@@ -80,6 +80,7 @@ use larch_core::{
         },
         utc_now,
     },
+    private_key_line,
     reviewer_panel::{Outcome as CallOutcome, PanelUsage, check_request},
 };
 use std::{
@@ -585,17 +586,22 @@ pub async fn review_cli(
     named_step(&run.table()?, &request.step)?;
     let dir = run.step_dir(&request.step)?;
     owner_voted(&dir, &request)?;
+    let file = panel_answer::file_name(
+        request.role,
+        &request.round_text,
+        request.reviewer().as_str(),
+    );
+    // An answer that is there is kept and posted in any round.
+    if fs::symlink_metadata(dir.join(&file)).is_err() {
+        not_passed(&dir, (request.role, request.round), &file)?;
+    }
     let of = (request.step.as_str(), request.round);
     round_inputs::held(forge, run, of, &request.prs, request.post.is_some()).await?;
     let first = request.first();
     let target = Target {
         to: Some(establish(forge, run, &request.step, first, Some(request.round)).await?),
         dir,
-        file: panel_answer::file_name(
-            request.role,
-            &request.round_text,
-            request.reviewer().as_str(),
-        ),
+        file,
         seconds,
     };
     let apart = Apart::new(run, &request, setup.limits)?;
@@ -677,6 +683,9 @@ async fn take(
         if !session.stands(&now) || fs::symlink_metadata(target.path()).is_ok() {
             continue;
         }
+        // Reserved during a wait, or the answer that was there set aside.
+        not_passed(&target.dir, (request.role, request.round), &target.file)
+            .map_err(Unheld::Failed)?;
         let posted = posted_totals(forge, request, &session)
             .await
             .map_err(Unheld::Unconfirmed)?;
@@ -1059,6 +1068,37 @@ fn owner_voted(dir: &Path, request: &Request) -> Result<(), String> {
     }
 }
 
+/// The last round after `round` that was reserved or written in `dir`.
+fn later_round(dir: &Path, round: u32) -> Option<u32> {
+    let names = file_names(dir);
+    rounds::later_round(names.iter().map(String::as_str), round)
+}
+
+/// Refuse a call of `role` in a `round` that a later one has passed (#10115):
+/// its answer, `file`, would be written nowhere, so no CLI is paid for it.
+///
+/// # Errors
+/// Names the later round and the way on.
+fn not_passed(dir: &Path, (role, round): (Role, u32), file: &str) -> Result<(), String> {
+    let Some(later) = later_round(dir, round) else {
+        return Ok(());
+    };
+    let way_on = match role {
+        Role::Check => {
+            "reserve the check a round of its own (`round-review`, or `round` for `checks after`), fill its briefs again with `brief` and run it as that round".to_owned()
+        }
+        Role::Discuss => format!(
+            "write {file} yourself with `none: <why>`, as for a reviewer that failed its retry, post it and run `settle`"
+        ),
+        Role::Review | Role::Sort => {
+            "take a further review's round with `round-review`, fill each reviewer's brief for it with `brief` and review there".to_owned()
+        }
+    };
+    Err(format!(
+        "round {round} was passed by round {later}, so {file} could not be written and no CLI is started: {way_on}"
+    ))
+}
+
 /// The calling reviewer's session in the step (#9181): its file, the id a
 /// call resumes, the lost id a new session replaces, and the id the file
 /// held before any adopt, an unrecorded answer's writer.
@@ -1316,8 +1356,7 @@ impl Target {
             self.seconds,
         )
         .map_err(|_| format!("the step's round lock was not taken in {}s", self.seconds))?;
-        let names = file_names(&self.dir);
-        if rounds::later_round(names.iter().map(String::as_str), request.round) {
+        if later_round(&self.dir, request.round).is_some() {
             return Ok(Written::Late);
         }
         let path = self.path();
@@ -1717,6 +1756,10 @@ impl Target {
             if writer != seen {
                 continue;
             }
+            let by = writer
+                .as_ref()
+                .map(|writer| writer.session.clone())
+                .or_else(|| session.resume.clone());
             return match self.disposition(
                 request,
                 session,
@@ -1724,7 +1767,9 @@ impl Target {
                 pr_session.as_deref(),
                 substitute.as_deref(),
             ) {
-                None | Some(Disposition::Post) => self.checked(to, lines),
+                None | Some(Disposition::Post) => self
+                    .checked(to, lines)
+                    .and_then(|text| self.postable(text, by.as_deref(), lines)),
                 Some(Disposition::SetAside { new_name, line }) => {
                     Err(self.set_aside(&new_name, line))
                 }
@@ -1743,6 +1788,31 @@ impl Target {
         self.read(to, &self.file).map_err(|why| {
             lines.push(format!("unposted {} {why}", self.file));
             Posted::Unconfirmed
+        })
+    }
+
+    /// `text`, the answer's, unless it has a private key's BEGIN mark: then the
+    /// answer, which an older larch kept, is set aside under the name of the
+    /// `session` that wrote it, so that nothing is owed and its reviewer is
+    /// asked again (#10119). One that can't be set aside holds the round.
+    fn postable(
+        &self,
+        text: String,
+        session: Option<&str>,
+        lines: &mut Vec<String>,
+    ) -> Result<String, Posted> {
+        let Some(line) = private_key_line(&text) else {
+            return Ok(text);
+        };
+        let new_name = panel_sessions::set_aside_name(&self.file, session);
+        let mark = panel_answer::key_mark(line);
+        let line = format!("set aside {} as {new_name}: its {mark}", self.file);
+        Err(match self.set_aside(&new_name, line) {
+            Posted::Failed(why) => {
+                lines.push(format!("unposted {} {why}", self.file));
+                Posted::Unconfirmed
+            }
+            ended => ended,
         })
     }
 
@@ -1794,10 +1864,14 @@ impl Target {
     fn set_aside(&self, new_name: &str, line: String) -> Posted {
         match fs::rename(self.path(), self.dir.join(new_name)) {
             Ok(()) => {
-                let _ = fs::remove_file(self.dir.join(panel_sessions::writer_file(&self.file)));
-                // Left there, it says nothing of the next answer, whose write
-                // saves its own.
-                let _ = posting::paid(&self.dir, &self.file);
+                // Listed as a carried copy, it is still owed: only that lets
+                // the round go on without it.
+                if make_own(&self.dir, &self.file).is_ok() {
+                    let _ = fs::remove_file(self.dir.join(panel_sessions::writer_file(&self.file)));
+                    // Left there, it says nothing of the next answer, whose
+                    // write saves its own.
+                    let _ = posting::paid(&self.dir, &self.file);
+                }
                 Posted::SetAside(line)
             }
             Err(error) => Posted::Failed(format!(
@@ -2158,7 +2232,8 @@ fn write_answer(
         }),
         _ => Grammar::Review,
     };
-    let checked = panel_answer::checked_text(answer, &staged.heads, &grammar);
+    let checked = panel_answer::no_key_mark(answer)
+        .and_then(|()| panel_answer::checked_text(answer, &staged.heads, &grammar));
     let fault = checked.as_ref().err().cloned();
     let text = checked.map_err(|fault| fault.to_string());
     let written = target.write(request, session, writer, text);

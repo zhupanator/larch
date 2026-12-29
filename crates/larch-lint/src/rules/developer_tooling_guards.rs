@@ -47,6 +47,9 @@ const RELEASE_WORKFLOW_PATH: &str = ".github/workflows/rust-release-assets.yaml"
 const GITHUB_AUTH_CONFIG_PATH: &str = ".github/actions/github-auth-config/action.yaml";
 /// The secret scans build nothing, so their history needs `git` itself.
 const PULL_REQUEST_HISTORY_PATH: &str = ".github/actions/pull-request-history/action.yaml";
+/// The cache publisher must not compile larch to learn who produces its caches,
+/// so this one lookup needs `gh` itself.
+const MERGE_QUEUE_LOOKUP_PATH: &str = ".github/actions/main-merge-queue/action.yaml";
 const CLEAN_INSTALL_BOOTSTRAP_PATH: &str = "scripts/larch.sh";
 const SUBMODULE_GUARD_PATH: &str = "scripts/block-submodule-edit.sh";
 const STALE_PLUGIN_PATH: &str = "scripts/check-stale-plugin.sh";
@@ -386,6 +389,7 @@ fn documented_process_exception(path: &str, program: &str, residual: &BTreeSet<S
         (
             RELEASE_WORKFLOW_PATH
                 | GITHUB_AUTH_CONFIG_PATH
+                | MERGE_QUEUE_LOOKUP_PATH
                 | CLEAN_INSTALL_BOOTSTRAP_PATH,
             "gh"
         ) | (
@@ -398,7 +402,10 @@ fn documented_process_exception(path: &str, program: &str, residual: &BTreeSet<S
         )
     ) && (matches!(
         path,
-        RELEASE_WORKFLOW_PATH | GITHUB_AUTH_CONFIG_PATH | PULL_REQUEST_HISTORY_PATH
+        RELEASE_WORKFLOW_PATH
+            | GITHUB_AUTH_CONFIG_PATH
+            | MERGE_QUEUE_LOOKUP_PATH
+            | PULL_REQUEST_HISTORY_PATH
     ) || manifest_backed)
 }
 

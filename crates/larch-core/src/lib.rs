@@ -19,6 +19,7 @@ pub mod debate;
 pub mod design;
 mod difficulty;
 mod difficulty_calibration;
+pub mod durable;
 mod env_file;
 pub mod epic_forge;
 mod error;
@@ -110,8 +111,8 @@ pub use architectural_guidelines::{
 };
 pub use attestation::{
     ArtifactAttestationRequest, AttestationInputError, AttestationInputErrorKind,
-    ImmutableReleaseAttestationRequest, ReleaseAssetSubject, ReleaseSourceCommit, ReleaseTag,
-    VerifiedArtifactAttestation, VerifiedReleaseAttestation,
+    ImmutableReleaseAttestationRequest, RELEASE_REPOSITORY, ReleaseAssetSubject,
+    ReleaseSourceCommit, ReleaseTag, VerifiedArtifactAttestation, VerifiedReleaseAttestation,
 };
 pub use audit_epic::{
     AUDIT_LEDGER_VERSION, AUDIT_PROPOSAL_VERSION, AUDIT_SNAPSHOT_VERSION, AuditDependency,
@@ -517,8 +518,8 @@ pub use rebalance_tests::{
 };
 pub use redaction::{
     RedactionResult, RuntimeRedactor, SafeText, StreamingRedactionResult, SubmoduleScrubResult,
-    contains_recognized_session_tmpdir_pointer, redact, redact_run_log_payload, redact_secrets,
-    redact_secrets_only, redact_secrets_streaming, redact_sensitive_paths,
+    contains_recognized_session_tmpdir_pointer, private_key_line, redact, redact_run_log_payload,
+    redact_secrets, redact_secrets_only, redact_secrets_streaming, redact_sensitive_paths,
     scrub_submodule_findings,
 };
 pub use repo_size::{

@@ -6,6 +6,7 @@
 //! CLI reads the forge, writes the files, runs git and calls the reviewer.
 
 use super::forge::{ChangeRequest, ChangeState, Comment};
+use super::panel_answer::KEY_RULE;
 use super::panel_pins::{Cli, Role};
 use super::table::project_of;
 use std::fmt::Write as _;
@@ -521,7 +522,7 @@ pub fn paths_collide(one: &[u8], other: &[u8]) -> bool {
 #[must_use]
 pub fn prompt(stage: &str, clone: &str) -> String {
     format!(
-        "Read {stage}/brief.md first, and do what it says. What it names is in {stage}/, beside it, and the code is the clone, {clone}: read only those, write no file, run no gh or glab, and give your answer between the markers the brief gives."
+        "Read {stage}/brief.md first, and do what it says. What it names is in {stage}/, beside it, and the code is the clone, {clone}: read only those, write no file, run no gh or glab, and give your answer between the markers the brief gives. {KEY_RULE}"
     )
 }
 
@@ -821,7 +822,7 @@ mod tests {
         let line = prompt("/c/.git/scratch/review-review-1-codex-1", "/c");
         assert_eq!(
             line,
-            "Read /c/.git/scratch/review-review-1-codex-1/brief.md first, and do what it says. What it names is in /c/.git/scratch/review-review-1-codex-1/, beside it, and the code is the clone, /c: read only those, write no file, run no gh or glab, and give your answer between the markers the brief gives."
+            "Read /c/.git/scratch/review-review-1-codex-1/brief.md first, and do what it says. What it names is in /c/.git/scratch/review-review-1-codex-1/, beside it, and the code is the clone, /c: read only those, write no file, run no gh or glab, and give your answer between the markers the brief gives. Never write the BEGIN mark of a private key in it, but name it in words: an answer with that mark is refused."
         );
         assert!(!line.contains('\n'));
     }

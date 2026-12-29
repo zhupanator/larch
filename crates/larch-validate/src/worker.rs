@@ -11,10 +11,16 @@ use crate::children;
 use crate::git::{Checkout, Git};
 use crate::host::{Ended, Host, Process, Step};
 use crate::pins::{DEADLINE_S, EXPECTED_RUN_S, MACHINE_RETRIES, MACHINE_WAIT_S, RESUME_PERCENT};
+use crate::publish::closed;
 use crate::queue::{Queue, Request, write_whole};
+use crate::report;
 
 /// Exists while the machine is not fit for a validation, with the reason.
 const HOLD: &str = "hold";
+/// Names the check that the code failed. Any other failure says nothing of it.
+pub const FAILED_CHECK: &str = "failed-check";
+/// Asks the worker to stop, since nobody needs the result any more.
+pub const CANCEL: &str = "cancel";
 const SIGN_OF_LIFE_S: u64 = 300;
 
 pub struct Settings {
@@ -41,6 +47,9 @@ pub enum Stop {
     Failed(String),
     /// The machine needed protection, which says nothing about the code.
     Machine(String),
+    /// A check was broken off or lacked something, which says nothing about the
+    /// code either. Nothing has to wait for the memory.
+    Broken(String),
 }
 
 impl From<String> for Stop {
@@ -78,10 +87,11 @@ impl Worker<'_> {
         let status = match self.validate() {
             Ok(how) => format!("PASS {how}\n"),
             Err(Stop::Failed(why)) => format!("FAIL {why}\n"),
-            Err(Stop::Machine(why)) => format!("MACHINE {why}\n"),
+            Err(Stop::Machine(why) | Stop::Broken(why)) => format!("MACHINE {why}\n"),
         };
         self.progress(status.lines().next().unwrap_or_default());
         self.request.end(&status)?;
+        self.start_checks(&status);
         if status.starts_with("PASS") {
             match self.git().prune(&self.wanted) {
                 Ok(0) => {}
@@ -90,6 +100,39 @@ impl Worker<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Start the check of each pull request that an asker named, once the code
+    /// has passed. The worker for open pull requests confirms a failure first.
+    fn start_checks(&self, status: &str) {
+        for entry in fs::read_dir(self.request.path("prs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let Some(number) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse().ok())
+            else {
+                continue;
+            };
+            if !status.starts_with("PASS") {
+                self.progress(&format!(
+                    "no check of #{number}: the worker for open pull requests confirms a failure first"
+                ));
+                continue;
+            }
+            let started = report::start(&self.git(), number, &self.wanted.commit, "", None);
+            self.progress(&started.map_or_else(
+                |why| format!("the check of #{number} was not started: {why}"),
+                |()| format!("started the check of #{number}"),
+            ));
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.request.path(CANCEL).exists()
     }
 
     fn git(&self) -> Git<'_> {
@@ -162,6 +205,9 @@ impl Worker<'_> {
         loop {
             if let Some(status) = self.request.status() {
                 return Err(ended_by_another(&status));
+            }
+            if self.cancelled() {
+                return Err(Stop::Failed("cancelled before it began".to_owned()));
             }
             let (mine, dead) = self.queue.turn(&self.request)?;
             for request in dead {
@@ -257,9 +303,10 @@ impl Worker<'_> {
             root: &self.root,
             request: &self.request.directory,
         };
-        self.steps(&[checks::linters(&self.root)])?;
+        self.steps(&[checks::linters(&places)])?;
         self.steps(&self.secret_scans()?)?;
-        self.steps(&checks::uninstrumented(&self.root))?;
+        self.steps(&checks::dependencies(&places))?;
+        self.steps(&checks::uninstrumented(&places))?;
         self.steps(&checks::instrumented(&places, self.settings.threads))
     }
 
@@ -276,12 +323,13 @@ impl Worker<'_> {
         let began = self.host.now();
         let mut memory = 0;
         let mut unrecorded = None;
-        let ended = self.host.run(step, &log, &mut |root, processes| {
+        let closed = closed(step).map_err(Stop::Broken)?;
+        let ended = self.host.run(&closed, &log, &mut |root, processes| {
             self.sign_of_life(&format!("{} still runs", step.name));
             let running = children::family(root, processes);
             memory = memory_kib(processes);
             let recorded = children::record(&self.request.directory, &running);
-            if recorded.is_ok() && memory <= self.settings.memory_limit_kib {
+            if recorded.is_ok() && memory <= self.settings.memory_limit_kib && !self.cancelled() {
                 return true;
             }
             unrecorded = recorded.err();
@@ -300,12 +348,26 @@ impl Worker<'_> {
                 self.progress(&format!("{} passed in {seconds} s", step.name));
                 Ok(())
             }
-            Ended::Failed => Err(Stop::Failed(format!(
-                "{} failed, see {}\n{}",
-                step.name,
-                log.display(),
-                last_lines(&log)
-            ))),
+            Ended::Failed(code) => {
+                let why = format!(
+                    "{} failed, see {}\n{}",
+                    step.name,
+                    log.display(),
+                    last_lines(&log)
+                );
+                // A shell gives 126 and 127 for a program that it can't start,
+                // and 128 and above for one that a signal ended.
+                if checks::FETCHES.contains(&step.name.as_str())
+                    || code.is_none_or(|code| code >= 126)
+                {
+                    return Err(Stop::Broken(why));
+                }
+                write_whole(&self.request.path(FAILED_CHECK), &step.name)?;
+                Err(Stop::Failed(why))
+            }
+            Ended::Stopped if self.cancelled() => {
+                Err(Stop::Failed(format!("cancelled during {}", step.name)))
+            }
             Ended::Stopped => Err(unrecorded.map_or_else(
                 || {
                     Stop::Machine(format!(
@@ -397,6 +459,11 @@ mod tests {
 
     /// A clean checkout at `COMMIT`, on a remote that keeps what is pushed.
     fn scene(has_receipt: bool, failing: &'static str) -> Scene {
+        scene_with(has_receipt, failing, Some(1))
+    }
+
+    /// The same, with how the failing program ends.
+    fn scene_with(has_receipt: bool, failing: &'static str, code: Option<i32>) -> Scene {
         let home = Home::new(tempfile::tempdir().expect("home"));
         let queue = Queue::open(home.path().join("state")).expect("queue");
         let (request, alive) = queue.add("x").expect("request");
@@ -404,12 +471,13 @@ mod tests {
         let pushed = Cell::new(has_receipt);
         host.answers(move |line| {
             if !failing.is_empty() && line.contains(failing) {
-                return Some((Some(1), "it broke".to_owned()));
+                return Some((code, "it broke".to_owned()));
             }
             if line.starts_with("git push") {
                 pushed.set(true);
             }
             let text = match line {
+                _ if line.contains("refs/heads/main") => format!("{COMMIT}\trefs/heads/main"),
                 _ if line.starts_with("git ls-remote") && pushed.get() => {
                     format!("{COMMIT}\trefs/larch-validated/v1/{TREE}\n")
                 }
@@ -480,15 +548,54 @@ mod tests {
 
     #[test]
     fn the_first_failure_is_named_and_ends_the_run_without_a_receipt() {
-        let scene = scene(false, "cargo deny");
+        let scene = scene(false, "cargo metadata --locked");
         let status = result(&scene, false);
         assert!(
-            status.starts_with("FAIL dependency-policy failed"),
+            status.starts_with("FAIL dependency-settings failed"),
             "{status}"
         );
         assert!(status.contains("it broke"), "{status}");
         assert!(!scene.host.was_asked("rust-clippy"));
         assert!(!scene.host.was_asked("git push"));
+    }
+
+    #[test]
+    fn only_an_exit_code_of_the_check_itself_is_a_failure_of_the_code() {
+        for (failing, code, of_the_code) in [
+            ("rust-clippy", Some(1), true),
+            ("rust-clippy", Some(101), true),
+            ("rust-clippy", None, false),
+            ("rust-clippy", Some(126), false),
+            ("rust-clippy", Some(127), false),
+            ("rust-clippy", Some(137), false),
+            ("cargo fetch", Some(101), false),
+            ("--all-features fetch", Some(1), false),
+            // A lock file that is out of date, and a `deny.toml` with a mistake.
+            ("cargo metadata --locked --offline", Some(101), true),
+            ("check sources", Some(1), true),
+        ] {
+            let scene = scene_with(false, failing, code);
+            let (waiting, _alive) = scene.queue.add("y").expect("another request");
+            let status = result(&scene, false);
+            let word = if of_the_code { "FAIL " } else { "MACHINE " };
+            assert!(status.starts_with(word), "{failing} {code:?}: {status}");
+            assert!(status.contains("it broke"), "{status}");
+            assert_eq!(scene.request.path(FAILED_CHECK).exists(), of_the_code);
+            assert_eq!(waiting.status(), None, "no other request ends by it");
+            assert!(!scene.queue.root.join(HOLD).exists());
+        }
+    }
+
+    #[test]
+    fn a_named_pull_request_gets_its_check_for_a_pass_alone() {
+        for (failing, started) in [("", true), ("rust-clippy", false)] {
+            let scene = scene(false, failing);
+            fs::write(scene.request.path("prs/7"), "1").expect("a pull request");
+            result(&scene, false);
+            assert_eq!(scene.host.was_asked("gh workflow run"), started);
+            let progress = fs::read_to_string(scene.request.path("progress")).expect("progress");
+            assert_eq!(progress.contains("confirms a failure first"), !started);
+        }
     }
 
     #[test]

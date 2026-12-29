@@ -1,14 +1,14 @@
 {
   "name": "larch",
-  "version": "61.2.0",
+  "version": "61.2.1",
   "description": "Multi-agent workflow automation for Claude Code: issue-anchored `/design` (one direct-drafting flow; plan-review panel), `/file-bug` (consumer issue-filing helper), and `/implement` (positional `<issue-N>`, fixed 7200s Step 2 timeout, optional `--merge`, `--forked`, `--draft`, `--no-admin-fallback`, `--no-logs-commit`, `--coder`, `--run-id`). `/implement` Preflight reads the `larch:plan` block from the issue body; `/implement` Step 5 code review always uses the unified strict panel internally (public `--panel` argv removed).",
   "author": {
     "name": "Sergey Zhupanov",
     "email": "zhupanov@yahoo.com"
   },
   "license": "MIT",
-  "repository": "https://github.com/zhupanov/larch",
-  "homepage": "https://github.com/zhupanov/larch",
+  "repository": "https://github.com/zhupanator/larch",
+  "homepage": "https://github.com/zhupanator/larch",
   "keywords": [
     "workflow",
     "automation",

@@ -519,14 +519,15 @@ pub fn is_adoptable(name: &str) -> bool {
     )
 }
 
-/// Whether a round after `round` was reserved or written among `names`: a
-/// late call of `round` then writes nothing.
+/// The last round after `round` that was reserved or written among `names`: a
+/// call of `round` is then not made, and a late one writes nothing.
 #[must_use]
-pub fn later_round<'a>(names: impl IntoIterator<Item = &'a str>, round: u32) -> bool {
+pub fn later_round<'a>(names: impl IntoIterator<Item = &'a str>, round: u32) -> Option<u32> {
     names
         .into_iter()
         .filter_map(round_of_any)
-        .any(|other| other > round)
+        .filter(|other| *other > round)
+        .max()
 }
 
 /// The line a protocol-2 round file's comment says what it is with.
@@ -1149,8 +1150,14 @@ mod tests {
         assert!(!is_adoptable("triage-2.md"));
         assert!(is_codex_total("usage-reviewer-2-codex-1-ab12.md"));
         assert!(!is_codex_total("usage-reviewer-2-claude-1-ab12.md"));
-        assert!(later_round(["findings-2.md", "round-3"], 2));
-        assert!(!later_round(["findings-2-codex.md", "session-codex.md"], 2));
+        assert_eq!(
+            later_round(["round-4", "findings-2.md", "round-3"], 2),
+            Some(4)
+        );
+        assert_eq!(
+            later_round(["findings-2-codex.md", "session-codex.md"], 2),
+            None
+        );
     }
 
     #[test]

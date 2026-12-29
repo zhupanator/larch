@@ -11,7 +11,7 @@
 //! The pure half: names, descriptions, the answer's grammar, the agreement
 //! rule and the cap's question. The CLI owns the files and the calls.
 
-use super::panel_answer::{Fault, between_markers, quoted};
+use super::panel_answer::{Fault, KEY_RULE, between_markers, no_key_mark, quoted};
 use super::table::one_line;
 use std::fmt::Write as _;
 
@@ -251,7 +251,7 @@ pub fn stage_name(round: u32, cli: &str, attempt: u8) -> String {
 #[must_use]
 pub fn prompt(stage: &str) -> String {
     format!(
-        "Read {stage}/brief.md first, and do what it says. What it names is in {stage}/, beside it: read only those, write no file, run no gh or glab, and give your answer between the markers the brief gives."
+        "Read {stage}/brief.md first, and do what it says. What it names is in {stage}/, beside it: read only those, write no file, run no gh or glab, and give your answer between the markers the brief gives. {KEY_RULE}"
     )
 }
 
@@ -272,6 +272,7 @@ pub enum Position {
 /// # Errors
 /// Names the markers' fault or the first line out of form.
 pub fn parse_answer(answer: &str) -> Result<Position, Fault> {
+    no_key_mark(answer)?;
     between_markers(answer)
         .and_then(|lines| parse_lines(&lines))
         .map_err(Fault::new)

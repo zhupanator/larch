@@ -326,6 +326,10 @@ API operations only through the authenticated Octocrab adapter, never through
 rule keeps raw `gh` construction inside approved wrappers. The clean-install `gh` usage in
 `scripts/larch.sh` downloads and verifies the release binary before runtime.
 
+Issue #10127 lets one CI action, `.github/actions/main-merge-queue`, call `gh`:
+the cache publisher must not compile larch to learn who produces its caches.
+`developer-tooling-crate-process` refuses Git there, and `gh` in the publisher.
+
 ## Redaction and diagnostics
 
 The credential is held by a non-`Debug` wrapper and omitted from the typed child

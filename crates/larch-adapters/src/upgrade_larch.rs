@@ -30,7 +30,7 @@ use std::{
 /// pointer editable without a release, while the content it points at stays
 /// pinned to one commit per version.
 pub const MARKETPLACE_SOURCE: &str =
-    "https://raw.githubusercontent.com/zhupanov/larch/main/.claude-plugin/marketplace.json";
+    "https://raw.githubusercontent.com/zhupanator/larch/main/.claude-plugin/marketplace.json";
 const CACHE_RELATIVE: &str = ".claude/plugins/cache/larch-local/larch";
 const MARKETPLACE_RELATIVE: &str = ".claude/plugins/marketplaces/larch-local";
 /// Claude Code's install registry: the harness-level pointer that names the
@@ -1262,6 +1262,17 @@ mod tests {
         br#"{"plugins":{"larch@larch-local":[{"scope":"user","version":"1.0.0"}]}}"#;
     const DURING: &[u8] =
         br#"{"plugins":{"larch@larch-local":[{"scope":"user","version":"2.0.0"}]}}"#;
+
+    #[test]
+    fn the_marketplace_source_is_of_the_trusted_repository() {
+        let trusted = larch_core::RELEASE_REPOSITORY;
+        assert_eq!(
+            MARKETPLACE_SOURCE,
+            format!(
+                "https://raw.githubusercontent.com/{trusted}/main/.claude-plugin/marketplace.json"
+            )
+        );
+    }
 
     /// The registry changes while the install is tried, which ends in `end`.
     struct WriteDuringInstall {

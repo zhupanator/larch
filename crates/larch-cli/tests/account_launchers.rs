@@ -8,7 +8,6 @@
 
 use std::{
     env, fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -89,8 +88,8 @@ fn write(path: &Path, contents: &str) {
 }
 
 fn executable(path: &Path, script: &str) {
-    write(path, script);
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("mode");
+    fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+    larch_test_support::write_program(path, script);
 }
 
 fn git(repository: &Path, arguments: &[&str]) {

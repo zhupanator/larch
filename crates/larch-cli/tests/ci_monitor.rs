@@ -5,7 +5,7 @@
 //! envelopes without requiring credentials or a network.
 
 use assert_cmd::Command;
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::fs;
 
 fn larch() -> Command {
     Command::cargo_bin("larch").expect("larch binary")
@@ -14,7 +14,7 @@ fn larch() -> Command {
 #[rustfmt::skip]
 fn authenticated_gh() -> tempfile::TempDir {
     let directory=tempfile::tempdir().expect("fake gh directory"); let executable=directory.path().join("gh");
-    fs::write(&executable,"#!/bin/sh\nprintf '%s\\n' 'github_pat_000000000000000000000000000000000000'\n").expect("fake gh"); fs::set_permissions(&executable,fs::Permissions::from_mode(0o755)).expect("fake gh mode"); directory
+    larch_test_support::write_program(&executable, "#!/bin/sh\nprintf '%s\\n' 'github_pat_000000000000000000000000000000000000'\n"); directory
 }
 
 #[rustfmt::skip]

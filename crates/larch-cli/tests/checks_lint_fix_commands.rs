@@ -514,14 +514,11 @@ fn lint_fix_cursor_lane_exhausts_on_launch_failure() {
 /// lint-fix launcher (write the transcript + edit a tracked file) and forwards
 /// the verified `git stage` / `git commit` the baseline-clean apply path issues.
 fn lint_fix_plugin(root: &std::path::Path) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
     let plugin = root.join("lint-fix-plugin");
     let scripts = plugin.join("scripts");
     fs::create_dir_all(&scripts).expect("fixture scripts");
     let bootstrap = scripts.join("larch.sh");
-    fs::write(
-        &bootstrap,
-        r#"#!/bin/sh
+    larch_test_support::write_program(&bootstrap, r#"#!/bin/sh
 set -eu
 domain=${1:-}
 verb=${2:-}
@@ -547,31 +544,22 @@ case "$domain:$verb" in
   timing:record-vendor-task) exit 0 ;;
   *) exit 0 ;;
 esac
-"#,
-    )
-    .expect("fixture bootstrap");
-    fs::set_permissions(&bootstrap, fs::Permissions::from_mode(0o755)).expect("bootstrap mode");
+"#);
     plugin
 }
 
 fn repair_loop_bgjob_plugin(root: &std::path::Path) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
     let plugin = root.join("repair-loop-bgjob-plugin");
     let scripts = plugin.join("scripts");
     fs::create_dir_all(&scripts).expect("fixture scripts");
     let bootstrap = scripts.join("larch.sh");
-    fs::write(
-        &bootstrap,
-        r#"#!/bin/sh
+    larch_test_support::write_program(&bootstrap, r#"#!/bin/sh
 set -eu
 capture=$(dirname "$0")/../bgjob-argv
 printf '%s\n' "$@" > "$capture"
 printf '%s\n' "${LARCH_BGJOB_CAFFEINATE-unset}" > "$(dirname "$0")/../bgjob-caffeinate"
 printf 'BGJOB_STATUS=STARTED STEP=implement-step3-repair PGID=123\n'
-"#,
-    )
-    .expect("fixture bootstrap");
-    fs::set_permissions(&bootstrap, fs::Permissions::from_mode(0o755)).expect("bootstrap mode");
+"#);
     plugin
 }
 
@@ -779,7 +767,6 @@ fn lint_fix_codex_lane_applies_a_stub_delta() {
 
 #[test]
 fn lint_fix_cursor_lane_applies_a_stub_delta() {
-    use std::os::unix::fs::PermissionsExt as _;
     let (cache, tmp) = session_tmpdir();
     let repo = init_git_repo();
     let fixture_plugin = lint_fix_plugin(cache.path());
@@ -788,8 +775,7 @@ fn lint_fix_cursor_lane_applies_a_stub_delta() {
     let bin = cache.path().join("bin");
     fs::create_dir_all(&bin).expect("bin");
     let cursor = bin.join("cursor");
-    fs::write(&cursor, "#!/bin/sh\nprintf 'two\\n' >> a.txt\n").expect("cursor stub");
-    fs::set_permissions(&cursor, fs::Permissions::from_mode(0o755)).expect("cursor mode");
+    larch_test_support::write_program(&cursor, "#!/bin/sh\nprintf 'two\\n' >> a.txt\n");
     let system_path = std::env::var_os("PATH").expect("PATH");
     let path =
         std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&system_path)))
@@ -834,14 +820,11 @@ fn lint_fix_cursor_lane_applies_a_stub_delta() {
 /// A fixture whose Claude launcher COMMITS its edit, so HEAD advances by one
 /// clean non-merge commit and the apply path takes the committed-delta branch.
 fn lint_fix_committing_plugin(root: &std::path::Path) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
     let plugin = root.join("committing-plugin");
     let scripts = plugin.join("scripts");
     fs::create_dir_all(&scripts).expect("fixture scripts");
     let bootstrap = scripts.join("larch.sh");
-    fs::write(
-        &bootstrap,
-        r#"#!/bin/sh
+    larch_test_support::write_program(&bootstrap, r#"#!/bin/sh
 set -eu
 domain=${1:-}
 verb=${2:-}
@@ -864,10 +847,7 @@ case "$domain:$verb" in
   timing:record-vendor-task) exit 0 ;;
   *) exit 0 ;;
 esac
-"#,
-    )
-    .expect("fixture bootstrap");
-    fs::set_permissions(&bootstrap, fs::Permissions::from_mode(0o755)).expect("bootstrap mode");
+"#);
     plugin
 }
 
@@ -907,14 +887,11 @@ fn lint_fix_accepts_a_coder_committed_head_advance() {
 
 /// A fixture whose launcher edits a forbidden path (`.gitmodules`).
 fn lint_fix_forbidden_plugin(root: &std::path::Path) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
     let plugin = root.join("forbidden-plugin");
     let scripts = plugin.join("scripts");
     fs::create_dir_all(&scripts).expect("fixture scripts");
     let bootstrap = scripts.join("larch.sh");
-    fs::write(
-        &bootstrap,
-        r#"#!/bin/sh
+    larch_test_support::write_program(&bootstrap, r#"#!/bin/sh
 set -eu
 domain=${1:-}
 verb=${2:-}
@@ -935,10 +912,7 @@ case "$domain:$verb" in
   timing:record-vendor-task) exit 0 ;;
   *) exit 0 ;;
 esac
-"#,
-    )
-    .expect("fixture bootstrap");
-    fs::set_permissions(&bootstrap, fs::Permissions::from_mode(0o755)).expect("bootstrap mode");
+"#);
     plugin
 }
 

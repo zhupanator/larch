@@ -23,7 +23,6 @@ fn write(path: &Path, contents: &str) {
 
 #[cfg(unix)]
 fn vendor_fixture(root: &Path, name: &str, body: &str) -> PathBuf {
-    
 
     let bin = root.join("bin");
     fs::create_dir_all(&bin).expect("fixture bin");

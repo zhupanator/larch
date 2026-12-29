@@ -514,7 +514,6 @@ fn lint_fix_cursor_lane_exhausts_on_launch_failure() {
 /// lint-fix launcher (write the transcript + edit a tracked file) and forwards
 /// the verified `git stage` / `git commit` the baseline-clean apply path issues.
 fn lint_fix_plugin(root: &std::path::Path) -> std::path::PathBuf {
-    
     let plugin = root.join("lint-fix-plugin");
     let scripts = plugin.join("scripts");
     fs::create_dir_all(&scripts).expect("fixture scripts");
@@ -550,7 +549,6 @@ esac
 }
 
 fn repair_loop_bgjob_plugin(root: &std::path::Path) -> std::path::PathBuf {
-    
     let plugin = root.join("repair-loop-bgjob-plugin");
     let scripts = plugin.join("scripts");
     fs::create_dir_all(&scripts).expect("fixture scripts");
@@ -769,7 +767,6 @@ fn lint_fix_codex_lane_applies_a_stub_delta() {
 
 #[test]
 fn lint_fix_cursor_lane_applies_a_stub_delta() {
-    
     let (cache, tmp) = session_tmpdir();
     let repo = init_git_repo();
     let fixture_plugin = lint_fix_plugin(cache.path());
@@ -823,7 +820,6 @@ fn lint_fix_cursor_lane_applies_a_stub_delta() {
 /// A fixture whose Claude launcher COMMITS its edit, so HEAD advances by one
 /// clean non-merge commit and the apply path takes the committed-delta branch.
 fn lint_fix_committing_plugin(root: &std::path::Path) -> std::path::PathBuf {
-    
     let plugin = root.join("committing-plugin");
     let scripts = plugin.join("scripts");
     fs::create_dir_all(&scripts).expect("fixture scripts");
@@ -891,7 +887,6 @@ fn lint_fix_accepts_a_coder_committed_head_advance() {
 
 /// A fixture whose launcher edits a forbidden path (`.gitmodules`).
 fn lint_fix_forbidden_plugin(root: &std::path::Path) -> std::path::PathBuf {
-    
     let plugin = root.join("forbidden-plugin");
     let scripts = plugin.join("scripts");
     fs::create_dir_all(&scripts).expect("fixture scripts");

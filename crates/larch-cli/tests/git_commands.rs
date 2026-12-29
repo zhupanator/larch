@@ -956,7 +956,6 @@ fn zero_byte_index_lock_is_removed_and_the_stage_retries_once() {
 #[test]
 #[cfg(target_os = "macos")]
 fn a_stale_index_lock_is_removed_without_lsof() {
-    
 
     let temp = TempDir::new().expect("tempdir");
     let repo = init_repo(temp.path());
@@ -1054,7 +1053,6 @@ fn protected_original_branch_refuses_staging() {
 #[test]
 #[cfg(unix)]
 fn rejected_pre_commit_hook_preserves_git_stderr_and_exit() {
-    
 
     let temp = TempDir::new().expect("tempdir");
     let repo = init_repo(temp.path());
@@ -1075,7 +1073,6 @@ fn rejected_pre_commit_hook_preserves_git_stderr_and_exit() {
 #[test]
 #[cfg(unix)]
 fn interrupted_commit_cleans_up_children_and_temporary_message() {
-    
 
     let temp = TempDir::new().expect("tempdir");
     let repo = init_repo(temp.path());
@@ -1165,7 +1162,6 @@ fn stage_preserves_non_utf8_path_bytes() {
 #[test]
 #[cfg(unix)]
 fn signing_failure_preserves_git_failure_and_repository_state() {
-    
 
     let temp = TempDir::new().expect("tempdir");
     let repo = init_repo(temp.path());

@@ -180,7 +180,6 @@ fn malformed_manifest_messages_are_frozen() {
 #[test]
 #[rustfmt::skip]
 fn live_replay_uses_verified_dispatch_and_shared_ledger() {
-    
     let temp = TempDir::new().unwrap(); let root_buf = fs::canonicalize(temp.path()).unwrap(); let root = root_buf.as_path(); seed(root);
     let run = "66A96EAD-3088-4750-AE3A-64A0E11EABBD"; let run_root = root.join(format!("larch-logs/implement/{run}")); fs::create_dir_all(run_root.join("round-1")).unwrap();
     fs::write(run_root.join("round-1/findings-classification.tsv"), "finding_id\tv2_vote\tv1_vote\tv3_vote\tvoting_result\tscope\nFINDING_ALPHA\tYES\tYES\tNO\taccepted\tin_scope\n").unwrap();

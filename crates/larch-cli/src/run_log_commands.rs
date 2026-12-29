@@ -1,7 +1,7 @@
 //! `run-log` command boundary.
 
 use crate::argparse_compat::{ParsedCommandLine, parse, parse_with_flags};
-use crate::process_scope::env;
+use crate::process_scope::{env, eprintln, println};
 use crate::runtime_entrypoint::plugin_root_directory;
 use larch_adapters::git::GixRepository;
 use larch_adapters::run_lifecycle;

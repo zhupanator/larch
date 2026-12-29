@@ -151,10 +151,17 @@ fn install_shared(path: &Path, script: &str) {
         return;
     }
     remove_program(path);
-    if fs::hard_link(shared, path).is_err() {
-        // Another file system.
-        copy_program(path, script, 0o555);
+    if fs::hard_link(&shared, path).is_err() {
+        copy_shared(&shared, path);
     }
+}
+
+/// Copy the shared script to another file system, where no link reaches it. The
+/// copy of a program reads the text beside it as well.
+#[cfg(unix)]
+fn copy_shared(shared: &Path, path: &Path) {
+    let script = fs::read_to_string(shared).expect("shared script");
+    copy_program(path, &script, 0o555);
 }
 
 /// Install a script like [`write_program`], but as a new file of its own, as an
@@ -217,7 +224,13 @@ pub fn program_text(path: &Path) -> String {
 /// When it can't be moved.
 #[cfg(unix)]
 pub fn rename_program(from: &Path, to: &Path) {
-    fs::rename(from, to).expect("program");
+    // Renaming one link over another of the same file does nothing, so it goes
+    // through a name of its own. That also serves two spellings of one name.
+    let own = tempfile::tempdir_in(from.parent().expect("program directory")).expect("folder");
+    let held = own.path().join("program");
+    fs::rename(from, &held).expect("program");
+    remove_program(to);
+    fs::rename(held, to).expect("program");
     fs::rename(text_path(from), text_path(to)).expect("program text");
 }
 
@@ -303,7 +316,9 @@ mod tests {
 
     use super::TestWorkspace;
     #[cfg(unix)]
-    use super::{install_script, program_text, rename_program, replace_program, write_program};
+    use super::{
+        copy_shared, install_script, program_text, rename_program, replace_program, write_program,
+    };
 
     #[test]
     fn workspace_builds_files_without_changing_process_state() {
@@ -334,7 +349,9 @@ mod tests {
             process::{Command, Stdio},
         };
 
-        let root = tempfile::tempdir().expect("root");
+        // Where links to the shared script work, wherever `TMPDIR` is.
+        let tests = std::env::current_exe().expect("test executable");
+        let root = tempfile::tempdir_in(tests.parent().expect("folder")).expect("root");
         let run = |path: &Path| {
             let mut child = Command::new(path) // lint-subprocess-via-runner: ok test-only script under test
                 .args(["a b", "c"])
@@ -367,6 +384,15 @@ mod tests {
             let said = format!("{}|2|a b|in\n", two.display());
             assert_eq!(run(&two), (Some(7), said));
 
+            // A name that another link has is replaced, and the old one is gone.
+            let third = root.path().join("third");
+            write_program(&third, &script.replace('7', "6"));
+            rename_program(&third, &two);
+            assert!(!third.exists());
+            rename_program(&two, &two);
+            assert_eq!(run(&two).0, Some(6));
+            write_program(&two, script);
+
             // A new script in its place is a new text, and changes no other.
             let changed = script.replace('7', "8");
             write_program(&one, &changed);
@@ -377,6 +403,14 @@ mod tests {
             replace_program(&one, &script.replace('7', "9"));
             assert_ne!(inode(&one), inode(&two));
             assert_eq!((run(&one).0, run(&two).0), (Some(9), Some(7)));
+
+            // A copy for another file system reads its text too.
+            fs::remove_file(&one).expect("remove");
+            copy_shared(&two, &one);
+            assert_ne!(inode(&one), inode(&two));
+            assert_eq!(run(&one).0, Some(9));
+            write_program(&one, &changed);
+            assert_eq!(run(&one).0, Some(8));
             fs::remove_file(&two).expect("remove");
         }
     }

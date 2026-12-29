@@ -108,17 +108,29 @@ validate_absolute_path() {
 read_plugin_version() {
     local manifest="$1"
     local version=""
-    local name=""
-    local value=""
+    local text=""
+    local line=""
     local count=0
+    # Split at newlines, then at quotes, and expand no file names. Every caller
+    # runs this in a subshell, so the setting ends with it.
+    local IFS=$'\n'
+    set -f
     [ -f "$manifest" ] && [ ! -L "$manifest" ] || die "plugin manifest is missing or unsafe: $manifest"
     # Bash reads it itself: this runs before every command, and awk would be one
-    # more program to start.
-    while IFS='"' read -r _ name _ value _ || [ -n "$name" ]; do
-        [ "$name" = version ] || continue
+    # more program to start. It reads the file once, up to a NUL, which newer
+    # versions of Bash would drop from a line.
+    if IFS= read -r -d '' text < "$manifest"; then
+        die "plugin manifest holds a NUL byte"
+    fi
+    for line in $text; do
+        # In a line `"version": "1.2.3"`, the key is field 2 and the value field 4.
+        IFS='"'
+        # shellcheck disable=SC2086 # the split at quotes is the point
+        set -- $line
+        [ "${2-}" = version ] || continue
         count=$((count + 1))
-        version="$value"
-    done < "$manifest"
+        version="${4-}"
+    done
     [ "$count" -eq 1 ] || die "plugin manifest must contain exactly one version string"
     if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
         die "plugin manifest version is not a release semantic version"

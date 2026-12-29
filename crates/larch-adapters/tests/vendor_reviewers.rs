@@ -163,7 +163,9 @@ fn codex_scope(temp: &Path, home: &Path) -> String {
 #[test]
 fn a_codex_verdict_ends_with_its_credential_executable_or_account() {
     let temp = tempfile::tempdir().expect("temp");
-    make_executable(&temp.path().join("bin"), "codex");
+    // A file of its own, since the update below writes it in place.
+    let codex = make_executable(&temp.path().join("bin"), "codex");
+    larch_test_support::replace_program(&codex, "#!/bin/sh\nexit 0\n");
     let home = tempfile::tempdir().expect("home");
     let other = tempfile::tempdir().expect("home");
     let verdict = |home: &Path| codex_cache(temp.path(), home).read_verdict("codex");
@@ -173,8 +175,7 @@ fn a_codex_verdict_ends_with_its_credential_executable_or_account() {
     assert_eq!(verdict(home.path()), Some(true));
     assert_eq!(verdict(other.path()), None);
 
-    let codex = temp.path().join("bin/codex");
-    larch_test_support::replace_program(&codex, "#!/bin/sh\n# updated\n");
+    fs::write(&codex, "#!/bin/sh\n# updated\n").expect("update");
     assert_eq!(verdict(home.path()), None);
 
     // An operator with CODEX_HOME set has the credential elsewhere.

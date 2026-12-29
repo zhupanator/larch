@@ -431,7 +431,6 @@ fn step18b_emits_the_contract_and_refreshes_the_summary() {
 #[cfg(unix)]
 #[test]
 fn step18b_composes_a_missing_step16_through_the_verified_rust_entrypoint() {
-    
 
     let run = shipped_run();
     let plugin = run.tmpdir.join("plugin");
@@ -494,7 +493,6 @@ fn step18b_suppresses_the_body_when_step17_already_emitted_an_identical_one() {
 #[cfg(unix)]
 #[test]
 fn step18_composite_forwards_effort_metadata_to_the_nested_final_report() {
-    
 
     let run = Run::create();
     run.write(

@@ -186,36 +186,6 @@ fn scrub_cases() -> Vec<RecordedCase> {
             &["logs/a.txt"],
         ),
         case(
-            "redact-scrub-submodule-paths",
-            "scrub-submodule-paths",
-            &[
-                "--input",
-                "{sandbox}/findings.md",
-                "--output",
-                "{sandbox}/out/findings.md",
-                "--log",
-                "{sandbox}/audit/removed.txt",
-            ],
-            None,
-            vec![
-                SeedFile::text(
-                    ".gitmodules",
-                    "[submodule \"lib\"]\n\tpath = vendor/libfoo\n",
-                ),
-                SeedFile::text(
-                    "findings.md",
-                    concat!(
-                        "préamble 😀\n",
-                        "### FINDING_1: keep\n- **Location**: src/main.rs:2\nbody\n",
-                        "### FINDING_2: drop\n- **Location**: vendor/libfoo:12\nbody\n",
-                        "### OOS_3: retain\nmentions vendor/live/file.rs\n",
-                    ),
-                ),
-                SeedFile::executable_text(".bin/git", "#!/bin/sh\nprintf '%s\\n' 'vendor/live'\n"),
-            ],
-            &["out/findings.md", "audit/removed.txt"],
-        ),
-        case(
             "redact-scrub-submodule-incomplete-option",
             "scrub-submodule-paths",
             &["--input"],

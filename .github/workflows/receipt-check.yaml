@@ -1,7 +1,7 @@
 name: receipt-check
 run-name: Receipt of #${{ inputs.pr }} at ${{ inputs.head }}
 
-# Started by `make validate PR=<number>` and its worker, on `main` alone, so
+# Started by `make validate PR=<number>` or by hand, on `main` alone, so
 # that it runs main's own copy of the check and no code of the pull request. It
 # reports a missing receipt nowhere: a red check would start a fixer.
 # See docs/validate.md.
@@ -19,16 +19,6 @@ on:
       base:
         description: The commit that main is expected at
         required: true
-        type: string
-      failure:
-        description: Why the validation of the head failed, when it was confirmed to
-        required: false
-        default: ""
-        type: string
-      suite:
-        description: The check suite of the CI run to compare a recorded answer with
-        required: false
-        default: ""
         type: string
 
 permissions:
@@ -59,8 +49,6 @@ jobs:
           PR: ${{ inputs.pr }}
           HEAD: ${{ inputs.head }}
           BASE: ${{ inputs.base }}
-          RECEIPT_FAILURE: ${{ inputs.failure }}
-          RECEIPT_SUITE: ${{ inputs.suite }}
         run: |
           set -euo pipefail
           target/validate/larch-validate check "$PR" "$HEAD" "$BASE" | tee -a "$GITHUB_STEP_SUMMARY"

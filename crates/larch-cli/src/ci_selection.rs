@@ -401,6 +401,23 @@ const fn default_schema_version() -> u64 {
 }
 
 fn select(event_name: &str, base_sha: &str, head_sha: &str, repo_root: &Path) -> Selection {
+    select_with(
+        event_name,
+        base_sha,
+        head_sha,
+        repo_root,
+        workspace_packages,
+    )
+}
+
+/// [`select`] with `packages` to read the packages of the workspace at a root.
+fn select_with(
+    event_name: &str,
+    base_sha: &str,
+    head_sha: &str,
+    repo_root: &Path,
+    packages: impl FnOnce(&Path) -> Result<Vec<WorkspacePackage>, String>,
+) -> Selection {
     let event_name = safe_event_name(event_name);
     let base_sha = valid_sha(base_sha);
     let head_sha = valid_sha(head_sha);
@@ -447,8 +464,8 @@ fn select(event_name: &str, base_sha: &str, head_sha: &str, repo_root: &Path) ->
             ));
         }
     };
-    let selection =
-        select_pull_request(&event_name, &base_sha, &head_sha, &root).unwrap_or_else(|reason| {
+    let selection = select_pull_request(&event_name, &base_sha, &head_sha, &root, packages)
+        .unwrap_or_else(|reason| {
             full_selection(
                 &event_name,
                 Some(base_sha),
@@ -466,6 +483,7 @@ fn select_pull_request(
     base_sha: &str,
     head_sha: &str,
     root: &Path,
+    packages: impl FnOnce(&Path) -> Result<Vec<WorkspacePackage>, String>,
 ) -> Result<Selection, String> {
     let repository = GixRepository::open(root).map_err(|_| "repository-open-failed".to_owned())?;
     let base = resolve_commit(&repository, base_sha, "base")?;
@@ -480,7 +498,7 @@ fn select_pull_request(
         Err(_) => return Err("merge-base-ancestry-verification-failed".to_owned()),
     }
     let changes = read_changes(&repository, &base, &head)?;
-    let decision = select_from_changes(event_name, base_sha, head_sha, root, &changes);
+    let decision = select_from_changes(event_name, base_sha, head_sha, root, &changes, packages);
     Ok(decision.unwrap_or_else(|reason| {
         full_selection(
             event_name,
@@ -615,6 +633,7 @@ fn select_from_changes(
     head_sha: &str,
     root: &Path,
     changes: &[ChangedPath],
+    packages: impl FnOnce(&Path) -> Result<Vec<WorkspacePackage>, String>,
 ) -> Result<Selection, String> {
     if let Some(owners) = skip_validation_owners(changes)? {
         return Ok(Selection {
@@ -643,7 +662,7 @@ fn select_from_changes(
         });
     }
     require_rust_source_only(changes)?;
-    let packages = workspace_packages(root)?;
+    let packages = packages(root)?;
     let changed_package_ids = changed_packages(changes, &packages)?;
     let closure = reverse_dependency_closure(&changed_package_ids, &packages)?;
     let all_ids: BTreeSet<String> = packages.iter().map(|package| package.id.clone()).collect();
@@ -1509,11 +1528,14 @@ fn static_redaction_failure_json() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChangedPath, MAX_RESULT_FILE_BYTES, SCHEMA_VERSION, full_selection, global_input_trigger,
-        html_code, public_selection, read_serialized_selection, render_summary, safe_event_name,
-        select, valid_serialized_selection, valid_sha,
+        ChangedPath, MAX_RESULT_FILE_BYTES, SCHEMA_VERSION, Selection, full_selection,
+        global_input_trigger, html_code, parse_workspace_packages, public_selection,
+        read_serialized_selection, render_summary, safe_event_name, select, select_with,
+        valid_serialized_selection, valid_sha,
     };
-    use larch_test_support::{RunFolder, git, prepared};
+    use larch_test_support::{
+        RunFolder, git, prepared, stored_cargo_metadata, write_cargo_workspace,
+    };
     use std::{fs, path::Path};
 
     #[test]
@@ -1685,7 +1707,6 @@ mod tests {
 
     #[test]
     fn rust_diffs_select_policy_consumer_and_reverse_dependents() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let repository = workspace_fixture();
         let base = git(repository.path(), &["rev-parse", "HEAD"]);
         commit_file(
@@ -1696,7 +1717,7 @@ mod tests {
         );
         let head = git(repository.path(), &["rev-parse", "HEAD"]);
 
-        let selection = select("pull_request", &base, &head, repository.path());
+        let selection = select_by_stored_metadata(&base, &head, repository.path());
 
         assert_eq!(selection.mode, "partial", "{selection:#?}");
         assert_eq!(
@@ -1736,7 +1757,6 @@ mod tests {
 
     #[test]
     fn rust_diffs_outside_the_policy_consumer_choose_the_full_lane() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let repository = workspace_fixture();
         let base = git(repository.path(), &["rev-parse", "HEAD"]);
         commit_file(
@@ -1747,7 +1767,7 @@ mod tests {
         );
         let head = git(repository.path(), &["rev-parse", "HEAD"]);
 
-        let selection = select("pull_request", &base, &head, repository.path());
+        let selection = select_by_stored_metadata(&base, &head, repository.path());
 
         assert_eq!(selection.mode, "full", "{selection:#?}");
         assert_eq!(
@@ -1852,60 +1872,21 @@ mod tests {
         prepared("", build).0
     }
 
+    /// `select` in a [`workspace_fixture`]. `tests/cargo_metadata.rs` asks Cargo.
+    fn select_by_stored_metadata(base: &str, head: &str, repository: &Path) -> Selection {
+        select_with("pull_request", base, head, repository, |root| {
+            let stored = cargo_metadata::MetadataCommand::parse(stored_cargo_metadata(root));
+            parse_workspace_packages(&stored.expect("metadata"), root)
+        })
+    }
+
     fn workspace_fixture() -> RunFolder {
         prepared("", build_workspace).0
     }
 
     fn build_workspace(repository: &Path) {
         git(repository, &["init", "--quiet"]);
-        write_file(
-            repository,
-            "Cargo.toml",
-            "[workspace]\nmembers = [\"leaf\", \"larch-cli\", \"unused\"]\nresolver = \"3\"\n",
-        );
-        write_file(
-            repository,
-            "leaf/Cargo.toml",
-            "[package]\nname = \"leaf\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-        );
-        write_file(
-            repository,
-            "leaf/src/lib.rs",
-            "pub fn value() -> u8 { 1 }\n",
-        );
-        write_file(
-            repository,
-            "larch-cli/Cargo.toml",
-            "[package]\nname = \"larch-cli\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nleaf = { path = \"../leaf\" }\n",
-        );
-        write_file(
-            repository,
-            "larch-cli/src/lib.rs",
-            "pub fn value() -> u8 { leaf::value() }\n",
-        );
-        write_file(
-            repository,
-            "unused/Cargo.toml",
-            "[package]\nname = \"unused\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-        );
-        write_file(
-            repository,
-            "unused/src/lib.rs",
-            "pub fn value() -> u8 { 1 }\n",
-        );
-        write_file(
-            repository,
-            "Cargo.lock",
-            concat!(
-                "# This file is automatically @generated by Cargo.\n",
-                "# It is not intended for manual editing.\n",
-                "version = 4\n\n",
-                "[[package]]\nname = \"larch-cli\"\nversion = \"0.1.0\"\n",
-                "dependencies = [\n \"leaf\",\n]\n\n",
-                "[[package]]\nname = \"leaf\"\nversion = \"0.1.0\"\n\n",
-                "[[package]]\nname = \"unused\"\nversion = \"0.1.0\"\n"
-            ),
-        );
+        write_cargo_workspace(repository);
         commit_all(repository, "base");
     }
 

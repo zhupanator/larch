@@ -4,6 +4,8 @@
 //! addressing, resource DTOs, and pure GitLab rules. It holds no REST path,
 //! GraphQL document, or concrete client: those stay in `larch-adapters`.
 
+use crate::implement_epic::forge::Moved;
+
 mod auth;
 mod host;
 mod lifecycle;
@@ -163,6 +165,10 @@ pub enum GitLabErrorKind {
     LimitExceeded,
     /// A redirect or continuation left the approved origin.
     OffOrigin,
+    /// The project has another path now, and nothing was read or written: a
+    /// read's 301, or a write's 405. Only a client told to
+    /// refuse a moved project returns it.
+    Moved,
     Transport,
     Cancelled,
     DeadlineExceeded,
@@ -188,6 +194,7 @@ impl GitLabErrorKind {
             Self::MalformedResponse => "malformed GitLab response",
             Self::LimitExceeded => "GitLab response exceeded the transport limits",
             Self::OffOrigin => "GitLab URL left the approved origin",
+            Self::Moved => "GitLab project moved",
             Self::Transport => "GitLab transport failure",
             Self::Cancelled => "GitLab operation cancelled",
             Self::DeadlineExceeded => "GitLab operation deadline exceeded",
@@ -202,6 +209,7 @@ pub struct GitLabError {
     status: Option<u16>,
     retry_after: Option<Duration>,
     detail: SafeText,
+    moved: Option<Box<Moved>>,
 }
 
 impl GitLabError {
@@ -213,7 +221,24 @@ impl GitLabError {
             status,
             retry_after: None,
             detail: SafeText::from_untrusted(detail),
+            moved: None,
         }
+    }
+
+    /// The failure of a request for a project that has another path now.
+    #[must_use]
+    pub fn moved(status: u16, place: Moved) -> Self {
+        let error = Self::new(GitLabErrorKind::Moved, Some(status), place.to_string());
+        Self {
+            moved: Some(Box::new(place)),
+            ..error
+        }
+    }
+
+    /// Where the project went, for [`GitLabErrorKind::Moved`] alone.
+    #[must_use]
+    pub fn place(&self) -> Option<&Moved> {
+        self.moved.as_deref()
     }
 
     /// Attach the server's `Retry-After` wait.

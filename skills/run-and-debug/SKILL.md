@@ -29,7 +29,7 @@ Do nothing of the target's, its lifecycle included, before the command below acc
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" run-and-debug resolve --skill "/<skill>" --project-dir "${CLAUDE_PROJECT_DIR:-$PWD}"
 ```
 
-- A shipped larch skill belongs to `zhupanov/larch`.
+- A shipped larch skill belongs to `zhupanator/larch`.
 - A project skill must come from a tracked file under `.claude/skills/` in this checkout.
 - Refuse personal and third-party skills, uncertain or ambiguous origins, this skill itself and `/upgrade-larch`.
 

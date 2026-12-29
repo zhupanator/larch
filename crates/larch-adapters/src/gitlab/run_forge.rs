@@ -98,6 +98,9 @@ pub struct GitLabRunForge<'a> {
 }
 
 fn failure(error: &GitLabError) -> Failure {
+    if let Some(place) = error.place() {
+        return Failure::moved(place.clone());
+    }
     let kind = match error.kind() {
         GitLabErrorKind::Credential
         | GitLabErrorKind::InsufficientScope
@@ -809,11 +812,12 @@ enum HeadRead {
 
 impl<'a> GitLabRunForge<'a> {
     #[must_use]
-    pub const fn new(
+    pub fn new(
         client: &'a GitLabClient,
         lifecycle: GitLabLifecycleConfig,
         cancellation: &'a dyn ProcessCancellation,
     ) -> Self {
+        client.refuse_moved_projects();
         Self {
             client,
             lifecycle,
@@ -987,20 +991,18 @@ impl<'a> GitLabRunForge<'a> {
             view.merge_commit = self.landed_revision(project, request).await;
         }
         if view.state == ChangeState::Open {
-            view.behind = self.behind(project, request).await?;
-            // Only a merge-commit project merges a head that lacks the target's
-            // tip untested; larch reads no merged-results setting, so it treats
-            // every merge-commit project as having none.
-            view.stale_base = view.behind
+            // A merge-commit project merges a head that lacks the target's tip.
+            view.behind = self.behind(project, request).await?
                 && self
                     .client
                     .project(project, self.cancellation)
                     .await
                     .map_err(|error| failure(&error))?
                     .merge_method
-                    == GitLabMergeMethod::Merge;
-            view.mergeable =
-                larch_core::implement_epic::forge::with_stale_base(view.mergeable, view.behind);
+                    != GitLabMergeMethod::Merge;
+            if view.behind && view.mergeable == Mergeability::Clean {
+                view.mergeable = Mergeability::Behind;
+            }
         }
         Ok(view)
     }
@@ -1752,7 +1754,7 @@ impl<'a> GitLabRunForge<'a> {
             .await
             .map_err(|error| failure(&error))?;
         if request.detailed_merge_status != GitLabDetailedMergeStatus::NeedRebase {
-            // A stale base the forge would merge anyway is merged in, never rebased.
+            // Without GitLab asking for a rebase, the target is merged in.
             return Ok(UpdateResult::Unavailable);
         }
         self.client
@@ -1951,7 +1953,6 @@ pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeReque
         url: request.web_url.clone(),
         global_id: Some(larch_core::gitlab::merge_request_global_id(request.id)),
         mergeable: mergeability(&request.detailed_merge_status),
-        stale_base: false,
         behind: false,
         queue: false,
         merge_base: request.base_sha().map(str::to_owned),

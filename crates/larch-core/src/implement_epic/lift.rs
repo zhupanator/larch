@@ -561,7 +561,7 @@ fn cap(settings: &LiftSettings) -> String {
 /// Why a lift stopped when a stop signal came.
 pub const INTERRUPTED: &str = "interrupted by a signal";
 
-/// Why a lift stopped when the head no longer holds the target's tip: the
+/// Why a lift stopped when the head lacks a target's tip the forge insists on: the
 /// landing brings the base in and starts over.
 const BASE_ADVANCED: &str = "the target advanced past the head's base";
 
@@ -618,7 +618,7 @@ fn read_failed(failure: &Failure) -> Stop {
 
 /// The PR read again before an admin merge: open, marked ready, at `head`, its
 /// requirement for the merge's method `lift`, and, read after the requirement, the
-/// same base branch and head, with the target's tip in the head. The PR as
+/// same base branch and head, not behind a base the forge insists on. The PR as
 /// read first and what owes its approval.
 async fn reread(
     forge: &dyn RunForge,
@@ -692,6 +692,10 @@ fn lift_outcome(result: MergeResult, what: &str, url: &str) -> LiftReport {
         MergeResult::MethodNotAllowed => "GitHub does not allow the merge method".to_owned(),
         MergeResult::Queued => "GitHub queued the PR".to_owned(),
         MergeResult::QueueRed(why) => format!("the queue removed the PR: {why}"),
+        MergeResult::Moved { answer, failure } => match &**answer {
+            MergeResult::Unknown(message) => format!("merge outcome unknown: {message}; {failure}"),
+            _ => format!("GitHub refused the merge: {failure}"),
+        },
     };
     LiftReport {
         lines: vec![format!("lifted none\t{why}")],

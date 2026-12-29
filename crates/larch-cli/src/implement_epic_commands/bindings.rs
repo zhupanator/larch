@@ -230,8 +230,18 @@ pub fn write_binding(binding: &Binding) -> Result<PathBuf, String> {
 /// file, or its file names another epic or another session.
 ///
 /// # Errors
-/// Fails on a malformed session key, an unreadable file, or a malformed binding.
+/// As [`recorded_binding`].
 pub fn read_binding(session: &str, epic: &str) -> Result<Option<Binding>, String> {
+    let binding = recorded_binding(session)?;
+    Ok(binding.filter(|binding| binding_answers(binding, session, epic)))
+}
+
+/// The binding of session `session`, whatever epic it names, or none when
+/// there is no file or its file names another session.
+///
+/// # Errors
+/// Fails on a malformed session key, an unreadable file, or a malformed binding.
+pub fn recorded_binding(session: &str) -> Result<Option<Binding>, String> {
     let path = binding_path(session)?;
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -239,7 +249,7 @@ pub fn read_binding(session: &str, epic: &str) -> Result<Option<Binding>, String
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
     let binding = parse_binding(&text).map_err(|why| format!("{}: {why}", path.display()))?;
-    Ok(binding_answers(&binding, session, epic).then_some(binding))
+    Ok((binding.session == session).then_some(binding))
 }
 
 /// Add the agents the session's binding doesn't list yet. Nothing is written

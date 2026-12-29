@@ -622,7 +622,7 @@ async fn panel_evidence(
 }
 
 /// The one body write: the composed body folded as a checkpoint folds it.
-async fn write_body(
+pub(super) async fn write_body(
     forge: &dyn RunForge,
     epic: &str,
     before: &str,

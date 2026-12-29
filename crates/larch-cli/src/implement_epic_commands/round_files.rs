@@ -325,6 +325,12 @@ pub(super) fn names_in(dir: &Path) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+/// The file of the proved names of moved repositories of the run whose step
+/// directory is `dir`.
+pub(super) fn renamed_file(dir: &Path) -> Option<PathBuf> {
+    Some(dir.parent()?.parent()?.join(inputs::RENAMED_FILE))
+}
+
 fn trusted_by(
     dir: &Path,
     mut list: impl FnMut() -> Result<Carried, String>,
@@ -340,6 +346,11 @@ fn trusted_by(
             {
                 files.insert(name, text);
             }
+        }
+        if let Some(names) = renamed_file(dir)
+            && let Some(text) = read(&names)?
+        {
+            files.insert(inputs::RENAMED_FILE.to_owned(), text);
         }
         let now = list()?;
         if now == carried {

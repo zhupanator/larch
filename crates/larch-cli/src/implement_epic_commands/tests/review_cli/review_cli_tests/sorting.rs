@@ -8,7 +8,8 @@ mod sorting_tests {
         read, setup, stop_when,
     };
     use crate::implement_epic_commands::{
-        Outcome, ReviewCliArgs, ReviewPanelArgs, ReviewedArgs, SortFindingsArgs, Verb,
+        Outcome, ReviewCliArgs, ReviewPanelArgs, ReviewedArgs, RoundFetchArgs, SortFindingsArgs,
+        Verb,
         account::EpicAccount,
         binding::set_test_forge,
         checks::{self, ChecksArgs},
@@ -21,6 +22,7 @@ mod sorting_tests {
             test_waits,
         },
         reviewing::reviewed,
+        round_files::round_fetch,
         round_inputs,
     };
     use clap::Parser;
@@ -28,17 +30,19 @@ mod sorting_tests {
         ChildEnvironment,
         implement_epic::{
             cost::cli::USAGE_HEADER,
-            forge::ForgeKind,
+            forge::{ForgeKind, Moved},
             inputs,
             panel_pins::{Cli, PanelPins},
             settings::cli_limits,
             sorting::{Route, record},
+            table::project_of,
         },
     };
     use larch_test_support::{CallHook, FakeRunForge};
     use serde_json::json;
     use std::{
         cell::{Cell, RefCell},
+        collections::BTreeMap,
         ffi::OsString,
         fs,
         future::{Future, pending, ready},
@@ -885,6 +889,98 @@ mod sorting_tests {
         blocked("altered");
         fs::remove_file(setup.dir().join("sort-1.md")).expect("record");
         blocked("lost");
+    }
+
+    /// The project of the setup's PRs moves to `to`, by number 7, as on the
+    /// forge and in the run's table. Posted comments stay as they are.
+    fn move_project(setup: &mut Setup, to: &str) {
+        fn rekey<T>(map: &mut BTreeMap<String, T>, from: &str, to: &str) {
+            for (key, value) in std::mem::take(map) {
+                let rest = key
+                    .strip_prefix(from)
+                    .filter(|rest| rest.is_empty() || rest.starts_with(['#', '!', ':', '@']));
+                let key = rest.map_or_else(|| key.clone(), |rest| format!("{to}{rest}"));
+                map.insert(key, value);
+            }
+        }
+        let from = project_of(&setup.prs[0]).expect("project").to_owned();
+        let mut state = setup.world.forge.state();
+        for change in state.changes.values_mut() {
+            for project in [Some(&mut change.project), change.source_project.as_mut()] {
+                if let Some(project) = project.filter(|project| **project == from) {
+                    to.clone_into(project);
+                }
+            }
+        }
+        rekey(&mut state.changes, &from, to);
+        rekey(&mut state.settings, &from, to);
+        rekey(&mut state.sources, &from, to);
+        rekey(&mut state.branches, &from, to);
+        rekey(&mut state.merge_bases, &from, to);
+        rekey(&mut state.contents, &from, to);
+        let place = Moved {
+            from: from.clone(),
+            id: Some(7),
+            to: Some(to.to_owned()),
+        };
+        state.moved_projects.insert(from.clone(), place);
+        drop(state);
+        for pr in &mut setup.prs {
+            *pr = pr.replacen(&from, to, 1);
+        }
+        let mut table = setup.run.table().expect("table");
+        table.get_mut("s1").expect("s1").mr = setup.prs.to_vec();
+        setup.run.save_table(&table).expect("table");
+    }
+
+    /// #10130: a review posted before its repository moved, fetched into a run
+    /// that has none of its files, passes the gate under the present name, and
+    /// a check starts from the heads it read.
+    #[test]
+    fn a_review_posted_before_a_move_passes_the_gate() {
+        for (kind, to) in [
+            (ForgeKind::GitHub, "new/app"),
+            (ForgeKind::GitLab, "new/sub/app"),
+        ] {
+            let mut setup = setup(kind);
+            let clones = [setup.clone(), setup.clone()];
+            let heads = setup.heads_line();
+            let text = format!("{heads}\n\nresult: none\nfindings: 0");
+            setup.answer(&text);
+            setup.claude_steps(&[reviews(&text)]);
+            let args = round_of(
+                &setup,
+                "review",
+                1,
+                &[("codex", &clones[0]), ("sonnet", &clones[1])],
+            );
+            set_test_forge(Some(setup.world.forge.clone()));
+            let ran = panel(&setup, &args);
+            set_test_forge(None);
+            assert_eq!(last(&ran), "answered 1 ran codex,sonnet failed -");
+            assert_eq!(gate(&setup).code, 0);
+            let record = read(&setup.dir(), "inputs-1.md");
+
+            move_project(&mut setup, to);
+            fs::remove_dir_all(setup.dir()).expect("removed");
+            assert_ne!(gate(&setup).code, 0, "nothing to go by");
+            set_test_forge(Some(setup.world.forge.clone()));
+            let fetched = round_fetch(&RoundFetchArgs {
+                run: setup.run.dir.clone(),
+                step: "s1".to_owned(),
+                prs: Vec::new(),
+            });
+            set_test_forge(None);
+            let fetched = fetched.expect("fetched");
+            assert_eq!(fetched.code, 0, "{:?}", fetched.lines);
+            assert_eq!(read(&setup.dir(), "inputs-1.md"), record);
+            let passed = gate(&setup);
+            assert_eq!(passed.code, 0, "{:?}", passed.lines);
+
+            let files = round_inputs::trusted(&setup.dir()).expect("files");
+            let read = vec![setup.head("low"), setup.head("up")];
+            assert_eq!(inputs::starting(&files, 2, 1, &setup.prs), Ok(Some(read)));
+        }
     }
 
     /// A fake Codex whose every call fails.

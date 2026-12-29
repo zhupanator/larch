@@ -108,6 +108,7 @@ transcripts <n read> of <n drivers bound>
 owners <n read> of <n>
 fixers <n read> of <n>
 skill-agents <n read> of <n>
+earlier-name <n>
 merges <n|none>
 followups <n|none>
 bugs <n|none>
@@ -117,7 +118,7 @@ evidence <path>
 verdict <audit|nothing-to-audit|nothing-readable>
 ```
 
-`none` means the epic holds no such record, and `steps ?` that its `state` block can't be read. `timeline` counts distinct steps, and `skill-steps` the hand-back rows. `bindings` counts the sessions with a binding on this machine, and `transcripts` the drivers those bindings name. `owners`, `fixers` and `skill-agents` count the rows of role `own`, `fix` and `skill` in `agents.tsv`, and how many of their transcripts were read. `merges` counts repositories, `followups` and `bugs` rows, and `asked` the forge reads of [what the forge knows](#what-the-forge-knows). `skills` counts the rows of `skill-commits.tsv`: `none` means there is no session to start from, and `?` that upstream can't answer. The verdict is `audit` when at least one session is readable (any one record of it can be read, or a whole block with no fault), `nothing-to-audit` when the epic has no marked session comment at all, and `nothing-readable` when every one was ignored or faulty.
+`none` means the epic holds no such record, and `steps ?` that its `state` block can't be read. `timeline` counts distinct steps, and `skill-steps` the hand-back rows. `bindings` counts the sessions with a binding on this machine, and `transcripts` the drivers those bindings name. `owners`, `fixers` and `skill-agents` count the rows of role `own`, `fix` and `skill` in `agents.tsv`, and how many of their transcripts were read. `earlier-name` is there only when it is not 0: it counts the bound sessions [recorded under an earlier name](#the-drivers-transcripts) of the epic's repository. `merges` counts repositories, `followups` and `bugs` rows, and `asked` the forge reads of [what the forge knows](#what-the-forge-knows). `skills` counts the rows of `skill-commits.tsv`: `none` means there is no session to start from, and `?` that upstream can't answer. The verdict is `audit` when at least one session is readable (any one record of it can be read, or a whole block with no fault), `nothing-to-audit` when the epic has no marked session comment at all, and `nothing-readable` when every one was ignored or faulty.
 
 ### What is trusted
 
@@ -220,7 +221,7 @@ GitLab filters first parents itself. GitHub lists every commit a branch reaches,
 
 An anomaly whose fix has merged since the session ran is no evidence that the skill is still wrong. So `read` last sets each session beside the history of the skill it ran, and marks the later commits that may have fixed something.
 
-The history is upstream's: `zhupanov/larch` on GitHub, whatever forge the epic is on, because `/implement-epic` ships from there. `LARCH_AUDIT_EPIC_RUN_UPSTREAM` names a fork to read instead. It needs a GitHub login; without one, or where GitHub can't answer, the cells are `?` and `read` goes on. This part's reads are not in `asked`.
+The history is upstream's: `zhupanator/larch` on GitHub, whatever forge the epic is on, because `/implement-epic` ships from there. `LARCH_AUDIT_EPIC_RUN_UPSTREAM` names a fork to read instead. It needs a GitHub login; without one, or where GitHub can't answer, the cells are `?` and `read` goes on. This part's reads are not in `asked`. Records from before larch moved (#10126) name its old repository: they are read, and matched here, under the present name.
 
 The reads are made one after another: one for each later commit, and two or three for each issue. On an epic whose first session was 8 days old, with 144 later commits, 127 of them the skill's, and 259 issues, `read` took 4 minutes 36 seconds, so give it more time than a short command.
 
@@ -258,8 +259,10 @@ The reads are made one after another: one for each later commit, and two or thre
 
 `contexts.tsv` to `loop-requests.tsv` come from the Claude Code transcripts of a session's two drivers: `loop`, the loop driver in the operator's own conversation, and `session`, the session agent. The costs comment says what each driver spent. The transcripts say why.
 
-**Finding them.** A transcript is found only through the [binding](implement-epic.md#transcripts) `loop-start` wrote for the session in larch's state directory on this machine, never through anything the epic says. A binding counts only when its file is named for the session and it names that session and the audited epic. The loop driver's transcript is the binding's `transcript`, which must be an absolute path to a file named `<transcript_id>.jsonl`. The session agent's is `subagents/agent-<id>.jsonl` beside it, where `<id>` is the session agent's in `agents.tsv` and the binding lists it. Each must be a regular file, not a symbolic link, beneath `<config>/projects` once `..` and links in its directories are resolved. `<config>` is `CLAUDE_CONFIG_DIR`, or `$HOME/.claude` when that is unset or empty.
+**Finding them.** A transcript is found only through the [binding](implement-epic.md#transcripts) `loop-start` wrote for the session in larch's state directory on this machine, never through anything the epic says. A binding counts only when its file is named for the session and it names that session and the audited epic, by its present reference or a proven earlier one. The loop driver's transcript is the binding's `transcript`, which must be an absolute path to a file named `<transcript_id>.jsonl`. The session agent's is `subagents/agent-<id>.jsonl` beside it, where `<id>` is the session agent's in `agents.tsv` and the binding lists it. Each must be a regular file, not a symbolic link, beneath `<config>/projects` once `..` and links in its directories are resolved. `<config>` is `CLAUDE_CONFIG_DIR`, or `$HOME/.claude` when that is unset or empty.
 
+- **An earlier name** (#10185): a repository that moved keeps its number, and the bindings and transcripts of the sessions before keep its old name. For a binding of the same epic number under another project's name, `read` asks the forge for that epic, once for each name. The binding counts only when the forge answers that the name's repository [moved](implement-epic.md#a-repository-that-moves) and that its number is the audited repository's now. Neither the name nor the epic number is proof. A proven name then also counts in the transcripts, where a checkpoint or a session agent's prompt names the epic. `read` never changes a binding. These reads are not in `asked`.
+- **Another epic reference**: a binding whose name is not proved so, or that has another epic number, is not used. A `transcript` fault says why, without the reference, since that may name a private project. On GitLab that is every other reference: an epic is a group's, and GitLab doesn't say where a group moved to.
 - **No binding**: a session run on another machine, a version-58 session, or a cleaned state directory. Its rows are `-`, except what `drivers.tsv` takes from the costs comment. That is no fault.
 - **No file**: a missing root or file and an empty transcript read as no transcript, with no fault.
 - **A malformed or unreadable binding**: read as no binding, with a `transcript` fault.
@@ -1491,7 +1494,7 @@ A setting is an environment variable named `LARCH_AUDIT_EPIC_RUN_<NAME>`. Unset 
 |---|---|---|
 | `LARCH_AUDIT_EPIC_RUN_DECISION_PAGES` | 4 | how many pages of 50 audit items `decisions` reads at most; a whole number above 0 |
 | `LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES` | 20 | how many pages of 100 commits `read` reads at most for one GitHub repository's first-parent walk, upstream's included; a whole number above 0 |
-| `LARCH_AUDIT_EPIC_RUN_UPSTREAM` | `zhupanov/larch` | the GitHub repository, `owner/repo`, whose history `read` sets the sessions beside, and which `panel` fetches the [snapshot](#the-snapshot) from |
+| `LARCH_AUDIT_EPIC_RUN_UPSTREAM` | `zhupanator/larch` | the GitHub repository, `owner/repo`, whose history `read` sets the sessions beside, and which `panel` fetches the [snapshot](#the-snapshot) from |
 | `LARCH_AUDIT_EPIC_RUN_REVIEW_SECONDS` | 3600 | how long one reviewer's call may take, in seconds; a number above 0. It is four times a step's, because a review reads two skills whole and one that times out keeps no session |
 | `LARCH_AUDIT_EPIC_RUN_VOTE_SECONDS` | 900 | how long one reviewer's vote in a round may take, in seconds; a number above 0. It is a step's call limit, because a vote reads a thread |
 | `LARCH_AUDIT_EPIC_RUN_VOTE_ROUNDS` | 3 | the most rounds of a vote; a whole number above 0 |

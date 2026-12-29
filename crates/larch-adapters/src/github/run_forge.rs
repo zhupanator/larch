@@ -14,7 +14,7 @@ use crate::github_actions::encode_path_segment;
 use larch_core::{
     CreatedIssue, DONE_PREFIX, GitHubActionsError, GitHubActionsErrorKind, GitHubCloseReason,
     GitHubRepositoryRef, GitHubService, IMPLEMENTING_PREFIX, IssueCreateRequest,
-    IssueMutationField, IssueMutationRequest, ProcessCancellation,
+    IssueMutationError, IssueMutationField, IssueMutationRequest, ProcessCancellation,
     epic_forge::EpicForge,
     forge::{EpicChildRef, Forge, LIST_PAGE_SIZES, smaller_page_size},
     implement_epic::{
@@ -36,7 +36,7 @@ use larch_core::{
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
             IssueClosure, IssueText, LastEditor, LiftReport, LiftRequest, MergeResult,
-            Mergeability, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, Recovery,
+            Mergeability, Moved, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, Recovery,
             RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy,
             StartResult, UpdateResult, base64_content, cached_account, is_github_login,
         },
@@ -202,6 +202,35 @@ fn repository(project: &str) -> Result<GitHubRepositoryRef, Failure> {
 
 fn route(repository: &GitHubRepositoryRef, rest: &str) -> String {
     format!("/repos/{}/{}/{rest}", repository.owner(), repository.name())
+}
+
+/// The `owner/name` a `/repos/…` route asks.
+fn project_of_route(route: &str) -> String {
+    let rest = route.strip_prefix("/repos/").unwrap_or(route);
+    rest.split(['/', '?']).take(2).collect::<Vec<_>>().join("/")
+}
+
+/// The failure of a `route` whose item is in the repository numbered `to` now.
+fn elsewhere(route: &str, to: Option<u64>) -> Failure {
+    let place = to.map_or_else(String::new, |to| format!(" (repository {to})"));
+    let project = project_of_route(route);
+    failure(
+        FailureKind::Elsewhere,
+        format!(
+            "{route} is in another repository now{place}, and that is no move of {project}: name it by its present reference"
+        ),
+    )
+}
+
+/// What `read` gave, `None` for a failure that is no move.
+///
+/// # Errors
+/// The failure of a repository that moved.
+fn unless_moved<T>(read: Result<T, Failure>) -> Result<Option<T>, Failure> {
+    match read {
+        Err(failure) if failure.kind == FailureKind::Moved => Err(failure),
+        read => Ok(read.ok()),
+    }
 }
 
 /// The file of the workflow of `run`, without the ref it was read at. One of
@@ -1305,6 +1334,135 @@ impl<'a> GitHubRunForge<'a> {
         route: &str,
         body: Option<&Value>,
     ) -> Result<Option<(u16, Value)>, Failure> {
+        let reads = matches!(method, Method::Get);
+        let Some((status, location, value)) = self.answer(method, route, body).await? else {
+            return Ok(None);
+        };
+        if matches!(status, 301 | 308) || (status == 307 && !reads) {
+            // GitHub answers a write to a moved place with 307.
+            let to = self.redirected_to(location.as_deref(), &value);
+            if let Some(failure) = self.redirect(route, to, !reads).await {
+                return Err(failure);
+            }
+            if status != 307 {
+                return Err(elsewhere(route, to));
+            }
+        }
+        Ok(Some((status, value)))
+    }
+
+    /// The failure of `route`, answered with a redirect to the repository
+    /// numbered `to`. An issue that was transferred redirects too, so only the
+    /// repository's own route, answering with a permanent redirect to that
+    /// same number, says that the repository moved. `None` when it answers
+    /// under its name and the redirect names no other repository; `writes`
+    /// says that the request was a write, which a redirect never takes.
+    async fn redirect(&self, route: &str, to: Option<u64>, writes: bool) -> Option<Failure> {
+        let from = project_of_route(route);
+        let own = format!("/repos/{from}");
+        if route.split('?').next() == Some(own.as_str()) && !writes {
+            return Some(self.moved(from, to).await);
+        }
+        match self.answer(Method::Get, &own, None).await {
+            Ok(Some((301 | 308, location, value))) => {
+                let id = self.redirected_to(location.as_deref(), &value);
+                Some(match (id, to) {
+                    (Some(id), Some(to)) if id != to => elsewhere(route, Some(to)),
+                    _ => self.moved(from, id).await,
+                })
+            }
+            Ok(Some((200..=299, ..)) | None) => to.map(|to| elsewhere(route, Some(to))),
+            // Nothing says which it is: a read is asked again, and a write
+            // was not taken.
+            Ok(Some(_)) | Err(_) => Some(failure(
+                if writes {
+                    FailureKind::Rejected
+                } else {
+                    FailureKind::Other
+                },
+                format!(
+                    "{route} was redirected, and {own} can't be read to tell whether the repository moved"
+                ),
+            )),
+        }
+    }
+
+    /// The number of the repository that a redirect's address, or its body's,
+    /// names.
+    fn redirected_to(&self, location: Option<&str>, body: &Value) -> Option<u64> {
+        location
+            .or_else(|| body.get("url").and_then(Value::as_str))
+            .and_then(|address| self.moved_id(address))
+    }
+
+    /// The failure for the repository `from`, which its own route redirects to
+    /// the number `id`: its present name is read once by that number. No
+    /// request goes to the redirect's address itself.
+    async fn moved(&self, from: String, id: Option<u64>) -> Failure {
+        let to = match id {
+            None => None,
+            Some(id) => match self
+                .answer(Method::Get, &format!("/repositories/{id}"), None)
+                .await
+            {
+                Ok(Some((200, _, value)))
+                    if value.get("id").and_then(Value::as_u64) == Some(id) =>
+                {
+                    Some(text(&value, "full_name")).filter(|name| repository(name).is_ok())
+                }
+                _ => None,
+            },
+        };
+        Failure::moved(Moved { from, id, to })
+    }
+
+    /// The repository's number in the address of a permanent redirect,
+    /// `None` when it is on another origin or names none.
+    fn moved_id(&self, address: &str) -> Option<u64> {
+        let address = url::Url::parse(address).ok()?;
+        if !self.service.is_api_origin(&address)
+            || !address.username().is_empty()
+            || address.password().is_some()
+        {
+            return None;
+        }
+        let mut parts = address.path().split('/').skip(1);
+        (parts.next() == Some("repositories"))
+            .then(|| parts.next()?.parse::<u64>().ok())
+            .flatten()
+            .filter(|id| *id > 0)
+    }
+
+    /// `other`, or where the repository or its item went when GitHub
+    /// redirected the mutation owner's request, so that nothing was written.
+    async fn owner_failure(
+        &self,
+        repository: &GitHubRepositoryRef,
+        error: IssueMutationError,
+        other: Failure,
+    ) -> Failure {
+        if !error.is_moved() {
+            return other;
+        }
+        let own = format!("/repos/{}/{}", repository.owner(), repository.name());
+        // The owner's error keeps no address: a repository that answers under
+        // its name has not moved, so its item has.
+        self.redirect(&own, None, true).await.unwrap_or_else(|| {
+            failure(
+                FailureKind::Elsewhere,
+                format!("{other}: the item is in another repository now, and {own} has not moved"),
+            )
+        })
+    }
+
+    /// One exchange as answered: its status, its `Location`, and its body.
+    /// `None` for an answer past the response cap.
+    async fn answer(
+        &self,
+        method: Method,
+        route: &str,
+        body: Option<&Value>,
+    ) -> Result<Option<(u16, Option<String>, Value)>, Failure> {
         let client = &self.service.client;
         let limit = self.service.policy.limits().body_bytes();
         let request = async {
@@ -1317,15 +1475,20 @@ impl<'a> GitHubRunForge<'a> {
             }
             .map_err(|error| error.to_string())?;
             let status = response.status().as_u16();
+            let location = response
+                .headers()
+                .get(http::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
             match collect_capped_response(response, limit).await {
-                Ok(bytes) => Ok(Some((status, bytes))),
+                Ok(bytes) => Ok(Some((status, location, bytes))),
                 Err(BodyError::TooLarge) => Ok(None),
                 Err(BodyError::Read) => {
                     Err(format!("{route}: the response body could not be read"))
                 }
             }
         };
-        let Some((status, bytes)) = self
+        let Some((status, location, bytes)) = self
             .service
             .guard_operation(self.cancellation, request)
             .await
@@ -1339,7 +1502,7 @@ impl<'a> GitHubRunForge<'a> {
         } else {
             serde_json::from_slice(&bytes).unwrap_or(Value::Null)
         };
-        Ok(Some((status, value)))
+        Ok(Some((status, location, value)))
     }
 
     async fn json(
@@ -1511,8 +1674,14 @@ impl<'a> GitHubRunForge<'a> {
         let snapshot = self
             .owner()
             .read_snapshot(&repository, number, self.cancellation)
-            .await
-            .map_err(|error| failure(FailureKind::Other, error.to_string()))?;
+            .await;
+        let snapshot = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                let other = failure(FailureKind::Other, error.to_string());
+                return Err(self.owner_failure(&repository, error, other).await);
+            }
+        };
         if snapshot.title == title {
             return Ok(());
         }
@@ -1528,11 +1697,17 @@ impl<'a> GitHubRunForge<'a> {
             marker: None,
             lease: None,
         };
-        self.owner()
+        match self
+            .owner()
             .apply(self.cancellation, &AUTHORIZATION, &request)
             .await
-            .map(|_| ())
-            .map_err(|error| failure(FailureKind::Rejected, error.to_string()))
+        {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                let other = failure(FailureKind::Rejected, error.to_string());
+                Err(self.owner_failure(&request.repository, error, other).await)
+            }
+        }
     }
 
     async fn set_open(
@@ -1610,12 +1785,12 @@ impl<'a> GitHubRunForge<'a> {
         // says nothing of how far behind the head is: a stale base is never
         // guessed fresh. A merged or closed PR is not compared: its base
         // branch may be gone, and being behind matters only while it is open.
-        let (behind, merge_base) = if state == ChangeState::Open {
+        let (lacks_tip, merge_base) = if state == ChangeState::Open {
             let compare = self
                 .get(&route(&repository, &compare_path(&base, &head)))
                 .await
                 .map_err(Failure::of_related)?;
-            let behind = compare
+            let lacks_tip = compare
                 .get("behind_by")
                 .and_then(Value::as_u64)
                 .ok_or_else(|| failure(FailureKind::Other, "the compare names no behind_by"))?
@@ -1625,19 +1800,24 @@ impl<'a> GitHubRunForge<'a> {
                 .pointer("/merge_base_commit/sha")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            (behind, merge_base)
+            (lacks_tip, merge_base)
         } else {
             (false, None)
         };
         let merge_base_head = merge_base.as_ref().map(|_| head.clone());
         let status = text(&value, "mergeable_state");
         let mut mergeable = mergeability(&status, review, open_thread(&extra));
-        // Only the compare says a clean PR is behind: it reads as one GitHub
-        // says is behind, so as owing the review it still owes.
-        if behind && mergeable == Mergeability::Clean {
-            mergeable = mergeability("behind", review, open_thread(&extra));
+        // GitHub merges a clean PR as it is, its base stale or not. A stale
+        // one still reads as owing the review it owes.
+        if lacks_tip
+            && mergeable == Mergeability::Clean
+            && let owed @ Mergeability::ReviewRequired(_) =
+                mergeability("behind", review, open_thread(&extra))
+        {
+            mergeable = owed;
         }
-        let stale_base = behind && status != "behind";
+        // Any other state may hide that the base branch wants it up to date.
+        let behind = lacks_tip && mergeable != Mergeability::Clean;
         Ok((
             ChangeRequest {
                 reference: reference.to_owned(),
@@ -1660,7 +1840,6 @@ impl<'a> GitHubRunForge<'a> {
                 url: text(&value, "html_url"),
                 global_id: None,
                 mergeable,
-                stale_base,
                 behind,
                 queue,
                 merge_base,
@@ -2499,6 +2678,23 @@ impl GitHubRunForge<'_> {
             .ok_or_else(|| failure(FailureKind::Other, "the compare names no behind_by"))
     }
 
+    /// Whether the branch `base` may want a PR up to date: only rules that
+    /// were read and say otherwise answer no.
+    ///
+    /// # Errors
+    /// The failure of a repository that moved: no later read answers.
+    async fn wants_up_to_date(&self, project: &str, base: &str) -> Result<bool, Failure> {
+        let Ok(repository) = repository(project) else {
+            return Ok(true);
+        };
+        let protection = unless_moved(self.protection_of(&repository, base, "").await)?;
+        let rulesets = unless_moved(self.rulesets_of(&repository, base).await)?;
+        Ok(match (protection, rulesets) {
+            (Some(protection), Some(rulesets)) => approvals::strict(&protection, &rulesets),
+            _ => true,
+        })
+    }
+
     /// The review decision and open threads of the PR `change`.
     async fn reviews_of(&self, change: &str) -> Result<(Option<String>, Option<bool>), Failure> {
         let (repository, number) = parts(change)?;
@@ -2551,17 +2747,10 @@ impl GitHubRunForge<'_> {
             })
             .await
         };
-        let strict = branch
-            .protection
-            .iter()
-            .flatten()
-            .any(|protection| protection.strict)
-            || branch
-                .rulesets
-                .iter()
-                .flatten()
-                .any(|ruleset| ruleset.strict);
-        let behind = if strict {
+        let behind = if approvals::strict(
+            branch.protection.iter().flatten(),
+            branch.rulesets.iter().flatten(),
+        ) {
             tried(self.read_poll, || self.behind_of(project, &pull.base, head)).await
         } else {
             Some(false)
@@ -2608,14 +2797,21 @@ impl GitHubRunForge<'_> {
             Ok(snapshot) => {
                 larch_core::implement_epic::forge::body_write(&snapshot, before, after)?
             }
-            Err(error) => return Err(failure(FailureKind::Other, error.to_string())),
+            Err(error) => {
+                let other = failure(FailureKind::Other, error.to_string());
+                return Err(self.owner_failure(&repository, error, other).await);
+            }
         };
-        larch_core::implement_epic::forge::body_write_outcome(owner.apply(
-            self.cancellation,
-            &AUTHORIZATION,
-            &request,
-        ))
-        .await
+        match owner
+            .apply(self.cancellation, &AUTHORIZATION, &request)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                let other = larch_core::implement_epic::forge::body_write_failure(error);
+                Err(self.owner_failure(&repository, error, other).await)
+            }
+        }
     }
 
     async fn epic_children(&self, epic: &str) -> Result<Vec<Issue>, Failure> {
@@ -2742,10 +2938,19 @@ impl GitHubRunForge<'_> {
             assign_authenticated_user: false,
             labels: labels.to_vec(),
         };
-        self.owner()
+        match self
+            .owner()
             .create(self.cancellation, &AUTHORIZATION, &request)
             .await
-            .map_err(|error| failure(FailureKind::Rejected, error.message()))
+        {
+            Ok(created) => Ok(created),
+            Err(error) => {
+                let other = failure(FailureKind::Rejected, error.message());
+                Err(self
+                    .owner_failure(&request.repository, error.error, other)
+                    .await)
+            }
+        }
     }
 
     async fn create_audit_item(
@@ -2850,16 +3055,19 @@ impl GitHubRunForge<'_> {
         let comment = self
             .owner()
             .create_comment(self.cancellation, &AUTHORIZATION, &repository, number, body)
-            .await
-            .map_err(|error| {
+            .await;
+        match comment {
+            Ok(comment) => Ok(comment.id.to_string()),
+            Err(error) => {
                 let kind = if error.is_not_written() {
                     FailureKind::Rejected
                 } else {
                     FailureKind::Other
                 };
-                failure(kind, error.to_string())
-            })?;
-        Ok(comment.id.to_string())
+                let other = failure(kind, error.to_string());
+                Err(self.owner_failure(&repository, error, other).await)
+            }
+        }
     }
 
     async fn edit_comment(&self, target: &str, id: &str, body: &str) -> Result<(), Failure> {
@@ -2867,7 +3075,8 @@ impl GitHubRunForge<'_> {
         let id = id
             .parse::<u64>()
             .map_err(|_| failure(FailureKind::Rejected, "comment id"))?;
-        self.owner()
+        let edited = self
+            .owner()
             .edit_comment(
                 self.cancellation,
                 &AUTHORIZATION,
@@ -2876,9 +3085,14 @@ impl GitHubRunForge<'_> {
                 id,
                 body,
             )
-            .await
-            .map(|_| ())
-            .map_err(|error| failure(FailureKind::Rejected, error.to_string()))
+            .await;
+        match edited {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                let other = failure(FailureKind::Rejected, error.to_string());
+                Err(self.owner_failure(&repository, error, other).await)
+            }
+        }
     }
 
     async fn read_comment(&self, target: &str, id: &str) -> Result<Option<Comment>, Failure> {
@@ -2913,7 +3127,16 @@ impl GitHubRunForge<'_> {
     }
 
     async fn read_change(&self, change: &str) -> Result<ChangeRequest, Failure> {
-        async move { self.change(change).await.map(|(change, _)| change) }.await
+        let (mut read, _) = self.change(change).await?;
+        // An owed approval hides whether the base branch wants the PR up to date.
+        if read.behind
+            && matches!(&read.mergeable, Mergeability::ReviewRequired(review)
+                if review.kind == ReviewKind::Approval)
+            && let Some(project) = project_of(change)
+        {
+            read.behind = self.wants_up_to_date(project, &read.base).await?;
+        }
+        Ok(read)
     }
 
     async fn find_change(
@@ -3096,7 +3319,15 @@ impl GitHubRunForge<'_> {
         {
             Ok(log) => Ok(github_checkout_error(&log)),
             Err(error) if job_log_refused(&error) => Ok(None),
-            Err(error) => Err(failure(FailureKind::Other, error.to_string())),
+            Err(error) => {
+                let other = failure(FailureKind::Other, error.to_string());
+                // The log's route is asked by another owner, whose error keeps
+                // no status: the repository's own route says whether it moved.
+                match self.get(&format!("/repos/{project}")).await {
+                    Err(moved) if moved.kind == FailureKind::Moved => Err(moved),
+                    _ => Err(other),
+                }
+            }
         }
     }
 
@@ -3949,5 +4180,7 @@ impl GitHubRunForge<'_> {
 
 larch_core::impl_run_forge!(GitHubRunForge<'_>, ForgeKind::GitHub);
 
+#[cfg(test)]
+mod moved_tests;
 #[cfg(test)]
 mod tests;

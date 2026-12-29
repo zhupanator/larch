@@ -8,7 +8,7 @@ use super::{
     Run,
     binding::Pace,
     bindings,
-    landing::{Given, land_given, landing_effects, record_landing_checked},
+    landing::{Given, ended_unread, land_given, landing_effects, record_landing_checked},
     landing_left::{Left, begun_earlier, reconciled, replayed},
     locks,
     recording::CheckedResult,
@@ -22,7 +22,7 @@ use super::{
 use crate::bgjob_commands::ENV_JOB;
 use larch_core::implement_epic::{
     attempt::{Attempt, AttemptEnd, AttemptVerb, attempt_line, digest, named, shown},
-    forge::{ChangeState, RunForge},
+    forge::{ChangeState, FailureKind, RunForge},
     is_token, landing, last_line, read_dir_optional, read_optional,
     reformat::{self, MrLine},
     table::{Step, StepKind, one_line, project_of},
@@ -206,8 +206,40 @@ pub async fn land(
         heads,
         ..new_attempt(run, &dir, &step, AttemptVerb::Land)
     };
-    let work = Box::pin(land_given(forge, pace, run, workspace, name, given));
+    let prs = attempt.prs.clone();
+    let work = Box::pin(async {
+        let mut result = land_given(forge, pace, run, workspace, name, given).await;
+        if run.protocol()? != 2 {
+            return result;
+        }
+        // Where a read that failed ended it, the forge says whether that was
+        // a move, which then is its last line.
+        let unread = result.as_ref().map_or(Some(Vec::new()), |lines| {
+            let (last, before) = lines.split_last()?;
+            ended_unread(last).then(|| before.to_vec())
+        });
+        if let Some(mut lines) = unread
+            && let Some(gone) = moved(forge, &prs).await
+        {
+            lines.push(landing::Outcome::Blocked(gone).line(name));
+            result = Ok(lines);
+        }
+        result
+    });
     run_attempt(&dir, held, attempt, work).await
+}
+
+/// Where the repository of the first of `prs` that has moved went, asked
+/// after a landing failed: a failure's text decides nothing (#10130).
+async fn moved(forge: &dyn RunForge, prs: &[String]) -> Option<String> {
+    for pr in prs {
+        if let Err(failure) = forge.read_change(pr).await
+            && failure.kind == FailureKind::Moved
+        {
+            return Some(failure.to_string());
+        }
+    }
+    None
 }
 
 /// `reformat-do`, as an attempt bound to the project and the branch it makes

@@ -14,6 +14,7 @@ mod ci_monitor;
 mod ci_timing;
 mod config;
 mod context;
+pub mod credential_names;
 /// Debate-domain protocol vocabulary, ledger grammar, and fingerprints (#8597).
 pub mod debate;
 /// Design-domain plan grammar and plan-quality analysis core (#8575).
@@ -115,6 +116,7 @@ pub use attestation::{
     ArtifactAttestationRequest, AttestationInputError, AttestationInputErrorKind,
     ImmutableReleaseAttestationRequest, RELEASE_REPOSITORY, ReleaseAssetSubject,
     ReleaseSourceCommit, ReleaseTag, VerifiedArtifactAttestation, VerifiedReleaseAttestation,
+    present_repository,
 };
 pub use audit_epic::{
     AUDIT_LEDGER_VERSION, AUDIT_PROPOSAL_VERSION, AUDIT_SNAPSHOT_VERSION, AuditDependency,

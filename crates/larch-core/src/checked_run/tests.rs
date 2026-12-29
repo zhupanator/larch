@@ -419,6 +419,25 @@ mod checked_run_tests {
     }
 
     #[test]
+    fn a_stopped_check_timed_out_whatever_status_it_gave() {
+        let (reading, _) = read("cargo test", &suite(2, 0, 0), BUILT);
+        for (stopped, log, told) in [
+            (None, None, ""),
+            (Some("it exited 2"), None, "it exited 2"),
+            (
+                Some("it exited 2"),
+                Some("disk full"),
+                "it exited 2; the log is incomplete: disk full",
+            ),
+        ] {
+            assert_eq!(
+                judge(&CheckEnd::TimedOut, &reading, stopped, log, None),
+                (Verdict::TimedOut, told.to_owned(), EXIT_TIMED_OUT)
+            );
+        }
+    }
+
+    #[test]
     fn a_gap_in_the_record_is_no_pass_and_hides_no_failure() {
         let (reading, _) = read("cargo test", &suite(2, 0, 0), BUILT);
         for (log, view) in [(Some("disk full"), None), (None, Some("a secret is left"))] {

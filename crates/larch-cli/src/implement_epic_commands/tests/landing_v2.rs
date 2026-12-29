@@ -492,41 +492,34 @@ mod landing_v2_tests {
     }
 
     #[test]
-    fn a_semi_linear_need_rebase_is_rebased_and_only_a_stale_base_is_merged_in() {
+    fn a_semi_linear_need_rebase_is_rebased_and_merged_in_when_that_fails() {
         let moved = sha('f');
-        for stale_base in [false, true] {
-            let landing = behind(ForgeKind::GitLab, &moved);
-            let pr = landing.pr("7");
-            landing.change(&moved, &["one", "two"]);
-            let mut state = landing.world.forge.state();
-            // Semi-linear history reads as the merge-commit method.
-            state
-                .settings
-                .get_mut(&landing.project)
-                .expect("settings")
-                .methods = vec![MergeMethod::Merge];
-            state.changes.get_mut(&pr).expect("pr").stale_base = stale_base;
-            state.rebases.insert(
-                pr.clone(),
-                [RebaseResult::Failed("rebase failed".to_owned())].into(),
-            );
-            drop(state);
-            let workspace = MergeIn {
-                forge: landing.world.forge.clone(),
-                pr: pr.clone(),
-                result: MergedTarget::Pushed(moved.clone()),
-            };
-            let lines = landing.land_with(&workspace);
-            assert_eq!(last(&lines), "merged s1", "{lines:?}");
-            let calls = landing.calls();
-            let rebase = at(&calls, &format!("rebase {pr} {}", sha('a')));
-            let merge_in = at(&calls, &format!("merge-in {pr}")).expect("merged in");
-            if stale_base {
-                assert_eq!(rebase, None, "{calls:?}");
-            } else {
-                assert!(rebase.expect("rebased") < merge_in, "{calls:?}");
-            }
-        }
+        let landing = behind(ForgeKind::GitLab, &moved);
+        let pr = landing.pr("7");
+        landing.change(&moved, &["one", "two"]);
+        let mut state = landing.world.forge.state();
+        // Semi-linear history reads as the merge-commit method.
+        state
+            .settings
+            .get_mut(&landing.project)
+            .expect("settings")
+            .methods = vec![MergeMethod::Merge];
+        state.rebases.insert(
+            pr.clone(),
+            [RebaseResult::Failed("rebase failed".to_owned())].into(),
+        );
+        drop(state);
+        let workspace = MergeIn {
+            forge: landing.world.forge.clone(),
+            pr: pr.clone(),
+            result: MergedTarget::Pushed(moved),
+        };
+        let lines = landing.land_with(&workspace);
+        assert_eq!(last(&lines), "merged s1", "{lines:?}");
+        let calls = landing.calls();
+        let rebase = at(&calls, &format!("rebase {pr} {}", sha('a'))).expect("rebased");
+        let merge_in = at(&calls, &format!("merge-in {pr}")).expect("merged in");
+        assert!(rebase < merge_in, "{calls:?}");
     }
 
     #[test]
@@ -911,8 +904,6 @@ mod landing_v2_tests {
             let mut state = target.state();
             let item = state.changes.get_mut(&pr).expect("pr");
             item.mergeable = Mergeability::Behind;
-            // GitHub without a strict rule would merge the stale head.
-            item.stale_base = github;
             let updated = move || {
                 let new = next.state().rebases[&pr].front().cloned();
                 if let Some(RebaseResult::Rebased(head)) = new {

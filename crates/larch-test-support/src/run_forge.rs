@@ -27,7 +27,7 @@ use larch_core::implement_epic::{
         AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch, BranchCommit,
         ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, CommitRead, DefaultCi,
         EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, IssueText, Kept,
-        LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, OpenChanges, Parent,
+        LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, Moved, OpenChanges, Parent,
         Pipeline, RebaseResult, RebaseWait, Recovery, RepoSettings, Requirement, Resolution,
         RunForge, RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
@@ -332,6 +332,9 @@ pub struct FakeState {
     /// Read names (`current_user`, `access_level`, `issue_editors`) that fail
     /// as a forge outage.
     pub failing: BTreeSet<String>,
+    /// Where the repository went: once set, every operation is refused as
+    /// moved there.
+    pub moved: Option<Moved>,
     /// Operation names that fail as a 502 this many more times.
     pub fail_times: BTreeMap<String, u32>,
     /// Operations named in `fail_times` first pass this many more times.
@@ -606,6 +609,9 @@ impl FakeRunForge {
         }
         let (denied, failing) = {
             let mut state = self.state();
+            if let Some(place) = state.moved.clone() {
+                return Err(Failure::moved(place));
+            }
             if let Some(refusal) = state
                 .refusals
                 .get_mut(operation)

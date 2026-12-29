@@ -375,12 +375,12 @@ pub async fn ci_wait(
 }
 
 /// Ask a forge read again after a failure (protocol 2's patient reads):
-/// every failure but not-found is asked again after the poll, the pause cut
+/// every failure but not-found and a move is asked again after the poll, the pause cut
 /// to what is left before `limit_at`, up to 5 tries in all. Each failure
 /// asked again is said on stderr and kept in `notes`. Writes never come here.
 ///
 /// # Errors
-/// The forge's error on not-found, on the fifth failure, or with no time left.
+/// The forge's error on not-found, on a move, on the fifth failure, or with no time left.
 pub(super) async fn patient<'f, T>(
     pace: &Pace,
     limit_at: i64,
@@ -398,11 +398,11 @@ pub(super) async fn patient<'f, T>(
         let pause = u64::try_from(limit_at - pace.now())
             .unwrap_or(0)
             .min(limits::CI_POLL_SECONDS);
-        let missing = matches!(
+        let settled = matches!(
             error.kind,
-            FailureKind::NotFound | FailureKind::RelatedNotFound
+            FailureKind::NotFound | FailureKind::RelatedNotFound | FailureKind::Moved
         );
-        if missing || tries >= limits::CI_READ_TRIES || pause == 0 {
+        if settled || tries >= limits::CI_READ_TRIES || pause == 0 {
             return Err(error.to_string());
         }
         let line = format!(

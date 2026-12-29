@@ -333,7 +333,13 @@ impl<'service> IssueMutationOwner<'service> {
             .service
             .edit_comment(repository, comment_id, &redacted, cancellation)
             .await
-            .map_err(|_| IssueMutationError::new("comment-write-failed"))?;
+            .map_err(|error| {
+                if matches!(error.status(), Some(301 | 307 | 308)) {
+                    mutation_error_for("comment-write-failed", &error)
+                } else {
+                    IssueMutationError::new("comment-write-failed")
+                }
+            })?;
         let _echoed =
             verify_comment_read_back(written, &redacted, repository, issue, Some(comment_id))?;
         self.read_comment_back(cancellation, repository, issue, comment_id, &redacted)
@@ -580,13 +586,17 @@ impl<'service> IssueMutationOwner<'service> {
             .perform_write(cancellation, &redacted, &before, body.as_deref())
             .await
         {
+            if error.is_moved() {
+                return Err(error);
+            }
             return self
                 .reconcile_write(cancellation, &redacted, before, body.as_deref(), error)
                 .await;
         }
         let after = self
             .read_snapshot(&redacted.repository, redacted.issue, cancellation)
-            .await?;
+            .await
+            .map_err(IssueMutationError::after_write)?;
         verify_read_back(before, after, &redacted, body.as_deref())
     }
 
@@ -656,7 +666,8 @@ impl<'service> IssueMutationOwner<'service> {
     ) -> Result<VerifiedIssueMutation, IssueMutationError> {
         let after = self
             .read_snapshot(&request.repository, request.issue, cancellation)
-            .await?;
+            .await
+            .map_err(IssueMutationError::after_write)?;
         if snapshot_is_strictly_newer(&before, &after)
             && mutation_postcondition(&before, &after, request, body)
         {
@@ -691,7 +702,9 @@ const fn mutation_error_for(
     reason: &'static str,
     error: &GitHubOperationError,
 ) -> IssueMutationError {
-    if error.is_unreachable() {
+    if matches!(error.status(), Some(301 | 307 | 308)) {
+        IssueMutationError::new(reason).moved()
+    } else if error.is_unreachable() {
         IssueMutationError::unreachable(reason)
     } else if matches!(
         error.kind(),

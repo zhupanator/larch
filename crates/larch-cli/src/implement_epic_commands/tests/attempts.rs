@@ -16,8 +16,9 @@ mod attempts_tests {
     };
     use larch_core::implement_epic::{
         ci::Conclusion,
-        forge::{Branch, ChangeState, ChildStatus, ForgeKind, Mergeability},
+        forge::{Branch, ChangeState, ChildStatus, ForgeKind, Mergeability, Moved},
         handback::recording::digest,
+        last_line,
         table::{StateTable, Step, StepKind, StepState, WaitingKind},
     };
     use larch_test_support::CallHook;
@@ -117,6 +118,56 @@ mod attempts_tests {
         fs::create_dir_all(&dir).expect("bgjob");
         fs::write(dir.join(format!("{name}.stdout.log")), output).expect("log");
         fs::write(dir.join(format!("{name}.result.env")), "BGJOB_RC=0\n").expect("env");
+    }
+
+    /// A repository that moves before the merge, or once one was sent, ends
+    /// the landing with a last line that names both places, asks nothing
+    /// again after a wait, sends no merge twice, and leaves no lock (#10130).
+    #[test]
+    fn a_repository_that_moves_ends_the_landing_blocked() {
+        for (at, merges) in [("read_change", 0), ("merge", 0), ("sent", 1)] {
+            let world = stacks(ForgeKind::GitHub);
+            let forge = world.forge.clone();
+            let moves = CallHook(Box::new(move || {
+                forge.state().moved = Some(Moved {
+                    from: "o/r".to_owned(),
+                    id: Some(7),
+                    to: Some("new/r".to_owned()),
+                });
+            }));
+            let (operation, hook) = if at == "sent" {
+                // The first PR's merge is taken, and the next read meets the move.
+                let forge = world.forge.clone();
+                let sent = move || {
+                    let before = &mut forge.state().before;
+                    before.insert("read_change".to_owned(), moves);
+                };
+                ("merge", CallHook(Box::new(sent)))
+            } else {
+                (at, moves)
+            };
+            // The guard ends with the statement: the landing takes the lock.
+            world
+                .forge
+                .state()
+                .before
+                .insert(operation.to_owned(), hook);
+            let started = world.pace.now();
+            for _ in 0..2 {
+                let output = landed(&world, "s1");
+                let last = last_line(&output).to_owned();
+                assert!(last.starts_with("blocked "), "{at}: {last}");
+                assert!(last.contains("o/r has moved to new/r"), "{at}: {last}");
+                assert!(last.contains("loop-relocate"), "{at}: {last}");
+                record(&world, "s1", &output).expect("land-record takes it");
+            }
+            assert_eq!(world.pace.now(), started, "{at}: asked again after a wait");
+            let calls = world.forge.state().calls.clone();
+            let sent = calls.iter().filter(|call| call.starts_with("merge "));
+            assert_eq!(sent.count(), merges, "{at}: {calls:?}");
+            let step = world.run.step_dir("s1").expect("step");
+            assert!(!step.join("landing.lock").exists(), "{at}");
+        }
     }
 
     #[test]

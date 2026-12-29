@@ -66,7 +66,44 @@ pub enum FailureKind {
     /// still going (GitHub's 403 "already running"): ask again once the run
     /// has finished. GitLab never returns it.
     StillRunning,
+    /// The repository has another name now, and the forge answered for the
+    /// old one with where it went (GitHub's 301 and 308). Nothing was read or
+    /// written, and asking again never helps (#10130).
+    Moved,
     Other,
+}
+
+/// Where a repository went, as the forge's own answer shows it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Moved {
+    /// The name the request used.
+    pub from: String,
+    /// The repository's number, which a move keeps; `None` when the answer
+    /// names none on the forge's own origin.
+    pub id: Option<u64>,
+    /// Its present name, read by its number; `None` when it can't be read.
+    pub to: Option<String>,
+}
+
+impl fmt::Display for Moved {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "the repository {} has moved", self.from)?;
+        match (&self.to, self.id) {
+            (Some(to), Some(id)) => write!(
+                formatter,
+                " to {to} (repository {id}); once no session of the run is live, the operator goes on there with `implement-epic loop-relocate --loop <loop directory> --to {to}`"
+            ),
+            (_, id) => {
+                formatter.write_str(", and its new place is unknown")?;
+                if let Some(id) = id {
+                    write!(formatter, " (repository {id})")?;
+                }
+                formatter.write_str(
+                    "; find its new name, then the operator goes on there with `implement-epic loop-relocate --loop <loop directory> --to <owner>/<repo>`",
+                )
+            }
+        }
+    }
 }
 
 /// A secret-free forge failure.
@@ -74,6 +111,8 @@ pub enum FailureKind {
 pub struct Failure {
     pub kind: FailureKind,
     pub detail: String,
+    /// Where the repository went, for [`FailureKind::Moved`] alone.
+    pub moved: Option<Box<Moved>>,
 }
 
 impl Failure {
@@ -82,6 +121,16 @@ impl Failure {
         Self {
             kind,
             detail: crate::redact(&detail.into()).text().to_owned(),
+            moved: None,
+        }
+    }
+
+    /// The failure of a request for a repository that has another name now.
+    #[must_use]
+    pub fn moved(place: Moved) -> Self {
+        Self {
+            moved: Some(Box::new(place.clone())),
+            ..Self::new(FailureKind::Moved, place.to_string())
         }
     }
 
@@ -107,6 +156,7 @@ impl fmt::Display for Failure {
             FailureKind::ChildLimit => "child limit",
             FailureKind::OtherParent => "another parent",
             FailureKind::StillRunning => "still running",
+            FailureKind::Moved => "moved",
             FailureKind::Other => "failed",
         };
         write!(

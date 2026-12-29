@@ -22,7 +22,7 @@ use super::{
 use crate::bgjob_commands::ENV_JOB;
 use larch_core::implement_epic::{
     attempt::{Attempt, AttemptEnd, AttemptVerb, attempt_line, digest, named, shown},
-    forge::{ChangeState, RunForge},
+    forge::{ChangeState, FailureKind, RunForge},
     is_token, landing, last_line, read_dir_optional, read_optional,
     reformat::{self, MrLine},
     table::{Step, StepKind, one_line, project_of},
@@ -206,8 +206,30 @@ pub async fn land(
         heads,
         ..new_attempt(run, &dir, &step, AttemptVerb::Land)
     };
-    let work = Box::pin(land_given(forge, pace, run, workspace, name, given));
+    let prs = attempt.prs.clone();
+    let work = Box::pin(async {
+        match land_given(forge, pace, run, workspace, name, given).await {
+            Err(why) if run.protocol()? == 2 => match moved(forge, &prs).await {
+                Some(place) => Ok(vec![landing::Outcome::Blocked(place).line(name)]),
+                None => Err(why),
+            },
+            result => result,
+        }
+    });
     run_attempt(&dir, held, attempt, work).await
+}
+
+/// Where the repository of the first of `prs` that has moved went, asked
+/// after a landing failed: a failure's text decides nothing (#10130).
+async fn moved(forge: &dyn RunForge, prs: &[String]) -> Option<String> {
+    for pr in prs {
+        if let Err(failure) = forge.read_change(pr).await
+            && failure.kind == FailureKind::Moved
+        {
+            return Some(failure.detail);
+        }
+    }
+    None
 }
 
 /// `reformat-do`, as an attempt bound to the project and the branch it makes

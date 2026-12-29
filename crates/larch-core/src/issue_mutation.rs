@@ -142,6 +142,7 @@ pub struct IssueMutationError {
     unreachable: bool,
     denied: bool,
     refused: bool,
+    moved: bool,
 }
 
 impl IssueMutationError {
@@ -153,6 +154,7 @@ impl IssueMutationError {
             unreachable: false,
             denied: false,
             refused: false,
+            moved: false,
         }
     }
 
@@ -166,6 +168,7 @@ impl IssueMutationError {
             unreachable: true,
             denied: false,
             refused: false,
+            moved: false,
         }
     }
 
@@ -179,6 +182,7 @@ impl IssueMutationError {
             unreachable: false,
             denied: true,
             refused: true,
+            moved: false,
         }
     }
 
@@ -194,6 +198,32 @@ impl IssueMutationError {
     #[must_use]
     pub const fn is_not_written(&self) -> bool {
         self.refused
+    }
+
+    /// Mark the refusal as GitHub's redirect to another address, as for a
+    /// repository that has another name now: the request was not taken.
+    #[must_use]
+    pub const fn moved(mut self) -> Self {
+        self.moved = true;
+        self.refused = true;
+        self
+    }
+
+    /// The same refusal after a write whose outcome is not known: a move met
+    /// only by the read after it says nothing of that write.
+    #[must_use]
+    pub const fn after_write(mut self) -> Self {
+        if self.moved {
+            self.moved = false;
+            self.refused = false;
+        }
+        self
+    }
+
+    /// Return whether GitHub redirected the request instead of taking it.
+    #[must_use]
+    pub const fn is_moved(&self) -> bool {
+        self.moved
     }
 
     /// Return the stable machine-readable refusal reason.

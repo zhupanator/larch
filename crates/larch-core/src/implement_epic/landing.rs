@@ -437,8 +437,17 @@ pub async fn settle_merge(
         if tried > 0 {
             forge.read_pause().await;
         }
-        let Ok(change) = forge.read_change(pr).await else {
-            continue;
+        let change = match forge.read_change(pr).await {
+            Ok(change) => change,
+            // No later read answers for a repository that moved.
+            Err(moved) if moved.kind == FailureKind::Moved => {
+                return Ok(match answer {
+                    MergeResult::Unknown(why) => MergeResult::Unknown(format!("{why}; {moved}")),
+                    MergeResult::ReviewRequired(review) => MergeResult::Refused(review.why),
+                    other => other,
+                });
+            }
+            Err(_) => continue,
         };
         if let Some(outcome) = sent_outcome(&change, head) {
             return Ok(outcome);

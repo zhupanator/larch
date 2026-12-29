@@ -996,9 +996,9 @@ timings are not comparable with the covered policy phase; use the policy
 artifact for current per-rule evidence.
 
 Cargo registry and Git inputs use a restore-only cache action in every Rust
-lane. The validation workflow never saves a production cache. In a user-owned
-repository, which cannot have a merge queue, the trusted-main publisher compiles the lint and coverage
-dependencies itself after a push to `main`. In an organization-owned repository, on an exact
+lane. The validation workflow never saves a production cache. When `main` has no
+merge queue, the trusted-main publisher compiles the lint and coverage
+dependencies itself after a push to `main`. When it has one, on an exact
 primary-key miss, its successful `merge_group` lanes stage a bounded candidate
 artifact; the separate trusted-main publisher can use it only after `main`
 contains that exact merge-group source SHA. Pull requests and manual benchmark
@@ -1018,7 +1018,7 @@ leaves out the workspace version, so a release does not move it. Cargo then comp
 action drops `PKG_CONFIG_PATH` before it compiles. The shards get that variable
 from `actions/setup-python`, the publisher does not, and `aws-lc-sys` rebuilds
 with all its dependents when it differs. A pull request can never save the
-cache. In an organization-owned repository, production publication requires a successful,
+cache. When `main` has a merge queue, production publication requires a successful,
 exact-source merge-group validation, the resulting `main` SHA, a primary-key miss, a
 completed candidate artifact upload, a passing size guard, and a verified
 candidate manifest. Before staging, the workflow removes profile/report data

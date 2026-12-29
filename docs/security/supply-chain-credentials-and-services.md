@@ -139,15 +139,25 @@ binary or test executable remains, and uploads its directory inventory. The
 publisher repeats executable digest and version checks for the pinned Cargo
 tools before saving them.
 
-GitHub merge queues require an organization-owned repository. In the personal
-`zhupanov/larch` repository, the publisher skips merge-group resolution and
-candidate promotion. Two jobs replace them for compiler dependencies. On an
+The publisher takes one of two paths for the Rust classes, by whether `main` has
+a merge queue. The owner's type doesn't tell: an organization's repository may
+have none. `main-cache-production-path` asks GitHub once, with `contents: read`,
+through `.github/actions/main-merge-queue` and the GraphQL field `mergeQueue(branch: "main")`. That field shows a queue
+from a ruleset and one from classic branch protection. The REST endpoint for
+branch rules leaves out the classic one, whose own endpoint refuses the workflow's
+token. The same query has to show `main` itself, since a missing branch also
+answers that it has no queue. An answer that is missing, refused, or malformed
+after three attempts fails the job. Then the publisher neither compiles nor promotes a Rust cache.
+
+With a queue, the publisher promotes candidates as described above. Without one,
+it skips the probe, merge-group resolution and candidate promotion. Two jobs
+replace them for compiler dependencies. On an
 exact-key miss, `main-cache-rust-lint-deps` runs Clippy and builds `larch`, and
 `main-cache-coverage-target` compiles the coverage workspace through the shared
 coverage action. Both compile the checked-out `main` commit from an empty target
 directory, remove workspace products, and save the result. They run no test and
-read no artifact or cache from a pull request. They hold only `contents: read`. A coverage cache above its limit
-fails the job. The Cargo-input, coverage-tool, and `trusted-main-rust-policy`
+read no artifact or cache from a pull request. They hold only `contents: read`.
+A coverage cache above its limit fails the job. The Cargo-input, coverage-tool, and `trusted-main-rust-policy`
 classes stay unpublished there, so CI downloads those inputs and Rust selection
 stays `full`. No pull-request artifact substitutes for a trusted producer.
 

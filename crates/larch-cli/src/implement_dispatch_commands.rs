@@ -1352,11 +1352,10 @@ mod tests {
         }
     }
 
-    /// The identity verbs are in process now, so these tests need real Git.
+    /// A repository whose identity can be read.
     fn git_repository() -> GitRepository {
-        GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("git fixture")
+        crate::checks_identity_commands::set_test_unchanged_tree();
+        GitRepository::in_process(GitFixture::Refs)
     }
 
     fn live(repo: &Path) -> LaunchIdentity {

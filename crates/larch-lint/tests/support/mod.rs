@@ -2,12 +2,12 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
-    process::{Command, ExitStatus, Output},
+    process::{ExitStatus, Output},
 };
 
 use assert_cmd::assert::Assert;
 use clap::Parser;
-use tempfile::TempDir;
+use larch_test_support::{RunFolder, git, prepared};
 
 #[derive(Parser)]
 #[command(name = "larch-lint-test")]
@@ -78,46 +78,35 @@ fn exit_status(code: i32) -> ExitStatus {
     ExitStatus::from_raw(code as u32)
 }
 
+/// A copy of a repository without a commit, which has the fixture of all rules staged.
 pub struct TempRepo {
-    directory: TempDir,
+    folder: RunFolder,
 }
 
 impl TempRepo {
     pub fn new() -> Self {
-        let directory = tempfile::tempdir().expect("tempdir");
-        run_git(directory.path(), ["init", "--quiet"]);
-        let repository = Self { directory };
-        seed_tracked_tree(&repository);
-        repository
+        let (folder, ()) = prepared("", |root| {
+            git(root, &["init", "--quiet", "-b", "main"]);
+            seed_tracked_tree(root);
+            // The tree is staged and its objects are written, so `commit_all`
+            // writes only what the test changed. There is no commit yet.
+            commit_all(root);
+            git(root, &["update-ref", "-d", "refs/heads/main"]);
+            fs::remove_dir_all(root.join(".git/logs")).expect("logs");
+        });
+        Self { folder }
     }
 
     pub fn path(&self) -> &Path {
-        self.directory.path()
+        self.folder.path()
     }
 
     pub fn write(&self, relative: &str, contents: &[u8]) {
-        let path = self.path().join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("create fixture parent");
-        }
-        fs::write(path, contents).expect("write fixture");
+        write(self.path(), relative, contents);
     }
 
     pub fn commit_all(&self) {
-        run_git(self.path(), ["add", "--all"]);
-        run_git(
-            self.path(),
-            [
-                "-c",
-                "user.email=fixture@example.invalid",
-                "-c",
-                "user.name=Fixture",
-                "commit",
-                "--quiet",
-                "-m",
-                "fixture",
-            ],
-        );
+        commit_all(self.path());
     }
 
     pub fn command_from(cwd: impl Into<PathBuf>) -> LintTestCommand {
@@ -128,7 +117,23 @@ impl TempRepo {
     }
 }
 
-fn seed_tracked_tree(repository: &TempRepo) {
+fn commit_all(root: &Path) {
+    git(root, &["add", "--all"]);
+    let mut commit = vec!["-c", "user.email=fixture@example.invalid"];
+    commit.extend(["-c", "user.name=Fixture"]);
+    commit.extend(["commit", "--quiet", "-m", "fixture"]);
+    git(root, &commit);
+}
+
+fn write(root: &Path, relative: &str, contents: &[u8]) {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create fixture parent");
+    }
+    fs::write(path, contents).expect("write fixture");
+}
+
+fn seed_tracked_tree(root: &Path) {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     for (source_name, destination_prefix) in [
         ("migration-ledger", "crates/larch-lint/migration-ledger"),
@@ -137,41 +142,53 @@ fn seed_tracked_tree(repository: &TempRepo) {
     ] {
         let source = manifest_dir.join(source_name);
         if source.is_dir() {
-            copy_tree(repository, &source, destination_prefix);
+            copy_tree(root, &source, destination_prefix);
         }
     }
     // Fixture repos use an empty guideline baseline and a short guidelines
     // document so shared CLI tests stay independent of live debt.
-    repository.write(
+    write(
+        root,
         "crates/larch-lint/config/guideline-no-exception-baseline.json",
         b"[]\n",
     );
-    repository.write(
+    write(
+        root,
         "crates/larch-lint/config/bg-wait-allowlist.txt",
         b"# no retained exceptions\n",
     );
-    repository.write(
+    write(
+        root,
         "crates/larch-lint/migration-ledger/static-token-refusal-fanout.toml",
         b"rule = \"static-token-refusal-fanout\"\n",
     );
-    repository.write(
+    write(
+        root,
         "crates/larch-lint/config/skill-structure-pins.jsonl",
         b"# fixture manifest\n",
     );
-    repository.write(
+    write(
+        root,
         "ARCHITECTURAL_GUIDELINES.md",
         b"### G-Fixture-1: Fixture guidance\n- Why: fixture body.\n- Deviate when: when a fixture needs an exception.\n",
     );
-    repository.write(
+    write(
+        root,
         "skills/shared/topology.tsv",
         b"fixture\tfixture authority\tcomposition\tskills/shared/topology-authority.md\n",
     );
-    repository.write(
+    write(
+        root,
         "skills/shared/topology-authority.md",
         b"fixture authority\n",
     );
-    seed_skill_run_lifecycle_fixture(repository);
-    repository.write(
+    seed_skill_run_lifecycle_fixture(root);
+    seed_inventories(root);
+}
+
+fn seed_inventories(root: &Path) {
+    write(
+        root,
         "crates/larch-lint/data/reserved-skill-names.toml",
         ["claude-code", "codex", "cursor"]
             .iter()
@@ -183,40 +200,51 @@ fn seed_tracked_tree(repository: &TempRepo) {
             })
             .as_bytes(),
     );
-    repository.write(
+    write(
+        root,
         "README.md",
         b"<table>\n<tr><td><a href=\"docs/skills.md#design\"><code>/design</code></a></td></tr>\n<tr><td><a href=\"docs/skills.md#review\"><code>/review</code></a></td></tr>\n</table>\n",
     );
-    repository.write("docs/skills.md", b"### `/design`\n\n### `/review`\n");
-    repository.write(
+    write(root, "docs/skills.md", b"### `/design`\n\n### `/review`\n");
+    write(
+        root,
         "scripts/lint-readability-preamble.tsv",
         b"__metadata__\tmetadata-min-count\t0\t\nskills/design/SKILL.md\tskill-exempt\t0\tfixture\t\nskills/review/SKILL.md\tskill-exempt\t0\tfixture\t\n",
     );
-    repository.write("hooks/hooks.json", b"{\"hooks\": {}}\n");
-    repository.write(
+    write(root, "hooks/hooks.json", b"{\"hooks\": {}}\n");
+    write(
+        root,
         "crates/larch-cli/tests/clean_install.rs",
         b"const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[CleanInstallCase::new(\"clean-install-fixture-run\", \"fixture\", \"run\")];\n",
     );
-    repository.write(
+    write(
+        root,
         "crates/larch-lint/data/command-registry.toml",
         b"schema_version = 3\n\n[[commands]]\ndomain = \"fixture\"\nverb = \"run\"\nmachine_stdout = false\nowner = \"rust\"\nplanning_issue = 7661\nmigration_issue = 7661\n",
     );
     // The all-rule fixture must carry a structurally valid GitHub matrix: the
     // #7685 closure guard consumes it fail-closed even when this fixture has
     // no #7685-owned command.
-    repository.write(
+    write(
+        root,
         "crates/larch-adapters/src/github/mod.rs",
         b"pub fn fixture_owner() {}\n",
     );
-    repository.write(
+    write(
+        root,
         "docs/github-service-inventory.md",
         b"<!-- github-service-ownership:start -->\n```text\noperation\tadapter_owner\tcurrent_owner\tplanning_issues\timplementation_parity\tconsumer_cutover\tpython_removal\tcommands\nactions\tcrates/larch-adapters/src/github/mod.rs\trust\t#7661\tcomplete\tcomplete\tcomplete\tfixture run\nattestations\tcrates/larch-adapters/src/github/mod.rs\trust\t#7661\tcomplete\tcomplete\tcomplete\tfixture run\ncomments\tcrates/larch-adapters/src/github/mod.rs\trust\t#7661\tcomplete\tcomplete\tcomplete\tfixture run\nissue-dependencies\tcrates/larch-adapters/src/github/mod.rs\trust\t#7661\tcomplete\tcomplete\tcomplete\tfixture run\nissue-sub-issues\tcrates/larch-adapters/src/github/mod.rs\trust\t#7661\tcomplete\tcomplete\tcomplete\tfixture run\nissues\tcrates/larch-adapters/src/github/mod.rs\trust\t#7661\tcomplete\tcomplete\tcomplete\tfixture run\nlabels\tcrates/larch-adapters/src/github/mod.rs\trust\t#7661\tcomplete\tcomplete\tcomplete\tfixture run\npull-requests\tcrates/larch-adapters/src/github/mod.rs\trust\t#7661\tcomplete\tcomplete\tcomplete\tfixture run\nreleases\tcrates/larch-adapters/src/github/mod.rs\trust\t#7661\tcomplete\tcomplete\tcomplete\tfixture run\nrepository-metadata\tcrates/larch-adapters/src/github/mod.rs\trust\t#7661\tcomplete\tcomplete\tcomplete\tfixture run\n```\n<!-- github-service-ownership:end -->\n",
     );
-    repository.write(
+    write(
+        root,
         "crates/larch-core/src/report/timing.rs",
         b"pub const TIMING_TASK_KINDS_ALLOWED: [&str; 1] = [\"fixture-kind\"];\n",
     );
-    repository.write("scripts/residual-bash-paths.txt", b"# residual paths\n");
+    write(
+        root,
+        "scripts/residual-bash-paths.txt",
+        b"# residual paths\n",
+    );
     for path in [
         "skills/shared/reviewer-templates.md",
         "agents/code-reviewer.md",
@@ -229,28 +257,32 @@ fn seed_tracked_tree(repository: &TempRepo) {
         "agents/reviewer-code-robustness.md",
         "docs/review-agents.md",
     ] {
-        repository.write(
+        write(
+        root,
             path,
             b"**MANDATORY: READ ENTIRE FILE before composing fixture text: `${CLAUDE_PLUGIN_ROOT}/skills/shared/readability-style.md`.**\n`code-quality` / `risk-integration` / `correctness` / `architecture` / `security`\n",
         );
     }
 }
 
-fn seed_skill_run_lifecycle_fixture(repository: &TempRepo) {
-    repository.write(
+fn seed_skill_run_lifecycle_fixture(root: &Path) {
+    write(
+        root,
         "skills/shared/run-lifecycle.md",
         b"lifecycle-start lifecycle-finalize lifecycle-failure lifecycle-cancel lifecycle-early-return\n",
     );
-    repository.write(
+    write(
+        root,
         "skills/shared/run-lifecycle-ownership.tsv",
         b"skill\tstart_owner\tterminal_owner\tno_archive_exception\n*\tskills/shared/run-lifecycle.md\tskills/shared/run-lifecycle.md\t-\n",
     );
-    repository.write(".claude/skills/.keep", b"fixture\n");
+    write(root, ".claude/skills/.keep", b"fixture\n");
     for (skill, path) in [
         ("review", "skills/review/SKILL.md"),
         ("design", "skills/design/SKILL.md"),
     ] {
-        repository.write(
+        write(
+        root,
             path,
             format!(
                 "---\nname: {skill}\n---\n# larch-run-lifecycle: shared-v1 skill={skill}\nallowed-tools: Bash\n**MANDATORY: Follow the complete shared lifecycle contract in `${{CLAUDE_PLUGIN_ROOT}}/skills/shared/run-lifecycle.md` with declared skill `{skill}`.**\ncode-quality / risk-integration / correctness / architecture / security\n"
@@ -258,13 +290,14 @@ fn seed_skill_run_lifecycle_fixture(repository: &TempRepo) {
             .as_bytes(),
         );
     }
-    repository.write(
+    write(
+        root,
         "crates/larch-cli/src/plan_prompt_commands.rs",
         b"const FOCUS_AREAS: &str = \"code-quality / risk-integration / correctness / architecture / security\";\n",
     );
 }
 
-fn copy_tree(repository: &TempRepo, source_dir: &Path, destination_prefix: &str) {
+fn copy_tree(root: &Path, source_dir: &Path, destination_prefix: &str) {
     let mut entries: Vec<_> = fs::read_dir(source_dir)
         .unwrap_or_else(|error| panic!("read {}: {error}", source_dir.display()))
         .map(|entry| entry.expect("directory entry"))
@@ -281,16 +314,6 @@ fn copy_tree(repository: &TempRepo, source_dir: &Path, destination_prefix: &str)
             continue;
         }
         let contents = fs::read(entry.path()).expect("read seeded file");
-        repository.write(&format!("{destination_prefix}/{name}"), &contents);
+        write(root, &format!("{destination_prefix}/{name}"), &contents);
     }
-}
-
-fn run_git<const N: usize>(root: &Path, args: [&str; N]) {
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .status()
-        .expect("run git fixture command");
-    assert!(status.success(), "git fixture command failed: {status}");
 }

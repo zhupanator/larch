@@ -5,13 +5,15 @@ use std::{
     ffi::OsStr,
     fmt::Write as _,
     fs,
+    io::Write as _,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     sync::OnceLock,
 };
 
 use larch_test_support::{
-    RunFolder, git, git_of_larch, git_try, merge_conflicts, prepared, recorded_merge, sorted_config,
+    RunFolder, commit_now, git, git_of_larch, git_try, index_info, merge_conflicts, prepared,
+    recorded_merge, sorted_config,
 };
 
 /// A file with the settings that the one in process has without being told.
@@ -102,6 +104,7 @@ impl Side {
             "rev-parse" | "ls-files" | "ls-remote" | "status" | "diff"
         ) || line.contains("--show")
             || line.contains("get-url")
+            || line.starts_with("worktree list")
         {
             self.said
                 .push(format!("{line}: {}", self.without_folder(&printed)));
@@ -144,9 +147,11 @@ impl Side {
             let text = fs::read_to_string(repository.path().join(name)).unwrap_or_default();
             format!("## {name}\n{}\n", self.without_folder(&text))
         };
-        let config = fs::read_to_string(repository.path().join("config")).expect("config");
+        let config = repository.commondir().join("config");
+        let config = fs::read_to_string(config).expect("config");
         let config = self.without_folder(&sorted_config(&config));
         let mut state = read("HEAD") + &read("MERGE_HEAD") + &read("MERGE_MSG");
+        state += &(read("commondir") + &read("gitdir"));
         state += &read("MERGE_MODE");
         state += &read("ORIG_HEAD");
         let _ = writeln!(state, "## config\n{config}## refs");
@@ -325,6 +330,17 @@ fn config_reads_and_writes_the_repositorys_settings() {
         side.git("repo", "config user.email someone@example.invalid");
         side.git("repo", "config uploadpack.allowAnySHA1InWant true");
         side.git("repo", "config --local larch.note x#_y");
+        side.refuses("repo", "config --local --unset-all larch.many");
+        side.git("repo", "config --local --add larch.many one");
+        side.git("repo", "config --add larch.many two");
+        // An empty value stays when one is added.
+        let settings = side.path("repo").join(".git/config");
+        let text = fs::read_to_string(&settings).expect("settings");
+        fs::write(&settings, format!("{text}[larch]\n\tempty = \n")).expect("settings");
+        side.git("repo", "config --add larch.empty two");
+        side.git("repo", "config larch.gone one");
+        side.git("repo", "config --add larch.gone two");
+        side.git("repo", "config --local --unset-all larch.gone");
         // The settings of the repository name the author, and `-c` goes first.
         side.git("repo", "commit -q --allow-empty -m by_someone");
         side.git(
@@ -1434,4 +1450,281 @@ fn line_ending_attributes_are_refused_beside_anything_but_plain_files() {
             "{what}: {said}"
         );
     }
+}
+
+#[test]
+fn a_renamed_remote_takes_its_refs_and_branches_along() {
+    same(&["repo"], |side| {
+        serve(side);
+        side.git("repo", "remote add origin @/served.git");
+        side.git("repo", "remote add other @/missing.git");
+        side.git("repo", "fetch -q origin");
+        side.git("repo", "branch --set-upstream-to origin/main");
+        side.refuses("repo", "remote rename origin other");
+        side.refuses("repo", "remote rename absent new");
+        side.git("repo", "remote rename origin upstream");
+        side.git("repo", "remote get-url upstream");
+        side.git("repo", "rev-parse upstream/main");
+        side.refuses("repo", "rev-parse --verify origin/main");
+    });
+}
+
+#[test]
+fn a_remote_can_have_its_name_back() {
+    same(&["repo"], |side| {
+        serve(side);
+        side.git("repo", "remote add origin @/served.git");
+        side.git("repo", "fetch -q origin");
+        side.git("repo", "branch --set-upstream-to origin/main");
+        side.git("repo", "remote rename origin upstream");
+        side.git("repo", "remote rename upstream origin");
+        side.git("repo", "fetch -q origin");
+    });
+}
+
+/// `arguments` panics in a repository after `steps`, and changes no setting.
+fn not_carried_out(steps: &[&[&str]], arguments: &[&str]) {
+    let folder = RunFolder::new();
+    let at = folder.path();
+    git(at, &["init", "-q", "-b", "main"]);
+    for step in steps {
+        git(at, step);
+    }
+    let settings = || fs::read_to_string(at.join(".git/config")).expect("settings");
+    let before = settings();
+    let refused = std::panic::catch_unwind(|| git_try(at, arguments)).expect_err("a refusal");
+    let said = refused.downcast_ref::<String>().expect("a text");
+    assert!(said.contains("doesn't carry out"), "{said}");
+    assert_eq!(settings(), before);
+}
+
+#[test]
+fn what_libgit2_does_otherwise_with_a_remote_is_refused() {
+    let origin: &[&str] = &["remote", "add", "origin", "/one.git"];
+    let beside: &[&str] = &["remote", "add", "origin.backup", "/two.git"];
+    // What is left of it is no remote for libgit2.
+    let without_address: &[&str] = &["config", "--unset-all", "remote.origin.backup.url"];
+    let around: &[&str] = &["remote", "add", "backup.remote.origin", "/two.git"];
+    let twice: &[&str] = &[
+        "config",
+        "--add",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ];
+    let again: &[&str] = &["config", "--add", "remote.origin.url", "/one.git"];
+    let pushed: &[&str] = &["config", "--add", "remote.origin.pushurl", "/one.git"];
+    let odd: &[&str] = &["remote", "add", "origin", "/one\\two.git"];
+    let second: &[&str] = &["config", "--add", "remote.origin.url", "/two.git"];
+    let elsewhere: &[&str] = &[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/other/*",
+    ];
+    for change in [
+        &["remote", "rename", "origin", "upstream"][..],
+        &["remote", "remove", "origin"],
+    ] {
+        not_carried_out(&[origin, beside], change);
+        not_carried_out(&[origin, elsewhere], change);
+        not_carried_out(&[origin, beside, without_address], change);
+        not_carried_out(&[origin, around], change);
+        not_carried_out(&[origin, twice], change);
+        not_carried_out(&[origin, again], change);
+        not_carried_out(&[origin, pushed, pushed], change);
+    }
+    not_carried_out(&[odd], &["remote", "rename", "origin", "upstream"]);
+    for use_of in [
+        &["fetch", "-q", "origin"][..],
+        &["push", "-q", "origin", "main"],
+        &["remote", "get-url", "origin"],
+    ] {
+        not_carried_out(&[origin, second], use_of);
+    }
+    for value in ["", " a", "a\"b", "a\\b", "a#b"] {
+        not_carried_out(&[], &["config", "--add", "larch.note", value]);
+    }
+}
+
+#[test]
+fn a_detached_worktree_is_added_listed_and_removed() {
+    same(&["repo", "one/work", "two/work"], |side| {
+        begin(side);
+        side.git("repo", "tag first HEAD^");
+        side.git("repo", "worktree list --porcelain");
+        for at in ["two", "one", "gone", "removed"] {
+            side.git("repo", &format!("worktree add --detach @/{at}/work first"));
+        }
+        side.refuses("repo", "worktree add --detach @/one/work first");
+        side.refuses("repo", "worktree add --detach @/none/work no-such-commit");
+        side.git("repo", "worktree remove --force @/removed/work");
+        assert!(!side.path("removed/work").exists());
+        side.refuses("repo", "worktree remove --force @/removed/work");
+        side.refuses("repo", "worktree remove --force @/repo");
+        fs::remove_dir_all(side.path("gone/work")).expect("gone");
+        side.git("repo", "worktree list --porcelain");
+        side.refuses("repo", "worktree add --detach @/gone/work first");
+        assert!(!side.path("gone/work").exists());
+        // Another folder where the worktree was is nobody's to delete.
+        side.write("gone/work/other.txt", "other\n");
+        side.refuses("repo", "worktree remove --force @/gone/work");
+        let kept = fs::read_to_string(side.path("gone/work/other.txt"));
+        assert_eq!(kept.expect("the other folder's file"), "other\n");
+        fs::remove_dir_all(side.path("gone/work")).expect("another folder");
+        side.write("repo/.git/worktrees/work/locked", "");
+        side.refuses("repo", "worktree remove --force @/two/work");
+        fs::remove_file(side.path("repo/.git/worktrees/work/locked")).expect("unlocked");
+        // Its HEAD, index and files are its own.
+        side.git("one/work", "checkout -q --detach main");
+        side.write("two/work/a.txt", "changed\n");
+        side.git("two/work", "add a.txt");
+        side.git("two/work", "commit -q -m in_the_worktree");
+        side.git("repo", "rev-parse HEAD");
+        side.git("two/work", "worktree list --porcelain");
+        side.git("repo", "worktree remove --force @/gone/work");
+        side.git("repo", "worktree list --porcelain");
+    });
+}
+
+#[test]
+fn the_last_worktree_leaves_nothing() {
+    same(&["repo"], |side| {
+        begin(side);
+        side.git("repo", "worktree add --detach @/work HEAD");
+        side.git("repo", "worktree remove --force @/work");
+        assert!(!side.path("repo/.git/worktrees").exists());
+    });
+}
+
+#[test]
+fn index_info_sets_entries_that_have_no_file() {
+    let id = "0123456789012345678901234567890123456789";
+    let mut lines: Vec<Vec<u8>> = [
+        format!("160000 {id} 0\tmodule"),
+        format!("100644 {id} 1\tdir/b.txt"),
+        format!("100755 {id} 2\tdir/b.txt"),
+        format!("100644 {id} 3\tdir/b.txt"),
+        format!("0 {} 0\ta.txt", "0".repeat(40)),
+        format!("100644 {id} 0\t"),
+    ]
+    .map(String::into_bytes)
+    .into();
+    // macOS refuses such a file name; the index takes it.
+    lines[5].extend(b"\xff.txt");
+    let lines: Vec<&[u8]> = lines.iter().map(Vec::as_slice).collect();
+    let staged =
+        |repository: &Path| installed(repository, &["ls-files", "--stage"]).expect("ls-files");
+    let [ours, theirs] = [(), ()].map(|()| {
+        let folder = RunFolder::new();
+        let at = folder.path();
+        git(at, &["init", "-q"]);
+        fs::create_dir(at.join("dir")).expect("folder");
+        for name in ["a.txt", "dir/b.txt"] {
+            fs::write(at.join(name), "text\n").expect(name);
+        }
+        git(at, &["add", "-A"]);
+        folder
+    });
+    index_info(ours.path(), &lines);
+    let mut command = Command::new("git") // lint-subprocess-via-runner: ok the installed git is what the contract compares with
+        .args(["update-index", "--index-info"])
+        .current_dir(theirs.path())
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("the installed git");
+    let mut input = command.stdin.take().expect("input");
+    input.write_all(&lines.join(&b'\n')).expect("lines");
+    input.write_all(b"\n").expect("the last line's end");
+    drop(input);
+    assert!(command.wait().expect("the installed git").success());
+    assert_eq!(staged(ours.path()), staged(theirs.path()));
+}
+
+#[test]
+fn index_info_takes_only_whole_ids_and_plain_paths() {
+    let id = "0123456789012345678901234567890123456789";
+    for line in [
+        "100644 01234567 0\ta.txt".to_owned(),
+        format!("100644 {id} 01\ta.txt"),
+        format!("100644 {id} +1\ta.txt"),
+        format!("100644 {id} 4\ta.txt"),
+        format!("100644 {} 0\ta.txt", "0".repeat(40)),
+        format!("0 {id} 0\ta.txt"),
+        format!("100644 {id} 0\tconflict.txt"),
+        format!("0 {} 0\tconflict.txt", "0".repeat(40)),
+        format!("100644 {id} 0\t\"a.txt\""),
+        format!("100644 {id} 0\ta.txt\n100644 {id} 0\tb.txt"),
+    ] {
+        let folder = RunFolder::new();
+        git(folder.path(), &["init", "-q"]);
+        let conflict = [1, 2].map(|stage| format!("100644 {id} {stage}\tconflict.txt"));
+        index_info(
+            folder.path(),
+            &[conflict[0].as_bytes(), conflict[1].as_bytes()],
+        );
+        let refused = std::panic::catch_unwind(|| index_info(folder.path(), &[line.as_bytes()]));
+        assert!(refused.is_err(), "{line}");
+    }
+}
+
+#[test]
+#[should_panic(expected = "doesn't carry out a command under attributes")]
+fn a_worktree_of_a_commit_with_attributes_is_refused() {
+    let folder = RunFolder::new();
+    let root = folder.path().join("repo");
+    fs::create_dir(&root).expect("folder");
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "none"]);
+    let commit = {
+        let repository = git2::Repository::open(&root).expect("repository");
+        let blob = repository.blob(b"* text\n").expect("blob");
+        let mut tree = repository.treebuilder(None).expect("tree");
+        tree.insert(".gitattributes", blob, 0o100_644)
+            .expect("entry");
+        let tree = repository
+            .find_tree(tree.write().expect("tree"))
+            .expect("tree");
+        let who = git2::Signature::now("T", "t@example.invalid").expect("name");
+        repository
+            .commit(
+                Some("refs/heads/other"),
+                &who,
+                &who,
+                "attributes",
+                &tree,
+                &[],
+            )
+            .expect("commit")
+            .to_string()
+    };
+    git(&root, &["worktree", "add", "--detach", "../work", &commit]);
+}
+
+#[test]
+fn a_commit_of_now_differs_from_others_in_its_date_alone() {
+    let folder = RunFolder::new();
+    let root = folder.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["commit", "-q", "--allow-empty", "-m", "old"]);
+    fs::write(root.join("file"), "text\n").expect("file");
+    git(root, &["add", "file"]);
+    let now = || git2::Signature::now("T", "t@example.invalid").expect("name");
+    let before = now().when().seconds();
+    commit_now(root, "new");
+    let after = now().when().seconds();
+    let repository = git2::Repository::open(root).expect("repository");
+    let new = repository
+        .head()
+        .expect("head")
+        .peel_to_commit()
+        .expect("commit");
+    let old = new.parent(0).expect("parent");
+    assert!((before..=after).contains(&new.time().seconds()));
+    assert_eq!(new.author().when(), new.committer().when());
+    assert_eq!(new.message().ok(), Some("new\n"));
+    assert_eq!(new.committer().email().ok(), old.committer().email().ok());
+    assert!(new.tree().expect("tree").get_name("file").is_some());
+    assert_eq!(git(root, &["status", "--porcelain"]), "");
+    let read = installed(root, &["log", "-1", "--format=%ct %at %s"]).expect("git reads it");
+    let time = new.time().seconds();
+    assert_eq!(read.trim(), format!("{time} {time} new"));
 }

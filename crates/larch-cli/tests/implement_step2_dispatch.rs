@@ -10,46 +10,27 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use assert_cmd::Command as AssertCommand;
-use tempfile::TempDir;
+use larch_test_support::RunFolder;
+
+use crate::implement_repository::{ImplementRepository, implement_repository};
 
 struct Fixture {
-    _root: TempDir,
+    _root: RunFolder,
     repo: PathBuf,
     tmpdir: PathBuf,
 }
 
-fn git(repo: &Path, arguments: &[&str]) {
-    let status = Command::new("git")
-        .args(arguments)
-        .current_dir(repo)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .status()
-        .expect("run git");
-    assert!(status.success(), "git {arguments:?} failed");
-}
-
 /// Seed a committed repository plus the session artifacts Step 2 requires.
 fn fixture(branch: &str) -> Fixture {
-    let root = TempDir::new().expect("temp root");
-    let repo = root.path().join("repo");
-    let tmpdir = root.path().join("tmp");
-    fs::create_dir_all(&repo).expect("repo");
-    fs::create_dir_all(&tmpdir).expect("tmpdir");
-    git(&repo, &["init", "--quiet", "-b", branch]);
-    git(&repo, &["config", "user.email", "larch@example.invalid"]);
-    git(&repo, &["config", "user.name", "larch"]);
-    git(&repo, &["config", "commit.gpgsign", "false"]);
-    fs::write(repo.join("README.md"), "base\n").expect("readme");
-    git(&repo, &["add", "README.md"]);
-    git(&repo, &["commit", "--quiet", "-m", "base"]);
-
-    let repo = fs::canonicalize(&repo).expect("canonical repo");
-    let tmpdir = fs::canonicalize(&tmpdir).expect("canonical tmpdir");
+    let ImplementRepository {
+        root,
+        repo,
+        tmpdir,
+        ..
+    } = implement_repository(branch);
     fs::write(tmpdir.join("plan.txt"), "## Files to modify\n").expect("plan");
     fs::write(tmpdir.join("feature-description.txt"), "feature\n").expect("feature");
     fs::write(
@@ -255,6 +236,45 @@ fn run_dispatch_requires_the_bgjob_child_and_merge_env_flags_together() {
         stderr.contains("--bgjob-child and --merge-result-env must be supplied together"),
         "stderr: {stderr}"
     );
+}
+
+/// The child is `scripts/larch.sh` of the plugin, started in the repository.
+#[test]
+fn run_dispatch_starts_the_plugins_launcher_in_the_repository() {
+    let fixture = fixture("feature/parity");
+    let plugin = fixture.tmpdir.join("plugin");
+    let launcher = plugin.join("scripts/larch.sh");
+    fs::create_dir_all(plugin.join("scripts")).expect("plugin");
+    larch_test_support::write_program(
+        &launcher,
+        "#!/bin/sh\n[ \"$2\" = step2-dispatch ] || exit 0\npwd > \"$IMPLEMENT_TMPDIR/child-cwd\"\nprintf 'STATUS=bailed\\nREASON=stub\\nTOOL=codex\\nORCHESTRATOR_EDIT_AUTHORITY=forbidden\\n'\n",
+    );
+    fs::write(
+        fixture.tmpdir.join("session-env.sh"),
+        format!(
+            "LARCH_CLAUDE_PLUGIN_ROOT={}\nREPO_ROOT={}\nCODEX_BINARY_FOUND=true\n",
+            plugin.display(),
+            fixture.repo.display()
+        ),
+    )
+    .expect("session env");
+    let tmpdir = fixture.tmpdir.display().to_string();
+    let result = fixture.tmpdir.join("result.env").display().to_string();
+
+    let output = AssertCommand::cargo_bin("larch")
+        .expect("larch binary")
+        .args(["implement", "run-dispatch", "--implement-tmpdir", &tmpdir])
+        .args(["--coder", "codex", "--bgjob-child"])
+        .args(["--merge-result-env", &result])
+        .env("IMPLEMENT_TMPDIR", &fixture.tmpdir)
+        // Neither the repository nor the plugin.
+        .current_dir(&fixture.tmpdir)
+        .output()
+        .expect("run-dispatch");
+
+    assert!(output.status.success(), "{output:?}");
+    let child = fs::read_to_string(fixture.tmpdir.join("child-cwd")).expect("the child's folder");
+    assert_eq!(Path::new(child.trim()), fixture.repo);
 }
 
 #[test]

@@ -1039,9 +1039,10 @@ mod tests {
         check_output_state, compose_summary_at, extract_closes_issue, format_duration,
         github_pr_url_number, qualify_github_head, retried, user_prefix, valid_pr_branch_selector,
     };
+    use crate::programs::set_test_programs;
     use larch_core::CheckBucket;
-    use larch_test_support::{GitFixture, GitRepository};
-    use std::{cell::RefCell, fs};
+    use larch_test_support::{AnsweringRunner, GitFixture, GitRepository, ProcessOutputBuilder};
+    use std::{cell::RefCell, fs, sync::Arc};
     use tempfile::TempDir;
 
     #[test]
@@ -1108,9 +1109,7 @@ mod tests {
 
     #[test]
     fn reads_the_merge_base_diff_through_typed_git() {
-        let fixture = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("fixture");
+        let fixture = GitRepository::in_process(GitFixture::Unborn);
         fs::write(fixture.root().join("plan.md"), "## Goal\nShip Rust.\n").expect("plan write");
         fs::write(fixture.root().join("base.txt"), "base\n").expect("base write");
         git(&fixture, &["add", "."]);
@@ -1130,6 +1129,17 @@ mod tests {
         }
         git(&fixture, &["add", "."]);
         git(&fixture, &["commit", "-q", "-m", "change"]);
+
+        let [base, head] = ["HEAD~1", "HEAD"]
+            .map(|name| larch_test_support::git(fixture.root(), &["rev-parse", name]));
+        // The paths of the range, as `git` lists them.
+        set_test_programs(Arc::new(AnsweringRunner::new(move |asked| {
+            (asked.line() == ["git", "diff", "--name-only", &base, &head]).then(|| {
+                ProcessOutputBuilder::success()
+                    .stdout("crates/owner.rs\ndocs/contract.md\nscripts/test-owner.sh\n")
+                    .build()
+            })
+        })));
 
         assert_eq!(
             compose_summary_at(fixture.root(), "plan.md"),

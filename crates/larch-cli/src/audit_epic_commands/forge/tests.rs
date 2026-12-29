@@ -7,6 +7,7 @@ mod audit_epic_forge_tests {
     use super::super::{
         AuditForgeHost, FilingFailure, GitlabSnapshotArguments, gitlab_snapshot, on_gitlab,
     };
+    use crate::audit_epic_commands::tests::own_origin;
     use crate::gitlab_service::with_test_gitlab;
     use larch_adapters::forge::GitLabOrigin;
     use larch_core::{
@@ -18,9 +19,7 @@ mod audit_epic_forge_tests {
         gitlab::{GitLabHost, GitLabNamespacePath, GitLabProject, GitLabProjectPath},
         render_audit_ledger, render_audit_proposal, render_audit_snapshot,
     };
-    use larch_test_support::{
-        GitFixture, GitFixtureError, GitRepository, IssueTracker, TRACKER_USER, serve_gitlab,
-    };
+    use larch_test_support::{GitRepository, IssueTracker, TRACKER_USER, git, serve_gitlab};
     use std::{fs, path::Path};
 
     fn origin() -> GitLabOrigin {
@@ -152,32 +151,12 @@ mod audit_epic_forge_tests {
         .expect("write proposal");
     }
 
-    /// A repository whose `origin` is itself, with its branch and HEAD SHA,
-    /// or `None` when the platform cannot build it.
-    fn fixture() -> Option<(GitRepository, String, String)> {
-        let repository = match GitRepository::builder(GitFixture::Refs).build() {
-            Ok(repository) => repository,
-            Err(GitFixtureError::Skip(skip)) => {
-                use std::io::Write;
-                let _ = writeln!(std::io::stderr(), "explicit capability skip: {skip}");
-                return None;
-            }
-            Err(error) => panic!("git fixture failed: {error}"),
-        };
-        let root = repository.root().to_str().expect("utf-8 root").to_owned();
-        assert!(
-            repository
-                .git(["remote", "add", "origin", &root])
-                .expect("add origin")
-                .success()
-        );
-        let read = |arguments: [&str; 3]| {
-            let output = repository.git(arguments).expect("git");
-            String::from_utf8_lossy(&output.stdout).trim().to_owned()
-        };
-        let branch = read(["symbolic-ref", "--short", "HEAD"]);
-        let head = read(["rev-parse", "--verify", "HEAD"]);
-        Some((repository, branch, head))
+    /// A repository whose `origin` is itself, with its branch and HEAD SHA.
+    fn fixture() -> (GitRepository, String, String) {
+        let repository = own_origin();
+        let branch = "main".to_owned();
+        let head = git(repository.root(), &["rev-parse", "--verify", "HEAD"]);
+        (repository, branch, head)
     }
 
     /// The same one-leaf snapshot as a GitHub audit of `o/r#10`.
@@ -270,9 +249,7 @@ mod audit_epic_forge_tests {
     /// is refused for a redraft the same way.
     #[test]
     fn persist_keeps_a_security_sensitive_gap_private_on_both_forges() {
-        let Some((repository, branch, head)) = fixture() else {
-            return;
-        };
+        let (repository, branch, head) = fixture();
         let repo_root = repository.root();
         // Built at run time so no token literal sits in the source.
         let secret = format!(" The token glpat-{} leaked.", "z".repeat(24));
@@ -300,9 +277,7 @@ mod audit_epic_forge_tests {
     /// any forge contact and leaves the proposal untouched.
     #[test]
     fn github_apply_keeps_a_security_sensitive_leaf_private() {
-        let Some((repository, branch, head)) = fixture() else {
-            return;
-        };
+        let (repository, branch, head) = fixture();
         let session = tempfile::tempdir().expect("session");
         let root = session.path();
         let secret = format!(" The token glpat-{} leaked.", "w".repeat(24));
@@ -339,9 +314,7 @@ mod audit_epic_forge_tests {
     /// and hand off a re-baseline before any GitLab contact.
     #[test]
     fn gitlab_persist_and_apply_select_the_origin_project_and_rebaseline() {
-        let Some((repository, branch, _)) = fixture() else {
-            return;
-        };
+        let (repository, branch, _) = fixture();
         let repo_root = repository.root().to_path_buf();
         let session = tempfile::tempdir().expect("session");
         let root = session.path().to_path_buf();

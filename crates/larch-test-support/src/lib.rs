@@ -20,6 +20,7 @@ mod held_limit;
 mod http;
 mod in_process_git;
 mod index_stat;
+mod installed_git;
 mod issue;
 mod issue_forge;
 mod lift_section;
@@ -56,15 +57,16 @@ pub use git::{
     GitFixture, GitFixtureError, GitObjectFormat, GitRepository, GitRepositoryBuilder,
     ProbeSnapshot, SemanticSnapshot, SnapshotEntry, SnapshotEntryKind,
 };
-pub use held_limit::run_to_limit;
+pub use held_limit::{run_past_limit, run_to_limit, run_without_time};
 pub use http::{HttpResponse, HttpResponseBuilder, HttpResponseError};
 pub use in_process_git::{
-    git, git_try, merge_conflicts,
+    commit_now, git, git_try, index_info, merge_conflicts,
     recorded::{
         CLONE_FROM_A_BROKEN_LENDER, CLONE_OF_BROKEN_SETTINGS, RecordedGit, check_recorded_git,
         git_of_larch, recorded_groups, recorded_merge,
     },
 };
+pub use installed_git::installed_git;
 pub use issue::{
     IssueEdge, IssueFixture, IssueGraph, IssueGraphBuilder, IssueGraphSnapshot, IssueGraphState,
     IssueNodeSnapshot, IssueParityOracle, IssueRecord, IssueServiceExchange, IssueServiceRequest,

@@ -1,9 +1,10 @@
 //! Integration coverage for the Rust-owned `token` verbs.
 
 use crate::process_scope::tests::output;
+use larch_test_support::git;
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Output},
 };
 
@@ -90,14 +91,12 @@ impl MeasurementFixture {
         fs::create_dir_all(root.join("docs")).expect("fixture repository");
         fs::create_dir_all(&home).expect("fixture home");
         fs::create_dir_all(&state).expect("fixture state home");
-        run_git(&root, &["init", "-b", "main"]);
-        run_git(&root, &["config", "user.email", "test@example.com"]);
-        run_git(&root, &["config", "user.name", "Larch Test"]);
+        git(&root, &["init", "-b", "main"]);
         fs::write(root.join("README.md"), "").expect("fixture readme");
         fs::write(root.join("docs/guide.md"), "").expect("fixture guide");
-        run_git(&root, &["add", "."]);
-        run_git(&root, &["commit", "-m", "fixture"]);
-        run_git(
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "fixture"]);
+        git(
             &root,
             &[
                 "remote",
@@ -127,19 +126,6 @@ impl MeasurementFixture {
             .args(["token", verb]);
         output(&command, b"")
     }
-}
-
-fn run_git(root: &Path, arguments: &[&str]) {
-    let output = Command::new("git")
-        .current_dir(root)
-        .args(arguments)
-        .output()
-        .expect("fixture git should launch");
-    assert!(
-        output.status.success(),
-        "git {arguments:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
 }
 
 fn wrote_path(output: &Output) -> PathBuf {

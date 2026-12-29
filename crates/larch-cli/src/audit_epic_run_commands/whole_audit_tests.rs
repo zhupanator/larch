@@ -16,7 +16,7 @@ mod whole_audit {
         figures_tests::audit_epic_run_figures_tests::{PROTOCOL_1, prices},
         file::{FileArgs, file},
         panel::{
-            PanelArgs, panel,
+            PanelArgs, answer_git, panel,
             sorting::{SortArgs, sort},
         },
         read, read_decisions,
@@ -32,7 +32,7 @@ mod whole_audit {
             Verb,
             binding::{set_test_checkout, set_test_forge, set_test_github},
             bindings::{set_test_env, set_test_var},
-            programs::set_test_watchdog,
+            programs::{set_test_programs, set_test_watchdog},
         },
     };
     use larch_adapters::forge::GitLabOrigin;
@@ -41,14 +41,15 @@ mod whole_audit {
         implement_epic::forge::{AccessTier, Account, Comment, ForgeKind, RunForge},
     };
     use larch_test_support::{
-        AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD, FakeRunForge, run_account,
+        AnsweringRunner, AskedCommand, CLAUDE_SESSION, CODEX_THREAD, FakeRunForge,
+        ProcessOutputBuilder, RunFolder, git, run_account,
     };
     use std::{
         collections::BTreeMap,
         fs,
+        os::unix::fs::PermissionsExt as _,
         path::{Path, PathBuf},
-        process::Command,
-        sync::{Arc, atomic::Ordering},
+        sync::{Arc, Mutex, atomic::Ordering},
         time::Duration,
     };
 
@@ -139,14 +140,120 @@ mod whole_audit {
         files
     }
 
+    /// One review, vote or judgment that a reviewer was called for.
+    #[derive(Clone)]
+    struct Call {
+        /// `<reviewer>-<role>-<round>-<attempt>`.
+        name: String,
+        argv: String,
+        directory: PathBuf,
+        /// The commit that the reviewer read.
+        head: String,
+    }
+
+    /// The reviewers' CLIs, answered in the test's process: each is signed in and
+    /// answers with `answers.txt`. `tests/audit_epic_run_panel.rs` starts programs.
+    #[derive(Default)]
+    struct Reviewers {
+        calls: Mutex<Vec<Call>>,
+    }
+
+    impl Reviewers {
+        /// The reviewer that `line` calls, `None` for a question about its login
+        /// or models.
+        fn called(line: &[&str]) -> Option<&'static str> {
+            match line {
+                ["codex", "login" | "debug", ..] | ["claude", "auth", ..] => None,
+                ["codex", ..] => Some("codex"),
+                ["claude", ..] => ["fable", "sonnet", "opus"].into_iter().find(|name| {
+                    let model = format!("claude-{name}");
+                    line.iter().any(|word| word.starts_with(&model))
+                }),
+                _ => None,
+            }
+        }
+
+        fn answer(&self, asked: &AskedCommand) -> Option<larch_core::ProcessOutput> {
+            let line = asked.line();
+            let printed = match line[..] {
+                ["codex", "login", "status"] => "Logged in using ChatGPT\n".to_owned(),
+                ["codex", "debug", "models"] => {
+                    "{\"models\":[{\"slug\":\"gpt-6.3-astra\"}]}\n".to_owned()
+                }
+                ["claude", "auth", "status"] => {
+                    "{\"loggedIn\": true, \"authMethod\": \"claude.ai\"}\n".to_owned()
+                }
+                ["git", ..] => return answer_git(asked),
+                _ => self.review(Self::called(&line)?, asked),
+            };
+            Some(ProcessOutputBuilder::success().stdout(printed).build())
+        }
+
+        /// What `reviewer` prints after it read its brief: the answer kept for
+        /// this attempt, or for this task.
+        fn review(&self, reviewer: &str, asked: &AskedCommand) -> String {
+            let prompt = String::from_utf8(asked.stdin.clone()).expect("prompt");
+            let (_, staged) = prompt.split_once("/.git/scratch/").expect("a staged task");
+            let (task, _) = staged.split_once("/brief.md").expect("a brief");
+            let head = asked.directory.join(format!(".git/scratch/{task}/head"));
+            let head = fs::read_to_string(head).expect("head");
+            let mut calls = self.calls.lock().expect("calls");
+            let call = format!("{reviewer}-{task}");
+            let earlier = calls.iter().filter(|made| made.name.starts_with(&call));
+            let name = format!("{call}-{}", earlier.count() + 1);
+            calls.push(Call {
+                name: name.clone(),
+                argv: asked.words[1..].join(" "),
+                directory: asked.directory.clone(),
+                head: git(&asked.directory, &["rev-parse", "HEAD"]),
+            });
+            drop(calls);
+            let answers = answers();
+            let Some((_, answer)) = [&name, &call]
+                .into_iter()
+                .find_map(|call| answers.iter().find(|(kept, _)| kept == call))
+            else {
+                panic!("{name} has no answer");
+            };
+            let answer = answer.replace("@HEAD@", head.trim());
+            if reviewer != "codex" {
+                let session = if reviewer == "fable" {
+                    FABLE_SESSION
+                } else {
+                    CLAUDE_SESSION
+                };
+                let result = serde_json::json!({
+                    "type": "result", "subtype": "success", "is_error": false,
+                    "session_id": session,
+                    "usage": {"input_tokens": 5, "output_tokens": 2},
+                    "result": answer,
+                });
+                return format!("{result}\n");
+            }
+            let mut words = asked.words.iter();
+            words.find(|word| *word == "--output-last-message");
+            fs::write(words.next().expect("an answer file"), answer).expect("answer");
+            format!(
+                "{{\"type\":\"thread.started\",\"thread_id\":\"{CODEX_THREAD}\"}}\n{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":10,\"cached_input_tokens\":4,\"output_tokens\":3}}}}\n"
+            )
+        }
+
+        /// Fable's review never comes.
+        fn is_endless(asked: &AskedCommand) -> bool {
+            Self::called(&asked.line()) == Some("fable")
+                && String::from_utf8_lossy(&asked.stdin).contains("/.git/scratch/review-1/")
+        }
+    }
+
     /// One audited epic on one fake forge, a checkout to audit from, larch's
     /// own source, the fake panel, and the audit's run directory once `start`
     /// claimed it.
     struct World {
         kind: ForgeKind,
         forge: Arc<FakeRunForge>,
-        root: tempfile::TempDir,
-        clis: AuditPanelClis,
+        root: RunFolder,
+        reviewers: Arc<Reviewers>,
+        runner: Arc<AnsweringRunner>,
         /// The commit of larch's source, the snapshot.
         head: String,
         run: PathBuf,
@@ -163,6 +270,7 @@ mod whole_audit {
             set_test_github(None);
             set_test_checkout(None);
             set_test_env(None);
+            set_test_programs(Arc::new(AnsweringRunner::new(|_| None)));
         }
     }
 
@@ -179,17 +287,28 @@ mod whole_audit {
 
         /// An epic of `body` with no comment.
         fn empty(kind: ForgeKind, body: &str, filing: Filing) -> Self {
-            let root = tempfile::tempdir().expect("sandbox"); // lint-tempfile-dir: ok a disposable sandbox per test
+            let root = RunFolder::new();
             let path = root.path().canonicalize().expect("sandbox");
-            for dir in ["home", "tmp", "checkout", "scratch", "larch"] {
+            for dir in ["home", "tmp", "checkout", "scratch", "larch", "bin"] {
                 fs::create_dir(path.join(dir)).expect("sandbox dir");
             }
-            let clis = AuditPanelClis::install(&path);
+            // They are only looked for: the runner below answers for them.
+            for cli in ["codex", "claude"] {
+                let program = path.join("bin").join(cli);
+                fs::write(&program, "").expect(cli);
+                fs::set_permissions(program, fs::Permissions::from_mode(0o755)).expect(cli);
+            }
+            let reviewers = Arc::<Reviewers>::default();
+            let answering = reviewers.clone();
+            let runner = AnsweringRunner::new(move |asked| answering.answer(asked));
+            let runner = Arc::new(runner.endless(Reviewers::is_endless));
+            set_test_programs(runner.clone());
             let mut world = Self {
                 kind,
                 forge: Arc::new(FakeRunForge::new(kind)),
                 root,
-                clis,
+                reviewers,
+                runner,
                 head: String::new(),
                 run: PathBuf::new(),
                 before: BTreeMap::new(),
@@ -197,7 +316,6 @@ mod whole_audit {
             };
             world.head = world.larch_source();
             world.fill_forge(body);
-            world.fill_panel();
             let config = match (filing, kind) {
                 (Filing::NoDestination, _) => "",
                 (_, ForgeKind::GitHub) => "[larch-epics]\nepic_repo = \"acme/audits\"\n",
@@ -212,7 +330,7 @@ mod whole_audit {
             let var = |name: &str| world.path(name).display().to_string();
             set_test_env(Some(
                 [
-                    ("PATH", world.clis.path()),
+                    ("PATH", var("bin")),
                     ("HOME", var("home")),
                     ("TMPDIR", var("tmp")),
                     ("CLAUDE_PLUGIN_ROOT", var("larch")),
@@ -237,35 +355,11 @@ mod whole_audit {
                 fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
                 fs::write(file, text).expect("source");
             }
-            self.git("larch", &["init", "-q", "-b", "main"]);
-            self.git("larch", &["add", "-A"]);
-            self.git("larch", &["commit", "-qm", "first"]);
-            self.git("larch", &["rev-parse", "HEAD"])
-        }
-
-        /// Git with no setting of the caller's: its environment and its
-        /// configuration are the fixture's own.
-        fn git(&self, dir: &str, args: &[&str]) -> String {
-            let output = Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
-                .current_dir(self.path(dir))
-                .env_clear()
-                .env("PATH", self.clis.path())
-                .env("HOME", self.path("home"))
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
-                .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
-                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-                // A detached maintenance would still work in the tree being read.
-                .args(["-c", "maintenance.auto=false"])
-                .args(args)
-                .output()
-                .expect("git");
-            assert!(output.status.success(), "git {args:?}: {output:?}");
-            String::from_utf8(output.stdout)
-                .expect("text")
-                .trim()
-                .to_owned()
+            let larch = self.path("larch");
+            git(&larch, &["init", "-q", "-b", "main"]);
+            git(&larch, &["add", "-A"]);
+            git(&larch, &["commit", "-q", "-m", "first"]);
+            git(&larch, &["rev-parse", "HEAD"])
         }
 
         /// The epic, the PRs with the reviewed step's round files, the found
@@ -314,20 +408,6 @@ mod whole_audit {
             state.issues.get_mut("acme/app#6").expect("issue").open = false;
             drop(state);
             upstream(LARCH, &[]);
-        }
-
-        /// The panel's answers: Fable's review never comes, and it keeps a
-        /// session of its own once it votes.
-        fn fill_panel(&self) {
-            for (call, text) in answers() {
-                self.clis.answer_to(call, &text);
-            }
-            self.clis.script(
-                "claude",
-                &format!(
-                    "[ \"$reviewer-$task\" = fable-review-1 ] && sleep 60\n[ \"$reviewer\" = fable ] && json {FABLE_SESSION} || json {CLAUDE_SESSION}"
-                ),
-            );
         }
 
         /// Comments by an account that may not write: one imitates a session's
@@ -452,13 +532,10 @@ mod whole_audit {
                 .unwrap_or_else(|error| panic!("{name}: {error}"))
         }
 
-        /// Every file but the run directory's, the fake CLIs' own records, and
-        /// the operator's private record of whose login holds each reviewer's
+        /// Every file but the run directory's and the operator's private record of whose login holds each reviewer's
         /// conversation, which no run directory may have (#9834).
         fn outside(&self) -> BTreeMap<PathBuf, Vec<u8>> {
-            let mut without = self.clis.records();
-            without.push(self.run.clone());
-            let mut files = tree(&self.path(""), &without);
+            let mut files = tree(&self.path(""), std::slice::from_ref(&self.run));
             let holders = self.path("home/.local/state/larch/audits");
             files.retain(|path, _| {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -483,11 +560,10 @@ mod whole_audit {
         }
 
         /// The lines and the exit of a command that has written nothing to
-        /// the forge, by the interface or by a CLI.
+        /// the forge. A forge's CLI has no answer, so none was started.
         fn quiet(&mut self, command: &str, verb: Verb) -> (Vec<String>, u8) {
             let outcome = verb.unwrap_or_else(|why| panic!("{command}: refused {why}"));
             assert_eq!(self.writes(), Vec::<String>::new(), "{command}");
-            assert_eq!(self.clis.forge_calls(), "", "{command}");
             let lines = outcome.lines.join("\n");
             let text = self.neutral(&format!("$ {command}\n{lines}\nexit {}\n", outcome.code));
             self.printed.push_str(&text);
@@ -572,9 +648,7 @@ mod whole_audit {
         }
 
         /// One call of a reviewer, which must run in its clone at the
-        /// snapshot with read-only tools. A call that times out is killed at
-        /// its limit, on a loaded machine before the fake has recorded all of
-        /// it (#9823), so its record is not read. That limit is 2 seconds and
+        /// snapshot with read-only tools. The limit of one that times out is 2 seconds and
         /// runs out after a tenth of one, so that no test waits it out.
         fn call(&mut self, reviewer: &str, role: &str, round: usize) -> (String, u8) {
             // Fable's review alone is meant to time out.
@@ -584,7 +658,7 @@ mod whole_audit {
             let ran_out = set_test_watchdog(
                 times_out.then_some((Duration::from_secs(2), Duration::from_millis(100))),
             );
-            let before = self.logged();
+            let before = self.reviewers.calls.lock().expect("calls").len();
             let verb = panel(&PanelArgs {
                 run: Some(self.run.clone()),
                 reviewer: Some(reviewer.to_owned()),
@@ -598,51 +672,41 @@ mod whole_audit {
                 u32::from(times_out),
                 "the CLI was given its limit"
             );
-            if !times_out {
-                let after = self.logged();
-                let new: Vec<&String> =
-                    after.iter().filter(|call| !before.contains(call)).collect();
-                assert_eq!(new.len(), 1, "calls of {reviewer}: {new:?}, {lines:?}");
-                assert!(new[0].starts_with(&format!("{reviewer}-{role}-{round}-")));
-                self.read_only(reviewer, new[0]);
+            let calls = self.reviewers.calls.lock().expect("calls").clone();
+            if times_out {
+                assert_eq!(calls.len(), before, "it never answered");
+            } else {
+                let [call] = &calls[before..] else {
+                    panic!("calls of {reviewer}: {}, {lines:?}", calls.len() - before);
+                };
+                assert!(
+                    call.name
+                        .starts_with(&format!("{reviewer}-{role}-{round}-"))
+                );
+                self.read_only(reviewer, call);
             }
             (lines.pop().expect("a last line"), code)
         }
 
-        /// The calls the fakes answered, `<reviewer>-<role>-<round>-<attempt>`.
-        fn logged(&self) -> Vec<String> {
-            let mut calls: Vec<String> = fs::read_dir(self.path("home/log"))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|entry| {
-                    let name = entry.file_name().into_string().expect("name");
-                    name.strip_suffix(".argv").map(str::to_owned)
-                })
-                .collect();
-            calls.sort();
-            calls
+        /// The arguments of the call `<reviewer>-<role>-<round>-<attempt>`.
+        fn argv(&self, name: &str) -> String {
+            let calls = self.reviewers.calls.lock().expect("calls").clone();
+            let call = calls.into_iter().find(|call| call.name == name);
+            call.unwrap_or_else(|| panic!("no call {name}")).argv
         }
 
-        fn argv(&self, call: &str) -> String {
-            fs::read_to_string(self.path("home/log").join(format!("{call}.argv")))
-                .expect("arguments")
-                .replace('\n', " ")
-        }
-
-        fn read_only(&self, reviewer: &str, call: &str) {
-            let argv = self.argv(call);
+        fn read_only(&self, reviewer: &str, call: &Call) {
             let limit = match reviewer {
                 "codex" => "read-only",
                 _ => "--tools Read,Grep,Glob --permission-mode dontAsk",
             };
-            assert!(argv.contains(limit), "{call}: {argv}");
-            let log = self.path("home/log").join(format!("{call}.tree"));
+            let Call { name, argv, .. } = call;
+            assert!(argv.contains(limit), "{name}: {argv}");
             let clone = self.run.join("panel").join(reviewer).join("clone");
             assert_eq!(
-                fs::read_to_string(log).expect("tree"),
-                format!("{}\n{}\n", clone.display(), self.head),
-                "{call}"
+                (&call.directory, &call.head),
+                (&clone, &self.head),
+                "{name}"
             );
         }
 
@@ -1112,7 +1176,7 @@ mod whole_audit {
                 assert_eq!(read.last().map(String::as_str), Some(verdict));
                 let ignored = format!("ignored {}", u8::from(untrusted));
                 assert!(read.contains(&ignored), "{read:?}");
-                assert_eq!(world.clis.calls(), "");
+                assert_eq!(world.runner.asked(), []);
             }
         }
     }

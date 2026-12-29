@@ -24,6 +24,7 @@ impl Call<'_> {
                 directory: self.directory.clone(),
                 arguments,
                 settings: self.settings.clone(),
+                date: self.date,
                 leaves_conflicts: false,
             }
             .run()
@@ -81,7 +82,7 @@ impl Call<'_> {
             return self.staged_lines(rest);
         }
         let ["--no-ext-diff", "--name-only"] = rest else {
-            unsupported("diff of something else than the files, or with their lines");
+            unsupported(&format!("diff {rest:?}"));
         };
         let repository = self.open()?;
         let index = repository.index().map_err(said)?;

@@ -288,28 +288,11 @@ fn resolve_base(
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path, process::Command};
+    use std::{fs, path::Path};
 
-    use tempfile::TempDir;
+    use larch_test_support::{RunFolder, git, index_info, merge_conflicts, prepared};
 
     use super::*;
-
-    fn try_git(repo: &Path, args: &[&str]) -> bool {
-        Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
-            .args(["-c", "user.email=t@example.invalid", "-c", "user.name=T"])
-            .args(args)
-            .current_dir(repo)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .output()
-            .expect("git runs")
-            .status
-            .success()
-    }
-
-    fn git(repo: &Path, args: &[&str]) {
-        assert!(try_git(repo, args), "git {args:?} failed");
-    }
 
     fn commit(repo: &Path, name: &str, content: &str) {
         fs::write(repo.join(name), content).expect("write");
@@ -318,12 +301,13 @@ mod tests {
     }
 
     /// `main` with one commit, and `feature` checked out at it.
-    fn feature_repo() -> TempDir {
-        let dir = TempDir::new().expect("repo");
-        git(dir.path(), &["init", "-q", "-b", "main"]);
-        commit(dir.path(), "base.txt", "base\n");
-        git(dir.path(), &["checkout", "-q", "-b", "feature"]);
-        dir
+    fn feature_repo() -> RunFolder {
+        let build = |root: &Path| {
+            git(root, &["init", "-q", "-b", "main"]);
+            commit(root, "base.txt", "base\n");
+            git(root, &["checkout", "-q", "-b", "feature"]);
+        };
+        prepared("", build).0
     }
 
     fn all(repo: &Path, base: Option<&str>) -> Result<Vec<String>, ChangedFilesError> {
@@ -367,7 +351,20 @@ mod tests {
         commit(root, "base.txt", "ours\n");
         git(root, &["checkout", "-q", "-b", "other", "main"]);
         commit(root, "base.txt", "theirs\n");
-        assert!(!try_git(root, &["merge", "-q", "feature"]), "conflict");
+        // What `git merge feature` leaves.
+        assert!(merge_conflicts(root, "other", "feature"));
+        let mut lines = vec![format!("0 {} 0\tbase.txt", "0".repeat(40))];
+        for (stage, branch) in [(1, "main"), (2, "other"), (3, "feature")] {
+            let id = git(root, &["rev-parse", &format!("{branch}:base.txt")]);
+            lines.push(format!("100644 {id} {stage}\tbase.txt"));
+        }
+        let lines: Vec<&[u8]> = lines.iter().map(String::as_bytes).collect();
+        index_info(root, &lines);
+        fs::write(
+            root.join("base.txt"),
+            "<<<<<<< HEAD\ntheirs\n=======\nours\n>>>>>>> feature\n",
+        )
+        .expect("write");
         let repository = GixRepository::discover(root).expect("repository");
         assert_eq!(
             tracked_worktree_paths(&repository).expect("list"),
@@ -377,7 +374,7 @@ mod tests {
 
     #[test]
     fn a_repository_without_a_commit_lists_its_working_tree() {
-        let dir = TempDir::new().expect("repo");
+        let dir = RunFolder::new();
         git(dir.path(), &["init", "-q", "-b", "trunk"]);
         fs::write(dir.path().join("staged.txt"), "s\n").expect("write");
         git(dir.path(), &["add", "staged.txt"]);
@@ -392,8 +389,11 @@ mod tests {
     fn a_configured_diff_driver_does_not_hide_the_names() {
         let repo = feature_repo();
         let root = repo.path();
-        git(root, &["config", "diff.demo.textconv", "false"]);
         commit(root, "committed.txt", "c\n");
+        let path = root.join(".git/config");
+        let config = fs::read_to_string(&path).expect("settings");
+        let config = format!("{config}[diff \"demo\"]\n\ttextconv = false\n");
+        fs::write(&path, config).expect("settings");
         assert_eq!(all(root, None).expect("list"), ["committed.txt"]);
     }
 
@@ -401,14 +401,9 @@ mod tests {
     fn a_recorded_default_branch_that_is_gone_is_not_replaced_by_main() {
         let repo = feature_repo();
         let root = repo.path();
-        git(
-            root,
-            &[
-                "symbolic-ref",
-                "refs/remotes/origin/HEAD",
-                "refs/remotes/origin/gone",
-            ],
-        );
+        let record = root.join(".git/refs/remotes/origin/HEAD");
+        fs::create_dir_all(record.parent().expect("folder")).expect("folder");
+        fs::write(record, "ref: refs/remotes/origin/gone\n").expect("record");
         assert_eq!(
             all(root, None),
             Err(ChangedFilesError::DefaultBranchUnknown)
@@ -455,7 +450,12 @@ mod tests {
         commit(root, "crates/old/src/lib.rs", "pub fn moved() {}\n");
         git(root, &["branch", "-f", "main", "HEAD"]);
         fs::create_dir(root.join("moved")).expect("directory");
-        git(root, &["mv", "crates/old/src/lib.rs", "moved/lib.rs"]);
+        fs::rename(
+            root.join("crates/old/src/lib.rs"),
+            root.join("moved/lib.rs"),
+        )
+        .expect("move");
+        git(root, &["add", "-A"]);
 
         let both = ["crates/old/src/lib.rs", "moved/lib.rs"];
         let repository = GixRepository::discover(root).expect("repository");
@@ -481,15 +481,10 @@ mod tests {
             assert_eq!(all(root, None), refused);
             fs::remove_file(root.join(OsStr::from_bytes(b"bad-\xff.rs"))).expect("remove");
         }
-        let added = Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
-            .args(["update-index", "--add", "--cacheinfo"])
-            .arg(OsStr::from_bytes(
-                b"100644,df967b96a579e45a18b8251732d16804b2e56a55,bad-\xff.rs",
-            ))
-            .current_dir(root)
-            .status()
-            .expect("git runs");
-        assert!(added.success(), "index entry");
+        index_info(
+            root,
+            &[b"100644 df967b96a579e45a18b8251732d16804b2e56a55 0\tbad-\xff.rs"],
+        );
         let repository = GixRepository::discover(root).expect("repository");
         assert_eq!(tracked_worktree_paths(&repository), refused);
 
@@ -501,7 +496,8 @@ mod tests {
 
         // The branch renames the file that its base holds.
         git(root, &["branch", "-f", "main", "HEAD"]);
-        git(root, &["rm", "-q", "--cached", "--", "bad-*"]);
+        let gone = b"0 0000000000000000000000000000000000000000 0\tbad-\xff.rs";
+        index_info(root, &[gone]);
         fs::write(root.join("good.rs"), "x\n").expect("write");
         git(root, &["add", "good.rs"]);
         assert_eq!(tracked_worktree_paths(&repository), refused, "in HEAD");

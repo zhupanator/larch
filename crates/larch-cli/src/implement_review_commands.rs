@@ -1858,9 +1858,8 @@ mod tests {
     /// `implement checks-result-identity` is Rust-owned and computed in process,
     /// so these paths need a repository rather than a stubbed Python child.
     fn seed_identity(tmpdir: &Path) -> (GitRepository, LaunchIdentity) {
-        let repository = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("git fixture");
+        crate::checks_identity_commands::set_test_unchanged_tree();
+        let repository = GitRepository::in_process(GitFixture::Refs);
         fs::write(
             tmpdir.join("session-env.sh"),
             format!("REPO_ROOT={}\n", repository.root().display()),

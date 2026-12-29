@@ -468,9 +468,13 @@ fn plain(repository: &Path, bare: bool) {
 
 /// Run the installed `git` with fixed dates, so that the same change is the same
 /// commit in every run, and with neither upkeep nor settings of its own.
+/// Its template stays, which other tests do without: larch's users have it too.
 fn start(directory: &Path, arguments: &[String]) -> Said {
     let mut command = Command::new(&*GIT); // lint-subprocess-via-runner: ok test-only git in the whole run's local clones
-    command.current_dir(directory).args(arguments);
+    command
+        .current_dir(directory)
+        .args(arguments)
+        .env_remove("GIT_TEMPLATE_DIR");
     for (name, value) in [
         ("GIT_AUTHOR_DATE", "2001-02-03T04:05:06Z"),
         ("GIT_COMMITTER_DATE", "2001-02-03T04:05:06Z"),

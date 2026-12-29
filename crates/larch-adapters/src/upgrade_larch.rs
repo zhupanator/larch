@@ -1263,6 +1263,17 @@ mod tests {
     const DURING: &[u8] =
         br#"{"plugins":{"larch@larch-local":[{"scope":"user","version":"2.0.0"}]}}"#;
 
+    #[test]
+    fn the_marketplace_source_is_of_the_trusted_repository() {
+        let trusted = larch_core::RELEASE_REPOSITORY;
+        assert_eq!(
+            MARKETPLACE_SOURCE,
+            format!(
+                "https://raw.githubusercontent.com/{trusted}/main/.claude-plugin/marketplace.json"
+            )
+        );
+    }
+
     /// The registry changes while the install is tried, which ends in `end`.
     struct WriteDuringInstall {
         registry: PathBuf,

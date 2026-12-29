@@ -1212,12 +1212,6 @@ mod tests {
             assert!(bootstrap.lines().any(|found| found == line), "{line}");
         }
         let source = larch_adapters::upgrade_larch::MARKETPLACE_SOURCE;
-        assert_eq!(
-            source,
-            format!(
-                "https://raw.githubusercontent.com/{trusted}/main/.claude-plugin/marketplace.json"
-            )
-        );
         let install = format!("claude plugin marketplace add {source}\n");
         assert!(read("docs/installation-and-setup.md").contains(&install));
         let plugin: serde_json::Value =

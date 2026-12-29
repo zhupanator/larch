@@ -1100,6 +1100,7 @@ fn a_reviewers_process_has_no_ssh_agent_or_forge_credential() {
             ("GH_TOKEN", "sentinel-forge"),
             ("GITLAB_TOKEN", "sentinel-forge"),
             ("ANTHROPIC_API_KEY", "sentinel-anthropic"),
+            ("BASH_ENV", "/dev/null"),
             ("SHELL", "/bin/sentinel-shell"),
         ])
         .output()

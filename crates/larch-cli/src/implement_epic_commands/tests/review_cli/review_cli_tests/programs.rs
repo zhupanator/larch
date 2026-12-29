@@ -29,6 +29,8 @@ pub struct Reply {
     pub code: Option<i32>,
     /// It never ended: only its call's time limit did that.
     pub overran: bool,
+    /// It printed this and runs on until its call is stopped.
+    pub runs_on: bool,
 }
 
 impl Reply {
@@ -57,6 +59,14 @@ impl Reply {
         }
     }
 
+    /// Prints `stdout` and runs on until its call is stopped.
+    pub fn runs_on(stdout: String) -> Self {
+        Self {
+            runs_on: true,
+            ..Self::says(stdout)
+        }
+    }
+
     /// Ended by a signal, with `why` on the error output.
     pub fn killed(why: &str) -> Self {
         Self {
@@ -67,15 +77,44 @@ impl Reply {
 }
 
 /// What a program was started with.
+#[derive(Clone)]
 pub struct Called {
     pub arguments: Vec<String>,
     pub stdin: String,
     pub directory: PathBuf,
+    /// The variables that the call gives, sorted.
+    pub environment: Vec<String>,
+    /// Its process gets those alone, none of larch's own.
+    pub given_only: bool,
 }
 
 pub type Answering = Pin<Box<dyn Future<Output = Reply> + Send>>;
 type Vendor = Arc<dyn Fn(Called) -> Answering + Send + Sync>;
 type AnsweringGit = Box<dyn Fn(&Path, &str, &[String]) -> Reply + Send + Sync>;
+
+impl Called {
+    fn by(request: &ProcessRequest) -> Self {
+        Self {
+            arguments: request
+                .arguments()
+                .iter()
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .collect(),
+            stdin: String::from_utf8_lossy(request.stdin()).into_owned(),
+            directory: request.working_directory().to_path_buf(),
+            environment: {
+                let mut given: Vec<_> = request
+                    .environment()
+                    .iter()
+                    .map(|(name, value)| format!("{}={}", name.name(), value.to_string_lossy()))
+                    .collect();
+                given.sort();
+                given
+            },
+            given_only: request.has_given_environment_only(),
+        }
+    }
+}
 
 /// A runner that starts nothing, but for what a test asks to be real. Git is
 /// answered by what is asked, and moves the clone as it does ([`RecordedGit`]),
@@ -129,6 +168,20 @@ impl Programs {
                 }
                 then(called).await
             }
+        });
+    }
+
+    /// Hand each call of the program `name` to `then`, with what it answers.
+    pub fn watch(
+        &self,
+        name: &'static str,
+        then: impl Fn(&Called, Reply) -> Reply + Send + Sync + 'static,
+    ) {
+        let before = self.vendors.lock().expect("vendors")[name].clone();
+        let then = Arc::new(then);
+        self.answer(name, move |called| {
+            let (reply, then) = (before(called.clone()), then.clone());
+            async move { then(&called, reply.await) }
         });
     }
 
@@ -188,15 +241,7 @@ impl ExternalProcessRunner for Programs {
         if real.load(Ordering::Relaxed) {
             return self.real.run(request, cancellation);
         }
-        let called = Called {
-            arguments: request
-                .arguments()
-                .iter()
-                .map(|argument| argument.to_string_lossy().into_owned())
-                .collect(),
-            stdin: String::from_utf8_lossy(request.stdin()).into_owned(),
-            directory: request.working_directory().to_path_buf(),
-        };
+        let called = Called::by(&request);
         let name = match request.program() {
             ExternalProgram::Git(operation) => {
                 let Some(git) = self.git.get() else {
@@ -251,13 +296,22 @@ impl ExternalProcessRunner for Programs {
             };
             let ((stdout, stdout_cut), (stderr, stderr_cut)) =
                 (kept(reply.stdout), kept(reply.stderr));
-            Ok(ProcessOutput::new(
-                ProcessStatus::new(reply.code == Some(0), reply.code),
+            let status = if reply.runs_on { None } else { reply.code };
+            let output = ProcessOutput::new(
+                ProcessStatus::new(status == Some(0), status),
                 stdout,
                 stderr,
                 stdout_cut,
                 stderr_cut,
-            ))
+            );
+            if reply.runs_on {
+                tokio::time::timeout(Duration::from_mins(1), cancellation.cancelled())
+                    .await
+                    .expect("nobody stopped the call");
+                let kind = ProcessErrorKind::Cancelled;
+                return Err(ProcessError::new(kind, "cancelled", Some(output)));
+            }
+            Ok(output)
         })
     }
 }

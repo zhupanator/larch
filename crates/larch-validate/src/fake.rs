@@ -137,6 +137,11 @@ impl FakeHost {
         *self.answer.borrow_mut() = Some(Box::new(answer));
     }
 
+    /// The answer so far, for one that adds to it.
+    pub fn take_answer(&self) -> Answer {
+        self.answer.take().unwrap_or_else(|| Box::new(|_| None))
+    }
+
     pub fn was_asked(&self, part: &str) -> bool {
         self.asked.borrow().iter().any(|line| line.contains(part))
     }

@@ -1,6 +1,6 @@
 //! `merge`, of histories that don't conflict.
 
-use std::path::Path;
+use std::{fmt::Write as _, path::Path};
 
 use git2::{FileFavor, MergeOptions, Repository, build::CheckoutBuilder};
 
@@ -35,6 +35,48 @@ pub fn merge_conflicts(directory: &Path, ours: &str, theirs: &str) -> bool {
         Ok(merged.has_conflicts())
     };
     find().unwrap_or_else(|error: String| panic!("merge of {ours} and {theirs}: {error}"))
+}
+
+/// The tree of a merge, with its conflicts in the files as `git merge-tree` writes
+/// them. Only `recorded_git` calls this, which knows the id that it must have.
+pub fn tree_with_conflicts(
+    repository: &Repository,
+    ours: &str,
+    theirs: &str,
+) -> Result<git2::Oid, String> {
+    let (one, other) = (commit_of(repository, ours)?, commit_of(repository, theirs)?);
+    let mut merged = repository
+        .merge_commits(&one, &other, None)
+        .map_err(said)?;
+    let mut settled = Vec::new();
+    for conflict in merged.conflicts().map_err(said)? {
+        let conflict = conflict.map_err(said)?;
+        let (Some(base), Some(mine), Some(its)) =
+            (conflict.ancestor, conflict.our, conflict.their)
+        else {
+            unsupported("merge-tree of a file that not all three sides have");
+        };
+        let mut options = git2::MergeFileOptions::new();
+        options.our_label(ours).map_err(said)?;
+        options.their_label(theirs).map_err(said)?;
+        let file = repository
+            .merge_file_from_index(&base, &mine, &its, Some(&mut options))
+            .map_err(said)?;
+        let id = repository.blob(file.content()).map_err(said)?;
+        settled.push(git2::IndexEntry {
+            id,
+            // Stage 0.
+            flags: mine.flags & 0x0fff,
+            ..mine
+        });
+    }
+    for entry in settled {
+        merged
+            .remove_path(Path::new(&*String::from_utf8_lossy(&entry.path)))
+            .map_err(said)?;
+        merged.add(&entry).map_err(said)?;
+    }
+    merged.write_tree_to(repository).map_err(said)
 }
 
 impl Call<'_> {
@@ -105,7 +147,10 @@ impl Call<'_> {
                 .merge_commits(&ours, &theirs, Some(&options))
                 .map_err(said)?;
             if merged.has_conflicts() {
-                unsupported("a merge with conflicts");
+                if !self.leaves_conflicts {
+                    unsupported("a merge with conflicts");
+                }
+                return leave_conflicts(&repository, &theirs, name, &mut options, &message);
             }
             merged.write_tree_to(&repository).map_err(said)?
         };
@@ -136,6 +181,44 @@ impl Call<'_> {
         move_head(&repository, id, &message)?;
         Ok(String::new())
     }
+}
+
+/// Leave the merge of `theirs` open, with the conflicts in the index and the files.
+fn leave_conflicts(
+    repository: &Repository,
+    theirs: &git2::Commit<'_>,
+    name: &str,
+    options: &mut MergeOptions,
+    message: &str,
+) -> Answer {
+    let theirs = repository
+        .find_annotated_commit(theirs.id())
+        .map_err(said)?;
+    let mut checkout = CheckoutBuilder::new();
+    checkout
+        .safe()
+        .allow_conflicts(true)
+        .conflict_style_merge(true);
+    checkout
+        .our_label("HEAD")
+        .and_then(|checkout| checkout.their_label(name))
+        .map_err(said)?;
+    repository
+        .merge(&[&theirs], Some(options), Some(&mut checkout))
+        .map_err(said)?;
+    let index = repository.index().map_err(said)?;
+    let mut listed = format!("{}\n\n# Conflicts:\n", message.trim_end());
+    let mut paths: Vec<_> = index
+        .iter()
+        .filter(|entry| entry.flags >> 12 & 3 != 0)
+        .map(|entry| String::from_utf8_lossy(&entry.path).into_owned())
+        .collect();
+    paths.dedup();
+    for path in &paths {
+        let _ = writeln!(listed, "#\t{path}");
+    }
+    std::fs::write(repository.path().join("MERGE_MSG"), listed).map_err(super::failed)?;
+    Err(format!("the merge conflicts in {}", paths.join(", ")))
 }
 
 /// The message that `git` gives the merge of `name`.

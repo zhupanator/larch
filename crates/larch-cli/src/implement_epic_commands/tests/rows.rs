@@ -1,24 +1,18 @@
-//! `implement-epic rows` in scratch repositories with real `git` (#9194).
+//! `implement-epic rows` in scratch repositories (#9194). What `git` makes of
+//! each conflict is recorded in `test_data/git-answers/rows.json`.
 
 #[cfg(test)]
 mod rows_tests {
     use super::super::super::{
         Outcome, RowsArgs,
+        programs::set_test_programs,
         rows::{policy, rows},
         same::LocalGit,
     };
-    use std::{fs, path::Path, process::Command};
+    use larch_test_support::{RecordedGit, RunFolder, git, recorded_merge};
+    use std::{fs, path::Path, sync::Arc};
 
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .expect("git runs");
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    }
+    const GROUP: &str = "rows";
 
     /// A repository whose `main` (ours) and `side` (theirs) each changed the
     /// files from `base`, with `side` merged into `main` and conflicted.
@@ -26,12 +20,16 @@ mod rows_tests {
         base: &[(&str, &str)],
         ours: &[(&str, &str)],
         theirs: &[(&str, &str)],
-    ) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("dir");
-        let root = dir.path();
+    ) -> RunFolder {
+        // The verb's own git, in every test here.
+        set_test_programs(Arc::new(RecordedGit::new(GROUP)));
+        let root = RunFolder::new();
+        build(root.path(), base, ours, theirs);
+        root
+    }
+
+    fn build(root: &Path, base: &[(&str, &str)], ours: &[(&str, &str)], theirs: &[(&str, &str)]) {
         git(root, &["init", "-q", "-b", "main"]);
-        git(root, &["config", "user.email", "t@example.invalid"]);
-        git(root, &["config", "user.name", "Test"]);
         let commit = |files: &[(&str, &str)], message: &str| {
             for (name, text) in files {
                 fs::write(root.join(name), text).expect("write");
@@ -41,11 +39,12 @@ mod rows_tests {
         };
         commit(base, "base");
         git(root, &["checkout", "-q", "-b", "side"]);
-        commit(theirs, "theirs");
+        if !theirs.is_empty() {
+            commit(theirs, "theirs");
+        }
         git(root, &["checkout", "-q", "main"]);
         commit(ours, "ours");
-        git(root, &["merge", "-q", "--no-edit", "side"]);
-        dir
+        recorded_merge(GROUP, root, &["merge", "-q", "--no-edit", "side"]);
     }
 
     fn run(dir: &Path, paths: &[&str]) -> Outcome {

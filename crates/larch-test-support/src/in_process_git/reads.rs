@@ -135,6 +135,31 @@ impl Call<'_> {
         Ok(printed)
     }
 
+    /// `diff --name-only`: the files that differ from the index.
+    pub fn diff(&self, rest: &[&str]) -> Answer {
+        let parsed = parse("diff", rest, &["--no-ext-diff", "--name-only"], &[]);
+        if !parsed.has("--name-only") || !parsed.all().is_empty() {
+            unsupported("diff without --name-only or of something else than the files");
+        }
+        let repository = self.open_to_change()?;
+        let index = repository.index().map_err(said)?;
+        let changes = repository
+            .diff_index_to_workdir(Some(&index), None)
+            .map_err(said)?;
+        let mut printed = String::new();
+        for change in changes.deltas() {
+            let path = change.old_file().path_bytes().unwrap_or_default();
+            let path = String::from_utf8_lossy(path).into_owned();
+            if path.contains(|character: char| character != ' ' && !character.is_ascii_graphic())
+                || path.contains(['"', '\\'])
+            {
+                unsupported("diff of a path that git quotes");
+            }
+            let _ = writeln!(printed, "{path}");
+        }
+        Ok(printed)
+    }
+
     pub fn status(&self, rest: &[&str]) -> Answer {
         let parsed = parse("status", rest, &["--porcelain"], &[]);
         if !parsed.has("--porcelain") || !parsed.all().is_empty() {

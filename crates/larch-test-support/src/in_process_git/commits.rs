@@ -70,6 +70,9 @@ impl Call<'_> {
             return Err("nothing specified, nothing added".to_owned());
         }
         for name in names {
+            let (name, literal) = name
+                .strip_prefix(":(literal)")
+                .map_or((name, false), |name| (name, true));
             let path = self.below_top(&repository, name)?;
             if path.as_os_str().is_empty() {
                 index.add_all(["*"], option, None).map_err(said)?;
@@ -80,7 +83,7 @@ impl Call<'_> {
                 Path::new(std::str::from_utf8(&entry.path).unwrap_or_default()).starts_with(&path)
             });
             if !there && !known {
-                if name.contains(['*', '?', '[']) {
+                if !literal && name.contains(['*', '?', '[']) {
                     unsupported("add with a pattern");
                 }
                 return Err(format!("pathspec '{name}' did not match any files"));

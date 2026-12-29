@@ -29,8 +29,15 @@ pub fn switch_files(repository: &Repository, commit: &git2::Commit<'_>) -> Resul
     {
         return Ok(());
     }
+    let mut how = CheckoutBuilder::new();
+    how.safe();
+    // In a clone without files each one is missing, and nobody deleted it.
+    let index = repository.index().map_err(said)?;
+    if !index.path().is_some_and(std::path::Path::exists) {
+        how.recreate_missing(true);
+    }
     repository
-        .checkout_tree(commit.as_object(), Some(CheckoutBuilder::new().safe()))
+        .checkout_tree(commit.as_object(), Some(&mut how))
         .map_err(said)
 }
 
@@ -85,7 +92,7 @@ impl Call<'_> {
         let parsed = parse(
             "checkout",
             rest,
-            &["--detach", "-f"],
+            &["--detach", "--no-track", "-f"],
             &["-b", "-B", "--orphan"],
         );
         let repository = self.open_to_change()?;
@@ -114,7 +121,14 @@ impl Call<'_> {
         }
         let created = parsed.value("-b").or_else(|| parsed.value("-B"));
         if let Some(name) = created {
+            if parsed.has("--no-track") {
+                checkout_new(&repository, name, start, parsed.value("-B").is_some())?;
+                return unfollow(&repository, name);
+            }
             return checkout_new(&repository, name, start, parsed.value("-B").is_some());
+        }
+        if parsed.has("--no-track") {
+            unsupported("checkout --no-track of no new branch");
         }
         let Some(start) = start else {
             if !parsed.has("--detach") {
@@ -420,6 +434,18 @@ fn new_branch(
         follow(repository, name, &upstream)?;
     }
     Ok(())
+}
+
+/// Drop what a branch that was just made follows.
+fn unfollow(repository: &Repository, name: &str) -> Answer {
+    let mut branch = repository
+        .find_branch(name, BranchType::Local)
+        .map_err(said)?;
+    if branch.upstream().is_ok() {
+        branch.set_upstream(None).map_err(said)?;
+        super::create::drop_empty_sections(&repository.commondir().join("config"))?;
+    }
+    Ok(String::new())
 }
 
 fn follow(repository: &Repository, name: &str, upstream: &str) -> Result<(), String> {

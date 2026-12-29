@@ -1,30 +1,27 @@
-//! `checks same` in scratch repositories with real `git` (#9190).
+//! `checks same` in scratch repositories (#9190). What `git` makes of each
+//! merge is recorded in `test_data/git-answers/same.json`.
 #[cfg(test)]
 mod same_tests {
     use crate::implement_epic_commands::{
         Verb,
         checks::{self, ChecksArgs},
+        programs::set_test_programs,
         same::LocalGit,
     };
     use clap::Parser;
     use larch_core::implement_epic::same::SameGit as _;
-    use std::{fs, path::Path, process::Command};
+    use larch_test_support::{
+        CLONE_OF_BROKEN_SETTINGS, FakeProcessRunner, ProcessOutputBuilder, RecordedGit, RunFolder,
+        git, recorded_merge,
+    };
+    use std::{fs, path::Path, sync::Arc};
+
+    const GROUP: &str = "same";
 
     #[derive(Parser)]
     struct ChecksCli {
         #[command(flatten)]
         args: ChecksArgs,
-    }
-
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .expect("git runs");
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
     }
 
     /// Write `files` (an empty text removes the file), commit them, and give
@@ -76,12 +73,11 @@ mod same_tests {
         base: &[(&str, &[u8])],
         agreed: &[(&str, &[u8])],
         target: &[(&str, &[u8])],
-    ) -> (tempfile::TempDir, String) {
-        let dir = tempfile::tempdir().expect("dir");
+    ) -> (RunFolder, String) {
+        set_test_programs(Arc::new(RecordedGit::new(GROUP)));
+        let dir = RunFolder::new();
         let root = dir.path();
         git(root, &["init", "-q", "-b", "main"]);
-        git(root, &["config", "user.email", "t@example.invalid"]);
-        git(root, &["config", "user.name", "Test"]);
         commit(root, base, "base");
         git(root, &["checkout", "-q", "-b", "pr"]);
         let before = commit(root, agreed, "the PR");
@@ -94,17 +90,8 @@ mod same_tests {
 
     /// Merge `origin/main` into `pr`: the new head, or the conflict left.
     fn merge_target(root: &Path) -> Option<String> {
-        let output = Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
-            .args(["merge", "-q", "--no-ff", "--no-edit", "origin/main"])
-            .current_dir(root)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .expect("git runs");
-        output
-            .status
-            .success()
-            .then(|| git(root, &["rev-parse", "HEAD"]))
+        let line = ["merge", "-q", "--no-ff", "--no-edit", "origin/main"];
+        recorded_merge(GROUP, root, &line).then(|| git(root, &["rev-parse", "HEAD"]))
     }
 
     fn same(root: &Path, before: &str, head: &str) -> Verb {
@@ -142,8 +129,9 @@ mod same_tests {
     #[test]
     fn a_replay_that_cannot_clone_shows_all_that_git_printed() {
         let (dir, before) = clone(&[("f.txt", b"f\n")], &[("f.txt", b"g\n")], &[("h", b"h\n")]);
+        let said = ProcessOutputBuilder::failure(128).stderr(CLONE_OF_BROKEN_SETTINGS);
+        set_test_programs(Arc::new(FakeProcessRunner::new([Ok(said.build())])));
         let git = LocalGit::open(dir.path()).expect("open");
-        fs::write(dir.path().join(".git/config"), "no config\n").expect("write");
         let error = git.replay(&before, &before).expect_err("refused");
         assert!(
             error.starts_with("the replay's clone failed: ")

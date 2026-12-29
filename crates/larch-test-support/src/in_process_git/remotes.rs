@@ -62,6 +62,33 @@ impl Call<'_> {
             .map_err(said)
     }
 
+    /// `ls-remote <remote> <pattern>`: the refs that a pattern with one `*` at
+    /// its end finds, tags with what they name.
+    pub fn ls_remote(&self, rest: &[&str]) -> Answer {
+        let parsed = parse("ls-remote", rest, &[], &[]);
+        let [name, pattern] = parsed.all()[..] else {
+            unsupported("ls-remote without one pattern");
+        };
+        let Some(prefix) = pattern
+            .strip_suffix('*')
+            .filter(|prefix| prefix.starts_with("refs/") && !prefix.contains(['*', '?', '[']))
+        else {
+            unsupported("ls-remote with another pattern");
+        };
+        let repository = self.open()?;
+        let mut remote = self.remote_of(&repository, name)?;
+        let connection = remote
+            .connect_auth(Direction::Fetch, None, None)
+            .map_err(said)?;
+        let mut printed = String::new();
+        for head in connection.list().map_err(said)? {
+            if head.name().starts_with(prefix) {
+                let _ = writeln!(printed, "{}\t{}", head.oid(), head.name());
+            }
+        }
+        Ok(printed)
+    }
+
     pub fn push(&self, rest: &[&str]) -> Answer {
         let parsed = parse("push", rest, &["-f", "-u"], &[]);
         let repository = self.open_to_change()?;
@@ -128,14 +155,31 @@ impl Call<'_> {
             [] => ("origin", &[][..]),
             [name, specs @ ..] => (*name, specs),
         };
-        for spec in specs {
-            if !spec.contains(':') {
-                unsupported("fetch of a branch into FETCH_HEAD alone");
-            }
-        }
         let mut remote = self.remote_of(&repository, name)?;
+        if let [spec] = specs
+            && let Some((id, into)) = spec.trim_start_matches('+').split_once(':')
+            && let Ok(id) = git2::Oid::from_str(id)
+            && spec.len() > 40
+        {
+            fetch_commit(&repository, &remote, id, into)?;
+            return Ok(String::new());
+        }
         if specs.is_empty() && remote.name().map_err(said)?.is_none() {
             unsupported("fetch of a folder without refs");
+        }
+        // libgit2 fetches nothing for a ref that isn't there, and calls that done.
+        for spec in specs {
+            let from = spec.trim_start_matches('+').split(':').next();
+            let from = from.unwrap_or_default();
+            if from.starts_with("refs/") && !from.contains('*') {
+                let connection = remote
+                    .connect_auth(Direction::Fetch, None, None)
+                    .map_err(said)?;
+                let mut served = connection.list().map_err(said)?.iter();
+                if !served.any(|head| head.name() == from) {
+                    return Err(format!("couldn't find remote ref {from}"));
+                }
+            }
         }
         let mut options = FetchOptions::new();
         options.download_tags(if parsed.has("--no-tags") {
@@ -155,7 +199,16 @@ impl Call<'_> {
     }
 
     pub fn clone_repository(&self, rest: &[&str]) -> Answer {
-        let parsed = parse("clone", rest, &["--bare", "--no-checkout"], &["-b"]);
+        let parsed = parse(
+            "clone",
+            rest,
+            &["--bare", "--no-checkout", "--shared", "--dissociate"],
+            &["-b", "--reference-if-able"],
+        );
+        // A clone that keeps nothing of the one it borrowed from is like any other.
+        if parsed.value("--reference-if-able").is_some() != parsed.has("--dissociate") {
+            unsupported("clone that goes on borrowing objects");
+        }
         let names = parsed.all();
         let [from, to] = names[..] else {
             unsupported("clone without the name of its folder");
@@ -203,10 +256,17 @@ impl Call<'_> {
             );
         }
         lay_out(&made, bare, &head, &more)?;
+        if parsed.has("--shared") {
+            let objects = source.commondir().canonicalize().map_err(failed)?;
+            let objects = objects.join("objects").display().to_string();
+            fs::create_dir_all(made.join("objects/info")).map_err(failed)?;
+            fs::write(made.join("objects/info/alternates"), objects + "\n").map_err(failed)?;
+        }
         let clone = Call {
             directory: made,
             arguments: &[],
             settings: self.settings.clone(),
+            leaves_conflicts: false,
         }
         .open()?;
         copy_history(&source, &clone, &url, bare)?;
@@ -216,6 +276,34 @@ impl Call<'_> {
         }
         Ok(String::new())
     }
+}
+
+/// Fetch the commit `id`, which no ref need name, into the ref `into`.
+fn fetch_commit(
+    repository: &Repository,
+    remote: &Remote<'_>,
+    id: git2::Oid,
+    into: &str,
+) -> Result<(), String> {
+    let served = Repository::open(remote.url().map_err(said)?).map_err(said)?;
+    if served.find_commit(id).is_err() {
+        return Err(format!("remote error: upload-pack: not our ref {id}"));
+    }
+    if repository.find_commit(id).is_err() {
+        let mut walk = served.revwalk().map_err(said)?;
+        walk.push(id).map_err(said)?;
+        let mut pack = served.packbuilder().map_err(said)?;
+        pack.insert_walk(&mut walk).map_err(said)?;
+        let odb = repository.odb().map_err(said)?;
+        let mut writer = odb.packwriter().map_err(said)?;
+        pack.foreach(|part| std::io::Write::write_all(&mut writer, part).is_ok())
+            .map_err(said)?;
+        writer.commit().map_err(said)?;
+    }
+    repository
+        .reference(into, id, true, "fetch")
+        .map(drop)
+        .map_err(said)
 }
 
 /// `spec` with whole names on both sides, as `git push` completes it.

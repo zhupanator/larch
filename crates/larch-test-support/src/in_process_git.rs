@@ -13,6 +13,7 @@ mod commits;
 mod create;
 mod merges;
 mod reads;
+pub(crate) mod recorded;
 mod remotes;
 
 use arguments::{Parsed, parse};
@@ -91,6 +92,9 @@ struct Call<'a> {
     arguments: &'a [&'a str],
     /// The settings of `-c`.
     settings: Vec<(String, &'a str)>,
+    /// Whether a merge may leave conflicts: only `recorded_git` lets it, which
+    /// compares them with those that the installed `git` left.
+    leaves_conflicts: bool,
 }
 
 impl<'a> Call<'a> {
@@ -99,6 +103,7 @@ impl<'a> Call<'a> {
             directory: directory.to_owned(),
             arguments,
             settings: Vec::new(),
+            leaves_conflicts: false,
         };
         while let [flag, value, rest @ ..] = call.arguments {
             match *flag {
@@ -138,9 +143,11 @@ impl<'a> Call<'a> {
             "clone" => self.clone_repository(rest),
             "commit" => self.commit(rest),
             "config" => self.config(rest),
+            "diff" => self.diff(rest),
             "fetch" => self.fetch(rest),
             "init" => self.init(rest),
             "log" => self.log(rest),
+            "ls-remote" => self.ls_remote(rest),
             "ls-files" => self.ls_files(rest),
             "merge" => self.merge(rest),
             "mv" => self.mv(&parse(verb, rest, &[], &[])),
@@ -200,6 +207,10 @@ impl<'a> Call<'a> {
             ("merge.*.driver", "merge drivers"),
             ("extensions.*", "extensions of the repository"),
         ] {
+            // The null device holds no hook.
+            if key == "core.hookspath" && config.get_string(key).as_deref() == Ok("/dev/null") {
+                continue;
+            }
             let mut entries = config
                 .entries(Some(&format!(
                     "^{}$",

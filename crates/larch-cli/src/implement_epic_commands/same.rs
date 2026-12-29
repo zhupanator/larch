@@ -11,6 +11,7 @@ use super::{
     Outcome, Verb,
     clone::printed,
     lift_carry::Bare,
+    programs,
     rows::{self, Git},
 };
 use clap::Args;
@@ -294,9 +295,11 @@ pub(super) fn first_same(
     }
     // The Git work runs runtimes of its own, so it runs on a thread apart
     // from the forge call's.
+    let programs = programs::hand_on();
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
+                programs.take_up();
                 let bare = Bare::fetch(source)?;
                 let read = |commit: &str| {
                     bare.read(commit)

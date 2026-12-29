@@ -1,0 +1,67 @@
+//! Asks the installed `git` again each question whose answer the unit tests use
+//! (`larch_test_support::RecordedGit`).
+
+use std::{
+    fs,
+    io::Write as _,
+    path::Path,
+    process::{Command, Output, Stdio},
+};
+
+use larch_test_support::{CLONE_OF_BROKEN_SETTINGS, RunFolder, git, check_recorded_git, recorded_groups};
+
+/// The installed `git`, with the identity and the date of the one in process.
+fn installed(directory: &Path, arguments: &[&str], input: &str) -> Output {
+    let mut command = Command::new("git"); // lint-subprocess-via-runner: ok the installed git is what the recorded answers are compared with
+    command
+        .args(arguments)
+        .current_dir(directory)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", directory)
+        .env("LC_ALL", "C")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for who in ["AUTHOR", "COMMITTER"] {
+        command
+            .env(format!("GIT_{who}_NAME"), "Larch Fixture")
+            .env(format!("GIT_{who}_EMAIL"), "fixture@example.invalid")
+            .env(format!("GIT_{who}_DATE"), "2001-02-03T04:05:06Z");
+    }
+    let mut child = command.spawn().expect("the installed git");
+    let mut stdin = child.stdin.take().expect("its input");
+    stdin.write_all(input.as_bytes()).expect("its input");
+    drop(stdin);
+    child.wait_with_output().expect("the installed git")
+}
+
+#[test]
+fn the_installed_git_still_gives_each_recorded_answer() {
+    let groups = recorded_groups();
+    assert!(!groups.is_empty());
+    for group in groups {
+        check_recorded_git(&group, RunFolder::new().path(), installed);
+    }
+}
+
+#[test]
+fn a_clone_of_a_repository_with_broken_settings_says_all_this() {
+    let folder = RunFolder::new();
+    let at = folder.path();
+    git(at, &["init", "-q", "broken"]);
+    fs::write(at.join("broken/.git/config"), "no config\n").expect("settings");
+    let from = at.join("broken").display().to_string();
+    let output = installed(
+        at,
+        &["clone", "--shared", "--no-checkout", &from, "replay"],
+        "",
+    );
+    assert_eq!(output.status.code(), Some(128));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        CLONE_OF_BROKEN_SETTINGS
+    );
+}

@@ -372,8 +372,8 @@ impl Owner {
         ] {
             fs::write(self.bin.join(format!("{name}.says")), text).expect(name);
         }
-        super::programs::counting(&self.programs, &self.bin, &self.dir);
         if !self.real {
+            super::programs::counting(&self.programs, &self.bin, &self.dir);
             return;
         }
         let common = format!(

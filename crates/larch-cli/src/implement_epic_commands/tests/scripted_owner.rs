@@ -229,8 +229,8 @@ mod scripted_owner_tests {
         /// A fake Codex answering `<bin>/codex.answer` between the markers.
         fn fake_codex(&self) {
             fs::create_dir_all(&self.bin).expect("bin");
-            programs::plain(&self.programs, &self.bin);
             if !self.real {
+                programs::plain(&self.programs, &self.bin);
                 return;
             }
             let script = r#"#!/bin/sh

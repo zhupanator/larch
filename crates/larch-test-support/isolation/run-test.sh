@@ -146,11 +146,6 @@ kept=(
     # `git init` and `git clone` copy nothing into a new repository: the template's
     # 16 files, above all samples of hooks, take a third of its processor time.
     "GIT_TEMPLATE_DIR="
-    # Each commit, merge and push would start `git maintenance` besides, for
-    # repositories that end with their test.
-    "GIT_CONFIG_COUNT=1"
-    "GIT_CONFIG_KEY_0=maintenance.auto"
-    "GIT_CONFIG_VALUE_0=false"
     # One authority that no server has a certificate of; its key is gone. Octocrab
     # loads the system's certificates for each client, which takes long on a Mac,
     # unless this names others.

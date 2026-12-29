@@ -11,6 +11,8 @@ use crate::pins::{FAILED, REPORTED};
 
 const WORKFLOW: &str = "receipt-check.yaml";
 const MAIN_REF: &str = "refs/heads/main";
+/// The field of the API that lets a check wait.
+const WAITS: &str = "status=queued";
 /// A job without conditions, which each CI run of a pull request has from its
 /// start.
 const EVERY_RUN: &str = "gitleaks";
@@ -323,9 +325,16 @@ fn answer(
         let how = format!("conclusion={conclusion}");
         give(&git, &asked.head, name, &how, conclusion, &why)
     };
-    // `FAILED` comes last, so that an answer that breaks off lets nothing merge.
-    for name in names.iter().filter(|name| **name != FAILED) {
-        give_it(name)?;
+    // `FAILED` waits until the others are there, so that an answer that breaks
+    // off lets nothing merge, whatever CI's own jobs gave.
+    if conclusion == "success" {
+        give(&git, &asked.head, FAILED, WAITS, "waits", &why)?;
+        for name in names.iter().filter(|name| **name != FAILED) {
+            give_it(name)?;
+        }
+        if let Some(why) = since_asked(&git, asked)? {
+            return Ok(format!("outdated, {FAILED} waits: {why}"));
+        }
     }
     // One that seems to fail can have reached GitHub all the same.
     let last = give_it(FAILED);
@@ -427,7 +436,7 @@ fn good(all: &[Given]) -> Option<&Given> {
 /// fixer. GitHub chooses the suite, so a later run of CI can still hold a good
 /// one.
 fn take_back(git: &Git, head: &str, why: &str) -> Result<(), String> {
-    give(git, head, FAILED, "status=queued", "waits", why)?;
+    give(git, head, FAILED, WAITS, "waits", why)?;
     if good(&given(git, head)?).is_none() {
         return Ok(());
     }
@@ -551,7 +560,6 @@ mod tests {
     use crate::git::receipt_of;
     use crate::pins::{GIVER, PROOF_HEADS};
     use std::cell::{Cell, RefCell};
-    use std::rc::Rc;
 
     const HEAD: &str = "1111111111111111111111111111111111111111";
     const BASE: &str = "9999999999999999999999999999999999999999";
@@ -626,16 +634,17 @@ mod tests {
     fn a_receipt_gives_all_nine_checks_at_the_head() {
         let (told, reported) = judge("", |_, _| None);
         assert!(told.expect("an answer").starts_with("reported success"));
-        assert_eq!(reported.len(), REPORTED.len());
+        assert_eq!(reported.len(), REPORTED.len() + 1);
         for name in REPORTED {
             let named = format!("name={name} ");
             assert!(reported.iter().any(|line| line.contains(&named)), "{name}");
         }
         let last = reported.last().expect("nine");
         assert!(last.contains(&format!("name={FAILED} ")), "{last}");
-        for line in &reported {
+        for (at, line) in reported.iter().enumerate() {
             assert!(line.contains(&format!("head_sha={HEAD} ")), "{line}");
-            assert!(line.contains("conclusion=success"), "{line}");
+            let how = if at == 0 { WAITS } else { "conclusion=success" };
+            assert!(line.contains(how), "{line}");
         }
     }
 
@@ -812,7 +821,7 @@ mod tests {
                 .then(|| format!("{OTHER} {HEAD}"))
         });
         assert!(told.expect("an answer").starts_with("reported success"));
-        assert_eq!(reported.len(), REPORTED.len());
+        assert_eq!(reported.len(), REPORTED.len() + 1);
     }
 
     #[test]
@@ -852,7 +861,7 @@ mod tests {
             _ => None,
         });
         assert!(told.expect("an answer").starts_with("reported success"));
-        assert_eq!(reported.len(), REPORTED.len());
+        assert_eq!(reported.len(), REPORTED.len() + 1);
     }
 
     /// What `recall` does about one open head, for which `main` has another
@@ -984,21 +993,27 @@ mod tests {
     }
 
     #[test]
-    fn a_success_is_taken_back_unless_main_is_known_to_accept_it_still() {
-        // The tip of main after the report, if it can be read, and whether it
-        // has another validation, and whether the last success got no answer.
-        for (tip, other, lost, taken) in [
-            (BASE, true, false, false),
-            (OTHER, false, false, false),
-            (OTHER, true, false, true),
-            ("", false, false, true),
-            (BASE, false, true, true),
-        ] {
-            let given = Rc::new(Cell::new(false));
-            let seen = Rc::clone(&given);
+    fn the_last_check_is_good_only_while_main_is_known_to_accept_the_head() {
+        const ALL: usize = REPORTED.len() + 1;
+        let (waits, good, back) = ("w", "ws", "wsw");
+        // The tip of main after so many checks, if it can be read, whether it
+        // has another validation, which check gets no answer though GitHub took
+        // it, and what becomes of the last one.
+        let mut cases = vec![
+            (BASE, 1, true, 0, good),
+            (OTHER, 1, false, 0, good),
+            (OTHER, 1, true, 0, waits),
+            ("", 1, false, 0, waits),
+            (OTHER, ALL, true, 0, back),
+            ("", ALL, false, 0, back),
+            (BASE, 1, false, ALL, back),
+        ];
+        cases.extend((1..ALL).map(|lost| (BASE, 1, false, lost, waits)));
+        for (tip, moves, other, lost, expected) in cases {
+            let posts = Cell::new(0);
             let host = FakeHost::default();
             host.answers(move |line| {
-                let moved = seen.get();
+                let moved = posts.get() >= moves;
                 let text = match line {
                     _ if line.contains("/pulls/7 ") => pull("open", HEAD, "a/b", "receipt-proof/x"),
                     _ if line.contains("refs/heads/main") => {
@@ -1012,9 +1027,8 @@ mod tests {
                     }
                     _ if line.contains("ls-remote") => format!("{HEAD}\t{}", receipt_of(TREE)),
                     _ if line.contains("check-runs -f") => {
-                        seen.set(true);
-                        let last = format!("name={FAILED} ");
-                        if lost && line.contains(&last) && line.contains("=success") {
+                        posts.set(posts.get() + 1);
+                        if posts.get() == lost {
                             return Some((Some(1), "the line dropped".to_owned()));
                         }
                         "1".to_owned()
@@ -1032,9 +1046,17 @@ mod tests {
                 base: BASE.to_owned(),
             };
             let told = answer(&host, Path::new("/clone"), &asked, "", None);
-            assert!(given.get());
-            assert_eq!(told.is_err(), taken, "{tip} {other} {lost}: {told:?}");
-            assert_eq!(host.was_asked("status=queued"), taken, "{told:?}");
+            let last: String = host
+                .asked
+                .borrow()
+                .iter()
+                .filter(|line| line.contains(&format!("name={FAILED} ")))
+                .map(|line| if line.contains(WAITS) { 'w' } else { 's' })
+                .collect();
+            let case = format!("{tip} {moves} {other} {lost}: {told:?}");
+            assert_eq!(last, expected, "{case}");
+            let success = told.is_ok_and(|told| told.starts_with("reported success"));
+            assert_eq!(success, expected == good, "{case}");
         }
     }
 

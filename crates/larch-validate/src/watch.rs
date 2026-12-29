@@ -321,22 +321,14 @@ impl Watch<'_> {
             return Ok(());
         };
         let kind = if reported {
-            let kind = format!("{what} for CI run {}", newest.id);
             let suites = report::suites_with_checks(&self.heads, &open.head, failure.is_some())?;
             if suites.contains(&newest.suite) {
-                if failure.is_some() {
-                    return self.event(&open.head, "final");
-                }
-                // `recall` can take them back. Then the tries begin anew.
-                if self.last(&open.head, &kind)? > self.last(&open.head, &arrived(&kind))? {
-                    self.event(&open.head, &arrived(&kind))?;
-                }
-                return Ok(());
+                return failure.map_or(Ok(()), |_| self.event(&open.head, "final"));
             }
             if let Some(holder) = runs.iter().find(|run| suites.contains(&run.suite)) {
                 return self.tell_of_another_run(open, holder.id, newest.id);
             }
-            kind
+            format!("{what} for CI run {}", newest.id)
         } else {
             // Each run that CI ends for the pull request gets one comparison.
             // One that is queued after the start gets its own later.
@@ -354,10 +346,7 @@ impl Watch<'_> {
             kind
         };
         let refused = format!("{kind} refused");
-        let since = self.last(&open.head, &arrived(&kind))?;
-        let mut tries = self.times(&open.head, &kind)?;
-        tries.extend(self.times(&open.head, &refused)?);
-        let tries = tries.into_iter().filter(|time| *time > since).count();
+        let tries = self.count(&open.head, &kind)? + self.count(&open.head, &refused)?;
         let last = self
             .last(&open.head, &kind)?
             .max(self.last(&open.head, &refused)?);
@@ -661,11 +650,6 @@ impl Watch<'_> {
     fn last(&self, head: &str, name: &str) -> Result<u64, String> {
         Ok(self.times(head, name)?.last().copied().unwrap_or(0))
     }
-}
-
-/// The event of checks that were seen after a start of this kind.
-fn arrived(kind: &str) -> String {
-    format!("{kind} arrived")
 }
 
 /// The request that a start left for this head. One that is gone or of another
@@ -991,24 +975,6 @@ mod tests {
         scene.facts.nine(1, "success");
         scene.rounds(5);
         assert_eq!(scene.asked("gh workflow run"), 1);
-        assert_eq!(scene.asked("gh pr comment"), 0);
-    }
-
-    #[test]
-    fn checks_that_were_taken_back_are_asked_for_again_with_all_tries() {
-        let scene = Scene::new();
-        scene.facts.receipts.borrow_mut().push(HEAD);
-        scene.rounds(TRIES);
-        for asked in [TRIES, TRIES + 1] {
-            assert_eq!(scene.asked("gh workflow run"), asked);
-            scene.facts.nine(1, "success");
-            scene.rounds(3);
-            assert_eq!(scene.asked("gh workflow run"), asked, "they are there");
-            let taken_back = (1, true, FAILED, "null");
-            scene.facts.checks.borrow_mut().push(taken_back);
-            scene.rounds(1);
-        }
-        assert_eq!(scene.asked("gh workflow run"), TRIES + 2);
         assert_eq!(scene.asked("gh pr comment"), 0);
     }
 
@@ -1442,17 +1408,6 @@ mod tests {
         assert_eq!(scene.asked(&format!("expected_head_sha={HEAD}")), 1);
         assert_eq!(scene.asked("make --no-print-directory"), 0);
         assert_eq!(scene.asked("gh pr comment"), 1);
-    }
-
-    #[test]
-    fn a_draft_gets_no_checks_by_a_receipt_from_before_another_validation() {
-        let scene = Scene::new();
-        *scene.facts.pulls.borrow_mut() = vec![(true, 7, HEAD, PROOF)];
-        scene.facts.receipts.borrow_mut().push(HEAD);
-        scene.facts.other_validation.set(true);
-        scene.rounds(1);
-        assert_eq!(scene.asked("gh workflow run"), 0);
-        assert_eq!(scene.asked("pulls/7/update-branch"), 1);
     }
 
     #[test]

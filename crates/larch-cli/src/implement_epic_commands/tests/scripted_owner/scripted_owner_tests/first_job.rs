@@ -527,7 +527,7 @@ pub(super) type Failing = (
     [usize; 4],
     &'static [&'static str],
     &'static str,
-    i32,
+    u8,
 );
 
 /// Codex fails once and answers its second call.

@@ -160,7 +160,7 @@ fn system_host_round_trips_identity_and_kill_log() {
 }
 
 #[test]
-fn system_host_reports_the_processes_of_a_whole_scan_only() {
+fn system_host_finds_every_process_among_long_command_lines() {
     let host = SystemProcessIdentityHost::default();
     assert_eq!(processes_naming(&host, ""), Some(Vec::new()));
     let root = TempDir::new().expect("tmpdir");
@@ -168,8 +168,8 @@ fn system_host_reports_the_processes_of_a_whole_scan_only() {
     fs::create_dir_all(&needle).expect("dir");
     let needle = needle.to_str().expect("utf8");
     assert_eq!(processes_naming(&host, needle), Some(Vec::new()));
-    // The arguments of these pass the limit of what is read of `ps`, so a row
-    // behind them would be missing (#9936).
+    // Nearly 2 MiB of arguments. A list cut at 1 MiB counted as none, for every
+    // larch on the machine while such processes ran (#10163).
     let long = "x".repeat(60_000);
     let mut many: Vec<_> = (0..16)
         .map(|_| {
@@ -180,12 +180,17 @@ fn system_host_reports_the_processes_of_a_whole_scan_only() {
                 .expect("a process with long arguments")
         })
         .collect();
-    let scan = processes_naming(&host, needle);
+    let mut started: Vec<_> = many.iter().map(|child| child.id().cast_signed()).collect();
+    started.sort_unstable();
+    let mut scan = processes_naming(&host, needle);
     for child in &mut many {
         child.kill().expect("end the process");
         child.wait().expect("reap the process");
     }
-    assert_eq!(scan, None);
+    if let Some(found) = &mut scan {
+        found.sort_unstable();
+    }
+    assert_eq!(scan, Some(started));
     let _ = read_process_identity(&host, -1, "");
     assert_eq!(host.pgrep_children(-1), [] as [i32; 0]);
     assert_eq!(host.pgrep_group(-1), [] as [i32; 0]);

@@ -83,8 +83,8 @@ crates/larch-adapters/tests/process_identity.rs	system_host_keeps_birth_identity
 crates/larch-adapters/tests/process_identity.rs	system_host_marks_a_reaped_child_birth_probe_missing	child	1	child.wait().expect("reap true child");
 crates/larch-adapters/tests/process_identity.rs	system_host_probes_a_live_child_process	child	1	let _ignored = child.wait();
 crates/larch-adapters/tests/process_identity.rs	system_host_probes_a_live_child_process	sleep	1	let mut child = Command::new("/bin/sleep")
-crates/larch-adapters/tests/process_identity.rs	system_host_reports_the_processes_of_a_whole_scan_only	child	1	child.wait().expect("reap the process");
-crates/larch-adapters/tests/process_identity.rs	system_host_reports_the_processes_of_a_whole_scan_only	sleep	1	host.sleep(std::time::Duration::from_millis(1));
+crates/larch-adapters/tests/process_identity.rs	system_host_finds_every_process_among_long_command_lines	child	1	child.wait().expect("reap the process");
+crates/larch-adapters/tests/process_identity.rs	system_host_finds_every_process_among_long_command_lines	sleep	1	host.sleep(std::time::Duration::from_millis(1));
 crates/larch-adapters/tests/vendor_auth.rs	concurrent_probes_serialize_and_publish_one_consistent_gate_detail	barrier	1	barrier.wait();
 crates/larch-adapters/tests/vendor_lifecycle.rs	concurrent_startups_serialize_until_delayed_release	child	1	release.wait().expect("release completed");
 crates/larch-adapters/tests/vendor_lifecycle.rs	concurrent_startups_serialize_until_delayed_release	elapsed time	1	assert!(started.elapsed() >= Duration::from_millis(30));

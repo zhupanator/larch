@@ -7,49 +7,34 @@
 //! implementer: the Claude fallback, the usage refusals, the post-dispatch
 //! branch expectation, and the stranded active-leg cleanup.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{fs, path::PathBuf};
 
 use assert_cmd::Command as AssertCommand;
-use tempfile::TempDir;
+use larch_test_support::{RunFolder, installed_git, prepared};
 
 struct Fixture {
-    _root: TempDir,
+    _root: RunFolder,
     repo: PathBuf,
     tmpdir: PathBuf,
 }
 
-fn git(repo: &Path, arguments: &[&str]) {
-    let status = Command::new("git")
-        .args(arguments)
-        .current_dir(repo)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .status()
-        .expect("run git");
-    assert!(status.success(), "git {arguments:?} failed");
-}
-
 /// Seed a committed repository plus the session artifacts Step 2 requires.
 fn fixture(branch: &str) -> Fixture {
-    let root = TempDir::new().expect("temp root");
-    let repo = root.path().join("repo");
-    let tmpdir = root.path().join("tmp");
-    fs::create_dir_all(&repo).expect("repo");
-    fs::create_dir_all(&tmpdir).expect("tmpdir");
-    git(&repo, &["init", "--quiet", "-b", branch]);
-    git(&repo, &["config", "user.email", "larch@example.invalid"]);
-    git(&repo, &["config", "user.name", "larch"]);
-    git(&repo, &["config", "commit.gpgsign", "false"]);
-    fs::write(repo.join("README.md"), "base\n").expect("readme");
-    git(&repo, &["add", "README.md"]);
-    git(&repo, &["commit", "--quiet", "-m", "base"]);
+    let (root, ()) = prepared(branch, |root| {
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).expect("repo");
+        fs::create_dir_all(root.join("tmp")).expect("tmpdir");
+        installed_git(&repo, &["init", "--quiet", "-b", branch]);
+        installed_git(&repo, &["config", "user.email", "larch@example.invalid"]);
+        installed_git(&repo, &["config", "user.name", "larch"]);
+        installed_git(&repo, &["config", "commit.gpgsign", "false"]);
+        fs::write(repo.join("README.md"), "base\n").expect("readme");
+        installed_git(&repo, &["add", "README.md"]);
+        installed_git(&repo, &["commit", "--quiet", "-m", "base"]);
+    });
 
-    let repo = fs::canonicalize(&repo).expect("canonical repo");
-    let tmpdir = fs::canonicalize(&tmpdir).expect("canonical tmpdir");
+    let repo = fs::canonicalize(root.path().join("repo")).expect("canonical repo");
+    let tmpdir = fs::canonicalize(root.path().join("tmp")).expect("canonical tmpdir");
     fs::write(tmpdir.join("plan.txt"), "## Files to modify\n").expect("plan");
     fs::write(tmpdir.join("feature-description.txt"), "feature\n").expect("feature");
     fs::write(

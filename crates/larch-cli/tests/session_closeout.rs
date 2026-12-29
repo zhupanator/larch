@@ -3,13 +3,12 @@
 #![cfg(unix)]
 
 use assert_cmd::Command as AssertCommand;
+use larch_test_support::{RunFolder, git, installed_git, prepared};
 use predicates::prelude::*;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
-use tempfile::TempDir;
 
 fn larch() -> AssertCommand {
     AssertCommand::cargo_bin("larch").expect("larch binary should build")
@@ -21,34 +20,6 @@ fn workspace_root() -> PathBuf {
         .and_then(Path::parent)
         .expect("workspace root")
         .to_path_buf()
-}
-
-fn git(cwd: &Path, arguments: &[&str]) {
-    let output = Command::new("git")
-        .args(arguments)
-        .current_dir(cwd)
-        .output()
-        .expect("git should launch");
-    assert!(
-        output.status.success(),
-        "git {} failed: {}",
-        arguments.join(" "),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-fn git_stdout(cwd: &Path, arguments: &[&str]) -> String {
-    let output = Command::new("git")
-        .args(arguments)
-        .current_dir(cwd)
-        .output()
-        .expect("git should launch");
-    assert!(
-        output.status.success(),
-        "git {} failed",
-        arguments.join(" ")
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
 fn configure_identity(repository: &Path) {
@@ -64,47 +35,26 @@ fn commit(repository: &Path, path: &str, contents: &str, subject: &str) {
     git(repository, &["commit", "-q", "-m", subject]);
 }
 
-fn remote_repository(root: &Path, label: &str) -> PathBuf {
-    let remote = root.join(format!("{label}-origin.git"));
-    let seed = root.join(format!("{label}-seed"));
-    let clone = root.join(format!("{label}-clone"));
-    git(
-        root,
-        &[
-            "init",
-            "-q",
-            "--bare",
-            remote.to_str().expect("remote UTF-8"),
-        ],
-    );
-    fs::create_dir(&seed).expect("create seed repository");
-    git(&seed, &["init", "-q"]);
-    git(&seed, &["checkout", "-q", "-b", "main"]);
-    configure_identity(&seed);
-    commit(&seed, "README.md", "initial", "init");
-    git(
-        &seed,
-        &[
-            "remote",
-            "add",
-            "origin",
-            remote.to_str().expect("remote UTF-8"),
-        ],
-    );
-    git(&seed, &["push", "-q", "-u", "origin", "main"]);
-    git(&remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-    git(
-        root,
-        &[
-            "clone",
-            "-q",
-            remote.to_str().expect("remote UTF-8"),
-            clone.to_str().expect("clone UTF-8"),
-        ],
-    );
-    configure_identity(&clone);
-    git(&clone, &["branch", "feature"]);
-    clone
+/// A clone with a branch `feature`, on the `main` of the bare `origin.git`
+/// beside it.
+fn cloned_repository() -> (RunFolder, PathBuf) {
+    let (folder, ()) = prepared("", |root| {
+        let seed = root.join("seed");
+        let clone = root.join("clone");
+        fs::create_dir(&seed).expect("create seed repository");
+        installed_git(root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        installed_git(&seed, &["init", "-q", "-b", "main"]);
+        configure_identity(&seed);
+        commit(&seed, "README.md", "initial", "init");
+        let origin = root.join("origin.git");
+        let origin = origin.to_str().expect("origin UTF-8");
+        installed_git(&seed, &["push", "-q", origin, "main"]);
+        installed_git(root, &["clone", "-q", origin, "clone"]);
+        configure_identity(&clone);
+        installed_git(&clone, &["branch", "feature"]);
+    });
+    let clone = folder.path().join("clone");
+    (folder, clone)
 }
 
 #[test]
@@ -119,15 +69,14 @@ fn local_cleanup_rejects_main_without_mutating_a_repository() {
 
 #[test]
 fn local_cleanup_fast_forwards_main_and_removes_the_feature_branch() {
-    let temporary = TempDir::new().expect("temporary repository root");
-    let repository = remote_repository(temporary.path(), "success");
+    let (_temporary, repository) = cloned_repository();
     commit(
         &repository,
         "operator-note.txt",
         "keep me",
         "operator local note",
     );
-    let ahead = git_stdout(&repository, &["rev-parse", "HEAD"]);
+    let ahead = installed_git(&repository, &["rev-parse", "HEAD"]);
 
     larch()
         .current_dir(&repository)
@@ -138,18 +87,17 @@ fn local_cleanup_fast_forwards_main_and_removes_the_feature_branch() {
         .stdout(predicate::str::contains("CURRENT_BRANCH=main"))
         .stdout(predicate::str::contains("BRANCH_DELETED=true"));
 
-    assert_eq!(git_stdout(&repository, &["rev-parse", "HEAD"]), ahead);
+    assert_eq!(installed_git(&repository, &["rev-parse", "HEAD"]), ahead);
     assert!(repository.join("operator-note.txt").is_file());
-    assert_eq!(git_stdout(&repository, &["branch", "--list", "feature"]), "");
+    assert_eq!(installed_git(&repository, &["branch", "--list", "feature"]), "");
 }
 
 #[test]
 fn local_cleanup_preserves_an_ahead_main_when_origin_has_diverged() {
-    let temporary = TempDir::new().expect("temporary repository root");
-    let repository = remote_repository(temporary.path(), "diverged");
+    let (temporary, repository) = cloned_repository();
     commit(&repository, "local-only.txt", "local", "local-only commit");
-    let local_head = git_stdout(&repository, &["rev-parse", "HEAD"]);
-    let remote_url = git_stdout(&repository, &["remote", "get-url", "origin"]);
+    let local_head = installed_git(&repository, &["rev-parse", "HEAD"]);
+    let remote_url = installed_git(&repository, &["remote", "get-url", "origin"]);
     let pusher = temporary.path().join("diverged-pusher");
     git(
         temporary.path(),
@@ -175,23 +123,22 @@ fn local_cleanup_preserves_an_ahead_main_when_origin_has_diverged() {
             "local main is ahead of origin/main by 1 commit(s)",
         ));
 
-    assert_eq!(git_stdout(&repository, &["rev-parse", "HEAD"]), local_head);
+    assert_eq!(installed_git(&repository, &["rev-parse", "HEAD"]), local_head);
     assert_eq!(
-        git_stdout(&repository, &["branch", "--show-current"]),
+        installed_git(&repository, &["branch", "--show-current"]),
         "main"
     );
     assert_eq!(
-        git_stdout(&repository, &["branch", "--list", "feature"]),
+        installed_git(&repository, &["branch", "--list", "feature"]),
         "feature"
     );
 }
 
 #[test]
 fn local_cleanup_reports_a_branch_checked_out_in_another_worktree() {
-    let temporary = TempDir::new().expect("temporary repository root");
-    let repository = remote_repository(temporary.path(), "branch-delete-failure");
+    let (temporary, repository) = cloned_repository();
     let worktree = temporary.path().join("feature-worktree");
-    git(
+    installed_git(
         &repository,
         &[
             "worktree",
@@ -214,7 +161,7 @@ fn local_cleanup_reports_a_branch_checked_out_in_another_worktree() {
         ));
 
     assert_eq!(
-        git_stdout(&worktree, &["branch", "--show-current"]),
+        installed_git(&worktree, &["branch", "--show-current"]),
         "feature"
     );
 }
@@ -231,7 +178,7 @@ fn stall_recovery_lint_uses_the_rust_owned_contract_check() {
 
 #[test]
 fn stall_recovery_lint_reads_the_contract_from_the_plugin_root() {
-    let temporary = TempDir::new().expect("temporary caller directory");
+    let temporary = RunFolder::new();
 
     larch()
         .current_dir(temporary.path())

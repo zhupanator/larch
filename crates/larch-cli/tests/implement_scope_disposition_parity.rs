@@ -8,56 +8,36 @@ use std::{
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use assert_cmd::Command as AssertCommand;
-use tempfile::TempDir;
+use larch_test_support::{RunFolder, git, installed_git, prepared};
 
 struct Fixture {
-    root: TempDir,
+    root: RunFolder,
     repo: PathBuf,
     tmpdir: PathBuf,
 }
 
-fn git(repo: &Path, arguments: &[&str]) {
-    let status = Command::new("git")
-        .args(arguments)
-        .current_dir(repo)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .status()
-        .expect("run git");
-    assert!(status.success(), "git {arguments:?} failed");
-}
-
 /// Seed a committed repository plus the frozen-baseline session artifacts.
 fn fixture(plan_paths: &[&str], existing: &[&str]) -> Fixture {
-    let root = TempDir::new().expect("temp root");
-    let repo = root.path().join("repo");
-    let tmpdir = root.path().join("tmp");
-    fs::create_dir_all(&repo).expect("repo");
-    fs::create_dir_all(&tmpdir).expect("tmpdir");
-    git(&repo, &["init", "--quiet", "-b", "main"]);
-    git(&repo, &["config", "user.email", "larch@example.invalid"]);
-    git(&repo, &["config", "user.name", "larch"]);
-    git(&repo, &["config", "commit.gpgsign", "false"]);
-    fs::write(repo.join("README.md"), "base\n").expect("readme");
-    git(&repo, &["add", "README.md"]);
-    git(&repo, &["commit", "--quiet", "-m", "base"]);
+    let (root, head) = prepared("", |root| {
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).expect("repo");
+        fs::create_dir_all(root.join("tmp")).expect("tmpdir");
+        installed_git(&repo, &["init", "--quiet", "-b", "main"]);
+        installed_git(&repo, &["config", "user.email", "larch@example.invalid"]);
+        installed_git(&repo, &["config", "user.name", "larch"]);
+        installed_git(&repo, &["config", "commit.gpgsign", "false"]);
+        fs::write(repo.join("README.md"), "base\n").expect("readme");
+        installed_git(&repo, &["add", "README.md"]);
+        installed_git(&repo, &["commit", "--quiet", "-m", "base"]);
+        installed_git(&repo, &["rev-parse", "HEAD"])
+    });
 
-    let repo = fs::canonicalize(&repo).expect("canonical repo");
-    let tmpdir = fs::canonicalize(&tmpdir).expect("canonical tmpdir");
-    let head = String::from_utf8(
-        Command::new("git")
-            .args(["rev-parse", "HEAD"])
-            .current_dir(&repo)
-            .output()
-            .expect("rev-parse")
-            .stdout,
-    )
-    .expect("utf8 sha");
-    fs::write(tmpdir.join("step2-baseline.txt"), head.trim()).expect("baseline");
+    let repo = fs::canonicalize(root.path().join("repo")).expect("canonical repo");
+    let tmpdir = fs::canonicalize(root.path().join("tmp")).expect("canonical tmpdir");
+    fs::write(tmpdir.join("step2-baseline.txt"), head).expect("baseline");
     fs::write(tmpdir.join("session-id"), "scope-parity-session\n").expect("session id");
 
     let mut plan = String::from("## Files to modify\n\n");
@@ -210,7 +190,7 @@ fn invalidate_if_stale_deletes_a_disposition_that_no_longer_matches_coverage() {
 
 #[test]
 fn summary_line_is_empty_when_a_session_recorded_no_coverage_artifacts() {
-    let root = TempDir::new().expect("temp root");
+    let root = RunFolder::new();
     let tmpdir = fs::canonicalize(root.path()).expect("canonical tmpdir");
 
     let output = AssertCommand::cargo_bin("larch")
@@ -398,27 +378,16 @@ fn record_bail_rescope_persists_without_followup_filing() {
 fn compute_uses_live_merge_base_when_origin_head_resolves() {
     let fixture = fixture(&["a.txt"], &[]);
     let origin = fixture.root.path().join("origin.git");
-    let status = Command::new("git")
-        .args([
-            "init",
-            "--quiet",
-            "--bare",
-            "-b",
-            "main",
-            &origin.display().to_string(),
-        ])
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .status()
-        .expect("bare origin");
-    assert!(status.success());
+    git(
+        fixture.root.path(),
+        &["init", "--quiet", "--bare", "-b", "main", "origin.git"],
+    );
     git(
         &fixture.repo,
         &["remote", "add", "origin", &origin.display().to_string()],
     );
     git(&fixture.repo, &["push", "-q", "-u", "origin", "main"]);
-    git(&origin, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-    git(&fixture.repo, &["remote", "set-head", "origin", "main"]);
+    installed_git(&fixture.repo, &["remote", "set-head", "origin", "main"]);
     fs::write(fixture.repo.join("a.txt"), "touched\n").expect("touch");
 
     let (code, stdout) = compute(&fixture);

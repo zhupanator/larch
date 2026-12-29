@@ -3,13 +3,14 @@
 //! too, and record any call.
 #![cfg(unix)]
 
-use larch_test_support::{AuditPanelClis, CODEX_THREAD};
+use larch_test_support::{
+    AuditPanelClis, CODEX_THREAD, RunFolder, git, installed_git, prepared,
+};
 use std::{
     fs,
     path::PathBuf,
     process::{Command, Stdio},
 };
-use tempfile::TempDir;
 
 /// The fakes' script: this CLI's `n`th call prints its `n`th answer, with the
 /// staged head for `@HEAD@`, after `home/<cli>-<n>.do`. Without an answer the
@@ -31,25 +32,36 @@ const CLAUDE: &str = r#"printf '{"type":"result","subtype":"success","is_error":
 const CLEAN: &str = "heads: @HEAD@\nread: total.sh\nresult: none\nfindings: 0";
 const TWO: &str = "heads: @HEAD@\nread: total.sh\n## 1. Empty input still divides by zero\ntotal.sh:2\nThe guard is after the division.\nFix: move the guard up\n## 2. The name is unclear\ntotal.sh:1\nA taste.\nFix: rename it\nfindings: 2";
 
+/// Who commits.
+const IDENTITY: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+
 /// Fake CLIs, a repair's clone whose `HEAD` is the fix, and its bug report.
 struct World {
-    root: TempDir,
+    root: RunFolder,
     clis: AuditPanelClis,
     base: String,
 }
 
 impl World {
     fn new() -> Self {
-        let root = TempDir::new().expect("sandbox");
-        for dir in ["bin", "home", "tmp", "plugin", "clone"] {
-            fs::create_dir_all(root.path().join(dir)).expect("sandbox dir");
-        }
+        let (root, base) = prepared("", |root| {
+            for dir in ["bin", "home", "tmp", "plugin", "clone"] {
+                fs::create_dir_all(root.join(dir)).expect("sandbox dir");
+            }
+            let clone = root.join("clone");
+            let commit = |text: &str| {
+                fs::write(clone.join("total.sh"), text).expect("total.sh");
+                installed_git(&clone, &["add", "-A"]);
+                installed_git(&clone, &[&IDENTITY[..], &["commit", "-qm", "a change"]].concat());
+                installed_git(&clone, &["rev-parse", "HEAD"])
+            };
+            installed_git(&clone, &["init", "-q", "-b", "main"]);
+            let base = commit("echo $((sum / count))\n");
+            commit("[ \"$count\" -gt 0 ] || exit 0\necho $((sum / count))\n");
+            base
+        });
         let clis = AuditPanelClis::install(root.path());
-        let mut world = Self {
-            root,
-            clis,
-            base: String::new(),
-        };
+        let world = Self { root, clis, base };
         world.write("home/claude.sh", &format!("{SCRIPT}{CLAUDE}\n"));
         world.write(
             "home/codex.sh",
@@ -58,10 +70,6 @@ impl World {
             ),
         );
         world.write("report.md", "The total of empty input divides by zero.\n");
-        world.git(&["init", "-q", "-b", "main"]);
-        world.commit("echo $((sum / count))\n");
-        world.base = world.git(&["rev-parse", "HEAD"]);
-        world.commit("[ \"$count\" -gt 0 ] || exit 0\necho $((sum / count))\n");
         world
     }
 
@@ -84,14 +92,7 @@ impl World {
     }
 
     fn git_in(&self, dir: &str, args: &[&str]) -> String {
-        let output = Command::new("git")
-            .current_dir(self.path(dir))
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-            .args(args)
-            .output()
-            .expect("git");
-        assert!(output.status.success(), "git {args:?}: {output:?}");
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        git(&self.path(dir), &[&IDENTITY[..], args].concat())
     }
 
     /// The clone's new head, with `text` as its `total.sh`.
@@ -672,7 +673,8 @@ impl World {
         self.git(&["commit", "-qm", "the skill"]);
         self.base = self.git(&["rev-parse", "HEAD"]);
         self.git_in(".", &["init", "-q", "--bare", "-b", "main", "origin.git"]);
-        self.git(&["remote", "add", "origin", "../origin.git"]);
+        let origin = self.path("origin.git");
+        self.git(&["remote", "add", "origin", origin.to_str().expect("UTF-8")]);
         self.git(&["push", "-q", "origin", "main"]);
         self.git_in(".", &["clone", "-q", "origin.git", "checkout"]);
         self.git(&["checkout", "-q", "-b", "repair"]);
@@ -773,7 +775,7 @@ fn a_seeded_bug_is_repaired_and_its_skill_ends_with_one_outside_effect() {
     // The checkout still has the bug until the merge is brought in.
     let resume = ["--resume", "ledger", "numbers"];
     assert!(!world.average(&resume).0, "the merge alone repairs no checkout");
-    world.git_in("checkout", &["pull", "-q", "--ff-only"]);
+    installed_git(&world.path("checkout"), &["pull", "-q", "--ff-only"]);
     assert_eq!(world.git_in("checkout", &["rev-parse", "HEAD"]), head);
     assert_eq!(world.average(&resume), (true, "no numbers\n".to_owned()));
     assert_eq!(world.read("ledger"), "announced numbers\n", "made once");

@@ -1,12 +1,13 @@
 use std::{collections::BTreeMap, env, future::Future, process::ExitCode, time::Duration};
 
+use crate::programs::{Programs, programs};
 use crate::{github_repository_resolution, test_shards};
 use clap::{Args, ValueEnum};
 use jiff::Timestamp;
 use larch_adapters::{
     AddRequest, BranchMutationRequest, CheckoutRequest, CommitMessage, CommitRequest, FetchRequest,
     ForceWithLease, GitCli, GitCliPolicy, GitPath, GitRef, GitRefspec, GitRemote, GixRepository,
-    PushRequest, RepositoryRoot, RestoreRequest, TokioProcessRunner, atomic_write_utf8,
+    PushRequest, RepositoryRoot, RestoreRequest, atomic_write_utf8,
     github::{OctocrabGitHubService, PullRequestSpec},
     read_utf8,
     runtime::{Cancellation, LarchRuntime},
@@ -250,7 +251,7 @@ struct ProductionWorkflow {
     repository: GixRepository,
     runtime: LarchRuntime,
     cancellation: Cancellation,
-    runner: TokioProcessRunner,
+    runner: Programs,
     github: Option<OctocrabGitHubService>,
     git_policy: GitCliPolicy,
     created_branch: Option<String>,
@@ -268,7 +269,7 @@ impl ProductionWorkflow {
         let runtime = LarchRuntime::new()
             .map_err(|error| format!("cannot initialize larch runtime: {error}"))?;
         let cancellation = Cancellation::new();
-        let runner = TokioProcessRunner::default();
+        let runner = programs();
         let github = runtime
             .block_on(OctocrabGitHubService::from_gh(
                 &runner,
@@ -291,7 +292,7 @@ impl ProductionWorkflow {
         })
     }
 
-    fn git(&self) -> GitCli<'_, TokioProcessRunner> {
+    fn git(&self) -> GitCli<'_, Programs> {
         GitCli::new(&self.runner, self.git_policy.clone())
     }
 

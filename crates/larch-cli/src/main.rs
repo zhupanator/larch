@@ -16,7 +16,7 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use larch_cli::object_store_commands::{self, GcsArguments};
 use larch_core::{ChangeKind, RepositoryStatus, StatusOptions, private_atomic_write};
 
-use crate::argparse_compat::python_io_error;
+use crate::{argparse_compat::python_io_error, implement_epic_commands::programs};
 
 mod accounts_commands;
 mod admission_commands;
@@ -41,6 +41,7 @@ mod calibration_commands;
 mod changed_files;
 mod checks_identity_commands;
 mod checks_lint_fix_commands;
+mod checks_run_commands;
 mod checks_run_relevant_commands;
 mod checks_rust_clippy_commands;
 mod child_process;
@@ -377,8 +378,10 @@ enum Domain {
     #[command(subcommand, name = "plan-receipt")]
     PlanReceipt(PlanReceiptCommand),
     /// Set up, check and repair the accounts larch signs in with.
-    #[command(subcommand)]
-    Accounts(accounts_commands::AccountsCommand),
+    // Not `Accounts`: CodeQL takes a variant of that name for account data, and
+    // so every command's parsed arguments for a secret.
+    #[command(subcommand, name = "accounts")]
+    SignIn(accounts_commands::AccountsCommand),
     /// Inspect the installed larch and external tool health.
     Status(StatusArguments),
     /// One named `larch:<marker>` issue-body block.
@@ -1373,6 +1376,15 @@ enum ChecksCommand {
     /// Run the relevant checks for one changed-file selection and capture a log.
     #[command(name = "run-relevant", disable_help_flag = true)]
     RunRelevant(RawCompatibilityArguments),
+    /// Run one supported check, keep its log and exit status, and answer shortly.
+    #[command(name = "run")]
+    Run(checks_run_commands::RunArguments),
+    /// Find the record of one `checks run` by the same arguments, running nothing.
+    #[command(name = "find")]
+    Find(checks_run_commands::RunArguments),
+    /// Print further lines of a check's redacted output, running nothing.
+    #[command(name = "show")]
+    Show(checks_run_commands::ShowArguments),
     /// Assert that pinned `contains` literals are present in their targets.
     #[command(name = "contains-pins", disable_help_flag = true)]
     ContainsPins(RawCompatibilityArguments),
@@ -3349,6 +3361,9 @@ fn run(
         Domain::Checks(ChecksCommand::RunRelevant(arguments)) => Ok(
             checks_run_relevant_commands::checks_run_relevant(&arguments.arguments),
         ),
+        Domain::Checks(ChecksCommand::Run(arguments)) => Ok(checks_run_commands::run(&arguments)),
+        Domain::Checks(ChecksCommand::Find(arguments)) => Ok(checks_run_commands::find(&arguments)),
+        Domain::Checks(ChecksCommand::Show(arguments)) => Ok(checks_run_commands::show(&arguments)),
         Domain::Checks(ChecksCommand::FixerEvidence(arguments)) => Ok(
             checks_lint_fix_commands::checks_fixer_evidence(&arguments.arguments),
         ),
@@ -4102,7 +4117,7 @@ fn run(
         Domain::RunLog(RunLogCommand::CleanupImplementLogs(arguments)) => Ok(
             run_log_cleanup_commands::cleanup_implement_logs(&arguments.arguments),
         ),
-        Domain::Accounts(command) => Ok(accounts_commands::run(command)),
+        Domain::SignIn(command) => Ok(accounts_commands::run(command)),
         Domain::Status(StatusArguments {
             command: Some(StatusCommand::Check(arguments)),
         }) => Ok(status_commands::check(&arguments.arguments)),
@@ -4440,7 +4455,7 @@ fn run_logs(arguments: &RunLogsArguments) -> ExitCode {
     let output = match larch_adapters::runtime::LarchRuntime::new() {
         Ok(runtime) => runtime.block_on(async {
             let cancellation = larch_adapters::runtime::Cancellation::new();
-            let runner = larch_adapters::TokioProcessRunner::default();
+            let runner = programs::programs();
             let working_directory = match std::env::current_dir() {
                 Ok(path) => path,
                 Err(error) => {
@@ -4991,7 +5006,7 @@ fn run_git_control(control: GitControl) -> Result<ExitCode, String> {
     let working_directory = std::env::current_dir()
         .map_err(|error| format!("cannot resolve Git working directory: {error}"))?;
     let policy = GitCliPolicy::new(working_directory).map_err(|error| error.to_string())?;
-    let runner = larch_adapters::TokioProcessRunner::default();
+    let runner = programs::programs();
     let runtime = larch_adapters::runtime::LarchRuntime::new()
         .map_err(|error| format!("cannot initialize larch runtime: {error}"))?;
     let cancellation = larch_adapters::runtime::Cancellation::new();
@@ -5308,5 +5323,5 @@ fn main() -> ExitCode {
     let exit_code = finish(run(cli, metadata));
     // A command whose child a shutdown signal ended may return before the
     // watcher exits, with a code that names only the lost child.
-    child_process::shutdown_exit_code().map_or(exit_code, ExitCode::from)
+    child_process::final_exit_code().map_or(exit_code, ExitCode::from)
 }

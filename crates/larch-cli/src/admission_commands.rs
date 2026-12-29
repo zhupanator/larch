@@ -6,6 +6,7 @@
 //! read ambient state here and delegate their decisions to the pure rules in
 //! `larch-core` and to the shared Git, GitHub, and filesystem adapters.
 
+use crate::programs::programs;
 use crate::{
     argparse_compat::{ParsedCommandLine, looks_like_option, parse, resolve_option, write_stdout},
     blocker_commands::{emit_blockers, open_blockers, resolve_repo_for},
@@ -19,8 +20,7 @@ use crate::{
 };
 use larch_adapters::{
     FetchRequest, GitCli, GitCliError, GitCliPolicy, GitRef, GitRefspec, GitRemote, GixRepository,
-    NoopProcessObserver, PathIntent, PullRequest, RebaseRequest, TemporaryRoot, TokioProcessRunner,
-    atomic_write_utf8,
+    PathIntent, PullRequest, RebaseRequest, TemporaryRoot, atomic_write_utf8,
     github::OctocrabGitHubService,
     read_kv_raw, remove_optional_file,
     runtime::{Cancellation, LarchRuntime},
@@ -34,7 +34,6 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::Arc,
 };
 
 const GATE_USAGE: &str = "usage: admission gate [-h] --issue ISSUE [--repo REPO]\n";
@@ -238,7 +237,7 @@ fn read_issue(repo: &str, issue: u64) -> Option<IssueSubject> {
     let working_directory = env::current_dir().ok()?;
     let runtime = LarchRuntime::new().ok()?;
     runtime.block_on(async {
-        let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+        let runner = programs();
         let cancellation = Cancellation::new();
         let service = OctocrabGitHubService::from_gh(&runner, &working_directory, &cancellation)
             .await
@@ -527,7 +526,7 @@ fn run_git(working_directory: &Path, operation: &PreflightGit) -> GitOutcome {
     let Ok(runtime) = LarchRuntime::current_thread() else {
         return opaque;
     };
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
     let git = GitCli::new(&runner, policy);
     let cancellation = Cancellation::new();
     let result = runtime.block_on(async {

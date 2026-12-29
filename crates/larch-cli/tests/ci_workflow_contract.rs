@@ -1102,7 +1102,15 @@ fn the_merge_queue_alone_picks_who_produces_rust_caches() {
 
     // The lookup compiles nothing and holds no more than read access.
     let publisher = read(PUBLISHER);
-    assert!(publisher.contains("\npermissions:\n  actions: read\n  contents: read\n\nenv:"));
+    assert!(publisher.contains("\npermissions:\n  contents: read\n\nenv:"));
+    // Only these two read another workflow run.
+    let mut reading_runs = jobs(&publisher);
+    reading_runs.retain(|(_, job)| job.contains("actions: read"));
+    let reading_runs: Vec<_> = reading_runs.into_iter().map(|(id, _)| id).collect();
+    assert_eq!(
+        reading_runs,
+        ["main-cache-merge-group-source", "main-cache-rust-promotion"]
+    );
     let (_, lookup) = jobs(&publisher)
         .into_iter()
         .find(|(id, _)| id == "main-cache-production-path")
@@ -1369,16 +1377,28 @@ fn the_after_merge_secret_scans_read_the_full_history() {
 /// not to, and every later step of the job can read it there.
 #[test]
 fn a_checkout_keeps_the_token_only_for_a_job_that_fetches() {
+    let checkouts = |text: &str| text.matches("actions/checkout@").count();
+    let withheld = |text: &str| {
+        text.lines()
+            .filter(|line| line.trim() == "persist-credentials: false")
+            .count()
+    };
     let mut keeping = Vec::new();
     for entry in fs::read_dir(repository_root().join(".github/workflows")).expect("workflows") {
         let path = entry.expect("workflow").path();
-        if path.extension().is_none_or(|kind| kind != "yaml") {
+        if path
+            .extension()
+            .is_none_or(|kind| kind != "yaml" && kind != "yml")
+        {
             continue;
         }
-        let name = path.file_name().expect("name").to_string_lossy().into_owned();
+        let name = path
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .into_owned();
         for (job, text) in jobs(&fs::read_to_string(&path).expect("read workflow")) {
-            let checkouts = text.matches("uses: actions/checkout@").count();
-            if checkouts != text.matches("persist-credentials: false").count() {
+            if checkouts(&text) != withheld(&text) {
                 keeping.push(format!("{name} {job}"));
             }
         }
@@ -1393,4 +1413,9 @@ fn a_checkout_keeps_the_token_only_for_a_job_that_fetches() {
             "receipt-check.yaml receipt-check"
         ]
     );
+    for entry in fs::read_dir(repository_root().join(".github/actions")).expect("actions") {
+        let path = entry.expect("action").path().join("action.yaml");
+        let text = fs::read_to_string(&path).expect("read action");
+        assert_eq!(checkouts(&text), withheld(&text), "{}", path.display());
+    }
 }

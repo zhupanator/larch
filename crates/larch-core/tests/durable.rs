@@ -31,13 +31,14 @@ fn probe(package: &Path, options: &[&str]) -> String {
         if ["CARGO_", "RUSTFLAGS", "RUSTC", "LLVM_", "__CARGO"]
             .iter()
             .any(|prefix| text.starts_with(prefix))
-            && text != "CARGO_HOME"
         {
             command.env_remove(&name);
         }
     }
     let output = command
         .current_dir(package)
+        // Nor may the developer's own configuration of Cargo decide.
+        .env("CARGO_HOME", package.join("cargo-home"))
         .args(["run", "--quiet", "--offline"])
         .args(options)
         .output()

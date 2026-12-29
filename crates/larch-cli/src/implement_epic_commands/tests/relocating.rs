@@ -27,11 +27,8 @@ mod relocating_tests {
         rounds::compose_protocol_two_comment,
         table::{StateTable, Step, StepKind, StepState},
     };
-    use std::{
-        fs,
-        path::{Path, PathBuf},
-        process::Command,
-    };
+    use larch_test_support::git;
+    use std::{fs, path::PathBuf};
 
     const CONTINUATION: &str =
         "#### Where the run stands\nPR a/app#8.\n#### First\nx\n#### Instructions\nx\n";
@@ -64,17 +61,6 @@ mod relocating_tests {
         state
             .moved_projects
             .insert("a/app".to_owned(), there("new/r"));
-    }
-
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git") // lint-raw-git: ok a test's own clone
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .output()
-            .expect("git");
-        assert!(output.status.success(), "{args:?}");
-        String::from_utf8(output.stdout).expect("text")
     }
 
     fn stopped() -> Stopped {

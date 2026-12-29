@@ -306,6 +306,9 @@ fn question(directory: &Path, arguments: &[&str]) -> Result<Option<Question>, St
         }
     }
     for name in commits {
+        if name == "FETCH_HEAD" {
+            check_fetched(&repository)?;
+        }
         let id = commit_of(&repository, name)?.id().to_string();
         if name != id {
             let name = whole_name(&repository, name)
@@ -314,6 +317,18 @@ fn question(directory: &Path, arguments: &[&str]) -> Result<Option<Question>, St
         }
     }
     Ok(Some(question))
+}
+
+/// Refuse a `FETCH_HEAD` of anything but one commit to merge, which its first id
+/// alone wouldn't tell.
+#[track_caller]
+fn check_fetched(repository: &Repository) -> Result<(), String> {
+    let text = fs::read_to_string(repository.path().join("FETCH_HEAD")).map_err(failed)?;
+    let one = text.lines().count() == 1;
+    if !one || text.split('\t').nth(1) != Some("") {
+        unsupported("a merge of FETCH_HEAD but of one commit fetched to merge");
+    }
+    Ok(())
 }
 
 /// `question` about these files of `directory`.

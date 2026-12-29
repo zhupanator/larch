@@ -8,18 +8,18 @@ mod clone_tests {
         programs::{handed_on, set_test_programs},
         steps,
     };
-    use larch_adapters::{CloneRequest, GitUrl};
+    use larch_adapters::{CloneRequest, GitUrl, GixRepository};
     use larch_core::{
-        ExternalProcessRunner, ProcessCancellation, ProcessError, ProcessErrorKind, ProcessFuture,
-        ProcessRequest,
+        ExternalProcessRunner, ExternalProgram, ProcessCancellation, ProcessError,
+        ProcessErrorKind, ProcessFuture, ProcessRequest, RefName, RepositoryRead as _, Revision,
         implement_epic::{
             forge::{ChangeState, ForgeKind},
             table::{StateTable, Step, StepKind},
         },
     };
     use larch_test_support::{
-        CLONE_FROM_A_BROKEN_LENDER, FakeProcessRunner, GitFixture, GitRepository,
-        ProcessOutputBuilder, RecordedGit, git, git_try,
+        CLONE_FROM_A_BROKEN_LENDER, FakeProcessRunner, ProcessOutputBuilder, RecordedGit,
+        RunFolder, git, git_try, prepared,
     };
     use std::{
         path::{Path, PathBuf},
@@ -35,22 +35,54 @@ mod clone_tests {
     struct Setup {
         world: World,
         run: Run,
-        source: GitRepository,
+        source: Project,
         app: &'static str,
         change: char,
     }
 
-    fn commit_on(repository: &GitRepository, branch: &str, file: &str) {
-        git(repository.root(), &["checkout", "-q", "-b", branch]);
-        commit(repository.root(), file, "x\n");
+    /// A project's repository and the bare one it is served from.
+    struct Project {
+        folder: RunFolder,
     }
 
-    /// Serve `source` as `project` on the forge, from a bare clone beside it.
-    fn serve(world: &World, source: &GitRepository, project: &str) {
-        let bare = source.workspace_root().join("served.git");
-        let bare_text = bare.display().to_string();
-        let root = source.root().display().to_string();
-        git(source.root(), &["clone", "-q", "--bare", &root, &bare_text]);
+    impl Project {
+        /// One with `main`, `topic` at its commit, and each of `branches`, on the
+        /// one before it, with a file of that name.
+        fn new(branches: &[(&str, &str)]) -> Self {
+            let (folder, ()) = prepared(&format!("clone {branches:?}"), |at| {
+                let source = at.join("source");
+                git(at, &["init", "-q", "-b", "main", "source"]);
+                commit(&source, "a.txt", "a\n");
+                git(&source, &["branch", "topic"]);
+                for (branch, file) in branches {
+                    git(&source, &["checkout", "-q", "-b", branch]);
+                    commit(&source, file, "x\n");
+                }
+                git(&source, &["checkout", "-q", "main"]);
+                let served = at.join("served.git").display().to_string();
+                let source = source.display().to_string();
+                git(at, &["clone", "-q", "--bare", &source, &served]);
+            });
+            Self { folder }
+        }
+
+        fn root(&self) -> PathBuf {
+            self.folder.path().join("source")
+        }
+
+        fn served(&self) -> PathBuf {
+            self.folder.path().join("served.git")
+        }
+
+        /// The commit of its `branch`.
+        fn head(&self, branch: &str) -> String {
+            let name = format!("refs/heads/{branch}");
+            git(&self.root(), &["rev-parse", &name])
+        }
+    }
+
+    /// Serve `source` as `project` on the forge.
+    fn serve(world: &World, source: &Project, project: &str) {
         world.forge.add_project(project);
         world
             .forge
@@ -58,7 +90,7 @@ mod clone_tests {
             .settings
             .get_mut(project)
             .expect("project")
-            .clone_url = bare_text;
+            .clone_url = source.served().display().to_string();
     }
 
     /// Branches `main`, `topic`, `fmt` on `main`, and `stack` on `fmt`; a step
@@ -68,12 +100,7 @@ mod clone_tests {
         // No test here asks what git makes of a merge or a comparison.
         set_test_programs(Arc::new(RecordedGit::new("none")));
         let world = World::new(kind, names.epic);
-        let source = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("fixture");
-        commit_on(&source, "fmt", "fmt.txt");
-        commit_on(&source, "stack", "stack.txt");
-        git(source.root(), &["checkout", "-q", "main"]);
+        let source = Project::new(&[("fmt", "fmt.txt"), ("stack", "stack.txt")]);
         serve(&world, &source, names.app);
         let issue = format!("{}#5", names.app);
         world.forge.add_issue(&issue, "Do it", "");
@@ -116,11 +143,8 @@ mod clone_tests {
 
         /// Another project on the forge whose `branch` has a commit of its
         /// own; the returned source must outlive the test's clones.
-        fn add_project(&self, project: &str, branch: &str) -> GitRepository {
-            let source = GitRepository::builder(GitFixture::Refs)
-                .build()
-                .expect("fixture");
-            commit_on(&source, branch, "elsewhere.txt");
+        fn add_project(&self, project: &str, branch: &str) -> Project {
+            let source = Project::new(&[(branch, "elsewhere.txt")]);
             serve(&self.world, &source, project);
             source
         }
@@ -147,10 +171,7 @@ mod clone_tests {
         }
 
         fn head(&self, branch: &str) -> String {
-            git(
-                self.source.root(),
-                &["rev-parse", &format!("refs/heads/{branch}")],
-            )
+            self.source.head(branch)
         }
 
         fn run_clone(
@@ -179,22 +200,18 @@ mod clone_tests {
         git(clone, &["commit", "-q", "-m", file]);
     }
 
-    /// The lines of the section `name` in the settings of `clone`.
-    fn section(clone: &Path, name: &str) -> Vec<String> {
-        let settings = std::fs::read_to_string(clone.join(".git/config")).expect("settings");
-        let lines = settings.lines().skip_while(|line| *line != name).skip(1);
-        let own = lines.take_while(|line| !line.starts_with('['));
-        own.map(|line| line.trim().to_owned()).collect()
-    }
-
-    /// The branch of `origin` that `branch` in `clone` tracks.
+    /// The branch of `origin` that `branch` in `clone` tracks, which is there.
     fn upstream(clone: &Path, branch: &str) -> Option<String> {
-        let lines = section(clone, &format!("[branch \"{branch}\"]"));
-        let tracked = lines
-            .iter()
-            .find_map(|line| line.strip_prefix("merge = refs/heads/"))?;
-        assert!(lines.contains(&"remote = origin".to_owned()), "{lines:?}");
-        Some(tracked.to_owned())
+        let repository = GixRepository::open(clone).expect("clone");
+        let name = RefName::new(format!("refs/heads/{branch}"));
+        let found = repository.upstream(&name).expect("settings")?;
+        let tracking = found.tracking_ref.expect("a tracking ref");
+        let tracking = std::str::from_utf8(tracking.as_bytes()).expect("UTF-8");
+        repository
+            .resolve_revision(&Revision::new(tracking))
+            .expect("the tracking ref");
+        let branch = tracking.strip_prefix("refs/remotes/origin/");
+        Some(branch.expect("a branch of origin").to_owned())
     }
 
     fn branch_of(clone: &Path) -> String {
@@ -400,7 +417,7 @@ mod clone_tests {
             let low = format!("{lib_project}{}3", setup.change);
             setup.world.forge.add_change(&low, "fmt", "f0f0f0f");
             let top = setup.add(4, "stack", "main");
-            let lib_fmt = git(lib.root(), &["rev-parse", "refs/heads/fmt"]);
+            let lib_fmt = lib.head("fmt");
             assert_ne!(lib_fmt, setup.head("fmt"), "each project has its own fmt");
             let lines = setup
                 .run_clone(Some(&format!("{low},{top}")), None)
@@ -435,15 +452,17 @@ mod clone_tests {
             let low = format!("{refused}{}3", setup.change);
             setup.world.forge.add_change(&low, "fmt", "f0f0f0f");
             let top = setup.add(4, "stack", "main");
-            let other_fmt = git(other.root(), &["rev-parse", "refs/heads/fmt"]);
+            let other_fmt = other.head("fmt");
             let lines = setup
                 .run_clone(Some(&format!("{low},{top}")), None)
                 .expect("clone");
             let (dir, _) = cloned(&setup, &lines[0], 1);
             assert_eq!(lines[1], format!("pr\t{low}\tfmt\tmain\t{other_fmt}"));
-            for remote in ["origin", "project-1"] {
-                assert_ne!(section(&dir, &format!("[remote \"{remote}\"]")), [""; 0]);
-            }
+            let remotes = GixRepository::open(&dir).expect("clone").remotes();
+            let names = remotes.expect("remotes").into_iter().map(|one| one.name);
+            let mut names: Vec<_> = names.collect();
+            names.sort();
+            assert_eq!(names, [&b"origin"[..], b"project-1"]);
         }
     }
 
@@ -458,7 +477,7 @@ mod clone_tests {
             let fork = setup.add_project(&fork_project, "fmt");
             let pr = setup.add(12, "fmt", "main");
             setup.set_source(&pr, Some(&fork_project));
-            let fork_fmt = git(fork.root(), &["rev-parse", "refs/heads/fmt"]);
+            let fork_fmt = fork.head("fmt");
             assert_ne!(fork_fmt, setup.head("fmt"), "each project has its own fmt");
             let lines = setup.run_clone(Some(&pr), None).expect("clone");
             let (dir, commit) = cloned(&setup, &lines[0], 1);
@@ -568,21 +587,34 @@ mod clone_tests {
         assert_eq!(outcome.lines.len(), 1);
     }
 
-    /// Git that notes from where each clone copies objects, and with `refuses`
-    /// ends such a clone as git does where the lender lacks one of them.
+    /// A clone that borrows: the lender, what is cloned, and where to.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    struct Borrows {
+        lender: PathBuf,
+        url: PathBuf,
+        directory: PathBuf,
+    }
+
+    /// Git that notes the clones that borrow, and with `refuses` ends one as git
+    /// does where the lender lacks an object.
     struct Lending {
         refuses: bool,
-        lenders: Mutex<Vec<PathBuf>>,
+        borrows: Mutex<Vec<Borrows>>,
     }
 
     impl Lending {
         fn given(refuses: bool) -> Arc<Self> {
             let lending = Arc::new(Self {
                 refuses,
-                lenders: Mutex::default(),
+                borrows: Mutex::default(),
             });
             set_test_programs(lending.clone());
             lending
+        }
+
+        /// The clones that borrowed since the last look.
+        fn taken(&self) -> Vec<Borrows> {
+            std::mem::take(&mut *self.borrows.lock().expect("borrows"))
         }
     }
 
@@ -593,10 +625,25 @@ mod clone_tests {
             cancellation: &'a dyn ProcessCancellation,
         ) -> ProcessFuture<'a> {
             let words = request.arguments();
-            if let Some(flag) = words.iter().position(|word| word == "--reference-if-able") {
-                assert_eq!(words[flag + 2], "--dissociate", "it needs no lender later");
-                let lender = request.working_directory().join(&words[flag + 1]);
-                self.lenders.lock().expect("lenders").push(lender);
+            if words.iter().any(|word| word == "--reference-if-able") {
+                let ExternalProgram::Git(operation) = request.program() else {
+                    panic!("{:?} borrows nothing", request.program());
+                };
+                assert_eq!(operation.subcommand(), "clone");
+                // `--dissociate`: it needs no lender later.
+                let [.., flag, lender, alone, url, directory] = words else {
+                    panic!("another form of a clone that borrows: {words:?}");
+                };
+                assert_eq!(
+                    (flag, alone),
+                    (&"--reference-if-able".into(), &"--dissociate".into())
+                );
+                let at = request.working_directory();
+                self.borrows.lock().expect("borrows").push(Borrows {
+                    lender: at.join(lender),
+                    url: url.into(),
+                    directory: at.join(directory),
+                });
                 if self.refuses {
                     let ended =
                         ProcessOutputBuilder::failure(128).stderr(CLONE_FROM_A_BROKEN_LENDER);
@@ -618,11 +665,16 @@ mod clone_tests {
             let pr = setup.add(12, "fmt", "main");
             let lines = setup.run_clone(Some(&pr), None).expect("clone");
             let (first, commit) = cloned(&setup, &lines[0], 1);
-            assert!(lending.lenders.lock().expect("lenders").is_empty());
+            assert_eq!(lending.taken(), []);
             let lines = setup.run_clone(Some(&pr), None).expect("clone");
-            let (_, next) = cloned(&setup, &lines[0], 2);
+            let (directory, next) = cloned(&setup, &lines[0], 2);
             assert_eq!(next, commit);
-            assert_eq!(*lending.lenders.lock().expect("lenders"), [first]);
+            let borrows = Borrows {
+                lender: first,
+                url: setup.source.served(),
+                directory,
+            };
+            assert_eq!(lending.taken(), [borrows]);
         }
     }
 
@@ -641,14 +693,18 @@ mod clone_tests {
             let lender = elsewhere.join("s7-1");
             std::fs::rename(&first, &lender).expect("another run's");
             let lines = setup.run_clone(Some(&pr), None).expect("clone");
-            let (_, next) = cloned(&setup, &lines[0], 1);
+            let (directory, next) = cloned(&setup, &lines[0], 1);
             assert_eq!(next, commit);
-            let lenders = lending.lenders.lock().expect("lenders").clone();
-            assert_eq!(lenders.len(), 1);
-            assert_eq!(
-                lenders[0].canonicalize().expect("lender"),
-                lender.join(".git").canonicalize().expect("lender")
-            );
+            let mut borrows = lending.taken();
+            for one in &mut borrows {
+                one.lender = one.lender.canonicalize().expect("lender");
+            }
+            let expected = Borrows {
+                lender: lender.join(".git").canonicalize().expect("lender"),
+                url: setup.source.served(),
+                directory,
+            };
+            assert_eq!(borrows, [expected]);
         }
     }
 
@@ -735,9 +791,15 @@ mod clone_tests {
             let lines = setup.run_clone(Some(&pr), None).expect("clone");
             let (first, commit) = cloned(&setup, &lines[0], 1);
             let lines = setup.run_clone(Some(&pr), None).expect("clone");
-            let (_, next) = cloned(&setup, &lines[0], 3);
+            let (dir, next) = cloned(&setup, &lines[0], 3);
             assert_eq!(next, commit);
-            assert_eq!(*lending.lenders.lock().expect("lenders"), [first]);
+            assert!(!dir.join(".git/objects/info/alternates").exists());
+            let borrows = Borrows {
+                lender: first,
+                url: setup.source.served(),
+                directory: setup.clones().join("s1-2"),
+            };
+            assert_eq!(lending.taken(), [borrows]);
         }
     }
 
@@ -836,7 +898,7 @@ mod clone_tests {
                 );
             };
             fresh(&own, "second fixer");
-            fresh(setup.source.root(), "no clone of the step's owner");
+            fresh(&setup.source.root(), "no clone of the step's owner");
             fresh(
                 &setup.clones().join("fix-1"),
                 "no clone of the step's owner",
@@ -959,7 +1021,7 @@ mod clone_tests {
             let project = names(kind).lib;
             let lib = setup.add_project(project, "fmt");
             let low = format!("{project}{}3", setup.change);
-            let fmt = git(lib.root(), &["rev-parse", "refs/heads/fmt"]);
+            let fmt = lib.head("fmt");
             setup.world.forge.add_change(&low, "fmt", &fmt);
             let top = setup.add(4, "stack", "main");
             setup
@@ -977,7 +1039,7 @@ mod clone_tests {
             git(&own, &["checkout", "-q", "fmt"]);
             commit(&own, "more.txt", "more\n");
             git(&own, &["push", "-q", "project-1", "fmt:fmt"]);
-            let served = lib.workspace_root().join("served.git");
+            let served = lib.served();
             assert_eq!(
                 git(&served, &["rev-parse", "refs/heads/fmt"]),
                 git(&own, &["rev-parse", "HEAD"])

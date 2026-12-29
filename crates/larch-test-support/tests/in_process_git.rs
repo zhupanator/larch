@@ -11,7 +11,7 @@ use std::{
 };
 
 use larch_test_support::{
-    RunFolder, git, git_of_larch, git_try, merge_conflicts, prepared, sorted_config,
+    RunFolder, git, git_of_larch, git_try, merge_conflicts, prepared, recorded_merge, sorted_config,
 };
 
 /// A file with the settings that the one in process has without being told.
@@ -1263,6 +1263,58 @@ fn a_fetch_leaves_out_what_a_lender_has() {
         side.refuses("bare.git", &format!("rev-parse --verify {old}^{{commit}}"));
         fs::write(&list, format!("{}\n", lender.display())).expect("alternates");
     });
+}
+
+/// A lender is one repository, named by the whole path of its objects.
+#[test]
+fn a_fetch_beside_another_lender_is_refused() {
+    let near = small();
+    let objects = near.path().join(".git/objects").display().to_string();
+    for list in [
+        "objects\n".to_owned(),
+        format!("{objects}\n{objects}\n"),
+        format!("{}\n", near.path().display()),
+        format!("{}/gone/objects\n", near.path().display()),
+        String::new(),
+    ] {
+        let folder = small();
+        let at = folder.path();
+        let served = near.path().display().to_string();
+        git(at, &["remote", "add", "origin", &served]);
+        fs::write(at.join(".git/objects/info/alternates"), &list).expect("alternates");
+        let fetch = ["fetch", "-q", "origin", "+refs/heads/side:refs/larch/side"];
+        let said = *std::panic::catch_unwind(|| git_try(at, &fetch))
+            .expect_err(&list)
+            .downcast::<String>()
+            .expect("text");
+        assert!(said.contains("alternates but"), "{list}: {said}");
+    }
+}
+
+/// The first id of `FETCH_HEAD` must be all that a merge of it takes.
+#[test]
+fn a_recorded_merge_of_other_fetched_heads_is_refused() {
+    let folder = small();
+    let at = folder.path();
+    fs::remove_dir_all(at.join("dir")).expect("nothing beside the merge");
+    let id = git(at, &["rev-parse", "side"]);
+    let merge = ["merge", "--no-ff", "--no-edit", "-m", "m", "FETCH_HEAD"];
+    for fetched in [
+        format!("{id}\tnot-for-merge\tbranch 'side' of x\n"),
+        format!("{id}\t\tbranch 'side' of x\n{id}\t\tbranch 'other' of x\n"),
+        format!("{id}\t\tbranch 'side' of x\n{id}\tnot-for-merge\tbranch 'other' of x\n"),
+        format!("{id}\n"),
+    ] {
+        fs::write(at.join(".git/FETCH_HEAD"), &fetched).expect("fetched");
+        let said = *std::panic::catch_unwind(|| recorded_merge("none", at, &merge))
+            .expect_err(&fetched)
+            .downcast::<String>()
+            .expect("text");
+        assert!(
+            said.contains("a merge of FETCH_HEAD but"),
+            "{fetched}: {said}"
+        );
+    }
 }
 
 #[test]

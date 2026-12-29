@@ -100,11 +100,16 @@ fn lose(git_directory: &Path) {
 
 /// larch's clone beside another one (#10100), with the arguments that the unit
 /// tests of `/implement-epic` see it send: it copies the objects the other has,
-/// so it works where the server lost one, and then needs the other no more. A
-/// lender that lost one fails it.
+/// so it works where the server lost one, and then needs the other no more. The
+/// other is a sibling, or of another run. A sibling that lost one fails it, and a
+/// plain clone beside it is whole.
 #[test]
 fn a_clone_copies_the_objects_that_another_has() {
-    for broken in [false, true] {
+    for (lender, broken) in [
+        ("s1-1", false),
+        ("another run/steps/s7/clones/s7-1/.git", false),
+        ("s1-1", true),
+    ] {
         let folder = RunFolder::new();
         let at = folder.path();
         let must = |directory: &Path, arguments: &[&str]| {
@@ -127,11 +132,21 @@ fn a_clone_copies_the_objects_that_another_has() {
         } else {
             at.join("served.git")
         });
+        // A sibling is named by its folder, another run's by its whole path.
+        let other = at.join(lender);
+        let named = if lender == "s1-1" {
+            lender.to_owned()
+        } else {
+            let run = other.parent().expect("its clone");
+            fs::create_dir_all(run.parent().expect("clones")).expect("clones");
+            fs::rename(at.join("s1-1"), run).expect("another run's");
+            other.display().to_string()
+        };
         fs::create_dir(at.join("s1-2")).expect("claimed");
         let line = [
             "clone",
             "--reference-if-able",
-            "s1-1",
+            &named,
             "--dissociate",
             &url,
             "s1-2",
@@ -141,10 +156,12 @@ fn a_clone_copies_the_objects_that_another_has() {
         if broken {
             assert_eq!(output.status.code(), Some(128));
             assert_eq!(said, CLONE_FROM_A_BROKEN_LENDER);
+            must(at, &["clone", &url, "s1-3"]);
+            must(&at.join("s1-3"), &["fsck", "--connectivity-only"]);
             continue;
         }
         assert!(output.status.success(), "{said}");
-        fs::remove_dir_all(at.join("s1-1")).expect("the sibling goes");
+        fs::remove_dir_all(other).expect("the other goes");
         let clone = at.join("s1-2");
         assert!(!clone.join(".git/objects/info/alternates").exists());
         must(&clone, &["fsck", "--connectivity-only"]);

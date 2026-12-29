@@ -98,7 +98,7 @@ mod work_outside_tests {
             .collect();
         let setup = Setup {
             bin: scratch.join("bin"),
-            clis: Programs::default(),
+            clis: Programs::default().without_git(),
             record: scratch.join("record"),
             transcripts: scratch.join("transcripts"),
             world,
@@ -125,7 +125,7 @@ mod work_outside_tests {
             .iter()
             .position(|argument| argument == "--output-last-message");
         let out = &arguments[out.expect("an answer's file") + 1];
-        fs::copy(at("answer"), out).expect("answer");
+        fs::copy(at("answer"), called.directory.join(out)).expect("answer");
         let started = json!({"type": "thread.started", "thread_id": THREAD});
         let turn = json!({"type": "turn.completed",
             "usage": {"input_tokens": 10, "cached_input_tokens": 4, "output_tokens": 3}});
@@ -184,7 +184,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let json = self.record.with_extension("cursor.json");
             fs::write(&json, result.to_string()).expect("cursor answer");
             self.clis.answer("cursor", move |called| {
-                let creates = called.arguments.iter().any(|name| name == "create-chat");
+                let creates = called.arguments == ["agent", "create-chat"];
                 std::future::ready(Reply::says(if creates {
                     format!("{CHAT}\n")
                 } else {

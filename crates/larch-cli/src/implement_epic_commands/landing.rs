@@ -2739,9 +2739,7 @@ pub async fn land_given(
     let given_any = given.is_some();
     if let Some((prs, heads)) = given {
         check_given(table.protocol, row.state, &row.mr, &prs, &heads)?;
-        if !row.mr.is_empty() {
-            round_inputs::hold_own(forge, run, &row, &prs).await?;
-        }
+        round_inputs::hold_own(forge, run, &row, &prs).await?;
         if let Some(why) = reviewing::replaced(&row, &prs, &heads) {
             return Err(why);
         }

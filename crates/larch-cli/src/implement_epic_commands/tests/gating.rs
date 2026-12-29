@@ -6,6 +6,7 @@ mod gating_tests {
     use crate::implement_epic_commands::{
         CiWaitArgs,
         gating::{How, gated_wait, gated_wait_after},
+        land_check::land_check,
         landing::{CiResult, CiStopKind, ci_wait_for, ci_wait_verb, land, land_given, patient},
         scripted::{reformat_make, reformat_settle},
     };
@@ -1760,8 +1761,24 @@ mod gating_tests {
         assert_eq!(starts(&world), 1);
     }
 
+    /// Reserve round 1 of `s1` for `prs`, each named for the step's issue.
+    fn reserve(world: &World, prs: &[&str]) {
+        let dir = world.run.step_dir("s1").expect("dir");
+        let line = format!("2026-01-01T00:00:00Z\t{}\n", prs.join(","));
+        std::fs::write(dir.join("round-1"), line).expect("round 1");
+        let table = world.run.table().expect("table");
+        let issue = table.steps[0].issue.clone().expect("issue");
+        let mut state = world.forge.state();
+        for pr in prs {
+            let change = state.changes.get_mut(*pr).expect("pr");
+            "2-feature".clone_into(&mut change.branch);
+            change.description = format!("part of {issue}");
+        }
+        drop(state);
+    }
+
     /// A protocol-2 world whose step `s1` is in `state` with no PR recorded,
-    /// reviewed at `HEAD`, CI green.
+    /// one that round 1 reserved, reviewed at `HEAD`, CI green.
     fn owners(kind: ForgeKind, state: StepState, merge_after: &[&str]) -> (World, String) {
         let (world, pr, project) = world(kind);
         world.run.write("protocol", "2\n").expect("protocol");
@@ -1785,6 +1802,7 @@ mod gating_tests {
             .save_table(&StateTable::new(vec![step, other]))
             .expect("table");
         super::super::reviewed_at(&world.run.step_dir("s1").expect("dir"), HEAD);
+        reserve(&world, &[&pr]);
         (world, pr)
     }
 
@@ -1848,6 +1866,7 @@ mod gating_tests {
             let other = format!("{}{}4", names(kind).app, names(kind).change);
             world.forge.add_project(names(kind).app);
             world.forge.add_change(&other, "other", HEAD);
+            reserve(&world, &[&pr, &other]);
             let refused = owner_lands(&world, &[&pr, &other], &[HEAD, HEAD])
                 .expect_err("two projects not yet merged");
             assert!(
@@ -1873,6 +1892,42 @@ mod gating_tests {
                     .exists(),
                 "nothing locked"
             );
+        }
+    }
+
+    /// #10081: a step with no PR recorded lands no sibling's, whose issue may
+    /// be the same, and with `--check` neither. An agreed one takes no PR that
+    /// the state does not list.
+    #[test]
+    fn a_step_with_no_pr_recorded_lands_only_its_own() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (world, pr) = owners(kind, StepState::Review, &[]);
+            let refused = || {
+                let landed = owner_lands(&world, &[&pr], &[HEAD]);
+                let checked = block_on(land_check(
+                    world.dyn_forge(),
+                    &world.pace,
+                    &world.run,
+                    "s1",
+                    std::slice::from_ref(&pr),
+                    &[HEAD.to_owned()],
+                ));
+                assert_eq!(landed, checked);
+                landed.expect_err("refused")
+            };
+            let mut table = world.run.table().expect("table");
+            let sibling = table.get_mut("s2").expect("s2");
+            sibling.mr = vec![pr.clone()];
+            sibling.head = vec![HEAD.to_owned()];
+            world.run.save_table(&table).expect("table");
+            let why = refused();
+            assert!(why.contains("it is step s2's"), "{why}");
+            let sibling = table.get_mut("s2").expect("s2");
+            sibling.mr.clear();
+            sibling.head.clear();
+            table.get_mut("s1").expect("s1").state = StepState::Agreed;
+            world.run.save_table(&table).expect("table");
+            assert_eq!(refused(), format!("the step's PRs are -, not {pr}"));
         }
     }
 

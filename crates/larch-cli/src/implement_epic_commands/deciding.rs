@@ -10,12 +10,11 @@ use super::{
     binding::{is_gitlab, with_forge},
     bindings,
     checkpoint::migrated,
-    merge_target::reserved_prs,
     posting::{UNCONFIRMED_EXIT, Unposted},
     publishing::{Destination, establish},
     read_file,
     round_files::{RoundLock, comments_of, evidence_files, post_once, run_account},
-    round_inputs::{hold_own, listed},
+    round_inputs::{hold_own, listed, round_prs},
     steps::step_of,
     write_atomic,
 };
@@ -85,8 +84,7 @@ fn verified(
     migrated: bool,
     fix: &caps::LastFix,
 ) -> Result<(String, String), String> {
-    let mut given = inputs::of_round(files, round)?
-        .map_or_else(|| reserved_prs(dir, round), |record| record.references());
+    let mut given = round_prs(dir, files, round)?;
     if given.is_empty() {
         given = inputs::records(&row.name, files)
             .max_by_key(|record| record.round)

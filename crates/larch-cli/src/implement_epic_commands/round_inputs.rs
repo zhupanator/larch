@@ -5,7 +5,9 @@
 use super::{
     Run, all_file_names,
     cleaning::clones_dir,
-    file_names, posting,
+    file_names,
+    merge_target::reserved_prs,
+    posting,
     publishing::{Destination, establish, reserved},
     read_optional_file,
     round_files::{self, check_pr},
@@ -452,6 +454,32 @@ pub(super) fn listed(step: &Step, given: &[String]) -> Vec<String> {
     } else {
         step.mr.clone()
     }
+}
+
+/// The PRs of round `round`, in order: those its record names, else those of
+/// its reservation; none with neither.
+///
+/// # Errors
+/// A record that is not the round's.
+pub(super) fn round_prs(dir: &Path, files: &Files, round: u32) -> Result<Vec<String>, String> {
+    Ok(inputs::of_round(files, round)?
+        .map_or_else(|| reserved_prs(dir, round), |record| record.references()))
+}
+
+/// The whole list of `step`'s PRs, in order, for a call given `prs`, the list
+/// or only some of it: that of `round` or the state, by [`listed`], and after
+/// it each other of `prs`; or `prs`, when it holds all of that.
+pub(super) fn whole(step: &Step, round: &[String], prs: &[String]) -> Vec<String> {
+    let mut list = listed(step, round);
+    if holds(prs, &list) {
+        return prs.to_vec();
+    }
+    for pr in prs {
+        if !list.contains(pr) {
+            list.push(pr.clone());
+        }
+    }
+    list
 }
 
 /// Whether something but the call shows `change` to be `step`'s, by the rule of

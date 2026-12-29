@@ -729,10 +729,10 @@ pub fn holds(prs: &[String], recorded: &[String]) -> bool {
 /// Check the PRs and heads an owner gives `land` (`--prs`, `--heads`).
 ///
 /// They are given together, one 40-hex head a PR, each PR naming its
-/// project, and a step that is `doing`, `review` or `agreed`. When the row
-/// names PRs they are those, and before the step agreed also a list that
-/// [`holds`] them: that its other PRs are the step's is the caller's check. Only a protocol-2 run takes them. That the PRs not
-/// yet merged are in one project is [`landing_project`]'s check, after the
+/// project, and a step that is `doing`, `review` or `agreed`. They are the PRs
+/// the row names, and before the step agreed also a list that [`holds`] them:
+/// that its other PRs are the step's is the caller's check. Only a protocol-2
+/// run takes them. That the PRs not yet merged are in one project is [`landing_project`]'s check, after the
 /// forge is read.
 ///
 /// # Errors
@@ -767,10 +767,14 @@ pub fn check_given(
         return Err(format!("`{pr}` names no project"));
     }
     let grown = state != StepState::Agreed && holds(prs, recorded);
-    if !recorded.is_empty() && recorded != prs && !grown {
+    if recorded != prs && !grown {
         return Err(format!(
             "the step's PRs are {}, not {}",
-            recorded.join(","),
+            if recorded.is_empty() {
+                "-".to_owned()
+            } else {
+                recorded.join(",")
+            },
             prs.join(",")
         ));
     }
@@ -1292,6 +1296,7 @@ mod tests {
         assert!(grown(StepState::Review, &one, &[pr(1), pr(2)]));
         assert!(grown(StepState::Doing, &two, &[pr(1), pr(2), pr(3)]));
         assert!(!grown(StepState::Agreed, &one, &[pr(1), pr(2)]));
+        assert!(!grown(StepState::Agreed, &[], &[pr(1)]));
         assert!(!grown(StepState::Review, &two, &[pr(1), pr(2)]));
         assert!(!grown(StepState::Review, &two, &[pr(3), pr(1), pr(2)]));
         assert!(!grown(StepState::Review, &one, &[pr(1), pr(1)]));

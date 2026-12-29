@@ -51,9 +51,7 @@ pub async fn land_check(
     }
     let row = table.get(name).ok_or_else(|| format!("no step `{name}`"))?;
     check_given(table.protocol, row.state, &row.mr, prs, heads)?;
-    if !row.mr.is_empty() {
-        round_inputs::hold_own(forge, run, row, prs).await?;
-    }
+    round_inputs::hold_own(forge, run, row, prs).await?;
     if let Some(why) = reviewing::replaced(row, prs, heads) {
         return Err(why);
     }

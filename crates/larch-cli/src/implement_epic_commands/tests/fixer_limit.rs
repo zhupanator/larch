@@ -3,6 +3,7 @@
 //! and `fixer-check`; protocol 1's fixer refused (#9212). On both forges.
 #[cfg(test)]
 mod fixer_limit_tests {
+    use super::super::publishing::publishing_tests::inputs;
     use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
         AwaitFileArgs, BriefArgs, FixerCheckArgs, Outcome, Run,
@@ -1060,7 +1061,7 @@ mod fixer_limit_tests {
             state.changes.get_mut(&pr).expect("pr").description = words;
             drop(state);
             // The parts of a split share an issue.
-            table.get_mut("s5").expect("s5").mr = vec![pr];
+            table.get_mut("s5").expect("s5").mr = vec![pr.clone()];
             table.get_mut("s5").expect("s5").head = vec![HEAD.to_owned()];
             world.run.save_table(&table).expect("table");
             let refused = checked(&[]).expect_err("a sibling's");
@@ -1068,12 +1069,23 @@ mod fixer_limit_tests {
             table.get_mut("s5").expect("s5").mr.clear();
             table.get_mut("s5").expect("s5").head.clear();
             world.run.save_table(&table).expect("table");
-            // By `--prs` and by the round's reservation alike.
-            for prs in [&prs[..], &[]] {
+            let passes = |prs: &[String]| {
                 let outcome = checked(prs).expect("fixer-check");
                 assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
                 assert_eq!(outcome.lines[1], format!("heads {heads}"));
+            };
+            // By the whole list, by the opened one and by the round's
+            // reservation alike, and by its record with no reservation.
+            let opened = [pr];
+            for prs in [&prs[..], &opened, &[]] {
+                passes(prs);
             }
+            fs::remove_file(dir(&world).join("round-3")).expect("reservation");
+            let mut record = inputs(3, &prs);
+            "s4".clone_into(&mut record.step);
+            put(&world, "inputs-3.md", &record.text());
+            passes(&opened);
+            passes(&[]);
         }
     }
 

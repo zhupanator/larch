@@ -7,32 +7,19 @@ permissions:
 concurrency:
   group: exp-build-${{ github.event.pull_request.number }}
   cancel-in-progress: true
-env:
-  CARGO_INCREMENTAL: "0"
-  CARGO_PROFILE_TEST_DEBUG: "0"
-  CARGO_PROFILE_TEST_OPT_LEVEL: "0"
 jobs:
-  # Why the same build takes 102 to 217 s: processor, stolen time, disk, or memory?
-  machine:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+  # What stat and open+close cost on the two systems.
+  files:
     strategy:
       fail-fast: false
       matrix:
-        copy: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        os: [macos-26, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
-        with: {persist-credentials: false}
-      - uses: ./.github/actions/exp-setup
+        with: {persist-credentials: false, sparse-checkout: .github}
       - run: |
-          set -euo pipefail
-          unset PKG_CONFIG_PATH
-          T=$GITHUB_WORKSPACE/target/llvm-cov-target
-          eval "$(cargo llvm-cov show-env --sh)"; unset CARGO_LLVM_COV_SHOW_ENV
-          cpu=$(lscpu | sed -n 's/^Model name: *//p')
-          b0=$(date +%s%N); python3 -c 'x=0
-          for i in range(20000000): x+=i*i%7'; b1=$(date +%s%N)
-          sed -n 1p /proc/stat > a; s=$(date +%s)
-          cargo nextest run --no-run --all-features --locked --target-dir "$T" --package larch-cli --bin larch
-          e=$(date +%s); sed -n 1p /proc/stat > b
-          echo "RESULT machine compile=$((e-s)) onecore_ms=$(((b1-b0)/1000000)) $(paste -d' ' a b | awk '{t=0; for(i=2;i<=9;i++) t+=$(i+11)-$i; printf "steal=%.1f%% iowait=%.1f%% idle=%.1f%%", 100*($20-$9)/t, 100*($17-$6)/t, 100*($16-$5)/t}') cpu=$cpu"
+          uname -srm
+          if [ "$(uname)" = Darwin ]; then sysctl -n machdep.cpu.brand_string hw.ncpu; sw_vers -productVersion; else lscpu | sed -n 's/^Model name: *//p'; nproc; fi
+          for n in 1 2 3; do echo "RESULT repeat $n"; python3 .github/exp-price.py; done

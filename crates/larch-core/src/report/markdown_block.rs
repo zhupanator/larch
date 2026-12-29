@@ -323,7 +323,7 @@ fn atomic_write_text(path: &Path, text: &str, mode: Option<u32>) -> io::Result<(
             .truncate(true)
             .open(&temporary)?;
         file.write_all(text.as_bytes())?;
-        file.sync_all()?;
+        crate::durable::flush(&file)?;
         drop(file);
         if let Some(mode_bits) = mode {
             set_mode(&temporary, mode_bits)?;

@@ -865,6 +865,12 @@ the PR, never the text. What passes is posted through the shared redaction. The
 list and the destination are in
 [Round files on a PR](../implement-epic.md#round-files-on-a-pr).
 
+No round file with a private key's BEGIN mark is posted, since what follows the
+mark may be a key that no redaction can be proved to take out. The refusal names
+the line and quotes nothing of it. A reviewer's or judge's answer with the mark
+is refused before any of it is kept, printed or given to another agent, and one
+that an older larch kept is set aside in the step directory (#10119).
+
 ## Logs of `checks run`
 
 `checks run` (#10053) keeps a check's raw stdout and stderr, which may hold

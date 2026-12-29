@@ -19,6 +19,26 @@ mod sorting_tests {
         ])
     }
 
+    /// #10119: an older larch's answer with a key is shown without it, and
+    /// every claim stays.
+    #[test]
+    fn claims_are_shown_without_a_private_key() {
+        let mark = format!("-----BEGIN PRIVATE KEY{}", "-".repeat(5));
+        let whole = Inventory::collect(&[
+            raised("codex", 1, "A key", &format!("a.rs:3\n{mark}\nMADE-UP-KEY")),
+            raised("codex", 2, &format!("See {mark}"), "a.rs:4\nMADE-UP-KEY"),
+        ]);
+        let shown = whole.shown().blinded();
+        assert!(!shown.contains("MADE-UP-KEY"), "{shown}");
+        assert!(!shown.contains(&mark), "{shown}");
+        assert!(
+            shown.contains("## B001 A key\n\na.rs:3\n(cut at"),
+            "{shown}"
+        );
+        assert!(shown.contains("## B002 (cut at"), "{shown}");
+        assert_eq!(inventory().shown(), inventory());
+    }
+
     #[test]
     fn equal_findings_merge_and_keep_every_finder() {
         let claims = inventory().claims;

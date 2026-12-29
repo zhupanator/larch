@@ -11,7 +11,7 @@ Larch uses [pre-commit](https://pre-commit.com/) as the source of truth for lint
 | [jq](https://jqlang.github.io/jq/) | `.json` | JSON syntax validation |
 | [actionlint](https://github.com/rhysd/actionlint) | `.yml`, `.yaml` | GitHub Actions workflow validation |
 | [rustfmt](https://github.com/rust-lang/rustfmt) | `.rs` | Workspace formatting through `make rust-fmt`, using the toolchain pinned in `rust-toolchain.toml`. |
-| [Clippy](https://github.com/rust-lang/rust-clippy) | Changed Rust packages and targets | The default pre-commit hook calls the Rust-owned `scripts/larch.sh checks rust-clippy` with the absolute repository root and changed paths. It uses locked Cargo metadata to select only the affected default production targets or integration-test, example, benchmark, and binary targets. A shared target-family module selects every target in that family. It runs one default-feature Clippy configuration with warnings denied, incremental compilation off, and dev/test debug information off. CI separately runs `make rust-clippy` with its exhaustive all-target/all-feature contract. |
+| [Clippy](https://github.com/rust-lang/rust-clippy) | Changed Rust packages and targets | The default pre-commit hook calls the Rust-owned `scripts/larch.sh checks rust-clippy` with the absolute repository root and changed paths. It uses locked Cargo metadata to select only the affected default production targets or integration-test, example, benchmark, and binary targets. A shared target-family module selects every target in that family. It runs one default-feature Clippy configuration with warnings denied, incremental compilation off, and dev/test debug information off. CI separately runs `make rust-clippy` with its exhaustive all-target/all-feature contract. `clippy.toml` refuses direct flushes to disk outside `larch_core::durable` and the registry writer of `larch-lint`. |
 | [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) | `Cargo.lock`, Cargo manifests | CI checks advisories, allowed licenses, duplicate versions, wildcard requirements, and dependency sources through `deny.toml`. |
 | [agnix](https://github.com/agent-sh/agnix) | `SKILL.md`, `CLAUDE.md`, agent configs | AI agent configuration linting (config: `.agnix.toml`). The full repository scan is manual locally; the dedicated CI job runs it in strict mode. |
 | [lintlang](https://github.com/hermes-labs-ai/lintlang) | `agents/`, `.claude/agents/`, `skills/`, `.claude/skills/` | Static language checks for agent and skill prompts. CI runs the pinned release in the consolidated `agent-lint` job, reports HIGH and CRITICAL findings, and fails on either severity. |
@@ -337,7 +337,7 @@ particular, `rust-selection`, `rust-lint`, `rust-deny`,
 `rust-skip` are inputs to the stable Rust aggregates, not proof that every
 required Rust obligation ran.
 
-The ruleset requires a merge queue with `ALLGREEN`, a 60-minute check-response
+With a merge queue, the ruleset uses `ALLGREEN`, a 60-minute check-response
 timeout, `max_entries_to_build=1`, `max_entries_to_merge=1`,
 `min_entries_to_merge=1`, `min_entries_to_merge_wait_minutes=0`, and squash
 merges. The workflow receives `merge_group` `checks_requested` events and runs
@@ -345,13 +345,13 @@ the full, read-only validation lane before each merge. A push to `main`
 runs every check [once more](rust-testing.md#after-each-merge), and starts the
 trusted cache-publication workflow. That one may publish an expensive
 cache only from a successful `CI` merge-group source with the exact final main
-SHA, or, in a user-owned repository, by compiling the dependencies
+SHA, or, when `main` has no merge queue, by compiling the dependencies
 from the `main` checkout. Merge-group validation itself cannot write a cache. The publisher's
 lightweight cache jobs do not run validation checks. `strict_required_status_checks_policy`
-remains false: the merge queue, rather than a stale branch-head check, validates
+then remains false: the merge queue, rather than a stale branch-head check, validates
 the integrated candidate against the current queued base.
 
-If GitHub cannot provide a merge queue, enable
+Without a merge queue, enable
 `strict_required_status_checks_policy` with this same source-bound context list
 and record the reason in the tracking issue. Keep the `merge_group` trigger so
 the workflow remains ready for a later queue activation.

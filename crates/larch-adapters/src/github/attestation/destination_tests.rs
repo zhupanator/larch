@@ -1,11 +1,18 @@
-//! Genuine destination release bundles exercise the complete signature policy.
+//! Genuine release bundles exercise the complete signature policy.
+//!
+//! They were published while larch belonged to `zhupanov/larch`, which the
+//! policy no longer trusts. So the tests of signatures, digests, tags and trust
+//! roots require that repository, and
+//! `the_trusted_repository_refuses_every_bundle_of_the_previous_one` shows that
+//! production refuses the same bundles.
 
 #[cfg(test)]
 mod attestation_destination_tests {
     use super::super::{
         AttestationFuture, AttestationOperations, AttestationQuery, AttestationServiceError,
         AttestationServiceErrorKind, AttestationTransport, OctocrabAttestationTransport,
-        TrustDomain, fixture_root, trust_root_failure,
+        SourceRepository, TrustDomain, fixture_root, parse_bundle, statement, trust_root_failure,
+        validate_artifact_statement, validate_certificate_extensions, validate_release_statement,
     };
     use crate::github::OctocrabGitHubService;
     use larch_core::{
@@ -27,6 +34,16 @@ mod attestation_destination_tests {
         include_bytes!("../../../tests/fixtures/larch-rotated-release.sigstore.json");
     const PRE_ROTATION_GITHUB_ROOT: &str =
         include_str!("../../../tests/fixtures/github-trusted-root-pre-rotation.json");
+
+    const PREVIOUS_REPOSITORY: &str = "zhupanov/larch";
+
+    /// The whole policy, but for the repository that published the fixtures.
+    fn previous_operations<'a, T: AttestationTransport>(
+        transport: &'a T,
+        roots: impl Fn(TrustDomain) -> Result<TrustedRoot, AttestationServiceError> + Send + Sync + 'a,
+    ) -> AttestationOperations<'a, T> {
+        AttestationOperations::with_fixed_roots(transport, roots).of_repository(PREVIOUS_REPOSITORY)
+    }
 
     struct Bundles(Mutex<Vec<Vec<u8>>>);
 
@@ -120,12 +137,9 @@ mod attestation_destination_tests {
         request: &ArtifactAttestationRequest,
     ) -> AttestationServiceErrorKind {
         let transport = Bundles(Mutex::new(bundles));
-        run(
-            AttestationOperations::with_fixed_roots(&transport, fixture_root)
-                .verify_artifact(request),
-        )
-        .expect_err("artifact refusal")
-        .kind()
+        run(previous_operations(&transport, fixture_root).verify_artifact(request))
+            .expect_err("artifact refusal")
+            .kind()
     }
 
     fn release_failure(
@@ -133,38 +147,74 @@ mod attestation_destination_tests {
         request: &ImmutableReleaseAttestationRequest,
     ) -> AttestationServiceErrorKind {
         let transport = Bundles(Mutex::new(bundles));
-        run(
-            AttestationOperations::with_fixed_roots(&transport, fixture_root)
-                .verify_immutable_release(request),
-        )
-        .expect_err("release refusal")
-        .kind()
+        run(previous_operations(&transport, fixture_root).verify_immutable_release(request))
+            .expect_err("release refusal")
+            .kind()
     }
 
     #[test]
     fn accepts_real_destination_build_and_immutable_release_bundles() {
         let transport = Bundles(Mutex::new(vec![PROVENANCE.to_vec()]));
-        run(
-            AttestationOperations::with_fixed_roots(&transport, fixture_root)
-                .verify_artifact(&artifact_request()),
-        )
-        .expect("authentic destination build attestation");
+        run(previous_operations(&transport, fixture_root).verify_artifact(&artifact_request()))
+            .expect("authentic destination build attestation");
         let transport = Bundles(Mutex::new(vec![RELEASE.to_vec()]));
-        run(
-            AttestationOperations::with_fixed_roots(&transport, fixture_root)
-                .verify_immutable_release(&release_request()),
-        )
+        run(previous_operations(&transport, fixture_root)
+            .verify_immutable_release(&release_request()))
         .expect("authentic destination immutable release attestation");
     }
 
     #[test]
     fn accepts_release_bundle_signed_after_github_key_rotation() {
         let transport = Bundles(Mutex::new(vec![ROTATED_RELEASE.to_vec()]));
-        run(
-            AttestationOperations::with_fixed_roots(&transport, fixture_root)
-                .verify_immutable_release(&release_request_from(ROTATED_METADATA)),
-        )
+        run(previous_operations(&transport, fixture_root)
+            .verify_immutable_release(&release_request_from(ROTATED_METADATA)))
         .expect("immutable release attestation signed by GitHub's 2026-11-20 keys");
+    }
+
+    /// Nothing but the repository differs from the tests that accept these
+    /// bundles. A transferred repository's redirects don't extend trust.
+    #[test]
+    fn the_trusted_repository_refuses_every_bundle_of_the_previous_one() {
+        let provenance = Reusable(vec![PROVENANCE.to_vec()]);
+        let error = run(
+            AttestationOperations::with_fixed_roots(&provenance, fixture_root)
+                .verify_artifact(&artifact_request()),
+        )
+        .expect_err("provenance of the previous repository");
+        assert_eq!(error.kind(), AttestationServiceErrorKind::Verification);
+        for (bundle, captured) in [(RELEASE, METADATA), (ROTATED_RELEASE, ROTATED_METADATA)] {
+            let release = Reusable(vec![bundle.to_vec()]);
+            let error = run(
+                AttestationOperations::with_fixed_roots(&release, fixture_root)
+                    .verify_immutable_release(&release_request_from(captured)),
+            )
+            .expect_err("release of the previous repository");
+            assert_eq!(error.kind(), AttestationServiceErrorKind::Verification);
+        }
+    }
+
+    /// Each place that names the repository refuses the previous one by itself.
+    #[test]
+    fn certificate_and_statements_each_refuse_the_previous_repository() {
+        let bundle = parse_bundle(PROVENANCE).expect("bundle");
+        let signed = statement(&bundle).expect("statement");
+        let request = artifact_request();
+        let source_ref = request.tag().source_ref();
+        let previous = SourceRepository(PREVIOUS_REPOSITORY);
+        let identity = previous.workflow_identity(&source_ref);
+        let certificate = |repository| {
+            let commit = request.source_commit().as_str();
+            validate_certificate_extensions(&bundle, repository, &identity, commit, &source_ref)
+        };
+        certificate(previous).expect("the previous repository's certificate");
+        certificate(SourceRepository::TRUSTED).expect_err("another source repository");
+        validate_artifact_statement(&signed, &request, previous).expect("provenance");
+        validate_artifact_statement(&signed, &request, SourceRepository::TRUSTED)
+            .expect_err("provenance of another repository");
+        let release = statement(&parse_bundle(RELEASE).expect("bundle")).expect("statement");
+        validate_release_statement(&release, &release_request(), previous).expect("release");
+        validate_release_statement(&release, &release_request(), SourceRepository::TRUSTED)
+            .expect_err("release of another repository");
     }
 
     #[test]
@@ -258,17 +308,13 @@ mod attestation_destination_tests {
             TrustedRoot::from_json(PRE_ROTATION_GITHUB_ROOT).map_err(|_| trust_root_failure())
         };
         assert_eq!(
-            run(AttestationOperations::with_fixed_roots(&transport, stale)
-                .verify_immutable_release(&request))
-            .expect_err("pre-rotation root lacks GitHub's 2026-11-20 keys")
-            .kind(),
+            run(previous_operations(&transport, stale).verify_immutable_release(&request))
+                .expect_err("pre-rotation root lacks GitHub's 2026-11-20 keys")
+                .kind(),
             AttestationServiceErrorKind::Verification
         );
-        run(
-            AttestationOperations::with_fixed_roots(&transport, fixture_root)
-                .verify_immutable_release(&request),
-        )
-        .expect("post-rotation root verifies the same bundle");
+        run(previous_operations(&transport, fixture_root).verify_immutable_release(&request))
+            .expect("post-rotation root verifies the same bundle");
     }
 
     #[test]
@@ -276,12 +322,9 @@ mod attestation_destination_tests {
         let transport = Reusable(vec![PROVENANCE.to_vec()]);
         let wrong_root = |_: TrustDomain| fixture_root(TrustDomain::GitHub);
         assert_eq!(
-            run(
-                AttestationOperations::with_fixed_roots(&transport, wrong_root)
-                    .verify_artifact(&artifact_request())
-            )
-            .expect_err("GitHub root cannot verify public-good provenance")
-            .kind(),
+            run(previous_operations(&transport, wrong_root).verify_artifact(&artifact_request()))
+                .expect_err("GitHub root cannot verify public-good provenance")
+                .kind(),
             AttestationServiceErrorKind::Verification
         );
     }
@@ -298,7 +341,7 @@ mod attestation_destination_tests {
             };
             fixture_root(domain)
         };
-        let operations = AttestationOperations::with_fixed_roots(&transport, counting);
+        let operations = previous_operations(&transport, counting);
         for _ in 0..3 {
             run(operations.verify_artifact(&artifact_request())).expect("artifact");
             run(operations.verify_immutable_release(&release_request())).expect("release");
@@ -318,7 +361,7 @@ mod attestation_destination_tests {
                 fixture_root(domain)
             }
         };
-        let operations = AttestationOperations::with_fixed_roots(&transport, flaky);
+        let operations = previous_operations(&transport, flaky);
         assert_eq!(
             run(operations.verify_immutable_release(&release_request()))
                 .expect_err("root load failed")
@@ -341,7 +384,7 @@ mod attestation_destination_tests {
         let broken =
             |_: TrustDomain| TrustedRoot::from_json(&text).map_err(|_| trust_root_failure());
         assert_eq!(
-            run(AttestationOperations::with_fixed_roots(&transport, broken)
+            run(previous_operations(&transport, broken)
                 .verify_immutable_release(&release_request()))
             .expect_err("invalid trust material")
             .kind(),

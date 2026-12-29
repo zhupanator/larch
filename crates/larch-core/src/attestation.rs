@@ -2,6 +2,13 @@
 
 use std::{collections::BTreeSet, error::Error, fmt};
 
+/// The one repository whose releases larch trusts, and that it releases to.
+///
+/// `scripts/larch.sh`, the marketplace descriptor and `MARKETPLACE_SOURCE` name
+/// it too, because none of them can read this constant. A transfer of the
+/// repository changes them all together.
+pub const RELEASE_REPOSITORY: &str = "zhupanator/larch";
+
 const MAX_ASSETS: usize = 100;
 
 /// Why caller-owned attestation input was rejected before transport access.

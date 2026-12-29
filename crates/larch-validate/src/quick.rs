@@ -13,7 +13,13 @@ use crate::worker::{last_lines, memory_kib};
 
 /// Files that every package is built or tested with.
 fn is_for_all(path: &str) -> bool {
-    ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"].contains(&path)
+    [
+        "Cargo.toml",
+        "Cargo.lock",
+        "clippy.toml",
+        "rust-toolchain.toml",
+    ]
+    .contains(&path)
         || [".cargo/", "fixtures/", "test_data/"]
             .iter()
             .any(|directory| path.starts_with(directory))
@@ -174,7 +180,7 @@ pub fn run(host: &dyn Host, root: &Path, memory_limit_kib: u64) -> Result<(), St
         children::stop(host, &directory)?;
         match ended? {
             Ended::Passed => println!("{} passed", step.name),
-            Ended::Failed => return Err(format!("{} failed\n{}", step.name, last_lines(&log))),
+            Ended::Failed(_) => return Err(format!("{} failed\n{}", step.name, last_lines(&log))),
             Ended::Stopped => {
                 return Err(format!(
                     "{} was stopped to protect the machine, not for a fault of the code",

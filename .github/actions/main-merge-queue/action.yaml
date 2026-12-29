@@ -1,0 +1,44 @@
+name: Look up the merge queue of main
+description: Say whether main has a merge queue, or fail when GitHub does not tell. Compiles nothing.
+
+inputs:
+  token:
+    description: Workflow token that can read the repository's contents.
+    required: true
+
+outputs:
+  merge-queue:
+    description: true or false.
+    value: ${{ steps.lookup.outputs.merge-queue }}
+
+runs:
+  using: composite
+  steps:
+    # The query sees a queue from a ruleset and one from classic branch
+    # protection, which the workflow's token can't read itself. A missing branch
+    # also answers that it has no queue, so the query asks for main as well.
+    - name: Look up the merge queue
+      id: lookup
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+        query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){ref(qualifiedName:"refs/heads/main"){id} mergeQueue(branch:"main"){id}}}'
+        for attempt in 1 2 3; do
+          if answer="$(gh api graphql -f query="$query" -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}")" &&
+            merge_queue="$(jq -er '.data.repository |
+              if (.ref.id | type) != "string" then error("the answer does not show main")
+              elif has("mergeQueue") | not then error("the answer says nothing of a merge queue")
+              elif .mergeQueue == null then "false"
+              elif (.mergeQueue.id | type) == "string" then "true"
+              else error("the merge queue has no id") end' <<< "$answer")"; then
+            printf 'merge-queue=%s\n' "$merge_queue" >> "$GITHUB_OUTPUT"
+            printf 'main has a merge queue: %s\n' "$merge_queue"
+            exit 0
+          fi
+          printf 'merge queue lookup %s of 3 failed\n' "$attempt" >&2
+          [ "$attempt" = 3 ] || sleep 5
+        done
+        printf '::error::Cannot tell whether main has a merge queue, so no Rust cache is produced or promoted\n'
+        exit 1

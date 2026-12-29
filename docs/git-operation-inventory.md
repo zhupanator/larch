@@ -50,7 +50,7 @@ installed Git: the secret scans use it and build nothing. The rule
 
 Issue #10065 adds `make validate`, which no release holds. Its driver,
 `crates/larch-validate`, is built by `rustc` alone and so can't use `GitCli`.
-All its Git calls are in `src/git.rs`, with object ids checked before they are
+All its Git calls go through `src/git.rs`, with object ids checked before they are
 arguments. `scripts/validate-changed-files.sh` names the changed files for the
 linters before anything is compiled.
 

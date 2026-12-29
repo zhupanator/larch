@@ -63,3 +63,63 @@ deletion, or other source mutations need separate authorization.
 
 Use the [recovery procedure](recovery.md) for interrupted stages, configuration
 or release failures, and the final open-PR handoff.
+
+## The move to zhupanator/larch
+
+After release 61.2.0 GitHub transferred `zhupanov/larch` to the organization
+`zhupanator`. Issues, history, releases and `stable` moved with it. Signed
+provenance didn't: every attestation up to 61.2.0 names `zhupanov/larch` or, for
+the oldest releases, `character-ai/larch`. GitHub no longer serves those of
+`zhupanov/larch` for the moved repository. The release policy trusts
+`zhupanator/larch` alone. Users follow [Moving from
+zhupanov/larch](../installation-and-setup.md#moving-from-zhupanovlarch).
+
+### The first release from the new repository
+
+`/release` builds its driver from the checkout, so the installed release can be
+an old one. Before `/release`, in the checkout:
+
+1. Point `origin` at the new name. `release prepare` refuses or can't read the
+   old one:
+
+   ```bash
+   git remote set-url origin git@github.com:zhupanator/larch.git
+   git fetch origin && git checkout main && git merge --ff-only origin/main
+   ```
+
+2. Run the user's block of the move now, without the check for a release and
+   without its last command, `claude plugin update`. The registration then
+   already has the new name, so Step 7 is an ordinary upgrade with its rollback.
+   Without this, Step 7 removes the registration and adds it again, which also
+   drops larch's saved plugin options and the entries of projects. `claude
+   plugin marketplace list` must show the new URL.
+
+Then run `/release`. These things show only now, in this order:
+
+- Step 5, `release-assets`: the workflow verifies the new repository's first
+  build attestations before it uploads the assets.
+- Step 6, `release-finish`: the driver verifies GitHub's first release
+  attestation of the new repository, after publication and before Latest and
+  `stable` move.
+- Step 7: the checkout's bootstrap verifies the release through `gh`, and the
+  new plugin root installs its executable.
+
+If verification fails in Step 5, nobody can see the version. The workflow runs
+the source of the tag, so a corrected driver isn't enough. Fix the policy in a
+pull request and merge it. Roll the draft back as the
+[runbook](../../.claude/skills/release/references/first-projection-release-runbook.md#rollback-before-publication)
+says. Then run the `## Driver source` fence with the merge commit of the fix as
+`DRIVER_SOURCE`. Reconciliation leaves the fix out, so add it to `notes.md`
+yourself and run the redaction fence of Step 3 again. Resume Step 5 from its
+stage fence with the same version. As `PR_NUMBER` give the pull request of the
+fix, there and in all later commands: its merge commit has the same version and
+holds the fix.
+
+If verification fails in Step 6, first ask whether the release is still a draft
+(`gh release view "v${NEW_VERSION}" --repo "$REPO" --json isDraft`). A draft goes
+the way of Step 5. A published release can't be staged again, but Latest and
+`stable` still name the previous one, so no installation gets it. Merge the fix,
+use that commit as `DRIVER_SOURCE`, and repeat Step 6 with the same version, pull
+request and source commit. Never promote by hand.
+
+After the release, add its genuine bundles to the attestation fixtures.

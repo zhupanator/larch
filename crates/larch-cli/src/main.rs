@@ -2711,7 +2711,7 @@ struct PromoteReleaseArguments {
 
 #[derive(Args)]
 struct PromoteLatestArguments {
-    #[arg(long = "repo", default_value = "zhupanov/larch")]
+    #[arg(long = "repo", default_value = larch_core::RELEASE_REPOSITORY)]
     repository: String,
     #[arg(long)]
     dry_run: bool,
@@ -2807,7 +2807,7 @@ struct ClassifyBumpArguments {
 
 #[derive(Args)]
 struct PrepareReleaseArguments {
-    /// Default: the checkout's repository, or `zhupanov/larch`.
+    /// Default: the checkout's repository, or `zhupanator/larch`.
     #[arg(long = "repo", value_parser = parse_repository)]
     repository: Option<larch_core::GitHubRepositoryRef>,
     #[arg(long, value_parser = ["major", "minor", "patch"])]
@@ -2822,7 +2822,7 @@ struct PrepareReleaseArguments {
 
 #[derive(Args)]
 struct ReconcileNotesArguments {
-    #[arg(long = "repo", default_value = "zhupanov/larch", value_parser = parse_repository)]
+    #[arg(long = "repo", default_value = larch_core::RELEASE_REPOSITORY, value_parser = parse_repository)]
     repository: larch_core::GitHubRepositoryRef,
     #[arg(long)]
     baseline_tag: String,

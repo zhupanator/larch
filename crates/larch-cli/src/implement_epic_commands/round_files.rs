@@ -384,6 +384,15 @@ pub(super) fn carries_counted(dir: &Path) -> bool {
     })
 }
 
+/// [`carries_counted`], but for an answer that is still to be posted, which no
+/// fetch can verify.
+pub(super) fn carries_unowed(dir: &Path) -> bool {
+    let owed = |name: &str| posting::owed(dir, name).is_ok_and(|owed| owed.is_some());
+    read_carried(dir).map_or(true, |carried| {
+        (carried.names.iter()).any(|name| is_counted(name) && !owed(name))
+    })
+}
+
 /// Rule 6: write each chosen file the directory lacks, replace a carried
 /// copy, and keep every other local file and every local marker vote. A
 /// carried copy leaves the list only once the posted text is in its place;
@@ -638,7 +647,7 @@ fn write_unless_late(dir: &Path, file: &str, content: &str, seconds: f64) -> Res
     let _lock = RoundLock::take(dir, &format!("write {file}"), seconds)?;
     if let Some(round) = rounds::round_of_any(file) {
         let names = file_names(dir);
-        if rounds::later_round(names.iter().map(String::as_str), round) {
+        if rounds::later_round(names.iter().map(String::as_str), round).is_some() {
             return Ok(false);
         }
     }

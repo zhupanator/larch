@@ -39,7 +39,7 @@ use larch_core::{
             ChangedFile, Check, CheckState, Conclusion, HeadPipeline, Optional, Producer,
             gating_state, gitlab_checkout_error, gitlab_default_reason, gitlab_default_retryable,
             gitlab_fetch_failed, head_pipeline, hold_created, landed_change, listed_retries,
-            merge_commit_of, only_created_move, reconcile, unexplained,
+            measured, merge_commit_of, only_created_move, reconcile, unexplained,
         },
         ci_absence::{Evidence, Unshown},
         forge::{
@@ -1656,15 +1656,7 @@ impl<'a> GitLabRunForge<'a> {
             .commit
             .id;
         let checks = self.pipeline_checks(project, &head).await?;
-        Ok(checks
-            .iter()
-            .filter_map(|check| {
-                Some((
-                    check.label(),
-                    u64::try_from(check.completed? - check.started?).ok()?,
-                ))
-            })
-            .collect())
+        Ok(measured(&checks))
     }
 
     async fn merge_change(

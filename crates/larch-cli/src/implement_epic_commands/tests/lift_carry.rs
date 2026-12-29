@@ -1,5 +1,6 @@
-//! `lift-carry` (#9202) in scratch repositories with real `git`, on both
-//! fake forges, each PR a fork PR read through its target's head ref.
+//! `lift-carry` (#9202) in scratch repositories, on both fake forges, each PR a
+//! fork PR read through its target's head ref. What `git` makes of each merge and
+//! range is recorded in `test_data/git-answers/lift_carry.json`.
 #[cfg(test)]
 pub(super) mod lift_carry_tests {
     use super::super::{
@@ -10,6 +11,7 @@ pub(super) mod lift_carry_tests {
     use crate::implement_epic_commands::{
         Run, WaitingAddArgs,
         lift_carry::{LiftCarryArgs, lift_carry},
+        programs::set_test_programs,
         steps::waiting_add,
     };
     use clap::Parser;
@@ -17,11 +19,14 @@ pub(super) mod lift_carry_tests {
         forge::ForgeKind,
         table::{StateTable, Step, StepKind, StepState},
     };
+    use larch_test_support::{RecordedGit, RunFolder, git, prepared, recorded_merge};
     use std::{
         fs,
         path::{Path, PathBuf},
-        process::Command,
+        sync::Arc,
     };
+
+    const GROUP: &str = "lift_carry";
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
 
@@ -29,24 +34,6 @@ pub(super) mod lift_carry_tests {
     struct CarryCli {
         #[command(flatten)]
         args: LiftCarryArgs,
-    }
-
-    pub(in super::super) fn git(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
-            .args(args)
-            .current_dir(dir)
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_OBJECT_DIRECTORY")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-            .output()
-            .expect("git runs");
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
     }
 
     fn commit(root: &Path, files: &[(&str, &str)], message: &str) -> String {
@@ -61,7 +48,7 @@ pub(super) mod lift_carry_tests {
     /// A work repository and the target project's bare repository the
     /// forge serves.
     pub(in super::super) struct Repos {
-        _dir: tempfile::TempDir,
+        _dir: RunFolder,
         pub(in super::super) work: PathBuf,
         pub(in super::super) served: PathBuf,
         /// The PR's commit, the head the lift was given at.
@@ -73,9 +60,20 @@ pub(super) mod lift_carry_tests {
     /// `main` with `f` and `g`; the PR branch `topic` edits `f`'s first line;
     /// `main` then edits `g`.
     pub(in super::super) fn repos() -> Repos {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let work = dir.path().join("work");
-        let served = dir.path().join("served.git");
+        set_test_programs(Arc::new(RecordedGit::new(GROUP)));
+        let (dir, from) = prepared("repos", build);
+        Repos {
+            work: dir.path().join("work"),
+            served: dir.path().join("served.git"),
+            _dir: dir,
+            from,
+        }
+    }
+
+    /// Fill `root` for [`repos`]: the PR's commit.
+    fn build(root: &Path) -> String {
+        let work = root.join("work");
+        let served = root.join("served.git");
         fs::create_dir(&work).expect("work");
         git(&work, &["init", "-q", "-b", "main"]);
         commit(&work, &[("f", LINES), ("g", LINES)], "base");
@@ -84,17 +82,12 @@ pub(super) mod lift_carry_tests {
         git(&work, &["checkout", "-q", "main"]);
         commit(&work, &[("g", &LINES.replace("eight", "EIGHT"))], "target");
         git(&work, &["checkout", "-q", "topic"]);
-        git(dir.path(), &["init", "-q", "--bare", "served.git"]);
+        git(root, &["init", "-q", "--bare", "served.git"]);
         git(
             &served,
             &["config", "uploadpack.allowAnySHA1InWant", "true"],
         );
-        Repos {
-            _dir: dir,
-            work,
-            served,
-            from,
-        }
+        from
     }
 
     fn head_ref(kind: ForgeKind) -> &'static str {
@@ -298,7 +291,8 @@ pub(super) mod lift_carry_tests {
         git(&repos.work, &["checkout", "-q", "main"]);
         commit(&repos.work, &[("f", &LINES.replace("one", "uno"))], "clash");
         git(&repos.work, &["checkout", "-q", "topic"]);
-        git(&repos.work, &["merge", "-q", "--no-edit", "main"]);
+        let merged = recorded_merge(GROUP, &repos.work, &["merge", "-q", "--no-edit", "main"]);
+        assert!(!merged, "no conflict");
         fs::write(repos.work.join("f"), LINES.replace("one", "ONE\nuno")).expect("resolve");
         git(&repos.work, &["add", "-A"]);
         git(&repos.work, &["commit", "-q", "--no-edit"]);

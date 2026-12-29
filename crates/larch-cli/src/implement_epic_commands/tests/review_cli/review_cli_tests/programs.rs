@@ -10,10 +10,10 @@ use larch_core::{
 use std::{
     collections::BTreeMap,
     future::Future,
-    path::PathBuf,
+    path::{Path, PathBuf},
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -78,12 +78,15 @@ pub struct Called {
 
 pub type Answering = Pin<Box<dyn Future<Output = Reply> + Send>>;
 type Vendor = Arc<dyn Fn(Called) -> Answering + Send + Sync>;
+type AnsweringGit = Box<dyn Fn(&Path, &str, &[String]) -> Reply + Send + Sync>;
 
 /// A runner that starts nothing, but for what a test asks to be real.
 #[derive(Default)]
 pub struct Programs {
     vendors: Mutex<BTreeMap<&'static str, Vendor>>,
+    git: OnceLock<AnsweringGit>,
     real_git: AtomicBool,
+    no_git: AtomicBool,
     checked_out: AtomicBool,
     real_vendors: AtomicBool,
     /// The time limits that [`Reply::overruns`] ran out of.
@@ -100,6 +103,14 @@ impl Programs {
     ) {
         let vendor: Vendor = Arc::new(move |called| Box::pin(then(called)));
         self.vendors.lock().expect("vendors").insert(name, vendor);
+    }
+
+    /// Git answers with `then`, given its directory, subcommand and arguments.
+    pub fn answer_git(
+        &self,
+        then: impl Fn(&Path, &str, &[String]) -> Reply + Send + Sync + 'static,
+    ) {
+        assert!(self.git.set(Box::new(then)).is_ok(), "git answers already");
     }
 
     /// The program `name` answers as it did, each time once `wait` is over,
@@ -141,6 +152,12 @@ impl Programs {
         self.real_git.store(true, Ordering::Relaxed);
     }
 
+    /// Refuse every git command: nothing here has a clone.
+    pub fn without_git(self) -> Self {
+        self.no_git.store(true, Ordering::Relaxed);
+        self
+    }
+
     /// Start the reviewer CLIs found on the call's `PATH`: the test is of
     /// processes.
     pub fn with_vendors(&self) {
@@ -166,6 +183,12 @@ impl ExternalProcessRunner for Programs {
     ) -> ProcessFuture<'a> {
         let real = match request.program() {
             ExternalProgram::Git(operation) => {
+                assert!(
+                    !self.no_git.load(Ordering::Relaxed),
+                    "git {} {:?}",
+                    operation.subcommand(),
+                    request.arguments()
+                );
                 if operation.subcommand() == "checkout" {
                     self.checked_out.store(true, Ordering::Relaxed);
                 }
@@ -200,7 +223,10 @@ impl ExternalProcessRunner for Programs {
                 return Err(ProcessError::new(kind, "cancelled", None));
             }
             let reply = match vendor {
-                Err(subcommand) => recorded(subcommand, &called.arguments),
+                Err(subcommand) => match self.git.get() {
+                    Some(git) => git(&called.directory, subcommand, &called.arguments),
+                    None => recorded(subcommand, &called.arguments),
+                },
                 Ok(None) => {
                     let kind = ProcessErrorKind::Spawn;
                     return Err(ProcessError::new(kind, "no such program", None));

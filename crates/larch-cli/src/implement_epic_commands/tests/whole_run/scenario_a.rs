@@ -770,11 +770,3 @@ pub fn scenario_a(kind: ForgeKind) -> Harness {
     harness.finish();
     harness
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn scenario_a_runs_an_epic_from_its_plan_to_done() {
-        super::super::coverage::passes("a. plan to done");
-    }
-}

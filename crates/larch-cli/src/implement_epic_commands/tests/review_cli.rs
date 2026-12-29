@@ -1274,6 +1274,7 @@ fi
             refused("change to a tracked file");
             in_clone(&clone, &["reset", "--quiet", "--hard"]);
             in_clone(&clone, &["checkout", "--quiet", "low"]);
+            fs::create_dir_all(clone.join(".git/info")).expect("info");
             fs::write(clone.join(".git/info/exclude"), "up.txt\n").expect("exclude");
             fs::write(clone.join("up.txt"), "mine\n").expect("ignored");
             let error = setup.call(&args).expect_err("ignored");
@@ -7267,6 +7268,7 @@ fi
                 in_clone(&clone, &[&identity[..], &["commit", "-qm", "odd"]].concat());
                 let head = resolved(&clone, "HEAD").trim().to_owned();
                 in_clone(&clone, &["checkout", "-q", "HEAD~1"]);
+                fs::create_dir_all(clone.join(".git/info")).expect("info");
                 fs::write(clone.join(".git/info/exclude"), "*\n").expect("exclude");
                 let file = clone.join(&ignored);
                 fs::create_dir_all(file.parent().expect("parent")).expect("dirs");

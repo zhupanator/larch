@@ -15,7 +15,13 @@ pub fn lay_out(git_directory: &Path, bare: bool, branch: &str, more: &str) -> Re
     if git_directory.join("HEAD").exists() {
         unsupported("init of an existing repository");
     }
-    for folder in ["objects/pack", "refs/heads", "refs/tags", "info"] {
+    for folder in [
+        "objects/info",
+        "objects/pack",
+        "refs/heads",
+        "refs/tags",
+        "info",
+    ] {
         fs::create_dir_all(git_directory.join(folder)).map_err(failed)?;
     }
     fs::write(
@@ -46,6 +52,12 @@ pub fn quoted(value: &str) -> String {
     } else {
         value.to_owned()
     }
+}
+
+/// Whether `git` writes a setting's value otherwise than as it is. libgit2 doesn't
+/// where one of several values is set.
+pub fn needs_quotes(value: &str) -> bool {
+    value.is_empty() || value.trim() != value || value.contains(['"', '\\', '#', ';', '\n', '\t'])
 }
 
 /// Drop the sections without a setting, which libgit2 leaves and `git` doesn't.
@@ -85,19 +97,36 @@ impl Call<'_> {
     }
 
     pub fn config(&self, rest: &[&str]) -> Answer {
-        let parsed = parse("config", rest, &["--local"], &[]);
+        let parsed = parse("config", rest, &["--local", "--add", "--unset-all"], &[]);
         if !self.settings.is_empty() {
             unsupported("config with -c");
         }
-        let [key, value] = parsed.only_names() else {
-            unsupported("config but to set a value");
-        };
+        let names = parsed.all();
         let file = self.open_unchecked()?.commondir().join("config");
         let mut config = Config::new().map_err(said)?;
         config
             .add_file(&file, ConfigLevel::Local, false)
             .map_err(said)?;
-        config.set_str(key, value).map_err(said)?;
+        match (
+            names[..].as_ref(),
+            parsed.has("--add"),
+            parsed.has("--unset-all"),
+        ) {
+            ([key, value], false, false) => config.set_str(key, value),
+            // No value matches the first pattern, and each one the second.
+            ([key, value], true, false) => {
+                if needs_quotes(value) {
+                    unsupported("config --add of a value that needs quotes");
+                }
+                config.set_multivar(key, "(?!)", value)
+            }
+            ([key], false, true) => config.remove_multivar(key, ".*"),
+            _ => unsupported("config but to set or unset a value"),
+        }
+        .map_err(said)?;
+        if parsed.has("--unset-all") {
+            drop_empty_sections(&file)?;
+        }
         Ok(String::new())
     }
 }

@@ -29,6 +29,9 @@ pub struct StoredAnswers {
     answers: BTreeMap<String, Value>,
     /// The bytes of each file of git's object store, by its path there.
     objects: BTreeMap<String, Vec<u8>>,
+    /// The objects that only a repeated answer wrote, in packs of its own: they
+    /// are checked, and not stored.
+    spare: BTreeSet<String>,
 }
 
 impl StoredAnswers {
@@ -59,6 +62,7 @@ impl StoredAnswers {
             lines: BTreeMap::new(),
             answers: BTreeMap::new(),
             objects: BTreeMap::new(),
+            spare: BTreeSet::new(),
         };
         let mut said = Vec::new();
         for line in text.lines() {
@@ -104,10 +108,8 @@ impl StoredAnswers {
         if let Some(name) = read.objects.keys().find(|name| !used.contains(*name)) {
             return Err(format!("no answer wrote {name}"));
         }
-        read.objects.retain(|name, _| kept_objects.contains(name));
-        let (objects, answers) = (&read.objects, &read.answers);
-        read.lines
-            .retain(|name, _| objects.contains_key(name) || answers.contains_key(name));
+        used.retain(|name| !kept_objects.contains(name));
+        read.spare = used;
         Ok(read)
     }
 
@@ -154,6 +156,7 @@ impl StoredAnswers {
     pub fn text(&self) -> String {
         self.lines
             .iter()
+            .filter(|(name, _)| !self.spare.contains(*name))
             .flat_map(|(name, value)| [name, " ", value, "\n"])
             .collect()
     }
@@ -398,9 +401,12 @@ mod tests {
         let (one, two) = (clone("1a"), clone("2b"));
         let collected =
             format!("pack/pack-1a.idx {index}\naa {one}\npack/pack-2b.idx {index}\naa {two}\n");
-        let text = StoredAnswers::collected(&collected)
-            .expect("collected")
-            .text();
+        let read = StoredAnswers::collected(&collected).expect("collected");
+        assert!(
+            read.objects.contains_key("pack/pack-2b.idx"),
+            "left unchecked"
+        );
+        let text = read.text();
         assert_eq!(text, format!("aa {one}\npack/pack-1a.idx {index}\n"));
         StoredAnswers::stored(&text).expect("a file that can be read again");
     }

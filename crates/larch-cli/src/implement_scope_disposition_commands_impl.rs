@@ -1632,9 +1632,7 @@ mod scope_disposition_unit_tests {
     }
 
     fn fixture(plan_paths: &[&str], existing: &[&str]) -> (GitRepository, TempDir, PathBuf) {
-        let repository = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("git fixture");
+        let repository = GitRepository::in_process(GitFixture::Refs);
         let session = TempDir::new().expect("session root");
         let tmp_path = session.path().join("tmp");
         fs::create_dir_all(&tmp_path).expect("tmp");

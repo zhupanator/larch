@@ -188,11 +188,3 @@ pub fn scenario_j(kind: ForgeKind) -> Harness {
     harness.finish();
     harness
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn scenario_j_moves_a_stopped_run_and_finishes_it_on_the_copy() {
-        super::super::coverage::passes("j. a move to a patched copy");
-    }
-}

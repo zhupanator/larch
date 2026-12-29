@@ -2,8 +2,9 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 
 /// What a command of the driver says, and whether it succeeded.
 fn larch_validate(home: &Path, arguments: &[&str]) -> (bool, String) {
@@ -13,7 +14,6 @@ fn larch_validate(home: &Path, arguments: &[&str]) -> (bool, String) {
         .env("HOME", home)
         .env("LARCH_VALIDATE_STATE", home.join("state"))
         .env("LARCH_VALIDATE_TOOLS", home.join("tools"))
-        .env_remove("LARCH_VALIDATE_WATCH")
         .output()
         .expect("the driver");
     let text = String::from_utf8_lossy(&ended.stdout).into_owned();
@@ -49,7 +49,7 @@ fn tools(bin: &Path) {
 }
 
 #[test]
-fn only_the_command_for_it_starts_the_worker_for_open_pull_requests() {
+fn a_quick_run_begins_and_a_validation_is_started_and_waited_for() {
     let home = tempfile::tempdir().expect("home");
     let home = home.path();
     tools(&home.join("tools/bin"));
@@ -68,23 +68,50 @@ fn only_the_command_for_it_starts_the_worker_for_open_pull_requests() {
     git(&clone, &["add", "."]);
     git(&clone, &["commit", "--quiet", "--message", "One"]);
     git(&clone, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    // The supervisor's program can't take the place of this directory, so an
-    // attempt to start one leaves its lock file and starts nothing.
-    let watch = home.join("state/watch");
-    fs::create_dir_all(watch.join("larch-validate/full")).expect("directory");
-    let supervisor = watch.join("supervisor");
 
     let (_, quick) = larch_validate(home, &["quick"]);
     assert!(clone.join("target/validate/quick/lock").exists(), "{quick}");
-    assert!(!supervisor.exists(), "quick: {quick}");
 
     let (started, text) = larch_validate(home, &["start"]);
     assert!(started, "{text}");
     let (_, result) = larch_validate(home, &["wait"]);
     assert!(result.starts_with("FAIL git ls-remote failed"), "{result}");
-    assert!(!supervisor.exists(), "start: {text}");
+}
 
-    let (started, text) = larch_validate(home, &["watch"]);
-    assert!(!started, "{text}");
-    assert!(supervisor.exists(), "{text}");
+/// Run a shell with the name `name`, in which `HOME` is a directory that has a
+/// driver. It asks for the target that ends an old supervisor, and then goes on.
+/// `ps` shows its words as those of a program.
+fn asked_by(name: &str, verb: &str) -> Output {
+    let home = tempfile::Builder::new().prefix("a b").tempdir();
+    let home = home.expect("home");
+    let watch = home.path().join("watch");
+    fs::create_dir(&watch).expect("directory");
+    fs::write(watch.join("larch-validate"), "").expect("a driver");
+    let script = "make -C \"$1\" validate-watch-worker\necho goes on\n";
+    fs::write(home.path().join(verb), script).expect("a script");
+    Command::new("/bin/sh")
+        .arg0(name.replace("HOME", &home.path().display().to_string()))
+        .arg(verb)
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .current_dir(&home)
+        .env_remove("MAKEFLAGS")
+        .env_remove("MAKELEVEL")
+        .output()
+        .expect("a shell")
+}
+
+#[test]
+fn the_supervisor_of_an_older_branch_is_ended_and_nothing_else() {
+    let ended = asked_by("HOME/watch/larch-validate", "supervise");
+    assert_eq!(ended.status.signal(), Some(15), "{ended:?}");
+    for (name, verb) in [
+        ("HOME/watch/larch-validate", "start"),
+        ("/bin/sh", "supervise"),
+        ("/bin/sh", "larch-validate supervise x"),
+        ("/bin/sh HOME/watch/larch-validate", "supervise"),
+    ] {
+        let other = asked_by(name, verb);
+        assert!(other.status.success(), "{name} {verb}: {other:?}");
+        assert!(other.stdout.ends_with(b"goes on\n"), "{other:?}");
+    }
 }

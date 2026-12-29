@@ -62,7 +62,7 @@ pub const REPORTED: [&str; 9] = [
     "shellcheck",
     "test-harnesses-gate",
 ];
-/// The one that a confirmed failure is reported on.
+/// The one that holds back a merge: it is given last, and taken back.
 pub const FAILED: &str = "rust-coverage";
 /// Says who gives them on a pull request: `ci`, whose jobs then have these
 /// names, or `receipt`. Only `main`'s copy counts, so no branch can choose.

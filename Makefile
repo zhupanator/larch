@@ -148,7 +148,7 @@ lint-only:
 # Validation of a commit on the Mac (docs/validate.md). For larch development
 # only. The driver uses the standard library alone, so rustc builds it in
 # seconds, and the linters wait for no Cargo build.
-.PHONY: validate validate-watch validate-watch-worker validate-wait validate-quick validate-tools validate-linters heavy
+.PHONY: validate validate-watch-worker validate-wait validate-quick validate-tools validate-linters heavy
 VALIDATE_DRIVER := target/validate/larch-validate
 VALIDATE_PINS := crates/larch-validate/src/pins.rs .github/workflows/requirements-lint.txt .github/workflows/requirements-agent-linters.txt
 # One directory for each set of versions, so that no version replaces another.
@@ -160,17 +160,23 @@ $(VALIDATE_DRIVER): $(wildcard crates/larch-validate/src/*.rs) crates/larch-core
 	@rustc --edition=2024 --crate-name larch_validate crates/larch-validate/src/main.rs -o $(VALIDATE_DRIVER).$$PPID && mv $(VALIDATE_DRIVER).$$PPID $(VALIDATE_DRIVER)
 
 # Start in the background, or join an equal request. ARGS takes `--measure`,
-# `--threads N`, `--automatic`, `--progress DIR` and `--deadline EPOCH`.
+# `--threads N` and `--progress DIR`.
 validate: $(VALIDATE_DRIVER)
 	@$(VALIDATE_RUN) start $(if $(PR),--pr $(PR)) $(ARGS)
 
-# Start the supervisor of the worker that looks after open pull requests.
-validate-watch: $(VALIDATE_DRIVER)
-	@$(VALIDATE_RUN) watch
-
-validate-watch-worker: $(VALIDATE_DRIVER)
-	@$(VALIDATE_RUN) tools
-	@$(VALIDATE_RUN) watch-worker
+# A branch from before #10056 took the watcher of pull requests out still starts
+# its supervisor, which runs this target of main every 30 s and never ends by
+# itself. So this ends it, and nothing else. Remove it once no such branch is left.
+validate-watch-worker:
+	@supervisor=$$(ps -o ppid= -p $$PPID | tr -d ' '); \
+	words=$$(ps -ww -o command= -p "$$supervisor"); \
+	program="$${words%% supervise *}"; \
+	case "$$program" in */watch/larch-validate) ;; *) program= ;; esac; \
+	if [ -f "$$program" ] && [ "$$program" != "$$words" ]; then \
+		echo "the watcher is gone: ending its supervisor"; kill "$$supervisor"; \
+	else \
+		echo "the watcher of pull requests is gone, see docs/validate.md"; \
+	fi
 
 validate-wait: $(VALIDATE_DRIVER)
 	@$(VALIDATE_RUN) wait

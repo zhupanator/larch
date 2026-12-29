@@ -1058,20 +1058,18 @@ reader may treat it as such.
   ref.
 - `receipt-check` runs `main`'s copy of the check, never code of the pull
   request. Its token may read contents and pull requests and write checks, and
-  nothing else: the worker names the CI run to compare with. It refuses forks, and
-  compares its merge of head and base with GitHub's.
+  nothing else. It refuses forks, and compares its merge of head and base with
+  GitHub's.
 - `receipt-recall` runs `main`'s own code after a push to `main`, with a token of
   the same rights. It gives no good check: it only sets one back to waiting.
 - `main`'s copy of `.github/pull-request-checks`, or a branch name that starts
   with `receipt-proof/`, decides that a receipt gives the checks. Both need the
   receipt of the tree. No other branch can ask for that way.
-- The worker takes only the operator's own pull requests from this repository.
-  It runs the `make validate` of each head, with the developer's logins in reach
-  of its Makefile and driver. What it publishes of a log has no local paths, and
-  `gitleaks` must pass it.
 - Tools are downloaded over HTTPS and used only with the pinned checksum. The
   Python linters have exact versions without checksums, as in CI.
-- It signals only processes that it recorded, each by pid and start time.
+- It signals only processes that it recorded, each by pid and start time. The one
+  exception is the target `validate-watch-worker`, which ends the program that
+  called it if that is the supervisor of a removed watcher (`docs/validate.md`).
 
 ### Design
 

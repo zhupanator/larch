@@ -51,6 +51,8 @@ jobs:
           # Later steps fetch from the remote, so the checkout keeps its token.
           fetch-depth: 0
           filter: blob:none
+      - name: Build the check
+        run: make --no-print-directory target/validate/larch-validate
       - name: Check the receipt and report it
         env:
           GH_TOKEN: ${{ github.token }}
@@ -61,5 +63,4 @@ jobs:
           RECEIPT_SUITE: ${{ inputs.suite }}
         run: |
           set -euo pipefail
-          make --no-print-directory target/validate/larch-validate
           target/validate/larch-validate check "$PR" "$HEAD" "$BASE" | tee -a "$GITHUB_STEP_SUMMARY"

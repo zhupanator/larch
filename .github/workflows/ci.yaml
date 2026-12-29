@@ -1793,7 +1793,8 @@ jobs:
         id: gitleaks-checkout
         uses: actions/checkout@v6
         with:
-          # Later steps fetch from the remote, so the checkout keeps its token.
+          # On a pull request the next step fetches from the remote.
+          persist-credentials: ${{ github.event_name == 'pull_request' }}
           fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
       - name: Fetch what the pull request adds
         id: history
@@ -1958,7 +1959,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          # Later steps fetch from the remote, so the checkout keeps its token.
+          # On a pull request the next step fetches from the remote.
+          persist-credentials: ${{ github.event_name == 'pull_request' }}
           fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
       - name: Fetch what the pull request adds
         uses: ./.github/actions/pull-request-history

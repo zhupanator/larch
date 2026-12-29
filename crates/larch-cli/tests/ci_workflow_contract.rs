@@ -1105,7 +1105,7 @@ fn the_merge_queue_alone_picks_who_produces_rust_caches() {
     assert!(publisher.contains("\npermissions:\n  contents: read\n\nenv:"));
     // Only these two read another workflow run.
     let mut reading_runs = jobs(&publisher);
-    reading_runs.retain(|(_, job)| job.contains("actions: read"));
+    reading_runs.retain(|(_, job)| job.contains("\n      actions: "));
     let reading_runs: Vec<_> = reading_runs.into_iter().map(|(id, _)| id).collect();
     assert_eq!(
         reading_runs,
@@ -1373,49 +1373,74 @@ fn the_after_merge_secret_scans_read_the_full_history() {
     assert_eq!(full, scans(".github/workflows/ci.yaml", "Scan git history"));
 }
 
-/// `actions/checkout` stores the job's token in the checkout unless it is told
-/// not to, and every later step of the job can read it there.
-#[test]
-fn a_checkout_keeps_the_token_only_for_a_job_that_fetches() {
-    let checkouts = |text: &str| text.matches("actions/checkout@").count();
-    let withheld = |text: &str| {
-        text.lines()
-            .filter(|line| line.trim() == "persist-credentials: false")
-            .count()
-    };
+/// The checkouts of a workflow or an action that leave the job's token for
+/// later steps, each named by its job. It reads every line, so that no
+/// checkout is missed, and judges each step by itself.
+fn checkouts_that_keep_the_token(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut job = String::new();
     let mut keeping = Vec::new();
-    for entry in fs::read_dir(repository_root().join(".github/workflows")).expect("workflows") {
-        let path = entry.expect("workflow").path();
-        if path
-            .extension()
-            .is_none_or(|kind| kind != "yaml" && kind != "yml")
-        {
+    for (index, line) in lines.iter().enumerate() {
+        let named = line.strip_prefix("  ").and_then(|id| id.strip_suffix(':'));
+        if let Some(id) = named.filter(|id| !id.starts_with([' ', '#'])) {
+            id.clone_into(&mut job);
+        }
+        if line.trim_start().starts_with('#') || !line.contains("actions/checkout@") {
             continue;
         }
-        let name = path
-            .file_name()
-            .expect("name")
-            .to_string_lossy()
-            .into_owned();
-        for (job, text) in jobs(&fs::read_to_string(&path).expect("read workflow")) {
-            if checkouts(&text) != withheld(&text) {
-                keeping.push(format!("{name} {job}"));
-            }
+        let withheld = lines[index + 1..]
+            .iter()
+            .map(|line| line.trim())
+            .take_while(|line| !line.starts_with("- "))
+            .any(|line| line == "persist-credentials: false");
+        if !withheld {
+            keeping.push(job.clone());
         }
     }
-    keeping.sort();
+    keeping
+}
+
+/// `actions/checkout` stores the job's token for later steps unless it is told
+/// not to.
+#[test]
+fn a_checkout_keeps_the_token_only_for_a_job_that_fetches() {
+    let github = repository_root().join(".github");
+    let mut files = Vec::new();
+    for entry in fs::read_dir(github.join("workflows")).expect("workflows") {
+        files.push(entry.expect("workflow").path());
+    }
+    for action in fs::read_dir(github.join("actions")).expect("actions") {
+        for entry in fs::read_dir(action.expect("action").path()).expect("action files") {
+            files.push(entry.expect("action file").path());
+        }
+    }
+    files.retain(|path| {
+        path.extension()
+            .is_some_and(|kind| kind == "yaml" || kind == "yml")
+    });
+    files.sort();
+    let mut keeping = Vec::new();
+    for path in files {
+        let name = path.strip_prefix(&github).expect("inside").display();
+        for job in checkouts_that_keep_the_token(&fs::read_to_string(&path).expect("read")) {
+            keeping.push(format!("{name} {job}"));
+        }
+    }
     // The scans fetch history, and the check of receipts reads a partial clone.
     assert_eq!(
         keeping,
         [
-            "ci.yaml gitleaks",
-            "ci.yaml trufflehog",
-            "receipt-check.yaml receipt-check"
+            "workflows/ci.yaml gitleaks",
+            "workflows/ci.yaml trufflehog",
+            "workflows/receipt-check.yaml receipt-check"
         ]
     );
-    for entry in fs::read_dir(repository_root().join(".github/actions")).expect("actions") {
-        let path = entry.expect("action").path().join("action.yaml");
-        let text = fs::read_to_string(&path).expect("read action");
-        assert_eq!(checkouts(&text), withheld(&text), "{}", path.display());
-    }
+
+    // A setting counts for its own step alone.
+    let setting = "        with:\n          persist-credentials: false\n";
+    let step = "      - uses: actions/checkout@v6\n";
+    assert_eq!(
+        checkouts_that_keep_the_token(&format!("  one:\n{step}{setting}{step}  two:\n{step}")),
+        ["one", "two"]
+    );
 }

@@ -261,6 +261,8 @@ impl Prepared {
             // A link that another test makes to one of the shared scripts
             // changes the time of its inode, and nothing of the checkout.
             ("core.trustctime", "false"),
+            // larch's own Git doesn't get the runner's setting against upkeep.
+            ("maintenance.auto", "false"),
         ] {
             git(&checkout, &["config", key, value]);
         }

@@ -6,10 +6,15 @@ use super::super::{
 };
 use super::{World, block_on};
 use crate::implement_epic_commands::{Outcome, ReviewCliArgs, Verb};
-use larch_core::implement_epic::{
-    panel_pins::{PanelPins, SHIPPED},
-    settings::cli_limits,
+use larch_adapters::TokioProcessRunner;
+use larch_core::{
+    ExternalProcessRunner, ExternalProgram, ProcessCancellation, ProcessFuture, ProcessRequest,
+    implement_epic::{
+        panel_pins::{PanelPins, SHIPPED},
+        settings::cli_limits,
+    },
 };
+use larch_test_support::RecordedGit;
 use std::{env, fs, path::Path, process::Command};
 
 pub const OPENAI: &str = "sentinel-openai";
@@ -25,6 +30,24 @@ const AMBIENT: [(&str, &str); 7] = [
     ("BASH_ENV", "/dev/null"),
     ("SHELL", "/bin/sentinel-shell"),
 ];
+
+/// Starts the reviewer CLIs, whose environment a test reads, and answers git.
+#[derive(Default)]
+struct RealClis(TokioProcessRunner);
+
+impl ExternalProcessRunner for RealClis {
+    fn run<'a>(
+        &'a self,
+        request: ProcessRequest,
+        cancellation: &'a dyn ProcessCancellation,
+    ) -> ProcessFuture<'a> {
+        if !matches!(request.program(), ExternalProgram::Git(_)) {
+            return self.0.run(request, cancellation);
+        }
+        let git = RecordedGit::new("review_cli");
+        Box::pin(async move { git.run(request, cancellation).await })
+    }
+}
 
 /// The shipped pins and the Cursor pins of earlier releases, whose calls
 /// and records the command still knows.
@@ -49,7 +72,7 @@ pub fn try_call(world: &World, bin: &Path, openai: &str, args: &ReviewCliArgs) -
     set_test_var("CURSOR_API_KEY", CURSOR);
     let given = call_environment();
     let setup = CallSetup {
-        runner: &larch_adapters::TokioProcessRunner::default(),
+        runner: &RealClis::default(),
         pins: &known_pins(),
         limits: &cli_limits(|_| None).expect("limits"),
         environment: &given.variables,

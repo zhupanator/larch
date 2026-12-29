@@ -15,6 +15,7 @@ const BRANCH: &str = "ada-lovelace/issue-8790";
 
 #[test]
 fn lifecycle_commands_cover_git_and_github_success_paths() {
+    let _starts = larch_unit_test_starts::starting_programs_here_or_in_child(CHILD);
     if env::var_os(CHILD).is_none() { spawn_child(); } else if env::var_os("LARCH_PR_SCOPE_ONLY").is_some() { run_scope_error(); } else { run_scenarios(); }
 }
 

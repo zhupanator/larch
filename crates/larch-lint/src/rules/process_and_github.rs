@@ -2,8 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use regex::Regex;
-use syn::{Expr, ExprCall, ItemUse, visit::Visit};
+use syn::{
+    Expr, ExprCall, ExprMethodCall, ExprPath, ItemFn, ItemMod, ItemUse, LitStr, Macro, Token, UseTree,
+    punctuated::Punctuated, spanned::Spanned as _, visit::Visit,
+};
 
 use crate::{
     Finding, LintError, PathSelector, Repository, Rule, RuleMetadata, RuleOutput,
@@ -18,6 +20,17 @@ const PROCESS_DESCRIPTION: &str = "Require process Command ownership by the shar
 const GITHUB_NAME: &str = "gh-argv-literal";
 const GITHUB_DESCRIPTION: &str = "Require raw gh command ownership by the GitHub wrapper";
 const PROCESS_OWNER: &str = "crates/larch-adapters/src/process.rs";
+// Functions of libc, and of nix by the same names, that start a program.
+const STARTING_FUNCTIONS: [&str; 8] = [
+    "execv",
+    "execve",
+    "execveat",
+    "execvp",
+    "execvpe",
+    "fexecve",
+    "posix_spawn",
+    "posix_spawnp",
+];
 // Repository-only lint bootstrap cannot depend on product crates.
 const PROCESS_BOOTSTRAP_OWNER: &str = "crates/larch-lint/src/repository.rs";
 const GITHUB_OWNER: &str = "crates/larch-lint/src/git/gh.rs";
@@ -128,14 +141,28 @@ fn check_repository(
     let suppression_token = format!("lint-{token}");
     let mut findings = Vec::new();
     for path in selector.select(repository) {
-        if path.as_str() == owner
-            || (kind == FindingKind::Process && path.as_str() == PROCESS_BOOTSTRAP_OWNER)
-        {
+        let exempt = path.as_str() == owner
+            || (kind == FindingKind::Process && path.as_str() == PROCESS_BOOTSTRAP_OWNER);
+        if exempt && kind == FindingKind::GitHub {
             continue;
         }
         let source = repository.read_utf8(path)?;
-        for call in calls_from_source(&source, path.as_str())? {
-            if !kind.matches(&call) {
+        let (calls, others) = starts_from_source(&source, path.as_str())?;
+        if kind == FindingKind::Process {
+            for other in others {
+                if exempt && !other.in_test {
+                    continue;
+                }
+                let line = source.lines().nth(other.line - 1).unwrap_or_default();
+                if other.replaces_test || suppression::reason(line, &suppression_token)?.is_none() {
+                    let line = u32::try_from(other.line).unwrap_or(u32::MAX);
+                    findings.push(Finding::new(path.as_str(), line, other.message));
+                }
+            }
+        }
+        for call in calls {
+            // The runner's own file starts programs, and its tests need a reason.
+            if !kind.matches(&call) || (exempt && !call.in_test) {
                 continue;
             }
             let line = line_for_call(&source, &call)?;
@@ -158,86 +185,296 @@ fn line_for_call<'source>(source: &'source str, call: &DetectedCall) -> Result<&
     Ok(line)
 }
 
+#[cfg(test)]
 fn calls_from_source(source: &str, path: &str) -> Result<Vec<DetectedCall>, LintError> {
+    starts_from_source(source, path).map(|(calls, _)| calls)
+}
+
+fn starts_from_source(
+    source: &str,
+    path: &str,
+) -> Result<(Vec<DetectedCall>, Vec<OtherStart>), LintError> {
     let syntax = RustSyntax::parse(path, source)?;
     let mut visitor = CommandVisitor::default();
     // Module imports are visible regardless of their textual order. Collect
     // them before scanning calls so a later `use` cannot hide a constructor.
     visitor.visit_file(syntax.file());
+    path.clone_into(&mut visitor.path);
     visitor.calls.clear();
+    visitor.others.clear();
     visitor.visit_file(syntax.file());
-    for call in &mut visitor.calls {
-        path.clone_into(&mut call.path);
-    }
-    visitor.assign_lines(source, path)?;
-    Ok(visitor.calls)
+    Ok((visitor.calls, visitor.others))
 }
 
 #[derive(Debug)]
 struct DetectedCall {
     path: String,
-    spelling: String,
-    occurrence: usize,
     program: Option<String>,
     line: u32,
+    in_test: bool,
+}
+
+const REFERENCE_MESSAGE: &str = "hands on process Command::new; route through the shared runner";
+const EXEC_MESSAGE: &str = "calls exec() of a command; route through the shared runner";
+const FUNCTION_MESSAGE: &str = "starts a program by a function of the system; route through the shared runner";
+/// No reason makes it right.
+const REPLACED_MESSAGE: &str = "replaces the process of the tests by another program; start one instead";
+const NAME_MESSAGE: &str = "names a thread as only larch-unit-test-starts may";
+
+/// A start of a program in another way than a call of `Command::new`.
+#[derive(Debug)]
+struct OtherStart {
+    line: usize,
+    message: &'static str,
+    in_test: bool,
+    replaces_test: bool,
+}
+
+/// Whose method `exec` it is.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Exec {
+    /// `CommandExt`'s, which replaces the process.
+    Replaces,
+    /// `cargo_metadata`'s, which starts Cargo and returns.
+    Returns,
+}
+
+impl Exec {
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            "CommandExt" => Some(Self::Replaces),
+            "MetadataCommand" => Some(Self::Returns),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
 struct CommandVisitor {
     aliases: syn_helpers::ProcessCommandAliases,
     calls: Vec<DetectedCall>,
+    others: Vec<OtherStart>,
+    path: String,
+    /// The functions that start a program, by their local names.
+    starting: BTreeMap<String, String>,
+    /// What has a method `exec` that starts one, by its local names.
+    execs: BTreeMap<String, Exec>,
+    in_test: bool,
+}
+
+/// Where a thread's name is given that tells the guard of the unit tests to open or
+/// close an allowance: `starts:` and a number, or the place of one.
+#[derive(Default)]
+struct NameWords {
+    found: Vec<proc_macro2::Span>,
+}
+
+impl<'ast> Visit<'ast> for NameWords {
+    fn visit_lit_str(&mut self, text: &'ast LitStr) {
+        let name = text.value();
+        let order = ["starts:", "stops:", "fails:"]
+            .iter()
+            .filter_map(|word| name.strip_prefix(word))
+            .any(|rest| rest.starts_with(|c: char| c == '{' || c.is_ascii_digit()));
+        if order {
+            self.found.push(text.span());
+        }
+    }
+
+    fn visit_macro(&mut self, call: &'ast Macro) {
+        for argument in &arguments(call) {
+            Visit::visit_expr(self, argument);
+        }
+    }
+}
+
+/// The arguments of a macro that takes expressions, such as `assert!`.
+fn arguments(call: &Macro) -> Punctuated<Expr, Token![,]> {
+    call.parse_body_with(Punctuated::parse_terminated).unwrap_or_default()
 }
 
 impl CommandVisitor {
-    fn is_command_constructor(&self, call: &ExprCall) -> Option<String> {
-        let Expr::Path(function) = &*call.func else {
-            return None;
-        };
-        let segments: Vec<String> = function
-            .path
-            .segments
-            .iter()
-            .map(|segment| segment.ident.to_string())
-            .collect();
-        self.aliases
-            .is_constructor_path(&function.path)
-            .then(|| segments.join("::"))
+    fn know_exec(&mut self, name: &str, local: &str) {
+        if let Some(exec) = Exec::of(name) {
+            self.execs.insert(local.to_owned(), exec);
+        }
     }
 
-    fn assign_lines(&mut self, source: &str, path: &str) -> Result<(), LintError> {
-        let mut occurrences = BTreeMap::<String, usize>::new();
-        for call in &mut self.calls {
-            let occurrence = occurrences.entry(call.spelling.clone()).or_default();
-            *occurrence += 1;
-            call.occurrence = *occurrence;
-            call.line = source_line(source, &call.spelling, call.occurrence).ok_or_else(|| {
-                LintError::new(format!(
-                    "{path}: cannot locate parsed process Command constructor"
-                ))
-            })?;
+    /// The names that `tree`, inside `module`, gives to what starts a program.
+    fn collect_starts(&mut self, module: &str, tree: &UseTree) {
+        let (name, local) = match tree {
+            UseTree::Path(path) => {
+                return self.collect_starts(&path.ident.to_string(), &path.tree);
+            }
+            UseTree::Group(group) => {
+                return group.items.iter().for_each(|item| self.collect_starts(module, item));
+            }
+            UseTree::Name(name) => (name.ident.to_string(), name.ident.to_string()),
+            UseTree::Rename(rename) => (rename.ident.to_string(), rename.rename.to_string()),
+            UseTree::Glob(_) => return self.collect_all_of(module),
+        };
+        if STARTING_FUNCTIONS.contains(&name.as_str()) {
+            self.starting.insert(local.clone(), name.clone());
         }
-        Ok(())
+        self.know_exec(&name, &local);
+    }
+
+    /// The names that `use …::module::*` brings of what starts a program.
+    fn collect_all_of(&mut self, module: &str) {
+        match module {
+            "libc" | "spawn" | "unistd" => {
+                let names = STARTING_FUNCTIONS.map(|name| (name.to_owned(), name.to_owned()));
+                self.starting.extend(names);
+            }
+            "process" => self.know_exec("CommandExt", "CommandExt"),
+            "cargo_metadata" => self.know_exec("MetadataCommand", "MetadataCommand"),
+            _ => {}
+        }
+    }
+
+    fn other(&mut self, span: proc_macro2::Span, message: &'static str) {
+        self.others.push(OtherStart {
+            line: span.start().line,
+            message,
+            in_test: self.in_test,
+            replaces_test: false,
+        });
+    }
+
+    /// An `exec`, by a function or a method.
+    fn replacement(&mut self, span: proc_macro2::Span, message: &'static str) {
+        let message = if self.in_test { REPLACED_MESSAGE } else { message };
+        self.other(span, message);
+        if let Some(other) = self.others.last_mut() {
+            other.replaces_test = self.in_test;
+        }
+    }
+
+    fn exec(&mut self, span: proc_macro2::Span, exec: Exec) {
+        match exec {
+            Exec::Returns => self.other(span, EXEC_MESSAGE),
+            Exec::Replaces => self.replacement(span, EXEC_MESSAGE),
+        }
+    }
+
+    fn function(&mut self, span: proc_macro2::Span, name: &str) {
+        if name.contains("exec") {
+            self.replacement(span, FUNCTION_MESSAGE);
+        } else {
+            self.other(span, FUNCTION_MESSAGE);
+        }
     }
 }
 
 impl<'ast> Visit<'ast> for CommandVisitor {
     fn visit_item_use(&mut self, item: &'ast ItemUse) {
         self.aliases.collect_use(&item.tree);
+        self.collect_starts("", &item.tree);
         syn::visit::visit_item_use(self, item);
     }
 
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-        if let Some(spelling) = self.is_command_constructor(call) {
+        if let Expr::Path(function) = &*call.func
+            && self.aliases.is_constructor_path(&function.path)
+        {
             let program = call.args.first().and_then(string_literal);
+            // The line of `new`: a chain's path can begin on an earlier one.
+            let line = function.path.segments.last().map_or(0, |new| new.span().start().line);
             self.calls.push(DetectedCall {
-                path: String::new(),
-                spelling,
-                occurrence: 0,
+                path: self.path.clone(),
                 program,
-                line: 0,
+                line: u32::try_from(line).unwrap_or(u32::MAX),
+                in_test: self.in_test,
             });
+            // The path of the constructor is counted already.
+            for argument in &call.args {
+                self.visit_expr(argument);
+            }
+            return;
         }
         syn::visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast ExprPath) {
+        if self.aliases.is_constructor_path(&path.path) {
+            self.other(path.span(), REFERENCE_MESSAGE);
+        }
+        let segments: Vec<String> = path
+            .path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .collect();
+        match segments.as_slice() {
+            [name] if self.starting.contains_key(name) => {
+                let name = self.starting[name].clone();
+                self.function(path.span(), &name);
+            }
+            [.., name] if segments.len() > 1 && STARTING_FUNCTIONS.contains(&name.as_str()) => {
+                self.function(path.span(), name);
+            }
+            [.., owner, name] if name == "exec" => {
+                if let Some(exec) = self.execs.get(owner).copied().or_else(|| Exec::of(owner)) {
+                    self.exec(path.span(), exec);
+                }
+            }
+            _ => {}
+        }
+        syn::visit::visit_expr_path(self, path);
+    }
+
+    /// `CommandExt::exec` and `cargo_metadata::MetadataCommand::exec`: a method of this
+    /// name without an argument, in a file that names one of the two. In one that names
+    /// both it counts as the first.
+    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
+        if call.method == "exec" && call.args.is_empty() {
+            let known = |exec| self.execs.values().any(|known| *known == exec);
+            let exec = [Exec::Replaces, Exec::Returns].into_iter().find(|exec| known(*exec));
+            if let Some(exec) = exec {
+                self.exec(call.method.span(), exec);
+            }
+        }
+        if call.method == "name" {
+            let mut words = NameWords::default();
+            for argument in &call.args {
+                words.visit_expr(argument);
+            }
+            for span in words.found {
+                self.other(span, NAME_MESSAGE);
+            }
+        }
+        syn::visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_item_mod(&mut self, module: &'ast ItemMod) {
+        let before = self.in_test;
+        self.in_test |= syn_helpers::has_cfg_test(&module.attrs);
+        syn::visit::visit_item_mod(self, module);
+        self.in_test = before;
+    }
+
+    fn visit_item_fn(&mut self, function: &'ast ItemFn) {
+        let before = self.in_test;
+        self.in_test |= syn_helpers::has_cfg_test(&function.attrs)
+            || function.attrs.iter().any(|attribute| {
+                attribute.path().segments.last().is_some_and(|name| name.ident == "test")
+            });
+        syn::visit::visit_item_fn(self, function);
+        self.in_test = before;
+    }
+
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        for segment in &path.segments {
+            self.know_exec(&segment.ident.to_string(), &segment.ident.to_string());
+        }
+        syn::visit::visit_path(self, path);
+    }
+
+    /// The arguments of a macro that takes expressions, such as `assert!`.
+    fn visit_macro(&mut self, call: &'ast Macro) {
+        for argument in &arguments(call) {
+            Visit::visit_expr(self, argument);
+        }
     }
 }
 
@@ -245,144 +482,9 @@ fn string_literal(expression: &Expr) -> Option<String> {
     syn_helpers::string_literal(expression)
 }
 
-fn source_line(source: &str, spelling: &str, occurrence: usize) -> Option<u32> {
-    let path = spelling
-        .strip_suffix("::new")?
-        .split("::")
-        .map(regex::escape)
-        .collect::<Vec<_>>()
-        .join(r"\s*::\s*");
-    let expression = format!(r"\b{path}\s*::\s*new\s*\(");
-    let matcher = Regex::new(&expression).ok()?;
-    let executable = mask_comments_and_strings(source);
-    let offset = matcher
-        .find_iter(&executable)
-        .nth(occurrence.checked_sub(1)?)?
-        .start();
-    u32::try_from(source[..offset].bytes().filter(|byte| *byte == b'\n').count() + 1).ok()
-}
-
-fn mask_comments_and_strings(source: &str) -> String {
-    let bytes = source.as_bytes();
-    let mut masked = bytes.to_vec();
-    let mut index = 0;
-    while index < bytes.len() {
-        let end = match bytes.get(index..index + 2) {
-            Some(b"//") => Some(line_comment_end(bytes, index)),
-            Some(b"/*") => block_comment_end(bytes, index),
-            Some(b"b\"") => quoted_string_end(bytes, index + 1),
-            _ if bytes[index] == b'\'' => char_literal_end(bytes, index),
-            _ if bytes[index] == b'\"' => quoted_string_end(bytes, index),
-            _ => raw_string_end(bytes, index),
-        };
-        let Some(end) = end else {
-            index += 1;
-            continue;
-        };
-        mask_non_newline(&mut masked, index, end);
-        index = end;
-    }
-    String::from_utf8(masked).expect("masking preserves valid UTF-8")
-}
-
-/// Return the end of a char literal at `start`, or `None` for a lifetime.
-///
-/// Without this, the `'"'` char literal in `crates/larch-cli/src/bgjob_adapt.rs`
-/// read as a string opener and inverted quote parity for the rest of the file,
-/// so a later `Command::new(` landed inside a masked region and the constructor
-/// became unlocatable. `consume_char` in `run_log_corpus_walkers` recognizes the
-/// same literal forms for its own per-line lexer, but ends `'\''` one character
-/// early, which leaves a stray apostrophe in that lexer's code view.
-fn char_literal_end(bytes: &[u8], start: usize) -> Option<usize> {
-    if bytes.get(start + 1) == Some(&b'\\') {
-        // The backslash consumes one byte, so `'\''` and `'\\'` end at the
-        // next quote after it, and `'\u{1f}'` ends after the brace.
-        let mut index = start + 3;
-        while index < bytes.len() && bytes[index] != b'\'' {
-            index += 1;
-        }
-        return (index < bytes.len()).then_some(index + 1);
-    }
-    // A plain `'x'`, which covers `'"'`. A multi-byte literal such as `'\u{e9}'`
-    // spelled directly falls through to the lifetime branch, which is safe
-    // because it can hold no quote.
-    (bytes.get(start + 2) == Some(&b'\'')).then_some(start + 3)
-}
-
-fn line_comment_end(bytes: &[u8], start: usize) -> usize {
-    bytes[start..]
-        .iter()
-        .position(|byte| *byte == b'\n')
-        .map_or(bytes.len(), |offset| start + offset)
-}
-
-fn block_comment_end(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut depth = 1_u32;
-    let mut index = start + 2;
-    while index + 1 < bytes.len() {
-        match &bytes[index..index + 2] {
-            b"/*" => depth += 1,
-            b"*/" => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(index + 2);
-                }
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-    None
-}
-
-const fn quoted_string_end(bytes: &[u8], quote: usize) -> Option<usize> {
-    let mut index = quote + 1;
-    while index < bytes.len() {
-        if bytes[index] == b'\\' {
-            index += 2;
-        } else if bytes[index] == b'\"' {
-            return Some(index + 1);
-        } else {
-            index += 1;
-        }
-    }
-    None
-}
-
-fn raw_string_end(bytes: &[u8], start: usize) -> Option<usize> {
-    let quote_start = if bytes.get(start) == Some(&b'r') {
-        start + 1
-    } else if bytes.get(start..start + 2) == Some(b"br") {
-        start + 2
-    } else {
-        return None;
-    };
-    let hashes = bytes[quote_start..]
-        .iter()
-        .take_while(|byte| **byte == b'#')
-        .count();
-    let quote = quote_start + hashes;
-    if bytes.get(quote) != Some(&b'\"') {
-        return None;
-    }
-    let terminator = format!("\"{}", "#".repeat(hashes));
-    let content = std::str::from_utf8(&bytes[quote + 1..]).ok()?;
-    content
-        .find(&terminator)
-        .map(|offset| quote + 1 + offset + terminator.len())
-}
-
-fn mask_non_newline(bytes: &mut [u8], start: usize, end: usize) {
-    for byte in &mut bytes[start..end] {
-        if *byte != b'\n' {
-            *byte = b' ';
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{FindingKind, calls_from_source, source_line};
+    use super::{FindingKind, calls_from_source};
 
     #[test]
     fn detects_aliases_qualified_paths_and_builder_chains() {
@@ -449,6 +551,43 @@ mod tests {
     }
 
     #[test]
+    fn detects_starts_in_macros_and_other_forms_and_knows_test_modules() {
+        let source = r#"
+            use std::{os::unix::process::CommandExt as _, process::Command};
+            fn run() {
+                assert!(Command::new("true").status().is_ok());
+                let make = Some("true").map(Command::new);
+                make.unwrap().exec();
+                nix::unistd::execvp(name, arguments);
+            }
+            #[cfg(test)]
+            mod tests {
+                fn run() {
+                    Command::new("git");
+                    std::thread::Builder::new().name(format!("starts:{}", 1));
+                    query.exec(statement);
+                }
+            }
+        "#;
+        let (calls, others) = super::starts_from_source(source, "src/example.rs").expect("source");
+        let calls: Vec<_> = calls.iter().map(|call| (call.line, call.in_test)).collect();
+        assert_eq!(calls, [(4, false), (12, true)]);
+        let others: Vec<_> = others
+            .iter()
+            .map(|other| (other.line, other.message, other.in_test))
+            .collect();
+        assert_eq!(
+            others,
+            [
+                (5, super::REFERENCE_MESSAGE, false),
+                (6, super::EXEC_MESSAGE, false),
+                (7, super::FUNCTION_MESSAGE, false),
+                (13, super::NAME_MESSAGE, true),
+            ]
+        );
+    }
+
+    #[test]
     fn detects_tokio_commands_and_ignores_comments_and_strings() {
         let source = r#"
             use tokio::process::Command;
@@ -462,19 +601,102 @@ mod tests {
     }
 
     #[test]
-    fn source_lines_follow_each_constructor_occurrence() {
-        let source = "use std::process::Command;\nfn run() {\n  Command::new(\"git\");\n  Command::new(\"gh\");\n}\n";
-        assert_eq!(source_line(source, "Command::new", 1), Some(3));
-        assert_eq!(source_line(source, "Command::new", 2), Some(4));
+    fn each_call_has_its_own_line_whatever_comes_before_it() {
+        let source = concat!(
+            "use std::process::Command;\n",
+            "fn run() {\n",
+            "  // Command::new(\"gh\")\n",
+            "  let example = \"Command::new(\\\"gh\\\")\";\n",
+            "  std::process::Command::new(\"git\");\n",
+            "  Command::new(\"gh\"); Command::new(\"git\");\n",
+            "}\n",
+        );
+        let calls = calls_from_source(source, "src/example.rs").expect("valid source");
+        let calls: Vec<_> = calls
+            .iter()
+            .map(|call| (call.line, call.program.as_deref()))
+            .collect();
+        assert_eq!(calls, [(5, Some("git")), (6, Some("gh")), (6, Some("git"))]);
     }
 
     #[test]
-    fn source_lines_ignore_comments_and_strings_before_real_calls() {
-        let source = concat!(
-            "// Command::new(\"gh\")\n",
-            "let example = \"Command::new(\\\"gh\\\")\";\n",
-            "let command = Command::new(\"gh\");\n",
+    fn detects_the_exec_family_by_any_name_and_leaves_others_alone() {
+        let source = r#"
+            use nix::unistd::{execvp, execvpe as replace};
+            use std::os::unix::process::CommandExt as Ext;
+            fn run() {
+                replace(name, arguments, variables);
+                let later = execvp;
+                Ext::exec(&mut command);
+                let later = nix::unistd::fexecve;
+                let said = "fails: 3 checks";
+                let builder = builder.name("starts:3".to_owned());
+                let builder = builder.name("starts: a job");
+            }
+            #[test]
+            fn alone() { std::process::Command::new("git"); }
+        "#;
+        let (calls, others) = super::starts_from_source(source, "src/example.rs").expect("source");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].in_test);
+        let others: Vec<_> = others.iter().map(|other| (other.line, other.message)).collect();
+        assert_eq!(
+            others,
+            [
+                (5, super::FUNCTION_MESSAGE),
+                (6, super::FUNCTION_MESSAGE),
+                (7, super::EXEC_MESSAGE),
+                (8, super::FUNCTION_MESSAGE),
+                (10, super::NAME_MESSAGE),
+            ]
         );
-        assert_eq!(source_line(source, "Command::new", 1), Some(3));
+        // By a glob, and in a test, where no reason makes it right.
+        let source = r"
+            use nix::unistd::{self, *};
+            use std::os::unix::process::*;
+            #[test]
+            fn replaced() {
+                execvpe(name, arguments, variables);
+                command.exec();
+                libc::posix_spawnp(a, b, c, d, e, f);
+            }
+        ";
+        let (_, others) = super::starts_from_source(source, "src/example.rs").expect("source");
+        let others: Vec<_> = others
+            .iter()
+            .map(|other| (other.line, other.message, other.replaces_test))
+            .collect();
+        assert_eq!(
+            others,
+            [
+                (6, super::REPLACED_MESSAGE, true),
+                (7, super::REPLACED_MESSAGE, true),
+                (8, super::FUNCTION_MESSAGE, false),
+            ]
+        );
+        // `cargo_metadata`'s returns, and makes no other one right.
+        let source = r"
+            use cargo_metadata::MetadataCommand;
+            #[test]
+            fn both() {
+                MetadataCommand::new().exec();
+            }
+        ";
+        let replaced = |source: &str| -> Vec<_> {
+            let (_, others) = super::starts_from_source(source, "src/example.rs").expect("source");
+            others.iter().map(|other| (other.line, other.replaces_test)).collect()
+        };
+        assert_eq!(replaced(source), [(5, false)]);
+        let by_path = source.replace(
+            ".exec();\n",
+            ".exec();\n std::os::unix::process::CommandExt::exec(&mut command);\n",
+        );
+        assert_eq!(replaced(&by_path), [(5, true), (6, true)]);
+        let imported = source.replace("MetadataCommand;", "MetadataCommand; use std::os::unix::process::CommandExt as _;");
+        assert_eq!(replaced(&imported), [(5, true)]);
+        // A query's `exec()` starts nothing.
+        let query = "fn run() { query.exec(); }";
+        let (_, others) = super::starts_from_source(query, "src/example.rs").expect("source");
+        assert!(others.is_empty());
     }
 }

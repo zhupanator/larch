@@ -1193,6 +1193,7 @@ mod elsewhere_tests {
     /// worktree and index: it passes only if every read is of the clone.
     #[test]
     fn clean_reads_the_clone_whatever_the_environment_names() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let other = RunFolder::new();
         git(other.path(), &["init", "-q"]);
         fs::write(other.path().join("other"), "other").expect("file");
@@ -1209,7 +1210,8 @@ mod elsewhere_tests {
             .env("GIT_INDEX_FILE", other.path().join(".git/index"))
             .output()
             .expect("the test above");
-        let text = String::from_utf8_lossy(&output.stdout);
+        let both = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8_lossy(&both);
         assert!(output.status.success(), "{text}");
         assert!(text.contains(" 1 passed"), "{text}");
     }

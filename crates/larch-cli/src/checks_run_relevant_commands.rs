@@ -539,6 +539,10 @@ fn existing_regular_files(repo: &Path, changed: &[String]) -> Vec<String> {
 }
 
 fn precommit_available() -> bool {
+    #[cfg(test)]
+    if let Some(given) = tests::PRE_COMMIT.get() {
+        return given;
+    }
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };
@@ -747,10 +751,19 @@ fn epoch_now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use larch_test_support::{RunFolder, git, prepared};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::programs::set_test_programs;
+    use larch_test_support::{AnsweringRunner, ProcessOutputBuilder, RunFolder, git, prepared};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    thread_local! {
+        /// Whether this test has a `pre-commit`; `None` asks the machine.
+        pub static PRE_COMMIT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
 
     /// A session tmpdir literally under `/tmp`, which `validate_session_tmpdir`
     /// accepts (the system `TMPDIR` on macOS lives under `/var/folders`, which it
@@ -1037,11 +1050,14 @@ mod tests {
     fn run_relevant_checks_captures_a_redacted_failure_log() {
         let repo = init_repo();
         let root = repo.path();
-        // A modified regular file drives the pre-commit phase. Whether pre-commit
-        // is absent (fails closed with "not found") or present (fails on the
-        // missing config), the run fails and captures a redacted log and digest.
+        // A modified regular file drives the pre-commit phase, which fails on the
+        // missing config and captures a redacted log and digest.
         fs::write(root.join("changed.py"), "print('x')\n").expect("write");
         git(root, &["add", "changed.py"]);
+        let asked = answer_pre_commit(
+            &["changed.py"],
+            "InvalidConfigError: .pre-commit-config.yaml\n",
+        );
         let session = SessionDir::new();
         let result = run_relevant_checks(
             "step3",
@@ -1049,19 +1065,58 @@ mod tests {
             &root.to_string_lossy(),
         );
         assert!(!result.ok, "pre-commit phase run fails: {result:?}");
+        asked_once(&asked, root);
         assert!(result.raw_log_path.is_some());
         let (line, code) = result.render(false);
         assert!(code != 0);
         assert!(line.starts_with("STATUS=fail"));
-        // Either the redacted log/digest were written (pre-commit ran) or the
-        // fail-closed "not found" reason was returned; both are valid contracts.
-        if let Some(redacted) = &result.redacted_log_path {
-            assert!(Path::new(redacted).is_file());
-        }
+        let redacted = result.redacted_log_path.expect("a redacted log");
+        let redacted = fs::read_to_string(redacted).expect("the log");
+        assert!(redacted.contains("InvalidConfigError"), "{redacted}");
     }
 
-    fn precommit_on_path() -> bool {
-        precommit_available()
+    #[test]
+    fn run_relevant_checks_fails_closed_without_precommit() {
+        let repo = init_repo();
+        let root = repo.path();
+        fs::write(root.join("changed.py"), "print('x')\n").expect("write");
+        git(root, &["add", "changed.py"]);
+        let asked = answer_pre_commit(&["changed.py"], "");
+        PRE_COMMIT.set(Some(false));
+        let session = SessionDir::new();
+        let result = run_relevant_checks(
+            "step3",
+            &session.path.to_string_lossy(),
+            &root.to_string_lossy(),
+        );
+        assert!(!result.ok, "{result:?}");
+        assert_eq!(asked.asked().len(), 0);
+        let (line, code) = result.render(false);
+        assert!(code != 0 && line.starts_with("STATUS=fail"), "{line}");
+        let log = result.redacted_log_path.expect("a redacted log");
+        let log = fs::read_to_string(log).expect("the log");
+        assert!(log.contains("not found"), "{log}");
+    }
+
+    /// `pre-commit run` of `files` fails and says `text`.
+    fn answer_pre_commit(files: &[&str], text: &'static str) -> Arc<AnsweringRunner> {
+        PRE_COMMIT.set(Some(true));
+        let mut line = vec!["pre-commit", "run", "--files"];
+        line.extend(files);
+        let line: Vec<String> = line.into_iter().map(str::to_owned).collect();
+        let runner = Arc::new(AnsweringRunner::new(move |asked| {
+            let failed = ProcessOutputBuilder::failure(1).stdout(text);
+            (asked.words == line).then(|| failed.build())
+        }));
+        set_test_programs(runner.clone());
+        runner
+    }
+
+    fn asked_once(runner: &AnsweringRunner, root: &Path) {
+        let asked = runner.asked();
+        assert_eq!(asked.len(), 1);
+        let directory = asked[0].directory.canonicalize().expect("a directory");
+        assert_eq!(directory, root.canonicalize().expect("root"));
     }
 
     #[test]
@@ -1114,9 +1169,6 @@ mod tests {
 
     #[test]
     fn run_relevant_checks_runs_precommit_on_a_regular_file() {
-        if !precommit_on_path() {
-            return;
-        }
         let repo = init_repo();
         let root = repo.path();
         fs::write(
@@ -1126,6 +1178,8 @@ mod tests {
         .expect("config");
         fs::write(root.join("changed.py"), "print('x')\n").expect("py");
         git(root, &["add", "-A"]);
+        let changed = [".pre-commit-config.yaml", "changed.py"];
+        let asked = answer_pre_commit(&changed, "fail...Failed\n\nboom\n");
         let session = SessionDir::new();
         let result = run_relevant_checks(
             "step3",
@@ -1137,6 +1191,9 @@ mod tests {
             "failing pre-commit hook fails the run: {result:?}"
         );
         assert_eq!(result.phase, "pre-commit");
+        asked_once(&asked, root);
+        let raw = result.raw_log_path.as_ref().expect("a raw log");
+        assert!(fs::read_to_string(raw).expect("the log").contains("boom"));
         let digest = result.digest_file_path.expect("digest written");
         assert!(Path::new(&digest).is_file());
     }

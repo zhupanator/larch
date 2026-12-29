@@ -246,6 +246,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_second_landing_waits_behind_the_holder_and_a_third_project_runs() {
+        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
             let world = world(kind, &[("s1", n.lib), ("s2", n.app)]);
@@ -303,6 +304,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn landings_take_the_lock_in_the_order_they_asked() {
+        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
             let steps = [("s1", n.lib), ("s2", n.lib), ("s3", n.lib)];
@@ -384,6 +386,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_dead_waiters_ticket_is_passed_over_and_a_stopped_waiter_gives_up() {
+        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
             let world = world(kind, &[("s1", n.lib)]);
@@ -467,6 +470,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_landing_whose_ticket_is_removed_takes_another_at_the_back() {
+        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
             let world = world(kind, &[("s1", n.lib), ("s2", n.lib)]);
@@ -523,6 +527,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_dead_holders_lock_is_taken_over_and_a_late_reader_spares_a_live_one() {
+        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
             let world = world(kind, &[("s1", n.lib)]);
@@ -560,6 +565,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn three_takers_racing_a_dead_holders_lock_leave_it_to_one() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let dir = tempfile::tempdir().expect("dir");
         let path = dir.path().join("forge.test_lib.lock");
         let dead = format!("{} s8 of e\n", gone_pid());
@@ -596,6 +602,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_take_over_under_way_holds_off_another_and_a_dead_takers_marker_does_not() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let dir = tempfile::tempdir().expect("dir");
         let path = dir.path().join("forge.test_lib.lock");
         let dead = format!("{} s8 of e\n", gone_pid());
@@ -631,6 +638,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_reused_pid_holds_neither_the_lock_nor_a_place_in_the_queue() {
+        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
             let world = world(kind, &[("s1", n.lib)]);
@@ -699,6 +707,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_long_wait_for_the_lock_leaves_a_whole_ci_wait() {
+        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
             let world = world(kind, &[("s1", n.lib)]);
@@ -738,6 +747,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_line_with_an_unreadable_start_keeps_another_users_live_process() {
+        let _starts = larch_unit_test_starts::starting_programs();
         // Process 1 is another user's, so a signal to it is refused, unless
         // the tests run as root.
         assert!(held("1 s8 of e\tstarted ?\n"));
@@ -747,6 +757,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_lock_let_go_in_the_last_poll_is_not_taken_past_the_limit() {
+        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             // The time waited when the landing looks again, and whether the
             // lock and the landing's ticket are gone by then. At 7195 s the
@@ -801,6 +812,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
 
     #[test]
     fn a_dead_holders_lock_taken_over_past_the_limit_is_let_go() {
+        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
             let world = world(kind, &[("s1", n.lib)]);

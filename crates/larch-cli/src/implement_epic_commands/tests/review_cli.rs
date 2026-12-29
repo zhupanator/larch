@@ -6423,6 +6423,7 @@ fi
     /// exits 143.
     #[test]
     fn a_call_stopped_while_its_cli_runs_still_gets_its_row() {
+        let _starts = larch_unit_test_starts::starting_programs();
         for kind in KINDS {
             let setup = setup(kind);
             let clone = setup.clone();
@@ -7820,6 +7821,7 @@ fi
     #[test]
     fn each_call_has_only_its_own_clis_key() {
         use super::super::spied_clis::{CURSOR, OPENAI, call, no_sentinel, spied, spy, try_call};
+        let _starts = larch_unit_test_starts::starting_programs();
         let (openai, cursor) = (("OPENAI_API_KEY", OPENAI), ("CURSOR_API_KEY", CURSOR));
         for kind in KINDS {
             let setup = setup(kind);
@@ -7926,6 +7928,7 @@ fi
 
     #[test]
     fn no_call_has_the_operators_agent_or_forge_credentials() {
+        let _starts = larch_unit_test_starts::starting_programs();
         super::super::spied_clis::again_with_ambient(
             module_path!(),
             "each_call_has_only_its_own_clis_key",
@@ -7938,6 +7941,8 @@ fi
     #[test]
     fn a_login_repaired_midway_goes_on_and_another_ones_never_does() {
         const HERE: &str = "a_login_repaired_midway_goes_on_and_another_ones_never_does";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(signed) = Signed::here(HERE) else {
             return;
         };
@@ -7994,6 +7999,8 @@ fi
     #[test]
     fn a_login_that_fails_during_a_call_stops_the_step() {
         const HERE: &str = "a_login_that_fails_during_a_call_stops_the_step";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(signed) = Signed::here(HERE) else {
             return;
         };
@@ -8043,6 +8050,8 @@ exit 1
     #[test]
     fn a_login_that_fails_during_the_retry_spends_no_attempt() {
         const HERE: &str = "a_login_that_fails_during_the_retry_spends_no_attempt";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(signed) = Signed::here(HERE) else {
             return;
         };
@@ -8089,6 +8098,8 @@ exit 1
     fn a_conversation_adopted_after_the_first_call_is_not_the_accounts() {
         const HERE: &str = "a_conversation_adopted_after_the_first_call_is_not_the_accounts";
         const NEW: &str = "0199a213-81c0-7800-8aa1-0000000000aa";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(signed) = Signed::here(HERE) else {
             return;
         };
@@ -8124,6 +8135,8 @@ exit 1
     fn an_adopted_conversation_not_shown_to_be_the_accounts_starts_anew() {
         const HERE: &str = "an_adopted_conversation_not_shown_to_be_the_accounts_starts_anew";
         const NEW: &str = "0199a213-81c0-7800-8aa1-0000000000aa";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(signed) = Signed::here(HERE) else {
             return;
         };
@@ -8158,6 +8171,8 @@ exit 1
     #[test]
     fn a_loop_goes_on_only_under_the_account_it_began_with() {
         const HERE: &str = "a_loop_goes_on_only_under_the_account_it_began_with";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
             again_with_an_account(HERE);
             return;
@@ -8201,6 +8216,8 @@ exit 1
     #[test]
     fn a_failed_first_start_leaves_the_epic_to_any_account() {
         const HERE: &str = "a_failed_first_start_leaves_the_epic_to_any_account";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
             again_with_an_account(HERE);
             return;
@@ -8252,6 +8269,8 @@ exit 1
     fn a_pairing_changed_after_the_transcript_is_found_admits_no_panel() {
         const HERE: &str = "a_pairing_changed_after_the_transcript_is_found_admits_no_panel";
         const SESSION: &str = "0b6fd1c2-aaaa";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
             again_with_an_account(HERE);
             return;
@@ -8285,6 +8304,8 @@ exit 1
     #[test]
     fn a_pairing_replaced_before_the_first_binding_binds_nothing() {
         const HERE: &str = "a_pairing_replaced_before_the_first_binding_binds_nothing";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
             again_with_an_account(HERE);
             return;
@@ -8383,6 +8404,8 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
     #[test]
     fn a_claude_login_replaced_within_a_session_stops_the_next_call() {
         const HERE: &str = "a_claude_login_replaced_within_a_session_stops_the_next_call";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
             again_with_an_account(HERE);
             return;
@@ -8420,6 +8443,8 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
     #[test]
     fn a_refusal_in_the_log_and_the_brief_names_no_account() {
         const HERE: &str = "a_refusal_in_the_log_and_the_brief_names_no_account";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
             again_with_an_account(HERE);
             return;
@@ -8603,7 +8628,8 @@ exec "$(cat 'ROOT/real')/codex" "$@"
             )
             .output()
             .expect("the test");
-        let said = String::from_utf8_lossy(&output.stdout);
+        let both = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8_lossy(&both);
         assert!(output.status.success(), "{said}");
         assert!(said.contains(" 1 passed"), "{said}");
     }

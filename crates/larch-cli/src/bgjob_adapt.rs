@@ -2644,6 +2644,7 @@ mod tests {
 
     #[test]
     fn top_level_and_system_owner_paths_have_stable_outcomes() {
+        let _starts = larch_unit_test_starts::starting_programs();
         assert_eq!(
             adapt(&[OsString::from("--help")]),
             std::process::ExitCode::SUCCESS

@@ -260,7 +260,7 @@ extracted LCOV 2.0 runtime, and uploads its archive, package inventory,
 exact-version metadata, and SHA-256 manifest under the fixed coverage prefix.
 
 The stable `rust-coverage` job first requires the complete matrix, policy job,
-and runtime preparation to pass. It downloads all same-run coverage inputs with
+whole-run Git comparison, and runtime preparation to pass. It downloads all same-run coverage inputs with
 one fixed prefix. Before extraction it requires the exact four regular,
 non-symlink tool files, verifies every checksum and the pinned version metadata,
 caps the archive at 64 MiB and 16,384 entries, and rejects absolute or

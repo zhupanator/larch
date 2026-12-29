@@ -992,7 +992,7 @@ scripts, Makefiles, `clippy.toml`, `deny.toml`, Rust CI/profile files, selector 
 and the `skills/implement-epic` files larch-core compiles in (`prices.tsv`,
 `reviewers.tsv`, `SKILL.md`, and `references/*.md`) are global inputs and always
 select `full`. `rust-coverage` remains the stable
-required status: it accepts either both successful full-mode producers or one
+required status: it accepts either all successful full-mode producers or one
 successful alternative (`rust-partial` or `rust-skip`), with every unselected
 producer skipped. Full mode additionally requires the parallel LCOV runtime
 preparation to succeed. An unavailable selector defaults to `full`, and the
@@ -1200,7 +1200,7 @@ making that final claim.
 A final production claim needs three comparable warm full-path successful
 `push` runs on `refs/heads/main` after the relevant repair. Record each run's
 direct URL and the results for every `rust-full shard N` cell, `rust-full
-policy`, `rust-full LCOV tool`, `rust-coverage`, `rust-gate`, and
+policy`, `rust-full whole-run-git`, `rust-full LCOV tool`, `rust-coverage`, `rust-gate`, and
 the selected producer's bootstrap integration step.
 For every sample, link each producer's coverage-timing TSV and LCOV artifact,
 and the merged LCOV artifact. Record each job duration, cache hit

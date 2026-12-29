@@ -1104,12 +1104,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      # As the coverage shards compile, so that their cached dependencies fit.
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target/llvm-cov-target
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
@@ -1129,12 +1126,11 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
           key: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
-      - name: Restore the compiled dependencies of the coverage build
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      - name: Restore Rust lint dependencies
+        uses: ./.github/actions/restore-rust-lint-deps
         with:
-          path: target/llvm-cov-target
-          key: ${{ steps.main-cache-keys.outputs.coverage-target }}
-          restore-keys: ${{ steps.main-cache-keys.outputs.coverage-target-fallback }}
+          key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
+          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
       - name: Compare the stored git answers of the whole runs
         run: make check-whole-run-git
 

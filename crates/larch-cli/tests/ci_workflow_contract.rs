@@ -205,6 +205,50 @@ fn required_rust_checks_cover_each_execution_shape_without_a_serial_full_gate() 
     );
     assert!(!gate.contains("needs: [rust-coverage"));
     assert!(!gate.contains("coverage_result"));
+
+    let result = "test \"$FULL_WHOLE_RUN_GIT_RESULT\" = ";
+    for (mode, expected) in [
+        ("full", "success"),
+        ("partial", "skipped"),
+        ("skip", "skipped"),
+    ] {
+        let arm = coverage
+            .split_once(&format!("\n            {mode})\n"))
+            .and_then(|(_, rest)| rest.split_once(";;"))
+            .unwrap_or_else(|| panic!("missing mode {mode}"))
+            .0;
+        assert!(arm.contains(&format!("{result}{expected} ||")), "{mode}");
+    }
+}
+
+/// One job of a pull request compares the stored answers of git, and the
+/// coverage job does it after a merge.
+#[test]
+fn the_stored_git_answers_are_compared_once_before_and_after_a_merge() {
+    const LEFT_OUT: &str = "COVERAGE_COMPARE_WHOLE_RUN_GIT: \"false\"";
+    let root = repository_root();
+    let read = |path: &str| fs::read_to_string(root.join(path)).expect(path);
+    let workflow = read(".github/workflows/ci.yaml");
+
+    assert_contains_all(
+        &section(&workflow, "\n  rust-full-whole-run-git:"),
+        &[
+            "name: rust-full whole-run-git",
+            "        run: make check-whole-run-git\n",
+        ],
+    );
+    assert!(section(&workflow, "\n  rust-full-shards:").contains(LEFT_OUT));
+
+    let after_merge = section(&read(".github/workflows/after-merge.yaml"), "\n  tests:");
+    assert!(after_merge.contains("uses: ./.github/actions/rust-coverage"));
+    assert!(!after_merge.contains("COVERAGE_COMPARE_WHOLE_RUN_GIT"));
+    assert_contains_all(
+        &read(".github/actions/rust-coverage/action.yaml"),
+        &[
+            "steps.coverage-init.outputs.run-tests == 'true' && env.COVERAGE_COMPARE_WHOLE_RUN_GIT != 'false'",
+            "/debug/store-git\" whole-run check \"$LARCH_COLLECT_GIT\"",
+        ],
+    );
 }
 
 #[test]
@@ -415,6 +459,7 @@ fn rust_dependency_cache_consumers_match_the_published_profile() {
         [
             "test-harnesses",
             "rust-lint",
+            "rust-full-whole-run-git",
             "contains-pins",
             "agent-sync",
             "build",

@@ -766,7 +766,8 @@ async fn try_remove_stale_index_lock(
         }
         HolderState::Unverifiable => {
             return LockRemoval::NotRemoved(format!(
-                "larch: stale .git/index.lock not removed: holder probe failed; {label}"
+                "larch: .git/index.lock not removed: larch can't tell whether a process uses it. \
+                 If none does, remove it by hand; {label}"
             ));
         }
         HolderState::Absent => {}

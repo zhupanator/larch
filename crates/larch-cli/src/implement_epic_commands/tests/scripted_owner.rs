@@ -110,6 +110,9 @@ mod scripted_owner_tests {
         programs: Arc<Programs>,
         /// Whether larch's git and the CLIs are started.
         real: bool,
+        /// Whether it runs the repo's checks before its first push. They start
+        /// `make` and shells, and are the same for each owner.
+        checks: bool,
         transcripts: PathBuf,
         run: String,
         dir: PathBuf,
@@ -172,6 +175,7 @@ mod scripted_owner_tests {
                 bin,
                 programs: programs::programs(real),
                 real,
+                checks: real,
                 transcripts,
                 run,
                 dir,
@@ -508,8 +512,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         git(&clone, &["checkout", "--quiet", "-b", "5-make-x"]);
         Owner::add_checks(&clone);
         Owner::commit(&clone, "x.txt", "X\n", "Make X (part of #5)");
-        // They start `make` and shells, and are the same for each owner.
-        if owner.real {
+        if owner.checks {
             owner.checks_before_push(&clone);
         }
         let base = git(&clone, &["rev-parse", "HEAD~1"]);
@@ -1082,6 +1085,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             "X\nlast\n",
             "Keep X's last line (part of #5)",
         );
+        // Its owner's checks were of an earlier commit.
+        assert_eq!(owner.checks_run(), 2);
         owner.checks_before_push(&clone);
         let head = owner.push(&clone, "keep the last line");
         let candidate = owner.at("candidate-answers-1.md");
@@ -1114,7 +1119,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     // round's fixes; past the hand-back limit the owner hands back `more`,
     // and the successor's brief starts at the phase named.
     fn a_fixer_then_a_successor(kind: ForgeKind) {
-        let owner = Owner::new(kind);
+        let mut owner = Owner::new(kind);
+        owner.checks = true;
         let (clone, _) = to_the_compiled_list(&owner);
         let head = a_fixers_round(&owner, &clone);
         owner.pipeline(&head);

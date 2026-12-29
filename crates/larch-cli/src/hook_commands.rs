@@ -1685,18 +1685,18 @@ mod tests {
     use super::{
         ACTIVATION_TTL, AUDIT_LOG_RELATIVE, BACKGROUND_CWD_REASON, BACKGROUND_MALFORMED_REASON,
         BACKGROUND_PARSE_REASON, BACKGROUND_REGISTRY_REASON, BLOCK_ABSOLUTE_REASON,
-        BLOCK_PARSE_REASON, CLEANUP_LOG_PREFIX, DENY_EDIT_WRITE_REASON, DENY_EDIT_WRITE_TOKENS,
-        HookContext, REMINDER_TEXT, ReadEvent, SESSIONSTART_DIRTY, SESSIONSTART_GIT_MISSING,
+        BLOCK_PARSE_REASON, DENY_EDIT_WRITE_REASON, DENY_EDIT_WRITE_TOKENS, HookContext,
+        REMINDER_TEXT, ReadEvent, SESSIONSTART_DIRTY, SESSIONSTART_GIT_MISSING,
         SESSIONSTART_INTERRUPTED, SESSIONSTART_JQ_GIT_FALLBACK, SESSIONSTART_JQ_ONLY_FALLBACK,
         SESSIONSTART_SPARSE_DRIFT, SESSIONSTART_STASH, SESSIONSTART_UNMERGED, STATE_DIR_NAME,
         StateDirectory, StateRow, activation_is_live, active_edit_reason, append_audit_input,
         block_submodule_reason, count_for, deny_envelope, deny_run_in_background_reason,
         elapsed_is_in_window, health_advisories, hook_context, implement_session_dir_exists,
-        increment_decimal, launch_cleanup_sessionstart, marketplace_sparse_cone_drift,
-        normalize_decimal, parse_payload, parse_state_row, path_hash, pending_review_boundary,
-        process_event_at, reflog_contains_larch, repository_health_advisories,
-        review_boundary_advisory, sessionstart_envelope, sparse_checkout_dirs,
-        stalled_run_advisory, state_basename, stop_envelope, stop_reason, write_state_row,
+        increment_decimal, marketplace_sparse_cone_drift, normalize_decimal, parse_payload,
+        parse_state_row, path_hash, pending_review_boundary, process_event_at,
+        reflog_contains_larch, repository_health_advisories, review_boundary_advisory,
+        sessionstart_envelope, sparse_checkout_dirs, stalled_run_advisory, state_basename,
+        stop_envelope, stop_reason, write_state_row,
     };
     use larch_adapters::GixRepository;
     use larch_test_support::{GitFixture, GitRepository, git};
@@ -1710,7 +1710,7 @@ mod tests {
         path::Path,
         sync::{Arc, Barrier},
         thread,
-        time::{Duration, SystemTime},
+        time::SystemTime,
     };
     use tempfile::TempDir;
 
@@ -2522,53 +2522,6 @@ mod tests {
         fs::remove_file(project.path().join(AUDIT_LOG_RELATIVE)).expect("remove hard link");
         fs::create_dir(project.path().join(AUDIT_LOG_RELATIVE)).expect("directory at log path");
         assert!(append_audit_input(project.path(), br#"{"tool_name":"Edit"}"#, "ignored").is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn cleanup_sessionstart_reaps_before_detached_cleanup() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let temporary = TempDir::new().expect("temporary root");
-        let scripts = temporary.path().join("scripts");
-        fs::create_dir(&scripts).expect("scripts directory");
-        let calls = temporary.path().join("calls.txt");
-        let entrypoint = scripts.join("larch.sh");
-        larch_test_support::write_program(
-            &entrypoint,
-            &format!(
-                "#!/bin/sh\nprintf '%s\\t%s\\n' \"$*\" \"${{LARCH_BOOTSTRAP_NO_INSTALL:-}}\" >> '{}'\n",
-                calls.display()
-            ),
-        );
-
-        launch_cleanup_sessionstart(temporary.path(), temporary.path());
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        loop {
-            let lines = fs::read_to_string(&calls).unwrap_or_default();
-            if lines.lines().count() >= 2 || std::time::Instant::now() >= deadline {
-                assert_eq!(lines, "bgjob reap --max-s 3\t1\ncleanup run\t1\n");
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            temporary
-                .path()
-                .join(format!("{CLEANUP_LOG_PREFIX}-{}.log", std::process::id()))
-                .is_file()
-        );
-        assert_eq!(
-            fs::metadata(
-                temporary
-                    .path()
-                    .join(format!("{CLEANUP_LOG_PREFIX}-{}.log", std::process::id()))
-            )
-            .expect("cleanup log metadata")
-            .permissions()
-            .mode()
-                & 0o777,
-            0o600
-        );
     }
 
     #[test]

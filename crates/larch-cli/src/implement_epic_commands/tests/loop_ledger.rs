@@ -28,6 +28,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         },
         forge::{Comment, ForgeKind},
         ledger::{LEDGER_HEADER, parse_ledger},
+        looping::raise_line,
         operator_answers::{ANSWERED, ANSWERED_HEADER, ASKED_HEADER, BOUND, BOUND_HEADER},
         panel_pins::{Cli, ReviewerProbe},
         settings::{protocol_1_loop_removed, protocol_1_removed},
@@ -2004,7 +2005,6 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     /// runs as printed.
     #[test]
     fn a_tripwire_stop_prints_its_trip_and_a_command_that_runs() {
-        let _starts = larch_unit_test_starts::starting_programs();
         for kind in KINDS {
             let looped = Loop::new(kind);
             let id = value(&looped.start(), "id").to_owned();
@@ -2015,34 +2015,16 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let file = run.join("continue.md");
             fs::write(&file, CONTINUATION).expect("continuation");
             looped.hand_back(1, "tripwire", &run, &file.display().to_string(), "none");
-            let root = tempfile::tempdir().expect("root"); // lint-tempfile-dir: ok a disposable plugin root
-            let scripts = root.path().join("scripts");
-            fs::create_dir_all(&scripts).expect("scripts");
-            let script = scripts.join("larch.sh");
-            larch_test_support::write_program(
-                &script,
-                "#!/bin/sh\nfor word in \"$@\"; do printf '%s\\n' \"$word\"; done\n",
-            );
-            let printed = end_at(&looped, root.path());
+            let root = Path::new("/plugin root");
+            let printed = end_at(&looped, root);
             assert_eq!(printed[0], "stop\ttripwire\ta reason");
             assert_eq!(printed[1], "tripped\t20.00\tfinished\t25.00");
             assert!(printed[4].starts_with("resume\t"), "{printed:?}");
-            let command = printed[3]
-                .strip_prefix("raise\t")
-                .expect("raise line")
-                .replace("<dollars>", "25");
-            let output = std::process::Command::new("/bin/sh") // lint-subprocess-via-runner: ok test-only shell that runs the printed raise command
-                .arg("-c")
-                .arg(&command)
-                .output()
-                .expect("sh");
-            assert!(output.status.success(), "{command}");
+            // tests/implement_epic_shell_words.rs has a shell run such a line.
+            let root = root.to_str().expect("text");
             assert_eq!(
-                String::from_utf8_lossy(&output.stdout),
-                format!(
-                    "implement-epic\ntripwire\n--run\n{}\n--set\n25\n",
-                    run.display()
-                )
+                printed[3],
+                raise_line(Some(root), &run.display().to_string())
             );
         }
     }

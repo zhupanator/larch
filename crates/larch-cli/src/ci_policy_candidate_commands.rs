@@ -478,11 +478,18 @@ fn sha256_file(path: &Path) -> CandidateResult<String> {
 }
 
 fn read_binary_version(binary: &Path) -> CandidateResult<String> {
-    let mut child = Command::new(binary) // lint-subprocess-via-runner: ok reads a caller-supplied bundle executable's own --version, mirroring the retired Python _read_binary_version; not a plugin-root larch program
+    let mut command = Command::new(binary); // lint-subprocess-via-runner: ok reads a caller-supplied bundle executable's own --version, mirroring the retired Python _read_binary_version; not a plugin-root larch program
+    command
         .arg("--version")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if let Some(answer) = crate::commands::answered(&command) {
+        let output =
+            answer.map_err(|_| CandidateError::new("could not read bundle executable version"))?;
+        return version_text(output.status, &output.stdout);
+    }
+    let mut child = command
         .spawn()
         .map_err(|_| CandidateError::new("could not read bundle executable version"))?;
     let Some(status) = child
@@ -502,7 +509,11 @@ fn read_binary_version(binary: &Path) -> CandidateResult<String> {
             .read_to_end(&mut stdout)
             .map_err(|_| CandidateError::new("could not read bundle executable version"))?;
     }
-    let stdout = String::from_utf8_lossy(&stdout).into_owned();
+    version_text(status, &stdout)
+}
+
+fn version_text(status: std::process::ExitStatus, stdout: &[u8]) -> CandidateResult<String> {
+    let stdout = String::from_utf8_lossy(stdout).into_owned();
     if !status.success() || stdout.trim().is_empty() {
         return Err(CandidateError::new(
             "bundle executable version command failed",
@@ -519,7 +530,8 @@ mod tests {
         candidate_producer_ref, prepare_integration_artifact, promote_policy_candidate,
         stage_policy_candidate,
     };
-    use std::{fs, os::unix::fs::PermissionsExt as _, path::Path};
+    use crate::commands::{answering, printed, words};
+    use std::{fs, os::unix::fs::PermissionsExt as _, path::Path, process::Command};
     use tempfile::TempDir;
 
     const SOURCE_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -674,40 +686,46 @@ mod tests {
 
     #[test]
     fn read_binary_version_reads_and_rejects_the_child_output() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let root = TempDir::new().expect("root");
-        let ok = root.path().join("ok");
-        executable_script(&ok, "#!/bin/sh\necho 'larch 9.9.9'\n");
+        let read = |answer: fn() -> std::io::Result<std::process::Output>| {
+            let ask = move |command: &Command| {
+                assert_eq!(words(command), ["/bundle/larch", "--version"]);
+                answer()
+            };
+            answering(ask, || {
+                super::read_binary_version(Path::new("/bundle/larch"))
+            })
+        };
         assert_eq!(
-            super::read_binary_version(&ok).expect("version"),
+            read(|| printed(0, "larch 9.9.9\n")).expect("version"),
             "larch 9.9.9\n"
         );
-
-        let failing = root.path().join("bad");
-        executable_script(&failing, "#!/bin/sh\nexit 3\n");
         assert_eq!(
-            super::read_binary_version(&failing).expect_err("nonzero").0,
+            read(|| printed(3, "")).expect_err("nonzero").0,
             "bundle executable version command failed"
         );
-
-        let missing = root.path().join("missing");
         assert_eq!(
-            super::read_binary_version(&missing).expect_err("spawn").0,
+            read(|| Err(std::io::ErrorKind::NotFound.into()))
+                .expect_err("spawn")
+                .0,
             "could not read bundle executable version"
         );
-
         // Exit 0 but empty stdout is still a failed version read.
-        let empty = root.path().join("empty");
-        executable_script(&empty, "#!/bin/sh\nexit 0\n");
         assert_eq!(
-            super::read_binary_version(&empty).expect_err("empty").0,
+            read(|| printed(0, "")).expect_err("empty").0,
             "bundle executable version command failed"
         );
     }
 
     #[test]
     fn cli_wrappers_return_zero_on_success_and_one_on_failure() {
-        let _starts = larch_unit_test_starts::starting_programs();
+        let ask = |command: &Command| {
+            assert_eq!(words(command)[1..], ["--version"]);
+            printed(0, "larch 1.0.0\n")
+        };
+        answering(ask, cli_wrappers);
+    }
+
+    fn cli_wrappers() {
         let root = TempDir::new().expect("root");
         let larch = root.path().join("larch-bin");
         executable_script(&larch, "#!/bin/sh\necho 'larch 1.0.0'\n");

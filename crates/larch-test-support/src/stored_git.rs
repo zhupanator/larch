@@ -7,15 +7,17 @@ use std::{
     fmt::Write as _,
     fs,
     io::{self, Read as _, Write as _},
-    path::Path,
-    sync::OnceLock,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock, PoisonError},
 };
 
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 
 use crate::{
+    RunFolder,
     filesystem::validate_relative,
     git::{GitFixture, GitFixtureError, GitObjectFormat, GitRepository},
+    prepared::copy_folder,
 };
 
 mod changes;
@@ -165,7 +167,30 @@ impl StoredGit {
         if !self.parts().contains(&part) {
             return Err(invalid(format!("{} has no part {part}", self.name())));
         }
-        write_part(entries, part, directory, workspace)
+        // Its files cost much more one by one than as one clone, where there are clones.
+        if cfg!(target_os = "macos") && !directory.try_exists()? {
+            let made = self.made(entries, part)?;
+            fs::create_dir_all(directory.parent().unwrap_or(directory))?;
+            copy_folder(&made, directory)?;
+            return write_part(entries, part, directory, workspace, Only::Placed);
+        }
+        write_part(entries, part, directory, workspace, Only::All)
+    }
+
+    /// The folder of `part` that this process copies, without the files that
+    /// name the workspace.
+    fn made(self, entries: &[Entry], part: &str) -> io::Result<PathBuf> {
+        static MADE: Mutex<BTreeMap<(&str, String), PathBuf>> = Mutex::new(BTreeMap::new());
+        let key = (self.name(), part.to_owned());
+        let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(folder) = made.get(&key) {
+            return Ok(folder.clone());
+        }
+        let folder = RunFolder::unmade();
+        write_part(entries, part, &folder, Path::new(""), Only::Unplaced)?;
+        made.insert(key, folder.clone());
+        drop(made);
+        Ok(folder)
     }
 
     /// Build the scenario with the installed `git`: its files.
@@ -284,7 +309,23 @@ fn read_archive(bytes: &[u8]) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
-fn write_part(entries: &[Entry], part: &str, directory: &Path, workspace: &Path) -> io::Result<()> {
+/// Which entries of a part to write.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Only {
+    All,
+    /// The files that name the workspace.
+    Placed,
+    /// All others.
+    Unplaced,
+}
+
+fn write_part(
+    entries: &[Entry],
+    part: &str,
+    directory: &Path,
+    workspace: &Path,
+    only: Only,
+) -> io::Result<()> {
     fs::create_dir_all(directory)?;
     for entry in entries {
         // By components, so that `repo//a` leaves no absolute path.
@@ -292,6 +333,10 @@ fn write_part(entries: &[Entry], part: &str, directory: &Path, workspace: &Path)
             continue;
         };
         validate_relative(relative)?;
+        let placed = matches!(entry.contents, Contents::File { placed: true, .. });
+        if only != Only::All && placed != (only == Only::Placed) {
+            continue;
+        }
         let path = directory.join(relative);
         match &entry.contents {
             Contents::Directory => fs::create_dir(path)?,
@@ -632,7 +677,13 @@ mod tests {
         let outside = workspace.root().join("outside");
         let write = |path: String| {
             let contents = Contents::Directory;
-            write_part(&[Entry { path, contents }], "repo", &copy, workspace.root())
+            write_part(
+                &[Entry { path, contents }],
+                "repo",
+                &copy,
+                workspace.root(),
+                Only::All,
+            )
         };
         // The absolute path is one below the folder, where its parent is missing.
         write(format!("repo/{}", outside.display())).expect_err("no parent");

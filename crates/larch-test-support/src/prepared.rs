@@ -315,7 +315,7 @@ impl Worktree {
 
 /// Copy a folder with its dates: as one clone where the file system can, which
 /// costs a small part of what single files cost.
-fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
+pub fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     match rustix::fs::fclonefileat(
         fs::File::open(from)?,

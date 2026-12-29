@@ -423,15 +423,18 @@ fn imports(tree: &UseTree, prefix: &[String], found: &mut Vec<(Vec<String>, Stri
 struct Modules(BTreeMap<String, Vec<String>>);
 
 impl Modules {
-    /// Whether the path is `std::env` and one of these names. What the file
-    /// doesn't import as `env` is taken for the standard library's.
+    /// Whether the path is `std::env` and one of these names. So is `env` of
+    /// larch-cli's `process_scope`. What the file doesn't import as `env` is
+    /// taken for the standard library's.
     fn is_of_env(&self, path: &[String], names: &[&str]) -> bool {
         let Some((name, module)) = path.split_last() else {
             return false;
         };
         let inner = module.iter().position(|one| one != "self" && one != "super");
         let module = &module[inner.unwrap_or(module.len())..];
-        let env = |path: &[String]| path == ["std", "env"];
+        let env = |path: &[String]| {
+            path == ["std", "env"] || matches!(path, [.., scope, env] if scope == "process_scope" && env == "env")
+        };
         names.iter().any(|one| name == one)
             && (env(module)
                 || matches!(module, [one] if self.0.get(one).map_or(one == "env", |path| env(path))))

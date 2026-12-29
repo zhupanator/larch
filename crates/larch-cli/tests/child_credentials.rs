@@ -379,21 +379,32 @@ fn cargo_keeps_the_tokens_of_its_registries() {
     sandbox.assert_seen(&["metadata --format-version", clippy], CARGO, &output);
 }
 
-/// The files that start a program which keeps some of the caller's credentials: how
-/// often as another larch, how often as Cargo, and which program it is. Every other
-/// start keeps none.
-const KEEPING: [(&str, usize, usize, &str); 11] = [
-    ("bgjob_commands.rs", 4, 0, "its daemon, monitor and worker, and the job"),
-    ("checks_rust_clippy_commands.rs", 0, 2, "Cargo"),
-    ("ci_selection.rs", 0, 1, "Cargo"),
-    ("design_step0_commands.rs", 2, 0, "larch"),
-    ("design_step1_commands.rs", 3, 0, "larch"),
-    ("design_step2b_commands.rs", 2, 0, "larch"),
-    ("design_step3_commands.rs", 1, 0, "larch"),
-    ("hook_commands.rs", 2, 0, "larch"),
-    ("implement_epic_commands/installation.rs", 3, 0, "larch"),
-    ("plan_quality_revise_commands.rs", 1, 0, "larch"),
-    ("release_steps.rs", 1, 0, "larch"),
+/// Every place that lets a program keep some of the caller's credentials: its file,
+/// as what the program keeps them, and how the code names the program there or in
+/// the line before. Every other start keeps none.
+const KEEPING: [(&str, &str, &str); 22] = [
+    ("bgjob_commands.rs", "NestedLarch", "(executable)"),
+    ("bgjob_commands.rs", "NestedLarch", "(executable)"),
+    ("bgjob_commands.rs", "NestedLarch", "(executable)"),
+    ("bgjob_commands.rs", "NestedLarch", "(&launch.program)"),
+    ("checks_rust_clippy_commands.rs", "Needs::Cargo", "Command::new(program)"),
+    ("checks_rust_clippy_commands.rs", "Needs::Cargo", "MetadataCommand::new()"),
+    ("ci_selection.rs", "Needs::Cargo", "MetadataCommand::new()"),
+    ("design_step0_commands.rs", "NestedLarch", "entrypoint(plugin_root)"),
+    ("design_step0_commands.rs", "NestedLarch", "entrypoint(plugin_root)"),
+    ("design_step1_commands.rs", "NestedLarch", "(compose, "),
+    ("design_step1_commands.rs", "NestedLarch", "vec![entry.display()"),
+    ("design_step1_commands.rs", "NestedLarch", "(&helper)"),
+    ("design_step2b_commands.rs", "NestedLarch", "entrypoint(plugin_root)"),
+    ("design_step2b_commands.rs", "NestedLarch", "entrypoint(plugin_root)"),
+    ("design_step3_commands.rs", "NestedLarch", "entrypoint(plugin_root)"),
+    ("hook_commands.rs", "NestedLarch", "(&entrypoint)"),
+    ("hook_commands.rs", "NestedLarch", "(&entrypoint)"),
+    ("implement_epic_commands/installation.rs", "NestedLarch", "join(\"scripts/larch.sh\")"),
+    ("implement_epic_commands/installation.rs", "NestedLarch", "join(\"scripts/larch.sh\")"),
+    ("implement_epic_commands/installation.rs", "NestedLarch", "join(\"bin/larch\")"),
+    ("plan_quality_revise_commands.rs", "NestedLarch", "join(\"scripts/larch.sh\")"),
+    ("release_steps.rs", "NestedLarch", "join(\"scripts/larch.sh\")"),
 ];
 
 /// The policy at each place, for the starts that have no test of their own.
@@ -414,14 +425,47 @@ fn only_the_known_places_let_a_program_keep_credentials() {
                 continue;
             }
             let code = fs::read_to_string(&path).expect("code");
-            let count = |needs: &str| code.matches(needs).count();
-            let (larch, cargo) = (count("NestedLarch"), count("Needs::Cargo"));
-            if larch + cargo > 0 {
-                found.push((file, larch, cargo));
+            let mut before = "";
+            for (number, line) in code.lines().enumerate() {
+                for needs in ["NestedLarch", "Needs::Cargo"] {
+                    for (at, _) in line.match_indices(needs) {
+                        let place = format!("{before}\n{}", &line[..at]);
+                        found.push((file.clone(), number + 1, needs, place));
+                    }
+                }
+                before = line;
             }
         }
     }
     found.sort();
-    let known = KEEPING.map(|(file, larch, cargo, _)| (file.to_owned(), larch, cargo));
-    assert_eq!(found, known);
+    assert_eq!(found.len(), KEEPING.len(), "{found:#?}");
+    for ((file, line, needs, place), known) in found.iter().zip(KEEPING) {
+        assert_eq!((file.as_str(), *needs), (known.0, known.1), "line {line}");
+        assert!(place.contains(known.2), "{file}:{line}: {place}");
+    }
+}
+
+/// Bash 3.2 writes the text of a here-string to a file, and goes on without the text
+/// where it can't.
+#[test]
+fn the_bootstrap_needs_no_file_to_withhold_credentials() {
+    let script = include_str!("../../../scripts/larch.sh");
+    let body = script.split_once("\nwithhold_credentials() {\n").expect("function").1;
+    let body = body.split_once("\n}\n").expect("its end").0;
+    assert!(!body.contains("<<"));
+}
+
+/// No name of a variable that Bash can't take may hide a credential.
+#[test]
+fn the_bootstrap_refuses_a_credential_with_a_line_break_in_its_name() {
+    let sandbox = Sandbox::new();
+    let output = Command::new(bootstrap(&sandbox))
+        .arg("status")
+        .env("ODD\nNAME_TOKEN", "made-up")
+        .output()
+        .expect("the bootstrap");
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("has a line break in its name"));
+    assert!(!said.contains("NAME_TOKEN") && !said.contains("made-up"));
 }

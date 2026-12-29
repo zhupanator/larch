@@ -47,24 +47,28 @@ withhold_credentials() {
     # variable for, such as `APP-X_TOKEN`: `export -n` can't withhold those.
     names="$(PATH="/usr/bin:/bin:$PATH" LC_ALL=C awk 'BEGIN {
         for (name in ENVIRON) {
-            if (name ~ /\n/) continue
             if (name ~ /_(ACCESS_KEY|ACCESS_KEY_ID|API_KEY|API_KEY_FILE|AUTHTOKEN|CREDENTIALS|CREDENTIALS_FILE)$/ \
                 || name ~ /_(PASSPHRASE|PASSWORD|PRIVATE_KEY|SECRET|SECRET_KEY|TOKEN|TOKEN_FILE)$/ \
                 || name ~ /^(API_KEY|AUTHORIZATION|AWS_CONFIG_FILE|CLOUDSDK_CONFIG|LARCH_SLACK_WEBHOOK_URL)$/ \
                 || name ~ /^(PASSWORD|PRIVATE_KEY|SECRET|TOKEN)$/)
-                print (name ~ /^[A-Za-z_][A-Za-z0-9_]*$/ ? "" : "odd ") name
+                print (name ~ /\n/ ? "broken " : name ~ /^[A-Za-z_][A-Za-z0-9_]*$/ ? "" : "odd ") name
         }
     }')" || die "the names of the environment could not be read"
-    while IFS= read -r name; do
+    # No here-string: Bash 3.2 goes on without it where it can write no file.
+    local IFS=$'\n'
+    set -f
+    for name in $names; do
         case "$name" in
-            "") ;;
+            "broken "*) die "an environment variable that looks like a credential has a line break in its name; unset it" ;;
             "odd "*) odd[${#odd[@]}]="-u"; odd[${#odd[@]}]="${name#odd }" ;;
             *)
                 export -n "${name?}"
                 credentials="$credentials $name"
                 ;;
         esac
-    done <<< "$names"
+    done
+    set +f
+    IFS=$' \t\n'
     # No larch reads a variable of such a name: this script starts again without.
     if [ "${#odd[@]}" -gt 0 ]; then
         return_credentials
@@ -252,7 +256,7 @@ find_sha_command() {
 
 require_commands() {
     local command_name=""
-    for command_name in awk chmod cmp dd gh gzip kill ln mkdir mktemp mv rm rmdir sed sleep sort tar tr uname wc; do
+    for command_name in awk chmod cmp dd env gh gzip kill ln mkdir mktemp mv rm rmdir sed sleep sort tar tr uname wc; do
         command -v "$command_name" >/dev/null 2>&1 || die "required tool is missing: $command_name"
     done
     find_sha_command

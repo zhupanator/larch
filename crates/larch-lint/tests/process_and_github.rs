@@ -142,8 +142,10 @@ fn process_rule_wants_a_command_cleared_in_every_case_and_before_its_start() {
         "Command::new(\"git\").env_clear().arg(Command::new(\"date\").output());",
         "without_credentials(Command::new(\"git\").arg(Command::new(\"date\").output()));",
         "Metadata::default().exec();",
+        "scope::vars();",
+        "crate::process_scope::env::vars_os();",
     ];
-    let mut source = "use std::process::Command; use cargo_metadata::MetadataCommand as Metadata; use std::env::*;\n".to_owned();
+    let mut source = "use std::process::Command; use cargo_metadata::MetadataCommand as Metadata; use std::env::*; use crate::process_scope::env as scope;\n".to_owned();
     for body in accepted.iter().chain(&refused) {
         writeln!(source, "fn one() {{ {body} }} // lint-subprocess-via-runner: ok a reason").expect("text");
     }

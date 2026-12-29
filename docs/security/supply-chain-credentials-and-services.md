@@ -807,7 +807,8 @@ typed override. What larch starts without the runner goes through
   for its version.
 
 `scripts/larch.sh` withholds the same variables from the tools and the version checks
-that it starts. `gh` keeps `GH_TOKEN` and `GITHUB_TOKEN`, by which it may sign in, and
+that it starts. Two of the system's own tools do this for it, and so get them: `awk`, which
+tells the names alone, and `env`, which removes those that Bash can't. `gh` keeps `GH_TOKEN` and `GITHUB_TOKEN`, by which it may sign in, and
 larch gets what the caller gave, but for a credential whose name isn't one of a shell
 variable, such as `APP-X_TOKEN`. `timing harness-mark` passes everything on: it runs
 the caller's own command in the caller's place, as `env` does. All this guards against a program that prints its settings, not against malice: another process of

@@ -85,7 +85,7 @@ carry the same reason-bearing lint approval.
 
 The clean-install path cannot use the Rust process port until the executable
 exists. `scripts/larch.sh` therefore owns this #7670 exception. Its closed
-bootstrap prerequisite set is `awk`, `chmod`, `cmp`, `dd`, `gh`, `gzip`,
+bootstrap prerequisite set is `awk`, `chmod`, `cmp`, `dd`, `env`, `gh`, `gzip`,
 `kill`, `ln`, `mkdir`, `mktemp`, `mv`, `rm`, `rmdir`, `sed`, `sleep`, `sort`,
 `tar`, `tr`, `uname`, and `wc`, plus either `sha256sum` or `shasum`. The script
 uses fixed GitHub release and attestation operations, verifies the complete

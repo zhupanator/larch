@@ -470,21 +470,23 @@ fn is_assignment(word: &str) -> bool {
 
 /// A program a command runs: as written, or as the command set the variable it
 /// is named by, and its arguments.
-struct Program {
+pub struct Program {
     path: String,
-    arguments: Vec<String>,
+    pub arguments: Vec<String>,
 }
 
 impl Program {
     /// The file name of its path.
-    fn name(&self) -> &str {
+    #[must_use]
+    pub fn name(&self) -> &str {
         base_name(&self.path)
     }
 
     /// Whether it is larch: `larch` or `larch.sh` after any path, or a
     /// variable set elsewhere with `implement-epic` after it, which nothing
     /// else has.
-    fn is_larch(&self) -> bool {
+    #[must_use]
+    pub fn is_larch(&self) -> bool {
         matches!(self.name(), "larch" | "larch.sh")
             || (self.path.starts_with('$')
                 && self
@@ -623,6 +625,12 @@ fn programs(parts: &[Read]) -> Vec<Program> {
             })
         })
         .collect()
+}
+
+/// The programs `command` runs, in order.
+#[must_use]
+pub fn programs_of(command: &str) -> Vec<Program> {
+    programs(&parts(command))
 }
 
 /// The verb of each `larch implement-epic <verb>` that `command` runs, in

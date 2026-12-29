@@ -183,6 +183,26 @@ Unknown: no owner's transcript was found on the machine that read the epic (1 ow
 
 Unknown: no owner's transcript was found on the machine that read the epic (1 owners).
 
+### Engineering agents by kind
+
+Unknown: no owner's or fixer's transcript was found on the machine that read the epic (1 agents).
+
+### Engineering requests by operation
+
+Unknown: no owner's or fixer's transcript was found on the machine that read the epic (1 agents).
+
+### Context at pushes and repair decisions
+
+Unknown: no owner's or fixer's transcript was found on the machine that read the epic (1 agents).
+
+### Text read again
+
+Unknown: no owner's or fixer's transcript was found on the machine that read the epic (1 agents).
+
+### Asked and observed assignments
+
+Unknown: no owner's or fixer's transcript was found on the machine that read the epic (1 agents).
+
 ## Steps
 
 No state block in the epic: no run of /implement-epic has written one, so there are no steps to charge, and no review figures.

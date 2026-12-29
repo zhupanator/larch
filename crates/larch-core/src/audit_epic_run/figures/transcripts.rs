@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The model family `/implement-epic` names for its loop driver; a test holds
 /// it to the skill's own text.
-const LOOP_MODEL: &str = "sonnet";
+const LOOP_MODEL: &str = "opus";
 /// Those in a dollar.
 const PICODOLLARS: f64 = 1e12;
 /// The columns of `contexts.tsv` that count characters.
@@ -723,13 +723,13 @@ mod tests {
     #[test]
     fn models_are_compared_by_family() {
         for (models, expected) in [
-            (&["claude-sonnet-5-6"][..], "yes"),
-            (&["claude-sonnet-5-6", "Sonnet"], "yes"),
-            (&["claude-opus-5-6"], "no"),
-            (&["sonnetto-1", "gpt-5"], "no"),
+            (&["claude-opus-5-6"][..], "yes"),
+            (&["claude-opus-5-6", "Opus"], "yes"),
+            (&["claude-sonnet-5-6"], "no"),
+            (&["opusculum-1", "gpt-5"], "no"),
             (
                 &["claude-opus-5-6", "claude-sonnet-5-6"],
-                "mixed: claude-sonnet-5-6 of 2",
+                "mixed: claude-opus-5-6 of 2",
             ),
             (&[], "unknown"),
         ] {

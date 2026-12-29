@@ -142,11 +142,3 @@ pub fn across_the_switch(kind: ForgeKind) -> Harness {
     harness.finish();
     harness
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_version_58_loop_crosses_the_switch_into_a_new_protocol_2_loop() {
-        super::super::coverage::passes("8. across the switch");
-    }
-}

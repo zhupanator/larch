@@ -318,7 +318,8 @@ fn instrumented(places: &Places) -> Vec<Step> {
              through_make test-findings-classification",
         ),
         // `-o` leaves out the one harness of Rust tests. It would compile them
-        // once more, and `tests-and-doctests` runs them all.
+        // once more, and no validation passes without `tests-and-doctests`, which
+        // runs them all.
         own(
             "shell-harnesses",
             "through_make -k -o test-prompt-text test-harnesses HARNESS_LARCH=\"$LARCH_BINARY\"",
@@ -674,8 +675,10 @@ esac
         );
         let all = recipes("test-harnesses HARNESS_LARCH=/built/larch");
         let left_out: Vec<&String> = all.difference(&run).collect();
-        assert_eq!(left_out.len(), 1, "{left_out:?}");
-        assert!(left_out[0].contains(" -- cargo test --locked --package larch-lint "));
+        let rust_tests = "marked --label test-prompt-text -- cargo test --locked \
+             --package larch-lint --test integration -- prompt_text:: implement_fences:: \
+             harness_shards::";
+        assert_eq!(left_out, [rust_tests]);
     }
 
     #[test]

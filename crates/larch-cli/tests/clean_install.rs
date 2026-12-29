@@ -5033,16 +5033,25 @@ esac
     let row = serde_json::json!({"scope": "project", "projectPath": fixture.home});
     let registry = serde_json::json!({"plugins": {"larch@larch-local": [row]}});
     fs::write(plugins.join("installed_plugins.json"), registry.to_string()).expect("registry");
+    let launchers = fixture.home.join(".local/bin");
+    fs::create_dir_all(&launchers).expect("launchers");
+    fs::write(
+        launchers.join("claude-own"),
+        "#!/bin/sh\n# Written by larch. Change accounts with larch-accounts.\nexport CLAUDE_CONFIG_DIR='/u/own'\nexec claude \"$@\"\n",
+    )
+    .expect("launcher");
 
     let output = Command::new(&fixture.binary)
         .arg("status")
         .env("HOME", &fixture.home)
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("CLAUDE_PLUGIN_ROOT", &fixture.root)
         .output()
         .expect("run status");
     let explicit = Command::new(&fixture.binary)
         .args(["status", "check"])
         .env("HOME", &fixture.home)
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("CLAUDE_PLUGIN_ROOT", &fixture.root)
         .output()
         .expect("run explicit status check");
@@ -5055,7 +5064,8 @@ esac
         format!(
             concat!(
                 "LARCH_PLUGIN_VERSION={}\n",
-                "LARCH_HOME_INSTALL_REPAIR=cd ~ && claude plugin uninstall larch@larch-local --scope project && env -u CLAUDE_CONFIG_DIR claude plugin enable larch@larch-local --scope user\n",
+                "LARCH_HOME_INSTALL_REPAIR=cd ~ && env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_PLUGIN_CACHE_DIR claude plugin uninstall larch@larch-local --scope project && env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_PLUGIN_CACHE_DIR claude plugin enable larch@larch-local --scope user\n",
+                "LARCH_LAUNCHER_STARTS_AT_HOME=claude-own\n",
                 "CODEX_BINARY_FOUND=true\n",
                 "CURSOR_BINARY_FOUND=true\n",
                 "CODEX_PRESENT=false\n",

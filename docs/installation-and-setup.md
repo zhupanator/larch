@@ -455,7 +455,7 @@ shot:
 CLAUDE_PLUGIN_ROOT=<new-cache-root> CLAUDE_PLUGIN_DATA=<absolute-dir> <new-cache-root>/scripts/larch.sh --version
 ```
 
-One upgrade serves every account: run it from any of them, once. A second one started meanwhile waits for the first, and installs nothing again if the first installed that release. If another plugin's entry, or a project's entry of larch, changed while the install ran, a failed upgrade leaves the registry as it is, so that change isn't lost, and prints the repair command. The upgrade also brings the `claude-<label>` and `larch-accounts` commands up to date, unless you changed them.
+One upgrade serves every account: run it from any of them, once. A second one started meanwhile waits for the first, and installs nothing again if the first installed that release. If another plugin's entry, or a project's entry of larch, changed while the install ran, a failed upgrade leaves the registry as it is, so that change isn't lost, and prints the repair command. The upgrade also has `claude-<label>` commands of an earlier larch [refuse your home directory](#an-install-for-your-home-directory). One that you changed is left alone and named.
 
 Restart every open Claude Code session, under any account, after a successful install or marketplace repair.
 The first upgrade from the old sparse GitHub marketplace registration replaces
@@ -489,11 +489,13 @@ cache still holds it, with the executable that release published. Otherwise it r
 - Project and local scope, in the directory each was made for.
 - The plugin registry of another account, when it has its own. It gets one when `claude` is started with `CLAUDE_CONFIG_DIR` but without the account's `claude-<label>` command. larch looks in the accounts of `larch.toml` and in the session's own `CLAUDE_CONFIG_DIR`. It can't find the registry of any other directory.
 
-What larch leaves to you ends the output as a `Warning:` with the command to run. The install for your user is upgraded all the same. larch never does these things:
+The release that is running does the upgrade. One up to 61.3.0 moves only the install for your user, so run `/upgrade-larch` once more after it, in a new session.
+
+What larch leaves to you ends the output as a `Warning:`, with the command to run where there is one. The install for your user is upgraded all the same. larch never does these things:
 
 - Create the directory of an install that is gone.
 - Change an install of managed scope.
-- Edit a project's settings, also when they name an old marketplace URL. [Moving from zhupanov/larch](#moving-from-zhupanovlarch) says how to change it.
+- Edit a project's settings, also when they name an old marketplace URL. The section on moving from the old repository, below, says how to change it.
 
 ### An install for your home directory
 
@@ -505,9 +507,11 @@ So `claude-<label>` refuses to start there when its account has its own director
 
 ```bash
 cd ~ &&
-claude plugin uninstall larch@larch-local --scope project &&
-env -u CLAUDE_CONFIG_DIR claude plugin enable larch@larch-local --scope user
+env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_PLUGIN_CACHE_DIR claude plugin uninstall larch@larch-local --scope project &&
+env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_PLUGIN_CACHE_DIR claude plugin enable larch@larch-local --scope user
 ```
+
+For an install of local scope, or one in another account's plugin registry, the printed command differs. Use that one.
 
 ### Local patched copies
 

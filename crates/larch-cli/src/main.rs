@@ -4229,7 +4229,13 @@ fn run(
                     scope.cancellation(),
                 )
                 .map(|()| {
-                    accounts_commands::refresh_launchers();
+                    if let Some(home) = env::var_os("HOME") {
+                        for note in
+                            larch_adapters::account_files::refresh_launchers(Path::new(&home))
+                        {
+                            eprintln!("{note}");
+                        }
+                    }
                     ExitCode::SUCCESS
                 })
             }

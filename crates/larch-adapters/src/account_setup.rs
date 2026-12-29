@@ -1581,47 +1581,6 @@ impl SetupEngine<'_> {
         Ok(homes)
     }
 
-    /// Bring the launchers that are there up to what this larch writes.
-    /// Returns what the operator should know.
-    ///
-    /// # Errors
-    ///
-    /// Returns why the accounts can't be read.
-    pub fn refresh_launchers(&self) -> Result<Vec<String>, String> {
-        let state = self.state()?;
-        let launchers = Launchers {
-            state: &state,
-            user_home: self.user_home,
-        };
-        // An account operation writes them too.
-        let _lock = self.lock_state()?;
-        let entries = self.document()?.entries;
-        let mut wanted = vec![(
-            ACCOUNTS_LAUNCHER.to_owned(),
-            accounts_launcher(self.vendors),
-        )];
-        for host in self.vendors {
-            if host.role() == AccountRole::Host {
-                wanted.extend(entries.iter().filter_map(|entry| {
-                    let home = entry.homes.get(host.key())?;
-                    Some((
-                        launcher_name(*host, &entry.label),
-                        account_launcher(self.vendors, *host, home, self.user_home),
-                    ))
-                }));
-            }
-        }
-        let mut notes = Vec::new();
-        for (name, text) in wanted {
-            match launchers.refresh(&name, &text) {
-                Ok(false) => {}
-                Ok(true) => notes.push(format!("~/{LAUNCHER_DIRECTORY}/{name} was updated")),
-                Err(why) => notes.push(format!("Warning: {why}")),
-            }
-        }
-        Ok(notes)
-    }
-
     /// Write the terminal's launcher. Returns what the operator should know.
     ///
     /// # Errors

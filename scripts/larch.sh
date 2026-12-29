@@ -1764,10 +1764,11 @@ main() {
     esac
     [ -d "$stage_dir" ] && [ ! -L "$stage_dir" ] || die "bootstrap staging path is unsafe"
     install_release_binary "$version" "$target"
-    # An upgrade is made by the earlier release, which doesn't know this one's
-    # account launchers.
+    # An upgrade is made by the earlier release, which doesn't bring the account
+    # launchers up to this one. It shows what is said here on stderr.
     if [ "$plugin_root" -ef "${HOME:-}/.claude/plugins/cache/larch-local/larch/$version" ]; then
-        "$binary_path" accounts refresh-launchers >/dev/null 2>&1 </dev/null || true
+        "$binary_path" accounts refresh-launchers >&2 </dev/null \
+            || printf 'larch bootstrap: the account launchers were not checked\n' >&2
     fi
     run_binary "$binary_path" "$@"
 }

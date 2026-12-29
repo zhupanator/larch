@@ -7,6 +7,7 @@
 use crate::implement_epic_commands::account::in_use;
 use clap::{Args, Subcommand, ValueEnum};
 use larch_adapters::{
+    account_files::refresh_launchers,
     account_leftovers::LoginRecord,
     account_login::{ActionUnderWay, LoginFailure, OperatorPort, PrivateBrowser, Told},
     account_setup::{Begin, SetupEngine, SetupReport},
@@ -45,7 +46,7 @@ pub enum AccountsCommand {
     Wizard(WizardArguments),
     /// Write the terminal's larch-accounts command.
     InstallLauncher,
-    /// Bring the launchers that are there up to this release's.
+    /// Have the launchers that are there refuse the home directory.
     RefreshLaunchers,
 }
 
@@ -193,7 +194,7 @@ pub fn run(command: AccountsCommand) -> ExitCode {
                 return Ok(());
             }
             AccountsCommand::RefreshLaunchers => {
-                for note in engine.refresh_launchers()? {
+                for note in refresh_launchers(engine.user_home) {
                     println!("{note}");
                 }
                 return Ok(());
@@ -214,19 +215,6 @@ pub fn run(command: AccountsCommand) -> ExitCode {
             eprintln!("larch accounts: {why}");
             ExitCode::FAILURE
         }
-    }
-}
-
-/// Have an upgrade bring the launchers up to date. It is made either way.
-pub fn refresh_launchers() {
-    let refreshed = with_engine(Interface::Session, |engine, _, _| {
-        for note in engine.refresh_launchers()? {
-            eprintln!("{note}");
-        }
-        Ok(())
-    });
-    if let Err(why) = refreshed {
-        eprintln!("Warning: the account launchers were not brought up to date: {why}");
     }
 }
 

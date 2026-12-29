@@ -673,8 +673,8 @@ install. One that waited installs nothing when the release is already there.
 
 `/upgrade-larch` never writes install stamps or recursively deletes, prunes, or
 edits Claude-managed plugin version directories. Outside its own staging it
-writes only its lock file and the byte-identical registry rollback described
-below. Claude Code owns orphan
+writes only its lock file, the byte-identical registry rollback described below,
+and the refusal it adds to account launchers. Claude Code owns orphan
 retention so active sessions keep their original roots. The installed Rust
 driver invokes only Claude, validated larch executables, and the bounded
 `scripts/larch.sh` bootstrap exception. Only bootstrap children inherit the
@@ -717,13 +717,12 @@ it reports the rollback. A shutdown signal to the driver cancels the child it
 runs and starts no other, so the driver then restores the registry without that
 re-check, says so, and exits with the signal's code. Movement is decided from
 the registry file itself, because that file is what new sessions read. The driver never edits registry
-content, so the restore is whole-file, not scope-aware: a change another Claude
-process made to any entry, project scope included, while
-`claude plugin install|update` itself was running is part of the post-install
-content and is reverted with it. When that command never started, because its
+content, so the restore is whole-file, not scope-aware. It is refused when
+anything but larch's user-scope entry changed while
+`claude plugin install|update` ran, so another process's change isn't lost. When that command never started, because its
 launch failed or a cancellation came first, the driver leaves the registry as it
 is: any change since the snapshot is another process's. The driver reads user scope only when it
-decides and verifies; it does not preserve unrelated entries during a restore. It skips the restore when the registry is unchanged or no regular
+decides and verifies. It skips the restore when the registry is unchanged or no regular
 snapshot exists, and it refuses the restore when the registry no longer matches
 what the install wrote, because another process then owns the newer content.
 That comparison runs immediately before the rename; a write that lands inside
@@ -733,18 +732,22 @@ missing executable there (#9097).
 
 Only after the user-scope result is final does the driver move the other larch
 installs, so the rollback never meets a change of theirs, and none of them can
-undo it. It runs `claude plugin update --scope project` or `--scope local` in the
+undo it. The preflight above comes first here too, also when the user-scope
+install was already current. It runs `claude plugin update --scope project` or `--scope local` in the
 directory the registry names, and changes no settings file. It also updates the
 registry of each account in `larch.toml`, and of the session's
-`CLAUDE_CONFIG_DIR`, that isn't the shared one, and verifies the executable
-there. The list, read again, decides what moved. A missing directory, a failed
+`CLAUDE_CONFIG_DIR`, that isn't the shared one. That registry's marketplace must
+be larch's own and is refreshed first, and the executable there is verified
+afterwards. The list, read again, decides what moved. A missing directory, a failed
 update, managed scope, another marketplace source in a project's settings and an
 install for the home directory each end in a warning. The driver creates no
 directory for them and edits no file.
 
 After it installs its executable in Claude's plugin cache, the bootstrap runs
-that executable's `accounts refresh-launchers`, as does a finished upgrade. It
-replaces only launchers that larch wrote.
+that executable's `accounts refresh-launchers`; a finished upgrade does the same.
+It knows a `claude-<label>` launcher by every line of its text, and only adds the
+refusal of the home directory. One that differs is named and left alone. A
+failure there is reported and stops neither.
 
 Bootstrap cleanup removes only its current staging directory and lock under
 `${CLAUDE_PLUGIN_DATA}`, or its current same-filesystem binary stage. The

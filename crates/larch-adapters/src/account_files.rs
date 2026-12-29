@@ -12,8 +12,9 @@ use crate::{
     file_io::{FileIoError, StagedFile},
 };
 use larch_core::{
+    account_vendors,
     accounts::{
-        AccountVendor, AccountsFault, LARCH_ACCOUNT_ENV, LARCH_ACCOUNTS_DOCUMENT_ENV,
+        AccountRole, AccountVendor, AccountsFault, LARCH_ACCOUNT_ENV, LARCH_ACCOUNTS_DOCUMENT_ENV,
         edit::EditFault, parse_accounts, setup::FileIdentity,
     },
     hex_lower,
@@ -214,13 +215,17 @@ fi
 "#;
 
 /// What was put by hand before the launcher's last line until [`NOT_AT_HOME`]
-/// was there. A launcher with it is larch's own.
+/// was there, which takes its place.
 const NOT_AT_HOME_BY_HAND: &str = r#"# Edited by hand until larch#10229 is fixed: in the home directory, the default
 # account's settings would count as a project's and install larch a second time.
 if [ "$(pwd -P)" = "$(cd "$HOME" && pwd -P)" ]; then
   set -- --setting-sources user "$@"
 fi
 "#;
+
+fn launcher_header() -> String {
+    format!("# Written by larch. Change accounts with {ACCOUNTS_LAUNCHER}.")
+}
 
 /// The launcher that starts `host` under `home`.
 #[must_use]
@@ -239,7 +244,8 @@ pub fn account_launcher(
             (format!("export {name}={home}\n"), NOT_AT_HOME)
         });
     format!(
-        "#!/bin/sh\n# Written by larch. Change accounts with {ACCOUNTS_LAUNCHER}.\n{}{selected}export CLAUDE_CODE_PLUGIN_CACHE_DIR=\"$HOME/{PLUGINS}\"\n{not_at_home}exec {} \"$@\"\n",
+        "#!/bin/sh\n{}\n{}{selected}export CLAUDE_CODE_PLUGIN_CACHE_DIR=\"$HOME/{PLUGINS}\"\n{not_at_home}exec {} \"$@\"\n",
+        launcher_header(),
         unset(vendors),
         host.executables()[0]
     )
@@ -283,16 +289,135 @@ exec "$root/scripts/larch.sh" accounts wizard "$@"
     )
 }
 
-/// Whether the launcher `found` is one of those `recorded`, also with the edit
-/// that larch replaces.
+/// The start of a launcher and its last line, which runs the command, without
+/// the refusal between them.
+fn launcher_parts(text: &str) -> Option<(&str, &str)> {
+    let (start, _) = text.strip_suffix('\n')?.rsplit_once('\n')?;
+    let (start, last) = text.split_at(start.len() + 1);
+    let without = [NOT_AT_HOME, NOT_AT_HOME_BY_HAND]
+        .iter()
+        .find_map(|refusal| start.strip_suffix(refusal));
+    Some((without.unwrap_or(start), last))
+}
+
+/// Whether the launcher `found` is one of those `recorded`. The refusal can be
+/// in it although the record is of the launcher without it.
 fn is_own(recorded: Option<&String>, found: &str) -> bool {
-    let unedited = found.replacen(NOT_AT_HOME_BY_HAND, "", 1);
-    let found = [identity(Some(found)), identity(Some(&unedited))];
+    let earlier = launcher_parts(found).map(|(start, last)| format!("{start}{last}"));
+    let found = [identity(Some(found)), identity(earlier.as_deref())];
     recorded.is_some_and(|recorded| {
         recorded
             .split(' ')
             .any(|own| found.iter().any(|it| it == own))
     })
+}
+
+/// A launcher of an account with its own configuration that still starts in the
+/// home directory.
+struct StartsAtHome {
+    name: String,
+    found: String,
+    /// It with the refusal, where nothing else in it was edited.
+    refusing: Option<String>,
+}
+
+/// The largest file that can be a launcher.
+const LAUNCHER_BYTES: u64 = 64 * 1024;
+
+/// Whether every line of `start`, the launcher without its last line, is one
+/// that larch writes.
+fn is_as_written(start: &str, selects: &str) -> bool {
+    let cache = format!("export CLAUDE_CODE_PLUGIN_CACHE_DIR=\"$HOME/{PLUGINS}\"");
+    let lines: Vec<&str> = start.lines().collect();
+    matches!(&lines[..], ["#!/bin/sh", header, unset, selected, last]
+        if *header == launcher_header()
+            && unset.starts_with("unset ")
+            && unset.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_ ".contains(&byte))
+            && selected.starts_with(selects)
+            && selected.ends_with('\'')
+            && *last == cache)
+}
+
+fn launchers_that_start_at_home(user_home: &Path) -> Vec<StartsAtHome> {
+    let Some(host) = account_vendors()
+        .into_iter()
+        .find(|vendor| vendor.role() == AccountRole::Host)
+    else {
+        return Vec::new();
+    };
+    let prefix = launcher_name(host, "");
+    let selects = format!("export {}='", host.home_variable().unwrap_or_default());
+    let last_line = format!("exec {} \"$@\"\n", host.executables()[0]);
+    let files = fs::read_dir(user_home.join(LAUNCHER_DIRECTORY));
+    let mut launchers: Vec<_> = files
+        .into_iter()
+        .flatten()
+        .filter_map(|file| {
+            let file = file.ok()?;
+            let name = file.file_name().into_string().ok()?;
+            let metadata = fs::metadata(file.path()).ok()?;
+            if !name.starts_with(&prefix) || !metadata.is_file() || metadata.len() > LAUNCHER_BYTES
+            {
+                return None;
+            }
+            let found = fs::read_to_string(file.path()).ok()?;
+            let is_larchs = found.contains(&launcher_header()) && found.contains(&selects);
+            if !is_larchs || found.contains(NOT_AT_HOME) {
+                return None;
+            }
+            let refusing = launcher_parts(&found)
+                .filter(|(start, last)| *last == last_line && is_as_written(start, &selects))
+                .map(|(start, last)| format!("{start}{NOT_AT_HOME}{last}"));
+            Some(StartsAtHome {
+                name,
+                found,
+                refusing,
+            })
+        })
+        .collect();
+    launchers.sort_by(|one, other| one.name.cmp(&other.name));
+    launchers
+}
+
+/// The launchers of accounts with their own configuration that an earlier larch
+/// wrote and that still start in the home directory.
+#[must_use]
+pub fn launchers_to_refresh(user_home: &Path) -> Vec<String> {
+    let launchers = launchers_that_start_at_home(user_home).into_iter();
+    launchers.map(|launcher| launcher.name).collect()
+}
+
+/// Have the launchers an earlier larch wrote refuse the home directory. Returns
+/// what the operator should know.
+///
+/// Nothing else in them changes, and one that was edited is left alone. It goes
+/// by their text and needs neither the accounts nor larch's record, which an
+/// upgrade by an earlier release may not find.
+#[must_use]
+pub fn refresh_launchers(user_home: &Path) -> Vec<String> {
+    let refresh = |launcher: StartsAtHome| {
+        let StartsAtHome {
+            name,
+            found,
+            refusing,
+        } = launcher;
+        let shown = format!("~/{LAUNCHER_DIRECTORY}/{name}");
+        let path = user_home.join(LAUNCHER_DIRECTORY).join(&name);
+        let written = refusing
+            .filter(|_| fs::symlink_metadata(&path).is_ok_and(|file| file.is_file()))
+            .ok_or_else(|| "it is not as larch wrote it, so it was left alone".to_owned())
+            .and_then(|text| replace(&path, Some(&found), &text, 0o755));
+        match written {
+            Ok(()) => format!("{shown} was updated: it no longer starts in your home directory"),
+            Err(why) => format!(
+                "Warning: {shown} still starts in your home directory: {why}. Don't start it there, or delete it and run larch-accounts setup."
+            ),
+        }
+    };
+    launchers_that_start_at_home(user_home)
+        .into_iter()
+        .map(refresh)
+        .collect()
 }
 
 /// The launchers larch wrote, by a record beside its account evidence.
@@ -359,16 +484,6 @@ impl Launchers<'_> {
         record.insert(name.to_owned(), new);
         self.keep(&record)?;
         Ok(None)
-    }
-
-    /// Write the launcher `name` anew where an earlier larch wrote it. Returns
-    /// whether it changed, or why it was left alone.
-    pub(crate) fn refresh(&self, name: &str, text: &str) -> Result<bool, String> {
-        match self.found(name) {
-            Ok(None) => Ok(false),
-            Ok(Some(found)) if found == text => Ok(false),
-            _ => self.write(name, text)?.map_or(Ok(true), Err),
-        }
     }
 
     /// Delete the launcher `name`, unless it was changed.

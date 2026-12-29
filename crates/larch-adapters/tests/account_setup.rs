@@ -2,7 +2,7 @@
 #![cfg(unix)]
 
 use larch_adapters::{
-    account_files::INSTALLED_ROOT,
+    account_files::{INSTALLED_ROOT, launchers_to_refresh, refresh_launchers},
     account_health::{AccountReport, inspect_vendors},
     account_leftovers::LoginRecord,
     account_login::{ActionUnderWay, LoginFailure, OperatorPort},
@@ -813,36 +813,63 @@ fn an_account_with_its_own_configuration_does_not_start_in_the_home_directory() 
     }
 }
 
-/// An upgrade replaces what an earlier larch wrote, also with the edit made by
-/// hand until then, and nothing else.
+/// An upgrade puts the refusal into what an earlier larch wrote, in place of the
+/// edit made by hand until then. It needs neither the accounts nor the record.
 #[test]
-fn an_upgrade_brings_the_launchers_that_are_there_up_to_date() {
+fn existing_launchers_get_the_refusal_and_nothing_else() {
     let world = set_up(Interface::Terminal);
     let (corporate, private) = (".local/bin/claude-corporate", ".local/bin/claude-private");
-    let written = [corporate, private].map(|name| world.read(name));
-    let refresh = || world.with(Interface::Session, |engine| engine.refresh_launchers().expect("refreshed"));
+    let [written, default] = [corporate, private].map(|name| world.read(name));
+    let refresh = || refresh_launchers(&world.home);
     assert_eq!(refresh(), Vec::<String>::new());
-    let (before, rest) = written[0].split_once("if [ . -ef").expect("the refusal");
+    let (before, rest) = written.split_once("if [ . -ef").expect("the refusal");
     let last = rest.split_once("fi\n").expect("its end").1;
-    let by_hand = "# Edited by hand until larch#10229 is fixed: in the home directory, the default\n# account's settings would count as a project's and install larch a second time.\nif [ \"$(pwd -P)\" = \"$(cd \"$HOME\" && pwd -P)\" ]; then\n  set -- --setting-sources user \"$@\"\nfi\n";
+    let by_hand = r#"# Edited by hand until larch#10229 is fixed: in the home directory, the default
+# account's settings would count as a project's and install larch a second time.
+if [ "$(pwd -P)" = "$(cd "$HOME" && pwd -P)" ]; then
+  set -- --setting-sources user "$@"
+fi
+"#;
     let record = ".local/state/larch/account-launchers.json";
     let digest = |text: &str| larch_core::hex_lower(&Sha256::digest(text));
     let earlier = format!("{before}{last}");
-    let recorded = world.read(record).replace(&digest(&written[0]), &digest(&earlier));
-    for found in [earlier, format!("{before}{by_hand}{last}")] {
-        world.write(record, &recorded);
-        world.write(corporate, &found);
-        assert_eq!(refresh(), ["~/.local/bin/claude-corporate was updated"]);
-        assert_eq!(world.read(corporate), written[0]);
+    let recorded = world.read(record).replace(&digest(&written), &digest(&earlier));
+    // A renamed account's launcher keeps the directory it selects.
+    let renamed = ".local/bin/claude-before";
+    for found in [&earlier, &format!("{before}{by_hand}{last}")] {
+        for name in [corporate, renamed] {
+            world.write(name, found);
+        }
+        fs::rename(world.home.join(".config"), world.home.join("away")).expect("no accounts");
+        fs::remove_file(world.home.join(record)).expect("no record");
+        assert_eq!(launchers_to_refresh(&world.home), ["claude-before", "claude-corporate"]);
+        let notes = refresh();
+        assert!(notes.len() == 2 && notes.iter().all(|note| note.contains(" was updated")), "{notes:?}");
+        for name in [corporate, renamed] {
+            assert_eq!(world.read(name), written);
+        }
         assert_eq!(refresh(), Vec::<String>::new());
+        fs::rename(world.home.join("away"), world.home.join(".config")).expect("accounts");
+        world.write(record, &recorded);
     }
-    // Another edit stays, and a launcher that is gone is not put back.
-    world.write(corporate, &format!("{before}# mine\n{last}"));
-    fs::remove_file(world.home.join(private)).expect("removed");
-    let notes = refresh();
-    assert!(matches!(&notes[..], [note] if note.starts_with("Warning: ") && note.contains("claude-corporate")), "{notes:?}");
-    assert!(world.read(corporate).contains("# mine"));
-    assert_eq!(world.read(private), "");
+    assert_eq!(world.read(private), default);
+    // Any other edit stays, wherever the known one is.
+    let edits = [
+        format!("{before}# mine\n{last}"),
+        format!("{by_hand}{before}{last}"),
+        format!("{before}{last}# mine\n"),
+    ];
+    for edit in &edits {
+        world.write(renamed, edit);
+        let notes = refresh();
+        assert!(matches!(&notes[..], [note] if note.starts_with("Warning: ~/.local/bin/claude-before ")), "{notes:?}");
+        assert_eq!(&world.read(renamed), edit);
+    }
+    // The launcher is still larch's own, by the record of what it was before.
+    let remove = Begin::Remove { label: "corporate".to_owned() };
+    let started = world.plan(Interface::Terminal, remove).expect("started");
+    world.go_on(Interface::Terminal, started, &[], &[]);
+    assert_eq!(world.read(corporate), "");
 }
 
 /// Codex and Cursor go through what differs in them: the proof of Cursor's

@@ -36,6 +36,7 @@ mod scripted_owner_tests {
             }
         )*};
     }
+    mod checked;
     mod clean_first;
     mod first_job;
     mod programs;
@@ -505,7 +506,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         let cloned = owner.s1("clone", &[]);
         let clone = PathBuf::from(cloned[0].split('\t').nth(1).expect("dir"));
         git(&clone, &["checkout", "--quiet", "-b", "5-make-x"]);
+        Owner::add_checks(&clone);
         Owner::commit(&clone, "x.txt", "X\n", "Make X (part of #5)");
+        owner.checks_before_push(&clone);
         let base = git(&clone, &["rev-parse", "HEAD~1"]);
         let head = git(&clone, &["rev-parse", "HEAD"]);
         // The PR, as `pr create` opens it; its description closes the issue.
@@ -1076,6 +1079,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             "X\nlast\n",
             "Keep X's last line (part of #5)",
         );
+        owner.checks_before_push(&clone);
         let head = owner.push(&clone, "keep the last line");
         let candidate = owner.at("candidate-answers-1.md");
         owner.write(
@@ -1085,7 +1089,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         owner.write(
             "fixer-1.md",
             &format!(
-                "round: 1\nhead: {head}\nanswers: {candidate} fixed 1 disputed 0 later 0\nchanged: kept X's last line\nchecks: none\n"
+                "round: 1\nhead: {head}\nanswers: {candidate} fixed 1 disputed 0 later 0\nchanged: kept X's last line\nchecks: make rust-check passed; sh lint.sh passed\n"
             ),
         );
 

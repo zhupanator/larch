@@ -91,6 +91,17 @@ The legacy `/umbrella`, `/audit-umbrella`, and `/complete-umbrella` aliases forw
 
 Note the ordering: because `Skill(larch:...)` begins with `l` followed by `a`, all `larch:`-prefixed entries sort **before** `Skill(research)` and `Skill(review)` (whose first letters are `r` and `r`). Sort the whole block with `sort -u` to verify if you extend it. This section reflects currently-documented Claude Code behavior; consult the upstream docs above if matching semantics change in a future release.
 
+## Permission of `checks run`
+
+The step owners and fixers of `/implement-epic` run their local checks through
+`scripts/larch.sh checks run`, which needs no entry beyond the one that permits
+`scripts/larch.sh`. It starts `cargo`, `pre-commit`, `agent-lint` and `make`
+itself, so an entry or a denial for those programs does not apply to a check it
+runs. The arguments it takes are a closed list and no setting widens it: it
+refuses shell strings, other programs, configuration overrides and `make`
+flags or assignments. A check it refuses needs the permission it always needed.
+See [Local checks through larch](implement-epic.md#local-checks-through-larch).
+
 ## `claude -p` permission propagation
 
 Larch's loop drivers spawn `claude -p` subprocesses after selecting an explicit repository working directory. **Direct caller**: `scripts/larch.sh eval research`. This section documents how project-level `.claude/settings.json` propagates to `claude -p` children. Audit issue: [#586](https://github.com/character-ai/larch/issues/586). Tested against Claude Code CLI version `2.1.119`.

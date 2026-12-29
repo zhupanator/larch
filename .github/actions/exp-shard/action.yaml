@@ -13,14 +13,14 @@ runs:
       run: |
         set -euo pipefail
         (cd "$RUNNER_TEMP/in"; sha256sum --check --strict SHA256SUMS; test "$(<commit)" = "$GITHUB_SHA")
-        # Side by side: the toolchain that some tests need, the runner, the programs, pre-commit.
+        # pip starts rustc for its name, so it waits until rustup has installed the toolchain.
         s=$(date +%s)
         rustc --version & a=$!
         (curl -sSfL --retry 5 -o "$RUNNER_TEMP/n.tgz" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.137/cargo-nextest-0.9.137-x86_64-unknown-linux-gnu.tar.gz
          echo "38fd6275e111b200bbbed1bd2ae91cbb0d7edd28504879875cff2b3d96f3f311  $RUNNER_TEMP/n.tgz" | sha256sum --check --strict
          tar -xzf "$RUNNER_TEMP/n.tgz" -C ~/.cargo/bin cargo-nextest) & b=$!
-        python3 -m pip install --user --break-system-packages -q pre-commit & c=$!
-        wait $a; wait $b; wait $c
+        wait $a; wait $b
+        if [ ${{ inputs.part }} = integ ]; then python3 -m pip install --user --break-system-packages -q pre-commit; fi
         echo "RESULT shard-tools ${{ inputs.part }} ${{ inputs.shard }} seconds=$(($(date +%s) - s))"
     - shell: bash
       run: |

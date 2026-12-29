@@ -143,9 +143,9 @@ kept=(
     # larch names locks and caches in the shared /tmp by the user.
     "USER=larch-test-$$"
     "LOGNAME=larch-test-$$"
-    # The one authority that clients of a test trust. No server has a certificate
-    # of it, and its key is gone. Without this, each client of GitHub that a test
-    # makes loads the system's certificates, which takes long on a Mac.
+    # One authority that no server has a certificate of; its key is gone. Octocrab
+    # loads the system's certificates for each client, which takes long on a Mac,
+    # unless this names others.
     "SSL_CERT_FILE=$here/no-authority.pem"
     # Tests that run Cargo need the toolchain, which rustup finds by the home.
     "CARGO_HOME=${CARGO_HOME:-${HOME:-}/.cargo}"

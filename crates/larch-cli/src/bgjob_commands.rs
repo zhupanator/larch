@@ -2874,6 +2874,82 @@ mod tests {
         assert_eq!(host.signals(), []);
     }
 
+    /// #10202: a group of the job that `ps` misses at each look, though it has a
+    /// member all the time, is ended like the others before a job counts as gone.
+    #[test]
+    fn no_command_gives_up_a_job_whose_group_ps_misses() {
+        const CLI: i32 = 13;
+        let job = |worker: bool| {
+            let root = tempfile::tempdir().expect("job root");
+            let registry = root.path().join("registry");
+            let entry = fake_registry_entry(root.path(), "run-1", "demo-step");
+            let row = write_entry_at(&entry, Some(&registry)).expect("registry row");
+            let mut processes = vec![(CLI, Live)];
+            processes.extend(worker.then_some((FAKE_CHILD_PID, Live)));
+            let host = FakeProcessHost::new(&processes);
+            host.miss_in_ps(CLI);
+            (root, host, registry, row)
+        };
+        let both_ended = |host: &FakeProcessHost| {
+            let signaled: Vec<i32> = host.signals().iter().map(|(pgid, _)| *pgid).collect();
+            assert_eq!(signaled, [FAKE_CHILD_PID, CLI]);
+        };
+
+        let (_root, host, _, row) = job(true);
+        let entry = read_entry(&row).expect("row");
+        let stopped = stop_entry_with(&host, &row, &entry, Duration::from_secs(2), "test", "test");
+        assert_eq!(stopped, JobStop::Stopped);
+        both_ended(&host);
+
+        let (_root, host, registry, row) = job(true);
+        assert_eq!(
+            reap_entries(&host, iter_entries_at(&registry), None),
+            (1, vec![])
+        );
+        assert!(!row.exists());
+        both_ended(&host);
+
+        let wait = |root: &Path, host: &FakeProcessHost, registry: &Path| {
+            let parsed = WaitArguments {
+                step: "demo-step".to_owned(),
+                tmpdir: root.display().to_string(),
+                run_id: "run-1".to_owned(),
+                max_wait_s: 0,
+                ..WaitArguments::default()
+            };
+            wait_once(host, &parsed, Some(registry)).expect("wait")
+        };
+        let (root, host, registry, row) = job(true);
+        let output = wait(root.path(), &host, &registry);
+        assert!(output.starts_with("BGJOB_STATUS=DEAD\n"), "{output}");
+        assert!(!row.exists());
+        both_ended(&host);
+
+        // With the worker gone nothing proves whose the group is. It is not
+        // signaled, and the row stays.
+        let unverified = format!("process-group-unverified:{CLI}");
+        let (_root, host, _, row) = job(false);
+        let entry = read_entry(&row).expect("row");
+        let stopped = stop_entry_with(&host, &row, &entry, Duration::from_secs(2), "test", "test");
+        assert_eq!(stopped, JobStop::Unanswered(CLI));
+        assert_eq!(host.signals(), []);
+
+        let (_root, host, registry, row) = job(false);
+        assert_eq!(
+            reap_entries(&host, iter_entries_at(&registry), None),
+            (0, vec![unverified.clone()])
+        );
+        assert!(row.exists() && host.signals().is_empty());
+
+        let (root, host, registry, row) = job(false);
+        let output = wait(root.path(), &host, &registry);
+        assert!(
+            output.starts_with("BGJOB_STATUS=WAIT\n") && output.contains(&unverified),
+            "{output}"
+        );
+        assert!(row.exists() && host.signals().is_empty());
+    }
+
     #[test]
     fn wait_ends_on_no_row_it_cannot_read() {
         for published in [false, true] {

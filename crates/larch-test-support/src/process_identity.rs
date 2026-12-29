@@ -195,6 +195,7 @@ pub struct FakeProcessHost {
     probe_takes: Cell<Duration>,
     failing: Cell<u32>,
     probes_until: Cell<Option<Duration>>,
+    missed_by_ps: Cell<Option<i32>>,
 }
 
 impl FakeProcessHost {
@@ -216,7 +217,24 @@ impl FakeProcessHost {
             probe_takes: Cell::default(),
             failing: Cell::default(),
             probes_until: Cell::default(),
+            missed_by_ps: Cell::default(),
         }
+    }
+
+    /// Have `ps` never name `pid`, though it runs, as for the latest process of
+    /// a group that each member leaves right after it started the next one.
+    pub fn miss_in_ps(&self, pid: i32) {
+        self.missed_by_ps.set(Some(pid));
+    }
+
+    fn rows(&self) -> Vec<larch_core::ProcessRow> {
+        let row = |(pid, process): (&i32, &Process)| larch_core::ProcessRow {
+            pid: *pid,
+            ppid: 1,
+            pgid: *pid,
+            sid: Some(process.session),
+        };
+        self.processes.table().processes.iter().map(row).collect()
     }
 
     /// Have each `ps` probe take `duration`.
@@ -361,13 +379,19 @@ impl ProcessIdentityHost for FakeProcessHost {
     }
 
     fn process_table(&self) -> Option<Vec<larch_core::ProcessRow>> {
-        let row = |(pid, process): (&i32, &Process)| larch_core::ProcessRow {
-            pid: *pid,
-            ppid: 1,
-            pgid: *pid,
-            sid: process.session,
-        };
-        Some(self.processes.table().processes.iter().map(row).collect())
+        let mut rows = self.rows();
+        rows.retain(|row| Some(row.pid) != self.missed_by_ps.get());
+        Some(rows)
+    }
+
+    fn members_checked(
+        &self,
+        sessions: &BTreeSet<i32>,
+        groups: &BTreeSet<i32>,
+    ) -> Option<Vec<larch_core::ProcessRow>> {
+        let mut rows = self.rows();
+        rows.retain(|row| row.is_member(sessions, groups));
+        Some(rows)
     }
 
     fn signal_process(&self, pid: i32, _signal: TerminateSignal) -> bool {

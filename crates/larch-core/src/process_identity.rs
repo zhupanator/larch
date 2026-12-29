@@ -349,12 +349,29 @@ pub trait ProcessIdentityHost {
     fn parent_pid(&self) -> i32;
     /// Parent of `pid`, when available.
     fn parent_of(&self, pid: i32) -> Option<i32>;
-    /// Every live process with its parent, group and session, or `None` when
-    /// the table cannot be read. An exited, unreaped process has no row.
+    /// Every process with its parent, group and session, or `None` when the
+    /// table cannot be read. An exited one has no session.
+    ///
+    /// The table is of no single moment, so it alone proves no absence: a group
+    /// can be missing that had a member all the time. [`Self::members_checked`]
+    /// misses nobody.
     ///
     /// The default fails closed: a host that cannot answer proves no absence.
     fn process_table(&self) -> Option<Vec<ProcessRow>> {
         None
+    }
+    /// Every live process of `sessions` and of `groups`, or `None` when somebody
+    /// may be missing.
+    ///
+    /// The default is for hosts whose table is of one moment.
+    fn members_checked(
+        &self,
+        sessions: &BTreeSet<i32>,
+        groups: &BTreeSet<i32>,
+    ) -> Option<Vec<ProcessRow>> {
+        let mut rows = self.process_table()?;
+        rows.retain(|row| row.is_member(sessions, groups));
+        Some(rows)
     }
     /// Full process table as `(pid, command)` rows, or `None` when it could not
     /// be read whole.

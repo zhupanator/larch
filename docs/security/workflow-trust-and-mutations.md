@@ -793,15 +793,20 @@ descendant that left the session is found through its live parent. Before each
 signal to a group, larch revalidates the recorded birth identity of one of its
 members. A group in the session with no recorded process left to prove it is
 reported as unverified and never signaled. An unreadable process table proves
-nothing, and one cut short by the output limit counts as unreadable. In each
-case the teardown fails as below. A descendant that left the session and whose
+nothing, and one cut short by the output limit counts as unreadable. The table
+that `ps` prints is of no single moment: a process may start another one and end
+while it is read, and neither is in it then. So larch also asks the kernel who is
+in the job's sessions, again and again until it names nobody new, for at most half
+a second. Only a table completed that way proves an absence, and without an answer
+it counts as unreadable (#10202). In each case the teardown fails as below. A descendant that left the session and whose
 parent exited before any look is not found.
 
 An identity captured during a stop is kept only when a second process table,
 read after the capture, still proves that process to be the job's, so a PID
 reused in between authorizes nothing. One known by its parent alone must still
 have that parent. A group that is still there without such a proof stays known
-and unverified, even when only another member of it is left. Before the first
+and unverified, even when only another member of it is left. The same holds for a
+group that such a process went to meanwhile. Before the first
 TERM the stop appends these identities to an owner-only file beside the
 registry row, `.<row>.stop.jsonl`, bound to the job by its daemon's PID, start
 time and birth identity. While any of them could not be stored, nothing is

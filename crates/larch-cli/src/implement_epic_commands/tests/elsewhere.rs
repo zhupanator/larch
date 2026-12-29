@@ -28,7 +28,7 @@ mod elsewhere_tests {
         rounds,
         table::{StateTable, Step, StepKind, StepState},
     };
-    use larch_test_support::{CallHook, RecordedGit, RunFolder, git};
+    use larch_test_support::{CallHook, RecordedGit, RunFolder, git, prepared};
     use std::{
         fs,
         path::{Path, PathBuf},
@@ -359,8 +359,12 @@ mod elsewhere_tests {
         /// A repository in a clone directory of `step`, with one commit.
         fn clone_of(&self, step: &str, word: &str) -> PathBuf {
             let clone = cleaning::new_clone_dir(&self.dir(step), word).expect("clone");
-            git(&clone, &["init", "-q", "-b", "leaf"]);
-            commit(&clone, "one");
+            let (leaf, ()) = prepared("leaf", |leaf| {
+                git(leaf, &["init", "-q", "-b", "leaf"]);
+                commit(leaf, "one");
+            });
+            fs::remove_dir(&clone).expect("claimed");
+            fs::rename(leaf.path(), &clone).expect("clone");
             clone
         }
     }

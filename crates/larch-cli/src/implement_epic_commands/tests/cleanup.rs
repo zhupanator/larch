@@ -904,8 +904,14 @@ mod cleanup_tests {
         git(clone, &["reset", "-q", "--hard", "HEAD~1"]);
     }
 
+    /// Write the file that `clone`, one of [`worked_in`], ignores.
+    fn ignored(clone: &Path) {
+        fs::create_dir(clone.join("notes")).expect("notes");
+        fs::write(clone.join("notes/mine"), "ignored\n").expect("file");
+    }
+
     /// A clone with an unpushed commit, a stash, a staged, a modified, an
-    /// untracked and an ignored file, a link and build output.
+    /// untracked file, a link and build output.
     fn worked_in(step_dir: &Path, word: &str) -> std::path::PathBuf {
         let clone = repo_in(step_dir, word);
         fs::write(clone.join(".gitignore"), "/target\n/notes\n").expect("ignore");
@@ -918,8 +924,6 @@ mod cleanup_tests {
         fs::write(clone.join("staged.txt"), "staged, then changed\n").expect("file");
         fs::write(clone.join("a.txt"), "changed\n").expect("file");
         fs::write(clone.join("new.txt"), "untracked\n").expect("file");
-        fs::create_dir(clone.join("notes")).expect("notes");
-        fs::write(clone.join("notes/mine"), "ignored\n").expect("file");
         std::os::unix::fs::symlink("/nowhere/at/all", clone.join("link")).expect("link");
         clone
     }
@@ -982,6 +986,7 @@ mod cleanup_tests {
             if number == 2 {
                 conflict(&clone);
             }
+            ignored(&clone);
             let before = work(&clone);
             build(&clone);
             let cleaned = lines(cleaning::clean(&args(&world)));
@@ -1024,6 +1029,7 @@ mod cleanup_tests {
         let (world, pr) = world(ForgeKind::GitLab, StepState::Merged);
         let dir = world.run.step_dir("s1").expect("dir");
         let clone = worked_in(&dir, "s1");
+        ignored(&clone);
         let tracked = repo_in(&dir, "s1");
         fs::write(tracked.join("target/list.txt"), "source").expect("source");
         git(&tracked, &["add", "-f", "target/list.txt"]);
@@ -1489,14 +1495,21 @@ mod cleanup_tests {
     }
 
     /// Give the object of the committed file `name` the time of now, as `git` does
-    /// when it writes an object that is there.
-    fn renew(clone: &Path, name: &str) {
+    /// when it writes an object that is there: also in `other`, a clone that
+    /// shares the file, where it is no older than the clone then.
+    fn renew(clone: &Path, name: &str, other: &Path) {
+        use std::os::unix::fs::MetadataExt as _;
         let id = git(clone, &["rev-parse", &format!("HEAD:{name}")]);
         let (folder, rest) = id.split_at(2);
-        let object = clone.join(".git/objects").join(folder).join(rest);
-        fs::File::open(object)
+        let below = Path::new(".git/objects").join(folder).join(rest);
+        fs::File::open(clone.join(&below))
             .and_then(|object| object.set_modified(std::time::SystemTime::now()))
             .expect("object");
+        let about = |path: &Path| fs::metadata(path).expect("metadata");
+        let shared = about(&other.join(&below));
+        assert_eq!(shared.ino(), about(&clone.join(&below)).ino());
+        let cloned = about(&other.join(".git/logs/HEAD"));
+        assert!(shared.modified().expect("time") >= cloned.modified().expect("time"));
     }
 
     /// A clone with no index in which no work was done since it was made goes
@@ -1506,10 +1519,9 @@ mod cleanup_tests {
     fn a_clone_untouched_since_it_was_made_is_deleted() {
         let (world, dir) = merged_world();
         let source = pushed_in(&world.scratch().join("source"), "s1");
-        // On no branch, but each clone gets its object.
+        // On no branch, but each clone gets its object. It has the same files.
         git(&source, &["checkout", "-q", "--detach"]);
-        fs::write(source.join("two"), "two\n").expect("file");
-        commit(&source, "two");
+        git(&source, &["commit", "-q", "--amend", "-m", "two"]);
         let made = git(&source, &["rev-parse", "HEAD"]);
         git(&source, &["checkout", "-q", "main"]);
         let source = source.to_str().expect("path");
@@ -1535,7 +1547,7 @@ mod cleanup_tests {
         };
         let (lost, staged) = (checked_out("lost"), checked_out("staged"));
         // The source renews an object that its clones hold as well.
-        renew(Path::new(source), ".gitignore");
+        renew(Path::new(source), ".gitignore", &lost);
         lose_files(&lost);
         fs::write(staged.join("new.md"), "mine\n").expect("file");
         git(&staged, &["add", "new.md"]);
@@ -1625,35 +1637,13 @@ mod cleanup_tests {
         assert!(outside.join(".fingerprint").is_dir());
     }
 
-    /// Make the worktree `linked` of `clone` on its commit, detached, with the
-    /// files that `git worktree add` writes (gitrepository-layout).
-    fn link_worktree(clone: &Path, linked: &Path) {
-        let own = clone.join(".git/worktrees/linked");
-        fs::create_dir_all(&own).expect("worktree");
-        fs::create_dir(linked).expect("worktree");
-        let head = git(clone, &["rev-parse", "HEAD"]);
-        for (file, text) in [
-            (own.join("HEAD"), head),
-            (own.join("commondir"), "../..".to_owned()),
-            (
-                own.join("gitdir"),
-                linked.join(".git").display().to_string(),
-            ),
-            (linked.join(".git"), format!("gitdir: {}", own.display())),
-        ] {
-            fs::write(file, text + "\n").expect("worktree");
-        }
-        fs::copy(clone.join(".git/index"), own.join("index")).expect("index");
-        fs::copy(clone.join(".gitignore"), linked.join(".gitignore")).expect("file");
-    }
-
     /// A clone another worktree depends on stays, with nothing of its own too.
+    /// `tests/implement_epic_cleanup.rs` has a worktree that git made.
     #[test]
     fn a_clean_clone_with_a_linked_worktree_keeps_its_repository() {
         let (world, dir) = merged_world();
         let clone = pushed_in(&dir, "s1");
-        let linked = world.scratch().join("linked");
-        link_worktree(&clone, &linked);
+        fs::create_dir_all(clone.join(".git/worktrees/linked")).expect("worktree");
         let cleaned = lines(cleaning::clean(&args(&world)));
         let kept = format!("kept {} .git/worktrees/linked ties", clone.display());
         assert!(
@@ -1661,7 +1651,6 @@ mod cleanup_tests {
             "{cleaned:?}"
         );
         assert_only_build_output_gone(&clone);
-        assert_eq!(git(&linked, &["status", "--porcelain"]), "");
     }
 
     /// An agent between two commands has no process in the clone: its clone,

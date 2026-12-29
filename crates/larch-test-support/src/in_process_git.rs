@@ -5,6 +5,8 @@
 
 use std::{
     collections::BTreeSet,
+    ffi::OsStr,
+    os::unix::ffi::OsStrExt as _,
     path::{Path, PathBuf},
 };
 
@@ -285,17 +287,31 @@ fn check_settings(config: &Config) -> Result<(), String> {
 const LINE_ENDINGS: &[u8] = b"* text=auto eol=lf\n";
 
 /// Whether the only attributes that `top` has at its own level are
-/// [`LINE_ENDINGS`], and no file or object of the index has a carriage return.
+/// [`LINE_ENDINGS`], in the file and in the index, and nothing that the index
+/// names has a carriage return.
 fn plain_line_endings(repository: &Repository, top: &Path) -> Result<bool, String> {
-    if std::fs::read(top.join(".gitattributes")).ok().as_deref() != Some(LINE_ENDINGS) {
+    // The bytes of a plain file; none where there is no file.
+    let read = |path: &Path| match path.symlink_metadata() {
+        Ok(found) if found.is_file() => std::fs::read(path).map(Some).map_err(failed),
+        Ok(_) => Err(format!("{} is no plain file", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(failed(error)),
+    };
+    let own = top.join(".gitattributes");
+    if !own.is_file() || read(&own).ok().flatten().as_deref() != Some(LINE_ENDINGS) {
         return Ok(false);
     }
     for entry in repository.index().map_err(said)?.iter() {
-        let file = top.join(String::from_utf8_lossy(&entry.path).as_ref());
         let blob = repository.find_blob(entry.id).map_err(said)?;
-        if blob.content().contains(&b'\r')
-            || std::fs::read(file).is_ok_and(|text| text.contains(&b'\r'))
-        {
+        if entry.path == b".gitattributes" && blob.content() != LINE_ENDINGS {
+            return Ok(false);
+        }
+        let file = top.join(OsStr::from_bytes(&entry.path));
+        let Ok(text) = read(&file) else {
+            return Ok(false);
+        };
+        let returns = |text: &[u8]| text.contains(&b'\r');
+        if returns(blob.content()) || text.is_some_and(|text| returns(&text)) {
             return Ok(false);
         }
     }

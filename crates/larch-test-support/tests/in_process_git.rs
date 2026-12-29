@@ -1278,12 +1278,39 @@ fn line_ending_attributes_change_nothing_where_no_line_ends_otherwise() {
     });
 }
 
+/// Where that can't be told, or isn't so, they are refused.
+#[cfg(unix)]
 #[test]
-#[should_panic(expected = "doesn't carry out a command under attributes")]
-fn line_ending_attributes_are_refused_beside_a_carriage_return() {
-    let folder = RunFolder::new();
-    git(folder.path(), &["init", "-q"]);
-    fs::write(folder.path().join(".gitattributes"), "* text=auto eol=lf\n").expect("write");
-    fs::write(folder.path().join("one"), "one\r\n").expect("write");
-    git(folder.path(), &["add", "."]);
+fn line_ending_attributes_are_refused_beside_anything_but_plain_files() {
+    const LINE: &str = "* text=auto eol=lf\n";
+    type Change = fn(&Path);
+    let changes: [(&str, Change); 4] = [
+        ("a carriage return", |at| {
+            fs::write(at.join("one"), "one\r\n").expect("write");
+        }),
+        ("a link", |at| {
+            fs::remove_file(at.join("one")).expect("remove");
+            std::os::unix::fs::symlink("two", at.join("one")).expect("link");
+        }),
+        ("a pipe", |at| {
+            fs::remove_file(at.join("one")).expect("remove");
+            nix::unistd::mkfifo(&at.join("one"), nix::sys::stat::Mode::S_IRWXU).expect("pipe");
+        }),
+        ("other attributes in the index", |at| {
+            fs::write(at.join(".gitattributes"), "* text\n").expect("write");
+            installed(at, &["add", ".gitattributes"]).expect("staged");
+            fs::write(at.join(".gitattributes"), LINE).expect("write");
+        }),
+    ];
+    for (what, change) in changes {
+        let folder = RunFolder::new();
+        let at = folder.path();
+        git(at, &["init", "-q"]);
+        fs::write(at.join(".gitattributes"), LINE).expect("write");
+        fs::write(at.join("one"), "one\n").expect("write");
+        git(at, &["add", "."]);
+        change(at);
+        let refused = std::panic::catch_unwind(|| git(at, &["status", "--porcelain"]));
+        assert!(refused.is_err(), "{what}");
+    }
 }

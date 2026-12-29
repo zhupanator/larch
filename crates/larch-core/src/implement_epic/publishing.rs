@@ -15,7 +15,7 @@ use super::{
     panel_sessions::{generation, session_in_form},
     reviewed, rounds, settle,
     sorting::record,
-    staging::is_full_id,
+    staging::{is_full_id, unstaged_fault, unstaged_file},
     table::is_change_ref,
 };
 use std::collections::BTreeSet;
@@ -307,6 +307,16 @@ pub fn check(
             "it does not hold what a {} of its name must",
             kind.words()
         ));
+    }
+    // A reviewer's vote was held to this when it was made.
+    if matches!(kind, Kind::Vote(..))
+        && name.ends_with(&format!("-{}.md", settle::OWNER))
+        && let Some(file) = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("fix:"))
+            .find_map(unstaged_file)
+    {
+        return no(&unstaged_fault("a `fix:` line", file));
     }
     let fits = match kind {
         Kind::Findings(round) => list_fits(round, text, files, migrated),

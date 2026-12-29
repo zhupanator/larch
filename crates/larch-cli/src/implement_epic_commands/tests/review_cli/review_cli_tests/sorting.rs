@@ -867,6 +867,8 @@ mod sorting_tests {
         };
         let unsorted = blocked("unsorted");
         assert!(unsorted.contains("are not sorted"), "{unsorted}");
+        // A review with nothing left posts its two files.
+        set_test_forge(Some(setup.world.forge.clone()));
         let sorted = panel(&setup, &args);
         assert_eq!(
             sorted.lines[sorted.lines.len() - 2..],

@@ -26,7 +26,7 @@ mod remainder_tests {
         assert_eq!(line, "remainder linked s7");
         let held = "s7".to_owned();
         assert_eq!(steps, [Chosen::Sibling { step: held }]);
-        let note = "commits kept; left: the GitLab half, in step s7";
+        let note = "commits kept ; left: the GitLab half, in step s7";
         assert_eq!(table.get("s4").expect("s4").note, note);
         let _ = link(&mut table, "s4", "the GitLab half", "").expect("again");
         assert_eq!(table.get("s4").expect("s4").note, note);

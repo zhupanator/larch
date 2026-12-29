@@ -34,6 +34,27 @@ jobs:
               ;;
           esac
 
+  # Whether main has a merge queue decides who produces the Rust caches. An
+  # unknown answer fails the job, and then no Rust cache is produced.
+  main-cache-production-path:
+    name: main-cache-production-path
+    needs: [main-cache-admission]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    outputs:
+      merge-queue: ${{ steps.lookup.outputs.merge-queue }}
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/main-merge-queue
+      - id: lookup
+        uses: ./.github/actions/main-merge-queue
+        with:
+          token: ${{ github.token }}
+
   main-cache-lint:
     name: main-cache-lint
     needs: [main-cache-admission]
@@ -186,14 +207,13 @@ jobs:
           path: ~/.cache/larch/tools/gitleaks
           key: ${{ steps.main-cache-keys.outputs.gitleaks }}
 
-  # GitHub offers merge queues only to organizations. A user-owned repository
-  # has no verified candidate to promote, so these two jobs compile
-  # the dependencies from the main checkout. They always build from nothing: an
-  # older cache would carry its unused files forward.
+  # Without a merge queue there is no verified candidate to promote, so these two
+  # jobs compile the dependencies from the main checkout. They always build from
+  # nothing: an older cache would carry its unused files forward.
   main-cache-rust-lint-deps:
     name: main-cache-rust-lint-deps
-    needs: [main-cache-admission]
-    if: github.event.repository.owner.type != 'Organization'
+    needs: [main-cache-admission, main-cache-production-path]
+    if: needs.main-cache-production-path.outputs.merge-queue == 'false'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -237,8 +257,8 @@ jobs:
 
   main-cache-coverage-target:
     name: main-cache-coverage-target
-    needs: [main-cache-admission]
-    if: github.event.repository.owner.type != 'Organization'
+    needs: [main-cache-admission, main-cache-production-path]
+    if: needs.main-cache-production-path.outputs.merge-queue == 'false'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -294,7 +314,8 @@ jobs:
 
   main-cache-probe:
     name: main-cache-probe
-    needs: [main-cache-admission]
+    needs: [main-cache-admission, main-cache-production-path]
+    if: needs.main-cache-production-path.outputs.merge-queue == 'true'
     runs-on: ubuntu-24.04
     outputs:
       rust-candidates-needed: ${{ steps.evaluate.outputs.rust-candidates-needed }}
@@ -359,11 +380,9 @@ jobs:
 
   main-cache-merge-group-source:
     name: main-cache-merge-group-source
-    needs: [main-cache-probe]
-    # GitHub merge queues require an organization-owned repository. Personal
-    # repositories retain full CI validation without publishing queue artifacts.
+    needs: [main-cache-production-path, main-cache-probe]
     if: >-
-      github.event.repository.owner.type == 'Organization' &&
+      needs.main-cache-production-path.outputs.merge-queue == 'true' &&
       needs.main-cache-probe.outputs.rust-candidates-needed == 'true'
     runs-on: ubuntu-24.04
     env:
@@ -430,9 +449,10 @@ jobs:
 
   main-cache-rust-promotion:
     name: main-cache-rust-promotion
-    needs: [main-cache-admission, main-cache-probe, main-cache-merge-group-source]
+    needs: [main-cache-admission, main-cache-production-path, main-cache-probe, main-cache-merge-group-source]
     if: >-
       always() && needs.main-cache-admission.result == 'success' &&
+      needs.main-cache-production-path.outputs.merge-queue == 'true' &&
       (needs.main-cache-probe.outputs.rust-candidates-needed == 'false' ||
       needs.main-cache-merge-group-source.result == 'success')
     runs-on: ubuntu-24.04

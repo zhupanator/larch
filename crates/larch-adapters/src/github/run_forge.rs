@@ -26,7 +26,8 @@ use larch_core::{
             RequiredCheck, github_action_build, github_cancelled_needs, github_checkout_error,
             github_checkout_step, github_default_infra, github_gate_step, github_infra,
             github_not_acquired, github_reported_needs, github_time_limit, inherit_infra,
-            landed_change, mark_required, missing_check, require, unexplained, wall_seconds,
+            landed_change, mark_required, measured, missing_check, require, unexplained,
+            wall_seconds,
         },
         ci_absence::Evidence,
         first_parents::FirstParents,
@@ -2057,21 +2058,16 @@ impl<'a> GitHubRunForge<'a> {
                 continue;
             }
             let id = run.get("id").and_then(Value::as_u64).unwrap_or(0);
-            for job in self
+            let checks: Vec<Check> = self
                 .pages(
                     &route(&repository, &format!("actions/runs/{id}/jobs")),
                     Some("jobs"),
                 )
                 .await?
-            {
-                let check = job_check(&workflow, &job, &[]);
-                if let (Some(started), Some(completed)) = (check.started, check.completed) {
-                    durations.insert(
-                        check.label(),
-                        u64::try_from(completed - started).unwrap_or(0),
-                    );
-                }
-            }
+                .iter()
+                .map(|job| job_check(&workflow, job, &[]))
+                .collect();
+            durations.extend(measured(&checks));
         }
         Ok(durations)
     }

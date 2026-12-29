@@ -1,0 +1,29 @@
+# A forced flush waits for the disk, which costs the tests most of their time.
+# `larch_core::durable` owns it, so that it can leave out the wait in tests.
+[[disallowed-methods]]
+path = "std::fs::File::sync_all"
+reason = "use larch_core::durable::flush or flush_directory"
+
+[[disallowed-methods]]
+path = "std::fs::File::sync_data"
+reason = "use larch_core::durable::flush_data"
+
+[[disallowed-methods]]
+path = "tokio::fs::File::sync_all"
+reason = "use larch_core::durable::flush in spawn_blocking"
+allow-invalid = true # not every crate has tokio
+
+[[disallowed-methods]]
+path = "tokio::fs::File::sync_data"
+reason = "use larch_core::durable::flush_data in spawn_blocking"
+allow-invalid = true
+
+[[disallowed-methods]]
+path = "nix::unistd::fsync"
+reason = "use larch_core::durable::flush"
+allow-invalid = true # not every crate has nix
+
+[[disallowed-methods]]
+path = "nix::unistd::fdatasync"
+reason = "use larch_core::durable::flush_data"
+allow-invalid = true

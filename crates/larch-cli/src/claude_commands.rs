@@ -313,7 +313,7 @@ fn run_review(args: &ReviewArgs) -> Result<i32, String> {
         file.file_mut()
             .write_all(prompt.as_bytes())
             .map_err(|error| error.to_string())?;
-        file.file().sync_all().map_err(|error| error.to_string())?;
+        larch_core::durable::flush(file.file()).map_err(|error| error.to_string())?;
         let path = file.path().to_path_buf();
         temporary = Some(file);
         (path, 0)
@@ -324,7 +324,7 @@ fn run_review(args: &ReviewArgs) -> Result<i32, String> {
         file.file_mut()
             .write_all(rendered.as_bytes())
             .map_err(|error| error.to_string())?;
-        file.file().sync_all().map_err(|error| error.to_string())?;
+        larch_core::durable::flush(file.file()).map_err(|error| error.to_string())?;
         let path = file.path().to_path_buf();
         temporary = Some(file);
         (path, payload_bytes)

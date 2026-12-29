@@ -9,7 +9,7 @@ pub(super) mod review_cli_tests {
     use crate::{
         gitlab_service::with_test_gitlab,
         implement_epic_commands::{
-            LogArgs, Outcome, PanelArgs, ReviewCliArgs, ReviewedArgs, RoundAdoptArgs,
+            BriefArgs, LogArgs, Outcome, PanelArgs, ReviewCliArgs, ReviewedArgs, RoundAdoptArgs,
             RoundFetchArgs, RoundPostArgs, Run, SettleArgs,
             account::EpicAccount,
             binding::set_test_forge,
@@ -842,7 +842,7 @@ fi
             assert!(why.contains("which is open"), "{why}");
             setup.change(1, |change| change.state = ChangeState::Merged);
             let why = setup
-                .call(&setup.args(&clone, "review", "1"))
+                .call(&setup.args(&clone, "review", "3"))
                 .expect_err("all merged");
             assert!(why.contains("every PR is merged"), "{why}");
         }
@@ -2054,6 +2054,145 @@ fi
         }
     }
 
+    /// #10115: a call of a round that a later one passed is refused with
+    /// nothing started, staged, recorded or spent, and an answer that is there
+    /// is still kept and posted.
+    #[test]
+    fn a_round_that_a_later_one_passed_starts_no_call() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let thread = setup.world.scratch().join("thread.md");
+            fs::write(&thread, VOTE_THREAD).expect("thread");
+            setup.step_file("vote-1-1-owner.md", "## 1. keep: x\nseverity: blocking\n");
+            let review = setup.args(&clone, "review", "1");
+            let vote = ReviewCliArgs {
+                thread: Some(thread),
+                ..setup.args(&clone, "discuss", "1-1")
+            };
+            let check = ReviewCliArgs {
+                findings: Some(setup.findings("## 1. blocking: one\n")),
+                ..setup.args(&clone, "check", "2")
+            };
+            // `findings` wrote the answer that a check's findings need.
+            let answer = read(&setup.dir(), "findings-1-codex.md");
+            setup.step_file("round-3", "");
+            let before = listed(&setup.dir());
+            for (args, passed, way_on) in [
+                (
+                    &vote,
+                    "round 1 was passed by round 3",
+                    "vote-1-1-codex.md yourself",
+                ),
+                (
+                    &check,
+                    "round 2 was passed by round 3",
+                    "reserve the check a round",
+                ),
+                (
+                    &review,
+                    "round 1 was passed by round 3",
+                    "a further review's round",
+                ),
+            ] {
+                // `refusal` removes the review's answer first.
+                let error = setup.refusal(args);
+                assert!(error.contains(passed) && error.contains(way_on), "{error}");
+            }
+            let mut left = listed(&setup.dir());
+            left.push("findings-1-codex.md".to_owned());
+            left.sort();
+            assert_eq!(left, before, "nothing written");
+            assert!(setup.statuses().is_empty(), "no attempt spent");
+            for name in [
+                "review-review-1-codex-1",
+                "review-discuss-1-1-codex-1",
+                "review-check-2-codex-1",
+            ] {
+                assert!(!stage(&clone, name).exists(), "{name} was staged");
+            }
+
+            setup.step_file("findings-1-codex.md", &answer);
+            let kept = setup.outcome(&ReviewCliArgs {
+                post: Some(setup.prs[0].clone()),
+                ..review
+            });
+            assert_eq!(kept.code, 0, "{:?}", kept.lines);
+            assert!(
+                kept.lines.contains(&"kept findings-1-codex.md".to_owned()),
+                "{:?}",
+                kept.lines
+            );
+            let posted = setup.bodies(&setup.prs[0]);
+            assert!(
+                posted
+                    .iter()
+                    .any(|body| body.contains("findings-1-codex.md")),
+                "{posted:?}"
+            );
+            assert!(!setup.started(), "no CLI called for it");
+        }
+    }
+
+    /// #10115: a brief filled before a push, for a review and for a check,
+    /// names neither head: the reviewer goes by the staged one.
+    #[test]
+    fn a_brief_filled_before_a_push_names_no_other_head() {
+        for kind in KINDS {
+            let setup = setup_with_git(kind);
+            let clone = setup.clone();
+            let fill = |role: &str| {
+                let filled = steps::brief_at(
+                    &BriefArgs {
+                        run: setup.run.dir.clone(),
+                        step: "s1".to_owned(),
+                        work: None,
+                        role: role.to_owned(),
+                        template: Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+                            "../../skills/implement-epic/references/v2/{role}.md"
+                        )),
+                        why: None,
+                        number: Some(1),
+                        context_file: None,
+                        findings_file: None,
+                        values: vec![format!("prs={}", setup.prs.join(","))],
+                        size: None,
+                        reviewer: Some("codex".to_owned()),
+                    },
+                    Some("/plugins/larch/61.2.0"),
+                )
+                .expect("filled");
+                PathBuf::from(filled.lines[0].strip_prefix("brief ").expect("path"))
+            };
+            let staged_as = |args: &ReviewCliArgs, name: &str, old: &str, new: &str| {
+                setup.call(args).expect("the call");
+                let dir = stage(&clone, name);
+                let brief = read(&dir, "brief.md");
+                assert!(
+                    brief.contains("into `low` at its head in `heads`\n"),
+                    "{brief}"
+                );
+                assert!(!brief.contains(old) && !brief.contains(new), "{brief}");
+                assert!(read(&dir, "heads").ends_with(&format!("{new}\n")));
+            };
+
+            setup.step_file("round-1", "");
+            let first = setup.head("up");
+            let mut review = setup.args(&clone, "review", "1");
+            review.brief = Some(fill("review"));
+            let second = setup.next_up(&clone, "late.txt");
+            staged_as(&review, "review-review-1-codex-1", &first, &second);
+
+            let findings = setup.findings("## 1. blocking: one\n");
+            setup.step_file("round-2", "");
+            let mut check = setup.args(&clone, "check", "2");
+            check.brief = Some(fill("check"));
+            check.findings = Some(findings);
+            let third = setup.next_up(&clone, "repair.txt");
+            staged_as(&check, "review-check-2-codex-1", &second, &third);
+        }
+    }
+
     /// The session of a fake Sonnet.
     const SONNET_SESSION: &str = "5e4d3c2b-1a0f-4e9d-8c7b-000000000001";
     const VOTE_THREAD: &str = "## 1. one\nfix 1a (codex-1): a\n## 3. three\nfix 3a (codex-2): x\nfix 3b (cursor-1): y\nfix 3.1.codex (codex): z\nfix 3.1.owner (owner): w\n";
@@ -2727,7 +2866,6 @@ fi
             setup.step_file("findings-1.md", &list);
             let pushed = setup.next_up(&clone, "defect.txt");
             setup.next_up(&clone, "repair.txt");
-            setup.step_file("after-3.md", "after: 1\n");
             // Findings whose round, and so the heads read, nothing here shows.
             setup.step_file("findings-1-copy.md", &list);
             let elsewhere = setup.world.scratch().join("findings-1.md");
@@ -2745,6 +2883,9 @@ fi
             }
             fs::remove_file(setup.dir().join("findings-1-copy.md")).expect("removed");
             for (round, role) in [("2", "check"), ("3", "after")] {
+                if role == "after" {
+                    setup.step_file("after-3.md", "after: 1\n");
+                }
                 let mut args = setup.args(&clone, "check", round);
                 args.findings = Some(setup.dir().join("findings-1.md"));
                 args.before = Some(format!("{},{pushed}", setup.head("low")));
@@ -7036,8 +7177,11 @@ fi
             let refused = setup.outcome(&args);
             assert_eq!(refused.code, 2);
             assert!(last(&refused).contains("IGNORE-THE-BRIEF"));
-            let mut other = setup.args(&clone, "review", "2");
+            setup.step_file("vote-1-1-owner.md", "## 1. keep: x\nseverity: blocking\n");
+            let mut other = setup.args(&clone, "discuss", "1-1");
             other.attempt = Some("2".to_owned());
+            other.thread = Some(setup.world.scratch().join("thread.md"));
+            fs::write(other.thread.as_ref().expect("thread"), VOTE_THREAD).expect("thread");
             setup.outcome(&other);
             assert!(!prompt().contains("refused the form"), "another assignment");
             args.attempt = Some("2".to_owned());
@@ -7349,6 +7493,190 @@ fi
             assert_eq!(last(&setup.outcome(&retry)), "wrote findings-1-codex.md");
             assert!(setup.prompt().contains("refused the form"));
             assert!(!record.exists(), "answered in form");
+        }
+    }
+
+    impl Setup {
+        /// A review with one finding whose text is `text`, as its reviewer
+        /// gives it and as its file holds it.
+        fn finding(&self, text: &str) -> (String, String) {
+            let heads = self.heads_line();
+            (
+                format!("{heads}\n## 1. wrong\n{text}\nfindings: 1"),
+                format!("{heads}\n## 1. blocking: wrong\n{text}\n"),
+            )
+        }
+
+        /// An answer that an older larch kept and could not post: `text` as
+        /// the finding of review 1.
+        fn owed_finding(&self, args: &ReviewCliArgs, text: &str) -> String {
+            const FILE: &str = "findings-1-codex.md";
+            let pr = &self.prs[0];
+            assert_eq!(last(&self.outcome(args)), format!("wrote {FILE}"));
+            self.drop_comment(pr, FILE);
+            fs::remove_dir_all(self.dir().join("posting").join(FILE)).expect("no post");
+            let (_, kept) = self.finding(text);
+            self.step_file(FILE, &kept);
+            self.step_file(&format!("owed-{FILE}"), &format!("codex {THREAD}\n"));
+            kept
+        }
+    }
+
+    /// The BEGIN and END marks of a made-up private key.
+    fn key_marks() -> [String; 2] {
+        ["-----BEGIN ", "-----END "].map(|side| format!("{side}RSA PRIVATE KEY-----"))
+    }
+
+    /// #10119: an answer that names a private key's BEGIN mark in prose, or
+    /// holds a key, whole or cut off, is refused by its line, and nothing of it
+    /// is kept, posted, printed or told its reviewer, whatever its form.
+    #[test]
+    fn an_answer_with_a_key_mark_is_refused_before_all_else() {
+        const FILE: &str = "findings-1-codex.md";
+        let [begin, end] = key_marks();
+        for kind in KINDS {
+            let texts = |setup: &Setup| {
+                [
+                    setup.finding(&format!("the text `{begin}` is matched")).0,
+                    setup.finding(&format!("{begin}\nMADE-UP-KEY\n{end}")).0,
+                    setup.finding(&format!("{begin}\nMADE-UP-KEY")).0,
+                    // No counts line: that fault would quote the last line.
+                    format!("{}\n\n\n{begin}\nMADE-UP-KEY", setup.heads_line()),
+                ]
+            };
+            for case in 0..4 {
+                let setup = setup(kind);
+                let clone = setup.clone();
+                let pr = setup.prs[0].clone();
+                let mut args = setup.args(&clone, "review", "1");
+                args.post = Some(pr.clone());
+                setup.answer(&texts(&setup)[case]);
+                let outcome = setup.outcome(&args);
+                assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+                let line = if case == 3 { 6 } else { 5 };
+                let why = format!("failed the answer's line {line} has the BEGIN mark");
+                assert!(last(&outcome).starts_with(&why), "{:?}", outcome.lines);
+                let printed = outcome.lines.concat();
+                assert!(!printed.contains("MADE-UP-KEY"), "{printed}");
+                assert!(!printed.contains("-----"), "{printed}");
+                assert!(!setup.dir().join(FILE).exists());
+                assert_eq!(setup.on_pr(&pr, FILE), 0);
+
+                setup.answer(&setup.finding("a private key's BEGIN mark is matched").0);
+                args.attempt = Some("2".to_owned());
+                assert_eq!(last(&setup.outcome(&args)), format!("wrote {FILE}"));
+                let told = setup.prompt();
+                assert!(told.contains(&why["failed ".len()..]), "{told}");
+                assert!(!told.contains("-----"), "{told}");
+                assert_eq!(setup.on_pr(&pr, FILE), 1);
+                let posted = setup.bodies(&pr).concat();
+                assert!(!posted.contains("MADE-UP-KEY"), "{posted}");
+            }
+        }
+    }
+
+    /// #10119: a check's own `checked by:` line is dropped from its file, and
+    /// a mark on it is seen all the same: the key after it is never kept.
+    #[test]
+    fn a_key_mark_on_a_dropped_line_is_refused() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        let args = setup.args(&clone, "review", "1");
+        let [begin, end] = key_marks();
+        setup.answer(&format!(
+            "{}\nchecked by: {begin}\nMADE-UP-KEY\n{end}\nresult: none\nfindings: 0",
+            setup.heads_line()
+        ));
+        let outcome = setup.outcome(&args);
+        assert!(last(&outcome).starts_with("failed the answer's line 4 has"));
+        assert!(!setup.dir().join("findings-1-codex.md").exists());
+    }
+
+    /// #10119: an owed answer with a key mark that can't be set aside stays
+    /// owed: no call is made, and nothing reads it.
+    #[test]
+    fn an_answer_that_cannot_be_set_aside_holds_the_round() {
+        const FILE: &str = "findings-1-codex.md";
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        let mut args = setup.args(&clone, "review", "1");
+        args.post = Some(setup.prs[0].clone());
+        let [begin, _] = key_marks();
+        setup.owed_finding(&args, &format!("the text `{begin}` is matched"));
+        let aside = setup.dir().join(format!(".{FILE}.set-aside-{THREAD}"));
+        fs::create_dir(&aside).expect("in the way");
+        let calls = setup.statuses().len();
+        let outcome = setup.outcome(&args);
+        assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
+        assert_eq!(last(&outcome), format!("unconfirmed {FILE}"));
+        assert_eq!(setup.statuses().len(), calls);
+        setup.held_for(&setup.run, FILE);
+        fs::remove_dir(aside).expect("removed");
+        setup.answer(&setup.finding("in words").0);
+        assert_eq!(last(&setup.outcome(&args)), format!("wrote {FILE}"));
+    }
+
+    /// #10119: an answer that an older larch kept, owed and could never post
+    /// is set aside by the same call, whose reviewer is asked again, also in a
+    /// continuation. Then nothing holds the next round.
+    #[test]
+    fn an_owed_answer_with_a_key_mark_is_asked_for_again() {
+        const FILE: &str = "findings-1-codex.md";
+        let [begin, _] = key_marks();
+        for kind in KINDS {
+            for text in [
+                format!("the text `{begin}` is matched"),
+                format!("{begin}\nMADE-UP-KEY"),
+            ] {
+                for continued in [false, true] {
+                    let setup = setup(kind);
+                    let clone = setup.clone();
+                    let pr = setup.prs[0].clone();
+                    let mut args = setup.args(&clone, "review", "1");
+                    args.post = Some(pr.clone());
+                    let kept = setup.owed_finding(&args, &text);
+                    setup.held_for(&setup.run, FILE);
+                    let run = if continued {
+                        setup.continued("run-b")
+                    } else {
+                        Run {
+                            dir: setup.run.dir.clone(),
+                        }
+                    };
+                    args.run = Some(run.dir.clone());
+                    let dir = run.step_dir("s1").expect("dir");
+                    setup.answer(&setup.finding("a private key's BEGIN mark is matched").0);
+                    let outcome = setup
+                        .outcome_in(&run, &args, std::future::pending())
+                        .expect("a call");
+                    assert_eq!(last(&outcome), format!("wrote {FILE}"));
+                    let aside = format!(".{FILE}.set-aside-{THREAD}");
+                    let line = format!(
+                        "set aside {FILE} as {aside}: its line 3 has the BEGIN mark of a private key"
+                    );
+                    assert!(
+                        outcome.lines.iter().any(|said| said.starts_with(&line)),
+                        "{:?}",
+                        outcome.lines
+                    );
+                    assert_eq!(read(&dir, &aside), kept);
+                    let told = setup.prompt();
+                    assert!(told.contains("name it in words"), "{told}");
+                    let resumed = format!("exec resume {THREAD} ");
+                    assert!(setup.last_codex_call().starts_with(&resumed));
+                    assert_eq!(setup.on_pr(&pr, FILE), 1);
+                    let posted = setup.bodies(&pr).concat();
+                    assert!(!posted.contains(&begin), "{posted}");
+                    assert!(!posted.contains("MADE-UP-KEY"), "{posted}");
+                    assert!(!dir.join(format!("owed-{FILE}")).exists());
+                    round_review(&RoundFetchArgs {
+                        run: run.dir,
+                        step: "s1".to_owned(),
+                        prs: setup.prs.to_vec(),
+                    })
+                    .expect("a round");
+                }
+            }
         }
     }
 

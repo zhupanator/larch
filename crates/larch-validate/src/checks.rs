@@ -45,24 +45,65 @@ pub fn secret_scans(places: &Places, base: &str) -> Vec<Step> {
     ]
 }
 
+/// Defines `through_make`, which runs `make` and ends as it does, but with the
+/// code of a recipe that a signal ended or whose program could not start: 126
+/// and above. `make` itself gives 2 for every failed recipe. So the recipes run
+/// in a shell that writes such codes down. It is made in `$MAKE_ENDS`.
+const THROUGH_MAKE: &str = r#"through_make() {
+    { mkdir -p "$MAKE_ENDS" && rm -f "$MAKE_ENDS/codes" && printf '%s\n' '#!/bin/sh' \
+        '/bin/sh "$@"' 'code=$?' '[ "$code" -lt 126 ] || echo "$code" >> "${0%/*}/codes"' \
+        'exit "$code"' > "$MAKE_ENDS/shell" && chmod +x "$MAKE_ENDS/shell"; } || exit 126
+    make --no-print-directory SHELL="$MAKE_ENDS/shell" "$@" || {
+        code=$?
+        [ ! -s "$MAKE_ENDS/codes" ] || code="$(tail -n 1 "$MAKE_ENDS/codes")"
+        exit "$code"
+    }
+}
+"#;
+
+/// A shell script that can call `through_make`.
+fn with_make(name: &str, places: &Places, script: &str, arguments: &[&str]) -> Step {
+    let script = format!("{THROUGH_MAKE}{script}");
+    let mut argv = vec!["sh", "-ec", &script, "check"];
+    argv.extend_from_slice(arguments);
+    let ends = places.request.join("make").display().to_string();
+    Step::new(name, places.root, &argv).with_env(&[pair("MAKE_ENDS", ends)])
+}
+
 /// The linters, all of them whatever fails, before anything is compiled.
-pub fn linters(root: &Path) -> Step {
-    Step::new(
-        "linters",
-        root,
-        &[
-            "make",
-            "--no-print-directory",
-            "-k",
-            "-j",
-            "8",
-            "validate-linters",
-        ],
-    )
+pub fn linters(places: &Places) -> Step {
+    let script = "through_make -k -j 8 validate-linters";
+    with_make("linters", places, script, &[])
+}
+
+/// The steps that fetch. Their failure says nothing about the code.
+pub const FETCHES: [&str; 2] = ["crates", "advisories"];
+
+/// Get the crates, the index and the advisories, so that the checks after it
+/// judge without the network. The crates are fetched for a copy, where Cargo may
+/// bring `Cargo.lock` up to date: whether it is so is a check of the code.
+pub fn dependencies(places: &Places) -> Vec<Step> {
+    let copy = places.request.join("crates").display().to_string();
+    let [crates, advisories] = FETCHES;
+    let fetch = "rm -rf \"$1\"; mkdir -p \"$1\"; git archive HEAD | tar -x -C \"$1\"; \
+         (cd \"$1\"; cargo fetch); rm -rf \"$1\"";
+    // The second reads `deny.toml`, which the fetch of the advisories needs.
+    let settings = "cargo metadata --locked --offline --format-version 1 > /dev/null; \
+         cargo deny --locked --offline --all-features check sources";
+    vec![
+        Step::new(crates, places.root, &["sh", "-ec", fetch, "fetch", &copy]),
+        Step::new("dependency-settings", places.root, &["sh", "-ec", settings]),
+        Step::new(
+            advisories,
+            places.root,
+            &["cargo", "deny", "--locked", "--all-features", "fetch"],
+        ),
+    ]
 }
 
 /// The checks that need no coverage build.
-pub fn uninstrumented(root: &Path) -> Vec<Step> {
+pub fn uninstrumented(places: &Places) -> Vec<Step> {
+    let root = places.root;
     let plain = [
         pair("CARGO_PROFILE_DEV_DEBUG", "0"),
         pair("CARGO_PROFILE_TEST_DEBUG", "0"),
@@ -71,14 +112,16 @@ pub fn uninstrumented(root: &Path) -> Vec<Step> {
         Step::new(
             "dependency-policy",
             root,
-            &["cargo", "deny", "--locked", "--all-features", "check"],
+            &[
+                "cargo",
+                "deny",
+                "--locked",
+                "--offline",
+                "--all-features",
+                "check",
+            ],
         ),
-        Step::new(
-            "clippy",
-            root,
-            &["make", "--no-print-directory", "rust-clippy"],
-        )
-        .with_env(&plain),
+        with_make("clippy", places, "through_make rust-clippy", &[]).with_env(&plain),
     ]
 }
 
@@ -133,7 +176,7 @@ pub fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
             .to_string(),
     )];
     let own = |name: &str, script: &str| {
-        Step::new(name, root, &["sh", "-ec", script, "check", &plugin])
+        with_make(name, places, script, &[&plugin])
             .with_env(&runtime)
             .with_env(&uncounted)
     };
@@ -165,11 +208,11 @@ pub fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
             "sum=\"$(shasum -a 256 \"$LARCH_BINARY\")\"
              LARCH_TEST_RUST_BINARY=\"$LARCH_BINARY\" LARCH_TEST_RUST_BINARY_SHA256=\"${sum%% *}\" \\
                  RUST_CI_MODE=full bash scripts/test-rust-integration-consumer.sh
-             make --no-print-directory test-findings-classification",
+             through_make test-findings-classification",
         ),
         own(
             "shell-harnesses",
-            "make --no-print-directory -k test-harnesses HARNESS_LARCH=\"$LARCH_BINARY\"",
+            "through_make -k test-harnesses HARNESS_LARCH=\"$LARCH_BINARY\"",
         ),
         counted(
             "tests-and-doctests",
@@ -199,6 +242,69 @@ pub fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::starts;
+    use crate::host::{CALL, Host, Machine};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn ended(step: &Step) -> Option<i32> {
+        let host = Machine {
+            own_groups: true,
+            answer_within: CALL,
+        };
+        host.capture(step).expect("an end").0
+    }
+
+    /// It needs real programs: only `make` itself shows what it hides.
+    #[test]
+    fn a_step_through_make_ends_with_the_code_of_a_program_that_was_broken_off() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let places = Places {
+            root: home.path(),
+            request: &home.path().join("request"),
+        };
+        let recipes = "passes:\n\ttrue\nfails:\n\texit 3\nkilled:\n\tkill -9 $$$$\n\
+             missing:\n\tno-such-program-of-larch\nnested:\n\t$(MAKE) missing\n";
+        fs::write(home.path().join("Makefile"), recipes).expect("a Makefile");
+        // In this order: what an earlier call wrote down says nothing later.
+        for (targets, code) in [
+            ("killed", 137),
+            ("missing", 127),
+            ("nested", 127),
+            ("-k fails missing", 127),
+            ("fails", 2),
+            ("passes", 0),
+        ] {
+            let script = format!("through_make {targets}");
+            let step = with_make("x", &places, &script, &[]);
+            assert_eq!(ended(&step), Some(code), "{targets}");
+        }
+    }
+
+    /// The recipe of a linter in larch's own Makefile, with made-up tools.
+    #[test]
+    fn a_linter_tells_a_missing_or_killed_tool_from_what_it_finds() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let places = Places {
+            root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+            request: &home.path().join("request"),
+        };
+        let tools = home.path().join("tools");
+        let script = "through_make validate-lint-agnix VALIDATE_TOOLS=\"$1\"";
+        let step = with_make("x", &places, script, &[&tools.display().to_string()]);
+        assert_eq!(ended(&step), Some(127), "no tools");
+        fs::create_dir_all(tools.join("bin")).expect("directory");
+        for (agnix, code) in [("kill -9 $$", 137), ("exit 1", 2), ("exit 0", 0)] {
+            for (name, script) in [("pre-commit", ""), ("agnix", agnix)] {
+                let program = tools.join("bin").join(name);
+                fs::write(&program, format!("#!/bin/sh\n{script}\n")).expect("a tool");
+                fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("mode");
+            }
+            assert_eq!(ended(&step), Some(code), "{agnix}");
+        }
+    }
 
     #[test]
     fn nothing_but_the_tests_and_the_policy_scan_adds_to_the_coverage() {

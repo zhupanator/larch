@@ -288,13 +288,13 @@ impl ObjectStore for S3Storage {
                     .flush()
                     .await
                     .map_err(|_| ObjectStoreError::LocalIo)?;
-                output
-                    .sync_all()
+                let output = output.into_std().await;
+                tokio::task::spawn_blocking(move || larch_core::durable::flush(&output))
                     .await
+                    .map_err(|_| ObjectStoreError::LocalIo)?
                     .map_err(|_| ObjectStoreError::LocalIo)
             }
             .await;
-            drop(output);
             if result.is_err() {
                 let _ = tokio::fs::remove_file(destination).await;
             }

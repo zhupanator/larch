@@ -5,7 +5,7 @@
 //! A reviewer CLI's brief is described `<step> <role> <reviewer>` and written
 //! to `brief-<role>-<reviewer>-<round>.md`. Each of these briefs gets the
 //! issue's URL and one line per PR (branch, target branch and head, `-` for
-//! a merged one) from the forge, the step's note line, left out with no note
+//! a merged one; a reviewer's points to the staged `heads`) from the forge, the step's note line, left out with no note
 //! and no context, and under a path limit a recheck proved the paths rule.
 //! Its prose names a round by its kind; a bare number is for a file or an
 //! argument.
@@ -120,7 +120,8 @@ pub(super) fn panel(
     values.insert("note_line", brief::panel_note_line(&step.note, context));
     let mut paths = Vec::new();
     let changes = if template.contains("{{pr_lines}}") || template.contains("{{issue_url}}") {
-        let (issue, lines, read) = forge_lines(run, step, set.get("prs").map(String::as_str))?;
+        let (issue, lines, read) =
+            forge_lines(run, step, set.get("prs").map(String::as_str), role)?;
         values.insert("issue_url", issue.url);
         values.insert("pr_lines", lines);
         let reader = if role == Role::Fixer {
@@ -223,7 +224,8 @@ pub(super) fn issue_url(run: &Run, step: &Step) -> Result<String, String> {
 }
 
 /// The issue, `{{pr_lines}}` and the PRs, read from the forge: they are
-/// `--set prs`'s, else the step's.
+/// `--set prs`'s, else the step's. Only the fixer's lines name an open PR's
+/// head: a reviewer goes by the one its call stages.
 ///
 /// # Errors
 /// Refuses a step with no issue or no PR, a malformed `--set prs`, and an
@@ -232,6 +234,7 @@ fn forge_lines(
     run: &Run,
     step: &Step,
     set: Option<&str>,
+    role: Role,
 ) -> Result<(Issue, String, Vec<ChangeRequest>), String> {
     let issue = step
         .issue
@@ -259,7 +262,12 @@ fn forge_lines(
                 .read_change(pr)
                 .await
                 .map_err(|error| format!("cannot read {pr}: {error}"))?;
-            let head = (change.state != ChangeState::Merged).then_some(change.head.as_str());
+            let head = if role.is_panel() {
+                brief::STAGED_HEAD
+            } else {
+                change.head.as_str()
+            };
+            let head = (change.state != ChangeState::Merged).then_some(head);
             lines.push(brief::pr_line(pr, &change.branch, &change.base, head));
             changes.push(change);
         }

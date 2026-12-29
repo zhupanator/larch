@@ -7,16 +7,18 @@
 //! there, and makes no call that ended again.
 
 use super::{
-    BUSY_EXIT, FAILED_EXIT, STOPPED_EXIT,
+    BUSY_EXIT, FAILED_EXIT, STOPPED_EXIT, later_round,
     lost::{
         Cut, all_rows, cut_off, keep_saved, lost_parts, none_uncertain, saved, settled, write_end,
     },
-    review_cli_verb,
+    not_passed, review_cli_verb,
     sorting::{JUDGE, UNCERTAIN_EXIT, sort_findings_verb},
 };
 use crate::implement_epic_commands::{
     Outcome, ReviewCliArgs, ReviewPanelArgs, Run, SortFindingsArgs, Verb,
-    posting::UNCONFIRMED_EXIT, round_inputs, step_log, work::usage_rows,
+    posting::{UNCONFIRMED_EXIT, owes_key},
+    round_inputs, step_log,
+    work::usage_rows,
 };
 use larch_core::implement_epic::{
     calls::Calls,
@@ -25,7 +27,7 @@ use larch_core::implement_epic::{
     inputs::{self, Inputs},
     panel_answer,
     panel_pins::{Cli, Role},
-    sorting::{Claim, Route, record},
+    sorting::{Claim, Inventory, Route, record},
     step_panel::{ORDINARY, unread_ordinary},
     timeline::{Review, Seat},
     utc_now, waiting,
@@ -93,8 +95,7 @@ fn answered(
             // An answer that is there may still have to be posted, which the
             // call that wrote it does again with no CLI.
             evidence
-                .calls(role)
-                .due(of, name)
+                .due(&evidence.calls(role), of, name)
                 .or_else(|| evidence.files.contains_key(&answer).then_some(2))
         });
         let attempt = match due {
@@ -205,16 +206,23 @@ struct Evidence {
     files: Files,
     rows: Vec<UsageRow>,
     round: u32,
+    /// Its answers that are to be replaced ([`owes_key`]).
+    unfit: Vec<String>,
 }
 
 impl Evidence {
     fn read(dir: &Path, step: &str, round: u32) -> Result<Self, String> {
         let mut files = round_inputs::trusted(dir)?;
         inputs::drop_strays(step, &mut files);
+        let unfit = (files.iter())
+            .filter(|(name, text)| owes_key(dir, name, text))
+            .map(|(name, _)| name.clone())
+            .collect();
         Ok(Self {
             files,
             rows: usage_rows(dir)?,
             round,
+            unfit,
         })
     }
 
@@ -229,12 +237,25 @@ impl Evidence {
         }
     }
 
+    /// The attempt that `by`'s next call for `reviewer`'s part is. A retry that
+    /// answered, whose answer is not there, is made again: the answer was set
+    /// aside, as one that can't be posted is (#10119).
+    fn due(&self, calls: &Calls<'_>, reviewer: &str, by: &str) -> Option<u8> {
+        let name = panel_answer::file_name(Role::Review, &self.round.to_string(), reviewer);
+        calls.due(reviewer, by).or_else(|| {
+            let gone = !self.files.contains_key(&name) && calls.failed(reviewer, by).is_none();
+            gone.then_some(2)
+        })
+    }
+
     /// Whether `reviewer`'s part of the round, of `role`, has its answer: its
-    /// file, and no newer call of the one who gave it that failed.
+    /// file, not one to be replaced, and no newer call of the one who gave it
+    /// that failed.
     fn answered(&self, calls: &Calls<'_>, role: Role, reviewer: &str) -> bool {
         let name = panel_answer::file_name(Role::Review, &self.round.to_string(), reviewer);
         self.files.get(&name).is_some_and(|text| {
-            calls.answered(reviewer, answered_by(role, reviewer, text)) != Some(false)
+            !self.unfit.contains(&name)
+                && calls.answered(reviewer, answered_by(role, reviewer, text)) != Some(false)
         })
     }
 }
@@ -442,7 +463,7 @@ pub fn left(files: &Files, round: u32) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     };
     let mut lines = Vec::new();
-    for claim in &kept {
+    for claim in &(Inventory { claims: kept }).shown().claims {
         lines.push(format!(
             "## {}: blocking: {}",
             record::sources(claim),
@@ -534,7 +555,9 @@ pub fn noticed(args: &ReviewPanelArgs, outcome: Verb) -> Verb {
 /// The calls of `parts` that were cut off after their launch and that no
 /// evidence settles, each with whose of these parts it holds. One whose answer
 /// is saved is recorded as answered first, and holds none; then those that
-/// `--spent` names are counted as failed attempts and hold no longer.
+/// `--spent` names are counted as failed attempts and hold no longer. In a round
+/// that a later one passed none is counted or holds: no retry of it is made, and
+/// each reviewer's own call is refused with the way on.
 ///
 /// # Errors
 /// Evidence that can't be read or written, a call still under way, and a
@@ -563,7 +586,8 @@ fn uncertain(
         let calls = evidence.calls(role);
         let owing: Vec<(&str, Cli)> = (asked.iter().copied())
             .filter(|(of, by)| {
-                !evidence.answered(&calls, role, of) && calls.due(of, by.as_str()).is_some()
+                !evidence.answered(&calls, role, of)
+                    && evidence.due(&calls, of, by.as_str()).is_some()
             })
             .collect();
         let known = (&evidence.files, &calls);
@@ -584,6 +608,9 @@ fn uncertain(
             .min_by_key(|(_, one)| one.fits.len())
             .ok_or_else(|| none_uncertain(who, round))?;
         spent.push(held.remove(at).of(who));
+    }
+    if later_round(dir, round).is_some() {
+        return Ok(Vec::new());
     }
     if spent.is_empty() {
         return Ok(held);
@@ -646,7 +673,9 @@ pub fn review_panel_with(
     if role == Role::Review {
         let mut left = left_out(args, &dir, &parts)?;
         left.retain(|name| !held.is_some_and(|held| held.contains(name)));
-        if !left.is_empty() {
+        if let Some(name) = left.first() {
+            let file = panel_answer::file_name(role, &args.round.to_string(), name);
+            not_passed(&dir, (role, args.round), &file)?;
             return Err(format!(
                 "round {} is owed by {}, with no `--call` here: give every reviewer of the panel one",
                 args.round,

@@ -904,12 +904,12 @@ the typed resolver's wall-clock seconds, but runs the resolver from the checked
 out final `main`; a cache miss rebuilds from that checkout and does not weaken
 final-SHA, event, workflow, producer, or ambiguity verification.
 
-In a user-owned repository, which cannot have a merge queue, the publisher takes
-no candidate. It
-compiles the lint and coverage dependencies from the checked-out `main` commit
-and saves them. No pull request can supply their content.
+The publisher first asks GitHub whether `main` has a merge queue. If it can't
+tell, it fails and produces no Rust cache. Without a queue, it takes no
+candidate. It compiles the lint and coverage dependencies from the checked-out
+`main` commit and saves them. No pull request can supply their content.
 
-For an expensive Rust cache miss in an organization-owned repository, the publisher
+For an expensive Rust cache miss when `main` has a merge queue, the publisher
 treats a merge-group artifact as untrusted input. It requires exactly one successful `CI` merge-group run for
 the final `main` SHA, the `rust-coverage` aggregate, and the named
 `rust-full shard 1` and `rust-lint` producers, then verifies the
@@ -1025,8 +1025,18 @@ check, not against forging one: anyone who can push to the repository can write
 such a ref for any tree. It is no evidence against a malicious author, and no
 reader may treat it as such.
 
-- The checks run the commit's own code as the developer, with the developer's
-  logins in reach. Never run `make validate` on code from a fork.
+- The checks run the commit's own code as the developer. On macOS a sandbox
+  closes `~/.config/gh`, `~/.ssh`, the keychain, git's files of passwords, the
+  directories that `GH_CONFIG_DIR` and `XDG_CONFIG_HOME` name, and the sockets of
+  ssh agents to them. Variables with logins are removed. When `XDG_CONFIG_HOME`
+  names `~/.config` or a directory above it, only the logins in it are closed,
+  since git can't run without its settings. Without `HOME` or the sandbox, no
+  check runs on macOS. Other files stay in reach.
+- The sandbox guards against accidents, not against malice. `ps` runs outside,
+  since macOS starts no setuid program in a sandbox, and a check can read the
+  environment of the developer's processes through it. The Makefile and the
+  driver of the commit run outside too, since the driver pushes the receipt.
+  Never run `make validate` on code from a fork.
 - `gitleaks` reads the commits that a push would add before any ref is pushed,
   also when the tree has a receipt already.
 - The checkout must be clean, and its commit and tree the same before the run,
@@ -1035,6 +1045,14 @@ reader may treat it as such.
 - Old receipts are removed under a lease on the commit they name, and only after
   a complete list of open pull requests was read. The command changes no other
   ref.
+- `receipt-check` runs `main`'s copy of the check, never code of the pull
+  request. Its token may read contents and pull requests and write checks, and
+  nothing else: the worker names the CI run to compare with. It refuses forks, and
+  compares its merge of head and base with GitHub's.
+- The worker takes only the operator's own pull requests from this repository.
+  It runs the `make validate` of each head, with the developer's logins in reach
+  of its Makefile and driver. What it publishes of a log has no local paths, and
+  `gitleaks` must pass it.
 - Tools are downloaded over HTTPS and used only with the pinned checksum. The
   Python linters have exact versions without checksums, as in CI.
 - It signals only processes that it recorded, each by pid and start time.

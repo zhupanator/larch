@@ -6,9 +6,10 @@
 //! telemetry) lives in the CLI owner.
 
 /// Workspace-level Rust inputs that force the bounded Clippy selector.
-pub const WORKSPACE_INPUTS: [&str; 4] = [
+pub const WORKSPACE_INPUTS: [&str; 5] = [
     "Cargo.lock",
     "Cargo.toml",
+    "clippy.toml",
     "deny.toml",
     "rust-toolchain.toml",
 ];

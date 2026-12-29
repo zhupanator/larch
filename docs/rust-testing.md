@@ -474,6 +474,10 @@ it starts, gets:
 - an empty `GIT_TEMPLATE_DIR`, so `git init` and `git clone` make no `hooks` and
   no `info` folder. The 16 samples took a third of the processor time of
   `git init`. A test that writes a hook or an exclude file makes its folder;
+- `maintenance.auto=false` in `GIT_CONFIG_COUNT` and the two variables beside it,
+  so a commit, fetch or merge starts no upkeep. A test that sets
+  `GIT_CONFIG_COUNT` itself replaces this, and a test of the upkeep must. Git does
+  not hand these variables to the other side of a push to a local repository;
 - a `PATH` on which refusing stand-ins for `claude`, `codex` and Cursor's
   executables come first. They exit with 97.
 

@@ -32,8 +32,12 @@ pub struct FakeHost {
     pub late: Cell<u64>,
     /// `fseventsd` in KiB at each look; the last value stays.
     pub memory: RefCell<Vec<u64>>,
+    /// `fseventsd` has this many KiB from this second on.
+    pub grows_at: Cell<Option<(u64, u64)>>,
     /// Every look at the processes fails.
     pub blind: Cell<bool>,
+    /// How many looks work before every later one fails.
+    pub sighted: Cell<Option<u32>>,
     /// Calls that contain this don't end in time.
     pub hanging: Cell<Option<&'static str>>,
 }
@@ -184,6 +188,10 @@ impl Host for FakeHost {
     }
 
     fn processes(&self) -> Result<Vec<Process>, String> {
+        if let Some(left) = self.sighted.get() {
+            self.blind.set(left == 0);
+            self.sighted.set(Some(left.saturating_sub(1)));
+        }
         if self.blind.get() {
             return Err("ps failed".to_owned());
         }
@@ -192,6 +200,10 @@ impl Host for FakeHost {
             memory.remove(0)
         } else {
             memory.first().copied().unwrap_or(0)
+        };
+        let rss = match self.grows_at.get() {
+            Some((from, grown)) if self.clock.get() >= from => grown,
+            _ => rss,
         };
         let mut processes = self.processes.borrow().clone();
         processes.push(Process {

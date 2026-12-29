@@ -98,14 +98,32 @@ pub fn stop_family(host: &dyn Host, root: u32) -> Result<(), String> {
     Err("they don't end".to_owned())
 }
 
-/// Stop all that were seen, and what is below them, and look until they are
-/// gone. Says whether they are.
-pub fn stop_seen(host: &dyn Host, seen: &Seen) -> Result<bool, String> {
+/// Stop all that were seen and all that is below `roots` or in their groups,
+/// and look until they are gone. What is found on the way counts as seen, since
+/// its parent can end before it does. Says whether they are gone.
+///
+/// A root is given with whether its end was taken. If so, its pid can be
+/// another program's by now, unless its group still has members.
+pub fn stop_seen(host: &dyn Host, roots: &[(u32, bool)], mut seen: Seen) -> Result<bool, String> {
     for attempt in 0..10 {
-        let left = survivors(seen, &host.processes()?);
+        let processes = host.processes()?;
+        for (root, taken) in roots {
+            if *taken && processes.iter().any(|process| process.pid == *root) {
+                continue;
+            }
+            let family = family(*root, &processes);
+            seen.extend(family.into_iter().map(|one| (one.pid, one.started)));
+        }
+        let left = survivors(&seen, &processes);
         if left.is_empty() {
             return Ok(true);
         }
+        seen.extend(
+            processes
+                .into_iter()
+                .filter(|process| left.contains(&process.pid))
+                .map(|process| (process.pid, process.started)),
+        );
         host.signal(if attempt == 0 { "-TERM" } else { "-KILL" }, &left);
         host.sleep(Duration::from_millis(500));
     }
@@ -121,7 +139,7 @@ pub fn stop(host: &dyn Host, directory: &Path) -> Result<(), String> {
         .filter_map(|line| line.split_once('\t'))
         .filter_map(|(pid, started)| Some((pid.parse().ok()?, started.to_owned())))
         .collect();
-    if !stop_seen(host, &seen)? {
+    if !stop_seen(host, &[], seen)? {
         return Err(format!(
             "programs of an ended run still run, see {}",
             path.display()

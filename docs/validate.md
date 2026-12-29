@@ -9,7 +9,7 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | Command | What it does |
 |---|---|
 | `make validate-tools` | Installs the pinned tools. Needed once, and again when a pin changes. |
-| `make validate-quick` | For use while working. Runs the linters on the changed files, Clippy and the tests of the affected packages at the same time. A failed linter ends the other two. Gives no receipt. |
+| `make validate-quick` | For use while working. Runs the linters on the changed files, Clippy and the tests of the affected packages at the same time. A failed linter ends the other two. One at a time in a clone. Gives no receipt. |
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
 | `make validate PR=<number>` | The same, and starts the receipt check of that pull request once the code passed. A failure is left to the worker below, which confirms it before anything is reported. |
 | `make validate-watch` | Starts the worker that does this for every open pull request, unless it runs. `make validate` and `make validate-quick` do so too. |
@@ -23,8 +23,9 @@ outside `crates/` that its Rust files name, and by the packages it is built on.
 `fixtures/`, `test_data/` and the workspace's own files affect every package. It
 names the changed files for which it ran no test.
 
-`FAIL` names the first failed check of the list below, then any other that
-failed, and prints the ends of their logs.
+`FAIL` names the first failed check of the list below and prints the end of its
+log, and then the same for any other that failed. A pull request is told only of
+the first, since no second run has confirmed the others.
 `FAIL machine problem, no failed test` says that the Mac was the reason, and
 nothing about the code. That is also said when a check was ended by a signal,
 when a program could not be started (exit code 126, 127, or 128 and above), also
@@ -65,8 +66,9 @@ it go on, since the first failed step of the list is the one that counts: so the
 same code fails in the same step each time, whatever ends first. A step that was
 ended so is not named as failed.
 
-Two steps that run at the same time write no file of the other. Clippy and the
-coverage build have a build directory each. The programs that run beside the tests
+Two steps that run at the same time write no file of the other, but for coverage
+profiles, which LLVM locks. Clippy and the coverage build have a build directory
+each. The tests wait for both, since some depend on time. The programs that run beside the tests
 use a copy of larch in `target/validate/built/`, since Cargo replaces its own when
 the tests start.
 

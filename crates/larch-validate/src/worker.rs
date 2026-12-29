@@ -11,10 +11,10 @@ use crate::children;
 use crate::git::{Checkout, Git};
 use crate::host::{Host, Step};
 use crate::pins::{DEADLINE_S, EXPECTED_RUN_S, MACHINE_RETRIES, MACHINE_WAIT_S, RESUME_PERCENT};
-use crate::publish::closed;
+use crate::publish::{ALSO, closed};
 use crate::queue::{Queue, Request, write_whole};
 use crate::report;
-use crate::run::{Failure, Outcome, Run, memory_kib};
+use crate::run::{End, Failure, Report, Run, memory_kib};
 
 /// Exists while the machine is not fit for a validation, with the reason.
 const HOLD: &str = "hold";
@@ -169,6 +169,10 @@ impl Worker<'_> {
         let started = self.host.now();
         self.all_checks()?;
         self.unchanged()?;
+        // The run asks for it only every few seconds.
+        if self.cancelled() {
+            return Err(Stop::Failed("cancelled after its last check".to_owned()));
+        }
         let seconds = self.host.now().saturating_sub(started);
         write_whole(
             &self.queue.root.join("last-run-seconds"),
@@ -316,16 +320,30 @@ impl Worker<'_> {
                 !self.cancelled()
             },
         };
-        match run.all(&closed.map_err(Stop::Broken)?)? {
-            Outcome::Passed => Ok(()),
-            Outcome::Failed(failures) => Err(self.failed(&failures)?),
-            Outcome::Memory { megabytes, during } => Err(Stop::Machine(format!(
+        let Report { failures, end } = run.all(&closed.map_err(Stop::Broken)?);
+        let stop = match end {
+            None => None,
+            Some(End::Memory { megabytes, during }) => Some(Stop::Machine(format!(
                 "fseventsd grew to {megabytes} MB during {during}"
             ))),
-            Outcome::Cancelled { during } => {
-                Err(Stop::Failed(format!("cancelled during {during}")))
+            Some(End::Cancelled { during }) => {
+                Some(Stop::Failed(format!("cancelled during {during}")))
             }
+            Some(End::Trouble(why)) => Some(Stop::Failed(why)),
+        };
+        if failures.is_empty() {
+            return stop.map_or(Ok(()), Err);
         }
+        match stop {
+            // The next run has to wait for the memory all the same.
+            Some(Stop::Machine(why)) => {
+                self.progress(&why);
+                write_whole(&self.queue.root.join(HOLD), &why)?;
+            }
+            Some(Stop::Failed(why) | Stop::Broken(why)) => self.progress(&why),
+            None => {}
+        }
+        Err(self.failed(&failures)?)
     }
 
     /// Judge the failures of a run by the first that is one of the code. It
@@ -387,22 +405,16 @@ fn ended_by_another(status: &str) -> Stop {
     Stop::Machine(status.trim_start_matches("MACHINE").trim().to_owned())
 }
 
-/// The failures of a run with the ends of their logs. The first line names
-/// them all, `first` before the others. Its log comes last, since what is
-/// published of a failure is the end of it.
-pub fn tell_failures(first: &Failure, failures: &[Failure]) -> String {
-    let mut names = format!("{} failed", first.step);
-    let mut logs = Vec::new();
-    for one in failures.iter().filter(|one| *one != first) {
-        names = format!("{names}, and {} failed too", one.step);
-        logs.push(format!("== {}, see {}", one.step, one.log.display()));
-        logs.push(last_lines(&one.log));
-    }
-    if !logs.is_empty() {
-        logs.push(format!("== {}", first.step));
-    }
-    logs.push(last_lines(&first.log));
-    format!("{names}, see {}\n{}", first.log.display(), logs.join("\n"))
+/// The failures of a run with the ends of their logs. `first` comes first, and
+/// what else failed after `ALSO`.
+fn tell_failures(first: &Failure, failures: &[Failure]) -> String {
+    let tell = |one: &Failure| {
+        let log = one.log.display();
+        format!("{} failed, see {log}\n{}", one.step, last_lines(&one.log))
+    };
+    let others = failures.iter().filter(|one| *one != first);
+    let told: Vec<String> = std::iter::once(first).chain(others).map(tell).collect();
+    told.join(ALSO)
 }
 
 /// The end of a failed check's log, whole lines only.
@@ -574,7 +586,8 @@ mod tests {
             let status = result(&scene, false);
             assert!(status.starts_with("FAIL clippy failed"), "{status}");
             let first = status.lines().next().expect("a line");
-            assert_eq!(first.contains("and build failed too"), build_s <= clippy_s);
+            assert!(!first.contains("build"), "{status}");
+            assert_eq!(status.contains("\nbuild failed, see "), build_s <= clippy_s);
             let check = fs::read_to_string(scene.request.path(FAILED_CHECK));
             assert_eq!(check.expect("a failed check"), "clippy");
             let progress = fs::read_to_string(scene.request.path("progress")).expect("progress");
@@ -594,9 +607,33 @@ mod tests {
         });
         scene.host.lasting.replace(vec![("validate-linters", 9)]);
         let status = result(&scene, false);
-        let named = "FAIL linters failed, and crates failed too";
-        assert!(status.starts_with(named), "{status}");
-        assert_eq!(status.matches("see ").count(), 2, "{status}");
+        assert!(status.starts_with("FAIL linters failed"), "{status}");
+        assert!(status.contains("\ncrates failed, see "), "{status}");
+    }
+
+    #[test]
+    fn a_failure_does_not_hide_that_the_memory_grew() {
+        let scene = scene(false, "--no-run");
+        scene.host.lasting.replace(vec![("rust-clippy", 90)]);
+        scene.host.grows_at.set(Some((20, MEMORY_LIMIT_KIB + 1)));
+        let status = result(&scene, false);
+        assert!(status.starts_with("FAIL build failed"), "{status}");
+        assert!(
+            hold(&scene.host, &scene.queue, MEMORY_LIMIT_KIB)
+                .expect("hold")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_cancel_after_the_last_look_leaves_no_receipt() {
+        let scene = scene(false, "");
+        scene.host.lasting.replace(vec![("--clean", 2)]);
+        let cancel = scene.request.path(CANCEL);
+        scene.host.appears.replace(Some((2, cancel)));
+        let status = result(&scene, false);
+        assert_eq!(status, "FAIL cancelled after its last check\n");
+        assert!(!scene.host.was_asked("git push"));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! cheap to dear: a failure ends only what comes after it, see `run.rs`.
 //!
 //! Steps that don't need each other run at the same time, so no two of them may
-//! write the same file. Clippy and the coverage build have a build directory
+//! write the same file, but for coverage profiles, which LLVM locks. Clippy and the coverage build have a build directory
 //! each, and what runs larch besides the tests has a copy of it.
 
 use std::path::Path;
@@ -242,7 +242,8 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
                 "--", "--test-threads", &threads,
             ],
         )
-        .after(&["build"]),
+        // Some tests depend on time, so nothing compiles beside them.
+        .after(&["clippy", "build"]),
         Step::new(
             "coverage",
             root,
@@ -258,7 +259,7 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
             root,
             &["crates/larch-test-support/isolation/run-test.sh", "--clean"],
         )
-        .after(&["tests-and-doctests"]),
+        .after(&["shell-harnesses", "tests-and-doctests"]),
     ]
 }
 
@@ -390,14 +391,17 @@ mod tests {
             ("tests-and-doctests", "build"),
             ("coverage", "policy-scan"),
             ("coverage", "tests-and-doctests"),
+            ("tests-and-doctests", "clippy"),
             ("test-homes", "tests-and-doctests"),
+            // Some harnesses have a home there too.
+            ("test-homes", "shell-harnesses"),
         ] {
             assert!(before(&steps, name).contains(needs), "{name}: {needs}");
         }
     }
 
     #[test]
-    fn steps_that_run_at_the_same_time_share_no_file_that_one_of_them_writes() {
+    fn steps_that_run_at_the_same_time_have_their_own_places() {
         let steps = every_step();
         let mut ends = BTreeSet::new();
         for step in &steps {
@@ -411,12 +415,25 @@ mod tests {
             }
         }
         assert_eq!(ends.len(), 7);
+        // Without the setting Cargo builds in `target`.
         let directory = |name: &str| {
             let step = steps.iter().find(|step| step.name == name).expect("a step");
             let mut all = step.env.iter();
-            all.find(|(name, _)| name == "CARGO_TARGET_DIR").cloned()
+            all.find(|(name, _)| name == "CARGO_TARGET_DIR")
+                .map_or("/clone/target", |(_, value)| value)
         };
-        assert_ne!(directory("clippy"), directory("build"));
+        assert_eq!(directory("clippy"), "/clone/target");
+        for name in ["build", "tests-and-doctests"] {
+            assert_eq!(directory(name), "/clone/target/llvm-cov-target");
+        }
+        // Where uncounted profiles go. LLVM locks a file that programs share.
+        for step in &steps {
+            for (name, value) in &step.env {
+                if name == "LLVM_PROFILE_FILE" {
+                    assert_eq!(value, "/request/uncounted-%4m.profraw");
+                }
+            }
+        }
     }
 
     #[test]

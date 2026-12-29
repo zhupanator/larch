@@ -36,11 +36,9 @@ pub struct Failure {
     pub log: PathBuf,
 }
 
+/// What ended a run before its time.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Outcome {
-    Passed,
-    /// Every failure that was found, in the order of the list. Never empty.
-    Failed(Vec<Failure>),
+pub enum End {
     /// `fseventsd` grew past the limit.
     Memory {
         megabytes: u64,
@@ -49,6 +47,17 @@ pub enum Outcome {
     Cancelled {
         during: String,
     },
+    /// A program could not be started, looked after or stopped.
+    Trouble(String),
+}
+
+/// How a run went. It is a pass only if both are empty.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// Every failure that was found, in the order of the list. They are true
+    /// whatever ended the search for more.
+    pub failures: Vec<Failure>,
+    pub end: Option<End>,
 }
 
 /// A step that runs.
@@ -77,48 +86,59 @@ pub fn memory_kib(processes: &[Process]) -> u64 {
 
 impl Run<'_> {
     /// Run the steps to their end. Nothing that they started runs after it.
-    pub fn all(&self, steps: &[Step]) -> Result<Outcome, String> {
+    pub fn all(&self, steps: &[Step]) -> Report {
         let mut active = Vec::new();
-        let outcome = self.go(steps, &mut active);
-        let stopped = self.stop(active);
-        children::stop(self.host, self.directory)?;
-        let outcome = outcome?;
-        stopped?;
-        Ok(outcome)
+        let mut failures = BTreeMap::new();
+        let ended = self.go(steps, &mut active, &mut failures);
+        // Both are tried, whatever comes of the other.
+        let stopped = [self.stop(active), children::stop(self.host, self.directory)];
+        let trouble: Vec<String> = stopped.into_iter().filter_map(Result::err).collect();
+        let end = match ended {
+            Err(why) => Some(End::Trouble(why)),
+            Ok(None) if !trouble.is_empty() => Some(End::Trouble(trouble.join("; "))),
+            Ok(end) => end,
+        };
+        Report {
+            failures: failures.into_values().collect(),
+            end,
+        }
     }
 
-    fn go(&self, steps: &[Step], active: &mut Vec<Active>) -> Result<Outcome, String> {
+    fn go(
+        &self,
+        steps: &[Step],
+        active: &mut Vec<Active>,
+        failures: &mut BTreeMap<usize, Failure>,
+    ) -> Result<Option<End>, String> {
         let mut waiting: Vec<usize> = (0..steps.len()).collect();
         let mut passed = BTreeSet::new();
-        let mut failures = BTreeMap::new();
         let mut looked = 0;
         loop {
             // What comes after a failure is not started any more.
-            let end = failures.keys().next().copied().unwrap_or(steps.len());
+            let last = failures.keys().next().copied().unwrap_or(steps.len());
             let (ready, rest): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|place| {
-                *place < end && steps[*place].needs.iter().all(|name| passed.contains(name))
+                *place < last && steps[*place].needs.iter().all(|name| passed.contains(name))
             });
             waiting = rest;
-            for place in &ready {
-                active.push(self.start(*place, &steps[*place])?);
+            for place in ready {
+                active.push(self.start(place, &steps[place])?);
+                // Each is on record at once, for whoever comes after a dead run.
+                looked = self.host.now();
+                if let Some(end) = self.look(active)? {
+                    return Ok(Some(end));
+                }
             }
             if active.is_empty() {
                 break;
             }
-            if !ready.is_empty() || self.host.now() >= looked + LOOK_AT_PROCESSES_S {
+            if self.host.now() >= looked + LOOK_AT_PROCESSES_S {
                 looked = self.host.now();
-                if let Some(outcome) = self.look(active)? {
-                    if failures.is_empty() {
-                        return Ok(outcome);
-                    }
-                    // What was found is true, whatever ended the search for more.
-                    break;
+                if let Some(end) = self.look(active)? {
+                    return Ok(Some(end));
                 }
             }
             let running = active.len();
-            for (place, failure) in self.ended(active, &mut passed)? {
-                failures.insert(place, failure);
-            }
+            self.take_ended(active, &mut passed, failures)?;
             if active.len() == running {
                 self.host.sleep(POLL);
             } else if let Some((first, failure)) = failures.first_key_value() {
@@ -126,17 +146,16 @@ impl Run<'_> {
                 self.stop_after(after, &failure.step)?;
             }
         }
-        if !failures.is_empty() {
-            return Ok(Outcome::Failed(failures.into_values().collect()));
-        }
-        if let Some(place) = waiting.first() {
+        if let Some(place) = waiting.first()
+            && failures.is_empty()
+        {
             return Err(format!(
                 "{} needs {}, which no step before it is",
                 steps[*place].name,
                 steps[*place].needs.join(", ")
             ));
         }
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     fn start(&self, place: usize, step: &Step) -> Result<Active, String> {
@@ -153,7 +172,7 @@ impl Run<'_> {
     }
 
     /// Note what the steps have started, and find a reason to end the run.
-    fn look(&self, active: &mut [Active]) -> Result<Option<Outcome>, String> {
+    fn look(&self, active: &mut [Active]) -> Result<Option<End>, String> {
         let processes = self.host.processes()?;
         let mut all = Vec::new();
         for one in active.iter_mut() {
@@ -170,22 +189,22 @@ impl Run<'_> {
         let memory = memory_kib(&processes);
         if memory > self.memory_limit_kib {
             let megabytes = memory / 1024;
-            return Ok(Some(Outcome::Memory { megabytes, during }));
+            return Ok(Some(End::Memory { megabytes, during }));
         }
         if !(self.goes_on)(&during) {
-            return Ok(Some(Outcome::Cancelled { during }));
+            return Ok(Some(End::Cancelled { during }));
         }
         Ok(None)
     }
 
-    /// Take the steps that have ended out of `active`. The failed ones are
-    /// returned with their places, the others added to `passed`.
-    fn ended(
+    /// Take the steps that have ended out of `active`, to `passed` or to
+    /// `failures`.
+    fn take_ended(
         &self,
         active: &mut Vec<Active>,
         passed: &mut BTreeSet<String>,
-    ) -> Result<Vec<(usize, Failure)>, String> {
-        let mut failures = Vec::new();
+        failures: &mut BTreeMap<usize, Failure>,
+    ) -> Result<(), String> {
         let mut at = 0;
         while at < active.len() {
             let Some(ended) = active[at].program.ended()? else {
@@ -193,10 +212,7 @@ impl Run<'_> {
                 continue;
             };
             let one = active.remove(at);
-            // What a step leaves running would disturb the others.
-            if !children::stop_seen(self.host, &one.seen)? {
-                return Err(format!("programs that {} left still run", one.name));
-            }
+            let root = (one.program.pid(), true);
             let seconds = self.host.now().saturating_sub(one.began);
             let rest = if active.is_empty() {
                 String::new()
@@ -206,7 +222,7 @@ impl Run<'_> {
             match ended {
                 Ended::Passed => {
                     (self.say)(&format!("{} passed in {seconds} s{rest}", one.name));
-                    passed.insert(one.name);
+                    passed.insert(one.name.clone());
                 }
                 Ended::Failed(code) => {
                     (self.say)(&format!(
@@ -215,15 +231,19 @@ impl Run<'_> {
                         one.log.display()
                     ));
                     let failure = Failure {
-                        step: one.name,
+                        step: one.name.clone(),
                         code,
                         log: one.log,
                     };
-                    failures.push((one.place, failure));
+                    failures.insert(one.place, failure);
                 }
             }
+            // What a step leaves running would disturb the others.
+            if !children::stop_seen(self.host, &[root], one.seen)? {
+                return Err(format!("programs that {} left still run", one.name));
+            }
         }
-        Ok(failures)
+        Ok(())
     }
 
     fn stop_after(&self, after: Vec<Active>, failed: &str) -> Result<(), String> {
@@ -236,31 +256,42 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Stop steps with all they started, and take their ends.
+    /// Stop steps with all they started, and take their ends. Each is tried,
+    /// whatever goes wrong with another.
     fn stop(&self, steps: Vec<Active>) -> Result<(), String> {
         if steps.is_empty() {
             return Ok(());
         }
         let stopped = names(&steps);
+        let roots: Vec<(u32, bool)> = steps.iter().map(|one| (one.program.pid(), false)).collect();
         let seen = steps.iter().flat_map(|one| one.seen.clone()).collect();
-        let gone = children::stop_seen(self.host, &seen);
-        for mut one in steps {
-            let mut polls = 0;
-            while one.program.ended()?.is_none() {
-                if polls == GONE {
-                    return Err(format!("{} does not end", one.name));
-                }
-                // Without a look at the processes it is all that is known.
-                self.host.signal("-KILL", &[one.program.pid()].into());
-                self.host.sleep(POLL);
-                polls += 1;
-            }
+        let mut wrong = Vec::new();
+        match children::stop_seen(self.host, &roots, seen) {
+            Ok(true) => {}
+            Ok(false) => wrong.push(format!("programs of {stopped} still run")),
+            Err(why) => wrong.push(why),
         }
-        if gone? {
+        for one in steps {
+            wrong.extend(self.end(one).err());
+        }
+        if wrong.is_empty() {
             Ok(())
         } else {
-            Err(format!("programs of {stopped} still run"))
+            Err(wrong.join("; "))
         }
+    }
+
+    /// Take the end of a stopped step.
+    fn end(&self, mut one: Active) -> Result<(), String> {
+        for _ in 0..GONE {
+            if one.program.ended()?.is_some() {
+                return Ok(());
+            }
+            // Without a look at the processes it is all that is known.
+            self.host.signal("-KILL", &[one.program.pid()].into());
+            self.host.sleep(POLL);
+        }
+        Err(format!("{} does not end", one.name))
     }
 }
 
@@ -282,7 +313,7 @@ mod tests {
         host: &FakeHost,
         steps: &[Step],
         goes_on: &dyn Fn(&str) -> bool,
-    ) -> (Result<Outcome, String>, Vec<String>) {
+    ) -> (Report, Vec<String>) {
         let home = tempfile::tempdir().expect("home");
         let said = RefCell::new(Vec::new());
         let run = Run {
@@ -298,15 +329,15 @@ mod tests {
             goes_on,
         };
         let outcome = run.all(steps);
-        assert!(!home.path().join("children").exists());
+        // What may still run stays on record.
+        let kept = home.path().join("children").exists();
+        assert_eq!(kept, host.blind.get(), "{outcome:?}");
         (outcome, said.into_inner())
     }
 
-    fn failed(outcome: Result<Outcome, String>) -> Vec<String> {
-        match outcome {
-            Ok(Outcome::Failed(failures)) => failures.into_iter().map(|one| one.step).collect(),
-            other => panic!("no failure: {other:?}"),
-        }
+    fn failed(report: &Report) -> Vec<&str> {
+        let failures = report.failures.iter();
+        failures.map(|one| one.step.as_str()).collect()
     }
 
     #[test]
@@ -320,7 +351,7 @@ mod tests {
             step("last", &["slow", "after"]),
         ];
         let (outcome, said) = run(&host, &steps, &|_| true);
-        assert_eq!(outcome, Ok(Outcome::Passed));
+        assert_eq!(outcome, Report::default());
         assert_eq!(
             said,
             [
@@ -355,7 +386,7 @@ mod tests {
         ];
         let (outcome, said) = run(&host, &steps, &|_| true);
         // `cheap` starts after the failure, since it comes before it.
-        assert_eq!(failed(outcome), ["cheap", "middle"]);
+        assert_eq!(failed(&outcome), ["cheap", "middle"]);
         assert!(said.contains(&"2 middle failed after 2 s".to_owned()));
         assert!(
             said.iter()
@@ -368,64 +399,97 @@ mod tests {
     #[test]
     fn the_memory_and_a_cancel_end_all_steps_but_hide_no_failure() {
         let steps = [step("one", &[]), step("two", &[])];
-        let lasting = vec![("one", 60), ("two", 60)];
         let during = || "one, two".to_owned();
+        let host = |lasting: &[&'static str]| {
+            let host = FakeHost::default();
+            let lasting = lasting.iter().map(|name| (*name, 60)).collect();
+            host.lasting.replace(lasting);
+            host
+        };
 
+        let grown = host(&["one", "two"]);
+        grown.grows_at.set(Some((3, 2048)));
+        let (outcome, _) = run(&grown, &steps, &|_| true);
+        let (megabytes, both) = (2, during());
+        let end = End::Memory {
+            megabytes,
+            during: both,
+        };
+        assert_eq!((outcome.failures.len(), outcome.end), (0, Some(end)));
+        assert_eq!(grown.signalled(), [100, 101]);
+
+        let cancelled = host(&["one", "two"]);
+        let (outcome, _) = run(&cancelled, &steps, &|running| !running.contains("two"));
+        assert_eq!(outcome.end, Some(End::Cancelled { during: during() }));
+        assert_eq!(cancelled.signalled(), [100, 101]);
+
+        let failing = host(&["one"]);
+        failing.answers(|_| Some((Some(1), String::new())));
+        failing.grows_at.set(Some((3, 2048)));
+        let (outcome, _) = run(&failing, &steps, &|_| true);
+        assert_eq!(failed(&outcome), ["two"]);
+        assert!(matches!(outcome.end, Some(End::Memory { .. })));
+        assert_eq!(failing.signalled(), [100]);
+    }
+
+    #[test]
+    fn trouble_after_a_failure_does_not_hide_it() {
         let host = FakeHost::default();
-        host.lasting.replace(lasting.clone());
-        host.memory.replace(vec![1, 2048]);
+        host.lasting.replace(vec![("dear", 60)]);
+        host.answers(|line| Some((Some(i32::from(line == "cheap")), String::new())));
+        // The looks at the two starts work, and none after them.
+        host.sighted.set(Some(2));
+        let steps = [step("cheap", &[]), step("dear", &[])];
         let (outcome, _) = run(&host, &steps, &|_| true);
-        let megabytes = 2;
-        let during_both = during();
-        assert_eq!(
-            outcome,
-            Ok(Outcome::Memory {
-                megabytes,
-                during: during_both
-            })
-        );
-        assert_eq!(host.signalled(), [100, 101]);
-
-        let host = FakeHost::default();
-        host.lasting.replace(lasting);
-        let (outcome, _) = run(&host, &steps, &|_| false);
-        assert_eq!(outcome, Ok(Outcome::Cancelled { during: during() }));
-        assert_eq!(host.signalled(), [100, 101]);
-
-        let host = FakeHost::default();
-        host.lasting.replace(vec![("one", 60)]);
-        host.answers(|_| Some((Some(1), String::new())));
-        host.memory.replace(vec![1, 1, 1, 2048]);
-        let (outcome, _) = run(&host, &steps, &|_| true);
-        assert_eq!(failed(outcome), ["two"]);
-        assert_eq!(host.signalled(), [100]);
+        assert_eq!(failed(&outcome), ["cheap"]);
+        assert_eq!(outcome.end, Some(End::Trouble("ps failed".to_owned())));
+        assert_eq!(host.signalled(), [101], "it is stopped all the same");
     }
 
     #[test]
     fn a_step_that_can_never_start_is_no_pass() {
         let steps = [step("one", &["none"])];
         let (outcome, _) = run(&FakeHost::default(), &steps, &|_| true);
-        let why = outcome.expect_err("it never ran");
+        let Some(End::Trouble(why)) = outcome.end else {
+            panic!("it never ran");
+        };
         assert!(why.starts_with("one needs none"), "{why}");
     }
 
-    #[test]
-    fn a_machine_that_shows_no_processes_ends_the_run() {
-        let host = FakeHost::default();
-        host.blind.set(true);
-        let home = tempfile::tempdir().expect("home");
+    /// A run of real programs in `home`.
+    fn really(home: &Path, steps: &[(&str, &str)], goes_on: &dyn Fn(&str) -> bool) -> Report {
+        let steps: Vec<Step> = steps
+            .iter()
+            .map(|(name, script)| Step::new(name, home, &["sh", "-ec", script]))
+            .collect();
         let run = Run {
-            host: &host,
-            directory: home.path(),
-            logs: home.path().to_owned(),
-            memory_limit_kib: 9,
+            host: &Machine {
+                own_groups: true,
+                answer_within: Duration::from_secs(60),
+            },
+            directory: home,
+            logs: home.to_owned(),
+            memory_limit_kib: u64::MAX,
             say: &|_| {},
-            goes_on: &|_| true,
+            goes_on,
         };
-        host.lasting.replace(vec![("one", 60)]);
-        assert_eq!(run.all(&[step("one", &[])]), Err("ps failed".to_owned()));
-        assert_eq!(host.signalled(), [100]);
+        run.all(&steps)
     }
+
+    fn runs(home: &Path, file: &str) -> bool {
+        let pid = fs::read_to_string(home.join(file)).expect("a pid");
+        let host = Machine {
+            own_groups: true,
+            answer_within: Duration::from_secs(60),
+        };
+        let pid: u32 = pid.trim().parse().expect("a pid");
+        let processes = host.processes().expect("processes");
+        processes.iter().any(|process| process.pid == pid)
+    }
+
+    /// Waits up to a minute for a file with something in it.
+    const WAIT: &str = "wait_for() { n=0; while [ ! -s \"$1\" ]; do n=$((n+1)); \
+        [ $n -lt 1200 ] || exit 9; sleep 0.05; done; }; ";
 
     /// It needs real programs: only they show that a stopped step leaves
     /// nothing, and that the others go on.
@@ -433,38 +497,39 @@ mod tests {
     fn a_failed_step_ends_the_dearer_one_with_all_it_started_and_no_cheaper_one() {
         let _alone = starts();
         let home = tempfile::tempdir().expect("home");
-        let host = Machine {
-            own_groups: true,
-            answer_within: Duration::from_secs(60),
-        };
-        let shell = |name, script| Step::new(name, home.path(), &["sh", "-ec", script]);
         // Each waits for the one after it, so `dear` has started its own program
-        // when `fails` ends, and `cheap` ends after both.
+        // when `fails` ends, and `cheap` ends after both. That program ignores
+        // the first signal and outlives its parent.
+        let cheap = format!("{WAIT} wait_for failed; sleep 1; touch passed");
+        let fails = format!("{WAIT} wait_for nested; echo 1 > failed; exit 1");
+        let dear = "sh -c 'trap \"\" TERM; echo $$ > nested; sleep 600; sleep 600'; touch ended";
         let steps = [
-            shell(
-                "cheap",
-                "while [ ! -e failed ]; do sleep 0.05; done; sleep 1; touch passed",
-            ),
-            shell(
-                "fails",
-                "while [ ! -s dear ]; do sleep 0.05; done; touch failed; exit 1",
-            ),
-            shell("dear", "sleep 60 & echo $! > dear; wait"),
+            ("cheap", cheap.as_str()),
+            ("fails", fails.as_str()),
+            ("dear", dear),
         ];
-        let run = Run {
-            host: &host,
-            directory: home.path(),
-            logs: home.path().to_owned(),
-            memory_limit_kib: u64::MAX,
-            say: &|_| {},
-            goes_on: &|_| true,
-        };
-        let outcome = run.all(&steps);
-        assert_eq!(failed(outcome), ["fails"]);
+        let outcome = really(home.path(), &steps, &|_| true);
+        assert_eq!(
+            (failed(&outcome), outcome.end.as_ref()),
+            (vec!["fails"], None)
+        );
         assert!(home.path().join("passed").exists(), "`cheap` was stopped");
-        let nested = fs::read_to_string(home.path().join("dear")).expect("a pid");
-        let nested: u32 = nested.trim().parse().expect("a pid");
-        let processes = host.processes().expect("processes");
-        assert!(processes.iter().all(|process| process.pid != nested));
+        assert!(
+            !home.path().join("ended").exists(),
+            "`dear` ended by itself"
+        );
+        assert!(!runs(home.path(), "nested"));
+    }
+
+    /// What starts after the last look and outlives its parent is found by the
+    /// group of the step.
+    #[test]
+    fn a_step_that_has_ended_leaves_nothing_running() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let script = "sleep 1; sleep 600 & echo $! > left";
+        let outcome = really(home.path(), &[("leaves", script)], &|_| true);
+        assert_eq!(outcome, Report::default());
+        assert!(!runs(home.path(), "left"));
     }
 }

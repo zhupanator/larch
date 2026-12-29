@@ -9,6 +9,10 @@ use crate::host::{Host, Step};
 const SANDBOX: &str = "/usr/bin/sandbox-exec";
 const LINES: usize = 60;
 
+/// Parts the failure that names a request from what else failed in it. No other
+/// run has confirmed that, so it stays on the Mac.
+pub const ALSO: &str = "\n== failed as well:\n";
+
 /// Variables that hold a login or lead to one.
 const LOGINS: [&str; 9] = [
     "GH_TOKEN",
@@ -110,6 +114,7 @@ fn closed_by(step: &Step, profile: &str) -> Step {
 /// The end of a failure as it may be published: without local paths, and
 /// without the log when `gitleaks` finds a secret in it or can't look.
 pub fn reason(host: &dyn Host, scratch: &Path, status: &str) -> String {
+    let status = status.split(ALSO).next().unwrap_or(status);
     let status = status.trim_start_matches("FAIL ").trim_end();
     let (first, log) = status.split_once('\n').unwrap_or((status, ""));
     let first = first.split(", see ").next().unwrap_or(first);
@@ -181,6 +186,17 @@ mod tests {
         assert_eq!(
             reason(&host, home.path(), status),
             "tests failed\n[0 earlier lines are only on the Mac]\npanicked at <path>:3\nin <path>"
+        );
+    }
+
+    #[test]
+    fn a_reason_names_only_the_failure_that_was_confirmed() {
+        let host = FakeHost::default();
+        let home = tempfile::tempdir().expect("home");
+        let status = format!("FAIL clippy failed, see /a\none{ALSO}build failed, see /b\ntwo\n");
+        assert_eq!(
+            reason(&host, home.path(), &status),
+            "clippy failed\n[0 earlier lines are only on the Mac]\none"
         );
     }
 

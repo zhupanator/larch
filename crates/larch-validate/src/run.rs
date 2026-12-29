@@ -3,13 +3,18 @@
 //! The list goes from cheap to dear, and a failure ends only what comes after
 //! the failed step in it. So the first step of the list that fails is always
 //! found, whatever ends first, and the same code fails in the same step again.
+//!
+//! A step can stand for test programs. They run side by side as parts of it: a
+//! failed one ends no other, and the step ends with the last of them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::children::{self, Seen};
-use crate::host::{Ended, Host, Process, Running, Step};
+use crate::host::{Ended, Host, Kind, Process, Running, Step};
+use crate::suite::{self, Bad, Unlisted};
 
 const LOOK_AT_PROCESSES_S: u64 = 5;
 const POLL: Duration = Duration::from_millis(100);
@@ -24,6 +29,10 @@ pub struct Run<'a> {
     pub memory_limit_kib: u64,
     /// Told each start and end.
     pub say: &'a dyn Fn(&str),
+    /// The test programs that a step of `Kind::Lists` printed.
+    pub programs: &'a dyn Fn(&str) -> Result<Vec<Step>, Unlisted>,
+    /// How many tests may run at a time, in all test programs together.
+    pub threads: u32,
     /// Asked every few seconds whether to go on, with the names of what runs.
     pub goes_on: &'a dyn Fn(&str) -> bool,
 }
@@ -62,15 +71,43 @@ pub struct Report {
     pub left: Option<String>,
 }
 
-/// A step that runs.
+/// A step that runs, or a test program of one.
 struct Active {
-    /// Its place in the list.
+    /// The step's place in the list.
     place: usize,
     name: String,
+    kind: Kind,
     log: PathBuf,
     began: u64,
     program: Box<dyn Running>,
     seen: Seen,
+}
+
+/// A step whose test programs have not all ended.
+struct Parts {
+    name: String,
+    log: PathBuf,
+    began: u64,
+    waiting: Vec<Step>,
+    /// How many have not ended by themselves, those that wait too.
+    left: usize,
+    passed: String,
+    failed: Vec<(Option<i32>, Bad)>,
+}
+
+/// What came of the steps so far.
+#[derive(Default)]
+struct State {
+    active: Vec<Active>,
+    parts: BTreeMap<usize, Parts>,
+    passed: BTreeSet<String>,
+    failures: BTreeMap<usize, Failure>,
+}
+
+/// A shell gives 126 and 127 for a program that it can't start, and 128 and above
+/// for one that a signal ended. Any other code is the program's own.
+pub fn is_its_own(code: Option<i32>) -> bool {
+    code.is_some_and(|code| code < 126)
 }
 
 fn names(active: &[Active]) -> String {
@@ -89,71 +126,85 @@ pub fn memory_kib(processes: &[Process]) -> u64 {
 impl Run<'_> {
     /// Run the steps to their end. Nothing that they started runs after it.
     pub fn all(&self, steps: &[Step]) -> Report {
-        let mut active = Vec::new();
-        let mut failures = BTreeMap::new();
-        let ended = self.go(steps, &mut active, &mut failures);
+        let mut state = State::default();
+        let ended = self.go(steps, &mut state);
         // What has ended by itself has its own result, whatever ended the run.
-        let taken = self.take_ended(&mut active, &mut BTreeSet::new(), &mut failures);
+        let taken = self.take_ended(&mut state);
         // Each is tried, whatever comes of the others.
         let stopped = [
             taken,
-            self.stop(active),
+            self.stop(std::mem::take(&mut state.active)),
             children::stop(self.host, self.directory),
+            {
+                let parts = std::mem::take(&mut state.parts);
+                self.close(&mut state, parts, true)
+            },
         ];
         let left: Vec<String> = stopped.into_iter().filter_map(Result::err).collect();
         Report {
-            failures: failures.into_values().collect(),
+            failures: state.failures.into_values().collect(),
             end: ended.unwrap_or_else(|why| Some(End::Trouble(why))),
             left: (!left.is_empty()).then(|| left.join("; ")),
         }
     }
 
-    fn go(
-        &self,
-        steps: &[Step],
-        active: &mut Vec<Active>,
-        failures: &mut BTreeMap<usize, Failure>,
-    ) -> Result<Option<End>, String> {
+    fn go(&self, steps: &[Step], state: &mut State) -> Result<Option<End>, String> {
         let mut waiting: Vec<usize> = (0..steps.len()).collect();
-        let mut passed = BTreeSet::new();
         let mut looked = 0;
         loop {
             // What comes after a failure is not started any more.
-            let last = failures.keys().next().copied().unwrap_or(steps.len());
+            let last = state.failures.keys().next().copied();
+            let last = last.unwrap_or(steps.len());
             let (ready, rest): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|place| {
-                *place < last && steps[*place].needs.iter().all(|name| passed.contains(name))
+                let mut needs = steps[*place].needs.iter();
+                *place < last && needs.all(|name| state.passed.contains(name))
             });
             waiting = rest;
             for place in ready {
-                active.push(self.start(place, &steps[place])?);
+                let step = &steps[place];
+                (self.say)(&format!("{} started", step.name));
+                state.active.push(self.start(place, step)?);
                 // Each is on record at once, for whoever comes after a dead run.
                 looked = self.host.now();
-                if let Some(end) = self.look(active)? {
+                if let Some(end) = self.look(&mut state.active)? {
                     return Ok(Some(end));
                 }
             }
-            if active.is_empty() {
+            while let Some((place, program)) = self.next_program(state) {
+                state.active.push(self.start(place, &program)?);
+                looked = self.host.now();
+                if let Some(end) = self.look(&mut state.active)? {
+                    return Ok(Some(end));
+                }
+            }
+            if state.active.is_empty() {
                 break;
             }
             // The clock can be set back.
             let now = self.host.now();
             if now < looked || now >= looked + LOOK_AT_PROCESSES_S {
                 looked = self.host.now();
-                if let Some(end) = self.look(active)? {
+                if let Some(end) = self.look(&mut state.active)? {
                     return Ok(Some(end));
                 }
             }
-            let running = active.len();
-            self.take_ended(active, &mut passed, failures)?;
-            if active.len() == running {
+            let running = state.active.len();
+            self.take_ended(state)?;
+            if state.active.len() == running {
                 self.host.sleep(POLL);
-            } else if let Some((first, failure)) = failures.first_key_value() {
-                let after = active.extract_if(.., |one| one.place > *first).collect();
-                self.stop_after(after, &failure.step)?;
+            }
+            if let Some((&first, failure)) = state.failures.first_key_value() {
+                let failed = failure.step.clone();
+                let active = &mut state.active;
+                let after = active.extract_if(.., |one| one.place > first).collect();
+                let cut = state.parts.split_off(&(first + 1));
+                let stopped = self.stop_after(after, &failed);
+                self.close(state, cut, true)?;
+                stopped?;
             }
         }
         if let Some(place) = waiting.first()
-            && failures.is_empty()
+            && state.failures.is_empty()
         {
             return Err(format!(
                 "{} needs {}, which no step before it is",
@@ -165,16 +216,167 @@ impl Run<'_> {
     }
 
     fn start(&self, place: usize, step: &Step) -> Result<Active, String> {
-        let log = self.logs.join(format!("{}.log", step.name));
-        (self.say)(&format!("{} started", step.name));
+        let log = self.log_of(&step.name);
         Ok(Active {
             place,
             name: step.name.clone(),
+            kind: step.kind.clone(),
             began: self.host.now(),
-            program: self.host.start(step, &log)?,
+            program: if step.kind == Kind::Lists {
+                self.host.pipe(step)?
+            } else {
+                self.host.start(step, &log)?
+            },
             log,
             seen: Seen::new(),
         })
+    }
+
+    fn log_of(&self, name: &str) -> PathBuf {
+        self.logs.join(format!("{}.log", name.replace('/', "-")))
+    }
+
+    /// Take the test programs that a step has printed. It has not passed yet.
+    fn take_list(&self, one: Active, printed: &str, state: &mut State) -> Result<(), String> {
+        // What it printed is told to nobody.
+        match (self.programs)(printed) {
+            Ok(waiting) if waiting.is_empty() => {
+                self.fail_list(one, Some(1), "it names no test program", state)
+            }
+            Ok(waiting) => {
+                let parts = Parts {
+                    name: one.name,
+                    log: one.log,
+                    began: one.began,
+                    left: waiting.len(),
+                    waiting,
+                    passed: String::new(),
+                    failed: Vec::new(),
+                };
+                state.parts.insert(one.place, parts);
+                Ok(())
+            }
+            Err(Unlisted::Failed(why)) => self.fail_list(one, Some(1), &why, state),
+            Err(Unlisted::Trouble(why)) => Err(why),
+        }
+    }
+
+    fn fail_list(
+        &self,
+        one: Active,
+        code: Option<i32>,
+        why: &str,
+        state: &mut State,
+    ) -> Result<(), String> {
+        let (step, log) = (one.name, one.log);
+        let shown = log.display().to_string();
+        (self.say)(&format!("{step} failed, see {shown}"));
+        let written = fs::write(&log, format!("{why}\n"));
+        state
+            .failures
+            .insert(one.place, Failure { step, code, log });
+        written.map_err(|error| format!("{shown}: {error}"))
+    }
+
+    /// The next test program that has room among those that run. One always has.
+    fn next_program(&self, state: &mut State) -> Option<(usize, Step)> {
+        let taken: u32 = state.active.iter().map(|one| one.kind.threads()).sum();
+        let (place, parts) = state
+            .parts
+            .iter_mut()
+            .find(|(_, parts)| !parts.waiting.is_empty())?;
+        let fits = |step: &Step| taken == 0 || taken + step.kind.threads() <= self.threads;
+        let at = parts.waiting.iter().position(fits)?;
+        Some((*place, parts.waiting.remove(at)))
+    }
+
+    /// End these steps. If they were `cut` short, only what failed is known.
+    fn close(
+        &self,
+        state: &mut State,
+        parts: BTreeMap<usize, Parts>,
+        cut: bool,
+    ) -> Result<(), String> {
+        let mut wrong = Vec::new();
+        for (place, parts) in parts {
+            let Parts {
+                name, log, failed, ..
+            } = parts;
+            if cut && failed.is_empty() {
+                continue;
+            }
+            // One that judges the code counts more than one that broke off.
+            let codes = || failed.iter().map(|(code, _)| *code);
+            let code = codes()
+                .find(|code| is_its_own(*code))
+                .or_else(|| codes().next());
+            let failed: Vec<Bad> = failed.into_iter().map(|(_, bad)| bad).collect();
+            let mut text = parts.passed;
+            if !failed.is_empty() {
+                text.push('\n');
+                text.push_str(&suite::told(&failed));
+            }
+            if let Err(error) = fs::write(&log, text) {
+                wrong.push(format!("{}: {error}", log.display()));
+            }
+            let seconds = self.host.now().saturating_sub(parts.began);
+            if let Some(code) = code {
+                let shown = log.display();
+                (self.say)(&format!("{name} failed after {seconds} s, see {shown}"));
+                let step = name;
+                state.failures.insert(place, Failure { step, code, log });
+            } else {
+                (self.say)(&format!("{name} passed in {seconds} s"));
+                state.passed.insert(name);
+            }
+        }
+        if wrong.is_empty() {
+            Ok(())
+        } else {
+            Err(wrong.join("; "))
+        }
+    }
+
+    /// Note how a test program ended. Its own report counts as well: it can end
+    /// well before all its tests ran. Gives what to say of it.
+    fn take_program(&self, one: &Active, ended: Ended, state: &mut State) -> String {
+        let seconds = self.host.now().saturating_sub(one.began);
+        let output = fs::read(&one.log).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        let counted = matches!(one.kind, Kind::Tests { counted: true, .. });
+        let result = match (ended, &output) {
+            (Ended::Passed, Ok(output)) if counted => suite::all_tests(output)
+                .map(|tests| format!(", {tests} tests"))
+                .map_err(|why| (Some(1), why)),
+            (Ended::Passed, Ok(_)) => Ok(String::new()),
+            // Nobody knows what it says. It is no failure of the code.
+            (Ended::Passed, Err(error)) => Err((None, format!("its log can't be read: {error}"))),
+            (Ended::Failed(Some(code)), _) => Err((Some(code), format!("exit {code}"))),
+            (Ended::Failed(None), _) => Err((None, "ended by a signal".to_owned())),
+        };
+        let mut parts = state.parts.get_mut(&one.place);
+        if let Some(parts) = &mut parts {
+            parts.left = parts.left.saturating_sub(1);
+        }
+        match result {
+            Ok(tests) => {
+                let line = format!("{} passed in {seconds} s{tests}", one.name);
+                if let Some(parts) = parts {
+                    parts.passed.push_str(&line);
+                    parts.passed.push('\n');
+                }
+                line
+            }
+            Err((code, why)) => {
+                let why = format!("failed after {seconds} s: {why}, see {}", one.log.display());
+                let line = format!("{} {why}", one.name);
+                if let Some(parts) = parts {
+                    let output = output.unwrap_or_default();
+                    let name = one.name.clone();
+                    parts.failed.push((code, Bad { name, why, output }));
+                }
+                line
+            }
+        }
     }
 
     /// Note what the steps have started, and find a reason to end the run.
@@ -205,62 +407,93 @@ impl Run<'_> {
     }
 
     /// Take the steps that have ended out of `active`, to `passed` or to
-    /// `failures`. Trouble with one hides no other.
-    fn take_ended(
-        &self,
-        active: &mut Vec<Active>,
-        passed: &mut BTreeSet<String>,
-        failures: &mut BTreeMap<usize, Failure>,
-    ) -> Result<(), String> {
+    /// `failures`. Trouble with one hides no other. Cleaning up after one takes
+    /// time, in which others can end: so it looks until none has.
+    fn take_ended(&self, state: &mut State) -> Result<(), String> {
         let mut wrong = Vec::new();
-        let mut at = 0;
-        while at < active.len() {
-            let ended = active[at].program.ended().unwrap_or_else(|why| {
-                wrong.push(why);
-                None
-            });
-            let Some(ended) = ended else {
-                at += 1;
-                continue;
-            };
-            let one = active.remove(at);
-            let root = (one.program.pid(), true);
-            let seconds = self.host.now().saturating_sub(one.began);
-            let rest = if active.is_empty() {
-                String::new()
-            } else {
-                format!("; running: {}", names(active))
-            };
-            match ended {
-                Ended::Passed => {
-                    (self.say)(&format!("{} passed in {seconds} s{rest}", one.name));
-                    passed.insert(one.name.clone());
-                }
-                Ended::Failed(code) => {
-                    (self.say)(&format!(
-                        "{} failed after {seconds} s, see {}",
-                        one.name,
-                        one.log.display()
-                    ));
-                    let failure = Failure {
-                        step: one.name.clone(),
-                        code,
-                        log: one.log,
-                    };
-                    failures.insert(one.place, failure);
+        loop {
+            let mut ended = Vec::new();
+            for mut one in std::mem::take(&mut state.active) {
+                match one.program.ended() {
+                    Ok(Some(end)) => ended.push((one, end)),
+                    Ok(None) => state.active.push(one),
+                    Err(why) => {
+                        wrong.push(why);
+                        state.active.push(one);
+                    }
                 }
             }
-            // What a step leaves running would disturb the others.
-            match children::stop_seen(self.host, self.directory, &[root], one.seen) {
-                Ok(true) => {}
-                Ok(false) => wrong.push(format!("programs that {} left still run", one.name)),
-                Err(why) => wrong.push(why),
+            if ended.is_empty() {
+                break;
+            }
+            for (one, end) in ended {
+                wrong.extend(self.take(one, end, state).err());
             }
         }
+        let done = state.parts.extract_if(.., |_, parts| parts.left == 0);
+        let done = done.collect();
+        wrong.extend(self.close(state, done, false).err());
         if wrong.is_empty() {
             Ok(())
         } else {
             Err(wrong.join("; "))
+        }
+    }
+
+    /// Note how one step or test program ended, and stop what it left running,
+    /// which would disturb the others.
+    fn take(&self, mut one: Active, ended: Ended, state: &mut State) -> Result<(), String> {
+        let seconds = self.host.now().saturating_sub(one.began);
+        if matches!(one.kind, Kind::Tests { .. }) {
+            let line = self.take_program(&one, ended, state);
+            (self.say)(&line);
+            return self.clean_after(&mut one);
+        }
+        if one.kind == Kind::Lists {
+            // What is left could hold the pipe, and its reader would wait.
+            let clean = self.clean_after(&mut one);
+            return match ended {
+                Ended::Passed => {
+                    clean?;
+                    let printed = one.program.told()?;
+                    self.take_list(one, &printed, state)
+                }
+                Ended::Failed(code) => {
+                    let why = "Cargo did not list the test programs. `cargo test --no-run` may \
+                               say why.";
+                    self.fail_list(one, code, why, state).and(clean)
+                }
+            };
+        }
+        match ended {
+            Ended::Passed => {
+                let rest = if state.active.is_empty() {
+                    String::new()
+                } else {
+                    format!("; running: {}", names(&state.active))
+                };
+                (self.say)(&format!("{} passed in {seconds} s{rest}", one.name));
+                state.passed.insert(one.name.clone());
+            }
+            Ended::Failed(code) => {
+                let (step, log) = (one.name.clone(), one.log.clone());
+                let shown = log.display();
+                (self.say)(&format!("{step} failed after {seconds} s, see {shown}"));
+                state
+                    .failures
+                    .insert(one.place, Failure { step, code, log });
+            }
+        }
+        self.clean_after(&mut one)
+    }
+
+    fn clean_after(&self, one: &mut Active) -> Result<(), String> {
+        let root = (one.program.pid(), true);
+        let seen = std::mem::take(&mut one.seen);
+        match children::stop_seen(self.host, self.directory, &[root], seen) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(format!("programs that {} left still run", one.name)),
+            Err(why) => Err(why),
         }
     }
 
@@ -318,8 +551,7 @@ mod tests {
     use super::*;
     use crate::fake::{FakeHost, starts};
     use crate::host::Machine;
-    use std::cell::RefCell;
-    use std::fs;
+    use std::cell::{Cell, RefCell};
 
     /// A step of the fake host, whose line is its name.
     fn step(name: &str, needs: &[&str]) -> Step {
@@ -339,6 +571,8 @@ mod tests {
             directory: home.path(),
             logs: home.path().to_owned(),
             memory_limit_kib: 9,
+            programs: &|_| Err(Unlisted::Trouble("no list".to_owned())),
+            threads: 16,
             say: &|line| {
                 let line = line.split(", see").next().unwrap_or(line);
                 said.borrow_mut()
@@ -491,6 +725,295 @@ mod tests {
         assert_eq!(host.signalled(), [101], "it is stopped all the same");
     }
 
+    /// A test program, whose line is its name.
+    fn tests(name: &str, threads: u32) -> Step {
+        let counted = true;
+        step(name, &[]).of_kind(Kind::Tests { threads, counted })
+    }
+
+    fn ran(tests: u32) -> String {
+        format!(
+            "running {tests} tests\ntest result: ok. {tests} passed; 0 failed; 0 ignored; \
+             0 measured; 0 filtered out; finished in 0.01s\n"
+        )
+    }
+
+    /// Runs `before`, and beside it a step with these test programs.
+    struct Suite {
+        home: tempfile::TempDir,
+        host: FakeHost,
+        said: RefCell<Vec<String>>,
+    }
+
+    impl Suite {
+        fn new(lasting: &[(&'static str, u64)]) -> Self {
+            let host = FakeHost::default();
+            host.answers(|line| {
+                let list = line == "tests";
+                let text = if list { "the list".to_owned() } else { ran(3) };
+                Some((Some(0), text))
+            });
+            host.lasting.replace(lasting.to_vec());
+            Self {
+                home: tempfile::tempdir().expect("home"),
+                host,
+                said: RefCell::default(),
+            }
+        }
+
+        fn run(&self, programs: &[Step], goes_on: &dyn Fn(&str) -> bool) -> Report {
+            let steps = [
+                step("before", &[]),
+                step("tests", &[]).of_kind(Kind::Lists),
+                step("after", &["tests"]),
+            ];
+            Run {
+                host: &self.host,
+                directory: self.home.path(),
+                logs: self.home.path().to_owned(),
+                memory_limit_kib: 9,
+                programs: &|list| {
+                    assert_eq!(list, "the list");
+                    Ok(programs.to_vec())
+                },
+                threads: 16,
+                say: &|line| {
+                    let line = line.split(", see").next().unwrap_or(line);
+                    let line = format!("{} {line}", self.host.clock.get());
+                    self.said.borrow_mut().push(line);
+                },
+                goes_on,
+            }
+            .all(&steps)
+        }
+
+        fn log(&self) -> String {
+            fs::read_to_string(self.home.path().join("tests.log")).unwrap_or_default()
+        }
+    }
+
+    #[test]
+    fn long_test_programs_run_side_by_side_and_small_ones_in_the_gaps() {
+        let suite = Suite::new(&[("long", 100), ("waits", 70), ("small", 5), ("tiny", 5)]);
+        let programs = [
+            tests("long", 8),
+            tests("waits", 8),
+            tests("a/small", 4),
+            tests("tiny", 4),
+            tests("last", 4),
+        ];
+        let most = Cell::new(0);
+        let count = |running: &str| {
+            let threads = |name: &str| programs.iter().find(|one| one.name == name);
+            let running = running.split(", ").filter_map(threads);
+            let sum = running.map(|one| one.kind.threads()).sum::<u32>();
+            most.set(most.get().max(sum));
+            true
+        };
+        let outcome = suite.run(&programs, &count);
+        assert_eq!(outcome, Report::default());
+        assert_eq!(most.get(), 16, "all threads are used, and no more");
+        let said = suite.said.borrow();
+        for line in [
+            "70 waits passed in 70 s, 3 tests",
+            "75 a/small passed in 5 s, 3 tests",
+            "75 tiny passed in 5 s, 3 tests",
+            "100 long passed in 100 s, 3 tests",
+            "100 tests passed in 100 s",
+            "100 after started",
+        ] {
+            assert!(said.contains(&line.to_owned()), "{line}: {said:?}");
+        }
+        assert!(suite.home.path().join("a-small.log").exists());
+        assert!(suite.log().contains("a/small passed in 5 s, 3 tests"));
+    }
+
+    #[test]
+    fn a_program_that_wants_more_threads_than_there_are_runs_alone() {
+        let suite = Suite::new(&[("huge", 5), ("small", 5)]);
+        let programs = [tests("small", 4), tests("huge", 99)];
+        assert_eq!(suite.run(&programs, &|_| true), Report::default());
+        let said = suite.said.borrow();
+        assert!(said.contains(&"10 huge passed in 5 s, 3 tests".to_owned()));
+    }
+
+    #[test]
+    fn a_failed_test_program_ends_no_other_and_the_code_counts_before_the_machine() {
+        type Case = (Option<i32>, Option<i32>, Option<i32>);
+        let cases: [Case; 4] = [
+            (None, Some(101), Some(101)),
+            (Some(101), Some(127), Some(101)),
+            (Some(126), Some(0), Some(126)),
+            (None, Some(0), None),
+        ];
+        for (one, two, judged) in cases {
+            let suite = Suite::new(&[("one", 1), ("two", 5), ("three", 9)]);
+            suite.host.answers(move |line| match line {
+                "tests" => Some((Some(0), "the list".to_owned())),
+                "one" => Some((one, "test a::b ... FAILED\n".to_owned())),
+                "two" => Some((two, ran(1))),
+                _ => Some((Some(0), ran(3))),
+            });
+            let programs = ["one", "two", "three"].map(|name| tests(name, 4));
+            let outcome = suite.run(&programs, &|_| true);
+            assert_eq!(failed(&outcome), ["tests"], "the step has one name");
+            assert_eq!(outcome.failures[0].code, judged);
+            assert_eq!(outcome.end, None);
+            let log = suite.log();
+            assert!(log.contains("three passed in 9 s"), "{log}");
+            assert!(log.contains("a::b of one"), "{log}");
+            assert!(!suite.host.was_asked("after"));
+        }
+    }
+
+    #[test]
+    fn a_program_that_reports_too_few_tests_fails_the_step() {
+        let suite = Suite::new(&[]);
+        suite.host.answers(|line| {
+            let list = line == "tests";
+            let text = if list {
+                "the list"
+            } else {
+                "running 2 tests\n"
+            };
+            Some((Some(0), text.to_owned()))
+        });
+        let outcome = suite.run(&[tests("one", 4)], &|_| true);
+        assert_eq!(failed(&outcome), ["tests"]);
+        assert_eq!(outcome.failures[0].code, Some(1));
+        assert!(suite.log().contains("it reports no result"));
+    }
+
+    #[test]
+    fn tests_that_were_broken_off_are_no_pass_and_leave_nothing() {
+        // A cheaper step fails while one program runs and another waits.
+        for one_failed in [false, true] {
+            let suite = Suite::new(&[("before", 5), ("long", 60), ("quick", 1)]);
+            suite.host.answers(move |line| {
+                let fails = line == "before" || one_failed && line == "quick";
+                let list = line == "tests";
+                let text = if list { "the list".to_owned() } else { ran(3) };
+                Some((Some(i32::from(fails)), text))
+            });
+            let programs = [tests("quick", 16), tests("long", 16), tests("never", 16)];
+            let outcome = suite.run(&programs, &|_| true);
+            let found = if one_failed {
+                vec!["before", "tests"]
+            } else {
+                vec!["before"]
+            };
+            assert_eq!(failed(&outcome), found);
+            assert!(!suite.host.was_asked("never"));
+            assert_eq!(suite.host.signalled(), [103], "the one that ran");
+            let said = suite.said.borrow();
+            assert!(!said.iter().any(|line| line.contains("tests passed")));
+        }
+        // A cancel does the same.
+        let suite = Suite::new(&[("long", 60)]);
+        let programs = [tests("long", 16), tests("never", 16)];
+        let outcome = suite.run(&programs, &|_| suite.host.clock.get() < 9);
+        let during = "long".to_owned();
+        assert_eq!(outcome.end, Some(End::Cancelled { during }));
+        assert_eq!(failed(&outcome), [""; 0]);
+        assert_eq!(suite.host.signalled(), [102]);
+        assert!(!suite.home.path().join("children").exists());
+    }
+
+    #[test]
+    fn a_step_that_ends_while_another_is_cleaned_up_keeps_its_failure() {
+        let host = FakeHost::default();
+        host.answers(|line| Some((Some(i32::from(line == "two")), String::new())));
+        host.lasting.replace(vec![("two", 1)]);
+        // The clean-up after `one` takes until `two` has failed.
+        host.slow_looks.set(1);
+        let home = tempfile::tempdir().expect("home");
+        let run = Run {
+            host: &host,
+            directory: home.path(),
+            logs: home.path().to_owned(),
+            memory_limit_kib: 9,
+            programs: &|_| Err(Unlisted::Trouble("no list".to_owned())),
+            threads: 16,
+            say: &|_| {},
+            goes_on: &|_| true,
+        };
+        let mut state = State::default();
+        for (place, name) in ["two", "one"].iter().enumerate() {
+            let active = run.start(place, &step(name, &[])).expect("a start");
+            state.active.push(active);
+        }
+        assert_eq!(run.take_ended(&mut state), Ok(()));
+        assert!(state.passed.contains("one"));
+        assert_eq!(state.failures[&0].code, Some(1));
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_trouble_and_the_rest_no_pass() {
+        let suite = Suite::new(&[]);
+        suite.host.unstartable.set(Some("two"));
+        let outcome = suite.run(&[tests("one", 16), tests("two", 16)], &|_| true);
+        let why = "two can't start".to_owned();
+        assert_eq!(outcome.end, Some(End::Trouble(why)));
+        assert_eq!(failed(&outcome), [""; 0]);
+        let said = suite.said.borrow();
+        assert!(!said.iter().any(|line| line.contains("tests passed")));
+    }
+
+    #[test]
+    fn a_list_that_fails_is_a_failure_and_one_that_cannot_be_used_is_trouble() {
+        const SECRET: &str = "what Cargo printed";
+        type Case = (Option<i32>, Result<Vec<Step>, Unlisted>, Option<i32>);
+        let wrong = || Err(Unlisted::Failed("left out".to_owned()));
+        let cases: [Case; 4] = [
+            (Some(0), wrong(), Some(1)),
+            (Some(0), Ok(Vec::new()), Some(1)),
+            (Some(101), wrong(), Some(101)),
+            (None, wrong(), None),
+        ];
+        let steps = [step("tests", &[]).of_kind(Kind::Lists)];
+        let try_list = |ends: Option<i32>, listed: Result<Vec<Step>, Unlisted>| {
+            let host = FakeHost::default();
+            host.answers(move |_| Some((ends, SECRET.to_owned())));
+            let home = tempfile::tempdir().expect("home");
+            let listed = Cell::new(Some(listed));
+            let outcome = Run {
+                host: &host,
+                directory: home.path(),
+                logs: home.path().to_owned(),
+                memory_limit_kib: 9,
+                programs: &|_| listed.take().expect("one list"),
+                threads: 16,
+                say: &|line| assert!(!line.contains(SECRET)),
+                goes_on: &|_| true,
+            }
+            .all(&steps);
+            let log = fs::read_to_string(home.path().join("tests.log")).unwrap_or_default();
+            assert!(!log.contains(SECRET));
+            (outcome, log)
+        };
+        for (ends, listed, code) in cases {
+            let (outcome, log) = try_list(ends, listed);
+            assert_eq!(failed(&outcome), ["tests"]);
+            assert_eq!(outcome.end, None);
+            assert_eq!(outcome.failures[0].code, code);
+            assert_ne!(log, "");
+        }
+        let trouble = "a full disk".to_owned();
+        let (outcome, _) = try_list(Some(0), Err(Unlisted::Trouble(trouble.clone())));
+        assert_eq!(outcome.end, Some(End::Trouble(trouble)));
+        assert_eq!(failed(&outcome), [""; 0]);
+    }
+
+    /// Cargo's list can be stopped like any step.
+    #[test]
+    fn a_list_that_hangs_ends_with_the_run() {
+        let suite = Suite::new(&[("tests", 600)]);
+        let outcome = suite.run(&[], &|_| suite.host.clock.get() < 9);
+        let during = "tests".to_owned();
+        assert_eq!(outcome.end, Some(End::Cancelled { during }));
+        assert_eq!(suite.host.signalled(), [101]);
+    }
+
     #[test]
     fn a_step_that_can_never_start_is_no_pass() {
         let steps = [step("one", &["none"])];
@@ -515,6 +1038,8 @@ mod tests {
             directory: home,
             logs: home.to_owned(),
             memory_limit_kib: u64::MAX,
+            programs: &|_| Err(Unlisted::Trouble("no list".to_owned())),
+            threads: 16,
             say: &|_| {},
             goes_on,
         };

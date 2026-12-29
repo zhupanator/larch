@@ -4407,6 +4407,41 @@ mod github_run_forge_tests {
         assert_eq!(entry.expect("entry").expect("a file").1, "s1");
     }
 
+    /// A job the base run skipped is given times, but it did no work (#10116).
+    #[test]
+    fn a_base_run_gives_the_seconds_of_the_jobs_that_ran_alone() {
+        let job = |name: &str, conclusion: &str, completed: &str| {
+            json!({"id": 1, "name": name, "status": "completed", "conclusion": conclusion,
+                "started_at": "2026-12-28T22:15:35Z", "completed_at": completed})
+        };
+        let jobs = [
+            job("skipped", "skipped", "2026-12-28T22:15:35Z"),
+            job("ran", "success", "2026-12-28T22:17:15Z"),
+        ];
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(async {
+                let cancellation = crate::runtime::Cancellation::new();
+                let (service, _) = scripted(vec![
+                    (
+                        "GET",
+                        "/repos/o/r/actions/runs?branch=main&status=success&per_page=20",
+                        200,
+                        json!({"workflow_runs": [{"id": 5, "name": "CI"}]}),
+                    ),
+                    (
+                        "GET",
+                        "/repos/o/r/actions/runs/5/jobs?per_page=100&page=1",
+                        200,
+                        json!({"total_count": 2, "jobs": jobs}),
+                    ),
+                ]);
+                let forge = GitHubRunForge::new(&service, &cancellation);
+                let base = forge.durations("o/r", "main").await.expect("durations");
+                assert_eq!(base, BTreeMap::from([("CI/ran".to_owned(), 100)]));
+            });
+    }
+
     #[test]
     fn the_gate_s_commit_reads_use_the_documented_routes_and_refuse_partial_answers() {
         crate::runtime::LarchRuntime::new()

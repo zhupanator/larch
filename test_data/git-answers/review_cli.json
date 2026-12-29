@@ -557,24 +557,6 @@
     },
     {
       "arguments": [
-        "merge",
-        "--no-ff",
-        "-X",
-        "ours",
-        "--no-edit",
-        "main"
-      ],
-      "head": "a9e3e9b5bcfc9c64d488eec8cbd75f071108840d",
-      "branch": "low",
-      "refs": {
-        "refs/heads/main": "4b4b6410b6b80ce0ce77718a766cd43963134f8b"
-      },
-      "code": 0,
-      "stdout": "Auto-merging low.txt\nMerge made by the 'ort' strategy.\n later.txt | 1 +\n 1 file changed, 1 insertion(+)\n create mode 100644 later.txt\n",
-      "left": "tree b61e7bf14c9da26ca6493023829519ba9e58a61b\nparents a9e3e9b5bcfc9c64d488eec8cbd75f071108840d 4b4b6410b6b80ce0ce77718a766cd43963134f8b\n"
-    },
-    {
-      "arguments": [
         "merge-tree",
         "--write-tree",
         "--name-only",

@@ -20,10 +20,6 @@ use std::{
     time::Duration,
 };
 
-/// What `git diff` said of the stored stack's `main` and `low`. No test that
-/// is given it reads it: a test of what is staged has [`Programs::with_git`].
-const DIFF: &str = "diff --git a/low.txt b/low.txt\nnew file mode 100644\n--- /dev/null\n+++ b/low.txt\n@@ -0,0 +1 @@\n+low.txt\n";
-
 /// How a call of a program ended.
 #[derive(Clone, Default)]
 pub struct Reply {
@@ -80,11 +76,11 @@ pub struct Called {
 pub type Answering = Pin<Box<dyn Future<Output = Reply> + Send>>;
 type Vendor = Arc<dyn Fn(Called) -> Answering + Send + Sync>;
 
-/// A runner that starts nothing, but for what a test asks to be real.
+/// A runner that starts nothing, but for what a test asks to be real. Git is
+/// answered by what is asked, and moves the clone as it does ([`RecordedGit`]).
 #[derive(Default)]
 pub struct Programs {
     vendors: Mutex<BTreeMap<&'static str, Vendor>>,
-    answered_git: AtomicBool,
     no_git: AtomicBool,
     checked_out: AtomicBool,
     real_vendors: AtomicBool,
@@ -138,12 +134,6 @@ impl Programs {
         self.checked_out.load(Ordering::Relaxed)
     }
 
-    /// Answer git by what is asked, and move the clone as it does: the test is of
-    /// what git does ([`RecordedGit`]).
-    pub fn with_git(&self) {
-        self.answered_git.store(true, Ordering::Relaxed);
-    }
-
     /// Refuse every git command: nothing here has a clone.
     pub fn without_git(self) -> Self {
         self.no_git.store(true, Ordering::Relaxed);
@@ -154,16 +144,6 @@ impl Programs {
     /// processes.
     pub fn with_vendors(&self) {
         self.real_vendors.store(true, Ordering::Relaxed);
-    }
-}
-
-/// What git answered to a command of a call. Checking out answers nothing, and
-/// moves nothing here.
-fn recorded(subcommand: &str, arguments: &[String]) -> Reply {
-    match subcommand {
-        "diff" if !arguments.iter().any(|argument| argument == "--numstat") => Reply::says(DIFF),
-        "checkout" => Reply::says(""),
-        _ => Reply::exits(128, &format!("fatal: no recorded answer: {arguments:?}")),
     }
 }
 
@@ -183,11 +163,10 @@ impl ExternalProcessRunner for Programs {
             if operation.subcommand() == "checkout" {
                 self.checked_out.store(true, Ordering::Relaxed);
             }
-            if self.answered_git.load(Ordering::Relaxed) {
-                let git = RecordedGit::new("review_cli");
-                return Box::pin(async move { git.run(request, cancellation).await });
-            }
-        } else if self.real_vendors.load(Ordering::Relaxed) {
+            let git = RecordedGit::new("review_cli");
+            return Box::pin(async move { git.run(request, cancellation).await });
+        }
+        if self.real_vendors.load(Ordering::Relaxed) {
             return self.real.run(request, cancellation);
         }
         let called = Called {
@@ -200,26 +179,23 @@ impl ExternalProcessRunner for Programs {
             directory: request.working_directory().to_path_buf(),
         };
         let name = match request.program() {
-            ExternalProgram::Git(operation) => Err(operation.subcommand()),
-            ExternalProgram::Vendor(VendorProgram::Codex) => Ok("codex"),
-            ExternalProgram::Vendor(VendorProgram::Claude) => Ok("claude"),
-            ExternalProgram::Vendor(VendorProgram::Cursor) => Ok("cursor"),
+            ExternalProgram::Vendor(VendorProgram::Codex) => "codex",
+            ExternalProgram::Vendor(VendorProgram::Claude) => "claude",
+            ExternalProgram::Vendor(VendorProgram::Cursor) => "cursor",
             other => panic!("{:?} is no program of a call", other.executable()),
         };
-        let vendor =
-            name.map(|name: &str| self.vendors.lock().expect("vendors").get(name).cloned());
+        let vendor = self.vendors.lock().expect("vendors").get(name).cloned();
         Box::pin(async move {
             if cancellation.is_cancelled() {
                 let kind = ProcessErrorKind::Cancelled;
                 return Err(ProcessError::new(kind, "cancelled", None));
             }
             let reply = match vendor {
-                Err(subcommand) => recorded(subcommand, &called.arguments),
-                Ok(None) => {
+                None => {
                     let kind = ProcessErrorKind::Spawn;
                     return Err(ProcessError::new(kind, "no such program", None));
                 }
-                Ok(Some(vendor)) => tokio::select! {
+                Some(vendor) => tokio::select! {
                     biased;
                     () = cancellation.cancelled() => {
                         let kind = ProcessErrorKind::Cancelled;

@@ -146,14 +146,6 @@ pub(super) mod review_cli_tests {
         dyn Fn(PathBuf) -> Pin<Box<dyn Future<Output = Option<Reply>> + Send>> + Send + Sync;
     type Hooked = Arc<Mutex<Option<Arc<Hook>>>>;
 
-    /// A setup whose calls are given git's own answers, by what they ask: what
-    /// is staged, what the clone shows and what git refuses ([`RecordedGit`]).
-    fn setup_with_git(kind: ForgeKind) -> Setup {
-        let setup = setup(kind);
-        setup.programs.with_git();
-        setup
-    }
-
     /// The numbers of the items of `name` in the staging directory.
     fn numbers(stage: &Path, name: &str) -> Vec<String> {
         read(stage, name)
@@ -614,7 +606,7 @@ fi
     #[test]
     fn a_round_stages_the_epic_and_the_issues_the_issue_refers_to() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let app = names(kind).app;
             let epic = setup.run.epic();
             let forge = &setup.world.forge;
@@ -675,7 +667,7 @@ fi
     #[test]
     fn a_review_of_two_prs_stages_the_issue_the_prs_and_their_diffs() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let clone = setup.clone();
             let lines = setup
                 .call(&setup.args(&clone, "review", "1"))
@@ -833,7 +825,7 @@ fi
     #[test]
     fn a_merged_lower_pr_stages_its_description_and_no_diff() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             git(
                 setup.source.root(),
                 &["merge", "--quiet", "--no-ff", "--no-edit", "low"],
@@ -955,7 +947,7 @@ fi
     #[test]
     fn a_check_stages_the_findings_checked_their_answers_and_the_fix() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let before = setup.head("up");
             let read_at = setup.heads_line();
             git(setup.source.root(), &["checkout", "--quiet", "up"]);
@@ -1080,7 +1072,7 @@ fi
     #[test]
     fn a_path_limit_is_proved_at_the_staged_head() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let issue = format!("{}#5", names(kind).app);
             let body = "```reformat\nmake fmt\n```\n";
             let state = &setup.world.forge;
@@ -1195,7 +1187,7 @@ fi
     #[test]
     fn the_forges_newer_head_is_staged_and_checked_out() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let clone = setup.clone();
             git(setup.source.root(), &["checkout", "--quiet", "up"]);
             commit(&setup.source, &["late.txt"]);
@@ -1218,7 +1210,7 @@ fi
     #[test]
     fn a_clone_that_cannot_show_the_staged_head_is_refused_unchanged() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let clone = setup.clone();
             let args = setup.args(&clone, "review", "1");
             let up = setup.head("up");
@@ -1270,7 +1262,7 @@ fi
     #[test]
     fn a_stack_after_a_lower_fix_diffs_from_the_lower_head() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let old_low = setup.head("low");
             git(setup.source.root(), &["checkout", "--quiet", "low"]);
             commit(&setup.source, &["low-fix.txt"]);
@@ -1484,7 +1476,6 @@ fi
         let stub =
             IssueServiceStub::start_with_handler(gitlab_answer(&setup, "")).expect("GitLab stub");
         // Through the command itself, which takes the runner of its thread.
-        setup.programs.with_git();
         set_test_programs(setup.programs.clone());
         set_test_forge(None);
         set_test_var("PATH", &format!("{}:/usr/bin:/bin", setup.bin.display()));
@@ -2205,7 +2196,7 @@ fi
     #[test]
     fn a_brief_filled_before_a_push_names_no_other_head() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let clone = setup.clone();
             let fill = |role: &str| {
                 let filled = steps::brief_at(
@@ -2922,7 +2913,7 @@ fi
     #[test]
     fn a_check_starts_at_the_head_read_never_at_one_pushed_since() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let clone = setup.clone();
             let read_at = format!("{},{}", setup.head("low"), setup.head("up"));
             setup
@@ -4071,7 +4062,7 @@ fi
     #[test]
     fn a_check_after_a_red_takes_a_rebased_lower_pr() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let clone = setup.clone();
             setup
                 .call(&setup.args(&clone, "review", "1"))
@@ -4125,7 +4116,7 @@ fi
     #[test]
     fn a_check_stages_what_a_resolution_by_hand_changed() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let source = &setup.source;
             let agreed = setup.heads_line();
             let before = setup.head("low");
@@ -4182,7 +4173,7 @@ fi
     #[test]
     fn a_check_stages_a_resolution_that_keeps_the_tree_git_left() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let source = &setup.source;
             // `low` changes a file of the base, and the target deletes it.
             git(source.root(), &["checkout", "--quiet", "main"]);
@@ -7241,7 +7232,7 @@ fi
                 (format!("{name}/x"), name.to_owned()),
                 (name.to_owned(), format!("{name}/x")),
             ] {
-                let setup = setup_with_git(ForgeKind::GitHub);
+                let setup = setup(ForgeKind::GitHub);
                 let clone = setup.clone();
                 git(&clone, &["checkout", "-q", "-b", "odd"]);
                 let file = clone.join(&tracked);

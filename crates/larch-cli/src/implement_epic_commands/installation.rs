@@ -8,6 +8,7 @@ use super::ledger::{
 };
 use super::version::Release;
 use super::{ImplementEpicCommand, Run, named_run, real_path, write_atomic};
+#[cfg(not(test))]
 use crate::child_credentials::{Needs, without_credentials};
 use larch_core::{
     hex_lower,

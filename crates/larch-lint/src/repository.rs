@@ -147,7 +147,7 @@ pub struct GitCli;
 impl Git for GitCli {
     fn repository_root(&self, cwd: &Path) -> Result<PathBuf, LintError> {
         let output = command_output(
-            Command::new("git")
+            git()
                 .arg("-C")
                 .arg(cwd)
                 .args(["rev-parse", "--show-toplevel"]),
@@ -167,7 +167,7 @@ impl Git for GitCli {
 
     fn tracked_paths(&self, root: &Path) -> Result<Vec<u8>, LintError> {
         let tagged = command_output(
-            Command::new("git").arg("-C").arg(root).args([
+            git().arg("-C").arg(root).args([
                 "ls-files",
                 "-t",
                 "--cached",
@@ -182,7 +182,7 @@ impl Git for GitCli {
 
     fn committed_paths(&self, root: &Path) -> Result<Vec<u8>, LintError> {
         command_output(
-            Command::new("git")
+            git()
                 .arg("-C")
                 .arg(root)
                 .args(["ls-files", "--cached", "-z"]),
@@ -191,13 +191,23 @@ impl Git for GitCli {
     }
 }
 
-fn command_output(command: &mut Command, operation: &str) -> Result<Vec<u8>, LintError> {
-    // These calls of git stay in the repository, so none signs in.
-    for (name, _) in std::env::vars_os() {
-        if name.to_str().is_some_and(is_credential) {
-            command.env_remove(name);
-        }
+/// Git without the caller's credentials: its calls here stay in the repository.
+fn git() -> Command {
+    let mut command = Command::new("git"); // lint-subprocess-via-runner: ok larch-lint can't depend on the runner
+    for name in withheld() {
+        command.env_remove(name);
     }
+    command
+}
+
+/// The names of the caller's credentials, which no program that a rule starts gets.
+pub fn withheld() -> impl Iterator<Item = String> {
+    std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .filter(|name| is_credential(name))
+}
+
+fn command_output(command: &mut Command, operation: &str) -> Result<Vec<u8>, LintError> {
     let output = command
         .output()
         .map_err(|error| LintError::new(format!("cannot {operation}: {error}")))?;

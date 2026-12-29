@@ -27,7 +27,7 @@ fn process_rule_rejects_direct_standard_process_construction() {
         .args(["rule", "subprocess-via-runner"])
         .assert()
         .code(1)
-        .stdout("crates/larch-lint/src/direct.rs:2: calls process Command::new; route through the shared runner\n")
+        .stdout("crates/larch-lint/src/direct.rs:2: calls process Command::new; route through the shared runner\ncrates/larch-lint/src/direct.rs:2: gives a program the caller's credentials; withhold them (without_credentials)\n")
         .stderr("");
 }
 
@@ -91,7 +91,7 @@ fn process_rule_rejects_direct_tokio_process_construction() {
         .args(["rule", "subprocess-via-runner"])
         .assert()
         .code(1)
-        .stdout("crates/larch-core/src/direct.rs:2: calls process Command::new; route through the shared runner\n")
+        .stdout("crates/larch-core/src/direct.rs:2: calls process Command::new; route through the shared runner\ncrates/larch-core/src/direct.rs:2: gives a program the caller's credentials; withhold them (without_credentials)\n")
         .stderr("");
 }
 

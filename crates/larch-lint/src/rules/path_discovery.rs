@@ -59,7 +59,11 @@ fn workspace_package_prefixes(root: &Path) -> Result<Option<BTreeSet<String>>, L
     if !manifest.is_file() {
         return Ok(None);
     }
-    let metadata = MetadataCommand::new()
+    let mut command = MetadataCommand::new();
+    for name in crate::repository::withheld() {
+        command.env_remove(name);
+    }
+    let metadata = command
         .manifest_path(&manifest)
         .current_dir(root)
         .no_deps()

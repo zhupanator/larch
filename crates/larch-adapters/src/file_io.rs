@@ -588,7 +588,7 @@ mod tests {
     use std::{
         fs, io,
         io::Write,
-        os::unix::fs::{MetadataExt as _, PermissionsExt},
+        os::unix::fs::PermissionsExt,
         path::Path,
         sync::{
             Arc,
@@ -626,6 +626,8 @@ mod tests {
     #[test]
     #[cfg(debug_assertions)]
     fn atomic_write_flushes_the_file_and_then_its_directory() {
+        use std::os::unix::fs::MetadataExt as _;
+
         let directory = tempfile::tempdir().expect("tempdir should create");
         let root = temporary_root(&directory);
         let path = root

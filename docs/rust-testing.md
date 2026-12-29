@@ -416,17 +416,21 @@ its `LARCH_LIVE_…=1` switch.
 
 ### Flushes to disk
 
-A build with debug assertions, which every test build and the `larch` that tests
-start are, doesn't wait until the disk has a file. The tests write to folders that
-are deleted seconds later, so the wait protects nothing, and it took most of their
-time on a Mac (#10131). Only the wait is left out: the temporary file, its mode,
-the rename and all handling of errors stay.
+A build with debug assertions doesn't wait until the disk has a file. The tests
+are built so by default, for coverage too, and so is the `larch` that they start.
+They write to folders that are deleted seconds later, so the wait protects
+nothing, and it took most of their time on a Mac (#10131). Only the wait is left
+out: the temporary file, its mode, the rename and all handling of errors stay.
 
 `crates/larch-core/src/durable.rs` is the one place that flushes, and `clippy.toml`
-refuses `sync_all` and `sync_data` elsewhere. A release build always flushes. That
-is decided when it is compiled, so no variable or file can turn it off, and
-`crates/larch-core/tests/durable.rs` builds the module as releases are built to
-prove it. A test shows that code asks for a flush with `durable::flushes_asked`.
+refuses `sync_all` and `sync_data` elsewhere. The one exception is the writer of
+the command registry in `larch-lint`, which is built without `larch-core`. A test
+shows that code asks for a flush with `durable::flushes_asked`.
+
+A release build always flushes, also in tests run with `--release`. That is
+decided when it is compiled, so no variable or file can turn it off later. A
+release passes `durable::RELEASE_ARGUMENTS`, so that Cargo's configuration can't
+either. `crates/larch-core/tests/durable.rs` builds the module so to prove it.
 Don't use a debug build of larch for work that must outlast a crash of the Mac.
 
 ## Coverage and CI
@@ -731,7 +735,7 @@ Full and partial decisions do not pay for that artifact transfer. A cache miss
 or any validation failure selects `full` before another lane can rely on it.
 
 `Cargo.lock`, any Cargo manifest, `rust-toolchain.toml`, `.cargo/`, build
-scripts, Makefiles, `deny.toml`, Rust CI/profile files, selector machinery,
+scripts, Makefiles, `clippy.toml`, `deny.toml`, Rust CI/profile files, selector machinery,
 and the `skills/implement-epic` files larch-core compiles in (`prices.tsv`,
 `reviewers.tsv`, `SKILL.md`, and `references/*.md`) are global inputs and always
 select `full`. `rust-coverage` remains the stable

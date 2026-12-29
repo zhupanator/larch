@@ -18,17 +18,11 @@ use std::{
 
 use cargo_metadata::{Metadata, MetadataCommand};
 use larch_adapters::GixRepository;
+use larch_core::implement::WORKSPACE_INPUTS;
 
 use crate::changed_files;
 
 const CARGO_CLI: &str = "cargo";
-const WORKSPACE_INPUTS: &[&str] = &[
-    "Cargo.lock",
-    "Cargo.toml",
-    "clippy.toml",
-    "deny.toml",
-    "rust-toolchain.toml",
-];
 const TARGET_KINDS: &[&str] = &["bin", "test", "example", "bench"];
 const HELP: &str =
     "usage: cli.py checks rust-clippy --repo-root REPO_ROOT [--changed-from-git] [paths ...]";

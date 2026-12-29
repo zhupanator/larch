@@ -1,5 +1,6 @@
 //! Only a build with debug assertions leaves out forced flushes.
 
+use larch_core::durable::RELEASE_ARGUMENTS;
 use std::{fs, path::Path, process::Command};
 
 /// Prints whether each flush of `/dev/null` was refused. No system can flush
@@ -46,16 +47,16 @@ fn probe(package: &Path, options: &[&str]) -> String {
     String::from_utf8(output.stdout).expect("text")
 }
 
-#[test]
-fn a_release_build_asks_for_every_flush_whatever_the_environment_says() {
+/// A package named as larch's own, with its owner of flushes and its settings
+/// of a release build, where it has any.
+fn package() -> tempfile::TempDir {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let manifest = fs::read_to_string(repository.join("Cargo.toml")).expect("a manifest");
     let manifest: toml_edit::DocumentMut = manifest.parse().expect("a manifest");
     let mut package: toml_edit::DocumentMut =
-        "[package]\nname = \"probe\"\nedition = \"2024\"\n[workspace]\n"
+        "[package]\nname = \"larch-core\"\nedition = \"2024\"\n[workspace]\n"
             .parse()
             .expect("a manifest");
-    // Larch's own settings of a release build, where it has any.
     if let Some(release) = manifest["profile"].get("release") {
         package["profile"]["release"] = release.clone();
     }
@@ -66,18 +67,33 @@ fn a_release_build_asks_for_every_flush_whatever_the_environment_says() {
     fs::write(root.join("src/main.rs"), PROBE).expect("probe");
     let owner = repository.join("crates/larch-core/src/durable.rs");
     fs::copy(owner, root.join("src/durable.rs")).expect("the owner");
-
-    let all = "[true, true, true]\n";
-    // `make release-driver` builds larch's own crates without optimization.
-    let unoptimized = ["--release", "--config", "profile.release.opt-level=0"];
-    assert_eq!(probe(root, &["--release"]), all);
-    assert_eq!(probe(root, &unoptimized), all);
-    assert_eq!(probe(root, &[]), "[false, false, false]\n");
+    directory
 }
 
-/// The owner has no switch that a release build could read.
+const ALL: &str = "[true, true, true]\n";
+const NONE: &str = "[false, false, false]\n";
+
 #[test]
-fn the_owner_reads_no_setting() {
-    let owner = include_str!("../src/durable.rs");
-    assert!(!owner.contains("env"), "{owner}");
+fn a_release_build_asks_for_every_flush_and_a_debug_build_for_none() {
+    let package = package();
+    // `make release-driver` builds larch's own crates without optimization.
+    let unoptimized = ["--release", "--config", "profile.release.opt-level=0"];
+    assert_eq!(probe(package.path(), &["--release"]), ALL);
+    assert_eq!(probe(package.path(), &unoptimized), ALL);
+    assert_eq!(probe(package.path(), &[]), NONE);
+}
+
+#[test]
+fn no_cargo_configuration_takes_the_flushes_from_what_ships() {
+    let package = package();
+    let configuration = package.path().join(".cargo/config.toml");
+    fs::create_dir(package.path().join(".cargo")).expect("directory");
+    for setting in ["release", "release.package.larch-core"] {
+        let text = format!("[profile.{setting}]\ndebug-assertions = true\n");
+        fs::write(&configuration, text).expect("configuration");
+        // Without the arguments, this configuration does take them.
+        assert_eq!(probe(package.path(), &["--release"]), NONE, "{setting}");
+        let shipped = [&["--release"][..], &RELEASE_ARGUMENTS].concat();
+        assert_eq!(probe(package.path(), &shipped), ALL, "{setting}");
+    }
 }

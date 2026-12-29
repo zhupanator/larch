@@ -9,6 +9,15 @@
 
 use std::{fs::File, io, path::Path};
 
+/// What a build that ships passes to Cargo, so that no Cargo configuration of
+/// the Mac it runs on can switch the debug assertions on, and the flushes off.
+pub const RELEASE_ARGUMENTS: [&str; 4] = [
+    "--config",
+    "profile.release.debug-assertions=false",
+    "--config",
+    "profile.release.package.larch-core.debug-assertions=false",
+];
+
 /// Wait until the disk has `file`: its bytes and its metadata.
 ///
 /// # Errors

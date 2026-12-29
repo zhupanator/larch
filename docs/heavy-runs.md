@@ -24,9 +24,12 @@ others; Apple has not confirmed it (#10207).
 
 - It takes its turn in the queue of `make validate`, so one heavy thing runs on
   the Mac at a time, over all clones and sessions.
-- It starts nothing when `fseventsd` has 200 MB, or 80 million context switches
-  since it started, or can't be read. It says which. A healthy one has 5 to 20 MB.
-- It stops its own programs, and nothing else, at 200 MB or at `LIMIT`.
+- It starts nothing when `fseventsd` has 200 MB of resident memory (RSS) or more,
+  or 80 million context switches since it started, or can't be read. It says
+  which. A healthy one has 5 to 20 MB.
+- It stops its own programs, and nothing else, when `fseventsd` has more than
+  200 MB, when `LIMIT` is over, or when the command itself is ended, by Ctrl-C
+  say. It looks every 5 s. A run that took longer than `LIMIT` is no pass.
 - It says what the run cost, and adds that line to
   `~/.cache/larch-validate/fseventsd.log`, where validations write theirs.
 - The programs don't see the caller's `LARCH_*`, `CARGO_*`, `RUST*` and similar
@@ -37,7 +40,8 @@ The limits stand in `crates/larch-validate/src/fsevents.rs`. They are guesses
 until the cost of our runs is measured.
 
 `make validate` and `make validate-quick` don't go through it. A validation has a
-place in the queue and a memory guard of its own. Never put `make validate-wait`
+place in the queue and a memory guard of its own. A quick one has the guard, but
+no place in the queue, so it can run beside a heavy run. Never put `make validate-wait`
 into `RUN`: the validation would wait for the run, and the run for it.
 
 ## Rules

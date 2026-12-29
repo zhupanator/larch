@@ -175,12 +175,12 @@ validate-quick: $(VALIDATE_DRIVER)
 # (docs/heavy-runs.md): NAME=unit RUN='cargo test ...', and LIMIT=<seconds> to
 # stop it. Only macOS has the service that this spares, so Linux just runs it.
 # Make gives the settings of its command line to the shell, which reads them here.
-ifeq ($(shell uname),Darwin)
-heavy: $(VALIDATE_DRIVER)
-	@$(VALIDATE_DRIVER) heavy "$$NAME" "$${LIMIT:-0}" sh -c "$${RUN:?names the command to run}"
-else
+ifeq ($(shell uname),Linux)
 heavy:
 	@sh -c "$${RUN:?names the command to run}"
+else
+heavy: $(VALIDATE_DRIVER)
+	@$(VALIDATE_DRIVER) heavy "$$NAME" "$${LIMIT:-0}" sh -c "$${RUN:?names the command to run}"
 endif
 
 # Every linter that CI runs, at CI's versions. Each prints its output whole, and

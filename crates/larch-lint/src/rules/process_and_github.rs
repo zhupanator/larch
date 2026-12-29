@@ -633,7 +633,7 @@ mod tests {
             ]
         );
         // By a glob, and in a test, where no reason makes it right.
-        let source = r#"
+        let source = r"
             use nix::unistd::*;
             use std::os::unix::process::*;
             #[test]
@@ -642,7 +642,7 @@ mod tests {
                 command.exec();
                 libc::posix_spawnp(a, b, c, d, e, f);
             }
-        "#;
+        ";
         let (_, others) = super::starts_from_source(source, "src/example.rs").expect("source");
         let others: Vec<_> = others
             .iter()

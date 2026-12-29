@@ -20,7 +20,7 @@ fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// The calls in some code: `path::of::it` or, with a text first, `path::of::it("text")`.
+/// The functions called in some code: `path::of::it`.
 #[derive(Default)]
 struct Calls(BTreeSet<String>);
 
@@ -32,13 +32,7 @@ fn joined(path: &syn::Path) -> String {
 impl<'ast> Visit<'ast> for Calls {
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
         if let syn::Expr::Path(function) = &*call.func {
-            let mut text = joined(&function.path);
-            if let Some(syn::Expr::Lit(first)) = call.args.first()
-                && let syn::Lit::Str(first) = &first.lit
-            {
-                text = format!("{text}({:?})", first.value());
-            }
-            self.0.insert(text);
+            self.0.insert(joined(&function.path));
         }
         visit::visit_expr_call(self, call);
     }

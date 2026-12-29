@@ -7,7 +7,6 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::Arc,
     thread,
     time::Duration,
 };
@@ -15,9 +14,8 @@ use std::{
 use larch_adapters::{
     AddRequest, BranchMutationRequest, CommitMessage, CommitRequest, GitCli, GitCliError,
     GitCliPolicy, GitCliResult, GitFilePath, GitPath, GitRef, GitRemote, GixRepository,
-    InterpretTrailersRequest, LsRemoteRequest, NoopProcessObserver, OpenFileHolderStatus,
-    TokioProcessRunner, probe_open_file_holder, probe_open_file_holder_in_kernel,
-    runtime::Cancellation, runtime::LarchRuntime,
+    InterpretTrailersRequest, LsRemoteRequest, OpenFileHolderStatus, probe_open_file_holder,
+    probe_open_file_holder_in_kernel, runtime::Cancellation, runtime::LarchRuntime,
 };
 use larch_core::{
     GIT_COMMIT_CO_AUTHORED_BY_TRAILER, Head, ObjectId, ProcessErrorKind, RefName, RepositoryRead,
@@ -25,6 +23,7 @@ use larch_core::{
 };
 
 use crate::analysis_state::same_state_metadata;
+use crate::programs::{Programs, programs};
 
 const CURRENT_BRANCH_DETACHED: &str =
     "git-current-branch.sh: not on a named branch (detached HEAD or not a git repo)";
@@ -304,7 +303,7 @@ fn force_branch_main(target: &str) -> Result<(), ()> {
     let cwd = env::current_dir().map_err(|_| ())?;
     let policy = GitCliPolicy::new(cwd).map_err(|_| ())?;
     let runtime = LarchRuntime::current_thread().map_err(|_| ())?;
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
     let git = GitCli::new(&runner, policy);
     runtime
         .block_on(git.branch_mutation(
@@ -569,7 +568,7 @@ fn prepare_commit_message(
 
 struct MutationContext {
     runtime: LarchRuntime,
-    runner: TokioProcessRunner,
+    runner: Programs,
     cancellation: Cancellation,
     cwd: PathBuf,
 }
@@ -581,7 +580,7 @@ impl MutationContext {
         let runtime = LarchRuntime::current_thread().ok()?;
         let context = Self {
             runtime,
-            runner: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
+            runner: programs(),
             cancellation: Cancellation::new(),
             cwd,
         };
@@ -596,7 +595,7 @@ impl MutationContext {
         Some(context)
     }
 
-    fn git(&self) -> GitCli<'_, TokioProcessRunner> {
+    fn git(&self) -> GitCli<'_, Programs> {
         GitCli::new(
             &self.runner,
             GitCliPolicy::new(self.cwd.clone()).expect("absolute current directory"),
@@ -616,9 +615,9 @@ fn typed_paths(paths: &[PathBuf]) -> Result<Vec<GitPath>, ()> {
 }
 
 async fn run_add_with_retry(
-    git: &GitCli<'_, TokioProcessRunner>,
+    git: &GitCli<'_, Programs>,
     request: AddRequest,
-    runner: &TokioProcessRunner,
+    runner: &Programs,
     cancellation: &Cancellation,
 ) -> (Result<GitCliResult, GitCliError>, Option<String>) {
     let first = git.add(request.clone(), cancellation).await;
@@ -635,9 +634,9 @@ async fn run_add_with_retry(
 }
 
 async fn run_commit_with_retry(
-    git: &GitCli<'_, TokioProcessRunner>,
+    git: &GitCli<'_, Programs>,
     request: CommitRequest,
-    runner: &TokioProcessRunner,
+    runner: &Programs,
     cancellation: &Cancellation,
 ) -> (Result<GitCliResult, GitCliError>, Option<String>) {
     let first = git.commit(request.clone(), cancellation).await;
@@ -655,7 +654,7 @@ async fn run_commit_with_retry(
 
 fn retryable_index_lock_failure(
     result: &Result<GitCliResult, GitCliError>,
-    git: &GitCli<'_, TokioProcessRunner>,
+    git: &GitCli<'_, Programs>,
 ) -> bool {
     let Err(GitCliError::Failed(failed)) = result else {
         return false;
@@ -726,7 +725,7 @@ enum LockRemoval {
 }
 
 async fn try_remove_stale_index_lock(
-    runner: &TokioProcessRunner,
+    runner: &Programs,
     cancellation: &Cancellation,
     cwd: &Path,
 ) -> LockRemoval {
@@ -868,7 +867,7 @@ enum HolderState {
 }
 
 async fn index_lock_holder_state(
-    runner: &TokioProcessRunner,
+    runner: &Programs,
     cancellation: &Cancellation,
     lock_path: &Path,
     cwd: &Path,
@@ -1174,7 +1173,7 @@ fn probe_remote_branch(branch: &str, remote: &str) -> RemoteProbe {
             error: "runtime initialization failed".to_owned(),
         };
     };
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
     let git = GitCli::new(&runner, policy);
     let request = LsRemoteRequest {
         remote: larch_adapters::GitLsRemoteTarget::Configured(remote_name),

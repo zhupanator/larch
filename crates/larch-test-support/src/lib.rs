@@ -31,6 +31,7 @@ mod run_folder;
 mod run_forge;
 mod run_log;
 mod snapshot_util;
+mod stored_answers;
 mod stored_git;
 mod vendor;
 
@@ -47,7 +48,9 @@ pub use environment::TestEnvironment;
 pub use epic_forge::{EpicScenarioWorld, FakeEpicForge, run_epic_forge_scenarios};
 pub use filesystem::TestWorkspace;
 #[cfg(unix)]
-pub use filesystem::{program_text, rename_program, replace_program, write_program};
+pub use filesystem::{
+    install_script, program_text, rename_program, replace_program, write_program,
+};
 pub use git::{
     BoundedBytes, ExecutionSnapshot, ExitClass, FixtureCapability, FixtureSkip, GitCommandOutput,
     GitFixture, GitFixtureError, GitObjectFormat, GitRepository, GitRepositoryBuilder,
@@ -69,7 +72,9 @@ pub use issue_forge::{
 pub use lift_section::legacy_lift_section;
 pub use linked_program::link_program;
 pub use prepared::prepared;
-pub use process::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder};
+pub use process::{
+    AnsweringRunner, AskedCommand, FakeProcessRunner, NeverCancelled, ProcessOutputBuilder,
+};
 pub use process_identity::{
     FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess, FakeProcessHost, fake_registry_entry,
 };
@@ -84,6 +89,7 @@ pub use run_log::{
     ParityDifference, ReportSnapshot, ReportingParityOracle, RunLogFixture, RunLogSnapshot,
     RunLogTree, RunLogTreeBuilder,
 };
+pub use stored_answers::{StoredAnswers, packed_objects};
 pub use stored_git::{StoredGit, archive_differences, sorted_config};
 pub use vendor::{
     VENDOR_FIXTURE_SCRIPT_FILE, VendorBinarySet, VendorChunk, VendorContractFixture,

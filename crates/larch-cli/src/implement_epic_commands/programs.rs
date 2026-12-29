@@ -1,27 +1,57 @@
-//! What runs the programs that `implement-epic` starts: the shared process
-//! runner, or in a test what its thread was given (#10060).
+//! What runs the programs that larch starts: the shared process runner, or in a
+//! test what its thread was given (#10060, #10149).
 use larch_adapters::{NoopProcessObserver, TokioProcessRunner};
 use std::sync::Arc;
 
 #[cfg(not(test))]
 pub type Programs = TokioProcessRunner;
 
-/// The runner of the programs a verb starts.
+/// The runner of the programs a command starts. A command that starts one on
+/// another thread makes that one a [`handed_on`].
 #[cfg(not(test))]
 pub fn programs() -> Programs {
     TokioProcessRunner::new(Arc::new(NoopProcessObserver))
 }
 
+/// What the thread that did `what` gave. A test's own panic goes on, so that
+/// nothing takes it for an answer.
+///
+/// # Errors
+/// The thread panicked.
+pub fn joined<T>(result: std::thread::Result<T>, what: &str) -> Result<T, String> {
+    result.map_err(|panic| {
+        if cfg!(test) {
+            std::panic::resume_unwind(panic);
+        }
+        format!("{what} panicked")
+    })
+}
+
+/// `work` for another thread, which starts its programs as this one does:
+/// outside a test every thread has the shared runner.
+#[cfg(not(test))]
+pub fn handed_on<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    work
+}
+
 #[cfg(test)]
-pub use given::{Programs, programs, set_test_programs, set_test_watchdog};
+pub use given::{Programs, handed_on, programs, set_test_programs, set_test_watchdog};
 
 #[cfg(test)]
 mod given {
-    use super::{Arc, NoopProcessObserver, TokioProcessRunner};
+    use super::{
+        super::bindings::{set_test_env, test_env},
+        Arc, NoopProcessObserver, TokioProcessRunner,
+    };
+    use larch_adapters::{
+        ConfinedPath, ProcessFileRouting, ProcessOutputRouting, ProcessStdinRouting,
+        open_confined_read,
+    };
     use larch_core::{
         ExternalProcessRunner, ProcessCancellation, ProcessError, ProcessErrorKind, ProcessFuture,
-        ProcessRequest,
+        ProcessOutput, ProcessRequest,
     };
+    use std::io::Read as _;
     use std::{
         cell::RefCell,
         future::Future,
@@ -33,7 +63,11 @@ mod given {
     pub type Programs = Given;
 
     /// A test's runner, or the shared one.
-    pub struct Given(Arc<dyn ExternalProcessRunner>, Option<Watchdog>);
+    pub struct Given {
+        runner: Option<Arc<dyn ExternalProcessRunner>>,
+        shared: TokioProcessRunner,
+        watchdog: Option<Watchdog>,
+    }
 
     /// The programs given exactly the time limit `limit` run out of it after
     /// `real`: a test that passes a limit need not wait it out.
@@ -50,7 +84,21 @@ mod given {
             const { RefCell::new(None) };
     }
 
-    /// This thread's verbs start their programs through `runner`.
+    /// `work` for another thread, which starts its programs and reads its
+    /// environment as this one does.
+    pub fn handed_on<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+        let runner = GIVEN.with_borrow(Clone::clone);
+        let watchdog = WATCHDOG.with_borrow(Clone::clone);
+        let environment = test_env();
+        move || {
+            GIVEN.set(runner);
+            WATCHDOG.set(watchdog);
+            set_test_env(environment);
+            work()
+        }
+    }
+
+    /// The commands of this thread start their programs through `runner`.
     pub fn set_test_programs(runner: Arc<dyn ExternalProcessRunner>) {
         GIVEN.set(Some(runner));
     }
@@ -70,12 +118,91 @@ mod given {
     }
 
     pub fn programs() -> Programs {
-        Given(
-            GIVEN.with_borrow(Clone::clone).unwrap_or_else(|| {
-                Arc::new(TokioProcessRunner::new(Arc::new(NoopProcessObserver)))
-            }),
-            WATCHDOG.with_borrow(Clone::clone),
-        )
+        Given {
+            runner: GIVEN.with_borrow(Clone::clone),
+            shared: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
+            watchdog: WATCHDOG.with_borrow(Clone::clone),
+        }
+    }
+
+    /// Write what a given runner answered where `routing` leads.
+    fn route(routing: &ProcessFileRouting, output: &ProcessOutput) -> std::io::Result<()> {
+        let write = |path: Option<&ConfinedPath>, bytes: &[u8]| {
+            let Some(path) = path else { return Ok(()) };
+            path.revalidate().map_err(std::io::Error::other)?;
+            if path.path().is_symlink() {
+                return Err(std::io::Error::other("the output file is a link"));
+            }
+            std::fs::write(path.path(), bytes)
+        };
+        match routing.output() {
+            ProcessOutputRouting::Combined(path) => {
+                write(Some(path), &[output.stdout(), output.stderr()].concat())
+            }
+            ProcessOutputRouting::Separate { stdout, stderr } => {
+                write(Some(stdout), output.stdout())?;
+                write(Some(stderr), output.stderr())
+            }
+            ProcessOutputRouting::Streams { stdout, stderr } => {
+                write(stdout.as_ref(), output.stdout())?;
+                write(stderr.as_ref(), output.stderr())
+            }
+            ProcessOutputRouting::Inherit => Ok(()),
+        }
+    }
+
+    impl Given {
+        /// Ask `runner`, whatever the thread was given.
+        pub fn asking(runner: Arc<dyn ExternalProcessRunner>) -> Self {
+            Self {
+                runner: Some(runner),
+                shared: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
+                watchdog: None,
+            }
+        }
+
+        fn runner(&self) -> &dyn ExternalProcessRunner {
+            self.runner.as_deref().unwrap_or(&self.shared)
+        }
+
+        /// A program whose streams lead to files. A given runner is asked with
+        /// the text of the input file, and its answer is written to the others.
+        pub fn run_with_files<'a>(
+            &'a self,
+            request: ProcessRequest,
+            cancellation: &'a dyn ProcessCancellation,
+            routing: ProcessFileRouting,
+        ) -> ProcessFuture<'a> {
+            if self.runner.is_none() {
+                return self.shared.run_with_files(request, cancellation, routing);
+            }
+            Box::pin(async move {
+                let failed = |error: std::io::Error| {
+                    ProcessError::new(ProcessErrorKind::Spawn, error.to_string(), None)
+                };
+                let request = match routing.stdin() {
+                    ProcessStdinRouting::File(path) => {
+                        let mut text = Vec::new();
+                        open_confined_read(path)
+                            .map_err(std::io::Error::other)
+                            .and_then(|mut file| file.read_to_end(&mut text))
+                            .map_err(failed)?;
+                        request.with_stdin(text)
+                    }
+                    _ => request,
+                };
+                let output = self.run(request, cancellation).await?;
+                route(&routing, &output).map_err(failed)?;
+                let nothing = Vec::new;
+                Ok(ProcessOutput::new(
+                    output.status(),
+                    nothing(),
+                    nothing(),
+                    false,
+                    false,
+                ))
+            })
+        }
     }
 
     /// The caller's stop, or `real` gone by.
@@ -110,18 +237,18 @@ mod given {
             // needs that.
             let request = request.with_stdin_open_for(Duration::ZERO);
             let Some(watchdog) = self
-                .1
+                .watchdog
                 .as_ref()
                 .filter(|given| given.limit == request.timeout())
             else {
-                return self.0.run(request, cancellation);
+                return self.runner().run(request, cancellation);
             };
             Box::pin(async move {
                 let early = Early {
                     stop: cancellation,
                     real: watchdog.real,
                 };
-                match self.0.run(request, &early).await {
+                match self.runner().run(request, &early).await {
                     Err(error)
                         if error.kind() == ProcessErrorKind::Cancelled
                             && !cancellation.is_cancelled() =>

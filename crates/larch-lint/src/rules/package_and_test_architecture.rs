@@ -89,7 +89,11 @@ impl Rule for PackageLayeringRule {
         {
             return Ok(RuleOutput::clean());
         }
-        let metadata = MetadataCommand::new()
+        let mut command = MetadataCommand::new();
+        for name in crate::repository::withheld() {
+            command.env_remove(name);
+        }
+        let metadata = command
             .current_dir(repository.root())
             .no_deps()
             .exec() // lint-subprocess-via-runner: ok reads Cargo's own metadata

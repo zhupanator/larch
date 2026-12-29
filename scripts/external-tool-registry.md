@@ -59,7 +59,9 @@ termination, and reap path.
 
 The `subprocess-via-runner` lint rejects direct Rust process construction
 outside the shared adapter unless the call carries a reason-bearing
-`lint-subprocess-via-runner` approval. The remaining production approvals are:
+`lint-subprocess-via-runner` approval. Each withholds the caller's credentials but
+for those that the program needs. `timing harness-mark` alone passes everything on: it
+runs the caller's own command in the caller's place, as `env` does. The remaining production approvals are:
 
 | Executable class | Bounded use | Owner |
 | --- | --- | --- |
@@ -83,7 +85,7 @@ carry the same reason-bearing lint approval.
 
 The clean-install path cannot use the Rust process port until the executable
 exists. `scripts/larch.sh` therefore owns this #7670 exception. Its closed
-bootstrap prerequisite set is `awk`, `chmod`, `cmp`, `dd`, `gh`, `gzip`,
+bootstrap prerequisite set is `awk`, `chmod`, `cmp`, `dd`, `env`, `gh`, `gzip`,
 `kill`, `ln`, `mkdir`, `mktemp`, `mv`, `rm`, `rmdir`, `sed`, `sleep`, `sort`,
 `tar`, `tr`, `uname`, and `wc`, plus either `sha256sum` or `shasum`. The script
 uses fixed GitHub release and attestation operations, verifies the complete

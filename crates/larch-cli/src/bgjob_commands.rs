@@ -8,6 +8,7 @@
 //! heartbeat and foreground wait-lease TTLs use wall-clock epochs because they
 //! cross process boundaries.
 
+use crate::child_credentials::{Needs, without_credentials};
 use crate::{
     argparse_compat::{split_inline_option, take_option_value, utf8_arguments},
     implement_epic_commands::bindings::process_host,
@@ -670,7 +671,7 @@ pub fn spawn_daemon(
 ) -> Result<String, String> {
     validate_timing_overrides().map_err(|error| one_line(&error))?;
     let executable = daemon_executable().map_err(|error| one_line(&error))?;
-    let mut command = Command::new(executable); // lint-subprocess-via-runner: ok the daemon must outlive this process, so it cannot be a runner-owned child
+    let mut command = without_credentials(Command::new(executable), Needs::NestedLarch); // lint-subprocess-via-runner: ok the daemon must outlive this process, so it cannot be a runner-owned child
     command
         .args(daemon_arguments(spec))
         .stdin(Stdio::from(slot.share().map_err(|error| one_line(&error))?))
@@ -1388,7 +1389,7 @@ fn null_device() -> Result<File, String> {
 
 fn spawn_daemon_monitor(spec: &JobSpec, slot: &SlotLock) -> std::io::Result<SpawnedDaemonMonitor> {
     let executable = env::current_exe()?;
-    let mut command = Command::new(executable); // lint-subprocess-via-runner: ok the detached supervisor must directly reap its daemon monitor
+    let mut command = without_credentials(Command::new(executable), Needs::NestedLarch); // lint-subprocess-via-runner: ok the detached supervisor must directly reap its daemon monitor
     command
         .args(daemon_arguments(spec))
         .stdin(Stdio::piped())
@@ -1689,7 +1690,7 @@ fn kill_direct_child_group(child: &mut Child) {
 
 fn spawn_job(spec: &JobSpec, stdout: File, stderr: File) -> std::io::Result<SpawnedWorker> {
     let executable = env::current_exe()?;
-    let mut command = Command::new(executable); // lint-subprocess-via-runner: ok the detached worker intentionally owns the long-running job process group
+    let mut command = without_credentials(Command::new(executable), Needs::NestedLarch); // lint-subprocess-via-runner: ok the detached worker intentionally owns the long-running job process group
     command
         .args(["bgjob", "start"])
         .args(&spec.command)
@@ -1830,7 +1831,7 @@ fn worker_body(arguments: &[OsString]) -> Result<String, String> {
     }
 
     let launch = worker_command(program, arguments);
-    let mut requested = Command::new(&launch.program); // lint-subprocess-via-runner: ok the durable worker owns the requested long-running child
+    let mut requested = without_credentials(Command::new(&launch.program), Needs::NestedLarch); // lint-subprocess-via-runner: ok the durable worker owns the requested long-running child
     requested
         .args(&launch.arguments)
         .stdin(Stdio::null())

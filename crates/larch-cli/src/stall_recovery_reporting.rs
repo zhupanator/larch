@@ -4,6 +4,7 @@
 //! and verify it, then publish it through the confined atomic writer. A failed
 //! redaction never leaves a report or comment slice on disk.
 
+use crate::child_credentials::{Needs, without_credentials};
 use crate::{
     github_repository_resolution::parse_github_remote_url,
     issue_mutation_support::{format_mutation_refusal_reason, format_reporter_mutation_refusal},
@@ -908,7 +909,7 @@ fn emit_chat_print_filing_status(
         println!("STALL_RECOVERY_REPORT_FALLBACK_REASON=upstream-repo-unresolved");
         return;
     }
-    let resolver_output = Command::new(resolver) // lint-subprocess-via-runner: ok bounded retained upstream resolver lacks a typed Rust port
+    let resolver_output = without_credentials(Command::new(resolver), Needs::Nothing) // lint-subprocess-via-runner: ok bounded retained upstream resolver lacks a typed Rust port
         .output();
     let Ok(resolver_output) = resolver_output else {
         println!("STALL_RECOVERY_REPORT_STATUS=fallback-print-required");

@@ -586,7 +586,9 @@ It protects from accidents, not from intent. It doesn't see:
   test's name.
 
 `larch lint rule subprocess-via-runner` covers the source of every crate: each
-start there needs the runner or a reason on its line. It also refuses the names
+start there needs the runner or a reason on its line. Outside tests it also has to
+withhold the caller's credentials, by `without_credentials` in larch-cli. A file that
+reads the whole environment has to be listed in the rule. It also refuses the names
 of threads that the guard takes for its orders. It doesn't see a start that a
 dependency makes, one hidden in a macro's own syntax, or `exec()` in a file that names
 neither `CommandExt` nor `MetadataCommand`. In a file that names both, each

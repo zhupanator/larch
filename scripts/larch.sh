@@ -669,35 +669,48 @@ is_plain_text() {
     [ -f "$1" ] && [ -r "$1" ] && ! IFS= read -r -d '' _ < "$1"
 }
 
+# The same for the first 1024 characters of the file $1, each of 4 bytes at
+# most. A pin lists every installed file, and what is asked of it comes first.
+starts_as_plain_text() {
+    local start=""
+    [ -f "$1" ] && [ -r "$1" ] || return 1
+    # It ends at a NUL, at the 4096th or, with a status of 1, at the last one.
+    ! IFS= read -r -d '' -n 4096 start < "$1" || [ "${#start}" -eq 4096 ]
+}
+
 # The value of the first `key<TAB>value` line of a file; empty without one.
 tab_value() {
-    local line=""
+    local line="" seen=0
     [ -e "$1" ] || return 0
-    if ! is_plain_text "$1"; then
-        awk -F '\t' -v key="$2" '$1 == key { print $2; exit }' "$1" 2>/dev/null || true
-        return 0
+    if starts_as_plain_text "$1"; then
+        while IFS= read -r line || [ -n "$line" ]; do
+            seen=$((seen + ${#line} + 1))
+            [ "$seen" -le 1024 ] || break
+            case "$line" in
+                "$2$TAB"*)
+                    line="${line#*"$TAB"}"
+                    printf '%s\n' "${line%%"$TAB"*}"
+                    return 0
+                    ;;
+                "$2") return 0 ;;
+            esac
+        done < "$1"
+        [ "$seen" -gt 1024 ] || return 0
     fi
-    while IFS= read -r line || [ -n "$line" ]; do
-        case "$line" in
-            "$2$TAB"*)
-                line="${line#*"$TAB"}"
-                printf '%s\n' "${line%%"$TAB"*}"
-                return 0
-                ;;
-            "$2") return 0 ;;
-        esac
-    done < "$1"
+    awk -F '\t' -v key="$2" '$1 == key { print $2; exit }' "$1" 2>/dev/null || true
 }
 
 first_line() {
     local line=""
     [ -e "$1" ] || return 0
-    if ! is_plain_text "$1"; then
-        head -n 1 "$1" 2>/dev/null || true
-        return 0
+    if starts_as_plain_text "$1"; then
+        IFS= read -r line < "$1" || true
+        if [ "${#line}" -lt 1024 ]; then
+            printf '%s\n' "$line"
+            return 0
+        fi
     fi
-    IFS= read -r line < "$1" || true
-    printf '%s\n' "$line"
+    head -n 1 "$1" 2>/dev/null || true
 }
 
 # The verdict of the last session in the ledger of the loop directory $1: the
@@ -1104,7 +1117,7 @@ is_recorded() {
 
 # Every record of an epic's moves, one `<file> <epic>` line each, and each one
 # that only the evidence beside the epic's pins says there was: its file is gone
-# or is of another epic.
+# or is of another epic. An evidence file that can't be read hides no other.
 move_records() {
     local state="" record="" name="" epic=""
     state="$(state_directory)/implement-epic"

@@ -10,18 +10,28 @@
 //! is the cloned project, else fetched untracked from a remote `project-<n>`,
 //! `n` counting the other projects in order of appearance.
 //!
-//! The objects another clone of the step has already are copied from it, not
-//! fetched again; the new clone doesn't depend on it afterwards.
+//! The objects another clone of the step has already, or with none a clone of
+//! any run beside this one, are copied from it, not fetched again; the new
+//! clone doesn't depend on it afterwards.
+//!
+//! A clone or a fetch may take as long as it needs while its repository grows.
+//! One that writes nothing for [`GIT_TIMEOUT`] is ended (#10100).
 
-use super::{CloneArgs, Outcome, Run, Verb, binding::with_forge, cleaning::clones_dir, file_names};
+use super::{
+    CloneArgs, Outcome, Run, Verb,
+    binding::with_forge,
+    cleaning::clones_dir,
+    file_names,
+    lift_carry::Lender,
+    programs::{Programs, programs},
+};
 use larch_adapters::{
     BranchMutationRequest, CheckoutRequest, CloneRequest, ExactDiffRequest, FetchMode,
     FetchRequest, GitCli, GitCliError, GitCliPolicy, GitPath, GitRef, GitRefspec, GitRemote,
-    GitUrl, GixRepository, NoopProcessObserver, RemoteMutationRequest, TokioProcessRunner,
-    runtime::Cancellation,
+    GitUrl, GixRepository, RemoteMutationRequest, runtime::Cancellation,
 };
 use larch_core::{
-    ExternalProcessRunner, RepositoryRead as _, Revision,
+    ExternalProcessRunner, ProcessOutput, RepositoryRead as _, Revision,
     implement_epic::{
         clone::{clone_name, cloned_line, parse_prs, plan, pr_line},
         forge::{ChangeState, RunForge},
@@ -32,12 +42,19 @@ use std::{
     io::ErrorKind,
     num::NonZeroUsize,
     path::{Path, PathBuf},
-    sync::Arc,
     time::Duration,
 };
+use tokio::time::{Instant, sleep};
 
-/// Long enough for a large repository over the network.
-const GIT_TIMEOUT: Duration = Duration::from_secs(600);
+/// Longest a command may run, or for a clone or a fetch, write nothing.
+pub(super) const GIT_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The runner wants a limit; a transfer's own is [`GIT_TIMEOUT`] of silence,
+/// and its caller's job ends far sooner than this.
+const TRANSFER_TIMEOUT: Duration = Duration::from_hours(24);
+
+/// How often a transfer's repository is measured.
+const MEASURE_EVERY: Duration = Duration::from_secs(10);
 
 pub fn clone_verb(args: &CloneArgs) -> Verb {
     let run = Run::open(&args.run)?;
@@ -95,7 +112,8 @@ pub async fn clone_step(
         .map_err(|error| format!("cannot read {}'s settings: {error}", plan.project))?;
     let checkout = plan.checkout.unwrap_or(settings.default_branch);
     let clones = clones_dir(&run.step_dir(name)?)?;
-    let dir = clone_beside(&clones, name, &settings.clone_url, &plan.project).await?;
+    let runs = run.dir.parent().unwrap_or(&run.dir);
+    let dir = clone_beside(&clones, name, &settings.clone_url, &plan.project, runs).await?;
     let git = Git::new(&dir);
     git.check_out(&checkout).await?;
     let mut remotes: Vec<&str> = Vec::new();
@@ -140,17 +158,25 @@ pub async fn clone_step(
 }
 
 /// Clone `url` into a directory claimed in `clones`, with the objects of a
-/// clone of it already there. A clone that fails with those is made again
-/// without them, in a directory of its own: the other clone may have been
-/// repacked or deleted meanwhile.
+/// clone of it already there, else of one that a run beneath `runs` has. A
+/// clone that fails with those is made again without them, in a directory of
+/// its own: the other clone may have been repacked or deleted meanwhile.
 async fn clone_beside(
     clones: &Path,
     step: &str,
     url: &str,
     project: &str,
+    runs: &Path,
 ) -> Result<PathBuf, String> {
     let git = Git::new(clones);
-    if let Some(reference) = finished_clone(clones, url) {
+    let sibling = finished_clone(clones, url);
+    // Held until the objects are copied.
+    let lender = match sibling {
+        Some(_) => None,
+        None => Lender::find(runs, url),
+    };
+    let lent = || Some(lender.as_ref()?.repository().to_path_buf());
+    if let Some(reference) = sibling.map(PathBuf::from).or_else(lent) {
         let (dir, directory) = claim(clones, step)?;
         let borrowed = git
             .clone_into(url, &directory, project, Some(&reference))
@@ -166,8 +192,12 @@ async fn clone_beside(
 
 /// The name of a clone of `url` in `clones` that has its objects: `url` is
 /// its `origin` and its HEAD names a commit, which it does only once fetched.
+/// Of several it is the first by name: the order of a directory differs between
+/// file systems (#10146).
 pub(super) fn finished_clone(clones: &Path, url: &str) -> Option<String> {
-    file_names(clones).into_iter().find(|name| {
+    let mut names = file_names(clones);
+    names.sort();
+    names.into_iter().find(|name| {
         let dir = clones.join(name);
         std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir())
             && GixRepository::open(&dir).is_ok_and(|repository| {
@@ -204,7 +234,7 @@ pub fn claim(clones: &Path, step: &str) -> Result<(PathBuf, String), String> {
 }
 
 /// Git in one directory, through larch's git layer, run by `R`.
-pub struct Git<R = TokioProcessRunner> {
+pub struct Git<R = Programs> {
     dir: PathBuf,
     /// Whether `dir` is a bare repository, named to Git as such.
     bare: bool,
@@ -231,9 +261,37 @@ pub fn failed(what: &str, error: &GitCliError) -> String {
     format!("git cannot {what}: \"{last}\"")
 }
 
+/// All that git printed for a refusal, in one line: its last line is often
+/// advice, such as after an unreadable remote or a failed checkout, and the
+/// cause is above it. For a git that was interrupted, as at its timeout, the
+/// reason comes first.
+pub fn printed(error: &GitCliError) -> String {
+    let (reason, output) = match error {
+        GitCliError::Failed(result) => (None, Some(result.output())),
+        GitCliError::Process(process) => (Some(error.to_string()), process.output()),
+        GitCliError::Input(_) | GitCliError::Request(_) => (None, None),
+    };
+    let stderr = output.map(ProcessOutput::safe_stderr);
+    let lines: Vec<&str> = stderr
+        .iter()
+        .flat_map(|text| text.as_str().lines())
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return error.to_string();
+    }
+    reason
+        .as_deref()
+        .into_iter()
+        .chain(lines)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 impl Git {
     pub fn new(dir: &Path) -> Self {
-        Self::run_by(TokioProcessRunner::new(Arc::new(NoopProcessObserver)), dir)
+        Self::run_by(programs(), dir)
     }
 
     /// Git in the bare repository `dir`, which it is told of rather than
@@ -265,9 +323,13 @@ impl<R: ExternalProcessRunner> Git<R> {
     }
 
     pub fn cli(&self) -> Result<GitCli<'_, R>, String> {
+        self.cli_within(GIT_TIMEOUT)
+    }
+
+    fn cli_within(&self, timeout: Duration) -> Result<GitCli<'_, R>, String> {
         let mut policy = GitCliPolicy::new(&self.dir)
             .map_err(|error| error.to_string())?
-            .with_timeout(GIT_TIMEOUT);
+            .with_timeout(timeout);
         if let Some(limit) = self.output_limit {
             policy = policy.with_output_limit(limit);
         }
@@ -276,33 +338,80 @@ impl<R: ExternalProcessRunner> Git<R> {
         }
         Ok(GitCli::new(&self.runner, policy))
     }
-}
 
-impl Git {
-    async fn clone_into(
+    /// Run `call`, which fetches into the repository at `git_dir`, until it
+    /// ends or that has not grown for [`GIT_TIMEOUT`].
+    async fn transfer<T>(
+        &self,
+        what: &str,
+        git_dir: &Path,
+        call: impl AsyncFnOnce(GitCli<'_, R>, &Cancellation) -> Result<T, GitCliError>,
+    ) -> Result<(), String> {
+        let stop = self.cancellation.child();
+        let call = call(self.cli_within(TRANSFER_TIMEOUT)?, &stop);
+        tokio::pin!(call);
+        let (mut had, mut since) = (written(git_dir), Instant::now());
+        let mut stalled = false;
+        loop {
+            tokio::select! {
+                biased;
+                ended = &mut call => return match ended {
+                    Ok(_) => Ok(()),
+                    Err(_) if stalled => Err(format!(
+                        "git cannot {what}: it wrote nothing for {} s",
+                        GIT_TIMEOUT.as_secs()
+                    )),
+                    Err(error) => Err(failed(what, &error)),
+                },
+                () = sleep(MEASURE_EVERY), if !stalled => {
+                    let has = written(git_dir);
+                    if has != had {
+                        (had, since) = (has, Instant::now());
+                    } else if since.elapsed() >= GIT_TIMEOUT {
+                        stalled = true;
+                        stop.cancel();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fetch as `request` says; `what` names it in a refusal.
+    pub(super) async fn fetch(&self, what: &str, request: FetchRequest) -> Result<(), String> {
+        let git_dir = if self.bare {
+            self.dir.clone()
+        } else {
+            self.dir.join(".git")
+        };
+        self.transfer(what, &git_dir, async |cli, stop| {
+            cli.fetch(request, stop).await
+        })
+        .await
+    }
+
+    pub(super) async fn clone_into(
         &self,
         url: &str,
         directory: &str,
         project: &str,
-        reference: Option<&str>,
+        reference: Option<&Path>,
     ) -> Result<(), String> {
         let request = CloneRequest {
             url: GitUrl::new(url).map_err(|error| error.to_string())?,
             directory: Some(GitPath::new(directory).map_err(|error| error.to_string())?),
             mirror: false,
             shared: false,
-            reference: reference
-                .map(GitPath::new)
-                .transpose()
-                .map_err(|error| error.to_string())?,
+            reference: reference.map(Path::to_path_buf),
         };
-        self.cli()?
-            .clone_repository(request, &self.cancellation)
-            .await
-            .map_err(|error| failed(&format!("clone {project}"), &error))?;
-        Ok(())
+        let git_dir = self.dir.join(directory).join(".git");
+        self.transfer(&format!("clone {project}"), &git_dir, async |cli, stop| {
+            cli.clone_repository(request, stop).await
+        })
+        .await
     }
+}
 
+impl Git {
     /// Check out `branch` as a local branch at `origin/<branch>`, tracking it.
     async fn check_out(&self, branch: &str) -> Result<(), String> {
         let request = CheckoutRequest::Branch {
@@ -351,11 +460,7 @@ impl Git {
             no_tags: true,
             mode: FetchMode::Standard,
         };
-        self.cli()?
-            .fetch(request, &self.cancellation)
-            .await
-            .map_err(|error| failed(&format!("fetch {branch}"), &error))?;
-        Ok(())
+        self.fetch(&format!("fetch {branch}"), request).await
     }
 
     async fn track(&self, branch: &str) -> Result<(), String> {
@@ -369,6 +474,25 @@ impl Git {
             .map_err(|error| failed(&format!("track origin/{branch}"), &error))?;
         Ok(())
     }
+}
+
+/// How many files are beneath `dir` and their bytes: a transfer that goes on
+/// changes one of them. What can't be read counts as nothing.
+fn written(dir: &Path) -> (u64, u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| Some((entry.path(), entry.metadata().ok()?)))
+        .fold((0, 0), |(files, bytes), (path, meta)| {
+            let (more, size) = if meta.is_dir() {
+                written(&path)
+            } else {
+                (1, meta.len())
+            };
+            (files + more, bytes + size)
+        })
 }
 
 pub fn git_ref(name: &str) -> Result<GitRef, String> {

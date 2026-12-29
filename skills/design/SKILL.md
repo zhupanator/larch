@@ -39,6 +39,8 @@ Design an implementation plan and review it with the mechanical plan-review pane
 ### Verbosity Control
 
 Follow shared/verbosity-control.md rules.
+
+List environment variables by name only, never with values (`env`, `printenv`): see rule 6 of `${CLAUDE_PLUGIN_ROOT}/skills/shared/orchestrator-never.md`.
 **Only print:** step breadcrumb lines (start `🔶`, skip `⏩`); plain immediate-background progress breadcrumbs required by specific non-Step-3 fences, such as Step 5c and Final summary; all warning/error lines (`**⚠ ...`); structured summaries (voting tallies, scoreboards, round summaries, findings lists, approach synthesis, implementation plans); and the compact reviewer status table only for the Step 3 review fence and Step 3 resume fences (see below).
 **Suppressed output:** explanatory prose, script paths, rationale for decisions between tool calls, per-reviewer individual completion messages. **NEVER** print `$DESIGN_TMPDIR/architecture-diagram.md`, `$DESIGN_TMPDIR/architecture-diagram.candidate.md`, sanitizer marker bodies, or Mermaid diagram bodies to chat; architecture diagram content is issue-only via `larch:diagrams`.
 **Compact reviewer status table**: Use the single Step 3 reviewer status cadence only after `bgjob wait` returns `BGJOB_STATUS=DONE` with `BGJOB_RC=0` and the required Step 3 result KVs present. Print the compact table once for those Step 3 waits, only after confirmed completion.
@@ -684,7 +686,7 @@ Branch on `_autofix_status` per `validator-failure.md`. If auto-repair does not 
 
 <!-- compatibility grep note: `step2b-drafter` now owns Step 2a exact sentinel validation through the launcher mapping to `scripts/larch.sh design step2b-drafter`. -->
 <!-- compatibility grep note: `step2b-postplan --site step2b --snapshot-original --session-env-path "$SESSION_ENV_PATH" --claude-pid "$CLAUDE_PID" --plugin-root "${CLAUDE_PLUGIN_ROOT}"` maps to `scripts/larch.sh design step2b-postplan --site step2b --snapshot-original`. -->
-<!-- agent-lint references: scripts/check-plan-size.md, scripts/test-check-plan-size.md, scripts/scout-plan-archetypes-prompt.txt, scripts/test-brainstorm-prompts.md, scripts/test-brainstorm-prompts.sh -->
+<!-- agent-lint references: scripts/check-plan-size.md, scripts/test-check-plan-size.md, scripts/scout-plan-archetypes-prompt.txt -->
 
 <!-- agent-lint references:
 - skills/design/scripts/test-step3-orchestrator-fence.md

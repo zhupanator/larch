@@ -22,15 +22,14 @@ use super::{
     CleanArgs, Outcome, Run, Verb,
     attempts::newest_landing,
     binding::with_forge,
+    bindings,
     clone::{Git, changed_names, failed, git_ref},
     fixing, ledger,
     leftover::{self, Item},
     removing::{Entry, Opened},
     replying, reviewing, round_inputs,
 };
-use larch_adapters::{
-    GitLsRemoteTarget, GitRemote, GixRepository, LsRemoteRequest, probe_working_directories,
-};
+use larch_adapters::{GitLsRemoteTarget, GitRemote, GixRepository, LsRemoteRequest};
 use larch_core::{
     Head, HeldFile, ObjectId, ReferenceTarget, RepositoryError, RepositoryRead as _, Revision,
     StatusOptions,
@@ -47,9 +46,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs, io,
-    os::unix::ffi::OsStrExt as _,
+    os::unix::{ffi::OsStrExt as _, fs::MetadataExt as _},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// Why a cleaning stops the jobs a settled step left running in its clones.
@@ -554,6 +553,54 @@ fn may_exist(path: &Path) -> bool {
     leftover::kind_at(path).map_or(true, |kind| kind.is_some())
 }
 
+/// Whether a file under `dir` was written at `since` or later and is found
+/// nowhere else. One with another hard link is held by another repository too,
+/// whose own writes can renew its time.
+fn written_since(dir: &Path, since: SystemTime) -> io::Result<bool> {
+    for name in leftover::names_in(dir)? {
+        let path = dir.join(name);
+        let meta = fs::symlink_metadata(&path)?;
+        let written = if meta.is_dir() {
+            written_since(&path, since)?
+        } else {
+            meta.nlink() == 1 && meta.modified()? >= since
+        };
+        if written {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether no work was done in a clone without an index since it was made, as
+/// in one made only to lend its objects (#10116): it has no file but its
+/// `.git`, all that its HEAD's log tells is that it was cloned, and no object
+/// was written since. A commit, a checkout and a reset each add a line to that
+/// log, but `git clone`'s own checkout adds none, so the log can't tell whether
+/// there was one. Staging a file writes an object, or renews the time of one
+/// already there.
+fn untouched_since_cloned(clone: &Path) -> io::Result<bool> {
+    if leftover::names_in(clone)? != [".git"] {
+        return Ok(false);
+    }
+    let log_path = clone.join(".git/logs/HEAD");
+    let log = match fs::read(&log_path) {
+        Ok(log) => log,
+        // A clone may keep no log, which shows nothing.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let log = String::from_utf8_lossy(&log);
+    let mut entries = log.lines().map(|line| line.split_once('\t'));
+    let only_cloned = matches!(entries.next(), Some(Some((_, what))) if what.starts_with("clone: "))
+        && entries.next().is_none();
+    if !only_cloned {
+        return Ok(false);
+    }
+    let cloned = fs::symlink_metadata(&log_path)?.modified()?;
+    Ok(!written_since(&clone.join(".git/objects"), cloned)?)
+}
+
 /// Whether the clone holds a change not committed. Git itself compares the
 /// tracked files with the index (#9973): the typed read refuses to where an
 /// attribute converts line endings, an encoding or a keyword, or a filter
@@ -582,8 +629,14 @@ async fn uncommitted(entry: &Entry) -> Result<Option<&'static str>, String> {
         .map_err(|error| unread(&failed("compare its files with its index", &error)))?;
     let status = GixRepository::open_ignoring_environment(clone)
         .and_then(|repository| repository.known_local_status(&options))
-        .map_err(|error| unread(&error))?
-        .ok_or_else(|| unread(&INDEX_GONE))?;
+        .map_err(|error| unread(&error))?;
+    let Some(status) = status else {
+        return if untouched_since_cloned(clone).map_err(|error| unread(&error))? {
+            Ok(None)
+        } else {
+            Err(unread(&INDEX_GONE))
+        };
+    };
     if !(status.tree_to_index.is_empty()
         && status.untracked.is_empty()
         && status.unmerged.is_empty())
@@ -929,7 +982,8 @@ impl<'a> Pass<'a> {
     /// working directories.
     fn worked_in(clone: &Path) -> Option<bool> {
         let real = fs::canonicalize(clone).ok()?;
-        probe_working_directories().map(|paths| paths.iter().any(|path| path.starts_with(&real)))
+        bindings::working_directories()
+            .map(|paths| paths.iter().any(|path| path.starts_with(&real)))
     }
 
     /// Refuse to start on `entry` past the time given.

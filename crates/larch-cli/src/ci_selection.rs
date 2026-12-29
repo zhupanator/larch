@@ -760,6 +760,7 @@ fn global_input_trigger(path: &str) -> Option<&'static str> {
     match path {
         "Cargo.lock" => Some("global-input:cargo-lock"),
         "rust-toolchain.toml" => Some("global-input:rust-toolchain"),
+        "clippy.toml" => Some("global-input:lint-policy"),
         "deny.toml" => Some("global-input:dependency-policy"),
         ".github/workflows/ci.yaml"
         | ".github/actions/rust-coverage/action.yaml"
@@ -803,7 +804,7 @@ fn workspace_packages(root: &Path) -> Result<Vec<WorkspacePackage>, String> {
         .current_dir(root)
         .no_deps()
         .other_options(vec!["--locked".to_owned(), "--offline".to_owned()])
-        .exec()
+        .exec() // lint-subprocess-via-runner: ok reads Cargo's own metadata
         .map_err(|_| "cargo-metadata-failed".to_owned())?;
     parse_workspace_packages(&metadata, root)
 }
@@ -1507,8 +1508,8 @@ mod tests {
         html_code, public_selection, read_serialized_selection, render_summary, safe_event_name,
         select, valid_serialized_selection, valid_sha,
     };
-    use std::{fs, path::Path, process::Command};
-    use tempfile::TempDir;
+    use larch_test_support::{RunFolder, git, prepared};
+    use std::{fs, path::Path};
 
     #[test]
     fn unsafe_events_and_revisions_are_never_accepted() {
@@ -1557,7 +1558,7 @@ mod tests {
 
     #[test]
     fn malformed_repository_context_chooses_the_full_lane() {
-        let temporary = tempfile::tempdir().expect("temporary root");
+        let temporary = RunFolder::new();
         let missing = temporary.path().join("missing");
         let selection = select("pull_request", &"a".repeat(40), &"b".repeat(40), &missing);
 
@@ -1611,9 +1612,9 @@ mod tests {
     #[test]
     fn audited_supplementary_diffs_select_the_skip_lane() {
         let repository = fixture_repository();
-        let base = git_output(repository.path(), &["rev-parse", "HEAD"]);
+        let base = git(repository.path(), &["rev-parse", "HEAD"]);
         commit_file(repository.path(), "docs/head.md", "head\n", "head");
-        let head = git_output(repository.path(), &["rev-parse", "HEAD"]);
+        let head = git(repository.path(), &["rev-parse", "HEAD"]);
 
         let selection = select("pull_request", &base, &head, repository.path());
 
@@ -1639,9 +1640,9 @@ mod tests {
             "skills/implement-epic/references/v2/owner.md",
         ] {
             let repository = fixture_repository();
-            let base = git_output(repository.path(), &["rev-parse", "HEAD"]);
+            let base = git(repository.path(), &["rev-parse", "HEAD"]);
             commit_file(repository.path(), path, "changed\n", "head");
-            let head = git_output(repository.path(), &["rev-parse", "HEAD"]);
+            let head = git(repository.path(), &["rev-parse", "HEAD"]);
 
             let selection = select("pull_request", &base, &head, repository.path());
 
@@ -1657,14 +1658,14 @@ mod tests {
     #[test]
     fn skill_markdown_without_a_rust_reader_selects_the_skip_lane() {
         let repository = fixture_repository();
-        let base = git_output(repository.path(), &["rev-parse", "HEAD"]);
+        let base = git(repository.path(), &["rev-parse", "HEAD"]);
         commit_file(
             repository.path(),
             "skills/implement/references/notes.md",
             "changed\n",
             "head",
         );
-        let head = git_output(repository.path(), &["rev-parse", "HEAD"]);
+        let head = git(repository.path(), &["rev-parse", "HEAD"]);
 
         let selection = select("pull_request", &base, &head, repository.path());
 
@@ -1679,15 +1680,16 @@ mod tests {
 
     #[test]
     fn rust_diffs_select_policy_consumer_and_reverse_dependents() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let repository = workspace_fixture();
-        let base = git_output(repository.path(), &["rev-parse", "HEAD"]);
+        let base = git(repository.path(), &["rev-parse", "HEAD"]);
         commit_file(
             repository.path(),
             "leaf/src/lib.rs",
             "pub fn value() -> u8 { 2 }\n",
             "change leaf",
         );
-        let head = git_output(repository.path(), &["rev-parse", "HEAD"]);
+        let head = git(repository.path(), &["rev-parse", "HEAD"]);
 
         let selection = select("pull_request", &base, &head, repository.path());
 
@@ -1729,15 +1731,16 @@ mod tests {
 
     #[test]
     fn rust_diffs_outside_the_policy_consumer_choose_the_full_lane() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let repository = workspace_fixture();
-        let base = git_output(repository.path(), &["rev-parse", "HEAD"]);
+        let base = git(repository.path(), &["rev-parse", "HEAD"]);
         commit_file(
             repository.path(),
             "unused/src/lib.rs",
             "pub fn value() -> u8 { 2 }\n",
             "change unused",
         );
-        let head = git_output(repository.path(), &["rev-parse", "HEAD"]);
+        let head = git(repository.path(), &["rev-parse", "HEAD"]);
 
         let selection = select("pull_request", &base, &head, repository.path());
 
@@ -1754,7 +1757,7 @@ mod tests {
     #[test]
     fn unavailable_comparison_base_chooses_the_full_lane() {
         let repository = fixture_repository();
-        let head = git_output(repository.path(), &["rev-parse", "HEAD"]);
+        let head = git(repository.path(), &["rev-parse", "HEAD"]);
         let selection = select("pull_request", &"a".repeat(40), &head, repository.path());
 
         assert_eq!(selection.mode, "full");
@@ -1766,19 +1769,20 @@ mod tests {
 
     #[test]
     fn shallow_history_cannot_prove_a_comparison_base() {
-        let upstream = fixture_repository();
-        let base = git_output(upstream.path(), &["rev-parse", "HEAD"]);
-        commit_file(upstream.path(), "docs/head.md", "head\n", "head");
-        let head = git_output(upstream.path(), &["rev-parse", "HEAD"]);
-        let clone_root = tempfile::tempdir().expect("clone root");
-        let shallow = clone_root.path().join("shallow");
-        let source = format!("file://{}", upstream.path().display());
-        git_output(
-            clone_root.path(),
-            &["clone", "--quiet", "--depth", "1", &source, "shallow"],
-        );
+        // What `git clone --depth 1` leaves: the last commit, whose parent isn't
+        // there, and its name in `shallow`. `tests/shallow_clone_git.rs` has one.
+        let repository = RunFolder::new();
+        let shallow = repository.path();
+        git(shallow, &["init", "--quiet"]);
+        commit_file(shallow, "docs/base.md", "base\n", "base");
+        let base = git(shallow, &["rev-parse", "HEAD"]);
+        commit_file(shallow, "docs/head.md", "head\n", "head");
+        let head = git(shallow, &["rev-parse", "HEAD"]);
+        let (fanout, rest) = base.split_at(2);
+        fs::remove_file(shallow.join(".git/objects").join(fanout).join(rest)).expect("base");
+        fs::write(shallow.join(".git/shallow"), format!("{head}\n")).expect("shallow");
 
-        let selection = select("pull_request", &base, &head, &shallow);
+        let selection = select("pull_request", &base, &head, shallow);
 
         assert_eq!(selection.mode, "full");
         assert_eq!(
@@ -1826,7 +1830,7 @@ mod tests {
         malformed.full_run_trigger = Some("trigger\nwith-line-break".to_owned());
         assert!(!valid_serialized_selection(&malformed));
 
-        let temporary = tempfile::tempdir().expect("temporary result directory");
+        let temporary = RunFolder::new();
         let result = temporary.path().join("selector-result.json");
         let oversized_size = usize::try_from(MAX_RESULT_FILE_BYTES + 1)
             .expect("maximum selector result file size fits usize");
@@ -1835,51 +1839,57 @@ mod tests {
         assert!(read_serialized_selection(&result).is_none());
     }
 
-    fn fixture_repository() -> TempDir {
-        let repository = initialized_repository();
-        commit_file(repository.path(), "docs/base.md", "base\n", "base");
-        repository
+    fn fixture_repository() -> RunFolder {
+        let build = |repository: &Path| {
+            git(repository, &["init", "--quiet"]);
+            commit_file(repository, "docs/base.md", "base\n", "base");
+        };
+        prepared("", build).0
     }
 
-    fn workspace_fixture() -> TempDir {
-        let repository = initialized_repository();
+    fn workspace_fixture() -> RunFolder {
+        prepared("", build_workspace).0
+    }
+
+    fn build_workspace(repository: &Path) {
+        git(repository, &["init", "--quiet"]);
         write_file(
-            repository.path(),
+            repository,
             "Cargo.toml",
             "[workspace]\nmembers = [\"leaf\", \"larch-cli\", \"unused\"]\nresolver = \"3\"\n",
         );
         write_file(
-            repository.path(),
+            repository,
             "leaf/Cargo.toml",
             "[package]\nname = \"leaf\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
         );
         write_file(
-            repository.path(),
+            repository,
             "leaf/src/lib.rs",
             "pub fn value() -> u8 { 1 }\n",
         );
         write_file(
-            repository.path(),
+            repository,
             "larch-cli/Cargo.toml",
             "[package]\nname = \"larch-cli\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nleaf = { path = \"../leaf\" }\n",
         );
         write_file(
-            repository.path(),
+            repository,
             "larch-cli/src/lib.rs",
             "pub fn value() -> u8 { leaf::value() }\n",
         );
         write_file(
-            repository.path(),
+            repository,
             "unused/Cargo.toml",
             "[package]\nname = \"unused\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
         );
         write_file(
-            repository.path(),
+            repository,
             "unused/src/lib.rs",
             "pub fn value() -> u8 { 1 }\n",
         );
         write_file(
-            repository.path(),
+            repository,
             "Cargo.lock",
             concat!(
                 "# This file is automatically @generated by Cargo.\n",
@@ -1891,19 +1901,7 @@ mod tests {
                 "[[package]]\nname = \"unused\"\nversion = \"0.1.0\"\n"
             ),
         );
-        commit_all(repository.path(), "base");
-        repository
-    }
-
-    fn initialized_repository() -> TempDir {
-        let repository = tempfile::tempdir().expect("repository");
-        git_output(repository.path(), &["init", "--quiet"]);
-        git_output(
-            repository.path(),
-            &["config", "user.email", "test@example.invalid"],
-        );
-        git_output(repository.path(), &["config", "user.name", "Larch test"]);
-        repository
+        commit_all(repository, "base");
     }
 
     fn commit_file(repository: &Path, relative: &str, contents: &str, message: &str) {
@@ -1918,25 +1916,7 @@ mod tests {
     }
 
     fn commit_all(repository: &Path, message: &str) {
-        git_output(repository, &["add", "--all"]);
-        git_output(repository, &["commit", "--quiet", "-m", message]);
-    }
-
-    fn git_output(repository: &Path, arguments: &[&str]) -> String {
-        let output = Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixtures construct typed repository states
-            .arg("-C")
-            .arg(repository)
-            .args(arguments)
-            .output()
-            .expect("run fixture git");
-        assert!(
-            output.status.success(),
-            "fixture git command failed: {}",
-            output.status
-        );
-        String::from_utf8(output.stdout)
-            .expect("fixture Git output")
-            .trim()
-            .to_owned()
+        git(repository, &["add", "--all"]);
+        git(repository, &["commit", "--quiet", "-m", message]);
     }
 }

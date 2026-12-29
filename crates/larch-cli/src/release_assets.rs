@@ -12,8 +12,7 @@ use std::{
 
 use flate2::{Compression, GzBuilder, read::GzDecoder};
 use larch_adapters::{
-    GixRepository, PathIntent, TemporaryRoot, TokioProcessRunner, atomic_write_bytes,
-    atomic_write_utf8,
+    GixRepository, PathIntent, TemporaryRoot, atomic_write_bytes, atomic_write_utf8,
     github::{AttestationOperations, OctocrabAttestationTransport, OctocrabGitHubService},
     runtime::{Cancellation, LarchRuntime},
 };
@@ -23,6 +22,8 @@ use larch_core::{
 };
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+
+use crate::programs::programs;
 
 const SCHEMA_VERSION: u64 = 1;
 const FRAGMENT_SCHEMA_VERSION: u64 = 1;
@@ -507,7 +508,7 @@ fn verify_artifact_attestations(
         let working_directory = std::env::current_dir()
             .map_err(|error| AssetError::new(format!("credential lookup failed: {error}")))?;
         let cancellation = Cancellation::new();
-        let runner = TokioProcessRunner::default();
+        let runner = programs();
         let service = OctocrabGitHubService::from_gh(&runner, &working_directory, &cancellation)
             .await
             .map_err(|error| AssetError::new(error.to_string()))?;
@@ -823,14 +824,12 @@ fn check_binary_version(binary: &Path, version: &str) -> Result<(), AssetError> 
     if metadata.mode() & 0o111 == 0 {
         return Err(AssetError::new("release executable is not executable"));
     }
-    let output = Command::new(binary) // lint-subprocess-via-runner: ok release packaging smokes the staged target binary --version contract
-        .arg("--version")
-        .output()
-        .map_err(|error| {
-            AssetError::new(format!(
-                "release executable did not report the requested version: {error}"
-            ))
-        })?;
+    let mut command = Command::new(binary); // lint-subprocess-via-runner: ok release packaging smokes the staged target binary --version contract
+    let output = crate::commands::output(command.arg("--version")).map_err(|error| {
+        AssetError::new(format!(
+            "release executable did not report the requested version: {error}"
+        ))
+    })?;
     let expected = format!("larch {version}\n");
     if !output.status.success() || output.stdout != expected.as_bytes() || !output.stderr.is_empty()
     {

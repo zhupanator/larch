@@ -1034,6 +1034,7 @@ type PlanCoverage = crate::implement_scope_disposition_commands::PlanCoverageVie
 mod route_tests {
     use super::*;
     use super::fixtures::*;
+    use larch_test_support::{AskedCommand, git};
 
     fn sample_coverage(fingerprint: &str, disposition_required: bool) -> PlanCoverage {
         crate::implement_scope_disposition_commands::PlanCoverage {
@@ -1166,9 +1167,7 @@ mod route_tests {
 
     #[test]
     fn codex_gate_dispatch_result_falls_back_to_claude_when_the_tree_is_untouched() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
+        let repo = test_committed_repo();
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let mut state = test_dispatch_state(&tmpdir, repo.path(), "codex");
         state.baseline_sha = head_sha(repo.path());
@@ -1181,9 +1180,7 @@ mod route_tests {
 
     #[test]
     fn codex_gate_dispatch_result_bails_when_the_tree_has_moved() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
+        let repo = test_committed_repo();
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         // baseline_sha is left empty, which never matches the repo's real head.
         let state = test_dispatch_state(&tmpdir, repo.path(), "codex");
@@ -1259,9 +1256,7 @@ mod route_tests {
 
     #[test]
     fn post_implementer_safety_reason_is_none_for_a_clean_matching_tree() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
+        let repo = test_committed_repo();
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let mut state = test_dispatch_state(&tmpdir, repo.path(), "codex");
         state.spawn_branch = abbrev_ref(repo.path());
@@ -1270,9 +1265,7 @@ mod route_tests {
 
     #[test]
     fn post_implementer_safety_reason_flags_a_branch_change() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
+        let repo = test_committed_repo();
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let mut state = test_dispatch_state(&tmpdir, repo.path(), "codex");
         state.spawn_branch = "some-other-branch".to_owned();
@@ -1284,9 +1277,7 @@ mod route_tests {
 
     #[test]
     fn post_implementer_safety_reason_flags_head_movement_for_cursor() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
+        let repo = test_committed_repo();
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let mut state = test_dispatch_state(&tmpdir, repo.path(), "cursor");
         state.spawn_branch = abbrev_ref(repo.path());
@@ -1300,14 +1291,12 @@ mod route_tests {
 
     #[test]
     fn post_implementer_safety_reason_flags_a_path_inside_a_declared_submodule() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
+        let repo = test_committed_repo();
         test_write_fixture(
             &repo.path().join(".gitmodules"),
             "[submodule \"vendor\"]\n\tpath = vendor\n",
         );
-        test_git(repo.path(), &["add", ".gitmodules"]);
+        git(repo.path(), &["add", ".gitmodules"]);
         test_commit_everything(repo.path(), "add submodule declaration");
         fs::create_dir_all(repo.path().join("vendor")).expect("vendor dir");
         test_write_fixture(&repo.path().join("vendor/file.txt"), "inside\n");
@@ -1410,9 +1399,7 @@ mod route_tests {
 
     #[test]
     fn commit_complete_manifest_commits_and_returns_no_exit_code() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
+        let repo = test_committed_repo();
         test_write_fixture(&repo.path().join("a.txt"), "two\n");
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let state = test_dispatch_state(&tmpdir, repo.path(), "codex");
@@ -1420,6 +1407,7 @@ mod route_tests {
             .as_object()
             .expect("object")
             .clone();
+        test_answer_programs(|_, _| Some(String::new()));
         let outcome = commit_complete_manifest(&state, &object);
         assert!(outcome.is_none(), "a successful commit must not return an exit code");
     }
@@ -1435,6 +1423,7 @@ mod route_tests {
             .as_object()
             .expect("object")
             .clone();
+        test_answer_programs(|_, _| Some(String::new()));
         let outcome = commit_complete_manifest(&state, &object);
         assert!(outcome.is_some());
         assert!(!state.manifest_path.exists());
@@ -1564,10 +1553,8 @@ mod route_tests {
     // -- dispatch_launch_and_route / run_launcher, end to end through a real
     // `scripts/larch.sh` stub (#8623 coverage) -------------------------------
     //
-    // `state_larch` runs the verified `larch` entrypoint as a real child
-    // process; there is no Rust-side seam to intercept it. These tests stand
-    // up a fixture plugin root whose `scripts/larch.sh` plays the external
-    // implementer launcher, so `dispatch_launch_and_route` and everything it
+    // `launch_stub` answers for the `scripts/larch.sh` that `state_larch` starts
+    // and plays the external implementer launcher, so `dispatch_launch_and_route` and everything it
     // calls (`run_launcher`, `route_manifest`, `complete_preflight_and_commit`,
     // `emit_terminal_contract`) run for real. The control files the stub reads
     // live beside `--manifest-path`, which is unique per test tmpdir, so
@@ -1576,70 +1563,43 @@ mod route_tests {
     /// Answers `agent launch-{codex,cursor}-implement` and `oos
     /// materialize-manifest`. Every other verb is a harmless no-op, matching
     /// how the real dispatcher tolerates a failed non-fatal forwarded call.
-    #[cfg(unix)]
-    const LAUNCH_STUB: &str = r#"#!/usr/bin/env bash
-set -euo pipefail
-
-manifest=""
-qa_pending=""
-args=("$@")
-i=0
-while [ "$i" -lt "${#args[@]}" ]; do
-  case "${args[$i]}" in
-    --manifest-path) manifest="${args[$((i + 1))]}"; i=$((i + 2)) ;;
-    --qa-pending-path) qa_pending="${args[$((i + 1))]}"; i=$((i + 2)) ;;
-    *) i=$((i + 1)) ;;
-  esac
-done
-
-case "${1:-} ${2:-}" in
-  "agent launch-codex-implement"|"agent launch-cursor-implement")
-    control="$(dirname "$manifest")"
-    mode="complete"
-    if [ -f "$control/launch-stub-mode.txt" ]; then
-      mode="$(cat "$control/launch-stub-mode.txt")"
-    fi
-    count_file="$control/launch-stub-count.txt"
-    count=0
-    if [ -f "$count_file" ]; then
-      count="$(cat "$count_file")"
-    fi
-    count=$((count + 1))
-    printf '%s' "$count" > "$count_file"
-    write_manifest=true
-    if [ "$mode" = "empty-then-complete" ] && [ "$count" -eq 1 ]; then
-      write_manifest=false
-    fi
-    if [ "$write_manifest" = true ]; then
-      printf 'external edit %s\n' "$count" > repo-edit.txt
-      cp "$control/launch-stub-manifest.json" "$manifest"
-      if [ -f "$control/launch-stub-qa.json" ]; then
-        cp "$control/launch-stub-qa.json" "$qa_pending"
-      fi
-    fi
-    echo "LAUNCHER_EXIT=0"
-    if [ "$write_manifest" = true ]; then
-      echo "MANIFEST_WRITTEN=true"
-    else
-      echo "MANIFEST_WRITTEN=false"
-    fi
-    echo "STATUS=ok"
-    exit 0
-    ;;
-  "oos materialize-manifest")
-    for arg in "${args[@]}"; do
-      if [ "$arg" = "--count-only" ]; then
-        echo 0
-        exit 0
-      fi
-    done
-    exit 0
-    ;;
-  *)
-    exit 0
-    ;;
-esac
-"#;
+    fn launch_stub(asked: &AskedCommand, words: &[&str]) -> String {
+        let value = |option: &str| {
+            let at = words.iter().position(|word| *word == option)?;
+            words.get(at + 1).map(PathBuf::from)
+        };
+        match words {
+            ["agent", "launch-codex-implement" | "launch-cursor-implement", ..] => {
+                let manifest = value("--manifest-path").expect("--manifest-path");
+                let control = manifest.parent().expect("control directory");
+                let mode = fs::read_to_string(control.join("launch-stub-mode.txt"));
+                let count_file = control.join("launch-stub-count.txt");
+                let count = fs::read_to_string(&count_file)
+                    .map_or(0, |count| count.parse::<u32>().expect("a count"))
+                    + 1;
+                test_write_fixture(&count_file, &count.to_string());
+                let writes = count > 1 || !mode.is_ok_and(|mode| mode == "empty-then-complete");
+                if writes {
+                    test_write_fixture(
+                        &asked.directory.join("repo-edit.txt"),
+                        &format!("external edit {count}\n"),
+                    );
+                    fs::copy(control.join("launch-stub-manifest.json"), &manifest)
+                        .expect("manifest");
+                    let questions = control.join("launch-stub-qa.json");
+                    if questions.is_file() {
+                        let to = value("--qa-pending-path").expect("--qa-pending-path");
+                        fs::copy(questions, to).expect("questions");
+                    }
+                }
+                format!("LAUNCHER_EXIT=0\nMANIFEST_WRITTEN={writes}\nSTATUS=ok\n")
+            }
+            ["oos", "materialize-manifest", ..] if words.contains(&"--count-only") => {
+                "0\n".to_owned()
+            }
+            _ => String::new(),
+        }
+    }
 
     #[cfg(unix)]
     const COMPLETE_MANIFEST: &str = r#"{"schema_version":1,"status":"complete","files_touched":[{"path":"repo-edit.txt"}],"tests_added_or_modified":[],"summary_bullets":["Implemented the stub change."],"commit_message":"Implement stub feature for coverage","todos_left":[],"oos_observations":[],"difficulty":{"predicted_tier":"TRIVIAL","confidence":"high","rationale":"Stub rating for a coverage-only launch."}}"#;
@@ -1659,7 +1619,7 @@ esac
         test_write_fixture(&state.plan_file, "");
         test_write_fixture(&state.feature_file, "Coverage fixture feature.\n");
         ensure_step2_baseline(tmpdir.path(), Some(repo_root));
-        test_stub_larch_sh(&state.plugin_root, LAUNCH_STUB);
+        test_answer_programs(|asked, words| Some(launch_stub(asked, words)));
         state
     }
 
@@ -1675,9 +1635,7 @@ esac
     #[test]
     #[cfg(unix)]
     fn dispatch_launch_and_route_commits_a_complete_manifest_and_reports_success() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
+        let repo = test_committed_repo();
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let mut state = launch_stub_state(&tmpdir, repo.path());
         test_write_fixture(
@@ -1702,9 +1660,7 @@ esac
     #[test]
     #[cfg(unix)]
     fn dispatch_launch_and_route_retries_once_then_commits_after_an_empty_first_launch() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
+        let repo = test_committed_repo();
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let mut state = launch_stub_state(&tmpdir, repo.path());
         let control = control_dir(&state);
@@ -1731,9 +1687,7 @@ esac
     #[test]
     #[cfg(unix)]
     fn dispatch_launch_and_route_routes_a_needs_qa_manifest_without_committing() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
+        let repo = test_committed_repo();
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let mut state = launch_stub_state(&tmpdir, repo.path());
         let control = control_dir(&state);
@@ -1762,9 +1716,7 @@ esac
     #[test]
     #[cfg(unix)]
     fn dispatch_launch_and_route_routes_a_bailed_manifest_without_committing() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
+        let repo = test_committed_repo();
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let mut state = launch_stub_state(&tmpdir, repo.path());
         test_write_fixture(
@@ -1787,9 +1739,7 @@ esac
     #[test]
     #[cfg(unix)]
     fn run_launcher_reports_the_envelope_with_parent_deadline_headroom() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
+        let repo = test_committed_repo();
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let state = launch_stub_state(&tmpdir, repo.path());
         test_write_fixture(

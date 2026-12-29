@@ -66,9 +66,9 @@ The session agent's context, in tokens. *Opening*: at its first request. *First 
 
 | Session | Model | The skill's | Same | Evidence |
 |---|---|---|---|---|
-| `20260102T080000Z-00a1` | `claude-sonnet-5-6` | sonnet | yes | `costs:20260102T080000Z-00a1` |
-| `20260102T110000Z-00c3` | `claude-opus-5-6`, `claude-sonnet-5-6` | sonnet | mixed: claude-sonnet-5-6 of 2 | `costs:20260102T110000Z-00c3` |
-| `20260102T140000Z-00d4` | `claude-opus-5-6` | sonnet | no | `costs:20260102T140000Z-00d4` |
+| `20260102T080000Z-00a1` | `claude-sonnet-5-6` | opus | no | `costs:20260102T080000Z-00a1` |
+| `20260102T110000Z-00c3` | `claude-opus-5-6`, `claude-sonnet-5-6` | opus | mixed: claude-opus-5-6 of 2 | `costs:20260102T110000Z-00c3` |
+| `20260102T140000Z-00d4` | `claude-opus-5-6` | opus | yes | `costs:20260102T140000Z-00d4` |
 
 One row a cost row of the loop driver. *The skill's*: the model family `/implement-epic` names for it. *Same* compares each of the row's models with it by family.
 

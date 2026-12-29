@@ -578,7 +578,7 @@ mod tests {
         github::{ReleaseCandidatePullRequest, ReleaseCandidatePullRequestState},
     };
     use larch_core::{ProcessOutput, ProcessStatus, RemoteAsset};
-    use std::cell::RefCell;
+    use std::{cell::RefCell, collections::BTreeMap};
 
     const SOURCE: &str = "1111111111111111111111111111111111111111";
     const OTHER: &str = "2222222222222222222222222222222222222222";
@@ -1187,6 +1187,144 @@ mod tests {
             source["ref"], RELEASE_PIN_REF,
             "the descriptor must pin installed plugin content to the release branch"
         );
+        assert_eq!(
+            source["url"],
+            format!("https://github.com/{}.git", larch_core::RELEASE_REPOSITORY)
+        );
+    }
+
+    /// The files that can't read `RELEASE_REPOSITORY` name the same repository,
+    /// so a release, an installation and an upgrade trust one identity.
+    #[test]
+    fn every_file_of_an_installation_names_the_trusted_repository() {
+        let trusted = larch_core::RELEASE_REPOSITORY;
+        let read = |path: &str| {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            std::fs::read_to_string(root.join(path)).expect(path)
+        };
+        let bootstrap = read("scripts/larch.sh");
+        for line in [
+            format!("readonly RELEASE_REPO=\"{trusted}\""),
+            format!(
+                "readonly RELEASE_WORKFLOW=\"{trusted}/.github/workflows/rust-release-assets.yaml\""
+            ),
+        ] {
+            assert!(bootstrap.lines().any(|found| found == line), "{line}");
+        }
+        let source = larch_adapters::upgrade_larch::MARKETPLACE_SOURCE;
+        let install = format!("claude plugin marketplace add {source}\n");
+        assert!(read("docs/installation-and-setup.md").contains(&install));
+        let plugin: serde_json::Value =
+            serde_json::from_str(&read(".claude-plugin/plugin.json")).expect("plugin manifest");
+        for key in ["repository", "homepage"] {
+            assert_eq!(
+                plugin[key],
+                format!("https://github.com/{trusted}"),
+                "{key}"
+            );
+        }
+    }
+
+    /// A Rust source without its test modules, as `rustfmt` lays it out. What
+    /// comes after one is shipped again.
+    fn without_tests(source: &str) -> String {
+        let mut shipped = String::new();
+        let mut rest = source;
+        while let Some((before, after)) = rest.split_once("\n#[cfg(test)]\n") {
+            shipped.push_str(before);
+            shipped.push('\n');
+            let item = after.lines().next().unwrap_or_default();
+            let is_module = item.contains("mod ") && item.ends_with('{');
+            rest = if is_module {
+                after.split_once("\n}\n").map_or("", |(_, rest)| rest)
+            } else {
+                after
+            };
+        }
+        shipped + rest
+    }
+
+    #[test]
+    fn only_test_modules_are_left_out_of_what_ships() {
+        let source = "a\n#[cfg(test)]\nmod tests;\nb\n#[cfg(test)]\nmod own {\n    c\n}\nd\n";
+        assert_eq!(without_tests(source), "a\nmod tests;\nb\nd\n");
+    }
+
+    /// larch moved from `zhupanov/larch` (#10185). GitHub's redirect from the old
+    /// name lasts only until somebody else takes it, so nothing that ships may
+    /// still go by it. Tests and their fixtures keep the history they recorded.
+    #[test]
+    fn nothing_that_ships_names_larchs_old_repository() {
+        const OLD: &str = "zhupanov/larch";
+        /// Each reviewed file that tells of the move, and how often it does.
+        const REVIEWED: [(&str, usize); 3] = [
+            ("crates/larch-core/src/attestation.rs", 1),
+            ("docs/installation-and-setup.md", 4),
+            ("docs/security/supply-chain-credentials-and-services.md", 2),
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut found = BTreeMap::new();
+        let mut waiting: Vec<std::path::PathBuf> = [
+            ".claude/agents",
+            ".claude/settings.json",
+            ".claude/skills",
+            ".claude-plugin",
+            ".github",
+            "agents",
+            "crates",
+            "docs",
+            "hooks",
+            "scripts",
+            "skills",
+            "Cargo.toml",
+            "Makefile",
+            "README.md",
+            "SECURITY.md",
+            "ARCHITECTURE.md",
+            "AGENTS.md",
+        ]
+        .iter()
+        .map(|name| root.join(name))
+        .collect();
+        let mut files = 0;
+        while let Some(path) = waiting.pop() {
+            let name = path.strip_prefix(&root).expect("inside").to_str();
+            let name = name.expect("a plain name").to_owned();
+            let stem = path.file_stem().and_then(|stem| stem.to_str());
+            let of_tests = stem.is_some_and(|stem| {
+                matches!(stem, "tests" | "fixtures") || stem.ends_with("_tests")
+            });
+            if of_tests || name == "docs/repository-migration" {
+                continue;
+            }
+            if path.is_symlink() {
+                continue;
+            }
+            if path.is_dir() {
+                let entries = std::fs::read_dir(&path).expect("a directory");
+                waiting.extend(entries.map(|entry| entry.expect("an entry").path()));
+                continue;
+            }
+            files += 1;
+            let text = std::fs::read(&path).expect("a file");
+            let text = String::from_utf8_lossy(&text).to_ascii_lowercase();
+            let shipped = if path.extension().is_some_and(|kind| kind == "rs") {
+                without_tests(&text)
+            } else {
+                text
+            };
+            // The run logs' bucket has the same name and has not moved.
+            let named = shipped
+                .replace("s3://zhupanov/larch", "")
+                .matches(OLD)
+                .count();
+            if named > 0 {
+                found.insert(name, named);
+            }
+        }
+        assert!(files > 1000, "{files}");
+        let reviewed = REVIEWED.map(|(name, times)| (name.to_owned(), times));
+        assert_eq!(found, BTreeMap::from(reviewed));
     }
 
     #[test]

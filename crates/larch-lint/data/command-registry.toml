@@ -1180,6 +1180,33 @@ clean_install_test = "clean-install-checks-run-relevant"
 
 [[commands]]
 domain = "checks"
+verb = "run"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10053
+clean_install_test = "clean-install-checks-run"
+
+[[commands]]
+domain = "checks"
+verb = "find"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10053
+clean_install_test = "clean-install-checks-find"
+
+[[commands]]
+domain = "checks"
+verb = "show"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9826
+migration_issue = 10053
+clean_install_test = "clean-install-checks-show"
+
+[[commands]]
+domain = "checks"
 verb = "rust-clippy"
 machine_stdout = false
 owner = "rust"
@@ -7391,6 +7418,15 @@ clean_install_test = "clean-install-implement-epic-loop-hold"
 
 [[commands]]
 domain = "implement-epic"
+verb = "loop-relocate"
+machine_stdout = false
+owner = "rust"
+planning_issue = 10130
+migration_issue = 10130
+clean_install_test = "clean-install-implement-epic-loop-relocate"
+
+[[commands]]
+domain = "implement-epic"
 verb = "merge-target"
 machine_stdout = false
 owner = "rust"
@@ -7442,6 +7478,24 @@ owner = "rust"
 planning_issue = 9194
 migration_issue = 9194
 clean_install_test = "clean-install-implement-epic-rows"
+
+[[commands]]
+domain = "implement-epic"
+verb = "agent-id"
+machine_stdout = false
+owner = "rust"
+planning_issue = 10081
+migration_issue = 10081
+clean_install_test = "clean-install-implement-epic-agent-id"
+
+[[commands]]
+domain = "implement-epic"
+verb = "parallel"
+machine_stdout = false
+owner = "rust"
+planning_issue = 10081
+migration_issue = 10081
+clean_install_test = "clean-install-implement-epic-parallel"
 
 [[commands]]
 domain = "implement-epic"
@@ -7928,7 +7982,7 @@ rust = ["fluff-analysis analyze"]
 [[callers]]
 path = "skills/implement-epic/SKILL.md"
 kind = "skill"
-rust = ["implement-epic loop-answer", "implement-epic loop-end", "implement-epic loop-grant", "implement-epic loop-hold", "implement-epic loop-report", "implement-epic loop-start", "implement-epic loop-word"]
+rust = ["implement-epic agent-id", "implement-epic loop-answer", "implement-epic loop-end", "implement-epic loop-grant", "implement-epic loop-hold", "implement-epic loop-report", "implement-epic loop-start", "implement-epic loop-word"]
 
 [[callers]]
 path = "skills/implement-epic/references/v2/bug-report.md"
@@ -7943,12 +7997,12 @@ rust = ["tracking-issue append-comment"]
 [[callers]]
 path = "skills/implement-epic/references/v2/fix.md"
 kind = "skill"
-rust = ["bgjob start", "bgjob wait", "implement-epic check-worker", "implement-epic log"]
+rust = ["bgjob start", "bgjob wait", "checks run", "implement-epic check-worker", "implement-epic log"]
 
 [[callers]]
 path = "skills/implement-epic/references/v2/owner.md"
 kind = "skill"
-rust = ["bgjob start", "implement-epic wait", "pr create"]
+rust = ["bgjob start", "checks run", "implement-epic wait", "pr create"]
 
 [[callers]]
 path = "skills/implement-epic/references/v2/session.md"

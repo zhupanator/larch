@@ -4,8 +4,9 @@
 use super::{
     Outcome, ReformatRecordArgs, Run, StepOnlyArgs, Verb,
     binding::{Pace, with_forge},
-    clone::changed_names,
+    clone::{changed_names, printed},
     landing::ci_wait_for,
+    programs::{Programs, programs},
     recording::CheckedResult,
     restricting::{self, changed},
     steps::{add_question, step_local, step_op, step_status},
@@ -14,9 +15,8 @@ use crate::child_process::bounded_request_in;
 use larch_adapters::{
     AddRequest, CheckoutRequest, CloneRequest, CommitMessage, CommitRequest, ConfigMutationRequest,
     ExactDiffRequest, FetchMode, FetchRequest, GitCli, GitCliPolicy, GitConfigKey, GitPath,
-    GitPushTarget, GitRef, GitRefspec, GitRemote, GitUrl, GixRepository, MergeRequest,
-    NoopProcessObserver, PushRequest, RemoteMutationRequest, TokioProcessRunner,
-    runtime::Cancellation,
+    GitPushTarget, GitRef, GitRefspec, GitRemote, GitUrl, GixRepository, MergeRequest, PushRequest,
+    RemoteMutationRequest, runtime::Cancellation,
 };
 use larch_core::{
     ExternalProcessRunner as _, ExternalProgram, FormatterProgram, RepositoryRead as _, Revision,
@@ -33,9 +33,7 @@ use larch_core::{
         table::{StepKind, StepState, project_of, reference_parts},
     },
 };
-use std::{
-    collections::BTreeMap, future::Future, path::PathBuf, pin::Pin, sync::Arc, time::Duration,
-};
+use std::{collections::BTreeMap, future::Future, path::PathBuf, pin::Pin, time::Duration};
 
 /// A boxed local-work future.
 pub type LocalFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
@@ -116,16 +114,20 @@ const FORMATTER_TIMEOUT: Duration = Duration::from_secs(600);
 
 struct Clone {
     dir: PathBuf,
-    runner: TokioProcessRunner,
+    runner: Programs,
     cancellation: Cancellation,
+    /// The folder of `dir`, removed with this.
+    root: tempfile::TempDir,
 }
 
-impl Drop for Clone {
-    fn drop(&mut self) {
-        if let Some(parent) = self.dir.parent() {
-            let _ = std::fs::remove_dir_all(parent);
-        }
-    }
+/// A folder for one clone, which no other caller has: two that asked in the
+/// same microsecond, the resolution of macOS's clock, once shared one named by
+/// the time, and each broke the other's clone (#10060).
+fn private_folder() -> Result<tempfile::TempDir, String> {
+    tempfile::Builder::new()
+        .prefix("implement-epic-clone-")
+        .tempdir()
+        .map_err(git_error)
 }
 
 fn git_error(error: impl std::fmt::Display) -> String {
@@ -138,18 +140,17 @@ fn reference(text: &str) -> Result<GitRef, String> {
 
 impl Clone {
     async fn new(clone_url: &str) -> Result<Self, String> {
-        let root = std::env::temp_dir().join(format!(
-            "implement-epic-clone-{}-{}",
-            std::process::id(),
-            jiff::Timestamp::now().as_nanosecond()
-        ));
-        std::fs::create_dir_all(&root).map_err(git_error)?;
+        let root = private_folder()?;
         let clone = Self {
-            dir: root.join("repo"),
-            runner: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
+            dir: root.path().join("repo"),
+            runner: programs(),
             cancellation: Cancellation::new(),
+            root,
         };
-        let cli = GitCli::new(&clone.runner, GitCliPolicy::new(&root).map_err(git_error)?);
+        let cli = GitCli::new(
+            &clone.runner,
+            GitCliPolicy::new(clone.root.path()).map_err(git_error)?,
+        );
         let request = CloneRequest {
             url: GitUrl::new(clone_url).map_err(git_error)?,
             directory: Some(GitPath::new("repo").map_err(git_error)?),
@@ -159,7 +160,7 @@ impl Clone {
         };
         cli.clone_repository(request, &clone.cancellation)
             .await
-            .map_err(git_error)?;
+            .map_err(|error| format!("git cannot clone the repository: \"{}\"", printed(&error)))?;
         // A test machine may have no git identity (CI runners don't): the
         // clone's commits name a test committer.
         #[cfg(test)]
@@ -172,7 +173,7 @@ impl Clone {
         Ok(clone)
     }
 
-    fn cli(&self) -> Result<GitCli<'_, TokioProcessRunner>, String> {
+    fn cli(&self) -> Result<GitCli<'_, Programs>, String> {
         Ok(GitCli::new(
             &self.runner,
             GitCliPolicy::new(&self.dir).map_err(git_error)?,
@@ -1712,4 +1713,42 @@ pub fn chore(args: &StepOnlyArgs) -> Verb {
     with_forge(&run.epic(), async |forge, _| {
         run_chore(forge, &run, &args.step).await
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::tests::block_on, Clone, private_folder};
+    use std::{collections::BTreeSet, sync::Mutex, thread};
+
+    #[test]
+    fn a_failed_clone_shows_all_that_git_printed() {
+        let _starts = larch_unit_test_starts::starting_programs();
+        let folder = private_folder().expect("folder");
+        let url = format!("file://{}/gone", folder.path().display());
+        let error = block_on(Clone::new(&url)).err().expect("refused");
+        assert!(
+            error.starts_with("git cannot clone the repository: \"")
+                && error.contains("does not appear to be a git repository; ")
+                && error.ends_with("and the repository exists.\""),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn clones_made_at_the_same_time_have_folders_of_their_own() {
+        let folders = Mutex::new(Vec::new());
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let made: Vec<_> = (0..100)
+                        .map(|_| private_folder().expect("folder"))
+                        .collect();
+                    folders.lock().expect("folders").extend(made);
+                });
+            }
+        });
+        let folders = folders.into_inner().expect("folders");
+        let paths: BTreeSet<_> = folders.iter().map(tempfile::TempDir::path).collect();
+        assert_eq!(paths.len(), 800);
+    }
 }

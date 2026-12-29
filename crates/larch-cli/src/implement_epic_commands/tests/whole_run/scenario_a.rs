@@ -9,7 +9,7 @@ use super::{
     super::names,
     harness::{Harness, input, reference},
     play::{Counts, Owner, Session},
-    served::{bare_of, default_green, git, green_on, serve},
+    served::{bare_of, commit_at, default_green, green_on, serve},
 };
 use larch_core::implement_epic::{
     blocks,
@@ -430,7 +430,7 @@ impl<'a> Acts<'a> {
             "create_change".to_owned(),
             CallHook(Box::new(move || {
                 let (served, branch, pr) = opened;
-                let head = git(&served, &["rev-parse", &branch]);
+                let head = commit_at(&served, &branch);
                 green_on(&forge, &pr, &head);
                 forge.state().created_head = Some(head);
             })),
@@ -438,8 +438,8 @@ impl<'a> Acts<'a> {
         let record = |verb: &str| scripted_reformat(session, step, verb);
         assert_eq!(record("reformat-do"), [format!("next check {step}")]);
         // The formatter's branch has the default branch as its merge base.
-        let head = git(&served, &["rev-parse", &branch]);
-        let main = git(&served, &["rev-parse", "main"]);
+        let head = commit_at(&served, &branch);
+        let main = commit_at(&served, "main");
         let mut state = self.harness.world.forge.state();
         let change = state.changes.get_mut(&pr).expect("reformat PR");
         assert_eq!(change.head, head);
@@ -769,12 +769,4 @@ pub fn scenario_a(kind: ForgeKind) -> Harness {
     drop(acts);
     harness.finish();
     harness
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn scenario_a_runs_an_epic_from_its_plan_to_done() {
-        super::super::coverage::passes("a. plan to done");
-    }
 }

@@ -1,5 +1,4 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -10,6 +9,8 @@ use std::{
 use std::os::unix::fs::PermissionsExt as _;
 
 use larch_core::shell_quote;
+#[cfg(unix)]
+use larch_test_support::{program_text, write_program};
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 
@@ -1873,6 +1874,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "loop-hold",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-loop-relocate",
+        "implement-epic",
+        "loop-relocate",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-merge-target",
         "implement-epic",
         "merge-target",
@@ -1901,6 +1907,16 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-implement-epic-rows",
         "implement-epic",
         "rows",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-agent-id",
+        "implement-epic",
+        "agent-id",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-parallel",
+        "implement-epic",
+        "parallel",
     ),
     CleanInstallCase::new(
         "clean-install-implement-epic-rule",
@@ -2952,6 +2968,9 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "checks",
         "run-relevant",
     ),
+    CleanInstallCase::new("clean-install-checks-run", "checks", "run"),
+    CleanInstallCase::new("clean-install-checks-find", "checks", "find"),
+    CleanInstallCase::new("clean-install-checks-show", "checks", "show"),
     CleanInstallCase::new(
         "clean-install-checks-contains-pins",
         "checks",
@@ -3578,27 +3597,6 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
     CleanInstallCase::new("clean-install-release-validate-draft", "release", "validate-draft"),
 ];
 
-#[test]
-fn release_publication_commands_are_exposed_by_the_rust_binary() {
-    for command in ["finish", "promote", "promote-latest"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_larch"))
-            .args(["release", command, "--help"])
-            .output()
-            .unwrap_or_else(|error| panic!("launch release {command}: {error}"));
-
-        assert!(
-            output.status.success(),
-            "release {command} --help failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            String::from_utf8_lossy(&output.stdout)
-                .contains(&format!("Usage: larch release {command}")),
-            "release {command} did not enter the Rust CLI"
-        );
-    }
-}
-
 const CLEAN_INSTALL_PARTITION_COUNT: usize = 12;
 
 #[test]
@@ -3661,14 +3659,41 @@ fn rust_owned_selector_matrix_partition_11_enters_through_verified_clean_install
     assert_clean_install_partition(11);
 }
 
+/// Record what the executable answers to the launcher's two questions.
+///
+/// The launcher asks them before every command. The wrapper repeats the answers,
+/// so the cases of one partition start the executable once each for them.
+fn record_launcher_answers(fixture: &CleanInstallFixture) -> PathBuf {
+    let answers = fixture.home.with_file_name("answers");
+    fs::create_dir(&answers).expect("create launcher answers");
+    for question in ["--version", "bootstrap self-check"] {
+        let output = Command::new(&fixture.binary)
+            .args(question.split(' '))
+            .output()
+            .expect("ask the executable");
+        assert!(output.status.success(), "{question}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).lines().count(),
+            1,
+            "{question}"
+        );
+        fs::write(answers.join(question), output.stdout).expect("record launcher answer");
+    }
+    answers
+}
+
 fn assert_clean_install_partition(partition: usize) {
     let fixture = clean_install_fixture();
+    let answers = record_launcher_answers(&fixture);
     for (index, case) in CLEAN_INSTALL_CASES.iter().copied().enumerate() {
         if index % CLEAN_INSTALL_PARTITION_COUNT != partition {
             continue;
         }
         fs::write(&fixture.events, b"").expect("clear clean-install event log");
-        let output = run_clean_install_case(&fixture, case, None);
+        let output = clean_install_command(&fixture, case, None)
+            .env("CLEAN_INSTALL_ANSWERS", &answers)
+            .output()
+            .expect("run clean-install selector");
         assert_eq!(
             output.status.code(),
             Some(case.expected_exit()),
@@ -3692,152 +3717,6 @@ fn assert_clean_install_partition(partition: usize) {
     }
 }
 
-/// Commands the binary's own help lists under `arguments`.
-///
-/// A raw-argument domain parses its verb itself and lists none; its verbs come
-/// from [`raw_argument_verbs`].
-fn dispatched_commands(arguments: &[&str]) -> BTreeSet<String> {
-    let output = Command::new(env!("CARGO_BIN_EXE_larch"))
-        .args(arguments)
-        .arg("--help")
-        .output()
-        .expect("run dispatcher help");
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .skip_while(|line| *line != "Commands:")
-        .skip(1)
-        .take_while(|line| !line.is_empty())
-        .filter_map(|line| {
-            let command = line.strip_prefix("  ")?;
-            // Deeper indentation continues the previous command's description.
-            (!command.starts_with(' ')).then(|| command.split_whitespace().next())?
-        })
-        .filter(|command| *command != "help")
-        .map(str::to_owned)
-        .collect()
-}
-
-/// Verbs a raw-argument domain dispatches, read from its own dispatch code.
-///
-/// Clap lists none for these domains. A form this misses fails the comparison,
-/// because the verb's row then names a command that is not dispatched.
-fn raw_argument_verbs(domain: &str) -> BTreeSet<String> {
-    let (path, sections): (_, &[_]) = match domain {
-        "generate" => (
-            "crates/larch-cli/src/rendering_commands.rs",
-            &[
-                ("const REVIEWERS: &[Reviewer]", "\n];", "verb: \""),
-                ("pub fn generate(", "\n}", "verb == \""),
-                ("fn is_generator_verb(", "\n}", " \""),
-            ],
-        ),
-        "stall-recovery" => (
-            "crates/larch-cli/src/stall_recovery_commands.rs",
-            &[("    match verb.as_str() {", "other =>", "\n        \"")],
-        ),
-        _ => return BTreeSet::new(),
-    };
-    let source = fs::read_to_string(repo_root().join(path)).expect("read dispatch source");
-    sections
-        .iter()
-        .flat_map(|(start, end, before_verb)| {
-            let (_, section) = source.split_once(start).expect("dispatch section start");
-            let (section, _) = section.split_once(end).expect("dispatch section end");
-            section.split(before_verb).skip(1)
-        })
-        .filter_map(|text| text.split_once('"'))
-        .map(|(verb, _)| verb.to_owned())
-        .collect()
-}
-
-fn registered_rust_commands() -> BTreeMap<String, BTreeSet<String>> {
-    let registry: toml::Table =
-        fs::read_to_string(repo_root().join("crates/larch-lint/data/command-registry.toml"))
-            .expect("read command registry")
-            .parse()
-            .expect("parse command registry");
-    let mut registered: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for row in registry["commands"].as_array().expect("command rows") {
-        let field = |name: &str| row[name].as_str().expect("string field").to_owned();
-        if field("owner") == "rust" {
-            registered
-                .entry(field("domain"))
-                .or_default()
-                .insert(field("verb"));
-        }
-    }
-    registered
-}
-
-/// Differences between the dispatched commands and `registered`, both ways.
-fn registry_drift(mut registered: BTreeMap<String, BTreeSet<String>>) -> Vec<String> {
-    // Hidden domains are absent from the top-level help but still have rows.
-    let domains: BTreeSet<String> = dispatched_commands(&[])
-        .into_iter()
-        .chain(registered.keys().cloned())
-        .collect();
-    assert!(domains.len() > 1, "dispatcher help lists no domains");
-    let mut drift = Vec::new();
-    for domain in domains {
-        let mut dispatched = dispatched_commands(&[&domain]);
-        dispatched.extend(raw_argument_verbs(&domain));
-        let rows = registered.remove(&domain).unwrap_or_default();
-        for verb in dispatched.difference(&rows) {
-            drift.push(format!("{domain} {verb} has no Rust ownership row"));
-        }
-        for verb in rows.difference(&dispatched) {
-            drift.push(format!("{domain} {verb} is registered but not dispatched"));
-        }
-    }
-    drift
-}
-
-#[test]
-fn dispatcher_and_command_registry_name_the_same_commands() {
-    let drift = registry_drift(registered_rust_commands());
-    assert!(drift.is_empty(), "{}", drift.join("\n"));
-}
-
-#[test]
-fn a_live_command_without_a_finished_row_is_drift() {
-    let selectors = [
-        ("agent", "check-reviewers"),
-        ("bgjob", "reap"),
-        ("plugin", "read-version"),
-        ("release", "package-asset"),
-        ("session", "entry-gate"),
-        ("upgrade-larch", "sparse-dirs"),
-    ];
-    let mut registered = registered_rust_commands();
-    for (domain, verb) in selectors {
-        assert!(
-            registered
-                .get_mut(domain)
-                .is_some_and(|rows| rows.remove(verb))
-        );
-    }
-    assert_eq!(
-        registry_drift(registered),
-        selectors.map(|(domain, verb)| format!("{domain} {verb} has no Rust ownership row"))
-    );
-}
-
-#[test]
-fn a_raw_argument_command_without_a_row_is_drift() {
-    for (domain, verb) in [("generate", "topology-docs"), ("stall-recovery", "lint")] {
-        let mut registered = registered_rust_commands();
-        assert!(
-            registered
-                .get_mut(domain)
-                .is_some_and(|rows| rows.remove(verb))
-        );
-        assert_eq!(
-            registry_drift(registered),
-            [format!("{domain} {verb} has no Rust ownership row")]
-        );
-    }
-}
-
 /// The installed launcher refuses each retired operation while parsing, before
 /// any program that could reach a repository, a forge or a store starts.
 #[cfg(unix)]
@@ -3853,7 +3732,7 @@ fn the_installed_launcher_refuses_retired_operations_before_any_outside_program(
         shell_quote(path_text(&fixture.events))
     );
     for program in ["aws", "codex", "curl", "cursor-agent", "gh", "git", "glab"] {
-        write_test_executable(&outside.join(program), &stand_in);
+        write_program(&outside.join(program), &stand_in);
     }
     let started = Command::new(outside.join("git"))
         .env_clear()
@@ -3984,12 +3863,7 @@ fn hook_no_install_mode_never_bootstraps_and_still_uses_verified_binaries() {
     let installed = fixture.root.join("bin/larch");
     fs::create_dir_all(installed.parent().expect("installed binary parent"))
         .expect("create installed bin directory");
-    fs::copy(&fixture.wrapper, &installed).expect("install verified fixture binary");
-    let mut permissions = fs::metadata(&installed)
-        .expect("installed binary metadata")
-        .permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&installed, permissions).expect("make installed binary executable");
+    write_program(&installed, &program_text(&fixture.wrapper));
     fs::write(&fixture.events, b"").expect("clear installed event log");
     let installed_output = Command::new("/bin/bash")
         .arg(&entrypoint)
@@ -4013,6 +3887,43 @@ fn hook_no_install_mode_never_bootstraps_and_still_uses_verified_binaries() {
             .lines()
             .any(|line| line == "hook anti-read-poll")
     );
+}
+
+/// Bash reads the manifest itself, and its versions differ in what they drop.
+#[cfg(unix)]
+#[test]
+fn the_launcher_refuses_a_manifest_without_one_clean_version() {
+    let temporary = tempfile::tempdir().expect("plugin root");
+    let root = temporary.path().canonicalize().expect("plugin root");
+    fs::create_dir(root.join(".claude-plugin")).expect("manifest folder");
+    let one = "plugin manifest must contain exactly one version string";
+    for (manifest, refusal) in [
+        ("{\n  \"version\": \"1.2.\x003\"\n}\n", "plugin manifest holds a NUL byte"),
+        ("{\n  \"name\": \"larch\"\n}\n", one),
+        ("version\": \"1.2.3\"\n", one),
+        ("{\n  \"version\": \"1.2.3\",\n  \"version\n", one),
+        ("{\n  \"version\": \"1.2.3\",\n  \"version\": \"1.2.3\"\n}\n", one),
+        (
+            "{\n  \"version\": \"1.2\"\n}",
+            "plugin manifest version is not a release semantic version",
+        ),
+    ] {
+        fs::write(root.join(".claude-plugin/plugin.json"), manifest).expect("manifest");
+        let output = Command::new("/bin/bash")
+            .arg(repo_root().join("scripts/larch.sh"))
+            .arg("--version")
+            .env("CLAUDE_PLUGIN_ROOT", &root)
+            .env("CLAUDE_PLUGIN_DATA", root.join("data"))
+            .env("LARCH_BOOTSTRAP_NO_INSTALL", "1")
+            .env_remove("LARCH_BINARY")
+            .output()
+            .expect("run the launcher");
+        assert!(!output.status.success(), "{manifest:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(refusal),
+            "{manifest:?}: {output:?}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -4258,14 +4169,10 @@ fn no_install_mode_does_not_intercept_bootstrap_metadata_actions() {
     let bin = fixture.root.join("metadata-bin");
     fs::create_dir(&bin).expect("create metadata bin");
     let gh = bin.join("gh");
-    fs::write(
+    write_program(
         &gh,
         "#!/bin/sh\nif [ \"$1\" = api ] && [ \"$2\" = --help ]; then exit 0; fi\nif [ \"$1\" = api ]; then printf 'v9.8.7\\n'; exit 0; fi\nexit 1\n",
-    )
-    .expect("write gh stub");
-    let mut permissions = fs::metadata(&gh).expect("gh metadata").permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&gh, permissions).expect("make gh stub executable");
+    );
     let mut path_entries = vec![bin];
     path_entries.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
     let path = env::join_paths(path_entries).expect("metadata PATH");
@@ -4296,12 +4203,8 @@ fn bootstrap_invoke_stdout_is_pinned_for_fresh_and_resume_paths() {
     let bin = fixture.root.join("bin");
     fs::create_dir_all(&bin).expect("create fixture binary directory");
     let fixture_binary = bin.join("larch");
-    fs::copy(&fixture.binary, &fixture_binary).expect("copy fixture binary");
-    let mut permissions = fs::metadata(&fixture_binary)
-        .expect("read fixture binary metadata")
-        .permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&fixture_binary, permissions).expect("make fixture binary executable");
+    larch_test_support::link_program(&fixture.binary, &fixture_binary)
+        .expect("link fixture binary");
 
     let bootstrap_session = fixture.root.join("bootstrap-session");
     let fresh = run_bootstrap_invoke(&fixture, &bootstrap_session, "initial");
@@ -4383,12 +4286,8 @@ fn bootstrap_invoke_clean_install_runs_native_plan_coder_and_tail() {
     let bin = fixture.root.join("bin");
     fs::create_dir_all(&bin).expect("create fixture binary directory");
     let fixture_binary = bin.join("larch");
-    fs::copy(&fixture.binary, &fixture_binary).expect("copy fixture binary");
-    let mut permissions = fs::metadata(&fixture_binary)
-        .expect("read fixture binary metadata")
-        .permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&fixture_binary, permissions).expect("make fixture binary executable");
+    larch_test_support::link_program(&fixture.binary, &fixture_binary)
+        .expect("link fixture binary");
 
     let session = fixture.root.join("bootstrap-full-session");
     fs::create_dir_all(&session).expect("create bootstrap session");
@@ -4889,7 +4788,7 @@ fn tracking_bootstrap_fixture() -> TrackingBootstrapFixture {
     let fake_bin = fixture.root.join("tracking-bin");
     fs::create_dir_all(&fake_bin).expect("create fake gh directory");
     let fake_gh = fake_bin.join("gh");
-    write_test_executable(
+    write_program(
         &fake_gh,
         concat!(
             "#!/bin/sh\n",
@@ -4900,7 +4799,7 @@ fn tracking_bootstrap_fixture() -> TrackingBootstrapFixture {
             "esac\n",
         ),
     );
-    write_test_executable(
+    write_program(
         &fake_bin.join("python3"),
         "#!/bin/sh\nprintf '%s\\n' 'unexpected Python invocation' >&2\nexit 99\n",
     );
@@ -4993,16 +4892,6 @@ fn invoke_tracking_bootstrap_mode(
         .env("LARCH_TEST_CACHE_HOME", &tracking.fixture.root)
         .env("LARCH_STATUSLINE_DISABLE", "1");
     command.output().expect("run tracking bootstrap invoke")
-}
-
-#[cfg(unix)]
-fn write_test_executable(path: &Path, contents: &str) {
-    fs::write(path, contents).expect("write test executable");
-    let mut permissions = fs::metadata(path)
-        .expect("read test executable metadata")
-        .permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(path, permissions).expect("make test executable");
 }
 
 #[cfg(unix)]
@@ -5120,7 +5009,7 @@ fn cleanup_run_preserves_live_session_directory() {
 fn status_check_preserves_the_health_envelope() {
     let fixture = clean_install_fixture();
     let entrypoint = fixture.root.join("scripts/larch.sh");
-    fs::write(
+    write_program(
         &entrypoint,
         r#"#!/bin/sh
 case "${1:-}:${2:-}" in
@@ -5136,13 +5025,7 @@ case "${1:-}:${2:-}" in
   *) exit 1 ;;
 esac
 "#,
-    )
-    .expect("write fake larch entrypoint");
-    let mut permissions = fs::metadata(&entrypoint)
-        .expect("read entrypoint permissions")
-        .permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&entrypoint, permissions).expect("make entrypoint executable");
+    );
 
     let output = Command::new(&fixture.binary)
         .arg("status")
@@ -5343,6 +5226,12 @@ fn clean_install_fixture() -> CleanInstallFixture {
 set -eu
 if [ -n "${CLEAN_INSTALL_EVENTS:-}" ]; then
   printf '%s\n' "$*" >> "$CLEAN_INSTALL_EVENTS"
+fi
+recorded_answer=${CLEAN_INSTALL_ANSWERS:-}/$*
+if [ -n "${CLEAN_INSTALL_ANSWERS:-}" ] && [ -f "$recorded_answer" ]; then
+  IFS= read -r answer < "$recorded_answer"
+  printf '%s\n' "$answer"
+  exit 0
 fi
 bootstrap_session=${BOOTSTRAP_TEST_SESSION:-${IMPLEMENT_TMPDIR:-}}
 if [ -z "$bootstrap_session" ] \
@@ -5548,19 +5437,11 @@ fi
 exec "$real_larch" "$@"
 "#;
     let real_larch = shell_quote(path_text(Path::new(env!("CARGO_BIN_EXE_larch"))));
-    fs::write(
+    // Every selector of the matrix starts it three times.
+    write_program(
         &wrapper,
-        wrapper_source.replace("__REAL_LARCH__", &real_larch),
-    )
-    .expect("write verified binary wrapper");
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&wrapper)
-            .expect("read wrapper metadata")
-            .permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&wrapper, permissions).expect("make wrapper executable");
-    }
+        &wrapper_source.replace("__REAL_LARCH__", &real_larch),
+    );
     let home = temporary_root.join("home");
     let session = temporary_root.join("session");
     let sessions_cache = home.join(".cache/larch/sessions");

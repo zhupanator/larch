@@ -36,7 +36,7 @@ static SECRET_FAMILIES: LazyLock<Vec<SecretFamily>> = LazyLock::new(|| {
             "jwt",
             r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
         ),
-        SecretFamily::new("pem-private-key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+        SecretFamily::new("pem-private-key", PRIVATE_KEY_PATTERN),
         SecretFamily::new(
             "cursor-api-key",
             r"(?:crsr_[A-Za-z0-9_-]{20,}|key_[A-Za-z0-9]{32,})",
@@ -53,6 +53,14 @@ static EXTRA_SECRET_FAMILIES: LazyLock<Vec<SecretFamily>> = LazyLock::new(|| {
     ]
 });
 
+const PRIVATE_KEY_PATTERN: &str = r"-----BEGIN [A-Z ]*PRIVATE KEY-----";
+static PRIVATE_KEY_MARK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(PRIVATE_KEY_PATTERN).expect("static private key regex must compile")
+});
+static PRIVATE_KEY_END: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"-----END [A-Z ]*PRIVATE KEY-----")
+        .expect("static private key end regex must compile")
+});
 static PEM_BEGIN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[\t \x0b\x0c\r>]*-----BEGIN [A-Z ]*PRIVATE KEY-----")
         .expect("static PEM begin regex must compile")
@@ -369,6 +377,27 @@ pub fn redact_secrets(text: &str) -> RedactionResult {
     }
 }
 
+/// The 1-based line of the first private key's BEGIN mark in `text`.
+///
+/// What follows such a mark may be a key, and inside a line, or with no END
+/// after it, it can't be redacted safely. So a text that an agent can word
+/// again is refused for one, wherever it stands.
+#[must_use]
+pub fn private_key_line(text: &str) -> Option<usize> {
+    let mut lines = text.split('\n');
+    lines
+        .position(|line| PRIVATE_KEY_MARK.is_match(line))
+        .map(|index| index + 1)
+}
+
+/// Whether `line` ends a key block: not when it also begins another, whose
+/// body is then still to be dropped (#10119).
+fn ends_pem(line: &str) -> bool {
+    PEM_END
+        .find(line)
+        .is_some_and(|end| !PRIVATE_KEY_MARK.is_match(&line[end.end()..]))
+}
+
 /// Redact the Python `redact_secrets_only` profile: base secret families only.
 #[must_use]
 pub fn redact_secrets_only(text: &str) -> String {
@@ -395,7 +424,7 @@ pub fn redact_secrets_streaming(text: &str, mut in_pem: bool) -> StreamingRedact
     for line in text.split_inclusive('\n') {
         let logical = line.strip_suffix('\n').unwrap_or(line);
         if in_pem {
-            if PEM_END.is_match(logical) {
+            if ends_pem(logical) {
                 in_pem = false;
             }
             continue;
@@ -413,6 +442,38 @@ pub fn redact_secrets_streaming(text: &str, mut in_pem: bool) -> StreamingRedact
     StreamingRedactionResult {
         text: output,
         in_pem,
+    }
+}
+
+/// Redact one line of a program's output, given whether a private key is open.
+///
+/// Unlike [`redact_secrets_streaming`], a key's marks count wherever they stand
+/// in the line, as in a failed assertion or a JSON field: the text from a BEGIN
+/// mark on is dropped, up to an END mark in this line or a later one.
+#[must_use]
+pub fn redact_output_line(line: &str, mut in_key: bool) -> StreamingRedactionResult {
+    let mut output = String::new();
+    let mut rest = line;
+    loop {
+        if in_key {
+            let Some(end) = PRIVATE_KEY_END.find(rest) else {
+                break;
+            };
+            rest = &rest[end.end()..];
+            in_key = false;
+        }
+        let Some(begin) = PRIVATE_KEY_MARK.find(rest) else {
+            output.push_str(rest);
+            break;
+        };
+        output.push_str(&rest[..begin.start()]);
+        output.push_str(REDACTED_PRIVATE_KEY);
+        rest = &rest[begin.end()..];
+        in_key = true;
+    }
+    StreamingRedactionResult {
+        text: redact_base_line(&output),
+        in_pem: in_key,
     }
 }
 
@@ -578,7 +639,7 @@ fn redact_pem_blocks(text: &str) -> String {
     for line in text.split_inclusive('\n') {
         let logical = line.strip_suffix('\n').unwrap_or(line);
         if in_pem {
-            if PEM_END.is_match(logical) {
+            if ends_pem(logical) {
                 in_pem = false;
             }
             continue;
@@ -818,6 +879,65 @@ mod tests {
         assert!(result.text().contains("content truncated"));
         assert!(!result.text().contains("secret body"));
         assert!(!result.text().contains("tail-secret-value"));
+    }
+
+    #[test]
+    fn a_line_of_output_loses_a_key_from_mark_to_mark() {
+        let [begin, end] =
+            ["BEGIN", "END"].map(|side| format!("-----{side} PRIVATE KEY{}", "-".repeat(5)));
+        let gone = REDACTED_PRIVATE_KEY;
+        for (line, in_key, text, open) in [
+            ("plain".to_owned(), false, "plain".to_owned(), false),
+            (
+                format!("left: \"{begin}\\nONE"),
+                false,
+                format!("left: \"{gone}"),
+                true,
+            ),
+            ("ONE".to_owned(), true, String::new(), true),
+            (end.clone(), true, String::new(), false),
+            (
+                format!("| ONE\\n{end}\", b"),
+                true,
+                "\", b".to_owned(),
+                false,
+            ),
+            (
+                format!("{begin}ONE{end} b"),
+                false,
+                format!("{gone} b"),
+                false,
+            ),
+            (format!("{end}a{begin}TWO"), true, format!("a{gone}"), true),
+            (end.clone(), false, end, false),
+        ] {
+            let result = redact_output_line(&line, in_key);
+            assert_eq!(
+                (result.text(), result.in_pem()),
+                (text.as_str(), open),
+                "{line}"
+            );
+        }
+    }
+
+    /// #10119: a mark is found by its line wherever it stands, and a block
+    /// that begins on the line where another ends is dropped with it.
+    #[test]
+    fn a_private_key_mark_is_found_and_joined_blocks_are_dropped() {
+        let [begin, end] =
+            ["BEGIN", "END"].map(|side| format!("-----{side} PRIVATE KEY{}", "-".repeat(5)));
+        assert_eq!(private_key_line("a private key's BEGIN mark\n"), None);
+        assert_eq!(private_key_line(&end), None);
+        assert_eq!(private_key_line(&format!("a\n{begin}\n")), Some(2));
+        assert_eq!(private_key_line(&format!("a\nb\nsee `{begin}`")), Some(3));
+
+        let joined = format!("a\n{begin}\nONE\n{end}{begin}\nTWO\n{end}\nb\n");
+        assert_eq!(
+            redact_secrets(&joined).text(),
+            "a\n<REDACTED-PRIVATE-KEY>\nb\n"
+        );
+        let first = redact_secrets_streaming(&format!("{begin}\nONE\n{end} {begin}\n"), false);
+        assert!(first.in_pem());
     }
 
     #[test]

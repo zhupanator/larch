@@ -11,6 +11,7 @@ use super::{
     panel_pins::Role,
     reviewed::two_heads_lines,
     settle::{Choice, choice, sections, severity, value},
+    staging::{unstaged_fault, unstaged_file},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -121,6 +122,32 @@ fn marked_text(
         return Err("two `heads:` lines before the first finding".to_owned());
     }
     Ok(text)
+}
+
+/// What is wrong with a text that has a private key's BEGIN mark on `line`
+/// ([`crate::private_key_line`]). It quotes nothing of it.
+#[must_use]
+pub fn key_mark(line: usize) -> String {
+    format!(
+        "line {line} has the BEGIN mark of a private key, which is never posted, nor what follows it"
+    )
+}
+
+/// What every reviewer's prompt says of such a mark.
+pub const KEY_RULE: &str = "Never write the BEGIN mark of a private key in it, but name it in words: an answer with that mark is refused.";
+
+/// Refuse a whole `answer` with such a mark (#10119), before any of it is kept,
+/// or quoted in another fault.
+///
+/// # Errors
+/// Names the line, and how the mark is written instead.
+pub fn no_key_mark(answer: &str) -> Result<(), Fault> {
+    crate::private_key_line(answer).map_or(Ok(()), |line| {
+        Err(Fault::new(format!(
+            "the answer's {}: write it in words, such as `a private key's BEGIN mark`, and no key",
+            key_mark(line)
+        )))
+    })
 }
 
 /// The staged heads as an answer's `heads:` line gives them.
@@ -1046,6 +1073,12 @@ fn vote(body: &[&str], last: &str, ground: &VoteGround<'_>) -> Result<Vec<String
     let mut tally = [0; 3];
     for ballot in &ballots {
         ballot_lines(ballot, &mut faults);
+        if let Some(file) = value(&ballot.lines, "fix:").and_then(unstaged_file) {
+            faults.push(unstaged_fault(
+                &format!("item {}'s `fix:`", ballot.item),
+                file,
+            ));
+        }
         if !seen.insert(ballot.item) {
             faults.push(format!("two ballots for item {}", ballot.item));
         } else if !items.is_empty() && !items.contains_key(&ballot.item) {

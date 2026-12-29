@@ -1,19 +1,28 @@
-//! `make validate-quick`: Clippy and tests of what a change affects. The
-//! Makefile has run the linters by now, and this gives no receipt.
+//! `make validate-quick`: at the same time the linters on the changed files, and
+//! Clippy and the build of the tests of what a change affects; then these tests.
+//! It gives no receipt.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
+use crate::checks::{self, Places};
 use crate::children;
 use crate::git::Git;
-use crate::host::{Ended, Host, Step};
+use crate::host::{Host, Step};
 use crate::pins::TEST_THREADS;
-use crate::worker::{last_lines, memory_kib};
+use crate::queue::try_lock;
+use crate::run::{End, Report, Run};
 
 /// Files that every package is built or tested with.
 fn is_for_all(path: &str) -> bool {
-    ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"].contains(&path)
+    [
+        "Cargo.toml",
+        "Cargo.lock",
+        "clippy.toml",
+        "rust-toolchain.toml",
+    ]
+    .contains(&path)
         || [".cargo/", "fixtures/", "test_data/"]
             .iter()
             .any(|directory| path.starts_with(directory))
@@ -110,16 +119,66 @@ pub fn run(host: &dyn Host, root: &Path, memory_limit_kib: u64) -> Result<(), St
             untested.join(", ")
         );
     }
-    if affected.is_empty() {
-        println!("PASS: no changed file affects a package, so there is nothing to compile");
-        return Ok(());
-    }
-    let list: Vec<&str> = affected.iter().map(String::as_str).collect();
-    println!("affected packages: {}", list.join(", "));
     let directory = root.join("target/validate/quick");
     fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    // The lock ends with this process, however that ends.
+    let Some(_alone) = try_lock(&directory.join("lock"))? else {
+        return Err("another `make validate-quick` runs in this clone".to_owned());
+    };
     // What a quick run that was killed has left would hold the build directory.
     children::stop(host, &directory)?;
+    let places = Places {
+        root,
+        request: &directory,
+    };
+    let mut steps = vec![checks::linters(&places, true)];
+    if affected.is_empty() {
+        println!("no changed file affects a package, so there is nothing to compile");
+    } else {
+        let list: Vec<&str> = affected.iter().map(String::as_str).collect();
+        println!("affected packages: {}", list.join(", "));
+        steps.extend(compiled(root, &affected));
+    }
+    let run = Run {
+        host,
+        directory: &directory,
+        logs: directory.clone(),
+        memory_limit_kib,
+        say: &|line| println!("{line}"),
+        goes_on: &|_| true,
+    };
+    println!("logs: {}", directory.display());
+    let Report {
+        failures,
+        end,
+        left,
+    } = run.all(&steps);
+    let mut why: Vec<String> = failures
+        .iter()
+        .map(|one| {
+            let log = fs::read(&one.log).unwrap_or_default();
+            let log = String::from_utf8_lossy(&log);
+            format!("{} failed\n{}", one.step, log.trim_end())
+        })
+        .collect();
+    why.extend(end.map(|end| match end {
+        End::Memory { during, .. } | End::Cancelled { during } => {
+            format!("{during} was stopped to protect the machine, not for a fault of the code")
+        }
+        End::Trouble(why) => why,
+    }));
+    why.extend(left);
+    if !why.is_empty() {
+        return Err(why.join("\n\n"));
+    }
+    println!("PASS: this is no full validation and gives no receipt; run `make validate`");
+    Ok(())
+}
+
+/// Clippy and the tests of the affected packages. Cargo lets one program at a
+/// time into a build directory, so Clippy has one of its own. Some tests depend
+/// on time, so they wait for all that compiles.
+fn compiled(root: &Path, affected: &BTreeSet<String>) -> [Step; 3] {
     let threads = TEST_THREADS.to_string();
     let selected: Vec<&str> = affected
         .iter()
@@ -131,7 +190,8 @@ pub fn run(host: &dyn Host, root: &Path, memory_limit_kib: u64) -> Result<(), St
         argv.extend(end.iter().copied());
         Step::new(name, root, &argv)
     };
-    let steps = [
+    let clippy = root.join("target/validate/clippy").display().to_string();
+    [
         step(
             "clippy",
             "clippy",
@@ -143,7 +203,9 @@ pub fn run(host: &dyn Host, root: &Path, memory_limit_kib: u64) -> Result<(), St
                 "-D",
                 "warnings",
             ],
-        ),
+        )
+        .with_env(&[("CARGO_TARGET_DIR".to_owned(), clippy)]),
+        step("build", "test", &["--all-features", "--locked", "--no-run"]),
         step(
             "tests",
             "test",
@@ -155,42 +217,19 @@ pub fn run(host: &dyn Host, root: &Path, memory_limit_kib: u64) -> Result<(), St
                 "--test-threads",
                 &threads,
             ],
-        ),
-    ];
-    for step in &steps {
-        let log = directory.join(format!("{}.log", step.name));
-        println!("{} started, log {}", step.name, log.display());
-        let ended = host.run(step, &log, &mut |root, processes| {
-            let running = children::family(root, processes);
-            if memory_kib(processes) <= memory_limit_kib {
-                return children::record(&directory, &running).is_ok();
-            }
-            host.signal(
-                "-KILL",
-                &running.iter().map(|process| process.pid).collect(),
-            );
-            false
-        });
-        children::stop(host, &directory)?;
-        match ended? {
-            Ended::Passed => println!("{} passed", step.name),
-            Ended::Failed => return Err(format!("{} failed\n{}", step.name, last_lines(&log))),
-            Ended::Stopped => {
-                return Err(format!(
-                    "{} was stopped to protect the machine, not for a fault of the code",
-                    step.name
-                ));
-            }
-        }
-    }
-    println!("PASS: this is no full validation and gives no receipt; run `make validate`");
-    Ok(())
+        )
+        .after(&["clippy", "build"]),
+    ]
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "a test keeps its Home, and so the lock in it, to its end"
+)]
 mod tests {
     use super::*;
-    use crate::fake::FakeHost;
+    use crate::fake::{FakeHost, Home};
 
     /// The affected packages, and the files that affect none.
     fn names(changed: &[&str]) -> (Vec<String>, Vec<String>) {
@@ -233,7 +272,7 @@ mod tests {
 
     #[test]
     fn a_run_tests_the_package_that_embeds_a_changed_file() {
-        let root = tempfile::tempdir().expect("root");
+        let root = Home::new(tempfile::tempdir().expect("root"));
         for name in ["larch-a", "larch-b"] {
             let directory = root.path().join("crates").join(name);
             fs::create_dir_all(&directory).expect("directory");
@@ -251,13 +290,74 @@ mod tests {
             Some((Some(0), text.to_owned()))
         });
         run(&host, root.path(), 1).expect("a pass");
-        assert!(host.was_asked("cargo test --package larch-a --all-features"));
+        assert!(host.was_asked("cargo test --package larch-a --all-features --locked --no-run"));
+        assert!(
+            host.was_asked("cargo test --package larch-a --all-features --locked --no-fail-fast")
+        );
         assert!(!host.was_asked("larch-b"));
+        assert!(host.was_asked("validate-linters VALIDATE_CHANGED=1"));
+    }
+
+    #[test]
+    fn the_tests_wait_for_all_that_compiles() {
+        let affected = BTreeSet::from(["larch-a".to_owned()]);
+        let steps = compiled(Path::new("/clone"), &affected);
+        let names: Vec<&str> = steps.iter().map(|step| step.name.as_str()).collect();
+        assert_eq!(names, ["clippy", "build", "tests"]);
+        // That a step waits for all it needs is a test of `run.rs`.
+        assert_eq!(steps[2].needs, ["clippy", "build"]);
+        assert!(steps[..2].iter().all(|step| step.needs.is_empty()));
+    }
+
+    #[test]
+    fn a_second_quick_run_leaves_the_first_alone() {
+        let root = Home::new(tempfile::tempdir().expect("root"));
+        fs::create_dir(root.path().join("crates")).expect("directory");
+        let directory = root.path().join("target/validate/quick");
+        fs::create_dir_all(&directory).expect("directory");
+        let first = try_lock(&directory.join("lock")).expect("a lock");
+        assert!(first.is_some());
+        let host = FakeHost::default();
+        let why = run(&host, root.path(), 1).expect_err("the first still runs");
+        assert!(
+            why.starts_with("another `make validate-quick` runs"),
+            "{why}"
+        );
+        assert!(!host.was_asked("validate-linters"));
+        drop(first);
+        assert_eq!(run(&host, root.path(), 1), Ok(()));
+    }
+
+    #[test]
+    fn a_failed_linter_ends_what_is_compiled_and_is_shown_whole() {
+        let root = Home::new(tempfile::tempdir().expect("root"));
+        let directory = root.path().join("crates/larch-a");
+        fs::create_dir_all(&directory).expect("directory");
+        fs::write(directory.join("Cargo.toml"), "").expect("manifest");
+        let host = FakeHost::default();
+        host.answers(|line| match line {
+            _ if line.starts_with("git diff") => {
+                Some((Some(0), "crates/larch-a/src/lib.rs\n".to_owned()))
+            }
+            _ if line.contains("validate-linters") => Some((
+                Some(2),
+                format!("FAIL one\n{}FAIL two", "more\n".repeat(300)),
+            )),
+            _ => None,
+        });
+        let compiled = vec![("cargo clippy", 60), ("--no-run", 60)];
+        host.lasting.replace(compiled);
+        let why = run(&host, root.path(), 1).expect_err("a failure");
+        assert!(why.starts_with("linters failed\nFAIL one\n"), "{why}");
+        assert!(why.ends_with("more\nFAIL two"), "{why}");
+        assert_eq!(host.signalled().len(), 2);
+        assert!(host.clock.get() < 60);
+        assert!(!host.was_asked("--test-threads"));
     }
 
     #[test]
     fn a_search_that_was_interrupted_is_not_one_that_found_nothing() {
-        let root = tempfile::tempdir().expect("root");
+        let root = Home::new(tempfile::tempdir().expect("root"));
         fs::create_dir(root.path().join("crates")).expect("directory");
         let search = |code: Option<i32>| {
             let host = FakeHost::default();

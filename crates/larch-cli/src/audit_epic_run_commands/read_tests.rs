@@ -27,7 +27,7 @@ pub(super) mod audit_epic_run_read_tests {
             parse_utc,
         },
     };
-    use larch_test_support::FakeRunForge;
+    use larch_test_support::{FakeRunForge, RunFolder};
     use std::{
         fmt::Write as _,
         fs,
@@ -52,7 +52,7 @@ pub(super) mod audit_epic_run_read_tests {
     pub struct World {
         pub forge: Arc<FakeRunForge>,
         pub kind: ForgeKind,
-        run: tempfile::TempDir,
+        run: PathBuf,
     }
 
     impl Drop for World {
@@ -65,9 +65,18 @@ pub(super) mod audit_epic_run_read_tests {
 
     impl World {
         pub fn new(kind: ForgeKind, body: &str) -> Self {
-            let forge = Arc::new(FakeRunForge::new(kind));
-            let run = tempfile::tempdir().expect("run"); // lint-tempfile-dir: ok a disposable run directory per test
-            let world = Self { forge, kind, run };
+            let world = Self::on(kind, body, RunFolder::new().path().to_owned());
+            world.fresh_run();
+            world
+        }
+
+        /// A world whose run directory is `run`, as it is there.
+        pub fn on(kind: ForgeKind, body: &str, run: PathBuf) -> Self {
+            let world = Self {
+                forge: Arc::new(FakeRunForge::new(kind)),
+                kind,
+                run,
+            };
             world
                 .forge
                 .add_issue(world.epic(), "[EPIC] Ship", &world.own(body));
@@ -78,7 +87,6 @@ pub(super) mod audit_epic_run_read_tests {
             // No binding of this machine's own is found.
             let home = world.path().join("home").display().to_string();
             set_test_env(Some([("HOME".to_owned(), home)].into()));
-            world.fresh_run();
             world
         }
 
@@ -127,13 +135,13 @@ pub(super) mod audit_epic_run_read_tests {
         }
 
         /// Give the audit an unread run directory.
-        fn fresh_run(&self) {
+        pub fn fresh_run(&self) {
             self.fresh_run_on("forge.test");
         }
 
         /// [`Self::fresh_run`] for an audit that started on `host`.
         fn fresh_run_on(&self, host: &str) {
-            for entry in fs::read_dir(self.run.path()).expect("run").flatten() {
+            for entry in fs::read_dir(&self.run).expect("run").flatten() {
                 if entry.path().is_dir() {
                     fs::remove_dir_all(entry.path()).expect("remove");
                 } else {
@@ -157,7 +165,7 @@ pub(super) mod audit_epic_run_read_tests {
                 },
                 read: None,
             };
-            fs::write(self.run.path().join(RUN_FILE), facts.render()).expect("run.tsv");
+            fs::write(self.run.join(RUN_FILE), facts.render()).expect("run.tsv");
         }
 
         fn set_body(&self, body: &str) {
@@ -218,11 +226,11 @@ pub(super) mod audit_epic_run_read_tests {
         }
 
         pub fn path(&self) -> PathBuf {
-            self.run.path().to_path_buf()
+            self.run.clone()
         }
 
         pub fn file(&self, name: &str) -> String {
-            fs::read_to_string(self.run.path().join(name))
+            fs::read_to_string(self.run.join(name))
                 .unwrap_or_else(|error| panic!("{name}: {error}"))
         }
 
@@ -348,7 +356,7 @@ Instead: nothing
     fn dump(world: &World, lines: &[String]) -> String {
         let base = world.path().display().to_string();
         let mut text = lines.join("\n") + "\n";
-        let mut names: Vec<String> = fs::read_dir(world.run.path())
+        let mut names: Vec<String> = fs::read_dir(&world.run)
             .expect("run")
             .flatten()
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
@@ -1937,7 +1945,7 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
         );
     }
 
-    pub const LARCH: &str = "zhupanov/larch";
+    pub const LARCH: &str = "zhupanator/larch";
     pub const SKILL: &str = "skills/implement-epic/SKILL.md";
 
     /// A GitHub of larch's own, beside the epic's forge, whose default branch
@@ -2047,7 +2055,7 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
             // The walk starts at the head that was read, not at the branch.
             let walks = github.state().first_parent_reads.clone();
             assert_eq!(walks.len(), 1, "{walks:?}");
-            assert!(walks[0].starts_with("zhupanov/larch late "), "{walks:?}");
+            assert!(walks[0].starts_with("zhupanator/larch late "), "{walks:?}");
         });
     }
 
@@ -2098,7 +2106,7 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
         assert_eq!(world.file("skill-commits.tsv").lines().count(), 1);
         assert!(lines.contains(&"skills 0".to_owned()), "{lines:?}");
         let walks = github.state().first_parent_reads.clone();
-        assert!(walks[0].starts_with("zhupanov/larch head "), "{walks:?}");
+        assert!(walks[0].starts_with("zhupanator/larch head "), "{walks:?}");
     }
 
     /// The epic's reference, its URL, and the URL of another host's epic.
@@ -2135,9 +2143,13 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                     ("c1", "07:00:00", "Before", &[SKILL]),
                 ],
             );
-            github.add_issue("zhupanov/larch#41", "Bug", "Fixes acme/widgets#40");
-            github.add_issue("zhupanov/larch#42", "Found by a run", &format!("In {url}."));
-            github.add_issue("zhupanov/larch#43", "Other", "Unrelated");
+            github.add_issue("zhupanator/larch#41", "Bug", "Fixes acme/widgets#40");
+            github.add_issue(
+                "zhupanator/larch#42",
+                "Found by a run",
+                &format!("In {url}."),
+            );
+            github.add_issue("zhupanator/larch#43", "Other", "Unrelated");
             github.add_issue("acme/widgets#40", "The wait", "Hung");
             let widget = "https://github.com/acme/widgets/issues/40";
             anomalies(world, "13", EARLY, &[(1, "- no bug"), (31, widget)]);
@@ -2210,6 +2222,58 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
             assert_eq!(world.forge.state().calls, Vec::<String>::new());
             assert_eq!(github.state().calls, Vec::<String>::new());
         });
+    }
+
+    #[test]
+    fn larchs_own_records_from_before_its_move_are_still_larchs() {
+        let world = World::new(
+            ForgeKind::GitHub,
+            &body(&state_text().replace("acme/app#7", "zhupanov/larch#7")),
+        );
+        let github = upstream(
+            LARCH,
+            &[
+                ("c1", "09:01:00", "Fixes #40", &[SKILL]),
+                ("c0", "07:00:00", "Before", &[SKILL]),
+            ],
+        );
+        github.add_issue("zhupanator/larch#40", "The wait", "Hung");
+        // The epic's forge answers for the present name alone, as GitHub's API
+        // redirects the old one.
+        world
+            .forge
+            .add_issue("zhupanator/larch#40", "The wait", "Hung");
+        world.forge.add_issue("zhupanator/larch#7", "Found", "");
+        world.forge.add_project("zhupanator/larch");
+        let merged = commit("3333333", "09:00:00", &[]);
+        world
+            .forge
+            .state()
+            .branch_commits
+            .insert("zhupanator/larch:main".to_owned(), vec![merged]);
+        let text = "### s1\n- 2026-01-02T09:00:00Z merged: zhupanov/larch#4 3333333\n";
+        world.post("12", &format!("timeline:{EARLY}"), text);
+        let old = "https://github.com/zhupanov/larch/issues/40";
+        anomalies(&world, "13", EARLY, &[(1, old), (2, "zhupanov/larch#40")]);
+        world.read();
+        let states: Vec<String> = world
+            .rows("anomalies.tsv")
+            .iter()
+            .map(|row| row.split('\t').nth(6).expect("state").to_owned())
+            .collect();
+        // The URL is on another host than the test forge's.
+        assert_eq!(states, ["unknown", "opened"]);
+        assert_eq!(
+            world.rows("bugs.tsv"),
+            ["zhupanov/larch#7\ts1\t-\topened\t-\t-\t?"]
+        );
+        assert_eq!(
+            world.rows("merges.tsv"),
+            ["zhupanov/larch\tmain\t3333333\t2026-01-02T09:00:00Z\tyes"]
+        );
+        let row = world.rows("skill-commits.tsv").remove(0);
+        let why = format!("explicit fix\tzhupanator/larch#40: {EARLY} A1, {EARLY} A2");
+        assert!(row.ends_with(&why), "{row}");
     }
 
     #[test]

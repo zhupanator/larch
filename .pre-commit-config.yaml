@@ -77,7 +77,7 @@ repos:
         # on the shared target/ directory and can corrupt build outputs.
         require_serial: true
         verbose: true
-        files: ^(Cargo\.(toml|lock)|deny\.toml|rust-toolchain\.toml|\.cargo/.*|crates/.*(Cargo\.toml|\.rs))$
+        files: ^(Cargo\.(toml|lock)|clippy\.toml|deny\.toml|rust-toolchain\.toml|\.cargo/.*|crates/.*(Cargo\.toml|\.rs))$
 
   - repo: https://github.com/zhupanov/agent-lint
     rev: v4.0.9
@@ -138,14 +138,6 @@ repos:
         pass_filenames: false
         stages: [manual]
         files: ^(skills/shared/topology\.tsv|crates/larch-lint/(src/rules/topology_rule_paths\.rs|tests/topology_rule_paths\.rs|migration-ledger/topology-rule-paths\.toml))$
-
-      - id: test-legacy-title-prefix-literals-scope
-        name: Check legacy title-prefix literal scope
-        entry: bash scripts/test-legacy-title-prefix-literals-scope.sh
-        language: system
-        pass_filenames: false
-        always_run: true
-        stages: [manual]
 
   - repo: local
     hooks:

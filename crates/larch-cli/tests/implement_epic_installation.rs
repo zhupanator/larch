@@ -4,6 +4,7 @@
 //! compares an executable with the run's pin before it runs or installs it.
 
 use assert_cmd::{Command, cargo::cargo_bin};
+use larch_test_support::install_script;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -59,11 +60,11 @@ fn output(sandbox: &Path, binary: &Path, root: &Path, verb: &[&str]) -> std::pro
         .expect("run larch")
 }
 
+/// Put `script` at `path`. The tests compare the installed files, so each has
+/// the bytes of its own.
 fn executable(path: &Path, script: &str) {
-    put(path, script.as_bytes());
-    let mut mode = fs::metadata(path).expect("mode").permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
-    fs::set_permissions(path, mode).expect("executable");
+    fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+    install_script(path, script);
 }
 
 /// A protocol-2 run with step `s1`, and the loop its `run.tsv` names.
@@ -148,8 +149,7 @@ fn an_upgrade_runs_the_original_and_a_changed_one_stops() {
     let original = old.join("bin/larch");
     let mark = sandbox.join("ran");
     let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$CLAUDE_PLUGIN_ROOT $*\" >> \"{}\"\n",
-        mark.display()
+        "#!/bin/bash\n{SANDBOX}\nprintf '%s\\n' \"$CLAUDE_PLUGIN_ROOT $*\" >> \"$at/ran\"\n"
     );
     executable(&original, &script);
     make_run(&sandbox);
@@ -196,14 +196,34 @@ fn an_upgrade_runs_the_original_and_a_changed_one_stops() {
 /// The version this build's executable reports.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Put this build's larch at `binary`, afresh.
-fn put_larch(binary: &Path) {
-    let _ = fs::remove_file(binary);
-    fs::copy(cargo_bin("larch"), binary).expect("larch");
+/// The shell's lines that set `at` to the sandbox, by the script's own path:
+/// `cache/<version>/<folder>/<name>` or a patched copy's below `.local`. So the
+/// same script serves every test, whatever the folders above the sandbox are.
+const SANDBOX: &str = r#"at=${0%/*/*/*}
+case "$at" in */cache) at=${at%/cache} ;; *) at=${0%/.local/*} ;; esac"#;
+
+/// A script that notes in the sandbox's `replacement` that it ran, and goes on
+/// with `rest`.
+fn replacement(rest: &str) -> String {
+    format!("#!/bin/bash\n{SANDBOX}\nprintf '%s\\n' \"$*\" >> \"$at/replacement\"\n{rest}")
 }
 
-/// This build as the plugin installed in the sandbox: its root, its script
-/// and its executable.
+/// An executable of `version` that `scripts/larch.sh` takes for larch and that
+/// checks nothing: it notes that it ran, prints the sandbox's `say` and exits
+/// with its `code`.
+fn stand_in(version: &str) -> String {
+    let target = match std::env::consts::OS {
+        "macos" => "apple-darwin",
+        _ => "unknown-linux-gnu",
+    };
+    let target = format!("{}-{target}", std::env::consts::ARCH);
+    format!(
+        "#!/bin/bash\n{SANDBOX}\ncase \"$1\" in --version) echo 'larch {version}'; exit;; bootstrap) printf '{{\"schema_version\":1,\"version\":\"{version}\",\"target\":\"{target}\"}}\\n'; exit;; esac\nprintf '%s\\n' \"{version} $CLAUDE_PLUGIN_ROOT $*\" >> \"$at/ran\"\n[ ! -f \"$at/say\" ] || cat \"$at/say\"\n[ ! -f \"$at/code\" ] || exit \"$(cat \"$at/code\")\"\n"
+    )
+}
+
+/// This version as the plugin installed in the sandbox, with a [`stand_in`]
+/// for larch: its root, its script and its executable.
 fn plugin_here(sandbox: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let root = sandbox.join("cache").join(VERSION);
     let script = root.join("scripts/larch.sh");
@@ -212,8 +232,7 @@ fn plugin_here(sandbox: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let plugin = format!("{{\n  \"name\": \"larch\",\n  \"version\": \"{VERSION}\"\n}}\n");
     put(&root.join(".claude-plugin/plugin.json"), plugin.as_bytes());
     let binary = root.join("bin/larch");
-    fs::create_dir_all(root.join("bin")).expect("bin");
-    put_larch(&binary);
+    executable(&binary, &stand_in(VERSION));
     (root, script, binary)
 }
 
@@ -225,6 +244,15 @@ fn start_loop(sandbox: &Path, root: &Path, epic: &str, extra: &[&str]) -> (bool,
     run_alone(sandbox, &script, root, &[&verb, extra].concat())
 }
 
+/// The script at `root` runs the [`stand_in`] there to log `text`.
+fn the_original_runs(sandbox: &Path, root: &Path, text: &str) {
+    let (done, why) = log(sandbox, &root.join("scripts/larch.sh"), root, text);
+    assert!(done, "{why}");
+    let ran = ran(sandbox);
+    let here = format!("{VERSION} {} implement-epic log", root.display());
+    assert!(ran.starts_with(&here) && ran.contains(text), "{ran}");
+}
+
 /// `scripts/larch.sh` never runs, asks the version of, or installs an
 /// executable in the place of the one a run is held to.
 #[test]
@@ -232,18 +260,13 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
     let temp = TempDir::new().expect("sandbox");
     let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
     let (root, script, binary) = plugin_here(&sandbox);
-    let install = || put_larch(&binary);
     make_run(&sandbox);
     let files = [".claude-plugin/plugin.json", "scripts/larch.sh"];
     keep(&sandbox, &pin(&root, VERSION, &sha(&binary), &files));
-    let (done, why) = log(&sandbox, &script, &root, "the original");
-    assert!(done, "{why}");
+    the_original_runs(&sandbox, &root, "the original");
 
-    let mark = sandbox.join("ran");
-    let replacement = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\necho \"larch {VERSION}\"\n",
-        mark.display()
-    );
+    let mark = sandbox.join("replacement");
+    let replacement = replacement(&format!("echo 'larch {VERSION}'\n"));
     let run_dir = sandbox.join("run");
     let step = format!("{}/steps/s1", run_dir.display());
     let looped = format!("--loop={}", sandbox.join("loop").display());
@@ -268,7 +291,8 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
         }
         let refused = |what: &str, (done, why): (bool, String)| {
             assert!(!done, "{what} ran");
-            assert!(why.starts_with("refused the run of "), "{what}: {why}");
+            assert!(why.starts_with("refused "), "{what}: {why}");
+            assert!(why.contains("the run of "), "{what}: {why}");
             let needs = format!("it needs larch {VERSION} (executable ");
             assert!(why.contains(&needs), "{what}: {why}");
             assert!(why.contains("approvals restore`"), "{what}: {why}");
@@ -326,9 +350,9 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
     }
     run_alone(&sandbox, &script, &root, &["loop-hold", &looped, "--words", "x"]);
     assert!(mark.exists(), "loop-hold works with any larch");
-    install();
-    let (done, why) = log(&sandbox, &script, &root, "restored");
-    assert!(done, "{why}");
+    assert_eq!(ran(&sandbox), "", "the original ran without its executable");
+    executable(&binary, &stand_in(VERSION));
+    the_original_runs(&sandbox, &root, "restored");
 }
 
 /// The kept executable alone is no reason to install another.
@@ -344,16 +368,14 @@ fn the_script_tells_a_broken_installation() {
     put(&own.join("sessions.tsv"), b"session\n1\ti\tl\tt\tepic\t-\t-\n");
     let held = pin(&root, VERSION, &sha(&binary), &files);
     put(&own.join("installation.tsv"), held.as_bytes());
-    let mark = sandbox.join("ran");
+    let mark = sandbox.join("replacement");
     let start = |epic: &str, extra: &[&str]| start_loop(&sandbox, &root, epic, extra);
-    let replacement = format!("#!/bin/sh\nprintf x >> \"{}\"\n", mark.display());
-    executable(&binary, &replacement);
+    executable(&binary, &replacement(""));
     assert!(!start("#1", &[]).0 && !mark.exists());
 
     // The kept executable that fails its checks is never installed over, and
     // a lost manifest gets the same refusal.
-    let broken = format!("#!/bin/sh\nprintf x >> \"{}\"\nexit 1\n", mark.display());
-    executable(&binary, &broken);
+    executable(&binary, &replacement("exit 1\n"));
     keep(&sandbox, &pin(&root, VERSION, &sha(&binary), &files));
     let (done, why) = log(&sandbox, &script, &root, "broken");
     assert!(!done && why.contains("refused the run of a/app#1 "), "{why}");
@@ -372,7 +394,12 @@ fn patched_copy(sandbox: &Path, root: &Path, files: &[&str]) -> PathBuf {
     for file in files.iter().chain(&["bin/larch"]) {
         let to = patched.join(file);
         fs::create_dir_all(to.parent().expect("parent")).expect("dir");
-        fs::copy(root.join(file), to).expect("copied");
+        match fs::read_to_string(root.join(file)) {
+            Ok(script) if script.starts_with("#!") => install_script(&to, &script),
+            _ => {
+                fs::copy(root.join(file), to).expect("copied");
+            }
+        }
     }
     put(&patched.join("patch.json"), b"{}\n");
     let receipt = format!(
@@ -388,12 +415,17 @@ fn patched_copy(sandbox: &Path, root: &Path, files: &[&str]) -> PathBuf {
 }
 
 /// A run goes on with the release it was started by: a local patched copy of
-/// that release (#9916) is refused, and changes nothing of the run.
+/// that release (#9916) is refused, and changes nothing of the run. The release
+/// and the copy each have this build's larch as a file of their own, as the
+/// script demands, but only the copy's is ever started: macOS takes seconds to
+/// check such a file first.
 #[test]
 fn a_patched_copy_is_refused_for_a_pinned_run() {
     let temp = TempDir::new().expect("sandbox");
     let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
     let (root, script, binary) = plugin_here(&sandbox);
+    fs::remove_file(&binary).expect("stand-in");
+    fs::copy(cargo_bin("larch"), &binary).expect("larch");
     make_run(&sandbox);
     let files = [".claude-plugin/plugin.json", "scripts/larch.sh"];
     let pinned = pin(&root, VERSION, &sha(&binary), &files);
@@ -424,17 +456,27 @@ fn a_patched_copy_is_refused_for_a_pinned_run() {
         let kept = fs::read_to_string(sandbox.join(dir).join("installation.tsv")).expect("pin");
         assert_eq!(kept, pinned);
     }
-    assert!(!sandbox.join("run/steps/s1/log.md").exists(), "the run is unchanged");
+    let logged = sandbox.join("run/steps/s1/log.md");
+    assert!(!logged.exists(), "the run is unchanged");
+    // The release's own file is as it was. The copy's takes its place: macOS has
+    // checked that one, and a moved folder leaves it so.
+    let meta = fs::symlink_metadata(&binary).expect("the release's own");
+    let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
+    assert!(meta.is_file() && mode & 0o100 != 0, "{meta:?}");
+    assert_eq!(pin(&root, VERSION, &sha(&binary), &files), pinned);
+    fs::remove_dir_all(root.join("bin")).expect("the release's own");
+    fs::rename(patched.join("bin"), root.join("bin")).expect("the release's again");
     let (done, why) = log(&sandbox, &script, &root, "by the release");
     assert!(done, "{why}");
+    let logged = fs::read_to_string(logged).expect("log");
+    assert!(logged.contains("by the release"), "{logged}");
 }
 
 /// What a pin of an installation [`two_installed`] makes lists.
 const FILES: [&str; 3] = [".claude-plugin/plugin.json", BRIEF, "scripts/larch.sh"];
 
-/// Larch 60.0.0 and 61.0.0 in one plugin cache, each with this script. Their
-/// executables check nothing: they note that they ran, print the sandbox's
-/// `say` and exit with its `code`.
+/// Larch 60.0.0 and 61.0.0 in one plugin cache, each with this script and a
+/// [`stand_in`] for its executable.
 fn two_installed(sandbox: &Path) -> [PathBuf; 2] {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/larch.sh");
     let source = fs::read_to_string(source).expect("script");
@@ -443,12 +485,7 @@ fn two_installed(sandbox: &Path) -> [PathBuf; 2] {
         let plugin = format!("{{\n  \"version\": \"{version}\"\n}}\n");
         put(&root.join(".claude-plugin/plugin.json"), plugin.as_bytes());
         put(&root.join(BRIEF), version.as_bytes());
-        let target = r#"$(uname -m | sed s/arm64/aarch64/)-$([ "$(uname)" = Darwin ] && echo apple-darwin || echo unknown-linux-gnu)"#;
-        let at = sandbox.display();
-        let binary = format!(
-            "#!/bin/sh\ncase \"$1\" in --version) echo 'larch {version}'; exit;; bootstrap) printf '{{\"schema_version\":1,\"version\":\"{version}\",\"target\":\"%s\"}}\\n' \"{target}\"; exit;; esac\nprintf '%s\\n' \"{version} $CLAUDE_PLUGIN_ROOT $*\" >> \"{at}/ran\"\n[ ! -f \"{at}/say\" ] || cat \"{at}/say\"\n[ ! -f \"{at}/code\" ] || exit \"$(cat \"{at}/code\")\"\n"
-        );
-        executable(&root.join("bin/larch"), &binary);
+        executable(&root.join("bin/larch"), &stand_in(version));
         executable(&root.join("scripts/larch.sh"), &source);
         root
     })
@@ -685,8 +722,8 @@ fn the_restoration_command_names_its_installation() {
     let [old, new] = two_installed(&sandbox);
     looped(&sandbox, LOOP, "a/app#1", &old, "tripwire");
     let rejected = old.join("bin/larch");
-    let mark = sandbox.join("rejected");
-    executable(&rejected, &format!("#!/bin/sh\nprintf x >> \"{}\"\n", mark.display()));
+    let mark = sandbox.join("replacement");
+    executable(&rejected, &replacement(""));
     let refused = || start_said(&sandbox, &old, "a/app#1", &[]).1;
     let why = refused();
     let at = new.display();
@@ -756,12 +793,20 @@ fn a_number_never_chooses_an_installation() {
     let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
     let [old, new] = two_installed(&sandbox);
     let other = looped(&sandbox, "loop-github.com_2fb_2fapp_231", "b/app#1", &old, "tripwire");
+    let kept = fs::read(other.join("sessions.tsv")).expect("ledger");
     let start = |epic: &str| start_said(&sandbox, &new, epic, &[]);
     let refused = |epic: &str, named: &str| {
         let (said, why) = start(epic);
         assert_eq!(said, "", "{why}");
-        assert!(why.starts_with(&format!("refused the run of {named} ")), "{why}");
-        assert!(why.contains("the full reference or the URL"), "{why}");
+        // What the reference must say comes first (#10130): the commands after
+        // it are those of the loop it matched.
+        let first = format!("refused `{epic}` alone does not say whose epic it is. Give the full reference, ");
+        assert!(why.starts_with(&first), "{why}");
+        let matched = why.split("It matched the stopped run of ").nth(1).expect("the loops");
+        let (matched, _) = matched.split_once(". ").expect("sentence");
+        assert!(matched.split(", ").any(|epic| epic == named), "{why}");
+        assert!(why.contains(&format!(": the run of {named} keeps")), "{why}");
+        assert!(why.contains("`implement-epic loop-relocate --loop /"), "{why}");
         assert_eq!(ran(&sandbox), "", "nothing ran");
     };
     let git = sandbox.join(".git");
@@ -787,6 +832,7 @@ fn a_number_never_chooses_an_installation() {
             assert!(ran(&sandbox).starts_with("61.0.0 "), "{epic}: {why}");
         }
         assert_eq!(start("b/app#1").0, handover(&old));
+        assert_eq!(fs::read(other.join("sessions.tsv")).expect("ledger"), kept, "left as it was");
     }
     // A number goes on with the running installation when that is the one.
     fs::remove_dir_all(other).expect("other");
@@ -798,6 +844,19 @@ fn a_number_never_chooses_an_installation() {
     looped(&sandbox, "loop-two.test_3a8443_2fg_2fsub_261", "g/sub&1", &new, "tripwire");
     refused("g/sub&1", "g/sub&1");
     refused("&1", "g/sub&1");
+    // One that ended at its limit counts too, by the continuation that this
+    // machine alone holds.
+    let limited = looped(&sandbox, "loop-github.com_2fc_2fapp_231", "c/app#1", &old, "limit");
+    let held = run_of(&limited, "c-app-1", "c/app#1");
+    put(&limited.join("resume"), format!("/implement-epic c/app#1 {held} --limit 2\n").as_bytes());
+    looped(&sandbox, "loop-github.com_2fd_2fapp_231", "d/app#1", &old, "tripwire");
+    for named in ["c/app#1", "d/app#1"] {
+        let (said, why) = start("1");
+        assert_eq!(said, "", "{why}");
+        let matched = why.split("It matched the stopped run of ").nth(1).expect("the loops");
+        let (matched, _) = matched.split_once(". ").expect("sentence");
+        assert_eq!(matched.matches(named).count(), 1, "{matched}");
+    }
     assert_eq!(start("https://one.test/groups/g/sub/-/epics/1").0, handover(&old));
     for url in ["https://Two.test:8443/groups/g/sub/-/work_items/1/", "https://three.test/groups/g/sub/-/epics/1"] {
         let (_, why) = start(url);
@@ -1232,30 +1291,45 @@ fn a_verb_of_a_gitlab_run_works_outside_a_checkout() {
     let temp = TempDir::new().expect("sandbox");
     let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
     let (root, script, binary) = plugin_here(&sandbox);
-    make_run(&sandbox);
+    let larch = cargo_bin("larch");
     let epic = "g&3";
     let files = [".claude-plugin/plugin.json", "scripts/larch.sh"];
-    let pinned = pin(&root, VERSION, &sha(&binary), &files);
-    let of = sandbox.join("implement-epic/loop-g.example_2fg_263");
-    let own = of.display().to_string();
-    for (name, text) in [("epic", "g&3\n"), ("protocol", "2\n"), ("installation.tsv", pinned.as_str())] {
-        put(&of.join(name), text.as_bytes());
-    }
-    put(&sandbox.join("run/epic"), b"g&3\n");
-    put(&sandbox.join("run/run.tsv"), format!("epic\t{epic}\nid\tj\nloop\t{own}\nloop_id\tj\n").as_bytes());
-    put(&sandbox.join("run/installation.tsv"), pinned.as_bytes());
-    record_of(&sandbox, epic, &own, &pinned);
-    let (done, why) = log(&sandbox, &script, &root, "never moved");
-    assert!(done, "{why}");
-    let from = pin(&root, "1.0.0", &sha(&binary), &files);
-    let rows = "session\tid\tloop\tlaunched\tcontinuation\tverdict\twhy\n1\ti\tl\tt\tepic\tblocked\t-\n2\tj\tj\tt\tepic\t-\t-\n";
-    put(&of.join("sessions.tsv"), rows.as_bytes());
-    record_move(&sandbox, epic, &of, (&sandbox.join("old"), &from), (&root, &pinned));
-    let (done, why) = log(&sandbox, &binary, &root, "moved");
-    assert!(done, "{why}");
-    put(&of.join("sessions.tsv"), rows.split_inclusive('\n').take(2).collect::<String>().as_bytes());
-    for by in [&script, &binary] {
+    // The script judges for itself, and so does larch: each by a run held to the
+    // executable that it runs.
+    for (by, held) in [(&script, &binary), (&larch, &larch)] {
+        make_run(&sandbox);
+        let pinned = pin(&root, VERSION, &sha(held), &files);
+        let of = sandbox.join("implement-epic/loop-g.example_2fg_263");
+        let own = of.display().to_string();
+        for (name, text) in [("epic", "g&3\n"), ("protocol", "2\n"), ("installation.tsv", pinned.as_str())] {
+            put(&of.join(name), text.as_bytes());
+        }
+        put(&sandbox.join("run/epic"), b"g&3\n");
+        put(&sandbox.join("run/run.tsv"), format!("epic\t{epic}\nid\tj\nloop\t{own}\nloop_id\tj\n").as_bytes());
+        put(&sandbox.join("run/installation.tsv"), pinned.as_bytes());
+        record_of(&sandbox, epic, &own, &pinned);
+        let logs = |text: &str| {
+            let (done, why) = log(&sandbox, by, &root, text);
+            assert!(done, "{why}");
+            let logged = if by == &script {
+                ran(&sandbox)
+            } else {
+                fs::read_to_string(sandbox.join("run/steps/s1/log.md")).expect("log")
+            };
+            assert!(logged.contains(text), "{logged}");
+        };
+        logs("never moved");
+        let from = pin(&root, "1.0.0", &sha(held), &files);
+        let rows = "session\tid\tloop\tlaunched\tcontinuation\tverdict\twhy\n1\ti\tl\tt\tepic\tblocked\t-\n2\tj\tj\tt\tepic\t-\t-\n";
+        put(&of.join("sessions.tsv"), rows.as_bytes());
+        record_move(&sandbox, epic, &of, (&sandbox.join("old"), &from), (&root, &pinned));
+        logs("after the move");
+        put(&of.join("sessions.tsv"), rows.split_inclusive('\n').take(2).collect::<String>().as_bytes());
         let (done, why) = log(&sandbox, by, &root, "prepared");
         assert!(!done && why.contains("its next session is not started"), "{why}");
+        assert_eq!(ran(&sandbox), "", "nothing ran");
+        for left in ["run", "loop", "implement-epic", ".local"] {
+            fs::remove_dir_all(sandbox.join(left)).expect("the next one's");
+        }
     }
 }

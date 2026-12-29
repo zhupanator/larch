@@ -190,7 +190,7 @@ fn temporary(path: &Path) -> PathBuf {
 }
 
 /// Create `path` holding `line`, whole: written to a file of its own, then
-/// hard-linked into place, so it is never seen half-written. Returns whether
+/// published ([`crate::publish`]), so it is never seen half-written. Returns whether
 /// it was made; `false` when it is there already.
 ///
 /// # Errors
@@ -198,9 +198,7 @@ fn temporary(path: &Path) -> PathBuf {
 pub fn create(path: &Path, line: &str) -> Result<bool, String> {
     let aside = temporary(path);
     fs::write(&aside, line).map_err(|error| format!("{}: {error}", aside.display()))?;
-    let linked = fs::hard_link(&aside, path);
-    let _ = fs::remove_file(&aside);
-    match linked {
+    match crate::publish::publish_new(&aside, path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
         Err(error) => Err(format!("{}: {error}", path.display())),
@@ -392,7 +390,40 @@ pub fn bypassed(line: &str) -> Option<(String, String)> {
     (!what.is_empty()).then(|| (what.to_owned(), url.trim().to_owned()))
 }
 
-/// `note` with `added` after it and a `; `.
+/// Parts the notes that a step's note is made of (#10081).
+pub const NOTE_SEPARATOR: &str = " ; ";
+
+/// The parts of a step's `note`, trimmed: a reader finds its own whether
+/// [`NOTE_SEPARATOR`] parts them or the bare `; ` of earlier runs.
+pub fn note_parts(note: &str) -> impl Iterator<Item = &str> {
+    note.split("; ").map(str::trim)
+}
+
+/// `note` without the [`note_parts`] that `gone` names. What was on both
+/// sides of one is parted by [`NOTE_SEPARATOR`]; any other semicolon, which
+/// may be a sentence's own, stays as it was.
+#[must_use]
+pub fn note_without(note: &str, gone: impl Fn(&str) -> bool) -> String {
+    let mut kept = String::new();
+    let mut cut = false;
+    for part in note.split("; ") {
+        if gone(part.trim()) {
+            cut = true;
+            continue;
+        }
+        if cut && !kept.is_empty() {
+            kept.truncate(kept.trim_end().len());
+            kept.push_str(NOTE_SEPARATOR);
+        } else if !kept.is_empty() {
+            kept.push_str("; ");
+        }
+        kept.push_str(part);
+        cut = false;
+    }
+    kept.trim().to_owned()
+}
+
+/// `note` with `added` after it and a [`NOTE_SEPARATOR`].
 ///
 /// A note of `-` or none becomes `added` alone. A note that has `added` as an
 /// entry already, wherever it stands, is kept, so a record made again adds
@@ -403,10 +434,11 @@ pub fn with_note(note: &str, added: &str) -> String {
     if note.is_empty() || note == "-" {
         return added.to_owned();
     }
-    if format!("; {note}; ").contains(&format!("; {added}; ")) {
+    let parts = |text| note_parts(text).collect::<Vec<_>>().join("; ");
+    if format!("; {}; ", parts(note)).contains(&format!("; {}; ", parts(added))) {
         return note.to_owned();
     }
-    format!("{note}; {added}")
+    format!("{note}{NOTE_SEPARATOR}{added}")
 }
 
 /// GitHub's lift (#9199): one admin merge at the agreed head.
@@ -529,7 +561,7 @@ fn cap(settings: &LiftSettings) -> String {
 /// Why a lift stopped when a stop signal came.
 pub const INTERRUPTED: &str = "interrupted by a signal";
 
-/// Why a lift stopped when the head no longer holds the target's tip: the
+/// Why a lift stopped when the head lacks a target's tip the forge insists on: the
 /// landing brings the base in and starts over.
 const BASE_ADVANCED: &str = "the target advanced past the head's base";
 
@@ -586,7 +618,7 @@ fn read_failed(failure: &Failure) -> Stop {
 
 /// The PR read again before an admin merge: open, marked ready, at `head`, its
 /// requirement for the merge's method `lift`, and, read after the requirement, the
-/// same base branch and head, with the target's tip in the head. The PR as
+/// same base branch and head, not behind a base the forge insists on. The PR as
 /// read first and what owes its approval.
 async fn reread(
     forge: &dyn RunForge,
@@ -660,6 +692,10 @@ fn lift_outcome(result: MergeResult, what: &str, url: &str) -> LiftReport {
         MergeResult::MethodNotAllowed => "GitHub does not allow the merge method".to_owned(),
         MergeResult::Queued => "GitHub queued the PR".to_owned(),
         MergeResult::QueueRed(why) => format!("the queue removed the PR: {why}"),
+        MergeResult::Moved { answer, failure } => match &**answer {
+            MergeResult::Unknown(message) => format!("merge outcome unknown: {message}; {failure}"),
+            _ => format!("GitHub refused the merge: {failure}"),
+        },
     };
     LiftReport {
         lines: vec![format!("lifted none\t{why}")],

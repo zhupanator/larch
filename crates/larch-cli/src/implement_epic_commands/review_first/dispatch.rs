@@ -17,11 +17,14 @@ use crate::{
         binding::with_forge,
         bindings,
         clone::clone_verb,
-        locks,
         outstanding::{self, Outstanding},
         posting::{self, UNCONFIRMED_EXIT},
         read_optional_file,
-        review_cli::panel::{Took, left, log_review, panel_asked, review_panel_holding, standing},
+        review_cli::{
+            lost::{self, Lost, cut_off, keep_saved, none_uncertain, settled, write_end},
+            panel::{Took, left, log_review, panel_asked, review_panel_holding, standing},
+            sorting::{self, JUDGE, UNCERTAIN_EXIT},
+        },
         round_files::{counting_files, write_durable},
         round_inputs,
         work::usage_rows,
@@ -32,11 +35,9 @@ use larch_core::{
     implement_epic::{
         calls::Calls,
         checks::Files,
-        cost::cli::{LOST, UsageRow},
         forge::RunForge,
         inputs::{self, Inputs},
         panel_pins::{Cli, Role},
-        panel_sessions::{Writer, writer_file},
         preparation::{finishing, sorting_due, untriaged},
         reviewed::reviewer_file,
         rounds,
@@ -48,12 +49,7 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
-    thread,
-    time::{Duration, Instant},
 };
-
-/// Exit status of a round held by a call whose outcome nobody knows.
-const UNCERTAIN_EXIT: u8 = 7;
 
 /// Exit status of a refusal no call was spent on, a clone's among them.
 const REFUSED_EXIT: u8 = 1;
@@ -64,17 +60,11 @@ const UNANSWERED_EXIT: u8 = 2;
 /// The budget of the job, as the instructions give a reviewer call's.
 const BUDGET_SECONDS: u32 = 7500;
 
-/// How long a job waits for a call another command has under way.
-const UNDER_WAY: Duration = Duration::from_mins(30);
-
 /// The dispatcher's lock in the step's directory: one job of it at a time.
 const LOCK: &str = ".review-first.lock";
 
 /// The job whose lines were given last.
 const TOLD: &str = ".review-first-told";
-
-/// What `--spent` names the judge's call by.
-const JUDGE: &str = Role::Sort.as_str();
 
 /// Starts a job of the step's directory by its name and its command's words.
 type Start<'a> = &'a dyn Fn(&Path, &str, &[String]) -> Result<String, String>;
@@ -198,7 +188,7 @@ fn newest_job(dir: &Path, round: u32) -> Result<Option<u32>, String> {
 fn wait_line(run: &Run, step: &str, job: &str) -> String {
     let run = run.dir.display();
     format!(
-        "wait {job}\twait --run {run} --step {step} --job {job}\tuntil BGJOB_STATUS=DONE, then {OWNED} review-first --run {run} --step {step}"
+        "wait {job}\twait --run {run} --step {step} --job {job}\tuntil it no longer says running, then {OWNED} review-first --run {run} --step {step}"
     )
 }
 
@@ -221,23 +211,6 @@ pub(super) fn under_way(
         .collect())
 }
 
-/// A call of the round whose process ended with no word of its outcome.
-struct Lost {
-    /// The reviewer, or [`JUDGE`].
-    who: String,
-    row: UsageRow,
-}
-
-impl Lost {
-    /// The attempt's number.
-    fn attempt(&self) -> Result<u8, String> {
-        let attempt = &self.row.attempt;
-        attempt
-            .parse()
-            .map_err(|_| format!("attempt `{attempt}` of {} is no number", self.who))
-    }
-}
-
 /// The round's calls that no end of their own settles.
 struct Unsettled {
     /// Those whose own answer is saved, each reviewer's newest.
@@ -249,86 +222,26 @@ struct Unsettled {
 
 /// The calls of round `round` that no end of their own settles.
 fn unsettled(dir: &Path, files: &Files, round: u32, took: &Took) -> Result<Unsettled, String> {
-    let named = round.to_string();
     let rows = usage_rows(dir)?;
     let calls = Calls::ended(files, round).with_reviews(&rows, round);
-    let mut left = Unsettled {
-        saved: Vec::new(),
-        uncertain: Vec::new(),
-    };
-    // The newest first: a CLI starts only where no answer is, so an answer
-    // that no ended call gave is the newest lost one's.
-    for row in rows.iter().rev() {
-        if row.status != LOST || row.round != named {
-            continue;
-        }
-        let name = row.reviewer.as_str();
-        let mut lost = Lost {
-            who: name.to_owned(),
-            row: row.clone(),
-        };
-        if row.role == Role::Sort {
-            JUDGE.clone_into(&mut lost.who);
-            let file = record::call_file(round, (row.reviewer, lost.attempt()?));
-            let due =
-                inputs::asks_sorting(files, round) && !files.contains_key(&record::file(round));
-            if due && !files.contains_key(&file) {
-                left.uncertain.push(lost);
-            }
-        } else if row.role == Role::Review {
-            let ended = inputs::ended(files, round).any(|call| {
-                call.by == name && call.attempt == row.attempt && call.start == row.start
-            });
-            if ended {
-                continue;
-            }
-            let answer = answer_file(round, name);
-            let writer = read_optional_file(&dir.join(writer_file(&answer)))?;
-            if files.contains_key(&answer)
-                && calls.answer_started(name, name).is_none()
-                && Writer::parse(&writer).is_some_and(|writer| writer.cli == name)
-            {
-                if left.saved.iter().all(|one| one.who != name) {
-                    left.saved.push(lost);
-                }
-            } else if took.missing.contains(&lost.who) {
-                left.uncertain.push(lost);
+    let known = (files, &calls);
+    let cut = cut_off((&rows, &[]), known, (Role::Review, round), &[]);
+    let saved = lost::saved(dir, known, round, &cut)?;
+    let mut uncertain: Vec<Lost> = (cut.iter())
+        .flat_map(|one| one.fits.iter().map(|who| one.of(who)))
+        .filter(|one| took.missing.contains(&one.who) && saved.iter().all(|had| had.who != one.who))
+        .collect();
+    if inputs::asks_sorting(files, round) && !files.contains_key(&record::file(round)) {
+        for row in &rows {
+            if sorting::lost(files, round, row)? {
+                uncertain.push(Lost {
+                    who: JUDGE.to_owned(),
+                    row: row.clone(),
+                });
             }
         }
     }
-    left.uncertain.reverse();
-    Ok(left)
-}
-
-/// Record each of the `saved` calls as answered: its answer is there, and is
-/// then posted with no CLI started.
-fn keep_saved(dir: &Path, files: &Files, round: u32, saved: &[Lost]) -> Result<(), String> {
-    for one in saved {
-        write_end(dir, files, round, one, "ok")?;
-    }
-    Ok(())
-}
-
-/// Write how the lost review call `one` of round `round` ended, in the round's
-/// own evidence, so that every reader counts it once.
-fn write_end(
-    dir: &Path,
-    files: &Files,
-    round: u32,
-    one: &Lost,
-    result: &str,
-) -> Result<(), String> {
-    let record = files
-        .get(&Inputs::file(round))
-        .ok_or_else(|| format!("round {round} has no {}", Inputs::file(round)))?;
-    let (file, text) = inputs::ended_call(
-        record,
-        (round, &one.who),
-        (&one.who, one.attempt()?),
-        (&one.row.start, &one.row.end),
-        result,
-    );
-    write_durable(dir, &file, text.as_bytes(), None)
+    Ok(Unsettled { saved, uncertain })
 }
 
 /// Why nobody may be called for round `round`, as lines, the way on last: a
@@ -347,14 +260,12 @@ fn unrecorded(left: &Outstanding, round: u32) -> Option<Vec<String>> {
 }
 
 fn uncertain_line(prepared: &Prepared<'_>, one: &Lost) -> String {
-    let (reviewer, row) = (&one.who, &one.row);
-    format!(
-        "uncertain {reviewer} attempt {} of {}: its process ended with no word, so its CLI may have run and been paid for: count it as a failed attempt with `{OWNED} review-first --run {} --step {} --spent {reviewer}`, which goes on with what is left",
-        row.attempt,
-        row.start,
+    one.line(&format!(
+        "with `{OWNED} review-first --run {} --step {} --spent {}`",
         prepared.run.dir.display(),
-        prepared.args.step
-    )
+        prepared.args.step,
+        one.who
+    ))
 }
 
 /// Count each `--spent` uncertain call as a failed attempt: a reviewer's in the
@@ -367,9 +278,7 @@ fn spend(prepared: &Prepared<'_>, held: &[Lost], files: &Files) -> Result<(), St
     for name in &prepared.args.spent {
         let mut calls = held.iter().filter(|one| one.who == *name).peekable();
         if calls.peek().is_none() {
-            return Err(format!(
-                "{name} has no uncertain call in round {round}: leave its --spent out"
-            ));
+            return Err(none_uncertain(name, round));
         }
         for one in calls {
             if one.row.role != Role::Sort {
@@ -378,12 +287,7 @@ fn spend(prepared: &Prepared<'_>, held: &[Lost], files: &Files) -> Result<(), St
             }
             let batch = Batch::of_round(files, round)?
                 .ok_or_else(|| format!("round {round} has nothing to sort"))?;
-            let why = Err("its process ended with no word".to_owned());
-            let text = batch.call_text((&one.row.start, &one.row.end), &why);
-            let file = batch.call_file((one.row.reviewer, one.attempt()?));
-            // The first of a call's files stands, as where the judge ended.
-            locks::create(&dir.join(&file), &text)
-                .map_err(|why| format!("{file} could not be written: {why}"))?;
+            sorting::count_failed(dir, &batch, &one.row)?;
         }
     }
     Ok(())
@@ -437,34 +341,6 @@ fn clone_of(
     let file = clones_file(prepared.round);
     write_durable(prepared.dir, &file, text.as_bytes(), None)?;
     Ok(path)
-}
-
-/// Settle the usage of the calls that ended, once none of the round is under
-/// way: another command's call may still answer. What could not be settled.
-///
-/// # Errors
-/// A call still under way after [`UNDER_WAY`].
-fn settled(dir: &Path, round: u32) -> Result<Outstanding, String> {
-    let until = Instant::now()
-        + if cfg!(test) {
-            Duration::ZERO
-        } else {
-            UNDER_WAY
-        };
-    let named = round.to_string();
-    loop {
-        let left = outstanding::settle(dir);
-        let Some(call) = left.running.iter().find(|call| call.row.round == named) else {
-            return Ok(left);
-        };
-        if Instant::now() >= until {
-            return Err(format!(
-                "a call of {} for round {round} is still under way, started {}: run review-first again once it ended",
-                call.reviewer, call.row.start
-            ));
-        }
-        thread::sleep(Duration::from_secs(2));
-    }
 }
 
 /// Whether a file of round `round` is not confirmed on the PR: an answer, an
@@ -778,7 +654,7 @@ pub(super) fn conduct(
     let mut last = UNANSWERED_EXIT;
     loop {
         // First, as a row cut short leaves the usage unread until it is whole.
-        if let Some(why) = unrecorded(&settled(dir, round)?, round) {
+        if let Some(why) = unrecorded(&settled(dir, round, "review-first")?, round) {
             lines.extend(why);
             return Ok(Outcome::with_code(lines, REFUSED_EXIT));
         }
@@ -851,6 +727,7 @@ pub(super) fn conduct(
                 answers: None,
                 before: None,
                 paths: (!prepared.paths.is_empty()).then(|| prepared.paths.join(",")),
+                spent: Vec::new(),
             },
             &waits,
         )?;
@@ -868,7 +745,7 @@ pub(super) fn conduct(
 mod tests {
     use super::start_job;
     use larch_core::{ENV_BGJOB_OWNER_PID, ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID};
-    use std::{env, fs, os::unix::fs::PermissionsExt as _, path::Path, process::Command};
+    use std::{env, fs, path::Path, process::Command};
 
     /// Names the directory of [`the_start_of_the_job_needs_its_owner`]'s child.
     const CHILD: &str = "LARCH_TEST_REVIEW_FIRST_START";
@@ -879,6 +756,7 @@ mod tests {
     /// acknowledges its start and writes down the owner it was given.
     #[test]
     fn the_start_of_the_job_needs_its_owner() {
+        let _starts = larch_unit_test_starts::starting_programs_here_or_in_child(CHILD);
         if let Some(dir) = env::var_os(CHILD) {
             let command = ["/bin/echo".to_owned(), "x".to_owned()];
             let started = start_job(Path::new(&dir), "first-1-1", &command);
@@ -902,8 +780,7 @@ mod tests {
             "#!/bin/sh\nprintf '%s\\n' \"$LARCH_BGJOB_DAEMON_OWNER\" > '{}'\necho \"$$ $$\"\n",
             owner.display()
         );
-        fs::write(&daemon, script).expect("daemon");
-        fs::set_permissions(&daemon, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&daemon, &script);
         let (_, module) = module_path!().split_once("::").expect("a crate's module");
         let pid = std::process::id().to_string();
         for given in [None, Some(&pid)] {
@@ -923,7 +800,8 @@ mod tests {
                 command.env(ENV_LARCH_CLAUDE_PID, pid);
             }
             let output = command.output().expect("the test");
-            let said = String::from_utf8_lossy(&output.stdout);
+            let both = [output.stdout, output.stderr].concat();
+            let said = String::from_utf8_lossy(&both);
             assert!(output.status.success(), "{said}");
             assert!(said.contains(" 1 passed"), "{said}");
             assert_eq!(owner.exists(), given.is_some());

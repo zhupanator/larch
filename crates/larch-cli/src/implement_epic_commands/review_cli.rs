@@ -20,6 +20,7 @@
 //! file of its own and posts it after the row, so a resumed call in any
 //! run counts only its own tokens.
 
+use super::programs::{handed_on, programs};
 use super::{
     Outcome, ReviewCliArgs, Run, Verb,
     account::{EpicAccount, held_by_another, login_stop, set_conversation_aside},
@@ -46,7 +47,6 @@ use super::{
 };
 use larch_adapters::{
     CheckoutRequest, ExactDiffRequest, GitPath, GixRepository, MergeTreeRequest,
-    NoopProcessObserver, TokioProcessRunner,
     accounts::{
         AccountContext, AccountError, decide_once, forget_evidence, key_under, require_vendor,
     },
@@ -80,6 +80,7 @@ use larch_core::{
         },
         utc_now,
     },
+    private_key_line,
     reviewer_panel::{Outcome as CallOutcome, PanelUsage, check_request},
 };
 use std::{
@@ -90,15 +91,18 @@ use std::{
     num::NonZeroUsize,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::Arc,
     time::Instant,
 };
 
 mod apart;
+pub mod context;
+pub mod lost;
 pub mod panel;
 pub mod sorting;
 mod work;
 
+#[cfg(test)]
+pub use apart::test_waits;
 use apart::{Apart, Held, Unheld};
 
 /// Most bytes of one diff kept; a longer one is refused, never cut.
@@ -148,7 +152,7 @@ fn with_setup(run: &Run, args: &ReviewCliArgs, call: impl FnOnce(&CallSetup<'_>)
     let given = call_environment();
     under_account(run, args, cli_of(args)?, &given.accounts, |account| {
         call(&CallSetup {
-            runner: &TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
+            runner: &programs(),
             pins: &pins,
             limits: &limits,
             environment: &given.variables,
@@ -208,7 +212,7 @@ pub fn still_admitted(run: &Run, cli: Cli) -> Result<(), String> {
     let account = bound_account(run, cli, &accounts)?;
     // The question runs in a runtime of its own, which can't start in another.
     std::thread::scope(|scope| {
-        let asked = scope.spawn(|| account.recheck(&accounts, cli));
+        let asked = scope.spawn(handed_on(|| account.recheck(&accounts, cli)));
         asked
             .join()
             .unwrap_or_else(|_| Err("the login's question ended without an answer".to_owned()))
@@ -585,17 +589,22 @@ pub async fn review_cli(
     named_step(&run.table()?, &request.step)?;
     let dir = run.step_dir(&request.step)?;
     owner_voted(&dir, &request)?;
+    let file = panel_answer::file_name(
+        request.role,
+        &request.round_text,
+        request.reviewer().as_str(),
+    );
+    // An answer that is there is kept and posted in any round.
+    if fs::symlink_metadata(dir.join(&file)).is_err() {
+        not_passed(&dir, (request.role, request.round), &file)?;
+    }
     let of = (request.step.as_str(), request.round);
     round_inputs::held(forge, run, of, &request.prs, request.post.is_some()).await?;
     let first = request.first();
     let target = Target {
         to: Some(establish(forge, run, &request.step, first, Some(request.round)).await?),
         dir,
-        file: panel_answer::file_name(
-            request.role,
-            &request.round_text,
-            request.reviewer().as_str(),
-        ),
+        file,
         seconds,
     };
     let apart = Apart::new(run, &request, setup.limits)?;
@@ -677,6 +686,9 @@ async fn take(
         if !session.stands(&now) || fs::symlink_metadata(target.path()).is_ok() {
             continue;
         }
+        // Reserved during a wait, or the answer that was there set aside.
+        not_passed(&target.dir, (request.role, request.round), &target.file)
+            .map_err(Unheld::Failed)?;
         let posted = posted_totals(forge, request, &session)
             .await
             .map_err(Unheld::Unconfirmed)?;
@@ -1059,6 +1071,37 @@ fn owner_voted(dir: &Path, request: &Request) -> Result<(), String> {
     }
 }
 
+/// The last round after `round` that was reserved or written in `dir`.
+fn later_round(dir: &Path, round: u32) -> Option<u32> {
+    let names = file_names(dir);
+    rounds::later_round(names.iter().map(String::as_str), round)
+}
+
+/// Refuse a call of `role` in a `round` that a later one has passed (#10115):
+/// its answer, `file`, would be written nowhere, so no CLI is paid for it.
+///
+/// # Errors
+/// Names the later round and the way on.
+fn not_passed(dir: &Path, (role, round): (Role, u32), file: &str) -> Result<(), String> {
+    let Some(later) = later_round(dir, round) else {
+        return Ok(());
+    };
+    let way_on = match role {
+        Role::Check => {
+            "reserve the check a round of its own (`round-review`, or `round` for `checks after`), fill its briefs again with `brief` and run it as that round".to_owned()
+        }
+        Role::Discuss => format!(
+            "write {file} yourself with `none: <why>`, as for a reviewer that failed its retry, post it and run `settle`"
+        ),
+        Role::Review | Role::Sort => {
+            "take a further review's round with `round-review`, fill each reviewer's brief for it with `brief` and review there".to_owned()
+        }
+    };
+    Err(format!(
+        "round {round} was passed by round {later}, so {file} could not be written and no CLI is started: {way_on}"
+    ))
+}
+
 /// The calling reviewer's session in the step (#9181): its file, the id a
 /// call resumes, the lost id a new session replaces, and the id the file
 /// held before any adopt, an unrecorded answer's writer.
@@ -1316,8 +1359,7 @@ impl Target {
             self.seconds,
         )
         .map_err(|_| format!("the step's round lock was not taken in {}s", self.seconds))?;
-        let names = file_names(&self.dir);
-        if rounds::later_round(names.iter().map(String::as_str), request.round) {
+        if later_round(&self.dir, request.round).is_some() {
             return Ok(Written::Late);
         }
         let path = self.path();
@@ -1717,6 +1759,10 @@ impl Target {
             if writer != seen {
                 continue;
             }
+            let by = writer
+                .as_ref()
+                .map(|writer| writer.session.clone())
+                .or_else(|| session.resume.clone());
             return match self.disposition(
                 request,
                 session,
@@ -1724,7 +1770,9 @@ impl Target {
                 pr_session.as_deref(),
                 substitute.as_deref(),
             ) {
-                None | Some(Disposition::Post) => self.checked(to, lines),
+                None | Some(Disposition::Post) => self
+                    .checked(to, lines)
+                    .and_then(|text| self.postable(text, by.as_deref(), lines)),
                 Some(Disposition::SetAside { new_name, line }) => {
                     Err(self.set_aside(&new_name, line))
                 }
@@ -1743,6 +1791,31 @@ impl Target {
         self.read(to, &self.file).map_err(|why| {
             lines.push(format!("unposted {} {why}", self.file));
             Posted::Unconfirmed
+        })
+    }
+
+    /// `text`, the answer's, unless it has a private key's BEGIN mark: then the
+    /// answer, which an older larch kept, is set aside under the name of the
+    /// `session` that wrote it, so that nothing is owed and its reviewer is
+    /// asked again (#10119). One that can't be set aside holds the round.
+    fn postable(
+        &self,
+        text: String,
+        session: Option<&str>,
+        lines: &mut Vec<String>,
+    ) -> Result<String, Posted> {
+        let Some(line) = private_key_line(&text) else {
+            return Ok(text);
+        };
+        let new_name = panel_sessions::set_aside_name(&self.file, session);
+        let mark = panel_answer::key_mark(line);
+        let line = format!("set aside {} as {new_name}: its {mark}", self.file);
+        Err(match self.set_aside(&new_name, line) {
+            Posted::Failed(why) => {
+                lines.push(format!("unposted {} {why}", self.file));
+                Posted::Unconfirmed
+            }
+            ended => ended,
         })
     }
 
@@ -1794,10 +1867,14 @@ impl Target {
     fn set_aside(&self, new_name: &str, line: String) -> Posted {
         match fs::rename(self.path(), self.dir.join(new_name)) {
             Ok(()) => {
-                let _ = fs::remove_file(self.dir.join(panel_sessions::writer_file(&self.file)));
-                // Left there, it says nothing of the next answer, whose write
-                // saves its own.
-                let _ = posting::paid(&self.dir, &self.file);
+                // Listed as a carried copy, it is still owed: only that lets
+                // the round go on without it.
+                if make_own(&self.dir, &self.file).is_ok() {
+                    let _ = fs::remove_file(self.dir.join(panel_sessions::writer_file(&self.file)));
+                    // Left there, it says nothing of the next answer, whose
+                    // write saves its own.
+                    let _ = posting::paid(&self.dir, &self.file);
+                }
                 Posted::SetAside(line)
             }
             Err(error) => Posted::Failed(format!(
@@ -1860,10 +1937,10 @@ enum End {
     Stopped,
 }
 
-/// Check the answer, write the reviewer's file, record the call's usage
-/// row, post the Codex total, then, unless a stop arrived, post the file. A
-/// stop that arrives during a post ends the call stopped once the post is
-/// done.
+/// Check the answer, write the reviewer's file, record how the call ended and
+/// its usage row, post the Codex total, then, unless a stop arrived, post the
+/// file. A stop that arrives during a post ends the call stopped once the post
+/// is done.
 async fn answer<F: Future<Output = ()>>(
     forge: &dyn RunForge,
     request: &Request,
@@ -1897,6 +1974,24 @@ async fn answer<F: Future<Output = ()>>(
         &request.reporter(),
         &result.answer,
     ));
+    // Before the usage row, which takes the place of the call's `lost` one: a
+    // saved answer of a process that is then gone is known by the one or the
+    // other (#10100).
+    let ended_call = staged
+        .inputs
+        .as_ref()
+        .filter(|_| request.role != Role::Discuss)
+        .map(|inputs| {
+            let (file, text) = inputs::ended_call(
+                inputs,
+                (request.round, request.reviewer().as_str()),
+                (request.cli.as_str(), request.attempt),
+                (&called.start, &called.end),
+                status,
+            );
+            let kept = round_files::write_durable(&target.dir, &file, text.as_bytes(), None);
+            (file, text, kept)
+        });
     lines.extend(unrecorded(&target.dir, request, ended, status));
     // A stop that arrived since the CLI ended is taken here, after the row;
     // one that arrives during a post is taken once the post is done.
@@ -1905,17 +2000,8 @@ async fn answer<F: Future<Output = ()>>(
         lines.push(post_codex_total(forge, to, file).await);
         stopped = stopped || stop.arrived().await;
     }
-    if let Some(inputs) = &staged.inputs
-        && request.role != Role::Discuss
-    {
-        let (file, text) = inputs::ended_call(
-            inputs,
-            (request.round, request.reviewer().as_str()),
-            (request.cli.as_str(), request.attempt),
-            (&called.start, &called.end),
-            status,
-        );
-        if let Err(why) = round_files::write_durable(&target.dir, &file, text.as_bytes(), None) {
+    if let Some((file, text, kept)) = ended_call {
+        if let Err(why) = kept {
             lines.push(format!("unrecorded {file} {why}"));
         } else if let (false, Some(to)) = (stopped, &target.to) {
             let addition = (file.as_str(), text.as_str());
@@ -2149,7 +2235,8 @@ fn write_answer(
         }),
         _ => Grammar::Review,
     };
-    let checked = panel_answer::checked_text(answer, &staged.heads, &grammar);
+    let checked = panel_answer::no_key_mark(answer)
+        .and_then(|()| panel_answer::checked_text(answer, &staged.heads, &grammar));
     let fault = checked.as_ref().err().cloned();
     let text = checked.map_err(|fault| fault.to_string());
     let written = target.write(request, session, writer, text);
@@ -2299,6 +2386,8 @@ struct StepRead {
     issue: Issue,
     comments: Vec<Comment>,
     changes: Vec<ChangeRequest>,
+    /// The epic and the other issues that the step's issue refers to.
+    context: Files,
 }
 
 async fn read_step(forge: &dyn RunForge, run: &Run, request: &Request) -> Result<StepRead, String> {
@@ -2316,6 +2405,13 @@ async fn read_step(forge: &dyn RunForge, run: &Run, request: &Request) -> Result
         .comments(&issue_ref)
         .await
         .map_err(|error| format!("cannot read {issue_ref}'s comments: {error}"))?;
+    let context = context::of_round(
+        forge,
+        run,
+        (&request.step, request.round),
+        (&issue, &comments),
+    )
+    .await?;
     let mut changes = Vec::with_capacity(request.prs.len());
     for pr in &request.prs {
         changes.push(
@@ -2330,6 +2426,7 @@ async fn read_step(forge: &dyn RunForge, run: &Run, request: &Request) -> Result
         issue,
         comments,
         changes,
+        context,
     })
 }
 
@@ -2469,8 +2566,8 @@ fn checked_clone<'a>(
     Ok((clone, heads, bases))
 }
 
-/// The staged files every call reads: the issue, the heads, the brief and
-/// each PR.
+/// The staged files every call reads: the issue, the heads, the brief, each
+/// PR, and the epic and other issues the issue refers to.
 fn step_texts(request: &Request, read: &StepRead, heads: &[Option<String>]) -> Files {
     let issue = &read.issue;
     let mut files = vec![
@@ -2484,6 +2581,7 @@ fn step_texts(request: &Request, read: &StepRead, heads: &[Option<String>]) -> F
     for (index, change) in read.changes.iter().enumerate() {
         files.push((format!("pr-{}.md", index + 1), pr_text(change)));
     }
+    files.extend(read.context.iter().cloned());
     files
 }
 
@@ -2638,7 +2736,7 @@ pub async fn run_call<F: Future<Output = ()>>(
     call: &PanelCall<'_>,
     stop: &mut Stop<F>,
 ) -> Result<Called, String> {
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
     run_call_by(&runner, call, stop).await
 }
 

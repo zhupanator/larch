@@ -1,0 +1,81 @@
+# test	mode	program	starts	reason
+audit_epic_run_commands::panel::snapshot::tests::snapshot_tests::the_repository_the_callers_environment_names_is_never_read	-	self	1	runs itself again in a process with an environment of its own
+bgjob_commands::tests::a_failed_startup_can_clean_up_its_worker_only_once	-	sleep	1	another live process, which larch must know or stop
+bootstrap_commands::tests::session_launcher_executes_only_supported_relative_targets	-	bash	6	what the bootstrap script does in bash
+checks_run_commands::tests::private_file_tests::a_failed_redaction_shows_no_output_and_is_no_pass	-	make	2	what checks run says of a program that fails is its subject
+checks_run_commands::tests::private_file_tests::a_result_written_before_the_lock_was_free_is_left_as_it_is	-	make	1	what checks run says of a program that fails is its subject
+checks_run_commands::tests::private_file_tests::a_signal_while_the_logs_are_read_keeps_the_status_of_the_check	-	self	1	runs itself again in a process with an environment of its own
+checks_run_commands::tests::private_file_tests::a_signal_while_the_logs_are_read_keeps_the_status_of_the_check	child	make	1	what checks run says of a program that fails is its subject
+checks_run_commands::tests::private_file_tests::a_time_limit_ends_the_check_and_all_it_started	-	self	1	runs itself again in a process with an environment of its own
+checks_run_commands::tests::private_file_tests::a_time_limit_ends_the_check_and_all_it_started	child	cargo	1	a check that is stopped at its limit, with all it started
+checks_run_commands::tests::private_file_tests::a_time_limit_is_told_whatever_status_the_check_then_gives	-	self	1	runs itself again in a process with an environment of its own
+checks_run_commands::tests::private_file_tests::a_time_limit_is_told_whatever_status_the_check_then_gives	child	cargo	2	a check that is stopped at its limit, with all it started
+checks_rust_clippy_commands::tests::run_reports_a_metadata_failure_outside_a_cargo_workspace	-	cargo	1	reads what cargo metadata prints
+checks_rust_clippy_commands::tests::selection_over_real_cargo_metadata	-	cargo	1	reads what cargo metadata prints
+ci_selection::tests::rust_diffs_outside_the_policy_consumer_choose_the_full_lane	-	cargo	1	reads what cargo metadata prints
+ci_selection::tests::rust_diffs_select_policy_consumer_and_reverse_dependents	-	cargo	1	reads what cargo metadata prints
+implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	-	self	2	runs itself again in a process with an environment of its own
+implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	child	daemon	0-1	runs itself again with an owner of the job and without one, which starts none
+implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	child	ps	0-1	runs itself again with an owner of the job and without one, which starts none
+implement_epic_commands::scripted::tests::a_failed_clone_shows_all_that_git_printed	-	git	1	the text of git's own error
+implement_epic_commands::tests::elsewhere::elsewhere_tests::clean_reads_the_clone_whatever_the_environment_names	-	self	1	runs itself again in a process with an environment of its own
+implement_epic_commands::tests::epic_locks::epic_locks_tests::the_loops_process_is_found_past_the_shells	-	ps	5	asks the system about a real process
+implement_epic_commands::tests::epic_locks::epic_locks_tests::the_loops_process_is_found_past_the_shells	-	sh	1	a live process of a job or a script that larch starts
+implement_epic_commands::tests::real_trees::real_trees_tests::a_conflict_of_table_rows_alone_is_the_same_change	with-git	git	27	what the installed git does under a user's hooks and environment
+implement_epic_commands::tests::real_trees::real_trees_tests::a_merged_prs_recorded_base_serves_and_the_clone_is_removed	with-git	git	32	what the installed git does under a user's hooks and environment
+implement_epic_commands::tests::real_trees::real_trees_tests::the_users_hooks_and_the_callers_environment_reach_no_temporary_repository	-	self	1	runs two tests again in a process with a user's hooks and environment
+implement_epic_commands::tests::review_cli::review_cli_tests::a_claude_login_replaced_within_a_session_stops_the_next_call	-	self	1	runs itself again in a process with an environment of its own
+implement_epic_commands::tests::review_cli::review_cli_tests::a_conversation_adopted_after_the_first_call_is_not_the_accounts	-	self	1	runs itself again in a process with an environment of its own
+implement_epic_commands::tests::review_cli::review_cli_tests::a_failed_first_start_leaves_the_epic_to_any_account	-	self	1	runs itself again in a process with an environment of its own
+implement_epic_commands::tests::review_cli::review_cli_tests::a_login_repaired_midway_goes_on_and_another_ones_never_does	-	self	1	runs itself again in a process with an environment of its own
+implement_epic_commands::tests::review_cli::review_cli_tests::a_login_that_fails_during_a_call_stops_the_step	-	self	1	runs itself again in a process with an environment of its own
+implement_epic_commands::tests::review_cli::review_cli_tests::a_login_that_fails_during_the_retry_spends_no_attempt	-	self	1	runs itself again in a process with an environment of its own
+implement_epic_commands::tests::review_cli::review_cli_tests::a_loop_goes_on_only_under_the_account_it_began_with	-	self	1	runs itself again in a process with an environment of its own
+implement_epic_commands::tests::review_cli::review_cli_tests::a_pairing_changed_after_the_transcript_is_found_admits_no_panel	-	self	1	runs itself again in a process with an environment of its own
+implement_epic_commands::tests::review_cli::review_cli_tests::a_pairing_replaced_before_the_first_binding_binds_nothing	-	self	1	runs itself again in a process with an environment of its own
+implement_epic_commands::tests::review_cli::review_cli_tests::a_refusal_in_the_log_and_the_brief_names_no_account	-	self	1	runs itself again in a process with an environment of its own
+implement_epic_commands::tests::review_cli::review_cli_tests::an_adopted_conversation_not_shown_to_be_the_accounts_starts_anew	-	self	1	runs itself again in a process with an environment of its own
+implement_epic_commands::tests::scripted_owner::scripted_owner_tests::past_the_limits_a_fixer_fixes_and_a_successor_goes_on_on_github	-	make	4	the check that an agent runs is make
+implement_epic_commands::tests::scripted_owner::scripted_owner_tests::past_the_limits_a_fixer_fixes_and_a_successor_goes_on_on_github	-	sh	2	a live process of a job or a script that larch starts
+implement_epic_commands::tests::scripted_owner::scripted_owner_tests::past_the_limits_a_fixer_fixes_and_a_successor_goes_on_on_gitlab	-	make	4	the check that an agent runs is make
+implement_epic_commands::tests::scripted_owner::scripted_owner_tests::past_the_limits_a_fixer_fixes_and_a_successor_goes_on_on_gitlab	-	sh	2	a live process of a job or a script that larch starts
+implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_failed_call_is_made_again_on_gitlab	-	claude	2	the owner's whole way with the installed git and real programs, once a forge
+implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_failed_call_is_made_again_on_gitlab	-	codex	2	the owner's whole way with the installed git and real programs, once a forge
+implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_failed_call_is_made_again_on_gitlab	-	git	17	the owner's whole way with the installed git and real programs, once a forge
+implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_failed_call_is_made_again_on_gitlab	-	make	2	the owner's whole way with the installed git and real programs, once a forge
+implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_failed_call_is_made_again_on_gitlab	-	sh	1	the owner's whole way with the installed git and real programs, once a forge
+implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	-	claude	3	the owner's whole way with the installed git and real programs, once a forge
+implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	-	codex	3	the owner's whole way with the installed git and real programs, once a forge
+implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	-	git	37	the owner's whole way with the installed git and real programs, once a forge
+implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	-	make	2	the owner's whole way with the installed git and real programs, once a forge
+implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	-	sh	1	the owner's whole way with the installed git and real programs, once a forge
+implement_epic_commands::tests::whole_run::checks::checks_tests::checks_through_larch_cost_what_is_listed_and_repeat_nothing	-	make	10	the check that an agent runs is make
+implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_loop_crosses_the_switch_into_a_new_protocol_2_loop	-	make	2	the check that an agent runs is make
+implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_a_runs_an_epic_from_its_plan_to_done	-	make	4	the check that an agent runs is make
+implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_j_moves_a_stopped_run_and_finishes_it_on_the_copy	-	larch	4	the tool of a moved installation answers
+implement_epic_commands::tests::whole_run::coverage::scenarios::the_live_version_58_epic_migrates_and_resumes_to_done	-	make	2	the check that an agent runs is make
+patch_commands::tests::patch_commands_tests::a_copy_below_a_linked_state_directory_is_built_used_and_listed	-	bash	1	what larch.sh and the printed commands do in bash
+patch_commands::tests::patch_commands_tests::a_copy_runs_through_its_own_launcher_beside_an_unchanged_release	-	bash	4	what larch.sh and the printed commands do in bash
+patch_commands::tests::patch_commands_tests::sessions_on_a_copy_and_on_the_release_run_side_by_side_under_two_accounts	-	bash	16	what larch.sh and the printed commands do in bash
+patch_commands::tests::patch_commands_tests::the_launcher_refuses_an_override_and_a_foreign_root	-	bash	15	what larch.sh and the printed commands do in bash
+patch_commands::tests::patch_commands_tests::the_launcher_refuses_changed_evidence_before_it_runs_the_copy	-	bash	13	what larch.sh and the printed commands do in bash
+patch_commands::tests::patch_commands_tests::use_prints_the_exact_call_and_what_to_read_or_restart_for	-	bash	1	what larch.sh and the printed commands do in bash
+pr_commands::coverage_tests::compact::lifecycle_commands_cover_git_and_github_success_paths	-	self	4	runs itself again in a process with an environment of its own
+rejected_analysis_commands::tests::a_live_run_stores_its_ledger_and_verdicts_where_calibration_reads_them	-	self	1	runs itself again in a process with an environment of its own
+release_build::tests::a_build_that_fails_after_the_compile_is_continued_by_the_next_call	-	cargo	8	the build stops, retries and cleans up after stand-ins of its tools
+release_build::tests::a_build_that_fails_after_the_compile_is_continued_by_the_next_call	-	larch	2	the build stops, retries and cleans up after stand-ins of its tools
+release_build::tests::a_cancelled_cargo_call_stops_with_every_process_below_it	-	cargo	1	the build stops, retries and cleans up after stand-ins of its tools
+release_build::tests::a_cargo_call_sees_only_its_own_environment_and_never_starts_after_a_cancellation	-	cargo	2	the build stops, retries and cleans up after stand-ins of its tools
+release_build::tests::a_cargo_call_that_kills_itself_leaves_no_work_for_the_next_call	-	cargo	2	the build stops, retries and cleans up after stand-ins of its tools
+release_build::tests::a_finished_archive_is_reused_only_for_its_own_commit_and_unchanged	-	larch	4	the build stops, retries and cleans up after stand-ins of its tools
+release_build::tests::a_release_compiles_the_executable_and_starts_no_test	-	cargo	2	the build stops, retries and cleans up after stand-ins of its tools
+release_build::tests::only_a_failure_that_says_nothing_against_the_executable_keeps_the_work	-	cargo	10	the build stops, retries and cleans up after stand-ins of its tools
+release_build::tests::only_a_failure_that_says_nothing_against_the_executable_keeps_the_work	-	codesign	1	the build stops, retries and cleans up after stand-ins of its tools
+release_build::tests::only_a_failure_that_says_nothing_against_the_executable_keeps_the_work	-	lipo	8	the build stops, retries and cleans up after stand-ins of its tools
+release_build::tests::only_a_failure_that_says_nothing_against_the_executable_keeps_the_work	-	otool	6	the build stops, retries and cleans up after stand-ins of its tools
+unit_test_starts::tests::a_start_by_larchs_own_runner_fails_the_run	-	self	1	runs itself again with a start that fails the run
+unit_test_starts::tests::each_listed_test_is_one_of_this_executable	-	self	1	asks itself for its tests
+validate_merged_commands::tests::prepare_selects_squash_merges_from_a_history_without_merge_commits	-	self	1	runs itself again in a process with an environment of its own
+waterfall_commands::tests::a_shutdown_after_a_bounded_child_waits_for_a_launch	-	self	1	runs itself again in a process with an environment of its own
+waterfall_commands::tests::a_shutdown_after_a_bounded_child_waits_for_a_launch	child	larch.sh	1	the shutdown waits for a launch that ends slowly
+waterfall_commands::tests::a_shutdown_after_a_bounded_child_waits_for_a_launch	child	ps	1	asks the system about a real process

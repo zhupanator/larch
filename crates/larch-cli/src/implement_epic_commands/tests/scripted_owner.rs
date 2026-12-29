@@ -6,10 +6,11 @@
 //! command runs inline, where an owner would run it as a `bgjob` job.
 #[cfg(test)]
 mod scripted_owner_tests {
-    use super::super::{World, check, names};
+    use super::super::{World, check, names, review_cli::review_cli_tests::programs::Programs};
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome, ReviewCliArgs, SortFindingsArgs, Verb, dispatch,
         fixing::await_file_paced,
+        programs::with_test_programs,
         review_cli::{
             CallSetup,
             panel::{in_turn, review_panel},
@@ -35,8 +36,11 @@ mod scripted_owner_tests {
             }
         )*};
     }
+    mod checked;
     mod clean_first;
     mod first_job;
+    mod programs;
+    mod with_real_programs;
     use first_job::Jobs;
 
     use larch_core::{
@@ -50,14 +54,14 @@ mod scripted_owner_tests {
             table::{StateTable, Step, StepKind, StepState},
         },
     };
-    use larch_test_support::{FakePipeline, GitFixture, GitRepository};
+    use larch_test_support::{FakePipeline, StoredGit, prepared};
     use serde_json::json;
     use std::fmt::Write as _;
     use std::{
         ffi::OsString,
         fs,
-        os::unix::fs::PermissionsExt,
         path::{Path, PathBuf},
+        sync::Arc,
     };
 
     const ROOT: &str = "/plugins/larch/59.0.0";
@@ -73,19 +77,19 @@ mod scripted_owner_tests {
     }
 
     fn git(dir: &Path, arguments: &[&str]) -> String {
-        let output = std::process::Command::new("git") // lint-subprocess-via-runner: ok test-only git in the scripted owner's clone
-            .arg("-C")
-            .arg(dir)
-            .args(["-c", "user.name=Owner", "-c", "user.email=owner@test"])
-            .args(arguments)
-            .output()
-            .expect("git");
-        assert!(
-            output.status.success(),
-            "git {arguments:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        let owner = ["-c", "user.name=Owner", "-c", "user.email=owner@test"];
+        larch_test_support::git(dir, &[&owner, arguments].concat())
+    }
+
+    /// The bare repository that the app is served from.
+    fn served() -> PathBuf {
+        let (folder, ()) = prepared("served", |at| {
+            StoredGit::Refs
+                .unpack("repo", &at.join("repo"), at)
+                .expect("fixture");
+            git(at, &["clone", "--quiet", "--bare", "repo", "served.git"]);
+        });
+        folder.path().join("served.git")
     }
 
     fn references(name: &str) -> String {
@@ -102,9 +106,13 @@ mod scripted_owner_tests {
     struct Owner {
         world: World,
         kind: ForgeKind,
-        /// Kept so the served repository lives as long as the owner.
-        _source: GitRepository,
         bin: PathBuf,
+        programs: Arc<Programs>,
+        /// Whether larch's git and the CLIs are started.
+        real: bool,
+        /// Whether it runs the repo's checks before its first push. They start
+        /// `make` and shells, and are the same for each owner.
+        checks: bool,
         transcripts: PathBuf,
         run: String,
         dir: PathBuf,
@@ -114,25 +122,21 @@ mod scripted_owner_tests {
     }
 
     impl Owner {
+        /// larch's git and the CLIs are answered in this process.
         fn new(kind: ForgeKind) -> Self {
+            Self::with(kind, false)
+        }
+
+        /// larch's git is the installed one, and the CLIs are scripts.
+        fn real(kind: ForgeKind) -> Self {
+            Self::with(kind, true)
+        }
+
+        fn with(kind: ForgeKind, real: bool) -> Self {
             let n = names(kind);
             let world = World::new(kind, n.epic);
             world.keep_installation();
-            let source = GitRepository::builder(GitFixture::Refs)
-                .build()
-                .expect("fixture");
-            let bare = source.workspace_root().join("served.git");
-            let root = source.root().display().to_string();
-            git(
-                source.root(),
-                &[
-                    "clone",
-                    "--quiet",
-                    "--bare",
-                    &root,
-                    &bare.display().to_string(),
-                ],
-            );
+            let bare = served();
             world.forge.add_project(n.app);
             world
                 .forge
@@ -168,8 +172,10 @@ mod scripted_owner_tests {
             let owner = Self {
                 world,
                 kind,
-                _source: source,
                 bin,
+                programs: programs::programs(real),
+                real,
+                checks: real,
                 transcripts,
                 run,
                 dir,
@@ -229,6 +235,10 @@ mod scripted_owner_tests {
         /// A fake Codex answering `<bin>/codex.answer` between the markers.
         fn fake_codex(&self) {
             fs::create_dir_all(&self.bin).expect("bin");
+            if !self.real {
+                programs::plain(&self.programs, &self.bin);
+                return;
+            }
             let script = r#"#!/bin/sh
 cat > /dev/null
 while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
@@ -239,8 +249,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             .replace("ANSWER", &self.bin.join("codex.answer").display().to_string())
             .replace("THREAD", THREAD);
             let path = self.bin.join("codex");
-            fs::write(&path, script).expect("fake codex");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            larch_test_support::write_program(&path, &script);
         }
 
         /// Codex's next answer is `text`.
@@ -268,14 +277,16 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 "usage": {"input_tokens": 20_000, "output_tokens": 1_000}});
             let judge = self.bin.join("opus.json");
             fs::write(&judge, judged.to_string()).expect("the judge's answer");
+            if !self.real {
+                return;
+            }
             let script = format!(
                 "#!/bin/sh\ncat > /dev/null\ncase \"$*\" in *claude-opus-*) cat '{}' ;; *) cat '{}' ;; esac\n",
                 judge.display(),
                 answer.display()
             );
             let path = self.bin.join("claude");
-            fs::write(&path, script).expect("fake claude");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            larch_test_support::write_program(&path, &script);
         }
 
         /// `call` with the fake CLIs.
@@ -285,7 +296,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
             let pins = PanelPins::shipped().expect("pins");
             call(&CallSetup {
-                runner: &larch_adapters::TokioProcessRunner::default(),
+                runner: &*self.programs,
                 pins: &pins,
                 limits: &limits,
                 environment: &environment,
@@ -325,8 +336,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let line =
                 Line::try_parse_from(std::iter::once("implement-epic").chain(argv.iter().copied()))
                     .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
-            let result =
-                match line.verb {
+            let call =
+                || match line.verb {
                     ImplementEpicCommand::Brief(brief) => steps::brief_at(&brief, Some(ROOT)),
                     ImplementEpicCommand::ReviewFirst(first) => self.review_first(&first),
                     ImplementEpicCommand::ReviewCli(call) => self.review_cli(&call),
@@ -340,6 +351,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                     ),
                     verb => dispatch(verb),
                 };
+            let result = with_test_programs(self.programs.clone(), call);
             result.unwrap_or_else(|error| panic!("{argv:?}: {error}"))
         }
 
@@ -498,7 +510,11 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         let cloned = owner.s1("clone", &[]);
         let clone = PathBuf::from(cloned[0].split('\t').nth(1).expect("dir"));
         git(&clone, &["checkout", "--quiet", "-b", "5-make-x"]);
+        Owner::add_checks(&clone);
         Owner::commit(&clone, "x.txt", "X\n", "Make X (part of #5)");
+        if owner.checks {
+            owner.checks_before_push(&clone);
+        }
         let base = git(&clone, &["rev-parse", "HEAD~1"]);
         let head = git(&clone, &["rev-parse", "HEAD"]);
         // The PR, as `pr create` opens it; its description closes the issue.
@@ -897,10 +913,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         assert_eq!(rows, want, "{lines:#?}");
     }
 
-    // Acceptance 4: the whole step, landed by its owner, every round file
-    // on the PR.
-    fn a_step_to_its_landing(kind: ForgeKind) {
-        let owner = Owner::new(kind);
+    /// A step past its first review, its one fix and that fix's check, and its
+    /// PR's head.
+    fn a_checked_step(owner: Owner) -> (Owner, String) {
         let (clone, before) = to_the_compiled_list(&owner);
 
         // One fix round, made by the owner, then its pipeline and check.
@@ -934,20 +949,93 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         owner.post("answers-1.md");
         owner.pipeline(&head);
         check_the_fix(&owner, &before, &head);
+        (owner, head)
+    }
 
+    // Acceptance 4: the whole step, landed by its owner, every round file
+    // on the PR.
+    fn a_step_to_its_landing(owner: Owner) {
+        let (owner, head) = a_checked_step(owner);
         land_and_hand_back(&owner, &head);
         owner.every_round_file_posted();
         findings_measured(&owner);
     }
 
+    // #10081: a later review with nothing left to triage has its two files by
+    // the command that ran it, so its owner lands with nothing more to write;
+    // one with a finding left has neither and can't land.
+    fn a_later_review(kind: ForgeKind, clean: bool) {
+        let (owner, head) = a_checked_step(Owner::new(kind));
+        let answer = if clean {
+            format!("heads: {head}\nread: x.txt\nresult: none\nfindings: 0")
+        } else {
+            format!(
+                "heads: {head}\nread: x.txt\n## 1. X is wrong\nx.txt:1\nwhy\nFix: it\nfindings: 1"
+            )
+        };
+        owner.codex_says(&answer);
+        owner.sonnet_says(&format!(
+            "heads: {head}\nread: x.txt\nresult: none\nfindings: 0"
+        ));
+        let judged = json!({"type": "result", "subtype": "success", "is_error": false,
+            "result": "B001 | KEEP | harm | x.txt:1", "session_id": CHAT,
+            "usage": {"input_tokens": 1, "output_tokens": 1}});
+        fs::write(owner.bin.join("opus.json"), judged.to_string()).expect("the judge's answer");
+
+        let round = owner.s1("round-review", &["--prs", &owner.pr]);
+        assert!(round.contains(&"round 3".to_owned()), "not round 3");
+        let brief = owner.at("later-brief");
+        fs::write(&brief, "Review the PR.\n").expect("brief");
+        let (one, two) = (owner.reviewer_clone(), owner.reviewer_clone());
+        let lines = owner.s1(
+            "review-panel",
+            &[
+                "--role", "review", "--round", "3", "--prs", &owner.pr, "--call", "codex", &brief,
+                &one, "--call", "sonnet", &brief, &two,
+            ],
+        );
+        assert!(
+            last(&lines) == "answered 3 ran codex,sonnet failed -",
+            "the panel did not answer round 3 in full"
+        );
+        for name in ["triage-3.md", "findings-3.md"] {
+            assert_eq!(Path::new(&owner.at(name)).is_file(), clean, "{name}");
+        }
+        let landed = owner.verb(&[
+            "land",
+            "--run",
+            &owner.world.run.dir.display().to_string(),
+            "--step",
+            "s1",
+            "--prs",
+            &owner.pr,
+            "--heads",
+            &head,
+        ]);
+        let word = if clean { "merged" } else { "blocked" };
+        assert!(last(&landed.lines).starts_with(word), "land: not {word}");
+        if clean {
+            owner.every_round_file_posted();
+        }
+    }
+
     #[test]
-    fn a_scripted_owner_lands_its_step_on_github() {
-        a_step_to_its_landing(ForgeKind::GitHub);
+    fn a_clean_later_review_lands_with_nothing_more_to_write() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            a_later_review(kind, true);
+        }
+    }
+
+    #[test]
+    fn a_later_review_with_a_finding_left_does_not_land() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            a_later_review(kind, false);
+        }
     }
 
     #[test]
     fn a_scripted_owner_lands_its_step_on_gitlab() {
-        a_step_to_its_landing(ForgeKind::GitLab);
+        a_step_to_its_landing(Owner::new(ForgeKind::GitLab));
     }
 
     /// Past the fixer limit at round 1's fix: the decisions posted, the
@@ -986,9 +1074,11 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
 
         // The fixer: in its owner's clone, the fix pushed, its answers and
         // file.
-        assert_eq!(printed.len(), 4, "no `clone fresh:` line: {printed:?}");
+        let lines = printed.len();
+        assert_eq!(lines, 6, "no `clone fresh:` line");
         let brief = fs::read_to_string(printed[0].strip_prefix("brief ").expect("brief"))
             .expect("the brief");
+        let brief = super::super::expanded(&brief);
         let clone = fs::canonicalize(own).expect("clone");
         assert!(brief.contains(&format!("in the clone at {}.", clone.display())));
         Owner::commit(
@@ -997,6 +1087,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             "X\nlast\n",
             "Keep X's last line (part of #5)",
         );
+        // Its owner's checks were of an earlier commit.
+        assert_eq!(owner.checks_run(), 2);
+        owner.checks_before_push(&clone);
         let head = owner.push(&clone, "keep the last line");
         let candidate = owner.at("candidate-answers-1.md");
         owner.write(
@@ -1006,7 +1099,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         owner.write(
             "fixer-1.md",
             &format!(
-                "round: 1\nhead: {head}\nanswers: {candidate} fixed 1 disputed 0 later 0\nchanged: kept X's last line\nchecks: none\n"
+                "round: 1\nhead: {head}\nanswers: {candidate} fixed 1 disputed 0 later 0\nchanged: kept X's last line\nchecks: make rust-check passed; sh lint.sh passed\n"
             ),
         );
 
@@ -1028,7 +1121,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     // round's fixes; past the hand-back limit the owner hands back `more`,
     // and the successor's brief starts at the phase named.
     fn a_fixer_then_a_successor(kind: ForgeKind) {
-        let owner = Owner::new(kind);
+        let mut owner = Owner::new(kind);
+        owner.checks = true;
         let (clone, _) = to_the_compiled_list(&owner);
         let head = a_fixers_round(&owner, &clone);
         owner.pipeline(&head);
@@ -1073,11 +1167,13 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
 
     #[test]
     fn past_the_limits_a_fixer_fixes_and_a_successor_goes_on_on_github() {
+        let _starts = larch_unit_test_starts::starting_programs();
         a_fixer_then_a_successor(ForgeKind::GitHub);
     }
 
     #[test]
     fn past_the_limits_a_fixer_fixes_and_a_successor_goes_on_on_gitlab() {
+        let _starts = larch_unit_test_starts::starting_programs();
         a_fixer_then_a_successor(ForgeKind::GitLab);
     }
 }

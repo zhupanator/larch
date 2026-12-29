@@ -5,9 +5,9 @@
 //! specialist prompt stays here because it composes CLI-owned paths, cache
 //! files, and shared review-domain renderers.
 
+use crate::process_scope::{env, eprintln, print, stdin};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env,
     ffi::OsString,
     fmt::Write as _,
     fs,
@@ -2043,7 +2043,7 @@ pub fn write_payload_bytes_sidecar(path: &str, payload_bytes: u64) {
         return;
     };
     if writeln!(temporary, "{payload_bytes}").is_err()
-        || temporary.as_file().sync_all().is_err()
+        || larch_core::durable::flush(temporary.as_file()).is_err()
         || temporary.persist(target).is_err()
     {
         let _ignored = fs::remove_file(target);
@@ -2666,7 +2666,7 @@ fn write_text_atomic(target: &Path, text: &str) -> Result<(), String> {
     })?;
     temporary
         .write_all(text.as_bytes())
-        .and_then(|()| temporary.as_file().sync_all())
+        .and_then(|()| larch_core::durable::flush(temporary.as_file()))
         .map_err(|error| format!("cannot write {}: {error}", target.display()))?;
     temporary
         .persist(target)
@@ -2710,7 +2710,7 @@ fn topology_text(root: &Path, tracked: &BTreeSet<Vec<u8>>) -> Result<String, Str
         ));
     }
     let header = format!(
-        "# Topology Projection\n\n<!-- AUTO-GENERATED: Derived from skills/shared/topology.tsv. Do not edit. Regenerate via: {} -->\n\nThis document is a consumer-doc projection of runtime authorities. The runtime authority listed for each row remains the source of truth; the projection exists so consumer docs can link to stable row anchors instead of repeating drift-prone counts.\n\n`/implement` Step 5 public phrases are pinned by `scripts/test-quick-mode-docs-sync.sh`; the review-panel shape is also projected here from `skills/shared/topology.tsv` so the topology row and public-doc harness stay aligned.\n\n| Key | Value | Composition | Runtime Authority |\n|---|---:|---|---|\n",
+        "# Topology Projection\n\n<!-- AUTO-GENERATED: Derived from skills/shared/topology.tsv. Do not edit. Regenerate via: {} -->\n\nThis document is a consumer-doc projection of runtime authorities. The runtime authority listed for each row remains the source of truth; the projection exists so consumer docs can link to stable row anchors instead of repeating drift-prone counts.\n\n`/implement` Step 5 public phrases are pinned by `crates/larch-lint/config/skill-structure-pins.jsonl`; the review-panel shape is also projected here from `skills/shared/topology.tsv` so the topology row and public-doc pins stay aligned.\n\n| Key | Value | Composition | Runtime Authority |\n|---|---:|---|---|\n",
         generator_invocation("topology-docs")
     );
     let mut output = header;
@@ -2953,7 +2953,7 @@ fn read_strict_utf8(path: Option<&Path>) -> Result<String, String> {
         )
     } else {
         let mut buffer = Vec::new();
-        io::Read::read_to_end(&mut io::stdin().lock(), &mut buffer)
+        io::Read::read_to_end(&mut stdin().lock(), &mut buffer)
             .map_err(|error| error.to_string())?;
         (buffer, "standard input".to_owned())
     };

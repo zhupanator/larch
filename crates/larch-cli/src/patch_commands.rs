@@ -9,6 +9,7 @@ mod copy;
 #[cfg(test)]
 pub mod tests;
 
+use crate::programs::programs;
 use crate::{
     github_repository_resolution::parse_github_remote_url,
     implement_epic_commands::{
@@ -27,11 +28,11 @@ use crate::{
 use clap::{Args, Subcommand};
 use copy::{Base, Change, Copy, EXECUTABLE, Fix, MANIFEST, Manifest, RECEIPT, RUNTIME};
 use larch_adapters::{
-    GixRepository, RepositoryRoot, TokioProcessRunner,
+    GixRepository, RepositoryRoot,
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
-    GitPath, ObjectId, RepositoryRead as _, Revision, StatusOptions,
+    GitPath, ObjectId, RELEASE_REPOSITORY, RepositoryRead as _, Revision, StatusOptions,
     implement_epic::installation::Installation,
 };
 use std::{
@@ -53,7 +54,6 @@ const COPY_BYTES: u64 = 512 << 20;
 /// `git cherry-pick -x` writes this line.
 const PICKED: &str = "(cherry picked from commit ";
 const TEST_LINE: &str = "Regression-test: ";
-const LARCH: &str = "zhupanov/larch";
 
 #[derive(Subcommand)]
 pub enum PatchCommand {
@@ -293,7 +293,7 @@ fn built(args: &BuildArgs) -> Verb {
     let runtime = LarchRuntime::new().map_err(|error| error.to_string())?;
     let cancellation = Cancellation::new();
     stop_on_signal(&runtime, &cancellation)?;
-    let runner = TokioProcessRunner::default();
+    let runner = programs();
     let source = fs::canonicalize(&args.source)
         .map_err(|error| format!("{}: {error}", args.source.display()))?;
     let worktrees = Worktrees {
@@ -326,10 +326,12 @@ fn require_larch_origin(repository: &GixRepository) -> Result<(), String> {
         .find(|remote| remote.name == b"origin")
         .and_then(|remote| remote.fetch_url)
         .and_then(|url| parse_github_remote_url(&String::from_utf8_lossy(&url)));
-    if origin.is_some_and(|project| project.eq_ignore_ascii_case(LARCH)) {
+    if origin.is_some_and(|project| project.eq_ignore_ascii_case(RELEASE_REPOSITORY)) {
         Ok(())
     } else {
-        Err(format!("the source's `origin` is not {LARCH} on GitHub"))
+        Err(format!(
+            "the source's `origin` is not {RELEASE_REPOSITORY} on GitHub"
+        ))
     }
 }
 
@@ -363,7 +365,7 @@ fn named_fixes(
         }
         if !host.merged(merged)? {
             return Err(format!(
-                "{merged} is not merged into the default branch of {LARCH}"
+                "{merged} is not merged into the default branch of {RELEASE_REPOSITORY}"
             ));
         }
         mapping.push(Fix {
@@ -818,12 +820,12 @@ fn use_lines(copy: &Copy) -> Vec<String> {
 fn larch_has(commit: &str, reference: &str) -> Result<Option<bool>, String> {
     with_github_forge(async |forge, _| {
         forge
-            .merge_base(LARCH, commit, reference)
+            .merge_base(RELEASE_REPOSITORY, commit, reference)
             .await
             .map_err(|error| error.to_string())
     })
     .map(|base| base.map(|found| found == commit))
-    .map_err(|error| format!("{LARCH} could not be asked for {commit}: {error}"))
+    .map_err(|error| format!("{RELEASE_REPOSITORY} could not be asked for {commit}: {error}"))
 }
 
 /// Whether `release`'s own history has the merged commit. `None`: not known.

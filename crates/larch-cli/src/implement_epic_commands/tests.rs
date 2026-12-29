@@ -33,7 +33,9 @@ mod found_v2;
 mod gating;
 mod grants;
 mod handback_v2;
+mod handles;
 mod interrupted_lifts;
+mod job_answers;
 mod kept_installation;
 mod land_check;
 mod landing_queue;
@@ -69,6 +71,7 @@ mod record_once;
 mod record_session;
 mod recovering;
 mod reformat_proof;
+mod relocating;
 mod reply_left;
 mod resume;
 mod review_cli;
@@ -111,7 +114,7 @@ use larch_core::implement_epic::{
     forge::{ChangeState, ForgeKind, RunForge},
     reformat::Command,
 };
-use larch_test_support::FakeRunForge;
+use larch_test_support::{FakeRunForge, RunFolder};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -224,17 +227,23 @@ pub struct World {
     pub run: Run,
     pub pace: Pace,
     /// Kept so the scratch directory lives as long as the world.
-    _scratch_dir: tempfile::TempDir,
+    _scratch_dir: RunFolder,
     /// The scratch directory's real path, as `Run::open` resolves it.
     scratch_path: PathBuf,
 }
 
 impl World {
     pub fn new(kind: ForgeKind, epic: &str) -> Self {
+        // #10100: without the runner a test took the developer's accounts, and
+        // so called the installed Cursor in place of its fake one.
+        assert!(
+            std::env::var_os("LARCH_TEST_ISOLATED").is_some(),
+            "start this test by Cargo, never its executable directly: only then do your accounts and vendor CLIs stay out of it (docs/rust-testing.md)"
+        );
         let forge = Arc::new(FakeRunForge::new(kind));
         set_test_forge(Some(forge.clone() as Arc<dyn RunForge>));
         super::approvals::set_test_lift(Some((forge.clone(), "forge.test".to_owned())));
-        let scratch = tempfile::tempdir().expect("scratch"); // lint-tempfile-dir: ok a disposable run directory per test
+        let scratch = RunFolder::new();
         let scratch_path = std::fs::canonicalize(scratch.path()).expect("scratch path");
         set_test_env(Some(
             [(
@@ -243,6 +252,12 @@ impl World {
             )]
             .into(),
         ));
+        super::bindings::set_test_processes(None);
+        // A brief's handle names the installation that made it.
+        set_test_var(
+            "CLAUDE_PLUGIN_ROOT",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+        );
         let dir = scratch_path.join("run");
         std::fs::create_dir_all(dir.join("steps")).expect("run dir");
         super::locks::set_test_locks(Some(scratch_path.join("locks")));
@@ -416,6 +431,49 @@ pub fn writes_golden_briefs() -> bool {
     is_switched_on(std::env::var_os("LARCH_WRITE_V2_BRIEFS").as_deref())
 }
 
+/// `text` with the digest of its handle, which covers the run's directory,
+/// written `<digest>`.
+pub fn without_digest(text: &str) -> String {
+    let ends = |c: char| c == '`' || c.is_whitespace();
+    text.split_inclusive(ends)
+        .map(|word| {
+            let name = word.trim_end_matches(ends);
+            // Read from its end, since a step's name may have dots.
+            let parts: Vec<&str> = name.rsplitn(4, '.').collect();
+            match parts[..] {
+                [digest, attempt, role, step]
+                    if digest.len() == 8
+                        && digest.bytes().all(|b| b.is_ascii_hexdigit())
+                        && attempt.parse::<u32>().is_ok() =>
+                {
+                    word.replace(name, &format!("{step}.{role}.{attempt}.<digest>"))
+                }
+                _ => word.to_owned(),
+            }
+        })
+        .collect()
+}
+
+/// A filled brief as its agent reads it: each name of its **Paths** line
+/// (`brief::name_paths`) replaced by its path, and the line left out.
+fn expanded(brief: &str) -> String {
+    let Some(line) = brief.lines().find(|line| line.starts_with("**Paths**")) else {
+        return brief.to_owned();
+    };
+    let words: Vec<&str> = line.split('`').collect();
+    let names = words
+        .iter()
+        .zip(words.iter().skip(2))
+        .filter(|(name, _)| name.starts_with('<') && name.ends_with('>'));
+    names.fold(
+        brief.replacen(&format!("\n{line}\n"), "", 1),
+        |text, (name, path)| {
+            let path = path.replace("<plugin>", words[3]);
+            text.replace(name, &path)
+        },
+    )
+}
+
 fn is_switched_on(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|value| value == "1")
 }
@@ -474,7 +532,8 @@ mod protocol_tests {
         )
         .expect("template");
         assert_eq!(
-            read_template(&template, Path::new("/tmp/x/larch/59.0.0")),
+            read_template(&template, Path::new("/tmp/x/larch/59.0.0"))
+                .map(|text| super::expanded(&text)),
             Ok("Session {{session}}: `\"/tmp/x/larch/59.0.0/scripts/larch.sh\" implement-epic loop-end`.\n".to_owned())
         );
         let refused = read_template(&template, Path::new("/tmp/x\"y")).expect_err("refused");

@@ -13,7 +13,7 @@ mod release_prepare_tests {
     use crate::github_repository_resolution::parse_github_remote_url;
     use larch_adapters::{TemporaryRoot, github::GitHubOperationError};
     use larch_core::{GitHubRepositoryRef, ProcessCancellation, RepositoryRead};
-    use larch_test_support::{GitFixture, GitRepository};
+    use larch_test_support::{RunFolder, git, prepared};
     use std::{
         collections::{BTreeMap, BTreeSet},
         fs,
@@ -128,67 +128,66 @@ mod release_prepare_tests {
         }
     }
 
-    fn checked_git<const N: usize>(repository: &GitRepository, arguments: [&str; N]) {
-        let output = repository.git(arguments).expect("run fixture Git");
-        assert!(
-            output.success(),
-            "fixture Git failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+    fn write(repository: &RunFolder, name: &str, bytes: &[u8]) {
+        write_in(repository.path(), name, bytes);
     }
 
-    fn release_repository() -> GitRepository {
-        let repository = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("release repository");
+    fn write_in(root: &Path, name: &str, bytes: &[u8]) {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
+        fs::write(path, bytes).expect(name);
+    }
+
+    /// Give each file attributes, as larch's own repository does. The tests' `git`
+    /// runs no command after this.
+    fn convert_line_ends(repository: &RunFolder) {
+        write(repository, ".git/info/attributes", b"* text=auto eol=lf\n");
+    }
+
+    fn unborn() -> RunFolder {
+        let repository = RunFolder::new();
+        git(repository.path(), &["init", "--quiet"]);
         repository
-            .write(".claude-plugin/plugin.json", br#"{"version":"1.2.3"}"#)
-            .expect("plugin manifest");
-        repository
-            .write(
+    }
+
+    fn release_repository() -> RunFolder {
+        prepared("", |root| {
+            git(root, &["init", "--quiet"]);
+            let manifest = br#"{"version":"1.2.3"}"#;
+            write_in(root, ".claude-plugin/plugin.json", manifest);
+            write_in(
+                root,
                 "skills/base/SKILL.md",
                 b"---\nname: base\nargument-hint: [--old]\n---\n",
-            )
-            .expect("base skill");
-        repository
-            .write(".gitattributes", b"* text=auto eol=lf\n")
-            .expect("conversion attributes");
-        repository.write("README.md", b"base\n").expect("readme");
-        checked_git(&repository, ["add", "-A"]);
-        checked_git(&repository, ["commit", "--quiet", "-m", "base"]);
-        checked_git(&repository, ["tag", "v1.2.3"]);
-        repository
-            .write("README.md", b"release change\n")
-            .expect("release change");
-        checked_git(&repository, ["add", "-A"]);
-        checked_git(&repository, ["commit", "--quiet", "-m", "Feature (#42)"]);
-        checked_git(
-            &repository,
-            ["remote", "add", "origin", "https://github.com/o/r.git"],
-        );
-        checked_git(
-            &repository,
-            ["update-ref", "refs/remotes/origin/main", "HEAD"],
-        );
-        repository
+            );
+            write_in(root, "README.md", b"base\n");
+            git(root, &["add", "-A"]);
+            git(root, &["commit", "--quiet", "-m", "base"]);
+            git(root, &["tag", "v1.2.3"]);
+            write_in(root, "README.md", b"release change\n");
+            git(root, &["add", "-A"]);
+            git(root, &["commit", "--quiet", "-m", "Feature (#42)"]);
+            let origin = "https://github.com/o/r.git";
+            git(root, &["remote", "add", "origin", origin]);
+            git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        })
+        .0
     }
 
-    fn projection_baseline_repository() -> GitRepository {
+    fn projection_baseline_repository() -> RunFolder {
         let repository = release_repository();
-        checked_git(&repository, ["branch", "stable", "v1.2.3"]);
-        checked_git(&repository, ["switch", "stable"]);
-        repository
-            .write("stable-only.txt", b"prior release pin\n")
-            .expect("stable file");
-        checked_git(&repository, ["add", "-A"]);
-        checked_git(
-            &repository,
-            ["commit", "--quiet", "-m", "prior stable release"],
+        git(repository.path(), &["branch", "stable", "v1.2.3"]);
+        git(repository.path(), &["checkout", "stable"]);
+        write(&repository, "stable-only.txt", b"prior release pin\n");
+        git(repository.path(), &["add", "-A"]);
+        git(
+            repository.path(),
+            &["commit", "--quiet", "-m", "prior stable release"],
         );
-        checked_git(&repository, ["switch", "--detach", "v1.2.3"]);
-        checked_git(
-            &repository,
-            [
+        git(repository.path(), &["checkout", "--detach", "v1.2.3"]);
+        git(
+            repository.path(),
+            &[
                 "merge",
                 "--quiet",
                 "--no-ff",
@@ -199,67 +198,70 @@ mod release_prepare_tests {
                 "Release v1.2.3 plugin projection",
             ],
         );
-        repository
-            .write(
-                "plugin/.claude-plugin/plugin.json",
-                br#"{"version":"1.2.3"}"#,
-            )
-            .expect("projected plugin manifest");
-        checked_git(&repository, ["add", "plugin"]);
-        checked_git(&repository, ["commit", "--quiet", "--amend", "--no-edit"]);
-        checked_git(&repository, ["tag", "--force", "v1.2.3"]);
-        checked_git(&repository, ["switch", "main"]);
+        write(
+            &repository,
+            "plugin/.claude-plugin/plugin.json",
+            br#"{"version":"1.2.3"}"#,
+        );
+        git(repository.path(), &["add", "plugin"]);
+        git(
+            repository.path(),
+            &["commit", "--quiet", "--amend", "--no-edit"],
+        );
+        git(repository.path(), &["tag", "--force", "v1.2.3"]);
+        git(repository.path(), &["checkout", "main"]);
         repository
     }
 
-    fn one_parent_projection_baseline_repository() -> GitRepository {
+    fn one_parent_projection_baseline_repository() -> RunFolder {
         let repository = release_repository();
-        checked_git(&repository, ["switch", "--detach", "v1.2.3"]);
-        repository
-            .write(
-                "plugin/.claude-plugin/plugin.json",
-                br#"{"version":"1.2.3"}"#,
-            )
-            .expect("projected plugin manifest");
-        checked_git(&repository, ["add", "plugin"]);
-        checked_git(
+        git(repository.path(), &["checkout", "--detach", "v1.2.3"]);
+        write(
             &repository,
-            [
+            "plugin/.claude-plugin/plugin.json",
+            br#"{"version":"1.2.3"}"#,
+        );
+        git(repository.path(), &["add", "plugin"]);
+        git(
+            repository.path(),
+            &[
                 "commit",
                 "--quiet",
                 "-m",
                 "Release v1.2.3 plugin projection",
             ],
         );
-        checked_git(&repository, ["tag", "--force", "v1.2.3"]);
-        checked_git(&repository, ["switch", "main"]);
+        git(repository.path(), &["tag", "--force", "v1.2.3"]);
+        git(repository.path(), &["checkout", "main"]);
         repository
     }
 
-    fn merge_release_repository() -> GitRepository {
-        let repository = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("release repository");
-        repository
-            .write(".claude-plugin/plugin.json", br#"{"version":"1.2.2"}"#)
-            .expect("plugin manifest");
-        repository.write("README.md", b"base\n").expect("readme");
-        checked_git(&repository, ["add", "-A"]);
-        checked_git(&repository, ["commit", "--quiet", "-m", "base"]);
-        checked_git(&repository, ["switch", "-c", "release/v1.2.3"]);
-        repository
-            .write(".claude-plugin/plugin.json", br#"{"version":"1.2.3"}"#)
-            .expect("release plugin manifest");
-        checked_git(&repository, ["add", "-A"]);
-        checked_git(
+    fn merge_release_repository() -> RunFolder {
+        let repository = unborn();
+        write(
             &repository,
-            ["commit", "--quiet", "-m", "Bump version to 1.2.3"],
+            ".claude-plugin/plugin.json",
+            br#"{"version":"1.2.2"}"#,
         );
-        checked_git(&repository, ["tag", "v1.2.3"]);
-        checked_git(&repository, ["switch", "main"]);
-        checked_git(
+        write(&repository, "README.md", b"base\n");
+        git(repository.path(), &["add", "-A"]);
+        git(repository.path(), &["commit", "--quiet", "-m", "base"]);
+        git(repository.path(), &["checkout", "-b", "release/v1.2.3"]);
+        write(
             &repository,
-            [
+            ".claude-plugin/plugin.json",
+            br#"{"version":"1.2.3"}"#,
+        );
+        git(repository.path(), &["add", "-A"]);
+        git(
+            repository.path(),
+            &["commit", "--quiet", "-m", "Bump version to 1.2.3"],
+        );
+        git(repository.path(), &["tag", "v1.2.3"]);
+        git(repository.path(), &["checkout", "main"]);
+        git(
+            repository.path(),
+            &[
                 "merge",
                 "--quiet",
                 "--no-ff",
@@ -268,18 +270,19 @@ mod release_prepare_tests {
                 "Merge pull request #7719 from o/release/v1.2.3",
             ],
         );
-        repository
-            .write("README.md", b"feature\n")
-            .expect("feature change");
-        checked_git(&repository, ["add", "-A"]);
-        checked_git(&repository, ["commit", "--quiet", "-m", "Feature (#42)"]);
-        checked_git(
-            &repository,
-            ["remote", "add", "origin", "https://github.com/o/r.git"],
+        write(&repository, "README.md", b"feature\n");
+        git(repository.path(), &["add", "-A"]);
+        git(
+            repository.path(),
+            &["commit", "--quiet", "-m", "Feature (#42)"],
         );
-        checked_git(
-            &repository,
-            ["update-ref", "refs/remotes/origin/main", "HEAD"],
+        git(
+            repository.path(),
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        );
+        git(
+            repository.path(),
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
         );
         repository
     }
@@ -373,7 +376,8 @@ mod release_prepare_tests {
     #[test]
     fn successful_prepare_uses_typed_service_and_writes_companion_title() {
         let fixture = release_repository();
-        let repository = GixRepository::open(fixture.root()).expect("open repository");
+        convert_line_ends(&fixture);
+        let repository = GixRepository::open(fixture.path()).expect("open repository");
         verify_main_worktree(&repository).expect("clean main worktree");
         let repo = GitHubRepositoryRef::new("o", "r").expect("repository reference");
         verify_origin(&repository, &repo).expect("matching origin");
@@ -408,7 +412,7 @@ mod release_prepare_tests {
             .block_on(prepare_with_service(
                 &arguments,
                 &output_root,
-                fixture.root(),
+                fixture.path(),
                 &repository,
                 &service,
                 &Cancellation::new(),
@@ -425,7 +429,7 @@ mod release_prepare_tests {
             .block_on(prepare_with_service(
                 &arguments,
                 &output_root,
-                fixture.root(),
+                fixture.path(),
                 &repository,
                 &service,
                 &Cancellation::new(),
@@ -433,8 +437,8 @@ mod release_prepare_tests {
             .expect("prepare release with explicit bump");
     }
 
-    fn assert_prepare_uses_projection_tags_first_parent(fixture: &GitRepository) {
-        let repository = GixRepository::open(fixture.root()).expect("open repository");
+    fn assert_prepare_uses_projection_tags_first_parent(fixture: &RunFolder) {
+        let repository = GixRepository::open(fixture.path()).expect("open repository");
         let baseline = resolve(&repository, "v1.2.3").expect("projection baseline");
         let main = resolve(&repository, "origin/main").expect("origin/main");
         let window_base = release_window_base(&repository, &baseline, &main)
@@ -463,7 +467,7 @@ mod release_prepare_tests {
             .block_on(prepare_with_service(
                 &arguments,
                 &output_root,
-                fixture.root(),
+                fixture.path(),
                 &repository,
                 &service,
                 &Cancellation::new(),
@@ -491,7 +495,7 @@ mod release_prepare_tests {
     #[test]
     fn prepare_excludes_the_previous_merge_landed_release_pull_request() {
         let fixture = merge_release_repository();
-        let repository = GixRepository::open(fixture.root()).expect("open repository");
+        let repository = GixRepository::open(fixture.path()).expect("open repository");
         let output = tempfile::tempdir().expect("output directory");
         let output_root = TemporaryRoot::resolve(Some(output.path())).expect("temporary root");
         let service = FakeReleaseService {
@@ -529,7 +533,7 @@ mod release_prepare_tests {
             .block_on(prepare_with_service(
                 &arguments,
                 &output_root,
-                fixture.root(),
+                fixture.path(),
                 &repository,
                 &service,
                 &Cancellation::new(),
@@ -547,10 +551,11 @@ mod release_prepare_tests {
     #[test]
     fn clean_main_distinguishes_status_probe_failure_from_dirty_state() {
         let fixture = release_repository();
-        let index = fixture.root().join(".git/index");
+        convert_line_ends(&fixture);
+        let index = fixture.path().join(".git/index");
         fs::remove_file(&index).expect("remove fixture index");
         fs::create_dir(&index).expect("replace index with directory");
-        let repository = GixRepository::open(fixture.root()).expect("open repository");
+        let repository = GixRepository::open(fixture.path()).expect("open repository");
 
         assert_eq!(
             verify_main_worktree(&repository)
@@ -563,17 +568,25 @@ mod release_prepare_tests {
     #[test]
     fn main_worktree_allows_local_main_behind_origin_tip() {
         let fixture = release_repository();
-        let repository = GixRepository::open(fixture.root()).expect("open repository");
+        let repository = GixRepository::open(fixture.path()).expect("open repository");
         let tip = resolve(&repository, "HEAD").expect("head");
-        fixture
-            .write("README.md", b"mid-run merge\n")
-            .expect("readme");
-        checked_git(&fixture, ["add", "-A"]);
-        checked_git(&fixture, ["commit", "--quiet", "-m", "Mid-run PR (#99)"]);
-        checked_git(&fixture, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        checked_git(&fixture, ["update-ref", "refs/heads/main", &tip.to_hex()]);
-        checked_git(&fixture, ["reset", "--hard", "--quiet", "main"]);
-        let behind = GixRepository::open(fixture.root()).expect("behind repository");
+        write(&fixture, "README.md", b"mid-run merge\n");
+        git(fixture.path(), &["add", "-A"]);
+        git(
+            fixture.path(),
+            &["commit", "--quiet", "-m", "Mid-run PR (#99)"],
+        );
+        git(
+            fixture.path(),
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        );
+        git(
+            fixture.path(),
+            &["update-ref", "refs/heads/main", &tip.to_hex()],
+        );
+        git(fixture.path(), &["reset", "--hard", "--quiet", "main"]);
+        convert_line_ends(&fixture);
+        let behind = GixRepository::open(fixture.path()).expect("behind repository");
         verify_main_worktree(&behind).expect("behind local main is allowed");
         let origin = resolve(&behind, "origin/main").expect("origin tip");
         let main = resolve(&behind, "main").expect("local main");
@@ -583,7 +596,7 @@ mod release_prepare_tests {
     #[test]
     fn prepare_rejects_invalid_baseline_and_open_release_branch() {
         let fixture = release_repository();
-        let repository = GixRepository::open(fixture.root()).expect("open repository");
+        let repository = GixRepository::open(fixture.path()).expect("open repository");
         let output = tempfile::tempdir().expect("output directory");
         let output_root = TemporaryRoot::resolve(Some(output.path())).expect("temporary root");
         let arguments = PrepareArguments {
@@ -602,7 +615,7 @@ mod release_prepare_tests {
                 .block_on(prepare_with_service(
                     &arguments,
                     &output_root,
-                    fixture.root(),
+                    fixture.path(),
                     &repository,
                     &invalid,
                     &Cancellation::new(),
@@ -625,7 +638,7 @@ mod release_prepare_tests {
                 .block_on(prepare_with_service(
                     &arguments,
                     &output_root,
-                    fixture.root(),
+                    fixture.path(),
                     &repository,
                     &release_branch,
                     &Cancellation::new(),
@@ -639,7 +652,7 @@ mod release_prepare_tests {
     #[test]
     fn prepare_maps_service_absence_lookup_and_baseline_failures() {
         let fixture = release_repository();
-        let repository = GixRepository::open(fixture.root()).expect("open repository");
+        let repository = GixRepository::open(fixture.path()).expect("open repository");
         let output = tempfile::tempdir().expect("output directory");
         let output_root = TemporaryRoot::resolve(Some(output.path())).expect("temporary root");
         let arguments = PrepareArguments {
@@ -680,7 +693,7 @@ mod release_prepare_tests {
                     .block_on(prepare_with_service(
                         &arguments,
                         &output_root,
-                        fixture.root(),
+                        fixture.path(),
                         &repository,
                         &service,
                         &Cancellation::new(),
@@ -695,7 +708,7 @@ mod release_prepare_tests {
     #[test]
     fn pull_selection_falls_back_to_commit_associations_and_fails_closed() {
         let fixture = release_repository();
-        let repository = GixRepository::open(fixture.root()).expect("open repository");
+        let repository = GixRepository::open(fixture.path()).expect("open repository");
         let baseline = resolve(&repository, "v1.2.3").expect("baseline");
         let head = resolve(&repository, "origin/main").expect("head");
         let commits = repository
@@ -789,7 +802,7 @@ mod release_prepare_tests {
     #[test]
     fn pull_selection_excludes_release_pull_request_suffixes() {
         let fixture = release_repository();
-        let repository = GixRepository::open(fixture.root()).expect("open repository");
+        let repository = GixRepository::open(fixture.path()).expect("open repository");
         let baseline = resolve(&repository, "v1.2.3").expect("baseline");
         let head = resolve(&repository, "origin/main").expect("head");
         let commits = repository
@@ -818,20 +831,19 @@ mod release_prepare_tests {
     #[test]
     fn classification_covers_frontmatter_and_transparent_commit_paths() {
         let fixture = release_repository();
-        let repository = GixRepository::open(fixture.root()).expect("open repository");
-        fixture
-            .write(
-                "skills/base/SKILL.md",
-                b"---\nname: renamed\nargument-hint: [--new]\n---\n",
-            )
-            .expect("changed skill");
-        checked_git(&fixture, ["add", "-A"]);
-        checked_git(
+        let repository = GixRepository::open(fixture.path()).expect("open repository");
+        write(
             &fixture,
-            ["commit", "--quiet", "-m", "Change skill metadata"],
+            "skills/base/SKILL.md",
+            b"---\nname: renamed\nargument-hint: [--new]\n---\n",
+        );
+        git(fixture.path(), &["add", "-A"]);
+        git(
+            fixture.path(),
+            &["commit", "--quiet", "-m", "Change skill metadata"],
         );
         let classification = classify(
-            fixture.root(),
+            fixture.path(),
             &repository,
             Some("v1.2.3"),
             Some("HEAD"),
@@ -843,13 +855,11 @@ mod release_prepare_tests {
         assert!(classification.reasoning.contains("Removed `--old`"));
         assert!(classification.reasoning.contains("Added `--new`"));
 
-        fixture
-            .write("CHANGELOG.md", b"release notes\n")
-            .expect("changelog");
-        checked_git(&fixture, ["add", "-A"]);
-        checked_git(
-            &fixture,
-            ["commit", "--quiet", "-m", "Update CHANGELOG for v1.2.4"],
+        write(&fixture, "CHANGELOG.md", b"release notes\n");
+        git(fixture.path(), &["add", "-A"]);
+        git(
+            fixture.path(),
+            &["commit", "--quiet", "-m", "Update CHANGELOG for v1.2.4"],
         );
         let head = resolve(&repository, "HEAD").expect("head");
         assert_eq!(
@@ -862,27 +872,29 @@ mod release_prepare_tests {
     #[test]
     fn repository_and_classification_guards_cover_non_main_and_renames() {
         let fixture = release_repository();
-        checked_git(&fixture, ["checkout", "--quiet", "--detach", "HEAD"]);
-        let detached = GixRepository::open(fixture.root()).expect("detached repository");
+        git(fixture.path(), &["checkout", "--quiet", "--detach", "HEAD"]);
+        let detached = GixRepository::open(fixture.path()).expect("detached repository");
         assert_eq!(
             verify_main_worktree(&detached)
                 .expect_err("detached head")
                 .token,
             "not-on-main"
         );
-        checked_git(&fixture, ["checkout", "--quiet", "-b", "topic"]);
-        let topic = GixRepository::open(fixture.root()).expect("topic repository");
+        git(fixture.path(), &["checkout", "--quiet", "-b", "topic"]);
+        let topic = GixRepository::open(fixture.path()).expect("topic repository");
         assert_eq!(
             verify_main_worktree(&topic).expect_err("topic head").token,
             "not-on-main"
         );
 
-        checked_git(&fixture, ["checkout", "--quiet", "main"]);
-        checked_git(&fixture, ["mv", "skills/base", "skills/renamed"]);
-        checked_git(&fixture, ["commit", "--quiet", "-m", "Rename skill"]);
-        let repository = GixRepository::open(fixture.root()).expect("renamed repository");
+        git(fixture.path(), &["checkout", "--quiet", "main"]);
+        let skill = |name| fixture.path().join("skills").join(name);
+        fs::rename(skill("base"), skill("renamed")).expect("rename");
+        git(fixture.path(), &["add", "-A"]);
+        git(fixture.path(), &["commit", "--quiet", "-m", "Rename skill"]);
+        let repository = GixRepository::open(fixture.path()).expect("renamed repository");
         let classification = classify(
-            fixture.root(),
+            fixture.path(),
             &repository,
             Some("v1.2.3"),
             Some("HEAD"),
@@ -891,13 +903,11 @@ mod release_prepare_tests {
         .expect("rename classification");
         assert!(classification.reasoning.contains("Renamed skill"));
 
-        fixture
-            .write("larch-logs/run/report.md", b"report\n")
-            .expect("run log");
-        checked_git(&fixture, ["add", "-A"]);
-        checked_git(
-            &fixture,
-            ["commit", "--quiet", "-m", "chore(larch-logs): flush run"],
+        write(&fixture, "larch-logs/run/report.md", b"report\n");
+        git(fixture.path(), &["add", "-A"]);
+        git(
+            fixture.path(),
+            &["commit", "--quiet", "-m", "chore(larch-logs): flush run"],
         );
         let head = resolve(&repository, "HEAD").expect("head");
         let commit = repository
@@ -928,13 +938,21 @@ mod release_prepare_tests {
     #[test]
     fn release_cut_and_companion_fallbacks_are_exact() {
         let fixture = release_repository();
-        fixture
-            .write(".claude-plugin/plugin.json", br#"{"version":"1.2.4"}"#)
-            .expect("bumped manifest");
-        checked_git(&fixture, ["add", "-A"]);
-        checked_git(&fixture, ["commit", "--quiet", "-m", "Release v1.2.4"]);
-        checked_git(&fixture, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        let repository = GixRepository::open(fixture.root()).expect("open repository");
+        write(
+            &fixture,
+            ".claude-plugin/plugin.json",
+            br#"{"version":"1.2.4"}"#,
+        );
+        git(fixture.path(), &["add", "-A"]);
+        git(
+            fixture.path(),
+            &["commit", "--quiet", "-m", "Release v1.2.4"],
+        );
+        git(
+            fixture.path(),
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        );
+        let repository = GixRepository::open(fixture.path()).expect("open repository");
         let baseline = resolve(&repository, "v1.2.3").expect("baseline");
         let head = resolve(&repository, "origin/main").expect("head");
         let commits = repository
@@ -962,7 +980,7 @@ mod release_prepare_tests {
                 .block_on(prepare_with_service(
                     &arguments,
                     &output_root,
-                    fixture.root(),
+                    fixture.path(),
                     &repository,
                     &release_service,
                     &Cancellation::new(),
@@ -1015,13 +1033,17 @@ mod release_prepare_tests {
     #[test]
     fn reconcile_notes_surfaces_mid_run_additions_and_excludes() {
         let fixture = projection_baseline_repository();
-        fixture
-            .write("README.md", b"mid-run merge\n")
-            .expect("readme");
-        checked_git(&fixture, ["add", "-A"]);
-        checked_git(&fixture, ["commit", "--quiet", "-m", "Mid-run PR (#99)"]);
-        checked_git(&fixture, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        let repository = GixRepository::open(fixture.root()).expect("open repository");
+        write(&fixture, "README.md", b"mid-run merge\n");
+        git(fixture.path(), &["add", "-A"]);
+        git(
+            fixture.path(),
+            &["commit", "--quiet", "-m", "Mid-run PR (#99)"],
+        );
+        git(
+            fixture.path(),
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        );
+        let repository = GixRepository::open(fixture.path()).expect("open repository");
         let source = resolve(&repository, "HEAD").expect("source").to_hex();
 
         let prepare_list = tempfile::NamedTempFile::new().expect("prepare list");
@@ -1097,7 +1119,7 @@ mod release_prepare_tests {
     #[test]
     fn reconcile_notes_accepts_a_one_parent_projection_baseline() {
         let fixture = one_parent_projection_baseline_repository();
-        let repository = GixRepository::open(fixture.root()).expect("open repository");
+        let repository = GixRepository::open(fixture.path()).expect("open repository");
         let source = resolve(&repository, "HEAD").expect("source").to_hex();
         let prepare_list = tempfile::NamedTempFile::new().expect("prepare list");
         let output = tempfile::tempdir().expect("output directory");
@@ -1140,7 +1162,7 @@ mod release_prepare_tests {
     #[test]
     fn reconcile_notes_maps_resolve_failures() {
         let fixture = release_repository();
-        let repository = GixRepository::open(fixture.root()).expect("open repository");
+        let repository = GixRepository::open(fixture.path()).expect("open repository");
         let prepare_list = tempfile::NamedTempFile::new().expect("prepare list");
         fs::write(prepare_list.path(), "42\tFeature\n").expect("write prepare list");
         let output = tempfile::tempdir().expect("output directory");
@@ -1194,17 +1216,15 @@ mod release_prepare_tests {
             );
         }
 
-        fixture
-            .write("side-branch.txt", b"not a projection\n")
-            .expect("side-branch change");
-        checked_git(&fixture, ["add", "side-branch.txt"]);
-        checked_git(
-            &fixture,
-            ["commit", "--quiet", "-m", "non-projection baseline"],
+        write(&fixture, "side-branch.txt", b"not a projection\n");
+        git(fixture.path(), &["add", "side-branch.txt"]);
+        git(
+            fixture.path(),
+            &["commit", "--quiet", "-m", "non-projection baseline"],
         );
-        checked_git(&fixture, ["tag", "v0.0.1"]);
-        checked_git(&fixture, ["reset", "--hard", "--quiet", "HEAD~1"]);
-        let disconnected = GixRepository::open(fixture.root()).expect("reopen");
+        git(fixture.path(), &["tag", "v0.0.1"]);
+        git(fixture.path(), &["reset", "--hard", "--quiet", "HEAD~1"]);
+        let disconnected = GixRepository::open(fixture.path()).expect("reopen");
         assert_eq!(
             runtime
                 .block_on(reconcile_notes_with_service(
@@ -1254,7 +1274,7 @@ mod release_prepare_tests {
     #[test]
     fn pull_requests_are_read_together_in_order_up_to_a_limit() {
         let fixture = release_repository();
-        let repository = GixRepository::open(fixture.root()).expect("open repository");
+        let repository = GixRepository::open(fixture.path()).expect("open repository");
         let head = resolve(&repository, "origin/main").expect("head");
         let baseline = resolve(&repository, "v1.2.3").expect("baseline");
         let commit = repository

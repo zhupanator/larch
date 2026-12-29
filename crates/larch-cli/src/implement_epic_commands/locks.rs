@@ -58,14 +58,79 @@ pub(super) fn lock_dir(settings: &Settings, owned: &Path) -> PathBuf {
     PathBuf::from(base).join(format!("implement-epic-locks.{}", uid(owned)))
 }
 
+/// Processes that only tests have: their numbers are above any of a machine's.
+#[cfg(test)]
+pub(in crate::implement_epic_commands) mod stand_ins {
+    use std::{
+        collections::BTreeSet,
+        sync::{
+            Mutex, PoisonError,
+            atomic::{AtomicU32, Ordering},
+        },
+    };
+
+    const FIRST: u32 = 1_500_000_000;
+    static NEXT: AtomicU32 = AtomicU32::new(FIRST);
+    /// Those that run, for the threads of every test: no number comes twice.
+    static LIVE: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
+
+    fn live<T>(look: impl FnOnce(&mut BTreeSet<u32>) -> T) -> T {
+        look(&mut LIVE.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// A process that runs until this is dropped.
+    pub struct StandIn(u32);
+
+    impl StandIn {
+        pub fn new() -> Self {
+            let pid = gone_pid();
+            live(|live| live.insert(pid));
+            Self(pid)
+        }
+
+        pub const fn pid(&self) -> u32 {
+            self.0
+        }
+    }
+
+    impl Drop for StandIn {
+        fn drop(&mut self) {
+            live(|live| live.remove(&self.0));
+        }
+    }
+
+    /// The number of a process that is gone.
+    pub fn gone_pid() -> u32 {
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Whether the stand-in `pid` runs; `None` for a number of the machine's.
+    pub(in crate::implement_epic_commands) fn runs(pid: u32) -> Option<bool> {
+        (pid >= FIRST).then(|| live(|live| live.contains(&pid)))
+    }
+}
+
 pub(super) fn alive(pid: u32) -> bool {
+    #[cfg(test)]
+    if let Some(runs) = stand_ins::runs(pid) {
+        return runs;
+    }
     i32::try_from(pid)
         .is_ok_and(|pid| nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok())
 }
 
+/// When `pid` started, as a lock's line says it.
+fn start_of(pid: u32) -> Option<String> {
+    #[cfg(test)]
+    if let Some(runs) = stand_ins::runs(pid) {
+        return runs.then(|| "darwin:1:0".to_owned());
+    }
+    larch_adapters::process_start(pid)
+}
+
 /// `line`, whose pid is `pid`, with the start of that process.
 pub(super) fn started(pid: u32, line: &str) -> String {
-    holder::with_start(line, larch_adapters::process_start(pid).as_deref())
+    holder::with_start(line, start_of(pid).as_deref())
 }
 
 /// Whether the process that wrote a lock's or a ticket's `line` still runs.
@@ -73,18 +138,22 @@ pub(super) fn started(pid: u32, line: &str) -> String {
 /// be read or compared is held unless its process is proven gone.
 pub(super) fn held(line: &str) -> bool {
     let living = |pid| {
+        #[cfg(test)]
+        if let Some(runs) = stand_ins::runs(pid) {
+            return runs;
+        }
         if holder::says_start(line) {
             lift::alive(pid)
         } else {
             alive(pid)
         }
     };
-    holder::held(line, &larch_adapters::process_start, &living)
+    holder::held(line, &start_of, &living)
 }
 
 /// Make `path` hold `line`, whole: the line is written beside it first, then
-/// hard-linked into place, so the file is never seen half-written. Returns
-/// the link's result; an error writing the line beside it fails.
+/// published (`larch_core::publish`), so the file is never seen half-written.
+/// Returns the publication's result; an error writing the line beside it fails.
 pub fn link_whole(path: &Path, line: &str) -> Result<std::io::Result<()>, String> {
     let temporary = path.with_extension(format!(
         "new-{}-{}",
@@ -92,9 +161,7 @@ pub fn link_whole(path: &Path, line: &str) -> Result<std::io::Result<()>, String
         uuid::Uuid::new_v4().simple()
     ));
     fs::write(&temporary, line).map_err(|error| format!("{}: {error}", temporary.display()))?;
-    let linked = fs::hard_link(&temporary, path);
-    let _ = fs::remove_file(&temporary);
-    Ok(linked)
+    Ok(larch_core::publish::publish_new(&temporary, path))
 }
 
 /// Create `path` holding `line`, whole. Returns whether it was made.
@@ -138,6 +205,10 @@ pub(super) fn take(path: &Path, line: &str) -> Result<Taken, String> {
 /// way.
 pub(super) const TAKEOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// Between two tries at a take-over; shorter in the tests, which race many.
+const TAKEOVER_POLL: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 1 } else { 10 });
+
 /// Take over the lock at `path` from the dead holder whose line `read` was.
 /// Take-overs of one lock go one at a time, under `<lock>.takeover`, an
 /// advisory lock of the system's that is let go when its holder's process
@@ -173,7 +244,7 @@ pub(super) fn take_over(
                     return Ok(Taken::No);
                 }
                 marker = again;
-                std::thread::sleep(left.min(std::time::Duration::from_millis(10)));
+                std::thread::sleep(left.min(TAKEOVER_POLL));
             }
             Err((_, fs::TryLockError::Error(error))) => {
                 return Err(format!("{}: {error}", marker_path.display()));
@@ -334,6 +405,15 @@ pub struct SystemProcesses {
     host: SystemProcessIdentityHost,
 }
 
+/// The start of a test's own process, as `ps` would tell it: before all that a test
+/// does, and after what a test dates back by a day.
+#[cfg(test)]
+static OWN_START: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let start = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(1);
+    let start = jiff::tz::TimeZone::system().to_datetime(start);
+    jiff::fmt::strtime::format("%a %b %-d %H:%M:%S %Y", start).expect("a time")
+});
+
 impl SystemProcesses {
     #[must_use]
     pub fn new() -> Self {
@@ -342,7 +422,22 @@ impl SystemProcesses {
         }
     }
 
+    /// The start time and command line of `pid`. A test's own process and its stand-ins
+    /// are answered here, without `ps`.
     fn identity(&self, pid: u32) -> Option<(String, String)> {
+        #[cfg(test)]
+        if pid == std::process::id() {
+            let command = std::env::current_exe().ok()?.display().to_string();
+            return Some((OWN_START.clone(), command));
+        }
+        #[cfg(test)]
+        if let Some(runs) = stand_ins::runs(pid) {
+            return runs.then(|| (OWN_START.clone(), "stand-in".to_owned()));
+        }
+        self.ask(pid)
+    }
+
+    fn ask(&self, pid: u32) -> Option<(String, String)> {
         let pid = i32::try_from(pid).ok()?;
         let IdentityProbeOutput::Stdout(stdout) = self.host.probe_ps_identity(pid) else {
             return None;

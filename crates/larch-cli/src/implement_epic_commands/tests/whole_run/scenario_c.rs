@@ -139,11 +139,3 @@ pub fn scenario_c(kind: ForgeKind) -> Harness {
     harness.finish();
     harness
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn scenario_c_lands_two_steps_through_their_conflict_rounds() {
-        super::super::coverage::passes("c. a conflict round");
-    }
-}

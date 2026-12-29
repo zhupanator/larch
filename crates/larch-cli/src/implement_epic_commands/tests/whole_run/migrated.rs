@@ -13,7 +13,7 @@ use super::{
     harness::Harness,
     play::Session,
     scenario_a::Acts,
-    served::{bare_of, commit, git, push, serve},
+    served::{bare_of, commit, commit_at, git, push, serve},
 };
 use crate::implement_epic_commands::migrating::set_test_histories;
 use larch_core::implement_epic::{
@@ -134,7 +134,7 @@ pub fn live_loaded(harness: &Harness, kind: ForgeKind) {
             &["clone", "--quiet", &served, &work.display().to_string()],
         );
         git(&work, &["checkout", "--quiet", "-b", branch]);
-        let base = git(&work, &["rev-parse", "HEAD"]);
+        let base = commit_at(&work, "HEAD");
         if step == "r1" {
             // What its issue's `make fmt` leaves.
             commit(&work, "README.md", "Formatted.\n");
@@ -256,17 +256,4 @@ pub fn live(kind: ForgeKind) -> Harness {
     drop(acts);
     harness.finish();
     harness
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_finished_version_58_epic_migrates_and_reads_done() {
-        super::super::coverage::passes("7. the finished v58 epic");
-    }
-
-    #[test]
-    fn the_live_version_58_epic_migrates_and_resumes_to_done() {
-        super::super::coverage::passes("7. the live v58 epic");
-    }
 }

@@ -782,9 +782,10 @@ mod dry_run_tests {
         let printed = lines(steps::brief_at(&args, Some(ROOT)));
         let text = std::fs::read_to_string(printed[0].strip_prefix("brief ").expect("path"))
             .expect("brief");
+        assert_eq!(text.matches(ROOT).count(), 1, "{text}");
+        let text = super::super::expanded(&text);
         let land = format!(
-            "You land this step: `\"{ROOT}/scripts/larch.sh\" implement-epic land --run {} --step s1 --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits.",
-            run.dir.display()
+            "You land this step: `\"{ROOT}/scripts/larch.sh\" implement-epic land --handle <handle> --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits."
         );
         assert_eq!(
             text,
@@ -829,7 +830,7 @@ mod dry_run_tests {
                 .expect("brief");
             assert!(
                 text.starts_with("You land this step: `")
-                    && text.contains("implement-epic land --run "),
+                    && text.contains("implement-epic land --handle "),
                 "{state:?}: {text}"
             );
         }
@@ -873,7 +874,7 @@ mod dry_run_tests {
         let text = std::fs::read_to_string(printed[0].strip_prefix("brief ").expect("path"))
             .expect("brief");
         assert_eq!(
-            text,
+            super::super::expanded(&text),
             format!(
                 "Run `\"/tmp/x/larch/58.1.0/scripts/larch.sh\"`.\n{finding}see ${{CLAUDE_PLUGIN_ROOT}}\n"
             )

@@ -8,13 +8,24 @@ use std::time::Duration;
 
 use crate::checks::{self, Places};
 use crate::children;
+use crate::fsevents::{self, Look};
 use crate::git::{Checkout, Git};
-use crate::host::{Ended, Host, Process, Step};
+use crate::host::{Host, Step};
 use crate::pins::{DEADLINE_S, EXPECTED_RUN_S, MACHINE_RETRIES, MACHINE_WAIT_S, RESUME_PERCENT};
+use crate::publish::closed;
 use crate::queue::{Queue, Request, write_whole};
+use crate::report;
+use crate::run::{End, Failure, Report, Run, memory_kib};
 
 /// Exists while the machine is not fit for a validation, with the reason.
 const HOLD: &str = "hold";
+/// Names the check that the code failed. Any other failure says nothing of it.
+pub const FAILED_CHECK: &str = "failed-check";
+/// Asks the worker to stop, since nobody needs the result any more.
+pub const CANCEL: &str = "cancel";
+/// What failed besides the check that `status` names, for who waits here. No
+/// second run has confirmed it, so it is in no text that is published.
+pub const FAILED_TOO: &str = "failed-too";
 const SIGN_OF_LIFE_S: u64 = 300;
 
 pub struct Settings {
@@ -41,20 +52,15 @@ pub enum Stop {
     Failed(String),
     /// The machine needed protection, which says nothing about the code.
     Machine(String),
+    /// A check was broken off or lacked something, which says nothing about the
+    /// code either. Nothing has to wait for the memory.
+    Broken(String),
 }
 
 impl From<String> for Stop {
     fn from(why: String) -> Self {
         Self::Failed(why)
     }
-}
-
-pub fn memory_kib(processes: &[Process]) -> u64 {
-    processes
-        .iter()
-        .filter(|process| process.program.rsplit('/').next() == Some("fseventsd"))
-        .map(|process| process.rss_kib)
-        .sum()
 }
 
 /// The reason to start nothing, unless the memory has fallen since.
@@ -75,13 +81,29 @@ pub fn hold(host: &dyn Host, queue: &Queue, limit_kib: u64) -> Result<Option<Str
 impl Worker<'_> {
     /// Do the request and write its status. The text is what a waiter prints.
     pub fn work(&self) -> Result<(), String> {
-        let status = match self.validate() {
+        let mut found = None;
+        let status = match self.validate(&mut found) {
             Ok(how) => format!("PASS {how}\n"),
             Err(Stop::Failed(why)) => format!("FAIL {why}\n"),
-            Err(Stop::Machine(why)) => format!("MACHINE {why}\n"),
+            Err(Stop::Machine(why) | Stop::Broken(why)) => format!("MACHINE {why}\n"),
         };
+        // A look that failed is not tried again.
+        let found = found.map(|before| match before {
+            Ok(before) => fsevents::line(Some(&before), &fsevents::look(self.host)),
+            failed => fsevents::line(None, &failed),
+        });
+        if let Some(line) = &found {
+            self.progress(line);
+        }
         self.progress(status.lines().next().unwrap_or_default());
-        self.request.end(&status)?;
+        let line = found.map_or_else(String::new, |line| format!("{line}\n"));
+        self.request.end(&format!("{status}{line}"))?;
+        if !line.is_empty()
+            && let Err(why) = fsevents::keep(self.host, self.queue, &self.request, line.trim_end())
+        {
+            self.progress(&why);
+        }
+        self.start_checks(&status);
         if status.starts_with("PASS") {
             match self.git().prune(&self.wanted) {
                 Ok(0) => {}
@@ -92,14 +114,51 @@ impl Worker<'_> {
         Ok(())
     }
 
+    /// Start the check of each pull request that an asker named, once the code
+    /// has passed. The worker for open pull requests confirms a failure first.
+    fn start_checks(&self, status: &str) {
+        for entry in fs::read_dir(self.request.path("prs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let Some(number) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse().ok())
+            else {
+                continue;
+            };
+            if !status.starts_with("PASS") {
+                self.progress(&format!(
+                    "no check of #{number}: the worker for open pull requests confirms a failure first"
+                ));
+                continue;
+            }
+            let started = report::start(&self.git(), number, &self.wanted.commit, "", None);
+            self.progress(&started.map_or_else(
+                |why| format!("the check of #{number} was not started: {why}"),
+                |()| format!("started the check of #{number}"),
+            ));
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.request.path(CANCEL).exists()
+    }
+
     fn git(&self) -> Git<'_> {
         Git::new(self.host, &self.root)
     }
 
-    fn validate(&self) -> Result<String, Stop> {
+    /// `found` gets what is seen of `fseventsd` before the checks.
+    fn validate(&self, found: &mut Option<Result<Look, String>>) -> Result<String, Stop> {
         self.unchanged()?;
         let mut paused = 0;
         self.wait_for_turn(&mut paused)?;
+        let look = fsevents::look(self.host);
+        self.progress(&fsevents::line(None, &look));
+        *found = Some(look);
         let began = self.host.now();
         for attempt in 0..=MACHINE_RETRIES {
             match self.attempt(began) {
@@ -133,6 +192,10 @@ impl Worker<'_> {
         let started = self.host.now();
         self.all_checks()?;
         self.unchanged()?;
+        // The run asks for it only every few seconds.
+        if self.cancelled() {
+            return Err(Stop::Failed("cancelled after its last check".to_owned()));
+        }
         let seconds = self.host.now().saturating_sub(started);
         write_whole(
             &self.queue.root.join("last-run-seconds"),
@@ -162,6 +225,9 @@ impl Worker<'_> {
         loop {
             if let Some(status) = self.request.status() {
                 return Err(ended_by_another(&status));
+            }
+            if self.cancelled() {
+                return Err(Stop::Failed("cancelled before it began".to_owned()));
             }
             let (mine, dead) = self.queue.turn(&self.request)?;
             for request in dead {
@@ -240,7 +306,7 @@ impl Worker<'_> {
             }
         }
         Ok(Stop::Machine(format!(
-            "{why}. The code was not judged and there is no receipt. Restart the Mac, or wait until the memory has fallen; until then no automatic request is accepted"
+            "{why}. The code was not judged and there is no receipt. Restart the Mac: this memory was not seen to fall by itself. Until it has fallen no automatic request is accepted"
         )))
     }
 
@@ -257,66 +323,113 @@ impl Worker<'_> {
             root: &self.root,
             request: &self.request.directory,
         };
-        self.steps(&[checks::linters(&self.root)])?;
-        self.steps(&self.secret_scans()?)?;
-        self.steps(&checks::uninstrumented(&self.root))?;
-        self.steps(&checks::instrumented(&places, self.settings.threads))
+        self.steps(&checks::all(
+            &places,
+            &self.git().base()?,
+            self.settings.threads,
+        ))
     }
 
     fn steps(&self, steps: &[Step]) -> Result<(), Stop> {
-        for step in steps {
-            self.step(step)?;
+        let closed: Result<Vec<Step>, String> = steps.iter().map(closed).collect();
+        let run = Run {
+            host: self.host,
+            directory: &self.request.directory,
+            logs: self.request.path("logs"),
+            memory_limit_kib: self.settings.memory_limit_kib,
+            say: &|line| self.progress(line),
+            goes_on: &|running| {
+                self.sign_of_life(&format!("still running: {running}"));
+                !self.cancelled()
+            },
+        };
+        let Report {
+            failures,
+            end,
+            left,
+        } = run.all(&closed.map_err(Stop::Broken)?);
+        let stop = match end {
+            None => None,
+            // The cancel can come while the programs are stopped. Then nobody
+            // waits for the memory, and no other request ends by it.
+            Some(End::Memory { during, .. }) if self.cancelled() => {
+                Some(Stop::Failed(format!("cancelled during {during}")))
+            }
+            Some(End::Memory { megabytes, during }) => Some(Stop::Machine(format!(
+                "fseventsd grew to {megabytes} MB during {during}"
+            ))),
+            Some(End::Cancelled { during }) => {
+                Some(Stop::Failed(format!("cancelled during {during}")))
+            }
+            Some(End::Trouble(why)) => Some(Stop::Failed(why)),
+        };
+        if failures.is_empty() && left.is_none() {
+            return stop.map_or(Ok(()), Err);
         }
-        Ok(())
+        match stop {
+            // The next run has to wait for the memory all the same.
+            Some(Stop::Machine(why)) => {
+                self.progress(&why);
+                if let Err(why) = write_whole(&self.queue.root.join(HOLD), &why) {
+                    // It hides nothing of what follows.
+                    self.progress(&why);
+                }
+            }
+            Some(Stop::Failed(why) | Stop::Broken(why)) => self.progress(&why),
+            None => {}
+        }
+        if failures.is_empty() {
+            // Another attempt would run beside what is left of this one.
+            return Err(Stop::Failed(left.unwrap_or_default()));
+        }
+        if let Some(why) = left {
+            self.progress(&why);
+        }
+        Err(self.failed(&failures)?)
     }
 
-    fn step(&self, step: &Step) -> Result<(), Stop> {
-        let log = self.request.path("logs").join(format!("{}.log", step.name));
-        self.progress(&format!("{} started", step.name));
-        let began = self.host.now();
-        let mut memory = 0;
-        let mut unrecorded = None;
-        let ended = self.host.run(step, &log, &mut |root, processes| {
-            self.sign_of_life(&format!("{} still runs", step.name));
-            let running = children::family(root, processes);
-            memory = memory_kib(processes);
-            let recorded = children::record(&self.request.directory, &running);
-            if recorded.is_ok() && memory <= self.settings.memory_limit_kib {
-                return true;
-            }
-            unrecorded = recorded.err();
-            if let Err(why) = children::stop(self.host, &self.request.directory) {
-                unrecorded = Some(why);
-            }
-            // Its parent waits for this one next, so it must have ended.
-            self.host.signal("-KILL", &[root].into());
-            false
-        });
-        // What a passed step leaves running would disturb the next one too.
-        children::stop(self.host, &self.request.directory)?;
-        let seconds = self.host.now().saturating_sub(began);
-        match ended? {
-            Ended::Passed => {
-                self.progress(&format!("{} passed in {seconds} s", step.name));
-                Ok(())
-            }
-            Ended::Failed => Err(Stop::Failed(format!(
-                "{} failed, see {}\n{}",
-                step.name,
-                log.display(),
-                last_lines(&log)
-            ))),
-            Ended::Stopped => Err(unrecorded.map_or_else(
-                || {
-                    Stop::Machine(format!(
-                        "fseventsd grew to {} MB during {}",
-                        memory / 1024,
-                        step.name
-                    ))
-                },
-                Stop::Failed,
-            )),
+    /// Judge the failures of a run by the first that is one of the code. It
+    /// names the check: it is the same one whenever the same code fails.
+    fn failed(&self, failures: &[Failure]) -> Result<Stop, String> {
+        let of_the_code = |failure: &&Failure| {
+            // A shell gives 126 and 127 for a program that it can't start, and
+            // 128 and above for one that a signal ended.
+            !checks::FETCHES.contains(&failure.step.as_str())
+                && failure.code.is_some_and(|code| code < 126)
+        };
+        let found = failures.iter().find(of_the_code);
+        let first = found.or_else(|| failures.first());
+        let first = first.ok_or("a failure without a failed step")?;
+        let tell = |one: &Failure| {
+            let log = one.log.display();
+            format!("{} failed, see {log}\n{}", one.step, last_lines(&one.log))
+        };
+        let others: Vec<String> = failures
+            .iter()
+            .filter(|one| *one != first)
+            .map(|one| {
+                let kind = if of_the_code(&one) {
+                    ""
+                } else {
+                    "not judged: "
+                };
+                format!("{kind}{}", tell(one))
+            })
+            .collect();
+        if found.is_some() {
+            write_whole(&self.request.path(FAILED_CHECK), &first.step)?;
         }
+        if !others.is_empty()
+            && let Err(why) = write_whole(&self.request.path(FAILED_TOO), &others.join("\n"))
+        {
+            // It hides nothing of the first.
+            self.progress(&why);
+        }
+        Ok(if found.is_some() {
+            Stop::Failed(tell(first))
+        } else {
+            Stop::Broken(tell(first))
+        })
     }
 
     /// Add a line to the request's `progress`, and a new file to each directory
@@ -326,13 +439,7 @@ impl Worker<'_> {
         let number = self.signs.get().0 + 1;
         self.signs.set((number, now));
         // Progress is telling, not checking: a full disk shows in the checks.
-        if let Ok(mut file) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.request.path("progress"))
-        {
-            let _ = writeln!(file, "{now} {line}");
-        }
+        let _ = append(&self.request.path("progress"), &format!("{now} {line}"));
         for entry in fs::read_dir(self.request.path("keep"))
             .into_iter()
             .flatten()
@@ -352,6 +459,11 @@ impl Worker<'_> {
             self.progress(line);
         }
     }
+}
+
+fn append(path: &Path, line: &str) -> std::io::Result<()> {
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "{line}")
 }
 
 fn ended_by_another(status: &str) -> Stop {
@@ -397,19 +509,35 @@ mod tests {
 
     /// A clean checkout at `COMMIT`, on a remote that keeps what is pushed.
     fn scene(has_receipt: bool, failing: &'static str) -> Scene {
+        scene_with(has_receipt, failing, Some(1))
+    }
+
+    /// The same, with how the failing program ends.
+    fn scene_with(has_receipt: bool, failing: &'static str, code: Option<i32>) -> Scene {
+        scene_where(has_receipt, move |line| {
+            (!failing.is_empty() && line.contains(failing)).then_some(code)
+        })
+    }
+
+    /// The same, where `ends` gives the end of each program that doesn't pass.
+    fn scene_where(
+        has_receipt: bool,
+        ends: impl Fn(&str) -> Option<Option<i32>> + 'static,
+    ) -> Scene {
         let home = Home::new(tempfile::tempdir().expect("home"));
         let queue = Queue::open(home.path().join("state")).expect("queue");
         let (request, alive) = queue.add("x").expect("request");
         let host = FakeHost::default();
         let pushed = Cell::new(has_receipt);
         host.answers(move |line| {
-            if !failing.is_empty() && line.contains(failing) {
-                return Some((Some(1), "it broke".to_owned()));
+            if let Some(code) = ends(line) {
+                return Some((code, "it broke".to_owned()));
             }
             if line.starts_with("git push") {
                 pushed.set(true);
             }
             let text = match line {
+                _ if line.contains("refs/heads/main") => format!("{COMMIT}\trefs/heads/main"),
                 _ if line.starts_with("git ls-remote") && pushed.get() => {
                     format!("{COMMIT}\trefs/larch-validated/v1/{TREE}\n")
                 }
@@ -480,15 +608,193 @@ mod tests {
 
     #[test]
     fn the_first_failure_is_named_and_ends_the_run_without_a_receipt() {
-        let scene = scene(false, "cargo deny");
+        let scene = scene(false, "cargo metadata --locked");
         let status = result(&scene, false);
         assert!(
-            status.starts_with("FAIL dependency-policy failed"),
+            status.starts_with("FAIL dependency-settings failed"),
             "{status}"
         );
         assert!(status.contains("it broke"), "{status}");
         assert!(!scene.host.was_asked("rust-clippy"));
         assert!(!scene.host.was_asked("git push"));
+    }
+
+    /// A compile error fails Clippy and the build, in any order. The worker for
+    /// pull requests confirms a failure only if the same step fails again.
+    #[test]
+    fn whatever_fails_first_the_first_step_of_the_list_is_named() {
+        for (clippy_s, build_s) in [(9, 3), (3, 9), (5, 5)] {
+            let scene = scene_where(false, |line| {
+                let fails = line.contains("rust-clippy") || line.contains("--no-run");
+                fails.then_some(Some(1))
+            });
+            scene
+                .host
+                .lasting
+                .replace(vec![("rust-clippy", clippy_s), ("--no-run", build_s)]);
+            let status = result(&scene, false);
+            assert!(status.starts_with("FAIL clippy failed"), "{status}");
+            assert!(!status.contains("build"), "{status}");
+            let others = fs::read_to_string(scene.request.path(FAILED_TOO));
+            let others = others.unwrap_or_default();
+            assert_eq!(
+                others.starts_with("build failed, see "),
+                build_s <= clippy_s
+            );
+            let check = fs::read_to_string(scene.request.path(FAILED_CHECK));
+            assert_eq!(check.expect("a failed check"), "clippy");
+            let progress = fs::read_to_string(scene.request.path("progress")).expect("progress");
+            assert_eq!(
+                progress.contains("stopped build, since clippy failed"),
+                build_s > clippy_s
+            );
+            assert!(!scene.host.was_asked("test-threads"));
+        }
+    }
+
+    #[test]
+    fn a_finding_beside_a_failed_fetch_is_a_failure_of_the_code() {
+        let scene = scene_where(false, |line| {
+            let fails = line.contains("cargo fetch") || line.contains("validate-linters");
+            fails.then_some(Some(1))
+        });
+        scene.host.lasting.replace(vec![("validate-linters", 9)]);
+        let status = result(&scene, false);
+        assert!(status.starts_with("FAIL linters failed"), "{status}");
+        let others = fs::read_to_string(scene.request.path(FAILED_TOO)).expect("the other");
+        assert!(
+            others.starts_with("not judged: crates failed, see "),
+            "{others}"
+        );
+    }
+
+    #[test]
+    fn a_failure_does_not_hide_that_the_memory_grew_nor_the_other_way_round() {
+        for in_the_way in [false, true] {
+            let scene = scene(false, "--no-run");
+            scene.host.lasting.replace(vec![("rust-clippy", 90)]);
+            scene.host.grows_at.set(Some((20, MEMORY_LIMIT_KIB + 1)));
+            let path = scene.queue.root.join(HOLD);
+            if in_the_way {
+                fs::create_dir(&path).expect("a directory");
+            }
+            let status = result(&scene, false);
+            assert!(status.starts_with("FAIL build failed"), "{status}");
+            let check = fs::read_to_string(scene.request.path(FAILED_CHECK));
+            assert_eq!(check.expect("a failed check"), "build");
+            assert_eq!(path.is_file(), !in_the_way);
+        }
+    }
+
+    /// Another attempt would run beside what the first one left.
+    #[test]
+    fn a_program_that_does_not_end_is_followed_by_no_other_attempt() {
+        let scene = scene(false, "");
+        scene.host.lasting.replace(vec![("rust-clippy", 90)]);
+        scene.host.grows_at.set(Some((20, MEMORY_LIMIT_KIB + 1)));
+        scene.host.immortal.set(true);
+        let status = result(&scene, false);
+        assert!(status.starts_with("FAIL "), "{status}");
+        assert!(status.contains("still run"), "{status}");
+        assert!(scene.queue.root.join(HOLD).exists());
+        assert!(scene.request.path("children").exists());
+        let asked = scene.host.asked.borrow();
+        let scans = asked.iter().filter(|line| line.contains("--remerge-diff"));
+        assert_eq!(scans.count(), 1);
+    }
+
+    #[test]
+    fn a_cancelled_request_ends_no_other_for_the_memory() {
+        // With the growth, and while the programs are stopped for it.
+        for at in [20, 21] {
+            let scene = scene(false, "");
+            let (waiting, _alive) = scene.queue.add("y").expect("another request");
+            scene.host.lasting.replace(vec![("rust-clippy", 90)]);
+            scene.host.grows_at.set(Some((20, MEMORY_LIMIT_KIB + 1)));
+            let cancel = scene.request.path(CANCEL);
+            scene.host.appears.replace(Some((at, cancel)));
+            let status = result(&scene, false);
+            assert!(status.starts_with("FAIL cancelled during"), "{status}");
+            assert_eq!(waiting.status(), None);
+        }
+    }
+
+    #[test]
+    fn a_report_that_cannot_be_written_hides_no_finding() {
+        let scene = scene_where(false, |line| {
+            let fails = line.contains("cargo fetch") || line.contains("validate-linters");
+            fails.then_some(Some(1))
+        });
+        scene.host.lasting.replace(vec![("validate-linters", 9)]);
+        fs::create_dir(scene.request.path(FAILED_TOO)).expect("in the way");
+        let status = result(&scene, false);
+        assert!(status.starts_with("FAIL linters failed"), "{status}");
+        assert!(scene.request.path(FAILED_CHECK).exists());
+    }
+
+    #[test]
+    fn a_cancel_after_the_last_look_leaves_no_receipt() {
+        let scene = scene(false, "");
+        scene.host.lasting.replace(vec![("--clean", 2)]);
+        let cancel = scene.request.path(CANCEL);
+        scene.host.appears.replace(Some((2, cancel)));
+        let status = result(&scene, false);
+        let mut lines = status.lines();
+        assert_eq!(lines.next(), Some("FAIL cancelled after its last check"));
+        assert!(lines.all(|line| line.starts_with("fseventsd of this Mac: ")));
+        assert!(!scene.host.was_asked("git push"));
+    }
+
+    #[test]
+    fn a_cancelled_run_stops_all_that_runs() {
+        let scene = scene(false, "");
+        let cancel = scene.request.path(CANCEL);
+        let both = vec![("rust-clippy", 90), ("--no-run", 90)];
+        scene.host.lasting.replace(both);
+        scene.host.appears.replace(Some((20, cancel)));
+        let status = result(&scene, false);
+        assert!(status.starts_with("FAIL cancelled during clippy, build\nfseventsd of this Mac: "));
+        assert_eq!(scene.host.signalled().len(), 2);
+        assert!(!scene.request.path("children").exists());
+    }
+
+    #[test]
+    fn only_an_exit_code_of_the_check_itself_is_a_failure_of_the_code() {
+        for (failing, code, of_the_code) in [
+            ("rust-clippy", Some(1), true),
+            ("rust-clippy", Some(101), true),
+            ("rust-clippy", None, false),
+            ("rust-clippy", Some(126), false),
+            ("rust-clippy", Some(127), false),
+            ("rust-clippy", Some(137), false),
+            ("cargo fetch", Some(101), false),
+            ("--all-features fetch", Some(1), false),
+            // A lock file that is out of date, and a `deny.toml` with a mistake.
+            ("cargo metadata --locked --offline", Some(101), true),
+            ("check sources", Some(1), true),
+        ] {
+            let scene = scene_with(false, failing, code);
+            let (waiting, _alive) = scene.queue.add("y").expect("another request");
+            let status = result(&scene, false);
+            let word = if of_the_code { "FAIL " } else { "MACHINE " };
+            assert!(status.starts_with(word), "{failing} {code:?}: {status}");
+            assert!(status.contains("it broke"), "{status}");
+            assert_eq!(scene.request.path(FAILED_CHECK).exists(), of_the_code);
+            assert_eq!(waiting.status(), None, "no other request ends by it");
+            assert!(!scene.queue.root.join(HOLD).exists());
+        }
+    }
+
+    #[test]
+    fn a_named_pull_request_gets_its_check_for_a_pass_alone() {
+        for (failing, started) in [("", true), ("rust-clippy", false)] {
+            let scene = scene(false, failing);
+            fs::write(scene.request.path("prs/7"), "1").expect("a pull request");
+            result(&scene, false);
+            assert_eq!(scene.host.was_asked("gh workflow run"), started);
+            let progress = fs::read_to_string(scene.request.path("progress")).expect("progress");
+            assert_eq!(progress.contains("confirms a failure first"), !started);
+        }
     }
 
     #[test]
@@ -548,7 +854,7 @@ mod tests {
         memory.extend([1, MEMORY_LIMIT_KIB + 1]);
         scene.host.memory.replace(memory);
         assert!(result(&scene, false).starts_with("MACHINE fseventsd grew"));
-        assert!(scene.host.was_asked("validate-linters"));
+        assert!(scene.host.was_asked("--remerge-diff"));
         assert_eq!(scene.host.clock.get(), MACHINE_WAIT_S);
     }
 
@@ -578,6 +884,57 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// The count alone neither fails nor holds up a validation.
+    #[test]
+    fn a_high_count_of_switches_is_told_and_changes_nothing() {
+        let scene = scene(false, "");
+        let count = Cell::new(fsevents::RESTART_SWITCHES);
+        let answer = scene.host.take_answer();
+        scene.host.answers(move |line| {
+            if !line.starts_with("top ") {
+                return answer(line);
+            }
+            count.set(count.get() + 7);
+            Some((Some(0), format!("5 {} 17M fseventsd\n", count.get())))
+        });
+        let status = result(&scene, false);
+        assert!(status.starts_with("PASS"), "{status}");
+        assert_eq!(scene.host.clock.get(), 0, "it waited");
+        let told = status.lines().last().expect("a line");
+        let wanted = "80000014 context switches (7 during this run). Restart the Mac";
+        assert!(told.contains(wanted), "{told}");
+        let progress = fs::read_to_string(scene.request.path("progress")).expect("progress");
+        assert!(progress.contains("80000007 context switches. Restart the Mac"));
+        assert!(progress.contains(told), "{progress}");
+        let history =
+            fs::read_to_string(scene.queue.root.join(fsevents::HISTORY)).expect("a history");
+        assert_eq!(history, format!("0 000000000001-x {told}\n"));
+    }
+
+    #[test]
+    fn a_stuck_look_is_not_tried_again_and_ends_no_validation() {
+        let scene = scene(false, "");
+        scene.host.hanging.set(Some("top -l"));
+        let status = result(&scene, false);
+        assert!(status.starts_with("PASS"), "{status}");
+        assert!(status.contains("fseventsd of this Mac: not read: `top -l`"));
+        let asked = scene.host.asked.borrow();
+        assert_eq!(
+            asked.iter().filter(|line| line.starts_with("top")).count(),
+            1
+        );
+    }
+
+    /// Such a request did no check, so there is nothing to tell of it.
+    #[test]
+    fn a_request_that_never_gets_its_turn_looks_at_nothing() {
+        let scene = scene(false, "");
+        fs::write(scene.request.path(CANCEL), "").expect("a cancel");
+        assert_eq!(result(&scene, false), "FAIL cancelled before it began\n");
+        assert!(!scene.host.was_asked("top"));
+        assert!(!scene.queue.root.join(fsevents::HISTORY).exists());
     }
 
     #[test]

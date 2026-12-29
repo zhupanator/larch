@@ -5,10 +5,10 @@ use larch_adapters::{
     account_files::INSTALLED_ROOT,
     account_health::{AccountReport, inspect_vendors},
     account_leftovers::LoginRecord,
-    account_login::{ActionUnderWay, LoginFailure, OperatorPort, Told},
+    account_login::{ActionUnderWay, LoginFailure, OperatorPort},
     account_setup::{Begin, SetupEngine, SetupReport},
     accounts::{AccountContext, decide},
-    runtime::{Cancellation, LarchRuntime},
+    runtime::Cancellation,
 };
 use larch_core::{
     account_vendors,
@@ -18,12 +18,13 @@ use larch_core::{
         signin::OperatorAction,
     },
 };
-use larch_test_support::Invented;
+use larch_test_support::{Invented, run_to_limit, run_with_time_while};
 use std::{
     ffi::OsString,
-    fs,
+    fs, io,
     os::unix::fs::{PermissionsExt as _, symlink},
     path::{Path, PathBuf},
+    pin::Pin,
     process::Command, // lint-subprocess-via-runner: ok test-only launcher to run
     sync::Mutex,
     time::{Duration, Instant},
@@ -34,9 +35,11 @@ use tempfile::TempDir;
 /// acted, however long larch takes to put the question before them. A login
 /// that ends within half a second of its question waited for no one (#10022).
 /// It gives up after a minute, so none outlives a test that was killed.
+/// Time passes for larch while `asks` is there, see [`World::run`].
 /// `$root` is the operator's home, which holds the scripts in `bin`.
 const AWAIT: &str = r#"root="${0%/bin/*}"
 await_operator() {
+  : > "$root/asks"
   looks=0
   until [ -e "$root/acted" ]; do
     looks=$((looks + 1))
@@ -67,7 +70,7 @@ esac
 const INVENTED: &str = r#"#!/bin/sh
 case "$1" in
   whoami)
-    [ ! -e "$HOME/slow" ] || exec sleep 30
+    [ ! -e "$HOME/slow" ] || { : > "$HOME/asked"; exec sleep 600; }
     [ ! -s "$INVENTED_HOME/who" ] || printf '%s' "$(cat "$INVENTED_HOME/who")" ;;
   enter)
     echo invented >> "$HOME/logins"
@@ -125,13 +128,27 @@ case "$*" in
 esac
 "#;
 
+/// What the operator did for a login. larch closes it once the login's command
+/// has ended, and only then asks who is signed in.
+struct Acted(PathBuf);
+
+impl ActionUnderWay for Acted {
+    fn close(self: Box<Self>) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send>> {
+        // A login that was cancelled may not have come to ask.
+        let closed = fs::remove_file(&self.0).or_else(|error| match error.kind() {
+            io::ErrorKind::NotFound => Ok(()),
+            _ => Err(error),
+        });
+        Box::pin(std::future::ready(closed))
+    }
+}
+
 /// Does at once what the login asks for.
 struct Prompt<'a>(&'a World);
 
 impl OperatorPort for Prompt<'_> {
     fn act(&self, _: &OperatorAction, _: &LoginRecord) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
-        self.0.write("acted", "");
-        Ok(Box::new(Told))
+        Ok(self.0.act())
     }
 }
 
@@ -153,15 +170,13 @@ impl OperatorPort for Twice<'_> {
             let second = scope.spawn(|| self.world.login(&self.step, &Prompt(self.world)));
             *self.second.lock().expect("second") = second.join().expect("joined").err();
         });
-        self.world.write("acted", "");
-        Ok(Box::new(Told))
+        Ok(self.world.act())
     }
 }
 
 struct World {
     root: TempDir,
     home: PathBuf,
-    runtime: LarchRuntime,
 }
 
 impl World {
@@ -171,25 +186,17 @@ impl World {
         let world = Self {
             root,
             home,
-            runtime: LarchRuntime::new().expect("runtime"),
         };
         world.vendor("claude", CLAUDE);
         world.vendor("invented", INVENTED);
         world
     }
 
-    /// Install a command. Another process writes it: a file this one has open
-    /// for writing may be open in a child of another test too, and Linux
-    /// starts no command that is ("Text file busy").
+    /// Install a command.
     fn script(&self, name: &str, text: &str) {
-        self.write(&format!("{name}.text"), text);
         let file = self.home.join(name);
-        let copied = Command::new("/bin/sh") // lint-subprocess-via-runner: ok test-only writer of a script
-            .args(["-c", r#"rm -f "$1" && cat "$1.text" > "$1" && chmod 755 "$1" && rm "$1.text""#, "sh"])
-            .arg(file)
-            .status()
-            .expect("sh");
-        assert!(copied.success(), "{name}");
+        fs::create_dir_all(file.parent().expect("folder")).expect("folder");
+        larch_test_support::write_program(&file, text);
     }
 
     /// Install the scripted command of a vendor, which signs in by [`AWAIT`].
@@ -240,8 +247,23 @@ impl World {
         })
     }
 
+    /// Run `call` of the engine. A vendor's command has 20 s to say who is signed
+    /// in, which a busy machine can take to start it. So no time passes, but
+    /// where larch must wait: from a login's question until its command has
+    /// ended, and in the test whose login `waits` to be cancelled.
+    fn run<T>(&self, call: impl Future<Output = T>) -> T {
+        let waits = ["asks", "waits"].map(|name| self.home.join(name));
+        run_with_time_while(move || waits.iter().any(|file| file.exists()), call)
+    }
+
+    /// Do what a login asked for.
+    fn act(&self) -> Box<dyn ActionUnderWay> {
+        self.write("acted", "");
+        Box::new(Acted(self.home.join("asks")))
+    }
+
     fn plan(&self, interface: Interface, begin: Begin) -> Result<SetupReport, String> {
-        self.with(interface, |engine| self.runtime.block_on(engine.plan(begin)))
+        self.with(interface, |engine| self.run(engine.plan(begin)))
     }
 
     /// Answer the one open question of `report`.
@@ -249,8 +271,23 @@ impl World {
         let (operation, revision) = step(report);
         let answers = Answers::from([(id.to_owned(), vec![answer.to_owned()])]);
         self.with(Interface::Terminal, |engine| {
-            self.runtime.block_on(engine.confirm(&operation, &revision, &answers))
+            self.run(engine.confirm(&operation, &revision, &answers))
         })
+    }
+
+    /// Run `call` while the invented vendor's command says nothing. Its time
+    /// passes once it was asked, and not before.
+    fn unanswered<T>(&self, call: impl AsyncFnOnce(&SetupEngine<'_>) -> T) -> T {
+        self.write("slow", "");
+        let asked = self.home.join("asked");
+        let limit = Invented.inspection().timeout;
+        let ended = self.with(Interface::Terminal, |engine| {
+            run_to_limit(limit, move || asked.exists(), call(engine))
+        });
+        for file in ["slow", "asked"] {
+            fs::remove_file(self.home.join(file)).expect("quick again");
+        }
+        ended
     }
 
     /// Sign in as `user` at the login `report` waits for.
@@ -275,7 +312,7 @@ impl World {
         self.with(interface, |engine| {
             let (operator, cancellation) = (Prompt(self), Cancellation::new());
             let login = engine.login(&operation, &revision, &operator, &cancellation);
-            self.runtime.block_on(login).expect("login")
+            self.run(login).expect("login")
         })
     }
 
@@ -286,10 +323,9 @@ impl World {
     }
 
     fn login(&self, step: &(String, String), operator: &dyn OperatorPort) -> Result<SetupReport, String> {
-        let runtime = LarchRuntime::new().expect("runtime");
         self.with(Interface::Terminal, |engine| {
             let cancellation = Cancellation::new();
-            runtime.block_on(engine.login(&step.0, &step.1, operator, &cancellation))
+            self.run(engine.login(&step.0, &step.1, operator, &cancellation))
         })
     }
 
@@ -345,7 +381,7 @@ impl World {
                         .collect();
                     self.with(interface, |engine| {
                         let confirm = engine.confirm(&id, &revision, &given);
-                        self.runtime.block_on(confirm).expect("taken")
+                        self.run(confirm).expect("taken")
                     })
                 }
             };
@@ -355,7 +391,7 @@ impl World {
 
     fn states(&self) -> Vec<(String, &'static str, &'static str)> {
         let report = self.with(Interface::Session, |engine| {
-            self.runtime.block_on(engine.check()).expect("checked")
+            self.run(engine.check()).expect("checked")
         });
         let states = report.accounts.into_iter();
         states
@@ -467,7 +503,7 @@ fn a_change_of_the_file_makes_an_answer_stale_and_repeats_no_login() {
     let (id, revision) = (waiting.operation.expect("id"), waiting.revision.expect("revision"));
     let cancel: Answers = [("login".to_owned(), vec!["cancel".to_owned()])].into();
     world.with(Interface::Terminal, |engine| {
-        let stale = world.runtime.block_on(engine.confirm(&id, &revision, &cancel));
+        let stale = world.run(engine.confirm(&id, &revision, &cancel));
         assert!(stale.expect_err("stale").contains("earlier state"));
     });
     let resumed = world.plan(Interface::Terminal, Begin::Continue).expect("resumed");
@@ -795,10 +831,11 @@ fn an_account_needs_no_cursor() {
         ("place", &["private"]),
     ];
     let first = world.plan(Interface::Terminal, Begin::Continue).expect("planned");
-    world.go_on(Interface::Terminal, first, answers, &["work", "work"]);
+    let end = world.go_on(Interface::Terminal, first, answers, &["work", "work"]);
     let states: Vec<_> = world.states().into_iter().map(|(label, vendor, _)| (label, vendor)).collect();
     let expected = [("corporate", "claude"), ("corporate", "cursor"), ("private", "claude")];
-    assert_eq!(states, expected.map(|(label, vendor)| (label.to_owned(), vendor)));
+    let expected = expected.map(|(label, vendor)| (label.to_owned(), vendor));
+    assert_eq!(states, expected, "{end:?}");
 }
 
 #[test]
@@ -851,7 +888,7 @@ fn a_directory_the_file_could_not_name_is_no_answer() {
     let chosen: Answers = [("claude".to_owned(), vec!["private".to_owned()])].into();
     let (id, revision) = step(&first);
     let placing = world.with(Interface::Terminal, |engine| {
-        world.runtime.block_on(engine.confirm(&id, &revision, &chosen)).expect("chosen")
+        world.run(engine.confirm(&id, &revision, &chosen)).expect("chosen")
     });
     let path = world.home.join("other/../other");
     let refused = world.confirm(&placing, "place", &format!("dir:{}", path.display()));
@@ -939,7 +976,7 @@ fn work_that_begins_during_the_last_look_stops_the_change() {
     let refused = world.with(Interface::Terminal, |engine| {
         let works = |_: &str| Ok(world.home.join("works").exists().then(|| "a reviewer works".to_owned()));
         let engine = SetupEngine { in_use: &works, ..*engine };
-        world.runtime.block_on(engine.plan(Begin::Continue)).expect_err("in use")
+        world.run(engine.plan(Begin::Continue)).expect_err("in use")
     });
     assert!(world.home.join("works").exists());
     assert_eq!(refused, "a reviewer works");
@@ -967,7 +1004,7 @@ fn no_label_is_taken_for_another_answer() {
                     (question.id.clone(), offered.filter(|answer| labels.contains(&answer.as_str())).collect())
                 })
                 .collect();
-            world.runtime.block_on(engine.confirm(&id, &revision, &chosen)).expect("chosen")
+            world.run(engine.confirm(&id, &revision, &chosen)).expect("chosen")
         });
         let offers = |report: &SetupReport| match &report.next {
             Next::Ask { questions } => questions[0].choices.iter().any(|choice| choice.answer == label),
@@ -1004,7 +1041,7 @@ fn an_account_keeps_its_user_whatever_directory_is_named() {
     let looking = world.with(Interface::Terminal, |engine| {
         let both = vec!["private".to_owned(), "corporate".to_owned()];
         let chosen: Answers = [("claude".to_owned(), both.clone()), ("invented".to_owned(), both)].into();
-        world.runtime.block_on(engine.confirm(&id, &revision, &chosen)).expect("chosen")
+        world.run(engine.confirm(&id, &revision, &chosen)).expect("chosen")
     });
     let directory = format!("dir:{}", world.home.join(".invented-corporate").display());
     let placing = world.confirm(&looking, "directory", &directory).expect("named");
@@ -1122,21 +1159,21 @@ fn a_question_is_about_who_is_there_now() {
     assert!(matches!(back.next, Next::Login { .. }), "{back:?}");
     // One that can't be read is asked about when it can.
     let asked = world.sign_in(&back, "first");
-    world.write("slow", "");
-    let refused = world.confirm(&asked, "identity", "yes").expect_err("unread");
+    let (operation, revision) = step(&asked);
+    let yes = Answers::from([("identity".to_owned(), vec!["yes".to_owned()])]);
+    let refused = world
+        .unanswered(async |engine| engine.confirm(&operation, &revision, &yes).await)
+        .expect_err("unread");
     assert!(refused.contains("can't tell now who is signed in"), "{refused}");
-    let unread = world.plan(Interface::Terminal, Begin::Continue).expect("planned");
+    let unread = world.unanswered(async |engine| engine.plan(Begin::Continue).await).expect("planned");
     assert_eq!((unread.next, unread.revision), (Next::Nothing, asked.revision.clone()));
-    fs::remove_file(world.home.join("slow")).expect("quick again");
     let ready = world.confirm(&asked, "identity", "yes").expect("confirmed");
 
     // Nor does an inspection that fails once lose what was confirmed.
     assert_eq!(ready.next, Next::Apply);
-    world.write("slow", "");
-    let unread = world.plan(Interface::Terminal, Begin::Continue).expect("planned");
+    let unread = world.unanswered(async |engine| engine.plan(Begin::Continue).await).expect("planned");
     assert_eq!((unread.next, unread.revision), (Next::Nothing, ready.revision));
     assert_eq!(world.read(".config/larch/larch.toml"), "");
-    fs::remove_file(world.home.join("slow")).expect("quick again");
     world.plan(Interface::Terminal, Begin::Continue).expect("applied");
     assert_eq!(world.states().len(), 2);
     assert_eq!(world.read("logins"), "invented\n".repeat(3));
@@ -1159,9 +1196,8 @@ fn admission(world: &World) -> AccountReport {
         .expect("a decision");
         let who = world.read(".invented-work/who");
         let evidence = world.home.join(EVIDENCE);
-        let runtime = LarchRuntime::new().expect("runtime");
-        let mut reports = runtime
-            .block_on(inspect_vendors(&[&Invented], &decision, &evidence, 0, &|_| {
+        let mut reports = world
+            .run(inspect_vendors(&[&Invented], &decision, &evidence, 0, &|_| {
                 let who = who.clone();
                 Box::pin(async move { Some(who) })
             }))
@@ -1189,12 +1225,15 @@ struct Looks<'a>(&'a World, Mutex<Vec<&'static str>>);
 
 impl OperatorPort for Looks<'_> {
     fn act(&self, _: &OperatorAction, _: &LoginRecord) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
+        // No time passes for this look, but again for the login after it.
+        let asks = self.0.home.join("asks");
+        fs::remove_file(&asks).expect("a login that asks");
         std::thread::scope(|scope| {
             let states = scope.spawn(|| [admission(self.0).health.as_str(), self.0.state_of("work", "invented")]);
             self.1.lock().expect("seen").extend(states.join().expect("looked"));
         });
-        self.0.write("acted", "");
-        Ok(Box::new(Told))
+        fs::write(asks, "").expect("asks");
+        Ok(self.0.act())
     }
 }
 
@@ -1336,7 +1375,7 @@ fn one_user_is_enrolled_under_one_account() {
     let both = vec!["private".to_owned(), "corporate".to_owned()];
     let placing = world.with(Interface::Terminal, |engine| {
         let chosen: Answers = [("claude".to_owned(), both)].into();
-        world.runtime.block_on(engine.confirm(&id, &revision, &chosen)).expect("chosen")
+        world.run(engine.confirm(&id, &revision, &chosen)).expect("chosen")
     });
     let placing = world.confirm(&placing, "place", "private").expect("placed");
     let refused = world.confirm(&placing, "place", "corporate").expect_err("the same user");

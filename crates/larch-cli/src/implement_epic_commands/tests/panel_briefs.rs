@@ -7,7 +7,7 @@
 //! cargo test -p larch-cli --bin larch brief` in the checkout writes them again.
 #[cfg(test)]
 mod panel_brief_tests {
-    use super::super::{World, lines, names, writes_golden_briefs};
+    use super::super::{World, lines, names, without_digest, writes_golden_briefs};
     use crate::implement_epic_commands::{BriefArgs, steps};
     use larch_core::implement_epic::{
         agreement::RECHECK_FILE,
@@ -217,7 +217,7 @@ mod panel_brief_tests {
         let path = lines[0].strip_prefix("brief ").expect("path");
         let text = fs::read_to_string(path).expect("brief");
         let scratch = world.scratch().display().to_string();
-        Ok((lines, text.replace(&scratch, "<scratch>")))
+        Ok((lines, without_digest(&text.replace(&scratch, "<scratch>"))))
     }
 
     fn kind_name(kind: ForgeKind) -> &'static str {
@@ -280,6 +280,8 @@ mod panel_brief_tests {
             if reviewer.is_none() {
                 want_lines.push("model opus".to_owned());
                 want_lines.push(format!("prompt {}", brief::prompt_line(&path)));
+                want_lines.push("agent-type larch:epic-fixer".to_owned());
+                want_lines.push("effort medium".to_owned());
             }
             assert_eq!(lines, want_lines, "{role}");
             assert!(!text.contains("{{"), "{role}: {text}");
@@ -320,9 +322,16 @@ mod panel_brief_tests {
                 let (_, text) = brief(&world, &Call::new(role, template, reviewer)).expect(role);
                 assert!(!text.contains("The step's note"), "{kind:?} {role}: {text}");
                 assert!(!text.contains("**Reformat**"), "{kind:?} {role}: {text}");
+                // Only the fixer's names a head: a reviewer's is staged (#10115).
+                let head = if role == "fixer" {
+                    UPPER
+                } else {
+                    "its head in `heads`"
+                };
+                assert_eq!(text.contains(UPPER), role == "fixer", "{role}: {text}");
                 assert!(
                     text.contains(&format!(
-                        "- {}{}10: branch `s1-lower` into `main` at -, merged\n- {}{}11: branch `s1-upper` into `s1-lower` at {UPPER}\n",
+                        "- {}{}10: branch `s1-lower` into `main` at -, merged\n- {}{}11: branch `s1-upper` into `s1-lower` at {head}\n",
                         n.app, n.change, n.app, n.change
                     )),
                     "{kind:?} {role}: {text}"

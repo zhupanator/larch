@@ -13,6 +13,7 @@
 //! process runner owns the process group, the deadline, and the teardown.
 
 use crate::child_process::{ShutdownScope, shutdown_exit_code};
+use crate::programs::{handed_on, joined, programs};
 use std::{
     collections::BTreeMap,
     env,
@@ -28,8 +29,7 @@ use std::{
 };
 
 use larch_adapters::{
-    NoopProcessObserver, PathIntent, ProcessFileRouting, TemporaryRoot, TokioProcessRunner,
-    atomic_write_utf8_in,
+    PathIntent, ProcessFileRouting, TemporaryRoot, atomic_write_utf8_in,
     runtime::{Cancellation, LarchRuntime},
     vendor_diagnostics::write_failure_diag,
 };
@@ -831,10 +831,23 @@ struct Launch {
 
 impl Launch {
     fn poll(&self) -> Option<i32> {
+        #[cfg(test)]
+        self.pass_panic_on();
         *self
             .exit_code
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A worker whose program has no answer in a test ends without an exit code,
+    /// and nobody would stop waiting for one.
+    #[cfg(test)]
+    fn pass_panic_on(&self) {
+        let mut handle = self.handle.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(ended) = handle.take_if(|handle| handle.is_finished()) {
+            drop(handle);
+            let _joined = joined(ended.join(), "the worker");
+        }
     }
 
     /// Terminate this launch's process group and wait for its worker thread.
@@ -846,7 +859,7 @@ impl Launch {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(handle) = worker {
-            let _joined = handle.join();
+            let _joined = joined(handle.join(), "the worker");
         }
     }
 }
@@ -1240,9 +1253,9 @@ fn spawn_launch_worker(
     scope: ShutdownScope,
     exit_code: Arc<Mutex<Option<i32>>>,
 ) -> JoinHandle<()> {
-    thread::spawn(move || {
+    thread::spawn(handed_on(move || {
         let resolved = LarchRuntime::current_thread().map_or(127, |runtime| {
-            let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+            let runner = programs();
             match runtime.block_on(runner.run_with_files(request, scope.cancellation(), routing)) {
                 Ok(output) => output.status().code().unwrap_or(TERMINATED_EXIT_CODE),
                 Err(error) => error
@@ -1253,7 +1266,7 @@ fn spawn_launch_worker(
         });
         *exit_code.lock().unwrap_or_else(PoisonError::into_inner) = Some(resolved);
         drop(scope);
-    })
+    }))
 }
 
 /// Publish the completion sentinel and drop the discarded stdout sidecar.
@@ -2301,7 +2314,6 @@ mod tests {
     use std::{
         env,
         fs,
-        os::unix::fs::PermissionsExt as _,
         path::Path,
         process::Command, // lint-subprocess-via-runner: ok a test starts itself again to signal a whole process
         time::{Duration, Instant},
@@ -2321,6 +2333,7 @@ while :; do sleep 0.1; done
     /// starts, and nothing else answers the signal: it waits for the launch.
     #[test]
     fn a_shutdown_after_a_bounded_child_waits_for_a_launch() {
+        let _starts = larch_unit_test_starts::starting_programs_here_or_in_child(SHUTDOWN_FIXTURE);
         if let Some(root) = env::var_os(SHUTDOWN_FIXTURE) {
             let root = Path::new(&root);
             run_host_utility(
@@ -2354,8 +2367,7 @@ while :; do sleep 0.1; done
         let root = tempfile::tempdir_in("/tmp").expect("fixture");
         let launcher = root.path().join("plugin/scripts/larch.sh");
         fs::create_dir_all(launcher.parent().expect("scripts")).expect("scripts");
-        fs::write(&launcher, SLOW_TO_END).expect("launcher");
-        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).expect("executable");
+        larch_test_support::write_program(&launcher, SLOW_TO_END);
         let prompt = root.path().join("prompt.txt");
         fs::write(&prompt, "prompt\n").expect("prompt");
         let slot = format!(

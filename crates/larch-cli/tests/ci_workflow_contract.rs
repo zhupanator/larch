@@ -343,8 +343,8 @@ fn only_the_main_publisher_saves_rust_dependency_caches() {
         assert_contains_all(
             job,
             &[
-                "needs: [main-cache-admission]",
-                "if: github.event.repository.owner.type != 'Organization'",
+                "needs: [main-cache-admission, main-cache-production-path]",
+                "if: needs.main-cache-production-path.outputs.merge-queue == 'false'",
                 "    permissions:\n      contents: read\n    ",
                 "actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8",
                 "persist-credentials: false",
@@ -891,6 +891,257 @@ fn a_pull_request_checkout_shows_the_scanners_what_the_full_history_shows() {
     }
 }
 
+const PUBLISHER: &str = ".github/workflows/main-cache-publication.yaml";
+const MERGE_QUEUE_LOOKUP: &str = ".github/actions/main-merge-queue/action.yaml";
+
+/// Runs the publisher's merge queue lookup against a `gh` that gives `answer`
+/// after failing `failures` times. Returns the output and the number of calls.
+fn merge_queue_lookup(answer: &str, failures: usize) -> (Option<String>, usize) {
+    let directory = tempfile::tempdir().expect("directory");
+    let root = directory.path();
+    fs::create_dir(root.join("bin")).expect("bin");
+    for (name, body) in [
+        ("sleep", "exit 0\n".to_owned()),
+        (
+            "gh",
+            format!(
+                "[ \"$1 $2\" = 'api graphql' ] || exit 2\n\
+                 case \"$*\" in *'{{ref(qualifiedName:\"refs/heads/main\"){{id}} mergeQueue(branch:\"main\"){{id}}}}'*' owner=acme '*' name=tool'*) ;; *) exit 2 ;; esac\n\
+                 echo call >> calls\n\
+                 [ \"$(grep -c call calls)\" -gt {failures} ] || {{ echo refused >&2; exit 1; }}\n\
+                 cat answer\n"
+            ),
+        ),
+    ] {
+        larch_test_support::write_program(
+            &root.join("bin").join(name),
+            &format!("#!/bin/sh\n{body}"),
+        );
+    }
+    fs::write(root.join("answer"), answer).expect("answer");
+    fs::write(root.join("output"), "").expect("output");
+    let mut path = root.join("bin").into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").expect("PATH"));
+    let result = isolated("bash", root)
+        .args(["-c", &step_script(MERGE_QUEUE_LOOKUP, "Look up the merge queue")])
+        .env("PATH", path)
+        .env("GITHUB_REPOSITORY", "acme/tool")
+        .env("GITHUB_OUTPUT", root.join("output"))
+        .output()
+        .expect("run lookup");
+    let output = fs::read_to_string(root.join("output")).expect("read output");
+    let found = output
+        .strip_prefix("merge-queue=")
+        .map(|value| value.trim().to_owned());
+    assert_eq!(result.status.success(), found.is_some(), "{result:?}");
+    if found.is_none() {
+        assert_eq!(output, "");
+        assert!(String::from_utf8_lossy(&result.stdout).contains("::error::Cannot tell"));
+    }
+    let calls = fs::read_to_string(root.join("calls")).expect("read calls");
+    (found, calls.lines().count())
+}
+
+#[test]
+fn the_publisher_reads_the_merge_queue_or_fails() {
+    let none = r#"{"data":{"repository":{"ref":{"id":"REF_1"},"mergeQueue":null}}}"#;
+    let queue =
+        r#"{"data":{"repository":{"ref":{"id":"REF_1"},"mergeQueue":{"id":"MQ_1"}}}}"#;
+    assert_eq!(merge_queue_lookup(none, 0), (Some("false".into()), 1));
+    assert_eq!(merge_queue_lookup(queue, 0), (Some("true".into()), 1));
+    assert_eq!(merge_queue_lookup(none, 2), (Some("false".into()), 3));
+    assert_eq!(merge_queue_lookup(none, 3), (None, 3), "every call refused");
+    for unclear in [
+        "",
+        "<html>",
+        "{}",
+        r#"{"data":{"repository":null}}"#,
+        r#"{"data":{"repository":{"ref":{"id":"REF_1"}}}}"#,
+        r#"{"data":{"repository":{"ref":{"id":"REF_1"},"mergeQueue":{}}}}"#,
+        // GitHub answers like this for a branch that does not exist.
+        r#"{"data":{"repository":{"ref":null,"mergeQueue":null}}}"#,
+    ] {
+        assert_eq!(merge_queue_lookup(unclear, 0), (None, 3), "{unclear:?}");
+    }
+}
+
+/// The publisher jobs that run Rust cache production, from the `needs` and `if`
+/// of each job. `queue` is the lookup's output, or `None` when it failed.
+fn rust_cache_jobs_that_run(queue: Option<&str>, all_hit: bool) -> Vec<String> {
+    let mut results: Vec<(String, &str)> = Vec::new();
+    for (id, job) in jobs(&read(PUBLISHER)) {
+        let field = |name: &str| {
+            job.split_once(&format!("\n    {name}: "))
+                .map(|(_, rest)| rest)
+        };
+        let needs = field("needs")
+            .and_then(|rest| rest.strip_prefix('[')?.split_once(']'))
+            .map_or_else(Vec::new, |(list, _)| list.split(", ").collect());
+        let mut condition = field("if").map_or_else(
+            || "true".to_owned(),
+            |rest| {
+                rest.strip_prefix(">-\n").map_or_else(
+                    || rest.lines().next().expect("condition").to_owned(),
+                    |block| {
+                        block
+                            .lines()
+                            .take_while(|line| line.starts_with("      "))
+                            .collect()
+                    },
+                )
+            },
+        );
+        let always = condition.contains("always()");
+        let ready = needs.iter().all(|need| {
+            results
+                .iter()
+                .any(|(id, result)| id == need && *result == "success")
+        });
+        // Only a job that is named in `needs` and ran has outputs to give.
+        let candidates = if all_hit { "false" } else { "true" };
+        for (need, output, value) in [
+            (
+                "main-cache-production-path",
+                "merge-queue",
+                queue.unwrap_or_default(),
+            ),
+            ("main-cache-probe", "rust-candidates-needed", candidates),
+        ] {
+            let ran = results
+                .iter()
+                .any(|(id, result)| id == need && *result == "success");
+            let value = if ran && needs.contains(&need) {
+                value
+            } else {
+                ""
+            };
+            condition = condition.replace(
+                &format!("needs.{need}.outputs.{output}"),
+                &format!("'{value}'"),
+            );
+        }
+        condition = condition.replace("always()", "true");
+        for need in &needs {
+            let result = results
+                .iter()
+                .find(|(id, _)| id == need)
+                .unwrap_or_else(|| panic!("{id} needs {need}, which comes later"))
+                .1;
+            condition = condition.replace(&format!("needs.{need}.result"), &format!("'{result}'"));
+        }
+        // What is left is an expression that jq reads too.
+        let filter = condition
+            .replace("&&", " and ")
+            .replace("||", " or ")
+            .replace('\'', "\"");
+        assert!(!filter.contains("needs.") && !filter.contains("github."), "{id}: {filter}");
+        let output = std::process::Command::new("jq")
+            .args(["-n", &filter])
+            .output()
+            .expect("run jq");
+        let holds = match String::from_utf8_lossy(&output.stdout).trim() {
+            "true" => true,
+            "false" => false,
+            other => panic!("{id}: {filter} gave {other:?}"),
+        };
+        let result = if !holds || !(ready || always) {
+            "skipped"
+        } else if id == "main-cache-production-path" && queue.is_none() {
+            "failure"
+        } else {
+            "success"
+        };
+        results.push((id, result));
+    }
+    results
+        .into_iter()
+        .filter(|(id, result)| {
+            *result == "success"
+                && [
+                    "main-cache-rust-lint-deps",
+                    "main-cache-coverage-target",
+                    "main-cache-probe",
+                    "main-cache-merge-group-source",
+                    "main-cache-rust-promotion",
+                ]
+                .contains(&id.as_str())
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
+#[test]
+fn the_merge_queue_alone_picks_who_produces_rust_caches() {
+    // Nothing else decides, so personal and organization repositories agree.
+    assert!(!read(PUBLISHER).contains("owner.type"));
+    for all_hit in [false, true] {
+        // The builders look for an exact hit themselves.
+        assert_eq!(
+            rust_cache_jobs_that_run(Some("false"), all_hit),
+            ["main-cache-rust-lint-deps", "main-cache-coverage-target"]
+        );
+        assert_eq!(
+            rust_cache_jobs_that_run(None, all_hit),
+            Vec::<String>::new()
+        );
+    }
+    assert_eq!(
+        rust_cache_jobs_that_run(Some("true"), false),
+        [
+            "main-cache-probe",
+            "main-cache-merge-group-source",
+            "main-cache-rust-promotion"
+        ]
+    );
+    // With every class cached, promotion finds nothing to do.
+    assert_eq!(
+        rust_cache_jobs_that_run(Some("true"), true),
+        ["main-cache-probe", "main-cache-rust-promotion"]
+    );
+
+    // The lookup compiles nothing and holds no more than read access.
+    let publisher = read(PUBLISHER);
+    assert!(publisher.contains("\npermissions:\n  contents: read\n\nenv:"));
+    // Only these two read another workflow run.
+    let mut reading_runs = jobs(&publisher);
+    reading_runs.retain(|(_, job)| job.contains("\n      actions: "));
+    let reading_runs: Vec<_> = reading_runs.into_iter().map(|(id, _)| id).collect();
+    assert_eq!(
+        reading_runs,
+        ["main-cache-merge-group-source", "main-cache-rust-promotion"]
+    );
+    let (_, lookup) = jobs(&publisher)
+        .into_iter()
+        .find(|(id, _)| id == "main-cache-production-path")
+        .expect("lookup job");
+    assert_contains_all(
+        &lookup,
+        &[
+            "needs: [main-cache-admission]",
+            "    permissions:\n      contents: read\n    ",
+            "      merge-queue: ${{ steps.lookup.outputs.merge-queue }}\n",
+            "- id: lookup\n        uses: ./.github/actions/main-merge-queue\n",
+        ],
+    );
+    let action = read(MERGE_QUEUE_LOOKUP);
+    assert_contains_all(
+        &action,
+        &[
+            "    value: ${{ steps.lookup.outputs.merge-queue }}\n",
+            "    - name: Look up the merge queue\n      id: lookup\n",
+        ],
+    );
+    assert!(!lookup.contains("cargo") && !action.contains("cargo"));
+    assert_contains_all(
+        &publisher,
+        &[
+            "      rust-candidates-needed: ${{ steps.evaluate.outputs.rust-candidates-needed }}\n",
+            "      - id: evaluate\n",
+        ],
+    );
+}
+
 /// Each merge starts one run of everything, which the next merge can't cancel
 /// and which `larch ci main-health` finds as a push run of the `CI` workflow.
 #[test]
@@ -953,7 +1204,6 @@ fn the_after_merge_checks_leave_nothing_out() {
             "make rust-clippy\n",
             "uses: EmbarkStudios/cargo-deny-action@",
             "make lint-only\n",
-            "bash scripts/test-pipe-sigpipe-safety.sh\n",
             "shellcheck -x --exclude=SC2329 --\n",
             "agent-lint --pedantic .\n",
             "agnix . --strict --target claude-code --config .agnix.toml\n",
@@ -1121,4 +1371,76 @@ fn the_after_merge_secret_scans_read_the_full_history() {
     let full = scans(AFTER_MERGE, "Scan the full git history");
     assert_eq!(full.len(), 2);
     assert_eq!(full, scans(".github/workflows/ci.yaml", "Scan git history"));
+}
+
+/// The checkouts of a workflow or an action that leave the job's token for
+/// later steps, each named by its job. It reads every line, so that no
+/// checkout is missed, and judges each step by itself.
+fn checkouts_that_keep_the_token(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut job = String::new();
+    let mut keeping = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let named = line.strip_prefix("  ").and_then(|id| id.strip_suffix(':'));
+        if let Some(id) = named.filter(|id| !id.starts_with([' ', '#'])) {
+            id.clone_into(&mut job);
+        }
+        if line.trim_start().starts_with('#') || !line.contains("actions/checkout@") {
+            continue;
+        }
+        let withheld = lines[index + 1..]
+            .iter()
+            .map(|line| line.trim())
+            .take_while(|line| !line.starts_with("- "))
+            .any(|line| line == "persist-credentials: false");
+        if !withheld {
+            keeping.push(job.clone());
+        }
+    }
+    keeping
+}
+
+/// `actions/checkout` stores the job's token for later steps unless it is told
+/// not to.
+#[test]
+fn a_checkout_keeps_the_token_only_for_a_job_that_fetches() {
+    let github = repository_root().join(".github");
+    let mut files = Vec::new();
+    for entry in fs::read_dir(github.join("workflows")).expect("workflows") {
+        files.push(entry.expect("workflow").path());
+    }
+    for action in fs::read_dir(github.join("actions")).expect("actions") {
+        for entry in fs::read_dir(action.expect("action").path()).expect("action files") {
+            files.push(entry.expect("action file").path());
+        }
+    }
+    files.retain(|path| {
+        path.extension()
+            .is_some_and(|kind| kind == "yaml" || kind == "yml")
+    });
+    files.sort();
+    let mut keeping = Vec::new();
+    for path in files {
+        let name = path.strip_prefix(&github).expect("inside").display();
+        for job in checkouts_that_keep_the_token(&fs::read_to_string(&path).expect("read")) {
+            keeping.push(format!("{name} {job}"));
+        }
+    }
+    // The scans fetch history, and the check of receipts reads a partial clone.
+    assert_eq!(
+        keeping,
+        [
+            "workflows/ci.yaml gitleaks",
+            "workflows/ci.yaml trufflehog",
+            "workflows/receipt-check.yaml receipt-check"
+        ]
+    );
+
+    // A setting counts for its own step alone.
+    let setting = "        with:\n          persist-credentials: false\n";
+    let step = "      - uses: actions/checkout@v6\n";
+    assert_eq!(
+        checkouts_that_keep_the_token(&format!("  one:\n{step}{setting}{step}  two:\n{step}")),
+        ["one", "two"]
+    );
 }

@@ -1543,8 +1543,8 @@ pub(super) fn first_context_line(
 
 /// Protocol 2's owner wait: at a job's first wait, the owner's context line
 /// (kept as `<job>.context` in the step directory), then one `bgjob wait`
-/// of at most `AWAIT_SECONDS` with the step directory as its tmpdir, its
-/// output unchanged.
+/// of at most `AWAIT_SECONDS` with the step directory as its tmpdir, answered
+/// as [`super::job_answer`] says.
 pub fn job_wait(args: &JobWaitArgs) -> Verb {
     let run = Run::open(&args.run)?;
     if run.protocol()? != 2 {
@@ -1575,9 +1575,14 @@ pub fn job_wait(args: &JobWaitArgs) -> Verb {
     .map(OsString::from)
     .collect();
     let registry = super::bindings::bgjob_registry_root();
-    let (output, code) = crate::bgjob_commands::wait_output_at(&arguments, Some(&registry));
-    lines.extend(output.lines().map(str::to_owned));
-    Ok(Outcome::with_code(lines, code))
+    let (output, code) = crate::bgjob_commands::wait_output_at(
+        &super::bindings::process_host,
+        &arguments,
+        Some(&registry),
+    );
+    let answer = super::job_answer::answer(&dir, &args.job, (&output, code));
+    lines.extend(answer.lines);
+    Ok(Outcome::with_code(lines, answer.code))
 }
 
 /// The newest time of any file in a step directory or one level below it

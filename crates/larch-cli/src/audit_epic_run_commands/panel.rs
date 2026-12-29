@@ -13,6 +13,8 @@
 
 pub mod alone;
 mod snapshot;
+#[cfg(test)]
+pub use snapshot::tests::snapshot_tests::answer_git;
 pub mod sorting;
 
 use crate::implement_epic_commands::{

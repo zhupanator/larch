@@ -3,10 +3,12 @@
 //! and `fixer-check`; protocol 1's fixer refused (#9212). On both forges.
 #[cfg(test)]
 mod fixer_limit_tests {
+    use super::super::publishing::publishing_tests::inputs;
     use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
         AwaitFileArgs, BriefArgs, FixerCheckArgs, Outcome, Run,
         fixing::{await_file_paced, fixer_check},
+        programs::set_test_programs,
         steps,
     };
     use larch_core::implement_epic::{
@@ -14,11 +16,13 @@ mod fixer_limit_tests {
         settings::Settings,
         table::{StateTable, Step, StepKind, StepState},
     };
+    use larch_test_support::{RecordedGit, git};
     use serde_json::json;
     use std::fmt::Write as _;
     use std::{
         fs,
         path::{Path, PathBuf},
+        sync::Arc,
     };
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -113,7 +117,9 @@ mod fixer_limit_tests {
         assert_eq!(first[1], "description s4 fix 3");
         let n = names(kind);
         assert_eq!(
-            fs::read_to_string(dir(&world).join("brief-fix-3.md")).expect("brief"),
+            super::super::expanded(
+                &fs::read_to_string(dir(&world).join("brief-fix-3.md")).expect("brief")
+            ),
             format!(
                 "Fix s4 round 3: {}{}9,{}{}10.\n",
                 n.app, n.change, n.lib, n.change
@@ -1013,6 +1019,81 @@ mod fixer_limit_tests {
         assert_eq!(fs::read_to_string(&answers).expect("answers"), good);
     }
 
+    /// #10081: a fixer fixes on a PR opened since the last hand-back too, and
+    /// one of another step is refused.
+    #[test]
+    fn fixer_check_takes_a_pr_opened_since_the_last_hand_back() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let world = world(kind, 2);
+            let n = names(kind);
+            let pr = format!("{}{}11", n.app, n.change);
+            world.forge.add_project(n.app);
+            world.forge.add_change(&pr, "5-more", HEAD);
+            let mut table = world.run.table().expect("table");
+            let step = table.get("s4").expect("s4").clone();
+            let sibling = Step::new("s5", StepKind::Issue, step.issue.as_deref());
+            table.steps.push(sibling);
+            world.run.save_table(&table).expect("table");
+            let prs = [step.mr, vec![pr.clone()]].concat();
+            let reserved = format!("2026-01-01T00:00:00Z\t{}\n", prs.join(","));
+            put(&world, "round-3", &reserved);
+            put(&world, "findings-3.md", FINDINGS);
+            put(&world, "decisions-3.md", "## 3. later: a separate issue\n");
+            let heads = format!("{HEAD},{OTHER},{HEAD}");
+            let file = fixer_file(&world, "3", &heads);
+            put(
+                &world,
+                "fixer-3.md",
+                &file.replace("fixed 2 disputed 0 later 2", "fixed 3 disputed 0 later 1"),
+            );
+            let answers = "## 1. fixed in abc1234\n## 2. fixed in abc1234\n## 3. later\n## 4. fixed in abc1234\n";
+            put(&world, "candidate-answers-3.md", answers);
+            let checked = |prs: &[String]| {
+                fixer_check(&FixerCheckArgs {
+                    run: world.run.dir.clone(),
+                    step: "s4".to_owned(),
+                    round: 3,
+                    prs: prs.to_vec(),
+                })
+            };
+            let refused = checked(&prs).expect_err("nothing shows it");
+            assert!(
+                refused.contains("is not shown to be step s4's"),
+                "{refused}"
+            );
+            let words = format!("part of {}", n.app.to_owned() + "#5");
+            let mut state = world.forge.state();
+            state.changes.get_mut(&pr).expect("pr").description = words;
+            drop(state);
+            // The parts of a split share an issue.
+            table.get_mut("s5").expect("s5").mr = vec![pr.clone()];
+            table.get_mut("s5").expect("s5").head = vec![HEAD.to_owned()];
+            world.run.save_table(&table).expect("table");
+            let refused = checked(&[]).expect_err("a sibling's");
+            assert!(refused.contains("it is step s5's"), "{refused}");
+            table.get_mut("s5").expect("s5").mr.clear();
+            table.get_mut("s5").expect("s5").head.clear();
+            world.run.save_table(&table).expect("table");
+            let passes = |prs: &[String]| {
+                let outcome = checked(prs).expect("fixer-check");
+                assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+                assert_eq!(outcome.lines[1], format!("heads {heads}"));
+            };
+            // By the whole list, by the opened one and by the round's
+            // reservation alike, and by its record with no reservation.
+            let opened = [pr];
+            for prs in [&prs[..], &opened, &[]] {
+                passes(prs);
+            }
+            fs::remove_file(dir(&world).join("round-3")).expect("reservation");
+            let mut record = inputs(3, &prs);
+            "s4".clone_into(&mut record.step);
+            put(&world, "inputs-3.md", &record.text());
+            passes(&opened);
+            passes(&[]);
+        }
+    }
+
     #[test]
     fn fixer_check_holds_the_fixer_to_the_decisions_on_github() {
         checking_the_fixer(ForgeKind::GitHub);
@@ -1028,18 +1109,14 @@ mod fixer_limit_tests {
     #[test]
     fn fixer_check_frees_the_build_output_of_the_rounds_fixers_alone() {
         let world = world(ForgeKind::GitHub, 2);
+        set_test_programs(Arc::new(RecordedGit::new("none")));
         let clones = dir(&world).join("clones");
         let target = |name: &str| clones.join(name).join("target");
         for name in ["fix-1", "fix-2", "fix-3", "fix-20", "s4-1"] {
             fs::create_dir_all(target(name)).expect("target");
             fs::write(clones.join(name).join("main.rs"), "source").expect("source");
             fs::write(target(name).join("CACHEDIR.TAG"), "mark").expect("mark");
-            let init = std::process::Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
-                .args(["init", "-q"])
-                .current_dir(clones.join(name))
-                .status()
-                .expect("git runs");
-            assert!(init.success());
+            git(&clones.join(name), &["init", "-q"]);
         }
         let brief = |name: &str| format!("a fresh clone at {}.\n", clones.join(name).display());
         put(&world, "brief-fix-2.md", &brief("fix-1"));

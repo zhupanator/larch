@@ -9,7 +9,6 @@
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env,
     ffi::OsString,
     fs,
     io::{Read as _, Write as _},
@@ -35,6 +34,7 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use crate::argparse_compat::{ParsedCommandLine, parse_with_flags};
+use crate::process_scope::{env, eprintln, println};
 use crate::run_log_commands::{emit_log_envelope, resolve_log_root};
 
 const REQUIRED_FILES_TSV: &str = "docs/run-logs-required-files.tsv";
@@ -508,9 +508,9 @@ pub fn write_run_log_file(path: &Path, text: &str) -> Result<(), String> {
             .suffix(".tmp")
             .tempfile_in(parent)?;
         temporary.write_all(text.as_bytes())?;
-        temporary.as_file().sync_all()?;
+        larch_core::durable::flush(temporary.as_file())?;
         temporary.persist(path).map_err(|error| error.error)?;
-        fs::File::open(parent).and_then(|directory| directory.sync_all())
+        larch_core::durable::flush_directory(parent)
     };
     publish().map_err(|error| format!("{}: {error}", path.display()))
 }

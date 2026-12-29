@@ -185,7 +185,7 @@ Do this once, in a terminal. It registers the marketplace, installs the plugin f
   set -e
   unset CLAUDE_CONFIG_DIR
   export CLAUDE_CODE_PLUGIN_CACHE_DIR="$HOME/.claude/plugins"
-  claude plugin marketplace add https://raw.githubusercontent.com/zhupanov/larch/main/.claude-plugin/marketplace.json
+  claude plugin marketplace add https://raw.githubusercontent.com/zhupanator/larch/main/.claude-plugin/marketplace.json
   claude plugin install larch@larch-local
   plugins="$HOME/.claude/plugins"
   listed=$(claude plugin list --json) || { echo "claude plugin list failed, so larch can't be found; try again" >&2; exit 1; }
@@ -486,7 +486,7 @@ When a larch bug blocks your work, its fix is merged and no release has it yet, 
 
 You need an Apple Silicon Mac, Rust, the Xcode command line tools and 4 GiB of free disk for the build. A copy takes about 130 MB, and each larch command run from it starts about 0.15 seconds later, because its executable is checked first.
 
-**Build.** In a separate clone of `zhupanov/larch`, not of a fork, check out the installed release's tag and adapt each merged fix to it. Every commit needs both lines below in its message. `-x` writes the second. Leave `plugin/` unchanged, because the build generates it. For a later fix, start from the source of the earlier copy, and name every fix the new copy holds.
+**Build.** In a separate clone of `zhupanator/larch`, not of a fork, check out the installed release's tag and adapt each merged fix to it. Every commit needs both lines below in its message. `-x` writes the second. Leave `plugin/` unchanged, because the build generates it. For a later fix, start from the source of the earlier copy, and name every fix the new copy holds.
 
 ```text
 Regression-test: <what to run>
@@ -517,25 +517,85 @@ Check with `/status` that the session runs the copy.
 
 **Move an epic run.** An `/implement-epic` run keeps the installation it started with. When a larch bug stopped it `blocked`, `patch use <folder> --epic <full reference>` prepares its move to a copy and prints the command to restart with. `patch use --undo --epic <full reference>` cancels the move, or takes the run back later. Repeated, it prints that way back again. [The installation a run keeps](implement-epic.md#the-installation-a-run-keeps) has the conditions and the recovery. A new run never selects a copy by itself. See the [security contract of a copy](security/supply-chain-credentials-and-services.md#local-patched-copies).
 
+### Moving from zhupanov/larch
+
+larch moved from `zhupanov/larch` to `zhupanator/larch` after release 61.2.0. An
+installation of 61.2.0 or earlier trusts only the old name, so its
+`/upgrade-larch` refuses every later release. It says `stable release preflight
+failed` and changes nothing. The installation itself goes on working.
+
+Move it once, when a release of the new repository can be installed. This prints
+`ready` then:
+
+```bash
+repo=https://github.com/zhupanator/larch.git
+tag=$(gh api repos/zhupanator/larch/releases/latest --jq .tag_name)
+stable=$(git ls-remote "$repo" refs/heads/stable | cut -f1)
+if [ -n "$stable" ] && [ "$tag" != v61.2.0 ] && [ "$(git ls-remote "$repo" "refs/tags/$tag" | cut -f1)" = "$stable" ]; then echo ready; else echo "not yet"; fi
+```
+
+Until then keep the installation as it is: don't uninstall it and don't delete
+its cached version. GitHub no longer gives out the attestations of 61.2.0 and
+earlier releases for the moved repository, so their executable can't be
+installed again.
+
+**For your user.** Run this in a terminal, outside Claude Code. It points your
+marketplace registration at the new name and installs the plugin files of the
+latest release. Settings, saved options and the entries of your projects stay:
+
+```bash
+(
+  set -e
+  unset CLAUDE_CONFIG_DIR
+  export CLAUDE_CODE_PLUGIN_CACHE_DIR="$HOME/.claude/plugins"
+  cd "$HOME"
+  settings="$HOME/.claude/settings.json"
+  old=https://raw.githubusercontent.com/zhupanov/larch/main/.claude-plugin/marketplace.json
+  new=https://raw.githubusercontent.com/zhupanator/larch/main/.claude-plugin/marketplace.json
+  moved=$(jq --arg old "$old" --arg new "$new" '(.extraKnownMarketplaces["larch-local"].source | select(.url == $old) | .url) |= $new' "$settings")
+  printf '%s\n' "$moved" > "$settings"
+  claude plugin marketplace add "$new"
+  claude plugin update larch@larch-local
+)
+```
+
+Then run the procedure under [Install](#install) again. It installs and verifies
+the release's executable, which trusts the new name. Restart every open Claude
+Code session and check the version with `/status`. Later upgrades use
+`/upgrade-larch` as usual. If the last step fails, new sessions refuse edits
+until it succeeds, so run it again.
+
+**For a project.** A project that enables larch in its own settings keeps an
+entry of its own at the version it has. Move your user first, which also
+installs the executable. Then, in the project's directory:
+
+1. If its `.claude/settings.json` has `larch-local` under
+   `extraKnownMarketplaces`, change `zhupanov` to `zhupanator` in that URL, and
+   run `claude plugin marketplace add https://raw.githubusercontent.com/zhupanator/larch/main/.claude-plugin/marketplace.json --scope project`.
+2. Run `claude plugin update larch@larch-local --scope project`.
+
+An `/implement-epic` run under way keeps the installation it started with, so
+leave that cached version in place until the run ends.
+
 ### Moving from character-ai/larch
 
 An installation from `character-ai/larch` still checks that repository for
-releases. After the first release built by `zhupanov/larch` is published, move
-the user-scope marketplace registration once from a terminal outside Claude
-Code:
+releases. Move the user-scope marketplace registration once from a terminal
+outside Claude Code, once the check under
+[Moving from zhupanov/larch](#moving-from-zhupanovlarch) prints `ready`. This
+also deletes larch's saved plugin options:
 
 ```bash
 claude plugin marketplace remove larch-local --scope user
-claude plugin marketplace add https://raw.githubusercontent.com/zhupanov/larch/main/.claude-plugin/marketplace.json --scope user
+claude plugin marketplace add https://raw.githubusercontent.com/zhupanator/larch/main/.claude-plugin/marketplace.json --scope user
 claude plugin install larch@larch-local --scope user
 ```
 
-Restart Claude Code, then run `/status` to verify the installed version and
-repository. Project-scope registrations remain under each project's control;
-update their marketplace URL and plugin pin separately when ready. Subsequent
-user-scope upgrades use `/upgrade-larch` as usual. The copied upstream release
-is historical metadata; wait for the destination-built release before moving
-an installed plugin.
+Then run the procedure under [Install](#install) again, which installs and
+verifies the executable. Restart Claude Code, and run `/status` to verify the
+installed version. Project-scope registrations remain under each project's
+control; update their marketplace URL and plugin pin separately when ready.
+Subsequent user-scope upgrades use `/upgrade-larch` as usual.
 
 ### Repairing stale marketplace metadata
 

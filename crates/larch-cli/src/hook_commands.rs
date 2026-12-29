@@ -1616,7 +1616,7 @@ fn write_state_row(state: &StateDirectory, name: &str, row: &StateRow) -> Result
         temporary.write_all(text.as_bytes()).map_err(|_| ())?;
         temporary.flush().map_err(|_| ())?;
         fchmod(&temporary, STATE_FILE_MODE).map_err(|_| ())?;
-        temporary.sync_all().map_err(|_| ())?;
+        larch_core::durable::flush(&temporary).map_err(|_| ())?;
         drop(temporary);
 
         state.verify_current()?;
@@ -1685,21 +1685,21 @@ mod tests {
     use super::{
         ACTIVATION_TTL, AUDIT_LOG_RELATIVE, BACKGROUND_CWD_REASON, BACKGROUND_MALFORMED_REASON,
         BACKGROUND_PARSE_REASON, BACKGROUND_REGISTRY_REASON, BLOCK_ABSOLUTE_REASON,
-        BLOCK_PARSE_REASON, CLEANUP_LOG_PREFIX, DENY_EDIT_WRITE_REASON, DENY_EDIT_WRITE_TOKENS,
-        HookContext, REMINDER_TEXT, ReadEvent, SESSIONSTART_DIRTY, SESSIONSTART_GIT_MISSING,
+        BLOCK_PARSE_REASON, DENY_EDIT_WRITE_REASON, DENY_EDIT_WRITE_TOKENS, HookContext,
+        REMINDER_TEXT, ReadEvent, SESSIONSTART_DIRTY, SESSIONSTART_GIT_MISSING,
         SESSIONSTART_INTERRUPTED, SESSIONSTART_JQ_GIT_FALLBACK, SESSIONSTART_JQ_ONLY_FALLBACK,
         SESSIONSTART_SPARSE_DRIFT, SESSIONSTART_STASH, SESSIONSTART_UNMERGED, STATE_DIR_NAME,
         StateDirectory, StateRow, activation_is_live, active_edit_reason, append_audit_input,
         block_submodule_reason, count_for, deny_envelope, deny_run_in_background_reason,
         elapsed_is_in_window, health_advisories, hook_context, implement_session_dir_exists,
-        increment_decimal, launch_cleanup_sessionstart, marketplace_sparse_cone_drift,
-        normalize_decimal, parse_payload, parse_state_row, path_hash, pending_review_boundary,
-        process_event_at, reflog_contains_larch, repository_health_advisories,
-        review_boundary_advisory, sessionstart_envelope, sparse_checkout_dirs,
-        stalled_run_advisory, state_basename, stop_envelope, stop_reason, write_state_row,
+        increment_decimal, marketplace_sparse_cone_drift, normalize_decimal, parse_payload,
+        parse_state_row, path_hash, pending_review_boundary, process_event_at,
+        reflog_contains_larch, repository_health_advisories, review_boundary_advisory,
+        sessionstart_envelope, sparse_checkout_dirs, stalled_run_advisory, state_basename,
+        stop_envelope, stop_reason, write_state_row,
     };
     use larch_adapters::GixRepository;
-    use larch_test_support::{GitFixture, GitRepository};
+    use larch_test_support::{GitFixture, GitRepository, git};
     #[cfg(unix)]
     use nix::{sys::stat::Mode, unistd::mkfifo};
     use serde_json::{Value, json};
@@ -1710,7 +1710,7 @@ mod tests {
         path::Path,
         sync::{Arc, Barrier},
         thread,
-        time::{Duration, SystemTime},
+        time::SystemTime,
     };
     use tempfile::TempDir;
 
@@ -1743,9 +1743,7 @@ mod tests {
     fn submodule_guard_preserves_nested_repo_and_symlink_contracts() {
         use std::os::unix::fs::symlink;
 
-        let repository = GitRepository::builder(GitFixture::Submodule)
-            .build()
-            .expect("submodule fixture");
+        let repository = GitRepository::in_process(GitFixture::Submodule);
         let root = repository.root();
         let submodule = root.join("submodule");
 
@@ -2279,57 +2277,46 @@ mod tests {
         assert!(!implement_session_dir_exists(&roots, ""));
     }
 
+    /// The ref and its log, as `git stash push -m <message>` leaves them;
+    /// `tests/stash_git.rs` compares.
+    fn stash_as(repository: &Path, message: &str) {
+        let head = git(repository, &["rev-parse", "HEAD"]);
+        git(repository, &["update-ref", "refs/stash", &head]);
+        let none = "0".repeat(40);
+        let who = "Larch Fixture <fixture@example.invalid> 981173106 +0000";
+        fs::write(
+            repository.join(".git/logs/refs/stash"),
+            format!("{none} {head} {who}\tOn main: {message}\n"),
+        )
+        .expect("stash log");
+    }
+
     #[test]
     fn sessionstart_repository_probes_cover_dirty_stash_and_interrupted_state() {
-        let dirty = GitRepository::builder(GitFixture::Changes)
-            .build()
-            .expect("changes fixture");
+        let dirty = GitRepository::in_process(GitFixture::Changes);
         assert!(
             repository_health_advisories(dirty.root())
                 .iter()
                 .any(|message| message == SESSIONSTART_DIRTY)
         );
 
-        let stash = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("stash fixture");
-        fs::write(stash.root().join("tracked.txt"), "stash me\n").expect("stash change");
-        let output = stash
-            .git(["stash", "push", "-m", "larch-managed"])
-            .expect("create stash");
-        assert!(
-            output.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let stash = GitRepository::in_process(GitFixture::Refs);
+        stash_as(stash.root(), "larch-managed");
         assert!(
             repository_health_advisories(stash.root())
                 .iter()
                 .any(|message| message == SESSIONSTART_STASH)
         );
 
-        let ordinary_stash = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("ordinary stash fixture");
-        fs::write(ordinary_stash.root().join("tracked.txt"), "stash me\n")
-            .expect("ordinary stash change");
-        let output = ordinary_stash
-            .git(["stash", "push", "-m", "operator-work"])
-            .expect("create ordinary stash");
-        assert!(
-            output.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let ordinary_stash = GitRepository::in_process(GitFixture::Refs);
+        stash_as(ordinary_stash.root(), "operator-work");
         assert!(
             !repository_health_advisories(ordinary_stash.root())
                 .iter()
                 .any(|message| message == SESSIONSTART_STASH)
         );
 
-        let interrupted = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("interrupted fixture");
+        let interrupted = GitRepository::in_process(GitFixture::Refs);
         fs::write(interrupted.root().join(".git/MERGE_HEAD"), "pending\n").expect("merge marker");
         assert!(
             repository_health_advisories(interrupted.root())
@@ -2354,9 +2341,7 @@ mod tests {
 
     #[test]
     fn sessionstart_repository_probes_cover_unmerged_branches_and_stall_sentinel() {
-        let repository = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("refs fixture");
+        let repository = GitRepository::in_process(GitFixture::Refs);
         for arguments in [
             vec!["checkout", "--quiet", "topic"],
             vec!["commit", "--quiet", "--allow-empty", "-m", "topic work"],
@@ -2397,17 +2382,9 @@ mod tests {
         assert!(advisory.contains("No working-tree edits were stashed"));
         assert!(!advisory.contains("git stash apply"));
 
-        let no_main = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("no-main fixture");
-        let output = no_main
-            .git(["branch", "-m", "master"])
-            .expect("rename main");
-        assert!(
-            output.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let no_main = GitRepository::in_process(GitFixture::Refs);
+        git(no_main.root(), &["checkout", "--quiet", "-b", "master"]);
+        git(no_main.root(), &["branch", "-D", "main"]);
         assert!(
             !repository_health_advisories(no_main.root())
                 .iter()
@@ -2417,18 +2394,14 @@ mod tests {
 
     #[test]
     fn sessionstart_sparse_checkout_probe_reads_the_configured_cone() {
-        let repository = GitRepository::builder(GitFixture::SparseCheckout)
-            .build()
-            .expect("sparse fixture");
+        let repository = GitRepository::in_process(GitFixture::SparseCheckout);
         let repository = GixRepository::open(repository.root()).expect("open sparse fixture");
         assert_eq!(
             sparse_checkout_dirs(&repository),
             Some(vec!["keep".to_owned()])
         );
 
-        let ordinary = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("ordinary fixture");
+        let ordinary = GitRepository::in_process(GitFixture::Refs);
         let ordinary = GixRepository::open(ordinary.root()).expect("open ordinary fixture");
         assert_eq!(sparse_checkout_dirs(&ordinary), None);
     }
@@ -2447,9 +2420,7 @@ mod tests {
         assert!(!marketplace_sparse_cone_drift(Some(home.path())));
         fs::remove_dir(&marketplace).expect("remove non-git marketplace");
 
-        let repository = GitRepository::builder(GitFixture::SparseCheckout)
-            .build()
-            .expect("sparse fixture");
+        let repository = GitRepository::in_process(GitFixture::SparseCheckout);
         symlink(repository.root(), &marketplace).expect("marketplace clone link");
         assert!(marketplace_sparse_cone_drift(Some(home.path())));
 
@@ -2551,55 +2522,6 @@ mod tests {
         fs::remove_file(project.path().join(AUDIT_LOG_RELATIVE)).expect("remove hard link");
         fs::create_dir(project.path().join(AUDIT_LOG_RELATIVE)).expect("directory at log path");
         assert!(append_audit_input(project.path(), br#"{"tool_name":"Edit"}"#, "ignored").is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn cleanup_sessionstart_reaps_before_detached_cleanup() {
-        let temporary = TempDir::new().expect("temporary root");
-        let scripts = temporary.path().join("scripts");
-        fs::create_dir(&scripts).expect("scripts directory");
-        let calls = temporary.path().join("calls.txt");
-        let entrypoint = scripts.join("larch.sh");
-        fs::write(
-            &entrypoint,
-            format!(
-                "#!/bin/sh\nprintf '%s\\t%s\\n' \"$*\" \"${{LARCH_BOOTSTRAP_NO_INSTALL:-}}\" >> '{}'\n",
-                calls.display()
-            ),
-        )
-        .expect("stub entrypoint");
-        fs::set_permissions(&entrypoint, fs::Permissions::from_mode(0o755))
-            .expect("executable entrypoint");
-
-        launch_cleanup_sessionstart(temporary.path(), temporary.path());
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        loop {
-            let lines = fs::read_to_string(&calls).unwrap_or_default();
-            if lines.lines().count() >= 2 || std::time::Instant::now() >= deadline {
-                assert_eq!(lines, "bgjob reap --max-s 3\t1\ncleanup run\t1\n");
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            temporary
-                .path()
-                .join(format!("{CLEANUP_LOG_PREFIX}-{}.log", std::process::id()))
-                .is_file()
-        );
-        assert_eq!(
-            fs::metadata(
-                temporary
-                    .path()
-                    .join(format!("{CLEANUP_LOG_PREFIX}-{}.log", std::process::id()))
-            )
-            .expect("cleanup log metadata")
-            .permissions()
-            .mode()
-                & 0o777,
-            0o600
-        );
     }
 
     #[test]

@@ -6,14 +6,23 @@
 
 mod checks;
 mod children;
+mod covered;
+#[path = "../../larch-core/src/credential_names.rs"]
+mod credential_names;
 #[cfg(test)]
 mod fake;
+mod fsevents;
 mod git;
+mod heavy;
 mod host;
 mod pins;
+mod publish;
 mod queue;
 mod quick;
+mod report;
+mod run;
 mod tools;
+mod watch;
 mod worker;
 
 use std::cell::Cell;
@@ -51,16 +60,68 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
     };
     let (verb, rest) = arguments
         .split_first()
-        .ok_or("usage: larch-validate start|wait|quick|tools")?;
+        .ok_or("usage: larch-validate start|wait|quick|tools|check|watch")?;
     match verb.as_str() {
         "start" => start(&machine, &root, &Options::parse(rest)?)?,
         "wait" => println!("{}", wait(&machine, &root)?),
-        "quick" => quick::run(&machine, &root, memory_limit_kib()?)?,
+        "quick" => {
+            look_after_pull_requests(&machine, &root);
+            quick::run(&machine, &root, memory_limit_kib()?)?;
+        }
+        "heavy" => heavy(rest)?,
+        "heavy-worker" => {
+            let [name, limit_s, argv @ ..] = rest else {
+                return Err("usage: larch-validate heavy NAME SECONDS PROGRAM...".to_owned());
+            };
+            let limit_s = limit_s.parse().map_err(|_| "LIMIT needs whole seconds")?;
+            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+            let host = Machine {
+                own_groups: true,
+                answer_within: host::CALL,
+            };
+            // The asker holds the other end, so this ends with it.
+            let asker =
+                std::thread::spawn(|| std::io::copy(&mut std::io::stdin(), &mut std::io::sink()));
+            let wanted = || !asker.is_finished();
+            let told = heavy::run(&host, &wanted, &open_queue()?, &root, name, limit_s, &argv)?;
+            println!("{told}");
+        }
         "tools" => tools::install(&machine, &tools::directory()?, &root)?,
+        "check" => report::check(&machine, &root, rest)?,
+        "watch" => watch::ensure(&open_queue()?, &Git::new(&machine, &root).remote_url()?)?,
+        "supervise" => {
+            let [url] = rest else {
+                return Err("a supervisor is started by `watch` alone".to_owned());
+            };
+            watch::supervise(&machine, &open_queue()?, url)?;
+        }
+        "watch-worker" => watch::work(&machine, &open_queue()?, &root)?,
         "worker" => work(&root, rest)?,
         _ => return Err(format!("unknown command {verb}")),
     }
     Ok(())
+}
+
+/// Have a worker of its own process group do a heavy run, and wait for it. Ctrl-C
+/// or a caller's time limit ends this process, and then the worker stops the run.
+fn heavy(arguments: &[String]) -> Result<(), String> {
+    let myself = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut command = Command::new(myself); // lint-subprocess-via-runner: ok the worker outlives its parent, in a crate without dependencies
+    command
+        .arg("heavy-worker")
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .process_group(0);
+    host::withhold_credentials(&mut command, false);
+    let mut worker = command.spawn().map_err(|error| error.to_string())?;
+    // `wait` would close it.
+    let _held = worker.stdin.take();
+    let status = worker.wait().map_err(|error| error.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("the heavy run has no pass, see above".to_owned())
+    }
 }
 
 /// How large `fseventsd` may grow: `LARCH_VALIDATE_MEMORY_MB`, else 1 GB.
@@ -82,6 +143,8 @@ struct Options {
     automatic: bool,
     progress: Option<PathBuf>,
     deadline: Option<u64>,
+    /// The pull request whose checks the result answers.
+    pr: Option<u64>,
 }
 
 impl Options {
@@ -99,6 +162,7 @@ impl Options {
                         Some(value()?.parse().map_err(|_| "--threads needs a number")?);
                 }
                 "--deadline" => options.deadline = Some(number(value()?)?),
+                "--pr" => options.pr = Some(number(value()?)?),
                 "--progress" => options.progress = Some(PathBuf::from(value()?)),
                 _ => return Err(format!("unknown option {word}")),
             }
@@ -129,12 +193,25 @@ fn open_queue() -> Result<Queue, String> {
     Queue::open(root)
 }
 
+/// Start the supervisor of the worker, whose trouble is not the caller's.
+fn look_after_pull_requests(host: &Machine, root: &Path) {
+    let started = Git::new(host, root)
+        .remote_url()
+        .and_then(|url| watch::ensure(&open_queue()?, &url));
+    if let Err(why) = started {
+        println!("the worker for open pull requests was not started: {why}");
+    }
+}
+
 fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     let git = Git::new(host, root);
     let wanted = git.checkout()?;
     tools::refuse_missing(host, &tools::directory()?, root)?;
     let limit = memory_limit_kib()?;
     let queue = open_queue()?;
+    if !options.automatic {
+        look_after_pull_requests(host, root);
+    }
     if options.automatic
         && let Some(why) = worker::hold(host, &queue, limit)?
     {
@@ -165,6 +242,11 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     println!("{word} the validation of {}", wanted.commit);
     println!("progress: {}", request.path("progress").display());
     println!("now run `make validate-wait` until it says PASS or FAIL");
+    if let Some(number) = options.pr {
+        println!(
+            "a pass starts the check of #{number}; a failure is confirmed first, by the worker for open pull requests"
+        );
+    }
     Ok(())
 }
 
@@ -178,6 +260,9 @@ fn note(request: &Request, options: &Options, host: &dyn Host) -> Result<(), Str
         &request.path("deadlines").join(&name),
         &deadline.to_string(),
     )?;
+    if let Some(number) = options.pr {
+        write_whole(&request.path("prs").join(number.to_string()), &name)?;
+    }
     if let Some(directory) = &options.progress {
         write_whole(
             &request.path("keep").join(&name),
@@ -205,6 +290,7 @@ fn spawn(root: &Path, request: &Request, alive: File, options: &Options) -> Resu
         .stdout(log)
         .stderr(errors)
         .process_group(0);
+    host::withhold_credentials(&mut command, true);
     command.spawn().map_err(|error| error.to_string())?;
     Ok(())
 }
@@ -299,13 +385,17 @@ fn tell(git: &Git, request: &Request, status: &str) -> Result<String, String> {
     if status.starts_with("PASS") {
         return Ok(status.to_owned());
     }
-    if let Some(why) = status.strip_prefix("MACHINE") {
-        return Err(format!("machine problem, no failed test:{why}"));
-    }
-    Err(status
-        .strip_prefix("FAIL ")
-        .unwrap_or("the result can't be read")
-        .to_owned())
+    let why = status.strip_prefix("MACHINE").map_or_else(
+        || {
+            let why = status.strip_prefix("FAIL ");
+            why.unwrap_or("the result can't be read").to_owned()
+        },
+        |why| format!("machine problem, no failed test:{why}"),
+    );
+    Err(match fs::read_to_string(request.path(worker::FAILED_TOO)) {
+        Ok(others) => format!("{why}\n\n== In the same run:\n{}", others.trim_end()),
+        Err(_) => why,
+    })
 }
 
 #[cfg(test)]
@@ -354,6 +444,11 @@ mod tests {
         let (clone, request, _alive, host) = asked();
         request.end("FAIL clippy failed\n").expect("end");
         assert_eq!(wait(&host, clone.path()), Err("clippy failed".to_owned()));
+        fs::write(request.path(worker::FAILED_TOO), "build failed\n").expect("another");
+        assert_eq!(
+            wait(&host, clone.path()),
+            Err("clippy failed\n\n== In the same run:\nbuild failed".to_owned())
+        );
     }
 
     #[test]
@@ -365,8 +460,10 @@ mod tests {
 
         let (clone, request, _alive, host) = asked();
         request.end("PASS in 5 s\n").expect("end");
+        fs::write(request.path(worker::FAILED_TOO), "build failed\n").expect("another");
         host.answers(|_| Some((Some(0), HEAD.replace('1', "2"))));
         let why = wait(&host, clone.path()).expect_err("another commit");
         assert!(why.contains("this result is not of 2222"), "{why}");
+        assert!(!why.contains("build failed"), "{why}");
     }
 }

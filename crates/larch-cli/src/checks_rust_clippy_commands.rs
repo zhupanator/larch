@@ -18,16 +18,11 @@ use std::{
 
 use cargo_metadata::{Metadata, MetadataCommand};
 use larch_adapters::GixRepository;
+use larch_core::implement::WORKSPACE_INPUTS;
 
 use crate::changed_files;
 
 const CARGO_CLI: &str = "cargo";
-const WORKSPACE_INPUTS: &[&str] = &[
-    "Cargo.lock",
-    "Cargo.toml",
-    "deny.toml",
-    "rust-toolchain.toml",
-];
 const TARGET_KINDS: &[&str] = &["bin", "test", "example", "bench"];
 const HELP: &str =
     "usage: cli.py checks rust-clippy --repo-root REPO_ROOT [--changed-from-git] [paths ...]";
@@ -618,7 +613,7 @@ fn load_metadata(repo_root: &Path) -> Result<Metadata, ()> {
         .current_dir(repo_root)
         .no_deps()
         .other_options(vec!["--locked".to_owned()])
-        .exec()
+        .exec() // lint-subprocess-via-runner: ok reads Cargo's own metadata
         .map_err(|_| ())
 }
 
@@ -985,17 +980,8 @@ mod tests {
 
     // ---- Real-fixture coverage over Git discovery and Cargo metadata ----
 
-    use std::{fs, path::Path, path::PathBuf, process::Command};
-
-    fn git(root: &Path, args: &[&str]) {
-        let status = Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture
-            .arg("-C")
-            .arg(root)
-            .args(args)
-            .status()
-            .expect("run git fixture");
-        assert!(status.success(), "git {args:?} failed");
-    }
+    use larch_test_support::{RunFolder, git};
+    use std::{fs, path::Path, path::PathBuf};
 
     fn write(root: &Path, rel: &str, body: &str) {
         let path = root.join(rel);
@@ -1003,11 +989,9 @@ mod tests {
         fs::write(path, body).expect("file");
     }
 
-    fn init_repo() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("repo");
+    fn init_repo() -> RunFolder {
+        let dir = RunFolder::new();
         git(dir.path(), &["init", "--quiet", "--initial-branch", "main"]);
-        git(dir.path(), &["config", "user.email", "t@example.invalid"]);
-        git(dir.path(), &["config", "user.name", "T"]);
         dir
     }
 
@@ -1148,12 +1132,13 @@ mod tests {
         cargo_metadata::MetadataCommand::new()
             .current_dir(root)
             .no_deps()
-            .exec()
+            .exec() // lint-subprocess-via-runner: ok reads Cargo's own metadata
             .expect("cargo metadata")
     }
 
     #[test]
     fn selection_over_real_cargo_metadata() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let (_dir, root) = demo_workspace();
         let meta = metadata(&root);
 
@@ -1234,6 +1219,7 @@ mod tests {
 
     #[test]
     fn run_reports_a_metadata_failure_outside_a_cargo_workspace() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let dir = tempfile::tempdir().expect("dir");
         // No Cargo.toml, so `cargo metadata` fails and the runner reports it.
         let _ = super::run_changed_rust_clippy(dir.path(), &["crates/x/src/lib.rs".to_owned()]);
@@ -1241,7 +1227,12 @@ mod tests {
 
     #[test]
     fn cargo_configuration_inputs_force_a_workspace_lint() {
-        for input in [".cargo/config.toml", "deny.toml", "rust-toolchain.toml"] {
+        for input in [
+            ".cargo/config.toml",
+            "clippy.toml",
+            "deny.toml",
+            "rust-toolchain.toml",
+        ] {
             match classify_changed_paths(&[input.to_owned()]).expect("classify") {
                 PlanKind::Workspace(_) => {}
                 PlanKind::Packages(_) => panic!("{input} must force a workspace lint"),

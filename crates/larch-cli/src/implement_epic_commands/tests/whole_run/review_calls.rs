@@ -14,7 +14,7 @@ use larch_core::implement_epic::{
     forge::ForgeKind,
     table::{Step, StepKind},
 };
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 /// The fake panel's session ids, less their counters.
 const CODEX: &str = "0199a213-81c0-7800-8aa1-";
@@ -188,10 +188,11 @@ fn rounds_one_and_two(reviewers: &Reviewers<'_>, head: &str) {
 /// resumes its new session; Opus stands in, in a session of its own.
 fn round_three(reviewers: &Reviewers<'_>) {
     reviewers.harness.panel.script("sonnet", &[Call::TimeOut]);
-    // On a loaded machine this can end the fake before it logs its read.
     set_test_var("LARCH_IMPLEMENT_EPIC_CLI_SECONDS", "3");
     let timed = reviewers.call("sonnet", "3", "1");
     set_test_var("LARCH_IMPLEMENT_EPIC_CLI_SECONDS", "600");
+    let limits = reviewers.harness.panel.overrun();
+    assert_eq!(limits, [Duration::from_secs(3)]);
     failed(
         &timed,
         "failed timed out after 3s (LARCH_IMPLEMENT_EPIC_CLI_SECONDS)",
@@ -207,8 +208,7 @@ fn round_three(reviewers: &Reviewers<'_>) {
 }
 
 /// Each call read its own staging directory, and resumed only where a
-/// session was kept. The timed-out call's own read may be missing: the
-/// watchdog can end the fake before it logs one.
+/// session was kept.
 fn read_as_scripted(harness: &Harness) {
     let reads: Vec<String> = harness
         .panel
@@ -223,8 +223,7 @@ fn read_as_scripted(harness: &Harness) {
             format!("{call} {name}")
         })
         .collect();
-    let timed_out = format!("sonnet {SONNET}000000000001 timeout review-review-3-sonnet-1-call1");
-    let mut expected = vec![
+    let expected = [
         "codex new fail review-review-1-codex-1-call1".to_owned(),
         "codex new answer review-review-1-codex-2-call1".to_owned(),
         "sonnet new fail review-review-1-sonnet-1-call1".to_owned(),
@@ -232,11 +231,10 @@ fn read_as_scripted(harness: &Harness) {
         format!("codex {CODEX}000000000001 lose review-review-2-codex-1-call1"),
         "codex new answer says-1.md review-review-2-codex-2-call1".to_owned(),
         "sonnet new answer review-review-2-sonnet-1-call1".to_owned(),
-        timed_out.clone(),
+        format!("sonnet {SONNET}000000000001 timeout review-review-3-sonnet-1-call1"),
         format!("codex {CODEX}000000000002 answer review-review-3-codex-1-call1"),
         "claude new answer review-review-3-opus-1-call1".to_owned(),
     ];
-    expected.retain(|line| *line != timed_out || reads.contains(line));
     assert_eq!(reads, expected);
 }
 
@@ -270,12 +268,4 @@ fn usage_rows(run: &str) {
             "3 opus 1 50 0 20 ok metered",
         ]
     );
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_fake_panel_answers_fails_times_out_and_loses_its_session() {
-        super::super::coverage::passes("review calls");
-    }
 }

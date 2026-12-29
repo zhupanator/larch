@@ -8,7 +8,7 @@ use larch_core::{
     implement_epic::{
         agreement::RECHECK_FILE,
         forge::{ChangeRequest, ChangeState},
-        inputs::Inputs,
+        inputs::{self, Inputs},
         read_evidence,
         reformat::{self, Changed, Recheck},
     },
@@ -86,7 +86,7 @@ pub(super) fn keep(dir: &Path, recheck: &Recheck) -> Result<(), String> {
         .open(&path)
         .and_then(|mut file| {
             file.write_all(format!("{start}{line}\n").as_bytes())?;
-            file.sync_all()
+            larch_core::durable::flush(&file)
         })
         .map_err(|error| format!("{}: {error}", path.display()))
 }
@@ -125,9 +125,10 @@ pub(super) fn limit(
     let ([change], Ok(commands)) = (changes, reformat::parse_block(issue_body)) else {
         return Ok(Vec::new());
     };
+    let files = super::round_inputs::trusted(dir)?;
     let round = match reader {
         Reader::Fixer(round) => read_evidence(&dir.join(Inputs::file(round)))?
-            .and_then(|text| Inputs::parse(&text))
+            .and_then(|text| inputs::read_record(&files, &text))
             .filter(|inputs| inputs.prs.iter().any(|pr| pr.reference == change.reference)),
         Reader::Reviewer | Reader::Round => None,
     };

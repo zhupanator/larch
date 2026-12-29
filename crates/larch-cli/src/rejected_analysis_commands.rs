@@ -995,13 +995,12 @@ mod tests {
     #[test]
     fn a_live_run_stores_its_ledger_and_verdicts_where_calibration_reads_them() {
         const CHILD: &str = "LARCH_REJECTED_ANALYSIS_TEST_CHILD";
+        let _starts = larch_unit_test_starts::starting_programs_here_or_in_child(CHILD);
         if std::env::var_os(CHILD).is_some() {
             record_one_live_verdict();
             return;
         }
-        let fixture = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("repository");
+        let fixture = GitRepository::in_process(GitFixture::Unborn);
         let origin = "https://github.com/acme/widget.git";
         assert!(
             fixture
@@ -1023,7 +1022,8 @@ mod tests {
             .env("LARCH_STORAGE_BASE_URI", "s3://fixture-bucket/larch-tests")
             .output()
             .expect("the test");
-        let said = String::from_utf8_lossy(&output.stdout);
+        let both = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8_lossy(&both);
         assert!(
             output.status.success() && said.contains(" 1 passed"),
             "{said}"
@@ -1235,9 +1235,7 @@ mod tests {
 
     #[test]
     fn history_probe_tracks_recent_file_changes_without_false_positives() {
-        let fixture = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("fixture repository");
+        let fixture = GitRepository::in_process(GitFixture::Refs);
         let repository = fixture.root();
 
         assert!(file_touched_after(

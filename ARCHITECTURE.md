@@ -15,6 +15,7 @@ each runtime behavior.
 | `larch-harness-mark` | Dependency-free developer/CI bootstrap helpers. Its library preserves the `timing harness-mark` child-row contract and owns residual-Bash manifest validation shared with `larch residual-bash paths`. Its standard-library-only binaries avoid Cargo workspace setup and compiling the released CLI before a harness child or shellcheck begins. Neither binary is a release artifact. | None. |
 | `larch-lint` | Library-only repository policy tooling exposed through `larch lint`. | None of the product crates. |
 | `larch-test-support` | Workspace-only fixture builders for files, environments, clocks, processes, HTTP responses, Git repositories, run-log corpora, and reporting parity snapshots. Product crates may use it only as a dev-dependency. | `larch-core`. |
+| `larch-unit-test-starts` | The guard of larch-cli's unit tests: a test that starts a program fails unless `starts.tsv` lists it. It is linked into the unit test executable alone. `larch-cli` uses it as a dev-dependency, and it is no release artifact. | None. |
 | `larch-validate` | The driver of `make validate`: the queue, the checks, the receipt and the protection of the Mac. It uses the standard library alone, so that `rustc` builds it without Cargo. It is no release artifact and no plugin runtime entrypoint. | None. |
 
 The product dependency direction is:
@@ -30,7 +31,8 @@ Dependency direction applies to normal and build dependencies. Tests may use
 dev-dependencies across layers when an integration test needs them. Only the
 `larch-cli` composition root may depend on `larch-lint`, solely to serve the
 `lint` domain. `larch-lint` must not depend on a product crate.
-`larch-test-support` also stays outside the product graph and release binary.
+`larch-test-support` and `larch-unit-test-starts` also stay outside the product
+graph and release binary.
 
 Add modules inside these crates. A new crate needs an independent ownership
 boundary, dependency set, and test surface, plus updates to this file and the
@@ -101,6 +103,29 @@ When adding or changing a dependency:
 5. For a native dependency, document why pure Rust cannot meet the contract,
    list its system libraries and supported targets, and add release-platform
    build coverage before merging. Do not add a native dependency by default.
+
+The native dependencies beyond those of the TLS and parser crates:
+
+- `git2`, with the vendored C library libgit2, builds the Git repositories of tests
+  without starting a program (#10145). Only `larch-test-support` depends on it, and
+  the crates use that only in tests, so no release contains it.
+  `crates/larch-test-support/tests/dependencies.rs` checks that. No pure-Rust crate
+  meets the contract: `gix` can't push, merge into a worktree or check out with
+  full `git` behavior, and it is the code under test, so a fixture made by it would
+  hide its own faults. It needs a C compiler and zlib, from the system or built
+  with it. The feature `vendored-libgit2` takes the same version everywhere;
+  `https` and `ssh` stay off. Its targets are those of the tests, macOS and Linux,
+  which CI builds. The crates are MIT or Apache-2.0; libgit2 itself is GPL-2.0 with
+  an exception that allows linking it into any program.
+
+- `larch-unit-test-starts` holds one C file that stands in for functions of the C
+  library in the unit test executable of `larch-cli`, and fails a test that starts a
+  program (#10149). Rust can do that only with `unsafe`, which the workspace forbids.
+  It needs a C compiler and the system's C library, and nothing else. Its targets
+  are those of the tests, macOS and Linux with glibc; CI builds and probes it on
+  Linux for a pull request, and on macOS for each commit on `main`. It is a dev-dependency of `larch-cli` alone,
+  so no release contains it: `crates/larch-test-support/tests/dependencies.rs` checks
+  that, and `crates/larch-cli/tests/unit_test_starts.rs` looks into the built `larch`.
 
 Feature flags describe real build variants. Do not add flags for speculative
 future use or use a feature to weaken a security check. Keep release builds on
@@ -182,7 +207,7 @@ work:
   `gitlab::GitLabIssueMutationOwner`. The GitLab owner also writes lifecycle
   state, which GitLab keeps in a work item status or labels named by
   `larch-core::gitlab::GitLabLifecycleConfig`, never in a title prefix.
-- Attestation domain inputs fix the repository to `zhupanov/larch`, the
+- Attestation domain inputs fix the repository to `zhupanator/larch`, the
   release workflow to `.github/workflows/rust-release-assets.yaml`, GitHub's
   OIDC issuer and signer identities, and the trust roots. Callers provide only
   a validated release tag, source commit, and expected asset subjects. The

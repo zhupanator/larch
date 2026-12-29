@@ -346,7 +346,7 @@ fn a_heartbeat_writes_nothing_into_a_registry_that_replaced_its_own() {
     let tmpdir = sandbox.session(step);
     let barriers = sandbox.session("barriers");
     fs::write(barriers.join("heartbeat-checked.armed"), "").expect("arm barrier");
-    let mut start = start_script(&sandbox, step, &tmpdir, "60", own_pid(), "sleep 60");
+    let mut start = start_script(&sandbox, step, &tmpdir, "600", own_pid(), "sleep 600");
     start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
     assert_started(start);
     let row = registry_row(&sandbox, step);
@@ -400,8 +400,7 @@ fn a_terminated_launcher_ends_the_agent_it_runs() {
     let bin = sandbox.session("bin");
     let written = tmpdir.join("written");
     let vendor = bin.join("claude");
-    fs::write(&vendor, "#!/bin/sh\necho $$ >\"$1\"\nexec sleep 60\n").expect("vendor");
-    fs::set_permissions(&vendor, fs::Permissions::from_mode(0o755)).expect("executable");
+    larch_test_support::write_program(&vendor, "#!/bin/sh\necho $$ >\"$1\"\nexec sleep 60\n");
     let path = std::env::var("PATH").expect("PATH");
     let mut launcher = raw_larch(&sandbox)
         .env("PATH", format!("{}:{path}", bin.display()))
@@ -455,7 +454,7 @@ fn every_direct_cleanup_keeps_the_directory_of_a_registered_job() {
         assert!(settled.contains("BGJOB_RC=0"), "{settled}");
         let deadline = Instant::now() + DEADLINE;
         while row.exists() && Instant::now() < deadline {
-            sleep(POLL);
+            sleep(QUICK_POLL);
         }
         let removed = clean();
         assert!(removed.status.success(), "{removed:?}");
@@ -578,8 +577,7 @@ fn an_unacknowledged_epic_start_ends_a_separately_grouped_child() {
     let barriers = sandbox.session("barriers");
     fs::write(barriers.join("before-acknowledgement.armed"), "").expect("arm barrier");
     let entry_point = tmpdir.join("larch.sh");
-    fs::write(&entry_point, format!("#!/bin/sh\nshift\n{NESTED} wait\n")).expect("entry point");
-    fs::set_permissions(&entry_point, fs::Permissions::from_mode(0o755)).expect("executable");
+    larch_test_support::write_program(&entry_point, &format!("#!/bin/sh\nshift\n{NESTED} wait\n"));
     let written = tmpdir.join("written");
     let launcher = raw_larch(&sandbox)
         .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers)
@@ -604,7 +602,7 @@ fn an_unacknowledged_epic_start_ends_a_separately_grouped_child() {
 
     let deadline = Instant::now() + DEADLINE;
     while row.exists() && Instant::now() < deadline {
-        sleep(POLL);
+        sleep(QUICK_POLL);
     }
     assert!(!row.exists(), "the row of an unacknowledged start stayed");
     assert!(!group_is_live(nested), "{nested} runs on without a row");
@@ -670,7 +668,10 @@ fn recovery_trusts_no_registry_that_others_can_write() {
     let journal = write_stop_journal(&row, &entry, entry.child.pgid);
     for planted in [&row, &journal] {
         fs::set_permissions(planted, fs::Permissions::from_mode(0o666)).expect("mode");
-        let refused = reap_process(&sandbox).output().expect("reap");
+        let refused = reap_process(&sandbox)
+            .env(ENV_TEST_PATIENCE_S, "1")
+            .output()
+            .expect("reap");
         assert!(!refused.status.success(), "{refused:?}");
         assert!(group_is_live(entry.child.pgid), "a planted file was obeyed");
         assert!(row.exists() && journal.exists());
@@ -752,12 +753,7 @@ fn design_cleanup_keeps_a_job_whose_nested_group_is_left() {
     fs::create_dir_all(plugin.join("scripts")).expect("plugin");
     let larch = assert_cmd::cargo::cargo_bin("larch");
     let entry_point = plugin.join("scripts/larch.sh");
-    fs::write(
-        &entry_point,
-        format!("#!/bin/sh\nexec '{}' \"$@\"\n", larch.display()),
-    )
-    .expect("entry point");
-    fs::set_permissions(&entry_point, fs::Permissions::from_mode(0o755)).expect("executable");
+    larch_test_support::write_program(&entry_point, &format!("#!/bin/sh\nexec '{}' \"$@\"\n", larch.display()));
 
     let step = "design-step5c";
     let script = format!("{NESTED} wait");
@@ -824,15 +820,16 @@ fn no_directory_is_removed_during_the_preparation_of_a_launch() {
             .spawn()
             .expect("launch");
         wait_for_file(&barriers.join("launch-preparation.reached"), verb);
-        let remove = || {
+        let remove = |patience_s: &str| {
             raw_larch(&sandbox)
                 .env("HOME", sandbox.session("home"))
+                .env(ENV_TEST_PATIENCE_S, patience_s)
                 .args(["session", "cleanup-tmpdir", "--dir"])
                 .arg(&tmpdir)
                 .output()
                 .expect("cleanup-tmpdir")
         };
-        let kept = remove();
+        let kept = remove("1");
         assert!(!kept.status.success(), "{verb}: {kept:?}");
         assert!(text(&kept.stderr).contains("being started"), "{kept:?}");
         assert!(tmpdir.join("session-id").is_file(), "{verb}");
@@ -845,9 +842,9 @@ fn no_directory_is_removed_during_the_preparation_of_a_launch() {
         // A launch that comes after the removal makes nothing of it again.
         let deadline = Instant::now() + DEADLINE;
         while has_job_row(&sandbox.registry()) && Instant::now() < deadline {
-            sleep(POLL);
+            sleep(QUICK_POLL);
         }
-        let removed = remove();
+        let removed = remove("");
         assert!(removed.status.success(), "{verb}: {removed:?}");
         let refused = launch(&sandbox, verb, &tmpdir).output().expect("launch");
         assert_eq!(refused.status.code(), Some(2), "{verb}: {refused:?}");
@@ -918,8 +915,7 @@ fn teardown_gives_an_older_epic_job_its_grace() {
     let plugin = sandbox.session("a plugin");
     let entry_point = plugin.join("larch.sh");
     let script = "#!/bin/sh\nshift\ntrap 'sleep 3; echo cleaned >\"$2\"; exit 0' TERM\n: >\"$2.ready\"\nwhile :; do sleep 0.2; done\n";
-    fs::write(&entry_point, script).expect("entry point");
-    fs::set_permissions(&entry_point, fs::Permissions::from_mode(0o755)).expect("executable");
+    larch_test_support::write_program(&entry_point, script);
     let cleaned = sandbox.root.path().join("cleaned");
     let mut start = raw_larch(&sandbox);
     start

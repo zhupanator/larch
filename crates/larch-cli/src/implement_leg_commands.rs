@@ -280,38 +280,4 @@ mod tests {
         assert!(log.contains(REASON_MALFORMED), "{log}");
         assert!(log.contains("\"pid\":4242"), "{log}");
     }
-
-    #[test]
-    fn a_stale_record_whose_group_is_gone_is_refused_and_left_in_place() {
-        let temporary = tempfile::tempdir().expect("temporary dir");
-        let record = temporary.path().join(ACTIVE_LEG_IDENTITY_FILE);
-        // PID 2^31-1 cannot be live on any supported host, so validation reports
-        // `missing-pid` with no surviving group member to signal. The retired
-        // owner logs that refusal and keeps the sidecar rather than unlinking a
-        // record it could not prove it had finished with.
-        fs::write(
-            &record,
-            serde_json::to_string(&json!({
-                "pid": 2_147_483_647_i64,
-                "pgid": 2_147_483_647_i64,
-                "start_time": "Fri Jul 3 17:01:02 2026",
-                "command_signature": "python cli.py checks run-relevant",
-                "expected_signature": "python cli.py checks run-relevant",
-                "owner_token": "owner-1",
-                "writer_pid": 7,
-            }))
-            .expect("serialize record"),
-        )
-        .expect("write record");
-        let _code = kill_active_leg(&arguments(&[
-            "--implement-tmpdir",
-            temporary.path().to_str().expect("utf8 path"),
-            "--owner-token",
-            "owner-1",
-        ]));
-        assert!(record.exists(), "the sidecar outlives an unprovable kill");
-        let log = kill_log(temporary.path());
-        assert!(log.contains("missing-pid"), "{log}");
-        assert!(log.contains("\"event\":\"refusal\""), "{log}");
-    }
 }

@@ -58,20 +58,23 @@ crates/larch-adapters/tests/account_login.rs	a_killed_login_is_cleared_by_the_ne
 crates/larch-adapters/tests/account_login.rs	a_login_that_does_not_complete_leaves_nothing_running	sleep	1	let world = World::new(cursor, &format!("{CURSOR}exec sleep 60\n"));
 crates/larch-adapters/tests/account_login.rs	act	sleep	1	let world = World::new(&Invented, "echo press; sleep 0.1; echo welcome; exec sleep 60");
 crates/larch-adapters/tests/account_login.rs	vendor	sleep	1	exec sleep 60
-crates/larch-adapters/tests/account_setup.rs	-	sleep	1	[ ! -e "$HOME/slow" ] || exec sleep 30
+crates/larch-adapters/tests/account_setup.rs	-	sleep	1	[ ! -e "$HOME/slow" ] || { : > "$HOME/asked"; exec sleep 600; }
 crates/larch-adapters/tests/account_setup.rs	-	sleep	1	[ ! -e "$HOME/waits" ] || exec sleep 60
 crates/larch-adapters/tests/account_setup.rs	-	sleep	1	sleep 0.05
 crates/larch-adapters/tests/account_setup.rs	a_cancellation_ends_the_login_under_way_first	elapsed time	1	assert!(started.elapsed() < Duration::from_secs(20), "no login");
 crates/larch-adapters/tests/account_setup.rs	a_cancellation_ends_the_login_under_way_first	elapsed time	1	assert!(started.elapsed() < Duration::from_secs(50), "it waited for the login's own end");
 crates/larch-adapters/tests/account_setup.rs	a_cancellation_ends_the_login_under_way_first	sleep	1	std::thread::sleep(Duration::from_millis(50));
-crates/larch-adapters/tests/panel_call.rs	a_left_behind_child_that_holds_a_pipe_never_times_out_an_answer	sleep	1	sh -c 'trap "" TERM; sleep 30' </dev/null &
-crates/larch-adapters/tests/panel_call.rs	answered_call_ends_what_its_cli_left_behind	sleep	1	sh -c 'trap "" TERM; sleep 30' </dev/null >/dev/null 2>&1 &
+crates/larch-adapters/tests/panel_call.rs	a_left_behind_child_that_holds_a_pipe_never_times_out_an_answer	sleep	1	sh -c 'trap "" TERM; : > deaf; sleep 600' </dev/null &
+crates/larch-adapters/tests/panel_call.rs	a_left_behind_child_that_holds_a_pipe_never_times_out_an_answer	polling	1	until [ -e deaf ]; do sleep 0.01; done
+crates/larch-adapters/tests/panel_call.rs	answered_call_ends_what_its_cli_left_behind	sleep	1	sh -c 'trap "" TERM; : > deaf; sleep 600' </dev/null >/dev/null 2>&1 &
+crates/larch-adapters/tests/panel_call.rs	answered_call_ends_what_its_cli_left_behind	polling	1	until [ -e deaf ]; do sleep 0.01; done
 crates/larch-adapters/tests/panel_call.rs	run	elapsed time	1	(result, started.elapsed())
 crates/larch-adapters/tests/panel_call.rs	stopped_call_counts_reported_turns_and_kills_its_tree	elapsed time	1	let elapsed = started.elapsed();
-crates/larch-adapters/tests/panel_call.rs	stopped_call_counts_reported_turns_and_kills_its_tree	sleep	1	"trap 'sleep 600 </dev/null >/dev/null 2>&1 & echo $! > {late}' TERM\nsleep 30 &\necho $! > {child}\necho $$ > {parent}\necho '{TURN}'\n: > 
+crates/larch-adapters/tests/panel_call.rs	stopped_call_counts_reported_turns_and_kills_its_tree	sleep	1	"trap 'sleep 600 </dev/null >/dev/null 2>&1 & echo $! > {late}' TERM\nsleep 600 &\necho $! > {child}\necho $$ > {parent}\necho '{TURN}'\n: >
 crates/larch-adapters/tests/panel_call.rs	timed_out_call_kills_its_tree	elapsed time	1	let elapsed = started.elapsed();
 crates/larch-adapters/tests/panel_call.rs	timed_out_call_kills_its_tree	sleep	1	"trap '' TERM\nsh -c 'trap \"\" TERM; sleep 600' &\necho $! > {child}\necho $$ > {parent}\nsleep 600",
-crates/larch-adapters/tests/panel_call.rs	wait_gone	sleep	1	std::thread::sleep(Duration::from_millis(100));
+crates/larch-adapters/tests/panel_call.rs	wait_gone	elapsed time	1	if started.elapsed() > Duration::from_secs(60) {
+crates/larch-adapters/tests/panel_call.rs	wait_gone	sleep	1	std::thread::sleep(Duration::from_millis(20));
 crates/larch-adapters/tests/process_identity.rs	system_host_keeps_birth_identity_through_child_exec	child	1	let _ignored = child.wait();
 crates/larch-adapters/tests/process_identity.rs	system_host_keeps_birth_identity_through_child_exec	sleep	1	.args(["-c", "sleep 1; exec sleep 30"])
 crates/larch-adapters/tests/process_identity.rs	system_host_keeps_birth_identity_through_child_exec	sleep	1	thread::sleep(Duration::from_millis(50));
@@ -80,8 +83,8 @@ crates/larch-adapters/tests/process_identity.rs	system_host_keeps_birth_identity
 crates/larch-adapters/tests/process_identity.rs	system_host_marks_a_reaped_child_birth_probe_missing	child	1	child.wait().expect("reap true child");
 crates/larch-adapters/tests/process_identity.rs	system_host_probes_a_live_child_process	child	1	let _ignored = child.wait();
 crates/larch-adapters/tests/process_identity.rs	system_host_probes_a_live_child_process	sleep	1	let mut child = Command::new("/bin/sleep")
-crates/larch-adapters/tests/process_identity.rs	system_host_reports_the_processes_of_a_whole_scan_only	child	1	child.wait().expect("reap the process");
-crates/larch-adapters/tests/process_identity.rs	system_host_reports_the_processes_of_a_whole_scan_only	sleep	1	host.sleep(std::time::Duration::from_millis(1));
+crates/larch-adapters/tests/process_identity.rs	system_host_finds_every_process_among_long_command_lines	child	1	child.wait().expect("reap the process");
+crates/larch-adapters/tests/process_identity.rs	system_host_finds_every_process_among_long_command_lines	sleep	1	host.sleep(std::time::Duration::from_millis(1));
 crates/larch-adapters/tests/vendor_auth.rs	concurrent_probes_serialize_and_publish_one_consistent_gate_detail	barrier	1	barrier.wait();
 crates/larch-adapters/tests/vendor_lifecycle.rs	concurrent_startups_serialize_until_delayed_release	child	1	release.wait().expect("release completed");
 crates/larch-adapters/tests/vendor_lifecycle.rs	concurrent_startups_serialize_until_delayed_release	elapsed time	1	assert!(started.elapsed() >= Duration::from_millis(30));
@@ -94,7 +97,6 @@ crates/larch-cli/src/audit_epic_run_commands/whole_audit_tests.rs	fill_panel	sle
 crates/larch-cli/src/bgjob_adapt.rs	concurrent_adapt_clears_one_dead_entry_and_launches_once	barrier	1	barrier.wait();
 crates/larch-cli/src/bgjob_adapt.rs	now	elapsed time	1	.duration_since(UNIX_EPOCH)
 crates/larch-cli/src/bgjob_commands.rs	a_failed_startup_can_clean_up_its_worker_only_once	sleep	1	let worker = Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the worker that the cleanup under test takes
-crates/larch-cli/src/bgjob_commands.rs	wire_rows_and_path_guards_match_the_published_contract	time limit	1	poll_sleep(0.5, Instant::now() + Duration::from_secs(30)),
 crates/larch-cli/src/cleanup_commands.rs	test_pause_before_removal	sleep	1	thread::sleep(TEST_PAUSE_INTERVAL);
 crates/larch-cli/src/debate_commands/tests.rs	unique_dir	elapsed time	1	.duration_since(UNIX_EPOCH)
 crates/larch-cli/src/hook_commands.rs	background_guard_preserves_wait_carveout_and_registry_fail_closed_behavior	sleep	1	"sleep 1 && ${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh bgjob wait --step leaf --tmpdir /tmp/x --max-wait-s 7200",
@@ -108,6 +110,7 @@ crates/larch-cli/src/implement_epic_commands/account.rs	of_two_accounts_first_ca
 crates/larch-cli/src/implement_epic_commands/binding.rs	sleep	polling	1	tokio::task::yield_now().await;
 crates/larch-cli/src/implement_epic_commands/landing.rs	pause	sleep	1	pace.sleep(seconds).await;
 crates/larch-cli/src/implement_epic_commands/landing.rs	pause	sleep	1	std::thread::sleep(std::time::Duration::from_millis(millis));
+crates/larch-cli/src/implement_epic_commands/programs.rs	cancelled	sleep	1	() = tokio::time::sleep(self.real) => {}
 crates/larch-cli/src/implement_epic_commands/tests/cleanup.rs	a_busy_clone_is_kept_and_the_next_checkpoint_frees_it	child	1	let _ = child.wait();
 crates/larch-cli/src/implement_epic_commands/tests/cleanup.rs	a_busy_clone_is_kept_and_the_next_checkpoint_frees_it	sleep	1	let mut child = std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a process working in a clone
 crates/larch-cli/src/implement_epic_commands/tests/cleanup.rs	a_checkpoint_frees_a_replaced_owners_build_output	sleep	2	std::thread::sleep(std::time::Duration::from_millis(20));
@@ -123,11 +126,7 @@ crates/larch-cli/src/implement_epic_commands/tests/cleanup.rs	the_loops_end_clea
 crates/larch-cli/src/implement_epic_commands/tests/cleanup.rs	the_loops_end_cleans_finished_steps_and_names_what_stays	sleep	1	let mut child = std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a process working in a clone
 crates/larch-cli/src/implement_epic_commands/tests/epic_locks.rs	drop	child	1	let _ = self.0.wait();
 crates/larch-cli/src/implement_epic_commands/tests/epic_locks.rs	gone_pid	child	1	child.wait().expect("wait");
-crates/larch-cli/src/implement_epic_commands/tests/epic_locks.rs	lock_waits	elapsed time	1	assert!(started.elapsed() >= std::time::Duration::from_secs(1));
-crates/larch-cli/src/implement_epic_commands/tests/epic_locks.rs	lock_waits	sleep	1	std::thread::sleep(std::time::Duration::from_millis(1_500));
 crates/larch-cli/src/implement_epic_commands/tests/epic_locks.rs	new	sleep	1	std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a loop's live process
-crates/larch-cli/src/implement_epic_commands/tests/epic_locks.rs	put_back	elapsed time	1	assert!(started.elapsed() >= std::time::Duration::from_secs(1));
-crates/larch-cli/src/implement_epic_commands/tests/epic_locks.rs	put_back	sleep	1	std::thread::sleep(std::time::Duration::from_millis(1_500));
 crates/larch-cli/src/implement_epic_commands/tests/epic_locks.rs	the_loops_process_is_found_past_the_shells	child	1	let _ = outer.wait();
 crates/larch-cli/src/implement_epic_commands/tests/epic_locks.rs	the_loops_process_is_found_past_the_shells	sleep	1	fs::write(path("leaf.sh"), "echo $$ > \"$1\"\nexec sleep 120\n").expect("leaf");
 crates/larch-cli/src/implement_epic_commands/tests/epic_locks.rs	the_loops_process_is_found_past_the_shells	sleep	1	std::thread::sleep(std::time::Duration::from_millis(300));
@@ -139,6 +138,7 @@ crates/larch-cli/src/implement_epic_commands/tests/landing_queue.rs	a_dead_holde
 crates/larch-cli/src/implement_epic_commands/tests/landing_queue.rs	a_dead_holders_lock_taken_over_past_the_limit_is_let_go	sleep	1	std::thread::sleep(Duration::from_millis(300));
 crates/larch-cli/src/implement_epic_commands/tests/landing_queue.rs	a_lock_let_go_in_the_last_poll_is_not_taken_past_the_limit	sleep	1	block_on(clock.sleep(waited - 10));
 crates/larch-cli/src/implement_epic_commands/tests/landing_queue.rs	a_long_wait_for_the_lock_leaves_a_whole_ci_wait	sleep	1	block_on(clock.sleep(7_180));
+crates/larch-cli/src/implement_epic_commands/tests/landing_queue.rs	a_take_over_under_way_holds_off_another_and_a_dead_takers_marker_does_not	elapsed time	1	assert!(start.elapsed() >= wait, "it gave way too soon");
 crates/larch-cli/src/implement_epic_commands/tests/landing_queue.rs	drop	child	1	let _ = self.0.wait();
 crates/larch-cli/src/implement_epic_commands/tests/landing_queue.rs	gone_pid	child	1	child.wait().expect("wait");
 crates/larch-cli/src/implement_epic_commands/tests/landing_queue.rs	new	sleep	1	std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a landing's live process
@@ -153,8 +153,6 @@ crates/larch-cli/src/implement_epic_commands/tests/left_jobs.rs	leave_running	sl
 crates/larch-cli/src/implement_epic_commands/tests/left_jobs.rs	leave_running	sleep	1	thread::sleep(Duration::from_millis(20));
 crates/larch-cli/src/implement_epic_commands/tests/left_jobs.rs	stop_jobs_stops_a_job_in_the_registry_the_test_names_after_its_grace	elapsed time	1	started.elapsed()
 crates/larch-cli/src/implement_epic_commands/tests/left_jobs.rs	stop_jobs_stops_a_job_in_the_registry_the_test_names_after_its_grace	elapsed time	1	started.elapsed() < Duration::from_secs(30),
-crates/larch-cli/src/implement_epic_commands/tests/left_jobs.rs	wait_on_a_live_job_waits_the_chunk_the_test_sets	elapsed time	1	started.elapsed()
-crates/larch-cli/src/implement_epic_commands/tests/left_jobs.rs	wait_on_a_live_job_waits_the_chunk_the_test_sets	elapsed time	1	started.elapsed() < Duration::from_secs(30),
 crates/larch-cli/src/implement_epic_commands/tests/lifts_landing.rs	land_waiting	elapsed time	1	start.elapsed() < std::time::Duration::from_secs(60),
 crates/larch-cli/src/implement_epic_commands/tests/lifts_landing.rs	land_waiting	sleep	1	std::thread::sleep(std::time::Duration::from_millis(5));
 crates/larch-cli/src/implement_epic_commands/tests/limited_run.rs	a_start_under_way_while_its_run_is_replaced_counts	sleep	1	std::thread::sleep(std::time::Duration::from_millis(10));
@@ -164,28 +162,20 @@ crates/larch-cli/src/implement_epic_commands/tests/record_once.rs	a_record_of_an
 crates/larch-cli/src/implement_epic_commands/tests/record_once.rs	a_record_of_another_step_waits_for_the_receipt_and_both_rows_stay	time limit	1	assert!(Instant::now() < deadline, "the state is not saved");
 crates/larch-cli/src/implement_epic_commands/tests/record_once.rs	a_record_of_another_step_waits_for_the_receipt_and_both_rows_stay	time limit	1	let deadline = Instant::now() + Duration::from_secs(60);
 crates/larch-cli/src/implement_epic_commands/tests/record_once.rs	two_records_at_once_record_one_and_replay_the_other	barrier	1	barrier.wait();
-crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	a_call_is_under_way_lost_or_never_launched	sleep	1	tokio::time::sleep(Duration::from_secs(1)).await;
 crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	a_call_stopped_while_its_cli_runs_still_gets_its_row	sleep	1	"echo '{{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}'\necho '{}'\n: > '{}'\nsleep 30\n",
-crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	a_duplicate_first_call_that_waited_keeps_the_answer	sleep	1	tokio::time::sleep(Duration::from_millis(500)).await;
-crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	a_first_call_that_waited_resumes_the_session_started_meanwhile	sleep	1	.first("claude", move || tokio::time::sleep(by));
-crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	a_kept_answer_clears_the_round_a_newer_failed_call_blocked	sleep	1	tokio::time::sleep(Duration::from_secs(1)).await;
 crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	a_pairing_replaced_before_the_first_binding_binds_nothing	sleep	1	std::thread::sleep(std::time::Duration::from_millis(500));
-crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	overlapping_resumes_are_kept_apart_and_counted_once	sleep	1	tokio::time::sleep(Duration::from_millis(500)).await;
 crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	stop_once	sleep	1	std::thread::sleep(std::time::Duration::from_millis(10));
-crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	two_runs_resuming_one_thread_charge_its_tokens_once	sleep	1	tokio::time::sleep(Duration::from_millis(500)).await;
 crates/larch-cli/src/implement_epic_commands/tests/review_cli/review_cli_tests/programs.rs	run	time limit	1	() = tokio::time::sleep(request.timeout()) => {
 crates/larch-cli/src/implement_epic_commands/tests/review_cli/review_cli_tests/programs.rs	until	sleep	1	tokio::time::sleep(Duration::from_millis(5)).await;
-crates/larch-cli/src/implement_epic_commands/tests/review_cli/review_cli_tests/sorting.rs	a_round_is_sorted_by_one_process_at_a_time	sleep	1	tokio::time::sleep(std::time::Duration::from_secs(1))
-crates/larch-cli/src/implement_epic_commands/tests/review_cli/review_cli_tests/sorting.rs	the_calls_of_a_round_run_at_once	barrier	1	both.wait();
+crates/larch-cli/src/implement_epic_commands/tests/review_cli/review_cli_tests/programs.rs	until_seen	time limit	1	tokio::time::timeout(Duration::from_mins(1), until(there))
+crates/larch-cli/src/implement_epic_commands/tests/review_cli/review_cli_tests/sorting.rs	the_calls_of_a_round_run_at_once	time limit	1	.wait_timeout_while(begun.lock().expect("begun"), limit, |calls| {
 crates/larch-cli/src/implement_epic_commands/tests/round_files.rs	a_busy_take_over_of_a_dead_round_lock_is_waited_for_only_as_long_as_the_lock	elapsed time	1	let took = started.elapsed();
 crates/larch-cli/src/implement_epic_commands/tests/round_files.rs	rounds_are_never_given_twice	barrier	1	barrier.wait();
 crates/larch-cli/src/implement_epic_commands/tests/round_files.rs	takers_racing_a_dead_round_lock_beside_a_dead_reclaim_guard_go_one_at_a_time	barrier	1	start.wait();
 crates/larch-cli/src/implement_epic_commands/tests/round_files.rs	takers_racing_a_dead_round_lock_beside_a_dead_reclaim_guard_go_one_at_a_time	sleep	1	std::thread::sleep(Duration::from_millis(1));
 crates/larch-cli/src/implement_epic_commands/tests/round_files.rs	the_round_lock_waits_reclaims_and_never_takes_what_is_no_lock	elapsed time	1	assert!(started.elapsed() >= std::time::Duration::from_millis(200));
-crates/larch-cli/src/implement_epic_commands/tests/scripted_driver.rs	a_failure_recorded_during_a_watch_is_read_after_it	sleep	1	std::thread::sleep(std::time::Duration::from_millis(200));
 crates/larch-cli/src/implement_epic_commands/tests/timeline.rs	land_behind_a_holder	sleep	1	std::thread::sleep(Duration::from_millis(10));
 crates/larch-cli/src/implement_epic_commands/tests/tripwire_v2.rs	two_trips_at_once_keep_one_whole_line	barrier	1	barrier.wait();
-crates/larch-cli/src/implement_epic_commands/tests/whole_run/fixtures/review.sh	-	sleep	1	sleep 60
 crates/larch-cli/src/issue_dependency_commands.rs	the_pre_retry_pauses_are_ten_and_thirty_seconds_and_stop_there	elapsed time	1	assert_eq!(start.elapsed(), Duration::ZERO, "the first try never waits");
 crates/larch-cli/src/issue_dependency_commands.rs	the_pre_retry_pauses_are_ten_and_thirty_seconds_and_stop_there	elapsed time	2	assert_eq!(start.elapsed(), Duration::from_secs(40));
 crates/larch-cli/src/merge_commands.rs	wait_validates_and_requires_an_observed_merge	time limit	1	assert!(wait_for_merge(&mut Fake::default(), 0, "o/r").is_err());
@@ -211,7 +201,6 @@ crates/larch-cli/src/release_stage.rs	build_assets_succeeds_only_when_the_run_do
 crates/larch-cli/src/release_stage.rs	build_assets_succeeds_only_when_the_run_does	elapsed time	1	recovers.clock.now().elapsed(),
 crates/larch-cli/src/release_stage.rs	build_assets_uploads_before_it_dispatches_and_follows_only_the_new_run	elapsed time	1	assert_eq!(services.clock.now().elapsed(), Duration::ZERO);
 crates/larch-cli/src/release_worktree.rs	a_published_release_leaves_only_a_worktree_of_another_commit	elapsed time	1	start.elapsed() < LOCK_WAIT
-crates/larch-cli/src/research_commands.rs	parallel_fetch_results_handles_empty_and_missing_reports	sleep	1	std::thread::sleep(std::time::Duration::from_millis(1500));
 crates/larch-cli/src/scout_commands.rs	unique_root	elapsed time	1	.duration_since(UNIX_EPOCH)
 crates/larch-cli/src/session_env_commands.rs	test_pause_before_pointer_publication	sleep	1	thread::sleep(TEST_POINTER_PAUSE_INTERVAL);
 crates/larch-cli/src/session_setup_commands.rs	pause	sleep	1	thread::sleep(TEST_PAUSE_INTERVAL);
@@ -229,7 +218,8 @@ crates/larch-cli/src/waterfall_commands.rs	a_shutdown_after_a_bounded_child_wait
 crates/larch-cli/tests/accounts.rs	a_signal_at_a_question_ends_the_wizard	child	1	let ended = wizard.wait_with_output().expect("end");
 crates/larch-cli/tests/agent_commands.rs	run_external_agent_deadline_kills_the_whole_vendor_process_group	sleep	1	"#!/bin/sh\necho \"$$\" >> pids\nsh -c 'echo \"$$\" >> pids; sh -c '\\''echo \"$$\" >> pids; while :; do sleep 1; done'\\'' & wait' &\nwhile
 crates/larch-cli/tests/agent_commands.rs	run_external_agent_deadline_kills_the_whole_vendor_process_group	sleep	1	std::thread::sleep(std::time::Duration::from_millis(10));
-crates/larch-cli/tests/agent_commands.rs	run_external_agent_fast_fails_a_codex_policy_rejection	sleep	1	"#!/bin/sh\nprintf 'error=exec_command failed for bash: CreateProcess {\"message\":\"Rejected(blocked by policy)\"}\\n'\nwhile :; do sleep 1
+crates/larch-cli/tests/agent_commands.rs	run_external_agent_deadline_kills_the_whole_vendor_process_group	elapsed time	1	while killed.elapsed() < std::time::Duration::from_secs(60) {
+crates/larch-cli/tests/agent_commands.rs	run_external_agent_fast_fails_a_codex_policy_rejection	sleep	1	"#!/bin/sh\nprintf 'error=exec_command failed for bash: CreateProcess {\"message\":\"Rejected(blocked by policy)\"}\\n'\nsleep 300\necho survived\n",
 crates/larch-cli/tests/audit_epic_run_panel.rs	a_stopped_call_is_a_failure_and_kills_its_cli	child	1	let ended = ended(&call.wait_with_output().expect("review"));
 crates/larch-cli/tests/audit_epic_run_panel.rs	a_stopped_call_is_a_failure_and_kills_its_cli	elapsed time	1	assert!(started.elapsed() < Duration::from_secs(60), "never called");
 crates/larch-cli/tests/audit_epic_run_panel.rs	a_stopped_call_is_a_failure_and_kills_its_cli	sleep	1	std::thread::sleep(Duration::from_millis(20));
@@ -242,19 +232,12 @@ crates/larch-cli/tests/audit_epic_run_panel.rs	lives	elapsed time	1	while starte
 crates/larch-cli/tests/audit_epic_run_panel.rs	lives	sleep	1	std::thread::sleep(Duration::from_millis(50));
 crates/larch-cli/tests/bgjob.rs	a_cancelled_wait_leaves_the_daemon_and_its_result_intact	child	1	waiter.wait().expect("reap the cancelled wait");
 crates/larch-cli/tests/bgjob.rs	a_cancelled_wait_leaves_the_daemon_and_its_result_intact	sleep	1	let script = r#"while [ ! -e "$1" ]; do sleep 0.1; done"#;
-crates/larch-cli/tests/bgjob.rs	a_cancelled_wait_leaves_the_daemon_and_its_result_intact	sleep	2	sleep(POLL);
-crates/larch-cli/tests/bgjob.rs	a_cancelled_wait_leaves_the_daemon_and_its_result_intact	time limit	1	let deadline = Instant::now() + DEADLINE;
-crates/larch-cli/tests/bgjob.rs	a_cancelled_wait_leaves_the_daemon_and_its_result_intact	time limit	1	while row.exists() && Instant::now() < deadline {
 crates/larch-cli/tests/bgjob.rs	a_limited_reap_leaves_a_slow_epic_job_to_a_later_one	elapsed time	1	let took = started.elapsed();
 crates/larch-cli/tests/bgjob.rs	a_stop_goes_on_with_a_teardown_that_was_cut_short_after_its_term	child	1	cut_short.wait().expect("reap the first command");
 crates/larch-cli/tests/bgjob.rs	a_target_leader_can_exit_while_a_term_resistant_descendant_remains_owned	sleep	1	"sh -c 'trap \"\" TERM; echo $$ > \"$0\"; while true; do sleep 1; done' \"$0\" & exit 0",
 crates/larch-cli/tests/bgjob.rs	a_target_leader_can_exit_while_a_term_resistant_descendant_remains_owned	sleep	1	…"$$\n"; close(F); for (1 .. 600) { last unless -e $ARGV[0]; sleep 1 }' "$2" & "#;
 crates/larch-cli/tests/bgjob.rs	a_wait_that_slept_through_a_stop_and_a_new_start_ends_as_replaced	child	1	let seen = waiting.wait_with_output().expect("wait output");
-crates/larch-cli/tests/bgjob.rs	a_wait_that_slept_through_a_stop_and_a_new_start_ends_as_replaced	sleep	1	sleep(POLL);
 crates/larch-cli/tests/bgjob.rs	a_wait_that_slept_through_a_stop_and_a_new_start_ends_as_replaced	sleep	2	start(&sandbox, step, &tmpdir, "60", owner, &["/bin/sleep", "60"]);
-crates/larch-cli/tests/bgjob.rs	a_wait_that_slept_through_a_stop_and_a_new_start_ends_as_replaced	time limit	1	assert!(Instant::now() < deadline, "the wait never polled again");
-crates/larch-cli/tests/bgjob.rs	a_wait_that_slept_through_a_stop_and_a_new_start_ends_as_replaced	time limit	1	let deadline = Instant::now() + DEADLINE;
-crates/larch-cli/tests/bgjob.rs	a_wait_that_slept_through_a_stop_and_a_new_start_ends_as_replaced	time limit	1	wait_for_file(&lease, "the running wait");
 crates/larch-cli/tests/bgjob.rs	active_wait_lease_keeps_job_alive_after_owner_death	child	1	owner.wait().expect("reap owner");
 crates/larch-cli/tests/bgjob.rs	active_wait_lease_keeps_job_alive_after_owner_death	sleep	1	&["/bin/sh", "-c", "exec sleep 2"],
 crates/larch-cli/tests/bgjob.rs	an_epic_landing_restores_within_its_grace_and_ends_at_once	sleep	1	let script = "trap 'sleep 3; echo restored >\"$2\"; exit 0' TERM; : >\"$2.ready\"; while :; do sleep 0.2; done";
@@ -276,7 +259,10 @@ crates/larch-cli/tests/bgjob.rs	assert_group_gone	time limit	1	let deadline = In
 crates/larch-cli/tests/bgjob.rs	assert_no_result_before_the_end_of	sleep	1	sleep(POLL);
 crates/larch-cli/tests/bgjob.rs	assert_no_result_before_the_end_of	time limit	1	assert!(Instant::now() < deadline, "{step} never ended");
 crates/larch-cli/tests/bgjob.rs	assert_no_result_before_the_end_of	time limit	1	let deadline = Instant::now() + DEADLINE;
-crates/larch-cli/tests/bgjob.rs	budget_expiry_kills_a_child_that_execs_a_different_program	sleep	1	"sleep 1; echo $$ > \"$0\"; exec sleep 60",
+crates/larch-cli/tests/bgjob.rs	assert_row_goes	sleep	1	sleep(QUICK_POLL);
+crates/larch-cli/tests/bgjob.rs	assert_row_goes	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/bgjob.rs	assert_row_goes	time limit	1	while row.exists() && Instant::now() < deadline {
+crates/larch-cli/tests/bgjob.rs	budget_expiry_kills_a_child_that_execs_a_different_program	polling	1	"while [ ! -e \"$1\" ]; do sleep 0.05; done; echo $$ > \"$0\"; exec sleep 60",
 crates/larch-cli/tests/bgjob.rs	budget_expiry_kills_a_child_that_execs_a_different_program	time limit	1	wait_for_program(command_pid, "sleep");
 crates/larch-cli/tests/bgjob.rs	budget_expiry_reports_timeout_and_kills_the_child_group	sleep	1	"echo $$ > \"$0\"; while true; do sleep 1; done",
 crates/larch-cli/tests/bgjob.rs	budget_expiry_reports_timeout_and_kills_the_child_group	sleep	1	sleep(POLL);
@@ -284,7 +270,7 @@ crates/larch-cli/tests/bgjob.rs	budget_expiry_reports_timeout_and_kills_the_chil
 crates/larch-cli/tests/bgjob.rs	budget_expiry_reports_timeout_and_kills_the_child_group	time limit	1	while pid_is_live(child_pid) && Instant::now() < deadline {
 crates/larch-cli/tests/bgjob.rs	clear_stall_retains_a_live_checks_registry_row_when_the_owner_is_gone	child	1	owner.wait().expect("reap owner");
 crates/larch-cli/tests/bgjob.rs	clear_stall_retains_a_live_checks_registry_row_when_the_owner_is_gone	sleep	1	.args(["--", "/bin/sh", "-c", "exec sleep 60"])
-crates/larch-cli/tests/bgjob.rs	completion_publication_crashes_recover_to_whole_output_sets	time limit	1	wait_for_file(&reached, phase);
+crates/larch-cli/tests/bgjob.rs	completion_publication_crashes_recover_to_whole_output_sets	time limit	1	wait_for_phase(&reached, &tmpdir, &step);
 crates/larch-cli/tests/bgjob.rs	concurrent_adapters_rejoin_the_one_startup_record_before_acknowledgement	child	1	let first = first.wait_with_output().expect("first adapter output");
 crates/larch-cli/tests/bgjob.rs	concurrent_adapters_rejoin_the_one_startup_record_before_acknowledgement	child	1	let second = second.wait_with_output().expect("second adapter output");
 crates/larch-cli/tests/bgjob.rs	concurrent_adapters_rejoin_the_one_startup_record_before_acknowledgement	child	1	second.try_wait().expect("second adapter status").is_none(),
@@ -304,7 +290,7 @@ crates/larch-cli/tests/bgjob.rs	daemon_internal_failure_reports_its_exit_code_be
 crates/larch-cli/tests/bgjob.rs	dead_daemon_recovers_the_completed_workers_terminal_stdout_envelope	time limit	1	wait_for_file(&reached, "worker reap barrier");
 crates/larch-cli/tests/bgjob.rs	dead_daemon_recovers_the_completed_workers_terminal_stdout_envelope	time limit	1	wait_for_file(&worker_status, "worker completion witness");
 crates/larch-cli/tests/bgjob.rs	dead_daemon_retains_a_completed_worker_when_the_terminal_marker_is_missing	time limit	1	Instant::now() < deadline,
-crates/larch-cli/tests/bgjob.rs	dead_daemon_retains_a_completed_worker_when_the_terminal_marker_is_missing	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/bgjob.rs	dead_daemon_retains_a_completed_worker_when_the_terminal_marker_is_missing	time limit	1	let deadline = Instant::now() + HANGS;
 crates/larch-cli/tests/bgjob.rs	dead_daemon_retains_a_completed_worker_when_the_terminal_marker_is_missing	time limit	1	wait_for_file(
 crates/larch-cli/tests/bgjob.rs	dead_daemon_retains_a_completed_worker_when_the_terminal_marker_is_missing	time limit	1	wait_for_file(&reached, "worker reap barrier");
 crates/larch-cli/tests/bgjob.rs	dead_recovery_ignores_termination_evidence_for_a_different_daemon_pid	sleep	1	&["/bin/sh", "-c", "exec sleep 60"],
@@ -312,7 +298,7 @@ crates/larch-cli/tests/bgjob.rs	dead_recovery_ignores_termination_evidence_for_a
 crates/larch-cli/tests/bgjob.rs	dead_recovery_ignores_termination_evidence_for_a_different_daemon_pid	time limit	1	let deadline = Instant::now() + DEADLINE;
 crates/larch-cli/tests/bgjob.rs	dead_recovery_ignores_termination_evidence_for_a_different_daemon_pid	time limit	1	while Instant::now() < deadline
 crates/larch-cli/tests/bgjob.rs	direct_child_pid	sleep	1	sleep(POLL);
-crates/larch-cli/tests/bgjob.rs	direct_child_pid	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/bgjob.rs	direct_child_pid	time limit	1	let deadline = Instant::now() + HANGS;
 crates/larch-cli/tests/bgjob.rs	direct_child_pid	time limit	1	while Instant::now() < deadline {
 crates/larch-cli/tests/bgjob.rs	direct_start_revalidates_raced_merge_result_env	sleep	1	"printf 'CUSTOM=raced\\n' > \"$1\"; : > \"$2\"; while [ ! -f \"$3\" ]; do sleep 0.05; done",
 crates/larch-cli/tests/bgjob.rs	direct_start_revalidates_raced_merge_result_env	sleep	1	sleep(POLL);
@@ -346,13 +332,13 @@ crates/larch-cli/tests/bgjob.rs	reap_retries_a_stale_malformed_recovery_lease_wi
 crates/larch-cli/tests/bgjob.rs	reap_retries_a_stale_malformed_recovery_lease_without_stranding_the_child_group	time limit	1	let deadline = Instant::now() + DEADLINE;
 crates/larch-cli/tests/bgjob.rs	reap_retries_a_stale_malformed_recovery_lease_without_stranding_the_child_group	time limit	1	while pid_is_live(entry.daemon.pid) && Instant::now() < deadline {
 crates/larch-cli/tests/bgjob.rs	registry_row	sleep	1	sleep(POLL);
-crates/larch-cli/tests/bgjob.rs	registry_row	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/bgjob.rs	registry_row	time limit	1	let deadline = Instant::now() + HANGS;
 crates/larch-cli/tests/bgjob.rs	registry_row	time limit	1	while Instant::now() < deadline {
 crates/larch-cli/tests/bgjob.rs	result_publication_failure_retains_a_recoverable_transaction	time limit	1	Instant::now() < deadline,
-crates/larch-cli/tests/bgjob.rs	result_publication_failure_retains_a_recoverable_transaction	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/bgjob.rs	result_publication_failure_retains_a_recoverable_transaction	time limit	1	let deadline = Instant::now() + HANGS;
 crates/larch-cli/tests/bgjob.rs	result_publication_failure_retains_a_recoverable_transaction	time limit	1	wait_for_file(
 crates/larch-cli/tests/bgjob.rs	sentinel_publication_failure_retains_a_recoverable_transaction	time limit	1	Instant::now() < deadline,
-crates/larch-cli/tests/bgjob.rs	sentinel_publication_failure_retains_a_recoverable_transaction	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/bgjob.rs	sentinel_publication_failure_retains_a_recoverable_transaction	time limit	1	let deadline = Instant::now() + HANGS;
 crates/larch-cli/tests/bgjob.rs	sleeper	sleep	1	let child = Command::new("/bin/sleep")
 crates/larch-cli/tests/bgjob.rs	start_term_resistant	sleep	1	let script = "trap '' TERM; /bin/sleep 60 & echo $! > \"$1.new\"; mv \"$1.new\" \"$1\"; wait";
 crates/larch-cli/tests/bgjob.rs	start_term_resistant	time limit	1	wait_for_file(&pid_file, "the job's child");
@@ -362,18 +348,25 @@ crates/larch-cli/tests/bgjob.rs	stop_ends_a_term_resistant_job_and_a_running_wai
 crates/larch-cli/tests/bgjob.rs	stop_refuses_the_job_of_another_step_with_the_same_registry_name	sleep	1	.args(["--", "/bin/sleep", "60"])
 crates/larch-cli/tests/bgjob.rs	the_registry_row_records_the_named_clone_path_or_the_launch_directory	sleep	1	.args(["--", "/bin/sh", "-c", "sleep 2"])
 crates/larch-cli/tests/bgjob.rs	wait_for_file	sleep	1	sleep(POLL);
-crates/larch-cli/tests/bgjob.rs	wait_for_file	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/bgjob.rs	wait_for_file	time limit	1	let deadline = Instant::now() + HANGS;
 crates/larch-cli/tests/bgjob.rs	wait_for_file	time limit	1	while Instant::now() < deadline {
 crates/larch-cli/tests/bgjob.rs	wait_for_program	sleep	1	sleep(POLL);
 crates/larch-cli/tests/bgjob.rs	wait_for_program	time limit	1	let deadline = Instant::now() + DEADLINE;
 crates/larch-cli/tests/bgjob.rs	wait_for_program	time limit	1	while Instant::now() < deadline {
-crates/larch-cli/tests/bgjob.rs	wait_until_settled	time limit	1	let deadline = Instant::now() + DEADLINE;
-crates/larch-cli/tests/bgjob.rs	wait_until_settled	time limit	1	while Instant::now() < deadline {
+crates/larch-cli/tests/bgjob.rs	wait_for_phase	sleep	1	sleep(QUICK_POLL);
+crates/larch-cli/tests/bgjob.rs	wait_for_phase	time limit	1	assert!(Instant::now() < deadline, "never reached {}", reached.display());
+crates/larch-cli/tests/bgjob.rs	wait_for_phase	time limit	1	let deadline = Instant::now() + HANGS;
+crates/larch-cli/tests/bgjob.rs	wait_for_second_poll	sleep	1	sleep(QUICK_POLL);
+crates/larch-cli/tests/bgjob.rs	wait_for_second_poll	time limit	1	assert!(Instant::now() < deadline, "the wait never polled again");
+crates/larch-cli/tests/bgjob.rs	wait_for_second_poll	time limit	1	let deadline = Instant::now() + HANGS;
+crates/larch-cli/tests/bgjob.rs	wait_for_second_poll	time limit	1	wait_for_file(lease, "the running wait");
+crates/larch-cli/tests/bgjob.rs	wait_until_settled_within	time limit	1	let deadline = Instant::now() + limit;
+crates/larch-cli/tests/bgjob.rs	wait_until_settled_within	time limit	1	while Instant::now() < deadline {
 crates/larch-cli/tests/bgjob.rs	wait_until_settled_without_lease	sleep	1	sleep(POLL);
 crates/larch-cli/tests/bgjob.rs	wait_until_settled_without_lease	time limit	1	let deadline = Instant::now() + DEADLINE;
 crates/larch-cli/tests/bgjob.rs	wait_until_settled_without_lease	time limit	1	while Instant::now() < deadline {
 crates/larch-cli/tests/bgjob.rs	written_pid	sleep	1	sleep(POLL);
-crates/larch-cli/tests/bgjob.rs	written_pid	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/bgjob.rs	written_pid	time limit	1	let deadline = Instant::now() + HANGS;
 crates/larch-cli/tests/bgjob.rs	written_pid	time limit	1	while Instant::now() < deadline {
 crates/larch-cli/tests/ci_launcher_commands.rs	a_timed_out_claude_launch_publishes_the_timeout_exit	sleep	1	vendor_fixture(&fixture.path, "claude", "#!/bin/sh\nsleep 30\n");
 crates/larch-cli/tests/ci_launcher_commands.rs	a_timed_out_codex_launch_publishes_the_stall_record	sleep	1	vendor_fixture(&fixture.path, "codex", "#!/bin/sh\nsleep 30\n");
@@ -397,10 +390,10 @@ crates/larch-cli/tests/implement_epic_reviewers.rs	gone	sleep	1	const SLEEPER: &
 crates/larch-cli/tests/implement_epic_reviewers.rs	gone	sleep	1	std::thread::sleep(Duration::from_millis(50));
 crates/larch-cli/tests/implement_epic_reviewers.rs	read_through_a_pipe_it_ends_when_its_probes_end	elapsed time	1	started.elapsed()
 crates/larch-cli/tests/implement_epic_reviewers.rs	read_through_a_pipe_it_ends_when_its_probes_end	elapsed time	1	started.elapsed() < Duration::from_secs(30),
-crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone	sleep	1	"cd \"$0\" && exec /bin/sleep 120",
+crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone	sleep	1	"cd \"$0\" && : > ../../inside && exec /bin/sleep 120",
 crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone	sleep	1	let sleeper = sandbox.start("s4", "sleeper", &["/bin/sleep", "120"]);
-crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone	sleep	1	sleep(Duration::from_millis(500));
 crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone	time limit	1	wait_until("the sleeper's end", || !group_alive(sleeper));
+crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone	time limit	1	wait_until("the worker in its clone", || {
 crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_made_again_stops_the_jobs_its_failed_stop_left	sleep	1	let landing = sandbox.start("s4", "landing", &["/bin/sleep", "120"]);
 crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_made_again_stops_the_jobs_its_failed_stop_left	sleep	1	let sleeper = sandbox.start("s4", "sleeper", &["/bin/sleep", "120"]);
 crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_made_again_stops_the_jobs_its_failed_stop_left	sleep	2	sleep(Duration::from_millis(20));
@@ -465,7 +458,7 @@ crates/larch-cli/tests/support/bgjob_claims.rs	a_displaced_daemon_ends_its_job_a
 crates/larch-cli/tests/support/bgjob_claims.rs	a_displaced_daemon_ends_its_job_and_leaves_the_slot_as_it_is	time limit	1	let deadline = Instant::now() + DEADLINE;
 crates/larch-cli/tests/support/bgjob_claims.rs	a_displaced_daemon_ends_its_job_and_leaves_the_slot_as_it_is	time limit	1	wait_for_program(owner, "sleep");
 crates/larch-cli/tests/support/bgjob_claims.rs	a_displaced_daemon_ends_its_job_and_leaves_the_slot_as_it_is	time limit	1	while runs(first.daemon.pid) && Instant::now() < deadline {
-crates/larch-cli/tests/support/bgjob_claims.rs	a_heartbeat_writes_nothing_into_a_registry_that_replaced_its_own	sleep	1	let mut start = start_script(&sandbox, step, &tmpdir, "60", own_pid(), "sleep 60");
+crates/larch-cli/tests/support/bgjob_claims.rs	a_heartbeat_writes_nothing_into_a_registry_that_replaced_its_own	sleep	1	let mut start = start_script(&sandbox, step, &tmpdir, "600", own_pid(), "sleep 600");
 crates/larch-cli/tests/support/bgjob_claims.rs	a_heartbeat_writes_nothing_into_a_registry_that_replaced_its_own	time limit	1	wait_for_file(&barriers.join("heartbeat-checked.reached"), "a heartbeat");
 crates/larch-cli/tests/support/bgjob_claims.rs	a_heartbeat_writes_nothing_into_a_registry_that_replaced_its_own	time limit	1	wait_for_program(owner, "sleep");
 crates/larch-cli/tests/support/bgjob_claims.rs	a_job_whose_registry_is_gone_ends_with_its_daemon	sleep	1	let script = format!("{NESTED} sleep 60");
@@ -540,8 +533,14 @@ crates/larch-test-support/src/clock.rs	async_sleep_completes_without_real_time	e
 crates/larch-test-support/src/clock.rs	async_sleep_completes_without_real_time	sleep	1	let mut future = Box::pin(clock.sleep(Duration::from_secs(30)));
 crates/larch-test-support/src/clock.rs	manual_advance_updates_both_clock_domains	elapsed time	1	MonotonicClock::now(&clock).elapsed(),
 crates/larch-test-support/src/git.rs	run_with_input	child	1	let output = child.wait_with_output()?;
-crates/larch-test-support/src/held_limit.rs	run_to_limit	elapsed time	1	if started.elapsed() >= UP_WITHIN {
-crates/larch-test-support/src/held_limit.rs	run_to_limit	sleep	1	thread::sleep(Duration::from_millis(10));
+crates/larch-test-support/src/held_limit.rs	on_moved_clock	elapsed time	1	if is_over.load(Ordering::Acquire) || started.elapsed() >= HANGS {
+crates/larch-test-support/src/held_limit.rs	on_moved_clock	time limit	1	let output = timeout(end, call).await;
+crates/larch-test-support/src/held_limit.rs	on_moved_clock	sleep	1	thread::sleep(Duration::from_millis(10));
+crates/larch-test-support/src/held_limit.rs	time_passes_only_while_it_may	sleep	1	let work = || std::thread::sleep(Duration::from_millis(100));
+crates/larch-test-support/src/held_limit.rs	time_passes_only_while_it_may	sleep	1	sleep(Duration::from_millis(30)).await;
+crates/larch-test-support/src/held_limit.rs	time_while	elapsed time	1	if started.elapsed() >= hangs {
+crates/larch-test-support/src/held_limit.rs	time_while	time limit	1	while ending.recv_timeout(STEP) == Err(RecvTimeoutError::Timeout) {
+crates/larch-test-support/src/held_limit.rs	time_while	time limit	1	let _ = timeout(CLEANUP, call).await;
 crates/larch-test-support/src/issue.rs	finish	time limit	1	let _ = self.completed.recv_timeout(Duration::from_secs(1));
 crates/larch-test-support/src/issue.rs	read_issue_request	time limit	1	socket.set_read_timeout(Some(Duration::from_secs(5)))?;
 crates/larch-test-support/src/issue.rs	serve_issue_stub	time limit	1	match shutdown.recv_timeout(Duration::from_millis(5)) {

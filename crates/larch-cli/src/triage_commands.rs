@@ -24,6 +24,7 @@
 //! they are classified, redacted, and republished, never interpreted. Outbound
 //! prose is refused when the scrub cannot prove itself (G-Sec-3).
 
+use crate::programs::{Programs, programs};
 use crate::{
     argparse_compat::{ParsedCommandLine, parse_with_flags},
     child_process::{bounded_request, run_bounded_detailed},
@@ -33,7 +34,6 @@ use crate::{
 };
 use larch_adapters::{
     FetchRequest, GitCli, GitCliPolicy, GitRef, GitRefspec, GitRemote, GixRepository,
-    TokioProcessRunner,
     github::{IssueMutationOwner, OctocrabGitHubService},
     runtime::{Cancellation, LarchRuntime},
 };
@@ -596,7 +596,7 @@ fn git_fetch(request: &InspectRequest, refspec: &str) -> Result<String, ()> {
 fn run_git<F>(request: &InspectRequest, operation: F) -> Result<String, ()>
 where
     F: for<'a> FnOnce(
-        &'a GitCli<'a, TokioProcessRunner>,
+        &'a GitCli<'a, Programs>,
         &'a Cancellation,
     ) -> std::pin::Pin<
         Box<dyn Future<Output = Result<larch_adapters::GitCliResult, ()>> + 'a>,
@@ -605,7 +605,7 @@ where
     let policy = GitCliPolicy::new(request.repo_root.clone()).map_err(|_| ())?;
     let runtime = LarchRuntime::current_thread().map_err(|_| ())?;
     runtime.block_on(async {
-        let runner = TokioProcessRunner::default();
+        let runner = programs();
         let cancellation = Cancellation::new();
         let git = GitCli::new(&runner, policy);
         let result = operation(&git, &cancellation).await?;
@@ -1711,14 +1711,19 @@ mod tests {
         plan_valid_update, pull_request_head, recheck_verdict, restored_title, title_mutation,
         url_path, valid_mutation, valid_read_back,
     };
-    use crate::argparse_compat::parse_with_flags;
+    use crate::{argparse_compat::parse_with_flags, programs::set_test_programs};
     use larch_adapters::runtime::LarchRuntime;
     use larch_core::{
         BUG_PREFIX, DONE_PREFIX, GitHubIssue, GitHubIssueState, GitHubLabel, GitHubRepositoryRef,
         IssueMutationField, IssueMutationRequest, IssueMutationSnapshot, TRIAGE_MARKER_END,
         TRIAGE_MARKER_START, TRIAGED_TAG,
     };
-    use std::{collections::BTreeSet, ffi::OsString, sync::Mutex};
+    use larch_test_support::{AnsweringRunner, ProcessOutputBuilder};
+    use std::{
+        collections::BTreeSet,
+        ffi::OsString,
+        sync::{Arc, Mutex},
+    };
 
     fn snapshot(title: &str, body: &str, labels: &[&str], comments: &[&str]) -> TriageSnapshot {
         TriageSnapshot {
@@ -2483,6 +2488,10 @@ mod tests {
 
     #[test]
     fn the_git_version_probe_runs_bounded_and_reports_success() {
+        set_test_programs(Arc::new(AnsweringRunner::new(|asked| {
+            let version = ProcessOutputBuilder::success().stdout("git version 2.56.0\n");
+            (asked.line() == ["git", "--version"]).then(|| version.build())
+        })));
         assert_eq!(
             super::probe(&os_arguments(&["--name", "git-version"])),
             std::process::ExitCode::SUCCESS

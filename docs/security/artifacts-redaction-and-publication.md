@@ -865,6 +865,34 @@ the PR, never the text. What passes is posted through the shared redaction. The
 list and the destination are in
 [Round files on a PR](../implement-epic.md#round-files-on-a-pr).
 
+No round file with a private key's BEGIN mark is posted, since what follows the
+mark may be a key that no redaction can be proved to take out. The refusal names
+the line and quotes nothing of it. A reviewer's or judge's answer with the mark
+is refused before any of it is kept, printed or given to another agent, and one
+that an older larch kept is set aside in the step directory (#10119).
+
+## Logs of `checks run`
+
+`checks run` (#10053) keeps a check's raw stdout and stderr, which may hold
+secrets, in `<tmpdir>/checks/<k>/`. The directory has mode 0700 and its logs
+0600, it lies outside the checkout, and larch publishes none of it. It is
+private session state and follows the retention of the directory that holds it.
+
+An agent reads only `redacted.log`, by the command's answer and `checks show`.
+Each line goes through the shared redactor, and a changed line is redacted once
+more to show that nothing is left. A private key is left out from its BEGIN mark
+to its END mark, wherever in a line they stand and across lines. The view and
+the answer say how many whole lines that took. A key still open at the end of a
+stream may hide anything, so such a check is not reported as a pass.
+Invalid bytes, control characters and terminal escapes don't reach the agent as
+such. Of a line past 8 MiB the rest stays in the raw log alone, and the view
+says so. When redaction fails, no redacted file is kept, no output is shown, and a
+check that exited 0 is not reported as a pass. The raw log stays.
+
+The check is one of a closed list of programs and argument forms, started
+without a shell. It runs the checkout's own code, as the same check by hand
+does, so `checks run` is no sandbox.
+
 ## `/implement-epic` session comments and carried files
 
 Each write of a session's `timeline`, `anomalies` or `costs` comment is one

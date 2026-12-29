@@ -26,7 +26,13 @@ use larch_core::implement_epic::{
     forge::{ChildStatus, ForgeKind},
     table::{Step, StepKind},
 };
-use std::{collections::BTreeMap, fs, path::Path};
+use serde_json::json;
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    time::{Duration, SystemTime},
+};
 
 /// `watch` on a clock an hour further on each time until an owner is late:
 /// the step and its log's last line. An owner that showed progress since
@@ -46,6 +52,30 @@ pub fn late(session: &Session) -> (String, String) {
     panic!("no owner was late");
 }
 
+/// The owner of `step` showed progress since its deadline was set. The watcher
+/// compares whole seconds, and all of an owner's work can fall in the one its
+/// deadline was set in, which is no progress: its last log line is therefore a
+/// minute on.
+pub fn progressed(session: &Session, step: &str) {
+    fs::File::options()
+        .append(true)
+        .open(session.step_dir(step).join("log.md"))
+        .and_then(|log| log.set_modified(SystemTime::now() + Duration::from_mins(1)))
+        .expect("the owner's progress");
+}
+
+/// The host's own record of an agent at work, which `parent` started.
+fn host_agent(session: &Session, id: &str, description: &str, parent: Option<&str>) {
+    let dir = session
+        .harness
+        .transcript
+        .with_extension("")
+        .join("subagents");
+    let meta = json!({"description": description, "parentAgentId": parent});
+    fs::write(dir.join(format!("agent-{id}.meta.json")), meta.to_string()).expect("agent");
+    fs::write(dir.join(format!("agent-{id}.jsonl")), "{}\n").expect("agent");
+}
+
 /// g1: its owner opens its PR, waits on its pipeline as the job `green-1`
 /// and goes quiet; asked to stop, it hands back `more` for the first
 /// review, and `record` stops the job it left. A successor lands the step.
@@ -60,16 +90,39 @@ fn late_owner(session: &Session, issue: &str, pr: &str) {
     // `bgjob start --step green-1 --tmpdir <step dir>`, then `wait`: the
     // owner's context line at the job's first wait, and the job runs on.
     let _left = leave(&session.step_dir("g1"), &bgjob_registry_root(), "green-1");
-    let waited = owner.verb("wait", &["--job", "green-1"]);
+    let waited = session
+        .harness
+        .run(&[
+            "wait",
+            "--run",
+            &session.run,
+            "--step",
+            "g1",
+            "--job",
+            "green-1",
+        ])
+        .expect("wait");
+    assert_eq!(waited.code, 3, "{waited:?}");
+    let waited = waited.lines;
     assert!(waited[0].starts_with("context "), "{waited:?}");
     assert!(
-        waited.iter().any(|line| line == "BGJOB_STATUS=WAIT"),
+        waited
+            .iter()
+            .any(|line| line.starts_with("running green-1 ")),
         "{waited:?}"
     );
+    progressed(session, "g1");
     let (step, log) = late(session);
     assert_eq!(step, "g1");
     assert!(log.contains(" pipeline: green "), "{log}");
-    // `SendMessage` to `g1 own`: stop, past your deadline. Ten minutes more.
+    // `SendMessage` to the owner's id: stop, past your deadline. Ten minutes
+    // more.
+    host_agent(session, "s", "session 1", None);
+    host_agent(session, "o", "g1 own", Some("s"));
+    assert_eq!(
+        session.verb("agent-id", &["--step", "g1"]),
+        ["agent o g1 own"]
+    );
     session.verb("deadline", &["--step", "g1", "--minutes", "10"]);
     owner.log("note", "stopped: past my deadline, asked to stop");
     fs::write(
@@ -143,8 +196,10 @@ fn late_twice(session: &Session, issue: &str, pr: &str) -> (String, String, Left
     let head = owner.implement(issue);
     let (registry, dir) = (bgjob_registry_root(), session.step_dir("g3"));
     let _first = leave(&dir, &registry, "green-3");
+    progressed(session, "g3");
     assert_eq!(late(session).0, "g3");
     session.verb("deadline", &["--step", "g3", "--minutes", "10"]);
+    progressed(session, "g3");
     assert_eq!(late(session).0, "g3", "late again with no hand-back");
     session.verb(
         "anomaly",
@@ -371,12 +426,4 @@ pub fn scenario_g(kind: ForgeKind) -> Harness {
     drop(state);
     harness.finish();
     harness
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn scenario_g_stops_a_late_owner_and_records_a_reply() {
-        super::super::coverage::passes("g. owners in trouble");
-    }
 }

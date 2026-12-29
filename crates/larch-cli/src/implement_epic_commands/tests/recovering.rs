@@ -122,7 +122,7 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
         let looped = Loop::new(kind);
         let registry = looped.scratch().join("registry");
         set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
-        set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.2");
+        set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.05");
         let run = session(&looped, kind, 1);
         fs::create_dir_all(run.dir.join("steps/s1")).expect("step");
         let id = read_pairs(&run.dir.join("run.tsv"))
@@ -1253,7 +1253,8 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
     /// The brief of a next owner of `s1`, `--why session`.
     fn next_owner(looped: &Loop, run: &Run) -> String {
         let printed = lines(try_next_owner(looped, run));
-        fs::read_to_string(printed[0].strip_prefix("brief ").expect("brief")).expect("file")
+        let path = printed[0].strip_prefix("brief ").expect("brief");
+        super::super::expanded(&fs::read_to_string(path).expect("file"))
     }
 
     fn try_next_owner(looped: &Loop, run: &Run) -> Verb {

@@ -206,11 +206,3 @@ pub fn children(kind: ForgeKind) -> Harness {
     harness.finish();
     harness
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn child_issues_follow_the_operators_word() {
-        super::super::coverage::passes("child issues");
-    }
-}

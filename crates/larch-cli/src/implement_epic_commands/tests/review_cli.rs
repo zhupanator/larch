@@ -2,14 +2,14 @@
 //! with a copy of a stored clone of the step, and the reviewer CLIs and git
 //! answered in the test's process, but where a test says that it runs them.
 #[cfg(test)]
-mod review_cli_tests {
+pub(super) mod review_cli_tests {
     use super::super::{
         World, block_on, lines, loop_ledger::loop_ledger_tests::Loop, names, panel,
     };
     use crate::{
         gitlab_service::with_test_gitlab,
         implement_epic_commands::{
-            LogArgs, Outcome, PanelArgs, ReviewCliArgs, ReviewedArgs, RoundAdoptArgs,
+            BriefArgs, LogArgs, Outcome, PanelArgs, ReviewCliArgs, ReviewedArgs, RoundAdoptArgs,
             RoundFetchArgs, RoundPostArgs, Run, SettleArgs,
             account::EpicAccount,
             binding::set_test_forge,
@@ -19,8 +19,12 @@ mod review_cli_tests {
             clone::{claim, clone_step},
             ledger::admit,
             outstanding::settle,
+            programs::set_test_programs,
             restricting,
-            review_cli::{CallSetup, call_environment, review_cli, review_cli_verb, under_account},
+            review_cli::{
+                CallSetup, call_environment, context::of_round, review_cli, review_cli_verb,
+                test_waits, under_account,
+            },
             reviewers::{EpicPanel, StartPanel, append_log, probe_bound},
             reviewing::reviewed,
             round_files::{round_adopt, round_fetch, round_post, round_review, write_carried},
@@ -52,10 +56,11 @@ mod review_cli_tests {
         reviewer_panel::PanelUsage,
     };
     use larch_test_support::{
-        CallHook, FakeRunForge, GitRepository, HttpResponse, HttpResponseBuilder, IssueServiceStub,
-        StoredGit, StubRequest,
+        AnsweringRunner, CallHook, FakeRunForge, GitRepository, HttpResponse, HttpResponseBuilder,
+        IssueServiceStub, ProcessOutputBuilder, RecordedGit, StoredGit, StubRequest, git,
+        recorded_merge, sorted_config,
     };
-    use programs::{Called, Programs, Reply, until};
+    use programs::{Called, Programs, Reply, until_another_waits, until_seen};
     use serde_json::{Value, json};
     use std::{
         collections::BTreeMap,
@@ -67,7 +72,6 @@ mod review_cli_tests {
         path::{Path, PathBuf},
         pin::Pin,
         sync::{Arc, Mutex},
-        time::Duration,
     };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -79,33 +83,6 @@ mod review_cli_tests {
     /// An answer of another session, at heads that are none of a test's.
     const UNREAD: &str = "heads: 0123456789012345678901234567890123456789,-\nresult: none\n";
     const ANOTHER: &str = "9876543210987654321098765432109876543210,-";
-
-    fn git(repository: &GitRepository, arguments: &[&str]) -> String {
-        let output = repository.git(arguments).expect("run git");
-        assert!(
-            output.success(),
-            "git {arguments:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
-    }
-
-    fn in_clone(dir: &Path, arguments: &[&str]) -> String {
-        let output = std::process::Command::new("git") // lint-subprocess-via-runner: ok test-only setup and check of the reviewer's clone
-            .arg("-C")
-            .arg(dir)
-            // No upkeep after a fetch: it would be a program for nothing.
-            .args(["-c", "maintenance.auto=false"])
-            .args(arguments)
-            .output()
-            .expect("git");
-        assert!(
-            output.status.success(),
-            "git {arguments:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
-    }
 
     /// The branch checked out in `clone`.
     fn branch_of(clone: &Path) -> String {
@@ -119,9 +96,9 @@ mod review_cli_tests {
             repository
                 .write(file, format!("{file}\n").as_bytes())
                 .expect("write");
-            git(repository, &["add", "--", file]);
+            git(repository.root(), &["add", "--", file]);
         }
-        git(repository, &["commit", "--quiet", "-m", files[0]]);
+        git(repository.root(), &["commit", "--quiet", "-m", files[0]]);
         resolved(repository.root(), "HEAD")
     }
 
@@ -169,14 +146,6 @@ mod review_cli_tests {
     type Hook =
         dyn Fn(PathBuf) -> Pin<Box<dyn Future<Output = Option<Reply>> + Send>> + Send + Sync;
     type Hooked = Arc<Mutex<Option<Arc<Hook>>>>;
-
-    /// A setup whose calls run the installed git: what is staged, what the
-    /// clone shows and what git refuses are git's own.
-    fn setup_with_git(kind: ForgeKind) -> Setup {
-        let setup = setup(kind);
-        setup.programs.with_git();
-        setup
-    }
 
     /// The numbers of the items of `name` in the staging directory.
     fn numbers(stage: &Path, name: &str) -> Vec<String> {
@@ -256,15 +225,14 @@ mod review_cli_tests {
 
     fn setup(kind: ForgeKind) -> Setup {
         let names = names(kind);
-        let world = World::new(kind, names.epic);
+        // GitHub's `#1` is the first PR's, so its epic has another number.
+        let epic = names.epic.replace("#1", "#100");
+        let world = World::new(kind, &epic);
         let source = GitRepository::stored(StoredGit::ReviewStack).expect("fixture");
         let bare = source.workspace_root().join("served.git");
         StoredGit::ReviewStack
             .unpack("served.git", &bare, source.workspace_root())
             .expect("served repository");
-        // No upkeep after a push: it would be a program for nothing.
-        let settings = read(&bare, "config") + "[receive]\n\tautogc = false\n";
-        fs::write(bare.join("config"), settings).expect("settings");
         let bare = bare.display().to_string();
         world.forge.add_project(names.app);
         world
@@ -276,6 +244,9 @@ mod review_cli_tests {
             .clone_url = bare.clone();
         let issue = format!("{}#5", names.app);
         world.forge.add_issue(&issue, "Do it", "Make X.");
+        world
+            .forge
+            .add_issue(&world.run.epic(), "All of it", "The shared rules.");
         {
             let comment = |id: &str, author: &str, at: &str, body: &str, system: bool| Comment {
                 id: id.to_owned(),
@@ -382,7 +353,7 @@ mod review_cli_tests {
         /// Push `branch` to the served repository and give the forge its head.
         fn push(&self, index: usize, branch: &str) {
             git(
-                &self.source,
+                self.source.root(),
                 &["push", "--quiet", "--force", &self.bare, branch],
             );
             let head = self.head(branch);
@@ -420,39 +391,6 @@ mod review_cli_tests {
                 let hook = hook.lock().expect("hook").clone();
                 codex(record.clone(), hook, called)
             });
-        }
-
-        /// The fake Codex as a program that is started: it records what
-        /// [`Self::fake_codex`] does and reviews with no finding, or runs
-        /// `<record>.hook`, or answers `<record>.answer`.
-        fn real_codex(&self) {
-            self.programs.with_vendors();
-            fs::create_dir_all(&self.bin).expect("bin");
-            let script = r#"#!/bin/sh
-echo started >> 'RECORD.started'
-echo "$*" >> 'RECORD.args'
-pwd > 'RECORD.pwd'
-cat > 'RECORD.stdin'
-echo 'codex: a line of its own error output' >&2
-while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
-stage=$(sed -n 's/^Read \(.*\)\/brief\.md first.*/\1/p' 'RECORD.stdin')
-if [ -f 'RECORD.hook' ]; then sh 'RECORD.hook' "$stage"; fi
-if [ -f 'RECORD.answer' ]; then cp 'RECORD.answer' "$out"; else
-body="result: none
-blocking: 0   not blocking: 0"
-printf '<<<IMPLEMENT-EPIC-ANSWER\nheads: %s\n%s\nIMPLEMENT-EPIC-ANSWER>>>\n' "$(paste -sd, "$stage/heads")" "$body" > "$out"
-fi
-thread=THREAD; if [ -f 'RECORD.thread' ]; then thread=$(cat 'RECORD.thread'); fi
-echo "{\"type\":\"thread.started\",\"thread_id\":\"$thread\"}"
-if [ -f 'RECORD.usage' ]; then cat 'RECORD.usage'; else
-echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}'
-fi
-"#
-            .replace("RECORD", &self.record.display().to_string())
-            .replace("THREAD", THREAD);
-            let path = self.bin.join("codex");
-            fs::write(&path, script).expect("fake codex");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
         }
 
         fn started(&self) -> bool {
@@ -499,6 +437,7 @@ fi
 
         /// The clone of the step that `clone` makes.
         fn clone_with_git(&self) -> PathBuf {
+            set_test_programs(Arc::new(RecordedGit::new("none")));
             let prs = self.prs.join(",");
             let lines = block_on(clone_step(
                 self.world.dyn_forge(),
@@ -548,6 +487,29 @@ fi
 
         /// The call's outcome, whatever its exit.
         fn outcome_with(&self, args: &ReviewCliArgs, pins: &PanelPins) -> Result<Outcome, String> {
+            block_on(self.reviewing(args, pins))
+        }
+
+        /// The call's end, or none when its process is gone once `cut` is told.
+        fn outcome_unless(
+            &self,
+            args: &ReviewCliArgs,
+            cut: &tokio::sync::Notify,
+        ) -> Option<Result<Outcome, String>> {
+            let pins = PanelPins::shipped().expect("shipped pins");
+            block_on(async {
+                tokio::select! {
+                    ended = self.reviewing(args, &pins) => Some(ended),
+                    () = cut.notified() => None,
+                }
+            })
+        }
+
+        async fn reviewing(
+            &self,
+            args: &ReviewCliArgs,
+            pins: &PanelPins,
+        ) -> Result<Outcome, String> {
             let limits = cli_limits(|_| None).expect("limits");
             let path = format!("{}:/usr/bin:/bin", self.bin.display());
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
@@ -560,13 +522,14 @@ fi
                 codex_route: larch_core::accounts::AccountRoute::Login,
                 account: None,
             };
-            block_on(review_cli(
+            review_cli(
                 self.world.dyn_forge(),
                 &self.run,
                 args,
                 &setup,
                 std::future::pending(),
-            ))
+            )
+            .await
         }
 
         fn call(&self, args: &ReviewCliArgs) -> Result<Vec<String>, String> {
@@ -607,13 +570,73 @@ fi
         fs::read_to_string(dir.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
     }
 
+    /// #10081: the epic and the issues that the step's issue refers to are
+    /// staged, and every call of the round has the same copy of them.
+    #[test]
+    fn a_round_stages_the_epic_and_the_issues_the_issue_refers_to() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let app = names(kind).app;
+            let epic = setup.run.epic();
+            let forge = &setup.world.forge;
+            forge.add_issue(&format!("{app}#7"), "The list", "Check A and B.");
+            forge
+                .state()
+                .issues
+                .get_mut(&format!("{app}#5"))
+                .expect("issue")
+                .body = format!(
+                "Read the epic. Do the checks of #7, and see #8, else/where#9 and {app}#5."
+            );
+            let clone = setup.clone();
+            setup
+                .call(&setup.args(&clone, "review", "1"))
+                .expect("review");
+            let first = stage(&clone, "review-review-1-codex-1");
+            let had: Vec<String> = ["epic.md", "issues", "issue-1.md"]
+                .map(|name| read(&first, name))
+                .to_vec();
+            assert!(had[0].contains("The shared rules."), "{}", had[0]);
+            assert_eq!(
+                had[1],
+                format!(
+                    "issue-1.md {app}#7\n- {app}#8: it can't be read\n- else/where#9: its project is outside the run\n"
+                )
+            );
+            assert!(had[2].contains("Check A and B."), "{}", had[2]);
+
+            // Both move while the round goes on.
+            forge.add_issue(&epic, "All of it", "Other rules.");
+            forge.add_issue(&format!("{app}#7"), "The list", "Check C.");
+            let run = &setup.run;
+            let request = |round| {
+                let forge = setup.world.dyn_forge();
+                block_on(async {
+                    let issue = format!("{app}#5");
+                    let issue = forge.read_issue(&issue).await.expect("issue");
+                    of_round(forge, run, ("s1", round), (&issue, &[])).await
+                })
+                .expect("context")
+            };
+            let of = |files: &[(String, String)], name: &str| {
+                let found = files.iter().find(|(held, _)| held == name);
+                found.expect("staged").1.clone()
+            };
+            assert_eq!(of(&request(1), "epic.md"), had[0]);
+            assert_eq!(of(&request(1), "issue-1.md"), had[2]);
+            // A later round reads them as they are then.
+            assert!(of(&request(2), "epic.md").contains("Other rules."));
+            assert!(of(&request(2), "issue-1.md").contains("Check C."));
+        }
+    }
+
     /// Acceptance 1 and 8: a review of two PRs stages exactly its files,
     /// detaches the clone at the last head, and calls Codex in the clone
     /// with the one-line prompt.
     #[test]
     fn a_review_of_two_prs_stages_the_issue_the_prs_and_their_diffs() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let clone = setup.clone();
             let lines = setup
                 .call(&setup.args(&clone, "review", "1"))
@@ -633,8 +656,10 @@ fi
                     "brief.md",
                     "diff-1.patch",
                     "diff-2.patch",
+                    "epic.md",
                     "heads",
                     "issue.md",
+                    "issues",
                     "pr-1.md",
                     "pr-2.md"
                 ]
@@ -677,10 +702,8 @@ fi
                 "the stack's upper diff is its own: {up}"
             );
             assert_eq!(resolved(&clone, "HEAD"), setup.head("up"));
-            assert!(
-                in_clone(&clone, &["status", "--porcelain=2", "--branch"])
-                    .contains("# branch.head (detached)")
-            );
+            let detached = format!("{}\n", setup.head("up"));
+            assert_eq!(read(&clone, ".git/HEAD"), detached);
             let stdin = fs::read_to_string(setup.record.with_extension("stdin")).expect("stdin");
             assert_eq!(
                 stdin,
@@ -695,7 +718,7 @@ fi
             );
             assert!(out.join("call.stdout").is_file());
             assert!(
-                in_clone(&clone, &["status", "--porcelain"]).is_empty(),
+                git(&clone, &["status", "--porcelain"]).is_empty(),
                 "nothing staged is a change of the tree"
             );
         }
@@ -728,16 +751,16 @@ fi
                 // Its name is the hash of what it holds.
                 bytes.clear();
             } else if below == "/.git/config" {
-                // What git adds for the host's file system.
-                bytes = String::from_utf8(bytes)
+                // What git adds for the host's file system, and its order.
+                let text = String::from_utf8(bytes)
                     .expect("text")
                     .lines()
                     .filter(|line| {
                         !line.contains("ignorecase") && !line.contains("precomposeunicode")
                     })
                     .flat_map(|line| [line, "\n"])
-                    .collect::<String>()
-                    .into_bytes();
+                    .collect::<String>();
+                bytes = sorted_config(&text).into_bytes();
             }
             files.insert(below, bytes);
         }
@@ -749,7 +772,7 @@ fi
         let setup = setup(ForgeKind::GitHub);
         // The second in this order, since `clone` borrows from one that is there.
         let [made, stored] = [setup.clone_with_git(), setup.clone()].map(|clone| {
-            assert_eq!(in_clone(&clone, &["status", "--porcelain"]), "");
+            assert_eq!(git(&clone, &["status", "--porcelain"]), "");
             let mut files = BTreeMap::new();
             files_below(&clone, "", &mut files);
             files
@@ -771,13 +794,19 @@ fi
     #[test]
     fn a_merged_lower_pr_stages_its_description_and_no_diff() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             git(
-                &setup.source,
+                setup.source.root(),
                 &["merge", "--quiet", "--no-ff", "--no-edit", "low"],
             );
-            git(&setup.source, &["push", "--quiet", &setup.bare, "main"]);
-            git(&setup.source, &["push", "--quiet", &setup.bare, ":low"]);
+            git(
+                setup.source.root(),
+                &["push", "--quiet", &setup.bare, "main"],
+            );
+            git(
+                setup.source.root(),
+                &["push", "--quiet", &setup.bare, ":low"],
+            );
             setup.change(0, |change| {
                 change.state = ChangeState::Merged;
                 change.merge_commit = Some("c".repeat(40));
@@ -818,7 +847,7 @@ fi
             assert!(why.contains("which is open"), "{why}");
             setup.change(1, |change| change.state = ChangeState::Merged);
             let why = setup
-                .call(&setup.args(&clone, "review", "1"))
+                .call(&setup.args(&clone, "review", "3"))
                 .expect_err("all merged");
             assert!(why.contains("every PR is merged"), "{why}");
         }
@@ -887,17 +916,17 @@ fi
     #[test]
     fn a_check_stages_the_findings_checked_their_answers_and_the_fix() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let before = setup.head("up");
             let read_at = setup.heads_line();
-            git(&setup.source, &["checkout", "--quiet", "up"]);
+            git(setup.source.root(), &["checkout", "--quiet", "up"]);
             commit(&setup.source, &["fix.txt"]);
             setup
                 .source
                 .write("up.txt", b"up.txt\nfixed\n")
                 .expect("write");
-            git(&setup.source, &["commit", "--quiet", "-am", "fix up"]);
-            git(&setup.source, &["checkout", "--quiet", "main"]);
+            git(setup.source.root(), &["commit", "--quiet", "-am", "fix up"]);
+            git(setup.source.root(), &["checkout", "--quiet", "main"]);
             setup.push(1, "up");
             let clone = setup.clone();
             setup.numbered_files(&read_at);
@@ -925,12 +954,14 @@ fi
                     "brief.md",
                     "diff-1.patch",
                     "diff-2.patch",
+                    "epic.md",
                     "findings.md",
                     "fix-1.patch",
                     "fix-2.patch",
                     "heads",
                     "highest",
                     "issue.md",
+                    "issues",
                     "pr-1.md",
                     "pr-2.md"
                 ]
@@ -964,13 +995,13 @@ fi
     impl Setup {
         /// Commit `files` to PR 1's branch and push it; the new head.
         fn push_low(&self, files: &[(&str, &str)]) -> String {
-            git(&self.source, &["checkout", "--quiet", "low"]);
+            git(self.source.root(), &["checkout", "--quiet", "low"]);
             for (path, text) in files {
                 self.source.write(path, text.as_bytes()).expect("write");
             }
-            git(&self.source, &["add", "-A"]);
-            git(&self.source, &["commit", "--quiet", "-m", "change"]);
-            git(&self.source, &["checkout", "--quiet", "main"]);
+            git(self.source.root(), &["add", "-A"]);
+            git(self.source.root(), &["commit", "--quiet", "-m", "change"]);
+            git(self.source.root(), &["checkout", "--quiet", "main"]);
             self.push(0, "low");
             self.head("low")
         }
@@ -1010,7 +1041,7 @@ fi
     #[test]
     fn a_path_limit_is_proved_at_the_staged_head() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let issue = format!("{}#5", names(kind).app);
             let body = "```reformat\nmake fmt\n```\n";
             let state = &setup.world.forge;
@@ -1067,7 +1098,7 @@ fi
 
             // An edit elsewhere ends the limit; the whole change shows it.
             let edited = write(&[("low.txt", "slipped in\n")]);
-            in_clone(&clone, &["fetch", "--quiet", "origin"]);
+            git(&clone, &["fetch", "--quiet", "origin"]);
             let read_at = format!("heads: {proved}");
             setup.step_file("findings-1-codex.md", &format!("{read_at}\nresult: none\n"));
             let list = "## 1. blocking: a\nraised by: codex\n";
@@ -1089,7 +1120,7 @@ fi
             // Undone, the rest is proved again at the new head, and the fix
             // patch still holds all of it.
             let undone = write(&[("low.txt", "low.txt\n"), ("hand.txt", "better\n")]);
-            in_clone(&clone, &["fetch", "--quiet", "origin"]);
+            git(&clone, &["fetch", "--quiet", "origin"]);
             let open = "settled: none\nlater: none\n\n## 1. blocking: a (open after round 2)\nraised by: codex\n";
             setup.step_file("findings-2.md", &format!("heads: {edited}\n{open}"));
             setup.step_file("answers-2.md", "## 1. fixed in abc1234\n");
@@ -1125,13 +1156,13 @@ fi
     #[test]
     fn the_forges_newer_head_is_staged_and_checked_out() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let clone = setup.clone();
-            git(&setup.source, &["checkout", "--quiet", "up"]);
+            git(setup.source.root(), &["checkout", "--quiet", "up"]);
             commit(&setup.source, &["late.txt"]);
-            git(&setup.source, &["checkout", "--quiet", "main"]);
+            git(setup.source.root(), &["checkout", "--quiet", "main"]);
             setup.push(1, "up");
-            in_clone(&clone, &["fetch", "--quiet", "origin"]);
+            git(&clone, &["fetch", "--quiet", "origin"]);
             assert_ne!(resolved(&clone, "up"), setup.head("up"));
             setup
                 .call(&setup.args(&clone, "review", "1"))
@@ -1148,7 +1179,7 @@ fi
     #[test]
     fn a_clone_that_cannot_show_the_staged_head_is_refused_unchanged() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let clone = setup.clone();
             let args = setup.args(&clone, "review", "1");
             let up = setup.head("up");
@@ -1175,11 +1206,12 @@ fi
             fs::write(&tracked, "changed\n").expect("write");
             refused("change to a tracked file");
             fs::write(&tracked, "changed\n").expect("write");
-            in_clone(&clone, &["add", "tracked.txt"]);
+            git(&clone, &["add", "tracked.txt"]);
             fs::write(&tracked, "base\n").expect("put back");
             refused("change to a tracked file");
-            in_clone(&clone, &["reset", "--quiet", "--hard"]);
-            in_clone(&clone, &["checkout", "--quiet", "low"]);
+            git(&clone, &["reset", "--quiet", "--hard"]);
+            git(&clone, &["checkout", "--quiet", "low"]);
+            fs::create_dir_all(clone.join(".git/info")).expect("info");
             fs::write(clone.join(".git/info/exclude"), "up.txt\n").expect("exclude");
             fs::write(clone.join("up.txt"), "mine\n").expect("ignored");
             let error = setup.call(&args).expect_err("ignored");
@@ -1200,13 +1232,16 @@ fi
     #[test]
     fn a_stack_after_a_lower_fix_diffs_from_the_lower_head() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let old_low = setup.head("low");
-            git(&setup.source, &["checkout", "--quiet", "low"]);
+            git(setup.source.root(), &["checkout", "--quiet", "low"]);
             commit(&setup.source, &["low-fix.txt"]);
-            git(&setup.source, &["checkout", "--quiet", "up"]);
-            git(&setup.source, &["merge", "--quiet", "--no-edit", "low"]);
-            git(&setup.source, &["checkout", "--quiet", "main"]);
+            git(setup.source.root(), &["checkout", "--quiet", "up"]);
+            git(
+                setup.source.root(),
+                &["merge", "--quiet", "--no-edit", "low"],
+            );
+            git(setup.source.root(), &["checkout", "--quiet", "main"]);
             setup.push(0, "low");
             setup.push(1, "up");
             let clone = setup.clone();
@@ -1217,11 +1252,11 @@ fi
             let up = read(&dir, "diff-2.patch");
             assert!(up.contains("up.txt") && !up.contains("low-fix.txt"), "{up}");
             assert_eq!(resolved(&clone, "HEAD"), setup.head("up"));
-            git(&setup.source, &["checkout", "--quiet", "low"]);
+            git(setup.source.root(), &["checkout", "--quiet", "low"]);
             commit(&setup.source, &["low-late.txt"]);
-            git(&setup.source, &["checkout", "--quiet", "main"]);
+            git(setup.source.root(), &["checkout", "--quiet", "main"]);
             setup.push(0, "low");
-            in_clone(&clone, &["fetch", "--quiet", "origin"]);
+            git(&clone, &["fetch", "--quiet", "origin"]);
             setup
                 .call(&setup.args(&clone, "review", "2"))
                 .expect("review");
@@ -1276,6 +1311,20 @@ fi
             answer = answer.header("x-next-page", page).expect("next page");
         }
         answer.body(body.to_string()).build().expect("response")
+    }
+
+    /// The epic `g&1` as GitLab's GraphQL gives it.
+    fn gitlab_epic() -> Value {
+        let none = json!({"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []});
+        json!({"data": {"namespace": {"workItem": {
+            "id": "gid://gitlab/WorkItem/1", "iid": "1", "title": "The epic", "state": "OPEN",
+            "reference": "g&1", "workItemType": {"name": "Epic"},
+            "widgets": [
+                {"type": "DESCRIPTION", "description": "The plan."},
+                {"type": "LABELS", "labels": none},
+                {"type": "HIERARCHY", "parent": null}
+            ]
+        }}}})
     }
 
     /// GitLab as it holds step `s1` of `setup`: project `g/app`, issue 5
@@ -1356,6 +1405,7 @@ fi
                     }
                 }
                 GITLAB_USER => json_answer(&json!({"id": 10, "username": "run-bot"}), None),
+                GITLAB_GRAPHQL => json_answer(&gitlab_epic(), None),
                 "/merge_requests/1/notes" => {
                     if request.method == "POST" {
                         let sent: Value = serde_json::from_slice(&request.body).expect("a note");
@@ -1395,8 +1445,8 @@ fi
         let clone = setup.clone();
         let stub =
             IssueServiceStub::start_with_handler(gitlab_answer(&setup, "")).expect("GitLab stub");
-        // Through the command itself, whose runner starts programs.
-        setup.real_codex();
+        // Through the command itself, which takes the runner of its thread.
+        set_test_programs(setup.programs.clone());
         set_test_forge(None);
         set_test_var("PATH", &format!("{}:/usr/bin:/bin", setup.bin.display()));
         let origin = GitLabOrigin {
@@ -1425,6 +1475,8 @@ fi
             read(&dir, "heads"),
             format!("{}\n{}\n", setup.head("low"), setup.head("up"))
         );
+        let epic = read(&dir, "epic.md");
+        assert!(epic.contains("The plan."), "{epic}");
         let up = read(&dir, "diff-2.patch");
         assert!(up.contains("up.txt") && !up.contains("low.txt"), "{up}");
         assert_eq!(resolved(&clone, "HEAD"), setup.head("up"));
@@ -1472,7 +1524,7 @@ fi
     fn a_gitlab_target_that_cannot_be_read_starts_no_call() {
         for lost in ["main", "low"] {
             let setup = setup(ForgeKind::GitLab);
-            setup.real_codex();
+            set_test_programs(setup.programs.clone());
             let clone = setup.clone();
             let stub = IssueServiceStub::start_with_handler(gitlab_answer(&setup, lost))
                 .expect("GitLab stub");
@@ -1713,20 +1765,6 @@ fi
             });
         }
 
-        /// The started program `name` that prints `result`, and as Cursor
-        /// gives a chat first.
-        fn on_disk(&self, name: &str, result: &Value) {
-            let json = self.record.with_extension(format!("{name}.json"));
-            fs::write(&json, result.to_string()).expect("answer");
-            let script = format!(
-                "#!/bin/sh\nif [ \"$2\" = create-chat ]; then echo '{CHAT}'; exit 0; fi\ncat '{}'\n",
-                json.display()
-            );
-            let path = self.bin.join(name);
-            fs::write(&path, script).expect("fake CLI");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
-        }
-
         fn outcome(&self, args: &ReviewCliArgs) -> Outcome {
             self.outcome_with(args, &super::super::spied_clis::known_pins())
                 .expect("a call")
@@ -1832,7 +1870,7 @@ fi
         outcome.lines.last().map_or("", String::as_str)
     }
 
-    mod programs;
+    pub(in crate::implement_epic_commands::tests) mod programs;
     mod sorting;
 
     /// Acceptance 1: a Codex review giving the second head as 7 characters
@@ -2027,6 +2065,145 @@ fi
             );
             assert!(!file.exists(), "nothing written");
             assert_eq!(setup.statuses(), ["kept", "failed", "late"]);
+        }
+    }
+
+    /// #10115: a call of a round that a later one passed is refused with
+    /// nothing started, staged, recorded or spent, and an answer that is there
+    /// is still kept and posted.
+    #[test]
+    fn a_round_that_a_later_one_passed_starts_no_call() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let thread = setup.world.scratch().join("thread.md");
+            fs::write(&thread, VOTE_THREAD).expect("thread");
+            setup.step_file("vote-1-1-owner.md", "## 1. keep: x\nseverity: blocking\n");
+            let review = setup.args(&clone, "review", "1");
+            let vote = ReviewCliArgs {
+                thread: Some(thread),
+                ..setup.args(&clone, "discuss", "1-1")
+            };
+            let check = ReviewCliArgs {
+                findings: Some(setup.findings("## 1. blocking: one\n")),
+                ..setup.args(&clone, "check", "2")
+            };
+            // `findings` wrote the answer that a check's findings need.
+            let answer = read(&setup.dir(), "findings-1-codex.md");
+            setup.step_file("round-3", "");
+            let before = listed(&setup.dir());
+            for (args, passed, way_on) in [
+                (
+                    &vote,
+                    "round 1 was passed by round 3",
+                    "vote-1-1-codex.md yourself",
+                ),
+                (
+                    &check,
+                    "round 2 was passed by round 3",
+                    "reserve the check a round",
+                ),
+                (
+                    &review,
+                    "round 1 was passed by round 3",
+                    "a further review's round",
+                ),
+            ] {
+                // `refusal` removes the review's answer first.
+                let error = setup.refusal(args);
+                assert!(error.contains(passed) && error.contains(way_on), "{error}");
+            }
+            let mut left = listed(&setup.dir());
+            left.push("findings-1-codex.md".to_owned());
+            left.sort();
+            assert_eq!(left, before, "nothing written");
+            assert!(setup.statuses().is_empty(), "no attempt spent");
+            for name in [
+                "review-review-1-codex-1",
+                "review-discuss-1-1-codex-1",
+                "review-check-2-codex-1",
+            ] {
+                assert!(!stage(&clone, name).exists(), "{name} was staged");
+            }
+
+            setup.step_file("findings-1-codex.md", &answer);
+            let kept = setup.outcome(&ReviewCliArgs {
+                post: Some(setup.prs[0].clone()),
+                ..review
+            });
+            assert_eq!(kept.code, 0, "{:?}", kept.lines);
+            assert!(
+                kept.lines.contains(&"kept findings-1-codex.md".to_owned()),
+                "{:?}",
+                kept.lines
+            );
+            let posted = setup.bodies(&setup.prs[0]);
+            assert!(
+                posted
+                    .iter()
+                    .any(|body| body.contains("findings-1-codex.md")),
+                "{posted:?}"
+            );
+            assert!(!setup.started(), "no CLI called for it");
+        }
+    }
+
+    /// #10115: a brief filled before a push, for a review and for a check,
+    /// names neither head: the reviewer goes by the staged one.
+    #[test]
+    fn a_brief_filled_before_a_push_names_no_other_head() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let fill = |role: &str| {
+                let filled = steps::brief_at(
+                    &BriefArgs {
+                        run: setup.run.dir.clone(),
+                        step: "s1".to_owned(),
+                        work: None,
+                        role: role.to_owned(),
+                        template: Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+                            "../../skills/implement-epic/references/v2/{role}.md"
+                        )),
+                        why: None,
+                        number: Some(1),
+                        context_file: None,
+                        findings_file: None,
+                        values: vec![format!("prs={}", setup.prs.join(","))],
+                        size: None,
+                        reviewer: Some("codex".to_owned()),
+                    },
+                    Some("/plugins/larch/61.2.0"),
+                )
+                .expect("filled");
+                PathBuf::from(filled.lines[0].strip_prefix("brief ").expect("path"))
+            };
+            let staged_as = |args: &ReviewCliArgs, name: &str, old: &str, new: &str| {
+                setup.call(args).expect("the call");
+                let dir = stage(&clone, name);
+                let brief = read(&dir, "brief.md");
+                assert!(
+                    brief.contains("into `low` at its head in `heads`\n"),
+                    "{brief}"
+                );
+                assert!(!brief.contains(old) && !brief.contains(new), "{brief}");
+                assert!(read(&dir, "heads").ends_with(&format!("{new}\n")));
+            };
+
+            setup.step_file("round-1", "");
+            let first = setup.head("up");
+            let mut review = setup.args(&clone, "review", "1");
+            review.brief = Some(fill("review"));
+            let second = setup.next_up(&clone, "late.txt");
+            staged_as(&review, "review-review-1-codex-1", &first, &second);
+
+            let findings = setup.findings("## 1. blocking: one\n");
+            setup.step_file("round-2", "");
+            let mut check = setup.args(&clone, "check", "2");
+            check.brief = Some(fill("check"));
+            check.findings = Some(findings);
+            let third = setup.next_up(&clone, "repair.txt");
+            staged_as(&check, "review-check-2-codex-1", &second, &third);
         }
     }
 
@@ -2670,11 +2847,11 @@ fi
     impl Setup {
         /// Commit `file` on `up`, push it and fetch it into `clone`: its head.
         fn next_up(&self, clone: &Path, file: &str) -> String {
-            git(&self.source, &["checkout", "--quiet", "up"]);
+            git(self.source.root(), &["checkout", "--quiet", "up"]);
             commit(&self.source, &[file]);
-            git(&self.source, &["checkout", "--quiet", "main"]);
+            git(self.source.root(), &["checkout", "--quiet", "main"]);
             self.push(1, "up");
-            in_clone(clone, &["fetch", "--quiet", "origin"]);
+            git(clone, &["fetch", "--quiet", "origin"]);
             self.head("up")
         }
 
@@ -2693,7 +2870,7 @@ fi
     #[test]
     fn a_check_starts_at_the_head_read_never_at_one_pushed_since() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let clone = setup.clone();
             let read_at = format!("{},{}", setup.head("low"), setup.head("up"));
             setup
@@ -2703,7 +2880,6 @@ fi
             setup.step_file("findings-1.md", &list);
             let pushed = setup.next_up(&clone, "defect.txt");
             setup.next_up(&clone, "repair.txt");
-            setup.step_file("after-3.md", "after: 1\n");
             // Findings whose round, and so the heads read, nothing here shows.
             setup.step_file("findings-1-copy.md", &list);
             let elsewhere = setup.world.scratch().join("findings-1.md");
@@ -2721,6 +2897,9 @@ fi
             }
             fs::remove_file(setup.dir().join("findings-1-copy.md")).expect("removed");
             for (round, role) in [("2", "check"), ("3", "after")] {
+                if role == "after" {
+                    setup.step_file("after-3.md", "after: 1\n");
+                }
                 let mut args = setup.args(&clone, "check", round);
                 args.findings = Some(setup.dir().join("findings-1.md"));
                 args.before = Some(format!("{},{pushed}", setup.head("low")));
@@ -3158,7 +3337,7 @@ fi
         for kind in KINDS {
             let setup = setup(kind);
             git(
-                &setup.source,
+                setup.source.root(),
                 &["push", "--quiet", &setup.bare, "low:refs/heads/5-low"],
             );
             let clone = setup.clone();
@@ -3207,18 +3386,23 @@ fi
             let error = setup.refusal(&review("1"));
             assert!(error.contains(&setup.prs[0]), "{error}");
             setup.change(0, |change| change.branch = "5-low".to_owned());
-            in_clone(
+            git(
                 &clone,
-                &["fetch", "--quiet", "origin", "5-low:refs/heads/5-low"],
+                &[
+                    "fetch",
+                    "--quiet",
+                    "origin",
+                    "+refs/heads/5-low:refs/heads/5-low",
+                ],
             );
             let error = setup.refusal(&review("1"));
             assert!(error.contains(&setup.prs[1]), "{error}");
             // The owner's clone, where PR 2's head is committed.
             let own = setup.clone();
-            in_clone(&own, &["checkout", "--quiet", "-B", "up", "origin/up"]);
+            git(&own, &["checkout", "--quiet", "-B", "up", "origin/up"]);
             fs::write(own.join("mine.txt"), "mine\n").expect("file");
-            in_clone(&own, &["add", "mine.txt"]);
-            in_clone(
+            git(&own, &["add", "mine.txt"]);
+            git(
                 &own,
                 &[
                     "-c",
@@ -3231,10 +3415,10 @@ fi
                     "Mine",
                 ],
             );
-            in_clone(&own, &["push", "--quiet", "origin", "up"]);
+            git(&own, &["push", "--quiet", "origin", "up"]);
             let head = resolved(&own, "HEAD");
             setup.change(1, |change| change.head = head);
-            in_clone(&clone, &["fetch", "--quiet", "origin"]);
+            git(&clone, &["fetch", "--quiet", "origin"]);
             setup.call(&review("1")).expect("review");
             // An open PR in the merged one's slot.
             setup.change(0, |change| change.state = ChangeState::Open);
@@ -3280,7 +3464,7 @@ fi
             })
             .unwrap_or_else(|| panic!("no route for {reason}"));
         assert!(
-            route.contains("waiting-add --run $RUN --kind question --holds <step> "),
+            route.contains("waiting-add --handle $HANDLE --kind question --holds <step> "),
             "{route}"
         );
         assert!(!route.contains("found --run"), "{route}");
@@ -3449,9 +3633,10 @@ fi
             let (one, two) = (setup.clone(), setup.clone());
             let file = setup.dir().join("findings-1-codex.md");
             let started = setup.record.with_extension("started");
-            // The older call answers once the newer one runs, which dies a
-            // second after the answer is in place: the call after them
-            // starts later than both.
+            // The older call answers once the newer one runs, which dies in a
+            // later second than the answer came in: records give a call's
+            // start in whole seconds, and the call after them starts later
+            // than both.
             let held = fs::canonicalize(&two).expect("clone");
             let (answered, starts) = (file, started.clone());
             setup.hook(move |stage| {
@@ -3459,11 +3644,13 @@ fi
                     (stage.starts_with(&held), answered.clone(), starts.clone());
                 async move {
                     if newer {
-                        until(|| answered.exists()).await;
-                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        until_seen("older answer", || answered.exists()).await;
+                        let second = || jiff::Timestamp::now().as_second();
+                        let there = second();
+                        until_seen("later second", || second() > there).await;
                         return Some(Reply::killed(""));
                     }
-                    until(|| lines_in(&starts) >= 2).await;
+                    until_seen("newer start", || lines_in(&starts) >= 2).await;
                     None
                 }
             });
@@ -3487,12 +3674,15 @@ fi
                 let forge = setup.world.dyn_forge();
                 review_cli(forge, &setup.run, args, &with, std::future::pending())
             };
-            let (answered, failed) = block_on(async {
-                tokio::join!(call(&older), async {
-                    stop_when(started.clone()).await;
-                    call(&newer).await
-                })
-            });
+            let (answered, failed) = block_on(begun_first(
+                call(&older),
+                stop_when(started.clone()),
+                async {
+                    let ended = call(&newer).await;
+                    assert!(lines_in(&started) >= 2, "it ran no CLI: {ended:?}");
+                    ended
+                },
+            ));
             let (answered, failed) = (answered.expect("older"), failed.expect("newer"));
             assert_eq!(last(&answered), "wrote findings-1-codex.md");
             assert_eq!(failed.code, 2, "{:?}", failed.lines);
@@ -3829,7 +4019,7 @@ fi
     #[test]
     fn a_check_after_a_red_takes_a_rebased_lower_pr() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let clone = setup.clone();
             setup
                 .call(&setup.args(&clone, "review", "1"))
@@ -3848,11 +4038,16 @@ fi
                 .state()
                 .merge_bases
                 .insert(format!("{project}:{from}:{onto}"), from);
-            git(&setup.source, &["push", "--quiet", &setup.bare, "main"]);
-            git(&setup.source, &["checkout", "--quiet", "low"]);
-            git(&setup.source, &["rebase", "--quiet", "main"]);
+            git(
+                setup.source.root(),
+                &["push", "--quiet", &setup.bare, "main"],
+            );
+            git(setup.source.root(), &["checkout", "--quiet", "low"]);
+            // As a rebase leaves it: its one commit again, on the new main.
+            git(setup.source.root(), &["reset", "-q", "--hard", "main"]);
+            commit(&setup.source, &["low.txt"]);
             commit(&setup.source, &["repair.txt"]);
-            git(&setup.source, &["checkout", "--quiet", "main"]);
+            git(setup.source.root(), &["checkout", "--quiet", "main"]);
             setup.push(0, "low");
             for (index, base, branch) in [(0, "main", "low"), (1, "low", "up")] {
                 let at = merge_base(&setup.source, base, branch);
@@ -3860,7 +4055,7 @@ fi
                 setup.serve(base, &setup.head(base));
             }
             assert_ne!(merge_base(&setup.source, "low", "up"), setup.head("low"));
-            in_clone(&clone, &["fetch", "--quiet", "origin"]);
+            git(&clone, &["fetch", "--quiet", "origin"]);
             let mut check = setup.args(&clone, "check", "3");
             check.findings = Some(setup.dir().join("findings-2.md"));
             setup.call(&check).expect("the check after agreement");
@@ -3878,31 +4073,25 @@ fi
     #[test]
     fn a_check_stages_what_a_resolution_by_hand_changed() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let source = &setup.source;
             let agreed = setup.heads_line();
             let before = setup.head("low");
             source.write("low.txt", b"theirs\n").expect("write");
             source.write("later.txt", b"unrelated\n").expect("write");
-            git(source, &["add", "-A"]);
-            git(source, &["commit", "--quiet", "-m", "target"]);
-            git(source, &["push", "--quiet", &setup.bare, "main"]);
+            git(source.root(), &["add", "-A"]);
+            git(source.root(), &["commit", "--quiet", "-m", "target"]);
+            git(source.root(), &["push", "--quiet", &setup.bare, "main"]);
             let target = setup.head("main");
-            git(source, &["checkout", "--quiet", "low"]);
+            git(source.root(), &["checkout", "--quiet", "low"]);
             // The PR's version of the file in conflict, the target's dropped.
-            git(
-                source,
-                &[
-                    "merge",
-                    "--quiet",
-                    "--no-ff",
-                    "-X",
-                    "ours",
-                    "--no-edit",
-                    "main",
-                ],
-            );
-            git(source, &["checkout", "--quiet", "main"]);
+            let merge = ["merge", "--no-ff", "--no-edit", "main"];
+            let clean = recorded_merge("review_cli", source.root(), &merge);
+            assert!(!clean, "a conflict");
+            source.write("low.txt", b"low.txt\n").expect("write");
+            git(source.root(), &["add", "low.txt"]);
+            git(source.root(), &["commit", "--quiet", "--no-edit"]);
+            git(source.root(), &["checkout", "--quiet", "main"]);
             setup.push(0, "low");
             setup.change(0, |change| change.merge_base = Some(target.clone()));
             setup.serve("main", &target);
@@ -3941,33 +4130,34 @@ fi
     #[test]
     fn a_check_stages_a_resolution_that_keeps_the_tree_git_left() {
         for kind in KINDS {
-            let setup = setup_with_git(kind);
+            let setup = setup(kind);
             let source = &setup.source;
             // `low` changes a file of the base, and the target deletes it.
-            git(source, &["checkout", "--quiet", "main"]);
+            git(source.root(), &["checkout", "--quiet", "main"]);
             source.write("[k]ept.txt", b"one\n").expect("write");
-            git(source, &["add", "-A"]);
-            git(source, &["commit", "--quiet", "-m", "base"]);
-            git(source, &["checkout", "--quiet", "low"]);
-            git(source, &["merge", "--quiet", "--no-edit", "main"]);
+            git(source.root(), &["add", "-A"]);
+            git(source.root(), &["commit", "--quiet", "-m", "base"]);
+            git(source.root(), &["checkout", "--quiet", "low"]);
+            git(source.root(), &["merge", "--quiet", "--no-edit", "main"]);
             source.write("[k]ept.txt", b"two\n").expect("write");
-            git(source, &["commit", "--quiet", "-am", "change"]);
+            git(source.root(), &["commit", "--quiet", "-am", "change"]);
             let before = setup.head("low");
-            git(source, &["checkout", "--quiet", "main"]);
-            git(source, &["rm", "--quiet", "[k]ept.txt"]);
+            git(source.root(), &["checkout", "--quiet", "main"]);
+            fs::remove_file(source.root().join("[k]ept.txt")).expect("deleted");
             // Its name as a pattern matches a file that is in no conflict.
             source.write("kept.txt", b"unrelated\n").expect("write");
-            git(source, &["add", "-A"]);
-            git(source, &["commit", "--quiet", "-m", "delete"]);
-            git(source, &["push", "--quiet", &setup.bare, "main"]);
+            git(source.root(), &["add", "-A"]);
+            git(source.root(), &["commit", "--quiet", "-m", "delete"]);
+            git(source.root(), &["push", "--quiet", &setup.bare, "main"]);
             let target = setup.head("main");
-            git(source, &["checkout", "--quiet", "low"]);
-            let merge = source.git(["merge", "--no-edit", "main"]).expect("git");
-            assert!(!merge.success(), "a conflict");
-            git(source, &["add", "[k]ept.txt"]);
-            git(source, &["commit", "--quiet", "--no-edit"]);
+            git(source.root(), &["checkout", "--quiet", "low"]);
+            let merge = ["merge", "--no-edit", "main"];
+            let clean = recorded_merge("review_cli", source.root(), &merge);
+            assert!(!clean, "a conflict");
+            git(source.root(), &["add", "[k]ept.txt"]);
+            git(source.root(), &["commit", "--quiet", "--no-edit"]);
             let head = setup.head("low");
-            git(source, &["checkout", "--quiet", "main"]);
+            git(source.root(), &["checkout", "--quiet", "main"]);
             setup.push(0, "low");
             setup.change(0, |change| change.merge_base = Some(target.clone()));
             setup.serve("main", &target);
@@ -5878,6 +6068,36 @@ fi
         stop_once(move || path.exists()).await;
     }
 
+    /// Both calls' ends, `newer` begun once `older` has `begun`. Fails if the
+    /// older call ends before its start is seen: the newer one would wait for
+    /// that start for ever.
+    async fn begun_first<T: std::fmt::Debug>(
+        older: impl Future<Output = T>,
+        begun: impl Future<Output = ()>,
+        newer: impl Future<Output = T>,
+    ) -> (T, T) {
+        let mut older = std::pin::pin!(older);
+        tokio::select! {
+            biased;
+            ended = &mut older => panic!("the older call ended before it began: {ended:?}"),
+            () = begun => {}
+        }
+        tokio::join!(older, newer)
+    }
+
+    #[test]
+    #[should_panic(expected = "the older call ended before it began: 1")]
+    fn a_call_that_ends_before_it_begins_keeps_no_other_waiting() {
+        let ends = std::pin::pin!(begun_first(
+            std::future::ready(1),
+            std::future::pending(),
+            std::future::ready(2),
+        ));
+        // Asked once, so a helper that waits here fails the test.
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(ends.poll(&mut context).is_ready(), "it waits");
+    }
+
     /// A stop that arrives once `ready` holds, looked for every 10 ms.
     async fn stop_once(ready: impl Fn() -> bool) {
         std::future::poll_fn(move |context| {
@@ -6165,19 +6385,20 @@ fi
             let mut args = setup.args(&clone, "review", "1");
             args.post = Some(setup.prs[0].clone());
             let turned = setup.world.scratch().join("turned");
-            // A real program: it prints in pieces, and a signal ends it.
-            setup.real_codex();
-            let script = format!(
-                "echo '{{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}'\necho '{}'\n: > '{}'\nsleep 30\n",
-                turn(10, 4, 3).trim_end(),
-                turned.display()
-            );
-            fs::write(setup.record.with_extension("hook"), script).expect("hook");
+            let at_turn = turned.clone();
+            setup.hook(move |_| {
+                fs::write(&at_turn, "").expect("turned");
+                let started = json!({"type": "thread.started", "thread_id": THREAD});
+                let printed = format!("{started}\n{}", turn(10, 4, 3));
+                std::future::ready(Some(Reply::runs_on(printed)))
+            });
             let outcome = setup
                 .outcome_in(&setup.run, &args, stop_when(turned))
                 .expect("a call");
             assert_eq!(outcome.code, 143, "{:?}", outcome.lines);
             assert_eq!(last(&outcome), "stopped");
+            let calls = fs::read_to_string(setup.record.with_extension("args")).expect("calls");
+            assert_eq!(calls.lines().count(), 1, "{calls}");
             let rows = setup.rows();
             assert_eq!(rows.len(), 1, "{rows:?}");
             assert_eq!(rows[0]["status"], "stopped");
@@ -6554,15 +6775,17 @@ fi
         let args = setup.args(&clone, "review", "1");
         let kept = setup.record.with_extension("kept");
         let (from, to) = (setup.dir(), kept.clone());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let priced_once = seen.clone();
         setup.hook(move |_| {
             let started = records_in(&from);
             fs::copy(&started[0], &to).expect("the record");
-            async {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+            let priced_once = priced_once.clone();
+            async move {
+                until_seen("pricing", || !priced_once.lock().expect("seen").is_empty()).await;
                 None
             }
         });
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let (dir, ready, look) = (setup.dir(), kept.clone(), seen.clone());
         let pricing_meanwhile = stop_once(move || {
             if ready.exists() {
@@ -6835,6 +7058,7 @@ fi
             let (busy, other) = (mark.clone(), mark.with_extension("other"));
             let twice = mark.with_extension("twice");
             let overlapped = twice.clone();
+            let before = test_waits();
             setup.hook(move |_| {
                 if fs::create_dir(&busy).is_err() {
                     fs::write(&overlapped, "").expect("twice");
@@ -6845,8 +7069,8 @@ fi
                 fs::write(&usage, total).expect("usage");
                 let (busy, other) = (busy.clone(), other.clone());
                 async move {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    until(|| other.exists()).await;
+                    until_another_waits(before).await;
+                    until_seen("Cursor call", || other.exists()).await;
                     fs::remove_dir(&busy).expect("free");
                     None
                 }
@@ -6860,7 +7084,7 @@ fi
             setup.programs.first("cursor", move || {
                 let (mark, other) = (seen.clone(), other.clone());
                 async move {
-                    until(|| mark.exists()).await;
+                    until_seen("Codex call", || mark.exists()).await;
                     fs::write(&other, "").expect("other");
                 }
             });
@@ -6966,22 +7190,23 @@ fi
                 (format!("{name}/x"), name.to_owned()),
                 (name.to_owned(), format!("{name}/x")),
             ] {
-                let setup = setup_with_git(ForgeKind::GitHub);
+                let setup = setup(ForgeKind::GitHub);
                 let clone = setup.clone();
-                in_clone(&clone, &["checkout", "-q", "-b", "odd"]);
+                git(&clone, &["checkout", "-q", "-b", "odd"]);
                 let file = clone.join(&tracked);
                 fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
                 fs::write(&file, "tracked").expect("tracked");
-                in_clone(&clone, &["add", "-A"]);
+                git(&clone, &["add", "-A"]);
                 let identity = ["-c", "user.name=t", "-c", "user.email=t@t"];
-                in_clone(&clone, &[&identity[..], &["commit", "-qm", "odd"]].concat());
+                git(&clone, &[&identity[..], &["commit", "-qm", "odd"]].concat());
                 let head = resolved(&clone, "HEAD").trim().to_owned();
-                in_clone(&clone, &["checkout", "-q", "HEAD~1"]);
+                git(&clone, &["checkout", "-q", "HEAD~1"]);
+                fs::create_dir_all(clone.join(".git/info")).expect("info");
                 fs::write(clone.join(".git/info/exclude"), "*\n").expect("exclude");
                 let file = clone.join(&ignored);
                 fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
                 fs::write(&file, "mine").expect("ignored");
-                in_clone(&clone, &["branch", "-f", "up", &head]);
+                git(&clone, &["branch", "-f", "up", &head]);
                 setup.change(1, |change| {
                     change.head.clone_from(&head);
                 });
@@ -7012,8 +7237,11 @@ fi
             let refused = setup.outcome(&args);
             assert_eq!(refused.code, 2);
             assert!(last(&refused).contains("IGNORE-THE-BRIEF"));
-            let mut other = setup.args(&clone, "review", "2");
+            setup.step_file("vote-1-1-owner.md", "## 1. keep: x\nseverity: blocking\n");
+            let mut other = setup.args(&clone, "discuss", "1-1");
             other.attempt = Some("2".to_owned());
+            other.thread = Some(setup.world.scratch().join("thread.md"));
+            fs::write(other.thread.as_ref().expect("thread"), VOTE_THREAD).expect("thread");
             setup.outcome(&other);
             assert!(!prompt().contains("refused the form"), "another assignment");
             args.attempt = Some("2".to_owned());
@@ -7082,6 +7310,7 @@ fi
                 setup.record.with_extension("mark"),
                 setup.record.with_extension("usage"),
             );
+            let before = test_waits();
             setup.hook(move |_| {
                 let total = if fs::create_dir(&first).is_ok() {
                     150
@@ -7089,8 +7318,8 @@ fi
                     180
                 };
                 fs::write(&usage, turn(total, 0, 0)).expect("usage");
-                async {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+                async move {
+                    until_another_waits(before).await;
                     None
                 }
             });
@@ -7188,10 +7417,10 @@ fi
                     setup.heads_line()
                 ),
             );
-            let by = Duration::from_millis(500);
+            let before = test_waits();
             setup
                 .programs
-                .first("claude", move || tokio::time::sleep(by));
+                .first("claude", move || until_another_waits(before));
             let mut a = setup.args(&clone, "check", "2");
             a.cli = Some("opus".to_owned());
             a.findings = Some(setup.raised_by_both(&["## 1. blocking: one"]));
@@ -7224,8 +7453,9 @@ fi
         for kind in KINDS {
             let setup = setup(kind);
             let clone = setup.clone();
-            setup.hook(|_| async {
-                tokio::time::sleep(Duration::from_millis(500)).await;
+            let before = test_waits();
+            setup.hook(move |_| async move {
+                until_another_waits(before).await;
                 None
             });
             let args = setup.args(&clone, "review", "1");
@@ -7290,10 +7520,10 @@ fi
                 let (started, refused) = (started.clone(), refused.clone());
                 async move {
                     if first {
-                        until(|| lines_in(&started) >= 2).await;
+                        until_seen("second start", || lines_in(&started) >= 2).await;
                         return None;
                     }
-                    until(|| refused.exists()).await;
+                    until_seen("refused answer", || refused.exists()).await;
                     Some(Reply::killed("connection reset by peer"))
                 }
             });
@@ -7325,6 +7555,190 @@ fi
             assert_eq!(last(&setup.outcome(&retry)), "wrote findings-1-codex.md");
             assert!(setup.prompt().contains("refused the form"));
             assert!(!record.exists(), "answered in form");
+        }
+    }
+
+    impl Setup {
+        /// A review with one finding whose text is `text`, as its reviewer
+        /// gives it and as its file holds it.
+        fn finding(&self, text: &str) -> (String, String) {
+            let heads = self.heads_line();
+            (
+                format!("{heads}\n## 1. wrong\n{text}\nfindings: 1"),
+                format!("{heads}\n## 1. blocking: wrong\n{text}\n"),
+            )
+        }
+
+        /// An answer that an older larch kept and could not post: `text` as
+        /// the finding of review 1.
+        fn owed_finding(&self, args: &ReviewCliArgs, text: &str) -> String {
+            const FILE: &str = "findings-1-codex.md";
+            let pr = &self.prs[0];
+            assert_eq!(last(&self.outcome(args)), format!("wrote {FILE}"));
+            self.drop_comment(pr, FILE);
+            fs::remove_dir_all(self.dir().join("posting").join(FILE)).expect("no post");
+            let (_, kept) = self.finding(text);
+            self.step_file(FILE, &kept);
+            self.step_file(&format!("owed-{FILE}"), &format!("codex {THREAD}\n"));
+            kept
+        }
+    }
+
+    /// The BEGIN and END marks of a made-up private key.
+    fn key_marks() -> [String; 2] {
+        ["-----BEGIN ", "-----END "].map(|side| format!("{side}RSA PRIVATE KEY-----"))
+    }
+
+    /// #10119: an answer that names a private key's BEGIN mark in prose, or
+    /// holds a key, whole or cut off, is refused by its line, and nothing of it
+    /// is kept, posted, printed or told its reviewer, whatever its form.
+    #[test]
+    fn an_answer_with_a_key_mark_is_refused_before_all_else() {
+        const FILE: &str = "findings-1-codex.md";
+        let [begin, end] = key_marks();
+        for kind in KINDS {
+            let texts = |setup: &Setup| {
+                [
+                    setup.finding(&format!("the text `{begin}` is matched")).0,
+                    setup.finding(&format!("{begin}\nMADE-UP-KEY\n{end}")).0,
+                    setup.finding(&format!("{begin}\nMADE-UP-KEY")).0,
+                    // No counts line: that fault would quote the last line.
+                    format!("{}\n\n\n{begin}\nMADE-UP-KEY", setup.heads_line()),
+                ]
+            };
+            for case in 0..4 {
+                let setup = setup(kind);
+                let clone = setup.clone();
+                let pr = setup.prs[0].clone();
+                let mut args = setup.args(&clone, "review", "1");
+                args.post = Some(pr.clone());
+                setup.answer(&texts(&setup)[case]);
+                let outcome = setup.outcome(&args);
+                assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+                let line = if case == 3 { 6 } else { 5 };
+                let why = format!("failed the answer's line {line} has the BEGIN mark");
+                assert!(last(&outcome).starts_with(&why), "{:?}", outcome.lines);
+                let printed = outcome.lines.concat();
+                assert!(!printed.contains("MADE-UP-KEY"), "{printed}");
+                assert!(!printed.contains("-----"), "{printed}");
+                assert!(!setup.dir().join(FILE).exists());
+                assert_eq!(setup.on_pr(&pr, FILE), 0);
+
+                setup.answer(&setup.finding("a private key's BEGIN mark is matched").0);
+                args.attempt = Some("2".to_owned());
+                assert_eq!(last(&setup.outcome(&args)), format!("wrote {FILE}"));
+                let told = setup.prompt();
+                assert!(told.contains(&why["failed ".len()..]), "{told}");
+                assert!(!told.contains("-----"), "{told}");
+                assert_eq!(setup.on_pr(&pr, FILE), 1);
+                let posted = setup.bodies(&pr).concat();
+                assert!(!posted.contains("MADE-UP-KEY"), "{posted}");
+            }
+        }
+    }
+
+    /// #10119: a check's own `checked by:` line is dropped from its file, and
+    /// a mark on it is seen all the same: the key after it is never kept.
+    #[test]
+    fn a_key_mark_on_a_dropped_line_is_refused() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        let args = setup.args(&clone, "review", "1");
+        let [begin, end] = key_marks();
+        setup.answer(&format!(
+            "{}\nchecked by: {begin}\nMADE-UP-KEY\n{end}\nresult: none\nfindings: 0",
+            setup.heads_line()
+        ));
+        let outcome = setup.outcome(&args);
+        assert!(last(&outcome).starts_with("failed the answer's line 4 has"));
+        assert!(!setup.dir().join("findings-1-codex.md").exists());
+    }
+
+    /// #10119: an owed answer with a key mark that can't be set aside stays
+    /// owed: no call is made, and nothing reads it.
+    #[test]
+    fn an_answer_that_cannot_be_set_aside_holds_the_round() {
+        const FILE: &str = "findings-1-codex.md";
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        let mut args = setup.args(&clone, "review", "1");
+        args.post = Some(setup.prs[0].clone());
+        let [begin, _] = key_marks();
+        setup.owed_finding(&args, &format!("the text `{begin}` is matched"));
+        let aside = setup.dir().join(format!(".{FILE}.set-aside-{THREAD}"));
+        fs::create_dir(&aside).expect("in the way");
+        let calls = setup.statuses().len();
+        let outcome = setup.outcome(&args);
+        assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
+        assert_eq!(last(&outcome), format!("unconfirmed {FILE}"));
+        assert_eq!(setup.statuses().len(), calls);
+        setup.held_for(&setup.run, FILE);
+        fs::remove_dir(aside).expect("removed");
+        setup.answer(&setup.finding("in words").0);
+        assert_eq!(last(&setup.outcome(&args)), format!("wrote {FILE}"));
+    }
+
+    /// #10119: an answer that an older larch kept, owed and could never post
+    /// is set aside by the same call, whose reviewer is asked again, also in a
+    /// continuation. Then nothing holds the next round.
+    #[test]
+    fn an_owed_answer_with_a_key_mark_is_asked_for_again() {
+        const FILE: &str = "findings-1-codex.md";
+        let [begin, _] = key_marks();
+        for kind in KINDS {
+            for text in [
+                format!("the text `{begin}` is matched"),
+                format!("{begin}\nMADE-UP-KEY"),
+            ] {
+                for continued in [false, true] {
+                    let setup = setup(kind);
+                    let clone = setup.clone();
+                    let pr = setup.prs[0].clone();
+                    let mut args = setup.args(&clone, "review", "1");
+                    args.post = Some(pr.clone());
+                    let kept = setup.owed_finding(&args, &text);
+                    setup.held_for(&setup.run, FILE);
+                    let run = if continued {
+                        setup.continued("run-b")
+                    } else {
+                        Run {
+                            dir: setup.run.dir.clone(),
+                        }
+                    };
+                    args.run = Some(run.dir.clone());
+                    let dir = run.step_dir("s1").expect("dir");
+                    setup.answer(&setup.finding("a private key's BEGIN mark is matched").0);
+                    let outcome = setup
+                        .outcome_in(&run, &args, std::future::pending())
+                        .expect("a call");
+                    assert_eq!(last(&outcome), format!("wrote {FILE}"));
+                    let aside = format!(".{FILE}.set-aside-{THREAD}");
+                    let line = format!(
+                        "set aside {FILE} as {aside}: its line 3 has the BEGIN mark of a private key"
+                    );
+                    assert!(
+                        outcome.lines.iter().any(|said| said.starts_with(&line)),
+                        "{:?}",
+                        outcome.lines
+                    );
+                    assert_eq!(read(&dir, &aside), kept);
+                    let told = setup.prompt();
+                    assert!(told.contains("name it in words"), "{told}");
+                    let resumed = format!("exec resume {THREAD} ");
+                    assert!(setup.last_codex_call().starts_with(&resumed));
+                    assert_eq!(setup.on_pr(&pr, FILE), 1);
+                    let posted = setup.bodies(&pr).concat();
+                    assert!(!posted.contains(&begin), "{posted}");
+                    assert!(!posted.contains("MADE-UP-KEY"), "{posted}");
+                    assert!(!dir.join(format!("owed-{FILE}")).exists());
+                    round_review(&RoundFetchArgs {
+                        run: run.dir,
+                        step: "s1".to_owned(),
+                        prs: setup.prs.to_vec(),
+                    })
+                    .expect("a round");
+                }
+            }
         }
     }
 
@@ -7362,14 +7776,14 @@ fi
     /// CLI repeats is in no file, comment or line.
     #[test]
     fn each_call_has_only_its_own_clis_key() {
-        use super::super::spied_clis::{CURSOR, OPENAI, call, no_sentinel, spied, spy, try_call};
+        use super::super::spied_clis::{CURSOR, OPENAI, Spied, call, no_sentinel, try_call};
         let (openai, cursor) = (("OPENAI_API_KEY", OPENAI), ("CURSOR_API_KEY", CURSOR));
         for kind in KINDS {
             let setup = setup(kind);
             let clone = setup.clone();
             let mut said = Vec::new();
             let mut run = |key: &str, args: &ReviewCliArgs| {
-                let outcome = call(&setup.world, &setup.bin, key, args);
+                let outcome = call(&setup.world, &setup.programs, key, args);
                 said.extend(outcome.lines.clone());
                 last(&outcome).to_owned()
             };
@@ -7379,11 +7793,11 @@ fi
                 "{}\n## 1. not blocking: the key is {OPENAI}\nblocking: 0   not blocking: 1",
                 setup.heads_line()
             ));
-            // Real programs: their environment is what the test reads.
-            setup.real_codex();
-            spy(&setup.bin, "codex");
+            let spied = Spied::default();
+            spied.on(&setup.programs, "codex");
             assert_eq!(run(OPENAI, &args), "wrote findings-1-codex.md");
-            let calls = spied(&setup.bin, Some(openai));
+            let calls = spied.take(Some(openai));
+            assert_eq!(calls.len(), 1, "{calls:?}");
             assert!(calls[0].contains("openai-larch-env"), "{calls:?}");
             let written = read(&setup.dir(), "findings-1-codex.md");
             assert!(written.contains("the key is <REDACTED-TOKEN>"), "{written}");
@@ -7392,7 +7806,8 @@ fi
             fs::remove_file(setup.record.with_extension("answer")).expect("answer");
             args.round = Some("2".to_owned());
             assert_eq!(run(" ", &args), "wrote findings-2-codex.md");
-            let calls = spied(&setup.bin, None);
+            let calls = spied.take(None);
+            assert_eq!(calls.len(), 1, "{calls:?}");
             assert!(calls[0].starts_with(&format!("codex exec resume {THREAD} ")));
             assert!(!calls[0].contains("openai-larch-env"), "{calls:?}");
 
@@ -7400,43 +7815,37 @@ fi
             args.round = Some("3".to_owned());
             let state = || (setup.rows(), setup.bodies(&setup.prs[0]));
             let before = state();
-            let refused = try_call(&setup.world, &setup.bin, THREAD, &args);
+            let refused = try_call(&setup.world, &setup.programs, THREAD, &args);
             assert_eq!(
                 refused.expect_err("refused"),
                 "the id of the session to resume holds the call's key"
             );
             assert_eq!(state(), before);
 
-            let real = setup.bin.join("codex-real");
-            let working = fs::read_to_string(&real).expect("fake codex");
             let out = "Not logged in";
             for (error, key, why) in [
                 (out, OPENAI, "not logged in (codex): OPENAI_API_KEY"),
                 (out, "", "not logged in (codex): its own login"),
                 ("no conversation found", OPENAI, "session-lost (codex)"),
             ] {
-                let script = format!("#!/bin/sh\ncat >/dev/null\necho '{error}' >&2\nexit 1\n");
-                fs::write(&real, script).expect("failing codex");
+                setup.hook(move |_| std::future::ready(Some(Reply::exits(1, error))));
                 let ended = run(key, &args);
                 assert!(ended.starts_with(&format!("failed {why}")), "{ended}");
-                spied(&setup.bin, (!key.is_empty()).then_some(openai));
+                let calls = spied.take((!key.is_empty()).then_some(openai));
+                assert_eq!(calls.len(), 1, "{calls:?}");
             }
-            fs::write(&real, working).expect("fake codex");
+            setup.unhook();
             args.attempt = Some("2".to_owned());
             assert_eq!(run(OPENAI, &args), "wrote findings-3-codex.md");
-            let calls = spied(&setup.bin, Some(openai));
+            let calls = spied.take(Some(openai));
+            assert_eq!(calls.len(), 1, "{calls:?}");
             assert!(!calls[0].contains(" resume "), "{calls:?}");
 
-            let text = format!(
-                "<<<IMPLEMENT-EPIC-ANSWER\n{}\nresult: none\nblocking: 0   not blocking: 0\nIMPLEMENT-EPIC-ANSWER>>>",
+            setup.fake_cursor(&format!(
+                "{}\nresult: none\nblocking: 0   not blocking: 0",
                 setup.heads_line()
-            );
-            setup.on_disk(
-                "cursor",
-                &json!({"type": "result", "subtype": "success", "is_error": false,
-                    "result": text, "session_id": CHAT}),
-            );
-            spy(&setup.bin, "cursor");
+            ));
+            spied.on(&setup.programs, "cursor");
             for (round, count) in [("3", 2), ("4", 1)] {
                 let args = ReviewCliArgs {
                     cli: Some("cursor".to_owned()),
@@ -7446,7 +7855,7 @@ fi
                     run(OPENAI, &args),
                     format!("wrote findings-{round}-cursor.md")
                 );
-                let calls = spied(&setup.bin, Some(cursor));
+                let calls = spied.take(Some(cursor));
                 assert_eq!(calls.len(), count, "{calls:?}");
                 assert_eq!(calls[0].contains("create-chat"), round == "3");
             }
@@ -7462,17 +7871,9 @@ fi
                 setup.heads_line()
             ));
             assert_eq!(run(OPENAI, &args), "wrote findings-5-cursor.md");
-            assert_eq!(spied(&setup.bin, Some(openai)).len(), 1);
+            assert_eq!(spied.take(Some(openai)).len(), 1);
             no_sentinel(&setup.world, &said);
         }
-    }
-
-    #[test]
-    fn no_call_has_the_operators_agent_or_forge_credentials() {
-        super::super::spied_clis::again_with_ambient(
-            module_path!(),
-            "each_call_has_only_its_own_clis_key",
-        );
     }
 
     /// #9834: a login that fails midway stops the step's calls before one is
@@ -7481,6 +7882,8 @@ fi
     #[test]
     fn a_login_repaired_midway_goes_on_and_another_ones_never_does() {
         const HERE: &str = "a_login_repaired_midway_goes_on_and_another_ones_never_does";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(signed) = Signed::here(HERE) else {
             return;
         };
@@ -7530,6 +7933,7 @@ fi
             &setup.run.dir,
             &["ada@example", "bob@example", "larch.toml"],
         );
+        assert_eq!(questions(&signed.logins), [("codex app-server", 4)]);
     }
 
     /// #9834: a login that fails while its reviewer runs is an infrastructure
@@ -7537,24 +7941,18 @@ fi
     #[test]
     fn a_login_that_fails_during_a_call_stops_the_step() {
         const HERE: &str = "a_login_that_fails_during_a_call_stops_the_step";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(signed) = Signed::here(HERE) else {
             return;
         };
-        let real = signed.setup.bin.join("codex");
-        let working = fs::read_to_string(&real).expect("fake codex");
-        fs::write(
-            &real,
-            format!(
-                r#"#!/bin/sh
-cat >/dev/null
-echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
-echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}}}'
-echo 'Not logged in' >&2
-exit 1
-"#
-            ),
-        )
-        .expect("a login that ends midway");
+        signed.setup.hook(|_| {
+            let started = json!({"type": "thread.started", "thread_id": THREAD});
+            std::future::ready(Some(Reply {
+                stdout: format!("{started}\n{}", turn(10, 4, 3)),
+                ..Reply::exits(1, "Not logged in")
+            }))
+        });
         let stopped = signed.call("1", None).expect("a stop");
         let why = last(&stopped);
         assert!(
@@ -7571,14 +7969,17 @@ exit 1
         );
 
         // Nothing changed but who is signed in: the evidence was dropped.
-        fs::write(&real, working).expect("fake codex");
+        signed.setup.unhook();
+        let asked = signed.calls().len();
         fs::write(signed.home.join("who"), "bob@example.com").expect("another");
         let why = signed.call("1", None).expect_err("another user");
         assert!(why.contains("identity-mismatch"), "{why}");
-        assert!(signed.calls().is_empty(), "{:?}", signed.calls());
+        assert_eq!(signed.calls().len(), asked, "{:?}", signed.calls());
         fs::write(signed.home.join("who"), "ada@example.com").expect("the same");
         let answered = signed.call("1", None).expect("a call");
         assert_eq!(last(&answered), "wrote findings-1-codex.md");
+        assert_eq!(questions(&signed.logins), [("codex app-server", 3)]);
+        assert_eq!(signed.calls().len(), 2);
     }
 
     /// #9834: a login that fails during the retry is no failure of the
@@ -7587,15 +7988,14 @@ exit 1
     #[test]
     fn a_login_that_fails_during_the_retry_spends_no_attempt() {
         const HERE: &str = "a_login_that_fails_during_the_retry_spends_no_attempt";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(signed) = Signed::here(HERE) else {
             return;
         };
         let setup = &signed.setup;
-        let real = setup.bin.join("codex");
-        let working = fs::read_to_string(&real).expect("fake codex");
-        let says = |error: &str| {
-            let script = format!("#!/bin/sh\ncat >/dev/null\necho '{error}' >&2\nexit 1\n");
-            fs::write(&real, script).expect("failing codex");
+        let says = |error: &'static str| {
+            setup.hook(move |_| std::future::ready(Some(Reply::exits(1, error))));
         };
         says("connection reset by peer");
         assert_eq!(signed.attempt("1", "1", None).expect("a call").code, 2);
@@ -7621,10 +8021,12 @@ exit 1
         };
         assert_eq!(failed(), [false, false]);
 
-        fs::write(&real, working).expect("fake codex");
+        setup.unhook();
         let answered = signed.attempt("1", "2", None).expect("a call");
         assert_eq!(last(&answered), "wrote findings-1-codex.md");
         assert_eq!(setup.statuses(), ["failed", "stopped", "ok"]);
+        assert_eq!(questions(&signed.logins), [("codex app-server", 2)]);
+        assert_eq!(signed.calls().len(), 3);
     }
 
     /// #9834: another run's session, which a first call adopts only once its
@@ -7633,6 +8035,8 @@ exit 1
     fn a_conversation_adopted_after_the_first_call_is_not_the_accounts() {
         const HERE: &str = "a_conversation_adopted_after_the_first_call_is_not_the_accounts";
         const NEW: &str = "0199a213-81c0-7800-8aa1-0000000000aa";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(signed) = Signed::here(HERE) else {
             return;
         };
@@ -7660,6 +8064,7 @@ exit 1
         let calls = signed.calls();
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert!(!calls[1].contains(" resume "), "{calls:?}");
+        assert_eq!(questions(&signed.logins), [("codex app-server", 1)]);
     }
 
     /// #9834: the PR's session is resumed only when this epic's account is
@@ -7668,6 +8073,8 @@ exit 1
     fn an_adopted_conversation_not_shown_to_be_the_accounts_starts_anew() {
         const HERE: &str = "an_adopted_conversation_not_shown_to_be_the_accounts_starts_anew";
         const NEW: &str = "0199a213-81c0-7800-8aa1-0000000000aa";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(signed) = Signed::here(HERE) else {
             return;
         };
@@ -7695,6 +8102,8 @@ exit 1
             calls[2].starts_with(&format!("exec resume {NEW} ")),
             "{calls:?}"
         );
+        assert_eq!(questions(&signed.logins), [("codex app-server", 1)]);
+        assert_eq!(signed.calls().len(), 3);
     }
 
     /// #9834: `loop-start` holds the epic to the account of its first session
@@ -7702,11 +8111,13 @@ exit 1
     #[test]
     fn a_loop_goes_on_only_under_the_account_it_began_with() {
         const HERE: &str = "a_loop_goes_on_only_under_the_account_it_began_with";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
             again_with_an_account(HERE);
             return;
         };
-        let (looped, account) = loop_of_two(&home);
+        let (looped, account, logins) = loop_of_two(&home);
         let scratch = looped.scratch();
         let start = |label: &str, down: &'static [&'static str]| {
             set_test_var("LARCH_ACCOUNT", label);
@@ -7734,10 +8145,19 @@ exit 1
         fs::write(home.join("claude/who"), "bob").expect("who");
         let why = start("work", &[]).expect_err("another user");
         assert!(why.contains("account claude identity-mismatch"), "{why}");
-        fs::write(home.join("bin/claude"), "#!/bin/sh\nexit 1\n").expect("claude");
+        fs::write(home.join("claude-fails"), "").expect("no answer");
         let why = start("work", &[]).expect_err("no answer");
         assert!(why.contains("account claude"), "{why}");
         assert!(!looped.dir().join("session-2-brief.md").exists());
+        assert_eq!(
+            questions(&logins),
+            [
+                ("claude auth status", 2),
+                ("claude auth status --json", 4),
+                ("codex app-server", 3),
+                ("codex login status", 9)
+            ]
+        );
     }
 
     /// #9834: a first start that fails once the epic is bound, at the ledger's
@@ -7745,11 +8165,13 @@ exit 1
     #[test]
     fn a_failed_first_start_leaves_the_epic_to_any_account() {
         const HERE: &str = "a_failed_first_start_leaves_the_epic_to_any_account";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
             again_with_an_account(HERE);
             return;
         };
-        let (looped, account) = loop_of_two(&home);
+        let (looped, account, logins) = loop_of_two(&home);
         let scratch = looped.scratch();
         let start = |label: &str, bound: &dyn Fn() -> Result<(), String>| {
             set_test_var("LARCH_ACCOUNT", label);
@@ -7788,6 +8210,15 @@ exit 1
         assert_eq!(entries(&record()), Vec::<PathBuf>::new());
 
         start("work", &|| Ok(())).expect("another account");
+        assert_eq!(
+            questions(&logins),
+            [
+                ("claude auth status", 3),
+                ("claude auth status --json", 3),
+                ("codex app-server", 1),
+                ("codex login status", 3)
+            ]
+        );
     }
 
     /// #9834: `loop-start` reads the driver's transcript before it asks the
@@ -7796,11 +8227,13 @@ exit 1
     fn a_pairing_changed_after_the_transcript_is_found_admits_no_panel() {
         const HERE: &str = "a_pairing_changed_after_the_transcript_is_found_admits_no_panel";
         const SESSION: &str = "0b6fd1c2-aaaa";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
             again_with_an_account(HERE);
             return;
         };
-        let (_looped, account) = loop_of_two(&home);
+        let (_looped, account, logins) = loop_of_two(&home);
         set_test_var("LARCH_ACCOUNT", "work");
         set_test_var("CLAUDE_CODE_SESSION_ID", SESSION);
         for directory in ["claude", "other"] {
@@ -7822,6 +8255,7 @@ exit 1
             .expect_err("another pairing");
         assert!(why.contains("changed after this command"), "{why}");
         driver_transcript(None).expect_err("another pairing");
+        assert_eq!(questions(&logins), []);
     }
 
     /// #9834: a replacement that holds the accounts' lock as the epic is bound
@@ -7829,11 +8263,13 @@ exit 1
     #[test]
     fn a_pairing_replaced_before_the_first_binding_binds_nothing() {
         const HERE: &str = "a_pairing_replaced_before_the_first_binding_binds_nothing";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
             again_with_an_account(HERE);
             return;
         };
-        let (_looped, account) = loop_of_two(&home);
+        let (_looped, account, logins) = loop_of_two(&home);
         set_test_var("LARCH_ACCOUNT", "work");
         let panel = EpicPanel::new(&account, &shipped);
         panel.probe().expect("admitted");
@@ -7852,11 +8288,20 @@ exit 1
             assert!(why.contains("changed after this command"), "{why}");
         });
         assert!(!state.join("epics").exists(), "nothing is recorded");
+        assert_eq!(
+            questions(&logins),
+            [
+                ("claude auth status", 1),
+                ("claude auth status --json", 1),
+                ("codex app-server", 1),
+                ("codex login status", 3)
+            ]
+        );
     }
 
     /// A loop's epic in `home`, whose accounts are `work` and `home`, with a
     /// Claude signed in as its directory's `who`.
-    fn loop_of_two(home: &Path) -> (Loop, EpicAccount) {
+    fn loop_of_two(home: &Path) -> (Loop, EpicAccount, Arc<AnsweringRunner>) {
         let config = home.join(".config/larch/larch.toml");
         let accounts = fs::read_to_string(&config).expect("accounts");
         fs::create_dir_all(home.join("other")).expect("directory");
@@ -7878,14 +8323,9 @@ exit 1
         // A plain terminal, which `LARCH_ACCOUNT` alone selects for.
         set_test_var("CLAUDE_CONFIG_DIR", "");
         let account = EpicAccount::of_epic(looped.epic).expect("record");
-        let claude = home.join("bin/claude");
-        let script = r#"#!/bin/sh
-who=$(cat "$CLAUDE_CONFIG_DIR/who" 2>/dev/null || echo ada)
-echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"'"$who"'","orgId":"o"}'
-"#;
-        fs::write(&claude, script).expect("claude");
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).expect("mode");
-        (looped, account)
+        let logins = logins(home);
+        set_test_programs(logins.clone());
+        (looped, account, logins)
     }
 
     #[expect(
@@ -7928,20 +8368,18 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
     #[test]
     fn a_claude_login_replaced_within_a_session_stops_the_next_call() {
         const HERE: &str = "a_claude_login_replaced_within_a_session_stops_the_next_call";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
             again_with_an_account(HERE);
             return;
         };
-        let claude = home.join("bin/claude");
-        let script = r#"#!/bin/sh
-echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"'"$(cat 'ROOT/who')"'","orgId":"o"}'
-"#;
-        fs::write(&claude, script.replace("ROOT", &home.display().to_string())).expect("claude");
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).expect("mode");
+        let logins = logins(&home);
+        set_test_programs(logins.clone());
         let accounts = call_environment().accounts;
         let account = EpicAccount::at(home.join("epics/one"));
         account.bind(&accounts).expect("bound");
-        let sign_in = |who| fs::write(home.join("who"), who).expect("who");
+        let sign_in = |who| fs::write(home.join("claude/who"), who).expect("who");
         sign_in("ada@example.com");
         for _ in 0..2 {
             account
@@ -7956,6 +8394,8 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
         assert!(why.contains("identity-mismatch"), "{why}");
         sign_in("ada@example.com");
         account.recheck(&accounts, Cli::Opus).expect("repaired");
+        // Each time anew: no file shows that the login changed.
+        assert_eq!(questions(&logins), [("claude auth status --json", 4)]);
     }
 
     /// #9834: why no login can be used reaches the reviewers' log and the
@@ -7963,6 +8403,8 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
     #[test]
     fn a_refusal_in_the_log_and_the_brief_names_no_account() {
         const HERE: &str = "a_refusal_in_the_log_and_the_brief_names_no_account";
+        let _starts =
+            larch_unit_test_starts::starting_programs_here_or_in_child("LARCH_TEST_ACCOUNT_HOME");
         let Some(home) = env::var_os("LARCH_TEST_ACCOUNT_HOME").map(PathBuf::from) else {
             again_with_an_account(HERE);
             return;
@@ -8010,6 +8452,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
         home: PathBuf,
         setup: Setup,
         clone: PathBuf,
+        logins: Arc<AnsweringRunner>,
     }
 
     impl Signed {
@@ -8020,14 +8463,19 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
                 return None;
             };
             let setup = setup(ForgeKind::GitHub);
-            setup.real_codex();
-            fs::write(home.join("real"), setup.bin.display().to_string()).expect("the real fake");
+            let logins = logins(&home);
+            set_test_programs(logins.clone());
             let clone = setup.clone();
             // The scratch step's setup sets some of these.
             for name in ["HOME", "LARCH_ACCOUNT", "OPENAI_API_KEY", "PATH"] {
                 set_test_var(name, &env::var(name).expect("the child's own"));
             }
-            let signed = Self { home, setup, clone };
+            let signed = Self {
+                home,
+                setup,
+                clone,
+                logins,
+            };
             signed.sign_in("ada@example.com");
             Some(signed)
         }
@@ -8096,8 +8544,65 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
         }
     }
 
+    /// The CLIs' answers to who is signed in: `home`'s `who` for Codex, no one
+    /// when it is empty, and `claude/who` or `ada` for Claude. Nothing
+    /// answers a Claude once `claude-fails` is there.
+    fn logins(home: &Path) -> Arc<AnsweringRunner> {
+        let home = home.to_path_buf();
+        Arc::new(AnsweringRunner::new(move |asked| {
+            let said = match asked.line()[..] {
+                ["codex", "app-server"] => {
+                    let stdin = std::str::from_utf8(&asked.stdin).expect("text");
+                    let messages = stdin.lines().map(|line| {
+                        let message: Value = serde_json::from_str(line).expect("a message");
+                        message["method"].as_str().expect("a method").to_owned()
+                    });
+                    let messages: Vec<_> = messages.collect();
+                    assert_eq!(messages, ["initialize", "initialized", "account/read"]);
+                    let who = fs::read_to_string(home.join("who")).expect("who");
+                    let account = (!who.is_empty())
+                        .then(|| json!({"type": "chatgpt", "email": who, "planType": "pro"}));
+                    json!({"id": 1, "result": {"account": account}})
+                }
+                // The panel's own probe, whose answer no test takes.
+                ["codex", "login", "status"] => {
+                    return Some(ProcessOutputBuilder::failure(1).build());
+                }
+                ["claude", "auth", "status"] | ["claude", "auth", "status", "--json"] => {
+                    if home.join("claude-fails").exists() {
+                        return Some(ProcessOutputBuilder::failure(1).build());
+                    }
+                    let who = fs::read_to_string(home.join("claude/who"));
+                    json!({"loggedIn": true, "authMethod": "claude.ai",
+                        "apiProvider": "firstParty",
+                        "email": who.as_deref().unwrap_or("ada"), "orgId": "o"})
+                }
+                _ => return None,
+            };
+            let said = format!("{said}\n");
+            Some(ProcessOutputBuilder::success().stdout(said).build())
+        }))
+    }
+
+    /// How often each question was asked so far.
+    fn questions(logins: &AnsweringRunner) -> Vec<(&'static str, usize)> {
+        let asked = logins.asked();
+        let lines: Vec<_> = asked.iter().map(|asked| asked.line().join(" ")).collect();
+        let times = |question| lines.iter().filter(|line| *line == question).count();
+        [
+            "claude auth status",
+            "claude auth status --json",
+            "codex app-server",
+            "codex login status",
+        ]
+        .map(|question| (question, times(question)))
+        .into_iter()
+        .filter(|(_, times)| *times > 0)
+        .collect()
+    }
+
     /// Run `test` again in a process of its own whose home has one account,
-    /// `work`, with a Codex that says who is in `who`.
+    /// `work`, for [`logins`].
     fn again_with_an_account(test: &str) {
         let home = tempfile::tempdir().expect("home");
         let root = fs::canonicalize(home.path()).expect("home");
@@ -8109,22 +8614,13 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
             "[accounts.work]\nclaude = \"~/claude\"\ncodex = { home = \"~/codex\" }\n",
         )
         .expect("accounts");
-        let script = r#"#!/bin/sh
-who=$(cat 'ROOT/who')
-if [ "$1" = app-server ]; then
-  # A process that ends before it reads its input breaks its writer's pipe.
-  for message in 0 1 2; do read -r line; done
-  account=null
-  if [ -n "$who" ]; then account="{\"type\":\"chatgpt\",\"email\":\"$who\",\"planType\":\"pro\"}"; fi
-  echo "{\"id\":1,\"result\":{\"account\":$account}}"
-  exit 0
-fi
-exec "$(cat 'ROOT/real')/codex" "$@"
-"#
-        .replace("ROOT", &root.display().to_string());
-        let codex = root.join("bin/codex");
-        fs::write(&codex, script).expect("codex");
-        fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).expect("mode");
+        // Only looked for: a changed file makes its login a question again.
+        fs::write(root.join("bin/codex"), "").expect("codex");
+        fs::write(root.join("bin/claude"), "").expect("claude");
+        for name in ["codex", "claude"] {
+            let runs = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(root.join("bin").join(name), runs).expect("runs");
+        }
         let (_, module) = module_path!().split_once("::").expect("a crate's module");
         let mut command = std::process::Command::new(env::current_exe().expect("test")); // lint-subprocess-via-runner: ok test-only child with an environment of its own
         for name in [
@@ -8147,7 +8643,8 @@ exec "$(cat 'ROOT/real')/codex" "$@"
             )
             .output()
             .expect("the test");
-        let said = String::from_utf8_lossy(&output.stdout);
+        let both = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8_lossy(&both);
         assert!(output.status.success(), "{said}");
         assert!(said.contains(" 1 passed"), "{said}");
     }

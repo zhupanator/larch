@@ -212,6 +212,22 @@ fn state_wire_is_sorted_and_ascii_safe() {
 }
 
 #[test]
+fn a_marker_from_before_larch_moved_is_still_larchs() {
+    let read = |repo: &str| {
+        let old = StateRecord {
+            repo: repo.to_owned(),
+            ..state(Vec::new())
+        };
+        let text = serialize_state(&old).unwrap();
+        state_from_value(&serde_json::from_str(&text).unwrap())
+            .unwrap()
+            .repo
+    };
+    assert_eq!(read("zhupanov/larch"), "zhupanator/larch");
+    assert_eq!(read("zhupanov/other"), "zhupanov/other");
+}
+
+#[test]
 fn audit_scan_boundary_prefers_a_nonempty_scan_start_then_run_date() {
     let mut scanned = state(Vec::new());
     scanned.scan_started_at = Some("2026-08-09T10:00:00Z".to_owned());

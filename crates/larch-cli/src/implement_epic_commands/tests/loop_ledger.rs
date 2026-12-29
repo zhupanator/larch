@@ -18,6 +18,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         },
         reviewers::StartPanel,
         steps::{settle_two, waiting_settle},
+        watching::limit_cents,
     };
     use larch_core::implement_epic::{
         bindings::parse_binding,
@@ -26,11 +27,12 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             AGENTS_HEADER, SESSION_HEADER,
             prices::{Billing, HEADER, SHIPPED},
         },
-        forge::{Comment, ForgeKind},
+        forge::{Comment, ForgeKind, Moved},
         ledger::{LEDGER_HEADER, parse_ledger},
+        looping::raise_line,
         operator_answers::{ANSWERED, ANSWERED_HEADER, ASKED_HEADER, BOUND, BOUND_HEADER},
         panel_pins::{Cli, ReviewerProbe},
-        settings::{protocol_1_loop_removed, protocol_1_removed},
+        settings::{Settings, protocol_1_loop_removed, protocol_1_removed},
         table::StepState,
     };
     use sha2::{Digest, Sha256};
@@ -656,6 +658,10 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             brief.contains("described exactly `<step> own`, a successor `<step> own <k>`"),
             "{brief}"
         );
+        // #9827: the plugin root and the loop's directory are given once.
+        let root = looped.root.path().display().to_string();
+        assert_eq!(brief.matches(&root).count(), 1, "{brief}");
+        let brief = super::super::expanded(&brief);
         assert!(
             brief.contains(&format!(
                 "--protocol 2 --session-id {} --loop {} --transcript {}",
@@ -1472,7 +1478,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 session_with(&looped, 1, verdict, &[("question", "q1", "Which way?")]);
                 let error = ledger::conclude(
                     &looped.dir(),
-                    &|_| Err("the forge is down".to_owned()),
+                    &|_| Err(ledger::Unread::Failed("the forge is down".to_owned())),
                     &Pace::fake(0),
                     None,
                     false,
@@ -1483,6 +1489,76 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 assert!(!looped.dir().join("answers.md").exists(), "{verdict}");
                 assert_eq!(looped.ledger()[0].1, "-", "{verdict}");
             }
+        }
+    }
+
+    /// A repository that moved never keeps a session open: its verdict is
+    /// recorded, the loop stops with the new place and the command to go on,
+    /// no question is asked, and a `done` whose epic is unread is no `done`
+    /// (#10130).
+    #[test]
+    fn a_moved_repository_ends_the_session() {
+        for (verdict, limit, recorded, first) in [
+            ("tripwire", None, "tripwire", "stop\ttripwire\t"),
+            ("tripwire", Some("3"), "tripwire", "stop\ttripwire\t"),
+            ("blocked", None, "blocked", "stop\tblocked\t"),
+            ("limit", Some("3"), "limit", "stop\tlimit\t"),
+            ("done", None, "broken", "stop\tbroken\t"),
+        ] {
+            let looped = Loop::new(ForgeKind::GitHub);
+            let started = looped
+                .start_limited(&looped.scratch(), Some("2"), &[], None, limit)
+                .expect("loop-start");
+            let since = limit.map(|_| value(&started, "limit"));
+            let (run, _) = looped.run_limited(1, value(&started, "id"), since);
+            waiting(&run, &[("question", "q1", "Which way?")]);
+            let file = run.join("continue.md");
+            fs::write(&file, CONTINUATION).expect("continuation");
+            let file = file.display().to_string();
+            if verdict == "done" {
+                waiting(&run, &[]);
+                let summary = finished(&run).display().to_string();
+                looped.hand_back(1, verdict, &run, "none", &summary);
+            } else {
+                looped.hand_back(1, verdict, &run, &file, "none");
+            }
+            looped.world.forge.state().moved = Some(Moved {
+                from: "o/r".to_owned(),
+                id: Some(7),
+                to: Some("new/r".to_owned()),
+            });
+            let printed = looped.end_as(false).expect(verdict);
+            assert!(printed[0].starts_with(first), "{printed:?}");
+            let moved = printed
+                .iter()
+                .find(|line| line.starts_with("moved\t"))
+                .expect("moved line");
+            for part in [
+                "has moved to new/r",
+                "loop-relocate",
+                &looped.dir().display().to_string(),
+                "does not know",
+            ] {
+                assert!(moved.contains(part), "{part}: {moved}");
+            }
+            assert!(!printed.iter().any(|line| line.starts_with("question")));
+            let (_, number) = looped.epic.split_once('#').expect("reference");
+            let last = if limit.is_some() {
+                format!("\tcontinuation {file}")
+            } else if verdict == "done" {
+                format!("resume\t/implement-epic new/r#{number}")
+            } else {
+                format!("resume\t/implement-epic new/r#{number} {file}")
+            };
+            assert!(
+                printed.iter().any(|line| line.ends_with(&last)),
+                "{last}: {printed:?}"
+            );
+            assert_eq!(printed.last().expect("last"), "terminal\tlifecycle-failure");
+            assert_eq!(looped.ledger()[0].1, recorded);
+            let locks =
+                epic_locks(looped.epic, &looped.scratch(), &|_| None).expect("the epic's locks");
+            assert!(!locks.looping.exists(), "{verdict}: let go");
         }
     }
 
@@ -1953,7 +2029,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     }
 
     /// Acceptance 3 and 5: a limit set in a session reaches the loop's next
-    /// session, in its line and its brief, until the loop ends `done`.
+    /// session, in its line, its brief and its run, until the loop ends `done`.
     #[test]
     fn a_set_limit_holds_for_the_loop_until_done() {
         for kind in KINDS {
@@ -1988,8 +2064,19 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let printed = looped.start();
             assert_eq!(value(&printed, "tripwire"), "40.00");
             let brief = fs::read_to_string(looped.dir().join("session-2-brief.md")).expect("brief");
-            assert_eq!(brief, "Session 2. Tripwire: 40.00.\n");
+            assert_eq!(
+                super::super::expanded(&brief),
+                "Session 2. Tripwire: 40.00.\n"
+            );
+            // As its brief says, the next session sets the limit it was told,
+            // which then wins over the setting (#9827).
             let run = looped.run(2, value(&printed, "id"));
+            set_limit(&run, value(&printed, "tripwire"));
+            let settings = Settings {
+                tripwire_cents: Some(20_00),
+                ..Settings::default()
+            };
+            assert_eq!(limit_cents(&Run { dir: run.clone() }, &settings), 40_00);
             let summary = finished(&run);
             looped.hand_back(2, "done", &run, "none", &summary.display().to_string());
             assert_eq!(looped.end()[0], "done");
@@ -2014,40 +2101,16 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let file = run.join("continue.md");
             fs::write(&file, CONTINUATION).expect("continuation");
             looped.hand_back(1, "tripwire", &run, &file.display().to_string(), "none");
-            let root = tempfile::tempdir().expect("root"); // lint-tempfile-dir: ok a disposable plugin root
-            let scripts = root.path().join("scripts");
-            fs::create_dir_all(&scripts).expect("scripts");
-            let script = scripts.join("larch.sh");
-            fs::write(
-                &script,
-                "#!/bin/sh\nfor word in \"$@\"; do printf '%s\\n' \"$word\"; done\n",
-            )
-            .expect("script");
-            fs::set_permissions(
-                &script,
-                <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-            )
-            .expect("mode");
-            let printed = end_at(&looped, root.path());
+            let root = Path::new("/plugin root");
+            let printed = end_at(&looped, root);
             assert_eq!(printed[0], "stop\ttripwire\ta reason");
             assert_eq!(printed[1], "tripped\t20.00\tfinished\t25.00");
             assert!(printed[4].starts_with("resume\t"), "{printed:?}");
-            let command = printed[3]
-                .strip_prefix("raise\t")
-                .expect("raise line")
-                .replace("<dollars>", "25");
-            let output = std::process::Command::new("/bin/sh") // lint-subprocess-via-runner: ok test-only shell that runs the printed raise command
-                .arg("-c")
-                .arg(&command)
-                .output()
-                .expect("sh");
-            assert!(output.status.success(), "{command}");
+            // tests/implement_epic_shell_words.rs has a shell run such a line.
+            let root = root.to_str().expect("text");
             assert_eq!(
-                String::from_utf8_lossy(&output.stdout),
-                format!(
-                    "implement-epic\ntripwire\n--run\n{}\n--set\n25\n",
-                    run.display()
-                )
+                printed[3],
+                raise_line(Some(root), &run.display().to_string())
             );
         }
     }

@@ -8,10 +8,7 @@ use super::{
 };
 use crate::agent_commands::with_reviewer_probe;
 use crate::child_process::ShutdownScope;
-use larch_adapters::{
-    NoopProcessObserver, PanelProbeContext, TokioProcessRunner, account_health::AccountAdmission,
-    probe_panel,
-};
+use larch_adapters::{PanelProbeContext, account_health::AccountAdmission, probe_panel};
 use larch_core::implement_epic::{
     panel_pins::{PanelPins, ReviewerProbe, report_lines},
     settings::{ProbeLimits, probe_limits, reviewers_setting},
@@ -24,7 +21,6 @@ use std::{
     fs,
     io::Write as _,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 /// The run's reviewer log, one line per printed line.
@@ -197,7 +193,7 @@ pub fn probe(
                 environment: &given.variables,
                 refused: &admission.refused,
             };
-            let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+            let runner = super::programs::programs();
             let scope = ShutdownScope::enter();
             for line in &admission.warnings {
                 eprintln!("{line}");

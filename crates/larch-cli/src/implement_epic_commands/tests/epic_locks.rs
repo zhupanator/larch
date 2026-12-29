@@ -15,7 +15,9 @@ mod epic_locks_tests {
         ledger::v2_loop_dir,
         locks::{
             EpicLocks, LoopStart, Processes, SystemProcesses, epic_lock_name, find_loop_process,
-            set_test_locks, take_loop,
+            set_test_locks,
+            stand_ins::{StandIn, gone_pid},
+            take_loop,
         },
         looping::{LoopPlace, Stops, end_loop, start_loop},
     };
@@ -30,7 +32,6 @@ mod epic_locks_tests {
         collections::BTreeMap,
         fs,
         path::{Path, PathBuf},
-        process::Child,
     };
 
     const OLDER: &str = "20260101T000000Z";
@@ -131,6 +132,15 @@ mod epic_locks_tests {
             None,
         ))
         .map(|outcome| outcome.lines)
+    }
+
+    /// A clock whose second `at` lets the lock at `path` go.
+    fn let_go_at(at: i64, path: PathBuf) -> super::super::Pace {
+        super::super::Pace::fake_then(0, move |now| {
+            if now == at {
+                fs::remove_file(&path).expect("let go");
+            }
+        })
     }
 
     fn checkpoint(world: &World) -> Result<Vec<String>, String> {
@@ -308,15 +318,9 @@ mod epic_locks_tests {
         let mut table = world.run.table().expect("table");
         table.steps[0].note = "changed".to_owned();
         world.run.save_table(&table).expect("table");
-        let path = lock;
-        let holder = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(1_500));
-            fs::remove_file(path).expect("let go");
-        });
-        let started = std::time::Instant::now();
-        checkpoint_on(&world, &world.run, &super::super::Pace::real()).expect("after the wait");
-        holder.join().expect("holder");
-        assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+        let pace = let_go_at(2, lock);
+        checkpoint_on(&world, &world.run, &pace).expect("after the wait");
+        assert_eq!(pace.now(), 2, "at the first look after");
         assert_eq!(writes(&world), 2);
     }
 
@@ -480,41 +484,6 @@ mod epic_locks_tests {
     }
 
     // ---- The loop lock --------------------------------------------------
-
-    /// A live process to stand for a loop's.
-    struct Sleeper(Child);
-
-    impl Sleeper {
-        fn new() -> Self {
-            Self(
-                std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a loop's live process
-                    .arg("120")
-                    .spawn()
-                    .expect("sleep"),
-            )
-        }
-
-        fn pid(&self) -> u32 {
-            self.0.id()
-        }
-    }
-
-    impl Drop for Sleeper {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
-    /// The pid of a process that is gone.
-    fn gone_pid() -> u32 {
-        let mut child = std::process::Command::new("true") // lint-subprocess-via-runner: ok test-only process that ends at once
-            .spawn()
-            .expect("true");
-        let pid = child.id();
-        child.wait().expect("wait");
-        pid
-    }
 
     struct NoStops;
 
@@ -715,7 +684,7 @@ mod epic_locks_tests {
     /// Acceptance 7 and 9 on one forge.
     fn one_loop(kind: ForgeKind) {
         let loops = Loops::new(kind);
-        let (a, b) = (Sleeper::new(), Sleeper::new());
+        let (a, b) = (StandIn::new(), StandIn::new());
         let first = loops.start("one", a.pid()).expect("first loop");
         assert_eq!(first[0], "protocol\t2");
         assert!(
@@ -774,7 +743,7 @@ mod epic_locks_tests {
         );
 
         // A pid now held by a process started later is taken over.
-        let c = Sleeper::new();
+        let c = StandIn::new();
         fs::write(
             loops.locks().looping,
             format!("{}\tThu Jan  1 00:00:00 2001\t/elsewhere\tmark\n", c.pid()),
@@ -792,7 +761,7 @@ mod epic_locks_tests {
     /// Acceptance 7: put back as found after a failure, and when stopped.
     fn put_back(kind: ForgeKind) {
         let loops = Loops::new(kind);
-        let a = Sleeper::new();
+        let a = StandIn::new();
         let earlier = format!("{}\t-\t/gone\tmark\n", gone_pid());
         let locks = loops.locks();
         fs::create_dir_all(locks.looping.parent().expect("dir")).expect("dir");
@@ -854,17 +823,9 @@ mod epic_locks_tests {
             format!("{} loop-start of {epic} -\n", std::process::id()),
         )
         .expect("write lock held");
-        let write = locks.write;
-        let holder = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(1_500));
-            fs::remove_file(write).expect("let go");
-        });
-        let started = std::time::Instant::now();
-        taken
-            .put_back(&super::super::Pace::real())
-            .expect("put back");
-        holder.join().expect("holder");
-        assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+        let pace = let_go_at(2, locks.write);
+        taken.put_back(&pace).expect("put back");
+        assert_eq!(pace.now(), 2, "at the first look after");
         assert_eq!(loops.lock(), Some(other));
     }
 
@@ -884,6 +845,7 @@ mod epic_locks_tests {
     /// malformed setting is refused.
     #[test]
     fn the_loops_process_is_found_past_the_shells() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let scripts = tempfile::tempdir().expect("scripts"); // lint-tempfile-dir: ok disposable shell scripts
         let path = |name: &str| scripts.path().join(name);
         fs::write(path("leaf.sh"), "echo $$ > \"$1\"\nexec sleep 120\n").expect("leaf");
@@ -1009,7 +971,7 @@ mod epic_locks_tests {
             root: plugin_root(),
             kind,
         };
-        let a = Sleeper::new();
+        let a = StandIn::new();
         let refused = loops
             .start_with(
                 "one",

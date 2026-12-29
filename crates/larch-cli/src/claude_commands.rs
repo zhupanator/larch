@@ -7,11 +7,12 @@ use crate::external_agent::{
     spawn_error_exit_code,
 };
 use crate::html::{QuoteEscaping, escape_html};
+use crate::programs::{Programs, programs};
 use crate::rendering_commands::specialist_result;
 use crate::timing_commands::record_vendor_timing;
 use larch_adapters::{
-    NoopProcessObserver, PathIntent, ProcessFileRouting, ProcessStdinRouting, SecureTempFile,
-    TemporaryRoot, TokioProcessRunner, atomic_write_utf8_in, ensure_directory_chain,
+    PathIntent, ProcessFileRouting, ProcessStdinRouting, SecureTempFile, TemporaryRoot,
+    atomic_write_utf8_in, ensure_directory_chain,
     runtime::{Cancellation, LarchRuntime},
     vendor_diagnostics::{
         read_launcher_artifact, write_failed_agent_stderr_tail, write_failure_diag,
@@ -33,7 +34,6 @@ use std::{
     num::NonZeroUsize,
     path::{Component, Path, PathBuf},
     process::ExitCode,
-    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -313,7 +313,7 @@ fn run_review(args: &ReviewArgs) -> Result<i32, String> {
         file.file_mut()
             .write_all(prompt.as_bytes())
             .map_err(|error| error.to_string())?;
-        file.file().sync_all().map_err(|error| error.to_string())?;
+        larch_core::durable::flush(file.file()).map_err(|error| error.to_string())?;
         let path = file.path().to_path_buf();
         temporary = Some(file);
         (path, 0)
@@ -324,7 +324,7 @@ fn run_review(args: &ReviewArgs) -> Result<i32, String> {
         file.file_mut()
             .write_all(rendered.as_bytes())
             .map_err(|error| error.to_string())?;
-        file.file().sync_all().map_err(|error| error.to_string())?;
+        larch_core::durable::flush(file.file()).map_err(|error| error.to_string())?;
         let path = file.path().to_path_buf();
         temporary = Some(file);
         (path, payload_bytes)
@@ -1226,7 +1226,7 @@ fn execute_claude(
     let routing =
         ProcessFileRouting::separate(output, stderr).with_stdin(ProcessStdinRouting::File(prompt));
     let scope = ShutdownScope::enter();
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
     let (result, fast_auth_failure) = runtime.block_on(run_with_auth_watch(
         &runner,
         request,
@@ -1298,7 +1298,7 @@ fn claude_request(
 }
 
 async fn run_with_auth_watch(
-    runner: &TokioProcessRunner,
+    runner: &Programs,
     request: ProcessRequest,
     cancellation: &Cancellation,
     routing: ProcessFileRouting,

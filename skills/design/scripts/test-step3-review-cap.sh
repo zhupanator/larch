@@ -10,6 +10,9 @@ APPROVAL_GATES="$ROOT/skills/design/references/approval-gates-gate-b.md"
 CLI="$ROOT/target/debug/larch"
 RUST_OWNER="$ROOT/crates/larch-cli/src/plan_review_commands.rs"
 
+# shellcheck source=crates/larch-test-support/isolation/write-program.sh
+source "$ROOT/crates/larch-test-support/isolation/write-program.sh"
+
 fail() {
     printf 'FAIL: %s\n' "$1" >&2
     exit 1
@@ -73,12 +76,11 @@ write_common_inputs() {
 write_loop_stub() {
     local dir="$1" body="$2"
     local stub="$dir/plan-review-loop-stub.sh"
-    cat >"$stub" <<EOF
+    write_program "$stub" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 $body
 EOF
-    chmod +x "$stub"
     printf '%s\n' "$stub"
 }
 
@@ -475,7 +477,7 @@ write_common_inputs "$DCHAIN"
 # after launching round 2, without writing .completed/step-3.5
 printf '{"schema_version":3,"partition_requested":false,"brainstorm_requested":false,"approve_requested":true}\n' >"$DCHAIN/run-params.json"
 chain_stub="$DCHAIN/chain-loop-stub.sh"
-cat >"$chain_stub" <<'STUBEOF'
+write_program "$chain_stub" <<'STUBEOF'
 #!/usr/bin/env bash
 set -euo pipefail
 round_num=""
@@ -489,7 +491,6 @@ mkdir -p "${DESIGN_TMPDIR:?}/plan-review/round-${round_num}"
 printf 'launched\n' >"${DESIGN_TMPDIR}/plan-review/round-${round_num}/launched.txt"
 printf 'LOOP_STATUS=complete\nACCEPTED_COUNT=1\nIMPORTANT_ACCEPTED_COUNT=1\nDEGRADED_PANEL=0\nROUNDS_COMPLETED=%s\nTALLY_PLAN_REVIEW_STATUS=ok\nAGGREGATOR_STATUS=ok\nVOTING_TALLY_FILE=\n' "$round_num"
 STUBEOF
-chmod +x "$chain_stub"
 run_driver "$DCHAIN" "$chain_stub" >/dev/null
 printf 'prior round artifact\n' >"$DCHAIN/plan-review/round-1/keep.txt"
 cat >"$DCHAIN/accepted-plan-findings.md" <<'EOF'

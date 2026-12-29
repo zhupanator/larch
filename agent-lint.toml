@@ -42,86 +42,18 @@ suppress = [
 # Excluded here rather than force-registered to preserve the dev-only opt-in
 # contract.
 #
-# scripts/test-anti-halt-banners.sh is the regression harness for the
-# anti-halt continuation banner (closes #177). The harness asserts banner
-# presence in the orchestrator SKILL.md files and absence in the pure-delegator
-# SKILL.md files that it lists.
-# It is structurally referenced from Makefile (test-anti-halt target) and
-# skills/shared/subskill-invocation.md (normative scope-list source),
-# matching the same Makefile-only pattern as the other test-* harnesses above.
-#
-# scripts/test-anti-improvised-wakeup.sh is the regression harness for the
-# project-wide guard against improvised ScheduleWakeup calls outside
-# skill-script direction. It is structurally referenced from Makefile
-# (test-anti-improvised-wakeup target) and
-# scripts/test-anti-improvised-wakeup.md (sibling contract), matching the
-# same Makefile-only pattern as the other test-* harnesses above. Both the
-# .sh and the .md are excluded below.
-#
-# scripts/test-subskill-anchors.sh is the regression harness for every
-# `<path>/SKILL.md § <heading>` citation in skills/shared/subskill-invocation.md
-# (closes #236). The harness enforces heading-anchor resolution against the
-# referenced SKILL.md files — a contract orthogonal to the invocation-wording
-# contract enforced by the pinned `agent-lint` rule S058. It is referenced
-# only from Makefile (test-subskill-anchors target) and
-# scripts/test-subskill-anchors.md (sibling contract), matching the same
-# Makefile-only pattern as the other test-* harnesses above.
-#
 # make test-implement-structure is the structural regression harness
 # for skills/implement/SKILL.md and skills/implement/references/ invariants
-# (closes #234). Companion to scripts/test-implement-rebase-macro.sh: the
-# macro harness owns Rebase Checkpoint Macro placement/registry mechanics,
+# (closes #234). Companion to the rebase macro pins of the skill-structure rule: they
+# own Rebase Checkpoint Macro placement/registry mechanics,
 # this harness owns top-level section headings (Load-Bearing Invariants /
 # NEVER List / Rebase Checkpoint Macro), the MANDATORY ↔ reference-file
 # binding, the CI-parity focus-area enum check, and the no-`see Step N
 # below|above` invariant in references/*.md. The cross-skill Consumer/
 # Contract/When-to-load header-triplet invariant moved out of this harness
-# as of #308 — see scripts/test-references-headers.sh below. It is
+# as of #308 — see crates/larch-lint/tests/prompt_text.rs. It is
 # referenced only from Makefile (test-implement-structure target), matching the
 # same Makefile-only pattern as the other test-* harnesses above.
-#
-# scripts/test-references-headers.sh is the cross-skill structural
-# regression guard for the progressive-disclosure reference header triplet
-# (closes #308). Scans every skills/*/references/*.md (flat glob, no
-# nested references/** descent) and asserts each file contains the
-# **Consumer**:, **Contract**:, and **When to load**: headers matched as
-# anchored line-start patterns (to avoid false-passes on prose or fenced-
-# code examples). Owns the triplet invariant formerly held by
-# make test-implement-structure assertion (8). Companion to
-# make test-implement-structure (/implement-specific topology) and
-# make test-research-structure (stricter
-# /research-local first-20-lines tightening layered on top of this global
-# presence check). Referenced
-# only from Makefile (test-references-headers target) and
-# scripts/test-references-headers.md (sibling contract), matching the
-# same Makefile-only pattern as the other test-* harnesses above.
-#
-# scripts/test-orchestrator-scope-sync.sh is the cross-validation harness
-# (closes #285) that asserts exact set equality between the ORCHESTRATORS /
-# DELEGATORS arrays in scripts/test-anti-halt-banners.sh and the bulleted
-# scope lists under "### Scope list" in skills/shared/subskill-invocation.md.
-# Referenced only from Makefile (test-orchestrator-scope-sync target) and
-# scripts/test-orchestrator-scope-sync.md (sibling contract); matches the
-# Makefile-only pattern as the other harnesses above.
-#
-# scripts/test-quick-mode-docs-sync.sh is the cross-validation harness
-# (closes #370) that asserts the public /implement --quick description in
-# README.md, docs/review-agents.md, and docs/workflow-lifecycle.md stays
-# aligned with the normative contract in skills/implement/SKILL.md Step 5
-# (up to 7 rounds, Cursor → Codex → Claude fallback chain, no voting panel).
-# Also pins the literal `--design-only` substring in README.md, docs/skills.md,
-# docs/workflow-lifecycle.md, and skills/implement/SKILL.md so flag rename or
-# removal in any of those four files is caught at the source (Round 2 #984 / FINDING_H).
-# Referenced only from Makefile (test-quick-mode-docs-sync target) and
-# scripts/test-quick-mode-docs-sync.md (sibling contract); matches the
-# Makefile-only pattern as the other harnesses above.
-#
-# scripts/test-implement-step2-routing.sh is the structural regression harness
-# for /implement Step 2 omitted-coder routing and /design diff-lines export.
-# Referenced only from Makefile
-# (test-implement-step2-routing target) and
-# scripts/test-implement-step2-routing.md (sibling contract); matches the
-# Makefile-only pattern as the other test-* harnesses above.
 #
 # make test-research-structure is the structural regression harness
 # for skills/research/SKILL.md and skills/research/references/ invariants
@@ -146,7 +78,7 @@ suppress = [
 # domain-rules.md and voting.md), the CI-parity focus-area enum check
 # mirroring the agent-sync UNQUOTED_FILES loop, the anti-halt banner and
 # micro-reminder substring pins (intentional overlap with
-# scripts/test-anti-halt-banners.sh for single-file fail locality, matching
+# the skill-structure banner pins for single-file fail locality, matching
 # the make test-implement-structure precedent), and the /review native
 # 2-line reference header schema (**Consumer**: and **Binding convention**:
 # in the first 20 lines — deliberately NOT the /implement
@@ -205,8 +137,6 @@ exclude = [
   "skills/implement/scripts/oos-disposition-gate.md",
   "skills/implement/scripts/test-oos-disposition-gate.md",
   "skills/implement/scripts/step-8-oos-checkpoint.md",
-  "skills/implement/scripts/test-step-8-oos-checkpoint.sh",
-  "skills/implement/scripts/test-step-8-oos-checkpoint.md",
   # Dormant Step 8 CI fixer lane: the wrapper is intentionally NOT wired into
   # skills/implement/SKILL.md yet, so S030/orphaned-skill-files flags both the
   # wrapper and its sibling test harness. The dormancy is contract-enforced by
@@ -214,7 +144,6 @@ exclude = [
   # so a SKILL.md reference is prohibited; exclude both until the lane is wired.
   "skills/implement/scripts/step-8-ci-fixer.sh",
   "skills/implement/scripts/test-step-8-ci-fixer.sh",
-  "scripts/test-implement-fence-shape.sh",
   "skills/implement/scripts/post-tracking-issue.sh",
   "skills/implement/scripts/refresh-execution-issues.sh",
   "skills/implement/scripts/write-final-report.sh",
@@ -271,12 +200,6 @@ exclude = [
   # Sibling contract:
   "scripts/pre-commit-bash-syntax.sh",
   "scripts/pre-commit-bash-syntax.md",
-  # scripts/test-effort-prose.sh is the regression harness for prompt-source
-  # max-effort prose drift. Referenced only from Makefile (test-effort-prose
-  # target), docs/linting.md, and scripts/test-effort-prose.md (sibling
-  # contract), matching the same Makefile-only pattern as other test-* harnesses.
-  "scripts/test-effort-prose.sh",
-  "scripts/test-effort-prose.md",
   # (sibling contract), matching the same Makefile-only pattern.
   # (sibling contract), matching the same Makefile-only pattern.
   # scripts/test-design-multi-round-integration.sh is a Makefile-only
@@ -339,95 +262,15 @@ exclude = [
   # (test-commit-release notes target) and its sibling docs own the contract.
   "scripts/commit-release notes.md",
   "scripts/test-commit-release notes.md",
-  # scripts/test-harness-shards-coverage.sh is the partition-invariant
-  # regression harness for the Makefile `test-harnesses-N` shard lists. It is
-  # referenced only from Makefile (test-harness-shards-coverage target) and
-  # scripts/test-harness-shards-coverage.md (sibling contract), matching the
-  # same Makefile-only pattern as the other test-* harnesses above.
-  "scripts/test-harness-shards-coverage.sh",
-  "scripts/test-harness-shards-coverage.md",
-  # scripts/test-legacy-title-prefix-literals-scope.sh — allow-listed git-grep
-  # audit for legacy bracket literals (Makefile test-legacy-title-prefix-literals-scope).
-  "scripts/test-legacy-title-prefix-literals-scope.sh",
-  # skills/implement/scripts/test-implement-relevant-checks-anti-halt.sh is
-  # callouts in skills/implement/SKILL.md (issue #1381). Referenced only from
-  # Makefile (test-implement-relevant-checks-anti-halt target) and the sibling
-  # contract below, matching the same Makefile-only pattern as the other
-  # skill-local test harnesses.
-  "skills/implement/scripts/test-implement-relevant-checks-anti-halt.sh",
-  # skills/research/scripts/test-research-angle-prompts.sh is the structural
-  # regression guard for the fixed-shape angle-prompt mapping in
-  # skills/research/references/research-phase.md. Referenced only from
-  # Makefile (test-research-angle-prompts target) and the sibling
-  # skills/research/scripts/test-research-angle-prompts.md (contract),
-  # matching the same Makefile-only pattern as the other test-* harnesses above.
-  "skills/research/scripts/test-research-angle-prompts.sh",
-  "scripts/test-anti-halt-banners.sh",
-  "scripts/test-anti-improvised-wakeup.sh",
-  "scripts/test-anti-improvised-wakeup.md",
-  # scripts/test-triage-structure.sh is the Makefile-only structural harness
-  # for skills/triage/SKILL.md. Same dead-script false-positive pattern.
-  "scripts/test-triage-structure.sh",
   "skills/design/scripts/test-findings-classification.sh",
   "skills/design/scripts/decompose-prompts/decomposition-specialist.txt",
   "skills/design/scripts/decompose-prompts/dependency-analyst.txt",
   "skills/design/scripts/decompose-prompts/scope-minimalist.txt",
   "skills/design/scripts/decompose-prompts/risk-isolation.txt",
   "skills/design/scripts/decompose-prompts/_common-tail.txt",
-  "scripts/test-implement-rebase-macro.sh",
   # pr-prep materialize failure with manifest OOS (Makefile
   # test-ship-pr-oos-pr-prep target). Same Makefile-only pattern as
   # test-ship-pr-rebase.sh.
-  # scripts/test-implement-step8-exit3-first-fixer.sh — structural pins for the
-  # first-fixer-non-health autonomous CI-fix path in skills/implement/SKILL.md.
-  # Makefile test-implement-step8-exit3-first-fixer target; sibling contract
-  # scripts/test-implement-step8-exit3-first-fixer.md.
-  "scripts/test-implement-step8-exit3-first-fixer.sh",
-  "scripts/test-implement-step8-exit3-first-fixer.md",
-  # scripts/test-plan-adequacy-audit.sh — editorial pins for the preflight
-  # plan-adequacy audit block in skills/implement/SKILL.md (issue #2485).
-  "scripts/test-plan-adequacy-audit.sh",
-  # scripts/test-implement-positional-issue.sh — pins /implement argv surface
-  # (positional issue, removed flags list) for issue #2485.
-  "scripts/test-implement-positional-issue.sh",
-  # scripts/test-implement-timing-rehydration.sh pins /implement's
-  # timing-aware session-env rehydration template so timing-ledger/report calls
-  # stay scoped to the per-run ledger instead of falling back to the cwd-hash
-  # shared ledger. Referenced only from Makefile
-  # (test-implement-timing-rehydration target) and the sibling contract.
-  "scripts/test-implement-timing-rehydration.sh",
-  "scripts/test-implement-step2-routing.sh",
-  "scripts/test-implement-step2-routing.md",
-  # scripts/test-implement-cleanup-roundtrip.sh is the round-trip integration
-  # test for the EXPECTED_TMPDIR_BASENAME_PREFIX state-file convention used by
-  # skills/implement/SKILL.md Steps 13.5 and 14 and validated by
-  # Rust implement_finalize_commands::cleanup_target_ok (closes #1572).
-  # Referenced only from Makefile (test-implement-cleanup-roundtrip target)
-  # and scripts/test-implement-cleanup-roundtrip.md (sibling contract),
-  # matching the same Makefile-only pattern as other test-implement-* harnesses.
-  "scripts/test-implement-cleanup-roundtrip.sh",
-  # same Makefile-only pattern as the other test-* harnesses above.
-  # scripts/test-implement-anti-halt.sh is the step-boundary anti-halt
-  # regression harness for skills/implement/SKILL.md (specific per-boundary
-  # literal pins) and the SSOT section heading in
-  # skills/shared/subskill-invocation.md, plus spot-checks for the
-  # highest-value blockquotes in skills/design/SKILL.md,
-  # skills/design/SKILL.md, and skills/review/SKILL.md (closes #1606).
-  # Referenced only from Makefile (test-implement-anti-halt target) and the
-  # sibling scripts/test-implement-anti-halt.md (contract), matching the same
-  # Makefile-only pattern as the other test-implement-* harnesses above.
-  "scripts/test-implement-anti-halt.sh",
-  "scripts/test-implement-anti-halt.md",
-  "scripts/test-references-headers.sh",
-  "scripts/test-subskill-anchors.sh",
-  # scripts/test-extinct-notification-stack.sh is the regression harness that
-  # keeps the retired notification guard stack tokens absent (companion to
-  # "Remove obsolete notification guard stack"). Referenced only from Makefile
-  # (test-extinct-notification-stack target), matching the same Makefile-only
-  # pattern as the other test-* harnesses above.
-  "scripts/test-extinct-notification-stack.sh",
-  "scripts/test-orchestrator-scope-sync.sh",
-  "scripts/test-quick-mode-docs-sync.sh",
   # test harness ships with no runtime consumers yet. Phase 3 is the
   # first consumer via skills/implement/SKILL.md (not in this phase).
   # Agent-lint does not follow sibling `source` directives or Makefile targets.
@@ -449,7 +292,6 @@ exclude = [
   # They are referenced only from Makefile targets, docs/linting.md, and
   # sibling contracts.
   "scripts/test-token-vendor-scrapers.sh",
-  "scripts/test-render-cost-line-callsites.sh",
   # offline regression harnesses for the /implement timing-reporting PoC
   # (parallel to the token-reporting harnesses above). They are referenced
   # only from Makefile targets, docs/linting.md, and sibling contracts.
@@ -458,8 +300,6 @@ exclude = [
   # from the owning SKILL.md by design — contributors discover them by
   # editing the sibling .sh). Excluded from S030/orphaned-skill-files.
   "scripts/test-token-vendor-scrapers.md",
-  "skills/research/scripts/test-research-angle-prompts.md",
-  "skills/implement/scripts/test-implement-relevant-checks-anti-halt.md",
   "scripts/test-external-tool-registry.md",
   # agents/_implementer-base.md is a source-of-truth prompt fragment consumed
   # by generated implementer prompts, not an invokable agent with frontmatter.
@@ -469,9 +309,7 @@ exclude = [
   "scripts/test-hook-anti-read-poll.md",
   "scripts/hook-anti-read-poll.md",
   "scripts/sessionstart-statusline.md",
-  "scripts/test-triage-structure.md",
   "skills/design/scripts/test-findings-classification.md",
-  "scripts/test-implement-timing-rehydration.md",
   # tmpdir-corruption hardening (#1339): redact-tmpdir-paths.sh is invoked
   # via shell variable indirection ($REDACT_TMPDIR_HELPER) — agent-lint's
   # G004/dead-script rule scans SKILL.md/hooks.json/settings.json for
@@ -479,12 +317,10 @@ exclude = [
   # so it would otherwise be flagged. The four test-* harnesses follow the
   # same Makefile-only pattern as the other test-* entries above:
   # referenced only from Makefile (test-redact-tmpdir-paths,
-  # test-cache-key-discipline, test-cache-key-runtime-audit,
+  # test-cache-key-runtime-audit,
   # test-finalize-sanity-check targets) and their sibling .md contracts.
   "scripts/test-cache-root-validation.sh",
   "scripts/test-cache-root-validation.md",
-  "scripts/test-cache-key-discipline.sh",
-  "scripts/test-cache-key-discipline.md",
   "scripts/test-cache-key-runtime-audit.sh",
   "scripts/test-cache-key-runtime-audit.md",
   # scripts/larch.sh gh remote-repo is the one-URL/one-remote-name parser the
@@ -648,6 +484,8 @@ files = [
   "agents/claude-implementer.md",
   "agents/claude-self-reviewer.md",
   "agents/debater.md",
+  "agents/epic-fixer.md",
+  "agents/epic-owner.md",
   "agents/code-reviewer.md",
   "skills/implement/prompts/codex-implementer.md",
   "skills/implement/prompts/cursor-implementer.md",
@@ -695,6 +533,8 @@ files = [
   "agents/claude-implementer.md",
   "agents/claude-self-reviewer.md",
   "agents/debater.md",
+  "agents/epic-fixer.md",
+  "agents/epic-owner.md",
   "skills/implement/prompts/codex-implementer.md",
   "skills/implement/prompts/cursor-implementer.md",
   "agents/issue-dedup.md",
@@ -1011,12 +851,12 @@ roots = [
   "skills/shared/readability-style.md",
   "skills/shared/run-lifecycle.md",
 ]
-root-max-lines = 363
-root-max-tokens = 7067
-root-max-content-tokens = 7038
-closure-max-lines = 363
-closure-max-tokens = 7067
-closure-max-content-tokens = 7038
+root-max-lines = 365
+root-max-tokens = 7163
+root-max-content-tokens = 7133
+closure-max-lines = 365
+closure-max-tokens = 7163
+closure-max-content-tokens = 7133
 
 [[lint.prompt-source-budgets]]
 name = "epic-session"
@@ -1025,40 +865,49 @@ conditional-sources = [
   "skills/shared/bgjob-wait.md",
   "skills/implement-epic/references/v2/debugged.md",
 ]
-root-max-lines = 230
-root-max-tokens = 13141
-root-max-content-tokens = 13126
-closure-max-lines = 230
-closure-max-tokens = 13141
-closure-max-content-tokens = 13126
+root-max-lines = 232
+root-max-tokens = 13632
+root-max-content-tokens = 13616
+closure-max-lines = 232
+closure-max-tokens = 13632
+closure-max-content-tokens = 13616
 conditional-max-lines = 163
-conditional-max-tokens = 3652
-conditional-max-content-tokens = 3642
+conditional-max-tokens = 3664
+conditional-max-content-tokens = 3654
 
 [[lint.prompt-source-budgets]]
 name = "epic-owner"
-roots = ["skills/implement-epic/references/v2/owner.md"]
-conditional-sources = ["skills/implement-epic/references/v2/bug-report.md"]
-root-max-lines = 134
-root-max-tokens = 7809
-root-max-content-tokens = 7803
-closure-max-lines = 134
-closure-max-tokens = 7809
-closure-max-content-tokens = 7803
-conditional-max-lines = 19
-conditional-max-tokens = 449
-conditional-max-content-tokens = 447
+roots = [
+  "agents/epic-owner.md",
+  "skills/implement-epic/references/v2/owner.md",
+]
+conditional-sources = [
+  "skills/implement-epic/references/v2/bug-report.md",
+  "skills/implement-epic/references/v2/owner-cases.md",
+]
+root-max-lines = 168
+root-max-tokens = 8349
+root-max-content-tokens = 8343
+closure-max-lines = 168
+closure-max-tokens = 8349
+closure-max-content-tokens = 8343
+conditional-max-lines = 45
+conditional-max-tokens = 1258
+conditional-max-content-tokens = 1254
 
 [[lint.prompt-source-budgets]]
 name = "epic-fixer"
-roots = ["skills/implement-epic/references/v2/fix.md"]
+roots = [
+  "agents/epic-fixer.md",
+  "skills/implement-epic/references/v2/fix.md",
+]
 conditional-sources = ["skills/implement-epic/references/v2/bug-report.md"]
-root-max-lines = 64
-root-max-tokens = 2179
-root-max-content-tokens = 2173
-closure-max-lines = 64
-closure-max-tokens = 2179
-closure-max-content-tokens = 2173
+root-max-lines = 94
+root-max-tokens = 3074
+root-max-content-tokens = 3067
+closure-max-lines = 94
+closure-max-tokens = 3074
+closure-max-content-tokens = 3067
 conditional-max-lines = 19
 conditional-max-tokens = 449
 conditional-max-content-tokens = 447
@@ -1087,12 +936,12 @@ conditional-sources = [
   "skills/shared/review/search.md",
   "skills/implement-epic/references/v2/bug-report-cli.md",
 ]
-root-max-lines = 84
-root-max-tokens = 1452
-root-max-content-tokens = 1445
-closure-max-lines = 84
-closure-max-tokens = 1452
-closure-max-content-tokens = 1445
+root-max-lines = 87
+root-max-tokens = 1535
+root-max-content-tokens = 1527
+closure-max-lines = 87
+closure-max-tokens = 1535
+closure-max-content-tokens = 1527
 conditional-max-lines = 34
 conditional-max-tokens = 780
 conditional-max-content-tokens = 776
@@ -1102,11 +951,11 @@ name = "epic-discuss"
 roots = ["skills/implement-epic/references/v2/discuss.md"]
 conditional-sources = ["skills/implement-epic/references/v2/bug-report-cli.md"]
 root-max-lines = 52
-root-max-tokens = 693
-root-max-content-tokens = 689
+root-max-tokens = 752
+root-max-content-tokens = 748
 closure-max-lines = 52
-closure-max-tokens = 693
-closure-max-content-tokens = 689
+closure-max-tokens = 752
+closure-max-content-tokens = 748
 conditional-max-lines = 17
 conditional-max-tokens = 307
 conditional-max-content-tokens = 305
@@ -1115,12 +964,12 @@ conditional-max-content-tokens = 305
 name = "epic-check"
 roots = ["skills/implement-epic/references/v2/check.md"]
 conditional-sources = ["skills/implement-epic/references/v2/bug-report-cli.md"]
-root-max-lines = 68
-root-max-tokens = 1013
-root-max-content-tokens = 1007
-closure-max-lines = 68
-closure-max-tokens = 1013
-closure-max-content-tokens = 1007
+root-max-lines = 69
+root-max-tokens = 1066
+root-max-content-tokens = 1061
+closure-max-lines = 69
+closure-max-tokens = 1066
+closure-max-content-tokens = 1061
 conditional-max-lines = 17
 conditional-max-tokens = 307
 conditional-max-content-tokens = 305

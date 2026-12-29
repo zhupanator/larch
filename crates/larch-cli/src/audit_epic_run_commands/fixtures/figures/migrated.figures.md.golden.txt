@@ -244,6 +244,26 @@ Unknown: no owner's transcript was found on the machine that read the epic (2 ow
 
 Unknown: no owner's transcript was found on the machine that read the epic (2 owners).
 
+### Engineering agents by kind
+
+Unknown: no owner's or fixer's transcript was found on the machine that read the epic (2 agents).
+
+### Engineering requests by operation
+
+Unknown: no owner's or fixer's transcript was found on the machine that read the epic (2 agents).
+
+### Context at pushes and repair decisions
+
+Unknown: no owner's or fixer's transcript was found on the machine that read the epic (2 agents).
+
+### Text read again
+
+Unknown: no owner's or fixer's transcript was found on the machine that read the epic (2 agents).
+
+### Asked and observed assignments
+
+Unknown: no owner's or fixer's transcript was found on the machine that read the epic (2 agents).
+
 ## Steps
 
 One row a step, in the state's order. *Dollars* and *Agents* are those of the cost rows charged to the step in the sessions covered, a reviewer's CLI call among them, a line each attempt; - with none. *Risk* is the level its timeline's last risk line names, - with none. *Rounds* to *Red after agreed* are the state's: its review rounds; the findings that block and those that don't; those that *Reached the cap* of rounds; those the owner *Decided alone*; and the times CI went red after agreement. They are - for a step not reviewed. A step is reviewed when the state has a review or a round of it, or has it in review, and some session of the epic charged a review agent or a reviewer's CLI review call to it.
@@ -451,7 +471,7 @@ The session agent's context, in tokens. *Opening*: at its first request. *First 
 
 | Session | Model | The skill's | Same | Evidence |
 |---|---|---|---|---|
-| `20251220T080000Z` | - | sonnet | unknown | `costs:20251220T080000Z` |
+| `20251220T080000Z` | - | opus | unknown | `costs:20251220T080000Z` |
 
 One row a cost row of the loop driver. *The skill's*: the model family `/implement-epic` names for it. *Same* compares each of the row's models with it by family.
 

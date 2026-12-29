@@ -14,10 +14,11 @@
 use super::{
     Outcome, Run, Verb,
     binding::with_forge,
+    bindings,
     cleaning::CLONES,
     clone, locks,
     merge_target::change_and_url,
-    rows,
+    programs, rows,
     same::{LocalGit, id, is_ancestor},
     steps::settle_files,
 };
@@ -71,20 +72,35 @@ fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-/// A worker's clone whose objects a bare clone reads in place, so that only
-/// what it lacks is fetched (#10045): a whole history took minutes. The shared
-/// lock keeps a cleaning from deleting it meanwhile.
+/// A worker's clone whose objects a bare clone reads in place, and a new clone
+/// of a step copies, so that only what it lacks is fetched (#10045, #10100): a
+/// whole history took minutes. The shared lock keeps a cleaning from deleting it meanwhile.
 pub(super) struct Lender {
-    objects: PathBuf,
-    _lock: fs::File,
+    git: PathBuf,
+    lock: fs::File,
+}
+
+/// Unlocked by name: a child that another thread is starting has a copy of the
+/// open file until it becomes its program, and the lock would last as long.
+impl Drop for Lender {
+    fn drop(&mut self) {
+        let _ = self.lock.unlock();
+    }
 }
 
 impl Lender {
-    /// The first clone of `url` in a step of a run beneath `runs` that no
-    /// cleaning holds. A clone that lacks objects of its own lends none.
+    /// The clone's own repository, its `.git`.
+    pub(super) fn repository(&self) -> &Path {
+        &self.git
+    }
+
+    /// The first clone of `url`, by the names of the run and the step, in a step
+    /// of a run beneath `runs` that no cleaning holds. A clone that lacks objects of its own lends none.
     pub(super) fn find(runs: &Path, url: &str) -> Option<Self> {
         let below = |dir: &Path| {
-            let names = super::file_names(dir).into_iter();
+            let mut names = super::file_names(dir);
+            names.sort();
+            let names = names.into_iter();
             names.map(|name| dir.join(name)).collect::<Vec<_>>()
         };
         let steps = below(runs)
@@ -103,10 +119,8 @@ impl Lender {
             let partial = below(&objects.join("pack"))
                 .iter()
                 .any(|pack| pack.extension().is_some_and(|ext| ext == "promisor"));
-            (objects.is_dir() && !partial && !git.join("shallow").exists()).then_some(Self {
-                objects,
-                _lock: lock,
-            })
+            (objects.is_dir() && !partial && !git.join("shallow").exists())
+                .then_some(Self { git, lock })
         })
     }
 }
@@ -114,7 +128,7 @@ impl Lender {
 /// Where the skill keeps this machine's runs: `loop-start`'s `--scratch` is
 /// the temporary directory.
 fn runs_dir() -> PathBuf {
-    std::env::temp_dir().join("implement-epic")
+    bindings::temp_dir().join("implement-epic")
 }
 
 /// A bare clone of the target project, with the PR's head at
@@ -165,7 +179,7 @@ impl Bare {
             .map_err(|error| format!("the bare clone's {error}"))?;
         if let Some(lender) = &lender {
             let list = dir.join("objects/info/alternates");
-            fs::write(&list, format!("{}\n", lender.objects.display()))
+            fs::write(&list, format!("{}\n", lender.git.join("objects").display()))
                 .map_err(|error| format!("{}: {error}", list.display()))?;
         }
         let add = RemoteMutationRequest::Add {
@@ -216,9 +230,7 @@ impl Bare {
         };
         self.git
             .runtime
-            .block_on(self.remote.cli()?.fetch(request, &self.remote.cancellation))
-            .map(drop)
-            .map_err(|error| clone::failed(&format!("fetch {source}"), &error))
+            .block_on(self.remote.fetch(&format!("fetch {source}"), request))
     }
 
     fn repository(&self) -> Result<GixRepository, String> {
@@ -512,12 +524,14 @@ pub(super) async fn carry(
     let target = target_of(forge, pr).await?;
     // The Git work runs runtimes of its own, so it runs on a thread apart
     // from the landing's.
-    std::thread::scope(|scope| {
+    let result = std::thread::scope(|scope| {
         scope
-            .spawn(|| carry_to(run, step, pr, &target, from, to))
+            .spawn(programs::handed_on(|| {
+                carry_to(run, step, pr, &target, from, to)
+            }))
             .join()
-            .map_err(|_| "lift-carry's Git work panicked".to_owned())?
-    })
+    });
+    programs::joined(result, "lift-carry's Git work")?
 }
 
 /// Decide whether a lift at `from` carries to `to`, writing the record when

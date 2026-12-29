@@ -1811,6 +1811,8 @@ pub fn render_final_summary(arguments: &[OsString]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use larch_test_support::{AnsweringRunner, ProcessOutputBuilder};
+    use std::sync::Arc;
 
     fn os(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
@@ -2412,6 +2414,12 @@ mod tests {
 
     #[test]
     fn enrichment_writes_and_degrades_summaries() {
+        // The assessments of the issues are asked for once, and may fail.
+        let runner = Arc::new(AnsweringRunner::new(|asked| {
+            let asks = asked.words.first().is_some_and(|word| word == "claude");
+            asks.then(|| ProcessOutputBuilder::failure(1).build())
+        }));
+        crate::programs::set_test_programs(runner.clone());
         let dir = tempfile::tempdir().expect("tmp");
         let out = dir.path().join("final-summary.md");
         fs::write(&out, "BODY\n").expect("write");
@@ -2424,6 +2432,7 @@ mod tests {
         // Degraded recovery path returns non-zero and appends a warning log.
         assert_eq!(enriched_degraded_recovery(dir.path(), &out, None), 1);
         assert!(dir.path().join("execution-issues.md").is_file());
+        assert_eq!(runner.asked().len(), 1);
     }
 
     #[test]

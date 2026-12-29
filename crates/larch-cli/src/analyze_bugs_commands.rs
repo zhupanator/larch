@@ -3171,22 +3171,19 @@ fn safe_sweep_path(value: &str) -> bool {
 }
 
 fn runtime_harnesses(paths: &[String]) -> Vec<String> {
-    [
-        ("skills/implement/", "test-architectural-guidelines-step"),
-        (
-            "scripts/test-implement-anti-halt.sh",
-            "test-implement-anti-halt",
-        ),
-    ]
-    .into_iter()
-    .filter(|(prefix, _)| paths.iter().any(|path| path.starts_with(prefix)))
-    .map(|(_, target)| target.to_owned())
-    .collect()
+    if paths
+        .iter()
+        .any(|path| path.starts_with("skills/implement/"))
+    {
+        vec!["test-architectural-guidelines-step".to_owned()]
+    } else {
+        Vec::new()
+    }
 }
 
 fn runtime_uncovered_zones(paths: &[String]) -> Vec<String> {
     const ZONES: &[&str] = &["skills/", "scripts/", "hooks/", "agents/"];
-    const HARNESSES: &[&str] = &["skills/implement/", "scripts/test-implement-anti-halt.sh"];
+    const HARNESSES: &[&str] = &["skills/implement/"];
     paths
         .iter()
         .filter_map(|path| {
@@ -5216,11 +5213,15 @@ mod tests {
         validate_evidence_token, zones_for_files,
     };
     use crate::github_service::with_test_github_service;
+    use crate::programs::set_test_programs;
     use larch_adapters::{GixRepository, github::OctocrabGitHubService, unified_blob_diff};
     use larch_core::{
         BUG_PREFIX, GitHubIssue, GitHubIssueState, GitPath, RepositoryRead, Revision,
     };
-    use larch_test_support::{GitFixture, GitRepository, IssueServiceExchange, IssueServiceStub};
+    use larch_test_support::{
+        AnsweringRunner, GitFixture, GitRepository, IssueServiceExchange, IssueServiceStub,
+        ProcessOutputBuilder,
+    };
     use serde_json::{Value, json};
 
     fn write_ingest_fixture(
@@ -5639,9 +5640,7 @@ mod tests {
 
     #[test]
     fn prefetch_command_writes_the_private_handoff_from_typed_github_data() {
-        let repository = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("fixture repository");
+        let repository = GitRepository::in_process(GitFixture::Unborn);
         repository
             .write(
                 "python/larch/bug.py",
@@ -5972,9 +5971,7 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)] // One fixture verifies every required evidence outcome and fallback.
     fn prefetch_bundle_collects_bounded_synced_main_evidence() {
-        let repository = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("fixture repository");
+        let repository = GitRepository::in_process(GitFixture::Unborn);
         repository
             .write("python/larch/bug.py", b"def old_name():\n    return 1\n")
             .expect("initial source");
@@ -6239,9 +6236,7 @@ mod tests {
 
     #[test]
     fn runtime_ranks_unique_shas_and_maps_static_harnesses() {
-        let repository = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("fixture repository");
+        let repository = GitRepository::in_process(GitFixture::Unborn);
         repository
             .write("README.md", b"first runtime commit\n")
             .expect("first source");
@@ -6282,14 +6277,8 @@ mod tests {
         .expect("runtime result JSON");
         assert_eq!(result.get("fix_sha"), Some(&json!(newer)));
         assert_eq!(
-            super::runtime_harnesses(&[
-                "skills/implement/SKILL.md".to_owned(),
-                "scripts/test-implement-anti-halt.sh".to_owned(),
-            ]),
-            vec![
-                "test-architectural-guidelines-step".to_owned(),
-                "test-implement-anti-halt".to_owned(),
-            ]
+            super::runtime_harnesses(&["skills/implement/SKILL.md".to_owned()]),
+            vec!["test-architectural-guidelines-step".to_owned()]
         );
         assert_eq!(
             super::runtime_uncovered_zones(&[
@@ -6304,9 +6293,7 @@ mod tests {
 
     #[test]
     fn runtime_command_discovers_and_executes_a_changed_python_test() {
-        let repository = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("fixture repository");
+        let repository = GitRepository::in_process(GitFixture::Unborn);
         repository
             .write("README.md", b"initial runtime fixture\n")
             .expect("initial source");
@@ -6317,15 +6304,6 @@ mod tests {
                 b"def test_runtime_fixture():\n    assert True\n",
             )
             .expect("runtime test");
-        // A fixture-local module keeps this Rust-only test independent of a
-        // host pytest installation while asserting that runtime discovery
-        // forwards the changed test path to the fixed command.
-        repository
-            .write(
-                "pytest.py",
-                b"from pathlib import Path\nimport runpy\nimport sys\n\nexpected = 'python/tests/test_runtime_fixture.py'\nif expected not in sys.argv:\n    raise SystemExit(2)\nPath('.runtime-pytest-shim-ran').write_text('ran\\n')\nnamespace = runpy.run_path(expected)\nnamespace['test_runtime_fixture']()\n",
-            )
-            .expect("pytest fixture module");
         commit_fixture(&repository, "add runtime test");
         let reader = GixRepository::open(repository.root()).expect("open fixture repository");
         let fix_sha = reader
@@ -6353,6 +6331,25 @@ mod tests {
             repository.root().as_os_str().to_os_string(),
         ];
 
+        // Runtime discovery forwards the changed test's path to the fixed command.
+        let base = run_dir.join("runtime-pytest-tmp").join(&fix_sha);
+        let line = [
+            "python3",
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            "--basetemp",
+            base.to_str().expect("UTF-8"),
+            "--",
+            "python/tests/test_runtime_fixture.py",
+        ]
+        .map(str::to_owned);
+        let pytest = Arc::new(AnsweringRunner::new(move |asked| {
+            (asked.words == line).then(|| ProcessOutputBuilder::success().build())
+        }));
+        set_test_programs(pytest.clone());
+
         assert_eq!(runtime(&arguments), ExitCode::SUCCESS);
         let artifact: Value = serde_json::from_str(
             &fs::read_to_string(run_dir.join("runtime-results.jsonl")).expect("runtime results"),
@@ -6360,11 +6357,10 @@ mod tests {
         .expect("runtime result JSON");
         assert_eq!(artifact.get("schema_version"), Some(&json!("1")));
         assert_eq!(artifact.get("fix_sha"), Some(&json!(fix_sha)));
-        assert_eq!(
-            fs::read_to_string(repository.root().join(".runtime-pytest-shim-ran"))
-                .expect("pytest fixture marker"),
-            "ran\n"
-        );
+        let asked = pytest.asked();
+        let root = repository.root().canonicalize().expect("root");
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].directory.canonicalize().expect("root"), root);
         assert_eq!(
             artifact.pointer("/components/0/status"),
             Some(&json!("passed"))
@@ -6670,9 +6666,7 @@ mod tests {
             .join("\n");
         ledger_text.push_str("\nnot-json\n");
         fs::write(&ledger, ledger_text).expect("ledger");
-        let repository = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("fixture sweep repository");
+        let repository = GitRepository::in_process(GitFixture::Unborn);
         repository
             .write("README.md", b"sweep report fixture\n")
             .expect("sweep fixture source");

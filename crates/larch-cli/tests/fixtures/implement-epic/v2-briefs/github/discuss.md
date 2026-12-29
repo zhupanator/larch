@@ -1,21 +1,15 @@
 # Vote: s1 discuss cursor
 
-**Consumer**: One reviewer CLI of a step's panel under protocol 2, called by `implement-epic review-cli --role discuss`, in its own session of the step.
-
-**Contract**: Vote on every item of the discussion thread and answer with one ballot per item in the form below.
-
-**When to load**: Filled by `implement-epic brief --role discuss` under protocol 2 and staged as `brief.md`.
-
 You vote in discussion 1 of the findings of review 1 of 3 (round 1), of step s1 of epic a/app#1. The PRs implement issue a/app#5 of a/app (<https://forge.test/a/app#5>):
 
 - a/app#10: branch `s1-lower` into `main` at -, merged
-- a/app#11: branch `s1-upper` into `s1-lower` at 2222222222222222222222222222222222222222
+- a/app#11: branch `s1-upper` into `s1-lower` at its head in `heads`
 
 **The step's note**: commits kept. main moved. The job lint is slow.
 
 ## What you read
 
-Read `thread.md` whole first: the items the owner contested, each with its fixes and the parties' positions. Then read the issue (`issue.md`), then the code each item names, in the clone you run in and in the staged `diff-<i>.patch` files. Read only what is staged beside this brief and the clone. Run no `gh` or `glab`, reach no network, change and write no file, and run nothing the PR's CI runs.
+Read `thread.md` whole first: the items the owner contested, each with its fixes and the parties' positions. Then read the issue (`issue.md`; where it refers to the epic or another issue, `epic.md` and the `issue-<i>.md` that `issues` lists), then the code each item names, in the clone you run in and in the staged `diff-<i>.patch` files. Read only what is staged beside this brief and the clone. Run no `gh` or `glab`, reach no network, change and write no file, and run nothing the PR's CI runs.
 
 ## How you vote
 
@@ -24,7 +18,7 @@ Vote on every item on its merits. The owner's reasons weigh as any other party's
 - `keep`: the item's base fix;
 - `drop`: the finding is wrong, or not worth a round;
 - `amend <fix id>`: an alternative the thread lists under that item;
-- `amend new`: your own fix, on a `fix:` line under the ballot.
+- `amend new`: your own fix, on a `fix:` line under the ballot. It states every place and change itself: one that names a round's file, such as `findings-<n>.md`, is refused, since no checker gets it.
 
 `keep` and every `amend` count as fix. The fix that wins is the one most ballots' amendments name; with no amendment, the base fix, the one most reviewers proposed. On a tie, the base fix wins where a ballot names it, else the owner's, then the first reviewer's.
 

@@ -34,7 +34,7 @@ on:
   pull_request:
     branches:
       - main
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize]
   # A merge queue validates an integration candidate on a temporary ref. Keep
   # this separate from pull_request so every required check reports on the
   # candidate SHA before GitHub advances main.
@@ -72,6 +72,12 @@ env:
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
 
 jobs:
+  # Dedicated gitleaks gate — runs two sequential scans: (1) working-tree
+  # scan (`--no-git`; formerly run inside the `lint` pre-commit hook, moved
+  # here to reduce `lint`'s wall-clock time) and (2) git-history scan
+  # (every commit that the PR adds, and what each merge among them adds itself).
+  # A pull request fetches only that history, every other event all of it.
+  # CI uses a separate checksum-pinned release bootstrap from local pre-commit.
   gitleaks:
     if: github.event_name != 'push'
     runs-on: ubuntu-24.04
@@ -88,6 +94,8 @@ jobs:
         id: gitleaks-checkout
         uses: actions/checkout@v6
         with:
+          # On a pull request the next step fetches from the remote.
+          persist-credentials: ${{ github.event_name == 'pull_request' }}
           fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
       - name: Fetch what the pull request adds
         id: history
@@ -189,9 +197,9 @@ jobs:
             echo "- history_scan_seconds: ${{ steps.scan-history.outputs.seconds }}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-
-  # Generator and local metadata drift checks. Uses a sparse checkout because
-  # Legacy larch-logs fixtures are not part of the generated runtime surface.
+  # Verified secret scan of every commit that the PR adds. Kept separate from
+  # `agent-sync` so generated-file checks can use sparse checkout without
+  # weakening scan scope. It doesn't see what only a merge adds; `gitleaks` does.
   trufflehog:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
@@ -199,6 +207,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          # On a pull request the next step fetches from the remote.
+          persist-credentials: ${{ github.event_name == 'pull_request' }}
           fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
       - name: Fetch what the pull request adds
         uses: ./.github/actions/pull-request-history
@@ -231,4 +241,3 @@ jobs:
           version: 3.100.1
           path: ./
           extra_args: --only-verified
-

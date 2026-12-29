@@ -926,7 +926,7 @@ fn private_write(path: &Path, text: &str) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
         file.write_all(text.as_bytes())
             .map_err(|error| error.to_string())?;
-        file.sync_all().map_err(|error| error.to_string())?;
+        larch_core::durable::flush(&file).map_err(|error| error.to_string())?;
         #[cfg(unix)]
         {
             fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))

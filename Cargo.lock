@@ -1528,6 +1528,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "git2"
+version = "0.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c497be5cd0f0d090cea6eb2dfc4a241900a884379509ab78d7cca2a30f5b8150"
+dependencies = [
+ "bitflags 2.13.2",
+ "libc",
+ "libgit2-sys",
+]
+
+[[package]]
 name = "gix"
 version = "0.91.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3226,7 +3237,7 @@ dependencies = [
 
 [[package]]
 name = "larch-adapters"
-version = "61.2.0"
+version = "61.3.0"
 dependencies = [
  "automod",
  "aws-config",
@@ -3272,7 +3283,7 @@ dependencies = [
 
 [[package]]
 name = "larch-cli"
-version = "61.2.0"
+version = "61.3.0"
 dependencies = [
  "assert_cmd",
  "automod",
@@ -3287,6 +3298,7 @@ dependencies = [
  "larch-harness-mark",
  "larch-lint",
  "larch-test-support",
+ "larch-unit-test-starts",
  "nix",
  "num-bigint 0.5.1",
  "octocrab",
@@ -3306,7 +3318,7 @@ dependencies = [
 
 [[package]]
 name = "larch-core"
-version = "61.2.0"
+version = "61.3.0"
 dependencies = [
  "automod",
  "csv",
@@ -3317,6 +3329,7 @@ dependencies = [
  "num-bigint 0.5.1",
  "proptest",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -3332,11 +3345,11 @@ dependencies = [
 
 [[package]]
 name = "larch-harness-mark"
-version = "61.2.0"
+version = "61.3.0"
 
 [[package]]
 name = "larch-lint"
-version = "61.2.0"
+version = "61.3.0"
 dependencies = [
  "assert_cmd",
  "automod",
@@ -3345,6 +3358,7 @@ dependencies = [
  "csv",
  "globset",
  "inventory",
+ "larch-test-support",
  "predicates",
  "proc-macro2",
  "pulldown-cmark",
@@ -3360,22 +3374,34 @@ dependencies = [
 
 [[package]]
 name = "larch-test-support"
-version = "61.2.0"
+version = "61.3.0"
 dependencies = [
  "flate2",
+ "git2",
  "larch-adapters",
  "larch-core",
  "nix",
+ "rustix",
  "serde",
  "serde_json",
  "tar",
  "tempfile",
  "tokio",
+ "toml",
+]
+
+[[package]]
+name = "larch-unit-test-starts"
+version = "61.3.0"
+dependencies = [
+ "cc",
+ "larch-test-support",
+ "syn 3.0.10",
 ]
 
 [[package]]
 name = "larch-validate"
-version = "61.2.0"
+version = "61.3.0"
 dependencies = [
  "tempfile",
 ]
@@ -3391,6 +3417,18 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "libgit2-sys"
+version = "0.19.0+2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0124c60fca92c1c21f68e342143c8f40e8731af94856c6bfde41ef0ee2de0750"
+dependencies = [
+ "cc",
+ "libc",
+ "libz-sys",
+ "pkg-config",
+]
 
 [[package]]
 name = "libloading"
@@ -3420,6 +3458,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28d0a00925a9f930d679b6789b721e3a7f9ed110f41b86d2497caa780c3a070a"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "libz-sys"
+version = "1.1.33"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fee3f59f4321dab0c78d828942e7aa09d0bd8ad6e78a501977e6bf3d02938045"
+dependencies = [
+ "cc",
+ "libc",
+ "pkg-config",
+ "vcpkg",
 ]
 
 [[package]]
@@ -5554,6 +5604,12 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
+
+[[package]]
+name = "vcpkg"
+version = "0.2.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "version_check"

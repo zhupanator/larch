@@ -38,6 +38,11 @@ pub const TERMINATE_ESCALATION_SLEEP: Duration = Duration::from_secs(2);
 const TERMINATE_KILL_ALLOWANCE: Duration = Duration::from_secs(1);
 /// Maximum time spent proving a signaled process group is gone.
 pub const TERMINATE_CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
+/// Debug-build-only cap in seconds on [`patience`].
+///
+/// A test sets it for one command whose subject is what the command says once
+/// it gives up. A production release ignores this value.
+pub const ENV_TEST_PATIENCE_S: &str = "LARCH_TEST_PATIENCE_S";
 /// Delay between process-group absence probes after signaling.
 pub const TERMINATE_CONFIRM_POLL: Duration = Duration::from_millis(50);
 
@@ -1312,6 +1317,22 @@ pub fn confirm_process_group_absent(
     confirm_process_group_absent_by(host, recorded, policy, None)
 }
 
+/// How long a command looks again at a job it can't verify, or waits for a
+/// launch to end, before it gives up: `usual`, which only a debug build lets a
+/// test shorten.
+#[must_use]
+#[allow(unexpected_cfgs)] // `cargo llvm-cov` supplies the coverage-only test cfg.
+pub fn patience(usual: Duration) -> Duration {
+    if !cfg!(any(debug_assertions, coverage)) {
+        return usual;
+    }
+    std::env::var(ENV_TEST_PATIENCE_S)
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .map_or(usual, |cap| usual.min(cap))
+}
+
 /// When a confirmation that starts now ends: after the usual time, or at
 /// `until` when that is sooner.
 fn confirmation_deadline(host: &dyn ProcessIdentityHost, until: Option<Duration>) -> Duration {
@@ -1836,6 +1857,8 @@ mod tests {
         zombies: HashSet<i32>,
         children: HashMap<i32, Vec<i32>>,
         groups: HashMap<i32, Vec<i32>>,
+        /// Whether the checked probe of a group fails.
+        groups_unread: bool,
         parents: HashMap<i32, i32>,
         processes: Option<Vec<(i32, String)>>,
         signals: RefCell<Vec<(i32, TerminateSignal, bool)>>,
@@ -1893,6 +1916,9 @@ mod tests {
         }
         fn pgrep_group(&self, pgid: i32) -> Vec<i32> {
             self.groups.get(&pgid).cloned().unwrap_or_default()
+        }
+        fn pgrep_group_checked(&self, pgid: i32) -> Option<Vec<i32>> {
+            (!self.groups_unread).then(|| self.pgrep_group(pgid))
         }
         fn signal_process(&self, pid: i32, signal: TerminateSignal) -> bool {
             self.signals.borrow_mut().push((pid, signal, false));
@@ -2057,6 +2083,40 @@ mod tests {
             validate_process_identity(&host, &bad_command).reason,
             "command-mismatch"
         );
+    }
+
+    /// The leader is gone and one member is left. After the TERM, larch has to
+    /// know who still runs before it calls the leg over.
+    #[test]
+    fn an_active_leg_is_not_over_when_its_group_cannot_be_read() {
+        for (groups_unread, over) in [(true, false), (false, true)] {
+            let mut host = FakeHost {
+                groups_unread,
+                ..FakeHost::default()
+            };
+            host.groups.insert(123, vec![9]);
+            host.pgid.insert(9, 123);
+            let member = IdentityProbeOutput::Stdout(format!(
+                "{} {}",
+                recorded().start_time,
+                recorded().command_signature
+            ));
+            host.ps.borrow_mut().insert(9, vec![member; 4]);
+            let ended = crate::implement::terminate_active_leg_group(
+                &host,
+                &recorded(),
+                None,
+                "test",
+                "test",
+            );
+            assert_eq!(ended.ok, over, "{ended:?}");
+            let killed = host
+                .signals
+                .borrow()
+                .iter()
+                .any(|(_, signal, _)| *signal == TerminateSignal::Kill);
+            assert_eq!(killed, over);
+        }
     }
 
     #[test]

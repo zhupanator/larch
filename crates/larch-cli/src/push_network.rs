@@ -11,13 +11,17 @@ use std::{
 
 use larch_adapters::{
     BranchMutationRequest, FetchRequest, ForceWithLease, GitCli, GitCliError, GitCliPolicy, GitRef,
-    GitRefspec, GitRemote, GixRepository, LsRemoteRequest, PushRequest, TokioProcessRunner,
+    GitRefspec, GitRemote, GixRepository, LsRemoteRequest, PushRequest,
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{Head, RefName, RepositoryRead, SafeText, emit_kv};
 
+use crate::programs::programs;
+
 const REMOTE: &str = "origin";
 const MAX_ATTEMPTS: u32 = 3;
+/// Before the last push of a recovery by force.
+const RECOVERY_DELAY: Duration = Duration::from_secs(5);
 const BRANCH_DETACHED: &str = "git-push.sh: not on a named branch";
 
 pub fn branch(args: &[String]) -> ExitCode {
@@ -69,12 +73,26 @@ pub fn branch(args: &[String]) -> ExitCode {
             }
         }
         if attempt < MAX_ATTEMPTS {
-            thread::sleep(Duration::from_secs(1_u64 << (attempt - 1)));
+            thread::sleep(pause(attempt_delay(attempt)));
         }
     }
     emit_kv("BRANCH", &branch);
     write_deduplicated(&diagnostics);
     ExitCode::from(last_code)
+}
+
+/// One second after the first failed attempt, then twice as long each time.
+const fn attempt_delay(attempt: u32) -> Duration {
+    Duration::from_secs(1_u64 << (attempt - 1))
+}
+
+/// `delay`, which a test may leave out, in debug builds only.
+fn pause(delay: Duration) -> Duration {
+    #[cfg(debug_assertions)]
+    if env::var_os("LARCH_TEST_PUSH_WITHOUT_PAUSE").is_some() {
+        return Duration::ZERO;
+    }
+    delay
 }
 
 pub fn force(expected_remote_oid: Option<&str>) -> ExitCode {
@@ -172,7 +190,7 @@ pub fn force_recovery(
         return ForcePushOutcome::success("noop_same_ref", branch);
     }
     let _ = fetch_branch(&branch);
-    thread::sleep(Duration::from_secs(5));
+    thread::sleep(pause(RECOVERY_DELAY));
     match run_push(request) {
         Ok(()) => ForcePushOutcome::success("pushed", branch),
         Err(second) => ForcePushOutcome::failure(
@@ -213,7 +231,7 @@ pub fn push_for_pr(branch: &str, recover_existing: bool) -> Result<(), String> {
     if remote_matches_head(branch) {
         return Ok(());
     }
-    thread::sleep(Duration::from_secs(5));
+    thread::sleep(pause(RECOVERY_DELAY));
     run_push(force_request).map_err(|failure| failure.diagnostic)
 }
 
@@ -266,7 +284,7 @@ fn run_push(request: PushRequest) -> Result<(), PushFailure> {
             .as_str()
             .to_owned(),
     })?;
-    let runner = TokioProcessRunner::default();
+    let runner = programs();
     let cancellation = Cancellation::new();
     runtime
         .block_on(GitCli::new(&runner, policy).push(request, &cancellation))
@@ -293,7 +311,7 @@ fn fetch_branch(branch: &str) -> Result<(), PushFailure> {
             .as_str()
             .to_owned(),
     })?;
-    let runner = TokioProcessRunner::default();
+    let runner = programs();
     let cancellation = Cancellation::new();
     runtime
         .block_on(GitCli::new(&runner, policy).fetch(
@@ -327,7 +345,7 @@ fn set_upstream(branch: &str) -> Result<(), PushFailure> {
             .as_str()
             .to_owned(),
     })?;
-    let runner = TokioProcessRunner::default();
+    let runner = programs();
     let cancellation = Cancellation::new();
     runtime
         .block_on(GitCli::new(&runner, policy).branch_mutation(
@@ -357,7 +375,7 @@ fn remote_matches_head(branch: &str) -> bool {
     let Ok(runtime) = LarchRuntime::new() else {
         return false;
     };
-    let runner = TokioProcessRunner::default();
+    let runner = programs();
     let cancellation = Cancellation::new();
     let result = runtime.block_on(GitCli::new(&runner, policy).ls_remote(
         LsRemoteRequest {
@@ -524,5 +542,19 @@ fn write_deduplicated(blocks: &[String]) {
     }
     if repeats != 0 {
         let _ = writeln!(io::stderr(), "(repeated {} times)", repeats + 1);
+    }
+}
+
+#[cfg(test)]
+mod pause_tests {
+    use super::{Duration, MAX_ATTEMPTS, RECOVERY_DELAY, attempt_delay, pause};
+
+    #[test]
+    fn a_failed_push_waits_longer_each_time() {
+        let waits: Vec<Duration> = (1..MAX_ATTEMPTS)
+            .map(|attempt| pause(attempt_delay(attempt)))
+            .collect();
+        assert_eq!(waits, [1, 2].map(Duration::from_secs));
+        assert_eq!(pause(RECOVERY_DELAY), Duration::from_secs(5));
     }
 }

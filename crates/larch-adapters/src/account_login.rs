@@ -9,11 +9,11 @@
 use crate::{
     account_leftovers::LoginRecord,
     accounts::{check_settings, executable_identity, find_on_path},
-    process::{SignInChild, spawn_sign_in},
+    process::{SignInChild, capture_stream, spawn_sign_in, watch_for_answer, write_input},
     runtime::{ChildProcess as _, shutdown_child},
 };
 use larch_core::{
-    ProcessCancellation,
+    ProcessCancellation, StdinHold,
     accounts::{
         AccountReading, AccountRole, AccountVendor, Operator, managed_launch,
         signin::{LINK_LIMIT, OperatorAction, PrivateLink, SignIn, SignInEvent, SignInFault},
@@ -28,7 +28,10 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader, Lines, Take},
+    io::{
+        AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _,
+        BufReader, Lines, Take,
+    },
     time::{Instant, sleep, timeout, timeout_at},
 };
 
@@ -43,7 +46,8 @@ const GRACE: Duration = Duration::from_secs(2);
 /// ends sooner waits for no one.
 const WAITS: Duration = Duration::from_millis(500);
 const TICK: Duration = Duration::from_millis(100);
-const OUTPUT_LIMIT: u64 = 1024 * 1024;
+const OUTPUT_BYTES: usize = 1024 * 1024;
+const OUTPUT_LIMIT: u64 = OUTPUT_BYTES as u64;
 
 /// Variables of the operator a login may need: where programs and temporary
 /// files are, and how the network is reached.
@@ -335,7 +339,7 @@ pub async fn inspect(request: LoginRequest<'_>) -> Option<AccountReading> {
         request,
         &inspection.arguments,
         inspection.stdin,
-        inspection.stdin_open,
+        inspection.stdin_hold,
         inspection.timeout,
     )
     .await?;
@@ -352,7 +356,7 @@ async fn ask(
     request: LoginRequest<'_>,
     arguments: &[&'static str],
     stdin: &str,
-    stdin_open: Duration,
+    stdin_hold: Option<StdinHold>,
     timeout: Duration,
 ) -> Option<(String, bool)> {
     let until = Instant::now() + timeout;
@@ -371,27 +375,11 @@ async fn ask(
         true,
     )
     .ok()?;
-    let (mut input, output, mut errors) = (
+    let (input, output, mut errors) = (
         child.stdin.take()?,
         child.stdout.take()?,
         child.stderr.take()?,
     );
-    let talk = async {
-        // One that answers without reading closes its input early.
-        let _ = input.write_all(stdin.as_bytes()).await;
-        let _ = input.flush().await;
-        sleep(stdin_open).await;
-        drop(input);
-    };
-    let read = async {
-        let mut printed = Vec::new();
-        let read = output
-            .take(OUTPUT_LIMIT + 1)
-            .read_to_end(&mut printed)
-            .await;
-        let whole = printed.len() as u64 <= OUTPUT_LIMIT;
-        read.ok().filter(|_| whole).map(|_| printed)
-    };
     let drained = async {
         let _ = tokio::io::copy(&mut errors, &mut tokio::io::sink()).await;
         std::future::pending::<()>().await;
@@ -399,17 +387,8 @@ async fn ask(
     let answered = timeout_at(until, async {
         // Read, so that it never waits for a reader; what it says of errors
         // is not kept.
-        // One that has said all it will needs no open input either.
-        let printed = async {
-            tokio::pin!(read);
-            tokio::select! {
-                biased;
-                printed = &mut read => printed,
-                () = talk => read.await,
-            }
-        };
         let printed = tokio::select! {
-            printed = printed => printed,
+            printed = converse(input, output, stdin, stdin_hold) => printed,
             () = drained => None,
         }?;
         let status = child.wait().await.ok()?;
@@ -421,6 +400,31 @@ async fn ask(
     .await;
     shutdown_child(&mut child, GRACE).await.ok()?;
     answered.ok()?
+}
+
+/// Write `stdin`, hold the input open as long as `hold` asks, and read what the
+/// command prints to its end. `None` for more than larch reads.
+async fn converse(
+    input: impl AsyncWrite + Unpin,
+    output: impl AsyncRead + Unpin,
+    stdin: &str,
+    hold: Option<StdinHold>,
+) -> Option<Vec<u8>> {
+    let (watch, answered) = watch_for_answer(hold);
+    // One that answers without reading closes its input early.
+    let talk = write_input(input, stdin.as_bytes().to_vec(), hold, answered);
+    let read = capture_stream(output.take(OUTPUT_LIMIT + 1), OUTPUT_BYTES, watch);
+    tokio::pin!(read);
+    // One that has said all it will needs no open input either.
+    let printed = tokio::select! {
+        biased;
+        printed = &mut read => printed,
+        _written = talk => read.await,
+    };
+    printed
+        .ok()
+        .filter(|printed| !printed.truncated)
+        .map(|printed| printed.bytes)
 }
 
 type Reader<R> = Lines<BufReader<Take<R>>>;
@@ -688,5 +692,72 @@ impl ActionUnderWay for OpenBrowser {
 
     fn close(mut self: Box<Self>) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send>> {
         Box::pin(async move { shutdown_child(&mut self.0, GRACE).await.map(drop) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOLD: StdinHold = StdinHold {
+        answer: 1,
+        limit: Duration::from_secs(3),
+    };
+
+    /// What `converse` reads, and when it ended, from a command that takes its
+    /// question, says each of `pieces` a tenth of a second after the last and
+    /// ends with its input.
+    async fn conversation(pieces: &[&str]) -> (Option<String>, Duration) {
+        let longest = pieces.iter().map(|piece| piece.len()).max();
+        let begun = Instant::now();
+        let (input, mut asked) = tokio::io::duplex(64);
+        let (mut said, output) = tokio::io::duplex(longest.unwrap_or(1));
+        let command = async move {
+            let mut question = [0_u8; 3];
+            asked.read_exact(&mut question).await.expect("question");
+            for piece in pieces {
+                tokio::select! {
+                    biased;
+                    _ = asked.read(&mut question) => panic!("closed before {piece:?}"),
+                    () = sleep(Duration::from_millis(100)) => {}
+                }
+                said.write_all(piece.as_bytes()).await.expect("answer");
+            }
+            let _end = asked.read(&mut question).await;
+        };
+        let (read, ()) = tokio::join!(converse(input, output, "ask", Some(HOLD)), command);
+        let read = read.map(|read| String::from_utf8(read).expect("text"));
+        (read, begun.elapsed())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_command_is_let_go_at_its_answer() {
+        let pieces = [
+            "{\"id\":0,\"result\":{}}\n{\"method\":\"a\"}\n{\"id\":1,",
+            "\"result\":{\"account\":null}}",
+            "\n",
+        ];
+        let (read, ended) = conversation(&pieces).await;
+        assert_eq!(read, Some(pieces.concat()));
+        assert_eq!(ended, Duration::from_millis(300));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_command_without_an_answer_is_let_go_at_the_limit() {
+        for pieces in [&[][..], &["{\"id\":0,\"result\":{}}\n"], &["{\"id\":1,\n"]] {
+            let (read, ended) = conversation(pieces).await;
+            assert_eq!(read, Some(pieces.concat()));
+            assert_eq!(ended, HOLD.limit);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_command_that_says_too_much_is_not_waited_for() {
+        let long = "x".repeat(OUTPUT_BYTES + 1);
+        let (read, ended) = conversation(&[&long]).await;
+        assert_eq!(read, None);
+        assert_eq!(ended, Duration::from_millis(100));
+        let (read, _) = conversation(&[&long[1..]]).await;
+        assert_eq!(read.map(|read| read.len()), Some(OUTPUT_BYTES));
     }
 }

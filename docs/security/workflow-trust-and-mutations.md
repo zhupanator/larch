@@ -904,12 +904,12 @@ the typed resolver's wall-clock seconds, but runs the resolver from the checked
 out final `main`; a cache miss rebuilds from that checkout and does not weaken
 final-SHA, event, workflow, producer, or ambiguity verification.
 
-In a user-owned repository, which cannot have a merge queue, the publisher takes
-no candidate. It
-compiles the lint and coverage dependencies from the checked-out `main` commit
-and saves them. No pull request can supply their content.
+The publisher first asks GitHub whether `main` has a merge queue. If it can't
+tell, it fails and produces no Rust cache. Without a queue, it takes no
+candidate. It compiles the lint and coverage dependencies from the checked-out
+`main` commit and saves them. No pull request can supply their content.
 
-For an expensive Rust cache miss in an organization-owned repository, the publisher
+For an expensive Rust cache miss when `main` has a merge queue, the publisher
 treats a merge-group artifact as untrusted input. It requires exactly one successful `CI` merge-group run for
 the final `main` SHA, the `rust-coverage` aggregate, and the named
 `rust-full shard 1` and `rust-lint` producers, then verifies the
@@ -1025,8 +1025,20 @@ check, not against forging one: anyone who can push to the repository can write
 such a ref for any tree. It is no evidence against a malicious author, and no
 reader may treat it as such.
 
-- The checks run the commit's own code as the developer, with the developer's
-  logins in reach. Never run `make validate` on code from a fork.
+- The checks run the commit's own code as the developer. On macOS a sandbox
+  closes `~/.config/gh`, `~/.ssh`, the keychain, git's files of passwords, the
+  directories that `GH_CONFIG_DIR` and `XDG_CONFIG_HOME` name, and the sockets of
+  ssh agents to them. Variables with logins are removed: no check, on any
+  system, gets one that `crates/larch-core/data/credential-names.mk` lists, and
+  neither does a recipe of the Makefile. When `XDG_CONFIG_HOME`
+  names `~/.config` or a directory above it, only the logins in it are closed,
+  since git can't run without its settings. Without `HOME` or the sandbox, no
+  check runs on macOS. Other files stay in reach.
+- The sandbox guards against accidents, not against malice. `ps` runs outside,
+  since macOS starts no setuid program in a sandbox, and a check can read the
+  environment of the developer's processes through it. The Makefile and the
+  driver of the commit run outside too, since the driver pushes the receipt.
+  Never run `make validate` on code from a fork.
 - `gitleaks` reads the commits that a push would add before any ref is pushed,
   also when the tree has a receipt already.
 - The checkout must be clean, and its commit and tree the same before the run,
@@ -1035,6 +1047,14 @@ reader may treat it as such.
 - Old receipts are removed under a lease on the commit they name, and only after
   a complete list of open pull requests was read. The command changes no other
   ref.
+- `receipt-check` runs `main`'s copy of the check, never code of the pull
+  request. Its token may read contents and pull requests and write checks, and
+  nothing else: the worker names the CI run to compare with. It refuses forks, and
+  compares its merge of head and base with GitHub's.
+- The worker takes only the operator's own pull requests from this repository.
+  It runs the `make validate` of each head, with the developer's logins in reach
+  of its Makefile and driver. What it publishes of a log has no local paths, and
+  `gitleaks` must pass it.
 - Tools are downloaded over HTTPS and used only with the pinned checksum. The
   Python linters have exact versions without checksums, as in CI.
 - It signals only processes that it recorded, each by pid and start time.
@@ -1326,6 +1346,15 @@ pointer or unavailable lease makes age-based cleanup fail closed. Retention is
 not a lock for an unknown or unreferenced stale session. Stale private session
 state can be deleted permanently when it passes those gates.
 
+`/implement-epic`'s step owners and fixers run as `larch:epic-owner` and
+`larch:epic-fixer`, which hold file, search and shell tools and no MCP tool, no
+skill and no SendMessage. The fixer has no Agent tool, so it can delegate
+nothing. The host can't limit which agents an owner starts: its brief does. The
+tool list is no sandbox, since both have Bash: what they may push, merge or
+delete rests on the brief, larch's commands and the operator's permission rules,
+as before. On a host without these types they run as `general-purpose`, with
+every tool of the session, under the same brief.
+
 `/implement-epic`'s `clean` deletes only the entries of a merged step's
 `steps/<step>/clones/` directories in the run directories of the same epic
 beside the current run. Those entries are the directories `brief` makes for
@@ -1399,8 +1428,11 @@ a `#`, `?` or `%` in its name cannot make them read the protection, rulesets
 or `.larch-keep-approvals` of another branch, or delete another branch.
 
 Just before each merge, enqueue and lift, a protocol-2 landing reads the PR,
-the step's row and its dependencies again (#9767). It sends no ordinary merge
-and no lift at a head that lacks the target's tip as last read, and a PR or
+the step's row and its dependencies again (#9767). Where the forge insists on
+the target's tip, it sends no ordinary merge and no lift at a head that lacks
+it as last read. Rules that can't be read count as insisting while an approval
+is owed. Elsewhere it merges a stale base as the forge would (#10203), so CI
+after the merge is the first to test the two together. A PR or
 comparison it can't read ends the landing. Without an authorized lift, a PR
 that owes an approval keeps its branch as it is. A target that advances after
 the last read is stopped only by the forge's own up-to-date rule or queue.
@@ -1776,7 +1808,7 @@ All of this text is untrusted data, whoever wrote it. It is parsed only against 
 
 The forge part of `read` (#9217) follows references in the records with the operator's forge credentials: the issues in the anomalies comments and the found table, and the repositories of the timelines' `merged` lines, whose default branches it lists. The found table comes from the epic's description, so whoever the forge lets edit it can choose which issues are read. A reference selects only a read, on the recorded forge and host: an issue's state and closure, whether its repository is archived, a repository's settings, and its first-parent commits. Those answers go only into the run directory's tables. An issue whose URL is on another host is never asked for. These reads don't fail closed as the trust checks above do: one the forge doesn't answer becomes `unknown` or `?` in its row, and no answer or missing answer trusts an author or grants anything.
 
-The skill-since part of `read` (#9218) also reads GitHub with the operator's GitHub login, whatever forge the epic is on. It reads the repository `zhupanov/larch`, or the one `LARCH_AUDIT_EPIC_RUN_UPSTREAM` names: only the operator's environment picks it, and a value that is not `owner/repo` is refused. Three kinds of untrusted text pick further reads there, none of them a write:
+The skill-since part of `read` (#9218) also reads GitHub with the operator's GitHub login, whatever forge the epic is on. It reads the repository `zhupanator/larch`, or the one `LARCH_AUDIT_EPIC_RUN_UPSTREAM` names: only the operator's environment picks it, and a value that is not `owner/repo` is refused. Three kinds of untrusted text pick further reads there, none of them a write:
 
 - a session's source commit, which is asked for only when it is all hexadecimal digits;
 - the messages of the default branch's commits, whose issues are read;
@@ -1786,7 +1818,7 @@ An issue named there may be in any GitHub repository, so a private one the login
 
 `audit-epic-run read` also reads the drivers' Claude Code transcripts on the machine it runs on (#9219). They are private local files that hold the operator's whole conversation, so two rules bound it:
 
-- **The epic never names a file.** A path taken from forge text could point the audit at any file on the machine. A transcript is found only through the binding `loop-start` wrote in the user's state directory, looked up by the session's validated key, and counted only when it names that session and the audited epic. The epic gives one part of a path: the session agent's id. It must be a plain name (`[A-Za-z0-9_-]+`) that the binding also lists. The binding itself isn't trusted for a path either. A `transcript` that is no absolute path is refused, so none is read against the audit's working directory. Each file is checked by the rules in [Implement-epic transcripts](#implement-epic-transcripts) and read only beneath `<config>/projects`. A refusal is a fault that names the rule and not the path.
+- **The epic never names a file.** A path taken from forge text could point the audit at any file on the machine. A transcript is found only through the binding `loop-start` wrote in the user's state directory, looked up by the session's validated key, and counted only when it names that session and the audited epic. A binding under another project's name counts only when the forge answers that this name's repository moved and, by its number, is the audited one now (#10185): `read` asks for that epic by the name the binding has, and writes the name into no file or message. The epic gives one part of a path: the session agent's id. It must be a plain name (`[A-Za-z0-9_-]+`) that the binding also lists. The binding itself isn't trusted for a path either. A `transcript` that is no absolute path is refused, so none is read against the audit's working directory. Each file is checked by the rules in [Implement-epic transcripts](#implement-epic-transcripts) and read only beneath `<config>/projects`. A refusal is a fault that names the rule and not the path.
 - **No words leave the transcript.** The tables get counts, times, model names, ids and fixed words. The text of a message, a tool call or a result is measured and never copied. Operator messages are counted and timed only.
 
 It reads the transcripts of the session's step owners and skill-step agents too (#9220), under the same rules: each id comes from the epic, must be a plain name the binding also lists, and names a file beside the loop driver's transcript. One more id comes from a transcript: that of an agent a wait notice names. It must be a plain name, and its file is found in the same directory and checked by the same rules. From these transcripts the tables also take names and no other words: the larch verb, script, first command word, tool or base file name of a call, never a path or another argument; the agent a wait notice names; and the values of a hand-off's `finished:`, `waiting:` and `waiting for:` lines.

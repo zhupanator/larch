@@ -305,7 +305,7 @@ mod context_tier_tests {
         let first = wait(&world.run, "ci", &dir);
         assert_eq!(first[0], "context go-on 1000 1 s4 own", "{first:?}");
         assert!(
-            first.len() > 1 && first[1].starts_with("BGJOB_"),
+            first.len() > 1 && first[1].starts_with("lost "),
             "{first:?}"
         );
         let kept = world.run.dir.join("steps/s4/ci.context");
@@ -314,7 +314,7 @@ mod context_tier_tests {
             "context go-on 1000 1 s4 own\n"
         );
         let second = wait(&world.run, "ci", &dir);
-        assert!(second[0].starts_with("BGJOB_"), "{second:?}");
+        assert!(second[0].starts_with("lost "), "{second:?}");
         assert!(
             !second.iter().any(|line| line.starts_with("context")),
             "{second:?}"
@@ -329,7 +329,7 @@ mod context_tier_tests {
         let unread = wait(&world.run, "land", &missing);
         assert!(unread[0].starts_with("context unread: "), "{unread:?}");
         assert!(
-            unread.len() > 1 && unread[1].starts_with("BGJOB_"),
+            unread.len() > 1 && unread[1].starts_with("lost "),
             "{unread:?}"
         );
         assert!(world.run.dir.join("steps/s4/land.context").exists());
@@ -384,7 +384,9 @@ mod context_tier_tests {
         };
         let outcome = steps::brief_at(&args, Some("/tmp/x/larch/58.1.0"))?;
         let path = outcome.lines[0].strip_prefix("brief ").expect("brief line");
-        Ok(fs::read_to_string(path).expect("brief file"))
+        Ok(super::super::expanded(
+            &fs::read_to_string(path).expect("brief file"),
+        ))
     }
 
     fn keep(world: &World, text: &str) {
@@ -641,7 +643,7 @@ mod context_tier_tests {
         let sized = |protocol: u8, size: Option<&str>, context: Option<&str>| {
             let world = world(ForgeKind::GitHub, protocol, StepState::Todo, false);
             let template = world.scratch().join("owner.md");
-            fs::write(&template, "{{context}}").expect("template");
+            fs::write(&template, "Own\n{{context}}").expect("template");
             let context_file = context.map(|text| {
                 let path = world.scratch().join("context.md");
                 fs::write(&path, text).expect("context");
@@ -663,7 +665,7 @@ mod context_tier_tests {
             };
             let brief = world.run.dir.join("steps/s4/brief-own.md");
             let result = steps::brief_at(&args, Some("/tmp/x/larch/58.1.0"))
-                .map(|_| fs::read_to_string(&brief).expect("brief file"));
+                .map(|_| super::super::expanded(&fs::read_to_string(&brief).expect("brief file")));
             if result.is_err() {
                 assert!(!brief.exists(), "a refused brief writes no file");
             }
@@ -671,25 +673,24 @@ mod context_tier_tests {
         };
         assert_eq!(
             sized(2, Some("400 changed lines"), Some("parser first\n")),
-            Ok("size: 400 changed lines\nparser first\n".to_owned())
+            Ok("Own\nsize: 400 changed lines\nparser first\n".to_owned())
         );
         assert_eq!(
             sized(2, Some("400 changed lines"), None),
-            Ok("size: 400 changed lines\n".to_owned())
+            Ok("Own\nsize: 400 changed lines\n".to_owned())
         );
         assert_eq!(
             sized(2, None, Some("parser first\n")),
-            Ok("parser first\n".to_owned())
+            Ok("Own\nparser first\n".to_owned())
         );
         for bad in ["400\tlines", "400 | lines", "400\nlines", " "] {
             assert!(sized(2, Some(bad), None).is_err(), "{bad:?}");
         }
         // #9212: a run pinned to protocol 1 gets no brief at all.
-        assert_eq!(
-            sized(1, Some("400 changed lines"), None),
-            Err(larch_core::implement_epic::settings::protocol_1_removed(
-                &crate::implement_epic_commands::version::Identity::running().version
-            ))
+        let refused = sized(1, Some("400 changed lines"), None).expect_err("protocol 1");
+        assert!(
+            refused.starts_with("protocol 1 was removed in larch "),
+            "{refused}"
         );
     }
 }

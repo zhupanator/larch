@@ -452,7 +452,7 @@ fn inspection_request(program: VendorProgram) -> Option<ProcessRequest> {
     .ok()?
     .with_environment(ChildEnvironment::NoOpenBrowser, "1")
     .with_stdin(inspection.stdin)
-    .with_stdin_open_for(inspection.stdin_open);
+    .with_stdin_hold(inspection.stdin_hold);
     Some(request)
 }
 

@@ -9,17 +9,59 @@ crate-local tests where the dependency graph permits it.
 - `TestWorkspace` owns a temporary root. It rejects absolute paths and dot
   segments, rejects symlink traversal, creates parents, and removes the root
   on drop.
-- `write_program` writes an executable script by way of another process, so no
-  child that a parallel test forks can hold it open and make Linux refuse to run
-  it (`Text file busy`).
+- `write_program` installs a fake program: a hard link to one shared script, with
+  the program's own text beside it, in `<path>.text`. A shell harness sources
+  `crates/larch-test-support/isolation/write-program.sh` for the same. A test
+  whose subject is an updated executable calls `replace_program`.
+- `install_script` installs a script with its own text in the file, for one that a
+  test compares or that Git keeps. It is a hard link to one read-only file for
+  each text, so keep the test's own paths out of the text and let the script find
+  them by its `$0`. Never write or `chmod` through the link. Begin it with
+  `#!/bin/bash`: on macOS `/bin/sh` starts a second shell, which takes longer.
+- `link_program` installs a program that Cargo built, `larch` above all, as a
+  symbolic link. No test copies one, unless a regular file is its subject:
+  macOS checks each new or changed executable file when it first runs, which
+  takes seconds for `larch`, also after a hard link to it is made.
 - `TestEnvironment` builds a complete child environment without changing the
   test process. Call `env_clear` before applying its iterator to a command.
 - `TestClock` implements the core wall, monotonic, and async clock ports.
   Sleeps advance injected time without waiting.
+- `FakeProcessHost` is a process table with a clock of its own, which sleeps and
+  slow probes move. `bgjob wait` takes its limits and pauses from the host, so a
+  test reaches the end of a wait at once. `bindings::set_test_host` gives a host
+  to `implement-epic wait` on the test's thread.
+- `ENV_TEST_PATIENCE_S` shortens, for one command of a debug build, how long
+  `bgjob` and a session's cleanup look again at a job they can't verify. A test
+  sets it when its subject is what the command says once it gives up.
+- `programs::set_test_watchdog` lets a program that `implement-epic` or
+  `audit-epic-run` starts with one given time limit run out of it after a
+  moment. `Reply::overruns` does the same for a program answered in the test's
+  process.
+- A test waits for an event, not for a time: `until_another_waits` holds a
+  review call until another one waits for it. A test that still spends a second
+  or more on the machine's clock says why, at the wait.
+- `run_to_limit` lets a call's time limit pass once a fake is up, and
+  `run_past_limit` does so for a call that itself needs time before that.
+  `run_without_time` shows that a call ends without waiting for a time of its
+  runtime. `run_with_time_while` lets time pass only where a call must wait, so
+  that its other limits can't pass. How busy the machine is changes nothing in such a test. A limit in
+  real time only ends a test that hangs.
+- `programs::set_test_programs` gives a runner to all commands of larch on the
+  test's thread, `git` included. `AnsweringRunner` is one that starts nothing: a
+  test matches each whole command line and gives its output. A command without an
+  answer fails the test with its line. A thread that starts programs runs a
+  `programs::handed_on`, and `programs::joined` takes its panic on to the test.
+- `commands::answering` does the same for the few programs that larch starts without
+  its runner, such as the operator's editor: its closure gets the command and gives
+  what the program prints. Outside tests, `commands::output` and `commands::status`
+  are those of the command itself.
+- `locks::stand_ins::StandIn` is a live process that only tests have, for a lock, a
+  ticket or an account in use. Its number is above any of the machine's, and
+  `gone_pid` is one that has ended.
 - `FakeProcessRunner` records typed requests and returns queued outcomes.
   `ProcessOutputBuilder` creates byte-exact success and failure results.
-- `VendorProcessHarness` installs the Cargo-built fake `claude`, `codex`, and
-  `cursor` binaries on a private complete `PATH`. `VendorScript` replays ordered
+- `VendorProcessHarness` links the Cargo-built fake `claude`, `codex`, and
+  `cursor` binaries into a private complete `PATH`. `VendorScript` replays ordered
   stdout and stderr chunks, bounded inter-chunk delays, an exit code, or a
   never-exit process. A never-exit script may spawn a chain of at most two
   descendants in separate process groups and record their PIDs so timeout tests
@@ -133,7 +175,13 @@ archive by its manifest.
 - `make store-git` writes every archive with the installed `git`, and
   `make check-stored-git` compares them with new ones. CI runs the check in
   `rust-lint`. No test runs either.
-- Two runs give the same bytes: names and dates are fixed, objects are stored
+- `test_data/git/changes/` also holds `answers.txt`: what `git` answered about
+  its commits, merge bases, merges and conflicts when it was stored. A test of
+  code that asks whether two heads make the same change takes these answers. One
+  test compares larch's own reading of the repository with them, and
+  `make check-stored-git` compares them with the installed `git`.
+- Two runs give the same bytes, with another version of `git` too: the settings
+  of a config are sorted, names and dates are fixed, objects are stored
   without compression, and the index holds no dates or inodes, as after
   `git read-tree`. Logs, hooks, locks and settings for the host's file system are
   left out.
@@ -141,6 +189,143 @@ archive by its manifest.
 To add a scenario, add it to `StoredGit` and its commands to `generate` in
 `crates/larch-test-support/src/stored_git.rs`, create its two files empty, since
 the build includes them, and run `make store-git`.
+
+`real_trees` in `crates/larch-cli/src/implement_epic_commands/tests/` holds the
+tests that prove with the real `git` that larch recognizes the same change after
+a merge or a rebase. Only the replay or the fetch under test starts it. A new
+behavior of the comparison gets a case in `stored_git/changes.rs` and one such
+test; a new caller of it gets the recorded answers.
+
+### Repositories built in process
+
+`larch_test_support::git(directory, arguments)` carries out a `git` command in the
+test's process through libgit2, so a unit test builds its repositories without a
+program (#10145). It takes the arguments of the command line and panics when the
+command fails; `git_try` returns a `Result`. Commands that read return what `git`
+prints; the others return nothing of what `git` tells a person. It writes real
+repositories, which larch and the installed `git` read.
+
+- It is for the simple commands of a setup, and no second `git`. A test whose
+  subject is what `git` does runs the real one, as an integration test.
+- It carries out a closed list of forms, and panics on any other: `init`, `config`
+  to set, add or unset a value, `add`, `commit`, `checkout`, `branch`, `tag`, `reset`, `merge`,
+  `clone`, `fetch`, `push`, `remote`, `update-ref`, `symbolic-ref` to
+  set one, `update-index`, `rev-parse`, `ls-files`, `status --porcelain`, and
+  `worktree` to add, list and remove a detached one, each with the switches that its code in
+  `crates/larch-test-support/src/in_process_git/` names.
+- A new form needs a contract in `crates/larch-test-support/tests/in_process_git.rs`,
+  which runs it with the installed `git` (2.38 or later) too and compares refs,
+  ids, index, settings, the log of `HEAD` and files. The names and dates in that
+  log aren't those of `git`.
+- Every commit has one identity, unless the repository's settings or `-c` name
+  another, and one date, so the same commands give the same ids each time.
+  `commit_now` commits as of now, for a test of how old a commit is.
+- It refuses a command under a setting of the repository that it doesn't know, and
+  under attributes, except `* text=auto eol=lf` where nothing has a carriage return.
+- Conflicts, hooks, filters, signing, locks, SHA-256, partial and
+  shallow clones and networks stay with the real `git` in an integration test, or
+  with a stored repository. `merge_conflicts` only tells whether two commits
+  conflict. A test that needs a merge that somebody resolved runs
+  `merge -s ours --no-commit <commit>`, writes the files and commits them.
+- `init` and `clone` leave out the samples of `git`: hooks, a description and an
+  empty `info/exclude`.
+
+`index_info` puts entries into the index as `git update-index --index-info` does.
+`GitRepository::in_process(fixture)` gives a `GitFixture` that every later command
+of the test changes in process too; `GitRepository::builder` gives one for the
+installed `git`.
+
+A unit test also answers the `git` calls of larch itself. `AskedCommand::git`
+carries out what a command would have changed. An answer is for one whole command
+line, or hands the line that larch gave to the in-process `git`, so that a wrong
+command has its wrong effect. What such an answer relies on in `git` is held by a
+test of the installed one, in the `*_git.rs` files of `crates/larch-cli/tests/`:
+`recorded_git.rs` has it give the answers that only print.
+
+`prepared(key, build)` builds a setup once in a process and gives each test a
+private copy, on macOS as one `clonefile` of the whole folder. Give the key all
+that `build` uses: two setups with one key are one setup. In a copy, addresses in
+the repositories' settings and logs lead into the copy, its index knows its files,
+and all objects are in one pack. Return ids from `build`, never paths. A file outside the repositories' own that names the
+folder is refused. Don't prepare what a test asks of loose objects or of the dates
+of a repository's files, since a copy has others.
+
+An integration test may build its setup with the real `git`: call
+`installed_git(directory, arguments)` inside `build`, so it runs once a process.
+It reads no settings but the repository's. Write what names the test's own folder,
+such as an environment file, after `prepared` returned, and install a program there
+with `write_program`.
+
+`RunFolder` is a folder of a test in place of `tempfile::TempDir`. On a managed Mac
+each deleted file costs as much as a new one, up to a millisecond, so dropping it
+deletes nothing. `run-test.sh --clean` and the first process of the next run remove
+the folders of all ended processes, killed ones too, without anybody waiting for
+it. They are in `larch-test-runs-<uid>` of the temporary folder, outside the
+checkout. A test whose subject is deletion deletes its own.
+
+### larch's own git calls in a unit test
+
+`RecordedGit::new(group)` is an `ExternalProcessRunner` that starts nothing (#10148).
+A test of `/implement-epic` gives it to its thread with
+`set_test_programs(Arc::new(RecordedGit::new(GROUP)))`, and larch's `git` commands
+then run in process:
+
+- What only moves commits, refs and files (`clone`, `fetch`, `checkout`, `add`,
+  `commit`, `push`, `config`, `ls-remote`, `diff --name-only`) is carried out like
+  `git(…)`. The forms that larch alone uses are in `in_process_git/larchs.rs`, with
+  contracts like the others.
+- What larch judges by (`merge`, `merge-tree`, `merge-file`, `range-diff` and `diff`
+  of two files, commits or trees) is answered with what the installed `git` gave:
+  `test_data/git-answers/<group>.json` holds each command with the ids of all that
+  `git` reads for it, its exit code and its output. After a merge, the whole index,
+  the files with conflicts, `MERGE_HEAD`, `MERGE_MSG`, the tree and the parents must
+  be the recorded ones.
+- Any other program, form or command without an answer panics and names what was
+  asked.
+
+`recorded_merge(group, directory, arguments)` makes a merge that conflicts as a setup,
+under the same comparison.
+
+`crates/larch-test-support/tests/recorded_git.rs` makes the recorded commits again and
+asks the installed `git` each question again, so an answer that `git` no longer gives
+fails there. To record new answers, alternate these two until the first asks nothing
+new, since a test stops at its first question without an answer:
+
+```bash
+export LARCH_UPDATE_RECORDED_GOLDENS=1
+cargo test -p larch-cli --bin larch implement_epic_commands::tests::rows::
+cargo test -p larch-test-support --test recorded_git
+```
+
+The first keeps its questions in `target/git-questions/`, and the second answers them
+and writes the files. Review an answer like any expected value: it says what `git`
+does, not what larch should do with it.
+
+### Stored answers of git in a whole run
+
+The `whole_run` tests of `/implement-epic` give each verb's thread a process
+runner (`programs.rs`) that answers Codex and Claude in the test's process and
+`git` through `whole_run/recorded.rs`. No scenario starts `git`. The patched copy
+that scenario j builds has the fixture of `larch patch`, whose worktrees are made
+in process:
+
+- `test_data/git/whole-run.txt` holds what the installed `git` said and wrote
+  for each request (#10146). The key of a request is its arguments, the
+  repositories, or the part of them that the command reads (`read_by`), and the
+  objects that git finds in them. Paths of the run are tokens there, and commits
+  have a fixed date.
+- A request without a stored answer fails the test with the `git` command. If a
+  scenario or larch asks something new on purpose, run
+  `make store-whole-run-git`. It runs the scenarios with the installed `git` and
+  writes the file.
+- `make check-whole-run-git` runs them so too, and compares: an answer that
+  differs, is missing or is no longer asked for fails, and so do two answers to
+  one request. CI runs the comparison in `rust-coverage` and `rust-partial`. How
+  git packs and compresses objects depends on its version, so objects are
+  compared by their names and contents.
+- The lines are sorted by their keys. After a merge conflict in the file, keep
+  the lines of both sides, and then store the answers anew.
+- The tests' own reads of commits go through `GixRepository`.
 
 ## Run-log fixtures and reporting parity
 
@@ -327,6 +512,83 @@ Tests that need vendor process timing use `VendorProcessHarness` with
 `TokioProcessRunner`. Never append the ambient `PATH`; a missing fake must fail
 with `ProcessErrorKind::Spawn` even when a real vendor executable is installed.
 
+### Programs in unit tests
+
+A unit test of `larch-cli` starts no program. It answers larch's calls through
+`set_test_programs` (`crates/larch-cli/src/programs.rs`). Where what a program
+does is the subject, write an integration test.
+
+`crates/larch-unit-test-starts` holds that. It counts each start in the unit test
+executable, by larch's own runner, by `std::process::Command` or by anything else in it
+that calls the system's functions. It stops no start, but the whole run ends
+with status 101 when a program was started that isn't allowed, and says which:
+
+```text
+larch-unit-test-starts: <test or thread> started git, which isn't on its list
+```
+
+`starts.tsv` there lists the exceptions: the test, its mode, the program, the
+number of starts and the reason. `self` is the test executable. The list is a debt
+that only shrinks. The number is exact, so the run also fails when a listed test
+starts fewer: lower the number, or remove the line and the allowance. `0-1` is for a
+number that the test can't fix, with that as its reason. A test fails too when the list
+names one that isn't there. A listed test begins with
+
+```rust
+let _starts = larch_unit_test_starts::starting_programs();
+```
+
+and may start its programs until that value is dropped, also from threads it
+makes afterwards. No other test that runs at the same time shares it, and neither does
+a thread that was there before. What a thread of the test starts later isn't
+allowed. A value that is forgotten or put away ends with the test's thread, and
+fails the run. A test that starts programs only at times names that mode, as in
+`starting_programs_when("with-git")`; `-` in the list means no mode. A test that
+runs itself again has the mode `child` there, by
+`starting_programs_here_or_in_child`. Before you add a line, try to answer the
+program.
+
+The guard is C, as the recorder of [the count](test-program-starts.md) is, since it
+stands in for functions of the C library, and larch forbids `unsafe` Rust. It is a
+dev-dependency, and tests hold that no release has it
+(`crates/larch-test-support/tests/dependencies.rs`,
+`crates/larch-cli/tests/unit_test_starts.rs`).
+
+It protects from accidents, not from intent. It doesn't see:
+
+- what an allowed program starts itself;
+- a start inside another shared library, such as `system()` or `popen()` of the
+  C library;
+- `git` in a run with `LARCH_COLLECT_GIT`, whose purpose is to ask the installed one
+  ([the stored answers](#stored-answers-of-git-in-a-whole-run)): there it is let
+  through, and nothing else is;
+- a start that a thread left behind makes once the process has begun to end;
+- the unit tests of other crates;
+- which test asked, where a thread serves several tests, as in a runtime that they
+  share: it has the allowance of the test that made it. While that test runs, a start
+  that another test asks of this thread counts for it, and passes if it is listed;
+- the program of `fexecve`, and of `execveat` without a name, on Linux: the line says
+  `a file that is open`;
+- an `exec` that fails more than a second after its call, while nobody waits for it
+  any more: it counts as a start;
+- the `/bin/cp` that `larch-test-support` starts on Linux to write the scripts of
+  tests, whichever test comes first. It gets a name of its own as argument zero,
+  and any other `cp` counts. Linux runs no file that is open for writing, and
+  the forked child of another thread can hold one open that the test wrote itself;
+- the full name of a test that isn't on the list, when many tests share a
+  process: Linux keeps 15 bytes of a thread's name and macOS 63. The program's
+  name is whole otherwise. Run the tests with `cargo nextest`, or one alone, for the
+  test's name.
+
+`larch lint rule subprocess-via-runner` covers the source of every crate: each
+start there needs the runner or a reason on its line. It also refuses the names
+of threads that the guard takes for its orders. It doesn't see a start that a
+dependency makes, one hidden in a macro's own syntax, or `exec()` in a file that names
+neither `CommandExt` nor `MetadataCommand`. In a file that names both, each
+`.exec()` counts as `CommandExt`'s, which no test may call; write
+`MetadataCommand::exec(&command)` for the other one.
+[The count of starts](test-program-starts.md) sees integration tests too.
+
 ### One process for many tests
 
 `make rust-test` runs every test of the workspace with plain `cargo test`: one
@@ -347,17 +609,35 @@ Cargo starts every test through the runner that `.cargo/config.toml` names,
 `crates/larch-test-support/isolation/run-test.sh`. The test, and every program
 it starts, gets:
 
-- a new, empty `HOME` below `target/test-home`, in a folder of its run. The tests
+- a new, empty `HOME` below `target/test-home`. The tests
   of one process share it, so none can write to it: a test that needs a home
   makes one and passes it to what it tests. The first process of a run removes
-  the folders of ended and interrupted runs, and so does
+  the homes of ended processes, and so does
   `run-test.sh --clean`, which `make rust-test` calls at its end;
 - only the variables the runner lists. Your accounts, keys, tokens and `LARCH_*`
   settings aren't among them. A new switch for tests must be added there;
 - a `USER` and `LOGNAME` of its own process, since larch names locks and caches
   in `/tmp` by the user;
+- an empty `GIT_TEMPLATE_DIR`, so `git init` and `git clone` make no `hooks` and
+  no `info` folder. The 16 samples took a third of the processor time of
+  `git init`. A test that writes a hook or an exclude file makes its folder;
+- `maintenance.auto=false` in `GIT_CONFIG_COUNT` and the two variables beside it,
+  so a commit, fetch or merge starts no upkeep. A test that sets
+  `GIT_CONFIG_COUNT` itself replaces this, and a test of the upkeep must. Git reads
+  it since 2.31. It has no effect on the receiving side of a local push, where
+  Git clears `GIT_CONFIG_COUNT`, nor on the Git that larch's own commands start;
+- an `SSL_CERT_FILE` with one authority that no server has a certificate of.
+  Octocrab's default connector reads it in place of the system's certificates.
+  On a Mac those take over a tenth of a second to load for each client, even one
+  that only reaches a local server without TLS. The clients of `reqwest` don't
+  read it on a Mac, and load nothing when they are built;
 - a `PATH` on which refusing stand-ins for `claude`, `codex` and Cursor's
   executables come first. They exit with 97.
+
+Never start a built test executable directly: it then has your home and
+accounts, and one test's call went to the real Cursor by the operator's own
+account instead of the fake one (#10100). A test of `/implement-epic` that uses
+the shared `World` refuses to run so.
 
 Cargo reads that configuration only in the checkout, so start Cargo there, not
 with `--manifest-path` from elsewhere. Elsewhere the tests don't build:
@@ -379,6 +659,25 @@ installed vendor program.
 
 A live-smoke test keeps your own environment when it runs with `--ignored` and
 its `LARCH_LIVE_…=1` switch.
+
+### Flushes to disk
+
+A build with debug assertions doesn't wait until the disk has a file. The tests
+are built so by default, for coverage too, and so is the `larch` that they start.
+They write to folders that are deleted seconds later, so the wait protects
+nothing, and it took most of their time on a Mac (#10131). Only the wait is left
+out: the temporary file, its mode, the rename and all handling of errors stay.
+
+`crates/larch-core/src/durable.rs` is the one place that flushes, and `clippy.toml`
+refuses `sync_all` and `sync_data` elsewhere. The one exception is the writer of
+the command registry in `larch-lint`, which is built without `larch-core`. A test
+shows that code asks for a flush with `durable::flushes_asked`.
+
+A release build always flushes, also in tests run with `--release`. That is
+decided when it is compiled, so no variable or file can turn it off later. A
+release passes `durable::RELEASE_ARGUMENTS`, so that Cargo's configuration can't
+either. `crates/larch-core/tests/durable.rs` builds the module so to prove it.
+Don't use a debug build of larch for work that must outlast a crash of the Mac.
 
 ## Coverage and CI
 
@@ -511,7 +810,9 @@ post-change shard cohorts before it accepts the result.
 
 ### Bash-shard Cargo target ownership
 
-The Bash-harness matrix deliberately excludes Cargo-backed Make targets. The
+The Bash-harness matrix deliberately excludes Cargo-backed Make targets, except
+`test-prompt-text`: it checks the text of skills and documents, and
+`rust-full-shards` does not run for a pull request that changes only those. The
 following focused local targets are covered by the stronger full-workspace
 `cargo llvm-cov nextest --no-report --no-fail-fast --workspace --all-features --locked`
 execution in `rust-full-shards`:
@@ -682,7 +983,7 @@ Full and partial decisions do not pay for that artifact transfer. A cache miss
 or any validation failure selects `full` before another lane can rely on it.
 
 `Cargo.lock`, any Cargo manifest, `rust-toolchain.toml`, `.cargo/`, build
-scripts, Makefiles, `deny.toml`, Rust CI/profile files, selector machinery,
+scripts, Makefiles, `clippy.toml`, `deny.toml`, Rust CI/profile files, selector machinery,
 and the `skills/implement-epic` files larch-core compiles in (`prices.tsv`,
 `reviewers.tsv`, `SKILL.md`, and `references/*.md`) are global inputs and always
 select `full`. `rust-coverage` remains the stable
@@ -962,9 +1263,9 @@ timings are not comparable with the covered policy phase; use the policy
 artifact for current per-rule evidence.
 
 Cargo registry and Git inputs use a restore-only cache action in every Rust
-lane. The validation workflow never saves a production cache. In a user-owned
-repository, which cannot have a merge queue, the trusted-main publisher compiles the lint and coverage
-dependencies itself after a push to `main`. In an organization-owned repository, on an exact
+lane. The validation workflow never saves a production cache. When `main` has no
+merge queue, the trusted-main publisher compiles the lint and coverage
+dependencies itself after a push to `main`. When it has one, on an exact
 primary-key miss, its successful `merge_group` lanes stage a bounded candidate
 artifact; the separate trusted-main publisher can use it only after `main`
 contains that exact merge-group source SHA. Pull requests and manual benchmark
@@ -984,7 +1285,7 @@ leaves out the workspace version, so a release does not move it. Cargo then comp
 action drops `PKG_CONFIG_PATH` before it compiles. The shards get that variable
 from `actions/setup-python`, the publisher does not, and `aws-lc-sys` rebuilds
 with all its dependents when it differs. A pull request can never save the
-cache. In an organization-owned repository, production publication requires a successful,
+cache. When `main` has a merge queue, production publication requires a successful,
 exact-source merge-group validation, the resulting `main` SHA, a primary-key miss, a
 completed candidate artifact upload, a passing size guard, and a verified
 candidate manifest. Before staging, the workflow removes profile/report data

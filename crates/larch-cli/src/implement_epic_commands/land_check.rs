@@ -11,7 +11,7 @@ use super::{
     Run,
     binding::Pace,
     landing::{self, patient, settle_change, settled_mergeability},
-    reviewing,
+    reviewing, round_inputs,
 };
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
@@ -51,6 +51,7 @@ pub async fn land_check(
     }
     let row = table.get(name).ok_or_else(|| format!("no step `{name}`"))?;
     check_given(table.protocol, row.state, &row.mr, prs, heads)?;
+    round_inputs::hold_own(forge, run, row, prs).await?;
     if let Some(why) = reviewing::replaced(row, prs, heads) {
         return Err(why);
     }
@@ -365,9 +366,6 @@ impl<'a> Checker<'a> {
                     self.review(pr, &head, review, &change, &mut absence).await
                 }
                 Mergeability::Conflict => Ok(blocked("conflict")),
-                Mergeability::Behind if !change.queue && change.stale_base => {
-                    Ok(blocked("stale_base"))
-                }
                 Mergeability::Behind if !change.queue => Ok(blocked("behind")),
                 mergeable => {
                     let line = self.ci_line((pr, &head), &change, false, &mut absence);

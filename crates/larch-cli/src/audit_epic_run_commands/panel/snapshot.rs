@@ -398,4 +398,4 @@ async fn tree_of(panel: &Path, dir: &Path, snapshot: &Snapshot) -> Result<Tree, 
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;

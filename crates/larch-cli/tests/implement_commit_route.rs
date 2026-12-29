@@ -11,55 +11,30 @@
 
 #![cfg(unix)]
 
-use std::{
-    fmt::Write as _,
-    fs,
-    os::unix::fs::PermissionsExt as _,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{fmt::Write as _, fs, path::PathBuf};
 
 use assert_cmd::Command as AssertCommand;
-use tempfile::TempDir;
+use larch_test_support::RunFolder;
+
+use crate::implement_repository::{ImplementRepository, implement_repository};
 
 struct Fixture {
-    _root: TempDir,
+    _root: RunFolder,
     repo: PathBuf,
     tmpdir: PathBuf,
     plugin_root: PathBuf,
 }
 
-fn git(repo: &Path, arguments: &[&str]) {
-    let status = Command::new("git")
-        .args(arguments)
-        .current_dir(repo)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .status()
-        .expect("run git");
-    assert!(status.success(), "git {arguments:?} failed");
-}
-
 /// Seed a committed repository, an implement tmpdir, and a stub plugin root.
 fn fixture(stub_body: &str) -> Fixture {
-    let root = TempDir::new().expect("temp root");
-    let repo = root.path().join("repo");
-    let tmpdir = root.path().join("tmp");
-    let plugin_root = root.path().join("plugin");
-    fs::create_dir_all(&repo).expect("repo");
-    fs::create_dir_all(&tmpdir).expect("tmpdir");
+    let ImplementRepository {
+        root,
+        repo,
+        tmpdir,
+        ..
+    } = implement_repository("main");
+    let plugin_root = repo.with_file_name("plugin");
     fs::create_dir_all(plugin_root.join("scripts")).expect("plugin scripts");
-    git(&repo, &["init", "--quiet", "-b", "main"]);
-    git(&repo, &["config", "user.email", "larch@example.invalid"]);
-    git(&repo, &["config", "user.name", "larch"]);
-    git(&repo, &["config", "commit.gpgsign", "false"]);
-    fs::write(repo.join("README.md"), "base\n").expect("readme");
-    git(&repo, &["add", "README.md"]);
-    git(&repo, &["commit", "--quiet", "-m", "base"]);
-
-    let repo = fs::canonicalize(&repo).expect("canonical repo");
-    let tmpdir = fs::canonicalize(&tmpdir).expect("canonical tmpdir");
-    let plugin_root = fs::canonicalize(&plugin_root).expect("canonical plugin");
     fs::write(
         tmpdir.join("session-env.sh"),
         format!("REPO_ROOT={}\n", repo.display()),
@@ -72,10 +47,7 @@ fn fixture(stub_body: &str) -> Fixture {
     .expect("repo-root.txt");
 
     let script = plugin_root.join("scripts/larch.sh");
-    fs::write(&script, stub_body).expect("stub larch.sh");
-    let mut permissions = fs::metadata(&script).expect("stub metadata").permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&script, permissions).expect("chmod stub");
+    larch_test_support::write_program(&script, stub_body);
 
     Fixture {
         _root: root,

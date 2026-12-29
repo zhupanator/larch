@@ -8,6 +8,7 @@
 //! grammars. Only the session agent writes the state tables.
 
 pub mod account;
+mod addressing;
 mod allowance;
 mod approvals;
 mod attempts;
@@ -26,9 +27,11 @@ mod finding;
 mod fixing;
 mod gating;
 mod granting;
+pub mod handles;
 pub mod installation;
 mod installation_refusal;
 mod issuing;
+mod job_answer;
 mod land_check;
 mod landing;
 mod landing_left;
@@ -45,12 +48,15 @@ pub mod moving;
 mod operator_answers;
 mod origins;
 mod outstanding;
+mod pacing;
 mod panel_briefs;
 mod posting;
+pub mod programs;
 mod publishing;
 mod record_session;
 mod recording;
 mod recovering;
+mod relocating;
 mod removing;
 mod replying;
 mod reports;
@@ -385,6 +391,11 @@ pub enum ImplementEpicCommand {
     /// Prints `ended <g>` for each, or `ended none`.
     #[command(name = "loop-hold")]
     LoopHold(LoopHoldArgs),
+    /// Go on with a stopped loop whose epic's repository has another name now:
+    /// put the new name in the loop, its runs and the epic (#10130). Only the
+    /// operator runs it.
+    #[command(name = "loop-relocate")]
+    LoopRelocate(LoopRelocateArgs),
     /// Whether this larch can go on with a stopped run, for `patch use --epic`.
     MoveCheck(MoveCheckArgs),
     /// Protocol 2: record a message of the operator's for the session
@@ -431,6 +442,16 @@ pub enum ImplementEpicCommand {
     /// `rule written <epic>`, or `rule there <epic>` when the section already
     /// holds the entry, tab-separated.
     Rule(RuleArgs),
+    /// Protocol 2: set a project's `Parallel:` limit in the epic's
+    /// description and for the run's next pass of `next` (#10081).
+    ///
+    /// Prints `parallel written <project> <n>`, or `parallel there …` when
+    /// the epic's line says so already, tab-separated.
+    Parallel(ParallelArgs),
+    /// Protocol 2: the id by which `SendMessage` reaches a step's owner or
+    /// the session agent at work, as `agent <id> <description>` (#10081).
+    #[command(name = "agent-id")]
+    AgentId(AgentIdArgs),
     /// Probe the review panel's CLIs against `reviewers.tsv` (#9176).
     Reviewers(ReviewersArgs),
     /// Print the per-step cost table of the run's session, or with `--all`
@@ -475,6 +496,33 @@ pub struct WorkRoundArgs {
     /// The operator said what happens at the cap: add no question.
     #[arg(long)]
     cap_rule: bool,
+}
+
+#[derive(Args)]
+pub struct ParallelArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The project's path, as the epic's `Parallel:` line gives it.
+    #[arg(long)]
+    project: String,
+    /// How many of its steps may be under way at once, 1 or more.
+    #[arg(long)]
+    n: usize,
+}
+
+#[derive(Args)]
+pub struct AgentIdArgs {
+    #[arg(long, requires = "step")]
+    run: Option<PathBuf>,
+    /// The step whose newest owner is sought.
+    #[arg(long, requires = "run")]
+    step: Option<String>,
+    /// The loop directory, for the session agent under way.
+    #[arg(long = "loop", conflicts_with = "run", required_unless_present = "run")]
+    dir: Option<PathBuf>,
+    /// The host's session directory, in place of the recorded one.
+    #[arg(long)]
+    transcripts: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -626,7 +674,7 @@ pub struct LandArgs {
     #[arg(long, value_delimiter = ',')]
     prs: Vec<String>,
     /// Protocol 2: the agreed head of each `--prs` PR, 40 hex, in the same order.
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
     heads: Vec<String>,
     /// Protocol 2: run every check the landing makes and merge nothing; one
     /// line a PR. Writes nothing and takes no lock. Refused under protocol 1.
@@ -1032,10 +1080,15 @@ pub struct ReviewedArgs {
     prs: Vec<String>,
     /// One head per PR, comma-separated: 40 hexadecimal digits, or `-` for a
     /// merged PR.
-    #[arg(long, value_delimiter = ',', required = true)]
+    #[arg(
+        long,
+        value_delimiter = ',',
+        required = true,
+        allow_hyphen_values = true
+    )]
     heads: Vec<String>,
     /// One merge commit per PR, comma-separated, `-` for none (the default).
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
     merged: Vec<String>,
     /// Fetch the step's round files from all its PRs first when its files
     /// show no review or hold files carried from an earlier run directory.
@@ -1116,6 +1169,10 @@ pub struct SortFindingsArgs {
     /// The judge's clone, at the PRs' branches.
     #[arg(long)]
     clone: PathBuf,
+    /// `sort`: count the judge's `uncertain` call as a failed attempt, as the
+    /// `uncertain` line says.
+    #[arg(long)]
+    spent: Option<String>,
 }
 
 #[derive(Args, Clone, Debug)]
@@ -1145,11 +1202,15 @@ pub struct ReviewPanelArgs {
     #[arg(long)]
     answers: Option<PathBuf>,
     /// A check's heads the fix started from, one per PR, `-` for a merged PR.
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     before: Option<String>,
     /// As `review-cli` takes it.
     #[arg(long)]
     paths: Option<String>,
+    /// Whose call is `uncertain`, a reviewer or `sort`, the judge: count that
+    /// call as a failed attempt, as the `uncertain` line says; repeatable.
+    #[arg(long)]
+    spent: Vec<String>,
 }
 
 /// `review-cli`'s options, every one checked by the command itself so a
@@ -1188,7 +1249,7 @@ pub struct ReviewCliArgs {
     #[arg(long)]
     answers: Option<PathBuf>,
     /// A check's heads the fix started from, one per PR, `-` for a merged PR.
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     before: Option<String>,
     /// The findings a check is limited to, comma-separated.
     #[arg(long)]
@@ -1442,7 +1503,7 @@ pub struct FixerCheckArgs {
     /// The round of `findings-<n>.md` the fixer answers.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     round: u32,
-    /// PRs of the step the state does not list yet, comma-separated.
+    /// The step's PRs, or those the state does not list yet, comma-separated.
     #[arg(long, value_delimiter = ',')]
     prs: Vec<String>,
 }
@@ -1653,6 +1714,22 @@ pub struct LoopHoldArgs {
 }
 
 #[derive(Args)]
+pub struct LoopRelocateArgs {
+    /// The loop's directory, as `loop-end` named it.
+    #[arg(long = "loop")]
+    dir: PathBuf,
+    /// The repository's old name, when it is a step's and not the epic's own.
+    #[arg(long)]
+    from: Option<String>,
+    /// The repository's present name, `<owner>/<repo>`.
+    #[arg(long)]
+    to: String,
+    /// Check everything and say what would change, without changing it.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Args)]
 pub struct LoopWordArgs {
     #[arg(long = "loop")]
     dir: PathBuf,
@@ -1729,12 +1806,15 @@ pub fn emit(result: Verb) -> ExitCode {
     match result {
         Ok(outcome) => {
             for line in &outcome.lines {
-                let _ = writeln!(stdout, "{line}");
+                let _ = writeln!(stdout, "{}", handles::shown(line));
             }
             ExitCode::from(outcome.code)
         }
         Err(error) => {
-            eprintln!("refused {}", error.replace(['\r', '\n'], " "));
+            eprintln!(
+                "refused {}",
+                handles::shown(&error.replace(['\r', '\n'], " "))
+            );
             ExitCode::from(1)
         }
     }
@@ -1825,6 +1905,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Move(MoveArgs { run, .. })
         | C::Anomaly(AnomalyArgs { run, .. })
         | C::Context(ContextArgs { run, .. })
+        | C::Parallel(ParallelArgs { run, .. })
         | C::Wait(JobWaitArgs { run, .. })
         | C::AwaitFile(AwaitFileArgs { run, .. })
         | C::FixerCheck(FixerCheckArgs { run, .. })
@@ -1870,11 +1951,13 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::LoopAnswer(_)
         | C::LoopGrant(_)
         | C::LoopHold(_)
+        | C::LoopRelocate(_)
         | C::MoveCheck(_)
         | C::LoopWord(_)
         | C::LoopReport(_)
         | C::Migrate(_)
         | C::Rule(_)
+        | C::AgentId(_)
         | C::Approvals(ApprovalsCommand::Restore(_)) => None,
     }
 }
@@ -1953,6 +2036,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::LoopAnswer(args) => looping::answer(&args),
         C::LoopGrant(args) => granting::grant(&args),
         C::LoopHold(args) => granting::hold(&args),
+        C::LoopRelocate(args) => relocating::relocate(&args, &binding::Pace::real()),
         C::MoveCheck(args) => moving::check(&args),
         C::LoopWord(args) => origins::word(&args),
         C::LoopReport(args) => origins::report(&args),
@@ -1963,6 +2047,8 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Resolution(args) => resolving::resolution(&args),
         C::LiftCarry(args) => lift_carry::lift_carry(&args),
         C::Rule(args) => rule::rule(&args),
+        C::Parallel(args) => pacing::parallel(&args),
+        C::AgentId(args) => addressing::agent_id_of(&args),
         C::Reviewers(args) => reviewers::reviewers(args.run.as_deref(), args.replace_account),
         C::Panel(args) => steps::panel(&args),
         C::WorkRound(args) => work::work_round(&args),

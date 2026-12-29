@@ -49,7 +49,8 @@ assert_cmd.workspace = true
 automod.workspace = true
 larch-adapters = { workspace = true, features = ["test-support"] }
 larch-test-support.workspace = true
-nix.workspace = true
+larch-unit-test-starts.workspace = true
+nix = { workspace = true, features = ["term"] }
 octocrab.workspace = true
 predicates.workspace = true
 regex.workspace = true

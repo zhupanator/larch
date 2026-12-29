@@ -110,8 +110,9 @@ The `command-registry` rule fails on:
 - a row that names a clean-install case which runs another command
   (`conflicting handoff`).
 
-`dispatcher_and_command_registry_name_the_same_commands` in the clean-install
-tests compares the executable's own help with the registry in both directions,
+`dispatcher_and_command_registry_name_the_same_commands` in
+`crates/larch-cli/src/dispatch_tests.rs` compares the commands that the
+executable's own help lists with the registry in both directions,
 so a command with no row and a row with no command each fail. `generate` and
 `stall-recovery` parse their verb from raw arguments and list none, so the test
 reads their verbs from their dispatch code instead.

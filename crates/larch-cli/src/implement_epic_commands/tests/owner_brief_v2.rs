@@ -8,8 +8,8 @@
 //! cargo test -p larch-cli --bin larch brief` in the checkout writes them again.
 #[cfg(test)]
 mod owner_brief_v2_tests {
-    use super::super::{World, lines, names, writes_golden_briefs};
-    use crate::implement_epic_commands::{BriefArgs, ImplementEpicCommand, Run, steps};
+    use super::super::{World, lines, names, without_digest, writes_golden_briefs};
+    use crate::implement_epic_commands::{BriefArgs, ImplementEpicCommand, Run, handles, steps};
     use clap::Subcommand as _;
     use larch_core::implement_epic::{
         brief::{self, Role},
@@ -68,9 +68,8 @@ mod owner_brief_v2_tests {
     /// written `<scratch>`.
     fn filled(world: &World, printed: &[String]) -> String {
         let path = printed[0].strip_prefix("brief ").expect("brief line");
-        fs::read_to_string(path)
-            .expect("brief")
-            .replace(&world.scratch().display().to_string(), "<scratch>")
+        let text = fs::read_to_string(path).expect("brief");
+        without_digest(&text.replace(&world.scratch().display().to_string(), "<scratch>"))
     }
 
     // Acceptance 1: under protocol 2 `references/owner.md`, which a session
@@ -96,6 +95,11 @@ mod owner_brief_v2_tests {
                 Some(ROOT),
             ));
             assert_eq!(printed[1], "description s1 own", "{printed:?}");
+            assert_eq!(
+                printed[4..],
+                ["agent-type larch:epic-owner", "effort medium"],
+                "{printed:?}"
+            );
             let text = filled(&world, &printed);
             assert!(!text.contains("{{"), "{text}");
             assert!(!text.contains("${CLAUDE_PLUGIN_ROOT}"), "{text}");
@@ -106,11 +110,14 @@ mod owner_brief_v2_tests {
                 "**The step's note**: commits kept".to_owned(),
                 "**Start**: New step: start at the default branch.".to_owned(),
                 format!(
-                    "**Land**: You land this step: `\"{ROOT}/scripts/larch.sh\" implement-epic land --run <scratch>/run --step s1 --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits. The step keeps its commits."
+                    "**Land**: You land this step: `\"{ROOT}/scripts/larch.sh\" implement-epic land --handle <handle> --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits. The step keeps its commits."
                 ),
                 "start every call that builds, tests, lints, runs git or gh, or runs the repo's scripts with `cd <clone> &&`".to_owned(),
             ] {
-                assert!(text.contains(&value), "{kind:?} lacks {value}: {text}");
+                assert!(
+                    super::super::expanded(&text).contains(&value),
+                    "{kind:?} lacks {value}: {text}"
+                );
             }
             assert_eq!(brief::lint_filled(&text), Vec::<String>::new());
             golden(kind, "owner.md", &text);
@@ -142,7 +149,7 @@ mod owner_brief_v2_tests {
             // brief they join.
             let role = brief::v2_role(match stem {
                 "debugged" => "session",
-                "bug-report" => "owner",
+                "bug-report" | "owner-cases" => "owner",
                 "bug-report-cli" => "review",
                 stem => stem,
             })
@@ -203,10 +210,12 @@ mod owner_brief_v2_tests {
     /// Parse a code span's words as `larch implement-epic <verb>` does; a
     /// refusal for a required argument names it. A verb `--help` doesn't
     /// list is [`brief::check_verbs`]'s to refuse.
+    /// A handle is a session's as `$HANDLE`, else its step's.
     fn parse(verb: &str, words: &[String]) -> Result<(), String> {
         let Some(command) = verb_command(verb) else {
             return Ok(());
         };
+        let words = &handles::example(verb, words, !words.iter().any(|word| word == "$HANDLE"))?;
         let parses = |extra: &[&str]| {
             let argv = std::iter::once(verb)
                 .chain(words.iter().map(String::as_str))
@@ -307,7 +316,7 @@ mod owner_brief_v2_tests {
             "{problems:?}"
         );
         for (verb, flag) in [("land-record", "--step"), ("post-merge", "--commit")] {
-            let span = span_from(&session, &format!("{verb} --run"));
+            let span = span_from(&session, &format!("{verb} --handle"));
             let at = span.find(flag).expect("flag");
             let end = span[at + flag.len() + 1..]
                 .find(' ')
@@ -324,14 +333,17 @@ mod owner_brief_v2_tests {
         }
         let cases = [
             (
-                span_from(&session, "step --run $RUN start <step>"),
-                "step --run $RUN <step>",
-                "`step --run $RUN <step>` runs `step` without its required `<STEP>`",
+                span_from(&session, "step --handle $HANDLE start <step>"),
+                "step --handle $HANDLE <step>",
+                "`step --handle $HANDLE <step>` runs `step` without its required `<STEP>`",
             ),
             (
-                span_from(&session, "brief --run $RUN --step <step> --role skill"),
-                "brief --run $RUN --role owner --template f",
-                "`brief --run $RUN --role owner --template f` runs `brief` without its required `--step`",
+                span_from(
+                    &session,
+                    "brief --handle $HANDLE --step <step> --role skill",
+                ),
+                "brief --handle $HANDLE --role owner --template f",
+                "`brief --handle $HANDLE --role owner --template f` runs `brief` without its required `--step`",
             ),
         ];
         for (span, short, problem) in cases {
@@ -360,6 +372,120 @@ mod owner_brief_v2_tests {
             vec![format!(
                 "`{bare}` runs `larch.sh` by a name no agent's `PATH` holds: write `\"${{CLAUDE_PLUGIN_ROOT}}/scripts/larch.sh\"`"
             )]
+        );
+    }
+
+    /// The frontmatter of the agent file `name`: its tools, and its other
+    /// keys with their values.
+    fn agent_file(name: &str) -> (Vec<String>, Vec<(String, String)>) {
+        let path = references().join(format!("../../../agents/{name}.md"));
+        let text = fs::read_to_string(path).expect("agent file");
+        let front = text.split("---\n").nth(1).expect("frontmatter");
+        let mut tools = Vec::new();
+        let mut keys = Vec::new();
+        for line in front.lines() {
+            if let Some(tool) = line.strip_prefix("  - ") {
+                tools.push(tool.to_owned());
+            } else {
+                let (key, value) = line.split_once(':').expect("key");
+                keys.push((key.to_owned(), value.trim().to_owned()));
+            }
+        }
+        (tools, keys)
+    }
+
+    // #9827: each launched type is a file of the plugin with the tools its
+    // work takes, no model or effort of its own, and no Agent for a fixer.
+    #[test]
+    fn each_launched_type_is_an_agent_file_that_pins_no_model_or_effort() {
+        let work = ["Read", "Edit", "Write", "Bash", "Grep", "Glob"];
+        for (role, more) in [
+            (Role::Owner, &["Agent", "TaskStop"][..]),
+            (Role::Fixer, &["TaskStop"][..]),
+        ] {
+            let (agent, effort) = role.launch().expect("a type of its own");
+            assert_eq!(effort, "medium");
+            let name = agent.strip_prefix("larch:").expect("the plugin's own");
+            let (tools, keys) = agent_file(name);
+            assert_eq!(tools, [&work[..], more].concat(), "{name}");
+            let named: Vec<&str> = keys.iter().map(|(key, _)| key.as_str()).collect();
+            assert_eq!(named, ["name", "description", "tools"], "{name}");
+            assert_eq!(keys[0].1, name);
+        }
+        for role in [
+            Role::Session,
+            Role::Reviewer,
+            Role::Discuss,
+            Role::Checker,
+            Role::Skill,
+        ] {
+            assert_eq!(role.launch(), None, "{role:?}");
+        }
+    }
+
+    /// The facts of a fixer's run that its report leaves out, among those the
+    /// `changed:` and `checks:` lines of `brief`'s form ask for by `label`.
+    fn left_out<'a>(brief: &str, report: &str, facts: &[(&str, &str, &'a str)]) -> Vec<&'a str> {
+        let line = |text: &str, key: &str| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(key))
+                .unwrap_or_else(|| panic!("no {key} line"))
+                .to_owned()
+        };
+        facts
+            .iter()
+            .filter(|(key, label, fact)| {
+                assert!(line(brief, key).contains(label), "{key} asks no {label}");
+                !line(report, key).contains(fact)
+            })
+            .map(|(_, _, fact)| *fact)
+            .collect()
+    }
+
+    // Acceptance 8: the fixer's form asks for each failed attempt, workaround
+    // and unchecked thing, and a report without one is short of that fact.
+    #[test]
+    fn a_fixer_report_that_leaves_out_an_attempt_or_a_workaround_is_short() {
+        let form = fs::read_to_string(references().join("v2/fix.md")).expect("fix.md");
+        assert!(form.contains("Keep each failed attempt, workaround and larch bug met"));
+        let facts = [
+            (
+                "changed:",
+                "each failed attempt",
+                "a lock in the reader deadlocked",
+            ),
+            ("changed:", "each workaround", "ran the generator by hand"),
+            ("checks:", "what you left unchecked", "GitLab not run"),
+        ];
+        let whole = "round: 1\nhead: a\nanswers: b fixed 1 disputed 0 later 0\nchanged: the writer takes the lock; a lock in the reader deadlocked; ran the generator by hand, as `make gen` fails\nchecks: make test passed; GitLab not run\n";
+        assert_eq!(left_out(&form, whole, &facts), Vec::<&str>::new());
+        for (_, _, fact) in facts {
+            let short = whole.replace(fact, "");
+            assert_eq!(left_out(&form, &short, &facts), [fact]);
+        }
+    }
+
+    // #9827: an owner's brief names its rare cases' file by each part's title.
+    #[test]
+    fn the_owner_brief_names_each_part_of_its_rare_cases() {
+        let owner = fs::read_to_string(references().join("v2/owner.md")).expect("owner");
+        let cases = fs::read_to_string(references().join("v2/owner-cases.md")).expect("cases");
+        let parts: Vec<&str> = cases
+            .lines()
+            .filter_map(|line| line.strip_prefix("## "))
+            .collect();
+        assert_eq!(parts.len(), 3, "{parts:?}");
+        for part in parts {
+            assert!(
+                owner.contains(&format!(
+                    "*{part}* of `${{CLAUDE_PLUGIN_ROOT}}/skills/implement-epic/references/v2/owner-cases.md`"
+                )),
+                "{part}"
+            );
+        }
+        assert!(
+            !cases.contains("{{") && !cases.contains("${"),
+            "never filled"
         );
     }
 }

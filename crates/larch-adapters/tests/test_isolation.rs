@@ -1,11 +1,12 @@
 //! No test reaches the accounts, the settings or the vendor CLIs of the person
 //! who runs it. `.cargo/config.toml` names the runner that ensures it.
 
-use larch_adapters::accounts::process_account_decision;
+use larch_adapters::{
+    accounts::process_account_decision, github::PublicReleaseDownloader, runtime::LarchRuntime,
+};
 use larch_core::{VendorProgram, account_vendor};
 use std::{
     env, fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -40,11 +41,6 @@ fn as_cargo_starts(program: &Path) -> Command {
     let mut command = Command::new(repository().join(runner));
     command.arg(program);
     command
-}
-
-fn executable(path: &Path, script: &str) {
-    fs::write(path, script).expect("script");
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("mode");
 }
 
 /// A developer's home, whose accounts and CLIs record that they were used.
@@ -89,7 +85,7 @@ impl Developer {
             .map(|vendor| account_vendor(vendor).executables())
             .concat()
         {
-            executable(
+            larch_test_support::write_program(
                 &developer.home.path().join(".local/bin").join(name),
                 &script,
             );
@@ -120,6 +116,8 @@ impl Developer {
             .env("CODEX_HOME", self.home.path().join("codex"))
             .env("OPENAI_API_KEY", "own")
             .env("LARCH_GH_TOKEN", "own")
+            .env("SSL_CERT_FILE", "own")
+            .env("SSL_CERT_DIR", "own")
             .output()
             .expect("a run")
     }
@@ -137,7 +135,9 @@ fn text(output: &Output) -> String {
 fn a_developers_accounts_change_no_vendor_suite_and_are_not_used() {
     let developer = Developer::new();
     let program = env::current_exe().expect("test");
-    let output = developer.runs(as_cargo_starts(&program).args(SUITES));
+    // Without a number it would run as many tests at once as the machine has
+    // cores, beside those of the run that this test belongs to.
+    let output = developer.runs(as_cargo_starts(&program).args(SUITES).args(["--test-threads", "4"]));
     assert_eq!(developer.started(), "", "{}", text(&output));
     assert!(output.status.success(), "{}", text(&output));
     let passed = text(&output);
@@ -155,6 +155,40 @@ fn a_test_gets_no_setting_of_the_developer() {
         assert!(!line.ends_with("=own"), "{line}");
         assert!(line != home && !line.starts_with("CODEX_HOME="), "{line}");
     }
+}
+
+/// Loading the system's certificates takes long on a Mac, and each client of
+/// GitHub that a test makes would do it.
+#[test]
+fn a_test_is_given_one_certificate_in_place_of_the_systems() {
+    let trusted = PathBuf::from(env::var_os("SSL_CERT_FILE").expect("SSL_CERT_FILE"));
+    let own = repository().join("crates/larch-test-support/isolation/no-authority.pem");
+    assert_eq!(
+        fs::canonicalize(&trusted).expect("the runner's file"),
+        fs::canonicalize(own).expect("the checkout's file")
+    );
+    let trusted = fs::read_to_string(trusted).expect("certificates");
+    assert_eq!(trusted.matches("-----BEGIN ").count(), 1);
+    assert!(trusted.starts_with("-----BEGIN CERTIFICATE-----"));
+}
+
+/// Only here does a client of GitHub load the system's certificates, as in the
+/// shipped larch: in a process of its own, without the runner's one.
+#[test]
+fn a_client_of_github_finds_the_systems_certificates() {
+    if env::var_os("SSL_CERT_FILE").is_some() {
+        let output = Command::new(env::current_exe().expect("test"))
+            .args(["--exact", "test_isolation::a_client_of_github_finds_the_systems_certificates"])
+            .env_remove("SSL_CERT_FILE")
+            .output()
+            .expect("a run");
+        assert!(output.status.success(), "{}", text(&output));
+        assert!(text(&output).contains(" 1 passed"), "{}", text(&output));
+        return;
+    }
+    let runtime = LarchRuntime::new().expect("runtime");
+    let client = runtime.block_on(async { PublicReleaseDownloader::new() });
+    assert!(client.is_ok(), "no certificate of the system was found");
 }
 
 /// A live test needs the developer's login, so it alone keeps the terminal's settings.
@@ -230,6 +264,49 @@ fn a_test_has_a_user_name_of_its_own_process() {
     assert_eq!((user, logname), (own, own));
 }
 
+/// Otherwise `git init` copies 16 files that no test reads.
+#[test]
+fn a_test_makes_repositories_without_the_samples_of_git() {
+    let folder = tempfile::tempdir().expect("folder");
+    let made = folder.path().join("made");
+    let output = Developer::new().runs(
+        as_cargo_starts(Path::new("/usr/bin/env"))
+            .args(["git", "init", "--quiet"])
+            .arg(&made),
+    );
+    assert!(output.status.success(), "{}", text(&output));
+    let git = made.join(".git");
+    assert!(git.join("HEAD").exists());
+    for sample in ["hooks", "info/exclude", "description"] {
+        assert!(!git.join(sample).exists(), "{sample}");
+    }
+}
+
+/// Otherwise each commit, fetch and merge of a test starts it. Git reads the
+/// setting from these variables since 2.31.
+#[test]
+fn a_test_commits_without_the_upkeep_of_git() {
+    let folder = tempfile::tempdir().expect("folder");
+    let commit = "GIT_CONFIG_NOSYSTEM=1 GIT_TRACE=1 git -c user.name=t \
+        -c user.email=t@example.test commit --quiet --allow-empty --message made";
+    let commits = |script: &str| {
+        let output = Developer::new().runs(
+            as_cargo_starts(Path::new("/bin/sh"))
+                .args(["-c", script])
+                .current_dir(folder.path()),
+        );
+        let said = text(&output);
+        assert!(output.status.success(), "{said}");
+        let upkeep = said.contains("maintenance run") || said.contains("gc --auto");
+        (upkeep, said)
+    };
+    // Git would start it here but for the runner's setting.
+    let (upkeep, said) = commits(&format!("git init --quiet . && GIT_CONFIG_COUNT=0 {commit}"));
+    assert!(upkeep, "{said}");
+    let (upkeep, said) = commits(commit);
+    assert!(!upkeep, "{said}");
+}
+
 /// A checkout with the runner alone, and the root of its homes.
 fn checkout_with_runner() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let checkout = tempfile::tempdir().expect("checkout");
@@ -274,28 +351,129 @@ fn the_cleanup_follows_no_symlinked_root() {
     assert_eq!(fs::read_to_string(&homes).expect("the file"), "kept");
 }
 
-/// An interrupted run leaves its folder, which the next run or `--clean` removes.
+/// An ended process leaves its home, which the next run or `--clean` removes.
 #[test]
-fn the_cleanup_removes_only_the_folders_of_ended_runs() {
+fn the_cleanup_removes_only_the_homes_of_ended_processes() {
     for argument in ["/usr/bin/true", "--clean"] {
         let (_checkout, runner, homes) = checkout_with_runner();
-        let ended = homes.join(ENDED);
-        let left = ended.join(ENDED_TEST);
+        // The mark of a run, and the home of a test.
+        let ended = [ENDED.to_owned(), format!("{ENDED_TEST}-7")].map(|name| homes.join(name));
         // This process stands for a test that outlived its run.
-        let orphaned = homes.join("999999997").join(std::process::id().to_string());
-        let kept = [homes.join("notes"), homes.join("999999996x"), orphaned];
-        for directory in kept.iter().chain([&left]) {
+        let own = std::process::id();
+        let (orphaned, before) = (format!("{own}-7"), format!("999999997/{own}"));
+        let kept = ["notes", "999999996x", "999999997-7-8", &orphaned, &before]
+            .map(|name| homes.join(name));
+        for directory in kept.iter().chain(&ended) {
             fs::create_dir_all(directory).expect("directory");
         }
         let file = homes.join("999999995");
         fs::write(&file, "kept").expect("file");
         let output = runs(&runner, &[argument]);
         assert!(output.status.success(), "{}", text(&output));
-        assert!(!ended.exists(), "{argument}");
+        for directory in ended {
+            assert!(!directory.exists(), "{argument}: {}", directory.display());
+        }
         assert!(file.exists());
         for directory in kept {
             assert!(directory.exists(), "{}", directory.display());
         }
+    }
+}
+
+/// The pid of an ended Cargo process can come again once the clean-up has found
+/// it ended. The home that a test of the new one gets then stays (#10179).
+#[test]
+fn the_cleanup_removes_no_home_made_since_it_looked() {
+    let (checkout, runner, homes) = checkout_with_runner();
+    fs::create_dir_all(homes.join(ENDED)).expect("the mark");
+    // The runner as the new Cargo process starts it.
+    let script = fs::read_to_string(&runner).expect("the runner");
+    assert!(script.contains("$PPID"));
+    let reused = runner.with_file_name("reused.sh");
+    larch_test_support::write_program(&reused, &script.replace("$PPID", ENDED));
+    // The clean-up has looked when it starts `rm`.
+    let (bin, made) = (checkout.path().join("bin"), checkout.path().join("made"));
+    fs::create_dir(&bin).expect("directory");
+    let script = "#!/bin/sh\n\"$REUSED\" /bin/sh -c 'printf %s \"$HOME\"' > \"$MADE\"\nexec /bin/rm \"$@\"\n";
+    larch_test_support::write_program(&bin.join("rm"), script);
+    let output = Command::new(&runner)
+        .arg("/usr/bin/true")
+        .envs([("REUSED", &reused), ("MADE", &made)])
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("TMPDIR", checkout.path())
+        .output()
+        .expect("a run");
+    assert!(output.status.success(), "{}", text(&output));
+    let made = PathBuf::from(fs::read_to_string(made).expect("the clean-up started no `rm`"));
+    assert!(made.starts_with(fs::canonicalize(&homes).expect("the homes")));
+    assert!(made.is_dir(), "{} is gone", made.display());
+    assert!(!homes.join(ENDED).exists(), "nothing was cleaned");
+}
+
+/// The folders of tests go once their process has ended, and nobody waits.
+#[test]
+fn the_folders_of_ended_processes_are_removed_in_the_background() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for argument in ["/usr/bin/true", "--clean"] {
+        let (checkout, runner, _homes) = checkout_with_runner();
+        let runs = |arguments: &[&str]| {
+            let output = Command::new(&runner)
+                .args(arguments)
+                .env("TMPDIR", checkout.path())
+                .output()
+                .expect("a run");
+            assert!(output.status.success(), "{}", text(&output));
+            String::from_utf8(output.stdout).expect("text")
+        };
+        let folders = checkout
+            .path()
+            .join(format!("larch-test-runs-{}", nix::unistd::Uid::current()));
+        // This process stands for a test of another run that still goes.
+        let kept = [
+            format!("{}-7", std::process::id()),
+            ENDED.to_owned(),
+            format!("{ENDED}-7-8"),
+            format!("{ENDED}-7x"),
+        ]
+        .map(|name| folders.join(name));
+        let ended = [format!("{ENDED}-7"), format!("{ENDED_TEST}-7")].map(|name| folders.join(name));
+        for folder in kept.iter().chain(&ended) {
+            fs::create_dir_all(folder.join("0")).expect("directory");
+        }
+        fs::set_permissions(&folders, fs::Permissions::from_mode(0o700)).expect("mode");
+        runs(&[argument]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while ended.iter().any(|folder| folder.exists()) {
+            assert!(std::time::Instant::now() < deadline, "{argument}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        for folder in &kept {
+            assert!(folder.join("0").exists(), "{}", folder.display());
+        }
+        let given = runs(&["/bin/sh", "-c", "printf %s \"$LARCH_TEST_RUN_FOLDER\""]);
+        assert_eq!(given, folders.display().to_string());
+    }
+}
+
+/// The folders are never made or removed through what another user could place.
+#[test]
+fn a_symlink_in_place_of_the_folders_is_refused() {
+    let (checkout, runner, _homes) = checkout_with_runner();
+    let elsewhere = checkout.path().join("elsewhere");
+    fs::create_dir_all(elsewhere.join(ENDED)).expect("directory");
+    let folders = checkout
+        .path()
+        .join(format!("larch-test-runs-{}", nix::unistd::Uid::current()));
+    std::os::unix::fs::symlink(&elsewhere, folders).expect("symlink");
+    for argument in ["/usr/bin/true", "--clean"] {
+        let output = Command::new(&runner)
+            .arg(argument)
+            .env("TMPDIR", checkout.path())
+            .output()
+            .expect("a run");
+        assert!(!output.status.success(), "{}", text(&output));
+        assert!(elsewhere.join(ENDED).exists());
     }
 }
 
@@ -314,15 +492,19 @@ fn a_later_process_of_a_run_removes_nothing() {
     let (_checkout, runner, homes) = checkout_with_runner();
     let first = runs(&runner, &["/usr/bin/true"]);
     assert!(first.status.success(), "{}", text(&first));
-    let run = homes.join(std::process::id().to_string());
-    let homes_of_run = || fs::read_dir(&run).expect("the run's folder").count();
-    assert_eq!(homes_of_run(), 1);
+    assert!(homes.join(std::process::id().to_string()).is_dir());
+    let made = || {
+        let entries = fs::read_dir(&homes).expect("the homes");
+        let names = entries.map(|entry| entry.expect("entry").file_name());
+        names.filter(|name| name.to_string_lossy().contains('-')).count()
+    };
+    assert_eq!(made(), 1);
     let ended = homes.join(ENDED);
     fs::create_dir(&ended).expect("directory");
     let second = runs(&runner, &["/usr/bin/true"]);
     assert!(second.status.success(), "{}", text(&second));
     assert!(ended.exists());
-    assert_eq!(homes_of_run(), 2);
+    assert_eq!(made(), 2);
 }
 
 #[test]

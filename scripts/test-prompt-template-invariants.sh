@@ -28,6 +28,8 @@ unset LARCH_EXECUTION_ISSUES_LOG SESSION_ENV_PATH LARCH_TOKEN_LEDGER
 unset LARCH_TOKEN_SESSION_ID LARCH_CLAUDE_SOURCE_FILE LARCH_TIMING_LEDGER
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+# shellcheck source=crates/larch-test-support/isolation/write-program.sh
+source "$REPO_ROOT/crates/larch-test-support/isolation/write-program.sh"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/test-prompt-template-invariants.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -108,12 +110,11 @@ stub_bin="$TMP/bin"
 vendor_starts="$TMP/vendor-starts"
 mkdir -p "$stub_bin"
 for vendor in claude codex cursor cursor-agent agent; do
-    cat > "$stub_bin/$vendor" <<STUB
+    write_program "$stub_bin/$vendor" <<STUB
 #!/usr/bin/env bash
 printf '%s\n' '$vendor' >> '$vendor_starts'
 STUB
 done
-chmod +x "$stub_bin"/*
 
 # ── review dispatch-panel prompt source assertions ───────────────────────────
 
@@ -191,6 +192,7 @@ git init -q "$review_repo"
 git -C "$review_repo" -c user.name=test -c user.email=test@example.invalid \
     commit -q --allow-empty -m start
 # A larch built for coverage writes these where it is started.
+mkdir -p "$review_repo/.git/info"
 printf '*.profraw\n' >> "$review_repo/.git/info/exclude"
 apply_exit=0
 apply_output="$(cd "$review_repo" && PATH="$stub_bin:$PATH" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \

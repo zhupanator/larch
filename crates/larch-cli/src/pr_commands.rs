@@ -364,22 +364,38 @@ fn fetch_base(root: &Path, remote: &str, base_ref: &str) -> bool {
     let Ok(runtime) = GitCommandRuntime::for_repository(root) else {
         return false;
     };
+    retried(
+        || {
+            let fetched = runtime.runtime.block_on(runtime.git_cli().fetch(
+                FetchRequest {
+                    remote: remote.clone(),
+                    refspec: Some(refspec.clone()),
+                    quiet: true,
+                    no_tags: false,
+                    mode: FetchMode::Standard,
+                },
+                &runtime.cancellation,
+            ));
+            fetched.is_ok()
+        },
+        // A test's fetch fails at once each time, so it waits for nothing.
+        |pause| {
+            if !cfg!(test) {
+                thread::sleep(pause);
+            }
+        },
+    )
+}
+
+/// Try `fetch` up to three times, a second and then two apart, until it
+/// succeeds.
+fn retried(mut fetch: impl FnMut() -> bool, mut pause: impl FnMut(Duration)) -> bool {
     for attempt in 0..3 {
-        let fetched = runtime.runtime.block_on(runtime.git_cli().fetch(
-            FetchRequest {
-                remote: remote.clone(),
-                refspec: Some(refspec.clone()),
-                quiet: true,
-                no_tags: false,
-                mode: FetchMode::Standard,
-            },
-            &runtime.cancellation,
-        ));
-        if fetched.is_ok() {
+        if fetch() {
             return true;
         }
         if attempt < 2 {
-            thread::sleep(Duration::from_secs(1 << attempt));
+            pause(Duration::from_secs(1 << attempt));
         }
     }
     false
@@ -1021,12 +1037,38 @@ mod coverage_tests;
 mod tests {
     use super::{
         check_output_state, compose_summary_at, extract_closes_issue, format_duration,
-        github_pr_url_number, qualify_github_head, user_prefix, valid_pr_branch_selector,
+        github_pr_url_number, qualify_github_head, retried, user_prefix, valid_pr_branch_selector,
     };
+    use crate::programs::set_test_programs;
     use larch_core::CheckBucket;
-    use larch_test_support::{GitFixture, GitRepository};
-    use std::fs;
+    use larch_test_support::{AnsweringRunner, GitFixture, GitRepository, ProcessOutputBuilder};
+    use std::{cell::RefCell, fs, sync::Arc};
     use tempfile::TempDir;
+
+    #[test]
+    fn a_failed_fetch_is_tried_three_times_with_longer_pauses() {
+        let tried = |succeeds_at: usize| {
+            let steps = RefCell::new(Vec::new());
+            let fetched = retried(
+                || {
+                    steps.borrow_mut().push("fetch".to_owned());
+                    steps
+                        .borrow()
+                        .iter()
+                        .filter(|step| *step == "fetch")
+                        .count()
+                        == succeeds_at
+                },
+                |pause| steps.borrow_mut().push(format!("{pause:?}")),
+            );
+            (fetched, steps.into_inner().join(" "))
+        };
+        assert_eq!(tried(1), (true, "fetch".to_owned()));
+        assert_eq!(tried(2), (true, "fetch 1s fetch".to_owned()));
+        let all = "fetch 1s fetch 2s fetch";
+        assert_eq!(tried(3), (true, all.to_owned()));
+        assert_eq!(tried(4), (false, all.to_owned()));
+    }
 
     #[test]
     fn composes_without_git_metadata() {
@@ -1067,9 +1109,7 @@ mod tests {
 
     #[test]
     fn reads_the_merge_base_diff_through_typed_git() {
-        let fixture = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("fixture");
+        let fixture = GitRepository::in_process(GitFixture::Unborn);
         fs::write(fixture.root().join("plan.md"), "## Goal\nShip Rust.\n").expect("plan write");
         fs::write(fixture.root().join("base.txt"), "base\n").expect("base write");
         git(&fixture, &["add", "."]);
@@ -1089,6 +1129,17 @@ mod tests {
         }
         git(&fixture, &["add", "."]);
         git(&fixture, &["commit", "-q", "-m", "change"]);
+
+        let [base, head] = ["HEAD~1", "HEAD"]
+            .map(|name| larch_test_support::git(fixture.root(), &["rev-parse", name]));
+        // The paths of the range, as `git` lists them.
+        set_test_programs(Arc::new(AnsweringRunner::new(move |asked| {
+            (asked.line() == ["git", "diff", "--name-only", &base, &head]).then(|| {
+                ProcessOutputBuilder::success()
+                    .stdout("crates/owner.rs\ndocs/contract.md\nscripts/test-owner.sh\n")
+                    .build()
+            })
+        })));
 
         assert_eq!(
             compose_summary_at(fixture.root(), "plan.md"),

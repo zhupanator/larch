@@ -103,7 +103,9 @@ const REGISTRY_TEARDOWN_GRACE_MS_KEY: &str = "TEARDOWN_GRACE_MS";
 const MAX_SLUG_LENGTH: usize = 97;
 const MAX_RUN_ID_LENGTH: usize = 128;
 const RECOVERY_LEASE_MALFORMED_STALE_AFTER: Duration = Duration::from_secs(5);
-const TEST_PHASE_BARRIER_TIMEOUT: Duration = Duration::from_secs(30);
+/// Only ends a barrier that no test will release any more. A test on a busy machine
+/// once took more than 30 seconds between its arming and its release.
+const TEST_PHASE_BARRIER_TIMEOUT: Duration = Duration::from_mins(5);
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A parsed recovery-lease path state while the claim lock is held.
@@ -2091,8 +2093,7 @@ pub fn private_atomic_write(path: &Path, text: &str, root: &Path) -> Result<(), 
             .map_err(|error| BgjobError::Io(error.to_string()))?;
         file.write_all(text.as_bytes())
             .map_err(|error| BgjobError::Io(error.to_string()))?;
-        file.sync_all()
-            .map_err(|error| BgjobError::Io(error.to_string()))?;
+        crate::durable::flush(&file).map_err(|error| BgjobError::Io(error.to_string()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -2185,7 +2186,7 @@ fn write_recovery_lease(path: &Path, claimant: &RecordedProcessIdentity) -> std:
         file.write_all(identity_to_json(claimant, None).as_bytes())?;
         #[cfg(test)]
         inject_recovery_lease_fault(RecoveryLeaseFaultPhase::PayloadWritten)?;
-        file.sync_all()?;
+        crate::durable::flush(&file)?;
         #[cfg(test)]
         inject_recovery_lease_fault(RecoveryLeaseFaultPhase::PayloadSynced)?;
         drop(file);

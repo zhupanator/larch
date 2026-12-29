@@ -4,19 +4,20 @@
 mod cleanup_tests {
     use super::super::{
         FakeWorkspace, World, block_on, check,
-        left_jobs::left_jobs_tests::{leave_in, leave_running},
+        left_jobs::left_jobs_tests::{leave_in, leave_running, processes},
         lines,
         loop_ledger::loop_ledger_tests::{Loop, finished, value},
         names,
     };
     use crate::implement_epic_commands::{
         BriefArgs, COUNTED_FILE, CleanArgs, Run, StepOnlyArgs, allowance,
-        bindings::set_test_var,
+        bindings::{set_test_var, set_test_working_directories},
         checkpoint::checkpoint,
         cleaning::{self, Found, Pass, clean_step, clean_step_until, hold_clones},
         clone::claim,
         landing::{land, record_landing},
         leftover,
+        programs::set_test_programs,
         removing::Entry,
         steps,
     };
@@ -29,12 +30,16 @@ mod cleanup_tests {
             table::{StateTable, Step, StepKind, StepState, render_list},
         },
     };
+    use larch_test_support::{OnTerm, RecordedGit, git, recorded_merge};
     use std::{
         collections::BTreeMap,
         fs,
         path::{Path, PathBuf},
+        sync::Arc,
         time::{Duration, Instant},
     };
+
+    const GROUP: &str = "cleanup";
 
     const RECORDS: [&str; 6] = [
         "log.md",
@@ -47,6 +52,7 @@ mod cleanup_tests {
 
     /// A world with step `s1` in `state` on one PR at `abcdef1`, green CI.
     fn world(kind: ForgeKind, state: StepState) -> (World, String) {
+        set_test_programs(Arc::new(RecordedGit::new(GROUP)));
         let n = names(kind);
         let world = World::new(kind, n.epic);
         world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
@@ -76,18 +82,10 @@ mod cleanup_tests {
         fs::write(clone.join("target/CACHEDIR.TAG"), "").expect("mark");
     }
 
-    /// `git` in `clone`.
-    fn git(clone: &Path, args: &[&str]) {
-        let done = std::process::Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
-            // A detached maintenance would still work in the clone being cleaned.
-            .args(["-c", "maintenance.auto=false"])
-            .args(args)
-            .current_dir(clone)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .status()
-            .expect("git runs");
-        assert!(done.success(), "git {args:?}");
+    /// One process works on this machine, in `directory`; with none, those that do.
+    fn works_in(directory: Option<&Path>) {
+        let real = directory.map(|directory| directory.canonicalize().expect("directory"));
+        set_test_working_directories(real.map(|directory| vec![directory]));
     }
 
     /// [`clone_in`] with scratch files, as an agent keeps them.
@@ -353,14 +351,9 @@ mod cleanup_tests {
         merge(&world, &pr);
         let dir = world.run.step_dir("s1").expect("dir");
         let clone = clone_in(&dir, "check");
-        let mut child = std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a process working in a clone
-            .arg("60")
-            .current_dir(&clone)
-            .spawn()
-            .expect("sleep");
+        works_in(Some(&clone));
         let busy = block_on(clean_step(world.dyn_forge(), &world.run, "s1", &[])).expect("clean");
-        let _ = child.kill();
-        let _ = child.wait();
+        works_in(None);
         assert!(
             busy.contains(&format!("busy {} process", clone.display())),
             "{busy:?}"
@@ -426,6 +419,14 @@ mod cleanup_tests {
         assert!(clone.join(".git/HEAD").is_file(), "{cleaned:?}");
     }
 
+    /// Unpack `archive` in `place`, as `tar -xzf` does.
+    fn unpack(archive: &Path, place: &Path) {
+        let file = fs::File::open(archive).expect("archive");
+        let mut saved = tar::Archive::new(flate2::read::GzDecoder::new(file));
+        saved.set_preserve_permissions(true);
+        saved.unpack(place).expect("unpacked");
+    }
+
     /// The archive of the clone's work, saved for `why`, unpacked.
     fn unpacked(world: &World, cleaned: &[String], clone: &Path, why: &str) -> PathBuf {
         let name = clone.file_name().expect("name");
@@ -439,13 +440,7 @@ mod cleanup_tests {
         assert!(!clone.exists(), "{cleaned:?}");
         let back = world.scratch().join("back");
         fs::create_dir_all(&back).expect("back");
-        let untar = std::process::Command::new("tar") // lint-subprocess-via-runner: ok test restores as the documentation says
-            .arg("-xzf")
-            .arg(&archive)
-            .current_dir(&back)
-            .status()
-            .expect("tar runs");
-        assert!(untar.success());
+        unpack(&archive, &back);
         back.join(name)
     }
 
@@ -746,14 +741,9 @@ mod cleanup_tests {
                 put_aged(&dir, &format!("answers-{round}.md"), "kept\n", 70);
             }
         }
-        let mut child = std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a process working in a clone
-            .arg("60")
-            .current_dir(&ended)
-            .spawn()
-            .expect("sleep");
+        works_in(Some(&ended));
         let busy = checkpoint_cleaning(&world);
-        let _ = child.kill();
-        let _ = child.wait();
+        works_in(None);
         assert_eq!(
             busy,
             [
@@ -779,14 +769,9 @@ mod cleanup_tests {
         put_aged(&dir, "brief-own.md", "brief\n", 30);
         fs::write(dir.join("handback.md"), handback("escalate")).expect("handback");
         // The process works beside `target`, not in it.
-        let mut child = std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a process working in a clone
-            .arg("60")
-            .current_dir(clone.join(".git"))
-            .spawn()
-            .expect("sleep");
+        works_in(Some(&clone.join(".git")));
         let busy = checkpoint_cleaning(&world);
-        let _ = child.kill();
-        let _ = child.wait();
+        works_in(None);
         assert_eq!(
             busy,
             [
@@ -901,68 +886,45 @@ mod cleanup_tests {
             lines(steps::brief_at(&brief, Some("/tmp/x/larch/58.1.0")));
             let path = dir.join("clones").join(clone);
             assert!(path.is_dir(), "{clone}");
-            let filled = fs::read_to_string(dir.join(file)).expect("brief");
+            let filled =
+                super::super::expanded(&fs::read_to_string(dir.join(file)).expect("brief"));
             assert_eq!(filled, format!("Clone into {}.\n", path.display()));
         }
-    }
-
-    /// What `git` prints in `clone`.
-    fn told(clone: &Path, args: &[&str]) -> String {
-        let done = std::process::Command::new("git") // lint-subprocess-via-runner: ok test fixture reads a throwaway repo
-            .args(args)
-            .current_dir(clone)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .expect("git runs");
-        assert!(done.status.success(), "git {args:?}");
-        String::from_utf8_lossy(&done.stdout).into_owned()
     }
 
     /// Commit everything in `clone`.
     fn commit(clone: &Path, message: &str) {
         git(clone, &["add", "-A"]);
-        git(
-            clone,
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.invalid",
-                "commit",
-                "-q",
-                "-m",
-                message,
-            ],
-        );
+        git(clone, &["commit", "-q", "-m", message]);
+    }
+
+    /// Put the changes of `clone` in a commit that only `refs/stash` names.
+    fn stash(clone: &Path) {
+        git(clone, &["commit", "-q", "-am", "stash"]);
+        git(clone, &["update-ref", "refs/stash", "HEAD"]);
+        git(clone, &["reset", "-q", "--hard", "HEAD~1"]);
+    }
+
+    /// Write the file that `clone`, one of [`worked_in`], ignores.
+    fn ignored(clone: &Path) {
+        fs::create_dir(clone.join("notes")).expect("notes");
+        fs::write(clone.join("notes/mine"), "ignored\n").expect("file");
     }
 
     /// A clone with an unpushed commit, a stash, a staged, a modified, an
-    /// untracked and an ignored file, a link and build output.
+    /// untracked file, a link and build output.
     fn worked_in(step_dir: &Path, word: &str) -> std::path::PathBuf {
         let clone = repo_in(step_dir, word);
         fs::write(clone.join(".gitignore"), "/target\n/notes\n").expect("ignore");
         fs::write(clone.join("a.txt"), "one\n").expect("file");
         commit(&clone, "one");
         fs::write(clone.join("a.txt"), "stashed\n").expect("file");
-        git(
-            &clone,
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.invalid",
-                "stash",
-                "-q",
-            ],
-        );
+        stash(&clone);
         fs::write(clone.join("staged.txt"), "staged\n").expect("file");
         git(&clone, &["add", "staged.txt"]);
         fs::write(clone.join("staged.txt"), "staged, then changed\n").expect("file");
         fs::write(clone.join("a.txt"), "changed\n").expect("file");
         fs::write(clone.join("new.txt"), "untracked\n").expect("file");
-        fs::create_dir(clone.join("notes")).expect("notes");
-        fs::write(clone.join("notes/mine"), "ignored\n").expect("file");
         std::os::unix::fs::symlink("/nowhere/at/all", clone.join("link")).expect("link");
         clone
     }
@@ -973,40 +935,43 @@ mod cleanup_tests {
         git(clone, &["checkout", "-q", "-b", "other", "HEAD~1"]);
         fs::write(clone.join("a.txt"), "theirs\n").expect("file");
         commit(clone, "theirs");
-        git(clone, &["checkout", "-q", "-"]);
-        let merged = std::process::Command::new("git") // lint-subprocess-via-runner: ok test fixture leaves a conflict
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-            .args(["merge", "-q", "other"])
-            .current_dir(clone)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .expect("git runs");
-        assert!(!merged.status.success());
-        assert_ne!(told(clone, &["ls-files", "--unmerged"]), "");
+        git(clone, &["checkout", "-q", "main"]);
+        assert!(!recorded_merge(GROUP, clone, &["merge", "-q", "other"]));
     }
 
-    /// All that tells the state of a clone's work.
-    fn work(clone: &Path) -> Vec<String> {
-        let mut told_all: Vec<String> = [
-            &["status", "--porcelain=v2", "--ignored"][..],
-            &["diff"],
-            &["diff", "--cached"],
-            &["stash", "list", "-p"],
-            &["log", "--all", "--format=%H %D"],
-            &["ls-files", "--stage"],
-        ]
-        .iter()
-        .map(|args| told(clone, args))
-        .collect();
-        for name in ["a.txt", "staged.txt", "new.txt", "notes/mine"] {
-            told_all.push(fs::read_to_string(clone.join(name)).expect(name));
+    /// All that holds the state of a clone's work: each file, with git's own,
+    /// but for build output.
+    fn work(clone: &Path) -> BTreeMap<PathBuf, (u32, Vec<u8>)> {
+        fn read(top: &Path, below: &Path, found: &mut BTreeMap<PathBuf, (u32, Vec<u8>)>) {
+            use std::os::unix::{ffi::OsStrExt as _, fs::PermissionsExt as _};
+            for entry in fs::read_dir(top.join(below)).expect("folder") {
+                let below = below.join(entry.expect("entry").file_name());
+                let path = top.join(&below);
+                let kind = fs::symlink_metadata(&path).expect("metadata");
+                let bytes = if kind.is_dir() {
+                    if below == Path::new("target") {
+                        continue;
+                    }
+                    read(top, &below, found);
+                    Vec::new()
+                } else if kind.is_symlink() {
+                    let to = fs::read_link(&path).expect("link");
+                    to.as_os_str().as_bytes().to_vec()
+                } else if !kind.is_file() {
+                    // A pipe, which nothing writes to.
+                    continue;
+                } else {
+                    fs::read(&path).expect("file")
+                };
+                found.insert(below, (kind.permissions().mode(), bytes));
+            }
         }
-        told_all.push(format!(
-            "{:?}",
-            fs::read_link(clone.join("link")).expect("link")
-        ));
-        told_all
+        let mut found = BTreeMap::new();
+        read(clone, Path::new(""), &mut found);
+        for name in ["a.txt", "staged.txt", "new.txt", "notes/mine", "link"] {
+            assert!(found.contains_key(Path::new(name)), "{name}");
+        }
+        found
     }
 
     /// The first gap of #9995: a clone with work of its own kept everything.
@@ -1022,6 +987,7 @@ mod cleanup_tests {
             if number == 2 {
                 conflict(&clone);
             }
+            ignored(&clone);
             let before = work(&clone);
             build(&clone);
             let cleaned = lines(cleaning::clean(&args(&world)));
@@ -1045,13 +1011,7 @@ mod cleanup_tests {
             );
             let back = world.scratch().join(format!("back-{number}"));
             fs::create_dir(&back).expect("back");
-            let untar = std::process::Command::new("tar") // lint-subprocess-via-runner: ok test restores as the documentation says
-                .arg("-xzf")
-                .arg(&archive)
-                .current_dir(&back)
-                .status()
-                .expect("tar runs");
-            assert!(untar.success());
+            unpack(&archive, &back);
             let restored = back.join("s1-1");
             assert_eq!(work(&restored), before);
             assert!(!restored.join("target").exists());
@@ -1070,6 +1030,7 @@ mod cleanup_tests {
         let (world, pr) = world(ForgeKind::GitLab, StepState::Merged);
         let dir = world.run.step_dir("s1").expect("dir");
         let clone = worked_in(&dir, "s1");
+        ignored(&clone);
         let tracked = repo_in(&dir, "s1");
         fs::write(tracked.join("target/list.txt"), "source").expect("source");
         git(&tracked, &["add", "-f", "target/list.txt"]);
@@ -1085,11 +1046,7 @@ mod cleanup_tests {
         let before = work(&clone);
         build(&clone);
         let pipe = clone.join("pipe");
-        let made = std::process::Command::new("mkfifo") // lint-subprocess-via-runner: ok test fixture makes a pipe
-            .arg(&pipe)
-            .status()
-            .expect("mkfifo runs");
-        assert!(made.success());
+        nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).expect("pipe");
         let kept = lines(cleaning::clean(&args(&world)));
         let why = format!(
             "kept {} uncommitted changes, which can't be saved: {} is no file",
@@ -1105,6 +1062,7 @@ mod cleanup_tests {
         let lender = world.scratch().join("lender");
         fs::create_dir(&lender).expect("lender");
         git(&lender, &["init", "-q"]);
+        fs::create_dir_all(clone.join(".git/objects/info")).expect("info");
         let alternates = clone.join(".git/objects/info/alternates");
         fs::write(
             &alternates,
@@ -1121,9 +1079,12 @@ mod cleanup_tests {
         assert!(!dir.join("leftover").exists());
 
         // A clean clone with a ref that can't be read is not judged.
-        for args in [&["reset", "-q", "--hard"][..], &["clean", "-qfdx"]] {
-            git(&clone, args);
+        git(&clone, &["reset", "-q", "--hard", "HEAD"]);
+        fs::remove_dir_all(clone.join("notes")).expect("notes");
+        for name in ["new.txt", "link"] {
+            fs::remove_file(clone.join(name)).expect(name);
         }
+        assert_eq!(git(&clone, &["status", "--porcelain"]), "");
         build(&clone);
         fs::write(clone.join(".git/refs/heads/broken"), "no commit\n").expect("ref");
         let kept = lines(cleaning::clean(&args(&world)));
@@ -1247,16 +1208,12 @@ mod cleanup_tests {
             }
             let open = clone_in(&world.run.step_dir("s4").expect("dir"), "s4");
             let busy = earlier.join("steps/s2/clones/s2-1");
-            let mut child = std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a process working in a clone
-                .arg("60")
-                .current_dir(&busy)
-                .spawn()
-                .expect("sleep");
+            let processes = processes();
+            let place = fs::canonicalize(&busy).expect("the clone");
+            let pid = processes.start(&place, OnTerm::Ends);
             let left = ended();
-            let alive = child.try_wait().expect("sleep").is_none();
-            let _ = child.kill();
-            let _ = child.wait();
-            assert!(alive, "a process of another was stopped");
+            assert_eq!(processes.directories(), [place], "it was stopped");
+            processes.end(pid);
             assert_eq!(left.len(), 3, "{left:?}");
             assert!(left[0].starts_with("left 2 "), "{left:?}");
             for (clone, why) in [(&busy, "busy process"), (&open, "its step s4 is doing")] {
@@ -1296,7 +1253,7 @@ mod cleanup_tests {
             merge(&world, &pr);
             let registry = world.scratch().join("registry");
             set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
-            set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.2");
+            set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.05");
             let dir = world.run.step_dir("s1").expect("dir");
             let clone = repo_in(&dir, "s1");
             let _left = leave_in(&dir, &registry, "ci", &clone);
@@ -1523,8 +1480,7 @@ mod cleanup_tests {
         // With no ref either, a HEAD that names a commit the clone doesn't have
         // is no new repository's.
         git(&clone, &["update-ref", "-d", "refs/remotes/origin/main"]);
-        let branch = told(&clone, &["symbolic-ref", "HEAD"]);
-        git(&clone, &["update-ref", "-d", branch.trim()]);
+        git(&clone, &["update-ref", "-d", "refs/heads/main"]);
         fs::write(clone.join(".git/HEAD"), format!("{}\n", "1".repeat(40))).expect("HEAD");
         let cleaned = lines(cleaning::clean(&args(&world)));
         assert_kept(&cleaned, &clone, why);
@@ -1533,6 +1489,100 @@ mod cleanup_tests {
         let cleaned = lines(cleaning::clean(&args(&world)));
         assert_kept(&cleaned, &clone, "its git state can't be read");
         assert!(!dir.join("leftover").exists());
+    }
+
+    /// Give the object of the committed file `name` the time of now, as `git` does
+    /// when it writes an object that is there: also in `other`, a clone that
+    /// shares the file, where it is no older than the clone then.
+    fn renew(clone: &Path, name: &str, other: &Path) {
+        use std::os::unix::fs::MetadataExt as _;
+        let id = git(clone, &["rev-parse", &format!("HEAD:{name}")]);
+        let (folder, rest) = id.split_at(2);
+        let below = Path::new(".git/objects").join(folder).join(rest);
+        fs::File::open(clone.join(&below))
+            .and_then(|object| object.set_modified(std::time::SystemTime::now()))
+            .expect("object");
+        let about = |path: &Path| fs::metadata(path).expect("metadata");
+        let shared = about(&other.join(&below));
+        assert_eq!(shared.ino(), about(&clone.join(&below)).ino());
+        let cloned = about(&other.join(".git/logs/HEAD"));
+        assert!(shared.modified().expect("time") >= cloned.modified().expect("time"));
+    }
+
+    /// A clone with no index in which no work was done since it was made goes
+    /// (#10116), also one that lost its files. One that shows anything else
+    /// stays.
+    #[test]
+    fn a_clone_untouched_since_it_was_made_is_deleted() {
+        let (world, dir) = merged_world();
+        let source = pushed_in(&world.scratch().join("source"), "s1");
+        // On no branch, but each clone gets its object. It has the same files.
+        git(&source, &["checkout", "-q", "--detach"]);
+        git(&source, &["commit", "-q", "--amend", "-m", "two"]);
+        let made = git(&source, &["rev-parse", "HEAD"]);
+        git(&source, &["checkout", "-q", "main"]);
+        let source = source.to_str().expect("path");
+        let clones = dir.join("clones");
+        fs::create_dir_all(&clones).expect("clones");
+        let bare = |name: &str| {
+            git(&clones, &["clone", "-q", "--no-checkout", source, name]);
+            let clone = clones.join(name);
+            assert!(!clone.join(".git/index").exists());
+            clone
+        };
+        let lose_files = |clone: &Path| {
+            fs::remove_file(clone.join(".git/index")).expect("index");
+            for name in leftover::names_in(clone).expect("names") {
+                if name != ".git" {
+                    fs::remove_file(clone.join(name)).expect("file");
+                }
+            }
+        };
+        let checked_out = |name: &str| {
+            git(&clones, &["clone", "-q", source, name]);
+            clones.join(name)
+        };
+        let (lost, staged) = (checked_out("lost"), checked_out("staged"));
+        // The source renews an object that its clones hold as well.
+        renew(Path::new(source), ".gitignore", &lost);
+        lose_files(&lost);
+        fs::write(staged.join("new.md"), "mine\n").expect("file");
+        git(&staged, &["add", "new.md"]);
+        lose_files(&staged);
+        let (untouched, filed, moved, unlogged, ahead) = (
+            bare("seed"),
+            bare("filed"),
+            bare("moved"),
+            bare("unlogged"),
+            bare("ahead"),
+        );
+        fs::write(filed.join("notes.md"), "mine\n").expect("file");
+        // It was checked out, and its files and index were lost.
+        git(&moved, &["checkout", "-q", "-b", "work"]);
+        lose_files(&moved);
+        fs::remove_file(unlogged.join(".git/logs/HEAD")).expect("log");
+        // A commit on another branch leaves HEAD's log alone.
+        git(&ahead, &["update-ref", "refs/heads/other", &made]);
+        let cleaned = lines(cleaning::clean(&args(&world)));
+        for (clone, name) in [(&untouched, "seed"), (&lost, "lost")] {
+            assert_removed(&cleaned, clone);
+            assert!(!dir.join("leftover").join(name).exists(), "{cleaned:?}");
+        }
+        for clone in [&filed, &moved, &unlogged, &staged] {
+            let kept = format!(
+                "kept {} its git state can't be read: its index is missing",
+                clone.display()
+            );
+            assert!(cleaned.contains(&kept), "{cleaned:?}");
+            assert!(clone.join(".git/HEAD").is_file(), "{cleaned:?}");
+        }
+        let back = unpacked(
+            &world,
+            &cleaned,
+            &ahead,
+            "commits not pushed on refs/heads/other",
+        );
+        assert_eq!(git(&back, &["rev-parse", "refs/heads/other"]), made);
     }
 
     /// Of a directory in `target` that only its profiles tell from another's,
@@ -1585,13 +1635,12 @@ mod cleanup_tests {
     }
 
     /// A clone another worktree depends on stays, with nothing of its own too.
+    /// `tests/implement_epic_cleanup.rs` has a worktree that git made.
     #[test]
     fn a_clean_clone_with_a_linked_worktree_keeps_its_repository() {
         let (world, dir) = merged_world();
         let clone = pushed_in(&dir, "s1");
-        let linked = world.scratch().join("linked");
-        let at = linked.display().to_string();
-        git(&clone, &["worktree", "add", "-q", "--detach", &at]);
+        fs::create_dir_all(clone.join(".git/worktrees/linked")).expect("worktree");
         let cleaned = lines(cleaning::clean(&args(&world)));
         let kept = format!("kept {} .git/worktrees/linked ties", clone.display());
         assert!(
@@ -1599,7 +1648,6 @@ mod cleanup_tests {
             "{cleaned:?}"
         );
         assert_only_build_output_gone(&clone);
-        assert_eq!(told(&linked, &["status", "--porcelain"]), "");
     }
 
     /// An agent between two commands has no process in the clone: its clone,
@@ -1609,7 +1657,7 @@ mod cleanup_tests {
         let (world, dir) = merged_world();
         let registry = world.scratch().join("registry");
         set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
-        set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.2");
+        set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.05");
         let clone = pushed_in(&dir, "s1");
         let _left = leave_in(&dir, &registry, "ci", &clone);
         let log = "- 2026-01-02T00:00:00Z start: s1 fix 2\n";
@@ -1638,7 +1686,8 @@ mod cleanup_tests {
         set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
         set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "10");
         let clone = pushed_in(&dir, "s1");
-        let on_term = "'echo late > late.txt; exit 0'";
+        let late = clone.join("late.txt");
+        let on_term = OnTerm::EndsAfter(Box::new(|| fs::write(late, "late\n").expect("late")));
         let _left = leave_running(&dir, &registry, "ci", &clone, on_term);
         let cleaned = lines(cleaning::clean(&args(&world)));
         assert_eq!(cleaned[0], "stopped s1 ci", "{cleaned:?}");
@@ -1763,7 +1812,7 @@ mod cleanup_tests {
         let (world, dir) = merged_world();
         let registry = world.scratch().join("registry");
         set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
-        set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.2");
+        set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.05");
         let clone = pushed_in(&dir, "s1");
         let _left = leave_in(&dir, &registry, "ci", &clone);
         let builds = |until| {
@@ -1928,6 +1977,7 @@ mod cleanup_tests {
     }
 
     fn new_loop(kind: ForgeKind) -> Loop {
+        set_test_programs(Arc::new(RecordedGit::new(GROUP)));
         let looped = Loop::new(kind);
         let n = names(kind);
         looped.world.forge.add_project(n.app);

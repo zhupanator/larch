@@ -70,8 +70,8 @@ static int of_macos(const char *path) {
 }
 
 // Whether `program` may start with the library in it. System Integrity Protection
-// takes the library out of macOS's own programs. Where that is off, as on GitHub's
-// Macs, they end at once instead: they are built for arm64e, and the library isn't.
+// takes the library out of macOS's own programs. Where that is off, they end at
+// once instead: they are built for arm64e, and the library isn't.
 // So the library is never passed to one, and a count is the same on both.
 static int takes_library(const char *program) {
   if (!program) return 0;  // on no PATH, so at most in libc's own /usr/bin and /bin

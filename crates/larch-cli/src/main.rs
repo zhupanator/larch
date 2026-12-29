@@ -16,7 +16,7 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use larch_cli::object_store_commands::{self, GcsArguments};
 use larch_core::{ChangeKind, RepositoryStatus, StatusOptions, private_atomic_write};
 
-use crate::argparse_compat::python_io_error;
+use crate::{argparse_compat::python_io_error, implement_epic_commands::programs};
 
 mod accounts_commands;
 mod admission_commands;
@@ -41,6 +41,7 @@ mod calibration_commands;
 mod changed_files;
 mod checks_identity_commands;
 mod checks_lint_fix_commands;
+mod checks_run_commands;
 mod checks_run_relevant_commands;
 mod checks_rust_clippy_commands;
 mod child_process;
@@ -55,6 +56,7 @@ mod clarify_orchestrator;
 pub(crate) mod claude_commands;
 mod cleanup_commands;
 mod collector_commands;
+mod commands;
 mod debate_commands;
 mod debate_publication_commands;
 mod decompose_commands;
@@ -77,6 +79,11 @@ mod diagram_commands;
 mod difficulty_calibration_commands;
 mod difficulty_commands;
 mod dirty_tree_commands;
+// Naming it links the guard that fails a unit test which starts a program.
+#[cfg(test)]
+use larch_unit_test_starts as _;
+#[cfg(test)]
+mod dispatch_tests;
 mod drafter_commands;
 mod execution_issue_commands;
 mod external_agent;
@@ -110,6 +117,9 @@ mod implement_ship_commands;
 mod implement_step2_commands;
 mod implement_step2_post_commands;
 mod implement_terminal_commands;
+#[cfg(test)]
+#[path = "../tests/in_process/mod.rs"]
+mod in_process_tests;
 mod issue_batch_create_commands;
 mod issue_commands;
 mod issue_create_commands;
@@ -133,6 +143,7 @@ mod plan_review_commands;
 mod plan_review_mav_commands;
 mod plan_review_step3_review;
 mod pr_commands;
+mod process_scope;
 mod progress_commands;
 mod push_network;
 mod push_rebase;
@@ -162,6 +173,8 @@ mod run_log_publication_commands;
 mod runtime_entrypoint;
 mod scout_commands;
 mod session_artifact_support;
+#[cfg(test)]
+mod unit_test_starts;
 mod validate_merged_commands;
 #[rustfmt::skip]
 mod run_log_flush_commands;
@@ -371,8 +384,10 @@ enum Domain {
     #[command(subcommand, name = "plan-receipt")]
     PlanReceipt(PlanReceiptCommand),
     /// Set up, check and repair the accounts larch signs in with.
-    #[command(subcommand)]
-    Accounts(accounts_commands::AccountsCommand),
+    // Not `Accounts`: CodeQL takes a variant of that name for account data, and
+    // so every command's parsed arguments for a secret.
+    #[command(subcommand, name = "accounts")]
+    SignIn(accounts_commands::AccountsCommand),
     /// Inspect the installed larch and external tool health.
     Status(StatusArguments),
     /// One named `larch:<marker>` issue-body block.
@@ -554,7 +569,7 @@ macro_rules! voting_commands {
         }
         impl VotingCommand {
             fn run(self) -> ExitCode {
-                let arguments = std::env::args_os().skip(3).collect::<Vec<_>>();
+                let arguments = process_scope::env::args_os().skip(3).collect::<Vec<_>>();
                 match self {
                     $(Self::$variant(_) => voting_commands::$handler(&arguments),)+
                 }
@@ -781,7 +796,7 @@ enum ResearchCommand {
 
 impl ResearchCommand {
     fn run(self) -> ExitCode {
-        let arguments = std::env::args_os().skip(3).collect::<Vec<_>>();
+        let arguments = process_scope::env::args_os().skip(3).collect::<Vec<_>>();
         match self {
             Self::Banner(_) => research_commands::banner(&arguments),
             Self::RunPlanner(_) => research_commands::run_planner(&arguments),
@@ -820,7 +835,7 @@ enum EvalCommand {
 
 impl EvalCommand {
     fn run(self) -> ExitCode {
-        let arguments = std::env::args_os().skip(3).collect::<Vec<_>>();
+        let arguments = process_scope::env::args_os().skip(3).collect::<Vec<_>>();
         match self {
             Self::ValidateResearchOutput(_) => {
                 eval_commands::validate_research_output_command(&arguments)
@@ -1367,6 +1382,15 @@ enum ChecksCommand {
     /// Run the relevant checks for one changed-file selection and capture a log.
     #[command(name = "run-relevant", disable_help_flag = true)]
     RunRelevant(RawCompatibilityArguments),
+    /// Run one supported check, keep its log and exit status, and answer shortly.
+    #[command(name = "run")]
+    Run(checks_run_commands::RunArguments),
+    /// Find the record of one `checks run` by the same arguments, running nothing.
+    #[command(name = "find")]
+    Find(checks_run_commands::RunArguments),
+    /// Print further lines of a check's redacted output, running nothing.
+    #[command(name = "show")]
+    Show(checks_run_commands::ShowArguments),
     /// Assert that pinned `contains` literals are present in their targets.
     #[command(name = "contains-pins", disable_help_flag = true)]
     ContainsPins(RawCompatibilityArguments),
@@ -1585,7 +1609,7 @@ enum ClarifyCommand {
 impl ClarifyCommand {
     fn run(self) -> ExitCode {
         // Raw argv: the verbs own their `--flag value` parsing and error text.
-        let arguments = std::env::args_os().skip(3).collect::<Vec<_>>();
+        let arguments = process_scope::env::args_os().skip(3).collect::<Vec<_>>();
         match self {
             Self::State(_) => clarify_commands::clarify_state_main(&arguments),
             Self::CommentFetch(_) => clarify_commands::clarify_comment_fetch_main(&arguments),
@@ -1766,7 +1790,7 @@ impl DesignCommand {
     fn run(self) -> ExitCode {
         // Raw argv, not the clap-parsed compatibility vector: the Python
         // grammar treats `--` as a meaningful token, and clap would eat it.
-        let arguments = std::env::args_os().skip(3).collect::<Vec<_>>();
+        let arguments = process_scope::env::args_os().skip(3).collect::<Vec<_>>();
         match self {
             Self::Prelude(_) => design_step0_commands::prelude(&arguments),
             Self::Clarify(_) => clarify_orchestrator::design_clarify_main(&arguments),
@@ -2704,7 +2728,7 @@ struct PromoteReleaseArguments {
 
 #[derive(Args)]
 struct PromoteLatestArguments {
-    #[arg(long = "repo", default_value = "zhupanov/larch")]
+    #[arg(long = "repo", default_value = larch_core::RELEASE_REPOSITORY)]
     repository: String,
     #[arg(long)]
     dry_run: bool,
@@ -2800,7 +2824,7 @@ struct ClassifyBumpArguments {
 
 #[derive(Args)]
 struct PrepareReleaseArguments {
-    /// Default: the checkout's repository, or `zhupanov/larch`.
+    /// Default: the checkout's repository, or `zhupanator/larch`.
     #[arg(long = "repo", value_parser = parse_repository)]
     repository: Option<larch_core::GitHubRepositoryRef>,
     #[arg(long, value_parser = ["major", "minor", "patch"])]
@@ -2815,7 +2839,7 @@ struct PrepareReleaseArguments {
 
 #[derive(Args)]
 struct ReconcileNotesArguments {
-    #[arg(long = "repo", default_value = "zhupanov/larch", value_parser = parse_repository)]
+    #[arg(long = "repo", default_value = larch_core::RELEASE_REPOSITORY, value_parser = parse_repository)]
     repository: larch_core::GitHubRepositoryRef,
     #[arg(long)]
     baseline_tag: String,
@@ -3343,6 +3367,9 @@ fn run(
         Domain::Checks(ChecksCommand::RunRelevant(arguments)) => Ok(
             checks_run_relevant_commands::checks_run_relevant(&arguments.arguments),
         ),
+        Domain::Checks(ChecksCommand::Run(arguments)) => Ok(checks_run_commands::run(&arguments)),
+        Domain::Checks(ChecksCommand::Find(arguments)) => Ok(checks_run_commands::find(&arguments)),
+        Domain::Checks(ChecksCommand::Show(arguments)) => Ok(checks_run_commands::show(&arguments)),
         Domain::Checks(ChecksCommand::FixerEvidence(arguments)) => Ok(
             checks_lint_fix_commands::checks_fixer_evidence(&arguments.arguments),
         ),
@@ -4096,7 +4123,7 @@ fn run(
         Domain::RunLog(RunLogCommand::CleanupImplementLogs(arguments)) => Ok(
             run_log_cleanup_commands::cleanup_implement_logs(&arguments.arguments),
         ),
-        Domain::Accounts(command) => Ok(accounts_commands::run(command)),
+        Domain::SignIn(command) => Ok(accounts_commands::run(command)),
         Domain::Status(StatusArguments {
             command: Some(StatusCommand::Check(arguments)),
         }) => Ok(status_commands::check(&arguments.arguments)),
@@ -4434,7 +4461,7 @@ fn run_logs(arguments: &RunLogsArguments) -> ExitCode {
     let output = match larch_adapters::runtime::LarchRuntime::new() {
         Ok(runtime) => runtime.block_on(async {
             let cancellation = larch_adapters::runtime::Cancellation::new();
-            let runner = larch_adapters::TokioProcessRunner::default();
+            let runner = programs::programs();
             let working_directory = match std::env::current_dir() {
                 Ok(path) => path,
                 Err(error) => {
@@ -4985,7 +5012,7 @@ fn run_git_control(control: GitControl) -> Result<ExitCode, String> {
     let working_directory = std::env::current_dir()
         .map_err(|error| format!("cannot resolve Git working directory: {error}"))?;
     let policy = GitCliPolicy::new(working_directory).map_err(|error| error.to_string())?;
-    let runner = larch_adapters::TokioProcessRunner::default();
+    let runner = programs::programs();
     let runtime = larch_adapters::runtime::LarchRuntime::new()
         .map_err(|error| format!("cannot initialize larch runtime: {error}"))?;
     let cancellation = larch_adapters::runtime::Cancellation::new();
@@ -5241,9 +5268,46 @@ fn dispatch_scope_anchor(command: ScopeAnchorCommand) -> ExitCode {
     }
 }
 
+/// Say a failed command's message, and return the exit code.
+fn finish(ended: Result<ExitCode, larch_adapters::upgrade_larch::Failure>) -> ExitCode {
+    match ended {
+        Ok(exit_code) => exit_code,
+        Err(error) => {
+            if !error.message.is_empty() {
+                process_scope::eprintln!("{}", error.message);
+            }
+            ExitCode::from(error.code)
+        }
+    }
+}
+
+/// The process's arguments, an `implement-epic` call's `--handle` put as the
+/// arguments it stands for.
+fn arguments() -> Result<Vec<OsString>, String> {
+    let mut given: Vec<OsString> = env::args_os().collect();
+    if given
+        .get(1)
+        .is_some_and(|domain| domain == "implement-epic")
+    {
+        let call = given.split_off(2);
+        given.extend(implement_epic_commands::handles::expand(call)?);
+    }
+    Ok(given)
+}
+
 fn main() -> ExitCode {
     let metadata = larch_adapters::build_metadata();
-    let matches = match Cli::command().version(metadata.version()).try_get_matches() {
+    let arguments = match arguments() {
+        Ok(arguments) => arguments,
+        Err(why) => {
+            eprintln!("refused {why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let matches = match Cli::command()
+        .version(metadata.version())
+        .try_get_matches_from(arguments)
+    {
         Ok(matches) => matches,
         Err(error) => {
             let args: Vec<_> = env::args_os().collect();
@@ -5262,16 +5326,8 @@ fn main() -> ExitCode {
         eprintln!("ERROR={error}");
         return ExitCode::FAILURE;
     }
-    let exit_code = match run(cli, metadata) {
-        Ok(exit_code) => exit_code,
-        Err(error) => {
-            if !error.message.is_empty() {
-                eprintln!("{}", error.message);
-            }
-            ExitCode::from(error.code)
-        }
-    };
+    let exit_code = finish(run(cli, metadata));
     // A command whose child a shutdown signal ended may return before the
     // watcher exits, with a code that names only the lost child.
-    child_process::shutdown_exit_code().map_or(exit_code, ExitCode::from)
+    child_process::final_exit_code().map_or(exit_code, ExitCode::from)
 }

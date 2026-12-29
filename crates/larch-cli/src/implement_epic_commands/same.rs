@@ -9,7 +9,9 @@
 
 use super::{
     Outcome, Verb,
+    clone::printed,
     lift_carry::Bare,
+    programs,
     rows::{self, Git},
 };
 use clap::Args;
@@ -204,7 +206,7 @@ impl SameGit for LocalGit {
                     .cli(scratch.path())?
                     .clone_repository(request, &self.git.cancellation),
             )
-            .map_err(|error| format!("the replay's clone failed: {error}"))?;
+            .map_err(|error| format!("the replay's clone failed: {}", printed(&error)))?;
         let dir = scratch.path().join("replay");
         let cli = self.git.cli(&dir)?;
         for (key, value) in REPLAY_CONFIG {
@@ -293,9 +295,9 @@ pub(super) fn first_same(
     }
     // The Git work runs runtimes of its own, so it runs on a thread apart
     // from the forge call's.
-    std::thread::scope(|scope| {
+    let result = std::thread::scope(|scope| {
         scope
-            .spawn(|| {
+            .spawn(programs::handed_on(|| {
                 let bare = Bare::fetch(source)?;
                 let read = |commit: &str| {
                     bare.read(commit)
@@ -313,8 +315,8 @@ pub(super) fn first_same(
                     }
                 }
                 Ok(None)
-            })
+            }))
             .join()
-            .map_err(|_| "the tree comparison's Git work panicked".to_owned())?
-    })
+    });
+    programs::joined(result, "the tree comparison's Git work")?
 }

@@ -6,6 +6,10 @@ use std::path::{Path, PathBuf};
 
 use crate::host::{Host, Step};
 use crate::pins::{RELEASES, REQUIREMENTS, Release};
+use crate::queue::{lock, write_whole};
+
+/// In the Python environment, written last: the requirements that it holds.
+const COMPLETE: &str = "python/complete";
 
 pub fn directory() -> Result<PathBuf, String> {
     std::env::var_os("LARCH_VALIDATE_TOOLS")
@@ -16,12 +20,18 @@ pub fn directory() -> Result<PathBuf, String> {
 
 /// Every pinned tool that is missing or has another version, by name.
 pub fn missing(host: &dyn Host, tools: &Path, root: &Path) -> Result<Vec<String>, String> {
-    let mut missing = Vec::new();
+    let mut missing = missing_programs(tools, root)?;
     for release in &RELEASES {
         if !has_version(host, tools, release) {
             missing.push(format!("{} {}", release.name, release.version));
         }
     }
+    Ok(missing)
+}
+
+/// Every required Python program that is missing.
+fn missing_programs(tools: &Path, root: &Path) -> Result<Vec<String>, String> {
+    let mut missing = Vec::new();
     for requirement in requirements(root)? {
         let (name, version) = requirement
             .split_once("==")
@@ -75,12 +85,20 @@ fn requirements(root: &Path) -> Result<Vec<String>, String> {
     Ok(all)
 }
 
-/// Download what is missing, check it against its pin, and only then put it in
-/// its place.
+/// Bring the tools to their pins, unless this machine is none they are for.
 pub fn install(host: &dyn Host, tools: &Path, root: &Path) -> Result<(), String> {
     if std::env::consts::OS != "macos" || std::env::consts::ARCH != "aarch64" {
         return Err("the tools are pinned for macOS on Apple silicon only".to_owned());
     }
+    complete(host, tools, root)
+}
+
+/// Download what is missing, check it against its pin, and only then put it in
+/// its place. A validation can use the directory meanwhile, so what is complete
+/// is never touched, and one installation waits for the other.
+fn complete(host: &dyn Host, tools: &Path, root: &Path) -> Result<(), String> {
+    fs::create_dir_all(tools).map_err(|error| error.to_string())?;
+    let _alone = lock(&tools.join("lock"))?;
     let new = tools.join("new");
     if new.exists() {
         fs::remove_dir_all(&new).map_err(|error| error.to_string())?;
@@ -133,12 +151,32 @@ pub fn install(host: &dyn Host, tools: &Path, root: &Path) -> Result<(), String>
         )
         .map_err(|error| format!("{}: {error}", release.name))?;
     }
+    install_python(tools, root, &run)?;
+    fs::remove_dir_all(&new).map_err(|error| error.to_string())?;
+    refuse_missing(host, tools, root)
+}
+
+/// Runs one program of an installation, by a name for its failure.
+type Run<'a> = &'a dyn Fn(&str, &[&str]) -> Result<String, String>;
+
+/// Make the Python environment anew, unless it is complete.
+fn install_python(tools: &Path, root: &Path, run: Run) -> Result<(), String> {
+    let wanted = requirements(root)?.join("\n");
+    let mark = tools.join(COMPLETE);
+    if fs::read_to_string(&mark).is_ok_and(|held| held == wanted)
+        && missing_programs(tools, root)?.is_empty()
+    {
+        return Ok(());
+    }
+    if mark.exists() {
+        fs::remove_file(&mark).map_err(|error| error.to_string())?;
+    }
     let python = tools.join("python");
     let (python, pip) = (
         python.display().to_string(),
         python.join("bin/pip").display().to_string(),
     );
-    println!("installing {}", requirements(root)?.join(", "));
+    println!("installing {}", wanted.replace('\n', ", "));
     run("python", &["python3", "-m", "venv", "--clear", &python])?;
     let mut install = vec![
         pip.as_str(),
@@ -162,6 +200,63 @@ pub fn install(host: &dyn Host, tools: &Path, root: &Path) -> Result<(), String>
         std::os::unix::fs::symlink(tools.join("python/bin").join(name), &link)
             .map_err(|error| error.to_string())?;
     }
-    fs::remove_dir_all(&new).map_err(|error| error.to_string())?;
-    refuse_missing(host, tools, root)
+    write_whole(&mark, &wanted)
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "a test keeps its Home, and so the lock in it, to its end"
+)]
+mod tests {
+    use super::*;
+    use crate::fake::{FakeHost, Home};
+
+    #[test]
+    fn a_complete_python_environment_is_not_made_again() {
+        let home = Home::new(tempfile::tempdir().expect("home"));
+        let (tools, root) = (home.path().join("tools"), home.path().join("clone"));
+        for file in REQUIREMENTS {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+            fs::write(path, "pre-commit==1\n").expect("requirements");
+        }
+        let host = FakeHost::default();
+        let programs = tools.join("python/bin");
+        host.answers(move |line| {
+            if line.contains("/bin/pip install") {
+                fs::create_dir_all(&programs).expect("directory");
+                for name in ["pre-commit", "lintlang"] {
+                    fs::write(programs.join(name), "").expect("a program");
+                }
+            }
+            RELEASES
+                .iter()
+                .find(|release| line.contains(&format!("/bin/{} ", release.name)))
+                .map(|release| (Some(0), release.version.to_owned()))
+        });
+        let installed = |part: &str| {
+            let asked = host.asked.borrow();
+            asked.iter().filter(|line| line.contains(part)).count()
+        };
+        for _ in 0..2 {
+            complete(&host, &tools, &root).expect("installed");
+            assert_eq!(
+                (installed("pip install"), installed("venv --clear")),
+                (1, 1)
+            );
+        }
+
+        // An installation that was broken off, and other requirements.
+        fs::remove_file(tools.join(COMPLETE)).expect("no mark");
+        complete(&host, &tools, &root).expect("installed");
+        assert_eq!(installed("pip install"), 2);
+        fs::write(root.join(REQUIREMENTS[0]), "pre-commit==2\n").expect("requirements");
+        complete(&host, &tools, &root).expect("installed");
+        assert_eq!(installed("pip install"), 3);
+        fs::remove_file(tools.join("bin/lintlang")).expect("no program");
+        fs::remove_file(tools.join("bin/pre-commit")).expect("no program");
+        complete(&host, &tools, &root).expect("installed");
+        assert_eq!(installed("pip install"), 4);
+    }
 }

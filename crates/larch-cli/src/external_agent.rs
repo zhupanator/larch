@@ -7,6 +7,7 @@
 //! the sole owner of that behavior so no launcher re-derives it.
 
 use crate::child_process::ShutdownScope;
+use crate::programs::{Programs, programs};
 use std::{
     env,
     ffi::OsString,
@@ -15,22 +16,22 @@ use std::{
     io::{Read as _, Seek as _, SeekFrom},
     num::NonZeroUsize,
     path::{Path, PathBuf},
-    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use larch_adapters::{
-    ConfinedPath, NoopProcessObserver, PathIntent, ProcessFileRouting, ProcessStdinRouting,
-    TemporaryRoot, TokioProcessRunner, atomic_write_utf8_in, ensure_directory_chain,
-    open_confined_read, read_optional_utf8_lossy, remove_optional_file,
+    ConfinedPath, PathIntent, ProcessFileRouting, ProcessStdinRouting, TemporaryRoot,
+    atomic_write_utf8_in, ensure_directory_chain, open_confined_read, read_optional_utf8_lossy,
+    remove_optional_file,
     runtime::{Cancellation, LarchRuntime},
     vendor_auth::{CursorPreflightConfig, VendorAuthContext, cursor_auth_preflight},
     vendor_diagnostics::{
         select_failed_agent_stderr_source, write_failed_agent_stderr_tail, write_failure_diag,
     },
     vendor_lifecycle::{
-        StartupLockConfig, external_startup_lock_acquire, external_startup_lock_release_after,
-        stall_channel_progress, write_cursor_ci_stall_artifacts,
+        StartupLockConfig, StartupLockError, external_startup_lock_acquire,
+        external_startup_lock_release_after, stall_channel_progress,
+        write_cursor_ci_stall_artifacts,
     },
 };
 use larch_core::{
@@ -249,7 +250,7 @@ pub fn run_bare_vendor(run: &BareVendorRun<'_>) -> Result<i32, (i32, String)> {
             .clone()
             .map_or(ProcessStdinRouting::Null, ProcessStdinRouting::File),
     );
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
     let scope = ShutdownScope::enter();
     match runtime.block_on(runner.run_with_files(request, scope.cancellation(), routing)) {
         Ok(output) => Ok(output.status().code().unwrap_or(1)),
@@ -316,6 +317,29 @@ fn auth_retry_limit() -> usize {
         .unwrap_or(DEFAULT_AUTH_RETRIES)
 }
 
+/// The shared startup lock as the operator's settings make it.
+///
+/// # Errors
+/// Returns [`StartupLockError::UnsafeUser`] for a `USER` that is no file name.
+pub fn startup_lock_config(program: VendorProgram) -> Result<StartupLockConfig, StartupLockError> {
+    startup_lock_config_from(program, platform_name(), |name| env::var(name).ok())
+}
+
+fn startup_lock_config_from(
+    program: VendorProgram,
+    platform: &str,
+    setting: impl Fn(&str) -> Option<String>,
+) -> Result<StartupLockConfig, StartupLockError> {
+    StartupLockConfig::from_values(
+        program,
+        platform,
+        setting(env_names::USER).as_deref(),
+        setting("LARCH_EXTERNAL_STARTUP_LOCK_TTL").as_deref(),
+        setting("LARCH_EXTERNAL_STARTUP_LOCK_TRIES").as_deref(),
+        setting("LARCH_EXTERNAL_STARTUP_LOCK_DELAY").as_deref(),
+    )
+}
+
 /// Hold the shared Darwin vendor startup lock across one launch's startup.
 ///
 /// A lock the launcher cannot acquire is not fatal, matching the legacy
@@ -324,15 +348,7 @@ fn hold_startup_lock(
     program: VendorProgram,
 ) -> Option<larch_adapters::vendor_lifecycle::StartupLockRelease> {
     let root = shared_startup_lock_root()?;
-    let config = StartupLockConfig::from_values(
-        program,
-        platform_name(),
-        env::var(env_names::USER).ok().as_deref(),
-        None,
-        None,
-        None,
-    )
-    .ok()?;
+    let config = startup_lock_config(program).ok()?;
     let state = external_startup_lock_acquire(&root, &config).ok()?;
     external_startup_lock_release_after(state, &config).ok()
 }
@@ -360,21 +376,12 @@ pub fn cursor_preflight_verdict(caller: &str) -> ReviewAuthVerdict {
             "{caller}: could not resolve the shared vendor startup-lock directory"
         ));
     };
-    // Release delay `0`: the preflight holds the shared vendor startup lock only
-    // for its own keychain read and must not add latency to a concurrent launch.
-    let Ok(startup_lock) = StartupLockConfig::from_values(
-        VendorProgram::Cursor,
-        platform_name(),
-        env::var(env_names::USER).ok().as_deref(),
-        None,
-        None,
-        Some("0"),
-    ) else {
+    let Ok(startup_lock) = startup_lock_config(VendorProgram::Cursor) else {
         return refuse(format!(
             "{caller}: USER is unusable as a startup-lock path component"
         ));
     };
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
     let scope = ShutdownScope::enter();
     runtime.block_on(cursor_auth_preflight(
         &runner,
@@ -607,7 +614,7 @@ fn run_prepared_external_agent(
     };
     let (routing, policy_watch) = external_agent_file_routing(launch, prepared);
     let shutdown = ShutdownScope::enter();
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
     let (result, policy_excerpt, stalled) = runtime.block_on(run_file_routed_external_agent(
         &runner,
         request,
@@ -773,7 +780,7 @@ struct WatchedLaunch<'a> {
 }
 
 async fn run_file_routed_external_agent(
-    runner: &TokioProcessRunner,
+    runner: &Programs,
     request: larch_core::ProcessRequest,
     cancellation: &Cancellation,
     routing: ProcessFileRouting,
@@ -1058,4 +1065,68 @@ pub fn suffixed_launcher_path(output: &Path, suffix: &str) -> PathBuf {
     let mut rendered = output.as_os_str().to_owned();
     rendered.push(suffix);
     PathBuf::from(rendered)
+}
+
+#[cfg(test)]
+mod startup_lock_tests {
+    use super::{StartupLockConfig, VendorProgram, startup_lock_config_from};
+
+    fn expected(ttl: Option<&str>, tries: Option<&str>, delay: Option<&str>) -> StartupLockConfig {
+        StartupLockConfig::from_values(
+            VendorProgram::Codex,
+            "Darwin",
+            Some("operator"),
+            ttl,
+            tries,
+            delay,
+        )
+        .expect("config")
+    }
+
+    #[test]
+    fn a_launch_follows_the_operators_settings() {
+        let set = |name: &str| {
+            let value = match name {
+                "USER" => "operator",
+                "LARCH_EXTERNAL_STARTUP_LOCK_TTL" => "7",
+                "LARCH_EXTERNAL_STARTUP_LOCK_TRIES" => "9",
+                "LARCH_EXTERNAL_STARTUP_LOCK_DELAY" => "0.25",
+                _ => return None,
+            };
+            Some(value.to_owned())
+        };
+        assert_eq!(
+            startup_lock_config_from(VendorProgram::Codex, "Darwin", set).expect("config"),
+            expected(Some("7"), Some("9"), Some("0.25"))
+        );
+    }
+
+    #[test]
+    fn a_missing_or_bad_setting_leaves_the_default() {
+        for value in [
+            None,
+            Some(""),
+            Some("soon"),
+            Some("-1"),
+            Some("inf"),
+            Some("1e30"),
+        ] {
+            let set = |name: &str| {
+                if name == "USER" {
+                    return Some("operator".to_owned());
+                }
+                value.map(str::to_owned)
+            };
+            let config = startup_lock_config_from(VendorProgram::Codex, "Darwin", set);
+            assert_eq!(
+                config.expect("config"),
+                expected(None, None, None),
+                "{value:?}"
+            );
+        }
+        assert_eq!(
+            expected(None, None, None),
+            expected(Some("30"), Some("300"), Some("0.5"))
+        );
+    }
 }

@@ -664,6 +664,139 @@ fn collect_and_validate_reject_symlinked_asset_boundaries() {
         ));
 }
 
+/// A GitHub that serves the release under any name of the repository, as its
+/// redirects do, and whose attestations name the repositories in `published`
+/// (the immutable release) and `built` (the assets).
+#[cfg(unix)]
+struct SignedRelease {
+    _temp: TempDir,
+    root: PathBuf,
+}
+
+#[cfg(unix)]
+impl SignedRelease {
+    fn new() -> Self {
+        let temp = TempDir::new().expect("temp");
+        // The bootstrap refuses a symlinked ancestor, as macOS's `/var` is.
+        let root = fs::canonicalize(temp.path()).expect("root");
+        let script = |path: &Path, text: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(path, text).expect("script");
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        };
+        let binary = root.join("larch");
+        let identity =
+            format!(r#"{{"schema_version":1,"version":"{VERSION}","target":"{}"}}"#, TARGETS[0]);
+        script(
+            &binary,
+            &format!(
+                "#!/bin/sh\ncase \"$1\" in --version) echo 'larch {VERSION}' ;; *) echo '{identity}' ;; esac\n"
+            ),
+        );
+        let license = write_license(&root);
+        let (incoming, served) = (root.join("incoming"), root.join("served"));
+        let package = package_args(&binary, &license, &incoming, TARGETS[0]);
+        larch().args(package).assert().success();
+        let collect = collect_args(&incoming, &served, &license);
+        larch().args(collect).assert().success();
+
+        let bin = root.join("bin");
+        fs::create_dir(&bin).expect("bin");
+        script(
+            &bin.join("uname"),
+            "#!/bin/sh\ncase \"$1\" in -sm) echo Darwin arm64 ;; *) exit 64 ;; esac\n",
+        );
+        script(
+            &bin.join("gh"),
+            &format!(
+                r#"#!/bin/bash
+all="$*" repo="" workflow="" dir=""
+while [ $# -gt 0 ]; do
+  case "$1" in --repo) repo="$2" ;; --signer-workflow) workflow="$2" ;; --dir) dir="$2" ;; esac
+  shift
+done
+case "$all" in
+  *--help) echo isImmutable ;;
+  'release verify {TAG} '*) [ "$repo" = "$PUBLISHED" ] ;;
+  'release view {TAG} '*)
+    printf '%s\n' {TAG} true false false
+    ls '{served}' ;;
+  'release download {TAG} '*) cp '{served}'/* "$dir" ;;
+  'attestation verify '*' --source-ref refs/tags/{TAG} --source-digest {SOURCE_COMMIT} --deny-self-hosted-runners')
+    [ "$repo" = "$BUILT" ] && [ "$workflow" = "$BUILT/.github/workflows/rust-release-assets.yaml" ] ;;
+  'api repos/'*'/commits/{TAG} '*|'api repos/'*'/git/ref/heads/stable '*) echo {SOURCE_COMMIT} ;;
+  *) echo "unexpected: gh $all" >&2; exit 64 ;;
+esac
+"#,
+                served = served.display()
+            ),
+        );
+        let manifest = root.join("plugin/.claude-plugin");
+        fs::create_dir_all(&manifest).expect("plugin");
+        fs::write(
+            manifest.join("plugin.json"),
+            format!("{{\n  \"version\": \"{VERSION}\"\n}}\n"),
+        )
+        .expect("manifest");
+        Self { _temp: temp, root }
+    }
+
+    /// Run the bootstrap against attestations of these repositories.
+    fn bootstrap(&self, published: &str, built: &str, arguments: &[&str]) -> std::process::Output {
+        let path = std::env::join_paths(
+            std::iter::once(self.root.join("bin"))
+                .chain(std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))),
+        )
+        .expect("PATH");
+        Command::new("/bin/bash")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/larch.sh"))
+            .args(arguments)
+            .env("PATH", path)
+            .env("PUBLISHED", published)
+            .env("BUILT", built)
+            .env("CLAUDE_PLUGIN_ROOT", self.root.join("plugin"))
+            .env("CLAUDE_PLUGIN_DATA", self.root.join("data"))
+            .env_remove("LARCH_BINARY")
+            .env_remove("LARCH_BOOTSTRAP_NO_INSTALL")
+            .output()
+            .expect("bootstrap")
+    }
+}
+
+/// An upgrade's preflight and a clean installation take a release that
+/// `zhupanator/larch` built and published, and refuse one of the repository's
+/// earlier name although GitHub still serves it (#10126).
+#[cfg(unix)]
+#[test]
+fn the_bootstrap_installs_only_releases_of_the_trusted_repository() {
+    const NOW: &str = "zhupanator/larch";
+    const BEFORE: &str = "zhupanov/larch";
+    let release = SignedRelease::new();
+    let installed = release.root.join("plugin/bin/larch");
+    for (published, built) in [(BEFORE, BEFORE), (NOW, BEFORE), (BEFORE, NOW)] {
+        for arguments in [&["--preflight-release", VERSION][..], &["--version"][..]] {
+            let output = release.bootstrap(published, built, arguments);
+            let case = format!("{published} {built} {arguments:?}: {output:?}");
+            assert_eq!(output.status.code(), Some(1), "{case}");
+            let said = String::from_utf8_lossy(&output.stdout);
+            assert!(!said.contains(VERSION), "{case}");
+            assert!(!String::from_utf8_lossy(&output.stderr).contains("unexpected"), "{case}");
+            assert!(!installed.exists(), "{case}");
+        }
+    }
+    let preflight = release.bootstrap(NOW, NOW, &["--preflight-release", VERSION]);
+    assert!(preflight.status.success(), "{preflight:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&preflight.stdout),
+        format!("LARCH_PREFLIGHT_PIN_VERIFIED=true\nLARCH_PREFLIGHT_VERSION={VERSION}\n")
+    );
+    assert!(!installed.exists(), "a preflight installs nothing");
+    let install = release.bootstrap(NOW, NOW, &["--version"]);
+    assert!(install.status.success(), "{install:?}");
+    assert_eq!(String::from_utf8_lossy(&install.stdout), format!("larch {VERSION}\n"));
+    assert!(installed.is_file());
+}
+
 fn candidate_args(root: &Path, tag: &str, source_commit: &str) -> Vec<String> {
     vec![
         "release".into(),

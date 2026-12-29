@@ -12,7 +12,7 @@
 
 #![cfg(unix)]
 
-use std::{fs, os::unix::fs::PermissionsExt as _, path::Path};
+use std::{fs, path::Path};
 
 use assert_cmd::Command as AssertCommand;
 use tempfile::TempDir;
@@ -57,8 +57,7 @@ fn plan_wrapper(root: &Path) -> AssertCommand {
 /// Publish an executable shell fixture standing in for one launcher tier.
 fn launcher(root: &Path, name: &str, body: &str) -> String {
     let path = root.join(name);
-    fs::write(&path, body).expect("write launcher fixture");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("launcher permissions");
+    larch_test_support::write_program(&path, body);
     path.display().to_string()
 }
 

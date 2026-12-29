@@ -50,7 +50,7 @@ installed Git: the secret scans use it and build nothing. The rule
 
 Issue #10065 adds `make validate`, which no release holds. Its driver,
 `crates/larch-validate`, is built by `rustc` alone and so can't use `GitCli`.
-All its Git calls are in `src/git.rs`, with object ids checked before they are
+All its Git calls go through `src/git.rs`, with object ids checked before they are
 arguments. `scripts/validate-changed-files.sh` names the changed files for the
 linters before anything is compiled.
 
@@ -78,6 +78,7 @@ crates/larch-cli/src/audit_epic_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/audit_epic_run_commands/panel/snapshot.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/audit_epic_run_commands/skill_tests.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/audit_runs_commands.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/checks_run_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/epic_forge_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/cleaning.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/clone.rs	git-cli	#7671	typed-cli,typed-read
@@ -85,12 +86,17 @@ crates/larch-cli/src/implement_epic_commands/fixing.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/lift_carry.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/implement_epic_commands/merge_target.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/migrating.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/implement_epic_commands/relocating.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/restricting.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/review_cli.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/rows.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/implement_epic_commands/same.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/implement_epic_commands/scripted.rs	git-cli	#7671	typed-cli,typed-read
+crates/larch-cli/src/implement_epic_commands/tests/clone.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/implement_epic_commands/tests/merge_in.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/implement_epic_commands/tests/real_trees.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/implement_epic_commands/tests/whole_run/served.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/analyze_bugs_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/analyze_bugs_sweep.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/architectural_assessment_commands.rs	gix-read	#7671	typed-read

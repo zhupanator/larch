@@ -17,7 +17,7 @@ use super::stop_evidence::{StopEvidence, StopRecord};
 use super::{
     ProcessIdentityHost, ProcessIdentityValidationPolicy, RecordedProcessIdentity, SignalRequest,
     TERMINATE_CONFIRM_TIMEOUT, TerminateSignal, TerminationResult, ValidationResult,
-    collect_descendants, confirm_process_group_absent_by, confirmation_deadline,
+    collect_descendants, confirm_process_group_absent_by, confirmation_deadline, patience,
     read_process_identity, signal_group_and_descendants, signal_group_from_anchor,
     validate_process_identity_with_policy,
 };
@@ -40,6 +40,12 @@ pub const STOP_TIME_LIMIT: &str = "stop-time-limit";
 const TABLE_UNREADABLE: &str = "process-table-probe-error";
 /// Why a stop failed whose evidence has no place: its registry may be gone.
 pub const EVIDENCE_NOT_STORED: &str = "stop-evidence-not-stored";
+
+/// Whether to look once more though the time is over: one `ps` that hangs can
+/// use up all of it alone (#10198). `had` says that this was granted before.
+fn one_more_look(reason: &str, had: &mut bool) -> bool {
+    reason == TABLE_UNREADABLE && !std::mem::replace(had, true)
+}
 
 /// One live process, as one `ps` answer and the kernel's session id give it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -217,6 +223,7 @@ impl<'a> JobGroups<'a> {
         let started = host.monotonic_now();
         // Look before the TERM: a wrapper that dies of it takes with it the
         // only link to a child that left the session.
+        let mut had_one_more = false;
         let mut look = loop {
             request.in_time(host)?;
             match self.look(host) {
@@ -224,7 +231,9 @@ impl<'a> JobGroups<'a> {
                     if host.monotonic_now()
                         >= started.saturating_add(TERMINATE_CONFIRM_TIMEOUT) =>
                 {
-                    return Err(reason);
+                    if !one_more_look(&reason, &mut had_one_more) {
+                        return Err(reason);
+                    }
                 }
                 Err(_) => host.sleep(JOB_GROUPS_POLL),
                 live => break live,
@@ -250,6 +259,7 @@ impl<'a> JobGroups<'a> {
         }
         let asking = host.monotonic_now();
         let mut unverified = 0;
+        had_one_more = false;
         loop {
             tick();
             if let Ok(live) = &look {
@@ -284,7 +294,11 @@ impl<'a> JobGroups<'a> {
                     Ok(_) => break,
                     // What the KILL would leave behind is not known.
                     Err(reason) if now >= deadline.saturating_add(TERMINATE_CONFIRM_TIMEOUT) => {
-                        return Err(reason);
+                        if !one_more_look(&reason, &mut had_one_more) {
+                            return Err(reason);
+                        }
+                        look = self.look(host);
+                        continue;
                     }
                     Err(_) => {}
                 }
@@ -318,19 +332,26 @@ impl<'a> JobGroups<'a> {
         until: Option<Duration>,
     ) -> TerminationResult {
         let deadline = confirmation_deadline(host, until);
+        // Sooner than `deadline` only in a test that asks for it, and then only
+        // once something was found alive.
+        let found_deadline = host
+            .monotonic_now()
+            .saturating_add(patience(TERMINATE_CONFIRM_TIMEOUT))
+            .min(deadline);
         let validation = validate_process_identity_with_policy(host, self.worker, self.policy);
-        let mut result =
-            if validation.reason != "missing-pid" && validation.proves_gone(self.worker) {
-                // Another process has the worker's PID, so its number names
-                // another group too.
-                TerminationResult {
-                    terminated: true,
-                    reason: "terminated".to_owned(),
-                    validation,
-                }
-            } else {
-                confirm_process_group_absent_by(host, self.worker, self.policy, Some(deadline))
-            };
+        let mut result = if validation.reason != "missing-pid"
+            && validation.proves_gone(self.worker)
+        {
+            // Another process has the worker's PID, so its number names
+            // another group too.
+            TerminationResult {
+                terminated: true,
+                reason: "terminated".to_owned(),
+                validation,
+            }
+        } else {
+            confirm_process_group_absent_by(host, self.worker, self.policy, Some(found_deadline))
+        };
         if !result.terminated {
             self.survivor = Some(self.worker.pgid);
             return result;
@@ -342,8 +363,11 @@ impl<'a> JobGroups<'a> {
         }
         // The last group found alive says more than a last look that failed.
         let mut found = None;
+        let mut had_one_more = false;
         loop {
-            let reason = match self.look(host) {
+            let look = self.look(host);
+            let failed = look.as_ref().err().cloned();
+            let reason = match look {
                 Err(reason) => found.clone().unwrap_or(reason),
                 Ok(live) => match live.first() {
                     None => return result,
@@ -356,7 +380,13 @@ impl<'a> JobGroups<'a> {
             if reason.starts_with("process-group-") {
                 found = Some(reason.clone());
             }
-            if host.monotonic_now() >= deadline {
+            let now = host.monotonic_now();
+            if now >= deadline || (found.is_some() && now >= found_deadline) {
+                if until.is_none_or(|until| now < until)
+                    && failed.is_some_and(|failed| one_more_look(&failed, &mut had_one_more))
+                {
+                    continue;
+                }
                 result.terminated = false;
                 result.reason = reason;
                 return result;
@@ -728,7 +758,10 @@ fn is_alive(
 
 #[cfg(test)]
 mod tests {
-    use super::{EVIDENCE_NOT_STORED, JobGroups, JobStopRequest, ProcessRow, STOP_TIME_LIMIT};
+    use super::{
+        EVIDENCE_NOT_STORED, JobGroups, JobStopRequest, ProcessRow, STOP_TIME_LIMIT,
+        TABLE_UNREADABLE, TERMINATE_CONFIRM_TIMEOUT,
+    };
     use crate::{
         IdentityProbeOutput, ProcessBirthIdentity, ProcessBirthIdentityProbeOutput,
         ProcessIdentityHost, ProcessIdentityValidationPolicy, RecordedProcessIdentity,
@@ -1441,6 +1474,61 @@ mod tests {
         assert_eq!(table.stop(&worker, &daemon), "terminated");
         assert_eq!(table.signaled(), [(WORKER, Term), (CLI, Term)]);
         assert!(table.signals.borrow()[0].2 >= 40, "the looks were quick");
+    }
+
+    /// One `ps` may take all the time that a stop has for its looks (#10198).
+    #[test]
+    fn one_look_that_hangs_ends_no_stop() {
+        let request = |limit: Option<Duration>| JobStopRequest {
+            log_path: None,
+            caller: "test",
+            reason: "timeout",
+            grace: Duration::from_secs(1),
+            until: limit,
+        };
+        // Whether a stop reaches its look number `hanging`, which hangs. The
+        // worker's CLI ignores the TERM, so the stop goes to its KILL.
+        let reaches = |hanging: usize| {
+            let table = job(Some(0), None);
+            let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+            let hangs = TERMINATE_CONFIRM_TIMEOUT + Duration::from_secs(1);
+            table.failing_look.set(Some((hanging, hangs)));
+            let mut groups = table.groups(&worker, &daemon);
+            let stop = groups.stop(&table, &request(None), &mut || {});
+            assert_eq!(stop, Ok(()), "look {hanging}");
+            let end = groups.confirm_absent(&table, None);
+            assert!(end.terminated, "look {hanging}: {}", end.reason);
+            assert!(table.row(CLI).is_none(), "look {hanging}");
+            table.failing_look.get().is_none()
+        };
+        let looks = (1..100).take_while(|look| reaches(*look)).count();
+        assert!((10..99).contains(&looks), "{looks} looks");
+
+        // With a `ps` that always hangs, a stop has two looks and signals
+        // nothing. A caller's limit that the first uses up allows no second.
+        let limit = TERMINATE_CONFIRM_TIMEOUT;
+        for (until, reason, took) in [
+            (None, TABLE_UNREADABLE, limit * 2),
+            (Some(limit), STOP_TIME_LIMIT, limit),
+        ] {
+            let table = job(Some(0), Some(0));
+            let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+            table.unreadable.set(true);
+            table.look_takes.set(TERMINATE_CONFIRM_TIMEOUT);
+            let mut groups = table.groups(&worker, &daemon);
+            let stop = groups.stop(&table, &request(until), &mut || {});
+            assert_eq!(stop, Err(reason.to_owned()));
+            assert_eq!(table.now.get(), took);
+            assert_eq!(table.signaled(), []);
+
+            // The same for the proof that the job is gone.
+            table.remove(&[WORKER, WRAPPER, CLI]);
+            table.now.set(Duration::ZERO);
+            let end = groups.confirm_absent(&table, until);
+            assert!(!end.terminated);
+            assert_eq!(end.reason, TABLE_UNREADABLE);
+            assert_eq!(table.now.get(), took);
+        }
     }
 
     #[test]

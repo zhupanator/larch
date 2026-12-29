@@ -196,6 +196,28 @@ mod publishing_tests {
     }
 
     #[test]
+    fn an_owners_new_fix_names_no_round_file() {
+        let step = discussed("codex cursor", &[]);
+        let vote = |party: &str, fix: &str| {
+            let text = KEEP.replacen("1. keep", "1. amend new", 1);
+            let text = text.replacen(
+                "severity: blocking\n",
+                &format!("severity: blocking\nfix: {fix}\n"),
+                1,
+            );
+            let name = format!("vote-1-1-{party}.md");
+            let mut files = step.clone();
+            files.insert(name.clone(), text.clone());
+            check(("s1", &[]), &name, &text, &files, false)
+        };
+        vote("owner", "do it in src/a.rs").expect("a stated fix");
+        let why = vote("owner", "see findings-1-codex.md").expect_err("a round file");
+        assert!(why.contains("write the places and the change"), "{why}");
+        // A reviewer's was judged when it was made.
+        vote("codex", "see findings-1-codex.md").expect("an earlier vote");
+    }
+
+    #[test]
     fn a_vote_is_an_expected_partys_on_the_open_items() {
         let step = discussed("codex cursor", &[("vote-1-1-codex.md", "none: x\n")]);
         for party in ["owner", "codex", "cursor"] {

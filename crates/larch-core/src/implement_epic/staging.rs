@@ -6,7 +6,9 @@
 //! CLI reads the forge, writes the files, runs git and calls the reviewer.
 
 use super::forge::{ChangeRequest, ChangeState, Comment};
+use super::panel_answer::KEY_RULE;
 use super::panel_pins::{Cli, Role};
+use super::publishing;
 use super::table::project_of;
 use std::fmt::Write as _;
 
@@ -134,13 +136,23 @@ pub fn holds(stage: &str, name: &str) -> bool {
             parse_round(Role::Sort, number).is_ok()
                 && matches!(
                     (what, kind),
-                    ("pr", "md") | ("diff" | "fix" | "resolution", "patch") | ("diff", "stat")
+                    ("pr" | "issue", "md")
+                        | ("diff" | "fix" | "resolution", "patch")
+                        | ("diff", "stat")
                 )
         })
     };
     matches!(
         name,
-        "issue.md" | "heads" | "brief.md" | "findings.md" | "answers.md" | "highest" | "thread.md"
+        "issue.md"
+            | "epic.md"
+            | "issues"
+            | "heads"
+            | "brief.md"
+            | "findings.md"
+            | "answers.md"
+            | "highest"
+            | "thread.md"
     ) || name.rsplit_once('.').is_some_and(of_pr)
 }
 
@@ -354,6 +366,92 @@ pub fn issue_text(url: &str, title: &str, body: &str, comments: &[Comment]) -> S
     text
 }
 
+/// Most issues staged beside a step's own, for what its text refers to.
+pub const REFERRED_MAX: usize = 10;
+
+/// The issues that `text`, of an issue of `projects`' first, refers to.
+///
+/// Each is given once, in the order named, as `<project>#<n>`: `#<n>` of the
+/// issue's own project, and `<project>#<n>` or an issue's URL of any project.
+/// One of `projects` is spelled as there, whatever its ASCII case in `text`.
+#[must_use]
+pub fn issues_named(text: &str, projects: &[&str]) -> Vec<String> {
+    let in_project = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/');
+    let mut found: Vec<String> = Vec::new();
+    let mut marks: Vec<(usize, &str)> = ["#", "/issues/"]
+        .iter()
+        .flat_map(|mark| text.match_indices(mark))
+        .collect();
+    marks.sort_unstable();
+    for (at, mark) in marks {
+        let after = &text[at + mark.len()..];
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        let more = after[digits..].chars().next();
+        if digits == 0
+            || after.starts_with('0')
+            || more.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let before = &text[..at];
+        let start = before.rfind(|c: char| !in_project(c)).map_or(0, |last| {
+            last + before[last..].chars().next().map_or(1, char::len_utf8)
+        });
+        let named = &before[start..];
+        let project = if mark == "#" {
+            named
+        } else {
+            // `//<host>/<project>`, on GitLab with `/-` behind it.
+            let path = named.strip_suffix("/-").unwrap_or(named);
+            path.strip_prefix("//")
+                .and_then(|path| path.split_once('/'))
+                .map_or("/", |(_, project)| project)
+        };
+        let project = if project.is_empty() && mark == "#" {
+            projects.first().copied()
+        } else {
+            let known = projects
+                .iter()
+                .find(|known| known.eq_ignore_ascii_case(project));
+            // Any other project is a path of two parts or more.
+            let path = project.contains('/') && project.split('/').all(|part| !part.is_empty());
+            known.copied().or_else(|| path.then_some(project))
+        };
+        if let Some(project) = project {
+            let reference = format!("{project}#{}", &after[..digits]);
+            if !(found.iter()).any(|other| other.eq_ignore_ascii_case(&reference)) {
+                found.push(reference);
+            }
+        }
+    }
+    found
+}
+
+/// The first of a fix's words that names a round file of the step, which a
+/// checker is not given: by its name alone, or by a path of the run. A file of
+/// the repository named by its path is none.
+#[must_use]
+pub fn unstaged_file(fix: &str) -> Option<&str> {
+    fix.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/')))
+        .map(|word| word.trim_end_matches('.'))
+        .find(|word| {
+            let (dir, name) = word.rsplit_once('/').unwrap_or(("", word));
+            let of_run = dir.is_empty() && !word.starts_with('/')
+                || dir
+                    .rsplit_once('/')
+                    .is_some_and(|(above, _)| above == "steps" || above.ends_with("/steps"));
+            of_run && publishing::Kind::of(name).is_some()
+        })
+}
+
+/// The refusal of a fix that names `file`, saying what to write instead.
+#[must_use]
+pub fn unstaged_fault(what: &str, file: &str) -> String {
+    format!(
+        "{what} refers to `{file}`, a round file that no checker is given: write the places and the change in the fix itself, and name a file of the repository by its path"
+    )
+}
+
 /// The line `pr-<i>.md` holds for a PR merged already.
 pub const MERGED_LINE: &str =
     "This PR is merged already: its change is in its target, so no diff of it is staged.";
@@ -521,7 +619,7 @@ pub fn paths_collide(one: &[u8], other: &[u8]) -> bool {
 #[must_use]
 pub fn prompt(stage: &str, clone: &str) -> String {
     format!(
-        "Read {stage}/brief.md first, and do what it says. What it names is in {stage}/, beside it, and the code is the clone, {clone}: read only those, write no file, run no gh or glab, and give your answer between the markers the brief gives."
+        "Read {stage}/brief.md first, and do what it says. What it names is in {stage}/, beside it, and the code is the clone, {clone}: read only those, write no file, run no gh or glab, and give your answer between the markers the brief gives. {KEY_RULE}"
     )
 }
 
@@ -544,7 +642,6 @@ mod tests {
             url: format!("https://forge.test/{reference}"),
             global_id: None,
             mergeable: Mergeability::Clean,
-            stale_base: false,
             behind: false,
             queue: false,
             merge_base: Some("b".repeat(40)),
@@ -556,6 +653,50 @@ mod tests {
             checking: false,
             not_ready: false,
             source_project: project_of(reference).map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn an_issues_text_names_other_issues() {
+        let text = "Part of #12, A/b#7's list, (c/d#8), other/x#9, Other/X#9 and #12 again, C#3.\n\
+            See https://github.com/a/b/issues/13#issuecomment-1, https://gl.test/c/d/-/issues/14,\n\
+            https://GitHub.com/A/B/issues/12, https://gl.test/z/a/b/-/issues/15, #abc, #0, #5x and a/b/pull/16.";
+        assert_eq!(
+            issues_named(text, &["a/b", "c/d"]),
+            [
+                "a/b#12",
+                "a/b#7",
+                "c/d#8",
+                "other/x#9",
+                "a/b#13",
+                "c/d#14",
+                "z/a/b#15"
+            ]
+        );
+        assert_eq!(issues_named("nothing here", &["a/b"]), [""; 0]);
+    }
+
+    #[test]
+    fn a_fix_names_a_round_file_by_its_name_or_the_runs_path_alone() {
+        for (fix, file) in [
+            (
+                "Check the places in findings-3-codex.md.",
+                "findings-3-codex.md",
+            ),
+            ("as `triage-2.md` says", "triage-2.md"),
+            (
+                "see /tmp/run/steps/s7/findings-2.md",
+                "/tmp/run/steps/s7/findings-2.md",
+            ),
+        ] {
+            assert_eq!(unstaged_file(fix), Some(file), "{fix}");
+        }
+        for fix in [
+            "Name the findings in docs/findings-2.md.",
+            "Rename ./findings-2.md",
+            "Fix `src/triage.rs`, README.md and answers.md.",
+        ] {
+            assert_eq!(unstaged_file(fix), None, "{fix}");
         }
     }
 
@@ -821,7 +962,7 @@ mod tests {
         let line = prompt("/c/.git/scratch/review-review-1-codex-1", "/c");
         assert_eq!(
             line,
-            "Read /c/.git/scratch/review-review-1-codex-1/brief.md first, and do what it says. What it names is in /c/.git/scratch/review-review-1-codex-1/, beside it, and the code is the clone, /c: read only those, write no file, run no gh or glab, and give your answer between the markers the brief gives."
+            "Read /c/.git/scratch/review-review-1-codex-1/brief.md first, and do what it says. What it names is in /c/.git/scratch/review-review-1-codex-1/, beside it, and the code is the clone, /c: read only those, write no file, run no gh or glab, and give your answer between the markers the brief gives. Never write the BEGIN mark of a private key in it, but name it in words: an answer with that mark is refused."
         );
         assert!(!line.contains('\n'));
     }

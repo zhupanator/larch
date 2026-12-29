@@ -1,36 +1,49 @@
-//! The snapshot and the reviewers' clones, on real git (#9237).
+//! The snapshot and the reviewers' clones (#9237). `tests/audit_epic_run_panel.rs`
+//! has them made by the installed `git`, also under a hook's environment.
 
 #[cfg(test)]
-mod snapshot_tests {
+pub mod snapshot_tests {
     use super::super::{Sources, Tree, resolve, take, tree_of};
+    use crate::implement_epic_commands::programs::set_test_programs;
     use larch_adapters::runtime::LarchRuntime;
-    use larch_core::audit_epic_run::panel::{Origin, SNAPSHOT_FILE, Snapshot};
+    use larch_core::{
+        ProcessOutput,
+        audit_epic_run::panel::{Origin, SNAPSHOT_FILE, Snapshot},
+    };
+    use larch_test_support::{AnsweringRunner, AskedCommand, RunFolder, git, prepared};
     use std::{
         env, fs,
         path::{Path, PathBuf},
         process::Command,
+        sync::Arc,
     };
 
-    /// What a git hook has in its environment that names its repository.
-    const HOOK: [&str; 3] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
-
-    /// Run git in `dir`, which must accept `args`, for its trimmed output.
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let mut command = Command::new("git"); // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
-        for name in HOOK {
-            command.env_remove(name);
-        }
-        let output = command
-            .current_dir(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-            .args(args)
-            .output()
-            .expect("git");
-        assert!(output.status.success(), "git {args:?}: {output:?}");
-        String::from_utf8(output.stdout)
-            .expect("text")
-            .trim()
-            .to_owned()
+    /// Does what `git` does for the snapshot and the clones. A fetch by id finds
+    /// what upstream's `main` leads to, and a tag of it.
+    pub fn answer_git(asked: &AskedCommand) -> Option<ProcessOutput> {
+        Some(match asked.line().strip_prefix(&["git"])? {
+            ["clone", "--shared", "--no-checkout", from, to] => {
+                asked.git(&["clone", "--no-checkout", from, to])
+            }
+            ["init", "--initial-branch", "snapshot"] => asked.git(&["init", "-b", "snapshot"]),
+            arguments @ (["checkout", "--detach", _] | ["remote", "add", "origin", _]) => {
+                asked.git(arguments)
+            }
+            ["fetch", "--no-tags", "--quiet", "origin", spec] => {
+                let id = spec.strip_suffix(":refs/remotes/origin/snapshot")?;
+                // A server knows whole ids alone.
+                let whole = id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+                assert!(whole, "{spec}");
+                // With the tags of what `main` has.
+                let main = "+refs/heads/main:refs/larch/main";
+                let fetched = asked.git(&["fetch", "-q", "origin", main]);
+                if !fetched.status().success() {
+                    return Some(fetched);
+                }
+                asked.git(&["update-ref", "refs/remotes/origin/snapshot", id])
+            }
+            _ => return None,
+        })
     }
 
     fn write(root: &Path, name: &str, text: &str) {
@@ -42,30 +55,33 @@ mod snapshot_tests {
     /// A larch development checkout at `checkout`, an installed release at
     /// `plugin`, a directory outside both at `cwd`, and a run's `panel`.
     struct World {
-        dir: tempfile::TempDir,
+        dir: RunFolder,
         /// The checkout's first commit, which its `HEAD` is past.
         first: String,
     }
 
     impl World {
         fn new() -> Self {
-            let dir = tempfile::tempdir().expect("world"); // lint-tempfile-dir: ok a disposable checkout and plugin per test
-            for name in ["checkout", "plugin", "cwd", "panel/codex", "panel/opus"] {
-                fs::create_dir_all(dir.path().join(name)).expect("dirs");
-            }
-            let checkout = dir.path().join("checkout");
-            git(&checkout, &["init", "-q", "-b", "main"]);
-            write(&checkout, "crates/larch-core/Cargo.toml", "[package]\n");
-            let plugin = dir.path().join("plugin");
-            for root in [&checkout, &plugin] {
-                write(root, "skills/implement-epic/SKILL.md", "first\n");
-                write(root, "docs/implement-epic.md", "doc\n");
-            }
-            git(&checkout, &["add", "-A"]);
-            git(&checkout, &["commit", "-qm", "first"]);
-            let first = git(&checkout, &["rev-parse", "HEAD"]);
-            write(&checkout, "skills/implement-epic/SKILL.md", "second\n");
-            git(&checkout, &["commit", "-qam", "second"]);
+            set_test_programs(Arc::new(AnsweringRunner::new(answer_git)));
+            let (dir, first) = prepared("", |dir| {
+                for name in ["checkout", "plugin", "cwd", "panel/codex", "panel/opus"] {
+                    fs::create_dir_all(dir.join(name)).expect("dirs");
+                }
+                let checkout = dir.join("checkout");
+                git(&checkout, &["init", "-q", "-b", "main"]);
+                write(&checkout, "crates/larch-core/Cargo.toml", "[package]\n");
+                let plugin = dir.join("plugin");
+                for root in [&checkout, &plugin] {
+                    write(root, "skills/implement-epic/SKILL.md", "first\n");
+                    write(root, "docs/implement-epic.md", "doc\n");
+                }
+                git(&checkout, &["add", "-A"]);
+                git(&checkout, &["commit", "-q", "-m", "first"]);
+                let first = git(&checkout, &["rev-parse", "HEAD"]);
+                write(&checkout, "skills/implement-epic/SKILL.md", "second\n");
+                git(&checkout, &["commit", "-q", "-a", "-m", "second"]);
+                first
+            });
             Self { dir, first }
         }
 
@@ -179,7 +195,16 @@ mod snapshot_tests {
         for (broken, reason) in [("index", "status"), ("HEAD", "HEAD")] {
             let world = World::new();
             let sources = edited_checkout(&world);
+            let file = sources.root.join(".git").join(broken);
+            let whole = fs::read(&file).expect(broken);
             write(&sources.root, &format!(".git/{broken}"), "broken\n");
+            // `git clone` doesn't read the index, which `git_try` does.
+            set_test_programs(Arc::new(AnsweringRunner::new(move |asked| {
+                fs::write(&file, &whole).expect("whole");
+                let done = answer_git(asked);
+                fs::write(&file, "broken\n").expect("broken");
+                done
+            })));
             let panel = world.path("panel");
             let why = block_on(take(&panel, &sources)).expect_err(broken);
             assert!(
@@ -200,6 +225,14 @@ mod snapshot_tests {
             fs::read_to_string(world.path("panel").join(SNAPSHOT_FILE)).expect("record"),
             format!("snapshot commit {} upstream\n", world.first)
         );
+        // The commit that was asked for, not only the one that is recorded.
+        assert_eq!(
+            git(
+                &world.path("panel/source"),
+                &["rev-parse", "refs/remotes/origin/snapshot"]
+            ),
+            world.first
+        );
         let tree = world.tree("codex", &snapshot).expect("tree");
         assert_eq!(skill(&tree), "first\n");
         // A clone moved off the snapshot is refused, not read.
@@ -215,7 +248,7 @@ mod snapshot_tests {
     fn with_no_commit_to_be_had_the_shipped_text_is_read() {
         let world = World::new();
         let checkout = world.path("checkout");
-        git(&checkout, &["tag", "-am", "t", "tagged", &world.first]);
+        git(&checkout, &["tag", "-a", "-m", "t", "tagged", &world.first]);
         let tag = git(&checkout, &["rev-parse", "tagged"]);
         let absent = "1".repeat(40);
         for (source, reason) in [
@@ -237,29 +270,28 @@ mod snapshot_tests {
             assert!(resolve(&tree.clone, "HEAD").is_err());
         }
     }
-
     /// The tests above, run again in a process whose environment names another
     /// repository: they pass only if no read of the snapshot turns to it.
     #[test]
     fn the_repository_the_callers_environment_names_is_never_read() {
         const NAME: &str = "the_repository_the_callers_environment_names_is_never_read";
-        let other = tempfile::tempdir().expect("other"); // lint-tempfile-dir: ok a disposable repository
+        let _starts = larch_unit_test_starts::starting_programs();
+        let other = RunFolder::new();
         git(other.path(), &["init", "-q", "-b", "main"]);
         write(other.path(), "other.txt", "other\n");
         git(other.path(), &["add", "-A"]);
-        git(other.path(), &["commit", "-qm", "other"]);
+        git(other.path(), &["commit", "-q", "-m", "other"]);
         let (_, module) = module_path!().split_once("::").expect("a crate's module");
         let mut command = Command::new(env::current_exe().expect("test executable")); // lint-subprocess-via-runner: ok test-only child with an environment of its own
         command.args([module, "--skip", NAME]);
         let git_dir = other.path().join(".git");
-        for (name, value) in HOOK
-            .into_iter()
-            .zip([&git_dir, other.path(), &git_dir.join("index")])
-        {
-            command.env(name, value);
-        }
+        command
+            .env("GIT_DIR", &git_dir)
+            .env("GIT_WORK_TREE", other.path())
+            .env("GIT_INDEX_FILE", git_dir.join("index"));
         let output = command.output().expect("the tests above");
-        let text = String::from_utf8_lossy(&output.stdout);
+        let both = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8_lossy(&both);
         assert!(output.status.success(), "{text}");
         assert!(!text.contains(" 0 passed"), "{text}");
     }

@@ -6,7 +6,7 @@ use super::super::{body_update, checks, closes_issue, create, create_branch, cre
     update_pull_request_body};
 use crate::{github_service::with_test_github_service, implement_scope_disposition_commands::{PrMutationScopeGate, validate_pr_mutation_scope}, push_network};
 use larch_adapters::github::OctocrabGitHubService;
-use larch_test_support::{IssueServiceExchange, IssueServiceStub};
+use larch_test_support::{AnsweringRunner, IssueServiceExchange, IssueServiceStub};
 use serde_json::{Value, json};
 use std::{env, ffi::OsString, fs, path::Path, process::{Command, ExitCode}, sync::Arc};
 use tempfile::TempDir;
@@ -15,6 +15,7 @@ const BRANCH: &str = "ada-lovelace/issue-8790";
 
 #[test]
 fn lifecycle_commands_cover_git_and_github_success_paths() {
+    let _starts = larch_unit_test_starts::starting_programs_here_or_in_child(CHILD);
     if env::var_os(CHILD).is_none() { spawn_child(); } else if env::var_os("LARCH_PR_SCOPE_ONLY").is_some() { run_scope_error(); } else { run_scenarios(); }
 }
 
@@ -33,6 +34,7 @@ fn spawn_child() {
 }
 
 fn run_scenarios() {
+    answer_git();
     assert_eq!(create_branch(&args(&["--branch", BRANCH])), ExitCode::SUCCESS); assert_eq!(create_branch(&args(&["--check"])), ExitCode::SUCCESS);
     assert_eq!(push_network::push_for_pr(BRANCH, false), Ok(())); assert_eq!(create_branch(&args(&["--branch", BRANCH])), ExitCode::from(1)); assert_eq!(create_branch(&args(&["--branch", "wrong/issue-8790"])), ExitCode::from(2)); assert_eq!(create_branch(&args(&["--branch", "ada-lovelace/fetch-fail", "--base-remote", "missing"])), ExitCode::from(2));
     let competing = TempDir::new().expect("competing clone"); git(competing.path(), &["clone", "-q", &env::var("LARCH_PR_TEST_REMOTE").expect("remote"), "."]);
@@ -43,7 +45,7 @@ fn run_scenarios() {
     exercise_create(&body_file); exercise_update(&body_file); exercise_checks(); exercise_closes(&body_file);
 }
 
-fn run_scope_error() { let result = validate_pr_mutation_scope(Path::new(".")); if env::var_os("LARCH_PR_SCOPE_ALLOWED").is_some() { assert_eq!(result, Ok(PrMutationScopeGate::Allowed)); } else { assert!(result.is_err()); assert_eq!(body_update(&args(&["--pr", "12", "--repo", "owner/repo", "--body-file", "base.txt"])), ExitCode::from(2)); assert_eq!(create(&args(&["--repo", "owner/repo", "--title", "T", "--body-file", "base.txt"])), ExitCode::from(2)); } }
+fn run_scope_error() { answer_git(); let result = validate_pr_mutation_scope(Path::new(".")); if env::var_os("LARCH_PR_SCOPE_ALLOWED").is_some() { assert_eq!(result, Ok(PrMutationScopeGate::Allowed)); } else { assert!(result.is_err()); assert_eq!(body_update(&args(&["--pr", "12", "--repo", "owner/repo", "--body-file", "base.txt"])), ExitCode::from(2)); assert_eq!(create(&args(&["--repo", "owner/repo", "--title", "T", "--body-file", "base.txt"])), ExitCode::from(2)); } }
 
 fn exercise_create(body_file: &Path) {
     let body = text(body_file); assert_eq!(create(&args(&["--repo", "bad", "--title", "T", "--body-file", body])), ExitCode::from(2)); assert_eq!(create(&args(&["--repo", "owner/repo", "--title", "T", "--body-file", "missing"])), ExitCode::from(2)); fs::write("dirty.tmp", "dirty").expect("dirty file"); assert_eq!(create(&args(&["--repo", "owner/repo", "--title", "T", "--body-file", body])), ExitCode::from(1)); fs::remove_file("dirty.tmp").expect("dirty cleanup");
@@ -54,7 +56,7 @@ fn exercise_create(body_file: &Path) {
         || create(&args(&["--repo", "owner/repo", "--title", "Requested title", "--body-file", body, "--draft"]))); assert_eq!(created, ExitCode::SUCCESS);
     assert_eq!(github([response(200, format!("[{pull}]"))], || create(&args(&["--repo", "owner/repo", "--title", "Requested title", "--body-file", body]))), ExitCode::SUCCESS);
     assert_eq!(github([response(500, r#"{"message":"refused"}"#)], || create(&args(&["--repo", "owner/repo", "--title", "Requested title", "--body-file", body]))), ExitCode::from(2));
-    git(Path::new("."), &["remote", "set-url", "origin", "missing"]); assert_eq!(github([response(200, "[]")], || create(&args(&["--repo", "owner/repo", "--title", "T", "--body-file", body]))), ExitCode::from(1)); git(Path::new("."), &["remote", "set-url", "origin", &env::var("LARCH_PR_TEST_REMOTE").expect("remote")]);
+    git(Path::new("."), &["remote", "set-url", "origin", "/missing"]); assert_eq!(github([response(200, "[]")], || create(&args(&["--repo", "owner/repo", "--title", "T", "--body-file", body]))), ExitCode::from(1)); git(Path::new("."), &["remote", "set-url", "origin", &env::var("LARCH_PR_TEST_REMOTE").expect("remote")]);
 }
 
 fn exercise_update(body_file: &Path) {
@@ -93,9 +95,42 @@ fn pull_json(number: u64, body: &str) -> String { json!({"number":number,"state"
 fn repository_json() -> String { json!({"id":1,"name":"repo","full_name":"owner/repo","private":false,"html_url":"https://github.com/owner/repo","url":"https://example.invalid/repos/owner/repo","default_branch":"main"}).to_string() }
 fn args(values: &[&str]) -> Vec<OsString> { values.iter().map(OsString::from).collect() }
 fn text(path: &Path) -> &str { path.to_str().expect("UTF-8 fixture path") }
-fn git(root: &Path, values: &[&str]) { command(values, root); }
+fn git(root: &Path, values: &[&str]) { larch_test_support::git(root, values); }
 fn scope_child(root: &Path, tmpdir: &Path, allowed: bool) { let mut child = Command::new(env::current_exe().expect("test executable")); // lint-subprocess-via-runner: ok test-only child isolates cwd and environment; the shared runner is product-only
     child.args(["--exact", "pr_commands::coverage_tests::compact::lifecycle_commands_cover_git_and_github_success_paths", "--nocapture"]).current_dir(root).env(CHILD, "1").env("LARCH_PR_SCOPE_ONLY", "1").env("IMPLEMENT_TMPDIR", tmpdir); if allowed { child.env("LARCH_PR_SCOPE_ALLOWED", "1"); } let status = child.status().expect("scope test child"); assert!(status.success(), "isolated scope child failed: {status}"); }
-fn command(values: &[&str], root: &Path) { let output = Command::new("git") // lint-subprocess-via-runner: ok test-only helper builds a throwaway Git repository; the shared runner is product-only
-    .args(values).current_dir(root).output().expect("fixture command"); assert!(output.status.success(), "git {values:?}: {}", String::from_utf8_lossy(&output.stderr)); }
+/// Does what `git` does for the commands of a branch's life; a fetch from a
+/// remote that isn't there and a push that isn't ahead fail.
+/// `tests/recorded_git.rs` has the installed `git` push with a lease.
+fn answer_git() {
+    crate::programs::set_test_programs(Arc::new(AnsweringRunner::new(|asked| {
+        let line = asked.line();
+        let to = format!("HEAD:refs/heads/{BRANCH}");
+        let fetched = format!("refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}");
+        Some(match line.strip_prefix(&["git"])? {
+            ["fetch", "--quiet", remote @ ("origin" | "missing"), "main"] => {
+                let main = format!("+refs/heads/main:refs/remotes/{remote}/main");
+                asked.git(&["fetch", "-q", remote, &main])
+            }
+            ["checkout", "--no-track", "-b", branch, base @ "origin/main"] => {
+                let base = larch_test_support::git(&asked.directory, &["rev-parse", base]);
+                asked.git(&["checkout", "-q", "-b", branch, &base])
+            }
+            ["push", "--set-upstream", "origin", spec] if *spec == to => {
+                asked.git(&["push", "-q", "-u", "origin", spec])
+            }
+            ["fetch", "--quiet", "origin", spec] if *spec == fetched => {
+                asked.git(&["fetch", "-q", "origin", &format!("+{spec}")])
+            }
+            ["push", "--force-with-lease", "origin", spec] if *spec == to => {
+                let known = larch_test_support::git(&asked.directory, &["rev-parse", &format!("refs/remotes/origin/{BRANCH}")]);
+                let served = env::var("LARCH_PR_TEST_REMOTE").expect("remote");
+                let there = larch_test_support::git(Path::new(&served), &["rev-parse", &format!("refs/heads/{BRANCH}")]);
+                assert_eq!(known, there, "the lease");
+                asked.git(&["push", "-q", "-f", "origin", spec])
+            }
+            rest @ ["branch", "--set-upstream-to", from, BRANCH] if from.strip_prefix("origin/") == Some(BRANCH) => asked.git(rest),
+            _ => return None,
+        })
+    })));
+}
 }

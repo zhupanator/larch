@@ -8,19 +8,19 @@
 //! launcher never re-derives one.
 
 use crate::child_process::ShutdownScope;
+use crate::process_scope::env;
+use crate::programs::programs;
 use std::{
-    env,
     ffi::OsString,
     fs,
     io::Read as _,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Mutex, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use larch_adapters::{
-    ConfinedPath, CursorConfigContext, NoopProcessObserver, PathIntent, TemporaryRoot,
-    TokioProcessRunner,
+    ConfinedPath, CursorConfigContext, PathIntent, TemporaryRoot,
     accounts::binary_installed,
     atomic_write_bytes_in, atomic_write_utf8_in, ensure_directory_chain, open_confined_read,
     read_optional_utf8_lossy,
@@ -30,7 +30,6 @@ use larch_adapters::{
         cursor_preread_service_token,
     },
     vendor_diagnostics::write_failure_diag,
-    vendor_lifecycle::StartupLockConfig,
 };
 use larch_core::{
     AuthVerdict, ChildEnvironment, ClaudeUsageTotals, ExternalAuthVerdict, LaunchFailureInputs,
@@ -41,6 +40,7 @@ use larch_core::{
 use crate::external_agent::{
     BareVendorOutput, BareVendorRun, ExternalAgentLaunch, ExternalAgentRouting,
     ExternalAgentStallWatch, platform_name, run_bare_vendor, shared_startup_lock_root,
+    startup_lock_config,
 };
 use crate::run_log_entry_commands::{FailureRecordRequest, record_execution_failure};
 use crate::timing_commands::record_vendor_timing;
@@ -836,15 +836,7 @@ pub fn cursor_launch_credential(
             format!("{prefix}: could not resolve the shared vendor startup-lock directory"),
         )
     })?;
-    let startup_lock = StartupLockConfig::from_values(
-        VendorProgram::Cursor,
-        platform_name(),
-        env::var(larch_core::env::USER).ok().as_deref(),
-        None,
-        None,
-        None,
-    )
-    .map_err(|_error| {
+    let startup_lock = startup_lock_config(VendorProgram::Cursor).map_err(|_error| {
         (
             1,
             format!("{prefix}: USER is unusable as a startup-lock path component"),
@@ -855,7 +847,7 @@ pub fn cursor_launch_credential(
         larch_adapters::accounts::exported_key(larch_core::VendorProgram::Cursor).as_deref(),
         request.caller,
     );
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
     let scope = ShutdownScope::enter();
     let context = VendorAuthContext {
         temporary_root: &lock_root,

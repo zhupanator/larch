@@ -56,13 +56,13 @@ The `CI` workflow handles pull requests, merge groups, and manual diagnosis,
 and checks each push to `main` once more through
 `.github/workflows/after-merge.yaml`. It is read-only for production caches. A
 push to `main` also runs
-`.github/workflows/macos-tests.yaml`, which uses no cache, and
 `.github/workflows/main-cache-publication.yaml`, whose admission job refuses
 any event or ref other than `push` or `workflow_dispatch` on
 `refs/heads/main`.
 
-The publisher has only `actions: read` and `contents: read` permissions and a
-newest-wins `main-cache-publication` concurrency group. Lightweight classes
+The publisher has only the `contents: read` permission, and `actions: read` in
+the two jobs that read the merge-group run, and a newest-wins
+`main-cache-publication` concurrency group. Lightweight classes
 (pre-commit packages, agent tools, and gitleaks) are populated
 directly on exact misses. Those jobs install or verify their pinned inputs and
 save the matching cache, but deliberately do not run a lint, test, or secret
@@ -139,15 +139,25 @@ binary or test executable remains, and uploads its directory inventory. The
 publisher repeats executable digest and version checks for the pinned Cargo
 tools before saving them.
 
-GitHub merge queues require an organization-owned repository. In the personal
-`zhupanov/larch` repository, the publisher skips merge-group resolution and
-candidate promotion. Two jobs replace them for compiler dependencies. On an
+The publisher takes one of two paths for the Rust classes, by whether `main` has
+a merge queue. The owner's type doesn't tell: an organization's repository may
+have none. `main-cache-production-path` asks GitHub once, with `contents: read`,
+through `.github/actions/main-merge-queue` and the GraphQL field `mergeQueue(branch: "main")`. That field shows a queue
+from a ruleset and one from classic branch protection. The REST endpoint for
+branch rules leaves out the classic one, whose own endpoint refuses the workflow's
+token. The same query has to show `main` itself, since a missing branch also
+answers that it has no queue. An answer that is missing, refused, or malformed
+after three attempts fails the job. Then the publisher neither compiles nor promotes a Rust cache.
+
+With a queue, the publisher promotes candidates as described above. Without one,
+it skips the probe, merge-group resolution and candidate promotion. Two jobs
+replace them for compiler dependencies. On an
 exact-key miss, `main-cache-rust-lint-deps` runs Clippy and builds `larch`, and
 `main-cache-coverage-target` compiles the coverage workspace through the shared
 coverage action. Both compile the checked-out `main` commit from an empty target
 directory, remove workspace products, and save the result. They run no test and
-read no artifact or cache from a pull request. They hold only `contents: read`. A coverage cache above its limit
-fails the job. The Cargo-input, coverage-tool, and `trusted-main-rust-policy`
+read no artifact or cache from a pull request. They hold only `contents: read`.
+A coverage cache above its limit fails the job. The Cargo-input, coverage-tool, and `trusted-main-rust-policy`
 classes stay unpublished there, so CI downloads those inputs and Rust selection
 stays `full`. No pull-request artifact substitutes for a trusted producer.
 
@@ -318,12 +328,11 @@ embeds a local path. It packages only `larch` and `LICENSE` with normalized
 archive metadata and uploads the archive to the draft Release.
 
 The release runs no test itself. CI tests the release PR on Linux, and the
-ruleset of `main` requires those checks on a branch that is up to date, with no
-bypass, so the merged tree is the tested one. After the merge, the
-`.github/workflows/macos-tests.yaml` workflow tests the commit on a Mac.
-That run is informational: `/release` neither waits for it nor reads its
-result. The workflow has only `contents: read`, and uses no secret and no
-cache.
+ruleset of `main` requires those checks, with no bypass. It doesn't ask that the
+branch is up to date, so the merged tree can differ from the tested one. The CI
+run after the merge tests that tree, also on Linux. No CI job tests on a Mac:
+`make validate` does so before a merge, and `/release` doesn't check that it ran.
+See "What covers macOS" in `docs/validate.md`.
 
 `larch release prebuild` can compile the release branch commit earlier, while
 its PR is in CI. It uses the same fixed environment and publishes
@@ -390,7 +399,7 @@ emits the schema-v1 manifest and checksum file, attests all three files,
 verifies those attestations through the typed Rust GitHub attestation capability, and
 revalidates the final three-file allowlist before upload.
 
-The attestation service verifies only `zhupanov/larch` artifact provenance
+The attestation service verifies only `zhupanator/larch` artifact provenance
 and immutable-release attestations. Domain callers cannot set a repository,
 workflow, issuer, signer identity, trust root, API path, or absolute URL.
 Artifact verification requires a valid Sigstore chain, SCT and Rekor evidence,
@@ -435,10 +444,22 @@ vendored root. A stale root cannot verify bundles signed after a rotation, and
 it might still trust a retired key. Offline tests inject frozen roots through a
 test-only constructor. Production code cannot.
 
-Assets copied from the former `character-ai/larch` repository retain their
-upstream build identity. Copying a release does not make those assets a
-destination build. Installation and upgrade verification require artifacts
-built and attested by `zhupanov/larch`.
+One repository identity is trusted at a time. Assets of the earlier
+repositories, `character-ai/larch` and `zhupanov/larch`, keep the identity they
+were built under. Neither a copied release nor GitHub's redirect after a
+transfer changes what was signed. Installation and upgrade verification require
+artifacts built and attested by `zhupanator/larch`, so they refuse every release
+up to 61.2.0. For those, GitHub also answers a request for the moved
+repository's attestations with none.
+
+An executable that is already installed is checked by its version and self-check
+only, so it goes on working, also after the rollback of a failed upgrade. What
+must verify an earlier release again refuses it: installing an executable that
+is missing or damaged, also in a rollback, and finding the release of an epic run
+that kept no installation record when another build is running. The way out of an old installation
+is the documented move, never a second trusted name.
+[Moving from zhupanov/larch](../installation-and-setup.md#moving-from-zhupanovlarch)
+has the steps.
 
 API bodies, bundle counts, compressed and decompressed bundle bytes, redirects,
 and deadlines are bounded. A response-supplied bundle URL is accepted only on
@@ -606,7 +627,7 @@ The copy's identifier derives from that manifest.
   and each name, with `git cherry-pick -x`, a commit merged into larch's default
   branch that a `--fix` gives. It proves that mapping. It can't prove that an
   adapted commit does what the merged one does, so an independent reviewer judges
-  a substantive difference first. The clone's `origin` must be `zhupanov/larch`
+  a substantive difference first. The clone's `origin` must be `zhupanator/larch`
   on GitHub, and GitHub's own history of that repository, not a ref of the clone,
   proves that a fix is merged. No answer is a refusal. A file that Git is told not
   to check, or a local commit that changes the generated `plugin/`, is refused.
@@ -991,8 +1012,13 @@ diagnostics pass through that redactor. The Octocrab build excludes its tracing
 feature.
 
 The adapter constructs one private Octocrab client inside the larch Tokio
-runtime. Octocrab is pinned with default features disabled and only its rustls
-AWS-LC client, timeout, and required JWT support enabled. Octocrab 0.54 requires
+runtime (`OctocrabGitHubService`). The commands that stage, publish or roll back a
+release, and `merge pr` and `merge wait`, which share their setup, construct two
+more at their start: one for asset downloads and one for asset uploads
+(`OctocrabReleaseService`).
+
+Octocrab is pinned with default features disabled and only its rustls AWS-LC
+client, timeout, and required JWT support enabled. Octocrab 0.54 requires
 a JWT backend even though this adapter exposes token authentication only. Larch
 selects AWS-LC because the alternative RustCrypto RSA graph carries an unpatched
 advisory. `aws-lc-sys` builds its bundled C and assembly with CMake and a
@@ -1020,9 +1046,15 @@ process receives only that configuration-directory path, never `GH_TOKEN` or
 `GITHUB_TOKEN`; this CI-only bootstrap does not call `gh api` and is not a
 runtime credential fallback.
 
+`actions/checkout` stores the job's token for later steps unless a workflow
+sets `persist-credentials: false`. Every checkout sets it, but for the jobs that
+fetch again: `receipt-check`, and on pull requests `gitleaks` and `trufflehog`.
+A test in `crates/larch-cli/tests/ci_workflow_contract.rs` names these three.
+
 Redirects and retries are disabled. Larch sets `User-Agent` and `Accept`.
 Pinned Octocrab supplies one API-version header. Both bases are pinned to
-`https://api.github.com/`. Response-supplied continuations must remain HTTPS on
+`https://api.github.com/`, except that the upload client's upload base is
+`https://uploads.github.com/`. Response-supplied continuations must remain HTTPS on
 the same approved origin. The host policy also recognizes
 `https://github.com` for typed download boundaries, but does not permit a
 continuation to cross between the two origins.
@@ -1373,6 +1405,12 @@ library diagnostics.
 
 Status and typed tree changes follow the same reopen rule. Status uses the full
 configured `gix` iterator and never writes its optional index-stat refreshes.
+It compares recorded file times to the nanosecond where the index holds them, so
+that a change of the same length in the second of its index entry counts even
+after another program wrote the index without marking that entry. The settings
+`gitoxide.core.useNsec`, `core.checkStat` and `core.trustctime` can narrow this.
+The status inside a submodule compares whole seconds unless its own configuration
+sets `gitoxide.core.useNsec`.
 The strict `RepositoryRead::status` operation returns `UnsupportedSemantics`
 before iteration for repository and worktree clean or process filter config. It
 also rejects repository attributes that select conversion or configured filter

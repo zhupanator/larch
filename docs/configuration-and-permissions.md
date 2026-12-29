@@ -15,6 +15,11 @@ The documented plugin-cache `Bash(.../scripts/*)` rule also authorizes
 absolute path. They must not ask strict-permission consumers to authorize a
 bare `bin/larch` command.
 
+An `/implement-epic` call that takes `--handle` in place of its run and step
+needs no added entry: it is the same `scripts/larch.sh` by the same absolute
+path, and the handle is only an argument
+([Calls by handle](implement-epic.md#calls-by-handle)).
+
 Rust-backed Git operations do not add an arbitrary executable permission.
 Larch selects `git` through its closed process enum and exposes only typed
 compatibility methods. The child environment forces non-interactive terminal
@@ -85,6 +90,19 @@ Strict-permissions consumers invoking `/debate` need `Skill(issue)` and `Skill(l
 The legacy `/umbrella`, `/audit-umbrella`, and `/complete-umbrella` aliases forward to `/epic`, `/audit-epic`, and `/implement-epic` through the Skill tool, so a consumer that keeps using them needs the paired Skill entries for both the alias and its target.
 
 Note the ordering: because `Skill(larch:...)` begins with `l` followed by `a`, all `larch:`-prefixed entries sort **before** `Skill(research)` and `Skill(review)` (whose first letters are `r` and `r`). Sort the whole block with `sort -u` to verify if you extend it. This section reflects currently-documented Claude Code behavior; consult the upstream docs above if matching semantics change in a future release.
+
+## Permission of `checks run`
+
+`/implement-epic` starts its step owners as the agent type `larch:epic-owner` and their fixers as `larch:epic-fixer`, at medium effort. An `Agent(...)` permission rule that names allowed types must allow both and `general-purpose`. `CLAUDE_CODE_EFFORT_LEVEL`, when set, outranks the effort the launch asks for. `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` must stay 3 or more, since a fixer is the third layer below the operator's session.
+
+The step owners and fixers of `/implement-epic` run their local checks through
+`scripts/larch.sh checks run`, which needs no entry beyond the one that permits
+`scripts/larch.sh`. It starts `cargo`, `pre-commit`, `agent-lint` and `make`
+itself, so an entry or a denial for those programs does not apply to a check it
+runs. The arguments it takes are a closed list and no setting widens it: it
+refuses shell strings, other programs, configuration overrides and `make`
+flags or assignments. A check it refuses needs the permission it always needed.
+See [Local checks through larch](implement-epic.md#local-checks-through-larch).
 
 ## `claude -p` permission propagation
 
@@ -408,6 +426,17 @@ them.
 See the [Google ADC security contract](security/supply-chain-credentials-and-services.md#google-application-default-credentials)
 for the canonical trust boundary.
 
+### List settings by name only
+
+A shell can hold a credential under any name, `LARCH_*` included, and in an
+agent's session what a command prints goes to the model's provider. `env`,
+`printenv`, `export -p`, and `set` without arguments print every value, also
+through `grep`. List names only:
+
+```bash
+awk 'BEGIN { for (name in ENVIRON) print name }' | grep '^LARCH' | sort
+```
+
 ### GitHub CLI authentication
 
 Rust GitHub service calls acquire their credential by invoking the fixed
@@ -627,7 +656,14 @@ startup paths can contend for the same per-user macOS Keychain resource. The
 lock is a reliability mechanism, not an authorization boundary. Unset and empty
 `USER` both resolve to `larch` in the Rust runtime. The release delay is
 **`LARCH_EXTERNAL_STARTUP_LOCK_DELAY`** (default `0.5` seconds) via
-`external_startup_lock_release_after`. Other operator knobs are
+`external_startup_lock_release_after`. It may have a fraction. A value that is
+negative, not finite, no number, or too large for a duration (about `1.8e19`)
+counts as unset. Below that there is no upper limit. A launch ends only after its
+delay, even when the vendor has ended before. Another launch starts without the
+lock after its tries (300 by default, 0.1 seconds apart), or takes over a lock
+that is older than the TTL (30 seconds by default). So keep the delay below the
+TTL: a later release by the first launch would remove the lock of the second.
+Other operator knobs are
 **`LARCH_EXTERNAL_STARTUP_LOCK_TTL`**, **`LARCH_EXTERNAL_STARTUP_LOCK_TRIES`**,
 and the test-only **`LARCH_EXTERNAL_STARTUP_LOCK_FORCE_UNAME`**. Cursor's
 Darwin keychain preflight and preread sections also use this shared lock when

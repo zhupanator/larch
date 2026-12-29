@@ -1,30 +1,29 @@
-//! The environment each fake reviewer CLI's process really has (#9785).
+//! The environment that each reviewer CLI is given (#9785). That its process has
+//! no other variable is what `panel_call.rs` of larch-adapters' integration tests asks
+//! of real processes.
 
 use super::super::{
     bindings::{env_os, set_test_var},
     review_cli::{CallSetup, call_environment, review_cli},
 };
-use super::{World, block_on};
+use super::{
+    World, block_on,
+    review_cli::review_cli_tests::programs::{Called, Programs},
+};
 use crate::implement_epic_commands::{Outcome, ReviewCliArgs, Verb};
 use larch_core::implement_epic::{
     panel_pins::{PanelPins, SHIPPED},
     settings::cli_limits,
 };
-use std::{env, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{
+    fs,
+    sync::{Arc, Mutex},
+};
 
 pub const OPENAI: &str = "sentinel-openai";
 pub const CURSOR: &str = "sentinel-cursor";
-
-/// What the operator's shell may hold beside the two keys.
-const AMBIENT: [(&str, &str); 7] = [
-    ("SSH_AUTH_SOCK", "/tmp/sentinel-agent"),
-    ("SSH_AGENT_PID", "4242"),
-    ("GH_TOKEN", "sentinel-forge"),
-    ("GITLAB_TOKEN", "sentinel-forge"),
-    ("ANTHROPIC_API_KEY", "sentinel-anthropic"),
-    ("BASH_ENV", "/dev/null"),
-    ("SHELL", "/bin/sentinel-shell"),
-];
+/// No program is looked for on it.
+const PATH: &str = "/nowhere";
 
 /// The shipped pins and the Cursor pins of earlier releases, whose calls
 /// and records the command still knows.
@@ -38,18 +37,18 @@ pub fn known_pins() -> PanelPins {
 
 /// Call through [`call_environment`], with both keys set, the first to
 /// `openai`.
-pub fn call(world: &World, bin: &Path, openai: &str, args: &ReviewCliArgs) -> Outcome {
-    try_call(world, bin, openai, args).expect("a call")
+pub fn call(world: &World, clis: &Programs, openai: &str, args: &ReviewCliArgs) -> Outcome {
+    try_call(world, clis, openai, args).expect("a call")
 }
 
 /// [`call`], which may be refused.
-pub fn try_call(world: &World, bin: &Path, openai: &str, args: &ReviewCliArgs) -> Verb {
-    set_test_var("PATH", &format!("{}:/usr/bin:/bin", bin.display()));
+pub fn try_call(world: &World, clis: &Programs, openai: &str, args: &ReviewCliArgs) -> Verb {
+    set_test_var("PATH", PATH);
     set_test_var("OPENAI_API_KEY", openai);
     set_test_var("CURSOR_API_KEY", CURSOR);
     let given = call_environment();
     let setup = CallSetup {
-        runner: &larch_adapters::TokioProcessRunner::default(),
+        runner: clis,
         pins: &known_pins(),
         limits: &cli_limits(|_| None).expect("limits"),
         environment: &given.variables,
@@ -67,53 +66,52 @@ pub fn try_call(world: &World, bin: &Path, openai: &str, args: &ReviewCliArgs) -
     ))
 }
 
-/// Have the fake `name` record its arguments and environment, and say its
-/// keys on its error output, before it does what it did.
-pub fn spy(bin: &Path, name: &str) {
-    let (path, real) = (bin.join(name), bin.join(format!("{name}-real")));
-    fs::rename(&path, &real).expect("fake CLI");
-    let script = format!(
-        "#!/bin/sh\n{{ echo \"CALL {name} $*\"; env; }} >> '{0}/spied'\necho \"$OPENAI_API_KEY $CURSOR_API_KEY\" >&2\nexec '{0}/{name}-real' \"$@\"\n",
-        bin.display()
-    );
-    fs::write(&path, script).expect("spy");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
-}
+/// The calls of a CLI since the last look.
+#[derive(Clone, Default)]
+pub struct Spied(Arc<Mutex<Vec<(&'static str, Called)>>>);
 
-/// Take the calls recorded since the last look: each one's arguments. Each
-/// must have had exactly the allowed variables, and `key` alone of the keys.
-pub fn spied(bin: &Path, key: Option<(&str, &str)>) -> Vec<String> {
-    let text = fs::read_to_string(bin.join("spied")).expect("a call");
-    fs::remove_file(bin.join("spied")).expect("taken");
-    let home = env_os("HOME").expect("home").into_string().expect("home");
-    let mut want = vec![
-        format!("HOME={home}"),
-        "NO_OPEN_BROWSER=1".to_owned(),
-        format!("PATH={}:/usr/bin:/bin", bin.display()),
-    ];
-    want.extend(key.map(|(name, value)| format!("{name}={value}")));
-    want.sort();
-    text.split("CALL ")
-        .skip(1)
-        .map(|call| {
-            let (arguments, variables) = call.split_once('\n').expect("a record");
-            // What the shell and macOS set themselves.
-            let own = [
-                "PWD=",
-                "OLDPWD=",
-                "SHLVL=",
-                "_=",
-                "__CF_USER_TEXT_ENCODING=",
-            ];
-            let mut had: Vec<_> = variables
-                .lines()
-                .filter(|line| !own.iter().any(|name| line.starts_with(name)))
+impl Spied {
+    /// Have `name` say its keys on its error output, whatever it answers.
+    pub fn on(&self, clis: &Programs, name: &'static str) {
+        let calls = self.0.clone();
+        clis.watch(name, move |called, mut reply| {
+            let given = called.environment.iter();
+            let keys: Vec<&str> = given
+                .filter_map(|variable| {
+                    ["OPENAI_API_KEY=", "CURSOR_API_KEY="]
+                        .iter()
+                        .find_map(|key| variable.strip_prefix(key))
+                })
                 .collect();
-            had.sort_unstable();
-            assert_eq!(had, want, "{arguments}");
-            arguments.to_owned()
-        })
-        .collect()
+            reply.stderr = format!("{}\n{}", keys.join(" "), reply.stderr);
+            calls.lock().expect("calls").push((name, called.clone()));
+            reply
+        });
+    }
+
+    /// Take the calls: each one's program and arguments. Each must have been
+    /// given exactly the allowed variables, and `key` alone of the keys.
+    pub fn take(&self, key: Option<(&str, &str)>) -> Vec<String> {
+        let home = env_os("HOME").expect("home").into_string().expect("home");
+        let mut want = vec![
+            format!("HOME={home}"),
+            "NO_OPEN_BROWSER=1".to_owned(),
+            format!("PATH={PATH}"),
+        ];
+        want.extend(key.map(|(name, value)| format!("{name}={value}")));
+        want.sort();
+        let calls = std::mem::take(&mut *self.0.lock().expect("calls"));
+        assert!(!calls.is_empty(), "no call");
+        calls
+            .into_iter()
+            .map(|(name, called)| {
+                let line = format!("{name} {}", called.arguments.join(" "));
+                assert_eq!(called.environment, want, "{line}");
+                assert!(called.given_only, "{line}");
+                line
+            })
+            .collect()
+    }
 }
 
 /// No sentinel is in `said`, on the forge, or in a file under the run
@@ -141,19 +139,4 @@ pub fn no_sentinel(world: &World, said: &[String]) {
     for text in texts {
         assert!(!text.contains("sentinel-"), "{text}");
     }
-}
-
-/// Run `test` of `module` again in a process whose own environment holds
-/// [`AMBIENT`]: the runner copies from the process, not from the test's.
-pub fn again_with_ambient(module: &str, test: &str) {
-    let (_, module) = module.split_once("::").expect("a crate's module");
-    let mut command = Command::new(env::current_exe().expect("test executable")); // lint-subprocess-via-runner: ok test-only child with an environment of its own
-    let output = command
-        .args([&format!("{module}::{test}"), "--exact"])
-        .envs(AMBIENT)
-        .output()
-        .expect("the test");
-    let said = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{said}");
-    assert!(said.contains(" 1 passed"), "{said}");
 }

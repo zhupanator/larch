@@ -7,7 +7,7 @@ use super::{
     bindings::record_agents,
     carrying,
     issuing::UNCOUNTED,
-    ledger::{RUN_TSV, render_pairs},
+    ledger::{RUN_TSV, render_pairs, run_slug},
     lifting::loop_dir,
     locks::{EpicLocks, held, lock_dir, unlock, write_line},
     loop_driver::{LoopRow, at_checkpoint},
@@ -148,7 +148,7 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
         } else {
             None
         };
-        let slug = epic.replace(['/', '#', '&', '!'], "-");
+        let slug = run_slug(&epic);
         // The run's paths are real, so larch's symlinked-ancestor guards
         // pass every path the run prints or fills into a brief.
         let parent = args.scratch.join("implement-epic");
@@ -213,11 +213,28 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
         if let Some(limit) = limit {
             lines.insert(limit_at, allowance::keep(&run, limit, args, &body)?);
         }
-        if args.loop_dir.is_some() {
-            lines.extend(super::debugging::start_lines(&run)?);
-        }
+        lines.extend(last_lines(&run, args)?);
         Ok(Outcome::ok(lines))
     })
+}
+
+/// What ends `start-run`'s output: the debugger's lines in a loop, and under
+/// protocol 2 the session's handle.
+fn last_lines(run: &Run, args: &StartRunArgs) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    if args.loop_dir.is_some() {
+        lines.extend(super::debugging::start_lines(run)?);
+    }
+    if args.protocol == 2 {
+        let session = super::handles::Holder::Session(args.session);
+        // The run is made by now, so what stops a handle fails no start: the
+        // session goes on with the explicit arguments.
+        lines.push(match super::handles::make(run, None, session) {
+            Ok(handle) => format!("handle {handle}"),
+            Err(why) => format!("no-handle {}", one_line_of(&why)),
+        });
+    }
+    Ok(lines)
 }
 
 /// Protocol 2: list again in `run` each answered question of an earlier

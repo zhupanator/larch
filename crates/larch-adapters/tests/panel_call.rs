@@ -15,7 +15,7 @@ use larch_core::{
     },
     reviewer_panel::{NO_ANSWER_TEXT, Outcome, PanelUsage},
 };
-use larch_test_support::{run_to_limit, write_program};
+use larch_test_support::{run_to_limit, run_without_time, write_program};
 use std::{
     ffi::OsString,
     fs,
@@ -140,13 +140,16 @@ fn lines(file: &Path) -> Vec<String> {
 }
 
 fn wait_gone(pid_file: &Path) -> bool {
-    for _ in 0..50 {
-        if !alive(pid_file) {
-            return true;
+    // Only ends a test that hangs. The system collects a killed process that
+    // has lost its parent, which takes a while on a busy machine.
+    let started = Instant::now();
+    while alive(pid_file) {
+        if started.elapsed() > Duration::from_secs(60) {
+            return false;
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(20));
     }
-    false
+    true
 }
 
 /// A fake Cursor: `create-chat` prints `created`; a resume of the chat in
@@ -173,7 +176,14 @@ echo '{TURN}'
 echo '{TURN}'"#
     );
     fake(&dir.join("bin"), "codex", &body);
-    let (result, elapsed) = call(&dir, Cli::Codex, &limits("30", "0.2"), &Cancellation::new());
+    let runner = TokioProcessRunner::default();
+    let cancellation = Cancellation::new();
+    // The CLI's exit alone ends the call: neither its time limit nor the grace
+    // can pass, and no pause of larch's either.
+    let result = call_by(&dir, Cli::Codex, None, None, &limits("30", "0.2"), |request| {
+        run_without_time(run_panel_call(&runner, request, &cancellation))
+    })
+    .expect("call runs");
     assert_eq!(result.outcome, Outcome::Answered);
     assert_eq!(result.answer, "the answer");
     assert_eq!(
@@ -188,7 +198,6 @@ echo '{TURN}'"#
         ),
         (12, 8, 6)
     );
-    assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
     assert!(dir.join("out/call.stdout").is_file());
     assert!(!result.stdout_truncated);
 }
@@ -238,15 +247,17 @@ fn answered_call_ends_what_its_cli_left_behind() {
     // CLI's exit 0 and holds none of its pipes.
     let body = format!(
         r#"if [ "$2" = create-chat ]; then echo '{CHAT}'; exit 0; fi
-sh -c 'trap "" TERM; sleep 30' </dev/null >/dev/null 2>&1 &
+sh -c 'trap "" TERM; : > deaf; sleep 600' </dev/null >/dev/null 2>&1 &
 echo $! > {left}
+until [ -e deaf ]; do sleep 0.01; done
 echo '{{"type":"result","subtype":"success","is_error":false,"result":"the answer","session_id":"{CHAT}"}}'"#,
         left = dir.join("left.pid").display(),
     );
     fake(&dir.join("bin"), "cursor", &body);
-    let (result, elapsed) = call(&dir, Cli::Cursor, &limits("30", "0.2"), &Cancellation::new());
+    let (result, elapsed) = call(&dir, Cli::Cursor, &limits("600", "0.2"), &Cancellation::new());
     assert_eq!(result.outcome, Outcome::Answered, "{result:?}");
-    assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
+    // Well before the child's sleep or the call's limit ends it.
+    assert!(elapsed < Duration::from_secs(300), "took {elapsed:?}");
     assert!(wait_gone(&dir.join("left.pid")), "the left-behind child lives");
 }
 
@@ -257,16 +268,18 @@ fn a_left_behind_child_that_holds_a_pipe_never_times_out_an_answer() {
     // A TERM-deaf child that keeps the CLI's standard output and error open.
     let body = format!(
         r#"if [ "$2" = create-chat ]; then echo '{CHAT}'; exit 0; fi
-sh -c 'trap "" TERM; sleep 30' </dev/null &
+sh -c 'trap "" TERM; : > deaf; sleep 600' </dev/null &
 echo $! > {left}
+until [ -e deaf ]; do sleep 0.01; done
 echo '{{"type":"result","subtype":"success","is_error":false,"result":"the answer","session_id":"{CHAT}"}}'"#,
         left = dir.join("left.pid").display(),
     );
     fake(&dir.join("bin"), "cursor", &body);
-    let (result, elapsed) = call(&dir, Cli::Cursor, &limits("30", "0.2"), &Cancellation::new());
+    let (result, elapsed) = call(&dir, Cli::Cursor, &limits("600", "0.2"), &Cancellation::new());
     assert_eq!(result.outcome, Outcome::Answered, "{result:?}");
     assert_eq!(result.answer, "the answer");
-    assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
+    // Well before the child's sleep or the call's limit ends it.
+    assert!(elapsed < Duration::from_secs(300), "took {elapsed:?}");
     assert!(wait_gone(&dir.join("left.pid")), "the left-behind child lives");
 }
 
@@ -343,7 +356,7 @@ fn stopped_call_counts_reported_turns_and_kills_its_tree() {
     // The late child holds none of the CLI's pipes: one that did would be ended
     // at the call's time limit even when KILL had missed it.
     let body = format!(
-        "trap 'sleep 600 </dev/null >/dev/null 2>&1 & echo $! > {late}' TERM\nsleep 30 &\necho $! > {child}\necho $$ > {parent}\necho '{TURN}'\n: > {reported}\nwhile :; do sleep 1; done",
+        "trap 'sleep 600 </dev/null >/dev/null 2>&1 & echo $! > {late}' TERM\nsleep 600 &\necho $! > {child}\necho $$ > {parent}\necho '{TURN}'\n: > {reported}\nwhile :; do sleep 1; done",
         late = dir.join("late.pid").display(),
         child = dir.join("child.pid").display(),
         parent = dir.join("parent.pid").display(),
@@ -713,13 +726,13 @@ fn a_codex_call_with_no_effort_passes_no_effort_flag() {
     let temp = tempfile::tempdir().expect("temp");
     let dir = temp.path().canonicalize().expect("canonical");
     fake_codex_answer(&dir, THREAD);
-    let body = fs::read_to_string(dir.join("bin/codex")).expect("fake");
+    let body = fs::read_to_string(dir.join("bin/codex.text")).expect("fake");
     let recorded = body.replacen(
         "#!/bin/sh\n",
         &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", dir.join("argv").display()),
         1,
     );
-    fs::write(dir.join("bin/codex"), recorded).expect("record argv");
+    fs::write(dir.join("bin/codex.text"), recorded).expect("record argv");
     let (result, _elapsed) = call_with(
         &dir,
         Cli::Codex,
@@ -807,7 +820,7 @@ echo "$OPENAI_API_KEY" >&2"#;
     fake(&bin, "codex", &format!("{dump}{echo}\necho '{TURN}'"));
     fake(&bin, "claude", &format!("{dump}{}", claude_result(CLAUDE_SESSION)));
     fake_cursor(&dir, CHAT, "none");
-    let cursor = fs::read_to_string(bin.join("cursor")).expect("cursor");
+    let cursor = larch_test_support::program_text(&bin.join("cursor"));
     fake(&bin, "cursor", &format!("{dump}{cursor}"));
     fake(&bin, "git", &dump);
     let path = OsString::from(format!("{}:/usr/bin:/bin", bin.display()));
@@ -1087,6 +1100,7 @@ fn a_reviewers_process_has_no_ssh_agent_or_forge_credential() {
             ("GH_TOKEN", "sentinel-forge"),
             ("GITLAB_TOKEN", "sentinel-forge"),
             ("ANTHROPIC_API_KEY", "sentinel-anthropic"),
+            ("BASH_ENV", "/dev/null"),
             ("SHELL", "/bin/sentinel-shell"),
         ])
         .output()

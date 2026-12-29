@@ -468,15 +468,13 @@ fn package(
 }
 
 fn build_arguments() -> Vec<&'static str> {
-    vec![
-        "build",
-        "--locked",
-        "--release",
-        "--package",
-        "larch-cli",
-        "--target",
-        TARGET,
+    let build = ["build", "--locked", "--release", "--package", "larch-cli"];
+    [
+        &build[..],
+        &["--target", TARGET],
+        &larch_core::durable::RELEASE_ARGUMENTS,
     ]
+    .concat()
 }
 
 fn base_environment(ambient: impl Fn(&str) -> Option<OsString>) -> Vec<(OsString, OsString)> {
@@ -711,9 +709,8 @@ fn capture(
     arguments: &[&str],
     environment: &[(OsString, OsString)],
 ) -> Result<String, BuildFailure> {
-    let output = command(worktree, program, arguments, environment)
-        .stderr(Stdio::inherit())
-        .output()
+    let mut command = command(worktree, program, arguments, environment);
+    let output = crate::commands::output(command.stderr(Stdio::inherit()))
         .map_err(|error| format!("{program} could not start: {error}"))?;
     if !output.status.success() {
         return Err(BuildFailure {
@@ -728,7 +725,7 @@ fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::release_worktree::tests::Fixture;
+    use crate::release_worktree::tests::{Fixture, short_lock_waits};
     use larch_core::HeldFile;
     use std::{
         cell::Cell,
@@ -751,8 +748,7 @@ mod tests {
 
     fn fake_tool(directory: &Path, name: &str, script: &str) {
         let tool = directory.join(name);
-        fs::write(&tool, format!("#!/bin/bash\n{script}\n")).expect("tool");
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&tool, &format!("#!/bin/bash\n{script}\n"));
     }
 
     /// Make a `cargo` of this script and return an environment that finds it.
@@ -765,6 +761,7 @@ mod tests {
 
     #[test]
     fn a_cargo_call_sees_only_its_own_environment_and_never_starts_after_a_cancellation() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let directory = tempfile::tempdir().expect("directory");
         let seen = directory.path().join("seen");
         let environment = fake_cargo(directory.path(), "/usr/bin/env > seen; exit $(cat code)");
@@ -795,6 +792,7 @@ mod tests {
 
     #[test]
     fn a_release_compiles_the_executable_and_starts_no_test() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let directory = tempfile::tempdir().expect("directory");
         let environment = fake_cargo(directory.path(), "echo \"$*\" >> ran");
         let roots = [("/Users/someone".to_owned(), "/build/home")];
@@ -812,12 +810,17 @@ mod tests {
         }
         assert_eq!(
             fs::read_to_string(directory.path().join("ran")).expect("ran"),
-            format!("build --locked --release --package larch-cli --target {TARGET}\n").repeat(2)
+            format!(
+                "build --locked --release --package larch-cli --target {TARGET} {}\n",
+                larch_core::durable::RELEASE_ARGUMENTS.join(" ")
+            )
+            .repeat(2)
         );
     }
 
     #[test]
     fn a_cancelled_cargo_call_stops_with_every_process_below_it() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let directory = tempfile::tempdir().expect("directory");
         let children = directory.path().join("children");
         // One child in the call's process group and one in its own group. Both
@@ -930,11 +933,12 @@ mod tests {
 
     #[test]
     fn a_finished_archive_is_reused_only_for_its_own_commit_and_unchanged() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let directory = tempfile::tempdir().expect("directory");
         let root = directory.path().join("cache");
         let binary = directory.path().join("larch");
-        fs::write(&binary, "#!/bin/sh\nprintf 'larch 1.2.3\\n'\n").expect("binary");
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).expect("mode");
+        // The archive holds the file alone, so it can't be a link that needs its text.
+        larch_test_support::replace_program(&binary, "#!/bin/sh\nprintf 'larch 1.2.3\\n'\n");
         fs::write(directory.path().join("LICENSE"), "license\n").expect("license");
         let builds = Cell::new(0);
         let get = |identity: &BuildIdentity<'_>| {
@@ -982,6 +986,7 @@ mod tests {
 
     #[test]
     fn a_build_that_fails_after_the_compile_is_continued_by_the_next_call() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let fixture = Fixture::new();
         let (repo, root) = (fixture.repo(), fixture.root());
         let worktrees = fixture.worktrees(&repo);
@@ -1058,7 +1063,9 @@ mod tests {
         // A kept worktree that another process holds is never shared.
         call(failure()).err().expect("failure");
         let held = HeldFile::lock(fs::File::open(root.join("lock")).expect("lock")).expect("held");
+        short_lock_waits(true);
         let refused = call(Ok(())).err();
+        short_lock_waits(false);
         assert_eq!(refused, Some("nothing else builds".to_owned()));
         assert_eq!(compiled().len(), 2);
         forget(&root, &worktrees, &identity);
@@ -1073,6 +1080,7 @@ mod tests {
 
     #[test]
     fn only_a_failure_that_says_nothing_against_the_executable_keeps_the_work() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let fixture = Fixture::new();
         let (repo, root) = (fixture.repo(), fixture.root());
         let worktrees = fixture.worktrees(&repo);
@@ -1177,6 +1185,7 @@ mod tests {
 
     #[test]
     fn a_cargo_call_that_kills_itself_leaves_no_work_for_the_next_call() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let directory = tempfile::tempdir().expect("directory");
         for (script, reusable) in [("kill -KILL $$", false), ("exit 101", true)] {
             let environment = fake_cargo(directory.path(), script);

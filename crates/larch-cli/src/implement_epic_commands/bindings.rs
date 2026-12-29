@@ -7,15 +7,24 @@
 //! transcript path is checked where it is used, never trusted as written.
 
 use super::write_atomic;
-use larch_core::implement_epic::{
-    bindings::{Binding, add_agents, binding_answers, parse_binding, render_binding},
-    is_token,
-    settings::ENV_PREFIX,
+use larch_adapters::{SystemProcessIdentityHost, probe_working_directories};
+use larch_core::{
+    ProcessIdentityHost,
+    implement_epic::{
+        bindings::{Binding, add_agents, binding_answers, parse_binding, render_binding},
+        is_token,
+        settings::ENV_PREFIX,
+    },
 };
+#[cfg(test)]
+use larch_test_support::{FakeProcessHost, FakeProcesses};
+#[cfg(test)]
+use std::sync::Arc;
 use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 thread_local! {
@@ -28,6 +37,12 @@ thread_local! {
 #[cfg(test)]
 pub fn set_test_env(values: Option<BTreeMap<String, String>>) {
     TEST_ENV.with(|slot| *slot.borrow_mut() = values);
+}
+
+/// This thread's test environment, for a thread that works for it.
+#[cfg(test)]
+pub fn test_env() -> Option<BTreeMap<String, String>> {
+    TEST_ENV.with_borrow(Clone::clone)
 }
 
 /// Set one variable of this thread's test environment.
@@ -77,6 +92,77 @@ pub(super) fn from_process<T>(name: &str, read: impl FnOnce() -> Option<T>) -> O
         return None;
     }
     read()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_PROCESSES: std::cell::RefCell<Option<Arc<FakeProcesses>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Let the jobs that this thread waits for, finds or stops run in `processes`,
+/// or on the machine again with `None`.
+#[cfg(test)]
+pub fn set_test_processes(processes: Option<Arc<FakeProcesses>>) {
+    TEST_PROCESSES.set(processes);
+}
+
+/// What [`set_test_processes`] gave this thread, for one that works for it.
+#[cfg(test)]
+pub fn test_processes() -> Option<Arc<FakeProcesses>> {
+    TEST_PROCESSES.with_borrow(Clone::clone)
+}
+
+/// The processes that jobs are waited for, found and stopped by, the machine's,
+/// with a clock and probe limits of the caller's own. A command that asks on
+/// another thread makes that one a `handed_on`.
+#[must_use]
+pub fn process_host() -> Rc<dyn ProcessIdentityHost> {
+    #[cfg(test)]
+    if let Some(processes) = test_processes() {
+        return Rc::new(FakeProcessHost::on(processes));
+    }
+    Rc::new(SystemProcessIdentityHost::new())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_WORKING: std::cell::RefCell<Option<Vec<PathBuf>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Let processes work in exactly `directories` for this thread, or again with
+/// `None` where those of [`set_test_processes`] do, else the machine's.
+#[cfg(test)]
+pub fn set_test_working_directories(directories: Option<Vec<PathBuf>>) {
+    TEST_WORKING.set(directories);
+}
+
+/// Where the machine's processes work: `None` when that can't be told.
+#[must_use]
+pub fn working_directories() -> Option<Vec<PathBuf>> {
+    #[cfg(test)]
+    if let Some(given) = TEST_WORKING.with_borrow(Clone::clone) {
+        return Some(given);
+    }
+    #[cfg(test)]
+    if let Some(processes) = test_processes() {
+        return Some(processes.directories());
+    }
+    probe_working_directories()
+}
+
+/// The machine's temporary directory, where a loop's runs are. Under test it is
+/// only what the thread's own environment says, and else no directory: the
+/// machine's holds the operator's runs, whose clones a test would read and lock
+/// (#10146).
+#[must_use]
+pub fn temp_dir() -> PathBuf {
+    if cfg!(test) {
+        let own = TEST_ENV.with_borrow(|values| values.as_ref()?.get("TMPDIR").cloned());
+        return own.map_or_else(|| PathBuf::from("/dev/null"), PathBuf::from);
+    }
+    std::env::temp_dir()
 }
 
 /// The bgjob registry root, as bgjob finds it, from [`env_os`]: a test
@@ -144,8 +230,18 @@ pub fn write_binding(binding: &Binding) -> Result<PathBuf, String> {
 /// file, or its file names another epic or another session.
 ///
 /// # Errors
-/// Fails on a malformed session key, an unreadable file, or a malformed binding.
+/// As [`recorded_binding`].
 pub fn read_binding(session: &str, epic: &str) -> Result<Option<Binding>, String> {
+    let binding = recorded_binding(session)?;
+    Ok(binding.filter(|binding| binding_answers(binding, session, epic)))
+}
+
+/// The binding of session `session`, whatever epic it names, or none when
+/// there is no file or its file names another session.
+///
+/// # Errors
+/// Fails on a malformed session key, an unreadable file, or a malformed binding.
+pub fn recorded_binding(session: &str) -> Result<Option<Binding>, String> {
     let path = binding_path(session)?;
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -153,7 +249,7 @@ pub fn read_binding(session: &str, epic: &str) -> Result<Option<Binding>, String
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
     let binding = parse_binding(&text).map_err(|why| format!("{}: {why}", path.display()))?;
-    Ok(binding_answers(&binding, session, epic).then_some(binding))
+    Ok((binding.session == session).then_some(binding))
 }
 
 /// Add the agents the session's binding doesn't list yet. Nothing is written

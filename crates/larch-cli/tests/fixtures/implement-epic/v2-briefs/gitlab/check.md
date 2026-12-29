@@ -1,14 +1,8 @@
 # Check: s1 check opus
 
-**Consumer**: One reviewer CLI of a step's panel under protocol 2, called by `implement-epic review-cli --role check`, in its own session of the step.
-
-**Contract**: Judge whether each fix does what was settled and answer with the findings still open, in the form below.
-
-**When to load**: Filled by `implement-epic brief --role check` under protocol 2 and staged as `brief.md`.
-
 You check the fixes of review 1 of 3 (round 1) of step s1 of epic g&1, in review 2 of 3 (round 2). The PRs implement issue g/app#5 of g/app (<https://forge.test/g/app#5>):
 
-- g/app!11: branch `s1-upper` into `s1-lower` at 2222222222222222222222222222222222222222
+- g/app!11: branch `s1-upper` into `s1-lower` at its head in `heads`
 
 **The step's note**: reformat paths: src/a.rs
 
@@ -23,6 +17,7 @@ The findings you check were settled: accepted by the step's owner or voted by th
 Staged beside this brief:
 
 - `issue.md`: the issue's URL, title and text, then its comments, oldest first;
+- `epic.md`: the epic's description, and `issue-<i>.md`: other issues, with their comments, that the issue names; `issues` lists them, and why one is not staged. They are spec only where the issue refers to them;
 - `pr-<i>.md`: each PR's title, URL and description;
 - `diff-<i>.patch`: each open PR's whole diff against its target;
 - `findings.md`: the findings you raised, or those of the reviewer you stand in for, each with its settled fix;

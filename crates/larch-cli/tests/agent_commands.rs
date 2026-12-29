@@ -11,6 +11,11 @@ use assert_cmd::Command as AssertCommand;
 use predicates::prelude::*;
 use tempfile::TempDir;
 
+/// The time limit, in seconds, of a launch whose test is not about the limit.
+/// It only ends a test that hangs. On a busy machine a fake vendor took more
+/// than five seconds to start, and the launch then ended with 124.
+const HANGS: &str = "600";
+
 fn larch() -> AssertCommand {
     AssertCommand::cargo_bin("larch").expect("larch binary should build")
 }
@@ -23,14 +28,11 @@ fn write(path: &Path, contents: &str) {
 
 #[cfg(unix)]
 fn vendor_fixture(root: &Path, name: &str, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
 
     let bin = root.join("bin");
     fs::create_dir_all(&bin).expect("fixture bin");
     let executable = bin.join(name);
-    write(&executable, body);
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))
-        .expect("fixture executable permissions");
+    larch_test_support::write_program(&executable, body);
     executable
 }
 
@@ -180,7 +182,7 @@ fn run_external_agent_writes_legacy_artifacts_and_failure_diagnostics() {
             "--output",
         ])
         .arg(&output)
-        .args(["--timeout", "5", "--capture-stdout-only", "--stderr-sink"])
+        .args(["--timeout", HANGS, "--capture-stdout-only", "--stderr-sink"])
         .arg(fixture.path().join("sink.log"))
         .args(["--", "claude"])
         .assert()
@@ -200,7 +202,7 @@ fn run_external_agent_writes_legacy_artifacts_and_failure_diagnostics() {
     assert_eq!(
         fs::read_to_string(format!("{}.meta", output.display())).expect("meta artifact"),
         format!(
-            "TOOL=claude\nTIMEOUT=5\nCAPTURE_STDOUT=false\nCAPTURE_STDOUT_ONLY=true\nOUTPUT_FILE={}\nSTDERR_SINK={}\nCMD_JSON=[\"claude\"]\n",
+            "TOOL=claude\nTIMEOUT={HANGS}\nCAPTURE_STDOUT=false\nCAPTURE_STDOUT_ONLY=true\nOUTPUT_FILE={}\nSTDERR_SINK={}\nCMD_JSON=[\"claude\"]\n",
             output.display(),
             fixture.path().join("sink.log").display(),
         )
@@ -281,7 +283,7 @@ fn run_external_agent_inner_sentinel_replaces_stale_artifacts() {
             "--output",
         ])
         .arg(&output)
-        .args(["--timeout", "5", "--capture-stdout", "--", "claude"])
+        .args(["--timeout", HANGS, "--capture-stdout", "--", "claude"])
         .assert()
         .success();
     assert_eq!(
@@ -311,7 +313,7 @@ fn launch_review_codex_writes_review_artifacts_through_shared_runner() {
         .env("LARCH_EXTERNAL_STARTUP_LOCK_DELAY", "0")
         .args(["agent", "launch-review", "--tool", "codex", "--output"])
         .arg(&output)
-        .args(["--timeout", "5", "--prompt", "review this"])
+        .args(["--timeout", HANGS, "--prompt", "review this"])
         .assert()
         .success();
     assert_eq!(
@@ -403,7 +405,7 @@ fn launch_review_renders_a_specialist_agent_file_before_running_codex() {
         .env("LARCH_EXTERNAL_STARTUP_LOCK_DELAY", "0")
         .args(["agent", "launch-review", "--tool", "codex", "--output"])
         .arg(&output)
-        .args(["--timeout", "5", "--agent-file"])
+        .args(["--timeout", HANGS, "--agent-file"])
         .arg(repository_root().join("agents/reviewer-correctness.md"))
         .args([
             "--mode",
@@ -441,7 +443,7 @@ fn launch_review_reconstructs_a_codex_prompt_sentinel_from_a_prompt_file() {
         .env("LARCH_EXTERNAL_STARTUP_LOCK_DELAY", "0")
         .args(["agent", "launch-review", "--tool", "codex", "--output"])
         .arg(&first_output)
-        .args(["--timeout", "5", "--agent-file"])
+        .args(["--timeout", HANGS, "--agent-file"])
         .arg(&agent)
         .args(["--mode", "diff"])
         .assert()
@@ -460,7 +462,7 @@ fn launch_review_reconstructs_a_codex_prompt_sentinel_from_a_prompt_file() {
         .env("LARCH_EXTERNAL_STARTUP_LOCK_DELAY", "0")
         .args(["agent", "launch-review", "--tool", "codex", "--output"])
         .arg(&second_output)
-        .args(["--timeout", "5", "--prompt-file"])
+        .args(["--timeout", HANGS, "--prompt-file"])
         .arg(&sentinel)
         .assert()
         .success();
@@ -523,7 +525,7 @@ fn launch_review_rejects_symlinked_session_bridge_files() {
         .env("LARCH_EXTERNAL_STARTUP_LOCK_DELAY", "0")
         .args(["agent", "launch-review", "--tool", "codex", "--output"])
         .arg(&output)
-        .args(["--timeout", "5", "--prompt", "review this"])
+        .args(["--timeout", HANGS, "--prompt", "review this"])
         .assert()
         .success();
     assert_eq!(fs::read_to_string(&output).expect("review output"), "|");
@@ -550,7 +552,7 @@ fn launch_review_passes_confined_session_bridge_files_to_codex() {
         .env("LARCH_EXTERNAL_STARTUP_LOCK_DELAY", "0")
         .args(["agent", "launch-review", "--tool", "codex", "--output"])
         .arg(&output)
-        .args(["--timeout", "5", "--prompt", "review this"])
+        .args(["--timeout", HANGS, "--prompt", "review this"])
         .assert()
         .success();
     assert_eq!(
@@ -579,7 +581,7 @@ fn launch_review_cursor_postprocesses_result_and_usage() {
         .env("LARCH_EXTERNAL_STARTUP_LOCK_DELAY", "0")
         .args(["agent", "launch-review", "--tool", "cursor", "--output"])
         .arg(&output)
-        .args(["--timeout", "5", "--prompt", "review this"])
+        .args(["--timeout", HANGS, "--prompt", "review this"])
         .assert()
         .success();
     assert_eq!(
@@ -665,7 +667,7 @@ fn launch_review_failure_writes_terminal_artifacts() {
         .env("LARCH_EXTERNAL_STARTUP_LOCK_DELAY", "0")
         .args(["agent", "launch-review", "--tool", "codex", "--output"])
         .arg(&output)
-        .args(["--timeout", "5", "--prompt", "review this", "--stderr-sink"])
+        .args(["--timeout", HANGS, "--prompt", "review this", "--stderr-sink"])
         .arg(&sink)
         .assert()
         .code(2);
@@ -706,7 +708,7 @@ fn launch_review_does_not_read_a_symlinked_stderr_sink() {
         .env("LARCH_EXTERNAL_STARTUP_LOCK_DELAY", "0")
         .args(["agent", "launch-review", "--tool", "codex", "--output"])
         .arg(&output)
-        .args(["--timeout", "5", "--prompt", "review this", "--stderr-sink"])
+        .args(["--timeout", HANGS, "--prompt", "review this", "--stderr-sink"])
         .arg(&sink)
         .assert()
         .code(2);
@@ -738,7 +740,7 @@ fn launch_review_panel_telemetry_uses_the_canonical_schema() {
         .env("LARCH_PANEL_PAYLOAD_BYTES", "5")
         .args(["agent", "launch-review", "--tool", "cursor", "--output"])
         .arg(&output)
-        .args(["--timeout", "5", "--prompt", "review this"])
+        .args(["--timeout", HANGS, "--prompt", "review this"])
         .assert()
         .success();
     let telemetry =
@@ -790,7 +792,7 @@ fn launch_review_retries_without_leaving_stale_codex_events() {
         .env("LARCH_EXTERNAL_STARTUP_LOCK_DELAY", "0")
         .args(["agent", "launch-review", "--tool", "codex", "--output"])
         .arg(&output)
-        .args(["--timeout", "5", "--prompt", "review this"])
+        .args(["--timeout", HANGS, "--prompt", "review this"])
         .assert()
         .success();
     assert_eq!(fs::read_to_string(&state).expect("attempt count"), "2");
@@ -814,16 +816,22 @@ fn run_external_agent_fast_fails_a_codex_policy_rejection() {
     let _vendor = vendor_fixture(
         fixture.path(),
         "codex",
-        "#!/bin/sh\nprintf 'error=exec_command failed for bash: CreateProcess {\"message\":\"Rejected(blocked by policy)\"}\\n'\nwhile :; do sleep 1; done\n",
+        "#!/bin/sh\nprintf 'error=exec_command failed for bash: CreateProcess {\"message\":\"Rejected(blocked by policy)\"}\\n'\nsleep 300\necho survived\n",
     );
     let output = fixture.path().join("codex.out");
     larch_with_fixture_vendor(fixture.path())
         .env("RUN_EXTERNAL_AGENT_POLL_INTERVAL", "0.02")
         .args(["agent", "run-external-agent", "--tool", "codex", "--output"])
         .arg(&output)
-        .args(["--timeout", "30", "--capture-stdout-only", "--", "codex"])
+        .args(["--timeout", HANGS, "--capture-stdout-only", "--", "codex"])
         .assert()
-        .code(1);
+        .code(1)
+        // Said only while the vendor still runs. When it ends by itself or at the
+        // time limit, the exit code would be the same.
+        .stderr(predicate::str::contains("policy rejection detected, killing"));
+    let printed = fs::read_to_string(&output).expect("vendor output");
+    assert!(printed.contains("Rejected(blocked by policy)"));
+    assert!(!printed.contains("survived"), "the vendor was not stopped");
     let diag = fs::read_to_string(format!("{}.diag", output.display())).expect("policy diag");
     assert!(diag.contains("FAILURE_CLASS=policy-rejection"));
     assert!(diag.contains("POLICY_REJECTION=true"));
@@ -847,7 +855,7 @@ fn run_external_agent_marks_a_completed_codex_policy_rejection() {
     larch_with_fixture_vendor(fixture.path())
         .args(["agent", "run-external-agent", "--tool", "codex", "--output"])
         .arg(&output)
-        .args(["--timeout", "5", "--capture-stdout-only", "--", "codex"])
+        .args(["--timeout", HANGS, "--capture-stdout-only", "--", "codex"])
         .assert()
         .code(1);
     let diag = fs::read_to_string(format!("{}.diag", output.display())).expect("policy diag");
@@ -878,7 +886,7 @@ fn run_external_agent_uses_typed_cursor_environment() {
             "--output",
         ])
         .arg(&output)
-        .args(["--timeout", "5", "--capture-stdout", "--", "cursor"])
+        .args(["--timeout", HANGS, "--capture-stdout", "--", "cursor"])
         .assert()
         .success();
     assert_eq!(
@@ -936,7 +944,10 @@ fn run_external_agent_deadline_kills_the_whole_vendor_process_group() {
         3,
         "fixture should record unique processes"
     );
-    for _attempt in 0..50 {
+    // Only ends a test that hangs: the system collects the killed processes that
+    // lost their parent, which takes a while on a busy machine.
+    let killed = std::time::Instant::now();
+    while killed.elapsed() < std::time::Duration::from_secs(60) {
         if pids
             .iter()
             .all(|pid| matches!(kill(Pid::from_raw(*pid), None), Err(Errno::ESRCH)))

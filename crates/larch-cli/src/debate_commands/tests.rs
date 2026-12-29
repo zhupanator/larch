@@ -20,15 +20,18 @@ mod debate_commands_tests {
         voter_paths,
     };
     use crate::github_service::with_test_github_service;
+    use crate::programs::with_test_programs;
     use larch_adapters::TemporaryRoot;
     use larch_adapters::github::OctocrabGitHubService;
-    use larch_core::VendorSessionHandle;
     use larch_core::debate::{
         NonterminalPhase, ParticipantSlot, PointId, ReasonFingerprint, RoundNumber, RoundState,
         SLOT_ORDER, SlotLedgerBinding, StoredState, TerminalOutcome, TransitionAction,
         decode_state, encode_state, fingerprint_reason, parse_slot, parse_slot_ledger, transition,
     };
-    use larch_test_support::{IssueServiceExchange, IssueServiceStub};
+    use larch_core::{ChildEnvironment, ExternalProgram, VendorProgram, VendorSessionHandle};
+    use larch_test_support::{
+        FakeProcessRunner, IssueServiceExchange, IssueServiceStub, ProcessOutputBuilder,
+    };
     use serde_json::json;
     use std::collections::BTreeMap;
     use std::ffi::OsString;
@@ -452,13 +455,18 @@ mod debate_commands_tests {
         assert_eq!(outcome.error_class, Some("unsupported_transport"));
     }
 
-    /// Without accounts a Codex turn signs in from the operator's `CODEX_HOME`.
-    /// It runs in a process of its own, whose environment the launch copies.
+    /// Without accounts a Codex turn signs in from the operator's `CODEX_HOME`: the
+    /// turn names no other one and keeps the variables of larch's process. That the
+    /// launch then has it is `without_accounts_general_execution_keeps_the_chosen_codex_home`
+    /// of `tests/account_launchers.rs`.
     #[test]
     fn a_codex_turn_keeps_the_operators_codex_home() {
-        const HOME: &str = "LARCH_TEST_DEBATE_HOME";
-        if let Some(home) = std::env::var_os(HOME).map(PathBuf::from) {
-            let outcome = default_runner(&TurnRequest {
+        let home = std::fs::canonicalize(unique_dir("codex-home")).expect("home");
+        let runner = Arc::new(FakeProcessRunner::new([Ok(ProcessOutputBuilder::success(
+        )
+        .build())]));
+        let outcome = with_test_programs(runner.clone(), || {
+            default_runner(&TurnRequest {
                 prompt: "say".to_owned(),
                 workdir: home.clone(),
                 output: home.join("turn.out"),
@@ -468,39 +476,19 @@ mod debate_commands_tests {
                 )
                 .ok(),
                 model: "gpt-test".to_owned(),
-            });
-            assert!(outcome.ok, "{:?}", outcome.error_class);
-            let used = std::fs::read_to_string(home.join("used")).expect("a call");
-            assert_eq!(used.trim(), home.join("chosen").display().to_string());
-            return;
-        }
-        let home = std::fs::canonicalize(unique_dir("codex-home")).expect("home");
-        std::fs::create_dir_all(home.join("chosen")).expect("directory");
-        let codex = home.join("codex");
-        let script = format!(
-            "#!/bin/sh\necho \"$CODEX_HOME\" > '{0}/used'\necho answer > '{0}/turn.out'\n",
-            home.display()
+            })
+        });
+        assert!(outcome.ok, "{:?}", outcome.error_class);
+        let requests = runner.requests();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(
+            *request.program(),
+            ExternalProgram::Vendor(VendorProgram::Codex)
         );
-        std::fs::write(&codex, script).expect("codex");
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(&codex, mode).expect("mode");
-        let (_, module) = module_path!().split_once("::").expect("a crate's module");
-        let test = format!("{module}::a_codex_turn_keeps_the_operators_codex_home");
-        let output = std::process::Command::new(std::env::current_exe().expect("test")) // lint-subprocess-via-runner: ok test-only child with an environment of its own
-            .args([&test, "--exact"])
-            .env_clear()
-            .env("HOME", &home)
-            .env("TMPDIR", &home)
-            .env("PATH", format!("{}:/usr/bin:/bin", home.display()))
-            .env("CODEX_HOME", home.join("chosen"))
-            .env(HOME, &home)
-            .output()
-            .expect("the test");
-        let said = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && said.contains(" 1 passed"),
-            "{said}"
-        );
+        let named = |(name, _): &(ChildEnvironment, _)| *name == ChildEnvironment::CodexHome;
+        assert!(!request.environment().iter().any(named));
+        assert!(!request.has_given_environment_only());
         std::fs::remove_dir_all(&home).expect("removed");
     }
 

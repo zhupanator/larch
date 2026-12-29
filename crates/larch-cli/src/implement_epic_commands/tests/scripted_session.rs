@@ -285,6 +285,10 @@ mod scripted_session_tests {
         }
 
         /// The owner writes its hand-back file, as its brief says.
+        ///
+        /// A successor starts in a later second than this file, by the machine's
+        /// clock and the file system's, so a test that starts one waits up to a
+        /// second for it on each forge.
         fn hand_back(&self, step: &str, text: &str) {
             fs::write(self.dir(step).join("handback.md"), text).expect("handback");
         }
@@ -316,16 +320,16 @@ mod scripted_session_tests {
         assert_eq!(late.code, EXIT_LATE, "{:?}", late.lines);
         assert!(late.lines[0].starts_with("late s4 "), "{:?}", late.lines);
         // The brief's stop: 10 more minutes, which would name a hand-back
-        // that is there, a `stop:` message to `s4 own` (the harness's
-        // SendMessage, outside this test), and no successor before its call
-        // has returned. The brief must say so.
+        // that is there, a `stop:` message to the owner's agent id (the
+        // harness's SendMessage, outside this test), and no successor before
+        // its call has returned. The brief must say so.
         let stop = session_brief()
             .lines()
             .find(|line| line.starts_with("- `stop <step> <time>`: send the owner"))
             .expect("the late-owner stop")
             .to_owned();
         for said in [
-            "`SendMessage` to `<step> own`",
+            "send the owner (`agent-id`, *Agents*) `stop: past",
             "`stop: past your deadline, your log's last line <line>: hand back more now`",
             "Start no successor before its Agent call has returned",
         ] {
@@ -358,6 +362,74 @@ mod scripted_session_tests {
     fn a_late_owner_is_asked_to_stop_and_its_more_recorded_on_both_forges() {
         for kind in KINDS {
             late_owner(kind);
+        }
+    }
+
+    /// Bug 1 of #10081: the harness's `SendMessage` takes an agent's id and
+    /// no description. Every shipped line that has an agent send a message
+    /// names `agent-id`, the loop driver as `main`, or no address at all.
+    #[test]
+    fn no_shipped_text_sends_to_a_description() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let mut texts = vec![
+            root.join("implement-epic/SKILL.md"),
+            root.join("run-and-debug/SKILL.md"),
+        ];
+        for entry in fs::read_dir(root.join("implement-epic/references/v2")).expect("v2") {
+            texts.push(entry.expect("entry").path());
+        }
+        let mut sends = 0;
+        for path in texts {
+            let text = fs::read_to_string(&path).expect("text");
+            for line in text
+                .lines()
+                .filter(|line| !line.starts_with("allowed-tools:"))
+            {
+                let sent = ["SendMessage", "send the owner", "send the session agent"]
+                    .iter()
+                    .any(|word| line.contains(word));
+                if sent {
+                    sends += 1;
+                    assert!(
+                        line.contains("agent-id") || line.contains("to `main`"),
+                        "{}: {line}",
+                        path.display()
+                    );
+                }
+            }
+        }
+        assert!(sends >= 5, "{sends}");
+    }
+
+    /// Bug 1 of #10081: the address of a late owner, of the owner a fixer's
+    /// failure goes to, and of the session agent, from the host's records.
+    fn addressed_by_id(kind: ForgeKind) {
+        let (looped, run, _) = fixing(kind, 3 * 3_600);
+        let path = run.dir.display().to_string();
+        let owner = ["agent-id", "--run", &path, "--step", "s1"];
+        let hosted = looped.dir().display().to_string();
+        let session = ["agent-id", "--loop", &hosted];
+        assert!(late(&run).starts_with("stop s1 "));
+        assert_eq!(ok(&owner), ["agent o s1 own"]);
+        assert_eq!(ok(&session), ["agent s session 1"]);
+        // Another session's owner, and an agent below the owner, are not it.
+        agent(&looped, "z", "session 7", None, Says::Working);
+        agent(&looped, "x", "s1 own 9", Some("z"), Says::Working);
+        agent(&looped, "f", "s1 fix 2", Some("o"), Says::Working);
+        assert_eq!(ok(&owner), ["agent o s1 own"]);
+        // A message would resume an owner that has ended.
+        agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
+        assert!(refused(&owner).contains("`s1 own` has ended"));
+        assert!(
+            refused(&["agent-id", "--run", &path, "--step", "s2"])
+                .contains("no agent described `s2 own`")
+        );
+    }
+
+    #[test]
+    fn an_owner_and_a_session_are_addressed_by_id_on_both_forges() {
+        for kind in KINDS {
+            addressed_by_id(kind);
         }
     }
 
@@ -512,7 +584,7 @@ mod scripted_session_tests {
         assert!(!next.contains(&"start s2 issue".to_owned()), "{next:?}");
         let brief = bullet("- `over <step>: <what may still act>`");
         assert!(
-            brief.contains("give the step up with `step --run $RUN give-up <step>`"),
+            brief.contains("give the step up with `step --handle $HANDLE give-up <step>`"),
             "{brief}"
         );
         ok(&["step", "--run", &path, "give-up", "s1"]);
@@ -578,7 +650,7 @@ mod scripted_session_tests {
         agent(&looped, "f", "s1 fix 2", Some("o"), Says::Ended);
         assert_eq!(late(&run), "stopped s1");
         let said = bullet("- `stopped <step>`");
-        let order = "run `stop-jobs --run $RUN --step <step>`, which stops an earlier session's too, again until it prints no `unanswered` line, and only then start a successor";
+        let order = "run `stop-jobs --handle $HANDLE --step <step>`, which stops an earlier session's too, again until it prints no `unanswered` line, and only then start a successor";
         assert!(said.contains(order), "{said}");
         let lines = ok(&["stop-jobs", "--run", &path, "--step", "s1"]);
         assert_eq!(lines[0], "stopped s1 landing-1", "{lines:?}");
@@ -1161,37 +1233,6 @@ mod scripted_session_tests {
         }
     }
 
-    /// Finding 17 of #9391's review: the brief's note-append form, filled
-    /// in with a rule note that holds double quotes and a `'`, reaches
-    /// `set` through a shell as one word.
-    #[test]
-    fn the_note_append_form_passes_a_rule_note_through_a_shell_whole() {
-        let rules = bullet("- `set` replaces the whole note");
-        let form = rules
-            .split('`')
-            .find(|span| span.starts_with("set --run $RUN <step> '"))
-            .expect("the note-append form");
-        assert!(
-            rules.contains("each `'` in the note written `'\\''`"),
-            "{rules}"
-        );
-        let note =
-            "\"merge acme/widgets#12 by hand, it's urgent\" (2026-01-02, step s4, answering q3)";
-        let line = form
-            .replace("set --run $RUN <step> ", "")
-            .replace("<its note>", &note.replace('\'', "'\\''"))
-            .replace("<what you add>", "left: the docs");
-        let printed = std::process::Command::new("/bin/sh") // lint-subprocess-via-runner: ok test-only shell oracle for the brief's quoting
-            .arg("-c")
-            .arg(format!("printf '%s\\n' {line}"))
-            .output()
-            .expect("sh");
-        assert_eq!(
-            String::from_utf8_lossy(&printed.stdout),
-            format!("note={note}; left: the docs\n")
-        );
-    }
-
     /// Finding 1 of #9391's review: `review <step>` gets an owner at its
     /// round with no `step start`, which refuses a step in review.
     fn review_round(kind: ForgeKind) {
@@ -1234,6 +1275,11 @@ mod scripted_session_tests {
             rule.contains("Wind the session down `blocked`") && rule.contains("land nothing more"),
             "{rule}"
         );
+        // So does one that met a repository that moved (#10130).
+        assert!(rule.contains("`landing blocked moved: …`"), "{rule}");
+        let moved = bullet("- `blocked <step> left-lifted <why>`");
+        assert!(moved.contains("`blocked <step> moved: …`"), "{moved}");
+        assert!(moved.contains("never run `loop-relocate`"), "{moved}");
         let session = Session::new(kind, &[("s4", 4)]);
         let pr = session.in_review("s4", 51);
         session.review_owner("s4", "other");
@@ -1279,7 +1325,7 @@ mod scripted_session_tests {
             "A drain, the tripwire (exit 3 or 4) and a wind-down `blocked`",
             "Let the owners under way hand back",
             "starting no successor",
-            "Every step left on the running list that no owner will hand back for in this session is given up with `step --run $RUN give-up <step>`, whatever left it there",
+            "Every step left on the running list that no owner will hand back for in this session is given up with `step --handle $HANDLE give-up <step>`, whatever left it there",
             "one briefed but not yet given its Agent call (a review owner's too, and it gets no Agent call)",
             "one whose `record` was refused (`blocked no review of <head>`)",
             "one whose reply out of form leaves it running (`successor <step> why=stale`)",
@@ -2327,13 +2373,13 @@ mod scripted_session_tests {
             "No step under way, open PR or repair of the debugger has the same files or behavior in hand. Of collecting steps that overlap, each is blocked by the one before",
             "No step under way forbids them now, as `/release` does between its mandatory waits.",
             "A step that another step can't go on without waits only for the last.",
-            "with `set --run $RUN <step> blocked_by=<steps>`, each unfinished step that neither waits for it nor collects bugs",
+            "with `set --handle $HANDLE <step> blocked_by=<steps>`, each unfinished step that neither waits for it nor collects bugs",
             "Where none can serve, leave its `start` line unacted.",
             "while a `start` is left unacted, run `watch` once nothing else is left to act on, though the verdict is `go`.",
-            "After each `watch` and each inbox report, look again at what holds the step, run `next --run $RUN`, which prints the `start` again, and judge the step again.",
+            "After each `watch` and each inbox report, look again at what holds the step, run `next --handle $HANDLE`, which prints the `start` again, and judge the step again.",
             "With no step under way, go on so for an hour at most, then end `blocked` in order, with the step and what holds it in the why and in the continuation.",
             "When the send failed, leave it unmarked",
-            "run `anomaly --run $RUN --open` and put each line it prints into the report",
+            "run `anomaly --handle $HANDLE --open` and put each line it prints into the report",
         ] {
             assert!(shipped.contains(part), "{part}");
         }

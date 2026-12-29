@@ -1040,7 +1040,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     }
 
     #[test]
-    fn an_authorized_lift_brings_a_stale_base_in_first() {
+    fn an_authorized_lift_brings_a_base_behind_in_first() {
         for kind in KINDS {
             for by in [By::Answer, By::Nothing] {
                 let lifting = Lifting::new(kind, StepKind::Issue, by);
@@ -1538,7 +1538,8 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
 
     #[test]
     fn a_conflict_round_s_head_with_no_carry_record_runs_lift_carry() {
-        use super::super::lift_carry::lift_carry_tests::{git, merge_main, repos};
+        use super::super::lift_carry::lift_carry_tests::{merge_main, repos};
+        use larch_test_support::git;
         for kind in KINDS {
             let repos = repos();
             let to = merge_main(&repos.work);

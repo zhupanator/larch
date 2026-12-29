@@ -6,6 +6,7 @@ members = [
     "crates/larch-harness-mark",
     "crates/larch-lint",
     "crates/larch-test-support",
+    "crates/larch-unit-test-starts",
     "crates/larch-validate",
 ]
 resolver = "3"
@@ -13,9 +14,9 @@ resolver = "3"
 [workspace.package]
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/zhupanov/larch"
+repository = "https://github.com/zhupanator/larch"
 rust-version = "1.100.1"
-version = "61.2.0"
+version = "61.3.0"
 
 [workspace.dependencies]
 assert_cmd = { version = "2.2.2", default-features = false }
@@ -26,10 +27,13 @@ aws-sdk-s3 = { version = "=1.163.0", default-features = false, features = ["defa
 aws-smithy-runtime-api = { version = "=1.22.1", default-features = false, features = ["client", "http-1x"] }
 bytes = { version = "1.12.2", default-features = false, features = ["std"] }
 csv = { version = "1.4.0", default-features = false }
+cc = { version = "1.12.0", default-features = false }
 cargo_metadata = { version = "0.23.1", default-features = false }
 clap = { version = "4.6.10", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 globset = { version = "0.4.22", default-features = false }
+# Native code (libgit2 in C), for `larch-test-support` alone: see ARCHITECTURE.md.
+git2 = { version = "=0.22.0", default-features = false, features = ["vendored-libgit2"] }
 gix = { version = "=0.91.0", default-features = false, features = ["revision", "sha1", "sha256", "status"] }
 google-cloud-auth = { version = "=1.19.0", default-features = false, features = ["default-rustls-provider"] }
 google-cloud-gax = "=1.15.0"
@@ -41,12 +45,13 @@ indexmap = { version = "2.14.2", default-features = false, features = ["serde", 
 inventory = { version = "0.3.25", default-features = false }
 jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 libproc = { version = "=0.15.0", default-features = false }
-larch-adapters = { version = "=61.2.0", path = "crates/larch-adapters" }
-larch-core = { version = "=61.2.0", path = "crates/larch-core" }
-larch-harness-mark = { version = "=61.2.0", path = "crates/larch-harness-mark" }
-larch-lint = { version = "=61.2.0", path = "crates/larch-lint" }
-larch-test-support = { version = "=61.2.0", path = "crates/larch-test-support" }
-nix = { version = "0.32.0", default-features = false, features = ["process", "signal", "fs", "dir", "user"] }
+larch-adapters = { version = "=61.3.0", path = "crates/larch-adapters" }
+larch-core = { version = "=61.3.0", path = "crates/larch-core" }
+larch-harness-mark = { version = "=61.3.0", path = "crates/larch-harness-mark" }
+larch-lint = { version = "=61.3.0", path = "crates/larch-lint" }
+larch-test-support = { version = "=61.3.0", path = "crates/larch-test-support" }
+larch-unit-test-starts = { version = "=61.3.0", path = "crates/larch-unit-test-starts" }
+nix = { version = "0.32.0", default-features = false, features = ["process", "signal", "fs", "dir", "user", "mount"] }
 num-bigint = { version = "0.5.1", default-features = false, features = ["std"] }
 octocrab = { version = "=0.54.9", default-features = false, features = ["default-client", "jwt-aws-lc-rs", "rustls", "rustls-aws-lc-rs", "timeout"] }
 predicates = { version = "3.1.4", default-features = false }
@@ -55,6 +60,7 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "rustls"] }
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf", "unicode-gencat", "unicode-perl"] }
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std", "arbitrary_precision"] }
 sha2 = { version = "=0.11.3", default-features = false }

@@ -9,8 +9,10 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | Command | What it does |
 |---|---|
 | `make validate-tools` | Installs the pinned tools. Needed once, and again when a pin changes. |
-| `make validate-quick` | For use while working. Runs the linters on the changed files and prints their results before anything is compiled, then Clippy and the tests of the affected packages. Gives no receipt. |
+| `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages, then these tests. A failed linter ends the rest. One at a time in a clone. Gives no receipt. |
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
+| `make validate PR=<number>` | The same, and starts the receipt check of that pull request once the code passed. A failure is left to the worker below, which confirms it before anything is reported. |
+| `make validate-watch` | Starts the worker that does this for every open pull request, unless it runs. `make validate` and `make validate-quick` do so too. |
 | `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. |
 
 Run `make validate` before a branch's first push and after each later change to
@@ -21,9 +23,16 @@ outside `crates/` that its Rust files name, and by the packages it is built on.
 `fixtures/`, `test_data/` and the workspace's own files affect every package. It
 names the changed files for which it ran no test.
 
-`FAIL` names the first check that failed and prints the end of its log.
+`FAIL` names the first check of the list below that the code failed and prints the
+end of its log. `make validate-wait` then does the same for any other that failed
+in that run. A pull request is told only of the first, since no second run has
+confirmed the others.
 `FAIL machine problem, no failed test` says that the Mac was the reason, and
-nothing about the code.
+nothing about the code. That is also said when a check was ended by a signal,
+when a program could not be started (exit code 126, 127, or 128 and above), also
+inside a recipe of `make`, when the pinned linters are missing, and when crates
+or advisories could not be fetched. A `Cargo.lock` that is out of date and a
+mistake in `deny.toml` are failures of the code.
 
 `ARGS` passes options to `make validate`:
 
@@ -37,20 +46,70 @@ nothing about the code.
 
 ## What it checks
 
-It stops at the first failure, with what is cheap first:
+Each step starts as soon as the steps it needs have passed, so most of them run
+at the same time:
 
-1. Every linter of CI, at CI's versions, with formatting. All of them run, so
+1. `gitleaks` over the commits that a push would add, and over the files.
+   Nothing else starts before it has passed.
+2. Every linter of CI, at CI's versions, with formatting. All of them run, so
    every lint problem shows at once.
-2. `gitleaks` over the commits that a push would add, and over the files.
-3. Dependency policy and Clippy.
-4. One build for coverage, which serves the policy scan, `agent-sync`,
-   `contains-pins`, plugin and bootstrap validation, the shell harnesses, all
-   tests with the doctests, and the 88% limit with CI's exclusions.
+3. The fetch of the crates, that `Cargo.lock` is up to date, and the fetch of the
+   advisories.
+4. Once these are there, dependency policy, Clippy, and one build for coverage.
+5. With that build, all at once: the policy scan, `agent-sync`, `contains-pins`,
+   plugin and bootstrap validation, the shell harnesses, and all tests with the
+   doctests.
+6. After the policy scan and the tests, the 88% limit with CI's exclusions. The
+   report counts only programs from this build. Cargo keeps earlier build
+   artifacts and reuses them when their inputs match.
+
+The list goes from cheap to dear. A failure stands in `progress` at once. It ends
+the steps that come after it in the list, and starts none of them. Those before
+it go on, since the first failed step of the list is the one that counts: so the
+same code fails in the same step each time, whatever ends first. A step that was
+ended so is not named as failed.
+
+Two steps that run at the same time write no file of the other, but for coverage
+profiles, which LLVM locks. Clippy and the coverage build have a build directory
+each. The tests wait for both, since some depend on time. The programs that run beside the tests
+use a copy of larch in `target/validate/built/`, since Cargo replaces its own when
+the tests start.
 
 The checks don't see the caller's `LARCH_*`, `CARGO_*`, `RUST*`, `GIT_*`,
 `LLVM_*`, `MAKE*`, `VALIDATE_*`, `HARNESS_*`, `SKIP` and `PRE_COMMIT*` settings.
 `crates/larch-validate/src/checks.rs` lists the checks, and `pins.rs` the
 versions and limits, which a test compares with CI's.
+
+Nor do they get a credential. `crates/larch-core/data/credential-names.mk` lists
+the variables that hold one. `make` gives none of them to any recipe, whatever
+the goal, and stops if one is on its command line. So `gh` needs its own login:
+if you have only a variable, `unset GH_TOKEN GITHUB_TOKEN` and run
+`gh auth login` once. The driver gives them to no check, test, build or installer
+either. Started directly, as the receipt check on GitHub does, it leaves
+`GH_TOKEN` and `GITHUB_TOKEN` to `gh` and to the calls of `git` that ask the
+remote.
+
+## What covers macOS
+
+Larch ships only for macOS, and GitHub's CI, the run after a merge included, is on
+Linux. So `make validate` on a Mac before the merge is what tests larch there. It
+runs all tests of the workspace. No workflow uses a Mac: the operator removed the
+one that tested each merge on GitHub's Macs, since GitHub often had none for it
+(#10215).
+
+No Mac tests:
+
+- A merge that nobody validated. Nothing enforces `make validate`: CI's checks are
+  enough to merge until the switch of #10070.
+- The merged state, when the validated branch lacked the tip of `main`. To test it,
+  run `make validate` on `main` afterwards.
+- Another Mac than the developer's: an older macOS, a system without the
+  developer's programs and settings, or one with System Integrity Protection off.
+- The whole suite with each test in a process of its own, as `cargo nextest` runs
+  it. `make validate` uses `cargo test`, where the tests of a program share a
+  process. CI's `nextest` is on Linux.
+- The whole suite in a build without coverage, or with default features.
+  `make validate` measures coverage and turns all features on.
 
 ## The receipt
 
@@ -69,6 +128,103 @@ an open pull request has that commit or its tree, or builds on it.
 
 A receipt guards against forgetting, not against forging. See
 [Workflow Trust and Mutations](security/workflow-trust-and-mutations.md).
+
+## The check on a pull request
+
+The workflow `receipt-check` looks for the receipt of a pull request's head and
+reports the nine required checks that aren't secret scans, through GitHub's
+checks API. It is started by hand or by the worker, on `main`, with the number
+of the pull request, its head and the tip of `main`. It drops a request when one
+of them has changed.
+
+When `main` has moved, a confirmed failure is dropped like any other request. So
+the worker starts the check again until it sees the answer.
+
+A missing receipt is reported nowhere, so the checks stay missing and nobody
+starts to repair code that nothing is wrong with. A confirmed failure is
+reported on `rust-coverage`, with the reason.
+
+A receipt counts for the tree it names, and for clean merges of `main` after it
+that bring no other validation and no other workflow. So GitHub can update a
+branch without another run. Two changes that pass alone may still break
+together. That is accepted: the run after the merge finds it, unless it breaks
+only on macOS, since that run is on Linux.
+
+`VALIDATION` in `pins.rs` lists what counts as the validation: the workflows, the
+Makefile, the driver, the settings of the linters and the scripts that a step
+starts to judge the code. `Cargo.toml`, `crates/larch-lint` and all else that is
+validated are left out. A changed rule in them counts as code, whose clash with a
+branch the run after the merge finds.
+
+When `main` has another validation or workflow than a pull request that is
+ready, the check gives nothing and the worker lets GitHub update the branch. A
+draft can't merge, so its own tree decides and nobody moves its branch. `main`'s
+rule that a branch be up to date covers it once it is ready.
+
+While pull request CI still gives these checks itself, the answer is only
+recorded in the workflow's run, except for branches that start with
+`receipt-proof/`. The run also says whether CI agrees, and names each check that
+differs. A failure is compared on `rust-coverage` alone, since it gives no answer
+on the others, whatever step failed. `REPORTED_HEADS` in `pins.rs` is the switch.
+
+The worker starts the workflow for a comparison once CI's newest run for the pull
+request has ended, and names the check suite of that run. Runs started by hand or
+for another pull request don't count. A later run, or the same one started again,
+gets a comparison of its own. `make validate PR=<number>` names no run, so that
+start only records the answer.
+
+GitHub gives reported checks to the oldest CI run of a head, and only those in
+the newest run count. CI runs again at the same head after a new label or a
+reopened pull request. Until #10070, that needs a person: once the worker sees
+the checks in another run than the pull request's newest, it names that run on
+the pull request (`gh run delete`), waits, and then starts the check again. It
+knows them by their title, so a run whose own jobs passed is never named.
+
+### Before the switch
+
+`REPORTED_HEADS` must not be emptied before all of this holds:
+
+- The live proofs of #10068 passed with the installed release, unchanged: a first
+  push, a fixer's push, a branch that GitHub updated, a missing receipt, a killed
+  worker, a stop by the guard, and a landing.
+- Eight requests made at once are done within 7,200 s, with their time in the
+  queue and the report. On 2026-12-28 a run took 1,255 to 1,661 s, so the eighth
+  would end after about 10,000 s.
+- A stop by the guard ends the work that waits for the checks. Today the comment
+  comes in time, but the installed release goes on waiting: only a red check ends
+  its wait, and a problem of the machine must report none.
+- CI can't run twice at one head, or the nine come in another way.
+- The recorded answers agree with CI, and each difference is explained.
+
+## The worker
+
+It looks every 30 s at the operator's own open pull requests to `main`, none of
+forks. It has one checkout for the heads, so it asks for one validation at a
+time, in the order in which it found the heads without a receipt. Of those found
+in one look, the ones that are ready come first, then the oldest. While one runs,
+it goes on with what needs none for the others: it starts checks, lets GitHub
+update branches and delivers failures.
+
+It runs the head's own `make validate --automatic`, so a head is judged by the
+driver and the tools that it pins itself. A head without this worker in its
+driver is told to merge `main`. A head that was replaced is dropped.
+
+- A supervisor starts it again when it dies. There is one of each for a Mac.
+- A failure of the code counts once the same step failed twice, also when the
+  worker died right after the second one. Then the worker
+  starts the check with it, up to three times at most, until `rust-coverage` is
+  seen as failed at the head. It never validates that head again.
+- Each thing is tried three times at a head: installing its tools, starting its
+  validation, a start that leaves no request for this head, a validation that ends
+  without an answer, and starting the check.
+  Then a comment gives the last output, and nothing more happens at this head.
+- A problem of the Mac is told in a comment the first time it holds up a head,
+  since whoever waits for the checks has a deadline. A validation gets that
+  deadline too: 7,200 s after the head was found. While the memory guard holds,
+  nothing is tried and nothing counted.
+- `~/.cache/larch-validate/watch/events.tsv` keeps the counts and the order, and
+  `worker.log` what it did. `LARCH_VALIDATE_WATCH=0` keeps a command from
+  starting it.
 
 ## One at a time
 
@@ -93,3 +249,16 @@ waiting request ends as a problem of the machine, and `--automatic` requests
 are refused until the memory has fallen.
 
 `LARCH_VALIDATE_MEMORY_MB` sets another limit.
+
+When `fseventsd` once grew past the limit here, it went on growing and its memory
+didn't fall for over an hour, so restart the Mac then. Others report the same,
+and guess that it comes after a number of clean-ups since the service started, at
+very roughly 150 million of its context switches. Apple has confirmed neither
+(#10207). So a validation writes the switches and the memory into its `progress`,
+before its checks and at the end, and into its result. That memory is the
+footprint that `top` shows. The limit above goes by the resident size from `ps`,
+so the two can differ. From 80 million switches on it advises to restart the Mac
+at the next convenient moment. This is a hint: no validation fails or waits
+because of the count, and a look that takes over 5 s is given up. A request that ends before its turn has no such line.
+`~/.cache/larch-validate/fseventsd.log` keeps the lines of all runs. What the
+worker writes on a pull request leaves them out.

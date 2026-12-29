@@ -47,7 +47,7 @@ mod session_lifecycle;
 pub mod stall_recovery;
 pub mod statusline;
 
-pub use approval_lift::{lift_holder, process_start};
+pub use approval_lift::{lift_holder, lift_holder_by, process_start};
 pub use codex_home::{CodexHomeContext, CodexHomeError, CodexHomePreparer};
 pub use cursor_config::CursorConfigContext;
 pub use file_io::{
@@ -79,7 +79,7 @@ pub use git::{
 };
 pub use process::{
     NoopProcessObserver, OpenFileHolderStatus, ProcessFileRouting, ProcessOutputRouting,
-    ProcessStdinRouting, TokioProcessRunner, probe_open_file_holder,
+    ProcessSinks, ProcessStdinRouting, TokioProcessRunner, probe_open_file_holder,
     probe_open_file_holder_in_kernel, probe_process_command_name, probe_working_directories,
     spawn_release_cargo,
 };

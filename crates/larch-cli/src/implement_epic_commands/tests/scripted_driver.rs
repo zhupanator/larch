@@ -1102,7 +1102,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
     #[test]
     fn a_failure_recorded_during_a_watch_is_read_after_it() {
         let brief = shipped("references/v2/session.md");
-        assert!(brief.contains("When a message reached you during a watch, run `inbox --run $RUN` and act on what it prints before the next watch"));
+        assert!(brief.contains("When a message reached you during a watch, run `inbox --handle $HANDLE` and act on what it prints before the next watch"));
         for kind in KINDS {
             let looped = Loop::new(kind);
             let run = session(&looped, 1, &looped.start());
@@ -1114,17 +1114,22 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             assert_eq!(inbox(), ["empty"]);
             let dir = looped.dir();
             let settings = Settings {
-                await_seconds: 1,
+                await_seconds: 3,
                 await_poll: 1,
                 ..Settings::default()
             };
-            let watched = std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    record_report(&dir, "f", FIRST, &host, &Pace::fake(0)).expect("loop-report");
-                });
-                block_on(watch_once(&opened, &Pace::real(), &settings, None, true))
+            let pace = Pace::fake_then(0, move |now| {
+                if now == 1 {
+                    // A command of its own, as the agent's is.
+                    let report =
+                        || record_report(&dir, "f", FIRST, &host, &Pace::fake(0)).map(|_| ());
+                    std::thread::scope(|scope| scope.spawn(report).join())
+                        .expect("the agent")
+                        .expect("loop-report");
+                }
             });
+            let watched = block_on(watch_once(&opened, &pace, &settings, None, true));
+            assert_eq!(pace.now(), 3, "it waited its time out");
             assert_eq!(watched.expect("watch").lines, ["watch: waiting"]);
             assert_eq!(
                 inbox(),

@@ -1,15 +1,15 @@
 //! Vendor-agent commands composed over typed core and adapter boundaries.
 
 use crate::child_process::ShutdownScope;
+use crate::process_scope::env;
+use crate::programs::programs;
 use std::{
     collections::BTreeMap,
-    env,
     ffi::{OsStr, OsString},
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -23,7 +23,7 @@ use crate::external_agent::{
 };
 use larch_adapters::{
     ExactDiffRequest, GitCli, GitCliError, GitCliPolicy, GitPath as GitCliPath, GitRef,
-    GixRepository, NoopProcessObserver, PathIntent, PluginRoot, TemporaryRoot, TokioProcessRunner,
+    GixRepository, PathIntent, PluginRoot, TemporaryRoot,
     account_health::{AccountAdmission, admit_accounts, evidence_path},
     accounts::{AccountContext, decide_once, evidence_scope, key_under, process_account_decision},
     atomic_write_bytes, check_reviewers, read_optional_utf8_lossy, read_utf8,
@@ -484,7 +484,7 @@ pub fn check_reviewers_with_environment(
             for line in admission.refused.values().chain(&admission.warnings) {
                 eprintln!("agent check-reviewers: {line}");
             }
-            let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+            let runner = programs();
             runtime.block_on(check_reviewers(
                 &runner,
                 config,
@@ -613,7 +613,7 @@ fn admission(
         user_home: Path::new(&home),
         variable,
     });
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = crate::implement_epic_commands::programs::programs();
     let programs: Vec<_> = VENDOR_DESCRIPTORS
         .values()
         .map(larch_core::VendorDescriptor::program)
@@ -708,7 +708,7 @@ fn resolve_model_pins_command(arguments: &ResolveModelPinsArguments) -> ExitCode
         let user = env::var(env_names::USER).ok();
         let cursor_api_key =
             larch_adapters::accounts::exported_key(larch_core::VendorProgram::Cursor);
-        let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+        let runner = programs();
         Some(runtime.block_on(run_cursor_model_list(
             &runner,
             CursorModelListContext {
@@ -1392,7 +1392,7 @@ pub fn gather_branch_context_for_review(output_dir: &Path) -> Result<BranchConte
     let output_root = TemporaryRoot::resolve(Some(&output_absolute))
         .map_err(|_| "output directory is unsafe".to_owned())?;
     let runtime = LarchRuntime::new().map_err(|error| error.to_string())?;
-    let runner = TokioProcessRunner::default();
+    let runner = programs();
     let policy = GitCliPolicy::new(cwd).map_err(|error| error.to_string())?;
     let git = GitCli::new(&runner, policy);
     let cancellation = Cancellation::new();

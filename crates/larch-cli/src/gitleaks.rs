@@ -23,7 +23,7 @@ use std::{
 
 use flate2::read::GzDecoder;
 use larch_adapters::{
-    GitRef, TokioProcessRunner,
+    GitRef,
     github::{PublicReleaseAsset, PublicReleaseDownloader, ReleaseServiceError},
     runtime::{Cancellation, LarchRuntime},
 };
@@ -32,6 +32,8 @@ use larch_core::{
 };
 use larch_lint::{GitleaksArguments, GitleaksMode};
 use sha2::{Digest as _, Sha256};
+
+use crate::programs::programs;
 
 const VERSION: &str = "8.30.1";
 const ARCHIVE_MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -117,7 +119,7 @@ async fn run_async(
 ) -> Result<ExitCode, Failure> {
     let downloader =
         PublicReleaseDownloader::new().map_err(|error| Failure::preparation(error.to_string()))?;
-    let runner = TokioProcessRunner::default();
+    let runner = programs();
     run_async_with(arguments, repository, cache_root, &downloader, &runner).await
 }
 

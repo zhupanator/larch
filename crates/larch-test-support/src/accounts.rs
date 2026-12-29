@@ -63,9 +63,11 @@ impl AccountVendor for Invented {
         AccountInspection {
             arguments: vec!["whoami"],
             stdin: "",
-            stdin_open: Duration::ZERO,
-            // Tests wait it out, and a busy machine takes half a second to answer.
-            timeout: Duration::from_secs(5),
+            stdin_hold: None,
+            // It only ends a test that hangs: a busy machine took over five
+            // seconds to answer. A test of a command that doesn't answer moves
+            // the clock past it, by `run_to_limit`.
+            timeout: Duration::from_mins(10),
         }
     }
     fn sign_in(&self) -> SignIn {

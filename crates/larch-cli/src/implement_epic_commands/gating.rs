@@ -5,7 +5,9 @@
 
 use super::{
     binding::Pace,
-    landing::{CI_UNSTARTED, CiResult, CiStop, CiStopKind, fetch_related, patient},
+    landing::{
+        CI_UNSTARTED, CiResult, CiStop, CiStopKind, fetch_related, is_at, late_branch, patient,
+    },
 };
 use larch_core::implement_epic::{
     ci::{self, Check, CheckState, CiVerdict, Decision, Optional},
@@ -41,6 +43,11 @@ struct Waiter<'a> {
     iid: String,
     how: How,
     began: i64,
+    /// When the time that CI has to come began: with the wait, or with the
+    /// first poll that shows a head the change showed late.
+    shown_since: i64,
+    /// Whether the last poll found the head shown late.
+    late: bool,
     notes: &'a mut Vec<String>,
     retries: BTreeMap<String, u32>,
     rerun: Vec<Check>,
@@ -115,6 +122,11 @@ impl<'a> Waiter<'a> {
         u64::try_from(self.pace.now() - self.began).unwrap_or(0)
     }
 
+    /// How long the change has shown the head.
+    fn shown_for(&self) -> u64 {
+        u64::try_from(self.pace.now() - self.shown_since).unwrap_or(0)
+    }
+
     fn limit_at(&self) -> i64 {
         self.began + i64::try_from(limits::CI_LIMIT_SECONDS).unwrap_or(i64::MAX)
     }
@@ -144,6 +156,27 @@ impl<'a> Waiter<'a> {
             .map_err(|why| CiStop::new(CiStopKind::Read, why))
     }
 
+    /// Whether the change still shows an earlier head than its branch, which
+    /// is at the head waited on, as just after a push (#10081). Said once.
+    async fn shown_late(&mut self, change: &ChangeRequest) -> Result<bool, CiStop> {
+        let (forge, pr, head) = (self.forge, self.pr, self.head);
+        let Some((project, branch)) = late_branch(change, head) else {
+            return Ok(false);
+        };
+        let what = format!("{pr}'s branch {branch}");
+        let tip = patient(self.pace, self.limit_at(), &what, self.notes, || {
+            forge.branch(project, branch)
+        })
+        .await
+        .map_err(|why| CiStop::new(CiStopKind::Read, why))?;
+        let late = is_at(tip.as_ref(), head);
+        if late {
+            let line = format!("{pr} does not show its branch's head {head} yet");
+            self.note(vec![line]);
+        }
+        Ok(late)
+    }
+
     /// One poll: `Some` ends the wait.
     async fn poll(&mut self, settings: &RepoSettings) -> Result<Option<CiResult>, CiStop> {
         let (forge, pr, head) = (self.forge, self.pr, self.head);
@@ -165,6 +198,15 @@ impl<'a> Waiter<'a> {
         // A short head is refused whatever the state: a prefix of a merged
         // change's head would otherwise wait to the limit.
         if change.state == ChangeState::Open || ci::full_sha(head).is_err() {
+            let was_late = self.late;
+            self.late = self.shown_late(&change).await?;
+            if self.late {
+                return Ok(None);
+            }
+            if was_late {
+                self.shown_since = self.pace.now();
+                self.absent_since = self.shown_since;
+            }
             ci::head_check(head, pr, &change.head).map_err(|why| {
                 let kind = if ci::full_sha(head).is_ok() {
                     CiStopKind::MovedHead
@@ -309,7 +351,7 @@ impl<'a> Waiter<'a> {
                 Decision::Final(CiVerdict::Red)
             }
         } else {
-            ci::decide(checks, &self.retries, elapsed, requires_checks)
+            ci::decide(checks, &self.retries, self.shown_for(), requires_checks)
         };
         match decision {
             Decision::Final(verdict) => {
@@ -397,8 +439,10 @@ impl<'a> Waiter<'a> {
         if self.evidence.is_none() {
             let what = format!("what CI {pr} should have");
             let read = self.read(&what, move || forge.ci_evidence(pr)).await?;
-            ci::head_check(head, pr, &read.head)
-                .map_err(|why| CiStop::new(CiStopKind::MovedHead, why))?;
+            // The next poll tells whether the head moved or is shown late.
+            if ci::head_check(head, pr, &read.head).is_err() {
+                return Ok(None);
+            }
             self.evidence = Some(read);
         }
         // Read of another target, other requirements or other checks than
@@ -445,11 +489,11 @@ impl<'a> Waiter<'a> {
         open: bool,
         unshown: Option<&Unshown>,
     ) -> Result<Option<CiResult>, CiStop> {
-        let elapsed = self.elapsed();
+        let shown_for = self.shown_for();
         let due = open
             && self.how.start
             && self.first_try.is_none()
-            && elapsed >= limits::CI_START_SECONDS;
+            && shown_for >= limits::CI_START_SECONDS;
         if self.forge.kind() == ForgeKind::GitHub {
             if due {
                 self.try_start().await?;
@@ -462,7 +506,7 @@ impl<'a> Waiter<'a> {
                 .unregistered(&change.base, unshown, &BTreeSet::new())
                 .await;
         }
-        if elapsed < limits::CI_NONE_PROBE_SECONDS {
+        if shown_for < limits::CI_NONE_PROBE_SECONDS {
             return Ok(None);
         }
         let configured = if let Some(configured) = self.configured {
@@ -509,6 +553,9 @@ impl<'a> Waiter<'a> {
                     "{kind} has no call that starts {pr}'s CI: waiting as without --start"
                 ));
                 Ok(())
+            }
+            Err(error) if matches!(error.kind, FailureKind::Moved | FailureKind::Elsewhere) => {
+                Err(refused(error.to_string()))
             }
             Err(error) => {
                 self.failed_starts += 1;
@@ -656,6 +703,8 @@ pub(super) async fn gated_wait_after(
         iid,
         how,
         began: pace.now(),
+        shown_since: pace.now(),
+        late: false,
         notes,
         retries: BTreeMap::new(),
         rerun: Vec::new(),

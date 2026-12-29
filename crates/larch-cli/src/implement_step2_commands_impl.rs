@@ -1343,6 +1343,9 @@ include!("implement_step2_commands_route.rs");
 #[cfg(test)]
 mod fixtures {
     use super::*;
+    use larch_test_support::{
+        AnsweringRunner, AskedCommand, ProcessOutputBuilder, RunFolder, git, prepared,
+    };
 
     pub(super) fn test_arguments(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
@@ -1355,45 +1358,50 @@ mod fixtures {
         fs::write(path, text).expect("write fixture file");
     }
 
-    /// Install one executable `scripts/larch.sh` stub under a fixture plugin root.
-    ///
-    /// `state_larch`/`run_launcher` run the verified `larch` entrypoint as a real
-    /// child process (`run_verified_larch_env_in` has no test seam), so exercising
-    /// the launch-and-route path end to end means answering that process for
-    /// real rather than intercepting a Rust-side hook. Unix-only: it shells out
-    /// through a real `#!/usr/bin/env bash` script and sets the executable bit.
-    #[cfg(unix)]
-    pub(super) fn test_stub_larch_sh(plugin_root: &Path, body: &str) {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let script = plugin_root.join("scripts/larch.sh");
-        test_write_fixture(&script, body);
-        let mut permissions = fs::metadata(&script).expect("stub metadata").permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&script, permissions).expect("chmod stub");
+    /// Answer the programs that this thread starts. `larch` answers the words after
+    /// `scripts/larch.sh`. A commit is made as `commit_all` asks for it.
+    pub(super) fn test_answer_programs(
+        larch: impl Fn(&AskedCommand, &[&str]) -> Option<String> + Send + Sync + 'static,
+    ) {
+        crate::programs::set_test_programs(std::sync::Arc::new(AnsweringRunner::new(
+            move |asked| {
+                match &asked.line()[..] {
+                    ["git", "add", "--all"] => Some(asked.git(&["add", "-A"])),
+                    ["git", "commit", "--file", message] => {
+                        // Read from here, so it can't be one of that folder.
+                        assert!(Path::new(message).is_absolute(), "{message}");
+                        let message = fs::read_to_string(message).expect("commit message");
+                        Some(asked.git(&["commit", "-m", &message]))
+                    }
+                    [program, words @ ..] if program.ends_with("/scripts/larch.sh") => {
+                        let said = larch(asked, words)?;
+                        Some(ProcessOutputBuilder::success().stdout(said).build())
+                    }
+                    _ => None,
+                }
+            },
+        )));
     }
 
-    pub(super) fn test_git(root: &Path, args: &[&str]) {
-        let status = std::process::Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture
-            .arg("-C")
-            .arg(root)
-            .args(args)
-            .status()
-            .expect("run git fixture");
-        assert!(status.success(), "git {args:?} failed");
-    }
-
-    pub(super) fn test_init_repo() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("repo");
-        test_git(dir.path(), &["init", "--quiet"]);
-        test_git(dir.path(), &["config", "user.email", "t@example.invalid"]);
-        test_git(dir.path(), &["config", "user.name", "T"]);
+    pub(super) fn test_init_repo() -> RunFolder {
+        let dir = RunFolder::new();
+        git(dir.path(), &["init", "--quiet"]);
         dir
     }
 
+    /// A repository whose only commit, `base`, holds `a.txt`.
+    pub(super) fn test_committed_repo() -> RunFolder {
+        let (repo, ()) = prepared("", |repo| {
+            git(repo, &["init", "--quiet"]);
+            test_write_fixture(&repo.join("a.txt"), "one\n");
+            test_commit_everything(repo, "base");
+        });
+        repo
+    }
+
     pub(super) fn test_commit_everything(root: &Path, message: &str) {
-        test_git(root, &["add", "--all"]);
-        test_git(root, &["commit", "--quiet", "-m", message]);
+        git(root, &["add", "--all"]);
+        git(root, &["commit", "--quiet", "-m", message]);
     }
 
     /// A minimal, otherwise-empty `Step2Request` for one coder.
@@ -1429,6 +1437,7 @@ mod fixtures {
 mod impl_tests {
     use super::*;
     use super::fixtures::*;
+    use larch_test_support::git;
 
     // -- run-dispatch: parse_run_dispatch -----------------------------------
 
@@ -1437,7 +1446,7 @@ mod impl_tests {
         let dir = tempfile::tempdir().expect("tmpdir");
         let repo_root = dir.path().join("repo-root");
         fs::create_dir_all(&repo_root).expect("repo root");
-        test_git(&repo_root, &["init", "--quiet"]);
+        git(&repo_root, &["init", "--quiet"]);
         let plugin_root = dir.path().join("plugin-root");
         fs::create_dir_all(&plugin_root).expect("plugin root");
         test_write_fixture(
@@ -1785,19 +1794,19 @@ mod impl_tests {
         test_write_fixture(&repo.path().join("a.txt"), "hello\n");
         test_commit_everything(repo.path(), "base");
         let sha = head_sha(repo.path());
-        test_git(repo.path(), &["checkout", "--quiet", &sha]);
+        git(repo.path(), &["checkout", "--quiet", "--detach", &sha]);
         assert_eq!(symbolic_branch(repo.path()), "");
         assert_eq!(abbrev_ref(repo.path()), "HEAD");
     }
 
     #[test]
     fn working_tree_reports_staged_unstaged_and_untracked_paths() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
-        test_write_fixture(&repo.path().join("a.txt"), "two\n");
+        let repo = test_committed_repo();
+        // Of another length: gix compares whole seconds, so it can miss a text of the
+        // same length that was written in the second of the first.
+        test_write_fixture(&repo.path().join("a.txt"), "changed\n");
         test_write_fixture(&repo.path().join("staged.txt"), "s\n");
-        test_git(repo.path(), &["add", "staged.txt"]);
+        git(repo.path(), &["add", "staged.txt"]);
         test_write_fixture(&repo.path().join("untracked.txt"), "u\n");
         let tree = working_tree(repo.path()).expect("working tree");
         assert!(tree.dirty());
@@ -1827,9 +1836,7 @@ mod impl_tests {
 
     #[test]
     fn submodule_status_text_lists_declared_roots() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
+        let repo = test_committed_repo();
         test_write_fixture(&repo.path().join(".gitmodules"), "[submodule \"vendor\"]\n\tpath = vendor\n");
         let text = submodule_status_text(repo.path());
         assert!(text.starts_with(' '), "{text:?}");
@@ -1845,9 +1852,10 @@ mod impl_tests {
     fn commit_all_commits_staged_changes() {
         let repo = test_init_repo();
         test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_git(repo.path(), &["add", "a.txt"]);
+        git(repo.path(), &["add", "a.txt"]);
         let message_file = repo.path().join("msg.txt");
         test_write_fixture(&message_file, "test commit\n");
+        test_answer_programs(|_, _| None);
         commit_all(repo.path(), &message_file).expect("commit succeeds");
         assert_ne!(head_sha(repo.path()), "");
     }
@@ -1861,6 +1869,7 @@ mod impl_tests {
         let outside = tempfile::tempdir().expect("outside dir");
         let message_file = outside.path().join("msg.txt");
         test_write_fixture(&message_file, "empty commit\n");
+        test_answer_programs(|_, _| None);
         assert!(commit_all(repo.path(), &message_file).is_err());
     }
 
@@ -1943,9 +1952,7 @@ mod impl_tests {
 
     #[test]
     fn ensure_step2_baseline_writes_the_head_sha_once() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
+        let repo = test_committed_repo();
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         ensure_step2_baseline(tmpdir.path(), Some(repo.path()));
         let baseline =
@@ -1962,9 +1969,7 @@ mod impl_tests {
 
     #[test]
     fn emit_claude_fallback_ensures_baseline_and_clears_scout_state() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
+        let repo = test_committed_repo();
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         for path in clear_external_scout_paths(tmpdir.path()) {
             test_write_fixture(&path, "stale\n");
@@ -2051,9 +2056,7 @@ mod impl_tests {
 
     #[test]
     fn write_prelaunch_baseline_skips_when_answers_present_or_already_captured() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
+        let repo = test_committed_repo();
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let mut state = test_dispatch_state(&tmpdir, repo.path(), "codex");
         state.answers_file = Some(tmpdir.path().join("answers.json"));
@@ -2071,10 +2074,8 @@ mod impl_tests {
 
     #[test]
     fn adopt_spawn_identity_records_baseline_and_branch_on_first_use() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
-        test_git(repo.path(), &["checkout", "--quiet", "-b", "feature-branch"]);
+        let repo = test_committed_repo();
+        git(repo.path(), &["checkout", "--quiet", "-b", "feature-branch"]);
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let mut state = test_dispatch_state(&tmpdir, repo.path(), "codex");
         let bail = adopt_spawn_identity(&mut state);
@@ -2086,9 +2087,7 @@ mod impl_tests {
 
     #[test]
     fn adopt_spawn_identity_rejects_a_coder_mismatch_on_tmpdir_reuse() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
+        let repo = test_committed_repo();
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let mut state = test_dispatch_state(&tmpdir, repo.path(), "codex");
         test_write_fixture(&state.spawn_coder_file, "cursor\n");
@@ -2098,11 +2097,9 @@ mod impl_tests {
 
     #[test]
     fn adopt_spawn_identity_prohibits_detached_head_for_an_issue_anchored_run() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
+        let repo = test_committed_repo();
         let sha = head_sha(repo.path());
-        test_git(repo.path(), &["checkout", "--quiet", &sha]);
+        git(repo.path(), &["checkout", "--quiet", "--detach", &sha]);
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         test_write_fixture(&tmpdir.path().join("session-env.sh"), "ISSUE_NUMBER=123\n");
         let mut state = test_dispatch_state(&tmpdir, repo.path(), "codex");
@@ -2112,10 +2109,7 @@ mod impl_tests {
 
     #[test]
     fn adopt_spawn_identity_prohibits_main_branch_for_an_issue_anchored_run() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
-        test_git(repo.path(), &["branch", "-m", "main"]);
+        let repo = test_committed_repo();
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         test_write_fixture(&tmpdir.path().join("session-env.sh"), "ISSUE_NUMBER=123\n");
         let mut state = test_dispatch_state(&tmpdir, repo.path(), "codex");
@@ -2125,10 +2119,7 @@ mod impl_tests {
 
     #[test]
     fn adopt_spawn_identity_allows_main_branch_for_a_forked_target_run() {
-        let repo = test_init_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "one\n");
-        test_commit_everything(repo.path(), "base");
-        test_git(repo.path(), &["branch", "-m", "main"]);
+        let repo = test_committed_repo();
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         test_write_fixture(
             &tmpdir.path().join("session-env.sh"),

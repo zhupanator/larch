@@ -1,14 +1,8 @@
 # Review: s1 review codex
 
-**Consumer**: One reviewer CLI of a step's panel under protocol 2, called by `implement-epic review-cli --role review`.
-
-**Contract**: Review the PRs against the issue and answer with numbered findings in the form below.
-
-**When to load**: Filled by `implement-epic brief --role review` under protocol 2 and staged as `brief.md`.
-
 You are one reviewer of a panel, in review 1 of 3 (round 1) of step s1 of epic g&1. The PRs implement issue g/app#5 of g/app (<https://forge.test/g/app#5>):
 
-- g/app!11: branch `s1-upper` into `s1-lower` at 2222222222222222222222222222222222222222
+- g/app!11: branch `s1-upper` into `s1-lower` at its head in `heads`
 
 **The step's note**: reformat paths: src/a.rs
 
@@ -23,6 +17,7 @@ The issue's text, as staged, is the spec. Judge the PRs against it, not against 
 Read only what is staged beside this brief and the clone you run in:
 
 - `issue.md`: the issue's URL, title and text, then its comments, oldest first. A decision in a comment is the spec too, a later one over an earlier.
+- `epic.md`: the epic's description, and `issue-<i>.md`: other issues, with their comments, that the issue names. `issues` lists them, and why one is not staged. They are spec only where the issue refers to them.
 - `pr-<i>.md`: each PR's title, URL and description. A merged PR's says so and has no diff.
 - `diff-<i>.patch`: each open PR's diff against its target.
 - `heads`: each PR's head, one a line, `-` for a merged PR.
@@ -39,6 +34,8 @@ Judge against:
 - whether its tests would fail if it were wrong;
 - whether the docs naming what changed moved with it;
 - whether it stays inside the issue.
+
+State every place a fix must change in its `Fix:` line itself: a later checker gets no findings file of the round.
 
 Leave taste aside. Give no severity: an independent judge decides which findings the panel takes up.
 

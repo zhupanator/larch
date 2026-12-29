@@ -201,6 +201,7 @@ pub struct GitRepository {
     transcript_root: PathBuf,
     git: PathBuf,
     environment: TestEnvironment,
+    in_process: bool,
 }
 
 impl GitRepository {
@@ -224,7 +225,8 @@ impl GitRepository {
         &self.transcript_root
     }
 
-    /// Run installed Git with a cleared, fixture-owned environment.
+    /// Run installed Git with a cleared, fixture-owned environment, or
+    /// [`crate::git_try`] in a repository made by [`Self::in_process`].
     ///
     /// # Errors
     /// Returns process-start errors. A nonzero Git exit is captured in the result.
@@ -246,6 +248,38 @@ impl GitRepository {
         self.workspace.write(workspace_relative, contents)
     }
 
+    /// `fixture` made by [`crate::git`], which also carries out every later command
+    /// of this repository. No program is started.
+    ///
+    /// A `SparseCheckout` and a `Submodule` are for larch to read: [`crate::git`]
+    /// refuses the settings that make them, so a later command panics there.
+    ///
+    /// What [`Self::git`] returns then is `git_try`'s: text without its last newline,
+    /// and a failure without an exit code.
+    ///
+    /// # Panics
+    /// When the fixture can't be made, or is one that isn't made in process.
+    #[must_use]
+    pub fn in_process(fixture: GitFixture) -> Self {
+        assert!(
+            matches!(
+                fixture,
+                GitFixture::Unborn
+                    | GitFixture::Detached
+                    | GitFixture::Refs
+                    | GitFixture::Changes
+                    | GitFixture::SparseCheckout
+                    | GitFixture::Submodule
+            ),
+            "{fixture:?} is not made in process"
+        );
+        let mut repository = Self::empty_for(PathBuf::new()).expect("folders of a fixture");
+        repository.in_process = true;
+        crate::git(&repository.root, &["init", "--quiet"]);
+        repository.setup(fixture).expect("a fixture");
+        repository
+    }
+
     /// A private copy of the part `repo` of a stored scenario. It starts no Git.
     ///
     /// # Errors
@@ -258,18 +292,18 @@ impl GitRepository {
 
     /// The folders and the environment of a fixture, without a repository.
     fn empty() -> Result<Self, GitFixtureError> {
+        Self::empty_for(find_git()?)
+    }
+
+    /// [`Self::empty`] for the program `git`, which an in-process one has no path of.
+    fn empty_for(git: PathBuf) -> Result<Self, GitFixtureError> {
         let workspace = TestWorkspace::new()?;
         let root = workspace.create_dir("repo")?;
         let transcript_root = workspace.create_dir("transcripts")?;
-        let git = find_git()?;
-        let git_parent = git.parent().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "installed Git has no parent directory",
-            )
-        })?;
         let helper_bin = workspace.create_dir("bin")?;
-        let mut child_path_entries = vec![git_parent.to_path_buf(), helper_bin];
+        let mut child_path_entries: Vec<_> =
+            git.parent().map(Path::to_path_buf).into_iter().collect();
+        child_path_entries.push(helper_bin);
         for helper in ["basename", "sed", "uname"] {
             let Ok(path) = find_executable(helper) else {
                 continue;
@@ -307,6 +341,7 @@ impl GitRepository {
             transcript_root,
             git,
             environment,
+            in_process: false,
         })
     }
 
@@ -359,6 +394,9 @@ impl GitRepository {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
+        if self.in_process {
+            return Ok(answer_in_process(directory, arguments));
+        }
         let output = Command::new(&self.git) // lint-subprocess-via-runner: ok test-only installed-Git oracle from issue 7730
             .args(arguments)
             .current_dir(directory)
@@ -503,8 +541,7 @@ impl GitRepository {
     fn setup_attributes(&self) -> Result<(), GitFixtureError> {
         let filter = self.workspace.root().join("bin/larch-filter");
         let script = "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$1\" >> \"${0%/*}/../transcripts/filter.log\"\n/bin/cat\n";
-        fs::write(&filter, script)?;
-        fs::set_permissions(&filter, fs::Permissions::from_mode(0o755))?;
+        crate::write_program(&filter, script);
         self.write(
             ".gitattributes",
             b"filtered.txt filter=larch eol=crlf\n*.bin -text\n",
@@ -541,6 +578,9 @@ impl GitRepository {
         self.write("omit/file.txt", b"omit\n")?;
         self.checked(["add", "--all"])?;
         self.checked(["commit", "--quiet", "-m", "sparse seed"])?;
+        if self.in_process {
+            return self.lay_out_sparse_checkout();
+        }
         let init = self.git(["sparse-checkout", "init", "--cone"])?;
         if !init.success() {
             return Err(FixtureSkip {
@@ -555,11 +595,14 @@ impl GitRepository {
 
     fn setup_submodule(&self) -> Result<(), GitFixtureError> {
         let source = self.workspace.create_dir("submodule-source")?;
-        self.checked_at(&source, ["init", "--quiet", "--initial-branch=main"])?;
+        self.checked_at(&source, ["init", "--quiet", "-b", "main"])?;
         fs::write(source.join("child.txt"), b"child\n")?;
         self.checked_at(&source, ["add", "--all"])?;
         self.checked_at(&source, ["commit", "--quiet", "-m", "child"])?;
         self.seed_commit()?;
+        if self.in_process {
+            return self.lay_out_submodule(&source);
+        }
         let output = self.git([
             OsStr::new("-c"),
             OsStr::new("protocol.file.allow=always"),
@@ -578,6 +621,48 @@ impl GitRepository {
         }
         self.checked(["commit", "--quiet", "-am", "add submodule"])?;
         Ok(())
+    }
+
+    /// What `git sparse-checkout set --cone keep` leaves.
+    fn lay_out_sparse_checkout(&self) -> Result<(), GitFixtureError> {
+        self.checked(["update-index", "--skip-worktree", "omit/file.txt"])?;
+        fs::remove_dir_all(self.root.join("omit"))?;
+        self.write(
+            ".git/config.worktree",
+            b"[core]\n\tsparseCheckout = true\n\tsparseCheckoutCone = true\n",
+        )?;
+        self.write(".git/info/sparse-checkout", b"/*\n!/*/\n/keep/\n")?;
+        self.append_settings("[extensions]\n\tworktreeConfig = true\n")
+    }
+
+    /// Settings under which no command runs in process, so they come last.
+    fn append_settings(&self, text: &str) -> Result<(), GitFixtureError> {
+        let config = self.root.join(".git/config");
+        let settings = fs::read_to_string(&config)?;
+        fs::write(config, settings + text)?;
+        Ok(())
+    }
+
+    /// What `git submodule add <source> submodule` leaves, committed.
+    fn lay_out_submodule(&self, source: &Path) -> Result<(), GitFixtureError> {
+        let modules = self.workspace.create_dir("repo/.git/modules")?;
+        let (there, here) = (self.root.join("submodule"), modules.join("submodule"));
+        let words = [OsStr::new("clone"), source.as_os_str(), there.as_os_str()];
+        self.checked(words)?;
+        self.checked_at(&there, ["config", "core.worktree", "../../../submodule"])?;
+        fs::rename(there.join(".git"), &here)?;
+        fs::write(there.join(".git"), "gitdir: ../.git/modules/submodule\n")?;
+        let url = source.display();
+        let declared = format!("[submodule \"submodule\"]\n\tpath = submodule\n\turl = {url}\n");
+        self.write(".gitmodules", declared.as_bytes())?;
+        self.checked(["add", "--", ".gitmodules"])?;
+        let head = self.checked_at(source, ["rev-parse", "HEAD"])?.stdout;
+        let link = format!("160000 {} 0\tsubmodule", String::from_utf8_lossy(&head));
+        crate::index_info(&self.root, &[link.as_bytes()]);
+        self.checked(["commit", "--quiet", "-m", "add submodule"])?;
+        self.append_settings(&format!(
+            "[submodule \"submodule\"]\n\turl = {url}\n\tactive = true\n"
+        ))
     }
 
     pub(crate) fn checked_at<I, S>(
@@ -623,16 +708,13 @@ impl GitRepository {
         self.seed_commit()?;
         let hook = self.root.join(".git/hooks/pre-commit");
         let script = "#!/bin/sh\nprintf 'pre-commit\\n' >> \"${LARCH_GIT_FIXTURE_TRANSCRIPTS}/pre-commit.log\"\n";
-        fs::write(&hook, script)?;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+        crate::write_program(&hook, script);
         let helper = self.workspace.root().join("bin/larch-credential-helper");
         let helper_script = "#!/bin/sh\nprintf 'helper\\n' >> \"${LARCH_GIT_FIXTURE_TRANSCRIPTS}/credential-helper.log\"\nprintf 'username=fixture\\npassword=fixture-secret\\n'\n";
-        fs::write(&helper, helper_script)?;
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755))?;
+        crate::write_program(&helper, helper_script);
         let askpass = self.workspace.root().join("bin/larch-askpass");
         let askpass_script = "#!/bin/sh\nprintf 'askpass\\n' >> \"${LARCH_GIT_FIXTURE_TRANSCRIPTS}/askpass.log\"\nprintf 'fixture-secret\\n'\n";
-        fs::write(&askpass, askpass_script)?;
-        fs::set_permissions(&askpass, fs::Permissions::from_mode(0o755))?;
+        crate::write_program(&askpass, askpass_script);
         self.checked(["config", "commit.gpgSign", "true"])?;
         self.checked(["config", "tag.gpgSign", "true"])?;
         self.checked(["config", "user.signingKey", "fixture-key"])?;
@@ -1087,6 +1169,27 @@ fn render_bytes(output: &mut String, name: &str, bytes: &BoundedBytes) {
         bytes.truncated
     )
     .expect("writing to String cannot fail");
+}
+
+fn answer_in_process<S: AsRef<OsStr>>(
+    directory: &Path,
+    arguments: impl IntoIterator<Item = S>,
+) -> GitCommandOutput {
+    let words: Vec<S> = arguments.into_iter().collect();
+    let words: Vec<&str> = words
+        .iter()
+        .map(|word| word.as_ref().to_str().expect("UTF-8 argument"))
+        .collect();
+    let (code, stdout, stderr) = match crate::git_try(directory, &words) {
+        Ok(said) => (Some(0), said, String::new()),
+        Err(why) => (None, String::new(), why),
+    };
+    GitCommandOutput {
+        code,
+        interrupted: false,
+        stdout: stdout.into_bytes(),
+        stderr: stderr.into_bytes(),
+    }
 }
 
 fn command_output(status: ExitStatus, stdout: Vec<u8>, stderr: Vec<u8>) -> GitCommandOutput {

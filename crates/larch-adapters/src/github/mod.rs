@@ -53,7 +53,7 @@ pub use larch_core::{
     GitHubTokenError as GitHubCredentialError, GitHubTokenErrorKind as GitHubCredentialErrorKind,
 };
 use octocrab::Octocrab;
-use std::{error::Error, fmt, future::Future, path::Path, time::Duration};
+use std::{error::Error, fmt, future::Future, ops::Deref, path::Path, time::Duration};
 use tokio::sync::Mutex;
 use url::Url;
 
@@ -158,15 +158,6 @@ impl GitHubCredential {
 /// arbitrary GraphQL documents to domain callers.
 pub struct OctocrabGitHubService {
     pub(crate) client: Octocrab,
-    /// Client for release-asset binary downloads. It omits the
-    /// `application/vnd.github+json` Accept so the per-request
-    /// `application/octet-stream` Accept is honored; otherwise the GitHub
-    /// asset endpoint returns asset metadata JSON instead of the binary.
-    pub(crate) download_client: Octocrab,
-    /// Client for release-asset uploads. Octocrab sends the credential only
-    /// to its two configured hosts, so this is the one client that names the
-    /// upload host. Its deadlines cover a whole archive.
-    pub(crate) upload_client: Box<Octocrab>,
     pub(crate) policy: GitHubTransportPolicy,
     pub(crate) api_base: Url,
     #[cfg(test)]
@@ -177,13 +168,96 @@ pub struct OctocrabGitHubService {
     test_continuation_base: Option<Url>,
 }
 
+/// The GitHub service of a release command, with the two clients that only
+/// release assets need.
+///
+/// Each client loads the system's certificates, which takes over a tenth of a
+/// second on a Mac, so other commands build [`OctocrabGitHubService`] alone. A
+/// release command builds all three before it changes anything.
+pub struct OctocrabReleaseService {
+    github: OctocrabGitHubService,
+    /// Client for release-asset binary downloads. It omits the
+    /// `application/vnd.github+json` Accept so the per-request
+    /// `application/octet-stream` Accept is honored; otherwise the GitHub
+    /// asset endpoint returns asset metadata JSON instead of the binary.
+    pub(crate) download_client: Octocrab,
+    /// Client for release-asset uploads. Octocrab sends the credential only
+    /// to its two configured hosts, so this is the one client that names the
+    /// upload host. Its deadlines cover a whole archive.
+    pub(crate) upload_client: Octocrab,
+}
+
+impl Deref for OctocrabReleaseService {
+    type Target = OctocrabGitHubService;
+
+    fn deref(&self) -> &Self::Target {
+        &self.github
+    }
+}
+
+impl OctocrabReleaseService {
+    /// Acquire the sole supported credential from `gh` and construct the
+    /// hardened clients.
+    ///
+    /// # Errors
+    /// Fails before network access when `gh` is absent or unauthenticated, its
+    /// output is invalid, or fixed client configuration cannot be constructed.
+    pub async fn from_gh<R: ExternalProcessRunner + ?Sized>(
+        runner: &R,
+        working_directory: &Path,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Self, GitHubClientError> {
+        let credential = acquire_credential(runner, working_directory, cancellation).await?;
+        Self::from_credential(&credential)
+    }
+
+    fn from_credential(credential: &GitHubCredential) -> Result<Self, GitHubClientError> {
+        let github = OctocrabGitHubService::from_credential_with_policy(
+            credential,
+            GitHubTransportPolicy::github_com(),
+        )?;
+        let configuration = |error: octocrab::Error| {
+            GitHubClientError::Configuration(github.redactor.safe_text(error.to_string()))
+        };
+        let download_client = build_client(
+            credential,
+            GitHubTransportPolicy::asset_download(),
+            API_BASE,
+            &OctocrabGitHubService::download_headers(),
+        )
+        .map_err(configuration)?;
+        let upload_client =
+            build_upload_client(credential, API_BASE, UPLOAD_BASE).map_err(configuration)?;
+        Ok(Self {
+            github,
+            download_client,
+            upload_client,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_client(client: Octocrab) -> Self {
+        Self {
+            download_client: client.clone(),
+            upload_client: client.clone(),
+            github: OctocrabGitHubService::with_test_client(client),
+        }
+    }
+
+    /// Point the upload client at a separate upload host, as in production.
+    #[cfg(test)]
+    pub(crate) fn set_test_upload_base(&mut self, token: &str, api_base: &str, upload_base: &str) {
+        self.upload_client =
+            build_upload_client(&GitHubCredential(token.to_owned()), api_base, upload_base)
+                .expect("test upload base must construct the upload client");
+    }
+}
+
 impl OctocrabGitHubService {
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn with_test_client(client: Octocrab) -> Self {
         Self {
-            download_client: client.clone(),
-            upload_client: Box::new(client.clone()),
             client,
             policy: GitHubTransportPolicy::github_com(),
             api_base: Url::parse(API_BASE).expect("fixed API base must be valid"),
@@ -257,11 +331,7 @@ impl OctocrabGitHubService {
         cancellation: &dyn ProcessCancellation,
         policy: GitHubTransportPolicy,
     ) -> Result<Self, GitHubClientError> {
-        refuse_unported_forge(runner, working_directory, cancellation)
-            .await
-            .map_err(GitHubClientError::UnsupportedForge)?;
-        let credential = acquire_github_token(runner, working_directory, cancellation).await?;
-        let credential = GitHubCredential::from(credential);
+        let credential = acquire_credential(runner, working_directory, cancellation).await?;
         Self::from_credential_with_policy(&credential, policy)
     }
 
@@ -286,21 +356,8 @@ impl OctocrabGitHubService {
             .map_err(|error| {
                 GitHubClientError::Configuration(redactor.safe_text(error.to_string()))
             })?;
-        let download_client = build_client(
-            credential,
-            GitHubTransportPolicy::asset_download(),
-            API_BASE,
-            &Self::download_headers(),
-        )
-        .map_err(|error| GitHubClientError::Configuration(redactor.safe_text(error.to_string())))?;
-        let upload_client =
-            build_upload_client(credential, API_BASE, UPLOAD_BASE).map_err(|error| {
-                GitHubClientError::Configuration(redactor.safe_text(error.to_string()))
-            })?;
         Ok(Self {
             client,
-            download_client,
-            upload_client,
             policy,
             api_base: Url::parse(API_BASE).expect("fixed API base must be valid"),
             #[cfg(test)]
@@ -310,14 +367,6 @@ impl OctocrabGitHubService {
             #[cfg(any(test, feature = "test-support"))]
             test_continuation_base: None,
         })
-    }
-
-    /// Point the upload client at a separate upload host, as in production.
-    #[cfg(test)]
-    pub(crate) fn set_test_upload_base(&mut self, token: &str, api_base: &str, upload_base: &str) {
-        self.upload_client =
-            build_upload_client(&GitHubCredential(token.to_owned()), api_base, upload_base)
-                .expect("test upload base must construct the upload client");
     }
 
     #[cfg(test)]
@@ -349,19 +398,8 @@ impl OctocrabGitHubService {
             &Self::required_headers(),
         )
         .expect("test API base and token must construct the client");
-        let download_client = build_client(
-            &credential,
-            GitHubTransportPolicy::asset_download(),
-            api_base.as_str(),
-            &Self::download_headers(),
-        )
-        .expect("test API base and token must construct the download client");
-        let upload_client = build_upload_client(&credential, api_base.as_str(), api_base.as_str())
-            .expect("test API base and token must construct the upload client");
         Self {
             client,
-            download_client,
-            upload_client,
             policy,
             api_base: api_base.clone(),
             test_log_redirect_origin: Some(log_redirect_origin),
@@ -403,6 +441,15 @@ impl OctocrabGitHubService {
     pub(crate) fn with_test_continuation_base(mut self, base: &str) -> Self {
         self.test_continuation_base = Some(Url::parse(base).expect("test continuation base"));
         self
+    }
+
+    /// Whether `url` is on the origin this service asks: GitHub's API.
+    pub(crate) fn is_api_origin(&self, url: &Url) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(base) = &self.test_continuation_base {
+            return base.origin() == url.origin();
+        }
+        self.api_base.origin() == url.origin()
     }
 
     /// Resolve a response-supplied pagination or redirect continuation and
@@ -460,6 +507,18 @@ impl OctocrabGitHubService {
     }
 }
 
+async fn acquire_credential<R: ExternalProcessRunner + ?Sized>(
+    runner: &R,
+    working_directory: &Path,
+    cancellation: &dyn ProcessCancellation,
+) -> Result<GitHubCredential, GitHubClientError> {
+    refuse_unported_forge(runner, working_directory, cancellation)
+        .await
+        .map_err(GitHubClientError::UnsupportedForge)?;
+    let credential = acquire_github_token(runner, working_directory, cancellation).await?;
+    Ok(GitHubCredential::from(credential))
+}
+
 fn build_client(
     credential: &GitHubCredential,
     policy: GitHubTransportPolicy,
@@ -473,7 +532,7 @@ fn build_upload_client(
     credential: &GitHubCredential,
     api_base: &str,
     upload_base: &str,
-) -> octocrab::Result<Box<Octocrab>> {
+) -> octocrab::Result<Octocrab> {
     build_client_with_upload_base(
         credential,
         GitHubTransportPolicy::asset_upload(),
@@ -481,7 +540,6 @@ fn build_upload_client(
         upload_base,
         &OctocrabGitHubService::required_headers(),
     )
-    .map(Box::new)
 }
 
 fn build_client_with_upload_base(
@@ -682,6 +740,23 @@ mod tests {
         let limits: GitHubResponseLimits = service.transport_policy().limits();
         assert_eq!(limits.body_bytes(), 2 * 1024 * 1024);
         assert_eq!(limits.pages(), 20);
+    }
+
+    #[test]
+    fn a_release_service_builds_the_clients_of_its_assets_at_once() {
+        let runtime = LarchRuntime::new().expect("runtime");
+        let credential = GitHubCredential("opaque test credential".to_owned());
+        let service = runtime
+            .block_on(async { OctocrabReleaseService::from_credential(&credential) })
+            .expect("fixed clients should build");
+        assert_eq!(
+            service.redact_diagnostic("opaque test credential").as_str(),
+            "<REDACTED-TOKEN>"
+        );
+        assert_eq!(
+            service.transport_policy(),
+            GitHubTransportPolicy::github_com()
+        );
     }
 
     #[test]

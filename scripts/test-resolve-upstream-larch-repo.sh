@@ -5,6 +5,8 @@ unset IMPLEMENT_TMPDIR DESIGN_TMPDIR REVIEW_TMPDIR RESEARCH_TMPDIR SESSION_TMPDI
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=crates/larch-test-support/isolation/write-program.sh
+source "$SCRIPT_DIR/../crates/larch-test-support/isolation/write-program.sh"
 SOURCE_SCRIPT="$SCRIPT_DIR/resolve-upstream-larch-repo.sh"
 TMPROOT=$(mktemp -d "${TMPDIR:-/tmp}/larch-resolve-upstream.XXXXXX")
 trap 'rm -rf "$TMPROOT"' EXIT
@@ -19,7 +21,7 @@ mkdir -p "$PLUGIN_ROOT/.claude-plugin" "$PLUGIN_ROOT/scripts"
 PLUGIN_ROOT="$(cd "$PLUGIN_ROOT" && pwd -P)"
 printf '{"repository":"character-ai/larch"}\n' >"$PLUGIN_ROOT/.claude-plugin/plugin.json"
 cp "$SOURCE_SCRIPT" "$PLUGIN_ROOT/scripts/resolve-upstream-larch-repo.sh"
-cat >"$PLUGIN_ROOT/scripts/larch.sh" <<'STUB'
+write_program "$PLUGIN_ROOT/scripts/larch.sh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'CLAUDE_PLUGIN_ROOT=%s\n' "${CLAUDE_PLUGIN_ROOT:-}" >"${LARCH_STUB_LOG:?}"
@@ -30,7 +32,7 @@ if [ "${LARCH_STUB_FAIL:-}" = true ]; then
 fi
 printf '%s\n' 'character-ai/larch'
 STUB
-chmod +x "$PLUGIN_ROOT/scripts/larch.sh" "$PLUGIN_ROOT/scripts/resolve-upstream-larch-repo.sh"
+chmod +x "$PLUGIN_ROOT/scripts/resolve-upstream-larch-repo.sh"
 
 set +e
 out=$(LARCH_STUB_LOG="$TMPROOT/delegation.log" "$PLUGIN_ROOT/scripts/resolve-upstream-larch-repo.sh" 2>"$TMPROOT/delegation.err")

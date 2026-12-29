@@ -5,6 +5,7 @@
 //! directory, apart from the run directory and the forge. So a later session
 //! of the epic is held to them too, and nothing of an account is published.
 
+use super::programs::programs;
 use super::{
     Run, bindings,
     ledger::remove_file,
@@ -13,7 +14,6 @@ use super::{
 };
 use crate::child_process::ShutdownScope;
 use larch_adapters::{
-    NoopProcessObserver, TokioProcessRunner,
     account_health::{AccountAdmission, admit_accounts, evidence_path, lock_accounts},
     accounts::{AccountError, evidence_scope},
     runtime::LarchRuntime,
@@ -27,9 +27,9 @@ use larch_core::{
 };
 use sha2::{Digest as _, Sha256};
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 type Decision = Result<AccountDecision, AccountError>;
@@ -143,6 +143,59 @@ impl EpicAccount {
         let state = self.directory.parent().and_then(Path::parent);
         let state = state.ok_or("larch's state has no directory")?;
         lock_accounts(state)
+    }
+
+    /// The facts that hold the epic to its account: all but the loop's lock
+    /// and the processes at work, which say nothing of the account.
+    fn facts(&self) -> Result<BTreeMap<String, String>, String> {
+        let entries = match fs::read_dir(&self.directory) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            entries => entries.map_err(|error| failed(&error))?,
+        };
+        let mut facts = BTreeMap::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| failed(&error))?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name != LOOP
+                && !name.starts_with(RUNNING)
+                && let Some(text) = self.read(&name)?
+            {
+                facts.insert(name, text);
+            }
+        }
+        Ok(facts)
+    }
+
+    /// Whether this record is still to be put at `now`, the record of the
+    /// epic's reference since its repository has another name (#10130). With
+    /// `begun`, an earlier call may have put it there.
+    ///
+    /// # Errors
+    /// Refuses a record at `now` that is not this very one.
+    pub fn moves_to(&self, now: &Self, begun: bool) -> Result<bool, String> {
+        let (own, there) = (self.facts()?, now.facts()?);
+        let moved = begun && own.is_empty();
+        if there.is_empty() || there == own || moved {
+            return Ok(!own.is_empty());
+        }
+        Err("larch's private account record of the epic's new reference is another one than that of the old: this run would go on under an account it did not begin with".to_owned())
+    }
+
+    /// Put this record at `now`, as [`Self::moves_to`] allows.
+    ///
+    /// # Errors
+    /// As [`Self::moves_to`], or a record that can't be written.
+    pub fn relocate(&self, now: &Self) -> Result<(), String> {
+        let _lock = self.lock()?;
+        if !self.moves_to(now, true)? {
+            return Ok(());
+        }
+        // What is there is this record again, or holds no account.
+        match fs::remove_dir_all(&now.directory) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(failed(&error)),
+            _ => {}
+        }
+        fs::rename(&self.directory, &now.directory).map_err(|error| failed(&error))
     }
 
     /// The facts of [`Self::running`]: each one's file and line.
@@ -487,7 +540,7 @@ fn ask(accounts: &Decision, cli: Cli) -> Result<AccountAdmission, String> {
     let runtime = LarchRuntime::current_thread()
         .map_err(|_| "could not start the local runtime".to_owned())?;
     let admission = runtime.block_on(admit_accounts(
-        &TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
+        &programs(),
         accounts,
         &[cli.program()],
         evidence_path(&bindings::env_os).as_deref(),
@@ -693,6 +746,7 @@ fn last_session(step_dir: &Path, cli: Cli) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::locks::stand_ins::StandIn;
     use super::{
         AUDITS, AccountAdmission, Cli, Decision, EPICS, EpicAccount, SystemProcesses,
         held_by_another, in_use_at,
@@ -859,7 +913,8 @@ mod tests {
         )
         .expect("bound");
         assert!(!in_use("work"), "the loop holds no lock");
-        let parent = std::os::unix::process::parent_id();
+        let another = StandIn::new();
+        let parent = another.pid();
         let line = |start: &str| format!("{parent}\t{start}\t/loop\tmark\n");
         fs::write(&lock, line("-")).expect("lock");
         assert!(in_use("work") && !in_use("home"));
@@ -879,7 +934,8 @@ mod tests {
         let running = audit.running(&under(Some("work"))).expect("recorded");
         let (own, line) = audit.runners().expect("runners").remove(0);
         // Another live process under the account, and one that is gone.
-        let parent = std::os::unix::process::parent_id();
+        let another = StandIn::new();
+        let parent = another.pid();
         let digest = line.rsplit('\t').next().expect("a mark");
         audit
             .write("running-1", &format!("{parent}\t-\t/run\t{digest}"))

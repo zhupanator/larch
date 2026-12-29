@@ -8,7 +8,9 @@ use super::{
     binding::{Pace, is_gitlab, with_forge},
     carrying::is_past,
     checkpoint::{durable, not_adopted_line, session_start, unadopt},
-    finding, named_step, posting, read_file, read_optional_file,
+    finding,
+    handles::Holder,
+    named_step, posting, read_file, read_optional_file,
     recording::{StateLock, keep_line},
     recovering::refuse_hiding,
     round_names, step_log,
@@ -854,7 +856,7 @@ fn start_line(
 
 /// The owner brief's land line: the session agent lands a step that merges
 /// after others or has a check around its merge; the owner lands any other.
-fn land_line(run: &Run, step: &Step) -> String {
+fn land_line(step: &Step) -> String {
     if let Some(why) = session_lands(step) {
         // #9207: the session agent, never a loop driver, lands it.
         return format!(
@@ -869,9 +871,7 @@ fn land_line(run: &Run, step: &Step) -> String {
     // #9207: the owner lands before the session records its PRs, so it
     // names them and their agreed heads.
     format!(
-        "You land this step: `\"${{CLAUDE_PLUGIN_ROOT}}/scripts/larch.sh\" implement-epic land --run {} --step {} --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits.{keep}",
-        run.dir.display(),
-        step.name
+        "You land this step: `\"${{CLAUDE_PLUGIN_ROOT}}/scripts/larch.sh\" implement-epic land --handle <handle> --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits.{keep}"
     )
 }
 
@@ -950,7 +950,10 @@ fn builtins(
         ("next", next.to_string()),
         (
             "note_line",
-            format!("**The step's note**: {note}{context_line}"),
+            format!(
+                "**The step's note**: {}{context_line}",
+                brief::note_text(note)
+            ),
         ),
         ("context_line", context_line),
         (
@@ -961,7 +964,7 @@ fn builtins(
                 &start_line(step, now, &super::file_names(dir), next, fix_round(dir)),
             ),
         ),
-        ("land_line", land_line(run, step)),
+        ("land_line", land_line(step)),
     ]
 }
 
@@ -1065,13 +1068,13 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         .then(|| super::fixing::place_clone(at, role, attempt, &panel.changes, &mut values))
         .transpose()?
         .flatten();
-    if role == brief::Role::Owner {
-        owner_values(run, step, &template, &mut values)?;
-    }
+    owner_values(run, (role, step), &template, &mut values)?;
+    let agent = (role, number, round, attempt);
+    place_handle(run, &args.step, &template, agent, &mut values)?;
     let filled = brief::fill(&template, &values, &["context", "findings"])?;
     let part =
         super::debugging::brief_part(run, (&args.step, role.is_panel(), &description), root)?;
-    let filled = filled + &part;
+    let filled = filled + &brief::name_part(role, part, root, &run.dir);
     let suffix = if number > 1 {
         format!("-{number}")
     } else {
@@ -1093,8 +1096,33 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         run.save_lists(&lists)?;
     }
     let mut lines = brief_lines(&path, &description, !role.is_panel());
-    lines.extend(clone_note);
+    lines.extend(launch_lines(role).into_iter().chain(clone_note));
     Ok(Outcome::ok(lines))
+}
+
+/// The handle of an owner's or a fixer's calls, for a template that has one
+/// (#10050): `agent` is its role, its number, its round and its attempt.
+///
+/// # Errors
+/// Refuses another role's template, and names a record it can't write.
+fn place_handle(
+    run: &Run,
+    step: &str,
+    template: &str,
+    (role, number, round, attempt): (brief::Role, u32, u32, Option<u32>),
+    values: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    if !template.contains("{{handle}}") {
+        return Ok(());
+    }
+    let holder = match (role, attempt) {
+        (brief::Role::Owner, _) => Holder::Owner(number),
+        (brief::Role::Fixer, Some(attempt)) => Holder::Fixer { round, attempt },
+        _ => return Err(format!("no handle for a {}'s brief", role.word())),
+    };
+    let handle = super::handles::make(run, Some(step), holder)?;
+    values.insert("handle".to_owned(), handle);
+    Ok(())
 }
 
 /// Protocol 2's owner brief's values beyond the built-ins (#9207): the
@@ -1105,10 +1133,13 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
 /// Refuses a step with no issue, and an issue the forge cannot read.
 fn owner_values(
     run: &Run,
-    step: &Step,
+    (role, step): (brief::Role, &Step),
     template: &str,
     values: &mut BTreeMap<String, String>,
 ) -> Result<(), String> {
+    if role != brief::Role::Owner {
+        return Ok(());
+    }
     // #9207: the owner makes its clones with `clone`, after its brief, so
     // its clone-call sentence names the one `clone` printed.
     if template.contains("{{clone}}") {
@@ -1131,7 +1162,11 @@ fn owner_values(
 fn template_text(template: &Path, role: brief::Role, root: Option<&str>) -> Result<String, String> {
     let text = read_file(&owner_template(template, role, root.is_some()))?;
     match root {
-        Some(root) => brief::fill_root(&text, root),
+        Some(root) => Ok(brief::name_paths(
+            role,
+            &brief::fill_root(&text, root)?,
+            root,
+        )),
         None => Ok(text),
     }
 }
@@ -1152,6 +1187,14 @@ fn owner_template(template: &Path, role: brief::Role, v2: bool) -> PathBuf {
         Some(newer) if v2 && role == brief::Role::Owner && shipped && newer.is_file() => newer,
         _ => template.to_path_buf(),
     }
+}
+
+/// What `brief` prints after [`brief_lines`] for a role with an agent type of
+/// its own (#9827).
+fn launch_lines(role: brief::Role) -> Vec<String> {
+    role.launch().map_or_else(Vec::new, |(agent, effort)| {
+        vec![format!("agent-type {agent}"), format!("effort {effort}")]
+    })
 }
 
 /// What `brief` prints: the brief's path and description, then, for a brief
@@ -1190,7 +1233,9 @@ fn place_builtins(
         let value = extra.remove(key).unwrap_or(value);
         if template.contains(&format!("{{{{{key}}}}}")) {
             let value = match root {
-                Some(root) if key == "land_line" => brief::fill_root(&value, root)?,
+                Some(root) if key == "land_line" => {
+                    brief::name_root(&brief::fill_root(&value, root)?, root)
+                }
                 _ => value,
             };
             values.entry(key.to_owned()).or_insert(value);

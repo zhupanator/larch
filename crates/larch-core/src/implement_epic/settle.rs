@@ -8,7 +8,7 @@
 //! owner never counts votes. It reads only the files it is given; the CLI
 //! reads them from the step directory in one scan.
 
-use super::{caps, finding_origin, inputs, rounds, sorting::record, timeline::Settled};
+use super::{caps, finding_origin, inputs, rounds, sorting::record, staging, timeline::Settled};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The owner's party name.
@@ -1063,10 +1063,31 @@ fn read_triage(
     let mut faults = Vec::new();
     let triage = parse_triage(round, text, &mut faults);
     let panel = check_findings(round, &triage, files, migrated, &mut faults);
+    unstaged(round, &triage, files, &mut faults);
     if faults.is_empty() {
         Ok((triage, panel))
     } else {
         Err(faults)
+    }
+}
+
+/// A fix that sends its checker to a round file it is not given. A round past
+/// its triage, with a vote or a compiled list, keeps the fixes it has.
+fn unstaged(
+    round: u32,
+    triage: &Triage,
+    files: &BTreeMap<String, String>,
+    faults: &mut Vec<String>,
+) {
+    let past =
+        files.contains_key(&format!("findings-{round}.md")) || !votes_of(round, files).is_empty();
+    if past {
+        return;
+    }
+    for fix in triage.items.values().flat_map(|item| &item.fixes) {
+        if let Some(file) = staging::unstaged_file(&fix.text) {
+            faults.push(staging::unstaged_fault(&format!("fix {}", fix.id), file));
+        }
     }
 }
 

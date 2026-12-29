@@ -1,6 +1,8 @@
 //! Typed, injectable external-process execution port.
 
+use crate::checked_run::CheckProgram;
 use crate::{SafeText, env};
+use serde_json::Value;
 use std::{
     error::Error,
     ffi::{OsStr, OsString},
@@ -354,6 +356,8 @@ pub enum ExternalProgram {
     GitHub(GitHubCliOperation),
     GitLab(GitLabCliOperation),
     HostUtility(HostUtilityProgram),
+    /// A check that `checks run` runs for an agent (#10053).
+    Check(CheckProgram),
     /// A fixed larch program derived from a validated plugin root.
     Larch(LarchProgram),
 }
@@ -442,6 +446,7 @@ impl ExternalProgram {
             Self::HostUtility(program) => OsStr::new(program.executable()),
             Self::Larch(program) => program.executable(),
             Self::Formatter(program) => OsStr::new(program.executable()),
+            Self::Check(program) => OsStr::new(program.executable()),
         }
     }
 
@@ -459,6 +464,7 @@ impl ExternalProgram {
             Self::HostUtility(program) => program.operation(),
             Self::Larch(program) => program.operation(),
             Self::Formatter(_) => "implement-epic.reformat-formatter",
+            Self::Check(_) => "checks.run",
         }
     }
 
@@ -475,6 +481,9 @@ impl ExternalProgram {
             Self::Larch(program) => program.reason(),
             Self::Formatter(_) => {
                 "an allow-listed formatter named by a trusted /implement-epic reformat block"
+            }
+            Self::Check(_) => {
+                "one supported check whose words `checks run` holds against a closed list of forms"
             }
         }
     }
@@ -495,6 +504,7 @@ impl ExternalProgram {
             | Self::Scanner(_)
             | Self::HostUtility(_)
             | Self::Larch(_)
+            | Self::Check(_)
             | Self::Formatter(_) => {}
         }
     }
@@ -709,6 +719,16 @@ pub enum ChildEnvironment {
     CargoProfileDevDebug,
     /// Debug-info suppression for the test profile of the bounded Rust Clippy hook.
     CargoProfileTestDebug,
+    /// Where the caller's Cargo keeps its registry and configuration.
+    CargoHome,
+    /// Where the caller's rustup keeps its toolchains.
+    RustupHome,
+    /// The toolchain the caller chose over the checkout's own.
+    RustupToolchain,
+    /// Where the caller has Cargo build.
+    CargoTargetDir,
+    /// Where the caller's pre-commit keeps its hooks.
+    PreCommitHome,
 }
 
 impl ChildEnvironment {
@@ -837,6 +857,11 @@ impl ChildEnvironment {
             Self::CargoIncremental => "CARGO_INCREMENTAL",
             Self::CargoProfileDevDebug => "CARGO_PROFILE_DEV_DEBUG",
             Self::CargoProfileTestDebug => "CARGO_PROFILE_TEST_DEBUG",
+            Self::CargoHome => "CARGO_HOME",
+            Self::RustupHome => "RUSTUP_HOME",
+            Self::RustupToolchain => "RUSTUP_TOOLCHAIN",
+            Self::CargoTargetDir => "CARGO_TARGET_DIR",
+            Self::PreCommitHome => "PRE_COMMIT_HOME",
         }
     }
 
@@ -906,6 +931,29 @@ impl fmt::Display for ProcessRequestError {
 
 impl Error for ProcessRequestError {}
 
+/// Keeps standard input open after its bytes, for a server that stops at the
+/// end of its input and drops what it has not answered by then.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StdinHold {
+    /// The id of the request whose answer is the last one needed. The input
+    /// closes when that answer is complete.
+    pub answer: i64,
+    /// The input closes after this time without the answer too.
+    pub limit: Duration,
+}
+
+impl StdinHold {
+    /// The answer in `line`, or `None` for anything else a server says: other
+    /// answers, notifications, its own requests, and what is no message.
+    #[must_use]
+    pub fn answer_in(self, line: &str) -> Option<Value> {
+        let message: Value = serde_json::from_str(line).ok()?;
+        let answers = message.get("result").is_some() || message.get("error").is_some();
+        let asked = message.get("id").and_then(Value::as_i64) == Some(self.answer);
+        (answers && asked).then_some(message)
+    }
+}
+
 /// Complete input for one owned child process.
 #[derive(Clone, Eq, PartialEq)]
 pub struct ProcessRequest {
@@ -914,7 +962,7 @@ pub struct ProcessRequest {
     working_directory: PathBuf,
     environment: Vec<(ChildEnvironment, OsString)>,
     stdin: Vec<u8>,
-    stdin_open: Duration,
+    stdin_hold: Option<StdinHold>,
     timeout: Duration,
     shutdown_grace: Duration,
     output_limit: NonZeroUsize,
@@ -983,7 +1031,7 @@ impl ProcessRequest {
             working_directory,
             environment: Vec::new(),
             stdin: Vec::new(),
-            stdin_open: Duration::ZERO,
+            stdin_hold: None,
             timeout,
             shutdown_grace,
             output_limit,
@@ -1007,18 +1055,17 @@ impl ProcessRequest {
         self
     }
 
-    /// Keep the child's standard input open for `open` after its bytes, for a
-    /// server that stops at end of input and answers before it.
+    /// Keep the child's standard input open after its bytes, or close it at once.
     #[must_use]
-    pub const fn with_stdin_open_for(mut self, open: Duration) -> Self {
-        self.stdin_open = open;
+    pub const fn with_stdin_hold(mut self, hold: Option<StdinHold>) -> Self {
+        self.stdin_hold = hold;
         self
     }
 
-    /// How long standard input stays open after its bytes.
+    /// What keeps standard input open after its bytes.
     #[must_use]
-    pub const fn stdin_open(&self) -> Duration {
-        self.stdin_open
+    pub const fn stdin_hold(&self) -> Option<StdinHold> {
+        self.stdin_hold
     }
 
     /// Also end what the child leaves in its process group when it exits

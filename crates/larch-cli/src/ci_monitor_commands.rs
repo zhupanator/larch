@@ -1,5 +1,6 @@
 //! Rust owner for `ci decide`, `ci status`, and the CI polling loop.
 
+use crate::programs::programs;
 use crate::{
     argparse_compat::{
         ParsedCommandLine, missing, option_text as text, parse_python_int, parse_with_flags,
@@ -8,8 +9,7 @@ use crate::{
 };
 use clap::Args;
 use larch_adapters::{
-    FetchRequest, GitCli, GitCliError, GitCliPolicy, GitRefspec, GitRemote, TokioProcessRunner,
-    classify_process_error,
+    FetchRequest, GitCli, GitCliError, GitCliPolicy, GitRefspec, GitRemote, classify_process_error,
     github::OctocrabGitHubService,
     runtime::{Cancellation, LarchRuntime, ShutdownSignal, wait_for_shutdown_signal},
 };
@@ -485,7 +485,7 @@ fn live_status(arguments: &StatusArguments) -> Result<CiStatus, String> {
     let runtime = LarchRuntime::new().map_err(|error| error.to_string())?;
     let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
     runtime.block_on(async {
-        let runner = TokioProcessRunner::default();
+        let runner = programs();
         let cancellation = Cancellation::new();
         let service = OctocrabGitHubService::from_gh(&runner, &cwd, &cancellation)
             .await
@@ -498,7 +498,7 @@ fn live_wait(arguments: &WaitArguments) -> Result<WaitCompletion, String> {
     let runtime = LarchRuntime::new().map_err(|error| error.to_string())?;
     let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
     runtime.block_on(async {
-        let runner = TokioProcessRunner::default();
+        let runner = programs();
         let cancellation = Cancellation::new();
         let work = async {
             let service = OctocrabGitHubService::from_gh(&runner, &cwd, &cancellation)
@@ -976,7 +976,7 @@ mod tests {
     #[test]
     #[rustfmt::skip]
     fn behind_state_detects_the_squash_merge_subject() {
-        let repository=GitRepository::builder(GitFixture::Refs).build().unwrap(); repository.write("next.txt",b"next\n").unwrap();
+        let repository=GitRepository::in_process(GitFixture::Refs); repository.write("next.txt",b"next\n").unwrap();
         for args in [&["add","next.txt"][..],&["commit","--quiet","-m","Port monitor (#7)"][..],&["update-ref","refs/remotes/origin/main","HEAD"][..],&["reset","--hard","HEAD^"][..]] { assert!(repository.git(args).unwrap().success()); }
         assert_eq!(behind_state(repository.root(),&query()).unwrap(),(1,true));
     }

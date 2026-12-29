@@ -21,6 +21,7 @@ mod http;
 mod issue;
 mod issue_forge;
 mod lift_section;
+mod linked_program;
 mod process;
 mod process_identity;
 mod run_forge;
@@ -62,6 +63,7 @@ pub use issue_forge::{
     serve_gitlab,
 };
 pub use lift_section::legacy_lift_section;
+pub use linked_program::link_program;
 pub use process::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder};
 pub use process_identity::{
     FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess, FakeProcessHost, fake_registry_entry,

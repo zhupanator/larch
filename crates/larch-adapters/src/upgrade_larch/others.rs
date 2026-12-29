@@ -281,10 +281,10 @@ impl Install {
             .project_path
             .as_ref()
             .map_or_else(String::new, |path| format!(", {}", path.display()));
-        let account = registry.0.map_or_else(String::new, |config| {
+        let held_in = registry.0.map_or_else(String::new, |config| {
             format!(", in the plugin registry of {}", config.display())
         });
-        format!("{scope} scope{directory}{account}")
+        format!("{scope} scope{directory}{held_in}")
     }
 
     /// How to bring it to the release, where larch may: to install it anew if

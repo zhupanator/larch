@@ -104,7 +104,15 @@ pub fn stop_family(host: &dyn Host, root: u32) -> Result<(), String> {
 ///
 /// A root is given with whether its end was taken. If so, its pid can be
 /// another program's by now, unless its group still has members.
-pub fn stop_seen(host: &dyn Host, roots: &[(u32, bool)], mut seen: Seen) -> Result<bool, String> {
+///
+/// What is found also goes to the record in `directory` before it gets a
+/// signal: whoever tries again after an error must find it without its parent.
+pub fn stop_seen(
+    host: &dyn Host,
+    directory: &Path,
+    roots: &[(u32, bool)],
+    mut seen: Seen,
+) -> Result<bool, String> {
     for attempt in 0..10 {
         let processes = host.processes()?;
         for (root, taken) in roots {
@@ -118,12 +126,14 @@ pub fn stop_seen(host: &dyn Host, roots: &[(u32, bool)], mut seen: Seen) -> Resu
         if left.is_empty() {
             return Ok(true);
         }
-        seen.extend(
-            processes
-                .into_iter()
-                .filter(|process| left.contains(&process.pid))
-                .map(|process| (process.pid, process.started)),
-        );
+        let found: Vec<Process> = processes
+            .into_iter()
+            .filter(|process| left.contains(&process.pid))
+            .collect();
+        // Without the record they are stopped all the same.
+        let _ = record(directory, &found);
+        let found = found.into_iter();
+        seen.extend(found.map(|process| (process.pid, process.started)));
         host.signal(if attempt == 0 { "-TERM" } else { "-KILL" }, &left);
         host.sleep(Duration::from_millis(500));
     }
@@ -139,7 +149,7 @@ pub fn stop(host: &dyn Host, directory: &Path) -> Result<(), String> {
         .filter_map(|line| line.split_once('\t'))
         .filter_map(|(pid, started)| Some((pid.parse().ok()?, started.to_owned())))
         .collect();
-    if !stop_seen(host, &[], seen)? {
+    if !stop_seen(host, directory, &[], seen)? {
         return Err(format!(
             "programs of an ended run still run, see {}",
             path.display()
@@ -183,6 +193,24 @@ mod tests {
         host.show(&[ours, reused]);
         stop(&host, directory.path()).expect("stopped");
         assert_eq!(host.signalled(), [10]);
+    }
+
+    /// The shell ends at the first signal, and what it had just started does
+    /// not. The look between the two signals fails.
+    #[test]
+    fn a_program_found_while_stopping_is_found_again_after_an_error() {
+        let directory = tempfile::tempdir().expect("directory");
+        let shell = process(10, 1, 10, "sh");
+        let host = FakeHost::default();
+        host.show(&[shell.clone(), process(11, 10, 11, "late")]);
+        host.stubborn.set(Some(11));
+        record(directory.path(), std::slice::from_ref(&shell)).expect("record");
+        let seen = [(10, shell.started)].into();
+        let ended = stop_seen(&host, directory.path(), &[(10, false)], seen);
+        assert_eq!(ended, Err("ps failed".to_owned()));
+        assert_eq!(host.signalled(), [10]);
+        stop(&host, directory.path()).expect("stopped");
+        assert_eq!(host.signalled(), [10, 11]);
     }
 
     /// One of the few tests with real programs: only they show that a program

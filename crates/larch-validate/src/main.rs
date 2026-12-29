@@ -310,11 +310,7 @@ fn wait(host: &dyn Host, root: &Path) -> Result<String, String> {
         // Look at the worker first: it writes the status before it ends.
         let alive = request.is_alive()?;
         if let Some(status) = request.status() {
-            let others = fs::read_to_string(request.path(worker::FAILED_TOO));
-            return tell(&Git::new(host, root), &request, &status).map_err(|why| match others {
-                Ok(others) => format!("{why}\n\n== In the same run:\n{}", others.trim_end()),
-                Err(_) => why,
-            });
+            return tell(&Git::new(host, root), &request, &status);
         }
         if !alive {
             children::stop(host, &request.directory)?;
@@ -344,13 +340,17 @@ fn tell(git: &Git, request: &Request, status: &str) -> Result<String, String> {
     if status.starts_with("PASS") {
         return Ok(status.to_owned());
     }
-    if let Some(why) = status.strip_prefix("MACHINE") {
-        return Err(format!("machine problem, no failed test:{why}"));
-    }
-    Err(status
-        .strip_prefix("FAIL ")
-        .unwrap_or("the result can't be read")
-        .to_owned())
+    let why = status.strip_prefix("MACHINE").map_or_else(
+        || {
+            let why = status.strip_prefix("FAIL ");
+            why.unwrap_or("the result can't be read").to_owned()
+        },
+        |why| format!("machine problem, no failed test:{why}"),
+    );
+    Err(match fs::read_to_string(request.path(worker::FAILED_TOO)) {
+        Ok(others) => format!("{why}\n\n== In the same run:\n{}", others.trim_end()),
+        Err(_) => why,
+    })
 }
 
 #[cfg(test)]
@@ -415,8 +415,10 @@ mod tests {
 
         let (clone, request, _alive, host) = asked();
         request.end("PASS in 5 s\n").expect("end");
+        fs::write(request.path(worker::FAILED_TOO), "build failed\n").expect("another");
         host.answers(|_| Some((Some(0), HEAD.replace('1', "2"))));
         let why = wait(&host, clone.path()).expect_err("another commit");
         assert!(why.contains("this result is not of 2222"), "{why}");
+        assert!(!why.contains("build failed"), "{why}");
     }
 }

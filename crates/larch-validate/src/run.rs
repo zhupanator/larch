@@ -92,8 +92,14 @@ impl Run<'_> {
         let mut active = Vec::new();
         let mut failures = BTreeMap::new();
         let ended = self.go(steps, &mut active, &mut failures);
-        // Both are tried, whatever comes of the other.
-        let stopped = [self.stop(active), children::stop(self.host, self.directory)];
+        // What has ended by itself has its own result, whatever ended the run.
+        let taken = self.take_ended(&mut active, &mut BTreeSet::new(), &mut failures);
+        // Each is tried, whatever comes of the others.
+        let stopped = [
+            taken,
+            self.stop(active),
+            children::stop(self.host, self.directory),
+        ];
         let left: Vec<String> = stopped.into_iter().filter_map(Result::err).collect();
         Report {
             failures: failures.into_values().collect(),
@@ -186,13 +192,14 @@ impl Run<'_> {
         }
         children::record(self.directory, &all)?;
         let during = names(active);
+        // Nobody waits for a cancelled run, so it waits for no memory.
+        if !(self.goes_on)(&during) {
+            return Ok(Some(End::Cancelled { during }));
+        }
         let memory = memory_kib(&processes);
         if memory > self.memory_limit_kib {
             let megabytes = memory / 1024;
             return Ok(Some(End::Memory { megabytes, during }));
-        }
-        if !(self.goes_on)(&during) {
-            return Ok(Some(End::Cancelled { during }));
         }
         Ok(None)
     }
@@ -239,7 +246,7 @@ impl Run<'_> {
                 }
             }
             // What a step leaves running would disturb the others.
-            if !children::stop_seen(self.host, &[root], one.seen)? {
+            if !children::stop_seen(self.host, self.directory, &[root], one.seen)? {
                 return Err(format!("programs that {} left still run", one.name));
             }
         }
@@ -266,7 +273,7 @@ impl Run<'_> {
         let roots: Vec<(u32, bool)> = steps.iter().map(|one| (one.program.pid(), false)).collect();
         let seen = steps.iter().flat_map(|one| one.seen.clone()).collect();
         let mut wrong = Vec::new();
-        match children::stop_seen(self.host, &roots, seen) {
+        match children::stop_seen(self.host, self.directory, &roots, seen) {
             Ok(true) => {}
             Ok(false) => wrong.push(format!("programs of {stopped} still run")),
             Err(why) => wrong.push(why),
@@ -430,6 +437,18 @@ mod tests {
         assert_eq!(failed(&outcome), ["two"]);
         assert!(matches!(outcome.end, Some(End::Memory { .. })));
         assert_eq!(failing.signalled(), [100]);
+    }
+
+    #[test]
+    fn a_failure_at_the_look_that_ends_the_run_is_kept() {
+        let host = FakeHost::default();
+        host.answers(|line| Some((Some(i32::from(line == "one")), String::new())));
+        host.lasting.replace(vec![("one", 5), ("two", 60)]);
+        host.grows_at.set(Some((5, 2048)));
+        let steps = [step("one", &[]), step("two", &[])];
+        let (outcome, _) = run(&host, &steps, &|_| true);
+        assert_eq!(failed(&outcome), ["one"]);
+        assert!(matches!(outcome.end, Some(End::Memory { .. })));
     }
 
     #[test]

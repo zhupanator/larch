@@ -9,7 +9,7 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | Command | What it does |
 |---|---|
 | `make validate-tools` | Installs the pinned tools. Needed once, and again when a pin changes. |
-| `make validate-quick` | For use while working. Runs the linters on the changed files, Clippy and the tests of the affected packages at the same time. A failed linter ends the other two. One at a time in a clone. Gives no receipt. |
+| `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages, then these tests. A failed linter ends the rest. One at a time in a clone. Gives no receipt. |
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
 | `make validate PR=<number>` | The same, and starts the receipt check of that pull request once the code passed. A failure is left to the worker below, which confirms it before anything is reported. |
 | `make validate-watch` | Starts the worker that does this for every open pull request, unless it runs. `make validate` and `make validate-quick` do so too. |

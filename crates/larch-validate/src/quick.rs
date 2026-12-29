@@ -1,5 +1,6 @@
-//! `make validate-quick`: the linters on the changed files, and Clippy and the
-//! tests of what a change affects, all at the same time. It gives no receipt.
+//! `make validate-quick`: at the same time the linters on the changed files, and
+//! Clippy and the build of the tests of what a change affects; then these tests.
+//! It gives no receipt.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -283,7 +284,15 @@ mod tests {
             Some((Some(0), text.to_owned()))
         });
         run(&host, root.path(), 1).expect("a pass");
-        assert!(host.was_asked("cargo test --package larch-a --all-features"));
+        let build = "cargo test --package larch-a --all-features --locked --no-run";
+        let clippy = "cargo clippy --package larch-a";
+        let tests = "cargo test --package larch-a --all-features --locked --no-fail-fast";
+        assert!(host.was_asked(tests));
+        {
+            let asked = host.asked.borrow();
+            let at = |part: &str| asked.iter().position(|line| line.contains(part));
+            assert!(at(clippy).max(at(build)) < at(tests), "{asked:?}");
+        }
         assert!(!host.was_asked("larch-b"));
         assert!(host.was_asked("validate-linters VALIDATE_CHANGED=1"));
     }

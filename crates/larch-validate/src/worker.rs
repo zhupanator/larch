@@ -388,14 +388,20 @@ impl Worker<'_> {
                 format!("{kind}{}", tell(one))
             })
             .collect();
-        if !others.is_empty() {
-            write_whole(&self.request.path(FAILED_TOO), &others.join("\n"))?;
+        if found.is_some() {
+            write_whole(&self.request.path(FAILED_CHECK), &first.step)?;
         }
-        if found.is_none() {
-            return Ok(Stop::Broken(tell(first)));
+        if !others.is_empty()
+            && let Err(why) = write_whole(&self.request.path(FAILED_TOO), &others.join("\n"))
+        {
+            // It hides nothing of the first.
+            self.progress(&why);
         }
-        write_whole(&self.request.path(FAILED_CHECK), &first.step)?;
-        Ok(Stop::Failed(tell(first)))
+        Ok(if found.is_some() {
+            Stop::Failed(tell(first))
+        } else {
+            Stop::Broken(tell(first))
+        })
     }
 
     /// Add a line to the request's `progress`, and a new file to each directory
@@ -524,10 +530,6 @@ mod tests {
             host,
         }
     }
-
-    /// How long the host sleeps between a signal and the look that finds the
-    /// programs gone.
-    const STOPPING_S: u64 = 1;
 
     fn result(scene: &Scene, measure: bool) -> String {
         let worker = Worker {
@@ -671,6 +673,32 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_request_ends_no_other_for_the_memory() {
+        let scene = scene(false, "");
+        let (waiting, _alive) = scene.queue.add("y").expect("another request");
+        scene.host.lasting.replace(vec![("rust-clippy", 90)]);
+        scene.host.grows_at.set(Some((20, MEMORY_LIMIT_KIB + 1)));
+        let cancel = scene.request.path(CANCEL);
+        scene.host.appears.replace(Some((20, cancel)));
+        let status = result(&scene, false);
+        assert!(status.starts_with("FAIL cancelled during"), "{status}");
+        assert_eq!(waiting.status(), None);
+    }
+
+    #[test]
+    fn a_report_that_cannot_be_written_hides_no_finding() {
+        let scene = scene_where(false, |line| {
+            let fails = line.contains("cargo fetch") || line.contains("validate-linters");
+            fails.then_some(Some(1))
+        });
+        scene.host.lasting.replace(vec![("validate-linters", 9)]);
+        fs::create_dir(scene.request.path(FAILED_TOO)).expect("in the way");
+        let status = result(&scene, false);
+        assert!(status.starts_with("FAIL linters failed"), "{status}");
+        assert!(scene.request.path(FAILED_CHECK).exists());
+    }
+
+    #[test]
     fn a_cancel_after_the_last_look_leaves_no_receipt() {
         let scene = scene(false, "");
         scene.host.lasting.replace(vec![("--clean", 2)]);
@@ -741,7 +769,7 @@ mod tests {
         assert!(result(&scene, false).starts_with("MACHINE fseventsd grew"));
         assert!(waiting.status().expect("ended too").starts_with("MACHINE"));
         assert!(!scene.host.was_asked("git push"));
-        assert_eq!(scene.host.clock.get(), MACHINE_WAIT_S + STOPPING_S);
+        assert_eq!(scene.host.clock.get(), MACHINE_WAIT_S);
         assert!(
             hold(&scene.host, &scene.queue, MEMORY_LIMIT_KIB)
                 .expect("hold")
@@ -791,7 +819,7 @@ mod tests {
         scene.host.memory.replace(memory);
         assert!(result(&scene, false).starts_with("MACHINE fseventsd grew"));
         assert!(scene.host.was_asked("--remerge-diff"));
-        assert_eq!(scene.host.clock.get(), MACHINE_WAIT_S + STOPPING_S);
+        assert_eq!(scene.host.clock.get(), MACHINE_WAIT_S);
     }
 
     #[test]
@@ -800,9 +828,9 @@ mod tests {
         // them and leaves 3 s. The second sleeps these and ends a second late.
         let grown = MEMORY_LIMIT_KIB + 1;
         let mut memory = vec![grown; 88];
-        // The look that ends the first pause, and five from the growth in the
-        // first checks to the first look of the second pause.
-        memory.extend([1, grown, grown, grown, grown, grown, 1]);
+        // The look that ends the first pause, and four from the growth in the
+        // first check to the first look of the second pause.
+        memory.extend([1, grown, grown, grown, grown, 1]);
         for (late, ended) in [(1, "MACHINE fseventsd grew"), (0, "PASS")] {
             let scene = scene(false, "");
             fs::write(scene.queue.root.join(HOLD), "fseventsd grew").expect("hold");
@@ -814,9 +842,9 @@ mod tests {
             assert_eq!(
                 waited,
                 if late == 1 {
-                    MACHINE_WAIT_S + 1 + STOPPING_S + late
+                    MACHINE_WAIT_S + 1
                 } else {
-                    88 * 30 + STOPPING_S
+                    88 * 30
                 }
             );
         }

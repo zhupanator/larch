@@ -38,6 +38,9 @@ pub struct FakeHost {
     pub blind: Cell<bool>,
     /// How many looks work before every later one fails.
     pub sighted: Cell<Option<u32>>,
+    /// This program outlives its first signal, and the look after that fails.
+    pub stubborn: Cell<Option<u32>>,
+    blinks: Cell<bool>,
     /// No signal ends a program.
     pub immortal: Cell<bool>,
     /// Calls that contain this don't end in time.
@@ -194,7 +197,7 @@ impl Host for FakeHost {
             self.blind.set(left == 0);
             self.sighted.set(Some(left.saturating_sub(1)));
         }
-        if self.blind.get() {
+        if self.blind.get() || self.blinks.take() {
             return Err("ps failed".to_owned());
         }
         let mut memory = self.memory.borrow_mut();
@@ -219,7 +222,12 @@ impl Host for FakeHost {
         if self.immortal.get() {
             return;
         }
-        self.signalled.borrow_mut().extend(pids);
+        let mut pids = pids.clone();
+        if self.stubborn.get().is_some_and(|pid| pids.remove(&pid)) {
+            self.stubborn.set(None);
+            self.blinks.set(true);
+        }
+        self.signalled.borrow_mut().extend(&pids);
         self.processes
             .borrow_mut()
             .retain(|process| !pids.contains(&process.pid));

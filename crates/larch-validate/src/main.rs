@@ -21,6 +21,7 @@ mod queue;
 mod quick;
 mod report;
 mod run;
+mod suite;
 mod tools;
 mod watch;
 mod worker;
@@ -60,7 +61,7 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
     };
     let (verb, rest) = arguments
         .split_first()
-        .ok_or("usage: larch-validate start|wait|quick|tools|check|watch")?;
+        .ok_or("usage: larch-validate start|wait|quick|tools|check|recall|watch")?;
     match verb.as_str() {
         "start" => start(&machine, &root, &Options::parse(rest)?)?,
         "wait" => println!("{}", wait(&machine, &root)?),
@@ -69,25 +70,10 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
             quick::run(&machine, &root, memory_limit_kib()?)?;
         }
         "heavy" => heavy(rest)?,
-        "heavy-worker" => {
-            let [name, limit_s, argv @ ..] = rest else {
-                return Err("usage: larch-validate heavy NAME SECONDS PROGRAM...".to_owned());
-            };
-            let limit_s = limit_s.parse().map_err(|_| "LIMIT needs whole seconds")?;
-            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-            let host = Machine {
-                own_groups: true,
-                answer_within: host::CALL,
-            };
-            // The asker holds the other end, so this ends with it.
-            let asker =
-                std::thread::spawn(|| std::io::copy(&mut std::io::stdin(), &mut std::io::sink()));
-            let wanted = || !asker.is_finished();
-            let told = heavy::run(&host, &wanted, &open_queue()?, &root, name, limit_s, &argv)?;
-            println!("{told}");
-        }
+        "heavy-worker" => heavy_worker(&root, rest)?,
         "tools" => tools::install(&machine, &tools::directory()?, &root)?,
         "check" => report::check(&machine, &root, rest)?,
+        "recall" => report::recall(&machine, &root)?,
         "watch" => watch::ensure(&open_queue()?, &Git::new(&machine, &root).remote_url()?)?,
         "supervise" => {
             let [url] = rest else {
@@ -97,6 +83,7 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
         }
         "watch-worker" => watch::work(&machine, &open_queue()?, &root)?,
         "worker" => work(&root, rest)?,
+        "record" => suite::record(rest)?,
         _ => return Err(format!("unknown command {verb}")),
     }
     Ok(())
@@ -122,6 +109,25 @@ fn heavy(arguments: &[String]) -> Result<(), String> {
     } else {
         Err("the heavy run has no pass, see above".to_owned())
     }
+}
+
+/// The worker of `heavy`, in its own process group.
+fn heavy_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
+    let [name, limit_s, argv @ ..] = arguments else {
+        return Err("usage: larch-validate heavy NAME SECONDS PROGRAM...".to_owned());
+    };
+    let limit_s = limit_s.parse().map_err(|_| "LIMIT needs whole seconds")?;
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let host = Machine {
+        own_groups: true,
+        answer_within: host::CALL,
+    };
+    // The asker holds the other end, so this ends with it.
+    let asker = std::thread::spawn(|| std::io::copy(&mut std::io::stdin(), &mut std::io::sink()));
+    let wanted = || !asker.is_finished();
+    let told = heavy::run(&host, &wanted, &open_queue()?, root, name, limit_s, &argv)?;
+    println!("{told}");
+    Ok(())
 }
 
 /// How large `fseventsd` may grow: `LARCH_VALIDATE_MEMORY_MB`, else 1 GB.
@@ -278,7 +284,10 @@ fn spawn(root: &Path, request: &Request, alive: File, options: &Options) -> Resu
     let log = File::create(request.path("worker.log")).map_err(|error| error.to_string())?;
     let errors = log.try_clone().map_err(|error| error.to_string())?;
     let myself = std::env::current_exe().map_err(|error| error.to_string())?;
-    let threads = options.threads.unwrap_or(pins::TEST_THREADS).to_string();
+    let threads = options
+        .threads
+        .unwrap_or(pins::ALL_TEST_THREADS)
+        .to_string();
     let mut command = Command::new(myself); // lint-subprocess-via-runner: ok the worker outlives its parent, in a crate without dependencies
     command
         .arg("worker")

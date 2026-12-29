@@ -42,7 +42,7 @@ mistake in `deny.toml` are failures of the code.
 | `--deadline EPOCH` | When the asker needs the result, in seconds since 1970. Without it, 7,200 s after the request, which is how long installed larch versions wait for CI. |
 | `--automatic` | For a caller with nobody there. Refused while the machine is not fit. |
 | `--measure` | Run in full whatever receipt there is, and share the run with nobody. |
-| `--threads N` | Run `N` tests at a time in place of 8. |
+| `--threads N` | Run `N` tests at a time in all test programs together, in place of 16. One program runs 8 at most. |
 
 ## What it checks
 
@@ -74,6 +74,23 @@ profiles, which LLVM locks. Clippy and the coverage build have a build directory
 each. The tests wait for both, since some depend on time. The programs that run beside the tests
 use a copy of larch in `target/validate/built/`, since Cargo replaces its own when
 the tests start.
+
+The test programs run side by side, the longest first and the small ones in the
+gaps, so that the longest decides how long the tests take. Cargo says which
+programs there are, and with which arguments and settings: it runs `cargo test`
+with a runner that prints each start and starts nothing. The programs must be
+those of the build, each once, and each must report that all its tests passed.
+They start through the usual runner, in a process group each, and the worker
+looks after them as after any step.
+
+A failed program ends no other. Together they are one step, `tests-and-doctests`,
+which fails with the last of them. Its log names the programs that passed, shows
+the end of each failed one, and closes with the names of the failed tests. The
+whole output of a program is in a log of its own beside it.
+
+The runner's list stays in the worker's memory. It holds only the settings that
+`SETTINGS` in `crates/larch-validate/src/suite.rs` names: paths, names and how to
+build, no login.
 
 The checks don't see the caller's `LARCH_*`, `CARGO_*`, `RUST*`, `GIT_*`,
 `LLVM_*`, `MAKE*`, `VALIDATE_*`, `HARNESS_*`, `SKIP` and `PRE_COMMIT*` settings.
@@ -156,17 +173,36 @@ starts to judge the code. `Cargo.toml`, `crates/larch-lint` and all else that is
 validated are left out. A changed rule in them counts as code, whose clash with a
 branch the run after the merge finds.
 
-When `main` has another validation or workflow than a pull request that is
-ready, the check gives nothing and the worker lets GitHub update the branch. A
-draft can't merge, so its own tree decides and nobody moves its branch. `main`'s
-rule that a branch be up to date covers it once it is ready.
+When `main` has another validation or workflow than a pull request, the check
+gives nothing and the worker lets GitHub update the branch. That holds for a
+draft too, since the checks that it gets stay when it becomes ready. So a branch
+can move under the author of a draft: pull before you push.
 
-While pull request CI still gives these checks itself, the answer is only
-recorded in the workflow's run, except for branches that start with
-`receipt-proof/`. The run also says whether CI agrees, and names each check that
+A branch need not be up to date with `main`, so checks that were given would stay
+good at an unchanged head after `main` got another validation. Each push to
+`main` therefore starts the job `receipt-recall` of the `CI` workflow. Where a
+receipt gives the checks and `main` now asks for an update, it sets
+`rust-coverage` back to waiting, which blocks the merge and starts no fixer. It
+leaves every other pull request alone. The job tries three times. If one is left,
+it names it and fails, so the `CI` run of `main` is red, and the next push tries
+again. One can be left when CI ran more than once at the head, see below. A
+branch update helps too, since the new head has no checks.
+
+Until that job is done, such a pull request can still merge. The check on a pull
+request, which builds the same program, takes about half a minute once it has a
+runner; the job itself has not been measured yet. The check looks at `main` again
+right before it gives the last of the nine, `rust-coverage`, and right after. If
+its runner dies between these two, an outdated check can stay until the next push. The result is then the same as
+if it had merged just before the push. The full run after the merge covers it, on
+Linux.
+
+`.github/pull-request-checks` on `main` says who gives the nine checks: `ci`, its
+own jobs, or `receipt`, this check. Only `main`'s copy counts, so no branch can
+choose. While it says `ci`, the answer is only recorded in the workflow's run,
+except for branches that start with `receipt-proof/`. There the check reports, for
+a receipt alone; CI's own jobs give the nine as well while the branch has them. The run also says whether CI agrees, and names each check that
 differs. A failure is compared on `rust-coverage` alone, since it gives no answer
-on the others, whatever step failed. `REPORTED_HEADS` in `pins.rs` is the switch.
-
+on the others, whatever step failed.
 The worker starts the workflow for a comparison once CI's newest run for the pull
 request has ended, and names the check suite of that run. Runs started by hand or
 for another pull request don't count. A later run, or the same one started again,
@@ -182,19 +218,22 @@ knows them by their title, so a run whose own jobs passed is never named.
 
 ### Before the switch
 
-`REPORTED_HEADS` must not be emptied before all of this holds:
+`.github/pull-request-checks` must not say `receipt` before all of this holds
+(#10070):
 
-- The live proofs of #10068 passed with the installed release, unchanged: a first
-  push, a fixer's push, a branch that GitHub updated, a missing receipt, a killed
-  worker, a stop by the guard, and a landing.
-- Eight requests made at once are done within 7,200 s, with their time in the
-  queue and the report. On 2026-12-28 a run took 1,255 to 1,661 s, so the eighth
-  would end after about 10,000 s.
-- A stop by the guard ends the work that waits for the checks. Today the comment
-  comes in time, but the installed release goes on waiting: only a red check ends
-  its wait, and a problem of the machine must report none.
+- A missing, failed, cancelled or skipped receipt check blocks a merge on GitHub.
+  The installed release takes the reported checks and starts no fix for a missing
+  one.
+- `make validate` passed three times in a row without a false failure.
+- The switch can be reverted without a person and without a bypass.
+- No job of the nine names is left on a pull request, not even skipped, since
+  GitHub lets a required check that was skipped pass.
 - CI can't run twice at one head, or the nine come in another way.
-- The recorded answers agree with CI, and each difference is explained.
+- What CI's jobs check and `make validate` doesn't still runs after each merge.
+
+These can follow, since each ends in a missing check, which blocks a merge: eight
+requests at once within 7,200 s, a killed worker, and a stop by the guard, after
+which the installed release goes on waiting.
 
 ## The worker
 

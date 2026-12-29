@@ -143,6 +143,9 @@ kept=(
     "GIT_CONFIG_COUNT=1"
     "GIT_CONFIG_KEY_0=maintenance.auto"
     "GIT_CONFIG_VALUE_0=false"
+    # All tests share the startup lock of that user, which larch keeps for half a
+    # second after each start of Codex or Cursor. The fakes need no such time.
+    "LARCH_EXTERNAL_STARTUP_LOCK_DELAY=0"
     # One authority that no server has a certificate of; its key is gone. Octocrab
     # loads the system's certificates for each client, which takes long on a Mac,
     # unless this names others.

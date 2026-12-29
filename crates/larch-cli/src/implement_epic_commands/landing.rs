@@ -3173,11 +3173,8 @@ pub async fn landing_effects(
         }
         _ => None,
     };
-    let asked = unstarted(output).is_some_and(|digest| {
-        step.note
-            .split("; ")
-            .any(|part| part == asked_note(&digest))
-    });
+    let asked = unstarted(output)
+        .is_some_and(|digest| lift::note_parts(&step.note).any(|part| part == asked_note(&digest)));
     Ok(LandingEffects {
         attempt: attempt.to_owned(),
         heads,

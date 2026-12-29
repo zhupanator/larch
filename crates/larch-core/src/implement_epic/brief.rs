@@ -3224,6 +3224,29 @@ mod tests {
         ] {
             assert_eq!(note_text(note), shown);
         }
+        // So is what larch itself appended to a note without a period.
+        let held = "wait; for the docs step";
+        let left = ["s7".to_owned()];
+        for (noted, added) in [
+            (
+                super::super::lift::with_note(held, "owner asked: CI 1f"),
+                "owner asked: CI 1f",
+            ),
+            (
+                super::super::waiting::note_holding(held, &left),
+                "holds: s7",
+            ),
+            (
+                super::super::handback::remainder::noted(held, "x", &left).expect("noted"),
+                "left: x, in step s7",
+            ),
+            (
+                super::super::split::split_note(held, "o/r#4", &left),
+                "split: part 1 of the split posted on o/r#4; parts s7\n3. left: parts s7",
+            ),
+        ] {
+            assert_eq!(note_text(&noted), format!("\n1. {held}\n2. {added}"));
+        }
         assert_eq!(
             pr_line("o/r#5", "b", "main", Some("abc")),
             "- o/r#5: branch `b` into `main` at abc"

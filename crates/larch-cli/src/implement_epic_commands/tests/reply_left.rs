@@ -434,7 +434,7 @@ mod reply_left_tests {
         );
         assert_eq!(
             row(&world, "s4").note,
-            format!("{split}; left: parts 2 and 3, in step s4-p2,s4-p3")
+            format!("{split} ; left: parts 2 and 3, in step s4-p2,s4-p3")
         );
     }
 

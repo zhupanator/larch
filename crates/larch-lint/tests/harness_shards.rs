@@ -30,6 +30,10 @@ fn recipe_kind(line: &str) -> Recipe {
     }
 }
 
+fn is_harness(target: &str) -> bool {
+    target.starts_with("test") || target.ends_with("-bash-harness")
+}
+
 /// Return each target and what its whole recipe runs. A blank line ends a rule.
 fn targets(makefile: &str) -> BTreeMap<&str, Recipe> {
     let mut targets = BTreeMap::new();
@@ -94,7 +98,7 @@ fn problems(makefile: &str) -> Vec<String> {
                 problems.push(format!("{member} is in the shards twice"));
             }
             match targets.get(member) {
-                Some(Recipe::Bash) => {}
+                Some(Recipe::Bash) if is_harness(member) => {}
                 Some(Recipe::Cargo) if member == TEXT_CHECKS => {}
                 kind => problems.push(format!("{member} in {name} is no shell harness: {kind:?}")),
             }
@@ -114,8 +118,7 @@ fn problems(makefile: &str) -> Vec<String> {
         if name.starts_with("test") && !standard.is_match(name) {
             problems.push(format!("{name} is no lower-case name with hyphens"));
         }
-        if recipe != Recipe::Bash || !(name.starts_with("test") || name.ends_with("-bash-harness"))
-        {
+        if recipe != Recipe::Bash || !is_harness(name) {
             continue;
         }
         if !members.contains(name) {
@@ -168,6 +171,7 @@ fn a_broken_partition_is_found() {
             "report-bash-harness is in no shard",
         ),
         (with("test-new", ""), "test-new in test-harnesses-2 is no shell harness: None"),
+        (with("eval-research", ""), "eval-research in test-harnesses-2 is no shell harness"),
         (with("test-alpha", ""), "test-alpha is in the shards twice"),
         (with("\\", ""), "not on one physical line"),
         (format!("{GOOD}test-harnesses-2: test-beta\n"), "declared twice"),

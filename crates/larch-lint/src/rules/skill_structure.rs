@@ -99,8 +99,8 @@ struct Pin {
     count_unit: CountUnit,
     #[serde(default)]
     match_mode: MatchMode,
-    /// Read only the text below the first line that starts with this heading,
-    /// up to the next `## ` heading.
+    /// Read only the text below this heading line, up to the next `## `
+    /// heading. A line in a fenced code block is no heading.
     #[serde(default)]
     section: String,
     /// Files, and directories with all below them, that a `tree_absent` pin skips.
@@ -314,9 +314,12 @@ fn evaluate(
 fn section<'source>(source: &'source str, heading: &str) -> Option<&'source str> {
     let mut start = None;
     let mut offset = 0;
+    let mut fenced = false;
     for line in source.split_inclusive('\n') {
+        fenced ^= line.trim_start().starts_with("```");
         match start {
-            None if line.starts_with(heading) => start = Some(offset + line.len()),
+            _ if fenced => {}
+            None if line.trim_end() == heading => start = Some(offset + line.len()),
             Some(start) if line.starts_with("## ") => return Some(&source[start..offset]),
             _ => {}
         }
@@ -339,6 +342,7 @@ fn evaluate_tree_absent(
         let raw = path.as_str();
         // The manifest spells every retired token.
         if raw == MANIFEST_PATH
+            || !repository.is_committed(path)
             || (pin.path != "." && !below(raw, &pin.path))
             || pin.allow.iter().any(|allowed| below(raw, allowed))
         {

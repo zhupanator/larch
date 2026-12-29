@@ -221,11 +221,12 @@ fn skill_structure_reads_one_section_and_searches_a_tree() {
     );
     repository.write(
         "skills/demo/SKILL.md",
-        b"## One\nalpha\n### Detail\n## Two\nomega\n",
+        b"## One (old)\nomega\n## One\n### Detail\n```\n## Two\n```\nalpha\n## Two\nomega\n",
     );
     repository.write("docs/old/log.md", b"retired-token\n");
     repository.write("docs/new.md", b"gone\n");
     repository.commit_all();
+    repository.write("docs/untracked.md", b"retired-token\n");
     TempRepo::command_from(repository.path())
         .args(["rule", "skill-structure"])
         .assert()

@@ -211,6 +211,17 @@ fn the_banner_scope_list_names_the_skills_that_the_pins_check() {
         assert!(!listed.is_empty(), "empty list: {heading}");
         assert_eq!(listed, pinned(id), "{SUBSKILL_INVOCATION}: {heading}");
     }
+    // `/review` and `/triage` have their banner pins among those of their skill.
+    for path in listed("\nThe banner MUST appear in these orchestrator SKILL.md files:\n") {
+        let banner = manifest.lines().any(|line| {
+            serde_json::from_str::<serde_json::Value>(line).is_ok_and(|pin| {
+                pin["path"] == path.as_str()
+                    && pin["kind"] == "contains"
+                    && pin["needle"] == "**Anti-halt continuation reminder.**"
+            })
+        });
+        assert!(banner, "no pin of the banner in {path}");
+    }
 }
 
 /// Return the one-based lines that match and lack the annotation in the three

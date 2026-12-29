@@ -63,7 +63,7 @@ impl AccountVendor for Invented {
         AccountInspection {
             arguments: vec!["whoami"],
             stdin: "",
-            stdin_open: Duration::ZERO,
+            stdin_hold: None,
             // It only ends a test that hangs: a busy machine took over five
             // seconds to answer. A test of a command that doesn't answer moves
             // the clock past it, by `run_to_limit`.

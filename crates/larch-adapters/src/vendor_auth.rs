@@ -8,7 +8,7 @@
 use crate::{
     ConfinedPath, FileIoError, PathIntent, PathSafetyError, TemporaryRoot, atomic_write_utf8_in,
     file_io::{absent_is_success, io_error, path_safety_error},
-    vendor_lifecycle::{StartupLockConfig, StartupLockGuard},
+    vendor_lifecycle::{StartupLockConfig, StartupLockState, external_startup_lock_acquire},
 };
 use larch_core::{
     CURSOR_AUTH_MAX_ATTEMPTS, CURSOR_AUTH_RETRY_DELAY, CodexGateDetail, CursorCredential,
@@ -153,7 +153,7 @@ pub async fn cursor_auth_preflight<R: ExternalProcessRunner>(
     if config.environment_credential.is_some() || config.platform != HostPlatform::Darwin {
         return ReviewAuthVerdict::ok();
     }
-    let _lock = StartupLockGuard::acquire(context.temporary_root, context.startup_lock);
+    let _lock = lock_for_keychain_read(context);
     for attempt in 1..=CURSOR_AUTH_MAX_ATTEMPTS {
         if read_cursor_keychain_token(runner, context.working_directory, cancellation)
             .await
@@ -166,6 +166,13 @@ pub async fn cursor_auth_preflight<R: ExternalProcessRunner>(
         }
     }
     cursor_preflight_refusal(&config.caller)
+}
+
+/// Hold the startup lock until the Keychain read is over: dropping the state
+/// releases it at once, whatever delay a launch keeps. Without the lock, the
+/// read goes on, like a launch.
+fn lock_for_keychain_read(context: VendorAuthContext<'_>) -> Option<StartupLockState> {
+    external_startup_lock_acquire(context.temporary_root, context.startup_lock).ok()
 }
 
 /// Resolve the credential a Cursor child should receive, or fail closed.
@@ -187,7 +194,7 @@ pub async fn cursor_preread_service_token<R: ExternalProcessRunner>(
     if config.platform != HostPlatform::Darwin {
         return CursorTokenPreread::Proceed(None);
     }
-    let _lock = StartupLockGuard::acquire(context.temporary_root, context.startup_lock);
+    let _lock = lock_for_keychain_read(context);
     read_cursor_keychain_token(runner, context.working_directory, cancellation)
         .await
         .map_or(CursorTokenPreread::Unreadable, |credential| {

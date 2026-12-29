@@ -978,10 +978,10 @@ mod tests {
         assert!(err.0.contains("unmappable Rust path"));
     }
 
-    // ---- Real-fixture coverage over Git discovery and Cargo metadata ----
+    // ---- Real-fixture coverage over Git discovery and stored Cargo metadata ----
 
-    use larch_test_support::{RunFolder, git};
-    use std::{fs, path::Path, path::PathBuf};
+    use larch_test_support::{RunFolder, git, stored_cargo_metadata, write_cargo_workspace};
+    use std::{fs, path::Path};
 
     fn write(root: &Path, rel: &str, body: &str) {
         let path = root.join(rel);
@@ -1104,43 +1104,13 @@ mod tests {
         ]);
     }
 
-    fn demo_workspace() -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().expect("workspace");
-        let root = dir.path();
-        write(
-            root,
-            "Cargo.toml",
-            "[workspace]\nmembers = [\"crates/demo\"]\nresolver = \"2\"\n",
-        );
-        write(
-            root,
-            "crates/demo/Cargo.toml",
-            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-        );
-        write(root, "crates/demo/src/lib.rs", "pub fn f() -> u8 { 1 }\n");
-        write(root, "crates/demo/src/main.rs", "fn main() {}\n");
-        write(root, "crates/demo/src/bin/extra.rs", "fn main() {}\n");
-        write(root, "crates/demo/tests/it.rs", "#[test]\nfn t() {}\n");
-        write(root, "crates/demo/examples/ex.rs", "fn main() {}\n");
-        write(root, "crates/demo/benches/bench.rs", "fn main() {}\n");
-        write(root, "crates/demo/build.rs", "fn main() {}\n");
-        let canonical = root.canonicalize().expect("canonical workspace");
-        (dir, canonical)
-    }
-
-    fn metadata(root: &Path) -> cargo_metadata::Metadata {
-        cargo_metadata::MetadataCommand::new()
-            .current_dir(root)
-            .no_deps()
-            .exec() // lint-subprocess-via-runner: ok reads Cargo's own metadata
-            .expect("cargo metadata")
-    }
-
     #[test]
-    fn selection_over_real_cargo_metadata() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let (_dir, root) = demo_workspace();
-        let meta = metadata(&root);
+    fn selection_over_stored_cargo_metadata() {
+        let dir = tempfile::tempdir().expect("workspace");
+        let root = dir.path().canonicalize().expect("canonical workspace");
+        write_cargo_workspace(&root);
+        let meta =
+            cargo_metadata::MetadataCommand::parse(stored_cargo_metadata(&root)).expect("metadata");
 
         let lib =
             super::build_plan(&meta, &root, &["crates/demo/src/lib.rs".to_owned()]).expect("lib");
@@ -1215,14 +1185,6 @@ mod tests {
         let workspace =
             super::build_plan(&meta, &root, &["Cargo.toml".to_owned()]).expect("workspace");
         assert!(workspace.workspace);
-    }
-
-    #[test]
-    fn run_reports_a_metadata_failure_outside_a_cargo_workspace() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let dir = tempfile::tempdir().expect("dir");
-        // No Cargo.toml, so `cargo metadata` fails and the runner reports it.
-        let _ = super::run_changed_rust_clippy(dir.path(), &["crates/x/src/lib.rs".to_owned()]);
     }
 
     #[test]

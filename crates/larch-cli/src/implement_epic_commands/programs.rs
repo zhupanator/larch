@@ -47,14 +47,14 @@ mod given {
         Arc, NoopProcessObserver, TokioProcessRunner,
     };
     use larch_adapters::{
-        ConfinedPath, ProcessFileRouting, ProcessOutputRouting, ProcessStdinRouting,
+        ConfinedPath, ProcessFileRouting, ProcessOutputRouting, ProcessSinks, ProcessStdinRouting,
         open_confined_read,
     };
     use larch_core::{
         ExternalProcessRunner, ProcessCancellation, ProcessError, ProcessErrorKind, ProcessFuture,
         ProcessOutput, ProcessRequest,
     };
-    use std::io::Read as _;
+    use std::io::{Read as _, Write};
     use std::{
         cell::RefCell,
         future::Future,
@@ -224,6 +224,37 @@ mod given {
                 ))
             })
         }
+
+        /// A program whose streams go to `sinks`, as a given runner's answer does.
+        pub fn run_with_sinks<'a>(
+            &'a self,
+            request: ProcessRequest,
+            cancellation: &'a dyn ProcessCancellation,
+            mut sinks: ProcessSinks,
+        ) -> ProcessFuture<'a> {
+            if self.runner.is_none() {
+                return self.shared.run_with_sinks(request, cancellation, sinks);
+            }
+            Box::pin(async move {
+                let output = self.run(request, cancellation).await?;
+                Ok(pour(&output, &mut sinks))
+            })
+        }
+    }
+
+    /// Write what a given runner answered to `sinks`. The output left has no bytes,
+    /// and a stream of it is cut off when its sink refused some.
+    fn pour(output: &ProcessOutput, sinks: &mut ProcessSinks) -> ProcessOutput {
+        let said = |sink: &mut dyn Write, bytes| sink.write_all(bytes).and_then(|()| sink.flush());
+        let stdout = said(&mut sinks.stdout, output.stdout());
+        let stderr = said(&mut sinks.stderr, output.stderr());
+        ProcessOutput::new(
+            output.status(),
+            Vec::new(),
+            Vec::new(),
+            stdout.is_err() || output.stdout_truncated(),
+            stderr.is_err() || output.stderr_truncated(),
+        )
     }
 
     /// The caller's stop, or `real` gone by.

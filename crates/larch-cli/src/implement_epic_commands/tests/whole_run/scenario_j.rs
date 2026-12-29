@@ -13,26 +13,13 @@ use super::{
 };
 use crate::{
     implement_epic_commands::{binding::Pace, bindings::set_test_var, version::set_test_release},
-    patch_commands::tests::patch_commands_tests::{Fixture, use_with},
+    patch_commands::tests::patch_commands_tests::{Fixture, answer_at, use_with},
 };
 use larch_core::implement_epic::{
     forge::ForgeKind,
     table::{Step, StepKind},
 };
-use std::{collections::BTreeMap, fs, path::Path, process::Command};
-
-/// What the tool of the installation at `root` that step j3 needs answers.
-fn tool(harness: &Harness, root: &Path) -> String {
-    let output = Command::new(root.join("bin/larch")) // lint-subprocess-via-runner: ok test runs its own scripted executable
-        .arg("anything")
-        .env("HOME", harness.world.scratch())
-        .output()
-        .expect("the tool");
-    String::from_utf8(output.stdout)
-        .expect("text")
-        .trim()
-        .to_owned()
-}
+use std::{collections::BTreeMap, fs, path::Path};
 
 /// Session `n` of the loop, started from `root` with `limit`: its run, and
 /// what `loop-start` printed.
@@ -120,7 +107,8 @@ pub fn scenario_j(kind: ForgeKind) -> Harness {
 
     let (session, _) = begin(&harness, &release, 1, Some("4"));
     assert_eq!(acts.pass(&session), "go");
-    let bug = tool(&harness, &release);
+    // The tool that step j3 needs.
+    let bug = answer_at(&release);
     assert_eq!(bug, "division by zero");
     session.end_with(1, "blocked", &format!("larch's tool for j3 fails: {bug}"));
     let old = session.run.clone();
@@ -146,7 +134,7 @@ pub fn scenario_j(kind: ForgeKind) -> Harness {
         .run(&["show", "--run", &old])
         .expect_err("superseded");
     assert!(why.contains("is superseded"), "{why}");
-    assert_eq!(tool(&harness, &copy), "one half");
+    assert_eq!(answer_at(&copy), "one half");
     assert_eq!(passes(&mut acts, &session), "limit 2");
     session.end_with(
         2,

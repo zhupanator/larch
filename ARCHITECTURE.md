@@ -255,7 +255,8 @@ work:
   in production shell, and requires the GitHub, GitLab, and Google service
   inventories to name each client owner. It also confines the GitLab API roots
   and refuses `glab` in production shell. `gh-argv-literal` keeps raw `gh` construction in the
-  wrapper, and `subprocess-via-runner` keeps process spawns behind the runner.
+  wrapper, and `subprocess-via-runner` keeps process spawns behind the runner
+  and the caller's credentials out of the reviewed exceptions.
 - `larch-harness-mark` contains the narrow dependency-free developer/CI
   exceptions. The timer launches an arbitrary harness child with inherited
   standard streams and forwards that child's status after emitting timing

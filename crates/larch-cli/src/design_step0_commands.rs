@@ -11,6 +11,7 @@
 //! that module's `quote_single`, `parse_stdout_kv`, `kv_last`, `kv_all`,
 //! and `write_kv_file` rather than duplicating them.
 
+use crate::child_credentials::{Needs, without_credentials};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -277,7 +278,8 @@ impl Step0Runner for LiveStep0Runner {
         env: &[(String, String)],
         merge_stderr: bool,
     ) -> ChildOutcome {
-        let mut command = Command::new(entrypoint(plugin_root)); // lint-subprocess-via-runner: ok LiveStep0Runner is the design Step 0 subprocess seam that spawns the larch.sh/python entrypoint
+        let mut command =
+            without_credentials(Command::new(entrypoint(plugin_root)), Needs::NestedLarch); // lint-subprocess-via-runner: ok LiveStep0Runner is the design Step 0 subprocess seam that spawns the larch.sh/python entrypoint
         command.args(args);
         command.env("CLAUDE_PLUGIN_ROOT", plugin_root);
         for (key, value) in env {
@@ -474,7 +476,7 @@ pub fn require_plugin_root(value: &str) -> Result<PathBuf, ExitCode> {
 
 #[cfg(not(test))]
 fn bash(arguments: &[&str]) -> io::Result<Output> {
-    Command::new("bash") // lint-subprocess-via-runner: ok the bash %q codec must invoke bash directly to mirror the frozen design_step0_env.py encoder
+    without_credentials(Command::new("bash"), Needs::Nothing) // lint-subprocess-via-runner: ok the bash %q codec must invoke bash directly to mirror the frozen design_step0_env.py encoder
         .args(arguments)
         .output()
 }
@@ -1628,7 +1630,8 @@ pub fn stage_terminal_state_bridge(
     stderr_log: &Path,
     args: &[String],
 ) -> i32 {
-    let mut command = Command::new(entrypoint(plugin_root)); // lint-subprocess-via-runner: ok resolves the larch entrypoint to the Rust-owned design stage-terminal-state verb
+    let mut command =
+        without_credentials(Command::new(entrypoint(plugin_root)), Needs::NestedLarch); // lint-subprocess-via-runner: ok resolves the larch entrypoint to the Rust-owned design stage-terminal-state verb
     command.env("CLAUDE_PLUGIN_ROOT", plugin_root);
     command.arg("design").arg("stage-terminal-state");
     command.args(args);

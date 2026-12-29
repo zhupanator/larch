@@ -18,6 +18,8 @@ use crate::suite::{self, Bad, Unlisted};
 
 const LOOK_AT_PROCESSES_S: u64 = 5;
 const POLL: Duration = Duration::from_millis(100);
+/// Begins the line on a test that failed while others go on.
+pub const ALREADY: &str = "failed already: ";
 /// How many polls a stopped program gets to be gone.
 const GONE: u32 = 50;
 
@@ -81,6 +83,8 @@ struct Active {
     began: u64,
     program: Box<dyn Running>,
     seen: Seen,
+    /// Whether a failed test of it was told.
+    told: bool,
 }
 
 /// A step whose test programs have not all ended.
@@ -229,6 +233,7 @@ impl Run<'_> {
             },
             log,
             seen: Seen::new(),
+            told: false,
         })
     }
 
@@ -339,7 +344,7 @@ impl Run<'_> {
 
     /// Note how a test program ended. Its own report counts as well: it can end
     /// well before all its tests ran. Gives what to say of it.
-    fn take_program(&self, one: &Active, ended: Ended, state: &mut State) -> String {
+    fn take_program(&self, one: &mut Active, ended: Ended, state: &mut State) -> String {
         let seconds = self.host.now().saturating_sub(one.began);
         let output = fs::read(&one.log).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
         let counted = matches!(one.kind, Kind::Tests { counted: true, .. });
@@ -367,6 +372,7 @@ impl Run<'_> {
                 line
             }
             Err((code, why)) => {
+                self.tell_failed(one, output.as_deref().unwrap_or_default());
                 let why = format!("failed after {seconds} s: {why}, see {}", one.log.display());
                 let line = format!("{} {why}", one.name);
                 if let Some(parts) = parts {
@@ -377,6 +383,25 @@ impl Run<'_> {
                 line
             }
         }
+    }
+
+    /// Say, once for each test program, which test has failed by now. The step
+    /// itself fails only with the last of its programs.
+    fn tell_failed(&self, one: &mut Active, output: &str) {
+        let Some(first) = suite::failed_tests(output).next().filter(|_| !one.told) else {
+            return;
+        };
+        let failed: BTreeSet<&str> = suite::failed_tests(output).collect();
+        one.told = true;
+        let more = match failed.len() - 1 {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        (self.say)(&format!(
+            "{ALREADY}{first}{more} of {}, see {}",
+            one.name,
+            one.log.display()
+        ));
     }
 
     /// Note what the steps have started, and find a reason to end the run.
@@ -393,6 +418,13 @@ impl Run<'_> {
             all.extend(family);
         }
         children::record(self.directory, &all)?;
+        for one in active.iter_mut() {
+            if matches!(one.kind, Kind::Tests { .. }) && !one.told {
+                // This is telling, not checking: its end tells what is wrong.
+                let output = fs::read(&one.log).unwrap_or_default();
+                self.tell_failed(one, &String::from_utf8_lossy(&output));
+            }
+        }
         let during = names(active);
         // Nobody waits for a cancelled run, so it waits for no memory.
         if !(self.goes_on)(&during) {
@@ -445,7 +477,7 @@ impl Run<'_> {
     fn take(&self, mut one: Active, ended: Ended, state: &mut State) -> Result<(), String> {
         let seconds = self.host.now().saturating_sub(one.began);
         if matches!(one.kind, Kind::Tests { .. }) {
-            let line = self.take_program(&one, ended, state);
+            let line = self.take_program(&mut one, ended, state);
             (self.say)(&line);
             return self.clean_after(&mut one);
         }
@@ -864,6 +896,71 @@ mod tests {
             assert!(log.contains("a::b of one"), "{log}");
             assert!(!suite.host.was_asked("after"));
         }
+    }
+
+    #[test]
+    fn a_failed_test_is_told_at_once_and_once_while_the_others_go_on() {
+        let suite = Suite::new(&[("long", 60), ("short", 2), ("killed", 3)]);
+        suite.host.answers(|line| {
+            // The one that failed first, not the first by name.
+            let failed = "test a::c ... FAILED\ntest a::b ... FAILED\n".to_owned();
+            Some(match line {
+                "tests" => (Some(0), "the list".to_owned()),
+                "long" | "short" => (Some(101), failed),
+                "killed" => (None, failed),
+                _ => (Some(0), ran(3)),
+            })
+        });
+        let programs = ["short", "killed", "long", "good"].map(|name| tests(name, 4));
+        let outcome = suite.run(&programs, &|_| true);
+        assert_eq!(failed(&outcome), ["tests"]);
+        let said = suite.said.borrow();
+        let told: Vec<&String> = said.iter().filter(|line| line.contains(ALREADY)).collect();
+        // Every start looks at what runs. The step ends after 60 s.
+        assert_eq!(
+            told,
+            [
+                "0 failed already: a::c and 1 more of short",
+                "0 failed already: a::c and 1 more of killed",
+                "0 failed already: a::c and 1 more of long",
+            ]
+        );
+        assert!(said.iter().any(|line| line.starts_with("60 tests failed")));
+    }
+
+    #[test]
+    fn a_program_that_ends_between_two_looks_tells_its_failed_test_too() {
+        let suite = Suite::new(&[]);
+        let state = &mut State::default();
+        let log = suite.home.path().join("one.log");
+        fs::write(&log, "test a::b ... FAILED\n").expect("log");
+        let program = suite.host.start(&step("one", &[]), Path::new("/dev/null"));
+        let mut one = Active {
+            place: 0,
+            name: "one".to_owned(),
+            kind: tests("one", 4).kind,
+            log,
+            began: 0,
+            program: program.expect("a start"),
+            seen: Seen::new(),
+            told: false,
+        };
+        let run = Run {
+            host: &suite.host,
+            directory: suite.home.path(),
+            logs: suite.home.path().to_owned(),
+            memory_limit_kib: 9,
+            programs: &|_| Ok(Vec::new()),
+            threads: 16,
+            say: &|line| suite.said.borrow_mut().push(line.to_owned()),
+            goes_on: &|_| true,
+        };
+        run.take_program(&mut one, Ended::Failed(Some(101)), state);
+        let said = suite.said.borrow();
+        assert!(
+            matches!(&said[..], [line] if line.starts_with("failed already: a::b of one, see ")),
+            "{said:?}"
+        );
     }
 
     #[test]

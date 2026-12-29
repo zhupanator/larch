@@ -43,6 +43,7 @@ mod tests {
             "AWS_CONFIG_FILE",
             "SIGNING_PRIVATE_KEY",
             "TOKEN",
+            "LARCH_SLACK_WEBHOOK_URL",
         ] {
             assert!(is_credential(name), "{name}");
         }

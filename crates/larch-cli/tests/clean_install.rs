@@ -3800,6 +3800,7 @@ fn the_launcher_reads_the_words_of_one_domain_alone() {
     assert_eq!(
         reads("main"),
         [
+            r#"withhold_credentials "$@""#,
             r#"if [ "${1:-}" = "--preflight-release" ]; then"#,
             r#"[ "$#" -eq 2 ] || die "--preflight-release requires exactly one version""#,
             r#"preflight_release "$2" true"#,
@@ -3816,6 +3817,15 @@ fn the_launcher_reads_the_words_of_one_domain_alone() {
             r#"run_binary "$binary_path" "$@""#,
             r#"run_binary "$binary_path" "$@""#,
             r#"run_binary "$binary_path" "$@""#,
+        ]
+    );
+    // It passes them on to itself and asks for none.
+    assert_eq!(
+        reads("withhold_credentials"),
+        [
+            r#""odd "*) odd[${#odd[@]}]="-u"; odd[${#odd[@]}]="${name#odd }" ;;"#,
+            r#"if [ "${#odd[@]}" -gt 0 ]; then"#,
+            r#"exec /usr/bin/env "${odd[@]}" "$BASH" "${BASH_SOURCE[0]}" "$@""#,
         ]
     );
     assert_eq!(

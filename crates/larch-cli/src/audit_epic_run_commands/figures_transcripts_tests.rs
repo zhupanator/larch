@@ -189,7 +189,7 @@ mod audit_epic_run_transcript_figures_tests {
     fn with_transcripts(test: impl Fn(&World)) {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let world = laid(kind);
-            world.read();
+            world.lay_out();
             assert_eq!(world.refusals(), Vec::<String>::new());
             test(&world);
         }
@@ -291,7 +291,7 @@ mod audit_epic_run_transcript_figures_tests {
                 &agent_file(&world, "cccc"),
                 &[said("11:00:25", &Value::Null, "Read the brief.")],
             );
-            world.read();
+            world.lay_out();
             let shown = printed(&args(&world));
             assert_eq!(
                 rows(&shown, "Opening and drain")[1][..3],
@@ -383,7 +383,7 @@ mod audit_epic_run_transcript_figures_tests {
                     ..world.binding()
                 },
             );
-            world.read();
+            world.lay_out();
             assert_eq!(world.refusals().len(), 1);
             let shown = printed(&args(&world));
             for table in [

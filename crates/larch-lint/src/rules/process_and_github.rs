@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use syn::{
-    Expr, ExprCall, ExprMethodCall, ExprPath, ItemFn, ItemMod, ItemUse, LitStr, Macro, Token, UseTree,
+    Expr, ExprCall, ExprMethodCall, ExprPath, ItemFn, ItemMod, ItemUse, LitStr, Macro, Stmt, Token, UseTree,
     punctuated::Punctuated, spanned::Spanned as _, visit::Visit,
 };
 
@@ -13,7 +13,7 @@ use crate::{
     syntax::RustSyntax,
 };
 
-use super::syn_helpers;
+use super::{path_discovery::is_test_path, syn_helpers};
 
 const PROCESS_NAME: &str = "subprocess-via-runner";
 const PROCESS_DESCRIPTION: &str = "Require process Command ownership by the shared runner";
@@ -34,6 +34,54 @@ const STARTING_FUNCTIONS: [&str; 8] = [
 // Repository-only lint bootstrap cannot depend on product crates.
 const PROCESS_BOOTSTRAP_OWNER: &str = "crates/larch-lint/src/repository.rs";
 const GITHUB_OWNER: &str = "crates/larch-lint/src/git/gh.rs";
+/// The function that takes a new command and gives it back without the caller's
+/// credentials.
+const WRAPPER: &str = "without_credentials";
+/// The function that takes them from a command that has a name.
+const WITHHOLDING: &str = "withhold_credentials";
+/// The function that names them, for a loop that removes each.
+const WITHHELD: &str = "withheld";
+/// The files whose starts may pass on everything, and why.
+const PASSING_ON: [(&str, &str); 3] = [
+    (
+        "crates/larch-test-support/",
+        "test support, whose process has the isolated environment of run-test.sh",
+    ),
+    (
+        "crates/larch-harness-mark/src/harness_mark.rs",
+        "`timing harness-mark`, which runs the caller's own command in the caller's place, as `env` does",
+    ),
+    (PROCESS_OWNER, "the runner itself, which clears every environment"),
+];
+/// The files that read the whole environment. Each looks settings up by name in
+/// what it reads, and writes out no other. A new one belongs here only if that holds.
+/// The number is of its reads.
+const READING_ALL: [(&str, usize); 24] = [
+    ("crates/larch-adapters/src/phase_detail.rs", 1),
+    ("crates/larch-cli/src/agent_commands.rs", 3),
+    ("crates/larch-cli/src/agent_review.rs", 1),
+    ("crates/larch-cli/src/child_credentials.rs", 1),
+    ("crates/larch-cli/src/ci_launcher_commands.rs", 2),
+    ("crates/larch-cli/src/design_step2b_commands.rs", 1),
+    ("crates/larch-cli/src/difficulty_calibration_commands.rs", 1),
+    ("crates/larch-cli/src/drafter_commands.rs", 1),
+    ("crates/larch-cli/src/external_defaults_commands.rs", 1),
+    ("crates/larch-cli/src/final_report_commands.rs", 1),
+    ("crates/larch-cli/src/implement_launcher_commands.rs", 2),
+    ("crates/larch-cli/src/launcher_support.rs", 1),
+    ("crates/larch-cli/src/plan_review_commands.rs", 2),
+    ("crates/larch-cli/src/report_tokens_commands.rs", 2),
+    ("crates/larch-cli/src/research_step_commands.rs", 1),
+    ("crates/larch-cli/src/review_dispatch_panel.rs", 2),
+    ("crates/larch-cli/src/run_log_commands.rs", 2),
+    ("crates/larch-cli/src/session_setup_commands.rs", 1),
+    ("crates/larch-cli/src/timing_commands.rs", 1),
+    ("crates/larch-cli/src/token_commands.rs", 2),
+    ("crates/larch-cli/src/voter_dispatch_commands.rs", 1),
+    ("crates/larch-lint/src/repository.rs", 1),
+    ("crates/larch-validate/src/host.rs", 2),
+    ("crates/larch-validate/src/suite.rs", 1),
+];
 const RUST_SOURCE: &[&str] = &[
     "crates/*/build.rs",
     "crates/*/src/*.rs",
@@ -149,6 +197,7 @@ fn check_repository(
         let source = repository.read_utf8(path)?;
         let (calls, others) = starts_from_source(&source, path.as_str())?;
         if kind == FindingKind::Process {
+            findings.extend(environment_findings(path.as_str(), &source)?);
             for other in others {
                 if exempt && !other.in_test {
                     continue;
@@ -173,6 +222,338 @@ fn check_repository(
         }
     }
     Ok(findings)
+}
+
+const PASSES_ON_MESSAGE: &str =
+    "gives a program the caller's credentials; withhold them (without_credentials)";
+const READS_ALL_MESSAGE: &str = "reads the whole environment, which can hold credentials; read settings by name, or count it in READING_ALL";
+
+/// Where production code hands the caller's whole environment to a program, or
+/// reads all of it.
+fn environment_findings(path: &str, source: &str) -> Result<Vec<Finding>, LintError> {
+    if is_test_path(path) {
+        return Ok(Vec::new());
+    }
+    let syntax = RustSyntax::parse(path, source)?;
+    let mut visitor = EnvironmentVisitor::default();
+    visitor.commands.visit_file(syntax.file());
+    visitor.modules.visit_file(syntax.file());
+    visitor.visit_file(syntax.file());
+    let passes_on = PASSING_ON.iter().any(|(prefix, _reason)| path.starts_with(prefix));
+    let starts = visitor.starts.iter().filter(|_| !passes_on);
+    let listed = READING_ALL.iter().find(|(listed, _)| *listed == path);
+    let too_many = visitor.reads.len() > listed.map_or(0, |(_, reads)| *reads);
+    let reads = visitor.reads.iter().filter(|_| !passes_on && too_many);
+    Ok(starts
+        .map(|line| (line, PASSES_ON_MESSAGE))
+        .chain(reads.map(|line| (line, READS_ALL_MESSAGE)))
+        .map(|(line, message)| {
+            Finding::new(path, u32::try_from(*line).unwrap_or(u32::MAX), message)
+        })
+        .collect())
+}
+
+/// Production starts of programs that get the caller's credentials, and reads of
+/// the whole environment.
+#[derive(Default)]
+struct EnvironmentVisitor {
+    commands: CommandVisitor,
+    starts: Vec<usize>,
+    reads: Vec<usize>,
+    modules: Modules,
+    /// Whether the value of what is visited loses the caller's credentials: the
+    /// command that [`WRAPPER`] takes, one that `env_clear` is called on, or one
+    /// with a name that [`is_cleared`].
+    withheld: bool,
+}
+
+impl EnvironmentVisitor {
+    fn withholding(&mut self, withheld: bool, visit: impl FnOnce(&mut Self)) {
+        let before = std::mem::replace(&mut self.withheld, withheld);
+        visit(self);
+        self.withheld = before;
+    }
+}
+
+/// What changes a command and gives it back, and starts nothing.
+const BUILDING: [&str; 16] = [
+    "arg",
+    "arg0",
+    "args",
+    "current_dir",
+    "env",
+    "env_clear",
+    "env_remove",
+    "envs",
+    "features",
+    "manifest_path",
+    "no_deps",
+    "other_options",
+    "process_group",
+    "stderr",
+    "stdin",
+    "stdout",
+];
+
+/// Whether the credentials are taken from the command of this name in every case,
+/// and before anything but [`BUILDING`] is done with it.
+fn is_cleared(command: &syn::Ident, statements: &[Stmt]) -> bool {
+    for statement in statements {
+        let clears = match statement {
+            Stmt::Expr(expression, _) => clears(command, expression),
+            Stmt::Local(local) => local.init.as_ref().is_some_and(|init| clears(command, &init.expr)),
+            _ => false,
+        };
+        if clears {
+            return true;
+        }
+        let mut used = Used {
+            command,
+            found: local_name(statement) == Some(command),
+        };
+        used.visit_stmt(statement);
+        if used.found {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether the expression is this command, perhaps with changes.
+fn is_command(command: &syn::Ident, expression: &Expr) -> bool {
+    match expression {
+        Expr::Path(path) => path.path.is_ident(command),
+        Expr::Reference(reference) => is_command(command, &reference.expr),
+        Expr::MethodCall(call) => is_building(call) && is_command(command, &call.receiver),
+        _ => false,
+    }
+}
+
+fn is_building(call: &ExprMethodCall) -> bool {
+    BUILDING.iter().any(|name| call.method == name)
+}
+
+fn clears(command: &syn::Ident, expression: &Expr) -> bool {
+    match expression {
+        Expr::MethodCall(call) => {
+            call.method == "env_clear" && is_command(command, &call.receiver)
+                || clears(command, &call.receiver)
+        }
+        Expr::Try(tried) => clears(command, &tried.expr),
+        Expr::Call(call) => {
+            calls(call, WITHHOLDING) && call.args.first().is_some_and(|one| is_command(command, one))
+        }
+        // `for name in withheld(…) { command.env_remove(name); }`
+        Expr::ForLoop(each) => {
+            let syn::Pat::Ident(name) = &*each.pat else {
+                return false;
+            };
+            matches!(&*each.expr, Expr::Call(call) if calls(call, WITHHELD))
+                && matches!(each.body.stmts.as_slice(), [Stmt::Expr(Expr::MethodCall(call), _)]
+                    if call.method == "env_remove"
+                        && is_command(command, &call.receiver)
+                        && call.args.first().is_some_and(|one| is_command(&name.ident, one)))
+        }
+        _ => false,
+    }
+}
+
+/// Whether something else than [`BUILDING`] is done with the command of this name.
+struct Used<'a> {
+    command: &'a syn::Ident,
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for Used<'_> {
+    fn visit_stmt(&mut self, statement: &'ast Stmt) {
+        if let Stmt::Expr(expression, Some(_)) = statement
+            && is_command(self.command, expression)
+        {
+            let mut rest = expression;
+            while let Expr::MethodCall(call) = rest {
+                call.args.iter().for_each(|one| self.visit_expr(one));
+                rest = &call.receiver;
+            }
+            return;
+        }
+        syn::visit::visit_stmt(self, statement);
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast ExprPath) {
+        self.found |= path.path.is_ident(self.command);
+    }
+
+    fn visit_macro(&mut self, call: &'ast Macro) {
+        let name = self.command.to_string();
+        let code = call.tokens.to_string();
+        let mut words = code.split(|one: char| !one.is_alphanumeric() && one != '_');
+        self.found |= words.any(|word| word == name);
+    }
+}
+
+/// The names that a `use` gives, each with what it stands for and its line.
+fn imports(tree: &UseTree, prefix: &[String], found: &mut Vec<(Vec<String>, String, usize)>) {
+    let mut import = |name: &syn::Ident, local: &syn::Ident| {
+        let mut path = prefix.to_vec();
+        if name != "self" {
+            path.push(name.to_string());
+        }
+        let local = if local == "self" { path.last().cloned() } else { Some(local.to_string()) };
+        found.push((path, local.unwrap_or_default(), name.span().start().line));
+    };
+    match tree {
+        UseTree::Name(name) => import(&name.ident, &name.ident),
+        UseTree::Rename(name) => import(&name.ident, &name.rename),
+        UseTree::Glob(glob) => {
+            let mut path = prefix.to_vec();
+            path.push("*".to_owned());
+            found.push((path, "*".to_owned(), glob.span().start().line));
+        }
+        UseTree::Path(path) => {
+            let mut prefix = prefix.to_vec();
+            prefix.push(path.ident.to_string());
+            imports(&path.tree, &prefix, found);
+        }
+        UseTree::Group(group) => group.items.iter().for_each(|one| imports(one, prefix, found)),
+    }
+}
+
+/// The names that a file gives to modules, each with what it stands for.
+#[derive(Default)]
+struct Modules(BTreeMap<String, Vec<String>>);
+
+impl Modules {
+    /// Whether the path is `std::env` and one of these names. So is `env` of
+    /// larch-cli's `process_scope`. What the file doesn't import as `env` is
+    /// taken for the standard library's.
+    fn is_of_env(&self, path: &[String], names: &[&str]) -> bool {
+        let Some((name, module)) = path.split_last() else {
+            return false;
+        };
+        let inner = module.iter().position(|one| one != "self" && one != "super");
+        let module = &module[inner.unwrap_or(module.len())..];
+        let env = |path: &[String]| {
+            path == ["std", "env"] || matches!(path, [.., scope, env] if scope == "process_scope" && env == "env")
+        };
+        names.iter().any(|one| name == one)
+            && (env(module)
+                || matches!(module, [one] if self.0.get(one).map_or(one == "env", |path| env(path))))
+    }
+}
+
+impl<'ast> Visit<'ast> for Modules {
+    fn visit_item_use(&mut self, item: &'ast ItemUse) {
+        let mut found = Vec::new();
+        imports(&item.tree, &[], &mut found);
+        self.0.extend(found.into_iter().map(|(path, local, _)| (local, path)));
+    }
+}
+
+fn calls(call: &ExprCall, function: &str) -> bool {
+    matches!(&*call.func, Expr::Path(path)
+        if path.path.segments.last().is_some_and(|name| name.ident == function))
+}
+
+const fn local_name(statement: &Stmt) -> Option<&syn::Ident> {
+    match statement {
+        Stmt::Local(local) => match &local.pat {
+            syn::Pat::Ident(name) => Some(&name.ident),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn is_test(attributes: &[syn::Attribute]) -> bool {
+    syn_helpers::has_cfg_test(attributes)
+        || attributes.iter().any(|attribute| {
+            attribute.path().segments.last().is_some_and(|name| name.ident == "test")
+        })
+}
+
+impl<'ast> Visit<'ast> for EnvironmentVisitor {
+    fn visit_item_mod(&mut self, module: &'ast ItemMod) {
+        if !is_test(&module.attrs) {
+            syn::visit::visit_item_mod(self, module);
+        }
+    }
+
+    fn visit_item_fn(&mut self, function: &'ast ItemFn) {
+        if !is_test(&function.attrs) {
+            syn::visit::visit_item_fn(self, function);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, function: &'ast syn::ImplItemFn) {
+        if !is_test(&function.attrs) {
+            syn::visit::visit_impl_item_fn(self, function);
+        }
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        for (index, statement) in block.stmts.iter().enumerate() {
+            let withheld = match statement {
+                Stmt::Expr(_, None) => self.withheld,
+                _ => local_name(statement)
+                    .is_some_and(|name| is_cleared(name, &block.stmts[index + 1..])),
+            };
+            self.withholding(withheld, |visitor| visitor.visit_stmt(statement));
+        }
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
+        self.visit_expr(&call.func);
+        for (index, argument) in call.args.iter().enumerate() {
+            let withheld = index == 0 && calls(call, WRAPPER);
+            self.withholding(withheld, |visitor| visitor.visit_expr(argument));
+        }
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
+        let withheld = call.method == "env_clear" || self.withheld && is_building(call);
+        self.withholding(withheld, |visitor| visitor.visit_expr(&call.receiver));
+        for argument in &call.args {
+            self.withholding(false, |visitor| visitor.visit_expr(argument));
+        }
+    }
+
+    /// An import of the functions that read the whole environment.
+    fn visit_item_use(&mut self, item: &'ast ItemUse) {
+        let mut found = Vec::new();
+        imports(&item.tree, &[], &mut found);
+        for (path, _, line) in found {
+            if self.modules.is_of_env(&path, &["vars", "vars_os", "*"]) {
+                self.reads.push(line);
+            }
+        }
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast ExprPath) {
+        let names: Vec<String> = path
+            .path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .collect();
+        let line = path.span().start().line;
+        let metadata = matches!(names.as_slice(), [.., owner, new] if (new == "new" || new == "default")
+            && self.commands.execs.get(owner).copied().or_else(|| Exec::of(owner)) == Some(Exec::Returns));
+        if (metadata || self.commands.aliases.is_constructor_path(&path.path)) && !self.withheld {
+            self.starts.push(line);
+        }
+        let whole = |path: &[String]| self.modules.is_of_env(path, &["vars", "vars_os"]);
+        let imported = matches!(names.as_slice(), [one] if self.modules.0.get(one).is_some_and(|path| whole(path)));
+        if imported || whole(&names) {
+            self.reads.push(line);
+        }
+        syn::visit::visit_expr_path(self, path);
+    }
+
+    fn visit_macro(&mut self, call: &'ast Macro) {
+        for argument in &arguments(call) {
+            self.withholding(false, |visitor| visitor.visit_expr(argument));
+        }
+    }
 }
 
 fn line_for_call<'source>(source: &'source str, call: &DetectedCall) -> Result<&'source str, LintError> {

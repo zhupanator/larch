@@ -23,6 +23,7 @@
     clippy::useless_let_if_seq
 )]
 
+use crate::child_credentials::{Needs, without_credentials};
 use std::{
     collections::BTreeMap,
     env,
@@ -74,7 +75,7 @@ fn binary_arg(value: &str, binary: &str) -> String {
     if value == "true" || value == "false" {
         return value.to_owned();
     }
-    if Command::new("which") // lint-subprocess-via-runner: ok binary presence probe has no typed host utility owner
+    if without_credentials(Command::new("which"), Needs::Nothing) // lint-subprocess-via-runner: ok binary presence probe has no typed host utility owner
         .arg(binary)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -377,11 +378,14 @@ fn emit_plan_gate(design_tmpdir: &Path, plugin: &Path, revise_dir: &Path) -> Res
             );
             return Err(reason.to_owned());
         }
-        let mut command = Command::new(parts.remove(0)); // lint-subprocess-via-runner: ok retained design-driver harness override has no typed executable owner
+        let mut command = without_credentials(Command::new(parts.remove(0)), Needs::Nothing); // lint-subprocess-via-runner: ok retained design-driver harness override has no typed executable owner
         command.args(parts);
         command
     } else {
-        let mut command = Command::new(plugin.join("scripts/larch.sh")); // lint-subprocess-via-runner: ok the verified larch bootstrap owns recursive design-driver dispatch
+        let mut command = without_credentials(
+            Command::new(plugin.join("scripts/larch.sh")), // lint-subprocess-via-runner: ok the verified larch bootstrap owns recursive design-driver dispatch
+            Needs::NestedLarch,
+        );
         command.arg("design").arg("driver");
         command
     };
@@ -820,7 +824,7 @@ fn run_revise_attempt(
         .first()
         .is_some_and(|argument| Path::new(argument).is_file())
     {
-        Command::new(&args[0]) // lint-subprocess-via-runner: ok retained plan-revise harness override has no typed executable owner
+        without_credentials(Command::new(&args[0]), Needs::Nothing) // lint-subprocess-via-runner: ok retained plan-revise harness override has no typed executable owner
             .args(&args[1..])
             .status()
             .map(|status| status.code().unwrap_or(1))
@@ -1076,7 +1080,7 @@ pub fn auto_fix_commands(arguments: &[OsString]) -> ExitCode {
         };
         let _ = atomic_write(&prompt, &prompt_body);
         let mut dispatch_rc = if let Ok(override_sh) = env::var("LARCH_AUTOFIX_DISPATCH_SH") {
-            Command::new(override_sh) // lint-subprocess-via-runner: ok retained autofix dispatch harness override has no typed executable owner
+            without_credentials(Command::new(override_sh), Needs::Nothing) // lint-subprocess-via-runner: ok retained autofix dispatch harness override has no typed executable owner
                 .args([
                     "--vendor",
                     vendor,
@@ -1156,7 +1160,7 @@ pub fn auto_fix_commands(arguments: &[OsString]) -> ExitCode {
             validate_args.push("--require-executable-facets".into());
         }
         let (val_rc, val_out) = if let Ok(script) = env::var("LARCH_AUTOFIX_VALIDATE_PLAN_SH") {
-            match Command::new(script) // lint-subprocess-via-runner: ok retained autofix validate harness override has no typed executable owner
+            match without_credentials(Command::new(script), Needs::Nothing) // lint-subprocess-via-runner: ok retained autofix validate harness override has no typed executable owner
                 .args([
                     "--plan-file",
                     &plan.display().to_string(),

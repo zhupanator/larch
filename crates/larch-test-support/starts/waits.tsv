@@ -94,7 +94,6 @@ crates/larch-cli/src/audit_epic_run_commands/whole_audit_tests.rs	fill_panel	sle
 crates/larch-cli/src/bgjob_adapt.rs	concurrent_adapt_clears_one_dead_entry_and_launches_once	barrier	1	barrier.wait();
 crates/larch-cli/src/bgjob_adapt.rs	now	elapsed time	1	.duration_since(UNIX_EPOCH)
 crates/larch-cli/src/bgjob_commands.rs	a_failed_startup_can_clean_up_its_worker_only_once	sleep	1	let worker = Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the worker that the cleanup under test takes
-crates/larch-cli/src/bgjob_commands.rs	wire_rows_and_path_guards_match_the_published_contract	time limit	1	poll_sleep(0.5, Instant::now() + Duration::from_secs(30)),
 crates/larch-cli/src/cleanup_commands.rs	test_pause_before_removal	sleep	1	thread::sleep(TEST_PAUSE_INTERVAL);
 crates/larch-cli/src/debate_commands/tests.rs	unique_dir	elapsed time	1	.duration_since(UNIX_EPOCH)
 crates/larch-cli/src/hook_commands.rs	background_guard_preserves_wait_carveout_and_registry_fail_closed_behavior	sleep	1	"sleep 1 && ${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh bgjob wait --step leaf --tmpdir /tmp/x --max-wait-s 7200",
@@ -153,8 +152,6 @@ crates/larch-cli/src/implement_epic_commands/tests/left_jobs.rs	leave_running	sl
 crates/larch-cli/src/implement_epic_commands/tests/left_jobs.rs	leave_running	sleep	1	thread::sleep(Duration::from_millis(20));
 crates/larch-cli/src/implement_epic_commands/tests/left_jobs.rs	stop_jobs_stops_a_job_in_the_registry_the_test_names_after_its_grace	elapsed time	1	started.elapsed()
 crates/larch-cli/src/implement_epic_commands/tests/left_jobs.rs	stop_jobs_stops_a_job_in_the_registry_the_test_names_after_its_grace	elapsed time	1	started.elapsed() < Duration::from_secs(30),
-crates/larch-cli/src/implement_epic_commands/tests/left_jobs.rs	wait_on_a_live_job_waits_the_chunk_the_test_sets	elapsed time	1	started.elapsed()
-crates/larch-cli/src/implement_epic_commands/tests/left_jobs.rs	wait_on_a_live_job_waits_the_chunk_the_test_sets	elapsed time	1	started.elapsed() < Duration::from_secs(30),
 crates/larch-cli/src/implement_epic_commands/tests/lifts_landing.rs	land_waiting	elapsed time	1	start.elapsed() < std::time::Duration::from_secs(60),
 crates/larch-cli/src/implement_epic_commands/tests/lifts_landing.rs	land_waiting	sleep	1	std::thread::sleep(std::time::Duration::from_millis(5));
 crates/larch-cli/src/implement_epic_commands/tests/limited_run.rs	a_start_under_way_while_its_run_is_replaced_counts	sleep	1	std::thread::sleep(std::time::Duration::from_millis(10));

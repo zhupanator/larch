@@ -8,21 +8,22 @@
 mod scheduler_v2_tests {
     use super::super::{FakeWorkspace, World, block_on, check, lines, names};
     use crate::implement_epic_commands::{
-        BriefArgs, DraftArgs, Outcome, SetArgs, StartRunArgs, StepArgs, StepOnlyArgs,
+        BriefArgs, DraftArgs, Outcome, ParallelArgs, SetArgs, StartRunArgs, StepArgs, StepOnlyArgs,
         WaitingAddArgs,
         checkpoint::start_run,
         landing::{land, record_landing},
+        pacing::parallel,
         steps::{self, HANDBACK_RECORDED},
     };
     use larch_core::implement_epic::{
         ci::Conclusion,
-        draft::{PARALLEL_TSV, malformed_parallel, parallel_twice},
+        draft::{PARALLEL_TSV, malformed_parallel, parallel_twice, render_parallel},
         forge::{ChangeState, ForgeKind},
         landing::{Change, FileChange, lock_line},
         ops::add,
         table::{STATE_COLUMNS, StepKind, StepState},
     };
-    use larch_test_support::FakePipeline;
+    use larch_test_support::{BodyEdit, FakePipeline};
     use std::fmt::Write as _;
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -656,6 +657,72 @@ mod scheduler_v2_tests {
                 next(&world),
                 ["start w1 issue", "start w2 issue", "start w3 issue", "go"]
             );
+        }
+    }
+
+    /// Bug 2 of #10081: a changed limit holds for the next pass and for the
+    /// next session, stops nothing, and a write at the same time stays.
+    #[test]
+    fn a_limit_changed_mid_run_holds_from_the_next_pass() {
+        for kind in KINDS {
+            let n = names(kind);
+            let rows = [
+                ("w1", "issue", issue(kind, "app", 2), "-", "-"),
+                ("w2", "issue", issue(kind, "app", 3), "-", "-"),
+                ("w3", "issue", issue(kind, "app", 4), "-", "-"),
+                ("w4", "issue", issue(kind, "app", 5), "-", "-"),
+            ];
+            let (world, out) = drafted(kind, 2, &cap_app(kind, 2), &rows);
+            lines(out);
+            let change = |to: usize| {
+                lines(parallel(&ParallelArgs {
+                    run: world.run.dir.clone(),
+                    project: n.app.to_owned(),
+                    n: to,
+                }))
+            };
+            let body = || world.forge.state().issues[n.epic].body.clone();
+            assert_eq!(next(&world), ["start w1 issue", "start w2 issue", "go"]);
+            for step in ["w1", "w2"] {
+                op(&world, "start", step);
+                running(&world, step);
+            }
+
+            // Lowered below what is under way, while another writer adds a
+            // line to the description.
+            world
+                .forge
+                .state()
+                .body_edits
+                .push_back(BodyEdit::Append("a checkpoint's line\n".to_owned()));
+            assert_eq!(change(1), [format!("parallel\twritten\t{}\t1", n.app)]);
+            assert_eq!(
+                body(),
+                format!("Plan.\n\n- Parallel: {} 1\na checkpoint's line\n", n.app)
+            );
+            assert_eq!(render_parallel(&body()), world.run.read(PARALLEL_TSV));
+            assert_eq!(paced_app(&world, kind), 2);
+            assert_eq!(next(&world), ["wait"]);
+
+            // Raised: room for one more. The same again writes nothing, and
+            // saves the run's lines where they were lost.
+            change(3);
+            assert_eq!(next(&world), ["start w3 issue", "go"]);
+            world.run.write(PARALLEL_TSV, "").expect("lost");
+            assert_eq!(change(3), [format!("parallel\tthere\t{}\t3", n.app)]);
+            assert_eq!(next(&world), ["start w3 issue", "go"]);
+
+            let before = body();
+            let refused = parallel(&ParallelArgs {
+                run: world.run.dir.clone(),
+                project: n.app.to_owned(),
+                n: 0,
+            });
+            assert_eq!(
+                refused,
+                Err(malformed_parallel(&format!("Parallel: {} 0", n.app)))
+            );
+            assert_eq!(body(), before);
         }
     }
 

@@ -877,9 +877,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         assert_eq!(rows, want, "{lines:#?}");
     }
 
-    // Acceptance 4: the whole step, landed by its owner, every round file
-    // on the PR.
-    fn a_step_to_its_landing(kind: ForgeKind) {
+    /// A step past its first review, its one fix and that fix's check, and its
+    /// PR's head.
+    fn a_checked_step(kind: ForgeKind) -> (Owner, String) {
         let owner = Owner::new(kind);
         let (clone, before) = to_the_compiled_list(&owner);
 
@@ -914,10 +914,88 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         owner.post("answers-1.md");
         owner.pipeline(&head);
         check_the_fix(&owner, &before, &head);
+        (owner, head)
+    }
 
+    // Acceptance 4: the whole step, landed by its owner, every round file
+    // on the PR.
+    fn a_step_to_its_landing(kind: ForgeKind) {
+        let (owner, head) = a_checked_step(kind);
         land_and_hand_back(&owner, &head);
         owner.every_round_file_posted();
         findings_measured(&owner);
+    }
+
+    // #10081: a later review with nothing left to triage has its two files by
+    // the command that ran it, so its owner lands with nothing more to write;
+    // one with a finding left has neither and can't land.
+    fn a_later_review(kind: ForgeKind, clean: bool) {
+        let (owner, head) = a_checked_step(kind);
+        let answer = if clean {
+            format!("heads: {head}\nread: x.txt\nresult: none\nfindings: 0")
+        } else {
+            format!(
+                "heads: {head}\nread: x.txt\n## 1. X is wrong\nx.txt:1\nwhy\nFix: it\nfindings: 1"
+            )
+        };
+        owner.codex_says(&answer);
+        owner.sonnet_says(&format!(
+            "heads: {head}\nread: x.txt\nresult: none\nfindings: 0"
+        ));
+        let judged = json!({"type": "result", "subtype": "success", "is_error": false,
+            "result": "B001 | KEEP | harm | x.txt:1", "session_id": CHAT,
+            "usage": {"input_tokens": 1, "output_tokens": 1}});
+        fs::write(owner.bin.join("opus.json"), judged.to_string()).expect("the judge's answer");
+
+        let round = owner.s1("round-review", &["--prs", &owner.pr]);
+        assert!(round.contains(&"round 3".to_owned()), "not round 3");
+        let brief = owner.at("later-brief");
+        fs::write(&brief, "Review the PR.\n").expect("brief");
+        let (one, two) = (owner.reviewer_clone(), owner.reviewer_clone());
+        let lines = owner.s1(
+            "review-panel",
+            &[
+                "--role", "review", "--round", "3", "--prs", &owner.pr, "--call", "codex", &brief,
+                &one, "--call", "sonnet", &brief, &two,
+            ],
+        );
+        assert!(
+            last(&lines) == "answered 3 ran codex,sonnet failed -",
+            "the panel did not answer round 3 in full"
+        );
+        for name in ["triage-3.md", "findings-3.md"] {
+            assert_eq!(Path::new(&owner.at(name)).is_file(), clean, "{name}");
+        }
+        let landed = owner.verb(&[
+            "land",
+            "--run",
+            &owner.world.run.dir.display().to_string(),
+            "--step",
+            "s1",
+            "--prs",
+            &owner.pr,
+            "--heads",
+            &head,
+        ]);
+        let word = if clean { "merged" } else { "blocked" };
+        assert!(last(&landed.lines).starts_with(word), "land: not {word}");
+        if clean {
+            owner.every_round_file_posted();
+        }
+    }
+
+    #[test]
+    fn a_clean_later_review_lands_with_nothing_more_to_write() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            a_later_review(kind, true);
+        }
+    }
+
+    #[test]
+    fn a_later_review_with_a_finding_left_does_not_land() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            a_later_review(kind, false);
+        }
     }
 
     #[test]

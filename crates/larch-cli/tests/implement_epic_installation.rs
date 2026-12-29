@@ -291,7 +291,8 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
         }
         let refused = |what: &str, (done, why): (bool, String)| {
             assert!(!done, "{what} ran");
-            assert!(why.starts_with("refused the run of "), "{what}: {why}");
+            assert!(why.starts_with("refused "), "{what}: {why}");
+            assert!(why.contains("the run of "), "{what}: {why}");
             let needs = format!("it needs larch {VERSION} (executable ");
             assert!(why.contains(&needs), "{what}: {why}");
             assert!(why.contains("approvals restore`"), "{what}: {why}");
@@ -792,12 +793,19 @@ fn a_number_never_chooses_an_installation() {
     let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
     let [old, new] = two_installed(&sandbox);
     let other = looped(&sandbox, "loop-github.com_2fb_2fapp_231", "b/app#1", &old, "tripwire");
+    let kept = fs::read(other.join("sessions.tsv")).expect("ledger");
     let start = |epic: &str| start_said(&sandbox, &new, epic, &[]);
     let refused = |epic: &str, named: &str| {
         let (said, why) = start(epic);
         assert_eq!(said, "", "{why}");
-        assert!(why.starts_with(&format!("refused the run of {named} ")), "{why}");
-        assert!(why.contains("the full reference or the URL"), "{why}");
+        // What the reference must say comes first (#10130): the commands after
+        // it are those of the loop it matched.
+        let first = format!("refused `{epic}` alone does not say whose epic it is. Give the full reference, ");
+        assert!(why.starts_with(&first), "{why}");
+        let matched = why.split("It matched the stopped run of ").nth(1).expect("the loops");
+        let (matched, _) = matched.split_once(". ").expect("sentence");
+        assert!(matched.split(", ").any(|epic| epic == named), "{why}");
+        assert!(why.contains(&format!(": the run of {named} keeps")), "{why}");
         assert_eq!(ran(&sandbox), "", "nothing ran");
     };
     let git = sandbox.join(".git");
@@ -823,6 +831,7 @@ fn a_number_never_chooses_an_installation() {
             assert!(ran(&sandbox).starts_with("61.0.0 "), "{epic}: {why}");
         }
         assert_eq!(start("b/app#1").0, handover(&old));
+        assert_eq!(fs::read(other.join("sessions.tsv")).expect("ledger"), kept, "left as it was");
     }
     // A number goes on with the running installation when that is the one.
     fs::remove_dir_all(other).expect("other");

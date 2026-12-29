@@ -1226,6 +1226,33 @@ impl EpicRead<'_> {
         }
     }
 
+    /// The last line of a stop of session `n`, whose id is `id`: what is left
+    /// of the limit, with the continuation of its `handback` when the epic does
+    /// not hold it.
+    ///
+    /// # Errors
+    /// As [`Self::read`].
+    fn resume(
+        &self,
+        left: &Left,
+        handback: &SessionHandback,
+        (n, id): (u32, &str),
+    ) -> Result<String, String> {
+        let run = Path::new(&handback.run);
+        let mut named = String::new();
+        if let Some(file) = &handback.continuation {
+            // Unread after a move, the epic counts as this run last wrote it:
+            // the newer file is named, never lost.
+            let body = self
+                .read("whether the epic holds the continuation")?
+                .map_or_else(|| read(run, "epic.md"), |now| now.body);
+            if unwritten(run, self.epic, n, id, Path::new(file), &body) {
+                named = format!(" {file}");
+            }
+        }
+        Ok(left.line(&self.reference(), &named))
+    }
+
     /// The `moved` line of the end of the loop in `dir`, when a read said so:
     /// the new place, the command to go on, and what was not checked.
     fn line(&self, dir: &Path) -> Option<String> {
@@ -1631,7 +1658,6 @@ pub fn conclude(
         .ok_or_else(|| format!("{}: no session to end", dir.join(LEDGER).display()))?;
     let n = rows[at].session;
     let id = rows[at].id.clone();
-    let previous_broken = broke_before(&rows, at);
     let limited = loop_limit(dir, &epic, &rows);
     let grants = Evidence::<Grant>::read(dir)?;
     let cancel = cancel || stopped(dir, &rows)?.as_deref() == Some(CANCELLED);
@@ -1663,7 +1689,7 @@ pub fn conclude(
     let keep = || keep_questions(dir, run.as_deref());
     let (mut lines, verdict, why, continuation) = match read {
         Err(why) => {
-            let resume = (previous_broken || now.moved.borrow().is_some())
+            let resume = (broke_before(&rows, at) || now.moved.borrow().is_some())
                 .then(|| left().map(|left| left.line(&now.reference(), "")))
                 .transpose()?;
             keep()?;
@@ -1674,25 +1700,10 @@ pub fn conclude(
         Ok(handback) => {
             let why = one_line(&handback.why);
             let file = handback.continuation.clone();
-            let run = Path::new(&handback.run);
             // A stop before the limit names what is left of it; the end at
             // the limit names none. Built before `keep` writes, so an epic
             // that can't be read refuses the end with nothing written.
-            let resume_line = |left: Left| -> Result<String, String> {
-                let named = match &file {
-                    Some(file) => {
-                        // Unread after a move, the epic counts as this run
-                        // last wrote it: the newer file is named, never lost.
-                        let body = now
-                            .read("whether the epic holds the continuation")?
-                            .map_or_else(|| self::read(run, "epic.md"), |now| now.body);
-                        unwritten(run, &epic, n, &id, Path::new(file), &body)
-                            .then(|| format!(" {file}"))
-                    }
-                    None => None,
-                };
-                Ok(left.line(&now.reference(), &named.unwrap_or_default()))
-            };
+            let resume_line = |left: Left| now.resume(&left, &handback, (n, &id));
             let limit = |known: bool, resumed: String| {
                 let table = || limit_table(dir, &rows, &handback.run);
                 limit_end(known, &limited, &why, resumed, table)
@@ -1724,11 +1735,11 @@ pub fn conclude(
         moved: now.line(dir),
     };
     let (waits, held) = ended.tell(&mut lines);
-    let ended_moved = ended.moved.is_some();
+    let moved = ended.moved.is_some();
     let ended = ended.run;
     if held {
         stop = Some(SessionVerdict::Blocked.as_str());
-    } else if verdict == BROKEN && ended_moved {
+    } else if verdict == BROKEN && moved {
         stop = stop.or(Some(MOVED));
     }
     // The loop's end with no next session ends its standing grants (#9203).

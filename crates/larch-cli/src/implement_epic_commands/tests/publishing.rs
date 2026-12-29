@@ -7,11 +7,12 @@ pub mod publishing_tests {
         DecideArgs, Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs,
         deciding::decide,
         round_files::{round, round_adopt, round_fetch, round_post},
+        round_inputs::trusted,
     };
     use larch_core::implement_epic::{
         cost::cli::total_file_name,
-        forge::{Comment, ForgeKind},
-        inputs::{Inputs, PrInput},
+        forge::{Comment, ForgeKind, Moved},
+        inputs::{Inputs, PrInput, of_round},
         panel_pins::{Cli, Role},
         rounds::compose_protocol_two_comment,
         table::{StateTable, Step, StepKind, StepState},
@@ -282,6 +283,68 @@ pub mod publishing_tests {
             post(&own);
             lines(fetch(&world, &[]));
             assert_eq!(fs::read_to_string(&path).expect("fetched"), own);
+        }
+    }
+
+    /// A record posted under the repository's old name is the step's once the
+    /// repository's number proves both names one, its text unchanged. One of
+    /// another repository is skipped, and an unknown place stops the fetch
+    /// with nothing written (#10130).
+    #[test]
+    fn a_record_under_a_moved_repositorys_old_name_is_fetched() {
+        for (to, taken) in [
+            (Some("a/lib"), true),
+            (Some("a/other"), false),
+            (None, false),
+        ] {
+            let (world, prs) = world(ForgeKind::GitHub);
+            record(&world, "s1", &prs[..1]);
+            let (project, number) = prs[0].split_once('#').expect("reference");
+            let to = to.map(|to| if to == "a/lib" { project } else { to });
+            let old = format!("old/lib#{number}");
+            let mut had = inputs(1, std::slice::from_ref(&old));
+            had.prs[0].source_project = "old/lib".to_owned();
+            let had = had.text();
+            let post = |name: &str, text: &str| {
+                let body = compose_protocol_two_comment("s1", name, "x", text);
+                place(&world, &prs[0], &body.expect("body"));
+            };
+            post("inputs-1.md", &had);
+            world.forge.state().moved_projects.insert(
+                "old/lib".to_owned(),
+                Moved {
+                    from: "old/lib".to_owned(),
+                    id: Some(7),
+                    to: to.map(str::to_owned),
+                },
+            );
+            let path = dir(&world).join("inputs-1.md");
+            let fetched = fetch(&world, &[]);
+            if to.is_none() {
+                let why = fetched.expect_err("an unknown place");
+                assert!(why.contains("has moved"), "{why}");
+                assert!(!path.exists());
+                continue;
+            }
+            let fetched = lines(fetched);
+            assert_eq!(path.exists(), taken, "{fetched:?}");
+            if !taken {
+                assert!(fetched[0].contains("which is not shown"), "{fetched:?}");
+                continue;
+            }
+            assert_eq!(fs::read_to_string(&path).expect("fetched"), had);
+            let files = trusted(&dir(&world)).expect("files");
+            let read = of_round(&files, 1).expect("record").expect("there");
+            assert_eq!(read.asked_of(&prs[..1]), Ok(()));
+            assert_eq!(read.prs[0].source_project, project);
+            // A second fetch keeps it, and asks the old name nothing.
+            world.forge.state().calls.clear();
+            assert_eq!(lines(fetch(&world, &[])), ["kept inputs-1.md"]);
+            let calls = world.forge.state().calls.clone();
+            assert!(
+                !calls.iter().any(|call| call.contains("old/lib")),
+                "{calls:?}"
+            );
         }
     }
 

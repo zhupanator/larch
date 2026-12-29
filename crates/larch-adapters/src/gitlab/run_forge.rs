@@ -2387,20 +2387,36 @@ impl GitLabRunForge<'_> {
             .map_err(other)
     }
 
-    async fn remove_child(&self, _epic: &str, issue: &str) -> Result<(), Failure> {
+    /// The write clears whichever parent the issue has, and can't name the one
+    /// it expects. So the parent is read right before it (#10239).
+    async fn remove_child(&self, epic: &str, issue: &str) -> Result<(), Failure> {
         let (project, iid) = issue_parts(issue)?;
-        let id = self
+        let parent = self.epic_id(epic).await?;
+        let item = self
             .client
-            .issue_work_item_id(&project, iid, self.cancellation)
+            .work_item(&namespace(&project)?, iid, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        let mut update = GitLabWorkItemUpdate::new(id);
+        if item.parent != Some(parent) {
+            return Err(Failure::new(
+                FailureKind::Conflict,
+                format!("{issue} is no child of {epic} now"),
+            ));
+        }
+        let mut update = GitLabWorkItemUpdate::new(item.id);
         update.parent = Some(None);
-        self.client
+        let updated = self
+            .client
             .update_work_item(&update, self.cancellation)
             .await
-            .map(|_| ())
-            .map_err(|error| failure(&error))
+            .map_err(|error| failure(&error))?;
+        if !updated.has_hierarchy_widget || updated.parent.is_some() {
+            return Err(Failure::new(
+                FailureKind::Other,
+                format!("GitLab did not read back that {issue} has no parent now"),
+            ));
+        }
+        Ok(())
     }
 
     async fn close_epic(&self, epic: &str) -> Result<(), Failure> {

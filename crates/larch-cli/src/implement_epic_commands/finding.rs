@@ -357,5 +357,5 @@ pub(super) async fn a_child(forge: &dyn RunForge, epic: &str, issue: &str) -> Re
         .await
         .map_err(|error| error.to_string())?
         .iter()
-        .any(|child| child.reference == issue))
+        .any(|child| child.reference.eq_ignore_ascii_case(issue)))
 }

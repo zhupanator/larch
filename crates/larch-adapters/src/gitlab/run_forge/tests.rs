@@ -665,6 +665,82 @@ pub(super) mod gitlab_run_forge_tests {
         assert!(forge.parent_of("g/p#8", "g&1").await.is_err());
     }
 
+    /// #10239: GitLab clears whichever parent an issue has, so only a child
+    /// of the epic named is written to.
+    #[tokio::test]
+    async fn only_the_epics_own_child_loses_its_parent() {
+        use larch_test_support::IssueServiceStub;
+        use serde_json::json;
+        let writes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = writes.clone();
+        let stub = IssueServiceStub::start_with_handler(move |request| {
+            let asked: Value = serde_json::from_slice(&request.body).expect("graphql body");
+            let variables = &asked["variables"];
+            let item = |id: &str, parent: Value| {
+                json!({
+                    "id": format!("gid://gitlab/WorkItem/{id}"), "iid": id, "title": "T",
+                    "state": "OPEN", "updatedAt": "2026-01-03T00:00:00Z",
+                    "workItemType": {"name": if id == "90" { "Epic" } else { "Issue" }},
+                    "widgets": if parent == "no widget" {
+                        json!([])
+                    } else {
+                        json!([{"type": "HIERARCHY", "parent": parent}])
+                    }
+                })
+            };
+            let input = &variables["input"];
+            let data = if input.is_object() {
+                seen.lock().expect("writes").push(input.clone());
+                // The write to #8 answers with the parent it had, and the one
+                // to #9 with no hierarchy.
+                let parent = match input["id"].as_str().expect("id") {
+                    "gid://gitlab/WorkItem/8" => json!({"id": "gid://gitlab/WorkItem/90"}),
+                    "gid://gitlab/WorkItem/9" => json!("no widget"),
+                    _ => Value::Null,
+                };
+                json!({"workItemUpdate": {"workItem": item("5", parent), "errors": []}})
+            } else {
+                let iid = variables["iid"].as_str().expect("iid");
+                let (id, parent) = match iid {
+                    "1" => ("90", Value::Null),
+                    "5" | "8" | "9" => (iid, json!({"id": "gid://gitlab/WorkItem/90"})),
+                    "6" => (iid, json!({"id": "gid://gitlab/WorkItem/91"})),
+                    "10" => (iid, json!("no widget")),
+                    _ => (iid, Value::Null),
+                };
+                json!({"namespace": {"workItem": item(id, parent)}})
+            };
+            larch_test_support::HttpResponseBuilder::new(200)
+                .header("content-type", "application/json")
+                .expect("content type")
+                .body(json!({ "data": data }).to_string())
+                .build()
+                .expect("response")
+        })
+        .expect("stub");
+        let client = stub_client(stub.base_url()).await;
+        let cancellation = crate::runtime::Cancellation::new();
+        let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+        for issue in ["g/p#6", "g/p#7"] {
+            let refused = forge.remove_child("g&1", issue).await.expect_err(issue);
+            assert_eq!(refused.kind, FailureKind::Conflict, "{refused}");
+        }
+        // No hierarchy is no answer, so nothing is added either.
+        let refused = forge.add_child("g&1", "g/p#10").await.expect_err("add");
+        assert!(refused.detail.contains("no hierarchy"), "{refused}");
+        assert!(writes.lock().expect("writes").is_empty());
+        assert_eq!(forge.remove_child("g&1", "g/p#5").await, Ok(()));
+        let sent = writes.lock().expect("writes").clone();
+        assert_eq!(
+            sent,
+            [json!({"id": "gid://gitlab/WorkItem/5", "hierarchyWidget": {"parentId": null}})]
+        );
+        for issue in ["g/p#8", "g/p#9"] {
+            let kept = forge.remove_child("g&1", issue).await.expect_err(issue);
+            assert_eq!(kept.kind, FailureKind::Other, "{kept}");
+        }
+    }
+
     /// A note holds the text GitHub's adapter would send (#9784): the stub
     /// takes only a body without the token.
     #[tokio::test]

@@ -6,8 +6,8 @@ mod landing_rules_tests {
     use larch_core::implement_epic::{
         ci::{CheckState, Conclusion},
         forge::{
-            ChangeState, ForgeKind, MergeResult, Mergeability, Review, ReviewKind, RunForge as _,
-            UpdateResult,
+            ChangeState, Failure, ForgeKind, MergeResult, Mergeability, Moved, Review, ReviewKind,
+            RunForge as _, UpdateResult,
         },
         landing::{Change, FileChange, MergeCall, SENT_SECONDS, SentMerge, settle_merge},
         settings::limits,
@@ -1017,6 +1017,68 @@ mod landing_rules_tests {
             assert_eq!(
                 settled(&world, &pr, MergeCall::Queue, &unknown),
                 MergeResult::Queued
+            );
+        }
+    }
+
+    /// The read of what approvals are owed may be the one that meets a move. The
+    /// answer then names the move beside the refusal, and a failure of another
+    /// kind still leaves the refusal (#10160).
+    #[test]
+    fn a_move_met_by_the_read_of_owed_approvals_is_told() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (world, pr) = agreed(kind, "owed-moved");
+            let head = world.forge.state().changes[&pr].head.clone();
+            let settled = || {
+                let review = Review::new(ReviewKind::Approval, "Approve it first.");
+                let claim = Ok(MergeResult::ReviewRequired(review));
+                let forge = world.dyn_forge();
+                block_on(settle_merge(forge, &pr, &head, MergeCall::Merge, claim)).expect("settled")
+            };
+            let refused = MergeResult::Refused("Approve it first.".to_owned());
+            let failing = "approval_owed".to_owned();
+            world.forge.state().failing.insert(failing.clone());
+            assert_eq!(settled(), refused);
+            world.forge.state().failing.remove(&failing);
+            let place = Moved {
+                from: "o/r".to_owned(),
+                id: Some(7),
+                to: Some("new/r".to_owned()),
+            };
+            let failure = Failure::moved(place);
+            // Only that read meets it, so no later one can tell of it instead.
+            let meets = || [failure.clone()].into();
+            world
+                .forge
+                .state()
+                .refusals
+                .insert(failing.clone(), meets());
+            let moved = MergeResult::Moved {
+                answer: Box::new(refused),
+                failure: failure.clone(),
+            };
+            assert_eq!(settled(), moved);
+
+            // A landing ends with it.
+            // GitLab's status with 0 left may be stale, so the read decides.
+            let mut review = Review::new(ReviewKind::Approval, "Approve it first.");
+            review.approvals_left = Some(0);
+            world
+                .forge
+                .state()
+                .merges
+                .insert(pr.clone(), [MergeResult::ReviewRequired(review)].into());
+            let (forge, meets) = (world.forge.clone(), meets());
+            let merge = move || {
+                forge.state().refusals.insert(failing, meets);
+            };
+            let hook = CallHook(Box::new(merge));
+            world.forge.state().before.insert("merge".to_owned(), hook);
+            let lines = landed(&world);
+            assert_eq!(
+                lines.last(),
+                Some(&format!("blocked {failure}")),
+                "{lines:?}"
             );
         }
     }

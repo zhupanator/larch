@@ -9,8 +9,8 @@ use std::{
 };
 
 use larch_test_support::{
-    CLONE_FROM_A_BROKEN_LENDER, CLONE_OF_BROKEN_SETTINGS, RunFolder, check_recorded_git, git,
-    recorded_groups,
+    CLONE_FROM_A_BROKEN_LENDER, CLONE_OF_BROKEN_SETTINGS, CLONE_OF_NOTHING, RunFolder,
+    check_recorded_git, git, recorded_groups,
 };
 
 /// The installed `git`, with the identity and the date of the one in process.
@@ -73,6 +73,17 @@ fn a_clone_of_a_repository_with_broken_settings_says_all_this() {
         String::from_utf8_lossy(&output.stderr),
         CLONE_OF_BROKEN_SETTINGS
     );
+}
+
+#[test]
+fn a_clone_of_nothing_says_all_this() {
+    let folder = RunFolder::new();
+    let at = folder.path().display().to_string();
+    let gone = format!("file://{at}/gone");
+    let output = installed(folder.path(), &["clone", &gone, "repo"], "");
+    assert_eq!(output.status.code(), Some(128));
+    let said = String::from_utf8_lossy(&output.stderr).replace(&at, "");
+    assert_eq!(said, CLONE_OF_NOTHING);
 }
 
 /// Unpack every object of the repository `git_directory`, and delete the file

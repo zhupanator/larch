@@ -29,6 +29,7 @@
     clippy::format_push_string
 )]
 
+use crate::child_credentials::{Needs, without_credentials};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     env,
@@ -406,7 +407,7 @@ fn validate_plan_command_rows(
             continue;
         };
         if !help_cache.contains_key(script) {
-            let mut command = Command::new(&abs_path); // lint-subprocess-via-runner: ok plan-command help probes arbitrary consumer scripts without a typed owner
+            let mut command = without_credentials(Command::new(&abs_path), Needs::Nothing); // lint-subprocess-via-runner: ok plan-command help probes arbitrary consumer scripts without a typed owner
             command.arg("--help").env("LARCH_QUIET_DISABLE", "1");
             command.stdout(Stdio::piped()).stderr(Stdio::piped());
             let output = crate::commands::output(&mut command);

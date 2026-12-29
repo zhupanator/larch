@@ -13,6 +13,8 @@ use std::{
 
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 
+#[cfg(target_os = "macos")]
+use crate::RunFolder;
 use crate::{
     filesystem::validate_relative,
     git::{GitFixture, GitFixtureError, GitObjectFormat, GitRepository},
@@ -155,6 +157,9 @@ impl StoredGit {
     /// # Errors
     /// Refuses an unknown part, a damaged archive and a file that is there
     /// already, and returns filesystem errors.
+    ///
+    /// # Panics
+    /// On macOS as [`crate::RunFolder::new`] does.
     pub fn unpack(self, part: &str, directory: &Path, workspace: &Path) -> io::Result<()> {
         static READ: [OnceLock<Result<Vec<Entry>, String>>; StoredGit::ALL.len()] =
             [const { OnceLock::new() }; StoredGit::ALL.len()];
@@ -165,7 +170,47 @@ impl StoredGit {
         if !self.parts().contains(&part) {
             return Err(invalid(format!("{} has no part {part}", self.name())));
         }
-        write_part(entries, part, directory, workspace)
+        // Where the clone fails, it has made nothing, and the files are written.
+        #[cfg(target_os = "macos")]
+        if fs::symlink_metadata(directory)
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        {
+            let made = self.made(entries, part)?;
+            fs::create_dir_all(directory.parent().unwrap_or(directory))?;
+            if rustix::fs::fclonefileat(
+                fs::File::open(made)?,
+                rustix::fs::CWD,
+                directory,
+                rustix::fs::CloneFlags::NOFOLLOW,
+            )
+            .is_ok()
+            {
+                return write_part(entries, part, directory, workspace, Some(true));
+            }
+        }
+        write_part(entries, part, directory, workspace, None)
+    }
+
+    /// The folder of `part` that this process clones, without the files that
+    /// name the workspace.
+    #[cfg(target_os = "macos")]
+    fn made(self, entries: &[Entry], part: &str) -> io::Result<std::path::PathBuf> {
+        use std::{
+            path::PathBuf,
+            sync::{Mutex, PoisonError},
+        };
+
+        static MADE: Mutex<BTreeMap<(&str, String), PathBuf>> = Mutex::new(BTreeMap::new());
+        let key = (self.name(), part.to_owned());
+        let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(folder) = made.get(&key) {
+            return Ok(folder.clone());
+        }
+        let folder = RunFolder::unmade();
+        write_part(entries, part, &folder, Path::new(""), Some(false))?;
+        made.insert(key, folder.clone());
+        drop(made);
+        Ok(folder)
     }
 
     /// Build the scenario with the installed `git`: its files.
@@ -284,7 +329,15 @@ fn read_archive(bytes: &[u8]) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
-fn write_part(entries: &[Entry], part: &str, directory: &Path, workspace: &Path) -> io::Result<()> {
+/// Write the entries of `part` to `directory`: all, or with `named` only the files
+/// that name the workspace, or all but them.
+fn write_part(
+    entries: &[Entry],
+    part: &str,
+    directory: &Path,
+    workspace: &Path,
+    named: Option<bool>,
+) -> io::Result<()> {
     fs::create_dir_all(directory)?;
     for entry in entries {
         // By components, so that `repo//a` leaves no absolute path.
@@ -292,6 +345,10 @@ fn write_part(entries: &[Entry], part: &str, directory: &Path, workspace: &Path)
             continue;
         };
         validate_relative(relative)?;
+        let placed = matches!(entry.contents, Contents::File { placed: true, .. });
+        if named.is_some_and(|named| named != placed) {
+            continue;
+        }
         let path = directory.join(relative);
         match &entry.contents {
             Contents::Directory => fs::create_dir(path)?,
@@ -635,7 +692,13 @@ mod tests {
         let outside = workspace.root().join("outside");
         let write = |path: String| {
             let contents = Contents::Directory;
-            write_part(&[Entry { path, contents }], "repo", &copy, workspace.root())
+            write_part(
+                &[Entry { path, contents }],
+                "repo",
+                &copy,
+                workspace.root(),
+                None,
+            )
         };
         // The absolute path is one below the folder, where its parent is missing.
         write(format!("repo/{}", outside.display())).expect_err("no parent");
@@ -711,6 +774,19 @@ mod tests {
             .unpack("repo", &workspace.root().join("copy"), workspace.root())
             .expect_err("refused");
         assert_eq!(fs::read(file).expect("read"), b"mine");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_is_there_is_not_followed() {
+        let workspace = TestWorkspace::new().expect("workspace");
+        let (link, target) = (workspace.root().join("copy"), workspace.root().join("away"));
+        std::os::unix::fs::symlink(&target, &link).expect("link");
+        StoredGit::Refs
+            .unpack("repo", &link, workspace.root())
+            .expect_err("refused");
+        assert_eq!(fs::read_link(link).expect("the link"), target);
+        fs::symlink_metadata(target).expect_err("nothing is made there");
     }
 
     #[test]

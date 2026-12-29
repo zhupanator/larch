@@ -1399,7 +1399,7 @@ pub struct MoveArgs {
     run: PathBuf,
     #[arg(long)]
     step: String,
-    /// The epic it moves to; none leaves it on no epic.
+    /// The epic it moves to; none takes it out of this epic alone.
     #[arg(long)]
     to: Option<String>,
 }

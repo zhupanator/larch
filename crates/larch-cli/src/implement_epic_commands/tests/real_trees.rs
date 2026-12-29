@@ -22,7 +22,7 @@ mod real_trees_tests {
         landing::{land_verb, record_landing},
         lift_carry::{Bare, resolved_paths},
         locks::set_test_locks,
-        programs::set_test_programs,
+        programs::{set_test_programs, with_test_programs},
         resolving::{ResolutionArgs, resolution_with},
         reviewing::reviewed,
         same::{LocalGit, first_same},
@@ -31,7 +31,7 @@ mod real_trees_tests {
     use clap::Parser;
     use larch_adapters::GixRepository;
     use larch_core::{
-        ObjectId, RepositoryRead as _, Revision,
+        ChildEnvironment, ObjectId, RepositoryRead as _, Revision,
         implement_epic::{
             caps::LastFix,
             forge::{ChangeState, ForgeKind},
@@ -42,12 +42,13 @@ mod real_trees_tests {
             table::StepKind,
         },
     };
-    use larch_test_support::{RecordedGit, StoredGit};
+    use larch_test_support::{
+        AnsweringRunner, AskedCommand, ProcessOutputBuilder, RecordedGit, StoredGit,
+    };
     use std::{
         collections::BTreeMap,
-        env, fs,
+        fs,
         path::{Path, PathBuf},
-        process::Command,
         sync::{Arc, LazyLock},
     };
 
@@ -200,22 +201,9 @@ mod real_trees_tests {
         repo: PathBuf,
     }
 
-    /// Set for the child process of
-    /// [`the_users_hooks_and_the_callers_environment_reach_no_temporary_repository`],
-    /// whose subject is what the installed `git` does.
-    const WITH_GIT: &str = "LARCH_TEST_REAL_TREES_WITH_GIT";
-
-    /// The allowance of a test that this child process runs with `git`.
-    fn with_git() -> Option<larch_unit_test_starts::Starts> {
-        env::var_os(WITH_GIT)?;
-        Some(larch_unit_test_starts::starting_programs_when("with-git"))
-    }
-
     impl Stored {
         fn new() -> Self {
-            if env::var_os(WITH_GIT).is_none() {
-                set_test_programs(Arc::new(RecordedGit::new("real_trees")));
-            }
+            set_test_programs(Arc::new(RecordedGit::new("real_trees")));
             let dir = tempfile::tempdir().expect("tempdir");
             let repo = dir.path().join("repo");
             let unpacked = StoredGit::Changes.unpack("repo", &repo, dir.path());
@@ -1046,7 +1034,6 @@ mod real_trees_tests {
 
     #[test]
     fn a_conflict_of_table_rows_alone_is_the_same_change() {
-        let _starts = with_git();
         let case = Case("rows");
         let [reviewed, head] = case.ids(["reviewed", "head"]);
         let stored = Stored::new();
@@ -1055,46 +1042,73 @@ mod real_trees_tests {
         assert_eq!(first_same(&source, &[(reviewed, head)]), Ok(Some(0)));
     }
 
-    /// Two tests here, run again in a process whose user has a hook that
-    /// refuses every ref update, whose Git may discover no bare repository,
-    /// and whose environment names another worktree, index and object
-    /// directory: they pass only if no temporary repository turns to any of
-    /// them.
+    /// What larch does so that neither a hook of the user nor a variable of the
+    /// caller reaches the bare clone: `tests/checks_same.rs` does the same with the
+    /// installed `git`.
     #[test]
-    fn the_users_hooks_and_the_callers_environment_reach_no_temporary_repository() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let other = tempfile::tempdir().expect("home");
-        let home = other.path();
-        let unpacked = StoredGit::Refs.unpack("repo", &home.join("other"), home);
-        unpacked.expect("another repository");
-        let hook = home.join("hooks/reference-transaction");
-        fs::create_dir(home.join("hooks")).expect("hooks");
-        larch_test_support::write_program(&hook, "#!/bin/sh\n: >\"$HOME/ran\"\nexit 1\n");
-        let config = format!(
-            "[core]\n\thooksPath = {}\n[safe]\n\tbareRepository = explicit\n",
-            home.join("hooks").display()
-        );
-        fs::write(home.join(".gitconfig"), config).expect("config");
-        let (_, module) = module_path!().split_once("::").expect("a crate's module");
-        let mut command = Command::new(env::current_exe().expect("test executable")); // lint-subprocess-via-runner: ok test-only child with an environment of its own
-        let output = command
-            .args([
-                format!("{module}::a_merged_prs_recorded_base_serves_and_the_clone_is_removed"),
-                format!("{module}::a_conflict_of_table_rows_alone_is_the_same_change"),
-                "--exact".to_owned(),
-            ])
-            .env(WITH_GIT, "1")
-            .env("HOME", home)
-            .env("GIT_WORK_TREE", home.join("other"))
-            .env("GIT_INDEX_FILE", home.join("other/.git/index"))
-            .env("GIT_OBJECT_DIRECTORY", home.join("other/.git/objects"))
-            .output()
-            .expect("the tests above");
-        let both = [output.stdout, output.stderr].concat();
-        let text = String::from_utf8_lossy(&both);
-        assert!(output.status.success(), "{text}");
-        assert!(text.contains(" 2 passed"), "{text}");
-        assert!(!home.join("ran").exists(), "a hook ran");
+    fn a_bare_clone_has_no_hooks_before_its_fetch_with_the_users_settings() {
+        let programs = Arc::new(AnsweringRunner::new(|_| {
+            Some(ProcessOutputBuilder::success().build())
+        }));
+        let source = ObjectSource {
+            url: "https://forge.test/a/b.git".to_owned(),
+            head_ref: "refs/pull/7/head".to_owned(),
+            target: Target::Commit("1".repeat(40)),
+        };
+        let runs = tempfile::tempdir().expect("runs");
+        with_test_programs(programs.clone(), || {
+            Bare::fetch_beside(&source, runs.path()).expect("bare clone")
+        });
+        let asked = programs.asked();
+        let set = |command: &AskedCommand, name| {
+            let mut set = command.environment.iter();
+            set.find(|(own, _)| *own == name)
+                .map(|(_, value)| PathBuf::from(value))
+        };
+        let home = set(&asked[0], ChildEnvironment::Home).expect("a home");
+        let made = home.file_name().expect("a name").to_string_lossy();
+        assert!(made.starts_with("implement-epic-git-home-"), "{made}");
+        let bare = asked[0].directory.join("carry.git");
+        // Each command, whether it is in the bare clone, the home and the user's settings
+        // that it is given, and the repository that it is told.
+        let asked: Vec<_> = asked
+            .iter()
+            .map(|command| {
+                let users = [ChildEnvironment::Home, ChildEnvironment::GitConfigGlobal]
+                    .map(|name| set(command, name));
+                let told = set(command, ChildEnvironment::GitDir);
+                (
+                    command.words.join(" "),
+                    command.directory == bare,
+                    users,
+                    told,
+                )
+            })
+            .collect();
+        let alone = [Some(home), Some("/dev/null".into())];
+        let wanted = [
+            ("git init --bare carry.git", false, alone.clone(), None),
+            (
+                "git config --local core.hooksPath /dev/null",
+                true,
+                alone.clone(),
+                None,
+            ),
+            (
+                "git remote add origin https://forge.test/a/b.git",
+                true,
+                alone,
+                None,
+            ),
+            (
+                "git fetch --no-tags --quiet origin +refs/pull/7/head:refs/larch/head",
+                true,
+                [None, None],
+                Some(bare),
+            ),
+        ]
+        .map(|(line, inside, users, told)| (line.to_owned(), inside, users, told));
+        assert_eq!(asked, wanted);
     }
 
     /// The upper PR `8` merged into the lower one's branch `feature`, which
@@ -1185,7 +1199,6 @@ mod real_trees_tests {
     /// now, and the temporary clone goes with its reader.
     #[test]
     fn a_merged_prs_recorded_base_serves_and_the_clone_is_removed() {
-        let _starts = with_git();
         let case = Case("merged-pr");
         let [reviewed, base, head] = case.ids(["reviewed", "base", "head"]);
         let stored = Stored::new();

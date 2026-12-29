@@ -2817,12 +2817,22 @@ impl GitHubRunForge<'_> {
     async fn epic_children(&self, epic: &str) -> Result<Vec<Issue>, Failure> {
         let (repository, number) = parts(epic)?;
         let children = self
-            .pages(
+            .pages_complete(
                 &route(&repository, &format!("issues/{number}/sub_issues")),
                 None,
             )
             .await?;
-        Ok(children.iter().map(issue_view).collect())
+        let children: Vec<Issue> = children.iter().map(issue_view).collect();
+        if children
+            .iter()
+            .any(|child| parts(&child.reference).is_err())
+        {
+            return Err(failure(
+                FailureKind::Other,
+                format!("a child of {epic} has no readable reference"),
+            ));
+        }
+        Ok(children)
     }
 
     async fn add_child(&self, epic: &str, issue: &str) -> Result<(), Failure> {

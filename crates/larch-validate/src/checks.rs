@@ -30,10 +30,10 @@ fn pair(name: &str, value: impl Into<String>) -> (String, String) {
 /// The names of `secret_scans`. Nothing else starts before they have passed.
 const SCANS: [&str; 3] = ["secrets", "secrets-of-octopus-merges", "secrets-in-files"];
 
-/// The secret scans of the commits after `base`, and of the files at HEAD.
+/// The secret scans of the commits after `base`, and of the files at `head`.
 /// The range is scanned as in CI: `--remerge-diff` shows what a merge adds to
 /// the one git makes itself, which git can't do for more than two parents.
-pub fn secret_scans(places: &Places, base: &str) -> Vec<Step> {
+pub fn secret_scans(places: &Places, base: &str, head: &str) -> Vec<Step> {
     let scan = |name: &str, range: &str| {
         // When git fails, gitleaks logs an error and still exits 0.
         let script = "out=\"$(gitleaks detect --source . --config .gitleaks.toml --redact \
@@ -42,18 +42,22 @@ pub fn secret_scans(places: &Places, base: &str) -> Vec<Step> {
              exit \"$rc\"";
         Step::new(name, places.root, &["sh", "-c", script, "scan", range])
     };
-    let files = "set -e; mkdir -p \"$1\"; git archive HEAD | tar -x -C \"$1\"; \
+    let files = "set -e; mkdir -p \"$1\"; git archive \"$2\" | tar -x -C \"$1\"; \
          gitleaks detect --source \"$1\" --config .gitleaks.toml --redact --no-banner --no-git; \
          rm -rf \"$1\"";
     let copy = places.request.join("tree").display().to_string();
     let [commits, merges, in_files] = SCANS;
     vec![
-        scan(commits, &format!("--remerge-diff {base}..HEAD")),
+        scan(commits, &format!("--remerge-diff {base}..{head}")),
         scan(
             merges,
-            &format!("--diff-merges=first-parent --min-parents=3 {base}..HEAD"),
+            &format!("--diff-merges=first-parent --min-parents=3 {base}..{head}"),
         ),
-        Step::new(in_files, places.root, &["sh", "-c", files, "scan", &copy]),
+        Step::new(
+            in_files,
+            places.root,
+            &["sh", "-c", files, "scan", &copy, head],
+        ),
     ]
 }
 
@@ -65,7 +69,7 @@ const THROUGH_MAKE: &str = r#"through_make() {
     { mkdir -p "$MAKE_ENDS" && rm -f "$MAKE_ENDS/codes" && printf '%s\n' '#!/bin/sh' \
         '/bin/sh "$@"' 'code=$?' '[ "$code" -lt 126 ] || echo "$code" >> "${0%/*}/codes"' \
         'exit "$code"' > "$MAKE_ENDS/shell" && chmod +x "$MAKE_ENDS/shell"; } || exit 126
-    make --no-print-directory SHELL="$MAKE_ENDS/shell" "$@" || {
+    make -f Makefile --no-print-directory SHELL="$MAKE_ENDS/shell" "$@" || {
         code=$?
         [ ! -s "$MAKE_ENDS/codes" ] || code="$(tail -n 1 "$MAKE_ENDS/codes")"
         exit "$code"
@@ -98,16 +102,21 @@ pub const FETCHES: [&str; 2] = ["crates", "advisories"];
 /// Get the crates, the index and the advisories, so that the checks after it
 /// judge without the network. The crates are fetched for a copy, where Cargo may
 /// bring `Cargo.lock` up to date: whether it is so is a check of the code.
-fn dependencies(places: &Places) -> Vec<Step> {
+fn dependencies(places: &Places, head: &str) -> Vec<Step> {
     let copy = places.request.join("crates").display().to_string();
     let [crates, advisories] = FETCHES;
-    let fetch = "rm -rf \"$1\"; mkdir -p \"$1\"; git archive HEAD | tar -x -C \"$1\"; \
+    let fetch = "rm -rf \"$1\"; mkdir -p \"$1\"; git archive \"$2\" | tar -x -C \"$1\"; \
          (cd \"$1\"; cargo fetch); rm -rf \"$1\"";
     // The second reads `deny.toml`, which the fetch of the advisories needs.
     let settings = "cargo metadata --locked --offline --format-version 1 > /dev/null; \
          cargo deny --locked --offline --all-features check sources";
     vec![
-        Step::new(crates, places.root, &["sh", "-ec", fetch, "fetch", &copy]).after(&SCANS),
+        Step::new(
+            crates,
+            places.root,
+            &["sh", "-ec", fetch, "fetch", &copy, head],
+        )
+        .after(&SCANS),
         Step::new("dependency-settings", places.root, &["sh", "-ec", settings]).after(&[crates]),
         Step::new(
             advisories,
@@ -121,7 +130,6 @@ fn dependencies(places: &Places) -> Vec<Step> {
 /// The checks that need no coverage build. They judge what was fetched.
 fn uninstrumented(places: &Places) -> Vec<Step> {
     let root = places.root;
-    let fetched = &FETCHES[1..];
     let plain = [
         pair("CARGO_PROFILE_DEV_DEBUG", "0"),
         pair("CARGO_PROFILE_TEST_DEBUG", "0"),
@@ -139,10 +147,11 @@ fn uninstrumented(places: &Places) -> Vec<Step> {
                 "check",
             ],
         )
-        .after(fetched),
+        .after(&FETCHES[1..]),
+        // Clippy and the build use the crates, and nothing else that is fetched.
         with_make("clippy", places, "through_make rust-clippy", &[])
             .with_env(&plain)
-            .after(fetched),
+            .after(&FETCHES[..1]),
     ]
 }
 
@@ -292,8 +301,8 @@ fn instrumented(places: &Places) -> Vec<Step> {
             .with_env(profiles)
             // Whatever build directory the caller's Cargo is set to.
             .with_env(&[pair("CARGO_LLVM_COV_TARGET_DIR", &target)])
-            .after(&FETCHES[1..]),
-        old_compiler_state(root, COMPILER_STATE_MIB).after(&FETCHES[1..]),
+            .after(&FETCHES[..1]),
+        old_compiler_state(root, COMPILER_STATE_MIB).after(&FETCHES[..1]),
         counted("build", root, &["sh", "-ec", build, "build", &larch, &programs])
             .after(&["old-profiles", "old-compiler-state"]),
         counted("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
@@ -346,10 +355,10 @@ fn instrumented(places: &Places) -> Vec<Step> {
 }
 
 /// Everything, from cheap to dear.
-pub fn all(places: &Places, base: &str) -> Vec<Step> {
-    let mut steps = secret_scans(places, base);
+pub fn all(places: &Places, base: &str, head: &str) -> Vec<Step> {
+    let mut steps = secret_scans(places, base, head);
     steps.push(linters(places, false).after(&SCANS));
-    steps.extend(dependencies(places));
+    steps.extend(dependencies(places, head));
     steps.extend(uninstrumented(places));
     steps.extend(instrumented(places));
     steps
@@ -583,7 +592,7 @@ esac
             root: Path::new("/clone"),
             request: Path::new("/request"),
         };
-        all(&places, "base")
+        all(&places, "base", "head")
     }
 
     /// All that a step waits for, directly or not.
@@ -621,7 +630,7 @@ esac
             ("advisories", "dependency-settings"),
             ("dependency-policy", "advisories"),
             ("clippy", "crates"),
-            ("build", "advisories"),
+            ("build", "crates"),
             // The profiles of the build are among those counted.
             ("build", "old-profiles"),
             // It must not remove what the build is writing.
@@ -636,6 +645,10 @@ esac
             ("test-homes", "shell-harnesses"),
         ] {
             assert!(before(&steps, name).contains(needs), "{name}: {needs}");
+        }
+        // The tests wait for these two, so they wait for nothing they don't use.
+        for name in ["clippy", "build"] {
+            assert!(!before(&steps, name).contains("dependency-settings"));
         }
     }
 

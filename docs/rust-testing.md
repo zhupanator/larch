@@ -172,6 +172,9 @@ archive by its manifest.
 - An archive holds only files and folders. Unpacking refuses a path that leaves
   the folder, and never links a file or writes over one. `@WORKSPACE@` in a
   stored file becomes the folder of the test.
+  On macOS a process writes each part once and copies it by one `clonefile`, where
+  the volume can and the folder isn't there yet. The files then have the dates of
+  the first copy; only those with `@WORKSPACE@` are written for each test.
 - `make store-git` writes every archive with the installed `git`, and
   `make check-stored-git` compares them with new ones. CI runs the check in
   `rust-full-whole-run-git` for pull requests, and in `rust-lint` after each merge. No test runs
@@ -192,8 +195,9 @@ To add a scenario, add it to `StoredGit` and its commands to `generate` in
 the build includes them, and run `make store-git`.
 
 `real_trees` in `crates/larch-cli/src/implement_epic_commands/tests/` holds the
-tests that prove with the real `git` that larch recognizes the same change after
-a merge or a rebase. Only the replay or the fetch under test starts it. A new
+tests that prove with recorded answers of `git` that larch recognizes the same
+change after a merge or a rebase. `tests/checks_same.rs` has the installed one
+fetch and replay. A new
 behavior of the comparison gets a case in `stored_git/changes.rs` and one such
 test; a new caller of it gets the recorded answers.
 
@@ -545,7 +549,7 @@ makes afterwards. No other test that runs at the same time shares it, and neithe
 a thread that was there before. What a thread of the test starts later isn't
 allowed. A value that is forgotten or put away ends with the test's thread, and
 fails the run. A test that starts programs only at times names that mode, as in
-`starting_programs_when("with-git")`; `-` in the list means no mode. A test that
+`starting_programs_when("<mode>")`; `-` in the list means no mode. A test that
 runs itself again has the mode `child` there, by
 `starting_programs_here_or_in_child`. Before you add a line, try to answer the
 program.
@@ -583,7 +587,9 @@ It protects from accidents, not from intent. It doesn't see:
   test's name.
 
 `larch lint rule subprocess-via-runner` covers the source of every crate: each
-start there needs the runner or a reason on its line. It also refuses the names
+start there needs the runner or a reason on its line. Outside tests it also has to
+withhold the caller's credentials, by `without_credentials` in larch-cli. A file that
+reads the whole environment has to be listed in the rule. It also refuses the names
 of threads that the guard takes for its orders. It doesn't see a start that a
 dependency makes, one hidden in a macro's own syntax, or `exec()` in a file that names
 neither `CommandExt` nor `MetadataCommand`. In a file that names both, each

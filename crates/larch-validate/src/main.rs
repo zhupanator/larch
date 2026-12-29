@@ -40,6 +40,8 @@ use worker::{Settings, Worker};
 
 /// Names the request that `wait` waits for, in the clone that asked.
 const ASKED: &str = "target/validate/request";
+/// The request of which a waiter of this clone was told a test that failed early.
+const TOLD: &str = "target/validate/told";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -336,8 +338,15 @@ fn wait(host: &dyn Host, root: &Path) -> Result<String, String> {
                 request.path("worker.log").display()
             ));
         }
+        let progress = fs::read_to_string(request.path("progress")).unwrap_or_default();
+        // Without the note every call would say it at once, so it is left out then.
+        if let Some(failed) = already_failed(&progress)
+            && fs::read_to_string(root.join(TOLD)).ok().as_ref() != Some(&directory)
+            && write_whole(&root.join(TOLD), &directory).is_ok()
+        {
+            return Ok(format!("WAIT {failed}; the other tests go on"));
+        }
         if host.now() >= began + pins::WAIT_S {
-            let progress = fs::read_to_string(request.path("progress")).unwrap_or_default();
             let last = progress.lines().last().unwrap_or("not begun");
             return Ok(format!("WAIT {last}"));
         }
@@ -345,14 +354,32 @@ fn wait(host: &dyn Host, root: &Path) -> Result<String, String> {
     }
 }
 
-/// What a waiter is told of a result, unless the checkout is another by now.
+/// The first line on a failed test, once it is written whole.
+fn already_failed(progress: &str) -> Option<&str> {
+    let (whole, _) = progress.rsplit_once('\n')?;
+    whole.lines().find(|line| {
+        line.split_once(' ')
+            .is_some_and(|(_time, said)| said.starts_with(run::ALREADY))
+    })
+}
+
+/// What a waiter is told of a result. When the checkout is another by now, it
+/// is no answer for it, but a failure is still told, as the other commit's.
 fn tell(git: &Git, request: &Request, status: &str) -> Result<String, String> {
     let head = git.head()?;
-    if !request.identity.starts_with(&head) {
-        return Err(format!(
-            "this result is not of {head}; run `make validate` again"
-        ));
+    let told = told(request, status);
+    if request.identity.starts_with(&head) {
+        return told;
     }
+    let other = format!("this result is not of {head}; run `make validate` again");
+    let commit = request.identity.split('-').next().unwrap_or_default();
+    Err(match told {
+        Ok(_) => other,
+        Err(why) => format!("{other}\n\n== The validation of {commit} ended with:\n{why}"),
+    })
+}
+
+fn told(request: &Request, status: &str) -> Result<String, String> {
     let status = status.trim_end();
     if status.starts_with("PASS") {
         return Ok(status.to_owned());
@@ -406,6 +433,29 @@ mod tests {
     }
 
     #[test]
+    fn a_waiter_is_told_once_of_a_test_that_failed_while_others_go_on() {
+        let (clone, request, _alive, host) = asked();
+        let progress = "1 build passed in 5 s\n2 failed already: a::b of c, see d\n3 e passed\n";
+        fs::write(request.path("progress"), progress).expect("progress");
+        let told = "WAIT 2 failed already: a::b of c, see d; the other tests go on";
+        assert_eq!(wait(&host, clone.path()), Ok(told.to_owned()));
+        assert_eq!(host.clock.get(), 0, "it says so at once");
+        assert_eq!(wait(&host, clone.path()), Ok("WAIT 3 e passed".to_owned()));
+        assert_eq!(host.clock.get(), pins::WAIT_S);
+        // Who can't note it waits as before, and is told no end.
+        fs::remove_file(clone.path().join(TOLD)).expect("told");
+        fs::create_dir(clone.path().join(TOLD)).expect("in the way");
+        assert_eq!(wait(&host, clone.path()), Ok("WAIT 3 e passed".to_owned()));
+        fs::remove_dir(clone.path().join(TOLD)).expect("away");
+        for other in ["2 failed already: a::", "2 x said failed already: a\n", ""] {
+            assert_eq!(already_failed(other), None, "{other}");
+        }
+        // An end is told in place of it.
+        request.end("FAIL tests failed\n").expect("end");
+        assert_eq!(wait(&host, clone.path()), Err("tests failed".to_owned()));
+    }
+
+    #[test]
     fn a_waiter_tells_a_failed_check_from_a_machine_problem() {
         let (clone, request, _alive, host) = asked();
         request.end("MACHINE fseventsd grew\n").expect("end");
@@ -437,5 +487,14 @@ mod tests {
         let why = wait(&host, clone.path()).expect_err("another commit");
         assert!(why.contains("this result is not of 2222"), "{why}");
         assert!(!why.contains("build failed"), "{why}");
+
+        let (clone, request, _alive, host) = asked();
+        request.end("FAIL clippy failed\n").expect("end");
+        fs::write(request.path(worker::FAILED_TOO), "build failed\n").expect("another");
+        host.answers(|_| Some((Some(0), HEAD.replace('1', "2"))));
+        let why = wait(&host, clone.path()).expect_err("another commit");
+        assert!(why.starts_with("this result is not of 2222"), "{why}");
+        let of = format!("== The validation of {HEAD} ended with:\nclippy failed\n");
+        assert!(why.contains(&of) && why.contains("build failed"), "{why}");
     }
 }

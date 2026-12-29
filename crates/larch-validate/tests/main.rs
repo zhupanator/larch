@@ -31,8 +31,7 @@ fn git(clone: &Path, arguments: &[&str]) {
     assert!(status.success(), "git {arguments:?}");
 }
 
-/// Every pinned tool with its version. `gitleaks` finds something, so that a
-/// validation ends with its first check.
+/// Every pinned tool, as far as it tells its version.
 fn tools(bin: &Path) {
     fs::create_dir_all(bin).expect("directory");
     let pins = include_str!("../src/pins.rs");
@@ -44,9 +43,7 @@ fn tools(bin: &Path) {
     };
     for (name, version) in values("name: \"").iter().zip(values("version: \"")) {
         let program = bin.join(name);
-        let script =
-            format!("#!/bin/sh\ncase \"$*\" in *version) echo {version} ;; *) exit 1 ;; esac\n");
-        fs::write(&program, script).expect("tool");
+        fs::write(&program, format!("#!/bin/sh\necho {version}\n")).expect("tool");
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("mode");
     }
 }
@@ -65,10 +62,9 @@ fn only_the_command_for_it_starts_the_worker_for_open_pull_requests() {
         fs::write(workflows.join(format!("requirements-{name}.txt")), "").expect("file");
     }
     git(&clone, &["init", "--quiet"]);
-    git(
-        &clone,
-        &["remote", "add", "origin", &clone.display().to_string()],
-    );
+    // It doesn't exist, so a validation ends before its first check.
+    let origin = home.join("origin").display().to_string();
+    git(&clone, &["remote", "add", "origin", &origin]);
     git(&clone, &["add", "."]);
     git(&clone, &["commit", "--quiet", "--message", "One"]);
     git(&clone, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
@@ -85,7 +81,7 @@ fn only_the_command_for_it_starts_the_worker_for_open_pull_requests() {
     let (started, text) = larch_validate(home, &["start"]);
     assert!(started, "{text}");
     let (_, result) = larch_validate(home, &["wait"]);
-    assert!(result.starts_with("FAIL "), "{result}");
+    assert!(result.starts_with("FAIL git ls-remote failed"), "{result}");
     assert!(!supervisor.exists(), "start: {text}");
 
     let (started, text) = larch_validate(home, &["watch"]);

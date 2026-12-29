@@ -12,7 +12,7 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages, then these tests. A failed linter ends the rest. One at a time in a clone. Gives no receipt. |
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
 | `make validate PR=<number>` | The same, and starts the receipt check of that pull request once the code passed. A failure is reported only by the worker below, if it runs, once it has confirmed it. |
-| `make validate-watch` | Starts the worker that does this for every open pull request, unless it runs. No other command starts it. |
+| `make validate-watch` | Starts the worker that does this for your open pull requests, unless it runs. No other command starts it. |
 | `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. |
 
 Run `make validate` before a branch's first push and after each later change to
@@ -216,8 +216,8 @@ knows them by their title, so a run whose own jobs passed is never named.
 ## The worker
 
 `make validate-watch` alone starts it, and it runs until it is stopped. It runs
-the whole validation of every open pull request on this Mac, though GitHub's CI
-tests them too. To stop it, end the supervisor first, since that starts the
+the whole validation on this Mac for each of your open pull requests that has no
+receipt, though GitHub's CI tests them too. To stop it, end the supervisor first, since that starts the
 worker again:
 
 ```bash

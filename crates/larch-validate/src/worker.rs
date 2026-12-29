@@ -841,7 +841,10 @@ mod tests {
             result(&scene, false);
             assert_eq!(scene.host.was_asked("gh workflow run"), started);
             let progress = fs::read_to_string(scene.request.path("progress")).expect("progress");
-            assert_eq!(progress.contains("confirms a failure first"), !started);
+            assert_eq!(
+                progress.contains("reports a failure, once confirmed"),
+                !started
+            );
         }
     }
 

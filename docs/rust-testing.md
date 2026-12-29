@@ -45,6 +45,11 @@ crate-local tests where the dependency graph permits it.
   `run_without_time` shows that a call ends without waiting for a time of its
   runtime. How busy the machine is changes nothing in such a test. A limit in
   real time only ends a test that hangs.
+- `programs::set_test_programs` gives a runner to all commands of larch on the
+  test's thread, `git` included. `AnsweringRunner` is one that starts nothing: a
+  test matches each whole command line and gives its output. A command without an
+  answer fails the test with its line. A thread that starts programs runs a
+  `programs::handed_on`, and `programs::joined` takes its panic on to the test.
 - `FakeProcessRunner` records typed requests and returns queued outcomes.
   `ProcessOutputBuilder` creates byte-exact success and failure results.
 - `VendorProcessHarness` links the Cargo-built fake `claude`, `codex`, and

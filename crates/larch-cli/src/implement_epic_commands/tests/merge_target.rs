@@ -17,10 +17,10 @@ mod merge_target_tests {
         forge::ForgeKind,
         table::{Review, StateTable, Step, StepKind, StepState},
     };
+    use larch_test_support::{RunFolder, git, git_try, merge_conflicts, prepared};
     use std::{
         fs,
         path::{Path, PathBuf},
-        process::Command,
     };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -29,39 +29,6 @@ mod merge_target_tests {
 
     fn reserve_round(run: &Run, step: &str) -> Result<u32, String> {
         reserve_kept(run, step, None, &[], |_| Ok(()))
-    }
-
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git") // lint-subprocess-via-runner: ok test-only helper builds throwaway git repositories; the shared runner is product-only
-            .args(["-c", "user.name=Larch test"])
-            .args(["-c", "user.email=test@example.invalid"])
-            .args([
-                "-c",
-                "commit.gpgsign=false",
-                "-c",
-                "init.defaultBranch=main",
-            ])
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .expect("git");
-        assert!(output.status.success(), "git {args:?}: {output:?}");
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
-    }
-
-    /// Whether `git args` succeeds in `dir`.
-    fn git_ok(dir: &Path, args: &[&str]) -> bool {
-        Command::new("git") // lint-subprocess-via-runner: ok test-only helper probes a throwaway repository
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .expect("git")
-            .status
-            .success()
     }
 
     /// Write `files` in `work`, commit them, and give the new head.
@@ -77,7 +44,7 @@ mod merge_target_tests {
     }
 
     /// How the scratch repositories are laid out.
-    #[derive(Clone, Copy, Default)]
+    #[derive(Clone, Copy, Debug, Default)]
     struct Shape {
         /// The PR comes from a fork, whose `main` stays at the base.
         fork: bool,
@@ -87,7 +54,7 @@ mod merge_target_tests {
 
     /// The target project, a fork, and the owner's clone on `feature`.
     struct Repos {
-        dir: tempfile::TempDir,
+        dir: RunFolder,
         feature: String,
         /// The tip of the PR's target branch in the target project.
         tip: String,
@@ -108,8 +75,23 @@ mod merge_target_tests {
     /// Base files, then `feature` with `ours` and the target branch with
     /// `theirs`.
     fn repos(shape: Shape, ours: &[(&str, &str)], theirs: &[(&str, &str)]) -> Repos {
-        let dir = tempfile::tempdir().expect("dir"); // lint-tempfile-dir: ok scratch repositories per test
-        let root = dir.path();
+        let key = format!("{shape:?} {ours:?} {theirs:?}");
+        let (dir, [feature, tip, main]) = prepared(&key, |root| build(root, shape, ours, theirs));
+        Repos {
+            dir,
+            feature,
+            tip,
+            main,
+        }
+    }
+
+    /// The heads of `feature`, of the PR's target branch and of `main`.
+    fn build(
+        root: &Path,
+        shape: Shape,
+        ours: &[(&str, &str)],
+        theirs: &[(&str, &str)],
+    ) -> [String; 3] {
         let target = root.join("target.git");
         let fork = root.join("fork.git");
         let work = root.join("work");
@@ -159,12 +141,22 @@ mod merge_target_tests {
         ] {
             git(&clone, &["config", key, value]);
         }
-        Repos {
-            dir,
-            feature,
-            tip,
-            main,
-        }
+        [feature, tip, main]
+    }
+
+    /// The clone's `feature` as `2-feature`, which still follows `origin/feature`.
+    fn rename_feature(repos: &Repos) {
+        let clone = repos.clone();
+        git(&clone, &["checkout", "-q", "-b", "2-feature"]);
+        git(&clone, &["branch", "--set-upstream-to", "origin/feature"]);
+        git(&clone, &["branch", "-q", "-D", "feature"]);
+    }
+
+    /// The sections of the clone's remotes in its settings.
+    fn remotes(clone: &Path) -> Vec<String> {
+        let config = fs::read_to_string(clone.join(".git/config")).expect("config");
+        let sections = config.lines().filter(|line| line.starts_with("[remote "));
+        sections.map(str::to_owned).collect()
     }
 
     /// A protocol-2 run on `kind` whose step `s1` is in review at the PR
@@ -336,10 +328,7 @@ mod merge_target_tests {
             reserve_round(&world.run, "s1").expect("round");
             assert_eq!(lines(merge(&world, &repos, &pr, 1)), ["conflicts src/a.rs"]);
             let clone = repos.clone();
-            assert!(git_ok(
-                &clone,
-                &["rev-parse", "-q", "--verify", "MERGE_HEAD"]
-            ));
+            assert!(git_try(&clone, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok());
             assert_eq!(git(&clone, &["rev-parse", "HEAD"]), repos.feature);
             assert_eq!(
                 step_file(&world, "findings-1.md"),
@@ -457,12 +446,16 @@ mod merge_target_tests {
             let repos = repos(Shape::default(), &[(path, ours)], &[(path, theirs)]);
             let clone = repos.clone();
             assert!(
-                !git_ok(&clone, &["merge", "--no-ff", "--no-edit", &repos.tip]),
+                merge_conflicts(&clone, "HEAD", &repos.tip),
                 "{what}: the merge conflicts"
             );
+            let merge = ["merge", "--no-ff", "--no-commit", "-s", "ours", &repos.tip];
+            git(&clone, &merge);
             fs::write(clone.join(path), resolved).expect("resolve");
             git(&clone, &["add", path]);
             git(&clone, &["commit", "-q", "--no-edit"]);
+            let parents = git(&clone, &["rev-parse", "HEAD^1", "HEAD^2"]);
+            assert_eq!(parents, format!("{}\n{}", repos.feature, repos.tip));
             let head = git(&clone, &["rev-parse", "HEAD"]);
             assert_eq!(
                 same(&repos, &repos.tip, &repos.feature, &head),
@@ -623,7 +616,7 @@ mod merge_target_tests {
                 prs: vec![pr.clone()],
             }));
             assert_eq!(reserved.last(), Some(&"round 1".to_owned()), "{reserved:?}");
-            git(&repos.clone(), &["branch", "-q", "-m", "2-feature"]);
+            rename_feature(&repos);
             assert_eq!(lines(merge(&world, &repos, &pr, 1)).len(), 2);
             assert_eq!(
                 step_file(&world, "findings-1.md"),
@@ -744,7 +737,7 @@ mod merge_target_tests {
             let refused = merge(&world, &repos, &pr, 1).expect_err("not listed");
             assert!(refused.contains("is none of s1's PRs"), "{refused}");
             named("2-feature", &words);
-            git(&repos.clone(), &["branch", "-q", "-m", "2-feature"]);
+            rename_feature(&repos);
             assert_eq!(lines(reserve()).last(), Some(&"round 2".to_owned()));
             let step_dir = world.run.step_dir("s1").expect("dir");
             let mixed = format!("2026-01-01T00:00:00Z\t{earlier},{pr},{theirs}\n");
@@ -753,7 +746,7 @@ mod merge_target_tests {
                 let refused = merge(&world, &repos, of, 3).expect_err("a sibling's");
                 assert!(refused.contains("it is step s2's"), "{refused}");
             }
-            assert_eq!(git(&repos.clone(), &["remote"]), "origin");
+            assert_eq!(remotes(&repos.clone()), ["[remote \"origin\"]"]);
             assert_eq!(lines(merge(&world, &repos, &pr, 2)).len(), 2);
             assert_eq!(
                 step_file(&world, "findings-2.md"),
@@ -865,7 +858,9 @@ mod merge_target_tests {
         let heads = format!("heads: {}\n", repos.feature);
         assert!(first.starts_with(&heads), "{first}");
 
-        git(&repos.clone(), &["merge", "--abort"]);
+        let merging = git(&repos.clone(), &["rev-parse", "MERGE_HEAD"]);
+        assert_eq!(merging, repos.tip, "the merge is still in progress");
+        git(&repos.clone(), &["reset", "-q", "--hard", "HEAD"]);
         assert_eq!(lines(merge(&world, &repos, &pr, 1)), ["conflicts g.txt"]);
         assert_eq!(step_file(&world, "findings-1.md"), first);
     }

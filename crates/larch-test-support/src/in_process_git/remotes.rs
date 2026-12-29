@@ -24,6 +24,8 @@ fn local(address: &str) {
 /// The repository on the other side, whose settings count as well.
 #[track_caller]
 fn open_other(folder: &str) -> Result<Repository, String> {
+    // Never the repository that a wrong path happens to be in.
+    Repository::open(folder).map_err(said)?;
     Call::new(Path::new(folder), &[]).open()
 }
 
@@ -46,11 +48,12 @@ impl Call<'_> {
                         unsupported("remote remove of one that fetches elsewhere");
                     }
                 }
-                for branch in repository.branches(Some(BranchType::Local)).map_err(said)? {
-                    let (branch, _) = branch.map_err(said)?;
-                    if branch.name().map_err(said)?.contains('.') {
-                        unsupported("remote remove beside a branch with a dot");
-                    }
+                let config = repository.config().map_err(said)?;
+                let mut dotted = config
+                    .entries(Some("^branch\\..*\\..*\\.remote$"))
+                    .map_err(said)?;
+                if dotted.next().is_some() {
+                    unsupported("remote remove beside a branch with a dot");
                 }
                 repository.remote_delete(name).map_err(said)?;
                 drop_empty_sections(&repository.commondir().join("config"))?;

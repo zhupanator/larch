@@ -72,7 +72,9 @@ pub use issue_forge::{
 pub use lift_section::legacy_lift_section;
 pub use linked_program::link_program;
 pub use prepared::prepared;
-pub use process::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder};
+pub use process::{
+    AnsweringRunner, AskedCommand, FakeProcessRunner, NeverCancelled, ProcessOutputBuilder,
+};
 pub use process_identity::{
     FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess, FakeProcessHost, fake_registry_entry,
 };

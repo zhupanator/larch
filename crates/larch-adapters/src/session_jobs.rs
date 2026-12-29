@@ -10,7 +10,7 @@ use crate::{
     bgjob_recovery::{RecoveryRequest, recover_abandoned_entry},
 };
 use larch_core::{
-    LaunchGate, ProcessIdentityHost as _, RegistryEntry, RegistryRow, iter_entries_at,
+    LaunchGate, ProcessIdentityHost as _, RegistryEntry, RegistryRow, iter_entries_at, patience,
     private_registry_file, private_registry_root, read_row,
 };
 use std::{
@@ -63,7 +63,7 @@ fn claim_removal_here(target: &Path, registry_root: &Path) -> Result<LaunchGate,
             },
         );
     }
-    let gate = LaunchGate::removal(registry_root, LAUNCH_WAIT)
+    let gate = LaunchGate::removal(registry_root, patience(LAUNCH_WAIT))
         .map_err(|error| error.to_string())?
         .ok_or("a background job is being started")?;
     // The one look that decides: what the first pass could not read refuses here.

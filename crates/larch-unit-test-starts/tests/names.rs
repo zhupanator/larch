@@ -148,7 +148,7 @@ fn has(source: &Source, test: &str, mode: &str) -> bool {
     let allowances = match mode {
         "-" => vec![STARTS.to_owned(), here_or_in_child],
         "child" => vec![here_or_in_child],
-        _ => vec![format!("{STARTS}_when")],
+        _ => return false,
     };
     let own = source.tests.iter().find(|(own, _)| own == name);
     own.is_some_and(|(_, calls)| allowances.iter().any(|allowance| calls.contains(allowance)))

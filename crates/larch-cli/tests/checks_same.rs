@@ -74,6 +74,19 @@ fn fetch(folder: &Path, from: &Path, refs: &[(&str, &str)]) {
     });
 }
 
+/// `checks same` in `clone` says that the two heads make the same change.
+fn same(clone: &Path, target: &str, before: &str, head: &str) {
+    let output = Command::new(env!("CARGO_BIN_EXE_larch"))
+        .args(["implement-epic", "checks", "same", "--clone"])
+        .arg(clone)
+        .args(["--target", target, "--before", before, "--head", head])
+        .output()
+        .expect("larch");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(said, format!("same {before} {head}\n"), "{output:?}");
+    assert!(output.status.success(), "{output:?}");
+}
+
 /// A conflict of table rows alone, whose target is an open PR's branch, and a merged
 /// PR, which is compared from its recorded base, on both forges.
 fn compare(root: &Path) {
@@ -101,35 +114,17 @@ fn compare(root: &Path) {
         }
         let folder = root.join(number.to_string());
         fs::create_dir(&folder).expect("folder");
-        let own = |id: &str| format!("refs/larch/{id}");
-        let (own_target, own_before) = (own(target_id), own(before));
-        let target_ref = if target == "main" {
-            ("refs/heads/main", "refs/larch/target")
-        } else {
-            (target_id, &*own_target)
-        };
-        fetch(
-            &folder,
-            &from,
-            &[
-                (served, "refs/larch/head"),
-                target_ref,
-                (before, &own_before),
-            ],
-        );
-        let output = Command::new(env!("CARGO_BIN_EXE_larch"))
-            .args(["implement-epic", "checks", "same", "--clone"])
-            .arg(folder.join("carry.git"))
-            .args(["--target", target_id, "--before", before, "--head", head])
-            .output()
-            .expect("larch");
-        let said = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(
-            said,
-            format!("same {before} {head}\n"),
-            "{case}: {output:?}"
-        );
-        assert!(output.status.success(), "{case}: {output:?}");
+        // The head's history has the reviewed one and the merged PR's base.
+        let mut refs = vec![(served, "refs/larch/head")];
+        if target == "main" {
+            refs.push(("refs/heads/main", "refs/larch/target"));
+        }
+        fetch(&folder, &from, &refs);
+        same(&folder.join("carry.git"), target_id, before, head);
+        if case == "rows" {
+            // The owner compares in the clone that they work in.
+            same(&from, "rows/main", before, head);
+        }
     }
     fs::write(root.join("compared"), "").expect("mark");
 }

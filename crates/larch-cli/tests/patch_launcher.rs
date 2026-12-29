@@ -10,7 +10,7 @@ use std::{
     fs,
     os::unix::fs::{PermissionsExt as _, symlink},
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
 };
 
 use larch_test_support::replace_program;
@@ -225,8 +225,7 @@ fn sessions_on_a_copy_and_on_the_release_run_side_by_side_under_two_accounts() {
                     .launch(root)
                     .env("CLAUDE_CONFIG_DIR", machine.path(account))
                     .stdout(Stdio::piped())
-                    .spawn()
-                    .expect("start");
+                    .spawn();
                 running.push((child, answer));
             }
         }
@@ -234,7 +233,7 @@ fn sessions_on_a_copy_and_on_the_release_run_side_by_side_under_two_accounts() {
     // Each has ended before one can fail the test.
     let ended: Vec<_> = running
         .into_iter()
-        .map(|(child, answer)| (child.wait_with_output(), answer))
+        .map(|(child, answer)| (child.and_then(Child::wait_with_output), answer))
         .collect();
     for (output, answer) in ended {
         let output = output.expect("run");

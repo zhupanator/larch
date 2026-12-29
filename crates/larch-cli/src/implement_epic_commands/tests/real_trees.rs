@@ -42,12 +42,14 @@ mod real_trees_tests {
             table::StepKind,
         },
     };
-    use larch_test_support::{AnsweringRunner, ProcessOutputBuilder, RecordedGit, StoredGit};
+    use larch_test_support::{
+        AnsweringRunner, AskedCommand, ProcessOutputBuilder, RecordedGit, StoredGit,
+    };
     use std::{
         collections::BTreeMap,
         fs,
         path::{Path, PathBuf},
-        sync::{Arc, LazyLock, Mutex},
+        sync::{Arc, LazyLock},
     };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -1045,35 +1047,45 @@ mod real_trees_tests {
     /// installed `git`.
     #[test]
     fn a_bare_clone_has_no_hooks_before_its_fetch_with_the_users_settings() {
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let log = asked.clone();
-        let programs = AnsweringRunner::new(move |command| {
-            let set = |name| {
-                let mut set = command.environment.iter();
-                set.find(|(own, _)| *own == name)
-                    .map(|(_, value)| PathBuf::from(value))
-            };
-            let directory = command.directory.clone();
-            log.lock().expect("log").push((
-                command.words.join(" "),
-                directory.file_name().expect("a name") == "carry.git",
-                set(ChildEnvironment::GitConfigGlobal) == Some("/dev/null".into())
-                    && set(ChildEnvironment::Home).is_some_and(|home| home != directory),
-                set(ChildEnvironment::GitDir).map(|told| told == directory),
-            ));
+        let programs = Arc::new(AnsweringRunner::new(|_| {
             Some(ProcessOutputBuilder::success().build())
-        });
+        }));
         let source = ObjectSource {
             url: "https://forge.test/a/b.git".to_owned(),
             head_ref: "refs/pull/7/head".to_owned(),
             target: Target::Commit("1".repeat(40)),
         };
         let runs = tempfile::tempdir().expect("runs");
-        with_test_programs(Arc::new(programs), || {
+        with_test_programs(programs.clone(), || {
             Bare::fetch_beside(&source, runs.path()).expect("bare clone")
         });
-        // Each command, whether it is in the bare clone and goes without the user's
-        // settings, and whether the repository that it is told is that clone.
+        let asked = programs.asked();
+        let set = |command: &AskedCommand, name| {
+            let mut set = command.environment.iter();
+            set.find(|(own, _)| *own == name)
+                .map(|(_, value)| PathBuf::from(value))
+        };
+        let home = set(&asked[0], ChildEnvironment::Home).expect("a home");
+        let made = home.file_name().expect("a name").to_string_lossy();
+        assert!(made.starts_with("implement-epic-git-home-"), "{made}");
+        let bare = asked[0].directory.join("carry.git");
+        // Each command, whether it is in the bare clone, whether it has the empty home
+        // and no settings of the user, and the repository that it is told.
+        let asked: Vec<_> = asked
+            .iter()
+            .map(|command| {
+                let alone = set(command, ChildEnvironment::GitConfigGlobal)
+                    == Some("/dev/null".into())
+                    && set(command, ChildEnvironment::Home).as_ref() == Some(&home);
+                let told = set(command, ChildEnvironment::GitDir);
+                (
+                    command.words.join(" "),
+                    command.directory == bare,
+                    alone,
+                    told,
+                )
+            })
+            .collect();
         let wanted = [
             ("git init --bare carry.git", false, true, None),
             (
@@ -1092,14 +1104,10 @@ mod real_trees_tests {
                 "git fetch --no-tags --quiet origin +refs/pull/7/head:refs/larch/head",
                 true,
                 false,
-                Some(true),
+                Some(bare),
             ),
-        ];
-        let asked = std::mem::take(&mut *asked.lock().expect("log"));
-        let asked: Vec<_> = asked
-            .iter()
-            .map(|(line, a, b, c)| (&**line, *a, *b, *c))
-            .collect();
+        ]
+        .map(|(line, inside, alone, told)| (line.to_owned(), inside, alone, told));
         assert_eq!(asked, wanted);
     }
 

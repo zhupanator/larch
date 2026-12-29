@@ -72,7 +72,9 @@ pub mod patch_commands_tests {
         let [text, launcher] = [EXECUTABLE, "scripts/larch.sh"].map(|name| {
             let path = root.join(name);
             let mode = fs::metadata(&path).expect(name).permissions().mode();
-            assert_eq!(mode & 0o777, 0o755, "{name}");
+            assert_ne!(mode & 0o100, 0, "{name}");
+            // larch sets the mode of the executable alone; the other is the checkout's.
+            assert!(name != EXECUTABLE || mode & 0o777 == 0o755, "{mode:o}");
             fs::read_to_string(&path).expect(name)
         });
         assert_eq!(launcher, LAUNCHER);

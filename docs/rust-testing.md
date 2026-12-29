@@ -32,6 +32,11 @@ crate-local tests where the dependency graph permits it.
 - A test waits for an event, not for a time: `until_another_waits` holds a
   review call until another one waits for it. A test that still spends a second
   or more on the machine's clock says why, at the wait.
+- `run_to_limit` lets a call's time limit pass once a fake is up, and
+  `run_past_limit` does so for a call that itself needs time before that.
+  `run_without_time` proves that a call ends with its process and not by a time.
+  So a busy machine fails none of these tests. A limit in real time only ends a
+  test that hangs.
 - `FakeProcessRunner` records typed requests and returns queued outcomes.
   `ProcessOutputBuilder` creates byte-exact success and failure results.
 - `VendorProcessHarness` links the Cargo-built fake `claude`, `codex`, and

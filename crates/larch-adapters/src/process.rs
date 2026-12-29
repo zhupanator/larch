@@ -728,15 +728,24 @@ pub async fn probe_open_file_holder_in_kernel(
     path: &Path,
     cancellation: &Cancellation,
 ) -> Option<OpenFileHolderStatus> {
+    holder_in_kernel_within(OPEN_FILE_PROBE_LIMIT, path, cancellation).await
+}
+
+/// [`probe_open_file_holder_in_kernel`] with another time limit.
+async fn holder_in_kernel_within(
+    limit: Duration,
+    path: &Path,
+    cancellation: &Cancellation,
+) -> Option<OpenFileHolderStatus> {
     #[cfg(target_os = "macos")]
     let status = {
         let path = path.to_path_buf();
         let search = move || darwin_open_file_holder(&path);
-        Some(bounded_holder_search(cancellation, OPEN_FILE_PROBE_LIMIT, search).await)
+        Some(bounded_holder_search(cancellation, limit, search).await)
     };
     #[cfg(not(target_os = "macos"))]
     let status = {
-        let _ = (path, cancellation);
+        let _ = (limit, path, cancellation);
         None
     };
     status
@@ -1749,7 +1758,11 @@ mod tests {
         let path = temp.path().join("index.lock");
         let runtime = LarchRuntime::new().expect("runtime");
         let cancellation = Cancellation::new();
-        let probe = || runtime.block_on(probe_open_file_holder_in_kernel(&path, &cancellation));
+        // Only ends a test that hangs. The kernel looks at every process, which
+        // took over a second on a busy machine: larch's own limit of three
+        // could pass, and has a test of its own below.
+        let hangs = Duration::from_mins(5);
+        let probe = || runtime.block_on(holder_in_kernel_within(hangs, &path, &cancellation));
         assert_eq!(probe(), Some(OpenFileHolderStatus::Unverifiable));
         let file = std::fs::File::create(&path).expect("file");
         assert_eq!(probe(), Some(OpenFileHolderStatus::Absent));

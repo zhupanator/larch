@@ -4,7 +4,7 @@
 use larch_adapters::{
     account_leftovers::LoginRecord,
     account_login::{
-        ActionUnderWay, LoginFailure, LoginRequest, OperatorPort, PrivateBrowser, Told,
+        ActionUnderWay, LOGIN_TIMEOUT, LoginFailure, LoginRequest, OperatorPort, PrivateBrowser, Told,
         VendorExecutable, inspect, sign_in,
     },
     runtime::{Cancellation, LarchRuntime},
@@ -16,7 +16,7 @@ use larch_core::{
         signin::{OperatorAction, SignInFault},
     },
 };
-use larch_test_support::Invented;
+use larch_test_support::{Invented, run_past_limit};
 use std::{
     ffi::OsString,
     fs,
@@ -40,7 +40,7 @@ touch "$profile/cookies"
 cp "$page" "$ROOT/page"
 sleep 0.3
 touch "$ROOT/signed-in"
-exec sleep 60
+exec sleep 600
 "#;
 
 const WAIT: &str = "while [ ! -e \"$ROOT/signed-in\" ]; do sleep 0.05; done\n";
@@ -154,7 +154,9 @@ fn vendor(key: &str) -> &'static dyn AccountVendor {
     vendors.into_iter().find(|vendor| vendor.key() == key).expect(key)
 }
 
-const LONG: Duration = Duration::from_secs(20);
+/// Only ends a test that hangs. A login starts some ten programs in turn, and a
+/// busy machine took seconds for each.
+const LONG: Duration = Duration::from_mins(5);
 
 const CLAUDE: &str = r#"[ -z "$ANTHROPIC_API_KEY" ] && [ "$CLAUDE_CONFIG_DIR" = "$ROOT/account" ] || exit 9
 echo 'visit https://claude.ai/oauth/authorize?redirect_uri=https%3A%2F%2Fvendor.example%2Fcode'
@@ -203,11 +205,17 @@ fn a_login_that_does_not_complete_leaves_nothing_running() {
     world.no_browser_left();
 
     let cursor = vendor("cursor");
-    let world = World::new(cursor, &format!("{CURSOR}exec sleep 60\n"));
-    assert!(matches!(
-        world.login(cursor, &world.browser(), Duration::from_secs(6)),
-        Err(LoginFailure::TimedOut)
-    ));
+    let world = World::new(cursor, &format!("{CURSOR}exec sleep 600\n"));
+    // The time passes once the browser has done its part, and not before.
+    let signed_in = world.path("signed-in");
+    let ended = world.request(cursor, LOGIN_TIMEOUT, |_, request| {
+        run_past_limit(
+            LOGIN_TIMEOUT,
+            move || signed_in.exists(),
+            sign_in(request, &world.browser(), &world.record(), &Cancellation::new()),
+        )
+    });
+    assert!(matches!(ended, Err(LoginFailure::TimedOut)), "{ended:?}");
     world.no_browser_left();
 
     // An earlier login lets the command end well without a new one.

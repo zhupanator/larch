@@ -44,6 +44,14 @@ Please make sure you have the correct access rights
 and the repository exists.
 ";
 
+/// What `git clone --reference-if-able <lender> --dissociate <repository> s1-2`
+/// says where the lender lacks a file `x\n` that it names.
+/// `tests/recorded_git.rs` compares it.
+pub const CLONE_FROM_A_BROKEN_LENDER: &str = "Cloning into 's1-2'...
+fatal: unable to read 587be6b4c3f93f93c489c0111bba5596147a26cb
+fatal: cannot repack to clean up
+";
+
 /// A command and all that `git` reads to answer it.
 #[derive(Clone, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 struct Question {

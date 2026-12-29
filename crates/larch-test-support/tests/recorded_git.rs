@@ -9,7 +9,8 @@ use std::{
 };
 
 use larch_test_support::{
-    CLONE_OF_BROKEN_SETTINGS, RunFolder, check_recorded_git, git, recorded_groups,
+    CLONE_FROM_A_BROKEN_LENDER, CLONE_OF_BROKEN_SETTINGS, RunFolder, check_recorded_git, git,
+    recorded_groups,
 };
 
 /// The installed `git`, with the identity and the date of the one in process.
@@ -72,4 +73,81 @@ fn a_clone_of_a_repository_with_broken_settings_says_all_this() {
         String::from_utf8_lossy(&output.stderr),
         CLONE_OF_BROKEN_SETTINGS
     );
+}
+
+/// Unpack every object of the repository `git_directory`, and delete the file
+/// `x\n`.
+fn lose(git_directory: &Path) {
+    let packs = git_directory.join("objects/pack");
+    let aside = git_directory.join("aside");
+    fs::rename(&packs, &aside).expect("aside");
+    fs::create_dir(&packs).expect("packs");
+    for entry in fs::read_dir(&aside).expect("aside") {
+        let path = entry.expect("entry").path();
+        if path.extension().is_some_and(|kind| kind == "pack") {
+            let mut command = Command::new("git"); // lint-subprocess-via-runner: ok the installed git unpacks what its own clone packed
+            let unpacked = command
+                .args(["unpack-objects", "-q"])
+                .current_dir(git_directory)
+                .stdin(fs::File::open(&path).expect("pack"))
+                .status();
+            assert!(unpacked.expect("git").success());
+        }
+    }
+    let object = "objects/58/7be6b4c3f93f93c489c0111bba5596147a26cb";
+    fs::remove_file(git_directory.join(object)).expect("the object");
+}
+
+/// larch's clone beside another one (#10100), with the arguments that the unit
+/// tests of `/implement-epic` see it send: it copies the objects the other has,
+/// so it works where the server lost one, and then needs the other no more. A
+/// lender that lost one fails it.
+#[test]
+fn a_clone_copies_the_objects_that_another_has() {
+    for broken in [false, true] {
+        let folder = RunFolder::new();
+        let at = folder.path();
+        let must = |directory: &Path, arguments: &[&str]| {
+            let output = installed(directory, arguments, "");
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "git {arguments:?}: {said}");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        git(at, &["init", "-q", "source"]);
+        let source = at.join("source");
+        fs::write(source.join("fmt.txt"), "x\n").expect("file");
+        git(&source, &["add", "."]);
+        git(&source, &["commit", "-q", "-m", "one"]);
+        must(at, &["clone", "-q", "--bare", "source", "served.git"]);
+        // An address that git fetches from by its protocol, not by copying files.
+        let url = format!("file://{}", at.join("served.git").display());
+        must(at, &["clone", &url, "s1-1"]);
+        lose(&if broken {
+            at.join("s1-1/.git")
+        } else {
+            at.join("served.git")
+        });
+        fs::create_dir(at.join("s1-2")).expect("claimed");
+        let line = [
+            "clone",
+            "--reference-if-able",
+            "s1-1",
+            "--dissociate",
+            &url,
+            "s1-2",
+        ];
+        let output = installed(at, &line, "");
+        let said = String::from_utf8_lossy(&output.stderr);
+        if broken {
+            assert_eq!(output.status.code(), Some(128));
+            assert_eq!(said, CLONE_FROM_A_BROKEN_LENDER);
+            continue;
+        }
+        assert!(output.status.success(), "{said}");
+        fs::remove_dir_all(at.join("s1-1")).expect("the sibling goes");
+        let clone = at.join("s1-2");
+        assert!(!clone.join(".git/objects/info/alternates").exists());
+        must(&clone, &["fsck", "--connectivity-only"]);
+        assert_eq!(must(&clone, &["show", "HEAD:fmt.txt"]), "x\n");
+    }
 }

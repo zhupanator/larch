@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::host::{Host, Process};
-use crate::queue::write_whole;
+use crate::queue::{lock, write_whole};
 
 /// The file in a request's directory that names what the run started, one
 /// `pid<TAB>start time` a line. Whoever comes after a dead run reads it.
@@ -57,19 +57,15 @@ pub fn record(directory: &Path, running: &[Process]) -> Result<(), String> {
     write_whole(&path, &text)
 }
 
-/// The recorded processes that still run, with everything below them. A pid
-/// counts only with its start time, since another program may have it by now.
-fn survivors(directory: &Path, processes: &[Process]) -> BTreeSet<u32> {
-    let text = fs::read_to_string(directory.join(FILE)).unwrap_or_default();
-    let recorded: BTreeSet<(&str, &str)> = text
-        .lines()
-        .filter_map(|line| line.split_once('\t'))
-        .collect();
+/// Processes that were seen, each by its pid and start time: another program
+/// may have the pid by now.
+pub type Seen = BTreeSet<(u32, String)>;
+
+/// Those of `seen` that still run, with everything below them.
+fn survivors(seen: &Seen, processes: &[Process]) -> BTreeSet<u32> {
     processes
         .iter()
-        .filter(|process| {
-            recorded.contains(&(process.pid.to_string().as_str(), process.started.as_str()))
-        })
+        .filter(|process| seen.contains(&(process.pid, process.started.clone())))
         .flat_map(|process| family(process.pid, processes))
         .map(|process| process.pid)
         .collect()
@@ -102,31 +98,80 @@ pub fn stop_family(host: &dyn Host, root: u32) -> Result<(), String> {
     Err("they don't end".to_owned())
 }
 
-/// Stop everything that the run of `directory` started and left.
-pub fn stop(host: &dyn Host, directory: &Path) -> Result<(), String> {
+/// Stop all that were seen and all that is below `roots` or in their groups,
+/// and look until they are gone. What is found on the way counts as seen, since
+/// its parent can end before it does. Says whether they are gone.
+///
+/// A root is given with whether its end was taken. If so, its pid can be
+/// another program's by now, unless its group still has members.
+///
+/// What is found also goes to the record in `directory` before it gets a
+/// signal: whoever tries again after an error must find it without its parent.
+pub fn stop_seen(
+    host: &dyn Host,
+    directory: &Path,
+    roots: &[(u32, bool)],
+    mut seen: Seen,
+) -> Result<bool, String> {
     for attempt in 0..10 {
-        let left = survivors(directory, &host.processes()?);
-        if left.is_empty() {
-            return match fs::remove_file(directory.join(FILE)) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    Err(error.to_string())
-                }
-                _ => Ok(()),
-            };
+        let processes = host.processes()?;
+        for (root, taken) in roots {
+            if *taken && processes.iter().any(|process| process.pid == *root) {
+                continue;
+            }
+            let family = family(*root, &processes);
+            seen.extend(family.into_iter().map(|one| (one.pid, one.started)));
         }
+        let left = survivors(&seen, &processes);
+        if left.is_empty() {
+            return Ok(true);
+        }
+        let found: Vec<Process> = processes
+            .into_iter()
+            .filter(|process| left.contains(&process.pid))
+            .collect();
+        // Without the record they are stopped all the same.
+        let _ = record(directory, &found);
+        let found = found.into_iter();
+        seen.extend(found.map(|process| (process.pid, process.started)));
         host.signal(if attempt == 0 { "-TERM" } else { "-KILL" }, &left);
         host.sleep(Duration::from_millis(500));
     }
-    Err(format!(
-        "programs of an ended run still run, see {}",
-        directory.join(FILE).display()
-    ))
+    Ok(false)
+}
+
+/// Stop everything that the run of `directory` started and left. Several who
+/// wait can come to do this for the same dead run: they take turns, since each
+/// adds to the record and the last removes it.
+pub fn stop(host: &dyn Host, directory: &Path) -> Result<(), String> {
+    let _turn = match lock(&directory.join("stopping")) {
+        // Another has done it, and the ended request was removed since.
+        Err(_) if matches!(directory.try_exists(), Ok(false)) => return Ok(()),
+        turn => turn?,
+    };
+    let path = directory.join(FILE);
+    let text = fs::read_to_string(&path).unwrap_or_default();
+    let seen = text
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .filter_map(|(pid, started)| Some((pid.parse().ok()?, started.to_owned())))
+        .collect();
+    if !stop_seen(host, directory, &[], seen)? {
+        return Err(format!(
+            "programs of an ended run still run, see {}",
+            path.display()
+        ));
+    }
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::{FakeHost, process, starts};
+    use crate::fake::{FakeHost, Home, process, starts};
     use crate::host::{Ended, Machine, Step};
 
     #[test]
@@ -157,6 +202,65 @@ mod tests {
         assert_eq!(host.signalled(), [10]);
     }
 
+    /// The shell ends at the first signal, and what it had just started does
+    /// not. The look between the two signals fails.
+    #[test]
+    fn a_program_found_while_stopping_is_found_again_after_an_error() {
+        let directory = tempfile::tempdir().expect("directory");
+        let shell = process(10, 1, 10, "sh");
+        let host = FakeHost::default();
+        host.show(&[shell.clone(), process(11, 10, 11, "late")]);
+        host.stubborn.set(Some(11));
+        record(directory.path(), std::slice::from_ref(&shell)).expect("record");
+        let seen = [(10, shell.started)].into();
+        let ended = stop_seen(&host, directory.path(), &[(10, false)], seen);
+        assert_eq!(ended, Err("ps failed".to_owned()));
+        assert_eq!(host.signalled(), [10]);
+        stop(&host, directory.path()).expect("stopped");
+        assert_eq!(host.signalled(), [10, 11]);
+    }
+
+    #[test]
+    fn who_stops_a_dead_run_waits_for_another_who_does() {
+        let home = Home::new(tempfile::tempdir().expect("directory"));
+        let directory = home.path().to_owned();
+        record(&directory, &[process(10, 1, 10, "sh")]).expect("record");
+        let turn = lock(&directory.join("stopping")).expect("a turn");
+        let (began, begins) = std::sync::mpsc::channel();
+        let second = std::thread::spawn({
+            let directory = directory.clone();
+            move || {
+                let host = FakeHost::default();
+                host.show(&[process(11, 1, 11, "late")]);
+                began.send(()).expect("told");
+                stop(&host, &directory).expect("stopped");
+                host.signalled()
+            }
+        });
+        begins.recv().expect("it runs");
+        // Time to read the record too early, if it did not wait.
+        std::thread::sleep(Duration::from_millis(100));
+        // The shell is gone, and the first finds what it left.
+        record(&directory, &[process(11, 1, 11, "late")]).expect("record");
+        drop(turn);
+        assert_eq!(second.join().expect("an end"), [11]);
+        assert!(!directory.join(FILE).exists());
+        drop(home);
+    }
+
+    #[test]
+    fn a_request_that_was_removed_meanwhile_has_nothing_left_to_stop() {
+        let home = tempfile::tempdir().expect("directory");
+        let gone = home.path().join("gone");
+        assert_eq!(stop(&FakeHost::default(), &gone), Ok(()));
+        fs::create_dir_all(gone.join("stopping")).expect("in the way");
+        stop(&FakeHost::default(), &gone).expect_err("no lock");
+        // Whether this one is there can't be seen.
+        fs::write(home.path().join("file"), "").expect("a file");
+        let hidden = home.path().join("file/request");
+        stop(&FakeHost::default(), &hidden).expect_err("no lock");
+    }
+
     /// One of the few tests with real programs: only they show that a program
     /// in a group of its own ends, and with it what it started.
     #[test]
@@ -170,18 +274,20 @@ mod tests {
         let script = "sleep 60 & echo $! > nested; wait";
         let step = Step::new("left", request.path(), &["sh", "-c", script]);
         let nested = request.path().join("nested");
-        let mut root = 0;
-        let ended = host.run(&step, &request.path().join("log"), &mut |pid, processes| {
-            root = pid;
-            record(request.path(), &family(pid, processes)).expect("record");
-            while !fs::read_to_string(&nested).is_ok_and(|text| text.ends_with('\n')) {
-                host.sleep(Duration::from_millis(10));
-            }
-            // The next worker knows no more than what is recorded by now.
-            stop(&host, request.path()).expect("stopped");
-            false
+        let log = request.path().join("log");
+        let mut program = host.start(&step, &log).expect("started");
+        let root = program.pid();
+        let processes = host.processes().expect("processes");
+        record(request.path(), &family(root, &processes)).expect("record");
+        let ready = (0..6_000).any(|_| {
+            host.sleep(Duration::from_millis(10));
+            fs::read_to_string(&nested).is_ok_and(|text| text.ends_with('\n'))
         });
-        assert_eq!(ended, Ok(Ended::Stopped));
+        // The next worker knows no more than what is recorded by now.
+        stop(&host, request.path()).expect("stopped");
+        let ended = program.ended().expect("an end");
+        assert!(ready, "the shell started nothing");
+        assert!(matches!(ended, Some(Ended::Failed(None))), "{ended:?}");
         let nested = fs::read_to_string(&nested).expect("the nested program");
         let nested: u32 = nested.trim().parse().expect("a pid");
         let left = host.processes().expect("processes");

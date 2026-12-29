@@ -1,7 +1,7 @@
 //! Whole runs under protocol 2 (#9210) on both fake forges: a scripted
 //! harness plays the loop driver, the session agent and each owner by the
 //! v2 briefs' rules, through `implement-epic` verbs alone, with Codex and
-//! Claude answered in the test's process and git by its own records. Each
+//! Claude answered in the test's process and git by its stored answers. Each
 //! scenario is a fixed script; the coverage gate checks that every verb the
 //! v2 briefs name is called by some scenario.
 #[cfg(test)]
@@ -62,5 +62,7 @@ mod scenario_i;
 mod scenario_j;
 #[cfg(test)]
 mod served;
+#[cfg(test)]
+mod stored_answers;
 #[cfg(test)]
 mod switch;

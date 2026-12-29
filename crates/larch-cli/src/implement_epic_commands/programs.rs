@@ -152,6 +152,15 @@ mod given {
     }
 
     impl Given {
+        /// Ask `runner`, whatever the thread was given.
+        pub fn asking(runner: Arc<dyn ExternalProcessRunner>) -> Self {
+            Self {
+                runner: Some(runner),
+                shared: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
+                watchdog: None,
+            }
+        }
+
         fn runner(&self) -> &dyn ExternalProcessRunner {
             self.runner.as_deref().unwrap_or(&self.shared)
         }

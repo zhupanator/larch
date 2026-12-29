@@ -457,7 +457,7 @@ mod approvals_lift_tests {
             ),
             (
                 "risk: hard",
-                "risk: hard; approvals bypassed protection on main: 1 approving review(s)",
+                "risk: hard ; approvals bypassed protection on main: 1 approving review(s)",
             ),
         ] {
             let world = owed_world();

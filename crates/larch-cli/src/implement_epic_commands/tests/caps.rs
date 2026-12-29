@@ -2,6 +2,7 @@
 //! step's review count from a predecessor's posted rounds, and `decide`.
 #[cfg(test)]
 mod caps_tests {
+    use super::super::publishing::publishing_tests::inputs;
     use super::super::{World, lines, names};
     use crate::implement_epic_commands::{
         BriefArgs, CheckWorkerArgs, DecideArgs, RoundFetchArgs,
@@ -244,6 +245,40 @@ mod caps_tests {
             assert_eq!(bodies(&world, &pr).len(), 2);
             let other = decide(&args(&world, "other words")).expect_err("other words");
             assert!(other.contains("decides finding 1 already"), "{other}");
+        }
+    }
+
+    /// #10081: the last fix may be on a PR opened since the last hand-back.
+    #[test]
+    fn decide_finds_a_last_fix_on_a_pr_opened_since_the_last_hand_back() {
+        for kind in KINDS {
+            let (world, pr) = world(kind);
+            kept_and_short(&world);
+            let n = names(kind);
+            let later = format!("{}{}8", n.lib, n.change);
+            world.forge.add_change(&later, "2-later", CHECKED);
+            history(&world, &later, CHECKED, &[FIX, CHECKED]);
+            history(&world, &pr, KEPT, &[KEPT]);
+            let mut state = world.forge.state();
+            let change = state.changes.get_mut(&later).expect("later");
+            change.description = format!("part of {}#2", n.lib);
+            let fix = format!("{}@{FIX}", n.lib);
+            state.commit_changes.insert(fix, vec![later.clone()]);
+            drop(state);
+            decide(&args(&world, "x")).expect_err("no round names it");
+            for name in ["triage-5.md", "findings-7.md"] {
+                let path = dir(&world).join(name);
+                let text = fs::read_to_string(&path).expect("round file");
+                let text = text.replacen("heads: ", &format!("heads: {KEPT},"), 1);
+                fs::write(path, text).expect("heads");
+            }
+            let record = inputs(7, &[pr, later.clone()]);
+            fs::write(dir(&world).join("inputs-7.md"), record.text()).expect("record");
+            decide(&args(&world, "x")).expect("decided");
+            assert_eq!(
+                fs::read_to_string(dir(&world).join("decided-7.md")).expect("decided"),
+                format!("## 1. x\nfix: {FIX} {later}\n")
+            );
         }
     }
 

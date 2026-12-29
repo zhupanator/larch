@@ -6,7 +6,7 @@
 
 use super::panel_pins::Cli;
 use super::reformat::may_limit;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt::Write as _};
 
 /// The sentence every brief, the skill, and the session brief carry (section 3, Waiting without turns).
 pub const NO_DECISION_SENTENCE: &str = "Messages that carry no decision get no tool call and no read: wait notices, the end of a background command whose output you already read, and statuses you read before.";
@@ -921,9 +921,9 @@ pub const HANDBACK_KEYS: [&str; 22] = [
     "left",
 ];
 
-/// The verbs that write the state tables, which only the session agent
-/// runs: an owner's brief names none of them.
-pub const STATE_VERBS: [&str; 15] = [
+/// The verbs that write the state tables or the limits of the run's projects,
+/// which only the session agent runs: an owner's brief names none of them.
+pub const STATE_VERBS: [&str; 16] = [
     "add",
     "checkpoint",
     "continuation",
@@ -931,6 +931,7 @@ pub const STATE_VERBS: [&str; 15] = [
     "finish",
     "land-record",
     "move",
+    "parallel",
     "record",
     "reformat-record",
     "reopen",
@@ -1597,11 +1598,42 @@ pub fn panel_description(step: &str, role: Role, reviewer: &str) -> String {
     format!("{step} {} {reviewer}", role.word())
 }
 
+/// A step's note as a brief shows it: as it is, or as a numbered list when
+/// notes were appended to it (#10081).
+///
+/// The table's cell has no line break, so
+/// ` ; ` parts them, as the session agent writes it. So does a `; ` after the
+/// end of a sentence, as in the notes of earlier runs, and one before `left:`.
+#[must_use]
+pub fn note_text(note: &str) -> String {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for (at, _) in note.match_indices("; ") {
+        let (before, after) = (&note[start..at], &note[at + 2..]);
+        let ended = before
+            .trim_end_matches(['"', '\'', '`', ')'])
+            .ends_with([' ', '.', '!', '?']);
+        if !before.trim().is_empty() && (ended || after.starts_with("left: ")) {
+            parts.push(before.trim());
+            start = at + 2;
+        }
+    }
+    parts.push(note[start..].trim());
+    if parts.len() == 1 {
+        return note.to_owned();
+    }
+    let mut list = String::new();
+    for (number, part) in (1..).zip(parts) {
+        let _ = write!(list, "\n{number}. {part}");
+    }
+    list
+}
+
 /// Protocol 2's `{{note_line}}` of a reviewer's or fixer's brief.
 ///
 /// A new paragraph `**The step's note**: <note>` (`-` for none), then the
-/// owner's context made one line as sentences after it, or nothing with no
-/// note and no context.
+/// owner's context made one line as sentences after it, or as a paragraph of
+/// its own after a list of notes; nothing with no note and no context.
 #[must_use]
 pub fn panel_note_line(note: &str, context: Option<&str>) -> String {
     let note = super::table::one_line(note);
@@ -1610,12 +1642,12 @@ pub fn panel_note_line(note: &str, context: Option<&str>) -> String {
     if note.is_empty() && context.is_empty() {
         return String::new();
     }
-    let mut line = format!(
-        "\n\n**The step's note**: {}",
-        if note.is_empty() { "-" } else { note }
-    );
+    let shown = note_text(if note.is_empty() { "-" } else { note });
+    let mut line = format!("\n\n**The step's note**: {shown}");
     if !context.is_empty() {
-        let stop = if line.ends_with(['.', '!', '?']) {
+        let stop = if shown.starts_with('\n') {
+            "\n\n"
+        } else if line.ends_with(['.', '!', '?']) {
             " "
         } else {
             ". "
@@ -3175,6 +3207,46 @@ mod tests {
             panel_note_line("", Some("It stacks on o/r#4.")),
             "\n\n**The step's note**: -. It stacks on o/r#4."
         );
+        // #10081: notes appended to one another are shown apart.
+        assert_eq!(
+            panel_note_line(
+                "Read the rules.; not held; it may start",
+                Some("main moved.")
+            ),
+            "\n\n**The step's note**: \n1. Read the rules.\n2. not held; it may start\n\nmain moved."
+        );
+        for (note, shown) in [
+            ("one; still one", "one; still one"),
+            (
+                "one ; \"two; whole.\"; left: x",
+                "\n1. one\n2. \"two; whole.\"\n3. left: x",
+            ),
+        ] {
+            assert_eq!(note_text(note), shown);
+        }
+        // So is what larch itself appended to a note without a period.
+        let held = "wait; for the docs step";
+        let left = ["s7".to_owned()];
+        for (noted, added) in [
+            (
+                super::super::lift::with_note(held, "owner asked: CI 1f"),
+                "owner asked: CI 1f",
+            ),
+            (
+                super::super::waiting::note_holding(held, &left),
+                "holds: s7",
+            ),
+            (
+                super::super::handback::remainder::noted(held, "x", &left).expect("noted"),
+                "left: x, in step s7",
+            ),
+            (
+                super::super::split::split_note(held, "o/r#4", &left),
+                "split: part 1 of the split posted on o/r#4; parts s7\n3. left: parts s7",
+            ),
+        ] {
+            assert_eq!(note_text(&noted), format!("\n1. {held}\n2. {added}"));
+        }
         assert_eq!(
             pr_line("o/r#5", "b", "main", Some("abc")),
             "- o/r#5: branch `b` into `main` at abc"

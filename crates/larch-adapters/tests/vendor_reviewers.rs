@@ -22,7 +22,6 @@ use larch_test_support::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder
 use std::{
     collections::BTreeMap,
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -36,10 +35,7 @@ fn temporary_root(path: &Path) -> TemporaryRoot {
 fn make_executable(dir: &Path, name: &str) -> PathBuf {
     fs::create_dir_all(dir).expect("bin dir");
     let path = dir.join(name);
-    fs::write(&path, b"#!/bin/sh\nexit 0\n").expect("write binary");
-    let mut permissions = fs::metadata(&path).expect("meta").permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&path, permissions).expect("chmod");
+    larch_test_support::write_program(&path, "#!/bin/sh\nexit 0\n");
     path
 }
 
@@ -167,7 +163,9 @@ fn codex_scope(temp: &Path, home: &Path) -> String {
 #[test]
 fn a_codex_verdict_ends_with_its_credential_executable_or_account() {
     let temp = tempfile::tempdir().expect("temp");
-    make_executable(&temp.path().join("bin"), "codex");
+    // A file of its own, since the update below writes it in place.
+    let codex = make_executable(&temp.path().join("bin"), "codex");
+    larch_test_support::replace_program(&codex, "#!/bin/sh\nexit 0\n");
     let home = tempfile::tempdir().expect("home");
     let other = tempfile::tempdir().expect("home");
     let verdict = |home: &Path| codex_cache(temp.path(), home).read_verdict("codex");
@@ -177,7 +175,7 @@ fn a_codex_verdict_ends_with_its_credential_executable_or_account() {
     assert_eq!(verdict(home.path()), Some(true));
     assert_eq!(verdict(other.path()), None);
 
-    fs::write(temp.path().join("bin/codex"), "#!/bin/sh\n# updated\n").expect("update");
+    fs::write(&codex, "#!/bin/sh\n# updated\n").expect("update");
     assert_eq!(verdict(home.path()), None);
 
     // An operator with CODEX_HOME set has the credential elsewhere.

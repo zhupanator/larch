@@ -2,7 +2,6 @@
 
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicU64, Ordering},
@@ -25,13 +24,8 @@ fn unique_root(label: &str) -> PathBuf {
 }
 
 fn write_exec(path: &Path, body: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).expect("mkdir");
-    }
-    fs::write(path, body).expect("write");
-    let mut perms = fs::metadata(path).expect("meta").permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(path, perms).expect("chmod");
+    fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+    larch_test_support::write_program(path, body);
 }
 
 const fn mini_plan() -> &'static str {

@@ -158,6 +158,28 @@ fn binary_diff(root: &Path, cached: bool) -> Result<Vec<u8>, ChecksIdentityError
     Ok(result.output().stdout().to_vec())
 }
 
+/// Answers the two diffs of an identity for a tree in which no tracked file is
+/// changed: `git` prints nothing.
+#[cfg(test)]
+pub fn set_test_unchanged_tree() {
+    use larch_test_support::{AnsweringRunner, ProcessOutputBuilder, git};
+    crate::programs::set_test_programs(std::sync::Arc::new(AnsweringRunner::new(|asked| {
+        matches!(
+            asked.line()[..],
+            ["git", "diff", "--binary", "--no-ext-diff"]
+                | ["git", "diff", "--cached", "--binary", "--no-ext-diff"]
+        )
+        .then(|| {
+            let status = git(&asked.directory, &["status", "--porcelain"]);
+            assert!(
+                status.lines().all(|line| line.starts_with("??")),
+                "{status}"
+            );
+            ProcessOutputBuilder::success().build()
+        })
+    })));
+}
+
 /// `implement checks-result-identity` compatibility command.
 pub fn checks_result_identity(arguments: &[OsString]) -> ExitCode {
     let mut verb: Option<String> = None;
@@ -439,7 +461,10 @@ pub fn self_edit_log(arguments: &[OsString]) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{checks_result_identity, live_identity, self_edit_log, validate_repo_root};
+    use super::{
+        checks_result_identity, live_identity, self_edit_log, set_test_unchanged_tree,
+        validate_repo_root,
+    };
     use larch_test_support::{GitFixture, GitRepository};
     use std::{ffi::OsString, path::Path, process::ExitCode};
 
@@ -475,9 +500,8 @@ mod tests {
     }
 
     fn fixture_repository() -> (GitRepository, String) {
-        let fixture = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("fixture repository");
+        set_test_unchanged_tree();
+        let fixture = GitRepository::in_process(GitFixture::Refs);
         let root = std::fs::canonicalize(fixture.root())
             .expect("canonical fixture root")
             .to_string_lossy()

@@ -24,6 +24,7 @@ impl Call<'_> {
                 directory: self.directory.clone(),
                 arguments,
                 settings: self.settings.clone(),
+                date: self.date,
                 leaves_conflicts: false,
             }
             .run()

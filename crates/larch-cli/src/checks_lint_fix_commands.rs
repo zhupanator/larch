@@ -1964,26 +1964,9 @@ fn append_execution_issue_row(issue_log: &Path, tier: &str, issue_kind: &str, de
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
-    use tempfile::TempDir;
-
-    fn git(dir: &Path, args: &[&str]) {
-        let output = Command::new("git") // lint-subprocess-via-runner: ok test-only helper builds a throwaway git repo; the shared runner is product-only
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@t")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@t")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .output()
-            .expect("git runs");
-        assert!(
-            output.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+    use crate::programs::set_test_programs;
+    use larch_test_support::{AnsweringRunner, ProcessOutputBuilder, RunFolder, git, prepared};
+    use std::sync::Arc;
 
     fn write(dir: &Path, rel: &str, body: &str) {
         let path = dir.join(rel);
@@ -1993,13 +1976,32 @@ mod tests {
         std::fs::write(path, body).expect("write");
     }
 
-    fn init_repo() -> TempDir {
-        let dir = TempDir::new().expect("tempdir");
-        git(dir.path(), &["init", "-b", "main"]);
-        write(dir.path(), "a.txt", "one\n");
-        git(dir.path(), &["add", "."]);
-        git(dir.path(), &["commit", "-m", "base"]);
-        dir
+    fn init_repo() -> RunFolder {
+        let build = |root: &Path| {
+            git(root, &["init", "-b", "main"]);
+            write(root, "a.txt", "one\n");
+            git(root, &["add", "."]);
+            git(root, &["commit", "-m", "base"]);
+        };
+        prepared("", build).0
+    }
+
+    /// Answers the list of the paths from `base` to `head` with `names`;
+    /// `tests/recorded_git.rs` has `git` give them. A reset and a restore are done.
+    fn answer_git(base: &HeadRef, head: &HeadRef, names: &'static str) {
+        let range = [base.hex.clone(), head.hex.clone()];
+        set_test_programs(Arc::new(AnsweringRunner::new(move |asked| {
+            match asked.line()[..] {
+                ["git", "diff", "--no-ext-diff", "--name-only", from, to]
+                    if range == [from, to] =>
+                {
+                    Some(ProcessOutputBuilder::success().stdout(names).build())
+                }
+                ["git", "reset", "--hard", id] => Some(asked.git(&["reset", "--hard", id])),
+                ["git", "restore", "--", path] => Some(asked.git(&["checkout", "--", path])),
+                _ => None,
+            }
+        })));
     }
 
     fn commit_all(dir: &Path, message: &str) -> HeadRef {
@@ -2016,7 +2018,7 @@ mod tests {
         assert_eq!(head.hex.len(), 40);
         assert_eq!(current_branch(root), "main");
         // An unborn HEAD resolves to None.
-        let empty = TempDir::new().expect("tempdir");
+        let empty = RunFolder::new();
         git(empty.path(), &["init", "-b", "main"]);
         assert!(head_ref(empty.path()).is_none());
     }
@@ -2072,6 +2074,7 @@ mod tests {
         let base = head_ref(root).expect("base");
         write(root, "b.txt", "b\n");
         let head = commit_all(root, "add b");
+        answer_git(&base, &head, "b.txt\n");
         let delta = committed_delta_paths(root, &base.hex, &head.hex);
         assert_eq!(delta, vec!["b.txt".to_owned()]);
         // reset_hard returns HEAD to the baseline commit.
@@ -2091,7 +2094,8 @@ mod tests {
         let repo = init_repo();
         let root = repo.path();
         write(root, "vendor/sub/keep.txt", "keep\n");
-        commit_all(root, "add submodule-like path");
+        let head = commit_all(root, "add submodule-like path");
+        answer_git(&head, &head, "");
         write(root, "vendor/sub/keep.txt", "tampered\n");
         write(root, "vendor/sub/new.txt", "untracked\n");
         let forbidden = vec!["vendor/sub".to_owned()];
@@ -2167,7 +2171,7 @@ mod tests {
 
     #[test]
     fn presence_probe_reads_env_session_and_path() {
-        let dir = TempDir::new().expect("tempdir");
+        let dir = RunFolder::new();
         write(
             dir.path(),
             "session-env.sh",
@@ -2210,7 +2214,7 @@ mod tests {
             next_untried_tier(&order, &["codex".to_owned()], &request),
             None
         );
-        let dir = TempDir::new().expect("tempdir");
+        let dir = RunFolder::new();
         let resolved = resolve_lenient(&dir.path().to_string_lossy()).expect("resolved");
         assert!(resolved.is_absolute());
         let missing = dir.path().join("missing-leaf");
@@ -2219,7 +2223,7 @@ mod tests {
 
     #[test]
     fn tier_ledger_and_attempt_dir_roundtrip() {
-        let dir = TempDir::new().expect("tempdir");
+        let dir = RunFolder::new();
         let ledger = initialize_tier_ledger(dir.path()).expect("ledger");
         assert!(ledger.is_file());
         // A second init leaves the existing header intact.
@@ -2239,7 +2243,7 @@ mod tests {
 
     #[test]
     fn attempt_evidence_helpers_publish_redacted_sidecars() {
-        let dir = TempDir::new().expect("tempdir");
+        let dir = RunFolder::new();
         // Production attempt dirs are canonical (mkdtemp under the canonical tmp);
         // canonicalize here so the confined-write target matches its root.
         let run_dir = &dir.path().canonicalize().expect("canonical run dir");
@@ -2290,7 +2294,7 @@ mod tests {
 
     #[test]
     fn run_lint_fix_impl_rejects_an_unconfined_checks_log() {
-        let tmp = TempDir::new().expect("tempdir");
+        let tmp = RunFolder::new();
         let root = tmp.path().canonicalize().expect("canonical");
         let outcome = run_lint_fix_impl(&request(&root, "/etc/hostname", "step5"));
         assert_eq!(
@@ -2301,7 +2305,7 @@ mod tests {
 
     #[test]
     fn run_lint_fix_impl_empty_log_is_no_changes() {
-        let tmp = TempDir::new().expect("tempdir");
+        let tmp = RunFolder::new();
         let root = tmp.path().canonicalize().expect("canonical");
         let log = root.join("checks.log");
         std::fs::write(&log, "").expect("empty log");
@@ -2311,7 +2315,7 @@ mod tests {
 
     #[test]
     fn run_lint_fix_impl_structural_ruff_is_ledger_ready() {
-        let tmp = TempDir::new().expect("tempdir");
+        let tmp = RunFolder::new();
         let root = tmp.path().canonicalize().expect("canonical");
         let log = root.join("checks.log");
         std::fs::write(&log, "a.py:1:1: C901 too complex\n").expect("log");
@@ -2339,7 +2343,7 @@ mod tests {
 
     #[test]
     fn repair_iterations_exhaust_and_keep_the_final_log_and_unique_deltas() {
-        let tmp = TempDir::new().expect("tempdir");
+        let tmp = RunFolder::new();
         let root = tmp.path().canonicalize().expect("root");
         let initial = root.join("initial.redacted.log");
         write(&root, "initial.redacted.log", "initial\n");
@@ -2374,7 +2378,7 @@ mod tests {
 
     #[test]
     fn repair_iterations_map_no_changes_exhaustion_and_invalid_initial_log() {
-        let tmp = TempDir::new().expect("tempdir");
+        let tmp = RunFolder::new();
         let root = tmp.path().canonicalize().expect("root");
         let initial = root.join("initial.redacted.log");
         write(&root, "initial.redacted.log", "initial\n");
@@ -2404,7 +2408,7 @@ mod tests {
 
     #[test]
     fn repair_iterations_redact_a_valid_raw_log_fallback() {
-        let tmp = TempDir::new().expect("tempdir");
+        let tmp = RunFolder::new();
         let root = tmp.path().canonicalize().expect("root");
         let initial = root.join("initial.redacted.log");
         write(&root, "initial.redacted.log", "initial\n");
@@ -2438,6 +2442,30 @@ mod tests {
     fn git_helpers_fail_closed_on_bad_input() {
         let repo = init_repo();
         let root = repo.path();
+        // What `git` says of a ref, a commit and a path that aren't there.
+        set_test_programs(Arc::new(AnsweringRunner::new(|asked| {
+            let failed = match asked.line()[..] {
+                [
+                    "git",
+                    "diff",
+                    "--no-ext-diff",
+                    "--name-only",
+                    "not-a-ref",
+                    "also-not-a-ref",
+                ]
+                // In a folder without a repository.
+                | ["git", "diff", "--no-ext-diff", "--name-only", "a", "b"]
+                | [
+                    "git",
+                    "reset",
+                    "--hard",
+                    "0000000000000000000000000000000000000000",
+                ] => ProcessOutputBuilder::failure(128),
+                ["git", "restore", "--", "missing/path.txt"] => ProcessOutputBuilder::failure(1),
+                _ => return None,
+            };
+            Some(failed.build())
+        })));
         // A non-existent ref yields an empty committed delta rather than an error.
         assert_eq!(
             committed_delta_paths(root, "not-a-ref", "also-not-a-ref"),
@@ -2450,7 +2478,7 @@ mod tests {
         ));
         assert!(!restore_path(root, "missing/path.txt"));
         // A non-repository root fails closed everywhere.
-        let empty = TempDir::new().expect("tempdir");
+        let empty = RunFolder::new();
         assert!(capture_snapshot(empty.path()).is_none());
         assert_eq!(current_branch(empty.path()), "");
         assert_eq!(
@@ -2464,8 +2492,9 @@ mod tests {
         let repo = init_repo();
         let root = repo.path();
         let base = head_ref(root).expect("base");
-        git(root, &["mv", "a.txt", "renamed.txt"]);
+        fs::rename(root.join("a.txt"), root.join("renamed.txt")).expect("rename");
         let head = commit_all(root, "rename");
+        answer_git(&base, &head, "renamed.txt\n");
         // The rename shows both the old and new path in the name-only delta.
         let delta = committed_delta_paths(root, &base.hex, &head.hex);
         assert!(
@@ -2476,7 +2505,7 @@ mod tests {
 
     #[test]
     fn run_lint_fix_exhausts_without_a_selectable_tier() {
-        let tmp = TempDir::new().expect("tempdir");
+        let tmp = RunFolder::new();
         let root = tmp.path().canonicalize().expect("canonical");
         let log = root.join("checks.log");
         std::fs::write(&log, "scripts/x.sh:1: MD038 failure\n").expect("log");

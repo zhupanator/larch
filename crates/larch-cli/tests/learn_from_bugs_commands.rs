@@ -3,15 +3,14 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command as ProcessCommand,
 };
 
 use assert_cmd::Command as AssertCommand;
+use larch_test_support::{RunFolder, installed_git, prepared};
 use serde_json::Value;
-use tempfile::TempDir;
 
 struct Fixture {
-    _temporary: TempDir,
+    _temporary: RunFolder,
     root: PathBuf,
     home: PathBuf,
     state_home: PathBuf,
@@ -19,28 +18,23 @@ struct Fixture {
 
 impl Fixture {
     fn create() -> Self {
-        let temporary = tempfile::tempdir().expect("fixture temporary directory");
+        let (temporary, ()) = prepared("", |temporary| {
+            for folder in ["repository", "home", "state"] {
+                fs::create_dir_all(temporary.join(folder)).expect("fixture folder");
+            }
+            let root = temporary.join("repository");
+            installed_git(&root, &["init", "-b", "main"]);
+            installed_git(&root, &["config", "user.email", "test@example.com"]);
+            installed_git(&root, &["config", "user.name", "Larch Test"]);
+            fs::write(root.join("README.md"), "fixture\n").expect("fixture readme");
+            installed_git(&root, &["add", "README.md"]);
+            installed_git(&root, &["commit", "-m", "fixture"]);
+            let origin = "https://github.com/acme/widget.git";
+            installed_git(&root, &["remote", "add", "origin", origin]);
+        });
         let root = temporary.path().join("repository");
         let home = temporary.path().join("home");
         let state_home = temporary.path().join("state");
-        fs::create_dir_all(&root).expect("fixture repository");
-        fs::create_dir_all(&home).expect("fixture home");
-        fs::create_dir_all(&state_home).expect("fixture state home");
-        git(&root, ["init", "-b", "main"]);
-        git(&root, ["config", "user.email", "test@example.com"]);
-        git(&root, ["config", "user.name", "Larch Test"]);
-        fs::write(root.join("README.md"), "fixture\n").expect("fixture readme");
-        git(&root, ["add", "README.md"]);
-        git(&root, ["commit", "-m", "fixture"]);
-        git(
-            &root,
-            [
-                "remote",
-                "add",
-                "origin",
-                "https://github.com/acme/widget.git",
-            ],
-        );
         Self {
             _temporary: temporary,
             root,
@@ -69,19 +63,6 @@ impl Fixture {
             .env("LARCH_STORAGE_BASE_URI", "s3://fixture-bucket/larch-tests");
         command
     }
-}
-
-fn git<const N: usize>(root: &Path, arguments: [&str; N]) {
-    let output = ProcessCommand::new("git")
-        .args(arguments)
-        .current_dir(root)
-        .output()
-        .expect("run fixture git command");
-    assert!(
-        output.status.success(),
-        "fixture git failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
 }
 
 fn stdout(assertion: &assert_cmd::assert::Assert) -> String {

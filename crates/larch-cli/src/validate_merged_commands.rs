@@ -865,20 +865,8 @@ mod tests {
             prepare_in_the_fixture_repository();
             return;
         }
-        let fixture = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("repository");
-        // The shared fixture's fixed clock is older than the first sweep's window.
-        let git = |arguments: &[&str]| {
-            let status = Command::new("git") // lint-subprocess-via-runner: ok test-only helper builds a throwaway repository
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.test"])
-                .args(arguments)
-                .current_dir(fixture.root())
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .status()
-                .expect("git");
-            assert!(status.success(), "{arguments:?}");
-        };
+        let fixture = GitRepository::in_process(GitFixture::Unborn);
+        let git = |arguments: &[&str]| larch_test_support::git(fixture.root(), arguments);
         let origin = "https://github.com/acme/widget.git";
         git(&["remote", "add", "origin", origin]);
         for (name, subject) in [
@@ -888,15 +876,10 @@ mod tests {
         ] {
             fixture.write(name, b"A = 3\n").expect("write");
             git(&["add", "--", name]);
-            git(&["commit", "-q", "-m", subject]);
+            // A fixed date is older than the first sweep's window.
+            larch_test_support::commit_now(fixture.root(), subject);
         }
         git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        // The fetch of an unreachable origin is allowed to fail; keep it local.
-        git(&[
-            "config",
-            "url./nonexistent/.insteadOf",
-            "https://github.com/",
-        ]);
 
         let (_, module) = module_path!().split_once("::").expect("a crate's module");
         let test =
@@ -919,13 +902,14 @@ mod tests {
 
     fn prepare_in_the_fixture_repository() {
         let root = env::current_dir().expect("fixture repository");
-        let rev = |revision: &str| {
-            let output = Command::new("git") // lint-subprocess-via-runner: ok test-only read of a throwaway repository
-                .args(["rev-parse", revision])
-                .output()
-                .expect("git");
-            String::from_utf8_lossy(&output.stdout).trim().to_owned()
-        };
+        crate::programs::set_test_programs(Arc::new(larch_test_support::AnsweringRunner::new(
+            |asked| {
+                // The fetch of an unreachable origin is allowed to fail.
+                (asked.line() == ["git", "fetch", "--quiet", "origin", "main"])
+                    .then(|| larch_test_support::ProcessOutputBuilder::failure(128).build())
+            },
+        )));
+        let rev = |revision: &str| larch_test_support::git(&root, &["rev-parse", revision]);
         let (direct, squashed, base) = (rev("HEAD"), rev("HEAD~1"), rev("HEAD~2"));
         let run_dir = root.join("run");
         let rows = github(

@@ -16,13 +16,16 @@ mod arguments;
 mod branches;
 mod commits;
 mod create;
+mod index_info;
 mod larchs;
 mod merges;
 mod reads;
 pub mod recorded;
 mod remotes;
+mod worktrees;
 
 use arguments::{Parsed, parse};
+pub use index_info::index_info;
 pub use merges::merge_conflicts;
 
 /// The name, address and date of every commit that sets no other.
@@ -30,7 +33,7 @@ const NAME: &str = "Larch Fixture";
 const EMAIL: &str = "fixture@example.invalid";
 /// 2001-02-03T04:05:06Z, as in `GitRepository`. All commits have this one date,
 /// so the same setup gives the same ids each time.
-const DATE: i64 = 981_173_106;
+pub const DATE: i64 = 981_173_106;
 
 /// The bit of an index entry for `update-index --skip-worktree`.
 const SKIP_WORKTREE: u16 = 0x4000;
@@ -69,6 +72,18 @@ pub fn git_try(directory: &Path, arguments: &[&str]) -> Result<String, String> {
     Ok(printed.trim_end_matches('\n').to_owned())
 }
 
+/// Commit what is staged as of now, for a test of how old a commit is.
+///
+/// # Panics
+/// When there is nothing to commit.
+#[track_caller]
+pub fn commit_now(directory: &Path, message: &str) {
+    let arguments = ["commit", "-q", "-m", message];
+    let mut call = Call::new(directory, &arguments);
+    call.date = Signature::now(NAME, EMAIL).map_or(DATE, |now| now.when().seconds());
+    call.run().expect("a commit");
+}
+
 /// Refuse a form that only the real `git` may carry out.
 #[track_caller]
 fn unsupported(what: &str) -> ! {
@@ -101,6 +116,8 @@ struct Call<'a> {
     arguments: &'a [&'a str],
     /// The settings of `-c`.
     settings: Vec<(String, &'a str)>,
+    /// The date of its commits.
+    date: i64,
     /// Whether a merge may leave conflicts: only [`recorded`] lets it, which
     /// compares them with those that the installed `git` left.
     leaves_conflicts: bool,
@@ -112,6 +129,7 @@ impl<'a> Call<'a> {
             directory: directory.to_owned(),
             arguments,
             settings: Vec::new(),
+            date: DATE,
             leaves_conflicts: false,
         };
         while let [flag, value, rest @ ..] = call.arguments {
@@ -166,6 +184,7 @@ impl<'a> Call<'a> {
             "tag" => self.tag(rest),
             "update-index" => self.update_index(rest),
             "update-ref" => self.update_ref(rest),
+            "worktree" => self.worktree(rest),
             other => unsupported(other),
         }
     }
@@ -232,7 +251,7 @@ impl<'a> Call<'a> {
 
     fn signature(&self, repository: &Repository) -> Result<Signature<'static>, String> {
         let (name, email) = self.identity(&repository.config().map_err(said)?);
-        Signature::new(&name, &email, &Time::new(DATE, 0)).map_err(said)
+        Signature::new(&name, &email, &Time::new(self.date, 0)).map_err(said)
     }
 }
 
@@ -264,7 +283,7 @@ fn check_settings(config: &Config) -> Result<(), String> {
             )
             | ("user", true, "name" | "email")
             | ("init", true, "defaultbranch")
-            | ("remote", false, "url" | "fetch")
+            | ("remote", false, "url" | "fetch" | "pushurl")
             | ("branch", false, "remote" | "merge")
             // What a server allows a client to ask for, and larch's own.
             | (

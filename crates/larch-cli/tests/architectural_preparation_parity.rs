@@ -8,12 +8,14 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command as StdCommand,
 };
 
 use assert_cmd::Command as AssertCommand;
 use sha2::{Digest as _, Sha256};
+use larch_test_support::{RunFolder, git};
 use tempfile::TempDir;
+
+use crate::based_repository::based_repository;
 
 fn larch(root: &Path) -> AssertCommand {
     let mut command = AssertCommand::cargo_bin("larch").expect("larch binary should build");
@@ -23,33 +25,11 @@ fn larch(root: &Path) -> AssertCommand {
     command
 }
 
-fn git(cwd: &Path, arguments: &[&str]) -> String {
-    let completed = StdCommand::new("/usr/bin/git")
-        .args(arguments)
-        .current_dir(cwd)
-        .output()
-        .expect("git");
-    assert!(
-        completed.status.success(),
-        "git {arguments:?} failed: {}",
-        String::from_utf8_lossy(&completed.stderr)
-    );
-    String::from_utf8_lossy(&completed.stdout).trim().to_owned()
-}
-
-fn repository(tmp: &Path) -> PathBuf {
-    let repo = tmp.join("repo");
-    fs::create_dir_all(&repo).expect("repo");
-    git(&repo, &["init"]);
-    git(&repo, &["config", "user.name", "Larch Test"]);
-    git(&repo, &["config", "user.email", "larch@example.invalid"]);
-    fs::write(repo.join("README.md"), "base\n").expect("readme");
-    git(&repo, &["add", "README.md"]);
-    git(&repo, &["commit", "-m", "base"]);
-    git(&repo, &["branch", "-M", "main"]);
-    git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+/// The commit is `upstream/main` too, for a fork.
+fn repository() -> (RunFolder, PathBuf) {
+    let (root, repo) = based_repository();
     git(&repo, &["update-ref", "refs/remotes/upstream/main", "HEAD"]);
-    repo.canonicalize().expect("canonical repo")
+    (root, repo)
 }
 
 fn commit(repo: &Path, paths: &[&str], message: &str) -> String {
@@ -127,8 +107,7 @@ fn gate_c_read_and_present_help_matches_retired_argparse() {
 
 #[test]
 fn gate_c_read_and_present_note_preserve_status_and_empty_asymmetry() {
-    let root = TempDir::new().expect("temp");
-    let repo = repository(root.path());
+    let (root, repo) = repository();
 
     let absent = larch(root.path())
         .args([
@@ -232,8 +211,7 @@ fn gate_c_read_and_present_note_preserve_status_and_empty_asymmetry() {
 
 #[test]
 fn prepare_guidelines_emits_redacted_knowledge_and_persists_diff() {
-    let root = TempDir::new().expect("temp");
-    let repo = repository(root.path());
+    let (root, repo) = repository();
     let token = format!("sk-{}", "A".repeat(24));
     fs::write(
         repo.join("ARCHITECTURAL_GUIDELINES.md"),
@@ -317,8 +295,7 @@ fn prepare_guidelines_emits_redacted_knowledge_and_persists_diff() {
 
 #[test]
 fn invariant_prepare_present_empty_skips_diff() {
-    let root = TempDir::new().expect("temp");
-    let repo = repository(root.path());
+    let (root, repo) = repository();
     fs::write(
         repo.join("ARCHITECTURAL_INVARIANTS.md"),
         "No parseable invariant entries.\n",
@@ -347,8 +324,7 @@ fn invariant_prepare_present_empty_skips_diff() {
 
 #[test]
 fn prepare_preserves_absent_invalid_and_diff_failure_envelopes() {
-    let root = TempDir::new().expect("temp");
-    let repo = repository(root.path());
+    let (root, repo) = repository();
 
     let absent = larch(root.path())
         .args([
@@ -409,8 +385,7 @@ fn prepare_preserves_absent_invalid_and_diff_failure_envelopes() {
 
 #[test]
 fn materialize_diff_selects_upstream_and_honors_explicit_output() {
-    let root = TempDir::new().expect("temp");
-    let repo = repository(root.path());
+    let (root, repo) = repository();
     fs::write(repo.join("README.md"), "base\nfork change\n").expect("change");
     commit(&repo, &["README.md"], "fork change");
     let destination = root.path().join("snapshot.txt");
@@ -442,8 +417,7 @@ fn materialize_diff_selects_upstream_and_honors_explicit_output() {
 
 #[test]
 fn materialize_diff_trims_the_project_directory_environment_value() {
-    let root = TempDir::new().expect("temp");
-    let repo = repository(root.path());
+    let (root, repo) = repository();
     fs::write(repo.join("README.md"), "base\nenvironment root\n").expect("change");
     commit(&repo, &["README.md"], "environment root");
 
@@ -465,8 +439,7 @@ fn materialize_diff_trims_the_project_directory_environment_value() {
 
 #[test]
 fn prepare_compose_writes_full_metadata_and_detects_head_drift() {
-    let root = TempDir::new().expect("temp");
-    let repo = repository(root.path());
+    let (root, repo) = repository();
     fs::write(
         repo.join("ARCHITECTURAL_GUIDELINES.md"),
         "### G-Test-1: Keep evidence\n- Why: parity\n- Deviate when: never\n",
@@ -567,8 +540,7 @@ fn prepare_compose_writes_full_metadata_and_detects_head_drift() {
 
 #[test]
 fn prepare_compose_requires_tmpdir_and_rejects_symlinked_knowledge() {
-    let root = TempDir::new().expect("temp");
-    let repo = repository(root.path());
+    let (root, repo) = repository();
     let outside = root.path().join("outside.md");
     fs::write(&outside, "### I-Test-1: Outside\n").expect("outside");
     std::os::unix::fs::symlink(&outside, repo.join("ARCHITECTURAL_INVARIANTS.md"))
@@ -609,8 +581,7 @@ fn prepare_compose_requires_tmpdir_and_rejects_symlinked_knowledge() {
 
 #[test]
 fn prepare_reports_invalidation_failure_before_reading_knowledge() {
-    let root = TempDir::new().expect("temp");
-    let repo = repository(root.path());
+    let (root, repo) = repository();
     let implement = root.path().join("implement-is-a-file");
     fs::write(&implement, "not a directory\n").expect("implement file");
 

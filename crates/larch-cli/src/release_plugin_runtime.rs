@@ -540,14 +540,13 @@ mod tests {
         projection_errors, runtime_paths, sync, validate_root,
     };
     use larch_adapters::RepositoryRoot;
+    use larch_test_support::{RunFolder, git, prepared};
     use std::{
         collections::BTreeSet,
         ffi::OsStr,
         fs,
         path::{Path, PathBuf},
-        process::Command,
     };
-    use tempfile::TempDir;
 
     #[test]
     fn generates_and_validates_the_complete_runtime_projection() {
@@ -630,7 +629,7 @@ mod tests {
     #[test]
     fn projects_the_maintenance_skills_under_their_current_names() {
         let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let external = tempfile::tempdir().expect("external destination root");
+        let external = RunFolder::new();
         let destination = external.path().join("plugin");
         generate_projection(&repository_root(&checkout), &destination)
             .expect("checkout projection generation");
@@ -654,7 +653,7 @@ mod tests {
     #[test]
     fn projects_exactly_the_shipped_skills_and_agents() {
         let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let external = tempfile::tempdir().expect("external destination root");
+        let external = RunFolder::new();
         let destination = external.path().join("plugin");
         generate_projection(&repository_root(&checkout), &destination)
             .expect("checkout projection generation");
@@ -786,7 +785,7 @@ mod tests {
         let fixture = fixture();
         let root = repository_root(fixture.path());
         let paths = runtime_paths(&root).expect("runtime path selection");
-        let external = tempfile::tempdir().expect("external destination root");
+        let external = RunFolder::new();
         let destination = external.path().join("plugin");
 
         generate_projection(&root, &destination).expect("external projection generation");
@@ -812,7 +811,7 @@ mod tests {
 
         let fixture = fixture();
         let root = repository_root(fixture.path());
-        let external = tempfile::tempdir().expect("external destination root");
+        let external = RunFolder::new();
         let target = external.path().join("target");
         fs::create_dir(&target).expect("symlink target directory");
         let destination = external.path().join("plugin");
@@ -923,7 +922,7 @@ mod tests {
     #[test]
     fn rejects_missing_required_tracked_inputs() {
         let fixture = fixture();
-        run_git(fixture.path(), ["rm", "--cached", "LICENSE"]);
+        untrack(fixture.path(), &["LICENSE"]);
         let root = repository_root(fixture.path());
 
         assert_eq!(
@@ -935,10 +934,7 @@ mod tests {
     #[test]
     fn rejects_missing_required_security_entry_points() {
         let fixture = fixture();
-        run_git(
-            fixture.path(),
-            ["rm", "--cached", "SECURITY.md", "docs/security/README.md"],
-        );
+        untrack(fixture.path(), &["SECURITY.md", "docs/security/README.md"]);
         let root = repository_root(fixture.path());
 
         assert_eq!(
@@ -953,11 +949,9 @@ mod tests {
     #[test]
     fn rejects_missing_required_security_supporting_documents() {
         let fixture = fixture();
-        run_git(
+        untrack(
             fixture.path(),
-            [
-                "rm",
-                "--cached",
+            &[
                 "docs/ci-latency-evidence.md",
                 "docs/dev-hook-audit.md",
                 "docs/progress-reporting.md",
@@ -1018,15 +1012,29 @@ mod tests {
         );
     }
 
-    fn fixture() -> TempDir {
-        let fixture = tempfile::tempdir().expect("fixture directory");
+    /// Take `paths` out of the index. Their files stay.
+    fn untrack(root: &Path, paths: &[&str]) {
+        for path in paths {
+            let file = root.join(path);
+            let text = fs::read(&file).expect(path);
+            fs::remove_file(&file).expect(path);
+            git(root, &["add", "--", path]);
+            fs::write(&file, text).expect(path);
+        }
+    }
+
+    fn fixture() -> RunFolder {
+        prepared("", build_fixture).0
+    }
+
+    fn build_fixture(fixture: &Path) {
         for path in DIRECT_FILES {
             let contents = if *path == ".claude-plugin/plugin.json" {
                 "{\"name\":\"larch\"}\n"
             } else {
                 "runtime\n"
             };
-            write(fixture.path(), path, contents);
+            write(fixture, path, contents);
         }
         for (path, contents) in [
             ("agents/reviewer.md", "agent\n"),
@@ -1037,17 +1045,11 @@ mod tests {
             ("docs/security/workflow.md", "focused security\n"),
             ("plugin/ignored.txt", "ignored\n"),
         ] {
-            write(fixture.path(), path, contents);
+            write(fixture, path, contents);
         }
-        run_git(fixture.path(), ["init", "--quiet"]);
-        run_git(
-            fixture.path(),
-            ["config", "user.email", "test@example.invalid"],
-        );
-        run_git(fixture.path(), ["config", "user.name", "Larch test"]);
-        run_git(fixture.path(), ["add", "--all"]);
-        run_git(fixture.path(), ["commit", "--quiet", "-m", "fixture"]);
-        fixture
+        git(fixture, &["init", "--quiet"]);
+        git(fixture, &["add", "--all"]);
+        git(fixture, &["commit", "--quiet", "-m", "fixture"]);
     }
 
     fn repository_root(path: &Path) -> RepositoryRoot {
@@ -1058,19 +1060,5 @@ mod tests {
         let path = root.join(relative);
         fs::create_dir_all(path.parent().expect("fixture parent")).expect("create fixture parent");
         fs::write(path, contents).expect("write fixture file");
-    }
-
-    fn run_git<const N: usize>(root: &Path, arguments: [&str; N]) {
-        let status = Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture creates the indexed projection inputs
-            .arg("-C")
-            .arg(root)
-            .args(arguments)
-            .output()
-            .expect("run fixture git");
-        assert!(
-            status.status.success(),
-            "fixture git command failed: {}",
-            status.status
-        );
     }
 }

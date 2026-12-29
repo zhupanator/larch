@@ -219,10 +219,14 @@ fn version(directory: &Path) -> String {
 /// Stands for the test's own folder in the files of [`Prepared`].
 const ROOT: &str = "@ROOT@";
 
+/// A path below the test's own folder, and a file's bytes and mode; a folder has
+/// none.
+type Entry = (PathBuf, Option<(Vec<u8>, u32)>);
+
 /// `origin.git` and `checkout` of a [`Fixture`], as `git` made them once for all
-/// tests of this process: each folder, and each file with its bytes and mode.
+/// tests of this process.
 struct Prepared {
-    entries: Vec<(PathBuf, Option<(Vec<u8>, u32)>)>,
+    entries: Vec<Entry>,
     release_sha: String,
 }
 
@@ -296,7 +300,7 @@ impl Prepared {
 
     /// Add what is at `path` below `root`. Git's sample hooks are of no use, and
     /// each test installs the scripts itself.
-    fn read(root: &Path, path: &Path, entries: &mut Vec<(PathBuf, Option<(Vec<u8>, u32)>)>) {
+    fn read(root: &Path, path: &Path, entries: &mut Vec<Entry>) {
         if path.ends_with("hooks") || path == Path::new("checkout/scripts") {
             return;
         }

@@ -643,6 +643,10 @@ pub fn pass_on(run: &Run, done: &[String]) -> Result<Vec<String>, String> {
 /// about it, with no word of a private one. `dir` is the step's directory or
 /// the work's.
 pub fn from_reviewer(dir: &Path, by: &str, answer: &str) -> Vec<String> {
+    // What follows a private key's BEGIN mark is never kept or shown (#10119).
+    if larch_core::private_key_line(answer).is_some() {
+        return Vec::new();
+    }
     let open = larch_core::implement_epic::panel_answer::OPEN;
     let told: Vec<(bool, &str)> = answer
         .lines()
@@ -742,6 +746,11 @@ mod tests {
         let told = from_reviewer(&run.dir.join("steps/s1"), "review codex", answer);
         assert!(told[0].starts_with("unrecorded larch-bug "), "{told:?}");
         assert!(!told[0].contains("token"), "{told:?}");
+        // #10119: nothing of an answer with a private key's BEGIN mark is told.
+        let mark = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+        let answer = format!("larch-bug: {mark} MADE-UP-KEY | a | b\n{answer}");
+        let dir = run.dir.join("steps/s1");
+        assert_eq!(from_reviewer(&dir, "review codex", &answer), [""; 0]);
     }
 
     /// An outage in the same words swallows no report, and a report that

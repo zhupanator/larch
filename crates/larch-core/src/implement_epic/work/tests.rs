@@ -7,6 +7,17 @@ mod work_tests {
         format!("Here it is.\n{OPEN}\n{body}\n{CLOSE}\n")
     }
 
+    /// #10119: no part of an answer with a private key's BEGIN mark is quoted.
+    #[test]
+    fn an_answer_with_a_key_mark_is_refused_by_its_line() {
+        let mark = format!("-----BEGIN PRIVATE KEY{}", "-".repeat(5));
+        let answer = marked(&format!("## 1. open: {mark}\nMADE-UP-KEY"));
+        let why = parse_answer(&answer).expect_err("refused").to_string();
+        assert!(why.starts_with("the answer's line 3 has"), "{why}");
+        assert!(!why.contains("MADE-UP-KEY"), "{why}");
+        assert!(prompt("stage").ends_with(KEY_RULE));
+    }
+
     #[test]
     fn keys_and_questions() {
         assert!(is_qref("q6"));

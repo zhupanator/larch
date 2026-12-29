@@ -30,7 +30,8 @@ crate-local tests where the dependency graph permits it.
 - `programs::set_test_programs` gives a runner to all commands of larch on the
   test's thread, `git` included. `AnsweringRunner` is one that starts nothing: a
   test matches each whole command line and gives its output. A command without an
-  answer fails the test with its line.
+  answer fails the test with its line. A thread that starts programs runs a
+  `programs::worker`, and `programs::joined` takes its panic on to the test.
 - `FakeProcessRunner` records typed requests and returns queued outcomes.
   `ProcessOutputBuilder` creates byte-exact success and failure results.
 - `VendorProcessHarness` installs the Cargo-built fake `claude`, `codex`, and

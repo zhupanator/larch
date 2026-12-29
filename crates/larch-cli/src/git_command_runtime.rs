@@ -76,7 +76,9 @@ impl GitCommandRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::programs::set_test_programs;
+    use crate::programs::{joined, programs, set_test_programs, worker};
+    use larch_adapters::{PathIntent, ProcessFileRouting, ProcessStdinRouting, TemporaryRoot};
+    use larch_core::{ExternalProgram, ProcessRequest, VendorProgram};
     use larch_test_support::{AnsweringRunner, ProcessOutputBuilder};
     use std::sync::Arc;
 
@@ -97,5 +99,68 @@ mod tests {
             .expect("the answer");
         assert_eq!(changed.output().stdout(), b"a.txt\n");
         assert_eq!(answers.asked()[0].directory, root);
+    }
+
+    #[test]
+    fn a_worker_has_the_runner_of_the_thread_that_starts_it() {
+        let run = || {
+            let root = std::env::temp_dir();
+            let git = GitCommandRuntime::for_repository(&root).expect("runtime");
+            git.runtime
+                .block_on(git.git_cli().version(&git.cancellation))
+                .expect("the answer")
+        };
+        set_test_programs(Arc::new(AnsweringRunner::new(|asked| {
+            matches!(asked.line()[..], ["git", "--version"])
+                .then(|| ProcessOutputBuilder::success().stdout("answered").build())
+        })));
+        let answer = joined(std::thread::spawn(worker(run)).join()).expect("no panic");
+        assert_eq!(answer.output().stdout(), b"answered");
+
+        set_test_programs(Arc::new(AnsweringRunner::new(|_| None)));
+        let ended = std::thread::spawn(worker(run)).join();
+        let passed_on = std::panic::AssertUnwindSafe(|| joined(ended));
+        assert!(std::panic::catch_unwind(passed_on).is_err());
+    }
+
+    #[test]
+    fn an_answer_goes_where_the_streams_of_the_program_lead() {
+        let folder = tempfile::tempdir().expect("folder");
+        std::fs::write(folder.path().join("in"), "the prompt").expect("input");
+        let root = TemporaryRoot::resolve(Some(folder.path())).expect("root");
+        let path = |name: &str, intent| root.confine(root.path().join(name), intent).expect(name);
+        let routing = ProcessFileRouting::separate(
+            path("out", PathIntent::Write),
+            path("err", PathIntent::Write),
+        )
+        .with_stdin(ProcessStdinRouting::File(path("in", PathIntent::Read)));
+        set_test_programs(Arc::new(AnsweringRunner::new(|asked| {
+            (asked.line() == ["codex", "exec"] && asked.stdin == b"the prompt").then(|| {
+                ProcessOutputBuilder::success()
+                    .stdout("said")
+                    .stderr("warned")
+                    .build()
+            })
+        })));
+        let second = std::time::Duration::from_secs(1);
+        let request = ProcessRequest::new(
+            ExternalProgram::Vendor(VendorProgram::Codex),
+            ["exec"],
+            folder.path().to_owned(),
+            second,
+            second,
+            std::num::NonZeroUsize::MIN,
+        )
+        .expect("request");
+        let output = LarchRuntime::new()
+            .expect("runtime")
+            .block_on(programs().run_with_files(request, &Cancellation::new(), routing))
+            .expect("the answer");
+        assert!(output.status().success() && output.stdout().is_empty());
+        let read = |name: &str| std::fs::read_to_string(folder.path().join(name)).expect(name);
+        assert_eq!(
+            (read("out"), read("err")),
+            ("said".to_owned(), "warned".to_owned())
+        );
     }
 }

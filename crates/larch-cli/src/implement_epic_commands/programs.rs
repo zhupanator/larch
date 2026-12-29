@@ -7,22 +7,47 @@ use std::sync::Arc;
 pub type Programs = TokioProcessRunner;
 
 /// The runner of the programs a command starts. A command that starts one on
-/// another thread takes the runner along: a test gives it to its own thread.
+/// another thread makes that one a [`worker`].
 #[cfg(not(test))]
 pub fn programs() -> Programs {
     TokioProcessRunner::new(Arc::new(NoopProcessObserver))
 }
 
 #[cfg(test)]
-pub use given::{Programs, programs, set_test_programs, set_test_watchdog};
+pub use given::{Programs, programs, set_test_programs, set_test_watchdog, worker};
+
+/// `run` for a thread that starts programs: in a test it has the runner of the
+/// thread that calls this.
+#[cfg(not(test))]
+pub const fn worker<T>(run: impl FnOnce() -> T + Send) -> impl FnOnce() -> T + Send {
+    run
+}
+
+/// What a joined [`worker`] gave. In a test its panic goes on, since a program
+/// without an answer panics there.
+#[cfg(not(test))]
+pub const fn joined<T>(result: std::thread::Result<T>) -> std::thread::Result<T> {
+    result
+}
+
+/// See the other one.
+#[cfg(test)]
+pub fn joined<T>(result: std::thread::Result<T>) -> std::thread::Result<T> {
+    match result {
+        Err(panic) => std::panic::resume_unwind(panic),
+        given => given,
+    }
+}
 
 #[cfg(test)]
 mod given {
     use super::{Arc, NoopProcessObserver, TokioProcessRunner};
-    use larch_adapters::ProcessFileRouting;
+    use larch_adapters::{
+        ConfinedPath, ProcessFileRouting, ProcessOutputRouting, ProcessStdinRouting,
+    };
     use larch_core::{
         ExternalProcessRunner, ProcessCancellation, ProcessError, ProcessErrorKind, ProcessFuture,
-        ProcessRequest,
+        ProcessOutput, ProcessRequest,
     };
     use std::{
         cell::RefCell,
@@ -83,23 +108,74 @@ mod given {
         }
     }
 
+    pub fn worker<T>(run: impl FnOnce() -> T + Send) -> impl FnOnce() -> T + Send {
+        let runner = GIVEN.with_borrow(Clone::clone);
+        let watchdog = WATCHDOG.with_borrow(Clone::clone);
+        move || {
+            GIVEN.set(runner);
+            WATCHDOG.set(watchdog);
+            run()
+        }
+    }
+
+    /// Write what a given runner answered where `routing` leads.
+    fn route(routing: &ProcessFileRouting, output: &ProcessOutput) -> std::io::Result<()> {
+        let write = |path: Option<&ConfinedPath>, bytes: &[u8]| {
+            path.map_or(Ok(()), |path| std::fs::write(path.path(), bytes))
+        };
+        match routing.output() {
+            ProcessOutputRouting::Combined(path) => {
+                write(Some(path), &[output.stdout(), output.stderr()].concat())
+            }
+            ProcessOutputRouting::Separate { stdout, stderr } => {
+                write(Some(stdout), output.stdout())?;
+                write(Some(stderr), output.stderr())
+            }
+            ProcessOutputRouting::Streams { stdout, stderr } => {
+                write(stdout.as_ref(), output.stdout())?;
+                write(stderr.as_ref(), output.stderr())
+            }
+            ProcessOutputRouting::Inherit => Ok(()),
+        }
+    }
+
     impl Given {
         fn runner(&self) -> &dyn ExternalProcessRunner {
             self.runner.as_deref().unwrap_or(&self.shared)
         }
 
-        /// A program whose streams lead to files. No runner of a test answers one.
+        /// A program whose streams lead to files. A given runner is asked with
+        /// the text of the input file, and its answer is written to the others.
         pub fn run_with_files<'a>(
             &'a self,
             request: ProcessRequest,
             cancellation: &'a dyn ProcessCancellation,
             routing: ProcessFileRouting,
         ) -> ProcessFuture<'a> {
-            assert!(
-                self.runner.is_none(),
-                "no answer for a program with its streams in files: {request:?}"
-            );
-            self.shared.run_with_files(request, cancellation, routing)
+            let Some(runner) = &self.runner else {
+                return self.shared.run_with_files(request, cancellation, routing);
+            };
+            Box::pin(async move {
+                let failed = |error: std::io::Error| {
+                    ProcessError::new(ProcessErrorKind::Spawn, error.to_string(), None)
+                };
+                let request = match routing.stdin() {
+                    ProcessStdinRouting::File(path) => {
+                        request.with_stdin(std::fs::read(path.path()).map_err(failed)?)
+                    }
+                    _ => request,
+                };
+                let output = runner.run(request, cancellation).await?;
+                route(&routing, &output).map_err(failed)?;
+                let nothing = Vec::new;
+                Ok(ProcessOutput::new(
+                    output.status(),
+                    nothing(),
+                    nothing(),
+                    false,
+                    false,
+                ))
+            })
         }
     }
 

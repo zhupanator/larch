@@ -1,8 +1,8 @@
-use std::{collections::VecDeque, future, path::PathBuf, sync::Mutex};
+use std::{collections::VecDeque, ffi::OsString, future, path::PathBuf, sync::Mutex};
 
 use larch_core::{
-    ExternalProcessRunner, ProcessCancellation, ProcessError, ProcessErrorKind, ProcessFuture,
-    ProcessOutput, ProcessRequest, ProcessStatus,
+    ChildEnvironment, ExternalProcessRunner, ProcessCancellation, ProcessError, ProcessErrorKind,
+    ProcessFuture, ProcessOutput, ProcessRequest, ProcessStatus,
 };
 
 /// Builder for captured process results.
@@ -144,9 +144,13 @@ impl ExternalProcessRunner for FakeProcessRunner {
 /// A command that larch asked an [`AnsweringRunner`] to run.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AskedCommand {
-    /// The program's name and all its arguments.
+    /// The program's name and all its arguments; bytes that aren't UTF-8 are
+    /// written as `\xff`.
     pub words: Vec<String>,
     pub directory: PathBuf,
+    /// What larch set besides the environment that each program gets.
+    pub environment: Vec<(ChildEnvironment, OsString)>,
+    pub stdin: Vec<u8>,
 }
 
 impl AskedCommand {
@@ -211,9 +215,16 @@ impl ExternalProcessRunner for AnsweringRunner {
             let asked = AskedCommand {
                 words: words
                     .iter()
-                    .map(|word| word.to_string_lossy().into_owned())
+                    .map(|word| {
+                        word.to_str().map_or_else(
+                            || word.as_encoded_bytes().escape_ascii().to_string(),
+                            str::to_owned,
+                        )
+                    })
                     .collect(),
                 directory: request.working_directory().to_owned(),
+                environment: request.environment().to_vec(),
+                stdin: request.stdin().to_vec(),
             };
             self.asked
                 .lock()

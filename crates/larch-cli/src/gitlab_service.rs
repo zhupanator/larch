@@ -8,7 +8,7 @@
 //! the lifecycle status and label names from the environment.
 
 use crate::github_service::{ServiceFailure, service_setup};
-use crate::programs::programs;
+use crate::programs::{joined, programs, worker};
 use larch_adapters::{
     forge::{GitLabOrigin, resolve_gitlab_origin},
     gitlab::{GitLabClient, GitLabIssueMutationOwner},
@@ -20,7 +20,7 @@ use larch_core::gitlab::{
 };
 #[cfg(test)]
 use std::cell::RefCell;
-use std::{env, panic::resume_unwind, path::Path, sync::Arc, thread};
+use std::{env, path::Path, sync::Arc, thread};
 
 #[cfg(test)]
 std::thread_local! {
@@ -79,20 +79,19 @@ pub fn with_test_gitlab<T>(origin: GitLabOrigin, base_url: &str, action: impl Fn
 /// caller inside a runtime never nests one.
 #[must_use]
 pub fn gitlab_origin(working_directory: &Path) -> Option<GitLabOrigin> {
-    let runner = programs();
     thread::scope(|scope| {
-        scope
-            .spawn(|| {
+        let looked = scope
+            .spawn(worker(|| {
                 let runtime = LarchRuntime::new().ok()?;
                 runtime.block_on(async {
-                    resolve_gitlab_origin(&runner, working_directory, &Cancellation::new())
+                    resolve_gitlab_origin(&programs(), working_directory, &Cancellation::new())
                         .await
                         .ok()
                         .flatten()
                 })
-            })
-            .join()
-            .unwrap_or_else(|panic| resume_unwind(panic))
+            }))
+            .join();
+        joined(looked).ok().flatten()
     })
 }
 

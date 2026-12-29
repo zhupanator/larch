@@ -13,7 +13,7 @@
 //! process runner owns the process group, the deadline, and the teardown.
 
 use crate::child_process::{ShutdownScope, shutdown_exit_code};
-use crate::programs::programs;
+use crate::programs::{joined, programs, worker};
 use std::{
     collections::BTreeMap,
     env,
@@ -831,10 +831,23 @@ struct Launch {
 
 impl Launch {
     fn poll(&self) -> Option<i32> {
+        #[cfg(test)]
+        self.pass_panic_on();
         *self
             .exit_code
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A worker whose program has no answer in a test ends without an exit code,
+    /// and nobody would stop waiting for one.
+    #[cfg(test)]
+    fn pass_panic_on(&self) {
+        let mut handle = self.handle.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(ended) = handle.take_if(|handle| handle.is_finished()) {
+            drop(handle);
+            let _joined = joined(ended.join());
+        }
     }
 
     /// Terminate this launch's process group and wait for its worker thread.
@@ -846,7 +859,7 @@ impl Launch {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(handle) = worker {
-            let _joined = handle.join();
+            let _joined = joined(handle.join());
         }
     }
 }
@@ -1240,9 +1253,9 @@ fn spawn_launch_worker(
     scope: ShutdownScope,
     exit_code: Arc<Mutex<Option<i32>>>,
 ) -> JoinHandle<()> {
-    let runner = programs();
-    thread::spawn(move || {
+    thread::spawn(worker(move || {
         let resolved = LarchRuntime::current_thread().map_or(127, |runtime| {
+            let runner = programs();
             match runtime.block_on(runner.run_with_files(request, scope.cancellation(), routing)) {
                 Ok(output) => output.status().code().unwrap_or(TERMINATED_EXIT_CODE),
                 Err(error) => error
@@ -1253,7 +1266,7 @@ fn spawn_launch_worker(
         });
         *exit_code.lock().unwrap_or_else(PoisonError::into_inner) = Some(resolved);
         drop(scope);
-    })
+    }))
 }
 
 /// Publish the completion sentinel and drop the discarded stdout sidecar.

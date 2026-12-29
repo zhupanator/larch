@@ -45,6 +45,10 @@ pub struct FakeHost {
     blinks: Cell<bool>,
     /// No signal ends a program.
     pub immortal: Cell<bool>,
+    /// How many seconds each look at the processes takes.
+    pub slow_looks: Cell<u64>,
+    /// The step of this name can't be started.
+    pub unstartable: Cell<Option<&'static str>>,
     /// Calls that contain this don't end in time.
     pub hanging: Cell<Option<&'static str>>,
 }
@@ -57,6 +61,7 @@ struct Program {
     clock: Rc<Cell<u64>>,
     signalled: Rc<RefCell<BTreeSet<u32>>>,
     processes: Rc<RefCell<Vec<Process>>>,
+    text: Option<String>,
 }
 
 impl Running for Program {
@@ -75,6 +80,10 @@ impl Running for Program {
             .borrow_mut()
             .retain(|process| process.pid != self.pid);
         Ok(Some(self.ended))
+    }
+
+    fn told(&mut self) -> Result<String, String> {
+        self.text.take().ok_or_else(|| "it has no pipe".to_owned())
     }
 }
 
@@ -148,6 +157,33 @@ impl FakeHost {
         self.asked.borrow().iter().any(|line| line.contains(part))
     }
 
+    fn begin(&self, step: &Step, code: Option<i32>, text: Option<String>) -> Box<dyn Running> {
+        let line = step.argv.join(" ");
+        let seconds = self
+            .lasting
+            .borrow()
+            .iter()
+            .find(|(part, _)| line.contains(part))
+            .map_or(0, |(_, seconds)| *seconds);
+        let pid = 100 + self.started.replace(self.started.get() + 1);
+        self.processes
+            .borrow_mut()
+            .push(process(pid, 1, pid, &step.name));
+        Box::new(Program {
+            pid,
+            until: self.clock.get() + seconds,
+            ended: if code == Some(0) {
+                Ended::Passed
+            } else {
+                Ended::Failed(code)
+            },
+            clock: Rc::clone(&self.clock),
+            signalled: Rc::clone(&self.signalled),
+            processes: Rc::clone(&self.processes),
+            text,
+        })
+    }
+
     fn reply(&self, step: &Step) -> (Option<i32>, String) {
         let line = step.argv.join(" ");
         self.asked.borrow_mut().push(line.clone());
@@ -176,32 +212,19 @@ impl Host for FakeHost {
     fn start(&self, step: &Step, log: &Path) -> Result<Box<dyn Running>, String> {
         let (code, text) = self.reply(step);
         fs::write(log, text).map_err(|error| error.to_string())?;
-        let line = step.argv.join(" ");
-        let seconds = self
-            .lasting
-            .borrow()
-            .iter()
-            .find(|(part, _)| line.contains(part))
-            .map_or(0, |(_, seconds)| *seconds);
-        let pid = 100 + self.started.replace(self.started.get() + 1);
-        self.processes
-            .borrow_mut()
-            .push(process(pid, 1, pid, &step.name));
-        Ok(Box::new(Program {
-            pid,
-            until: self.clock.get() + seconds,
-            ended: if code == Some(0) {
-                Ended::Passed
-            } else {
-                Ended::Failed(code)
-            },
-            clock: Rc::clone(&self.clock),
-            signalled: Rc::clone(&self.signalled),
-            processes: Rc::clone(&self.processes),
-        }))
+        if self.unstartable.get().is_some_and(|name| step.name == name) {
+            return Err(format!("{} can't start", step.name));
+        }
+        Ok(self.begin(step, code, None))
+    }
+
+    fn pipe(&self, step: &Step) -> Result<Box<dyn Running>, String> {
+        let (code, text) = self.reply(step);
+        Ok(self.begin(step, code, Some(text)))
     }
 
     fn processes(&self) -> Result<Vec<Process>, String> {
+        self.clock.set(self.clock.get() + self.slow_looks.get());
         if let Some(left) = self.sighted.get() {
             self.blind.set(left == 0);
             self.sighted.set(Some(left.saturating_sub(1)));

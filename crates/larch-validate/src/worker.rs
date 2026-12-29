@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::checks::{self, Places};
+use crate::checks::{self, BUILT, Places};
 use crate::children;
 use crate::fsevents::{self, Look};
 use crate::git::{Checkout, Git};
@@ -15,7 +15,8 @@ use crate::pins::{DEADLINE_S, EXPECTED_RUN_S, MACHINE_RETRIES, MACHINE_WAIT_S, R
 use crate::publish::closed;
 use crate::queue::{Queue, Request, write_whole};
 use crate::report;
-use crate::run::{End, Failure, Report, Run, memory_kib};
+use crate::run::{End, Failure, Report, Run, is_its_own, memory_kib};
+use crate::suite::{Suite, Unlisted};
 
 /// Exists while the machine is not fit for a validation, with the reason.
 const HOLD: &str = "hold";
@@ -323,21 +324,30 @@ impl Worker<'_> {
             root: &self.root,
             request: &self.request.directory,
         };
-        self.steps(&checks::all(
-            &places,
-            &self.git().base()?,
-            self.settings.threads,
-        ))
+        self.steps(&checks::all(&places, &self.git().base()?))
     }
 
     fn steps(&self, steps: &[Step]) -> Result<(), Stop> {
-        let closed: Result<Vec<Step>, String> = steps.iter().map(closed).collect();
+        let steps: Result<Vec<Step>, String> = steps.iter().map(closed).collect();
         let run = Run {
             host: self.host,
             directory: &self.request.directory,
             logs: self.request.path("logs"),
             memory_limit_kib: self.settings.memory_limit_kib,
             say: &|line| self.progress(line),
+            // Each is kept from the logins, as any other step.
+            programs: &|list| {
+                Suite {
+                    root: &self.root,
+                    built: &self.request.path(BUILT),
+                    threads: self.settings.threads,
+                }
+                .programs(list)?
+                .iter()
+                .map(|program| closed(program).map_err(Unlisted::from))
+                .collect()
+            },
+            threads: self.settings.threads,
             goes_on: &|running| {
                 self.sign_of_life(&format!("still running: {running}"));
                 !self.cancelled()
@@ -347,7 +357,7 @@ impl Worker<'_> {
             failures,
             end,
             left,
-        } = run.all(&closed.map_err(Stop::Broken)?);
+        } = run.all(&steps.map_err(Stop::Broken)?);
         let stop = match end {
             None => None,
             // The cancel can come while the programs are stopped. Then nobody
@@ -361,7 +371,9 @@ impl Worker<'_> {
             Some(End::Cancelled { during }) => {
                 Some(Stop::Failed(format!("cancelled during {during}")))
             }
-            Some(End::Trouble(why)) => Some(Stop::Failed(why)),
+            // A program that can't be started or looked after says nothing
+            // of the code.
+            Some(End::Trouble(why)) => Some(Stop::Broken(why)),
         };
         if failures.is_empty() && left.is_none() {
             return stop.map_or(Ok(()), Err);
@@ -392,10 +404,7 @@ impl Worker<'_> {
     /// names the check: it is the same one whenever the same code fails.
     fn failed(&self, failures: &[Failure]) -> Result<Stop, String> {
         let of_the_code = |failure: &&Failure| {
-            // A shell gives 126 and 127 for a program that it can't start, and
-            // 128 and above for one that a signal ended.
-            !checks::FETCHES.contains(&failure.step.as_str())
-                && failure.code.is_some_and(|code| code < 126)
+            !checks::FETCHES.contains(&failure.step.as_str()) && is_its_own(failure.code)
         };
         let found = failures.iter().find(of_the_code);
         let first = found.or_else(|| failures.first());
@@ -527,6 +536,10 @@ mod tests {
         let home = Home::new(tempfile::tempdir().expect("home"));
         let queue = Queue::open(home.path().join("state")).expect("queue");
         let (request, alive) = queue.add("x").expect("request");
+        // One test program was built, and passes.
+        let built = "{\"profile\":{\"test\":true},\"executable\":\"/a-1\"}\n\
+                     {\"reason\":\"build-finished\",\"success\":true}\n";
+        fs::write(request.path(BUILT), built).expect("the build's messages");
         let host = FakeHost::default();
         let pushed = Cell::new(has_receipt);
         host.answers(move |line| {
@@ -537,6 +550,12 @@ mod tests {
                 pushed.set(true);
             }
             let text = match line {
+                _ if line.contains(" --tests ") => {
+                    "/a\x001\0/a-1\x001\0CARGO_PKG_NAME\0a\0".to_owned()
+                }
+                _ if line.contains(" /a-1 ") => "running 1 test\ntest result: ok. 1 passed; \
+                     0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+                    .to_owned(),
                 _ if line.contains("refs/heads/main") => format!("{COMMIT}\trefs/heads/main"),
                 _ if line.starts_with("git ls-remote") && pushed.get() => {
                     format!("{COMMIT}\trefs/larch-validated/v1/{TREE}\n")
@@ -648,7 +667,36 @@ mod tests {
                 progress.contains("stopped build, since clippy failed"),
                 build_s > clippy_s
             );
-            assert!(!scene.host.was_asked("test-threads"));
+            assert!(!scene.host.was_asked("--tests"));
+        }
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_started_is_a_problem_of_the_machine() {
+        let scene = scene(false, "");
+        scene.host.unstartable.set(Some("a/a-1"));
+        let status = result(&scene, false);
+        assert!(
+            status.starts_with("MACHINE a/a-1 can't start\n"),
+            "{status}"
+        );
+        assert!(!scene.request.path(FAILED_CHECK).exists());
+        assert!(!scene.host.was_asked("git push"));
+    }
+
+    /// The step keeps its name, whichever program fails, since a failure counts
+    /// once the same step failed twice. A program that a signal ended, or that
+    /// can't start, tells nothing of the code.
+    #[test]
+    fn a_failed_test_program_is_judged_by_how_it_ended() {
+        for (code, of_the_code) in [(Some(101), true), (Some(127), false), (None, false)] {
+            let scene = scene_with(false, " /a-1 ", code);
+            let status = result(&scene, false);
+            assert!(status.contains("a/a-1 failed after 0 s"), "{status}");
+            let check = fs::read_to_string(scene.request.path(FAILED_CHECK));
+            let named = of_the_code.then(|| checks::TESTS.to_owned());
+            assert_eq!(check.ok(), named);
+            assert!(!scene.host.was_asked("git push"));
         }
     }
 

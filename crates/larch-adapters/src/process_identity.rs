@@ -90,6 +90,20 @@ impl SystemProcessIdentityHost {
         Some(stdout.trim().to_owned()).filter(|program| !program.is_empty())
     }
 
+    fn pgrep_group_by_program(&self, process_group_id: i32) -> Option<Vec<i32>> {
+        let process_group_text = process_group_id.to_string();
+        match self.run_host_utility(
+            HostUtilityProgram::Pgrep,
+            &["-g", &process_group_text],
+            Duration::from_secs(5),
+        ) {
+            Ok((0, stdout)) => Some(parse_pid_list(&stdout)),
+            // `pgrep` reserves 1 for a successful empty match.
+            Ok((1, _)) => Some(Vec::new()),
+            Ok(_) | Err(_) => None,
+        }
+    }
+
     fn run_host_utility(
         &self,
         program: HostUtilityProgram,
@@ -206,17 +220,16 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
     }
 
     fn pgrep_group_checked(&self, process_group_id: i32) -> Option<Vec<i32>> {
-        let process_group_text = process_group_id.to_string();
-        match self.run_host_utility(
-            HostUtilityProgram::Pgrep,
-            &["-g", &process_group_text],
-            Duration::from_secs(5),
-        ) {
-            Ok((0, stdout)) => Some(parse_pid_list(&stdout)),
-            // `pgrep` reserves 1 for a successful empty match.
-            Ok((1, _)) => Some(Vec::new()),
-            Ok(_) | Err(_) => None,
+        #[cfg(target_os = "macos")]
+        if self
+            .probes_until
+            .get()
+            .is_none_or(|until| self.monotonic_now() < until)
+            && let Some(members) = kernel_group_members(process_group_id)
+        {
+            return Some(members);
         }
+        self.pgrep_group_by_program(process_group_id)
     }
 
     fn signal_process(&self, process_id: i32, signal: TerminateSignal) -> bool {
@@ -849,6 +862,150 @@ fn parse_pid_list(stdout: &str) -> Vec<i32> {
     process_ids
 }
 
+/// What `pgrep -g` answers for `group`, asked of the kernel without a program.
+///
+/// `None` means that this reading proves nothing, and `pgrep` has to say. An
+/// empty answer is given only when the kernel finds nobody to signal: a member
+/// may start another process and end between the list and the question about it.
+#[cfg(target_os = "macos")]
+fn kernel_group_members(group: i32) -> Option<Vec<i32>> {
+    // 0 is the asking program's own group for `pgrep`, and `killpg(1)` is everyone.
+    if group <= 1 {
+        return None;
+    }
+    let members = members_among(all_process_ids()?, group, |process_id| {
+        getpgid(Some(Pid::from_raw(process_id))).map(Pid::as_raw)
+    })?;
+    if members.is_empty() {
+        return (killpg(Pid::from_raw(group), None) == Err(Errno::ESRCH)).then_some(members);
+    }
+    // `pgrep` leaves out itself and its ancestors, which larch is one of.
+    let ancestors = OwnAncestors::read()?;
+    let mut others = Vec::new();
+    for member in members {
+        if !ancestors.include(member)? {
+            others.push(member);
+        }
+    }
+    (!others.is_empty()).then_some(others)
+}
+
+/// Those of `process_ids` in `group`. A process that is gone, or ended and not
+/// reaped, is in none. Any other refusal leaves the answer open.
+#[cfg(target_os = "macos")]
+fn members_among(
+    process_ids: Vec<i32>,
+    group: i32,
+    group_of: impl Fn(i32) -> nix::Result<i32>,
+) -> Option<Vec<i32>> {
+    let mut members = Vec::new();
+    for process_id in process_ids {
+        match group_of(process_id) {
+            Ok(found) if found == group => members.push(process_id),
+            Ok(_) | Err(Errno::ESRCH) => {}
+            Err(_) => return None,
+        }
+    }
+    Some(members)
+}
+
+/// The processes that `filter` names, or `None` when the list may be wrong.
+#[cfg(target_os = "macos")]
+fn listed_process_ids(filter: ProcFilter) -> Option<Vec<i32>> {
+    // `libproc` takes an empty list for a failure when an earlier call left its
+    // error behind.
+    Errno::clear();
+    let listed = pids_by_type(filter).ok()?;
+    // The kernel fills the room it is given, so a full list may be a cut one.
+    if listed.len() >= listed.capacity() {
+        return None;
+    }
+    listed
+        .into_iter()
+        .map(|process_id| i32::try_from(process_id).ok())
+        .collect()
+}
+
+/// Every process but the kernel's own, sorted by number like the answer of `pgrep`.
+#[cfg(target_os = "macos")]
+fn all_process_ids() -> Option<Vec<i32>> {
+    let mut listed = listed_process_ids(ProcFilter::All)?;
+    listed.retain(|process_id| *process_id != 0);
+    listed.sort_unstable();
+    (!listed.is_empty()).then_some(listed)
+}
+
+/// This process and those above it, as far as their parents can be read.
+#[cfg(target_os = "macos")]
+struct OwnAncestors {
+    known: BTreeSet<i32>,
+    /// The first one whose parent the kernel doesn't tell this user, such as
+    /// the `login` of a terminal, which runs as root.
+    unread: Option<i32>,
+}
+
+#[cfg(target_os = "macos")]
+impl OwnAncestors {
+    fn read() -> Option<Self> {
+        let mut known = BTreeSet::from([i32::try_from(process::id()).ok()?]);
+        let mut parent = getppid().as_raw();
+        while parent > 1 {
+            // A number seen before was used again while this went on.
+            if !known.insert(parent) {
+                return None;
+            }
+            match pidinfo::<BSDInfo>(parent, 0) {
+                Ok(info) => parent = i32::try_from(info.pbi_ppid).ok()?,
+                Err(_) => {
+                    return Some(Self {
+                        known,
+                        unread: Some(parent),
+                    });
+                }
+            }
+        }
+        Some(Self {
+            known,
+            unread: None,
+        })
+    }
+
+    fn include(&self, process_id: i32) -> Option<bool> {
+        if self.known.contains(&process_id) {
+            return Some(true);
+        }
+        self.unread.map_or(Some(false), |unread| {
+            is_descendant(unread, process_id, |parent| {
+                listed_process_ids(ProcFilter::ByParentProcess {
+                    ppid: u32::try_from(parent).ok()?,
+                })
+            })
+        })
+    }
+}
+
+/// Whether `process_id` is below `ancestor`, by the children of each process.
+#[cfg(target_os = "macos")]
+fn is_descendant(
+    process_id: i32,
+    ancestor: i32,
+    children_of: impl Fn(i32) -> Option<Vec<i32>>,
+) -> Option<bool> {
+    let mut seen = BTreeSet::from([ancestor]);
+    let mut open = vec![ancestor];
+    while let Some(parent) = open.pop() {
+        for child in children_of(parent)? {
+            if child == process_id {
+                return Some(true);
+            }
+            if seen.insert(child) {
+                open.push(child);
+            }
+        }
+    }
+    Some(false)
+}
+
 #[cfg(target_os = "macos")]
 fn darwin_process_birth_identity(process_id: i32) -> ProcessBirthIdentityProbeOutput {
     let info = match libproc::proc_pid::pidinfo::<libproc::bsd_info::BSDInfo>(process_id, 0) {
@@ -920,6 +1077,108 @@ fn linux_process_state(process_id: i32) -> Option<char> {
     let stat = fs::read_to_string(format!("/proc/{process_id}/stat")).ok()?;
     let (_, fields) = stat.rsplit_once(") ")?;
     fields.chars().next()
+}
+
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+mod group_member_tests {
+    use super::*;
+    use std::os::unix::process::CommandExt as _;
+
+    #[test]
+    fn an_unsure_reading_of_a_group_is_no_answer() {
+        let gone = |_| Err(Errno::ESRCH);
+        assert_eq!(members_among(vec![5, 6], 5, gone), Some(Vec::new()));
+        let one_refused = |process_id| {
+            if process_id == 6 {
+                Err(Errno::EPERM)
+            } else {
+                Ok(5)
+            }
+        };
+        assert_eq!(members_among(vec![5, 7], 5, one_refused), Some(vec![5, 7]));
+        assert_eq!(members_among(vec![5, 6, 7], 5, one_refused), None);
+        assert_eq!(members_among(vec![5, 7], 8, one_refused), Some(Vec::new()));
+        let children = |process_id| match process_id {
+            2 => Some(vec![3, 4]),
+            4 => Some(vec![5]),
+            6 => None,
+            _ => Some(Vec::new()),
+        };
+        assert_eq!(is_descendant(5, 2, children), Some(true));
+        assert_eq!(is_descendant(5, 3, children), Some(false));
+        assert_eq!(is_descendant(5, 6, children), None);
+        for no_group in [-5, 0, 1] {
+            assert_eq!(kernel_group_members(no_group), None, "{no_group}");
+        }
+    }
+
+    /// Beside `pgrep` itself, for a group of its own through all of its life.
+    #[test]
+    fn the_kernel_names_the_members_that_pgrep_names() {
+        let host = SystemProcessIdentityHost::new();
+        // The first line comes once both sleepers have been started.
+        let mut leader = process::Command::new("/bin/sh") // lint-subprocess-via-runner: ok a group for a test
+            .args(["-c", "sleep 60 & sleep 60 & echo started; wait"])
+            .process_group(0)
+            .stdout(process::Stdio::piped())
+            .spawn()
+            .expect("group");
+        let group = i32::try_from(leader.id()).expect("pid");
+        let mut line = String::new();
+        io::BufRead::read_line(
+            &mut io::BufReader::new(leader.stdout.take().expect("stdout")),
+            &mut line,
+        )
+        .expect("line");
+
+        let members = host.pgrep_group_by_program(group).expect("pgrep");
+        assert_eq!(members.len(), 3, "{members:?}");
+        assert_eq!(kernel_group_members(group), Some(members));
+
+        signal_process_group(group, TerminateSignal::Kill).expect("kill");
+        leader.wait().expect("reap");
+        // The sleepers have no parent now, and launchd reaps them soon.
+        let until = Instant::now() + Duration::from_secs(20);
+        while killpg(Pid::from_raw(group), None) != Err(Errno::ESRCH) {
+            assert!(Instant::now() < until, "the group never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(kernel_group_members(group), Some(Vec::new()));
+        assert_eq!(host.pgrep_group_by_program(group), Some(Vec::new()));
+    }
+
+    /// An ended process that nobody has reaped is still named by its parent, but
+    /// is no member. The kernel's answer alone doesn't settle that.
+    #[test]
+    fn a_group_of_an_unreaped_process_alone_is_left_to_pgrep() {
+        let host = SystemProcessIdentityHost::new();
+        let mut ended = process::Command::new("/usr/bin/true") // lint-subprocess-via-runner: ok a group for a test
+            .process_group(0)
+            .spawn()
+            .expect("group");
+        let group = i32::try_from(ended.id()).expect("pid");
+        let until = Instant::now() + Duration::from_secs(20);
+        while getpgid(Some(Pid::from_raw(group))) != Err(Errno::ESRCH) {
+            assert!(Instant::now() < until, "it never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_ne!(kernel_group_members(group), Some(vec![group]));
+        assert_eq!(host.pgrep_group_checked(group), Some(Vec::new()));
+        ended.wait().expect("reap");
+    }
+
+    /// `pgrep` never names itself or its ancestors, so larch's own group shows
+    /// neither larch nor what started it.
+    #[test]
+    fn larch_and_its_ancestors_are_no_members() {
+        let host = SystemProcessIdentityHost::new();
+        let own = getpgid(None).expect("group").as_raw();
+        let members = host.pgrep_group_checked(own).expect("members");
+        let me = i32::try_from(process::id()).expect("pid");
+        assert!(!members.contains(&me), "{members:?}");
+        assert!(!members.contains(&getppid().as_raw()), "{members:?}");
+    }
 }
 
 #[cfg(test)]

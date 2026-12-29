@@ -4,10 +4,13 @@
 //! They are moved once the user-scope result is final, so that its rollback
 //! never meets their changes, and only to a release that the preflight proved.
 //! What can't be moved ends in a warning and leaves that result as it is.
+//!
+//! Nothing in the cache of another account's registry is run. Larch installs
+//! its executable there at its first use, and until then a warning says so.
 
 use super::{
     Context, INSTALLED_REGISTRY_RELATIVE, LARCH_ID, MARKETPLACE_SOURCE, USER_SCOPE,
-    executable_file, proven_by_preflight, real_directory, relay, safe_root_file,
+    proven_by_preflight, relay,
 };
 use crate::accounts::{read_regular, read_source};
 use larch_core::{
@@ -36,8 +39,6 @@ pub(super) struct Others {
     /// Whether one of them moved to another version.
     pub moved: bool,
     warnings: Vec<String>,
-    /// The release directories whose executable was looked at.
-    verified: Vec<PathBuf>,
 }
 
 /// An install before the updates, and what came of the attempt to move it.
@@ -51,8 +52,6 @@ struct Earlier {
 struct Install {
     scope: Option<String>,
     version: Option<String>,
-    #[serde(rename = "installPath")]
-    root: Option<PathBuf>,
     #[serde(rename = "projectPath")]
     project_path: Option<PathBuf>,
     /// Whether it is for the home directory as a project (#10229). Its one
@@ -65,8 +64,6 @@ struct Install {
 #[derive(Clone, Copy)]
 enum Repair {
     Update,
-    /// It is in the list, and its files are missing.
-    Reinstall,
     /// It is gone from the list.
     Install,
 }
@@ -244,12 +241,6 @@ impl Registry<'_> {
         Ok(listed)
     }
 
-    /// Where its larch releases are.
-    fn cache(self, context: &Context<'_>) -> PathBuf {
-        self.0
-            .map_or_else(|| context.cache_parent(), |config| config.join(LARCH_CACHE))
-    }
-
     /// The commands that remove an install for the home directory and leave
     /// larch enabled for the default account, whose settings the removal
     /// changes.
@@ -332,17 +323,13 @@ impl Install {
         } else {
             "Once the directory is back"
         };
-        let install = format!("{claude} plugin install {LARCH_ID} --scope {scope}");
         let commands = match how {
             Repair::Update => format!(
                 "{claude} plugin marketplace update larch-local && {claude} plugin update {LARCH_ID} --scope {scope}"
             ),
-            Repair::Reinstall => {
-                format!("{claude} plugin uninstall {LARCH_ID} --scope {scope} && {install}")
-            }
-            Repair::Install => install,
+            Repair::Install => format!("{claude} plugin install {LARCH_ID} --scope {scope}"),
         };
-        // The driver also verifies the executable in a registry's own cache.
+        // The driver names an executable that a registry's own cache lacks.
         let then = registry.0.map_or("", |_| ". Then run /upgrade-larch again");
         format!(
             " {when}: cd {} && {commands}{then}",
@@ -418,7 +405,7 @@ impl Others {
         }
         let version = target.version;
         let is_old = |install: &Install| install.version.as_deref() != Some(version);
-        // Nothing of a registry with a foreign marketplace is run or changed.
+        // Nothing of a registry with a foreign marketplace is changed.
         let trusted = trust(context, registry);
         let movable = |it: &Install| is_old(it) && it.place(registry).is_ok();
         let ready = if before.iter().any(movable) {
@@ -428,6 +415,14 @@ impl Others {
         } else {
             Ok(())
         };
+        if !before.iter().any(movable)
+            && let Err(refusal) = &trusted
+        {
+            self.warnings.push(format!(
+                "larch was left as it is{of}: {}. Run /upgrade-larch again once that is solved.",
+                refusal.why
+            ));
+        }
         let mut earlier: Vec<Earlier> = before
             .into_iter()
             .map(|install| {
@@ -442,29 +437,23 @@ impl Others {
                 Earlier { install, tried }
             })
             .collect();
+        if trusted.is_ok() {
+            self.name_missing_executable(registry, &earlier, version);
+        }
         eprintln!("Other larch installs{of}:");
-        let mut after = match registry.installs(context) {
+        let after = match registry.installs(context) {
             Ok(after) => after,
             Err(why) => {
                 self.warnings.push(format!(
                     "the other larch installs{of} can't be read again: {why}. Run /upgrade-larch again."
                 ));
-                if let Err(refusal) = &trusted {
-                    self.warnings.push(format!(
-                        "no larch executable{of} was verified: {}.",
-                        refusal.why
-                    ));
-                }
-                self.report_unread(context, registry, &earlier, version, trusted.is_ok());
+                self.report_unread(registry, &earlier);
                 return;
             }
         };
         // A row that can't be read may be one that is missed below.
         let is_whole = after.faults.is_empty();
         self.name_faults(&of, after.faults);
-        // An install whose directory is there comes first, since a release's
-        // files are repaired by the first one that names them.
-        after.installs.sort_by_key(Install::is_gone);
         for install in &after.installs {
             // Each row of the list stands for one of the earlier ones.
             let was = earlier.iter().position(|was| was.install.is_same(install));
@@ -483,32 +472,25 @@ impl Others {
             if is_old(install) {
                 let refusal = was
                     .and_then(|was| was.tried?.err())
+                    .or_else(|| trusted.clone().err())
                     .unwrap_or_else(|| Refusal {
                         why: "the update did not move it".to_owned(),
                         again: false,
                     });
                 self.stays(install, registry, &refusal);
-            } else if let Err(refusal) = &trusted {
-                self.warnings.push(format!(
-                    "the larch executable for {shown} was not verified: {}.",
-                    refusal.why
-                ));
-            } else if install.place(registry).is_ok() {
-                self.verify_executable(context, registry, install, version);
             }
             self.check_directory(install, registry);
         }
-        self.report_missing(context, registry, earlier, version, is_whole);
+        self.report_missing(registry, earlier, &trusted, is_whole);
     }
 
     /// Name the installs that the list no longer has, or may have in rows that
     /// can't be read if it isn't `is_whole`.
     fn report_missing(
         &mut self,
-        context: &Context<'_>,
         registry: Registry<'_>,
         earlier: Vec<Earlier>,
-        version: &str,
+        trusted: &Result<(), Refusal>,
         is_whole: bool,
     ) {
         for Earlier { install, tried } in earlier {
@@ -520,6 +502,7 @@ impl Others {
                 "not readable in the plugin list"
             };
             let refusal = tried.and_then(Result::err);
+            let refusal = refusal.or_else(|| trusted.clone().err());
             let why = refusal
                 .as_ref()
                 .map_or_else(String::new, |refusal| format!(" ({})", refusal.why));
@@ -533,9 +516,6 @@ impl Others {
                 refusal.why,
                 install.repair_after(registry, &refusal, Repair::Install)
             ));
-            if updated {
-                self.verify_expected(context, registry, &install, version);
-            }
             if !is_whole {
                 self.check_directory(&install, registry);
             }
@@ -562,14 +542,7 @@ impl Others {
     }
 
     /// Say what is known although the list can't be read again.
-    fn report_unread(
-        &mut self,
-        context: &Context<'_>,
-        registry: Registry<'_>,
-        earlier: &[Earlier],
-        version: &str,
-        is_trusted: bool,
-    ) {
+    fn report_unread(&mut self, registry: Registry<'_>, earlier: &[Earlier]) {
         for Earlier { install, tried } in earlier {
             let shown = install.shown(registry);
             match tried {
@@ -579,7 +552,6 @@ impl Others {
                     self.warnings.push(format!(
                         "larch was updated for {shown}, but the list can't be read to prove it."
                     ));
-                    self.verify_expected(context, registry, install, version);
                 }
                 Some(Err(refusal)) => self.warnings.push(format!(
                     "larch was at {} for {shown}, and the list can't tell where it is now: {}.{}",
@@ -587,12 +559,7 @@ impl Others {
                     refusal.why,
                     install.repair_after(registry, refusal, Repair::Update)
                 )),
-                None => {
-                    eprintln!("  {shown}: {}", install.at());
-                    if is_trusted && install.place(registry).is_ok() {
-                        self.verify_executable(context, registry, install, version);
-                    }
-                }
+                None => eprintln!("  {shown}: {}", install.at()),
             }
             self.check_directory(install, registry);
         }
@@ -631,107 +598,36 @@ impl Others {
         }
     }
 
-    /// Verify the executable of the release directory that `install` names. The
-    /// shared cache's own is verified already; another registry has a cache of
-    /// its own.
-    fn verify_executable(
+    /// Say that larch's hooks refuse in another account's registry until its
+    /// executable is installed there. The shared cache's own is verified already.
+    fn name_missing_executable(
         &mut self,
-        context: &Context<'_>,
         registry: Registry<'_>,
-        install: &Install,
+        earlier: &[Earlier],
         version: &str,
     ) {
-        // One for the home directory is to be removed, not repaired.
-        if install.is_for_home {
-            return;
-        }
-        let shown = install.shown(registry);
-        let expected = real_directory(&registry.cache(context).join(version));
-        let root = install.root.as_deref().and_then(real_directory);
-        let Some(root) = root.filter(|root| Some(root) == expected.as_ref()) else {
-            self.warnings.push(format!(
-                "larch {version} is not in the directory that the plugin list names for {shown}.{}",
-                install.repair(registry, Repair::Reinstall)
-            ));
+        let Some(config) = registry.0 else {
             return;
         };
-        self.verify_root(context, registry, install, root, version);
-    }
-
-    /// The same for the directory that an update must have filled, where the
-    /// list doesn't tell.
-    fn verify_expected(
-        &mut self,
-        context: &Context<'_>,
-        registry: Registry<'_>,
-        install: &Install,
-        version: &str,
-    ) {
-        if install.is_for_home {
+        let root = config.join(LARCH_CACHE).join(version);
+        // One for the home directory is to be removed.
+        let is_there = earlier.iter().any(|Earlier { install, tried }| {
+            !matches!(tried, Some(Err(_)))
+                && !install.is_for_home
+                && install.place(registry).is_ok()
+        });
+        if !is_there || !root.is_dir() || root.join("bin/larch").is_file() {
             return;
         }
-        let expected = registry.cache(context).join(version);
-        if let Some(root) = real_directory(&expected) {
-            self.verify_root(context, registry, install, root, version);
-        } else {
-            self.warnings
-                .push(format!("larch {version} is not in {}.", expected.display()));
-        }
+        let quoted = |path: &Path| shell_quote(&path.to_string_lossy());
+        self.warnings.push(format!(
+            "larch's executable is not installed yet in the plugin registry of {}. Until it is, larch's hooks refuse edits and commands there. Install it: CLAUDE_PLUGIN_ROOT={} CLAUDE_PLUGIN_DATA={} {} --version",
+            config.display(),
+            quoted(&root),
+            quoted(&config.join("plugins/data/larch-larch-local")),
+            quoted(&root.join("scripts/larch.sh"))
+        ));
     }
-
-    fn verify_root(
-        &mut self,
-        context: &Context<'_>,
-        registry: Registry<'_>,
-        install: &Install,
-        root: PathBuf,
-        version: &str,
-    ) {
-        let shared = real_directory(&context.cache_parent().join(version));
-        if Some(&root) == shared.as_ref() || self.verified.contains(&root) {
-            return;
-        }
-        // The bootstrap installs what the manifest says, so that is read first.
-        let is_complete = can_bootstrap(&root, version);
-        if !is_complete || !context.bootstrap_installed_root(&root, version) {
-            let quoted = shell_quote(&root.to_string_lossy());
-            let repair = if is_complete {
-                format!(
-                    " Repair, with an absolute directory for <data>: CLAUDE_PLUGIN_ROOT={quoted} CLAUDE_PLUGIN_DATA=<data> {quoted}/scripts/larch.sh --version"
-                )
-            } else {
-                format!(
-                    " Its files are incomplete. Move that directory away first.{}",
-                    install.repair(registry, Repair::Reinstall)
-                )
-            };
-            self.warnings.push(format!(
-                "the larch executable in {} could not be verified.{repair}",
-                root.display()
-            ));
-        }
-        self.verified.push(root);
-    }
-}
-
-/// Whether the bootstrap at `root` can start, and installs `version`.
-fn can_bootstrap(root: &Path, version: &str) -> bool {
-    let manifest = safe_root_file(root, ".claude-plugin/plugin.json")
-        .ok()
-        .and_then(|path| read_regular(&path, SETTINGS_BYTES).ok())
-        .and_then(|text| serde_json::from_slice::<Value>(&text).ok());
-    // The bootstrap of another release must not run in this one's place.
-    let is_own = |name: &str| {
-        fs::symlink_metadata(root.join(name)).is_ok_and(|directory| directory.is_dir())
-    };
-    // The bootstrap makes `bin` where it is missing.
-    let bin = fs::symlink_metadata(root.join("bin"));
-    let has_no_bin = bin.is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
-    is_own("scripts")
-        && is_own(".claude-plugin")
-        && (has_no_bin || is_own("bin"))
-        && executable_file(&root.join("scripts/larch.sh"))
-        && manifest.is_some_and(|manifest| manifest["version"].as_str() == Some(version))
 }
 
 /// `text` without what would start another line of the output.

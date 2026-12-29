@@ -1080,15 +1080,15 @@ fn a_lost_install_and_a_foreign_marketplace_are_named() {
     assert!(warned[0].contains("plugin update larch@larch-local failed"), "{said}");
     assert!(warned[0].contains("claude plugin install larch@larch-local --scope project"), "{said}");
     assert!(!warned[0].contains("plugin uninstall"), "{said}");
-    assert!(warned[1].contains("was not verified: its marketplace"), "{said}");
+    assert!(warned[1].contains("was left as it is in the plugin registry of "), "{said}");
     assert!(!root.join("bin/larch").exists(), "{said}");
 }
 
-/// The executable of an account's own registry is there also when the list
-/// can't prove the update. A row that turns unreadable isn't taken for a
-/// removal, and a pipe in place of a registry isn't waited for.
+/// An account's own registry is named also when the list can't prove its update.
+/// A row that turns unreadable isn't taken for a removal, and a pipe in place of
+/// a registry isn't waited for.
 #[test]
-fn a_registry_that_fails_after_its_update_is_verified_and_not_taken_for_empty() {
+fn a_registry_that_fails_after_its_update_is_not_taken_for_empty() {
     for flag in ["fail_list_after_update", "damage_rows_after_update"] {
         let harness = Harness::new();
         harness.set_installed("2.0.0");
@@ -1117,43 +1117,13 @@ fn a_registry_that_fails_after_its_update_is_verified_and_not_taken_for_empty() 
         assert!(!said.contains("plugin install larch"), "{flag}: {said}");
         let warned = warnings(&said);
         assert!(warned.iter().any(|line| line.contains("not a regular file")), "{flag}: {said}");
-        assert!(root.join("bin/larch").exists(), "{flag}: {said}");
-        assert_eq!(warned.len(), 3, "{said}");
+        assert!(warned.iter().any(|line| line.contains("not installed yet")), "{flag}: {said}");
+        assert_eq!(warned.len(), 4, "{said}");
         if flag == "damage_rows_after_update" {
             let named = "not readable in the plugin list";
             assert!(warned.iter().any(|line| line.contains(named)), "{said}");
         }
     }
-}
-
-/// Two installs share a release's files. The repair is for the one that can be
-/// repaired, wherever the list has it.
-#[test]
-fn a_broken_release_is_repaired_by_an_install_whose_directory_is_there() {
-    let harness = Harness::new();
-    harness.set_installed("2.0.0");
-    let own = harness.home.join("own");
-    let root = own.join("plugins/cache/larch-local/larch/2.0.0");
-    install_root(&root, "2.0.0", &harness.state, &harness.registry, &harness.log);
-    fs::remove_file(root.join("scripts/larch.sh")).expect("removed");
-    fs::write(own.join("plugins/installed_plugins.json"), "{}").expect("registry");
-    let gone = harness.home.join("gone");
-    for (name, scope, directory) in [("a-gone", "project", &*gone.to_string_lossy()), ("b-user", "user", "-")] {
-        harness.other(Some(&own), name, scope, directory);
-        let row = own.join("others").join(name);
-        let current = fs::read_to_string(&row).expect("row").replace("1.0.0", "2.0.0");
-        fs::write(&row, current).expect("current");
-    }
-    let mut command = harness.command();
-    command
-        .env("CLAUDE_PLUGIN_ROOT", &harness.new_root)
-        .env("CLAUDE_CONFIG_DIR", &own);
-    let said = said(&mut command);
-    let warned = warnings(&said);
-    assert_eq!(warned.len(), 1, "{said}");
-    assert!(warned[0].contains("Its files are incomplete"), "{said}");
-    assert!(warned[0].contains("plugin install larch@larch-local --scope user"), "{said}");
-    assert!(!warned[0].contains("gone"), "{said}");
 }
 
 /// #10229: the entry moves like any other, and its repair is named until it is
@@ -1173,37 +1143,22 @@ fn an_install_for_the_home_directory_is_named_with_its_repair() {
     assert_eq!(harness.other_version(None, "home"), "2.0.0");
 }
 
+/// Nothing is run in the cache of that registry, whatever is in it.
 #[test]
-fn the_registry_of_another_account_is_upgraded_and_its_executable_verified() {
+fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
     for (state, warned) in [
         ("whole", ""),
-        ("no-bootstrap", "could not be verified"),
-        ("other-release", "Its files are incomplete"),
-        ("linked-scripts", "Its files are incomplete"),
-        ("linked-bin", "Its files are incomplete"),
-        ("no-directory", "is not in the directory that the plugin list names"),
+        ("no-executable", "larch's executable is not installed yet"),
         ("legacy", "its marketplace larch-local is not https://"),
     ] {
         let harness = Harness::new();
         let own = harness.home.join("own");
         let root = own.join("plugins/cache/larch-local/larch/2.0.0");
-        install_root(&root, "2.0.0", &harness.state, &harness.registry, &harness.log);
+        let ran = own.join("ran");
+        install_root(&root, "2.0.0", &harness.state, &harness.registry, &ran);
         fs::write(own.join("plugins/installed_plugins.json"), "{}").expect("registry");
-        fs::remove_file(root.join("bin/larch")).expect("not yet there");
         match state {
-            "no-bootstrap" => fs::remove_file(root.join("scripts/larch.sh")).expect("removed"),
-            "no-directory" => fs::rename(&root, root.with_extension("moved")).expect("moved"),
-            "linked-scripts" | "linked-bin" => {
-                let name = state.trim_start_matches("linked-");
-                let elsewhere = own.join(name);
-                fs::rename(root.join(name), &elsewhere).expect("moved");
-                std::os::unix::fs::symlink(&elsewhere, root.join(name)).expect("link");
-            }
-            "other-release" => fs::write(
-                root.join(".claude-plugin/plugin.json"),
-                r#"{"version":"1.0.0"}"#,
-            )
-            .expect("manifest"),
+            "no-executable" => fs::remove_file(root.join("bin/larch")).expect("not yet there"),
             "legacy" => fs::write(own.join("legacy"), "").expect("legacy"),
             _ => {}
         }
@@ -1239,8 +1194,9 @@ fn the_registry_of_another_account_is_upgraded_and_its_executable_verified() {
         for name in ["user", "project"] {
             assert_eq!(harness.other_version(Some(&own), name), version, "{state}");
         }
-        assert_eq!(root.join("bin/larch").exists(), state == "whole", "{state}");
+        assert_eq!(root.join("bin/larch").exists(), state != "no-executable", "{state}");
         let log = fs::read_to_string(&harness.log).expect("log");
+        assert!(!ran.exists(), "{state}: {said}");
         assert!(!log.contains("claude with another cache"), "{log}");
         for other in ["shared", "linked", "without"] {
             assert!(!log.contains(&format!("claude under {}", harness.home.join(other).display())));

@@ -9,7 +9,7 @@ use super::{
     Context, INSTALLED_REGISTRY_RELATIVE, LARCH_ID, MARKETPLACE_SOURCE, USER_SCOPE,
     proven_by_preflight, real_directory, relay,
 };
-use crate::accounts::read_source;
+use crate::accounts::{read_regular, read_source};
 use larch_core::{
     account_vendors,
     accounts::{AccountRole, AccountsFault, CLAUDE_CONFIG_DIR_ENV, parse_accounts},
@@ -28,6 +28,7 @@ const LARCH_CACHE: &str = "plugins/cache/larch-local/larch";
 /// Points `claude` at another registry than its configuration's own.
 const PLUGIN_CACHE_ENV: &str = "CLAUDE_CODE_PLUGIN_CACHE_DIR";
 const SETTINGS_BYTES: u64 = 1024 * 1024;
+const REGISTRY_BYTES: u64 = 16 * 1024 * 1024;
 
 /// What became of the other installs.
 #[derive(Default)]
@@ -35,10 +36,18 @@ pub(super) struct Others {
     /// Whether one of them moved to another version.
     pub moved: bool,
     warnings: Vec<String>,
+    /// The release directories whose executable was looked at.
+    verified: Vec<PathBuf>,
+}
+
+/// An install before the updates, and what came of the attempt to move it.
+struct Earlier {
+    install: Install,
+    tried: Option<Result<(), Refusal>>,
 }
 
 /// One larch install of a registry.
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 struct Install {
     scope: Option<String>,
     version: Option<String>,
@@ -52,6 +61,20 @@ struct Install {
 /// shared one.
 #[derive(Clone, Copy)]
 struct Registry<'a>(Option<&'a Path>);
+
+/// The larch installs of a registry, and why others can't be read.
+struct Listed {
+    installs: Vec<Install>,
+    faults: Vec<String>,
+}
+
+/// Why an install was not moved, and what to do about it.
+#[derive(Clone)]
+struct Refusal {
+    why: String,
+    /// Whether the driver has to be run again, and `claude` alone won't do.
+    again: bool,
+}
 
 /// The release to move the installs to.
 struct Target<'a> {
@@ -89,56 +112,84 @@ pub(super) fn upgrade(context: &Context<'_>, version: &str, unproven: Option<&Pa
         proof: None,
     };
     others.upgrade_registry(context, Registry(None), &mut target);
-    match other_registries(&context.home) {
-        Ok(configs) => {
-            for config in configs {
-                others.upgrade_registry(context, Registry(Some(&config)), &mut target);
-            }
-        }
-        Err(why) => others.warnings.push(format!(
-            "the accounts' own plugin registries were not all checked for larch: {why}"
-        )),
+    let session = env::var_os(CLAUDE_CONFIG_DIR_ENV).map(PathBuf::from);
+    let (configs, faults) = other_registries(&context.home, session);
+    for config in &configs {
+        others.upgrade_registry(context, Registry(Some(config)), &mut target);
     }
+    let unchecked = |why| format!("an account was not checked for larch installs: {why}");
+    others.warnings.extend(faults.into_iter().map(unchecked));
     others
 }
 
 /// The Claude configurations larch knows that have a plugin registry of their
-/// own.
-fn other_registries(home: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut configs: Vec<PathBuf> = env::var_os(CLAUDE_CONFIG_DIR_ENV)
-        .map(PathBuf::from)
+/// own: those of the accounts, and the `session`'s. Then why others can't be
+/// looked at.
+fn other_registries(home: &Path, session: Option<PathBuf>) -> (Vec<PathBuf>, Vec<String>) {
+    let mut configs: Vec<PathBuf> = session
         .filter(|config| config.is_absolute())
         .into_iter()
         .collect();
-    let vendors = account_vendors();
-    if let Some(source) = read_source(home).map_err(|error| error.for_operator())? {
-        let document = parse_accounts(&source, home, &vendors).map_err(|faults| {
-            let faults: Vec<_> = faults.iter().map(AccountsFault::for_operator).collect();
-            faults.join("; ")
-        })?;
-        for host in vendors.iter().filter(|it| it.role() == AccountRole::Host) {
-            let homes = document.entries.iter();
-            configs.extend(homes.filter_map(|entry| entry.homes.get(host.key()).cloned()));
-        }
+    let mut faults = Vec::new();
+    match account_configs(home) {
+        Ok(accounts) => configs.extend(accounts),
+        Err(why) => faults.push(why),
     }
     let mut seen: Vec<_> = file_identity(&home.join(INSTALLED_REGISTRY_RELATIVE))
         .into_iter()
         .collect();
-    let mut own = Vec::new();
-    for config in configs {
-        match fs::metadata(config.join(REGISTRY)) {
+    configs.retain(|config| {
+        let path = config.join(REGISTRY);
+        match fs::metadata(&path) {
             Ok(registry) => {
                 let registry = (registry.dev(), registry.ino());
-                if !seen.contains(&registry) {
-                    seen.push(registry);
-                    own.push(config);
-                }
+                let is_new = !seen.contains(&registry);
+                seen.push(registry);
+                is_new
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("{}: {error}", config.join(REGISTRY).display())),
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    faults.push(format!("{}: {error}", path.display()));
+                }
+                false
+            }
+        }
+    });
+    (configs, faults)
+}
+
+/// The Claude configurations of the accounts in `larch.toml`.
+fn account_configs(home: &Path) -> Result<Vec<PathBuf>, String> {
+    let vendors = account_vendors();
+    let Some(source) = read_source(home).map_err(|error| error.for_operator())? else {
+        return Ok(Vec::new());
+    };
+    let document = parse_accounts(&source, home, &vendors).map_err(|faults| {
+        let faults: Vec<_> = faults.iter().map(AccountsFault::for_operator).collect();
+        faults.join("; ")
+    })?;
+    let hosts = vendors.iter().filter(|it| it.role() == AccountRole::Host);
+    Ok(hosts
+        .flat_map(|host| {
+            let homes = document.entries.iter();
+            homes.filter_map(|entry| entry.homes.get(host.key()).cloned())
+        })
+        .collect())
+}
+
+/// The installs among larch's `rows`. One that can't be read hides no other.
+fn parse_rows(rows: Vec<Value>) -> Listed {
+    let mut listed = Listed {
+        installs: Vec::new(),
+        faults: Vec::new(),
+    };
+    for row in rows {
+        match serde_json::from_value(row) {
+            Ok(install) => listed.installs.push(install),
+            Err(error) => listed.faults.push(error.to_string()),
         }
     }
-    Ok(own)
+    listed
 }
 
 impl Registry<'_> {
@@ -155,21 +206,21 @@ impl Registry<'_> {
 
     /// Its installs that the driver doesn't move itself. Rows without any scope
     /// in the shared registry are of the user scope.
-    fn installs(self, context: &Context<'_>) -> Result<Vec<Install>, String> {
-        let unreadable = |error: serde_json::Error| format!("the plugin list: {error}");
-        let list: Vec<Value> =
-            serde_json::from_slice(&context.plugin_list(self.0)?).map_err(unreadable)?;
-        let mut installs = list
-            .into_iter()
-            .filter(|row| row.get("id").and_then(Value::as_str) == Some(LARCH_ID))
-            .map(serde_json::from_value)
-            .collect::<Result<Vec<Install>, _>>()
-            .map_err(unreadable)?;
+    fn installs(self, context: &Context<'_>) -> Result<Listed, String> {
+        let mut rows: Vec<Value> = serde_json::from_slice(&context.plugin_list(self.0)?)
+            .map_err(|error| format!("the plugin list: {error}"))?;
+        rows.retain(|row| row.get("id").and_then(Value::as_str) == Some(LARCH_ID));
+        let mut listed = parse_rows(rows);
         if self.0.is_none() {
-            let scoped = installs.iter().any(|install| install.scope.is_some());
-            installs.retain(|install| scoped && install.scope.as_deref() != Some(USER_SCOPE));
+            let scoped = listed
+                .installs
+                .iter()
+                .any(|install| install.scope.is_some());
+            listed
+                .installs
+                .retain(|install| scoped && install.scope.as_deref() != Some(USER_SCOPE));
         }
-        Ok(installs)
+        Ok(listed)
     }
 
     /// The commands that remove an install for the home directory and leave
@@ -236,8 +287,9 @@ impl Install {
         format!("{scope} scope{directory}{account}")
     }
 
-    /// The command that updates it, where there is one.
-    fn repair(&self, registry: Registry<'_>) -> String {
+    /// How to bring it to the release, where larch may: to install it anew if
+    /// `anew`, else by an update.
+    fn repair(&self, registry: Registry<'_>, anew: bool) -> String {
         let Ok((scope, directory)) = self.place(registry) else {
             return String::new();
         };
@@ -247,10 +299,29 @@ impl Install {
         } else {
             "Once the directory is back"
         };
+        let commands = if anew {
+            format!(
+                "{claude} plugin uninstall {LARCH_ID} --scope {scope} && {claude} plugin install {LARCH_ID} --scope {scope}"
+            )
+        } else {
+            format!(
+                "{claude} plugin marketplace update larch-local && {claude} plugin update {LARCH_ID} --scope {scope}"
+            )
+        };
+        // The driver also verifies the executable in a registry's own cache.
+        let then = registry.0.map_or("", |_| ". Then run /upgrade-larch again");
         format!(
-            " {when}: cd {} && {claude} plugin marketplace update larch-local && {claude} plugin update {LARCH_ID} --scope {scope}",
+            " {when}: cd {} && {commands}{then}",
             shell_quote(&directory.to_string_lossy())
         )
+    }
+
+    fn repair_after(&self, registry: Registry<'_>, refusal: &Refusal) -> String {
+        if refusal.again {
+            " Run /upgrade-larch again once that is solved.".to_owned()
+        } else {
+            self.repair(registry, false)
+        }
     }
 
     fn update(&self, context: &Context<'_>, registry: Registry<'_>) -> Result<(), String> {
@@ -297,8 +368,8 @@ impl Others {
         let of = registry.0.map_or_else(String::new, |config| {
             format!(" in the plugin registry of {}", config.display())
         });
-        let before = match registry.installs(context) {
-            Ok(before) => before,
+        let listed = match registry.installs(context) {
+            Ok(listed) => listed,
             Err(why) => {
                 self.warnings.push(format!(
                     "the other larch installs{of} can't be read: {why}. Run /upgrade-larch again."
@@ -306,76 +377,129 @@ impl Others {
                 return;
             }
         };
+        for fault in listed.faults {
+            self.warnings
+                .push(format!("a larch install{of} can't be read: {fault}"));
+        }
+        let before = listed.installs;
         if before.is_empty() {
             return;
         }
         let version = target.version;
         let is_old = |install: &Install| install.version.as_deref() != Some(version);
-        let ready = if before.iter().any(is_old) {
-            prepare(context, registry, target)
+        // Nothing of a registry with a foreign marketplace is run or changed.
+        let trusted = trust(context, registry);
+        let movable = |it: &Install| is_old(it) && it.place(registry).is_ok();
+        let ready = if before.iter().any(movable) {
+            trusted
+                .clone()
+                .and_then(|()| prepare(context, registry, target))
         } else {
             Ok(())
         };
-        // What was tried with an old install, and why it failed.
-        let tried: Vec<(&Install, Result<(), String>)> = before
-            .iter()
-            .filter(|install| is_old(install))
+        let mut earlier: Vec<Earlier> = before
+            .into_iter()
             .map(|install| {
-                let updated = ready
-                    .clone()
-                    .and_then(|()| install.update(context, registry));
-                (install, updated)
+                let tried = is_old(&install).then(|| {
+                    install
+                        .place(registry)
+                        .map_err(|why| Refusal { why, again: false })?;
+                    ready.clone()?;
+                    let updated = install.update(context, registry);
+                    updated.map_err(|why| Refusal { why, again: false })
+                });
+                Earlier { install, tried }
             })
             .collect();
-        let updated = tried.iter().any(|(_, updated)| updated.is_ok());
         eprintln!("Other larch installs{of}:");
-        let (after, unread) = match registry.installs(context) {
-            Ok(after) => (after, None),
-            Err(why) => (before.clone(), Some(why)),
+        let after = match registry.installs(context) {
+            Ok(after) => after.installs,
+            Err(why) => {
+                self.report_unread(context, registry, &earlier, &why);
+                return;
+            }
         };
         for install in &after {
+            // Each row of the list stands for one of the earlier ones.
+            let was = earlier.iter().position(|was| was.install.is_same(install));
+            let was = was.map(|place| earlier.remove(place));
             let shown = install.shown(registry);
-            let was = before.iter().find(|was| was.is_same(install));
-            let tried = tried.iter().find(|(tried, _)| tried.is_same(install));
-            let reason = tried.and_then(|(_, updated)| updated.clone().err());
-            if let (Some(why), Some((_, Ok(())))) = (&unread, tried) {
-                eprintln!("  {shown}: {} -> not known", install.at());
-                self.warnings.push(format!(
-                    "larch was updated for {shown}, but the list can't be read to prove it: {why}.{}",
-                    install.repair(registry)
-                ));
+            let gone = install
+                .project_path
+                .as_deref()
+                .is_some_and(|it| !it.is_dir());
+            let gone = if gone {
+                " (its directory is not there)"
             } else {
-                let gone = install
-                    .project_path
-                    .as_deref()
-                    .is_some_and(|it| !it.is_dir());
-                let gone = if gone {
-                    " (its directory is not there)"
-                } else {
-                    ""
-                };
-                let was = was.map_or("none", Install::at);
-                eprintln!("  {shown}: {was} -> {}{gone}", install.at());
-                self.moved |= was != install.at();
-                if is_old(install) {
-                    let reason = reason.unwrap_or_else(|| "the update did not move it".to_owned());
-                    self.warnings.push(format!(
-                        "larch stays at {} for {shown}: {reason}.{}",
-                        install.at(),
-                        install.repair(registry)
-                    ));
-                }
+                ""
+            };
+            let from = was.as_ref().map_or("none", |was| was.install.at());
+            eprintln!("  {shown}: {from} -> {}{gone}", install.at());
+            self.moved |= from != install.at();
+            if is_old(install) {
+                let refusal = was
+                    .and_then(|was| was.tried?.err())
+                    .unwrap_or_else(|| Refusal {
+                        why: "the update did not move it".to_owned(),
+                        again: false,
+                    });
+                self.stays(install, registry, &refusal);
+            } else if let Err(refusal) = &trusted {
+                self.warnings.push(format!(
+                    "the larch executable for {shown} was not verified: {}.",
+                    refusal.why
+                ));
+            } else if install.place(registry).is_ok() {
+                self.verify_executable(context, registry, install, version);
             }
             self.check_directory(context, install, registry);
         }
-        self.moved |= updated && unread.is_some();
-        self.verify_executables(
-            context,
-            registry,
-            &after,
-            version,
-            unread.is_some() && updated,
-        );
+        for Earlier { install, tried } in earlier {
+            let refusal = tried.and_then(Result::err);
+            let why = refusal.map_or_else(String::new, |refusal| format!(" ({})", refusal.why));
+            self.moved = true;
+            self.warnings.push(format!(
+                "larch is no longer in the plugin list for {}{why}.{}",
+                install.shown(registry),
+                install.repair(registry, true)
+            ));
+            self.check_directory(context, &install, registry);
+        }
+    }
+
+    fn stays(&mut self, install: &Install, registry: Registry<'_>, refusal: &Refusal) {
+        self.warnings.push(format!(
+            "larch stays at {} for {}: {}.{}",
+            install.at(),
+            install.shown(registry),
+            refusal.why,
+            install.repair_after(registry, refusal)
+        ));
+    }
+
+    /// Say what is known although the list can't be read again.
+    fn report_unread(
+        &mut self,
+        context: &Context<'_>,
+        registry: Registry<'_>,
+        earlier: &[Earlier],
+        why: &str,
+    ) {
+        for Earlier { install, tried } in earlier {
+            let shown = install.shown(registry);
+            match tried {
+                Some(Ok(())) => {
+                    eprintln!("  {shown}: {} -> not known", install.at());
+                    self.moved = true;
+                    self.warnings.push(format!(
+                        "larch was updated for {shown}, but the list can't be read to prove it: {why}. Run /upgrade-larch again."
+                    ));
+                }
+                Some(Err(refusal)) => self.stays(install, registry, refusal),
+                None => eprintln!("  {shown}: {}", install.at()),
+            }
+            self.check_directory(context, install, registry);
+        }
     }
 
     /// Report what larch leaves to the operator in a project's directory.
@@ -416,56 +540,67 @@ impl Others {
         }
     }
 
-    /// Verify the executable of each release directory that the installs at
-    /// `version` name. The shared cache's own is verified already; another
-    /// registry has a cache of its own. `unread` says that the list is from
-    /// before the updates.
-    fn verify_executables(
+    /// Verify the executable of the release directory that `install` names. The
+    /// shared cache's own is verified already; another registry has a cache of
+    /// its own.
+    fn verify_executable(
         &mut self,
         context: &Context<'_>,
         registry: Registry<'_>,
-        installs: &[Install],
+        install: &Install,
         version: &str,
-        unread: bool,
     ) {
         let cache = registry
             .0
             .map_or_else(|| context.cache_parent(), |config| config.join(LARCH_CACHE));
+        let shown = install.shown(registry);
         let expected = real_directory(&cache.join(version));
+        let root = install.root.as_deref().and_then(real_directory);
+        let Some(root) = root.filter(|root| Some(root) == expected.as_ref()) else {
+            self.warnings.push(format!(
+                "larch {version} is not in the directory that the plugin list names for {shown}.{}",
+                install.repair(registry, true)
+            ));
+            return;
+        };
         let shared = real_directory(&context.cache_parent().join(version));
-        let mut verified: Vec<PathBuf> = shared.into_iter().collect();
-        let mut named: Vec<Option<PathBuf>> = installs
-            .iter()
-            .filter(|install| install.version.as_deref() == Some(version))
-            .map(|install| install.root.clone())
-            .collect();
-        if unread {
-            named.push(Some(cache.join(version)));
+        if Some(&root) == shared.as_ref() || self.verified.contains(&root) {
+            return;
         }
-        for path in named {
-            let root = path.as_deref().and_then(real_directory);
-            if root.is_none() || root != expected {
-                let shown = path.unwrap_or_default();
-                self.warnings.push(format!(
-                    "an install of larch {version} names {:?} as its directory, which is not that release's in {}. Run /upgrade-larch again.",
-                    shown.display().to_string(),
-                    cache.display()
-                ));
-                continue;
-            }
-            let Some(root) = root.filter(|root| !verified.contains(root)) else {
-                continue;
+        if !context.bootstrap_installed_root(&root, version) {
+            let quoted = shell_quote(&root.to_string_lossy());
+            let repair = if root.join("scripts/larch.sh").is_file() {
+                format!(
+                    " Repair, with an absolute directory for <data>: CLAUDE_PLUGIN_ROOT={quoted} CLAUDE_PLUGIN_DATA=<data> {quoted}/scripts/larch.sh --version"
+                )
+            } else {
+                format!(
+                    " Its files are incomplete. Move that directory away first.{}",
+                    install.repair(registry, true)
+                )
             };
-            if !context.bootstrap_installed_root(&root, version) {
-                let quoted = shell_quote(&root.to_string_lossy());
-                self.warnings.push(format!(
-                    "the larch executable in {} could not be verified. Repair, with an absolute directory for <data>: CLAUDE_PLUGIN_ROOT={quoted} CLAUDE_PLUGIN_DATA=<data> {quoted}/scripts/larch.sh --version",
-                    root.display()
-                ));
-            }
-            verified.push(root);
+            self.warnings.push(format!(
+                "the larch executable in {} could not be verified.{repair}",
+                root.display()
+            ));
         }
+        self.verified.push(root);
     }
+}
+
+/// Whether the marketplace of the registry is larch's own. The driver has made
+/// sure of the shared one.
+fn trust(context: &Context<'_>, registry: Registry<'_>) -> Result<(), Refusal> {
+    if registry.0.is_none() || context.marketplace_matches(registry.0) {
+        return Ok(());
+    }
+    Err(Refusal {
+        why: format!(
+            "its marketplace larch-local is not {MARKETPLACE_SOURCE}, which has to be set first with {} plugin marketplace add {MARKETPLACE_SOURCE}",
+            registry.claude()
+        ),
+        again: true,
+    })
 }
 
 /// Prove the release, and have the registry's marketplace offer it.
@@ -473,59 +608,64 @@ fn prepare(
     context: &Context<'_>,
     registry: Registry<'_>,
     target: &mut Target<'_>,
-) -> Result<(), String> {
-    target.prove(context)?;
+) -> Result<(), Refusal> {
+    let again = |why| Refusal { why, again: true };
+    target.prove(context).map_err(again)?;
     if registry.0.is_none() && target.unproven.is_none() {
         return Ok(());
     }
-    if !context.marketplace_matches(registry.0) {
-        return Err(format!(
-            "its marketplace larch-local is not {MARKETPLACE_SOURCE}, which has to be set first with {} plugin marketplace add {MARKETPLACE_SOURCE}",
-            registry.claude()
-        ));
-    }
     let refresh = ["plugin", "marketplace", "update", "larch-local"];
-    succeed(context, &refresh, &context.cwd, registry)
+    succeed(context, &refresh, &context.cwd, registry).map_err(again)
 }
 
 /// The repair of each larch install that is for the home directory as a
-/// project, in the shared registry and in those of the accounts (#10229).
+/// project (#10229). An error says what can't be looked at.
 ///
-/// # Errors
-///
-/// Returns why a registry can't be read.
-pub fn home_install_repairs(home: &Path) -> Result<Vec<String>, String> {
+/// It looks in the shared registry, in those of the accounts and in that of the
+/// `session`.
+#[must_use]
+pub fn home_install_repairs(home: &Path, session: Option<PathBuf>) -> Vec<Result<String, String>> {
     let shared = home.join(".claude");
-    let configs = other_registries(home)?;
-    let others = configs
-        .iter()
-        .map(|config| (config, Registry(Some(config))));
-    let mut repairs = Vec::new();
-    for (config, registry) in std::iter::once((&shared, Registry(None))).chain(others) {
-        let path = config.join(REGISTRY);
-        let unreadable = |why: &dyn std::fmt::Display| format!("{}: {why}", path.display());
-        let text = match fs::read(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(unreadable(&error)),
-        };
-        let mut document: Value =
-            serde_json::from_slice(&text).map_err(|error| unreadable(&error))?;
-        let rows = document
-            .get_mut("plugins")
-            .and_then(|plugins| plugins.get_mut(LARCH_ID));
-        let Some(rows) = rows.map(Value::take) else {
-            continue;
-        };
-        let rows: Vec<Install> =
-            serde_json::from_value(rows).map_err(|error| unreadable(&error))?;
-        repairs.extend(
-            rows.iter()
-                .filter(|row| row.is_for_home(home))
-                .map(|row| registry.home_repair(row.scope.as_deref().unwrap_or_default())),
-        );
+    let (configs, faults) = other_registries(home, session);
+    let mut repairs = registry_repairs(home, &shared, Registry(None));
+    for config in &configs {
+        repairs.extend(registry_repairs(home, config, Registry(Some(config))));
     }
-    Ok(repairs)
+    repairs.extend(faults.into_iter().map(Err));
+    repairs
+}
+
+/// [`home_install_repairs`] for one `registry`, whose file is under `config`.
+fn registry_repairs(
+    home: &Path,
+    config: &Path,
+    registry: Registry<'_>,
+) -> Vec<Result<String, String>> {
+    let path = config.join(REGISTRY);
+    let unreadable = |why: &dyn std::fmt::Display| Err(format!("{}: {why}", path.display()));
+    let text = match read_regular(&path, REGISTRY_BYTES) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => return vec![unreadable(&error)],
+    };
+    let mut document: Value = match serde_json::from_slice(&text) {
+        Ok(document) => document,
+        Err(error) => return vec![unreadable(&error)],
+    };
+    let rows = document
+        .get_mut("plugins")
+        .and_then(|plugins| plugins.get_mut(LARCH_ID));
+    let rows = match rows.map(Value::take) {
+        None => return Vec::new(),
+        Some(Value::Array(rows)) => rows,
+        Some(_) => return vec![unreadable(&"larch's installs are not a list")],
+    };
+    let listed = parse_rows(rows);
+    let named = listed.installs.iter().filter(|row| row.is_for_home(home));
+    named
+        .map(|row| Ok(registry.home_repair(row.scope.as_deref().unwrap_or_default())))
+        .chain(listed.faults.iter().map(|fault| unreadable(fault)))
+        .collect()
 }
 
 fn file_identity(path: &Path) -> Option<(u64, u64)> {
@@ -535,15 +675,11 @@ fn file_identity(path: &Path) -> Option<(u64, u64)> {
 
 /// Whether a project's settings name larch's marketplace by another source.
 fn names_old_marketplace(settings: &Path) -> Result<bool, String> {
-    match fs::metadata(settings) {
+    let text = match read_regular(settings, SETTINGS_BYTES) {
+        Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error.to_string()),
-        Ok(file) if !file.is_file() || file.len() > SETTINGS_BYTES => {
-            return Err("it is not a file of an ordinary size".to_owned());
-        }
-        Ok(_) => {}
-    }
-    let text = fs::read(settings).map_err(|error| error.to_string())?;
+    };
     let settings: Value = serde_json::from_slice(&text).map_err(|error| error.to_string())?;
     let source = &settings["extraKnownMarketplaces"]["larch-local"]["source"];
     Ok(!source.is_null() && source["url"].as_str() != Some(MARKETPLACE_SOURCE))
@@ -571,17 +707,17 @@ mod tests {
             fs::write(config.join(REGISTRY), registry.to_string()).expect("registry");
         };
         let shared = home.join(".claude");
-        assert_eq!(home_install_repairs(&home), Ok(Vec::new()));
+        assert_eq!(home_install_repairs(&home, None), Vec::new());
         let gone = root.path().join("gone");
         entry(
             &shared,
             &[("project", &shared), ("local", &gone), ("user", &home)],
         );
-        assert_eq!(home_install_repairs(&home), Ok(Vec::new()));
+        assert_eq!(home_install_repairs(&home, None), Vec::new());
         for (recorded, home) in [(&home, &home), (&linked, &home), (&home, &linked)] {
             entry(&shared, &[("project", recorded), ("local", recorded)]);
-            let expected = ["project", "local"].map(|scope| Registry(None).home_repair(scope));
-            assert_eq!(home_install_repairs(home), Ok(expected.to_vec()));
+            let expected = ["project", "local"].map(|scope| Ok(Registry(None).home_repair(scope)));
+            assert_eq!(home_install_repairs(home, None), expected);
         }
         // Another account's registry is named in the repair of its install.
         entry(&shared, &[]);
@@ -592,13 +728,22 @@ mod tests {
             "[accounts.own]\nclaude = \"~/own\"\n",
         )
         .expect("accounts");
-        let repairs = home_install_repairs(&home).expect("read");
+        let repairs = home_install_repairs(&home, None);
         let selected = format!("CLAUDE_CONFIG_DIR={}", shell_quote(&own.to_string_lossy()));
         assert!(
-            matches!(&repairs[..], [repair] if repair.contains(&selected)),
+            matches!(&repairs[..], [Ok(repair)] if repair.contains(&selected)),
             "{repairs:?}"
         );
+        // What can't be read hides nothing else, and nothing is waited for.
+        entry(&shared, &[("project", &home)]);
         fs::write(own.join(REGISTRY), "[").expect("damaged");
-        home_install_repairs(&home).expect_err("damaged");
+        let session = root.path().join("session");
+        fs::create_dir_all(session.join("plugins")).expect("plugins");
+        nix::unistd::mkfifo(&session.join(REGISTRY), nix::sys::stat::Mode::S_IRWXU).expect("pipe");
+        let repairs = home_install_repairs(&home, Some(session));
+        assert!(
+            matches!(&repairs[..], [Ok(_), Err(_), Err(_)]),
+            "{repairs:?}"
+        );
     }
 }

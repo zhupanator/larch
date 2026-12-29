@@ -813,8 +813,7 @@ fn an_installed_release_brings_the_account_launchers_up_to_date_once() {
     // As 61.3.0 wrote it, in the environment that release's upgrade gives.
     let launcher = release.root.join(".local/bin/claude-own");
     fs::create_dir_all(launcher.parent().expect("directory")).expect("directory");
-    let earlier = "#!/bin/sh\n# Written by larch. Change accounts with larch-accounts.\nunset CLAUDE_CONFIG_DIR\nexport CLAUDE_CONFIG_DIR='/u/own'\nexport CLAUDE_CODE_PLUGIN_CACHE_DIR=\"$HOME/.claude/plugins\"\nexec claude \"$@\"\n";
-    fs::write(&launcher, earlier).expect("launcher");
+    fs::write(&launcher, crate::upgrade_larch::EARLIER_LAUNCHER).expect("launcher");
     for _ in 0..2 {
         let trusted = "zhupanator/larch";
         let output = release.bootstrap(trusted, trusted, &["--version"]);

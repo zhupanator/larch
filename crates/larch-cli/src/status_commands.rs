@@ -1,19 +1,22 @@
 //! Rust owner for `status check`, composed from the existing agent owners.
 
 use crate::runtime_entrypoint::run_verified_larch;
-use larch_core::{DuplicatePolicy, KvDocument, ParseOptions};
-use std::{ffi::OsString, path::Path, process::ExitCode};
+use larch_core::{DuplicatePolicy, KvDocument, ParseOptions, accounts::CLAUDE_CONFIG_DIR_ENV};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 /// What a session of another account in the home directory left, and the
 /// launchers that still start one there.
 fn emit_home_directory_findings(home: &Path) {
-    match larch_adapters::upgrade_larch::home_install_repairs(home) {
-        Ok(repairs) => {
-            for repair in repairs {
-                emit("LARCH_HOME_INSTALL_REPAIR", &repair);
-            }
+    let session = std::env::var_os(CLAUDE_CONFIG_DIR_ENV).map(PathBuf::from);
+    for repair in larch_adapters::upgrade_larch::home_install_repairs(home, session) {
+        match repair {
+            Ok(repair) => emit("LARCH_HOME_INSTALL_REPAIR", &repair),
+            Err(why) => eprintln!("installs for the home directory: {why}"),
         }
-        Err(why) => eprintln!("installs for the home directory: {why}"),
     }
     for name in larch_adapters::account_files::launchers_to_refresh(home) {
         emit("LARCH_LAUNCHER_STARTS_AT_HOME", &name);

@@ -737,16 +737,19 @@ install was already current. It runs `claude plugin update --scope project` or `
 directory the registry names, and changes no settings file. It also updates the
 registry of each account in `larch.toml`, and of the session's
 `CLAUDE_CONFIG_DIR`, that isn't the shared one. That registry's marketplace must
-be larch's own and is refreshed first, and the executable there is verified
-afterwards. The list, read again, decides what moved. A missing directory, a failed
-update, managed scope, another marketplace source in a project's settings and an
-install for the home directory each end in a warning. The driver creates no
+be larch's own, or nothing there is changed or run. It is refreshed first, and the
+executable there is verified afterwards. The list, read again, decides what moved.
+Each install that stays at another version ends in a warning, for whatever reason:
+a missing directory, a failed update or managed scope. So do an install that is
+gone from the list, another marketplace source in a project's settings and an
+install for the home directory. The driver creates no
 directory for them and edits no file.
 
 After it installs its executable in Claude's plugin cache, the bootstrap runs
 that executable's `accounts refresh-launchers`; a finished upgrade does the same.
-It knows a `claude-<label>` launcher by every line of its text, and only adds the
-refusal of the home directory. One that differs is named and left alone. A
+It changes only a `claude-<label>` launcher that is byte for byte what an earlier
+larch wrote, and only adds the refusal of the home directory. The file's mode
+stays. One that differs or can't be read is named and left alone. A
 failure there is reported and stops neither.
 
 Bootstrap cleanup removes only its current staging directory and lock under

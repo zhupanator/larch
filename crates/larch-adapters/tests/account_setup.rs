@@ -2,7 +2,7 @@
 #![cfg(unix)]
 
 use larch_adapters::{
-    account_files::{INSTALLED_ROOT, launchers_to_refresh, refresh_launchers},
+    account_files::{INSTALLED_ROOT, account_launcher, launchers_to_refresh, refresh_launchers},
     account_health::{AccountReport, inspect_vendors},
     account_leftovers::LoginRecord,
     account_login::{ActionUnderWay, LoginFailure, OperatorPort},
@@ -819,7 +819,13 @@ fn an_account_with_its_own_configuration_does_not_start_in_the_home_directory() 
 fn existing_launchers_get_the_refusal_and_nothing_else() {
     let world = set_up(Interface::Terminal);
     let (corporate, private) = (".local/bin/claude-corporate", ".local/bin/claude-private");
-    let [written, default] = [corporate, private].map(|name| world.read(name));
+    let [set_up, default] = [corporate, private].map(|name| world.read(name));
+    // As it is without the vendor that these tests invent.
+    let selected = set_up.lines().find_map(|line| line.strip_prefix("export CLAUDE_CONFIG_DIR='"));
+    let selected = selected.and_then(|it| it.strip_suffix('\'')).expect("a directory");
+    let vendors = account_vendors();
+    let host = vendors.iter().find(|vendor| vendor.key() == "claude").expect("claude");
+    let written = account_launcher(&vendors, *host, Path::new(selected), &world.home);
     let refresh = || refresh_launchers(&world.home);
     assert_eq!(refresh(), Vec::<String>::new());
     let (before, rest) = written.split_once("if [ . -ef").expect("the refusal");
@@ -833,12 +839,19 @@ fi
     let record = ".local/state/larch/account-launchers.json";
     let digest = |text: &str| larch_core::hex_lower(&Sha256::digest(text));
     let earlier = format!("{before}{last}");
-    let recorded = world.read(record).replace(&digest(&written), &digest(&earlier));
+    let recorded = world.read(record).replace(&digest(&set_up), &digest(&earlier));
     // A renamed account's launcher keeps the directory it selects.
     let renamed = ".local/bin/claude-before";
     for found in [&earlier, &format!("{before}{by_hand}{last}")] {
         for name in [corporate, renamed] {
             world.write(name, found);
+        }
+        // What is allowed of the file stays, and what isn't larch's is skipped.
+        let path = |name: &str| world.home.join(name);
+        fs::set_permissions(path(renamed), fs::Permissions::from_mode(0o700)).expect("mode");
+        world.write(".local/bin/claude-corporate.bak", found);
+        if fs::symlink_metadata(path(".local/bin/claude-link")).is_err() {
+            symlink(path(".local/bin/claude-corporate.bak"), path(".local/bin/claude-link")).expect("link");
         }
         fs::rename(world.home.join(".config"), world.home.join("away")).expect("no accounts");
         fs::remove_file(world.home.join(record)).expect("no record");
@@ -848,6 +861,9 @@ fi
         for name in [corporate, renamed] {
             assert_eq!(world.read(name), written);
         }
+        let mode = fs::metadata(path(renamed)).expect("there").permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert_eq!(&world.read(".local/bin/claude-corporate.bak"), found);
         assert_eq!(refresh(), Vec::<String>::new());
         fs::rename(world.home.join("away"), world.home.join(".config")).expect("accounts");
         world.write(record, &recorded);
@@ -858,6 +874,7 @@ fi
         format!("{before}# mine\n{last}"),
         format!("{by_hand}{before}{last}"),
         format!("{before}{last}# mine\n"),
+        earlier.replacen("unset ", "unset HOME ", 1),
     ];
     for edit in &edits {
         world.write(renamed, edit);
@@ -865,6 +882,11 @@ fi
         assert!(matches!(&notes[..], [note] if note.starts_with("Warning: ~/.local/bin/claude-before ")), "{notes:?}");
         assert_eq!(&world.read(renamed), edit);
     }
+    fs::remove_file(world.home.join(renamed)).expect("removed");
+    fs::set_permissions(world.home.join(corporate), fs::Permissions::from_mode(0o200)).expect("mode");
+    let notes = refresh();
+    assert!(matches!(&notes[..], [note] if note.contains("it can't be read")), "{notes:?}");
+    fs::set_permissions(world.home.join(corporate), fs::Permissions::from_mode(0o755)).expect("mode");
     // The launcher is still larch's own, by the record of what it was before.
     let remove = Begin::Remove { label: "corporate".to_owned() };
     let started = world.plan(Interface::Terminal, remove).expect("started");

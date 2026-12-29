@@ -1050,6 +1050,38 @@ fn a_list_that_fails_after_the_updates_hides_none_of_them() {
     }
 }
 
+/// A row that is gone after its update is no success, and a foreign
+/// marketplace's release isn't run, also where nothing has to move.
+#[test]
+fn a_lost_install_and_a_foreign_marketplace_are_named() {
+    let harness = Harness::new();
+    harness.set_installed("2.0.0");
+    let lost = harness.project("lost");
+    fs::write(lost.join("vanish"), "").expect("vanish");
+    harness.other(None, "lost", "project", &lost.to_string_lossy());
+    let own = harness.home.join("own");
+    let root = own.join("plugins/cache/larch-local/larch/2.0.0");
+    install_root(&root, "2.0.0", &harness.state, &harness.registry, &harness.log);
+    fs::remove_file(root.join("bin/larch")).expect("not yet there");
+    fs::write(own.join("plugins/installed_plugins.json"), "{}").expect("registry");
+    fs::write(own.join("legacy"), "").expect("legacy");
+    harness.other(Some(&own), "user", "user", "-");
+    let row = own.join("others/user");
+    let current = fs::read_to_string(&row).expect("row").replace("1.0.0", "2.0.0");
+    fs::write(&row, current).expect("current");
+    let mut command = harness.command();
+    command
+        .env("CLAUDE_PLUGIN_ROOT", &harness.new_root)
+        .env("CLAUDE_CONFIG_DIR", &own);
+    let said = said(&mut command);
+    let warned = warnings(&said);
+    assert_eq!(warned.len(), 2, "{said}");
+    assert!(warned[0].contains("no longer in the plugin list for project scope"), "{said}");
+    assert!(warned[0].contains("plugin update larch@larch-local failed"), "{said}");
+    assert!(warned[1].contains("was not verified: its marketplace"), "{said}");
+    assert!(!root.join("bin/larch").exists(), "{said}");
+}
+
 /// #10229: the entry moves like any other, and its repair is named until it is
 /// gone. Another directory's entry is never named so.
 #[test]
@@ -1072,7 +1104,7 @@ fn the_registry_of_another_account_is_upgraded_and_its_executable_verified() {
     for (state, warned) in [
         ("whole", ""),
         ("no-bootstrap", "could not be verified"),
-        ("no-directory", "as its directory"),
+        ("no-directory", "is not in the directory that the plugin list names"),
         ("legacy", "its marketplace larch-local is not https://"),
     ] {
         let harness = Harness::new();
@@ -1154,14 +1186,20 @@ fn an_upgrade_has_existing_launchers_refuse_the_home_directory() {
     fs::write(launchers.join("claude-edited"), &edited).expect("launcher");
     let said = said(&mut harness.command());
     assert!(said.contains("~/.local/bin/claude-own was updated"), "{said}");
-    assert!(warnings(&said)[0].contains("~/.local/bin/claude-edited still starts"), "{said}");
+    assert!(warnings(&said)[0].contains("~/.local/bin/claude-edited may still start"), "{said}");
     let read = |name: &str| fs::read_to_string(launchers.join(name)).expect("launcher");
     assert!(read("claude-own").contains("[ . -ef \"$HOME\" ]"));
     assert_eq!(read("claude-edited"), edited);
 }
 
 /// As larch 61.3.0 wrote it.
-const EARLIER_LAUNCHER: &str = "#!/bin/sh\n# Written by larch. Change accounts with larch-accounts.\nunset ANTHROPIC_API_KEY CLAUDE_CONFIG_DIR\nexport CLAUDE_CONFIG_DIR='/u/own'\nexport CLAUDE_CODE_PLUGIN_CACHE_DIR=\"$HOME/.claude/plugins\"\nexec claude \"$@\"\n";
+pub const EARLIER_LAUNCHER: &str = r#"#!/bin/sh
+# Written by larch. Change accounts with larch-accounts.
+unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_AWS_API_KEY ANTHROPIC_BASE_URL CLAUDE_CODE_OAUTH_REFRESH_TOKEN CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_VERTEX CLAUDE_CONFIG_DIR CODEX_ACCESS_TOKEN CODEX_API_KEY CODEX_HOME CURSOR_API_ENDPOINT CURSOR_API_KEY CURSOR_API_KEY_FILE CURSOR_AUTH_TOKEN CURSOR_AUTH_TOKEN_FILE GROK_BUILD_API_KEY LARCH_ACCOUNT LARCH_ACCOUNTS_DOCUMENT OPENAI_API_KEY OPENAI_BASE_URL
+export CLAUDE_CONFIG_DIR='/u/own'
+export CLAUDE_CODE_PLUGIN_CACHE_DIR="$HOME/.claude/plugins"
+exec claude "$@"
+"#;
 
 fn install_root(root: &Path, version: &str, state: &Path, registry: &Path, log: &Path) {
     fs::create_dir_all(root.join(".claude-plugin")).expect("manifest dir");
@@ -1262,6 +1300,7 @@ for row in "$rows"/*; do
     [ "$scope" != user ] || directory="$(cd "$CLAUDE_CONFIG_DIR" && pwd -P)"
     if [ "$here" = "$directory" ] && {{ [ -z "$CLAUDE_CONFIG_DIR" ] || [ -f "$CLAUDE_CONFIG_DIR/refreshed" ]; }}; then
       [ ! -e "$directory/refuse" ] || exit 1
+      [ ! -e "$directory/vanish" ] || {{ rm "$row"; exit 1; }}
       : > '{state}/updated'
       printf '%s\n%s\n2.0.0\n' "$scope" "$directory" > "$row"
     fi

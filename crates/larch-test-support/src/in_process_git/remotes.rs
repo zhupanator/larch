@@ -3,8 +3,8 @@
 use std::{cell::RefCell, collections::BTreeMap, fmt::Write as _, fs, path::Path};
 
 use git2::{
-    AutotagOption, BranchType, Direction, FetchOptions, ObjectType, PushOptions, Remote,
-    RemoteCallbacks, Repository, build::CheckoutBuilder,
+    AutotagOption, BranchType, FetchOptions, ObjectType, PushOptions, Remote, RemoteCallbacks,
+    Repository, build::CheckoutBuilder,
 };
 
 use super::{
@@ -14,6 +14,7 @@ use super::{
 };
 
 /// A path that a command takes for a repository, never an address.
+#[track_caller]
 fn local(address: &str) {
     if address.contains("://") || (address.contains(':') && !address.starts_with(['/', '.'])) {
         unsupported("a repository that isn't a folder");
@@ -49,7 +50,11 @@ impl Call<'_> {
     /// folder of the command.
     fn remote_of<'r>(&self, repository: &'r Repository, name: &str) -> Result<Remote<'r>, String> {
         if let Ok(remote) = repository.find_remote(name) {
-            local(remote.url().map_err(said)?);
+            let url = remote.url().map_err(said)?;
+            local(url);
+            if !Path::new(url).is_absolute() {
+                unsupported("a remote with a relative path");
+            }
             return Ok(remote);
         }
         local(name);
@@ -63,7 +68,7 @@ impl Call<'_> {
     }
 
     pub fn push(&self, rest: &[&str]) -> Answer {
-        let parsed = parse("push", rest, &["-f", "-u"], &[]);
+        let parsed = parse("push", rest, &["-q", "-f", "-u"], &[]);
         let repository = self.open_to_change()?;
         let names = parsed.all();
         let [name, specs @ ..] = &names[..] else {
@@ -104,6 +109,12 @@ impl Call<'_> {
             return Err(refused.join(", "));
         }
         if parsed.has("-u") {
+            if full
+                .iter()
+                .any(|spec| !spec.trim_start_matches('+').starts_with("refs/heads/"))
+            {
+                unsupported("push -u of anything but a branch");
+            }
             for spec in &full {
                 let (from, to) = spec
                     .trim_start_matches('+')
@@ -121,21 +132,38 @@ impl Call<'_> {
     }
 
     pub fn fetch(&self, rest: &[&str]) -> Answer {
-        let parsed = parse("fetch", rest, &["--no-tags", "--tags", "--prune"], &[]);
+        let parsed = parse(
+            "fetch",
+            rest,
+            &["-q", "--no-tags", "--tags", "--prune"],
+            &[],
+        );
         let repository = self.open_to_change()?;
         let names = parsed.all();
+        let current = current_branch(&repository)?;
         let (name, specs) = match &names[..] {
-            [] => ("origin", &[][..]),
+            [] => {
+                let config = repository.config().map_err(said)?;
+                let followed = current
+                    .as_ref()
+                    .and_then(|branch| config.get_string(&format!("branch.{branch}.remote")).ok());
+                if followed.is_some_and(|remote| remote != "origin") {
+                    unsupported("fetch without the name of a remote other than origin");
+                }
+                ("origin", &[][..])
+            }
             [name, specs @ ..] => (*name, specs),
         };
+        let onto = current.as_deref().filter(|_| !repository.is_bare());
         for spec in specs {
-            if !spec.contains(':') {
-                unsupported("fetch of a branch into FETCH_HEAD alone");
-            }
+            check_fetched(spec, onto);
         }
         let mut remote = self.remote_of(&repository, name)?;
         if specs.is_empty() && remote.name().map_err(said)?.is_none() {
             unsupported("fetch of a folder without refs");
+        }
+        for spec in &remote.fetch_refspecs().map_err(said)? {
+            check_fetched(spec.map_err(said)?, onto);
         }
         let mut options = FetchOptions::new();
         options.download_tags(if parsed.has("--no-tags") {
@@ -155,7 +183,7 @@ impl Call<'_> {
     }
 
     pub fn clone_repository(&self, rest: &[&str]) -> Answer {
-        let parsed = parse("clone", rest, &["--bare", "--no-checkout"], &["-b"]);
+        let parsed = parse("clone", rest, &["-q", "--bare", "--no-checkout"], &["-b"]);
         let names = parsed.all();
         let [from, to] = names[..] else {
             unsupported("clone without the name of its folder");
@@ -203,18 +231,40 @@ impl Call<'_> {
             );
         }
         lay_out(&made, bare, &head, &more)?;
+        let made_objects = made.join("objects");
         let clone = Call {
             directory: made,
             arguments: &[],
             settings: self.settings.clone(),
         }
         .open()?;
-        copy_history(&source, &clone, &url, bare)?;
+        copy_objects(&source.commondir().join("objects"), &made_objects)?;
+        copy_refs(&source, &clone, bare)?;
         if !bare {
             let checkout = !parsed.has("--no-checkout");
             start_branch(&clone, &head, &there, &url, checkout)?;
         }
         Ok(String::new())
+    }
+}
+
+/// Refuse a fetch that `git` may refuse: libgit2 passes over such an update and
+/// says nothing. `onto` is the branch whose files are there.
+#[track_caller]
+fn check_fetched(spec: &str, onto: Option<&str>) {
+    let Some((_, to)) = spec
+        .strip_prefix('+')
+        .and_then(|spec| spec.split_once(':'))
+        .filter(|(from, to)| from.starts_with("refs/") && to.starts_with("refs/"))
+    else {
+        unsupported("fetch of anything but +refs/<there>:refs/<here>");
+    };
+    if onto.is_some_and(|branch| {
+        let branch = format!("refs/heads/{branch}");
+        to.strip_suffix('*')
+            .map_or(to == branch, |to| branch.starts_with(to))
+    }) {
+        unsupported("fetch onto the current branch");
     }
 }
 
@@ -229,46 +279,80 @@ fn whole(
         .strip_prefix('+')
         .map_or((force, spec), |spec| (true, spec));
     let plus = if forced { "+" } else { "" };
-    let (from, to) = spec.split_once(':').unwrap_or((spec, spec));
+    // One ref of `there` that the short `name` may mean; `git` refuses two.
+    let one = |there: &Repository, name: &str| {
+        let mut found = ["refs/heads/", "refs/tags/", "refs/remotes/"]
+            .iter()
+            .map(|kind| format!("{kind}{name}"))
+            .filter(|full| there.find_reference(full).is_ok());
+        let first = found.next();
+        if found.next().is_some() {
+            unsupported("push of a name that is a branch and a tag");
+        }
+        first
+    };
+    let (from, to) = spec
+        .split_once(':')
+        .map_or((spec, None), |(from, to)| (from, Some(to)));
     let source = match from {
         "" => String::new(),
         "HEAD" => current_branch(repository)?.map_or_else(
             || "HEAD".to_owned(),
             |branch| format!("refs/heads/{branch}"),
         ),
-        name => match repository.resolve_reference_from_short_name(name) {
-            Ok(reference) => reference.name().map_err(said)?.to_owned(),
-            Err(_) => repository
+        name if name.starts_with("refs/") => name.to_owned(),
+        name => match one(repository, name) {
+            Some(full) => full,
+            None => repository
                 .revparse_single(name)
                 .map_err(|_| format!("src refspec {name} does not match any"))?
                 .id()
                 .to_string(),
         },
     };
-    let target = if to.starts_with("refs/") {
-        to.to_owned()
-    } else if to == "HEAD" && to == from {
-        source.clone()
-    } else if let Ok(there) = served.resolve_reference_from_short_name(to) {
-        there.name().map_err(said)?.to_owned()
-    } else if source.starts_with("refs/tags/") {
-        format!("refs/tags/{to}")
-    } else if source.starts_with("refs/heads/") {
-        format!("refs/heads/{to}")
-    } else {
-        return Err(format!("The destination {to} is not a full refname"));
+    let kind = ["refs/heads/", "refs/tags/"]
+        .into_iter()
+        .find(|kind| source.starts_with(kind));
+    let target = match to {
+        // Without another name it is the same one there.
+        None if source.starts_with("refs/") => source.clone(),
+        Some(to) if to.starts_with("refs/") => to.to_owned(),
+        Some(to) if !to.is_empty() => match (one(served, to), kind) {
+            (Some(full), _) => full,
+            (None, Some(kind)) => format!("{kind}{to}"),
+            (None, None) => return Err(format!("The destination {to} is not a full refname")),
+        },
+        _ => return Err(format!("{spec} names no destination")),
     };
+    if source.is_empty() && served.find_reference(&target).is_err() {
+        return Err(format!(
+            "unable to delete '{target}': remote ref does not exist"
+        ));
+    }
     Ok(format!("{plus}{source}:{target}"))
 }
 
-/// Copy the commits of all branches and tags, and write the refs in one file,
-/// as `git clone` does.
-fn copy_history(
-    source: &Repository,
-    clone: &Repository,
-    url: &str,
-    bare: bool,
-) -> Result<(), String> {
+/// Give a clone all objects of the repository, as `git` does on one machine:
+/// also those that no ref reaches, and each as a hard link.
+fn copy_objects(from: &Path, to: &Path) -> Result<(), String> {
+    if from.join("info/alternates").exists() {
+        unsupported("clone of a repository that borrows objects");
+    }
+    for entry in fs::read_dir(from).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let (path, target) = (entry.path(), to.join(entry.file_name()));
+        if entry.file_type().map_err(failed)?.is_dir() {
+            fs::create_dir_all(&target).map_err(failed)?;
+            copy_objects(&path, &target)?;
+        } else if fs::hard_link(&path, &target).is_err() {
+            fs::copy(&path, &target).map_err(failed)?;
+        }
+    }
+    Ok(())
+}
+
+/// Write the refs of a clone in one file, as `git clone` does.
+fn copy_refs(source: &Repository, clone: &Repository, bare: bool) -> Result<(), String> {
     let under = if bare {
         "refs/heads/"
     } else {
@@ -300,22 +384,6 @@ fn copy_history(
     if refs.is_empty() {
         return Ok(());
     }
-    let mut remote = clone.remote_anonymous(url).map_err(said)?;
-    let mut connection = remote
-        .connect_auth(Direction::Fetch, None, None)
-        .map_err(said)?;
-    let mut options = FetchOptions::new();
-    options
-        .download_tags(AutotagOption::All)
-        .update_fetchhead(false);
-    connection
-        .remote()
-        .download(
-            &["+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"],
-            Some(&mut options),
-        )
-        .map_err(said)?;
-    drop(connection);
     let mut packed = "# pack-refs with: peeled fully-peeled sorted \n".to_owned();
     packed.extend(refs.into_values());
     fs::write(clone.path().join("packed-refs"), packed).map_err(failed)

@@ -9,9 +9,12 @@ use std::{
     sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError},
 };
 
-use git2::{Index, IndexTime, Repository};
+use git2::{Index, Repository};
 
-use crate::RunFolder;
+use crate::{
+    RunFolder,
+    index_stat::{Stat, holds},
+};
 
 /// A setup as it was built, and what to do in a copy of it.
 struct Setup {
@@ -126,6 +129,12 @@ fn look(
     let here = root.join(at);
     let repository = here.join("HEAD").is_file() && here.join("objects").is_dir();
     if repository {
+        if here.join("objects/info/alternates").exists() {
+            return Err(other(format!(
+                "{} takes objects from another repository, which a copy would share",
+                at.display()
+            )));
+        }
         found.repositories.push(at.to_owned());
     }
     let inside = inside || repository;
@@ -146,7 +155,7 @@ fn look(
         } else {
             fs::read(entry.path())?
         };
-        if !ways.iter().any(|way| holds(&bytes, way.as_bytes())) {
+        if !ways.iter().any(|way| names(&bytes, way.as_bytes())) {
             continue;
         }
         // `.git` is the file that leads from a linked worktree to its repository.
@@ -161,8 +170,30 @@ fn look(
     Ok(())
 }
 
-fn holds(bytes: &[u8], part: &[u8]) -> bool {
-    bytes.windows(part.len()).any(|window| window == part)
+fn names(bytes: &[u8], way: &[u8]) -> bool {
+    bytes.windows(way.len()).any(|window| window == way)
+}
+
+/// `text` with each path that is or begins with one of `old` led into `new`. It
+/// reads the text once, so what it wrote isn't replaced again, and `…/10` is not
+/// below `…/1`.
+fn lead(text: &str, old: &[String], new: &str) -> String {
+    let mut led = String::new();
+    let mut rest = text;
+    while let Some(next) = rest.chars().next() {
+        let after = old.iter().find_map(|way| rest.strip_prefix(way.as_str()));
+        let ends = |after: &str| {
+            !after.starts_with(|next: char| next.is_alphanumeric() || "-_.".contains(next))
+        };
+        if let Some(after) = after.filter(|after| ends(after)) {
+            led.push_str(new);
+            rest = after;
+        } else {
+            led.push(next);
+            rest = &rest[next.len_utf8()..];
+        }
+    }
+    led
 }
 
 /// Keep all objects in one pack: a copy then has fewer files.
@@ -215,56 +246,6 @@ fn entries(folder: &Path) -> io::Result<Vec<PathBuf>> {
         .collect()
 }
 
-/// What `git` compares to tell that a file didn't change.
-#[cfg(unix)]
-struct Stat {
-    ctime: IndexTime,
-    mtime: IndexTime,
-    dev: u32,
-    ino: u32,
-    uid: u32,
-    gid: u32,
-    file_size: u32,
-}
-
-#[cfg(unix)]
-impl Stat {
-    /// The index keeps the low 32 bits of each.
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the index stores the low 32 bits"
-    )]
-    fn of(path: &Path) -> io::Result<Self> {
-        use std::os::unix::fs::MetadataExt as _;
-
-        let found = path.symlink_metadata()?;
-        Ok(Self {
-            ctime: IndexTime::new(found.ctime() as i32, found.ctime_nsec() as u32),
-            mtime: IndexTime::new(found.mtime() as i32, found.mtime_nsec() as u32),
-            dev: found.dev() as u32,
-            ino: found.ino() as u32,
-            uid: found.uid(),
-            gid: found.gid(),
-            file_size: found.size() as u32,
-        })
-    }
-
-    fn is_of(&self, entry: &git2::IndexEntry) -> bool {
-        entry.mtime == self.mtime && entry.ino == self.ino && entry.file_size == self.file_size
-    }
-
-    const fn write(&self, entry: &mut git2::IndexEntry) {
-        entry.ctime = self.ctime;
-        entry.mtime = self.mtime;
-        entry.dev = self.dev;
-        entry.ino = self.ino;
-        entry.uid = self.uid;
-        entry.gid = self.gid;
-        entry.file_size = self.file_size;
-    }
-}
-
 fn worktree(repository: &Repository, folder: &Path) -> io::Result<Option<Worktree>> {
     let index = repository.path().join("index");
     let (Some(top), true) = (repository.workdir(), index.exists()) else {
@@ -278,7 +259,8 @@ fn worktree(repository: &Repository, folder: &Path) -> io::Result<Option<Worktre
     let mut unchanged = Vec::new();
     for entry in Index::open(&index).map_err(other)?.iter() {
         let path = String::from_utf8(entry.path.clone()).map_err(other)?;
-        if Stat::of(&top.join(&path)).is_ok_and(|now| now.is_of(&entry)) {
+        let file = top.join(&path);
+        if Stat::of(&file).is_ok_and(|now| now.is_of(&entry)) && holds(&file, &entry)? {
             unchanged.push(path);
         }
     }
@@ -292,14 +274,12 @@ fn worktree(repository: &Repository, folder: &Path) -> io::Result<Option<Worktre
 impl Setup {
     fn copy_to(&self, copy: &Path, with: fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
         with(&self.folder, copy)?;
-        let (old, new) = (spellings(&self.folder)?, spellings(copy)?);
+        let old = spellings(&self.folder)?;
+        let new = copy.display().to_string();
         for file in &self.named {
             let file = copy.join(file);
-            let mut text = fs::read_to_string(&file)?;
-            for (old, new) in old.iter().zip(&new) {
-                text = text.replace(old.as_str(), new);
-            }
-            fs::write(file, text)?;
+            let text = fs::read_to_string(&file)?;
+            fs::write(file, lead(&text, &old, &new))?;
         }
         for worktree in &self.indexes {
             worktree.refresh(copy).map_err(other)?;
@@ -330,17 +310,26 @@ impl Worktree {
 /// costs a small part of what single files cost.
 fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
-    if rustix::fs::fclonefileat(
+    match rustix::fs::fclonefileat(
         fs::File::open(from)?,
         rustix::fs::CWD,
         to,
         rustix::fs::CloneFlags::empty(),
-    )
-    .is_ok()
-    {
-        return Ok(());
+    ) {
+        Ok(()) => return Ok(()),
+        Err(error) if error == rustix::io::Errno::EXIST => return Err(error.into()),
+        Err(_) => clear(to)?,
     }
     copy_files(from, to)
+}
+
+/// Remove what a clone that failed may have made of `to`, which wasn't there.
+#[cfg(any(target_os = "macos", test))]
+fn clear(to: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(to) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// [`copy_folder`] on Linux and on a volume without clones.
@@ -434,6 +423,55 @@ mod tests {
             }
             assert_eq!(git(&copied, &["status", "--porcelain"]), "");
         }
+    }
+
+    #[test]
+    fn what_a_failed_clone_left_is_cleared() {
+        let (from, to) = (RunFolder::new(), RunFolder::new());
+        fs::write(from.path().join("file"), "text").expect("write");
+        fs::write(to.path().join("half"), "").expect("write");
+        clear(to.path()).expect("clear");
+        clear(to.path()).expect("nothing to clear");
+        copy_files(from.path(), to.path()).expect("copy");
+        assert!(!to.path().join("half").exists());
+        assert!(to.path().join("file").exists());
+    }
+
+    #[test]
+    fn a_path_is_led_into_the_copy_once_and_whole() {
+        let old = ["/private/var/1".to_owned(), "/var/1".to_owned()];
+        let text = "url = /var/1/a\n/private/var/1\n/var/10/b /var/1.git \"/var/1\"";
+        assert_eq!(
+            lead(text, &old, "/var/10"),
+            "url = /var/10/a\n/var/10\n/var/10/b /var/1.git \"/var/10\""
+        );
+    }
+
+    /// Another text of the same length with the same date is a change in a copy
+    /// too, though the index of the setup can't tell.
+    #[test]
+    fn a_change_that_the_dates_hide_shows_in_a_copy() {
+        let (copy, ()) = prepared("hidden", |at| {
+            git(at, &["init", "-q"]);
+            let file = at.join("a");
+            fs::write(&file, "one").expect("write");
+            git(at, &["add", "a"]);
+            let date = fs::metadata(&file).expect("file").modified().expect("date");
+            fs::write(&file, "two").expect("write");
+            let file = fs::File::options().write(true).open(&file).expect("file");
+            file.set_modified(date).expect("date");
+        });
+        assert_eq!(git(copy.path(), &["status", "--porcelain"]), "AM a");
+    }
+
+    #[test]
+    #[should_panic(expected = "takes objects from another repository")]
+    fn a_repository_that_borrows_objects_is_refused() {
+        let _ = prepared("alternates", |at| {
+            git(at, &["init", "-q"]);
+            fs::create_dir_all(at.join(".git/objects/info")).expect("folder");
+            fs::write(at.join(".git/objects/info/alternates"), "/x\n").expect("write");
+        });
     }
 
     #[test]

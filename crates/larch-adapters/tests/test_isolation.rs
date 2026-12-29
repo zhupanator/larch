@@ -299,18 +299,16 @@ fn the_cleanup_removes_only_the_folders_of_ended_runs() {
     }
 }
 
-/// The folders of tests go after their run, and nobody waits for that.
+/// The folders of tests go once their process has ended, and nobody waits.
 #[test]
-fn the_folders_of_ended_runs_are_removed_in_the_background() {
+fn the_folders_of_ended_processes_are_removed_in_the_background() {
+    use std::os::unix::fs::PermissionsExt as _;
+
     for argument in ["/usr/bin/true", "--clean"] {
         let (checkout, runner, _homes) = checkout_with_runner();
-        let runs = |script: &str| {
+        let runs = |arguments: &[&str]| {
             let output = Command::new(&runner)
-                .args(if argument == "--clean" && script.is_empty() {
-                    vec!["--clean"]
-                } else {
-                    vec!["/bin/sh", "-c", script]
-                })
+                .args(arguments)
                 .env("TMPDIR", checkout.path())
                 .output()
                 .expect("a run");
@@ -320,28 +318,30 @@ fn the_folders_of_ended_runs_are_removed_in_the_background() {
         let folders = checkout
             .path()
             .join(format!("larch-test-runs-{}", nix::unistd::Uid::current()));
-        let ended = folders.join(ENDED);
-        fs::create_dir_all(ended.join(ENDED_TEST).join("0")).expect("directory");
-        // This process stands for a test that outlived its run.
-        let orphaned = folders.join("999999997").join(std::process::id().to_string());
-        fs::create_dir_all(&orphaned).expect("directory");
-        // What a cleanup had renamed when it was killed.
-        let begun = folders.join("ended-1-2");
-        fs::create_dir_all(begun.join("3")).expect("directory");
-        runs("");
+        // This process stands for a test of another run that still goes.
+        let kept = [
+            format!("{}-7", std::process::id()),
+            ENDED.to_owned(),
+            format!("{ENDED}-7-8"),
+            format!("{ENDED}-7x"),
+        ]
+        .map(|name| folders.join(name));
+        let ended = [format!("{ENDED}-7"), format!("{ENDED_TEST}-7")].map(|name| folders.join(name));
+        for folder in kept.iter().chain(&ended) {
+            fs::create_dir_all(folder.join("0")).expect("directory");
+        }
+        fs::set_permissions(&folders, fs::Permissions::from_mode(0o700)).expect("mode");
+        runs(&[argument]);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while ended.exists() || begun.exists() {
+        while ended.iter().any(|folder| folder.exists()) {
             assert!(std::time::Instant::now() < deadline, "{argument}");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert!(orphaned.exists());
-        let left = fs::read_dir(&folders).expect("folders").map(|entry| {
-            let name = entry.expect("entry").file_name();
-            name.to_string_lossy().starts_with("ended-")
-        });
-        assert_eq!(left.filter(|ended| *ended).count(), 0);
-        let given = runs("printf %s \"$LARCH_TEST_RUN_FOLDER\"");
-        assert_eq!(given, folders.join(std::process::id().to_string()).display().to_string());
+        for folder in &kept {
+            assert!(folder.join("0").exists(), "{}", folder.display());
+        }
+        let given = runs(&["/bin/sh", "-c", "printf %s \"$LARCH_TEST_RUN_FOLDER\""]);
+        assert_eq!(given, folders.display().to_string());
     }
 }
 

@@ -19,6 +19,7 @@ mod git;
 mod held_limit;
 mod http;
 mod in_process_git;
+mod index_stat;
 mod issue;
 mod issue_forge;
 mod lift_section;

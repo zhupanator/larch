@@ -39,9 +39,9 @@ if [ -L "$homes" ] || { [ -e "$homes" ] && [ ! -d "$homes" ]; }; then
     exit 1
 fi
 
-# The folders that the tests make, one a run, beside other temporary folders and
-# so outside the checkout. They hold many files, and each costs time to delete:
-# so they go after the run, and nobody waits for that.
+# The folders that the tests make, one a process, beside other temporary folders
+# and so outside the checkout. They hold many files, and each costs time to
+# delete: so a later run removes them, and nobody waits for that.
 folders="${TMPDIR:-/tmp}"
 folders="${folders%/}/larch-test-runs-$UID"
 if [ ! -d "$folders" ]; then
@@ -78,19 +78,34 @@ remove_ended_runs_in() {
     local run
     for run in "$1"/*; do
         if named_by_pid "$run" && ! in_use "$run"; then
-            # Under another name first: a new run may get the same pid while
-            # this deletes, and its folder must not go with the old one.
-            mv "$run" "$1/ended-$$-${run##*/}" 2>/dev/null || true
+            rm -rf "$run" || true
         fi
     done
-    # Nobody uses these, those of a cleanup that was killed among them.
-    rm -rf "$1"/ended-* || true
+}
+
+# Remove the folders `<pid>-<time>` of ended processes. A name never comes again,
+# so a folder whose process has ended is never one that another process uses. It
+# goes on from inside the directory, which must be the user's alone: then nobody
+# can put another in its place.
+remove_ended_folders() {
+    local folder ended=()
+    cd -P "$folders"
+    [ -O . ] && [ -n "$(find . -maxdepth 0 -perm 0700)" ] || return 0
+    for folder in [0-9]*-[0-9]*; do
+        case "$folder" in
+        *[!0-9-]* | *-*-*) continue ;;
+        esac
+        if [ -d "$folder" ] && [ ! -L "$folder" ] && ! kill -0 "${folder%-*}" 2>/dev/null; then
+            ended+=("$folder")
+        fi
+    done
+    [ "${#ended[@]}" -eq 0 ] || rm -rf "${ended[@]}"
 }
 
 # The folders go in a process that is no child of the test.
 remove_ended_runs() {
     remove_ended_runs_in "$homes"
-    (remove_ended_runs_in "$folders" </dev/null >/dev/null 2>&1 &)
+    (remove_ended_folders </dev/null >/dev/null 2>&1 &)
 }
 
 if [ "$1" = --clean ]; then
@@ -118,7 +133,7 @@ kept=(
     # What a test asks that must not run without all this.
     "LARCH_TEST_ISOLATED=1"
     # Where `RunFolder` of larch-test-support makes the folders of tests.
-    "LARCH_TEST_RUN_FOLDER=$folders/$PPID"
+    "LARCH_TEST_RUN_FOLDER=$folders"
     "HOME=$home"
     "PATH=$here/bin:$PATH"
     # larch names locks and caches in the shared /tmp by the user.

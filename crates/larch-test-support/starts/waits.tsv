@@ -387,10 +387,10 @@ crates/larch-cli/tests/implement_epic_reviewers.rs	gone	sleep	1	const SLEEPER: &
 crates/larch-cli/tests/implement_epic_reviewers.rs	gone	sleep	1	std::thread::sleep(Duration::from_millis(50));
 crates/larch-cli/tests/implement_epic_reviewers.rs	read_through_a_pipe_it_ends_when_its_probes_end	elapsed time	1	started.elapsed()
 crates/larch-cli/tests/implement_epic_reviewers.rs	read_through_a_pipe_it_ends_when_its_probes_end	elapsed time	1	started.elapsed() < Duration::from_secs(30),
-crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone	sleep	1	"cd \"$0\" && exec /bin/sleep 120",
+crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone	sleep	1	"cd \"$0\" && : > ../../inside && exec /bin/sleep 120",
 crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone	sleep	1	let sleeper = sandbox.start("s4", "sleeper", &["/bin/sleep", "120"]);
-crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone	sleep	1	sleep(Duration::from_millis(500));
 crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone	time limit	1	wait_until("the sleeper's end", || !group_alive(sleeper));
+crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone	time limit	1	wait_until("the worker in its clone", || {
 crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_made_again_stops_the_jobs_its_failed_stop_left	sleep	1	let landing = sandbox.start("s4", "landing", &["/bin/sleep", "120"]);
 crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_made_again_stops_the_jobs_its_failed_stop_left	sleep	1	let sleeper = sandbox.start("s4", "sleeper", &["/bin/sleep", "120"]);
 crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_made_again_stops_the_jobs_its_failed_stop_left	sleep	2	sleep(Duration::from_millis(20));

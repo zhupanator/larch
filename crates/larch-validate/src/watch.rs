@@ -907,7 +907,7 @@ mod tests {
         fn failed() -> Self {
             let scene = Self::new();
             scene.ends(&[(
-                "FAIL tests failed, see /Users/a/log\nit broke\n",
+                "FAIL tests failed, see /Users/a/log\nit broke\nfseventsd of this Mac: 1M\n",
                 Some("tests"),
             )]);
             for _ in 0..CONFIRMED {
@@ -1039,6 +1039,7 @@ mod tests {
 
         // The same for a failure, which also a job of CI can give.
         let scene = Scene::failed();
+        assert_eq!(scene.asked("of this Mac"), 0, "it says nothing of the code");
         *scene.facts.runs.borrow_mut() = vec![(2, "workflow_dispatch"), (3, "pull_request")];
         scene.facts.nine_of_ci(2, "failure");
         scene.rounds(1);
@@ -1232,11 +1233,11 @@ mod tests {
     #[test]
     fn a_problem_of_the_machine_is_told_at_once_and_reports_no_check() {
         let scene = Scene::new();
-        scene.ends(&[("MACHINE fseventsd grew\nfseventsd: 1 MB\n", None)]);
+        scene.ends(&[("MACHINE fseventsd grew\nfseventsd of this Mac: 1M\n", None)]);
         scene.round();
         assert_eq!(scene.asked("gh pr comment"), 1);
         assert!(scene.comment().contains("fseventsd grew"));
-        assert!(!scene.comment().contains("1 MB"));
+        assert!(!scene.comment().contains("of this Mac"));
         scene.rounds(5);
         assert_eq!(scene.asked(" validate ARGS="), TRIES);
         assert_eq!(scene.asked("gh pr comment"), 2);

@@ -1,50 +1,57 @@
-//! How near macOS's service for file changes is to growing without end.
+//! A hint that macOS's service for file changes may soon grow without end.
 //!
-//! Past a number of clean-ups `fseventsd` stops cleaning, and only a restart of
-//! the Mac helps (#10207). Its context switches are a rough hint at that number.
-//! They only tell: no validation fails or waits because of them.
+//! On one Mac `fseventsd` did so, and its memory didn't fall again. Others report
+//! it too, and guess that it comes after a number of clean-ups, for which the
+//! context switches are a rough hint (#10207). They are only told: no validation
+//! fails or waits because of them.
 
 use std::path::Path;
 use std::time::Duration;
 
-use crate::host::{Host, Step};
-use crate::pins::RESTART_SWITCHES;
-use crate::run::{fseventsd, memory_kib};
+use crate::host::{Host, Step, TOP};
 
-const NAME: &str = "fseventsd: ";
-const TOP_WITHIN: Duration = Duration::from_secs(20);
+/// Begins the line. No program writes this, so the line is told from a log.
+const NAME: &str = "fseventsd of this Mac: ";
+/// `top` takes a second. A look that takes longer isn't worth the wait.
+const WITHIN: Duration = Duration::from_secs(5);
+/// From this many context switches on, a restart is advised: about half of what
+/// others saw when the growth began.
+pub const RESTART_SWITCHES: u64 = 80_000_000;
 
 pub struct Look {
     pid: u32,
-    megabytes: u64,
-    switches: Result<u64, String>,
+    switches: u64,
+    /// As `top` writes it, such as `17M`.
+    memory: String,
 }
 
-/// Read the memory as the memory guard does, and the context switches.
+/// macOS gives the context switches without root rights through `top` alone.
+/// The reason of a failure is one line, without the output of the program.
 pub fn look(host: &dyn Host) -> Result<Look, String> {
-    let processes = host.processes()?;
-    let pid = fseventsd(&processes).next().ok_or("it does not run")?.pid;
-    Ok(Look {
-        pid,
-        megabytes: memory_kib(&processes) / 1024,
-        switches: switches(host, pid),
-    })
+    let argv = [TOP, "-l", "1", "-stats", "pid,csw,mem,command"];
+    let mut step = Step::new(TOP, Path::new("/"), &argv);
+    step.within = Some(WITHIN);
+    let (code, text) = host
+        .capture(&step)
+        .map_err(|why| why.lines().next().unwrap_or_default().to_owned())?;
+    text.lines()
+        .filter(|_| code == Some(0))
+        .find_map(parse)
+        .ok_or_else(|| "`top` did not show it".to_owned())
 }
 
-/// macOS gives them without root rights through `top` alone.
-fn switches(host: &dyn Host, pid: u32) -> Result<u64, String> {
-    let pid = pid.to_string();
-    let argv = ["top", "-l", "1", "-pid", &pid, "-stats", "pid,csw"];
-    let mut step = Step::new("top", Path::new("/"), &argv);
-    step.within = Some(TOP_WITHIN);
-    let (code, text) = host.capture(&step)?;
-    let row = text.lines().rev().find_map(|line| {
-        let mut words = line.split_whitespace();
-        (words.next() == Some(pid.as_str())).then(|| words.next())?
-    });
-    row.filter(|_| code == Some(0))
-        .and_then(|count| count.trim_end_matches(['+', '-']).parse().ok())
-        .ok_or_else(|| "`top` did not show them".to_owned())
+fn parse(row: &str) -> Option<Look> {
+    let words: Vec<&str> = row.split_whitespace().collect();
+    let [pid, switches, memory, "fseventsd"] = words[..] else {
+        return None;
+    };
+    // `top` marks what has changed since its last sample.
+    let plain = |word: &str| word.trim_end_matches(['+', '-']).to_owned();
+    Some(Look {
+        pid: pid.parse().ok()?,
+        switches: plain(switches).parse().ok()?,
+        memory: plain(memory),
+    })
 }
 
 /// What a look says, with what was added since an earlier one.
@@ -53,21 +60,17 @@ pub fn line(before: Option<&Look>, now: &Result<Look, String>) -> String {
         Ok(now) => now,
         Err(why) => return format!("{NAME}not read: {why}"),
     };
-    let megabytes = now.megabytes;
-    let switches = match &now.switches {
-        Ok(switches) => *switches,
-        Err(why) => return format!("{NAME}{megabytes} MB, context switches not read: {why}"),
-    };
     let added = before
         .filter(|before| before.pid == now.pid)
-        .and_then(|before| switches.checked_sub(*before.switches.as_ref().ok()?))
+        .and_then(|before| now.switches.checked_sub(before.switches))
         .map_or_else(String::new, |added| format!(" ({added} during this run)"));
-    let notice = if switches >= RESTART_SWITCHES {
-        ". Restart the Mac at your next convenient moment: from about 150 million on, fseventsd may grow without end"
+    let advice = if now.switches >= RESTART_SWITCHES {
+        ". Restart the Mac at your next convenient moment: by a rough estimate it may soon grow without end"
     } else {
         ""
     };
-    format!("{NAME}{megabytes} MB, {switches} context switches{added}{notice}")
+    let (memory, switches) = (&now.memory, now.switches);
+    format!("{NAME}{memory} memory, {switches} context switches{added}{advice}")
 }
 
 /// A status without the line above, for what is published about the code.
@@ -84,74 +87,91 @@ pub fn without_line(status: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::FakeHost;
+    use crate::fake::{FakeHost, starts};
+    use crate::host::{CALL, Machine};
+    use std::time::Instant;
 
-    /// The line of a look where `top` ends so.
-    fn told(code: Option<i32>, text: &'static str, before: Option<&Look>) -> String {
+    /// A look where `top` ends so.
+    fn seen(code: Option<i32>, text: &'static str) -> Result<Look, String> {
         let host = FakeHost::default();
-        host.memory.replace(vec![17 * 1024]);
         host.answers(move |_| Some((code, text.to_owned())));
-        let line = line(before, &look(&host));
-        assert!(host.was_asked("top -l 1 -pid 5 -stats pid,csw"));
-        line
+        look(&host)
     }
 
     #[test]
     fn a_look_tells_both_numbers_and_what_was_added() {
+        let top = "Processes: 5 total\n\nPID CSW MEM COMMAND\n\
+            4 9 9M fseventsd-x\n5 79999999+ 17M+ fseventsd  \n";
+        let now = seen(Some(0), top);
+        let plain = "fseventsd of this Mac: 17M memory, 79999999 context switches";
+        assert_eq!(line(None, &now), plain);
         let before = |pid, switches| Look {
             pid,
-            megabytes: 17,
             switches,
+            memory: String::new(),
         };
-        let top = "Processes: 5 total\n\nPID  CSW\n5    79999999+ \n";
-        let plain = "fseventsd: 17 MB, 79999999 context switches";
-        assert_eq!(told(Some(0), top, None), plain);
         let added = format!("{plain} (9 during this run)");
-        assert_eq!(told(Some(0), top, Some(&before(5, Ok(79_999_990)))), added);
-        // Another process, a count that fell, and one that was not read.
-        for other in [
-            before(6, Ok(1)),
-            before(5, Ok(80_000_000)),
-            before(5, Err(String::new())),
-        ] {
-            assert_eq!(told(Some(0), top, Some(&other)), plain);
+        assert_eq!(line(Some(&before(5, 79_999_990)), &now), added);
+        // Another process, and a count that fell.
+        for other in [before(6, 1), before(5, 80_000_000)] {
+            assert_eq!(line(Some(&other), &now), plain);
         }
     }
 
     #[test]
     fn from_80_million_on_it_advises_a_restart() {
-        let line = told(Some(0), "PID CSW\n5 80000000\n", None);
+        let line = line(None, &seen(Some(0), "5 80000000 17M fseventsd\n"));
         let advice = "80000000 context switches. Restart the Mac at your next convenient moment";
         assert!(line.contains(advice), "{line}");
     }
 
     #[test]
-    fn a_count_that_is_not_read_hides_no_memory() {
+    fn a_failed_look_is_told_in_one_line_without_output() {
         for (code, text) in [
             (Some(0), ""),
-            (Some(0), "PID CSW\n"),
-            (Some(0), "5 many"),
-            (Some(1), "5 7"),
-            (None, "5 7"),
+            (Some(0), "5 many 17M fseventsd"),
+            (Some(1), "5 7 17M fseventsd\nsecond line"),
+            (None, "5 7 17M fseventsd"),
         ] {
-            let line = told(code, text, None);
-            let wanted = "fseventsd: 17 MB, context switches not read: `top` did not show them";
-            assert_eq!(line, wanted);
+            let wanted = "fseventsd of this Mac: not read: `top` did not show it";
+            assert_eq!(line(None, &seen(code, text)), wanted);
         }
-        let host = FakeHost::default();
-        host.blind.set(true);
-        assert_eq!(line(None, &look(&host)), "fseventsd: not read: ps failed");
+    }
+
+    /// It needs a real program: only one shows that a stuck `top` is stopped at
+    /// its own time and not at that of other calls.
+    #[test]
+    fn a_stuck_top_is_given_up_soon() {
+        let _alone = starts();
+        let host = Machine {
+            own_groups: true,
+            answer_within: CALL,
+        };
+        let mut step = Step::new(TOP, Path::new("/"), &["sh", "-c", "exec sleep 600"]);
+        step.within = Some(Duration::from_millis(50));
+        let began = Instant::now();
+        let why = host.capture(&step).expect_err("it never ends");
+        assert!(why.ends_with("and was stopped"), "{why}");
+        assert!(began.elapsed() < CALL / 2);
     }
 
     #[test]
     fn only_its_own_last_line_is_taken_from_a_status() {
+        let own = "fseventsd of this Mac: 1M memory";
         for (status, rest) in [
-            ("FAIL a\nb\nfseventsd: 1 MB\n", "FAIL a\nb\n"),
-            ("MACHINE fseventsd grew\n", "MACHINE fseventsd grew\n"),
-            ("FAIL a\nfseventsd: b\nc\n", "FAIL a\nfseventsd: b\nc\n"),
-            ("", ""),
+            (format!("FAIL a\nb\n{own}\n"), "FAIL a\nb\n".to_owned()),
+            (format!("FAIL a\n{own}\nc\n"), format!("FAIL a\n{own}\nc\n")),
+            (
+                "FAIL a\nfseventsd: b\n".into(),
+                "FAIL a\nfseventsd: b\n".into(),
+            ),
+            (
+                "MACHINE fseventsd grew\n".into(),
+                "MACHINE fseventsd grew\n".into(),
+            ),
+            (String::new(), String::new()),
         ] {
-            assert_eq!(without_line(status), rest);
+            assert_eq!(without_line(&status), rest);
         }
     }
 }

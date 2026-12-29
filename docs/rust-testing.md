@@ -585,7 +585,9 @@ post-change shard cohorts before it accepts the result.
 
 ### Bash-shard Cargo target ownership
 
-The Bash-harness matrix deliberately excludes Cargo-backed Make targets. The
+The Bash-harness matrix deliberately excludes Cargo-backed Make targets, except
+`test-prompt-text`: it checks the text of skills and documents, and
+`rust-full-shards` does not run for a pull request that changes only those. The
 following focused local targets are covered by the stronger full-workspace
 `cargo llvm-cov nextest --no-report --no-fail-fast --workspace --all-features --locked`
 execution in `rust-full-shards`:

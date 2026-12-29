@@ -72,8 +72,8 @@ const DRIVER_SESSION: &str = "0b6fd1c2-aaaa";
 /// seconds and nothing sleeps on wall time beyond these. The probe's and a
 /// CLI call's watchdogs are ceilings no call that answers waits out, so they
 /// are far past what the fake panel takes on a loaded machine. `AWAIT_SECONDS`
-/// is the least the setting allows, which scenario g waits out on both forges:
-/// its job is a real process, so the wait for it is on the machine's clock.
+/// is the least the setting allows. Scenario g waits it out on both forges by
+/// the clock of its job's fake host, which takes no time.
 pub const SHORT_SETTINGS: [(&str, &str); 9] = [
     ("AWAIT_SECONDS", "1"),
     ("AWAIT_POLL", "1"),

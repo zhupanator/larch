@@ -8,6 +8,7 @@ mod fixer_limit_tests {
     use crate::implement_epic_commands::{
         AwaitFileArgs, BriefArgs, FixerCheckArgs, Outcome, Run,
         fixing::{await_file_paced, fixer_check},
+        programs::set_test_programs,
         steps,
     };
     use larch_core::implement_epic::{
@@ -15,11 +16,13 @@ mod fixer_limit_tests {
         settings::Settings,
         table::{StateTable, Step, StepKind, StepState},
     };
+    use larch_test_support::{RecordedGit, git};
     use serde_json::json;
     use std::fmt::Write as _;
     use std::{
         fs,
         path::{Path, PathBuf},
+        sync::Arc,
     };
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -1104,18 +1107,14 @@ mod fixer_limit_tests {
     #[test]
     fn fixer_check_frees_the_build_output_of_the_rounds_fixers_alone() {
         let world = world(ForgeKind::GitHub, 2);
+        set_test_programs(Arc::new(RecordedGit::new("none")));
         let clones = dir(&world).join("clones");
         let target = |name: &str| clones.join(name).join("target");
         for name in ["fix-1", "fix-2", "fix-3", "fix-20", "s4-1"] {
             fs::create_dir_all(target(name)).expect("target");
             fs::write(clones.join(name).join("main.rs"), "source").expect("source");
             fs::write(target(name).join("CACHEDIR.TAG"), "mark").expect("mark");
-            let init = std::process::Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
-                .args(["init", "-q"])
-                .current_dir(clones.join(name))
-                .status()
-                .expect("git runs");
-            assert!(init.success());
+            git(&clones.join(name), &["init", "-q"]);
         }
         let brief = |name: &str| format!("a fresh clone at {}.\n", clones.join(name).display());
         put(&world, "brief-fix-2.md", &brief("fix-1"));

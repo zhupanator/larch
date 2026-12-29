@@ -72,6 +72,9 @@ pub const TEST_THREADS: u32 = 8;
 /// `RESUME_PERCENT` of it lets the next start.
 pub const MEMORY_LIMIT_KIB: u64 = 1024 * 1024;
 pub const RESUME_PERCENT: u64 = 75;
+/// From this many context switches of `fseventsd` on, a validation advises to
+/// restart the Mac. A hint, not a limit: see `fsevents.rs`.
+pub const RESTART_SWITCHES: u64 = 80_000_000;
 pub const MACHINE_RETRIES: u32 = 3;
 pub const MACHINE_WAIT_S: u64 = 45 * 60;
 

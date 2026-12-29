@@ -78,12 +78,14 @@ fn names(active: &[Active]) -> String {
     names.join(", ")
 }
 
-pub fn memory_kib(processes: &[Process]) -> u64 {
+pub fn fseventsd(processes: &[Process]) -> impl Iterator<Item = &Process> {
     processes
         .iter()
         .filter(|process| process.program.rsplit('/').next() == Some("fseventsd"))
-        .map(|process| process.rss_kib)
-        .sum()
+}
+
+pub fn memory_kib(processes: &[Process]) -> u64 {
+    fseventsd(processes).map(|process| process.rss_kib).sum()
 }
 
 impl Run<'_> {

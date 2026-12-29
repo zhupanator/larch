@@ -28,6 +28,8 @@ pub struct Step {
     pub cwd: PathBuf,
     /// The steps that must have passed before this one starts.
     pub needs: Vec<String>,
+    /// How long a call may take, where it is less than for others.
+    pub within: Option<Duration>,
 }
 
 impl Step {
@@ -38,6 +40,7 @@ impl Step {
             env: Vec::new(),
             cwd: cwd.to_owned(),
             needs: Vec::new(),
+            within: None,
         }
     }
 
@@ -261,12 +264,13 @@ impl Machine {
 impl Host for Machine {
     fn capture(&self, step: &Step) -> Result<(Option<i32>, String), String> {
         let (mut child, readers) = call(step)?;
-        let Some(status) = self.end_of(&mut child, &readers, self.answer_within)? else {
+        let within = step.within.unwrap_or(self.answer_within);
+        let Some(status) = self.end_of(&mut child, &readers, within)? else {
             let call: Vec<&str> = step.argv.iter().take(2).map(String::as_str).collect();
             let late = format!(
                 "`{}` did not end within {} s",
                 call.join(" "),
-                self.answer_within.as_secs()
+                within.as_secs()
             );
             let host = Self {
                 own_groups: self.own_groups,

@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use crate::ASKED;
 use crate::covered::{Answer, covered};
+use crate::fsevents;
 use crate::git::{Git, is_id};
 use crate::host::{Host, Machine, Step};
 use crate::pins::{DEADLINE_S, REPORTED_HEADS, VALIDATION};
@@ -439,7 +440,7 @@ impl Watch<'_> {
         }
         let ended = usable_request(&asked, &open.head).and_then(|request| {
             let status = self.wait_for(&request, open)?;
-            Ok((request, status))
+            Ok((request, fsevents::without_line(&status).to_owned()))
         });
         let (request, status) = match ended {
             Ok(ended) => ended,
@@ -1231,10 +1232,11 @@ mod tests {
     #[test]
     fn a_problem_of_the_machine_is_told_at_once_and_reports_no_check() {
         let scene = Scene::new();
-        scene.ends(&[("MACHINE fseventsd grew\n", None)]);
+        scene.ends(&[("MACHINE fseventsd grew\nfseventsd: 1 MB\n", None)]);
         scene.round();
         assert_eq!(scene.asked("gh pr comment"), 1);
         assert!(scene.comment().contains("fseventsd grew"));
+        assert!(!scene.comment().contains("1 MB"));
         scene.rounds(5);
         assert_eq!(scene.asked(" validate ARGS="), TRIES);
         assert_eq!(scene.asked("gh pr comment"), 2);

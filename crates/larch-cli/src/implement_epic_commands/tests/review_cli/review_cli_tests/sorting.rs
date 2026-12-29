@@ -697,13 +697,19 @@ mod sorting_tests {
         let [begin, _] = key_marks();
         setup.owed_finding(&call, &format!("the text `{begin}` is matched"));
         let args = round_of(&setup, "review", 1, &[("sonnet", &clones[1])]);
-        let why = run_panel(&setup, &args).expect_err("refused");
-        assert!(why.starts_with("round 1 is owed by codex"), "{why}");
         let sorting = setup.sorting_args(&clones[1]);
-        let why = setup
-            .sort_as(&sorting, None, pending())
-            .expect_err("refused");
-        assert!(why.starts_with("findings-1-codex.md is owed"), "{why}");
+        for carried in [false, true] {
+            if carried {
+                let names = ["findings-1-codex.md".to_owned()];
+                super::super::write_carried(&setup.dir(), &names).expect("carried");
+            }
+            let why = run_panel(&setup, &args).expect_err("refused");
+            assert!(why.starts_with("round 1 is owed by codex"), "{why}");
+            let why = setup
+                .sort_as(&sorting, None, pending())
+                .expect_err("refused");
+            assert!(why.starts_with("findings-1-codex.md is owed"), "{why}");
+        }
         assert!(!setup.dir().join("sort-1.md").exists());
     }
 

@@ -640,6 +640,53 @@ mod merge_target_tests {
         }
     }
 
+    /// The landing of `s1` at `heads`, given a sibling's PR too, the opened one
+    /// alone, and last the recorded and the opened one.
+    fn lands_with_the_opened(
+        world: &World,
+        project: &str,
+        [earlier, pr, theirs]: [&String; 3],
+        heads: &[String; 2],
+    ) {
+        let step_dir = world.run.step_dir("s1").expect("dir");
+        {
+            let mut state = world.forge.state();
+            state
+                .changes
+                .get_mut(pr)
+                .expect("pr")
+                .head
+                .clone_from(&heads[1]);
+            for head in heads {
+                let config = format!("{project}:{head}:.gitlab-ci.yml");
+                state.contents.insert(config, b"test: {}".to_vec());
+            }
+        }
+        for head in heads {
+            let green = vec![check("test", Conclusion::Success)];
+            world.forge.script_checks(project, head, vec![green]);
+        }
+        fs::remove_file(step_dir.join("findings-2.md")).expect("findings 2");
+        reviewed_at(&step_dir, &heads.join(","));
+        let land = |prs: &[&String]| {
+            let prs: Vec<String> = prs.iter().map(|pr| (*pr).clone()).collect();
+            let heads = heads.iter().cycle().take(prs.len()).cloned().collect();
+            block_on(land_given(
+                world.dyn_forge(),
+                &world.pace,
+                &world.run,
+                &FakeWorkspace::default(),
+                "s1",
+                Some((prs, heads)),
+            ))
+        };
+        let refused = land(&[earlier, pr, theirs]).expect_err("a sibling's");
+        assert!(refused.contains("it is step s2's"), "{refused}");
+        land(&[pr]).expect_err("the recorded one left out");
+        let landed = land(&[earlier, pr]).expect("land");
+        assert_eq!(landed.last(), Some(&"merged s1".to_owned()), "{landed:?}");
+    }
+
     /// #10081: a PR opened since the last hand-back is not in the state yet.
     /// The round's reservation has it, and the landing takes it (#10081). One
     /// of a sibling step, whose issue is the same, neither takes.
@@ -721,45 +768,13 @@ mod merge_target_tests {
                 .replace("into feature", "into 2-feature")
             );
 
-            // The landing, at the merge's head.
             let head = git(&repos.clone(), &["rev-parse", "HEAD"]);
-            let heads = vec![recorded.clone(), head.clone()];
-            {
-                let mut state = world.forge.state();
-                state
-                    .changes
-                    .get_mut(&pr)
-                    .expect("pr")
-                    .head
-                    .clone_from(&head);
-                for head in &heads {
-                    let config = format!("{project}:{head}:.gitlab-ci.yml");
-                    state.contents.insert(config, b"test: {}".to_vec());
-                }
-            }
-            for head in &heads {
-                let green = vec![check("test", Conclusion::Success)];
-                world.forge.script_checks(&project, head, vec![green]);
-            }
-            fs::remove_file(step_dir.join("findings-2.md")).expect("findings 2");
-            reviewed_at(&step_dir, &heads.join(","));
-            let land = |prs: &[&String]| {
-                let prs: Vec<String> = prs.iter().map(|pr| (*pr).clone()).collect();
-                let heads = heads.iter().cycle().take(prs.len()).cloned().collect();
-                block_on(land_given(
-                    world.dyn_forge(),
-                    &world.pace,
-                    &world.run,
-                    &FakeWorkspace::default(),
-                    "s1",
-                    Some((prs, heads)),
-                ))
-            };
-            let refused = land(&[&earlier, &pr, &theirs]).expect_err("a sibling's");
-            assert!(refused.contains("it is step s2's"), "{refused}");
-            land(&[&pr]).expect_err("the recorded one left out");
-            let landed = land(&[&earlier, &pr]).expect("land");
-            assert_eq!(landed.last(), Some(&"merged s1".to_owned()), "{landed:?}");
+            lands_with_the_opened(
+                &world,
+                &project,
+                [&earlier, &pr, &theirs],
+                &[recorded, head],
+            );
         }
     }
 

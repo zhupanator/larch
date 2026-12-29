@@ -1060,7 +1060,7 @@ mod fixer_limit_tests {
             state.changes.get_mut(&pr).expect("pr").description = words;
             drop(state);
             // The parts of a split share an issue.
-            table.get_mut("s5").expect("s5").mr = vec![pr.clone()];
+            table.get_mut("s5").expect("s5").mr = vec![pr];
             table.get_mut("s5").expect("s5").head = vec![HEAD.to_owned()];
             world.run.save_table(&table).expect("table");
             let refused = checked(&[]).expect_err("a sibling's");

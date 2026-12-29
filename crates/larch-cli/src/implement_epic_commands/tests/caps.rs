@@ -272,7 +272,7 @@ mod caps_tests {
                 let text = text.replacen("heads: ", &format!("heads: {KEPT},"), 1);
                 fs::write(path, text).expect("heads");
             }
-            let record = inputs(7, &[pr.clone(), later.clone()]);
+            let record = inputs(7, &[pr, later.clone()]);
             fs::write(dir(&world).join("inputs-7.md"), record.text()).expect("record");
             decide(&args(&world, "x")).expect("decided");
             assert_eq!(

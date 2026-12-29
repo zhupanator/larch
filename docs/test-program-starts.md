@@ -29,8 +29,7 @@ leaves each start as a line of `starts.tsv` in the folder. `count-starts summary
 A library, `crates/larch-test-support/starts/record.c`, records each start in
 the test programs, in `larch` and in an installed `git`. macOS's own programs, such
 as `/bin/sh` and `/usr/bin/env`, run without it: System Integrity Protection removes
-it, and where that is off, as on GitHub's Macs, they can't load it, so the recorder
-never passes it to them. A count is the same on both. So `PATH` begins with a
+it, and where that is off they can't load it, so the recorder never passes it to them. A count is the same on both. So `PATH` begins with a
 stand-in for every program on it. It records what these start by name, puts the
 library back and becomes the program.
 

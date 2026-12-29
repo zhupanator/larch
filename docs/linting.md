@@ -392,7 +392,7 @@ Some regression tests intentionally short-circuit on the enforced CI runners and
 
 ### macOS bash 3.2 regression coverage
 
-The PR creation surface now lives in `scripts/larch.sh pr create`. The `macOS tests` workflow runs its Rust and black-box parity tests on a Mac after each merge to `main`, so file-backed body handling, `--repo` threading, and fork-mode behavior are verified on the platform larch ships for. That run is informational: it blocks neither a pull request nor `/release`.
+The PR creation surface now lives in `scripts/larch.sh pr create`. `make validate` runs its Rust and black-box parity tests on a Mac before the merge, so file-backed body handling, `--repo` threading, and fork-mode behavior are verified on the platform larch ships for. GitHub's CI tests on Linux only. What no Mac covers is in `docs/validate.md`, "What covers macOS".
 
 ## Makefile Targets
 

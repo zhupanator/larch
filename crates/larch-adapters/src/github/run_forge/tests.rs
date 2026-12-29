@@ -849,6 +849,47 @@ mod github_run_forge_tests {
         }
     }
 
+    /// A repository that moves while the base branch's rules are read is a
+    /// move, and nothing more is asked under its old name (#10130).
+    #[test]
+    fn a_move_met_by_the_base_branchs_rules_is_no_stale_base() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(moved_beside_the_rules());
+    }
+
+    async fn moved_beside_the_rules() {
+        let cancellation = crate::runtime::Cancellation::new();
+        for met in [
+            "/repos/o/r/branches/main/protection",
+            "/repos/o/r/rules/branches/main",
+        ] {
+            let mut answers = main_with(json!({"enforce_admins": {"enabled": false}}), json!([]));
+            for answer in &mut answers {
+                if answer.1 == "/repos/o/r/pulls/7" {
+                    answer.3["mergeable_state"] = json!("blocked");
+                }
+                if answer.1 == approval_compare("main") {
+                    answer.3 = json!({"behind_by": 2, "merge_base_commit": {"sha": "m"}});
+                }
+                if answer.1 == met {
+                    (answer.2, answer.3) = (301, json!({"message": "Moved Permanently"}));
+                }
+            }
+            answers.push(("GET", "/repos/o/r", 301, json!({})));
+            let (service, log) = scripted(answers);
+            let read = GitHubRunForge::new(&service, &cancellation)
+                .read_change("o/r#7")
+                .await
+                .expect_err(met);
+            assert_eq!(read.kind, FailureKind::Moved, "{met}: {read}");
+            let log = log.lock().expect("log").clone();
+            let last = log.iter().rev().take(2).rev().collect::<Vec<_>>();
+            assert!(last[0].starts_with(&format!("GET {met} ")), "{log:?}");
+            assert!(last[1].starts_with("GET /repos/o/r "), "{log:?}");
+        }
+    }
+
     /// GitHub names one state alone: a PR that is behind and owes a review
     /// reads as owing it.
     #[test]

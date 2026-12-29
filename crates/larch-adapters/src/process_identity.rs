@@ -916,7 +916,9 @@ fn kernel_group_members(group: i32, in_time: &dyn Fn() -> bool) -> Option<Vec<i3
 /// The kernel makes each list at one moment. A member may still start another
 /// process and end, or leave the group, before it is looked at. The second list
 /// then names the new one, and the reading starts again. A process that both
-/// lists name, and that `group_of` can't find, has ended and waits to be reaped.
+/// lists name, and that `group_of` can't find, has ended and waits to be reaped,
+/// or is just being created: a second look after the second list tells them
+/// apart.
 ///
 /// A member may end right after it was looked at, so the answer can name one that
 /// has just gone, but it leaves nobody out.
@@ -931,6 +933,7 @@ fn settled_members(
     let mut before = listed()?;
     for _ in 0..3 {
         let mut members = Vec::new();
+        let mut missing = Vec::new();
         let mut left = false;
         for process_id in &before {
             if !in_time() {
@@ -939,12 +942,15 @@ fn settled_members(
             match group_of(*process_id) {
                 Ok(found) if found == group => members.push(*process_id),
                 Ok(_) => left = true,
-                Err(Errno::ESRCH) => {}
+                Err(Errno::ESRCH) => missing.push(*process_id),
                 Err(_) => return None,
             }
         }
         let after = listed()?;
-        if after == before && !left {
+        let ended = missing
+            .into_iter()
+            .all(|process_id| group_of(process_id) == Err(Errno::ESRCH));
+        if after == before && !left && ended {
             return Some(members);
         }
         before = after;
@@ -1150,6 +1156,16 @@ mod group_member_tests {
         // 5 left after it had started 3; 7 ended after it had started 4.
         assert_eq!(settled(&[&[1, 5], &[1, 3], &[1, 3]]), Some(vec![1, 3]));
         assert_eq!(settled(&[&[7], &[4], &[4]]), Some(vec![4]));
+        // 8 was still being created at the first look.
+        let looks = Cell::new(0);
+        let created = |process_id| match process_id {
+            8 if looks.replace(looks.get() + 1) == 0 => Err(Errno::ESRCH),
+            _ => Ok(9),
+        };
+        assert_eq!(
+            settled_members(lists(&[&[1, 8], &[1, 8], &[1, 8]]), created, 9, always),
+            Some(vec![1, 8])
+        );
         // A refusal, a list that fails, and a group that never settles.
         assert_eq!(settled(&[&[1, 6], &[1, 6]]), None);
         assert_eq!(settled(&[&[1]]), None);

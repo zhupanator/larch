@@ -13,7 +13,7 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
 | `make validate PR=<number>` | The same, and starts the receipt check of that pull request once the code passed. A failure is left to the worker below, which confirms it before anything is reported. |
 | `make validate-watch` | Starts the worker that does this for every open pull request, unless it runs. `make validate` and `make validate-quick` do so too. |
-| `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. |
+| `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. The first test that fails ends one wait at once: `WAIT ... failed already: <test>`. |
 
 Run `make validate` before a branch's first push and after each later change to
 its code. The checkout must be clean, since the receipt is for a commit.
@@ -55,7 +55,8 @@ at the same time:
    every lint problem shows at once.
 3. The fetch of the crates, that `Cargo.lock` is up to date, and the fetch of the
    advisories.
-4. Once these are there, dependency policy, Clippy, and one build for coverage.
+4. Once the crates are there, Clippy and one build for coverage. Once the
+   advisories are too, the dependency policy.
 5. With that build, all at once: the policy scan, `agent-sync`, `contains-pins`,
    plugin and bootstrap validation, the shell harnesses, and all tests with the
    doctests.
@@ -82,6 +83,11 @@ with a runner that prints each start and starts nothing. The programs must be
 those of the build, each once, and each must report that all its tests passed.
 They start through the usual runner, in a process group each, and the worker
 looks after them as after any step.
+
+A failed test is told at once, once for each program: the worker looks at what
+the programs have said every few seconds, writes `failed already: <test>` into
+`progress`, and `make validate-wait` says it. It is a hint to begin the repair.
+Only the end of the run is its result.
 
 A failed program ends no other. Together they are one step, `tests-and-doctests`,
 which fails with the last of them. Its log names the programs that passed, shows

@@ -354,7 +354,7 @@ impl Suite<'_> {
 }
 
 /// The tests that a program names as failed, each once.
-fn failed_tests(output: &str) -> BTreeSet<&str> {
+pub fn failed_tests(output: &str) -> BTreeSet<&str> {
     output
         .lines()
         .filter_map(|line| line.strip_prefix("test ")?.strip_suffix(" ... FAILED"))

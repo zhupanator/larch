@@ -232,7 +232,6 @@ crates/larch-cli/tests/audit_epic_run_panel.rs	lives	elapsed time	1	while starte
 crates/larch-cli/tests/audit_epic_run_panel.rs	lives	sleep	1	std::thread::sleep(Duration::from_millis(50));
 crates/larch-cli/tests/bgjob.rs	a_cancelled_wait_leaves_the_daemon_and_its_result_intact	child	1	waiter.wait().expect("reap the cancelled wait");
 crates/larch-cli/tests/bgjob.rs	a_cancelled_wait_leaves_the_daemon_and_its_result_intact	sleep	1	let script = r#"while [ ! -e "$1" ]; do sleep 0.1; done"#;
-crates/larch-cli/tests/bgjob.rs	a_cancelled_wait_leaves_the_daemon_and_its_result_intact	sleep	2	sleep(POLL);
 crates/larch-cli/tests/bgjob.rs	a_limited_reap_leaves_a_slow_epic_job_to_a_later_one	elapsed time	1	let took = started.elapsed();
 crates/larch-cli/tests/bgjob.rs	a_stop_goes_on_with_a_teardown_that_was_cut_short_after_its_term	child	1	cut_short.wait().expect("reap the first command");
 crates/larch-cli/tests/bgjob.rs	a_target_leader_can_exit_while_a_term_resistant_descendant_remains_owned	sleep	1	"sh -c 'trap \"\" TERM; echo $$ > \"$0\"; while true; do sleep 1; done' \"$0\" & exit 0",

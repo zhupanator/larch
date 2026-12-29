@@ -816,7 +816,7 @@ fn run_external_agent_fast_fails_a_codex_policy_rejection() {
     let _vendor = vendor_fixture(
         fixture.path(),
         "codex",
-        "#!/bin/sh\nprintf 'error=exec_command failed for bash: CreateProcess {\"message\":\"Rejected(blocked by policy)\"}\\n'\ni=0\nwhile [ $i -lt 300 ]; do sleep 1; i=$((i + 1)); done\necho survived\n",
+        "#!/bin/sh\nprintf 'error=exec_command failed for bash: CreateProcess {\"message\":\"Rejected(blocked by policy)\"}\\n'\nsleep 300\necho survived\n",
     );
     let output = fixture.path().join("codex.out");
     larch_with_fixture_vendor(fixture.path())

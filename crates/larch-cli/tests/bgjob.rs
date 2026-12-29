@@ -33,7 +33,15 @@ mod claims;
 const POLL: Duration = Duration::from_millis(100);
 /// Between two looks at a file or a PID, which start nothing.
 const QUICK_POLL: Duration = Duration::from_millis(20);
+/// How long a process that larch ends may take to be gone. With more time, its
+/// own end could be taken for larch's.
 const DEADLINE: Duration = Duration::from_secs(20);
+/// How long something that larch makes may take to be there. It only ends a test
+/// that hangs: on a busy machine a job took over twenty seconds to come to its end.
+const HANGS: Duration = Duration::from_mins(5);
+/// The budget, in seconds, of a job that must come to its own end. It is longer
+/// than [`HANGS`], so it never ends one.
+const AMPLE_BUDGET_S: &str = "600";
 
 struct Sandbox {
     root: TempDir,
@@ -236,8 +244,19 @@ fn wait_with_run_id(sandbox: &Sandbox, step: &str, tmpdir: &Path, run_id: &str) 
 }
 
 /// Poll `bgjob wait` until it stops reporting `WAIT`.
+/// Wait until the job has ended. The time is short, since many a job's program
+/// would end by itself a little later.
 fn wait_until_settled(sandbox: &Sandbox, step: &str, tmpdir: &Path) -> String {
-    let deadline = Instant::now() + DEADLINE;
+    wait_until_settled_within(DEADLINE, sandbox, step, tmpdir)
+}
+
+fn wait_until_settled_within(
+    limit: Duration,
+    sandbox: &Sandbox,
+    step: &str,
+    tmpdir: &Path,
+) -> String {
+    let deadline = Instant::now() + limit;
     let mut last = String::new();
     while Instant::now() < deadline {
         last = wait_once(sandbox, step, tmpdir, "1");
@@ -267,7 +286,7 @@ fn wait_for_second_poll(lease: &Path) {
         lease.modified().expect("time of the wait lease")
     };
     let first = modified();
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     while modified() == first {
         assert!(Instant::now() < deadline, "the wait never polled again");
         sleep(QUICK_POLL);
@@ -288,7 +307,7 @@ fn wait_until_settled_without_lease(sandbox: &Sandbox, step: &str, tmpdir: &Path
 }
 
 fn registry_row(sandbox: &Sandbox, step: &str) -> PathBuf {
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     while Instant::now() < deadline {
         let found = fs::read_dir(sandbox.registry())
             .expect("registry root")
@@ -370,7 +389,7 @@ fn assert_group_gone(pgid: i32, context: &str) {
 }
 
 fn wait_for_file(path: &Path, context: &str) {
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     while Instant::now() < deadline {
         if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
             return;
@@ -598,7 +617,7 @@ fn phase_process_pid(path: &Path) -> i32 {
 }
 
 fn direct_child_pid(parent: i32, context: &str) -> i32 {
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     let host = SystemProcessIdentityHost::new();
     while Instant::now() < deadline {
         if let Some(pid) = host.pgrep_children(parent).into_iter().next() {
@@ -1009,7 +1028,7 @@ fn completion_publication_crashes_recover_to_whole_output_sets() {
             .args(["bgjob", "start", "--step", &step])
             .arg("--tmpdir")
             .arg(&tmpdir)
-            .args(["--budget-s", "20", "--owner-pid", &owner_pid, "--sentinel"])
+            .args(["--budget-s", AMPLE_BUDGET_S, "--owner-pid", &owner_pid, "--sentinel"])
             .arg(&first)
             .arg("--sentinel")
             .arg(&second)
@@ -1028,7 +1047,8 @@ fn completion_publication_crashes_recover_to_whole_output_sets() {
         )
         .expect("kill completion daemon");
 
-        let settled = wait_until_settled(&sandbox, &step, &tmpdir);
+        // The worker has ended by now, and its budget outlasts this wait.
+        let settled = wait_until_settled_within(HANGS, &sandbox, &step, &tmpdir);
         let result = tmpdir.join("bgjob").join(format!("{step}.result.env"));
         assert!(
             settled.contains("BGJOB_STATUS=DONE"),
@@ -1086,7 +1106,7 @@ fn sentinel_publication_failure_retains_a_recoverable_transaction() {
         .args(["bgjob", "start", "--step", "sentinel-retry"])
         .arg("--tmpdir")
         .arg(&tmpdir)
-        .args(["--budget-s", "20", "--owner-pid", &owner_pid, "--sentinel"])
+        .args(["--budget-s", AMPLE_BUDGET_S, "--owner-pid", &owner_pid, "--sentinel"])
         .arg(&first)
         .arg("--sentinel")
         .arg(&blocked)
@@ -1095,7 +1115,7 @@ fn sentinel_publication_failure_retains_a_recoverable_transaction() {
         .expect("start blocked sentinel job");
     assert!(started.status.success(), "{started:?}");
     let row = registry_row(&sandbox, "sentinel-retry");
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     let retryable = loop {
         let output = wait_once(&sandbox, "sentinel-retry", &tmpdir, "1");
         if output.contains("BGJOB_RECOVERY=retryable") {
@@ -1158,7 +1178,7 @@ fn result_publication_failure_retains_a_recoverable_transaction() {
         .args(["bgjob", "start", "--step", "result-retry"])
         .arg("--tmpdir")
         .arg(&tmpdir)
-        .args(["--budget-s", "20", "--owner-pid", &owner_pid, "--sentinel"])
+        .args(["--budget-s", AMPLE_BUDGET_S, "--owner-pid", &owner_pid, "--sentinel"])
         .arg(&sentinel)
         .args(["--", "/bin/sh", "-c", "exit 0"])
         .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &phases)
@@ -1175,7 +1195,7 @@ fn result_publication_failure_retains_a_recoverable_transaction() {
     fs::write(phases.join("before-result-publication.release"), "")
         .expect("release result barrier");
 
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     let retryable = loop {
         let output = wait_once(&sandbox, "result-retry", &tmpdir, "1");
         if output.contains("BGJOB_RECOVERY=retryable") {
@@ -1402,7 +1422,7 @@ fn start_landing(
 }
 
 fn written_pid(path: &Path) -> i32 {
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     while Instant::now() < deadline {
         if let Ok(text) = fs::read_to_string(path)
             && let Some(pid) = text.strip_suffix('\n').and_then(|pid| pid.parse().ok())
@@ -2385,7 +2405,7 @@ fn dead_daemon_retains_a_completed_worker_when_the_terminal_marker_is_missing() 
     )
     .expect("kill paused daemon");
 
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     let retryable = loop {
         let output = wait_once(&sandbox, "terminal-marker-missing", &tmpdir, "1");
         if output.contains("BGJOB_RECOVERY=retryable") {

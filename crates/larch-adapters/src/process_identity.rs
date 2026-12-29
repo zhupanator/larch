@@ -12,6 +12,14 @@ use larch_core::{
 };
 
 const SYSTEM_HOST_UTILITY_PATH: &str = "/usr/bin:/bin";
+/// How much one utility may print.
+const ANSWER_LIMIT: NonZeroUsize = NonZeroUsize::new(1024 * 1024).unwrap();
+/// How much `ps` may print of every process with its arguments.
+///
+/// One process alone may have 1 MiB of them. On a Mac with several builds the
+/// list passed half of that, and a list that is cut counts as none. Only what is
+/// printed takes memory.
+const PROCESS_LIST_LIMIT: NonZeroUsize = NonZeroUsize::new(64 * 1024 * 1024).unwrap();
 #[cfg(target_os = "macos")]
 use nix::errno::Errno;
 use nix::{
@@ -87,7 +95,7 @@ impl SystemProcessIdentityHost {
         arguments: &[&str],
         timeout: Duration,
     ) -> Result<(i32, String), ProcessErrorKind> {
-        self.host_utility_output(program, arguments, timeout)
+        self.host_utility_output(program, arguments, timeout, ANSWER_LIMIT)
             .and_then(|output| exit_code_and_stdout(&output))
     }
 
@@ -96,6 +104,7 @@ impl SystemProcessIdentityHost {
         program: HostUtilityProgram,
         arguments: &[&str],
         timeout: Duration,
+        limit: NonZeroUsize,
     ) -> Result<ProcessOutput, ProcessErrorKind> {
         let left = self
             .probes_until
@@ -111,7 +120,7 @@ impl SystemProcessIdentityHost {
             self.working_directory.clone(),
             timeout,
             Duration::from_secs(1),
-            NonZeroUsize::new(1024 * 1024).unwrap_or(NonZeroUsize::MIN),
+            limit,
         )
         .map_err(|_| ProcessErrorKind::Input)?;
         // `lstart` is persisted in session-setup markers and must remain
@@ -266,6 +275,7 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
                 "-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=",
             ],
             PROCESS_IDENTITY_PS_TIMEOUT,
+            ANSWER_LIMIT,
         );
         parse_process_table(&whole_stdout(&answer.ok()?)?, |process_id| {
             getsid(Some(Pid::from_raw(process_id))).map(Pid::as_raw)
@@ -273,32 +283,14 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
     }
 
     fn list_processes(&self) -> Option<Vec<(i32, String)>> {
-        let answer = self.host_utility_output(
-            HostUtilityProgram::Ps,
-            &["-A", "-o", "pid=", "-o", "args="],
-            Duration::from_secs(30),
-        );
-        let stdout = whole_stdout(&answer.ok()?)?;
-        let mut rows = Vec::new();
-        for line in stdout.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let mut parts = trimmed.splitn(2, char::is_whitespace);
-            let Some(process_id_text) = parts.next() else {
-                continue;
-            };
-            if !process_id_text.bytes().all(|byte| byte.is_ascii_digit()) {
-                continue;
-            }
-            let Ok(process_id) = process_id_text.parse::<i32>() else {
-                continue;
-            };
-            let command = parts.next().unwrap_or("").trim_start().to_owned();
-            rows.push((process_id, command));
-        }
-        Some(rows)
+        read_process_list(|limit| {
+            self.host_utility_output(
+                HostUtilityProgram::Ps,
+                &["-A", "-o", "pid=", "-o", "args="],
+                Duration::from_secs(30),
+                limit,
+            )
+        })
     }
 
     fn resolve_path(&self, path: &str) -> String {
@@ -782,6 +774,34 @@ const fn to_nix_signal(signal: TerminateSignal) -> Signal {
     }
 }
 
+/// Every process with its command line, from what `ask` prints within a limit.
+/// `None` when that isn't the whole list.
+fn read_process_list(
+    ask: impl FnOnce(NonZeroUsize) -> Result<ProcessOutput, ProcessErrorKind>,
+) -> Option<Vec<(i32, String)>> {
+    let stdout = whole_stdout(&ask(PROCESS_LIST_LIMIT).ok()?)?;
+    let mut rows = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let Some(process_id_text) = parts.next() else {
+            continue;
+        };
+        if !process_id_text.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(process_id) = process_id_text.parse::<i32>() else {
+            continue;
+        };
+        let command = parts.next().unwrap_or("").trim_start().to_owned();
+        rows.push((process_id, command));
+    }
+    Some(rows)
+}
+
 /// Read `ps` rows of pid, ppid, pgid and state, with each session from
 /// `session_of`. An exited, unreaped process and one that went since have no
 /// row. A row out of form or a session that cannot be read leaves no table.
@@ -916,6 +936,30 @@ mod tests {
         assert_eq!(
             super::search_failed(&denied).kind(),
             std::io::ErrorKind::Other
+        );
+    }
+
+    #[test]
+    fn a_long_list_of_processes_is_read_whole_and_a_cut_one_not_at_all() {
+        // Eight compilers with half a MiB of arguments each.
+        let arguments = "a".repeat(512 * 1024);
+        let line = format!("rustc {arguments}");
+        let list = (1..=8).fold(String::new(), |list, pid| list + &format!("{pid} {line}\n"));
+        let printed = |limit: usize| {
+            ProcessOutput::new(
+                ProcessStatus::new(true, Some(0)),
+                list.as_bytes()[..limit.min(list.len())].to_vec(),
+                Vec::new(),
+                limit < list.len(),
+                false,
+            )
+        };
+        let read = super::read_process_list(|limit| Ok(printed(limit.get()))).expect("whole");
+        assert_eq!(read.len(), 8);
+        assert_eq!(read[7], (8, line));
+        assert_eq!(
+            super::read_process_list(|_| Ok(printed(list.len() - 1))),
+            None
         );
     }
 

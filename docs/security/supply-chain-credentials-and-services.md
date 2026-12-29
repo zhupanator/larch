@@ -566,7 +566,8 @@ in production. They also reject `bin/larch` and
 `cargo build` output and does not execute the resulting binary directly. Only
 verified bootstrap owners may do that. The command registry requires a unique shared
 clean-install fixture for each live Rust-owned selector that has a production
-caller or belongs to one of its `INSTALLED_CASE_DOMAINS`. The built executable
+caller or belongs to one of its `INSTALLED_CASE_DOMAINS`, except
+`bootstrap self-check`, which the launcher itself runs. The built executable
 must dispatch each fixture. The fixtures of `implement-epic`, the one domain whose
 words `scripts/larch.sh` reads, and four others also start without `bin/larch`
 and go through that script, which verifies version and target before dispatch.

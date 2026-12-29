@@ -3775,6 +3775,10 @@ fn the_verified_clean_install_script_dispatches_what_it_is_given() {
 /// for, and `kept_root`, before the `$2`, is a run's. So a case of any other
 /// domain needs no launcher of its own. A new line here needs one if it asks more.
 #[test]
+#[allow(
+    clippy::literal_string_with_formatting_args,
+    reason = "the lines are the shell's"
+)]
 fn the_launcher_reads_the_words_of_one_domain_alone() {
     let launcher = fs::read_to_string(repo_root().join("scripts/larch.sh")).expect("launcher");
     let words = regex::Regex::new(r"\$\{?[#!]?[0-9@*#]|\bshift\b|\bBASH_ARG").expect("pattern");
@@ -3785,7 +3789,13 @@ fn the_launcher_reads_the_words_of_one_domain_alone() {
         let lines = body.lines().map(str::trim);
         lines.filter(|line| words.is_match(line)).collect()
     };
-    assert_eq!(launcher.lines().last(), Some("main \"$@\""));
+    let mut inside = false;
+    let outside = launcher.lines().filter(|line| {
+        let opens = line.ends_with("() {") || line.ends_with("() (");
+        inside = opens || inside && !matches!(*line, "}" | ")");
+        !inside && words.is_match(line) && !line.starts_with('#')
+    });
+    assert_eq!(outside.collect::<Vec<_>>(), [r#"main "$@""#]);
     assert_eq!(
         reads("main"),
         [

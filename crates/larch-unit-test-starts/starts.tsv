@@ -151,8 +151,8 @@ release_stage::tests::validate_draft_rejects_merge_commit_drift_incomplete_asset
 research_step_commands::tests::an_operator_confirms_edits_or_aborts	-	false	1	a process that fails
 research_step_commands::tests::an_operator_confirms_edits_or_aborts	-	true	1	a process that has ended, or one without an effect
 scout_commands::tests::dynamic_diff_mode_stages_context_and_publishes_the_claude_winner	-	claude.sh	1	the call of a panel's CLI: its start, streams and end
-unit_test_starts::a_start_by_larchs_own_runner_fails_the_run	-	self	1	runs itself again with a start that fails the run
-unit_test_starts::each_listed_test_is_one_of_this_executable	-	self	1	asks itself for its tests
+unit_test_starts::tests::a_start_by_larchs_own_runner_fails_the_run	-	self	1	runs itself again with a start that fails the run
+unit_test_starts::tests::each_listed_test_is_one_of_this_executable	-	self	1	asks itself for its tests
 validate_merged_commands::tests::prepare_selects_squash_merges_from_a_history_without_merge_commits	-	self	1	runs itself again in a process with an environment of its own
 waterfall_commands::tests::a_shutdown_after_a_bounded_child_waits_for_a_launch	-	self	1	runs itself again in a process with an environment of its own
 waterfall_commands::tests::a_shutdown_after_a_bounded_child_waits_for_a_launch	child	larch.sh	1	the shutdown waits for a launch that ends slowly

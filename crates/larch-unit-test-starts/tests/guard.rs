@@ -1,7 +1,15 @@
 //! What the guard sees and what it leaves alone. Each `probe_*` runs in a process
 //! of its own, since a violation fails the process.
 
-use std::{os::unix::process::CommandExt, process::Command, sync::mpsc, thread};
+use std::{
+    os::unix::process::CommandExt,
+    process::Command,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+};
 
 use larch_unit_test_starts::starting_programs;
 
@@ -9,7 +17,7 @@ use larch_unit_test_starts::starting_programs;
 const GUARD: &str = "larch-unit-test-starts: ";
 
 /// The probe, whether it ends well, and what the guard says.
-const PROBES: [(&str, bool, &[&str]); 21] = [
+const PROBES: [(&str, bool, &[&str]); 23] = [
     ("probe_nothing", true, &[]),
     ("probe_listed", true, &[]),
     ("probe_failed_launches", true, &[]),
@@ -85,6 +93,12 @@ const PROBES: [(&str, bool, &[&str]); 21] = [
         &["started another program named self, which isn't on its list"],
     ),
     ("probe_many", false, &["and 4 more starts"]),
+    (
+        "probe_no_room",
+        false,
+        &["there was no room for 2 more starts"],
+    ),
+    ("probe_reused_threads", true, &[]),
     ("probe_panics", false, &["the test's own words"]),
 ];
 
@@ -380,13 +394,54 @@ fn probe_replaced() {
     let _ = Command::new("true").exec();
 }
 
-/// More than the guard has room for.
+/// More violations than are told one by one.
 #[test]
 #[ignore = "a probe"]
 fn probe_many() {
     for _ in 0..68 {
         start("true");
     }
+}
+
+/// More launches than the guard has records for. Those that fail count for nothing.
+#[test]
+#[ignore = "a probe"]
+fn probe_no_room() {
+    for _ in 0..32_768 {
+        assert!(Command::new("/no/such/program").spawn().is_err());
+    }
+    start("true");
+    assert!(fork_and_start("true").is_ok());
+}
+
+/// The number of a joined thread comes again at once in another one, while the
+/// allowance opens and closes.
+#[test]
+#[ignore = "a probe"]
+fn probe_reused_threads() {
+    let ended = AtomicBool::new(false);
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while !ended.load(Ordering::Relaxed) {
+                    drop(thread::spawn(|| ()));
+                    thread::spawn(|| ()).join().expect("a thread");
+                }
+            });
+        }
+        // Whatever fails here ends the others too.
+        let open_and_close = thread::Builder::new().name("probe_reused_threads".to_owned());
+        let done = open_and_close.spawn(|| {
+            for _ in 0..2_000 {
+                drop(starting_programs());
+            }
+            let _starts = starting_programs();
+            start("true");
+        });
+        let done = done.expect("a thread").join();
+        ended.store(true, Ordering::Relaxed);
+        done.expect("the allowances");
+    });
 }
 
 #[test]

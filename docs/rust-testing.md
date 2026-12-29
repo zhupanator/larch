@@ -560,9 +560,14 @@ It protects from accidents, not from intent. It doesn't see:
 - which test asked, where a thread serves several tests, as in a runtime that they
   share: it has the allowance of the test that made it. While that test runs, a start
   that another test asks of this thread counts for it, and passes if it is listed;
+- the program of `fexecve`, and of `execveat` without a name, on Linux: the line says
+  `a file that is open`;
+- `/bin/cp` on Linux, by which `larch-test-support` writes the scripts of tests,
+  whichever test comes first. Linux runs no file that is open for writing, and
+  the forked child of another thread can hold one open that the test wrote itself;
 - the full name of a test that isn't on the list, when many tests share a
   process: Linux keeps 15 bytes of a thread's name and macOS 63. The program's
-  name is always whole. Run the tests with `cargo nextest`, or one alone, for the
+  name is whole otherwise. Run the tests with `cargo nextest`, or one alone, for the
   test's name.
 
 `larch lint rule subprocess-via-runner` covers the source of every crate: each

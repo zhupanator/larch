@@ -3395,6 +3395,7 @@ name = "larch-unit-test-starts"
 version = "61.2.1"
 dependencies = [
  "cc",
+ "syn 3.0.10",
 ]
 
 [[package]]

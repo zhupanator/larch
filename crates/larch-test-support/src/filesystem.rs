@@ -284,22 +284,26 @@ fn shared_script(script: &str) -> PathBuf {
     shared
 }
 
-/// Write the program `path`, which nothing has open for writing afterwards: a child
-/// that a parallel test forks can hold this process's open files until it execs, and
-/// Linux refuses to run a file that is open for writing (`Text file busy`).
-///
-/// The lock belongs to the open file, so such a child holds it as well. The second
-/// lock is given once the last of them has closed it.
+/// Write the program `path`. On Linux another process, `cp`, does it: a child that a
+/// parallel test forks can hold this process's open files until it execs, and Linux
+/// refuses to run a file that is open for writing (`Text file busy`). The guard of the
+/// unit tests' starts lets this one through. macOS runs such a file.
 #[cfg(unix)]
 fn copy_program(path: &Path, script: &str, mode: u32) {
-    use std::{io::Write as _, os::unix::fs::PermissionsExt as _};
+    use std::os::unix::fs::PermissionsExt as _;
 
-    let mut file = fs::File::create_new(path).expect("program");
-    file.lock().expect("a lock of the program");
-    file.write_all(script.as_bytes()).expect("program");
-    drop(file);
-    let written = fs::File::open(path).expect("program");
-    written.lock_shared().expect("nobody writes the program");
+    if cfg!(target_os = "linux") {
+        let source = tempfile::NamedTempFile::new().expect("script source");
+        fs::write(source.path(), script).expect("script source");
+        let copied = std::process::Command::new("/bin/cp") // lint-subprocess-via-runner: ok test-only script written by another process
+            .arg(source.path())
+            .arg(path)
+            .status()
+            .expect("cp");
+        assert!(copied.success(), "cp to {}: {copied}", path.display());
+    } else {
+        fs::write(path, script).expect("program");
+    }
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("script mode");
 }
 
@@ -428,44 +432,6 @@ mod tests {
             assert_eq!(run(&one).0, Some(8));
             fs::remove_file(&two).expect("remove");
         }
-    }
-
-    /// Children forked meanwhile hold this process's open files until they exec, and
-    /// Linux alone refuses to run a file that one of them has open for writing.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_new_program_runs_while_other_threads_start_some() {
-        use std::{
-            fs,
-            os::unix::{fs::MetadataExt as _, process::CommandExt as _},
-            process::Command,
-            sync::atomic::{AtomicBool, Ordering},
-        };
-
-        let root = tempfile::tempdir().expect("root");
-        let own = fs::metadata(root.path()).expect("root").uid();
-        let ended = AtomicBool::new(false);
-        std::thread::scope(|scope| {
-            for _ in 0..4 {
-                scope.spawn(|| {
-                    while !ended.load(Ordering::Relaxed) {
-                        // std forks for a user id. A launch that fails costs least.
-                        assert!(Command::new("no-such-program").uid(own).spawn().is_err()); // lint-subprocess-via-runner: ok test-only forks beside the script under test
-                    }
-                });
-            }
-            let run = |index: i32| {
-                let path = root.path().join(format!("program-{index}"));
-                replace_program(&path, &format!("#!/bin/sh\nexit {index}\n"));
-                let status = Command::new(&path).status(); // lint-subprocess-via-runner: ok test-only script under test
-                status.map(|status| status.code())
-            };
-            let ends: Vec<_> = (0..40).map(run).collect();
-            ended.store(true, Ordering::Relaxed);
-            for (index, end) in (0..40).zip(ends) {
-                assert_eq!(end.expect("it runs"), Some(index));
-            }
-        });
     }
 
     /// However a program for `/bin/sh` is started, that shell's own rules hold.

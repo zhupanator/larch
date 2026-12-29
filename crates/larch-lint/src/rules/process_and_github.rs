@@ -1,6 +1,6 @@
 //! Enforce the Rust process and GitHub-command ownership seams.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use syn::{
     Expr, ExprCall, ExprMethodCall, ExprPath, ItemFn, ItemMod, ItemUse, LitStr, Macro, Token, UseTree,
@@ -154,7 +154,7 @@ fn check_repository(
                     continue;
                 }
                 let line = source.lines().nth(other.line - 1).unwrap_or_default();
-                if suppression::reason(line, &suppression_token)?.is_none() {
+                if other.replaces_test || suppression::reason(line, &suppression_token)?.is_none() {
                     let line = u32::try_from(other.line).unwrap_or(u32::MAX);
                     findings.push(Finding::new(path.as_str(), line, other.message));
                 }
@@ -217,6 +217,8 @@ struct DetectedCall {
 const REFERENCE_MESSAGE: &str = "hands on process Command::new; route through the shared runner";
 const EXEC_MESSAGE: &str = "calls exec() of a command; route through the shared runner";
 const FUNCTION_MESSAGE: &str = "starts a program by a function of the system; route through the shared runner";
+/// No reason makes it right.
+const REPLACED_MESSAGE: &str = "replaces the process of the tests by another program; start one instead";
 const NAME_MESSAGE: &str = "names a thread as only larch-unit-test-starts may";
 
 /// A start of a program in another way than a call of `Command::new`.
@@ -225,6 +227,7 @@ struct OtherStart {
     line: usize,
     message: &'static str,
     in_test: bool,
+    replaces_test: bool,
 }
 
 #[derive(Default)]
@@ -233,10 +236,12 @@ struct CommandVisitor {
     calls: Vec<DetectedCall>,
     others: Vec<OtherStart>,
     path: String,
-    /// The local names of the functions that start a program.
-    starting: BTreeSet<String>,
+    /// The functions that start a program, by their local names.
+    starting: BTreeMap<String, String>,
     /// The local names of what has a method `exec` that starts one.
     execs: BTreeSet<String>,
+    /// Whether one of them is `cargo_metadata`'s.
+    metadata: bool,
     in_test: bool,
 }
 
@@ -275,13 +280,19 @@ impl CommandVisitor {
     fn know_exec(&mut self, name: &str, local: &str) {
         if ["CommandExt", "MetadataCommand"].contains(&name) {
             self.execs.insert(local.to_owned());
+            self.metadata |= name == "MetadataCommand";
         }
     }
 
     /// The names that `tree` gives to what starts a program.
     fn collect_starts(&mut self, tree: &UseTree) {
         let (name, local) = match tree {
-            UseTree::Path(path) => return self.collect_starts(&path.tree),
+            UseTree::Path(path) => {
+                if matches!(*path.tree, UseTree::Glob(_)) {
+                    self.collect_all_of(&path.ident.to_string());
+                }
+                return self.collect_starts(&path.tree);
+            }
             UseTree::Group(group) => {
                 return group.items.iter().for_each(|item| self.collect_starts(item));
             }
@@ -290,9 +301,22 @@ impl CommandVisitor {
             UseTree::Glob(_) => return,
         };
         if STARTING_FUNCTIONS.contains(&name.as_str()) {
-            self.starting.insert(local.clone());
+            self.starting.insert(local.clone(), name.clone());
         }
         self.know_exec(&name, &local);
+    }
+
+    /// The names that `use …::module::*` brings of what starts a program.
+    fn collect_all_of(&mut self, module: &str) {
+        match module {
+            "libc" | "spawn" | "unistd" => {
+                let names = STARTING_FUNCTIONS.map(|name| (name.to_owned(), name.to_owned()));
+                self.starting.extend(names);
+            }
+            "process" => self.know_exec("CommandExt", "CommandExt"),
+            "cargo_metadata" => self.know_exec("MetadataCommand", "MetadataCommand"),
+            _ => {}
+        }
     }
 
     fn other(&mut self, span: proc_macro2::Span, message: &'static str) {
@@ -300,7 +324,34 @@ impl CommandVisitor {
             line: span.start().line,
             message,
             in_test: self.in_test,
+            replaces_test: false,
         });
+    }
+
+    /// An `exec`, by a function or a method.
+    fn replacement(&mut self, span: proc_macro2::Span, message: &'static str) {
+        let message = if self.in_test { REPLACED_MESSAGE } else { message };
+        self.other(span, message);
+        if let Some(other) = self.others.last_mut() {
+            other.replaces_test = self.in_test;
+        }
+    }
+
+    /// `exec` of a command, or of `cargo_metadata`'s, which starts Cargo and returns.
+    fn exec(&mut self, span: proc_macro2::Span) {
+        if self.metadata {
+            self.other(span, EXEC_MESSAGE);
+        } else {
+            self.replacement(span, EXEC_MESSAGE);
+        }
+    }
+
+    fn function(&mut self, span: proc_macro2::Span, name: &str) {
+        if name.contains("exec") {
+            self.replacement(span, FUNCTION_MESSAGE);
+        } else {
+            self.other(span, FUNCTION_MESSAGE);
+        }
     }
 }
 
@@ -344,12 +395,15 @@ impl<'ast> Visit<'ast> for CommandVisitor {
             .map(|segment| segment.ident.to_string())
             .collect();
         match segments.as_slice() {
-            [name] if self.starting.contains(name) => self.other(path.span(), FUNCTION_MESSAGE),
+            [name] if self.starting.contains_key(name) => {
+                let name = self.starting[name].clone();
+                self.function(path.span(), &name);
+            }
             [.., name] if segments.len() > 1 && STARTING_FUNCTIONS.contains(&name.as_str()) => {
-                self.other(path.span(), FUNCTION_MESSAGE);
+                self.function(path.span(), name);
             }
             [.., owner, name] if name == "exec" && self.execs.contains(owner) => {
-                self.other(path.span(), EXEC_MESSAGE);
+                self.exec(path.span());
             }
             _ => {}
         }
@@ -360,7 +414,7 @@ impl<'ast> Visit<'ast> for CommandVisitor {
     /// name without an argument, in a file that names one of the two.
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
         if call.method == "exec" && call.args.is_empty() && !self.execs.is_empty() {
-            self.other(call.method.span(), EXEC_MESSAGE);
+            self.exec(call.method.span());
         }
         if call.method == "name" {
             let mut words = NameWords::default();
@@ -576,6 +630,30 @@ mod tests {
                 (7, super::EXEC_MESSAGE),
                 (8, super::FUNCTION_MESSAGE),
                 (10, super::NAME_MESSAGE),
+            ]
+        );
+        // By a glob, and in a test, where no reason makes it right.
+        let source = r#"
+            use nix::unistd::*;
+            use std::os::unix::process::*;
+            #[test]
+            fn replaced() {
+                execvpe(name, arguments, variables);
+                command.exec();
+                libc::posix_spawnp(a, b, c, d, e, f);
+            }
+        "#;
+        let (_, others) = super::starts_from_source(source, "src/example.rs").expect("source");
+        let others: Vec<_> = others
+            .iter()
+            .map(|other| (other.line, other.message, other.replaces_test))
+            .collect();
+        assert_eq!(
+            others,
+            [
+                (6, super::REPLACED_MESSAGE, true),
+                (7, super::REPLACED_MESSAGE, true),
+                (8, super::FUNCTION_MESSAGE, false),
             ]
         );
         // A query's `exec()` starts nothing.

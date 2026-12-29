@@ -1525,6 +1525,7 @@ mod tests {
             table.remove(&[WORKER, WRAPPER, CLI]);
             table.now.set(Duration::ZERO);
             let end = groups.confirm_absent(&table, until);
+            assert!(!end.terminated);
             assert_eq!(end.reason, TABLE_UNREADABLE);
             assert_eq!(table.now.get(), took);
         }

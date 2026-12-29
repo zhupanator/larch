@@ -2050,7 +2050,7 @@ invocation_no_flags\t11\tscripts/demo.sh\t\t\t\tu2\n",
             ExitCode::from(RC2)
         );
         assert_eq!(
-            captured_process_text(&Command::new("true").output().expect("true")).0,
+            captured_process_text(&Command::new("true").output().expect("true")).0, // lint-subprocess-via-runner: ok the test reads what a real process printed
             0
         );
         assert_eq!(plugin_root_for_commands(), plugin_root());

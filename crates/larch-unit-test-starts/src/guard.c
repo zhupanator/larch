@@ -26,7 +26,7 @@
 #include <mach-o/dyld.h>
 #endif
 
-// Written by build.rs from starts.tsv: `struct row { int group; const char *program; int most; }
+// Written by build.rs from starts.tsv: `struct row { int group; const char *program; int least, most; }
 // rows[ROWS]` and `const char *const groups[GROUPS]`.
 #include "table.h"
 
@@ -44,13 +44,13 @@ struct violation {
 
 // Shared with forked children, which count an exec before it.
 static struct {
-  atomic_int lost, twice;
+  atomic_int lost, twice, left;
   atomic_int counts[ROWS + 1];
   struct violation violations[VIOLATIONS];
 } *shared;
 
 static struct {
-  atomic_int open;
+  atomic_int open, complete;
   atomic_uint generation;
 } opened[GROUPS + 1];
 
@@ -59,6 +59,7 @@ static struct {
 struct allowance {
   int group;  // from 1, 0 for none
   unsigned generation;
+  int owner;  // the thread that `starting_programs` gave it, not one made by it
   char by[NAME];  // the first named thread among those that made this one
 };
 static __thread struct allowance mine;
@@ -102,19 +103,22 @@ static void know_thread(void) {
 
 // `starting_programs` tells its thread's allowance by a thread that it makes and
 // waits for: safe Rust has no other way to call C. `starts:<n>` gives the thread's
-// maker the allowance of group n, `stops:<n>` ends it.
+// maker the allowance of group n, `stops:<n>` ends it, and so does `fails:<n>` in a
+// test that panics.
 static void obey(const char *name, struct allowance *maker) {
-  int start = !strncmp(name, "starts:", 7), stop = !strncmp(name, "stops:", 6);
-  if (!start && !stop) return;
+  int start = !strncmp(name, "starts:", 7), stop = !strncmp(name, "stops:", 6), fail = !strncmp(name, "fails:", 6);
+  if (!start && !stop && !fail) return;
   int group = atoi(strchr(name, ':') + 1);
   if (group < 1 || group > GROUPS) return;
-  if (stop) {
+  if (!start) {
+    atomic_store(&opened[group].complete, stop);
     atomic_store(&opened[group].open, 0);
-    maker->group = 0;
+    maker->group = maker->owner = 0;
   } else if (maker->group || atomic_exchange(&opened[group].open, 1)) {
     atomic_fetch_add(&shared->twice, 1);
   } else {
     maker->group = group;
+    maker->owner = 1;
     maker->generation = atomic_fetch_add(&opened[group].generation, 1) + 1;
   }
 }
@@ -163,7 +167,9 @@ static void take_back(struct counted it) {
 }
 
 static void settle(void) {
-  if (getpid() != process) return;
+  // A run that compares the stored answers of git with the installed one
+  // (`make check-whole-run-git`) is no run of unit tests: git is what it is for.
+  if (getpid() != process || getenv("LARCH_COLLECT_GIT")) return;
   int bad = 0;
   for (int i = 0; i < VIOLATIONS; i++)
     // A tentative one is an exec that didn't return, since its child is gone or runs the program.
@@ -173,14 +179,19 @@ static void settle(void) {
     }
   for (int i = 0; i < ROWS; i++) {
     int n = atomic_load(&shared->counts[i]);
-    if (n <= rows[i].most) continue;
-    fprintf(stderr, "larch-unit-test-starts: %s started %s %d times, at most %d are on its list\n", groups[rows[i].group - 1], rows[i].program, n, rows[i].most);
+    if (n > rows[i].most)
+      fprintf(stderr, "larch-unit-test-starts: %s started %s %d times, at most %d are on its list\n", groups[rows[i].group - 1], rows[i].program, n, rows[i].most);
+    else if (n < rows[i].least && atomic_load(&opened[rows[i].group].complete))
+      fprintf(stderr, "larch-unit-test-starts: %s started %s %d times, at least %d are on its list: lower it\n", groups[rows[i].group - 1], rows[i].program, n, rows[i].least);
+    else
+      continue;
     bad = 1;
   }
-  int lost = atomic_load(&shared->lost), twice = atomic_load(&shared->twice);
+  int lost = atomic_load(&shared->lost), twice = atomic_load(&shared->twice), left = atomic_load(&shared->left);
   if (lost) fprintf(stderr, "larch-unit-test-starts: and %d more starts\n", lost);
   if (twice) fprintf(stderr, "larch-unit-test-starts: a test had its allowance twice at a time\n");
-  if (!bad && !lost && !twice) return;
+  if (left) fprintf(stderr, "larch-unit-test-starts: a test ended without the end of its allowance\n");
+  if (!bad && !lost && !twice && !left) return;
   fprintf(stderr, "larch-unit-test-starts: FAILED, whatever the tests say. A unit test starts no program: see docs/rust-testing.md, \"Programs in unit tests\"\n");
   fflush(NULL);
   _exit(101);
@@ -287,8 +298,14 @@ static void *begin(void *given) {
   struct thread thread = *(struct thread *)given;
   free(given);
   mine = thread.given;
+  mine.owner = 0;
   void *result = thread.run(thread.argument);
   char name[NAME] = "";
+  // The value of `starting_programs` was forgotten or put away: nobody has it now.
+  if (mine.owner) {
+    atomic_store(&opened[mine.group].open, 0);
+    atomic_fetch_add(&shared->left, 1);
+  }
   // Its maker waits for a thread of these names, so `maker` is still there.
   if (!pthread_getname_np(pthread_self(), name, sizeof name)) obey(name, thread.maker);
   return result;

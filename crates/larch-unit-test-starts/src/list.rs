@@ -1,5 +1,5 @@
-/// One line of the list: a test may start a program this many times in the life of
-/// its process.
+/// One line of the list: a test starts a program this often in the life of its
+/// process, neither more nor less.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Row<'a> {
     pub test: &'a str,
@@ -7,6 +7,7 @@ pub struct Row<'a> {
     pub mode: &'a str,
     /// The last part of its path; `self` for the test executable.
     pub program: &'a str,
+    pub least: u16,
     pub most: u16,
 }
 
@@ -22,7 +23,7 @@ pub fn rows(list: &str) -> Result<Vec<Row<'_>>, String> {
         }
         let wrong = |what: &str| format!("line {}: {what}: {line}", index + 1);
         let columns: Vec<&str> = line.split('\t').collect();
-        let [test, mode, program, most, reason] = columns[..] else {
+        let [test, mode, program, starts, reason] = columns[..] else {
             return Err(wrong("not five columns"));
         };
         let plain = |word: &str| {
@@ -34,14 +35,18 @@ pub fn rows(list: &str) -> Result<Vec<Row<'_>>, String> {
         if ![test, mode, program].into_iter().all(plain) || program.len() > 63 {
             return Err(wrong("not a test, a mode and a program"));
         }
-        let most = most.parse().map_err(|_| wrong("not a number of starts"))?;
-        if most == 0 || reason.trim().is_empty() {
+        // `3`, or `2-4` where the number isn't in the test's hands.
+        let (least, most) = starts.split_once('-').unwrap_or((starts, starts));
+        let number = |digits: &str| digits.parse().map_err(|_| wrong("not a number of starts"));
+        let (least, most) = (number(least)?, number(most)?);
+        if most == 0 || least > most || reason.trim().is_empty() {
             return Err(wrong("no start or no reason"));
         }
         let row = Row {
             test,
             mode,
             program,
+            least,
             most,
         };
         if let Some(last) = rows.last()

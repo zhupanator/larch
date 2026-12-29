@@ -481,6 +481,7 @@ fn bash(arguments: &[&str]) -> io::Result<Output> {
 
 /// What `bash` answered: `tests/bash_percent_q.rs` asks it again.
 #[cfg(test)]
+#[expect(clippy::unnecessary_wraps, reason = "as the one that starts it")]
 fn bash(arguments: &[&str]) -> io::Result<Output> {
     use std::os::unix::process::ExitStatusExt as _;
 

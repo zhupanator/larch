@@ -30,7 +30,11 @@ fn main() {
         for row in &found {
             let at = pairs.iter().position(|pair| *pair == (row.test, row.mode));
             let group = before + at.expect("its group") + 1;
-            let _ = writeln!(rows, "  {{{group}, \"{}\", {}}},", row.program, row.most);
+            let _ = writeln!(
+                rows,
+                "  {{{group}, \"{}\", {}, {}}},",
+                row.program, row.least, row.most
+            );
         }
         before += pairs.len();
         group_count += pairs.len();
@@ -39,7 +43,7 @@ fn main() {
     let table = format!(
         "#define GROUPS {group_count}\n#define ROWS {row_count}\n\
          static const char *const groups[GROUPS + 1] = {{\n{groups}}};\n\
-         static const struct row {{ int group; const char *program; int most; }} rows[ROWS + 1] = {{\n{rows}}};\n"
+         static const struct row {{ int group; const char *program; int least, most; }} rows[ROWS + 1] = {{\n{rows}}};\n"
     );
     let out = env::var("OUT_DIR").expect("OUT_DIR");
     fs::write(Path::new(&out).join("table.h"), table).expect("table.h");

@@ -326,8 +326,8 @@ mod interrupted_lifts_tests {
 
     #[test]
     fn a_project_not_known_to_be_clean_is_not_landed_in() {
-        let _starts = larch_unit_test_starts::starting_programs();
         type Damage = fn(&Lifting);
+        let _starts = larch_unit_test_starts::starting_programs();
         let damages: [(&str, Damage); 5] = [
             ("the state directory", |lifting| {
                 let dir = state_dir(lifting);

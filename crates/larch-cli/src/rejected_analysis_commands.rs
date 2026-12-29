@@ -994,8 +994,8 @@ mod tests {
 
     #[test]
     fn a_live_run_stores_its_ledger_and_verdicts_where_calibration_reads_them() {
-        let _starts = larch_unit_test_starts::starting_programs();
         const CHILD: &str = "LARCH_REJECTED_ANALYSIS_TEST_CHILD";
+        let _starts = larch_unit_test_starts::starting_programs_here_or_in_child(CHILD);
         if std::env::var_os(CHILD).is_some() {
             record_one_live_verdict();
             return;

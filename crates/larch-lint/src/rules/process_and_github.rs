@@ -144,16 +144,16 @@ fn check_repository(
     let suppression_token = format!("lint-{token}");
     let mut findings = Vec::new();
     for path in selector.select(repository) {
-        let owned = path.as_str() == owner
+        let exempt = path.as_str() == owner
             || (kind == FindingKind::Process && path.as_str() == PROCESS_BOOTSTRAP_OWNER);
-        if owned && kind == FindingKind::GitHub {
+        if exempt && kind == FindingKind::GitHub {
             continue;
         }
         let source = repository.read_utf8(path)?;
         let (calls, others) = starts_from_source(&source, path.as_str())?;
         if kind == FindingKind::Process {
             for other in others {
-                if (owned && !other.in_test)
+                if (exempt && !other.in_test)
                     || (other.message == NAME_MESSAGE && path.as_str() == START_GUARD_OWNER)
                 {
                     continue;
@@ -167,7 +167,7 @@ fn check_repository(
         }
         for call in calls {
             // The runner's own file starts programs, and its tests need a reason.
-            if !kind.matches(&call) || (owned && !call.in_test) {
+            if !kind.matches(&call) || (exempt && !call.in_test) {
                 continue;
             }
             let line = line_for_call(&source, &call)?;
@@ -342,7 +342,7 @@ impl<'ast> Visit<'ast> for CommandVisitor {
 
     fn visit_lit_str(&mut self, text: &'ast LitStr) {
         let name = text.value();
-        if name.starts_with("starts:") || name.starts_with("stops:") {
+        if ["starts:", "stops:", "fails:"].iter().any(|start| name.starts_with(start)) { // lint-subprocess-via-runner: ok the names that this rule looks for
             self.other(text.span(), NAME_MESSAGE);
         }
     }

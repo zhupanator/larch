@@ -456,8 +456,8 @@ mod debate_commands_tests {
     /// It runs in a process of its own, whose environment the launch copies.
     #[test]
     fn a_codex_turn_keeps_the_operators_codex_home() {
-        let _starts = larch_unit_test_starts::starting_programs();
         const HOME: &str = "LARCH_TEST_DEBATE_HOME";
+        let _starts = larch_unit_test_starts::starting_programs_here_or_in_child(HOME);
         if let Some(home) = std::env::var_os(HOME).map(PathBuf::from) {
             let outcome = default_runner(&TurnRequest {
                 prompt: "say".to_owned(),

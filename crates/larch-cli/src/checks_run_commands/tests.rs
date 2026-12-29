@@ -55,7 +55,7 @@ mod private_file_tests {
     /// signal waits. The redactor here never ends, and the watcher's time is short.
     #[test]
     fn a_signal_while_the_logs_are_read_keeps_the_status_of_the_check() {
-        let _starts = larch_unit_test_starts::starting_programs();
+        let _starts = larch_unit_test_starts::starting_programs_here_or_in_child(SIGNALLED);
         if let Some(home) = std::env::var_os(SIGNALLED) {
             let home = PathBuf::from(home);
             let check = prepared(&home, "fails").expect("prepared");

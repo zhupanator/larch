@@ -815,7 +815,6 @@ mod scripted_session_tests {
 
     #[test]
     fn two_owners_of_a_broken_session_are_recovered_on_both_forges() {
-        let _starts = larch_unit_test_starts::starting_programs();
         for kind in KINDS {
             broken_while_two_owners_wait(kind);
         }
@@ -1058,7 +1057,6 @@ mod scripted_session_tests {
 
     #[test]
     fn a_successor_waits_for_every_agent_and_job_of_a_late_owner_on_both_forges() {
-        let _starts = larch_unit_test_starts::starting_programs();
         for kind in KINDS {
             handed_back_over_a_fixer(kind);
             stopped_with_a_job_left(kind);

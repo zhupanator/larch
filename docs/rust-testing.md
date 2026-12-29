@@ -519,24 +519,43 @@ with status 101 when a program was started that isn't allowed, and says which:
 larch-unit-test-starts: <test or thread> started git, which isn't on its list
 ```
 
-`starts.tsv` there lists the exceptions: the test, its mode, the program, the most
-starts and the reason. `self` is the test executable. A listed test begins with
+`starts.tsv` there lists the exceptions: the test, its mode, the program, the
+number of starts and the reason. `self` is the test executable. The list is a debt
+that only shrinks. The number is exact, so the run also fails when a listed test
+starts fewer: lower the number, or remove the line and the allowance. `0-1` is for a
+number that the test can't fix, with that as its reason. A test fails too when the list
+names one that isn't there. A listed test begins with
 
 ```rust
 let _starts = larch_unit_test_starts::starting_programs();
 ```
 
 and may start its programs until that value is dropped, also from threads it
-makes. A test that starts programs only at times names that mode, as in
-`starting_programs_when("collect")`; `-` in the list means no mode. Lower a number
-when a test starts fewer. Before you add a line, try to answer the program.
+makes afterwards. No other test that runs at the same time shares it, and neither does
+a thread that was there before. What a thread of the test starts later isn't
+allowed. A value that is forgotten or put away ends with the test's thread, and
+fails the run. A test that starts programs only at times names that mode, as in
+`starting_programs_when("with-git")`; `-` in the list means no mode. A test that
+runs itself again has the mode `child` there, by
+`starting_programs_here_or_in_child`. Before you add a line, try to answer the
+program.
 
-The guard protects from accidents, not from intent. It doesn't see:
+The guard is C, as the recorder of [the count](test-program-starts.md) is, since it
+stands in for functions of the C library, and larch forbids `unsafe` Rust. It is a
+dev-dependency, and tests hold that no release has it
+(`crates/larch-test-support/tests/dependencies.rs`,
+`crates/larch-cli/tests/unit_test_starts.rs`).
+
+It protects from accidents, not from intent. It doesn't see:
 
 - what an allowed program starts itself;
 - a start inside another shared library, such as `system()` or `popen()` of the
   C library;
+- a run with `LARCH_COLLECT_GIT`, whose purpose is to ask the installed `git`
+  ([the stored answers](#stored-answers-of-git-in-a-whole-run)): there it is off;
 - the unit tests of other crates;
+- which test asked, where a thread serves several tests: it has the allowance of the
+  test that made it;
 - the full name of a test that isn't on the list, when many tests share a
   process: Linux keeps 15 bytes of a thread's name and macOS 63. The program's
   name is always whole. Run the tests with `cargo nextest`, or one alone, for the

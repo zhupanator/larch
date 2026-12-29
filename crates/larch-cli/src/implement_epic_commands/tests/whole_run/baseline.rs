@@ -485,7 +485,6 @@ mod baseline_tests {
     /// before the cut, is not asked again.
     #[test]
     fn an_interrupted_first_review_makes_the_listed_calls_on_both_forges() {
-        let _starts = larch_unit_test_starts::starting_programs();
         case(
             &INTERRUPTED,
             include_str!("fixtures/baseline/interrupted.txt"),
@@ -514,7 +513,6 @@ mod baseline_tests {
 
     #[test]
     fn review_first_changes_the_listed_calls_of_an_interrupted_review_on_both_forges() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let listing = include_str!("fixtures/review-first/interrupted.txt");
         review_first(&INTERRUPTED, &INTERRUPTED_FIRST, listing);
     }
@@ -564,7 +562,6 @@ mod baseline_tests {
 
     #[test]
     fn calls_by_handle_end_an_interrupted_review_as_the_explicit_ones_on_both_forges() {
-        let _starts = larch_unit_test_starts::starting_programs();
         by_handle_ends_as_the_explicit(&INTERRUPTED_FIRST);
     }
 

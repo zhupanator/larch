@@ -613,7 +613,7 @@ fn load_metadata(repo_root: &Path) -> Result<Metadata, ()> {
         .current_dir(repo_root)
         .no_deps()
         .other_options(vec!["--locked".to_owned()])
-        .exec()
+        .exec() // lint-subprocess-via-runner: ok reads Cargo's own metadata
         .map_err(|_| ())
 }
 
@@ -1132,7 +1132,7 @@ mod tests {
         cargo_metadata::MetadataCommand::new()
             .current_dir(root)
             .no_deps()
-            .exec()
+            .exec() // lint-subprocess-via-runner: ok reads Cargo's own metadata
             .expect("cargo metadata")
     }
 

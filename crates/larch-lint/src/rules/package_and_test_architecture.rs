@@ -92,7 +92,7 @@ impl Rule for PackageLayeringRule {
         let metadata = MetadataCommand::new()
             .current_dir(repository.root())
             .no_deps()
-            .exec()
+            .exec() // lint-subprocess-via-runner: ok reads Cargo's own metadata
             .map_err(|error| LintError::new(format!("cannot read Cargo workspace metadata: {error}")))?;
         let workspace_names: BTreeSet<_> = metadata
             .workspace_packages()

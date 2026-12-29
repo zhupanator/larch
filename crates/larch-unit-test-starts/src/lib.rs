@@ -56,6 +56,20 @@ pub fn starting_programs_when(mode: &str) -> Starts {
     })
 }
 
+/// As [`starting_programs`], for a test that runs itself again in a child process,
+/// whose environment has `variable`. There the mode is `child`, and `None` when the
+/// list has no program for it.
+///
+/// # Panics
+/// When the test isn't on the list, or has an allowance already.
+#[must_use]
+pub fn starting_programs_here_or_in_child(variable: &str) -> Option<Starts> {
+    if std::env::var_os(variable).is_some() {
+        return starting_programs_if_listed("child");
+    }
+    Some(starting_programs())
+}
+
 /// As [`starting_programs_when`], for code that several tests share: `None` in one
 /// that isn't on the list.
 ///
@@ -86,7 +100,13 @@ pub fn starting_programs_if_listed(mode: &str) -> Option<Starts> {
 
 impl Drop for Starts {
     fn drop(&mut self) {
-        tell(&format!("stops:{}", self.group));
+        // A test that failed has perhaps not come to all of its starts.
+        let end = if thread::panicking() {
+            "fails"
+        } else {
+            "stops"
+        };
+        tell(&format!("{end}:{}", self.group));
         ALLOWED.set(false);
     }
 }

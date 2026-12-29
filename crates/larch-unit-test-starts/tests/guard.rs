@@ -1,12 +1,7 @@
 //! What the guard sees and what it leaves alone. Each `probe_*` runs in a process
 //! of its own, since a violation fails the process.
 
-use std::{
-    os::unix::process::CommandExt,
-    process::{Command, Output},
-    sync::mpsc,
-    thread,
-};
+use std::{os::unix::process::CommandExt, process::Command, sync::mpsc, thread};
 
 use larch_unit_test_starts::starting_programs;
 
@@ -14,7 +9,7 @@ use larch_unit_test_starts::starting_programs;
 const GUARD: &str = "larch-unit-test-starts: ";
 
 /// The probe, whether it ends well, and what the guard says.
-const PROBES: [(&str, bool, &[&str]); 15] = [
+const PROBES: [(&str, bool, &[&str]); 18] = [
     ("probe_nothing", true, &[]),
     ("probe_listed", true, &[]),
     ("probe_failed_launches", true, &[]),
@@ -60,15 +55,32 @@ const PROBES: [(&str, bool, &[&str]); 15] = [
         false,
         &["a test replaces its own process by true"],
     ),
+    (
+        "probe_fewer",
+        false,
+        &["probe_fewer started true 1 times, at least 2 are on its list: lower it"],
+    ),
+    (
+        "probe_neighbour",
+        false,
+        &["started true, which isn't on its list"],
+    ),
+    (
+        "probe_left_open",
+        false,
+        &[
+            "a test ended without the end of its allowance",
+            "started true, which isn't on its list",
+        ],
+    ),
     ("probe_many", false, &["and 4 more starts"]),
     ("probe_panics", false, &["the test's own words"]),
 ];
 
-fn probe(name: &str) -> Output {
-    Command::new(std::env::current_exe().expect("this executable"))
-        .args(["--exact", name, "--ignored", "--nocapture"])
-        .output()
-        .expect("start the probe")
+fn probe(name: &str) -> Command {
+    let mut probe = Command::new(std::env::current_exe().expect("this executable"));
+    probe.args(["--exact", name, "--ignored", "--nocapture"]);
+    probe
 }
 
 fn start(program: &str) {
@@ -84,7 +96,7 @@ fn fork_and_start(program: &str) -> std::io::Result<std::process::ExitStatus> {
 #[test]
 fn each_probe_ends_as_it_should() {
     let _starts = starting_programs();
-    let ends = PROBES.map(|(name, ..)| probe(name));
+    let ends = PROBES.map(|(name, ..)| probe(name).output().expect("start the probe"));
     for ((name, well, says), end) in PROBES.iter().zip(ends) {
         let said = String::from_utf8_lossy(&end.stderr).into_owned()
             + &String::from_utf8_lossy(&end.stdout);
@@ -103,6 +115,15 @@ fn each_probe_ends_as_it_should() {
             assert!(said.contains("1 passed"), "{name}: {said}");
         }
     }
+}
+
+/// Such a run compares stored answers with the installed `git`.
+#[test]
+fn a_run_that_collects_answers_of_git_may_start_programs() {
+    let _starts = starting_programs();
+    let mut run = probe("probe_swallowed");
+    let end = run.env("LARCH_COLLECT_GIT", "/no/such/file").output();
+    assert!(end.expect("start the probe").status.success());
 }
 
 #[test]
@@ -205,6 +226,7 @@ fn probe_budget() {
 #[ignore = "a probe"]
 fn probe_other_program() {
     let _starts = starting_programs();
+    start("true");
     start("false");
 }
 
@@ -212,7 +234,9 @@ fn probe_other_program() {
 #[test]
 #[ignore = "a probe"]
 fn probe_ended() {
-    drop(starting_programs());
+    let starts = starting_programs();
+    start("true");
+    drop(starts);
     start("true");
 }
 
@@ -226,8 +250,52 @@ fn probe_reopened() {
         wait.recv().expect("the second allowance");
         start("true");
     });
+    start("true");
     drop(first);
     let _second = starting_programs();
+    go.send(()).expect("the worker");
+    worker.join().expect("the worker");
+}
+
+#[test]
+#[ignore = "a probe"]
+fn probe_fewer() {
+    let _starts = starting_programs();
+    start("true");
+}
+
+/// A thread that was there before, as that of another test is, has nothing of this
+/// test's allowance.
+#[test]
+#[ignore = "a probe"]
+fn probe_neighbour() {
+    let (go, wait) = mpsc::channel::<()>();
+    let neighbour = thread::spawn(move || {
+        wait.recv().expect("the allowance");
+        start("true");
+    });
+    let _starts = starting_programs();
+    start("true");
+    go.send(()).expect("the neighbour");
+    neighbour.join().expect("the neighbour");
+}
+
+/// The allowance ends with the thread it was given to, also for the threads that
+/// this one made.
+#[test]
+#[ignore = "a probe"]
+fn probe_left_open() {
+    let (go, wait) = mpsc::channel::<()>();
+    let test = thread::Builder::new().name("probe_left_open".to_owned());
+    let test = test.spawn(move || {
+        std::mem::forget(starting_programs());
+        start("true");
+        thread::spawn(move || {
+            wait.recv().expect("the end of the test");
+            start("true");
+        })
+    });
+    let worker = test.expect("a thread").join().expect("the test");
     go.send(()).expect("the worker");
     worker.join().expect("the worker");
 }

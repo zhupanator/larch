@@ -756,7 +756,7 @@ mod tests {
     /// acknowledges its start and writes down the owner it was given.
     #[test]
     fn the_start_of_the_job_needs_its_owner() {
-        let _starts = larch_unit_test_starts::starting_programs();
+        let _starts = larch_unit_test_starts::starting_programs_here_or_in_child(CHILD);
         if let Some(dir) = env::var_os(CHILD) {
             let command = ["/bin/echo".to_owned(), "x".to_owned()];
             let started = start_job(Path::new(&dir), "first-1-1", &command);

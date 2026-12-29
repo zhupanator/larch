@@ -804,7 +804,7 @@ fn workspace_packages(root: &Path) -> Result<Vec<WorkspacePackage>, String> {
         .current_dir(root)
         .no_deps()
         .other_options(vec!["--locked".to_owned(), "--offline".to_owned()])
-        .exec()
+        .exec() // lint-subprocess-via-runner: ok reads Cargo's own metadata
         .map_err(|_| "cargo-metadata-failed".to_owned())?;
     parse_workspace_packages(&metadata, root)
 }

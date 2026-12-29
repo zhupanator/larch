@@ -861,7 +861,7 @@ mod tests {
 
     #[test]
     fn prepare_selects_squash_merges_from_a_history_without_merge_commits() {
-        let _starts = larch_unit_test_starts::starting_programs();
+        let _starts = larch_unit_test_starts::starting_programs_here_or_in_child(CHILD);
         if env::var_os(CHILD).is_some() {
             prepare_in_the_fixture_repository();
             return;

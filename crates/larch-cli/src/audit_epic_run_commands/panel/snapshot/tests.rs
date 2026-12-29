@@ -274,8 +274,8 @@ pub mod snapshot_tests {
     /// repository: they pass only if no read of the snapshot turns to it.
     #[test]
     fn the_repository_the_callers_environment_names_is_never_read() {
-        let _starts = larch_unit_test_starts::starting_programs();
         const NAME: &str = "the_repository_the_callers_environment_names_is_never_read";
+        let _starts = larch_unit_test_starts::starting_programs();
         let other = RunFolder::new();
         git(other.path(), &["init", "-q", "-b", "main"]);
         write(other.path(), "other.txt", "other\n");

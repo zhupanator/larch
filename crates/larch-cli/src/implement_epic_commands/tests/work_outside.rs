@@ -1135,8 +1135,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     /// their own CLI's key alone.
     #[test]
     fn a_works_call_has_only_its_own_clis_key() {
-        let _starts = larch_unit_test_starts::starting_programs();
         use super::super::spied_clis::{CURSOR, OPENAI, call, no_sentinel, spied, spy};
+        let _starts = larch_unit_test_starts::starting_programs();
         for kind in KINDS {
             let setup = setup(kind, 2);
             setup.install_clis();

@@ -1,48 +1,70 @@
-//! Each test on the list is there, by its name and in its module.
+//! Each test on the list is there, in its module and with its allowance.
 
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
 
-/// The file and the last part of the test `name`: the longest beginning of its
-/// modules that is a file.
-fn file_of<'a>(sources: &Path, name: &'a str) -> Option<(PathBuf, &'a str)> {
-    let (modules, test) = name.rsplit_once("::")?;
-    let modules: Vec<&str> = modules.split("::").collect();
-    (1..=modules.len()).rev().find_map(|length| {
-        let module = sources.join(modules[..length].join("/"));
-        [module.with_extension("rs"), module.join("mod.rs")]
-            .into_iter()
-            .find(|file| file.is_file())
-            .map(|file| (file, test))
-    })
+/// The Rust files in `folder` and below.
+fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(folder).expect("a folder") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            sources(&path, found);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            found.push(path);
+        }
+    }
+}
+
+/// Whether `source` has `test` with an allowance: a function that opens one, or a line
+/// of a macro whose shared code does.
+fn has(source: &str, test: &str) -> bool {
+    const ALLOWANCE: &str = "larch_unit_test_starts::starting_programs";
+    let function = format!("fn {test}(");
+    match source.split_once(&function) {
+        Some((_, after)) => {
+            let body = after.split("#[test]").next().unwrap_or(after);
+            // `with_git` opens it for two tests that also run without.
+            body.contains(ALLOWANCE) || body.contains("let _starts = with_git()")
+        }
+        None => source.contains(&format!(" {test}:")) && source.contains(ALLOWANCE),
+    }
 }
 
 #[test]
 fn each_listed_test_is_in_the_source_with_its_allowance() {
-    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../larch-cli/src");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../larch-cli/src");
+    let mut files = Vec::new();
+    sources(&root, &mut files);
+    let files: Vec<_> = files
+        .iter()
+        .map(|file| {
+            let place = file.strip_prefix(&root).expect("below it");
+            (place, fs::read_to_string(file).expect("a source"))
+        })
+        .collect();
     let rows = larch_unit_test_starts::rows();
-    assert!(!rows.is_empty());
-    let mut texts = BTreeMap::new();
-    let mut wrong = Vec::new();
-    for row in &rows {
-        let Some((file, test)) = file_of(&sources, row.test) else {
-            wrong.push(row.test);
-            continue;
-        };
-        let text = texts
-            .entry(file)
-            .or_insert_with_key(|file| fs::read_to_string(file).expect("a source"));
-        // A test is a function, or a line of a macro that makes it.
-        let there = text.contains(&format!("fn {test}(")) || text.contains(&format!(" {test}:"));
-        if !there || !text.contains("larch_unit_test_starts::starting_programs") {
-            wrong.push(row.test);
-        }
-    }
+    assert_ne!(rows.len(), 0);
+    let mut wrong: Vec<_> = rows
+        .iter()
+        .map(|row| row.test)
+        .filter(|name| {
+            let (modules, test) = name.rsplit_once("::").unwrap_or(("", name));
+            let first = modules.split("::").next().unwrap_or(modules);
+            !files.iter().any(|(place, text)| {
+                let module = place
+                    .components()
+                    .next()
+                    .map(std::path::Component::as_os_str);
+                let module = module.map(Path::new).and_then(Path::file_stem);
+                module.is_some_and(|module| module == first) && has(text, test)
+            })
+        })
+        .collect();
+    wrong.dedup();
     assert!(
         wrong.is_empty(),
-        "starts.tsv lists what isn't there: {wrong:#?}"
+        "starts.tsv lists tests that aren't there or start nothing: {wrong:#?}"
     );
 }

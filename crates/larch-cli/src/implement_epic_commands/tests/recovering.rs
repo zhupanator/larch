@@ -331,7 +331,6 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
     /// such a job too (#10045).
     #[test]
     fn a_surviving_job_holds_its_step() {
-        let _starts = larch_unit_test_starts::starting_programs();
         for (kind, job) in KINDS
             .into_iter()
             .flat_map(|kind| ["landing-1", "record-1"].map(|job| (kind, job)))
@@ -508,7 +507,6 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
     /// session, and a job in the first holds its step.
     #[test]
     fn each_run_directory_of_a_session_is_read() {
-        let _starts = larch_unit_test_starts::starting_programs();
         for kind in KINDS {
             let ((looped, old), id) = first_with(kind);
             agent(&looped, "s", "session 1", None, Says::Ended);
@@ -773,7 +771,6 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
     /// or a job of it may still act, and holds nothing else up.
     #[test]
     fn a_finished_step_is_not_cleaned_from_under_its_agents() {
-        let _starts = larch_unit_test_starts::starting_programs();
         for kind in KINDS {
             let (looped, old) = first(kind);
             agent(&looped, "s", "session 1", None, Says::Ended);

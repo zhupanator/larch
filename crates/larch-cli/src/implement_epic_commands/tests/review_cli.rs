@@ -6050,9 +6050,9 @@ fi
         stop_once(move || path.exists()).await;
     }
 
-    /// Both calls' ends, `newer` begun once `older` has `begun`. An older call
-    /// that ends before that fails the test, since the newer one would wait
-    /// for it for ever.
+    /// Both calls' ends, `newer` begun once `older` has `begun`. Fails if the
+    /// older call ends before its start is seen: the newer one would wait for
+    /// that start for ever.
     async fn begun_first<T: std::fmt::Debug>(
         older: impl Future<Output = T>,
         begun: impl Future<Output = ()>,
@@ -6070,11 +6070,14 @@ fi
     #[test]
     #[should_panic(expected = "the older call ended before it began: 1")]
     fn a_call_that_ends_before_it_begins_keeps_no_other_waiting() {
-        block_on(begun_first(
+        let ends = std::pin::pin!(begun_first(
             std::future::ready(1),
             std::future::pending(),
             std::future::ready(2),
         ));
+        // Asked once, so a helper that waits here fails the test.
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(ends.poll(&mut context).is_ready(), "it waits");
     }
 
     /// A stop that arrives once `ready` holds, looked for every 10 ms.

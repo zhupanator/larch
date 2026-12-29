@@ -1432,7 +1432,6 @@ mod tests {
     use std::{
         ffi::OsString,
         fs,
-        os::unix::fs::PermissionsExt as _,
         path::{Path, PathBuf},
         process::ExitCode,
         sync::atomic::{AtomicU64, Ordering},
@@ -1454,10 +1453,7 @@ mod tests {
     }
 
     fn write_exec(path: &Path, body: &str) {
-        fs::write(path, body).expect("write launcher");
-        let mut permissions = fs::metadata(path).expect("metadata").permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(path, permissions).expect("chmod");
+        larch_test_support::write_program(path, body);
     }
 
     fn row(name: &str) -> String {

@@ -4,12 +4,14 @@ unset IMPLEMENT_TMPDIR DESIGN_TMPDIR REVIEW_TMPDIR RESEARCH_TMPDIR SESSION_TMPDI
 set -euo pipefail
 
 binary="${LARCH_BINARY:?set LARCH_BINARY to the test larch executable}"
+# shellcheck source=crates/larch-test-support/isolation/write-program.sh
+source "$(dirname "$0")/../crates/larch-test-support/isolation/write-program.sh"
 tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/larch-review-dispatch-panel.XXXXXX")"
 trap 'rm -rf -- "$tmpdir"' EXIT
 
 launcher="$tmpdir/plugin/scripts/larch.sh"
 mkdir -p "$(dirname "$launcher")"
-cat >"$launcher" <<'EOF'
+write_program "$launcher" <<'EOF'
 #!/usr/bin/env bash
 set -uo pipefail
 if [[ "$1 $2" == "run-log append-entry" ]]; then
@@ -32,7 +34,6 @@ printf '%s\n' "$*" >> "$(dirname "$out")/launch-argv.log"
 printf '## Recommendation\nfine\n' > "$out"
 printf '0\n' > "$out.done"
 EOF
-chmod +x "$launcher"
 
 run_panel() {
     local round="$1" plan="$2" codex="$3" cursor="$4"

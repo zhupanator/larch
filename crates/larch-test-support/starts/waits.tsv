@@ -249,16 +249,16 @@ crates/larch-cli/tests/bgjob.rs	an_externally_killed_daemon_recovers_its_child_b
 crates/larch-cli/tests/bgjob.rs	an_externally_killed_daemon_recovers_its_child_before_reporting_dead	time limit	1	while Instant::now() < deadline {
 crates/larch-cli/tests/bgjob.rs	an_externally_killed_daemon_recovers_its_child_before_reporting_dead	time limit	1	while Instant::now() < evidence_deadline
 crates/larch-cli/tests/bgjob.rs	an_orphaned_epic_job_ends_a_child_whose_wrapper_was_killed_first	child	1	owner.wait().expect("reap owner");
-crates/larch-cli/tests/bgjob.rs	an_orphaned_epic_job_ends_a_child_whose_wrapper_was_killed_first	sleep	1	let script = format!("{NESTED} sleep 120 & wait");
+crates/larch-cli/tests/bgjob.rs	an_orphaned_epic_job_ends_a_child_whose_wrapper_was_killed_first	sleep	1	let script = format!("{NESTED} sleep 600 & wait");
 crates/larch-cli/tests/bgjob.rs	an_unacknowledged_start_is_bounded_and_recovers_its_durable_worker	child	1	let output = launcher.wait_with_output().expect("bounded launcher exit");
 crates/larch-cli/tests/bgjob.rs	an_unacknowledged_start_is_bounded_and_recovers_its_durable_worker	sleep	1	"exec sleep 60",
 crates/larch-cli/tests/bgjob.rs	an_unacknowledged_start_is_bounded_and_recovers_its_durable_worker	time limit	1	wait_for_file(
-crates/larch-cli/tests/bgjob.rs	assert_group_gone	sleep	1	sleep(POLL);
-crates/larch-cli/tests/bgjob.rs	assert_group_gone	time limit	1	Instant::now() < deadline,
-crates/larch-cli/tests/bgjob.rs	assert_group_gone	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/bgjob.rs	assert_group_gone_within	sleep	1	sleep(POLL);
+crates/larch-cli/tests/bgjob.rs	assert_group_gone_within	time limit	1	Instant::now() < deadline,
+crates/larch-cli/tests/bgjob.rs	assert_group_gone_within	time limit	1	let deadline = Instant::now() + limit;
 crates/larch-cli/tests/bgjob.rs	assert_no_result_before_the_end_of	sleep	1	sleep(POLL);
 crates/larch-cli/tests/bgjob.rs	assert_no_result_before_the_end_of	time limit	1	assert!(Instant::now() < deadline, "{step} never ended");
-crates/larch-cli/tests/bgjob.rs	assert_no_result_before_the_end_of	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/bgjob.rs	assert_no_result_before_the_end_of	time limit	1	let deadline = Instant::now() + HANGS;
 crates/larch-cli/tests/bgjob.rs	assert_row_goes	sleep	1	sleep(QUICK_POLL);
 crates/larch-cli/tests/bgjob.rs	assert_row_goes	time limit	1	let deadline = Instant::now() + DEADLINE;
 crates/larch-cli/tests/bgjob.rs	assert_row_goes	time limit	1	while row.exists() && Instant::now() < deadline {
@@ -346,16 +346,16 @@ crates/larch-cli/tests/bgjob.rs	status_reports_a_live_registry_row_and_rejects_u
 crates/larch-cli/tests/bgjob.rs	stop_ends_a_term_resistant_job_and_a_running_wait_says_stopped	child	1	let seen = running.wait_with_output().expect("wait output");
 crates/larch-cli/tests/bgjob.rs	stop_ends_a_term_resistant_job_and_a_running_wait_says_stopped	time limit	1	wait_for_file(
 crates/larch-cli/tests/bgjob.rs	stop_refuses_the_job_of_another_step_with_the_same_registry_name	sleep	1	.args(["--", "/bin/sleep", "60"])
-crates/larch-cli/tests/bgjob.rs	the_registry_row_records_the_named_clone_path_or_the_launch_directory	sleep	1	.args(["--", "/bin/sh", "-c", "sleep 2"])
+crates/larch-cli/tests/bgjob.rs	the_registry_row_records_the_named_clone_path_or_the_launch_directory	polling	1	.args(["--", "/bin/sh", "-c", "until [ -e \"$0\" ]; do sleep 0.02; done"])
 crates/larch-cli/tests/bgjob.rs	wait_for_file	sleep	1	sleep(POLL);
 crates/larch-cli/tests/bgjob.rs	wait_for_file	time limit	1	let deadline = Instant::now() + HANGS;
 crates/larch-cli/tests/bgjob.rs	wait_for_file	time limit	1	while Instant::now() < deadline {
-crates/larch-cli/tests/bgjob.rs	wait_for_program	sleep	1	sleep(POLL);
-crates/larch-cli/tests/bgjob.rs	wait_for_program	time limit	1	let deadline = Instant::now() + DEADLINE;
-crates/larch-cli/tests/bgjob.rs	wait_for_program	time limit	1	while Instant::now() < deadline {
 crates/larch-cli/tests/bgjob.rs	wait_for_phase	sleep	1	sleep(QUICK_POLL);
 crates/larch-cli/tests/bgjob.rs	wait_for_phase	time limit	1	assert!(Instant::now() < deadline, "never reached {}", reached.display());
 crates/larch-cli/tests/bgjob.rs	wait_for_phase	time limit	1	let deadline = Instant::now() + HANGS;
+crates/larch-cli/tests/bgjob.rs	wait_for_program	sleep	1	sleep(POLL);
+crates/larch-cli/tests/bgjob.rs	wait_for_program	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/bgjob.rs	wait_for_program	time limit	1	while Instant::now() < deadline {
 crates/larch-cli/tests/bgjob.rs	wait_for_second_poll	sleep	1	sleep(QUICK_POLL);
 crates/larch-cli/tests/bgjob.rs	wait_for_second_poll	time limit	1	assert!(Instant::now() < deadline, "the wait never polled again");
 crates/larch-cli/tests/bgjob.rs	wait_for_second_poll	time limit	1	let deadline = Instant::now() + HANGS;
@@ -453,19 +453,15 @@ crates/larch-cli/tests/session_setup.rs	wait_for_setup_pause	sleep	1	thread::sle
 crates/larch-cli/tests/session_setup.rs	wait_for_setup_pause	time limit	1	Instant::now() < deadline,
 crates/larch-cli/tests/session_setup.rs	wait_for_setup_pause	time limit	1	let deadline = Instant::now() + Duration::from_secs(5);
 crates/larch-cli/tests/stall_recovery_reporting.rs	concurrent_record_attempt_commands_keep_every_distinct_record	child	1	.wait_with_output()
-crates/larch-cli/tests/support/bgjob_claims.rs	a_displaced_daemon_ends_its_job_and_leaves_the_slot_as_it_is	sleep	1	assert_started(start_script(&sandbox, found, &tmpdir, "60", own_pid(), "sleep 60"));
-crates/larch-cli/tests/support/bgjob_claims.rs	a_displaced_daemon_ends_its_job_and_leaves_the_slot_as_it_is	sleep	1	sleep(POLL);
-crates/larch-cli/tests/support/bgjob_claims.rs	a_displaced_daemon_ends_its_job_and_leaves_the_slot_as_it_is	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/support/bgjob_claims.rs	a_displaced_daemon_ends_its_job_and_leaves_the_slot_as_it_is	sleep	1	let job = start_script(&sandbox, found, &tmpdir, AMPLE_BUDGET_S, own_pid(), "sleep 600");
 crates/larch-cli/tests/support/bgjob_claims.rs	a_displaced_daemon_ends_its_job_and_leaves_the_slot_as_it_is	time limit	1	wait_for_program(owner, "sleep");
-crates/larch-cli/tests/support/bgjob_claims.rs	a_displaced_daemon_ends_its_job_and_leaves_the_slot_as_it_is	time limit	1	while runs(first.daemon.pid) && Instant::now() < deadline {
 crates/larch-cli/tests/support/bgjob_claims.rs	a_heartbeat_writes_nothing_into_a_registry_that_replaced_its_own	sleep	1	let mut start = start_script(&sandbox, step, &tmpdir, "600", own_pid(), "sleep 600");
 crates/larch-cli/tests/support/bgjob_claims.rs	a_heartbeat_writes_nothing_into_a_registry_that_replaced_its_own	time limit	1	wait_for_file(&barriers.join("heartbeat-checked.reached"), "a heartbeat");
 crates/larch-cli/tests/support/bgjob_claims.rs	a_heartbeat_writes_nothing_into_a_registry_that_replaced_its_own	time limit	1	wait_for_program(owner, "sleep");
-crates/larch-cli/tests/support/bgjob_claims.rs	a_job_whose_registry_is_gone_ends_with_its_daemon	sleep	1	let script = format!("{NESTED} sleep 60");
+crates/larch-cli/tests/support/bgjob_claims.rs	a_job_whose_registry_is_gone_ends_with_its_daemon	sleep	1	let script = format!("{NESTED} sleep 600");
 crates/larch-cli/tests/support/bgjob_claims.rs	a_job_whose_registry_is_gone_ends_with_its_daemon	time limit	1	wait_for_file(&barriers.join(format!("{phase}.reached")), phase);
 crates/larch-cli/tests/support/bgjob_claims.rs	a_job_whose_registry_is_gone_ends_with_its_daemon	time limit	1	wait_for_file(&reached, "the supervisor's end");
 crates/larch-cli/tests/support/bgjob_claims.rs	a_second_start_leaves_a_live_jobs_slot_alone	sleep	1	let script = r#"while [ ! -e "$2" ]; do sleep 0.1; done; echo first"#;
-crates/larch-cli/tests/support/bgjob_claims.rs	a_start_refuses_a_slot_it_cannot_verify	sleep	1	start_script(sandbox, "unverifiable", &tmpdir, "60", own_pid(), "sleep 2")
 crates/larch-cli/tests/support/bgjob_claims.rs	a_start_that_cannot_write_its_row_ends_its_worker_once	child	1	let output = launcher.wait_with_output().expect("bgjob start");
 crates/larch-cli/tests/support/bgjob_claims.rs	a_start_that_cannot_write_its_row_ends_its_worker_once	sleep	1	let launcher = start_script(&sandbox, step, &tmpdir, "60", own_pid(), "sleep 60")
 crates/larch-cli/tests/support/bgjob_claims.rs	a_start_that_cannot_write_its_row_ends_its_worker_once	time limit	1	wait_for_file(&cleanup, "the cleanup of the worker");
@@ -478,7 +474,7 @@ crates/larch-cli/tests/support/bgjob_claims.rs	a_terminated_launcher_ends_the_ag
 crates/larch-cli/tests/support/bgjob_claims.rs	an_orphaned_ordinary_job_ends_with_its_separately_grouped_child	child	1	owner.wait().expect("reap owner");
 crates/larch-cli/tests/support/bgjob_claims.rs	an_unacknowledged_epic_start_ends_a_separately_grouped_child	child	1	launcher.wait().expect("reap the caller");
 crates/larch-cli/tests/support/bgjob_claims.rs	an_unacknowledged_epic_start_ends_a_separately_grouped_child	sleep	1	sleep(POLL);
-crates/larch-cli/tests/support/bgjob_claims.rs	an_unacknowledged_epic_start_ends_a_separately_grouped_child	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/support/bgjob_claims.rs	an_unacknowledged_epic_start_ends_a_separately_grouped_child	time limit	1	let deadline = Instant::now() + HANGS;
 crates/larch-cli/tests/support/bgjob_claims.rs	an_unacknowledged_epic_start_ends_a_separately_grouped_child	time limit	1	while row.exists() && Instant::now() < deadline {
 crates/larch-cli/tests/support/bgjob_claims.rs	every_direct_cleanup_keeps_the_directory_of_a_registered_job	sleep	1	sleep(POLL);
 crates/larch-cli/tests/support/bgjob_claims.rs	every_direct_cleanup_keeps_the_directory_of_a_registered_job	time limit	1	let deadline = Instant::now() + DEADLINE;
@@ -489,15 +485,16 @@ crates/larch-cli/tests/support/bgjob_claims.rs	no_directory_is_removed_during_th
 crates/larch-cli/tests/support/bgjob_claims.rs	no_directory_is_removed_during_the_preparation_of_a_launch	time limit	1	wait_for_file(&barriers.join("launch-preparation.reached"), verb);
 crates/larch-cli/tests/support/bgjob_claims.rs	no_directory_is_removed_during_the_preparation_of_a_launch	time limit	1	while has_job_row(&sandbox.registry()) && Instant::now() < deadline {
 crates/larch-cli/tests/support/bgjob_claims.rs	one_of_two_starts_at_once_gets_the_slot	child	1	let outputs = [start(), start()].map(|start| start.wait_with_output().expect("bgjob start"));
-crates/larch-cli/tests/support/bgjob_claims.rs	one_of_two_starts_at_once_gets_the_slot	sleep	1	start_script(&sandbox, step, &tmpdir, "60", own_pid(), "sleep 3")
+crates/larch-cli/tests/support/bgjob_claims.rs	one_of_two_starts_at_once_gets_the_slot	polling	1	const UNTIL_WRITTEN: &str = r#"until [ -e "$2" ]; do sleep 0.02; done"#;
 crates/larch-cli/tests/support/bgjob_claims.rs	operators_tail	time limit	1	wait_for_program(pid, "tail");
 crates/larch-cli/tests/support/bgjob_claims.rs	recovery_trusts_no_registry_that_others_can_write	sleep	1	assert_started(start_script(&sandbox, step, &tmpdir, "60", own_pid(), "sleep 60"));
 crates/larch-cli/tests/support/bgjob_claims.rs	teardown_gives_an_older_epic_job_its_grace	sleep	1	let script = "#!/bin/sh\nshift\ntrap 'sleep 3; echo cleaned >\"$2\"; exit 0' TERM\n: >\"$2.ready\"\nwhile :; do sleep 0.2; done\n";
 crates/larch-cli/tests/support/bgjob_claims.rs	teardown_gives_an_older_epic_job_its_grace	time limit	1	wait_for_file(&cleaned.with_extension("ready"), "the landing's trap");
+crates/larch-cli/tests/support/bgjob_claims.rs	unprovable_row	sleep	1	let sleeper = Command::new("/bin/sleep")
 crates/larch-cli/tests/support/bgjob_claims.rs	unprovable_row	time limit	1	wait_for_program(live, "sleep");
-crates/larch-cli/tests/support/bgjob_claims.rs	wait_until_ended	sleep	1	sleep(POLL);
-crates/larch-cli/tests/support/bgjob_claims.rs	wait_until_ended	time limit	1	let deadline = Instant::now() + DEADLINE;
-crates/larch-cli/tests/support/bgjob_claims.rs	wait_until_ended	time limit	1	while runs(pid) && Instant::now() < deadline {
+crates/larch-cli/tests/support/bgjob_claims.rs	wait_until_ended_within	sleep	1	sleep(POLL);
+crates/larch-cli/tests/support/bgjob_claims.rs	wait_until_ended_within	time limit	1	let deadline = Instant::now() + limit;
+crates/larch-cli/tests/support/bgjob_claims.rs	wait_until_ended_within	time limit	1	while runs(pid) && Instant::now() < deadline {
 crates/larch-cli/tests/support/rebalance_tests_workflow_unit.rs	workflow_run_helpers_require_a_single_completed_success	time limit	1	runtime.block_on(wait_for_completed_run_from(
 crates/larch-cli/tests/support/recorded.rs	output_with_timeout	child	2	let _ = child.wait();
 crates/larch-cli/tests/support/recorded.rs	output_with_timeout	time limit	1	let status = match child.wait_timeout(timeout) {

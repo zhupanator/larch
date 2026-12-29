@@ -3,6 +3,7 @@
 
 use super::*;
 use larch_core::{LaunchGate, SlotLock};
+use std::os::unix::process::CommandExt as _;
 use std::process::Output;
 
 const FINALIZE_STATE: &str = "BRANCH_NAME=feature\nPR_NUMBER=\nPR_TITLE=T\nPR_URL=\nISSUE_NUMBER=\nREPO=\nDRAFT=false\nMERGE=false\nDEFERRED=false\nREPO_UNAVAILABLE=true\nPR_CLOSED=false\nDESIGN_ONLY_DONE=false\nBAIL_NEEDS_USER_INPUT=false\nSTALL_TRACKING=false\nDONE_RENAME_APPLIED=false\nEXPECTED_SESSION_ID=owned\nEXPECTED_TMPDIR_BASENAME_PREFIX=other-\n";
@@ -39,6 +40,9 @@ fn start_script(
     command
 }
 
+/// A job that runs until its test makes `written` in its session directory.
+const UNTIL_WRITTEN: &str = r#"until [ -e "$2" ]; do sleep 0.02; done"#;
+
 fn assert_started(mut command: Command) {
     let output = command.output().expect("bgjob start");
     assert!(output.status.success(), "{output:?}");
@@ -49,7 +53,16 @@ fn assert_started(mut command: Command) {
 fn unprovable_row(sandbox: &mut Sandbox, step: &str, tmpdir: &Path) -> (PathBuf, i32) {
     let log_dir = tmpdir.join("bgjob");
     fs::create_dir_all(&log_dir).expect("bgjob dir");
-    let live = sandbox.sleeper();
+    // Like a daemon, it leads its group. In the group of the test run it would
+    // name the session too of a run that leads one, whose members are alive.
+    let sleeper = Command::new("/bin/sleep")
+        .arg("60")
+        .process_group(0)
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("sleeper");
+    let live = i32::try_from(sleeper.id()).expect("pid");
+    sandbox.children.push(sleeper);
     wait_for_program(live, "sleep");
     let host = SystemProcessIdentityHost::new();
     let mut child = read_process_identity(&host, live, "").expect("identity");
@@ -140,7 +153,12 @@ fn runs(pid: i32) -> bool {
 }
 
 fn wait_until_ended(pid: i32) {
-    let deadline = Instant::now() + DEADLINE;
+    wait_until_ended_within(DEADLINE, pid);
+}
+
+/// `limit` must be over before `pid` would end by itself.
+fn wait_until_ended_within(limit: Duration, pid: i32) {
+    let deadline = Instant::now() + limit;
     while runs(pid) && Instant::now() < deadline {
         sleep(POLL);
     }
@@ -200,7 +218,7 @@ fn one_of_two_starts_at_once_gets_the_slot() {
     let step = "race";
     let tmpdir = sandbox.session(step);
     let start = || {
-        start_script(&sandbox, step, &tmpdir, "60", own_pid(), "sleep 3")
+        start_script(&sandbox, step, &tmpdir, "60", own_pid(), UNTIL_WRITTEN)
             .spawn()
             .expect("bgjob start")
     };
@@ -209,6 +227,7 @@ fn one_of_two_starts_at_once_gets_the_slot() {
     assert_eq!(started.count(), 1, "{outputs:?}");
     let refused = |output: &&Output| text(&output.stdout).contains("slot-occupied");
     assert_eq!(outputs.iter().filter(refused).count(), 1, "{outputs:?}");
+    fs::write(tmpdir.join("written"), "").expect("end the job");
     wait_until_settled(&sandbox, step, &tmpdir);
 }
 
@@ -218,11 +237,12 @@ fn a_start_refuses_a_slot_it_cannot_verify() {
     let tmpdir = sandbox.session("unverifiable");
     // A run that has ended tells where the slot's row lies.
     let start = |sandbox: &Sandbox| {
-        start_script(sandbox, "unverifiable", &tmpdir, "60", own_pid(), "sleep 2")
+        start_script(sandbox, "unverifiable", &tmpdir, "60", own_pid(), UNTIL_WRITTEN)
     };
     assert_started(start(&sandbox));
     let row = registry_row(&sandbox, "unverifiable");
     let run_id = read_entry(&row).expect("row").run_id;
+    fs::write(tmpdir.join("written"), "").expect("end the job");
     wait_until_settled(&sandbox, "unverifiable", &tmpdir);
 
     let (other, live) = unprovable_row(&mut sandbox, "unverifiable", &tmpdir);
@@ -250,7 +270,8 @@ fn a_displaced_daemon_ends_its_job_and_leaves_the_slot_as_it_is() {
     for found in ["another", "torn", "missing"] {
         let mut sandbox = Sandbox::new();
         let tmpdir = sandbox.session(found);
-        assert_started(start_script(&sandbox, found, &tmpdir, "60", own_pid(), "sleep 60"));
+        let job = start_script(&sandbox, found, &tmpdir, AMPLE_BUDGET_S, own_pid(), "sleep 600");
+        assert_started(job);
         let row = registry_row(&sandbox, found);
         let first = read_entry(&row).expect("row");
         let owner = sandbox.sleeper();
@@ -272,12 +293,8 @@ fn a_displaced_daemon_ends_its_job_and_leaves_the_slot_as_it_is() {
         let before = fs::read(&row).ok();
         drop(slot);
 
-        assert_group_gone(first.child.pgid, "a displaced daemon");
-        let deadline = Instant::now() + DEADLINE;
-        while runs(first.daemon.pid) && Instant::now() < deadline {
-            sleep(POLL);
-        }
-        assert!(!runs(first.daemon.pid), "the displaced daemon runs on");
+        assert_group_gone_within(HANGS, first.child.pgid, "a displaced daemon");
+        wait_until_ended_within(HANGS, first.daemon.pid);
         assert_eq!(fs::read(&row).ok(), before, "{found}");
         assert!(!first.result_env.exists(), "a displaced daemon published");
     }
@@ -298,7 +315,7 @@ fn a_job_whose_registry_is_gone_ends_with_its_daemon() {
             let barrier = barriers.join(format!("before-daemon-termination.{end}"));
             fs::write(barrier, "").expect("open barrier");
         }
-        let script = format!("{NESTED} sleep 60");
+        let script = format!("{NESTED} sleep 600");
         let mut start = start_script(&sandbox, step, &tmpdir, budget_s, own_pid(), &script);
         start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
         assert_started(start);
@@ -312,21 +329,21 @@ fn a_job_whose_registry_is_gone_ends_with_its_daemon() {
         }
         fs::write(barriers.join(format!("{phase}.release")), "").expect("release barrier");
 
-        wait_until_ended(nested);
-        assert_group_gone(entry.child.pgid, "a daemon without its registry");
-        wait_until_ended(entry.daemon.pid);
+        wait_until_ended_within(HANGS, nested);
+        assert_group_gone_within(HANGS, entry.child.pgid, "a daemon without its registry");
+        wait_until_ended_within(HANGS, entry.daemon.pid);
         let reached = barriers.join("before-daemon-termination.reached");
         wait_for_file(&reached, "the supervisor's end");
-        wait_until_ended(phase_process_pid(&reached));
+        wait_until_ended_within(HANGS, phase_process_pid(&reached));
         assert!(!entry.result_env.exists(), "a job without its row published");
         assert_eq!(tmpdir.exists(), !session_too, "the session came back");
     };
     std::thread::scope(|scope| {
         for (phase, session_too, budget_s) in [
-            ("heartbeat-claimed", false, "60"),
-            ("heartbeat-checked", false, "60"),
-            ("before-worker-reap", false, "60"),
-            ("before-worker-reap", true, "60"),
+            ("heartbeat-claimed", false, AMPLE_BUDGET_S),
+            ("heartbeat-checked", false, AMPLE_BUDGET_S),
+            ("before-worker-reap", false, AMPLE_BUDGET_S),
+            ("before-worker-reap", true, AMPLE_BUDGET_S),
             // A stop for the budget, after its look at the registry.
             ("before-stop", false, "1"),
             ("before-stop", true, "1"),
@@ -367,8 +384,8 @@ fn a_heartbeat_writes_nothing_into_a_registry_that_replaced_its_own() {
     let before = fs::read(&row).expect("row");
     fs::write(barriers.join("heartbeat-checked.release"), "").expect("release barrier");
 
-    assert_group_gone(first.child.pgid, "a daemon whose registry was replaced");
-    wait_until_ended(first.daemon.pid);
+    assert_group_gone_within(HANGS, first.child.pgid, "a daemon whose registry was replaced");
+    wait_until_ended_within(HANGS, first.daemon.pid);
     assert_eq!(fs::read(&row).expect("row"), before);
     assert!(!first.result_env.exists(), "a displaced daemon published");
 }
@@ -380,7 +397,7 @@ fn an_orphaned_ordinary_job_ends_with_its_separately_grouped_child() {
     let tmpdir = sandbox.session(step);
     let owner = sandbox.sleeper();
     let script = format!("{NESTED} wait");
-    assert_started(start_script(&sandbox, step, &tmpdir, "60", owner, &script));
+    assert_started(start_script(&sandbox, step, &tmpdir, AMPLE_BUDGET_S, owner, &script));
     let row = registry_row(&sandbox, step);
     let nested = written_pid(&tmpdir.join("written"));
     let owner = &mut sandbox.children[0];
@@ -388,7 +405,7 @@ fn an_orphaned_ordinary_job_ends_with_its_separately_grouped_child() {
     owner.wait().expect("reap owner");
 
     assert_no_result_before_the_end_of(&tmpdir, step, nested);
-    let settled = wait_until_settled(&sandbox, step, &tmpdir);
+    let settled = wait_until_settled_within(HANGS, &sandbox, step, &tmpdir);
     assert!(settled.contains("BGJOB_RC=orphaned"), "{settled}");
     assert!(!row.exists(), "a proven end retained the registry row");
 }
@@ -584,7 +601,7 @@ fn an_unacknowledged_epic_start_ends_a_separately_grouped_child() {
         .env("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "1")
         .args(["bgjob", "start", "--step", step, "--tmpdir"])
         .arg(&tmpdir)
-        .args(["--budget-s", "60", "--owner-pid"])
+        .args(["--budget-s", AMPLE_BUDGET_S, "--owner-pid"])
         .arg(own_pid().to_string())
         .arg("--")
         .arg(&entry_point)
@@ -600,7 +617,7 @@ fn an_unacknowledged_epic_start_ends_a_separately_grouped_child() {
     launcher.wait().expect("reap the caller");
     fs::write(barriers.join("before-acknowledgement.release"), "").expect("release barrier");
 
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     while row.exists() && Instant::now() < deadline {
         sleep(QUICK_POLL);
     }
@@ -694,8 +711,11 @@ fn a_survivor_of_an_ordinary_stop_is_recovered_after_its_daemon_died() {
     let script = NESTED.replace("setpgrp(0, 0); ", "") + " wait";
     assert_ne!(script, format!("{NESTED} wait"));
     let barriers = sandbox.session("barriers");
-    fs::write(barriers.join("after-term.armed"), "").expect("arm barrier");
-    let mut start = start_script(&sandbox, step, &tmpdir, "2", own_pid(), &script);
+    // The first keeps the budget from ending the job before its child runs.
+    for phase in ["before-worker-reap", "after-term"] {
+        fs::write(barriers.join(format!("{phase}.armed")), "").expect("arm barrier");
+    }
+    let mut start = start_script(&sandbox, step, &tmpdir, "1", own_pid(), &script);
     start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
     assert_started(start);
     let row = registry_row(&sandbox, step);
@@ -705,6 +725,7 @@ fn a_survivor_of_an_ordinary_stop_is_recovered_after_its_daemon_died() {
         SystemProcessIdentityHost::new().get_pgid(survivor),
         Some(entry.child.pgid)
     );
+    fs::write(barriers.join("before-worker-reap.release"), "").expect("release barrier");
     let reached = barriers.join("after-term.reached");
     wait_for_file(&reached, "the daemon's TERM");
     assert_eq!(phase_process_pid(&reached), entry.daemon.pid);
@@ -766,9 +787,10 @@ fn design_cleanup_keeps_a_job_whose_nested_group_is_left() {
     assert_group_gone(entry.child.pgid, "the worker");
     let journal = write_stop_journal(&row, &entry, nested);
 
-    let clean = || {
+    let clean = |patience_s: &str| {
         raw_larch(&sandbox)
             .env("HOME", &root)
+            .env(ENV_TEST_PATIENCE_S, patience_s)
             .env("TMPDIR", &root)
             .env("CLAUDE_PLUGIN_ROOT", &plugin)
             .env("DESIGN_TMPDIR", &design)
@@ -777,7 +799,7 @@ fn design_cleanup_keeps_a_job_whose_nested_group_is_left() {
             .output()
             .expect("step6-cleanup")
     };
-    let kept = clean();
+    let kept = clean("1");
     assert!(!kept.status.success(), "{kept:?}");
     assert!(text(&kept.stderr).contains("still registered"), "{kept:?}");
     assert!(row.exists() && journal.exists(), "{kept:?}");
@@ -785,7 +807,7 @@ fn design_cleanup_keeps_a_job_whose_nested_group_is_left() {
 
     signal(nested, nix::sys::signal::Signal::SIGKILL);
     assert_group_gone(nested, "the nested child");
-    let removed = clean();
+    let removed = clean("");
     assert!(removed.status.success(), "{removed:?}");
     assert!(!row.exists() && !journal.exists() && !design.exists());
 }

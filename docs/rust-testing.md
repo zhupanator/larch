@@ -25,6 +25,9 @@ crate-local tests where the dependency graph permits it.
   slow probes move. `bgjob wait` takes its limits and pauses from the host, so a
   test reaches the end of a wait at once. `bindings::set_test_host` gives a host
   to `implement-epic wait` on the test's thread.
+- `ENV_TEST_PATIENCE_S` shortens, for one command of a debug build, how long
+  `bgjob` and a session's cleanup look again at a job they can't verify. A test
+  sets it when its subject is what the command says once it gives up.
 - `programs::set_test_watchdog` lets a program that `implement-epic` or
   `audit-epic-run` starts with one given time limit run out of it after a
   moment. `Reply::overruns` does the same for a program answered in the test's

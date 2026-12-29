@@ -15,6 +15,11 @@ The documented plugin-cache `Bash(.../scripts/*)` rule also authorizes
 absolute path. They must not ask strict-permission consumers to authorize a
 bare `bin/larch` command.
 
+An `/implement-epic` call that takes `--handle` in place of its run and step
+needs no added entry: it is the same `scripts/larch.sh` by the same absolute
+path, and the handle is only an argument
+([Calls by handle](implement-epic.md#calls-by-handle)).
+
 Rust-backed Git operations do not add an arbitrary executable permission.
 Larch selects `git` through its closed process enum and exposes only typed
 compatibility methods. The child environment forces non-interactive terminal

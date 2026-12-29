@@ -23,7 +23,7 @@ fn main() -> ExitCode {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_data/git");
     let mut differs = false;
     for scenario in StoredGit::ALL {
-        let (archive, manifest) = match scenario.generate() {
+        let generated = match scenario.generate() {
             Ok(generated) => generated,
             Err(error) => {
                 eprintln!("{}: {error}", scenario.name());
@@ -31,17 +31,14 @@ fn main() -> ExitCode {
             }
         };
         let folder = root.join(scenario.name());
-        for (file, new) in [
-            ("repository.tar", archive.as_slice()),
-            ("manifest.txt", manifest.as_bytes()),
-        ] {
+        for (file, new) in &generated {
             let path = folder.join(file);
             let stored = fs::read(&path).unwrap_or_default();
-            if stored == new {
+            if stored == *new {
                 continue;
             }
             println!("test_data/git/{}/{file} differs", scenario.name());
-            if file == "repository.tar" {
+            if *file == "repository.tar" {
                 // An unreadable stored archive has no entries to compare.
                 for line in archive_differences(&stored, new).unwrap_or_default() {
                     println!("  {line}");

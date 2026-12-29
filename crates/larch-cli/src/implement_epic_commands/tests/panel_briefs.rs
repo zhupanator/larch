@@ -7,7 +7,7 @@
 //! cargo test -p larch-cli --bin larch brief` in the checkout writes them again.
 #[cfg(test)]
 mod panel_brief_tests {
-    use super::super::{World, lines, names, writes_golden_briefs};
+    use super::super::{World, lines, names, without_digest, writes_golden_briefs};
     use crate::implement_epic_commands::{BriefArgs, steps};
     use larch_core::implement_epic::{
         agreement::RECHECK_FILE,
@@ -217,7 +217,7 @@ mod panel_brief_tests {
         let path = lines[0].strip_prefix("brief ").expect("path");
         let text = fs::read_to_string(path).expect("brief");
         let scratch = world.scratch().display().to_string();
-        Ok((lines, text.replace(&scratch, "<scratch>")))
+        Ok((lines, without_digest(&text.replace(&scratch, "<scratch>"))))
     }
 
     fn kind_name(kind: ForgeKind) -> &'static str {

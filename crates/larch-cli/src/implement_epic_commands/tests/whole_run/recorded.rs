@@ -162,6 +162,12 @@ fn in_git(path: &str, bare: bool) -> Option<&str> {
     }
 }
 
+/// Whether the folder at `path` is itself a git folder. A working tree can hold
+/// a file of any name, HEAD too.
+fn is_bare(path: &Path) -> bool {
+    !path.join(".git").exists() && path.join("HEAD").is_file()
+}
+
 /// What holds a date, belongs to larch's staging, or is only a sample.
 fn left_out(path: &str, bare: bool) -> bool {
     in_git(path, bare)
@@ -520,7 +526,7 @@ fn cloned(directory: &Path, asked: &[String], served: &[Other]) -> Vec<Other> {
     read.map(|name| directory.join(name))
         .filter(|path| served.iter().all(|(other, _)| other != path))
         .filter_map(|path| {
-            let bare = path.join("HEAD").is_file();
+            let bare = is_bare(&path);
             (bare || path.join(".git").is_dir()).then_some((path, bare))
         })
         .collect()
@@ -549,7 +555,7 @@ impl Site {
         } else {
             directory.to_path_buf()
         };
-        let bare = asked.iter().any(|word| word == "--bare") || repository.join("HEAD").is_file();
+        let bare = asked.iter().any(|word| word == "--bare") || is_bare(&repository);
         let git = if bare {
             repository.clone()
         } else {
@@ -745,7 +751,7 @@ impl ExternalProcessRunner for Started {
 
 #[cfg(test)]
 mod tests {
-    use super::{Tree, mode_of, objects_in, read_by, with_pr_refs};
+    use super::{Places, Tree, is_bare, mode_of, objects_in, read, read_by, with_pr_refs};
     use std::{collections::BTreeSet, fs};
 
     fn tree(paths: &[&str]) -> Tree {
@@ -777,6 +783,21 @@ mod tests {
         let modes = [(true, 0o400), (true, 0o755), (false, 0o700), (false, 0o600)];
         let kept = modes.map(|(object, mode)| mode_of(object, mode));
         assert_eq!(kept, [0o444, 0o444, 0o755, 0o644]);
+    }
+
+    #[test]
+    fn a_working_tree_with_a_folder_objects_is_refused_also_beside_a_file_head() {
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path();
+        for file in [".git/HEAD", "HEAD", "objects/data"] {
+            let file = root.join(file);
+            fs::create_dir_all(file.parent().expect("parent")).expect("folder");
+            fs::write(file, "text").expect("file");
+        }
+        let places = Places(Vec::new());
+        assert!(!is_bare(root) && is_bare(&root.join(".git")));
+        assert!(read(root, false, &places).is_none());
+        assert!(read(&root.join(".git"), true, &places).is_some());
     }
 
     #[test]

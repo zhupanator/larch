@@ -1905,9 +1905,11 @@ impl RunForge for FakeRunForge {
                 .issues
                 .get_mut(issue)
                 .ok_or_else(|| not_found(issue))?;
-            if item.parent.as_deref() == Some(epic) {
-                item.parent = None;
+            // GitLab clears the parent, whichever it is.
+            if self.kind == ForgeKind::GitHub && item.parent.as_deref() != Some(epic) {
+                return Err(not_found(&format!("{epic}/sub_issue")));
             }
+            item.parent = None;
             state.calls.push(format!("remove-child {epic} {issue}"));
             drop(state);
             Ok(())

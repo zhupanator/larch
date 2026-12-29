@@ -2817,7 +2817,7 @@ impl GitHubRunForge<'_> {
     async fn epic_children(&self, epic: &str) -> Result<Vec<Issue>, Failure> {
         let (repository, number) = parts(epic)?;
         let children = self
-            .pages(
+            .pages_complete(
                 &route(&repository, &format!("issues/{number}/sub_issues")),
                 None,
             )

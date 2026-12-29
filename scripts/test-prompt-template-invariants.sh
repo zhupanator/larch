@@ -192,6 +192,7 @@ git init -q "$review_repo"
 git -C "$review_repo" -c user.name=test -c user.email=test@example.invalid \
     commit -q --allow-empty -m start
 # A larch built for coverage writes these where it is started.
+mkdir -p "$review_repo/.git/info"
 printf '*.profraw\n' >> "$review_repo/.git/info/exclude"
 apply_exit=0
 apply_output="$(cd "$review_repo" && PATH="$stub_bin:$PATH" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \

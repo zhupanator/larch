@@ -8,48 +8,105 @@ use std::{
 };
 
 use assert_cmd::Command;
-use tempfile::TempDir;
+use larch_test_support::{RunFolder, git, installed_git, prepared};
 
 fn larch() -> Command {
     Command::cargo_bin("larch").expect("larch binary should build")
 }
 
-fn git(cwd: &Path, args: &[&str]) {
-    let status = StdCommand::new("git")
-        .args(args)
-        .current_dir(cwd)
-        .status()
-        .expect("git should run");
-    assert!(status.success(), "git {args:?} failed");
+/// Set a hostile interactive editor, after the last step of a setup: the
+/// trivial-conflict test's `git rebase --continue` must stay non-interactive via
+/// the command's own `GIT_EDITOR=true`, not a fixture escape hatch. `false` fails
+/// if ever invoked.
+fn refuse_editor(repo: &Path) {
+    git(repo, &["config", "core.editor", "false"]);
 }
 
-/// Initialize a repository with an initial `file.txt` commit on `main`.
+/// A repository with one commit of `file.txt` on `main`.
 fn init_repo(root: &Path) -> PathBuf {
     let repo = root.join("repo");
     fs::create_dir_all(&repo).expect("create repo");
-    git(&repo, &["init", "-b", "main"]);
-    git(&repo, &["config", "user.email", "test@example.com"]);
-    git(&repo, &["config", "user.name", "Test"]);
-    // Deliberately set a hostile interactive editor: the trivial-conflict test's
-    // `git rebase --continue` must stay non-interactive via the command's own
-    // GIT_EDITOR=true, not a fixture escape hatch. `false` fails if ever invoked.
-    git(&repo, &["config", "core.editor", "false"]);
-    fs::write(repo.join("file.txt"), "base\n").expect("write file");
-    git(&repo, &["add", "file.txt"]);
-    git(&repo, &["commit", "-m", "init"]);
+    installed_git(&repo, &["init", "-b", "main"]);
+    installed_git(&repo, &["config", "user.email", "test@example.com"]);
+    installed_git(&repo, &["config", "user.name", "Test"]);
+    commit(&repo, "file.txt", "base\n", "init");
     repo
 }
 
-/// Add a bare remote and publish `main` to it.
-fn publish_main(root: &Path, repo: &Path, remote: &str) -> PathBuf {
-    let bare = root.join(format!("{remote}.git"));
-    git(root, &["init", "--bare", bare.to_str().expect("bare path")]);
-    git(
+/// Write a file and commit it with the installed `git`.
+fn commit(repo: &Path, path: &str, contents: &str, message: &str) {
+    write(repo, path, contents);
+    installed_git(repo, &["add", path]);
+    installed_git(repo, &["commit", "-m", message]);
+}
+
+fn write(repo: &Path, path: &str, contents: &str) {
+    let path = repo.join(path);
+    fs::create_dir_all(path.parent().expect("parent")).expect("create folder");
+    fs::write(path, contents).expect("write file");
+}
+
+/// Add a bare `origin` and publish `main` to it.
+fn publish_main(root: &Path, repo: &Path) {
+    installed_git(root, &["init", "--bare", "-b", "main", "origin.git"]);
+    let bare = root.join("origin.git");
+    installed_git(
         repo,
-        &["remote", "add", remote, bare.to_str().expect("bare path")],
+        &["remote", "add", "origin", bare.to_str().expect("UTF-8")],
     );
-    git(repo, &["push", remote, "main"]);
-    bare
+    installed_git(repo, &["push", "origin", "main"]);
+}
+
+/// The setups that several tests start from. Each is built once and copied.
+#[derive(Debug)]
+enum Setup {
+    /// One commit on `main`.
+    Main,
+    /// `main` published to `origin`, and `topic` with one commit, checked out.
+    Topic,
+    /// `topic` and the published `main` change `file.txt` differently.
+    Conflict,
+    /// `larch-logs/run.md` on the published `main`, which is checked out.
+    Log,
+}
+
+fn setup(setup: &Setup) -> (RunFolder, PathBuf) {
+    let (folder, ()) = prepared(&format!("{setup:?}"), |root| {
+        let repo = init_repo(root);
+        match setup {
+            Setup::Main => {}
+            Setup::Topic => {
+                publish_main(root, &repo);
+                installed_git(&repo, &["checkout", "-b", "topic"]);
+                commit(&repo, "topic.txt", "topic\n", "topic work");
+            }
+            Setup::Conflict => {
+                publish_main(root, &repo);
+                installed_git(&repo, &["checkout", "-b", "topic"]);
+                commit(&repo, "file.txt", "topic\n", "topic edit");
+                installed_git(&repo, &["checkout", "main"]);
+                commit(&repo, "file.txt", "upstream\n", "upstream edit");
+                installed_git(&repo, &["push", "origin", "main"]);
+                installed_git(&repo, &["checkout", "topic"]);
+            }
+            Setup::Log => {
+                commit(&repo, "larch-logs/run.md", "base\n", "seed log");
+                publish_main(root, &repo);
+            }
+        }
+    });
+    let repo = folder.path().join("repo");
+    (folder, repo)
+}
+
+/// Commit `main.txt` on `main`, publish it and go back to `topic`.
+fn advance_main(repo: &Path) {
+    git(repo, &["checkout", "main"]);
+    write(repo, "main.txt", "main\n");
+    git(repo, &["add", "main.txt"]);
+    git(repo, &["commit", "-m", "main work"]);
+    git(repo, &["push", "origin", "main"]);
+    git(repo, &["checkout", "topic"]);
 }
 
 fn assert_fsck_clean(repo: &Path) {
@@ -71,8 +128,7 @@ fn rebase_in_progress(repo: &Path) -> bool {
 
 #[test]
 fn rebase_rejects_flag_combinations_and_detached_head() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_root, repo) = setup(&Setup::Main);
 
     // Base-label validation runs before any flag or git work.
     larch()
@@ -124,6 +180,7 @@ fn rebase_rejects_flag_combinations_and_detached_head() {
 
     // Detached HEAD is reported before any fetch.
     git(&repo, &["checkout", "--detach", "HEAD"]);
+    refuse_editor(&repo);
     larch()
         .args(["push", "rebase", "--no-push"])
         .current_dir(&repo)
@@ -134,13 +191,8 @@ fn rebase_rejects_flag_combinations_and_detached_head() {
 
 #[test]
 fn rebase_no_push_skips_when_branch_is_already_fresh() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
-    publish_main(temp.path(), &repo, "origin");
-    git(&repo, &["checkout", "-b", "topic"]);
-    fs::write(repo.join("topic.txt"), "topic\n").expect("write topic");
-    git(&repo, &["add", "topic.txt"]);
-    git(&repo, &["commit", "-m", "topic work"]);
+    let (_root, repo) = setup(&Setup::Topic);
+    refuse_editor(&repo);
 
     larch()
         .args(["push", "rebase", "--no-push"])
@@ -153,20 +205,10 @@ fn rebase_no_push_skips_when_branch_is_already_fresh() {
 
 #[test]
 fn rebase_no_push_replays_nonconflicting_work_on_advanced_main() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
-    publish_main(temp.path(), &repo, "origin");
-    git(&repo, &["checkout", "-b", "topic"]);
-    fs::write(repo.join("topic.txt"), "topic\n").expect("write topic");
-    git(&repo, &["add", "topic.txt"]);
-    git(&repo, &["commit", "-m", "topic work"]);
+    let (_root, repo) = setup(&Setup::Topic);
 
-    git(&repo, &["checkout", "main"]);
-    fs::write(repo.join("main.txt"), "main\n").expect("write main");
-    git(&repo, &["add", "main.txt"]);
-    git(&repo, &["commit", "-m", "main work"]);
-    git(&repo, &["push", "origin", "main"]);
-    git(&repo, &["checkout", "topic"]);
+    advance_main(&repo);
+    refuse_editor(&repo);
 
     larch()
         .args(["push", "rebase", "--no-push"])
@@ -174,7 +216,7 @@ fn rebase_no_push_replays_nonconflicting_work_on_advanced_main() {
         .assert()
         .success()
         .stdout("");
-    git(
+    installed_git(
         &repo,
         &["merge-base", "--is-ancestor", "origin/main", "HEAD"],
     );
@@ -187,13 +229,8 @@ fn rebase_no_push_replays_nonconflicting_work_on_advanced_main() {
 
 #[test]
 fn rebase_pushes_a_rebased_branch_with_a_force_with_lease() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
-    publish_main(temp.path(), &repo, "origin");
-    git(&repo, &["checkout", "-b", "topic"]);
-    fs::write(repo.join("topic.txt"), "topic\n").expect("write topic");
-    git(&repo, &["add", "topic.txt"]);
-    git(&repo, &["commit", "-m", "topic work"]);
+    let (_root, repo) = setup(&Setup::Topic);
+    refuse_editor(&repo);
 
     larch()
         .args(["push", "rebase"])
@@ -223,21 +260,11 @@ fn rebase_pushes_a_rebased_branch_with_a_force_with_lease() {
 
 #[test]
 fn rebase_updates_an_existing_remote_branch_after_main_advances() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
-    publish_main(temp.path(), &repo, "origin");
-    git(&repo, &["checkout", "-b", "topic"]);
-    fs::write(repo.join("topic.txt"), "topic\n").expect("write topic");
-    git(&repo, &["add", "topic.txt"]);
-    git(&repo, &["commit", "-m", "topic work"]);
+    let (_root, repo) = setup(&Setup::Topic);
     git(&repo, &["push", "origin", "topic"]);
 
-    git(&repo, &["checkout", "main"]);
-    fs::write(repo.join("main.txt"), "main\n").expect("write main");
-    git(&repo, &["add", "main.txt"]);
-    git(&repo, &["commit", "-m", "main work"]);
-    git(&repo, &["push", "origin", "main"]);
-    git(&repo, &["checkout", "topic"]);
+    advance_main(&repo);
+    refuse_editor(&repo);
 
     larch()
         .args(["push", "rebase"])
@@ -271,8 +298,8 @@ fn rebase_updates_an_existing_remote_branch_after_main_advances() {
 
 #[test]
 fn rebase_continue_requires_an_active_rebase() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_root, repo) = setup(&Setup::Main);
+    refuse_editor(&repo);
 
     larch()
         .args([
@@ -290,14 +317,9 @@ fn rebase_continue_requires_an_active_rebase() {
 
 #[test]
 fn rebase_no_push_skip_if_pushed_detects_published_branch() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
-    publish_main(temp.path(), &repo, "origin");
-    git(&repo, &["checkout", "-b", "topic"]);
-    fs::write(repo.join("topic.txt"), "topic\n").expect("write topic");
-    git(&repo, &["add", "topic.txt"]);
-    git(&repo, &["commit", "-m", "topic work"]);
+    let (_root, repo) = setup(&Setup::Topic);
     git(&repo, &["push", "origin", "topic"]);
+    refuse_editor(&repo);
 
     larch()
         .args(["push", "rebase", "--no-push", "--skip-if-pushed"])
@@ -310,18 +332,8 @@ fn rebase_no_push_skip_if_pushed_detects_published_branch() {
 
 #[test]
 fn rebase_no_push_reports_conflict_and_aborts_without_keep() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
-    publish_main(temp.path(), &repo, "origin");
-    // topic diverges on file.txt; origin/main advances file.txt differently.
-    git(&repo, &["checkout", "-b", "topic"]);
-    fs::write(repo.join("file.txt"), "topic\n").expect("write topic");
-    git(&repo, &["commit", "-am", "topic edit"]);
-    git(&repo, &["checkout", "main"]);
-    fs::write(repo.join("file.txt"), "upstream\n").expect("write upstream");
-    git(&repo, &["commit", "-am", "upstream edit"]);
-    git(&repo, &["push", "origin", "main"]);
-    git(&repo, &["checkout", "topic"]);
+    let (_root, repo) = setup(&Setup::Conflict);
+    refuse_editor(&repo);
 
     larch()
         .args(["push", "rebase", "--no-push"])
@@ -336,17 +348,8 @@ fn rebase_no_push_reports_conflict_and_aborts_without_keep() {
 
 #[test]
 fn checkpoint_probe_routes_nontrivial_conflict_and_keeps_rebase() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
-    publish_main(temp.path(), &repo, "origin");
-    git(&repo, &["checkout", "-b", "topic"]);
-    fs::write(repo.join("file.txt"), "topic\n").expect("write topic");
-    git(&repo, &["commit", "-am", "topic edit"]);
-    git(&repo, &["checkout", "main"]);
-    fs::write(repo.join("file.txt"), "upstream\n").expect("write upstream");
-    git(&repo, &["commit", "-am", "upstream edit"]);
-    git(&repo, &["push", "origin", "main"]);
-    git(&repo, &["checkout", "topic"]);
+    let (_root, repo) = setup(&Setup::Conflict);
+    refuse_editor(&repo);
 
     larch()
         .args([
@@ -376,13 +379,7 @@ fn checkpoint_probe_routes_nontrivial_conflict_and_keeps_rebase() {
 
 #[test]
 fn checkpoint_probe_auto_resolves_trivial_larch_logs_conflict() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
-    fs::create_dir_all(repo.join("larch-logs")).expect("create larch-logs");
-    fs::write(repo.join("larch-logs/run.md"), "base\n").expect("write log");
-    git(&repo, &["add", "larch-logs/run.md"]);
-    git(&repo, &["commit", "-m", "seed log"]);
-    publish_main(temp.path(), &repo, "origin");
+    let (_root, repo) = setup(&Setup::Log);
     // topic changes the log (trivial) plus a source file (preserved on continue).
     git(&repo, &["checkout", "-b", "topic"]);
     fs::write(repo.join("larch-logs/run.md"), "topic\n").expect("write log");
@@ -394,6 +391,7 @@ fn checkpoint_probe_auto_resolves_trivial_larch_logs_conflict() {
     git(&repo, &["commit", "-am", "upstream log"]);
     git(&repo, &["push", "origin", "main"]);
     git(&repo, &["checkout", "topic"]);
+    refuse_editor(&repo);
 
     let assert = larch()
         .args([
@@ -437,22 +435,17 @@ fn checkpoint_probe_auto_resolves_trivial_larch_logs_conflict() {
 
 #[test]
 fn checkpoint_probe_removes_a_trivial_file_deleted_upstream_and_skips_the_empty_commit() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
-    fs::create_dir_all(repo.join("larch-logs")).expect("create larch logs");
-    fs::write(repo.join("larch-logs/run.md"), "base\n").expect("write base log");
-    git(&repo, &["add", "larch-logs/run.md"]);
-    git(&repo, &["commit", "-m", "seed log"]);
-    publish_main(temp.path(), &repo, "origin");
+    let (_root, repo) = setup(&Setup::Log);
 
     git(&repo, &["checkout", "-b", "topic"]);
     fs::write(repo.join("larch-logs/run.md"), "topic\n").expect("write topic log");
     git(&repo, &["commit", "-am", "topic log"]);
     git(&repo, &["checkout", "main"]);
-    git(&repo, &["rm", "larch-logs/run.md"]);
-    git(&repo, &["commit", "-m", "remove upstream log"]);
+    fs::remove_file(repo.join("larch-logs/run.md")).expect("remove log");
+    git(&repo, &["commit", "-am", "remove upstream log"]);
     git(&repo, &["push", "origin", "main"]);
     git(&repo, &["checkout", "topic"]);
+    refuse_editor(&repo);
 
     let assert = larch()
         .args([
@@ -482,23 +475,15 @@ fn checkpoint_probe_removes_a_trivial_file_deleted_upstream_and_skips_the_empty_
 
 #[test]
 fn rebase_honors_branch_push_remote_when_publishing_a_new_branch() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
-    publish_main(temp.path(), &repo, "origin");
-    let fork = temp.path().join("fork.git");
-    git(
-        temp.path(),
-        &["init", "--bare", fork.to_str().expect("fork path")],
-    );
+    let (root, repo) = setup(&Setup::Topic);
+    git(root.path(), &["init", "--bare", "fork.git"]);
+    let fork = root.path().join("fork.git");
     git(
         &repo,
         &["remote", "add", "fork", fork.to_str().expect("fork path")],
     );
-    git(&repo, &["checkout", "-b", "topic"]);
     git(&repo, &["config", "branch.topic.pushRemote", "fork"]);
-    fs::write(repo.join("topic.txt"), "topic\n").expect("write topic");
-    git(&repo, &["add", "topic.txt"]);
-    git(&repo, &["commit", "-m", "topic work"]);
+    refuse_editor(&repo);
 
     larch()
         .args(["push", "rebase"])
@@ -520,14 +505,25 @@ fn rebase_honors_branch_push_remote_when_publishing_a_new_branch() {
 
 #[test]
 fn checkpoint_probe_forked_target_defaults_to_upstream() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (root, repo) = setup(&Setup::Main);
     // Publish to an `upstream` remote only; `--forked-target true` selects it.
-    publish_main(temp.path(), &repo, "upstream");
+    git(root.path(), &["init", "--bare", "upstream.git"]);
+    let upstream = root.path().join("upstream.git");
+    git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "upstream",
+            upstream.to_str().expect("upstream path"),
+        ],
+    );
+    git(&repo, &["push", "upstream", "main"]);
     git(&repo, &["checkout", "-b", "topic"]);
-    fs::write(repo.join("topic.txt"), "topic\n").expect("write topic");
+    write(&repo, "topic.txt", "topic\n");
     git(&repo, &["add", "topic.txt"]);
     git(&repo, &["commit", "-m", "topic work"]);
+    refuse_editor(&repo);
 
     let assert = larch()
         .args([
@@ -554,8 +550,8 @@ fn checkpoint_probe_forked_target_defaults_to_upstream() {
 
 #[test]
 fn checkpoint_probe_rejects_malformed_positionals() {
-    let temp = TempDir::new().expect("tempdir");
-    let repo = init_repo(temp.path());
+    let (_root, repo) = setup(&Setup::Main);
+    refuse_editor(&repo);
 
     for args in [
         vec!["push", "checkpoint-probe", "only-one"],

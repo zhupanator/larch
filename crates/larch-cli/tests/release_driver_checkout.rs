@@ -49,7 +49,7 @@ if [ "$LARCH_BINARY" != "$CLAUDE_PLUGIN_ROOT/target/release/larch" ] || [ "$CLAU
   printf 'larch with another driver: %s\n' "$LARCH_BINARY" >> "$CALLS"
   exit 1
 fi
-built="$(cat "$LARCH_BINARY.built-at")"
+read -r built < "$LARCH_BINARY.built-at" || exit 1
 printf '%s %s\n' "$built" "$*" >> "$CALLS.drivers"
 bug() { [ "$command" != "$BROKEN" ] || git cat-file -e "$built:fixed.txt" || exit 1; }
 flag() {
@@ -57,7 +57,12 @@ flag() {
   printf '%s' "$2"
 }
 forge="$CHECKOUT_ROOT/../forge"
-last() { tail -n 1 "$forge/events" 2> /dev/null; }
+last() {
+  said=
+  [ ! -f "$forge/events" ] || while read -r event; do said="$event"; done < "$forge/events"
+  printf '%s' "$said"
+}
+assets() { read -r uploaded < "$forge/assets" && printf '%s' "$uploaded"; }
 command="$1 $2"
 # `release finish` has its bug between the publication and the pin.
 [ "$command" = "release finish" ] || bug
@@ -80,12 +85,12 @@ case "$1 $2" in
     ;;
   "release validate-draft")
     commit="$(git rev-parse "v$NEW_VERSION^{commit}")"
-    [ "$(last)" = "created $commit" ] && [ "$(cat "$forge/assets")" = "$commit" ] || exit 1
+    [ "$(last)" = "created $commit" ] && [ "$(assets)" = "$commit" ] || exit 1
     printf 'DRAFT_ASSETS_VALID=true\n'
     ;;
   "release finish")
     commit="$(git rev-parse "v$NEW_VERSION^{commit}")"
-    [ "$(cat "$forge/assets")" = "$commit" ] || exit 1
+    [ "$(assets)" = "$commit" ] || exit 1
     if [ "$(last)" = "created $commit" ]; then printf 'published %s\n' "$commit" >> "$forge/events"; fi
     [ "$(last)" = "published $commit" ] || exit 1
     bug
@@ -106,7 +111,8 @@ case "$1 $2" in
     ;;
   "bgjob wait")
     printf 'BGJOB_STATUS=DONE\n'
-    cat "$(name=--tmpdir flag "$@")/bgjob/$(name=--step flag "$@").result.env"
+    read -r result < "$(name=--tmpdir flag "$@")/bgjob/$(name=--step flag "$@").result.env" || exit 1
+    printf '%s\n' "$result"
     ;;
   "upgrade-larch release-step7-root") printf 'RESOLVED_ROOT=%s\n' "$INSTALLED_ROOT" ;;
   "upgrade-larch run")
@@ -126,12 +132,15 @@ esac
 /// Puts [`DRIVER_STUB`] below `--target-dir`, as the real build puts the driver,
 /// and tells it the version of the source it was built from.
 const CARGO_STUB: &str = r#"#!/usr/bin/env bash
-printf 'cargo %s head=%s\n' "$*" "$(git rev-parse HEAD)" >> "$CALLS"
+head="$(git rev-parse HEAD)"
+printf 'cargo %s head=%s\n' "$*" "$head" >> "$CALLS"
 while [ "$#" -gt 1 ] && [ "$1" != --target-dir ]; do shift; done
-version="$(sed -n 's/.*"version": "\(.*\)".*/\1/p' .claude-plugin/plugin.json)"
+while read -r line; do
+  case "$line" in '"version": "'*) version="${line#*: \"}"; version="${version%%\"*}" ;; esac
+done < .claude-plugin/plugin.json
 ln -f "$DRIVER_STUB" "$2/release/larch"
 printf '%s\n' "$version" "$BUILT_LARCH" > "$2/release/larch.build"
-git rev-parse HEAD > "$2/release/larch.built-at"
+printf '%s\n' "$head" > "$2/release/larch.built-at"
 "#;
 /// The driver, which is this build's larch but for the version it reports. Every
 /// build links the same file, which macOS checks once.

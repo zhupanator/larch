@@ -9,7 +9,7 @@
 use super::{
     forge::RunForge,
     identity::{StackResult, StepPr, stack_change},
-    lift::with_note,
+    lift::{note_parts, note_without, with_note},
 };
 
 const ENTRY: &str = "merged elsewhere ";
@@ -167,11 +167,10 @@ impl Elsewhere {
                 entry.commit = known.commit;
             }
         }
-        let kept: Vec<&str> = note
-            .split("; ")
-            .filter(|part| Self::parse(part).is_none_or(|entry| entry.pr != self.pr))
-            .collect();
-        with_note(&kept.join("; "), &entry.entry())
+        let kept = note_without(note, |part| {
+            Self::parse(part).is_some_and(|entry| entry.pr == self.pr)
+        });
+        with_note(&kept, &entry.entry())
     }
 
     /// The question that asks the operator, once, what becomes of the merge.
@@ -198,7 +197,7 @@ impl Elsewhere {
 
 /// The merges at another head `note` keeps.
 pub fn all(note: &str) -> impl Iterator<Item = Elsewhere> {
-    note.split("; ").filter_map(Elsewhere::parse)
+    note_parts(note).filter_map(Elsewhere::parse)
 }
 
 /// The first one neither shown to be the reviewed change nor settled: while
@@ -220,21 +219,17 @@ pub fn settled(note: &str, pr: &str, head: &str) -> bool {
 /// only a landing or the operator's answer changes them.
 #[must_use]
 pub fn rewritten(note: &str, text: &str) -> String {
-    let own: Vec<&str> = text
-        .split("; ")
-        .filter(|part| Elsewhere::parse(part).is_none())
-        .collect();
-    all(note).fold(own.join("; "), |text, merge| merge.noted(&text))
+    let own = note_without(text, |part| Elsewhere::parse(part).is_some());
+    all(note).fold(own, |text, merge| merge.noted(&text))
 }
 
 /// `note` once the step landed: without the merges a later comparison showed
 /// to be the reviewed change. A settled one stays, as the step's history.
 #[must_use]
 pub fn landed(note: &str) -> String {
-    let kept = |part: &&str| {
-        Elsewhere::parse(part).is_none_or(|entry| matches!(entry.standing, Standing::Settled(_)))
-    };
-    note.split("; ").filter(kept).collect::<Vec<_>>().join("; ")
+    note_without(note, |part| {
+        Elsewhere::parse(part).is_some_and(|entry| !matches!(entry.standing, Standing::Settled(_)))
+    })
 }
 
 #[cfg(test)]
@@ -255,7 +250,7 @@ mod tests {
         let note = unread.noted("left: x");
         assert_eq!(
             note,
-            "left: x; merged elsewhere acme/app#3 jjj ccc not hhh uncompared"
+            "left: x ; merged elsewhere acme/app#3 jjj ccc not hhh uncompared"
         );
         assert_eq!(open(&note), Some(unread));
         assert_eq!(landed(&note), "left: x");
@@ -286,6 +281,39 @@ mod tests {
         };
         assert_eq!(open(&moved.noted(&differs.noted(""))), Some(moved));
         assert_eq!((differs.noted(&note), landed(&note)), (note.clone(), note));
+    }
+
+    /// #10081: a merge is found, replaced and dropped with either separator
+    /// before and after it, and a semicolon of a note's own text stays.
+    #[test]
+    fn an_entry_reads_back_with_either_separator() {
+        let entry = |standing: &str| format!("{ENTRY}{PR} jjj ccc not hhh {standing}");
+        let differs = Elsewhere::parse(&entry("differs")).expect("an entry");
+        let done = Elsewhere {
+            standing: Standing::Settled("q3".to_owned()),
+            ..differs.clone()
+        };
+        for before in ["; ", " ; "] {
+            for after in ["; ", " ; "] {
+                let with =
+                    |standing| format!("run \"a; b\"{before}{}{after}a rule", entry(standing));
+                let note = with("differs");
+                assert_eq!(open(&note), Some(differs.clone()), "{note}");
+                let kept = "run \"a; b\" ; a rule";
+                assert_eq!(landed(&note), kept);
+                assert_eq!(
+                    done.noted(&note),
+                    format!("{kept} ; {}", entry("settled q3"))
+                );
+                assert_eq!(
+                    rewritten(&note, &with("settled q1")),
+                    format!("{kept} ; {}", entry("differs"))
+                );
+                let note = with("settled q3");
+                assert!(settled(&note, PR, "jjj"), "{note}");
+                assert_eq!(landed(&note), note);
+            }
+        }
     }
 
     #[test]

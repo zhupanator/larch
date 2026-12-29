@@ -17,7 +17,7 @@ use super::stop_evidence::{StopEvidence, StopRecord};
 use super::{
     ProcessIdentityHost, ProcessIdentityValidationPolicy, RecordedProcessIdentity, SignalRequest,
     TERMINATE_CONFIRM_TIMEOUT, TerminateSignal, TerminationResult, ValidationResult,
-    collect_descendants, confirm_process_group_absent_by, confirmation_deadline,
+    collect_descendants, confirm_process_group_absent_by, confirmation_deadline, patience,
     read_process_identity, signal_group_and_descendants, signal_group_from_anchor,
     validate_process_identity_with_policy,
 };
@@ -318,19 +318,26 @@ impl<'a> JobGroups<'a> {
         until: Option<Duration>,
     ) -> TerminationResult {
         let deadline = confirmation_deadline(host, until);
+        // Sooner than `deadline` only in a test that asks for it, and then only
+        // once something was found alive.
+        let found_deadline = host
+            .monotonic_now()
+            .saturating_add(patience(TERMINATE_CONFIRM_TIMEOUT))
+            .min(deadline);
         let validation = validate_process_identity_with_policy(host, self.worker, self.policy);
-        let mut result =
-            if validation.reason != "missing-pid" && validation.proves_gone(self.worker) {
-                // Another process has the worker's PID, so its number names
-                // another group too.
-                TerminationResult {
-                    terminated: true,
-                    reason: "terminated".to_owned(),
-                    validation,
-                }
-            } else {
-                confirm_process_group_absent_by(host, self.worker, self.policy, Some(deadline))
-            };
+        let mut result = if validation.reason != "missing-pid"
+            && validation.proves_gone(self.worker)
+        {
+            // Another process has the worker's PID, so its number names
+            // another group too.
+            TerminationResult {
+                terminated: true,
+                reason: "terminated".to_owned(),
+                validation,
+            }
+        } else {
+            confirm_process_group_absent_by(host, self.worker, self.policy, Some(found_deadline))
+        };
         if !result.terminated {
             self.survivor = Some(self.worker.pgid);
             return result;
@@ -356,7 +363,8 @@ impl<'a> JobGroups<'a> {
             if reason.starts_with("process-group-") {
                 found = Some(reason.clone());
             }
-            if host.monotonic_now() >= deadline {
+            let now = host.monotonic_now();
+            if now >= deadline || (found.is_some() && now >= found_deadline) {
                 result.terminated = false;
                 result.reason = reason;
                 return result;

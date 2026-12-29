@@ -280,6 +280,9 @@ pub struct FakeState {
     pub checkout_errors: BTreeMap<String, String>,
     pub settings: BTreeMap<String, RepoSettings>,
     pub branches: BTreeMap<String, Branch>,
+    /// The earlier heads the next reads of a change show in place of its own,
+    /// per change: a forge shows a push some time after it took it.
+    pub late_heads: BTreeMap<String, Vec<String>>,
     pub tags: BTreeMap<String, Vec<String>>,
     pub durations: BTreeMap<String, BTreeMap<String, u64>>,
     /// Scripted update results per change; empty means `Updated` to a new head.
@@ -1728,10 +1731,15 @@ impl RunForge for FakeRunForge {
             item.mergeable = status;
             item.checking = checking;
         }
+        let late = state.late_heads.get_mut(change).and_then(Vec::pop);
         let read = state
             .changes
             .get(change)
             .map(|item| Self::change_view(change, item))
+            .map(|mut view| {
+                view.head = late.unwrap_or(view.head);
+                view
+            })
             .ok_or_else(|| not_found(change));
         // Its target or its compare is gone, as a forge finds after the change.
         let part_gone = state.part_gone.contains(change);

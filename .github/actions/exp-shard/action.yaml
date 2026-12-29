@@ -26,16 +26,36 @@ runs:
       run: |
         set -euo pipefail
         export PATH="$HOME/.local/bin:$PATH"
-        mkdir -p target; ln -s . target/llvm-cov-target
-        export LLVM_PROFILE_FILE="$GITHUB_WORKSPACE/target/llvm-cov-target/larch-%4m.profraw" CARGO_LLVM_COV=1 CARGO_LLVM_COV_TARGET_DIR="$GITHUB_WORKSPACE/target/llvm-cov-target"
-        rc=0
-        cargo-nextest nextest run --archive-file "$RUNNER_TEMP/in/tests.tar.zst" --extract-to "$GITHUB_WORKSPACE" --extract-overwrite \
-          --workspace-remap "$GITHUB_WORKSPACE" --partition "hash:${{ inputs.shard }}/${{ inputs.count }}" --no-fail-fast \
-          --test-threads 16 --status-level pass --final-status-level slow || rc=$?
-        cd target; ls -la *.profraw | head -4; ls *.profraw | wc -l
+        T=$GITHUB_WORKSPACE/target/llvm-cov-target
+        mkdir -p "$T"
         s=$(date +%s)
+        tar --zstd -xf "$RUNNER_TEMP/in/tests.tar.zst" -C "$T" --strip-components=1 target
+        echo "RESULT unpack seconds=$(($(date +%s) - s))"
+        export LLVM_PROFILE_FILE="$T/larch-%4m.profraw" CARGO_LLVM_COV=1 CARGO_LLVM_COV_TARGET_DIR="$T"
+        test_programs() {
+          cargo-nextest nextest run --binaries-metadata "$T/nextest/binaries-metadata.json" --cargo-metadata "$T/nextest/cargo-metadata.json" \
+            --workspace-remap "$GITHUB_WORKSPACE" --target-dir-remap "$T" --no-fail-fast --test-threads 16 --status-level pass --final-status-level slow "$@"
+        }
+        rc=0; s=$(date +%s)
+        case ${{ inputs.shard }} in
+          policy)
+            export CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$T/debug/larch"
+            scripts/larch.sh --version && scripts/larch.sh lint all --timing-file "$RUNNER_TEMP/rules.tsv" || rc=$?
+            echo "RESULT policy seconds=$(($(date +%s) - s))"; s=$(date +%s); rc=0
+            LLVM_PROFILE_FILE="$RUNNER_TEMP/v-%p.profraw" scripts/larch.sh release plugin-runtime --output "$RUNNER_TEMP/plugin"
+            export LARCH_TEST_RUST_BINARY="$LARCH_BINARY" RUST_CI_MODE=full
+            read -r LARCH_TEST_RUST_BINARY_SHA256 _ < <(sha256sum "$LARCH_TEST_RUST_BINARY"); export LARCH_TEST_RUST_BINARY_SHA256
+            env -u LARCH_BINARY -u CLAUDE_PLUGIN_ROOT bash scripts/test-rust-integration-consumer.sh
+            echo "RESULT plugin-and-bootstrap seconds=$(($(date +%s) - s))" ;;
+          whole-run)
+            LLVM_PROFILE_FILE="$RUNNER_TEMP/w-%4m.profraw" LARCH_COLLECT_GIT="$RUNNER_TEMP/whole-run-git.txt" test_programs -E 'package(larch-cli) & kind(bin) & test(/::whole_run::/)' || rc=$?
+            wc "$RUNNER_TEMP/whole-run-git.txt"
+            echo "RESULT whole-run-git seconds=$(($(date +%s) - s))" ;;
+          *) test_programs --partition "hash:${{ inputs.shard }}/${{ inputs.count }}" || rc=$? ;;
+        esac
+        cd "$T"; touch none.profraw
         tar --zstd -cf "$RUNNER_TEMP/prof.tar.zst" *.profraw
-        echo "RESULT profiles seconds=$(($(date +%s) - s)) bytes=$(stat -c %s "$RUNNER_TEMP/prof.tar.zst")"
+        echo "RESULT profiles files=$(find . -maxdepth 1 -name '*.profraw' | wc -l) bytes=$(stat -c %s "$RUNNER_TEMP/prof.tar.zst")"
         exit $rc
     - if: ${{ !cancelled() }}
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

@@ -11,8 +11,8 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | `make validate-tools` | Installs the pinned tools. Needed once, and again when a pin changes. |
 | `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages, then these tests. A failed linter ends the rest. One at a time in a clone. Gives no receipt. |
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
-| `make validate PR=<number>` | The same, and starts the receipt check of that pull request once the code passed. A failure is left to the worker below, which confirms it before anything is reported. |
-| `make validate-watch` | Starts the worker that does this for every open pull request, unless it runs. `make validate` and `make validate-quick` do so too. |
+| `make validate PR=<number>` | The same, and starts the receipt check of that pull request once the code passed. A failure is reported only by the worker below, if it runs, once it has confirmed it. |
+| `make validate-watch` | Starts the worker that does this for every open pull request, unless it runs. No other command starts it. |
 | `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. |
 
 Run `make validate` before a branch's first push and after each later change to
@@ -215,6 +215,19 @@ knows them by their title, so a run whose own jobs passed is never named.
 
 ## The worker
 
+`make validate-watch` alone starts it, and it runs until it is stopped. It runs
+the whole validation of every open pull request on this Mac, though GitHub's CI
+tests them too. To stop it, end the supervisor first, since that starts the
+worker again:
+
+```bash
+lsof -t ~/.cache/larch-validate/watch/supervisor | xargs kill
+lsof -t ~/.cache/larch-validate/watch/worker | xargs kill
+```
+
+A worker that is still being built holds no lock yet, so run the second line
+again a minute later. A validation that the worker started goes on to its end.
+
 It looks every 30 s at the operator's own open pull requests to `main`, none of
 forks. It has one checkout for the heads, so it asks for one validation at a
 time, in the order in which it found the heads without a receipt. Of those found
@@ -240,8 +253,9 @@ driver is told to merge `main`. A head that was replaced is dropped.
   deadline too: 7,200 s after the head was found. While the memory guard holds,
   nothing is tried and nothing counted.
 - `~/.cache/larch-validate/watch/events.tsv` keeps the counts and the order, and
-  `worker.log` what it did. `LARCH_VALIDATE_WATCH=0` keeps a command from
-  starting it.
+  `worker.log` what it did. With `LARCH_VALIDATE_WATCH=0`,
+  `make validate-watch` starts nothing. In an older checkout it also keeps
+  `make validate` and `make validate-quick` from starting the worker.
 
 ## One at a time
 

@@ -116,7 +116,7 @@ impl Worker<'_> {
     }
 
     /// Start the check of each pull request that an asker named, once the code
-    /// has passed. The worker for open pull requests confirms a failure first.
+    /// has passed. Only the worker of `make validate-watch` reports a failure.
     fn start_checks(&self, status: &str) {
         for entry in fs::read_dir(self.request.path("prs"))
             .into_iter()
@@ -132,7 +132,7 @@ impl Worker<'_> {
             };
             if !status.starts_with("PASS") {
                 self.progress(&format!(
-                    "no check of #{number}: the worker for open pull requests confirms a failure first"
+                    "no check of #{number}: only the worker of `make validate-watch` reports a failure, once confirmed"
                 ));
                 continue;
             }

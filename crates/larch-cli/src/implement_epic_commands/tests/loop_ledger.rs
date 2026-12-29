@@ -26,7 +26,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             AGENTS_HEADER, SESSION_HEADER,
             prices::{Billing, HEADER, SHIPPED},
         },
-        forge::{Comment, ForgeKind},
+        forge::{Comment, ForgeKind, Moved},
         ledger::{LEDGER_HEADER, parse_ledger},
         operator_answers::{ANSWERED, ANSWERED_HEADER, ASKED_HEADER, BOUND, BOUND_HEADER},
         panel_pins::{Cli, ReviewerProbe},
@@ -1472,7 +1472,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 session_with(&looped, 1, verdict, &[("question", "q1", "Which way?")]);
                 let error = ledger::conclude(
                     &looped.dir(),
-                    &|_| Err("the forge is down".to_owned()),
+                    &|_| Err(ledger::Unread::Failed("the forge is down".to_owned())),
                     &Pace::fake(0),
                     None,
                     false,
@@ -1483,6 +1483,76 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 assert!(!looped.dir().join("answers.md").exists(), "{verdict}");
                 assert_eq!(looped.ledger()[0].1, "-", "{verdict}");
             }
+        }
+    }
+
+    /// A repository that moved never keeps a session open: its verdict is
+    /// recorded, the loop stops with the new place and the command to go on,
+    /// no question is asked, and a `done` whose epic is unread is no `done`
+    /// (#10130).
+    #[test]
+    fn a_moved_repository_ends_the_session() {
+        for (verdict, limit, recorded, first) in [
+            ("tripwire", None, "tripwire", "stop\ttripwire\t"),
+            ("tripwire", Some("3"), "tripwire", "stop\ttripwire\t"),
+            ("blocked", None, "blocked", "stop\tblocked\t"),
+            ("limit", Some("3"), "limit", "stop\tlimit\t"),
+            ("done", None, "broken", "stop\tbroken\t"),
+        ] {
+            let looped = Loop::new(ForgeKind::GitHub);
+            let started = looped
+                .start_limited(&looped.scratch(), Some("2"), &[], None, limit)
+                .expect("loop-start");
+            let since = limit.map(|_| value(&started, "limit"));
+            let (run, _) = looped.run_limited(1, value(&started, "id"), since);
+            waiting(&run, &[("question", "q1", "Which way?")]);
+            let file = run.join("continue.md");
+            fs::write(&file, CONTINUATION).expect("continuation");
+            let file = file.display().to_string();
+            if verdict == "done" {
+                waiting(&run, &[]);
+                let summary = finished(&run).display().to_string();
+                looped.hand_back(1, verdict, &run, "none", &summary);
+            } else {
+                looped.hand_back(1, verdict, &run, &file, "none");
+            }
+            looped.world.forge.state().moved = Some(Moved {
+                from: "o/r".to_owned(),
+                id: Some(7),
+                to: Some("new/r".to_owned()),
+            });
+            let printed = looped.end_as(false).expect(verdict);
+            assert!(printed[0].starts_with(first), "{printed:?}");
+            let moved = printed
+                .iter()
+                .find(|line| line.starts_with("moved\t"))
+                .expect("moved line");
+            for part in [
+                "has moved to new/r",
+                "loop-relocate",
+                &looped.dir().display().to_string(),
+                "does not know",
+            ] {
+                assert!(moved.contains(part), "{part}: {moved}");
+            }
+            assert!(!printed.iter().any(|line| line.starts_with("question")));
+            let (_, number) = looped.epic.split_once('#').expect("reference");
+            let last = if limit.is_some() {
+                format!("\tcontinuation {file}")
+            } else if verdict == "done" {
+                format!("resume\t/implement-epic new/r#{number}")
+            } else {
+                format!("resume\t/implement-epic new/r#{number} {file}")
+            };
+            assert!(
+                printed.iter().any(|line| line.ends_with(&last)),
+                "{last}: {printed:?}"
+            );
+            assert_eq!(printed.last().expect("last"), "terminal\tlifecycle-failure");
+            assert_eq!(looped.ledger()[0].1, recorded);
+            let locks =
+                epic_locks(looped.epic, &looped.scratch(), &|_| None).expect("the epic's locks");
+            assert!(!locks.looping.exists(), "{verdict}: let go");
         }
     }
 

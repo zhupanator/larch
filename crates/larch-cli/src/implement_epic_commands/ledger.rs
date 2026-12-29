@@ -27,7 +27,7 @@ use larch_core::implement_epic::{
         prices::{PriceTable, row_model},
     },
     evidence::Evidence,
-    forge::{Comment, EpicView},
+    forge::{Comment, EpicView, Moved},
     grants::Grant,
     ledger::{
         BROKEN, LedgerRow, broke_before, ledger_running, loop_key, loop_name, next_start,
@@ -50,6 +50,7 @@ use larch_core::implement_epic::{
     utc_seconds,
 };
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     fmt::Write as _,
     fs,
@@ -65,9 +66,11 @@ pub const TRIPWIRE: &str = "tripwire";
 /// A run's `approvals` lines of what its last restore left lifted (#9795).
 pub const APPROVALS_LEFT: &str = "approvals-left";
 /// The loop's record of an end that stopped it although its session's verdict
-/// would go on: the session's id and why, [`CANCELLED`] or `blocked` (#9795).
+/// would go on: the session's id and why, [`CANCELLED`] or `blocked` (#9795), or
+/// [`MOVED`] (#10130).
 pub const STOPPED: &str = "stopped";
 const CANCELLED: &str = "cancelled";
+const MOVED: &str = "moved";
 
 fn read(dir: &Path, name: &str) -> String {
     fs::read_to_string(dir.join(name)).unwrap_or_default()
@@ -1162,21 +1165,98 @@ fn broken_lines(why: &str, resume: Option<String>) -> Vec<String> {
     )
 }
 
-/// Reads an epic from its forge.
-pub(super) type EpicNow<'a> = &'a dyn Fn(&str) -> Result<EpicView, String>;
+/// Why `loop-end` could not read the epic.
+pub enum Unread {
+    /// Its repository has another name now, so asking again never helps.
+    Moved(Box<Moved>),
+    Failed(String),
+}
 
-/// A hand-back as read, a `done` refused as [`check_closed`] does.
+impl From<Unread> for String {
+    fn from(unread: Unread) -> Self {
+        match unread {
+            Unread::Moved(place) => place.to_string(),
+            Unread::Failed(why) => why,
+        }
+    }
+}
+
+/// Reads an epic from its forge.
+pub(super) type EpicNow<'a> = &'a dyn Fn(&str) -> Result<EpicView, Unread>;
+
+/// The epic as one `loop-end` reads it: a repository that moved leaves the
+/// epic unread and never refuses the end (#10130).
+struct EpicRead<'a> {
+    epic: &'a str,
+    now: EpicNow<'a>,
+    /// Where the repository went, once a read said so.
+    moved: RefCell<Option<Moved>>,
+    /// What the unread epic left unchecked.
+    unchecked: RefCell<Vec<&'static str>>,
+}
+
+impl EpicRead<'_> {
+    /// The epic read to tell `what`; `None` when its repository has moved.
+    ///
+    /// # Errors
+    /// Any other failure, which proves nothing: the end is run again.
+    fn read(&self, what: &'static str) -> Result<Option<EpicView>, String> {
+        match (self.now)(self.epic) {
+            Ok(view) => Ok(Some(view)),
+            Err(Unread::Moved(place)) => {
+                *self.moved.borrow_mut() = Some(*place);
+                let mut unchecked = self.unchecked.borrow_mut();
+                if !unchecked.contains(&what) {
+                    unchecked.push(what);
+                }
+                Ok(None)
+            }
+            Err(failed) => Err(failed.into()),
+        }
+    }
+
+    /// The epic's reference, under the repository's present name when a move
+    /// gave one: what a command to go on names.
+    fn reference(&self) -> String {
+        let moved = self.moved.borrow();
+        let to = moved.as_ref().and_then(|place| place.to.as_ref());
+        match (to, self.epic.split_once('#')) {
+            (Some(to), Some((_, number))) => format!("{to}#{number}"),
+            _ => self.epic.to_owned(),
+        }
+    }
+
+    /// The `moved` line of the end of the loop in `dir`, when a read said so:
+    /// the new place, the command to go on, and what was not checked.
+    fn line(&self, dir: &Path) -> Option<String> {
+        let moved = self.moved.borrow();
+        let place = moved.as_ref()?.to_string();
+        let place = place.replace("<loop directory>", &dir.display().to_string());
+        let unchecked = self.unchecked.borrow().join(" and ");
+        Some(format!(
+            "moved\t{place}; the epic was not read, so this end does not know {unchecked}"
+        ))
+    }
+}
+
+/// A hand-back as read, a `done` refused as [`check_closed`] does, and one
+/// whose epic can't be read because its repository moved.
 ///
 /// # Errors
 /// An epic that can't be read, which proves nothing: the end is run again.
 fn done_closed(
     read: Result<SessionHandback, String>,
-    epic: &str,
-    epic_now: EpicNow<'_>,
+    epic: &EpicRead<'_>,
 ) -> Result<Result<SessionHandback, String>, String> {
     Ok(match read {
         Ok(handback) if handback.verdict == SessionVerdict::Done => {
-            check_closed(Path::new(&handback.run), &epic_now(epic)?).map(|()| handback)
+            match epic.read("whether the epic is closed")? {
+                Some(now) => check_closed(Path::new(&handback.run), &now).map(|()| handback),
+                None => Err(
+                    "the session handed back done, and the epic's repository has moved, so nothing shows that the epic is closed"
+                        .to_owned(),
+                ),
+            }
         }
         read => read,
     })
@@ -1556,26 +1636,35 @@ pub fn conclude(
     let grants = Evidence::<Grant>::read(dir)?;
     let cancel = cancel || stopped(dir, &rows)?.as_deref() == Some(CANCELLED);
     remove_asked(dir)?;
+    let now = EpicRead {
+        epic: &epic,
+        now: epic_now,
+        moved: RefCell::default(),
+        unchecked: RefCell::default(),
+    };
     let left = || match limited {
         Ok(None) => Ok(Left::Unlimited),
-        _ => epic_now(&epic).map(|now| allowance::left(dir, &epic, &rows, &now.body)),
+        _ => now.read("what is left of the limit").map(|read| {
+            read.map_or(Left::Uncounted, |read| {
+                allowance::left(dir, &epic, &rows, &read.body)
+            })
+        }),
     };
     // Read before the first write, as every refusal is.
     let cancelled = cancel
-        .then(|| left().map(|left| left.line(&epic, "")))
+        .then(|| left().map(|left| left.line(&now.reference(), "")))
         .transpose()?;
     let read = done_closed(
         read_handback(dir, &epic, n, &id, !matches!(limited, Ok(None))),
-        &epic,
-        epic_now,
+        &now,
     )?;
     let own = read.as_ref().ok().map(|back| Path::new(&back.run));
     let run = session_run(dir, own, &epic, n, &id)?;
     let keep = || keep_questions(dir, run.as_deref());
     let (mut lines, verdict, why, continuation) = match read {
         Err(why) => {
-            let resume = previous_broken
-                .then(|| left().map(|left| left.line(&epic, "")))
+            let resume = (previous_broken || now.moved.borrow().is_some())
+                .then(|| left().map(|left| left.line(&now.reference(), "")))
                 .transpose()?;
             keep()?;
             let why = one_line(&why);
@@ -1592,12 +1681,17 @@ pub fn conclude(
             let resume_line = |left: Left| -> Result<String, String> {
                 let named = match &file {
                     Some(file) => {
-                        unwritten(run, &epic, n, &id, Path::new(file), &epic_now(&epic)?.body)
+                        // Unread after a move, the epic counts as this run
+                        // last wrote it: the newer file is named, never lost.
+                        let body = now
+                            .read("whether the epic holds the continuation")?
+                            .map_or_else(|| self::read(run, "epic.md"), |now| now.body);
+                        unwritten(run, &epic, n, &id, Path::new(file), &body)
                             .then(|| format!(" {file}"))
                     }
                     None => None,
                 };
-                Ok(left.line(&epic, &named.unwrap_or_default()))
+                Ok(left.line(&now.reference(), &named.unwrap_or_default()))
             };
             let limit = |known: bool, resumed: String| {
                 let table = || limit_table(dir, &rows, &handback.run);
@@ -1627,11 +1721,15 @@ pub fn conclude(
         verdict: &verdict,
         why: &why,
         root,
+        moved: now.line(dir),
     };
     let (waits, held) = ended.tell(&mut lines);
+    let ended_moved = ended.moved.is_some();
     let ended = ended.run;
     if held {
         stop = Some(SessionVerdict::Blocked.as_str());
+    } else if verdict == BROKEN && ended_moved {
+        stop = stop.or(Some(MOVED));
     }
     // The loop's end with no next session ends its standing grants (#9203).
     if !goes_on(&lines) {
@@ -1709,7 +1807,7 @@ fn verdict_lines(
         SessionVerdict::Limit => {
             // The limit ended the run only when the count shows it.
             let left = left()?;
-            let known = !matches!(left, Left::Unknown(_));
+            let known = !matches!(left, Left::Unknown(_) | Left::Uncounted);
             let resumed = resume_line(if known { Left::Unlimited } else { left })?;
             keep()?;
             lines.extend(limit(known, resumed));
@@ -1779,13 +1877,16 @@ struct Ended<'a> {
     why: &'a str,
     /// The plugin root of the commands it names.
     root: Option<&'a str>,
+    /// The `moved` line, when the epic's repository moved.
+    moved: Option<String>,
 }
 
 impl Ended<'_> {
     /// Put what stopped the session after the first of `lines`, none at a
     /// `start`: first the approvals its last restore left lifted and the
     /// `restore` command, which a `done` end tells alone, then [`Self::trip`].
-    /// While approvals are left lifted no question is asked: an `ask` is a
+    /// The `moved` line comes before them. While approvals are left lifted, or
+    /// after a move, no question is asked: an `ask` is a
     /// `stop blocked`, its questions kept for the resumed loop. Whether a
     /// `blocked` end waits for a person and no failure caused it, and whether
     /// its questions were held back so.
@@ -1799,7 +1900,7 @@ impl Ended<'_> {
         if outstanding {
             said.push(restore_line(self.root));
         }
-        let held = outstanding && lines[0].starts_with("ask");
+        let held = (outstanding || self.moved.is_some()) && lines[0].starts_with("ask");
         if held {
             lines[0] = format!("stop\tblocked\t{}", self.why);
             lines.retain(|line| !line.starts_with("question\t"));
@@ -1807,6 +1908,7 @@ impl Ended<'_> {
         if !lines[0].starts_with("done") {
             said.extend(self.trip(outstanding));
         }
+        said.splice(0..0, self.moved.clone());
         let open = |run: &Path| {
             let run = Run {
                 dir: run.to_path_buf(),
@@ -1916,12 +2018,12 @@ pub(super) fn remove_file(path: &Path) -> Result<(), String> {
 /// `loop-end`'s reader of the epic's description.
 ///
 /// # Errors
-/// Fails with the forge's error.
-pub fn read_epic(epic: &str) -> Result<EpicView, String> {
-    with_forge(epic, async |forge, _| {
-        forge
-            .read_epic(epic)
-            .await
-            .map_err(|error| error.to_string())
-    })
+/// Fails with the forge's error, a move told apart from any other.
+pub fn read_epic(epic: &str) -> Result<EpicView, Unread> {
+    with_forge(epic, async |forge, _| Ok(forge.read_epic(epic).await))
+        .map_err(Unread::Failed)?
+        .map_err(|error| match error.moved {
+            Some(place) => Unread::Moved(place),
+            None => Unread::Failed(error.to_string()),
+        })
 }

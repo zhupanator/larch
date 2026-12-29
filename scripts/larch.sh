@@ -736,7 +736,7 @@ first_line() {
 # The verdict of the last session in the ledger of the loop directory $1: the
 # sixth cell of its last line.
 last_verdict() {
-    local line="" last="" cell=""
+    local line="" last=""
     [ -e "$1/sessions.tsv" ] || return 0
     if ! is_plain_text "$1/sessions.tsv"; then
         awk -F '\t' 'END { print $6 }' "$1/sessions.tsv" 2>/dev/null || true
@@ -745,7 +745,7 @@ last_verdict() {
     while IFS= read -r line || [ -n "$line" ]; do
         last="$line"
     done < "$1/sessions.tsv"
-    for cell in 1 2 3 4 5; do
+    for _ in 1 2 3 4 5; do
         case "$last" in *"$TAB"*) last="${last#*"$TAB"}" ;; *) last="" ;; esac
     done
     printf '%s\n' "${last%%"$TAB"*}"
@@ -806,8 +806,8 @@ resumed() {
 epic_match() {
     local epic="" named="" number="" host="" sign="" blank=$' \t\v\f\r\n'
     epic="$(lower "$1")"
-    epic="${epic#"${epic%%[!$blank]*}"}"
-    epic="${epic%"${epic##*[!$blank]}"}"
+    epic="${epic#"${epic%%[!"$blank"]*}"}"
+    epic="${epic%"${epic##*[!"$blank"]}"}"
     named="$(lower "$2")"
     [ -n "$named" ] || return 0
     case "$epic" in

@@ -44,6 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(target_os = "macos")]
 use libproc::{
     bsd_info::BSDInfo,
+    kinfo::KinfoProc,
     proc_pid::{kproc_info_raw, pidinfo},
     processes::{ProcFilter, pids_by_type},
 };
@@ -889,7 +890,9 @@ fn parse_pid_list(stdout: &str) -> Vec<i32> {
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ProcessReading {
-    Live(ProcessRow),
+    /// Its row, and when it started: a later process with its number started
+    /// later.
+    Live(ProcessRow, (i64, i32)),
     /// It ended, whether or not it was reaped.
     Ended,
     /// It is just being created, or changed between two questions.
@@ -899,52 +902,98 @@ enum ProcessReading {
 /// The table that `ps -A` prints, asked of the kernel without a program.
 ///
 /// `None` means that this reading proves nothing, and `ps` has to say.
-/// `in_time` tells whether the probe may go on.
+/// `in_time` tells whether the probe may go on. It can't end a question that
+/// the kernel is slow to answer.
 #[cfg(target_os = "macos")]
 fn kernel_process_table(in_time: &dyn Fn() -> bool) -> Option<Vec<ProcessRow>> {
     let rows = settled_table(
-        || listed_process_ids(ProcFilter::All),
+        // The kernel itself has the number 0 and is last in its own list, so a
+        // list without it was cut. `ps` doesn't name it.
+        || {
+            let mut listed = listed_process_ids(ProcFilter::All)?;
+            let whole = listed.contains(&0);
+            listed.retain(|process_id| *process_id != 0);
+            whole.then_some(listed)
+        },
         kernel_process,
         in_time,
     )?;
-    // A table without the process that reads it is none.
-    let own = i32::try_from(process::id()).ok()?;
-    rows.iter().any(|row| row.pid == own).then_some(rows)
+    // What is known of this process without `libproc` has to be there.
+    let own = ProcessRow {
+        pid: i32::try_from(process::id()).ok()?,
+        ppid: getppid().as_raw(),
+        pgid: getpgid(None).ok()?.as_raw(),
+        sid: getsid(None).ok()?.as_raw(),
+    };
+    rows.contains(&own).then_some(rows)
 }
 
 /// A row for every live process that the last of several lists names.
 ///
 /// The kernel makes each list at one moment, and the processes are read after
-/// it. Meanwhile one may start another and end. So a new list follows, until one
-/// names nobody that is unread. Every process that lived at the moment of that
-/// list then has its row. One that ended after it was read keeps its row, as in
-/// the answer of `ps`: it is for the caller to look again.
+/// it. Meanwhile one may start another and end, and a number may even go to a
+/// new process. So:
+///
+/// - Everybody is read twice. After that a list follows a list, and whoever is
+///   new in it is read, until one names nobody new.
+/// - A row's parent has to be the process that has that number in the table. It
+///   is, if it started no later than the child and still runs after the child was
+///   read. Otherwise both are read again.
 #[cfg(target_os = "macos")]
 fn settled_table(
     list: impl Fn() -> Option<Vec<i32>>,
     read: impl Fn(i32) -> Option<ProcessReading>,
     in_time: &dyn Fn() -> bool,
 ) -> Option<Vec<ProcessRow>> {
-    let mut known = BTreeMap::new();
-    for _ in 0..8 {
-        let mut unread = false;
-        // `ps` doesn't name the kernel itself, which has the number 0.
-        for process_id in list()?.into_iter().filter(|process_id| *process_id != 0) {
-            if !in_time() {
-                return None;
-            }
-            if known.contains_key(&process_id) {
+    let read = |process_id| in_time().then(|| read(process_id)).flatten();
+    let mut known: BTreeMap<i32, (ProcessRow, (i64, i32))> = BTreeMap::new();
+    let mut ended = BTreeSet::new();
+    for round in 0..10 {
+        let listed: BTreeSet<i32> = list()?.into_iter().collect();
+        known.retain(|process_id, _| listed.contains(process_id));
+        let mut settled = round > 1;
+        for process_id in listed {
+            if round > 1 && known.contains_key(&process_id) {
                 continue;
             }
-            unread = true;
             match read(process_id)? {
-                ProcessReading::Live(row) => known.insert(process_id, Some(row)),
-                ProcessReading::Ended => known.insert(process_id, None),
-                ProcessReading::Unsettled => continue,
-            };
+                ProcessReading::Live(row, started) => {
+                    known.insert(process_id, (row, started));
+                    settled = false;
+                }
+                // It may have started another since the list. Until it is reaped
+                // every list names it, which is no news then.
+                ProcessReading::Ended => {
+                    known.remove(&process_id);
+                    settled &= !ended.insert(process_id);
+                }
+                ProcessReading::Unsettled => settled = false,
+            }
         }
-        if !unread {
-            return in_time().then(|| known.into_values().flatten().collect());
+        if !settled {
+            continue;
+        }
+        let mut children: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
+        for (row, _) in known.values().filter(|(row, _)| row.ppid != 0) {
+            children.entry(row.ppid).or_default().push(row.pid);
+        }
+        for (parent, children) in children {
+            let now = read(parent)?;
+            let same = known.get(&parent).copied().filter(|(_, started)| {
+                matches!(now, ProcessReading::Live(_, still) if still == *started)
+            });
+            let theirs = |child: &i32| {
+                same.is_some_and(|(_, started)| known.get(child).is_some_and(|c| started <= c.1))
+            };
+            if !children.iter().all(theirs) {
+                settled = false;
+                for process_id in children.iter().chain([&parent]) {
+                    known.remove(process_id);
+                }
+            }
+        }
+        if settled {
+            return in_time().then(|| known.into_values().map(|(row, _)| row).collect());
         }
     }
     None
@@ -954,6 +1003,14 @@ fn settled_table(
 /// doesn't tell. Parent, group and state are of one moment.
 #[cfg(target_os = "macos")]
 fn kernel_process(process_id: i32) -> Option<ProcessReading> {
+    // `libproc` writes the layout of `<sys/sysctl.h>` down once more.
+    const {
+        assert!(size_of::<KinfoProc>() == 648);
+        assert!(std::mem::offset_of!(KinfoProc, kp_proc.p_stat) == 36);
+        assert!(std::mem::offset_of!(KinfoProc, kp_proc.p_pid) == 40);
+        assert!(std::mem::offset_of!(KinfoProc, kp_eproc.e_ppid) == 560);
+        assert!(std::mem::offset_of!(KinfoProc, kp_eproc.e_pgid) == 564);
+    }
     const BEING_CREATED: i8 = 1;
     const ENDED: i8 = 5;
     let process = Pid::from_raw(process_id);
@@ -977,12 +1034,16 @@ fn kernel_process(process_id: i32) -> Option<ProcessReading> {
     let pgid = info.kp_eproc.e_pgid;
     // It may have made a group or a session of its own between the two.
     match getpgid(Some(process)) {
-        Ok(group) if group.as_raw() == pgid => Some(ProcessReading::Live(ProcessRow {
-            pid: process_id,
-            ppid: info.kp_eproc.e_ppid,
-            pgid,
-            sid,
-        })),
+        Ok(group) if group.as_raw() == pgid => {
+            let started = info.kp_proc.p_un;
+            let row = ProcessRow {
+                pid: process_id,
+                ppid: info.kp_eproc.e_ppid,
+                pgid,
+                sid,
+            };
+            Some(ProcessReading::Live(row, (started.tv_sec, started.tv_usec)))
+        }
         Ok(_) => Some(ProcessReading::Unsettled),
         Err(Errno::ESRCH) => Some(ProcessReading::Ended),
         Err(_) => None,
@@ -1305,42 +1366,97 @@ mod group_member_tests {
         }
     }
 
+    /// A made-up kernel: at each list the next state, `(pid, parent, start)`.
+    /// A state that ends in 0 is of a process that ended and isn't reaped.
+    type State = &'static [(i32, i32, i64)];
+
+    fn made_up(states: &[State]) -> Option<Vec<(i32, i32)>> {
+        let at = Cell::new(0);
+        let now = || states[(at.get() - 1).min(states.len() - 1)];
+        let list = || {
+            at.set(at.get() + 1);
+            Some(now().iter().map(|process| process.0).collect())
+        };
+        let read = |pid| {
+            // What is read is already the state after the list.
+            let later = states[at.get().min(states.len() - 1)];
+            Some(match later.iter().find(|process| process.0 == pid) {
+                None | Some((_, _, 0)) => ProcessReading::Ended,
+                Some(&(_, ppid, start)) => {
+                    let row = ProcessRow { pid, ppid, pgid: pid, sid: pid };
+                    ProcessReading::Live(row, (start, 0))
+                }
+            })
+        };
+        let rows = settled_table(list, read, &|| true)?;
+        Some(rows.iter().map(|row| (row.pid, row.ppid)).collect())
+    }
+
     #[test]
     fn a_table_is_whole_or_none() {
-        let always = &|| true;
-        let row = |pid| ProcessRow { pid, ppid: 1, pgid: pid, sid: pid };
-        let read = |process_id| match process_id {
-            1..=6 => Some(ProcessReading::Live(row(process_id))),
-            7 => Some(ProcessReading::Ended),
-            8 => Some(ProcessReading::Unsettled),
-            _ => None,
-        };
-        let table = |given: &[&[i32]]| settled_table(lists(given), read, always);
-        assert_eq!(table(&[&[0, 2, 1], &[1, 2]]), Some(vec![row(1), row(2)]));
-        // 7 ended after it had started 3, and 3 after it had started 4.
+        const FIRST: (i32, i32, i64) = (1, 0, 1);
+        assert_eq!(made_up(&[&[FIRST, (2, 1, 2)]]), Some(vec![(1, 0), (2, 1)]));
+        assert_eq!(made_up(&[&[FIRST, (2, 1, 0)]]), Some(vec![(1, 0)]));
+        // Each starts the next one and ends.
         assert_eq!(
-            table(&[&[1, 7], &[1, 3], &[1, 4], &[1, 4]]),
-            Some(vec![row(1), row(3), row(4)])
+            made_up(&[&[FIRST, (2, 1, 2)], &[FIRST, (3, 1, 3)], &[FIRST, (4, 1, 4)]]),
+            Some(vec![(1, 0), (4, 1)])
         );
-        // A refusal, a list that fails, one that never settles, one unsettled.
-        assert_eq!(table(&[&[1, 9], &[1, 9]]), None);
-        assert_eq!(table(&[&[1]]), None);
+        // 3 is new in the last list, and had started 4 and ended when it was read.
+        let [two, three, four]: [State; 3] =
+            [&[FIRST, (2, 1, 2)], &[FIRST, (3, 1, 3)], &[FIRST, (4, 1, 4)]];
+        assert_eq!(made_up(&[two, two, three, four]), Some(vec![(1, 0), (4, 1)]));
+        // 2 ended, and its number went to a child of 3, before or after 2 was read.
+        let reused: State = &[FIRST, (2, 3, 9), (3, 1, 3)];
+        let before: State = &[FIRST, (2, 1, 2), (3, 1, 3)];
+        for states in [&[before, reused][..], &[before, before, reused]] {
+            assert_eq!(made_up(states), Some(vec![(1, 0), (2, 3), (3, 1)]));
+        }
+        // 5 is a child of the new 2, which the table must not give to the old one.
+        let child: State = &[FIRST, (2, 1, 9), (5, 2, 10)];
+        let old: State = &[FIRST, (2, 1, 2)];
+        for states in [&[old, child][..], &[old, old, child]] {
+            assert_eq!(made_up(states), Some(vec![(1, 0), (2, 1), (5, 2)]));
+        }
+        // After the last list the table is of that list's moment.
+        assert_eq!(made_up(&[old, old, old, child]), Some(vec![(1, 0), (2, 1)]));
+        // A parent younger than its child, or one that no list names.
+        assert_eq!(made_up(&[&[FIRST, (2, 1, 9), (5, 2, 3)]]), None);
+        assert_eq!(made_up(&[&[FIRST, (5, 2, 3)]]), None);
+    }
+
+    #[test]
+    fn an_unsure_reading_of_the_table_is_no_answer() {
+        let row = |pid| ProcessRow { pid, ppid: 0, pgid: pid, sid: pid };
+        let live = |pid| Some(ProcessReading::Live(row(pid), (1, 0)));
+        let listed = |pids: &'static [i32]| move || Some(pids.to_vec());
+        let always = &|| true;
+        assert_eq!(settled_table(listed(&[1]), live, always), Some(vec![row(1)]));
+        // A refusal, a list that fails at once or later, and one that never ends.
+        assert_eq!(settled_table(listed(&[1]), |_| None, always), None);
+        assert_eq!(settled_table(|| None, live, always), None);
+        assert_eq!(settled_table(lists(&[&[1], &[1]]), live, always), None);
         let endless = Cell::new(1);
         let next = || Some(vec![endless.replace(endless.get() + 1)]);
-        let live = |process_id| Some(ProcessReading::Live(row(process_id)));
         assert_eq!(settled_table(next, live, always), None);
-        assert_eq!(table(&[&[1, 8][..]; 20]), None);
-        // The second look finds that 8 has been created.
+        // One that is being created, for ever and until the fourth look.
         let looks = Cell::new(0);
-        let created = |process_id| match looks.replace(looks.get() + 1) {
-            0 => Some(ProcessReading::Unsettled),
-            _ => live(process_id),
+        let created = |after| {
+            let looks = &looks;
+            looks.set(0);
+            move |pid| match looks.replace(looks.get() + 1) {
+                look if look < after => Some(ProcessReading::Unsettled),
+                _ => live(pid),
+            }
         };
-        assert_eq!(settled_table(lists(&[&[8][..]; 3]), created, always), Some(vec![row(8)]));
+        assert_eq!(settled_table(listed(&[8]), created(99), always), None);
+        assert_eq!(settled_table(listed(&[8]), created(3), always), Some(vec![row(8)]));
         // The time ends within the reading.
-        let left = Cell::new(2);
-        let twice = &|| left.replace(left.get() - 1) > 0;
-        assert_eq!(settled_table(lists(&[&[1, 2], &[1, 2]]), read, twice), None);
+        for reads in 0..3 {
+            let left = Cell::new(reads);
+            let some = &|| left.replace(left.get() - 1) > 0;
+            assert_eq!(settled_table(listed(&[1]), live, some), None, "{reads}");
+        }
         assert_eq!(kernel_process_table(&|| false), None);
     }
 

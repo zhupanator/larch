@@ -13,6 +13,7 @@ mod credential_names;
 mod fake;
 mod fsevents;
 mod git;
+mod heavy;
 mod host;
 mod pins;
 mod publish;
@@ -67,6 +68,24 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
             look_after_pull_requests(&machine, &root);
             quick::run(&machine, &root, memory_limit_kib()?)?;
         }
+        "heavy" => heavy(rest)?,
+        "heavy-worker" => {
+            let [name, limit_s, argv @ ..] = rest else {
+                return Err("usage: larch-validate heavy NAME SECONDS PROGRAM...".to_owned());
+            };
+            let limit_s = limit_s.parse().map_err(|_| "LIMIT needs whole seconds")?;
+            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+            let host = Machine {
+                own_groups: true,
+                answer_within: host::CALL,
+            };
+            // The asker holds the other end, so this ends with it.
+            let asker =
+                std::thread::spawn(|| std::io::copy(&mut std::io::stdin(), &mut std::io::sink()));
+            let wanted = || !asker.is_finished();
+            let told = heavy::run(&host, &wanted, &open_queue()?, &root, name, limit_s, &argv)?;
+            println!("{told}");
+        }
         "tools" => tools::install(&machine, &tools::directory()?, &root)?,
         "check" => report::check(&machine, &root, rest)?,
         "watch" => watch::ensure(&open_queue()?, &Git::new(&machine, &root).remote_url()?)?,
@@ -81,6 +100,28 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
         _ => return Err(format!("unknown command {verb}")),
     }
     Ok(())
+}
+
+/// Have a worker of its own process group do a heavy run, and wait for it. Ctrl-C
+/// or a caller's time limit ends this process, and then the worker stops the run.
+fn heavy(arguments: &[String]) -> Result<(), String> {
+    let myself = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut command = Command::new(myself); // lint-subprocess-via-runner: ok the worker outlives its parent, in a crate without dependencies
+    command
+        .arg("heavy-worker")
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .process_group(0);
+    host::withhold_credentials(&mut command, false);
+    let mut worker = command.spawn().map_err(|error| error.to_string())?;
+    // `wait` would close it.
+    let _held = worker.stdin.take();
+    let status = worker.wait().map_err(|error| error.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("the heavy run has no pass, see above".to_owned())
+    }
 }
 
 /// How large `fseventsd` may grow: `LARCH_VALIDATE_MEMORY_MB`, else 1 GB.

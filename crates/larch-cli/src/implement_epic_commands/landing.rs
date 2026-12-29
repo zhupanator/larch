@@ -1332,8 +1332,9 @@ impl Lander<'_> {
 
     /// Read again, just before a merge or an enqueue, what it was decided on
     /// (protocol 2): the head's CI, then the PR, then the table. `None` sends
-    /// it. A target that advanced is brought in; whatever else changed is the
-    /// next pass's to judge. A PR in a merge queue's care needs no fresh base.
+    /// it. A target that advanced is brought in where the forge insists on it;
+    /// whatever else changed is the next pass's to judge. A PR in a merge
+    /// queue's care needs no fresh base.
     async fn still(&mut self, attempt: &mut Attempt, queue: bool) -> Result<Option<Next>, String> {
         if self.protocol != 2 {
             return Ok(None);
@@ -1882,10 +1883,10 @@ impl Lander<'_> {
         }
     }
 
-    /// Bring a protocol-2 change's base up (rule 11): GitHub's update as
-    /// today; on GitLab the typed rebase for `need_rebase`, falling back to
-    /// merging the target in, and the merge-in at once for a stale base or
-    /// kept commits. A landing brings in what it found stale at its start and
+    /// Bring a protocol-2 change's base up (rule 11) where the forge insists
+    /// on it: GitHub's update as today; on GitLab the typed rebase, falling
+    /// back to merging the target in, and the merge-in at once for kept
+    /// commits. A landing brings in what it found stale at its start and
     /// [`limits::BASE_ADVANCES`] more advances of the target.
     async fn bring_up(
         &mut self,
@@ -1899,11 +1900,7 @@ impl Lander<'_> {
             )))));
         }
         let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
-        match bring_up(
-            self.forge.kind(),
-            self.step.keeps_commits(),
-            change.stale_base,
-        ) {
+        match bring_up(self.forge.kind(), self.step.keeps_commits()) {
             BringUp::UpdateBranch => {
                 self.bring_base_in(attempt, &change.base, &change.branch)
                     .await
@@ -2122,7 +2119,7 @@ impl Lander<'_> {
 
     /// Whether a lift's CI, its PR and the step's dependencies still stand as
     /// they were judged, read now: `Some` ends the pass, `Again` for CI that
-    /// is no longer settled, a PR that changed or whose target advanced, and
+    /// is no longer settled, a PR that changed or is now behind its target, and
     /// one that no longer owes just an approval.
     async fn lift_stands(
         forge: &dyn RunForge,

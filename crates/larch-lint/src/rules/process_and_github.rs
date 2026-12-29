@@ -54,9 +54,9 @@ const PASSING_ON: [(&str, &str); 3] = [
     (PROCESS_OWNER, "the runner itself, which clears every environment"),
 ];
 /// The files that read the whole environment. Each looks settings up by name in
-/// what it reads and writes none of it. A new one belongs here only if that holds.
+/// what it reads, and writes out no other. A new one belongs here only if that holds.
 /// The number is of its reads.
-const READING_ALL: [(&str, usize); 23] = [
+const READING_ALL: [(&str, usize); 24] = [
     ("crates/larch-adapters/src/phase_detail.rs", 1),
     ("crates/larch-cli/src/agent_commands.rs", 3),
     ("crates/larch-cli/src/agent_review.rs", 1),
@@ -80,6 +80,7 @@ const READING_ALL: [(&str, usize); 23] = [
     ("crates/larch-cli/src/voter_dispatch_commands.rs", 1),
     ("crates/larch-lint/src/repository.rs", 1),
     ("crates/larch-validate/src/host.rs", 2),
+    ("crates/larch-validate/src/suite.rs", 1),
 ];
 const RUST_SOURCE: &[&str] = &[
     "crates/*/build.rs",

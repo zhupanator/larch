@@ -21,11 +21,11 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::ASKED;
-use crate::covered::{Answer, covered};
+use crate::covered::{Answer, by_receipt, covered};
 use crate::fsevents;
 use crate::git::{Git, is_id};
 use crate::host::{Host, Machine, Step, withhold_credentials};
-use crate::pins::{DEADLINE_S, REPORTED_HEADS, VALIDATION};
+use crate::pins::{DEADLINE_S, VALIDATION};
 use crate::publish;
 use crate::queue::{Queue, Request, try_lock, write_whole};
 use crate::report::{self, gh};
@@ -240,13 +240,13 @@ impl Watch<'_> {
             return self.tell_the_end(open).map(|()| false);
         }
         self.heads.fetch(&[head])?;
-        match covered(&self.heads, head, base, open.draft)? {
-            Answer::Covered(_) => self.start_check(open, None)?,
+        match covered(&self.heads, head, base)? {
+            Answer::Covered(_) => self.start_check(open, base, None)?,
             Answer::Conflict => {}
             Answer::Outdated(why) => self.update(open, &why)?,
             Answer::Missing(_) => {
                 if let Some(failure) = self.failure(head)? {
-                    self.start_check(open, Some(&failure))?;
+                    self.start_check(open, base, Some(&failure))?;
                 } else if !self.heads.has(head, DRIVER)? {
                     self.end(
                         open,
@@ -307,13 +307,13 @@ impl Watch<'_> {
 
     /// Start the check of a receipt or of a confirmed failure, and again until
     /// its answer is seen at the head: it drops a request when main has moved.
-    fn start_check(&self, open: &Open, failure: Option<&str>) -> Result<(), String> {
+    fn start_check(&self, open: &Open, base: &str, failure: Option<&str>) -> Result<(), String> {
         let what = if failure.is_some() {
             "failure"
         } else {
             "check"
         };
-        let reported = open.branch.starts_with(REPORTED_HEADS);
+        let reported = by_receipt(&self.heads, base, &open.branch)?;
         let runs = report::runs_of_ci(&self.heads, open.number, &open.head, &open.branch)?;
         // Before CI runs there is no suite in which the checks would count, and
         // nothing to compare with.
@@ -691,7 +691,7 @@ mod tests {
     use super::*;
     use crate::fake::{FakeHost, Home};
     use crate::git::receipt_of;
-    use crate::pins::{FAILED, REPORTED};
+    use crate::pins::{FAILED, GIVER, REPORTED};
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
@@ -829,6 +829,8 @@ mod tests {
                 _ if line.contains("origin/main^") => BASE.to_owned(),
                 _ if line.contains("merge-tree") => BASE.to_owned(),
                 _ if line.contains("--format=%P") => BASE.to_owned(),
+                _ if line.contains(&format!(":{GIVER}")) => "ci".to_owned(),
+                _ if line.contains(GIVER) => "a file".to_owned(),
                 _ if line.contains("ls-tree") && self.driver.get() => "a file".to_owned(),
                 _ if line.contains("diff --quiet") && self.other_validation.get() => {
                     return (Some(1), String::new());
@@ -1406,6 +1408,17 @@ mod tests {
         assert_eq!(scene.asked(&format!("expected_head_sha={HEAD}")), 1);
         assert_eq!(scene.asked("make --no-print-directory"), 0);
         assert_eq!(scene.asked("gh pr comment"), 1);
+    }
+
+    #[test]
+    fn a_draft_gets_no_checks_by_a_receipt_from_before_another_validation() {
+        let scene = Scene::new();
+        *scene.facts.pulls.borrow_mut() = vec![(true, 7, HEAD, PROOF)];
+        scene.facts.receipts.borrow_mut().push(HEAD);
+        scene.facts.other_validation.set(true);
+        scene.rounds(1);
+        assert_eq!(scene.asked("gh workflow run"), 0);
+        assert_eq!(scene.asked("pulls/7/update-branch"), 1);
     }
 
     #[test]

@@ -4,13 +4,15 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::covered::{Answer, covered};
+use crate::covered::{Answer, by_receipt, covered};
 use crate::git::{Git, is_id};
 use crate::host::Host;
-use crate::pins::{FAILED, REPORTED, REPORTED_HEADS};
+use crate::pins::{FAILED, REPORTED};
 
 const WORKFLOW: &str = "receipt-check.yaml";
 const MAIN_REF: &str = "refs/heads/main";
+/// How often a head whose checks can't be taken back is tried.
+const RECALLS: u32 = 3;
 /// How often to look for the merge that GitHub makes in the background.
 const LOOKS: u32 = 10;
 /// The longest reason of a failure, in characters.
@@ -43,12 +45,6 @@ impl Asked {
     }
 }
 
-/// The pull request as GitHub has it now.
-struct Now {
-    draft: bool,
-    branch: String,
-}
-
 pub fn gh(git: &Git, arguments: &[&str]) -> Result<String, String> {
     match git.ask("gh", arguments)? {
         (Some(0), text) => Ok(text.trim_end().to_owned()),
@@ -56,13 +52,14 @@ pub fn gh(git: &Git, arguments: &[&str]) -> Result<String, String> {
     }
 }
 
-/// The pull request, or why the request is outdated. A fork is an error.
-fn look(git: &Git, asked: &Asked) -> Result<Result<Now, String>, String> {
+/// The branch of the pull request, or why the request is outdated. A fork is an
+/// error.
+fn look(git: &Git, asked: &Asked) -> Result<Result<String, String>, String> {
     let path = format!("repos/{{owner}}/{{repo}}/pulls/{}", asked.number);
-    let fields = "[.state,.draft,.head.sha,.head.repo.full_name,.base.repo.full_name,.base.ref,.head.ref]|map(tostring)|join(\"\\t\")";
+    let fields = "[.state,.head.sha,.head.repo.full_name,.base.repo.full_name,.base.ref,.head.ref]|map(tostring)|join(\"\\t\")";
     let text = gh(git, &["api", &path, "--jq", fields])?;
     let words: Vec<&str> = text.split('\t').collect();
-    let [state, draft, head, from, to, target, branch] = words.as_slice() else {
+    let [state, head, from, to, target, branch] = words.as_slice() else {
         return Err(format!("GitHub describes no pull request: {text}"));
     };
     if from != to || *target != "main" {
@@ -75,10 +72,7 @@ fn look(git: &Git, asked: &Asked) -> Result<Result<Now, String>, String> {
     if main.as_ref() != Some(&asked.base) {
         return Ok(Err("main has moved".to_owned()));
     }
-    Ok(Ok(Now {
-        draft: *draft == "true",
-        branch: (*branch).to_owned(),
-    }))
+    Ok(Ok((*branch).to_owned()))
 }
 
 /// Whether GitHub's own merge of the head has the tree that git makes. GitHub
@@ -289,18 +283,16 @@ fn answer(
 ) -> Result<String, String> {
     let git = Git::new(host, root);
     let outdated = |why: &str| Ok(format!("outdated, nothing reported: {why}"));
-    let now = match look(&git, asked)? {
-        Ok(now) => now,
+    let branch = match look(&git, asked)? {
+        Ok(branch) => branch,
         Err(why) => return outdated(&why),
     };
     git.fetch(&[&asked.base, &asked.head])?;
     if !github_agrees(host, &git, asked)? {
         return outdated("GitHub has no merge of this head and base");
     }
-    let (conclusion, names, why) = match (
-        covered(&git, &asked.head, &asked.base, now.draft)?,
-        failure.trim(),
-    ) {
+    let (conclusion, names, why) = match (covered(&git, &asked.head, &asked.base)?, failure.trim())
+    {
         (Answer::Covered(why), _) => ("success", &REPORTED[..], why),
         (Answer::Missing(_), failure) if !failure.is_empty() => {
             ("failure", &[FAILED][..], failure.to_owned())
@@ -314,7 +306,7 @@ fn answer(
     if let Err(why) = look(&git, asked)? {
         return outdated(&why);
     }
-    if !now.branch.starts_with(REPORTED_HEADS) {
+    if !by_receipt(&git, &asked.base, &branch)? {
         let compared = match suite {
             Some(suite) => {
                 let ci = answer_of_ci(&git, &asked.head, suite)?;
@@ -325,29 +317,152 @@ fn answer(
         return Ok(format!("only recorded: {conclusion}: {why}\n{compared}"));
     }
     for name in names {
-        gh(
-            &git,
-            &[
-                "api",
-                "repos/{owner}/{repo}/check-runs",
-                "-f",
-                &format!("name={name}"),
-                "-f",
-                &format!("head_sha={}", asked.head),
-                "-f",
-                "status=completed",
-                "-f",
-                &format!("conclusion={conclusion}"),
-                "-f",
-                &format!("output[title]={TITLE}{conclusion}"),
-                "-f",
-                &format!("output[summary]={why}"),
-                "--jq",
-                ".id",
-            ],
-        )?;
+        let how = format!("conclusion={conclusion}");
+        give(&git, &asked.head, name, &how, conclusion, &why)?;
+    }
+    // `recall` can have run for a newer main before the nine were there.
+    if conclusion == "success"
+        && let Some(base) = git.remote_ref(MAIN_REF)?
+        && base != asked.base
+    {
+        git.fetch(&[&base])?;
+        if let Some(why) = needs_another(&git, &asked.head, &base, &branch)? {
+            take_back(&git, &asked.head, &why)?;
+            return Ok(format!("reported success and took it back: {why}"));
+        }
     }
     Ok(format!("reported {conclusion}: {why}"))
+}
+
+/// Give one check at a head, and return the suite that GitHub put it in. `how`
+/// is its status or conclusion, as a field of the API.
+fn give(
+    git: &Git,
+    head: &str,
+    name: &str,
+    how: &str,
+    title: &str,
+    why: &str,
+) -> Result<u64, String> {
+    let suite = gh(
+        git,
+        &[
+            "api",
+            "repos/{owner}/{repo}/check-runs",
+            "-f",
+            &format!("name={name}"),
+            "-f",
+            &format!("head_sha={head}"),
+            "-f",
+            how,
+            "-f",
+            &format!("output[title]={TITLE}{title}"),
+            "-f",
+            &format!("output[summary]={why}"),
+            "--jq",
+            ".check_suite.id",
+        ],
+    )?;
+    suite
+        .parse()
+        .map_err(|_| format!("GitHub names no suite of the check: {suite}"))
+}
+
+/// Why `main` at `base` makes the checks that a head has worthless, if it does.
+/// Where CI's own jobs give them, a receipt has no say.
+fn needs_another(
+    git: &Git,
+    head: &str,
+    base: &str,
+    branch: &str,
+) -> Result<Option<String>, String> {
+    match covered(git, head, base)? {
+        Answer::Outdated(why) if by_receipt(git, base, branch)? => Ok(Some(why)),
+        _ => Ok(None),
+    }
+}
+
+/// Let one required check wait again. A failed one would start a fixer.
+fn take_back(git: &Git, head: &str, why: &str) -> Result<u64, String> {
+    give(git, head, FAILED, "status=queued", "waits", why)
+}
+
+/// Take back the checks of the open pull requests that `main` as it is now
+/// wants validated anew. Without a rule that a branch be up to date, they would
+/// stay good at an unchanged head.
+pub fn recall(host: &dyn Host, root: &Path) -> Result<(), String> {
+    let git = Git::new(host, root);
+    let base = git
+        .remote_ref(MAIN_REF)?
+        .ok_or("the remote has no main branch")?;
+    git.fetch(&[&base])?;
+    let text = gh(
+        &git,
+        &[
+            "api",
+            "--paginate",
+            "repos/{owner}/{repo}/pulls?state=open&base=main&per_page=100",
+            "--jq",
+            ".[]|[.number,.head.sha,.head.ref]|map(tostring)|join(\"\\t\")",
+        ],
+    )?;
+    let mut left = text
+        .lines()
+        .map(|line| {
+            let mut words = line.splitn(3, '\t');
+            let row = (|| Some((words.next()?, words.next()?, words.next()?)))();
+            row.filter(|(_, head, _)| is_id(head))
+                .ok_or_else(|| format!("GitHub describes no pull request: {line}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut failed = Vec::new();
+    for tried in 0..RECALLS {
+        if tried > 0 {
+            host.sleep(Duration::from_secs(10));
+        }
+        failed.clear();
+        left.retain(
+            |(number, head, branch)| match recall_one(&git, head, &base, branch) {
+                Ok(told) => {
+                    println!("#{number} at {head}: {told}");
+                    false
+                }
+                Err(why) => {
+                    failed.push(format!("#{number} at {head}: {why}"));
+                    true
+                }
+            },
+        );
+        if left.is_empty() {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "these can merge with checks that main no longer accepts; update their branches:\n{}",
+        failed.join("\n")
+    ))
+}
+
+fn recall_one(git: &Git, head: &str, base: &str, branch: &str) -> Result<String, String> {
+    git.fetch(&[head])?;
+    let Some(why) = needs_another(git, head, base, branch)? else {
+        return Ok("nothing to take back".to_owned());
+    };
+    let all = given(git, head)?;
+    // GitHub lets a required check that was skipped or is neutral pass.
+    let good = |suite: u64| {
+        conclusion(&all, suite, FAILED)
+            .is_some_and(|how| ["success", "skipped", "neutral"].contains(&how))
+    };
+    if !all.iter().any(|one| good(one.suite)) {
+        return Ok(format!("no good check to take back: {why}"));
+    }
+    let suite = take_back(git, head, &why)?;
+    // Only the checks in the newest run of CI count, and GitHub chose the suite.
+    if all.iter().any(|one| one.suite > suite && good(one.suite)) {
+        return Err("a later run of CI at this head holds a good check".to_owned());
+    }
+    Ok(format!("taken back: {why}"))
 }
 
 /// Start the check for a pull request, with a reason when its code failed, and
@@ -394,7 +509,9 @@ mod tests {
     use super::*;
     use crate::fake::FakeHost;
     use crate::git::receipt_of;
+    use crate::pins::{GIVER, PROOF_HEADS};
     use std::cell::Cell;
+    use std::rc::Rc;
 
     const HEAD: &str = "1111111111111111111111111111111111111111";
     const BASE: &str = "9999999999999999999999999999999999999999";
@@ -431,6 +548,9 @@ mod tests {
                 _ if line.contains("refs/heads/main") => format!("{BASE}\trefs/heads/main"),
                 _ if line.contains("refs/pull/7/merge") => format!("{MERGE}\trefs/pull/7/merge"),
                 _ if line.contains("ls-remote") => format!("{HEAD}\t{receipt}"),
+                _ if line.contains(&format!(":{GIVER}")) => "ci".to_owned(),
+                _ if line.contains(GIVER) => "a file".to_owned(),
+                _ if line.contains("check-runs -f") => "1".to_owned(),
                 _ if line.contains("--format=%P") => format!("{BASE} {HEAD}"),
                 _ if line.contains("--first-parent") => format!("{BASE}\n{OTHER}"),
                 _ if line.contains("^{tree}") || line.contains("merge-tree") => TREE.to_owned(),
@@ -455,7 +575,7 @@ mod tests {
     }
 
     fn pull(state: &str, head: &str, from: &str, branch: &str) -> String {
-        format!("{state}\tfalse\t{head}\t{from}\ta/b\tmain\t{branch}")
+        format!("{state}\t{head}\t{from}\ta/b\tmain\t{branch}")
     }
 
     fn no_receipt(line: &str) -> bool {
@@ -676,6 +796,153 @@ mod tests {
             let why = told.expect_err("a refusal");
             assert!(why.contains(expected), "{expected}: {why}");
             assert_eq!(reported, Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn a_receipt_gives_the_checks_to_every_branch_once_main_says_so() {
+        let (told, reported) = judge("", |line, _| match line {
+            _ if line.contains("/pulls/7 ") => Some(pull("open", HEAD, "a/b", "7-feature")),
+            _ if line.contains(&format!("show {BASE}:{GIVER}")) => Some("receipt".to_owned()),
+            _ => None,
+        });
+        assert!(told.expect("an answer").starts_with("reported success"));
+        assert_eq!(reported.len(), REPORTED.len());
+    }
+
+    /// What `recall` does about one open head, for which `main` has another
+    /// validation unless `same`, and which holds `rows` of checks. GitHub puts
+    /// a new check into suite 1, after it refused `refused` of them.
+    fn recalled(
+        same: bool,
+        branch: &'static str,
+        rows: String,
+        refused: usize,
+    ) -> (Result<(), String>, Vec<String>) {
+        let host = FakeHost::default();
+        let refusals = Cell::new(refused);
+        host.answers(move |line| {
+            let text = match line {
+                _ if line.contains("/pulls?state=open") => format!("7\t{HEAD}\t{branch}\n"),
+                _ if line.contains("refs/heads/main") => format!("{BASE}\trefs/heads/main"),
+                _ if line.contains("diff --quiet") && !same => {
+                    return Some((Some(1), String::new()));
+                }
+                _ if line.contains(&format!(":{GIVER}")) => "ci".to_owned(),
+                _ if line.contains(GIVER) => "a file".to_owned(),
+                _ if line.contains("/check-runs?") => rows.clone(),
+                _ if line.contains("check-runs -f") && refusals.get() > 0 => {
+                    refusals.set(refusals.get() - 1);
+                    return Some((Some(1), "no answer".to_owned()));
+                }
+                _ if line.contains("check-runs -f") => "1".to_owned(),
+                _ if line.contains("^{tree}") || line.contains("merge-tree") => TREE.to_owned(),
+                _ if line.contains("--format=%P") => BASE.to_owned(),
+                _ => String::new(),
+            };
+            Some((Some(0), text))
+        });
+        let told = recall(&host, Path::new("/clone"));
+        let asked = host.asked.borrow();
+        let given = asked.iter().filter(|line| line.contains("check-runs -f"));
+        (told, given.cloned().collect())
+    }
+
+    #[test]
+    fn good_checks_wait_again_once_main_has_another_validation() {
+        let good = || nine(&[(1, "success", ("", ""))]);
+        let (told, given) = recalled(false, PROOF_HEADS, good(), 0);
+        assert_eq!(told, Ok(()));
+        let [line] = given.as_slice() else {
+            panic!("one check: {given:?}");
+        };
+        assert!(line.contains(&format!("name={FAILED} ")), "{line}");
+        assert!(line.contains(&format!("head_sha={HEAD} ")), "{line}");
+        assert!(line.contains("status=queued"), "{line}");
+        assert!(!line.contains("conclusion"), "{line}");
+
+        // One that was skipped lets a pull request merge too.
+        let skipped = nine(&[(1, "skipped", ("", ""))]);
+        assert_eq!(recalled(false, PROOF_HEADS, skipped, 0).1.len(), 1);
+        for (same, branch, rows) in [
+            (true, PROOF_HEADS, good()),
+            // CI's own jobs give them there.
+            (false, "7-feature", good()),
+            (false, PROOF_HEADS, String::new()),
+            (
+                false,
+                PROOF_HEADS,
+                nine(&[(1, "success", (FAILED, "null"))]),
+            ),
+            (
+                false,
+                PROOF_HEADS,
+                nine(&[(1, "success", (FAILED, "failure"))]),
+            ),
+        ] {
+            let (told, given) = recalled(same, branch, rows.clone(), 0);
+            assert_eq!(told, Ok(()));
+            assert_eq!(given, Vec::<String>::new(), "{same} {branch} {rows}");
+        }
+    }
+
+    #[test]
+    fn checks_that_can_not_be_taken_back_are_tried_again_and_then_named() {
+        let good = || nine(&[(1, "success", ("", ""))]);
+        let (told, given) = recalled(false, PROOF_HEADS, good(), 2);
+        assert_eq!((told, given.len()), (Ok(()), 3));
+
+        let later = nine(&[(1, "success", ("", "")), (2, "success", ("", ""))]);
+        for (rows, refused, expected) in [(good(), 3, "no answer"), (later, 0, "a later run")] {
+            let (told, _) = recalled(false, PROOF_HEADS, rows, refused);
+            let why = told.expect_err("a head that can merge");
+            assert!(why.contains("#7") && why.contains(expected), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_success_is_taken_back_when_main_got_another_validation_meanwhile() {
+        for other in [true, false] {
+            let given = Rc::new(Cell::new(false));
+            let seen = Rc::clone(&given);
+            let host = FakeHost::default();
+            host.answers(move |line| {
+                let moved = seen.get();
+                let text = match line {
+                    _ if line.contains("/pulls/7 ") => pull("open", HEAD, "a/b", "receipt-proof/x"),
+                    _ if line.contains("refs/heads/main") => {
+                        format!("{}\trefs/heads/main", if moved { OTHER } else { BASE })
+                    }
+                    _ if line.contains("diff --quiet") && moved && other => {
+                        return Some((Some(1), String::new()));
+                    }
+                    _ if line.contains("refs/pull/7/merge") => {
+                        format!("{MERGE}\trefs/pull/7/merge")
+                    }
+                    _ if line.contains("ls-remote") => format!("{HEAD}\t{}", receipt_of(TREE)),
+                    _ if line.contains("check-runs -f") => {
+                        seen.set(true);
+                        "1".to_owned()
+                    }
+                    _ if line.contains("--format=%P") => format!("{BASE} {HEAD}"),
+                    _ if line.contains("--first-parent") => BASE.to_owned(),
+                    _ if line.contains("^{tree}") || line.contains("merge-tree") => TREE.to_owned(),
+                    _ => String::new(),
+                };
+                Some((Some(0), text))
+            });
+            let asked = Asked {
+                number: 7,
+                head: HEAD.to_owned(),
+                base: BASE.to_owned(),
+            };
+            let told = answer(&host, Path::new("/clone"), &asked, "", None).expect("an answer");
+            assert!(
+                given.get() && told.starts_with("reported success"),
+                "{told}"
+            );
+            assert_eq!(told.contains("took it back"), other, "{told}");
+            assert_eq!(host.was_asked("status=queued"), other, "{told}");
         }
     }
 

@@ -106,6 +106,14 @@ impl<'a> Git<'a> {
         Ok(!self.git(&["ls-tree", commit, "--", path])?.is_empty())
     }
 
+    /// What a file of a commit or tree holds, if it is there.
+    pub fn file(&self, tree: &str, path: &str) -> Result<Option<String>, String> {
+        if !self.has(tree, path)? {
+            return Ok(None);
+        }
+        self.git(&["show", &format!("{tree}:{path}")]).map(Some)
+    }
+
     pub fn tree(&self, commit: &str) -> Result<String, String> {
         self.id(&format!("{commit}^{{tree}}"))
     }

@@ -60,7 +60,7 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
     };
     let (verb, rest) = arguments
         .split_first()
-        .ok_or("usage: larch-validate start|wait|quick|tools|check|watch")?;
+        .ok_or("usage: larch-validate start|wait|quick|tools|check|recall|watch")?;
     match verb.as_str() {
         "start" => start(&machine, &root, &Options::parse(rest)?)?,
         "wait" => println!("{}", wait(&machine, &root)?),
@@ -88,6 +88,7 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
         }
         "tools" => tools::install(&machine, &tools::directory()?, &root)?,
         "check" => report::check(&machine, &root, rest)?,
+        "recall" => report::recall(&machine, &root)?,
         "watch" => watch::ensure(&open_queue()?, &Git::new(&machine, &root).remote_url()?)?,
         "supervise" => {
             let [url] = rest else {

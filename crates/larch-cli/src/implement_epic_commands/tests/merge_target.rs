@@ -438,6 +438,8 @@ mod merge_target_tests {
             fs::write(clone.join(path), resolved).expect("resolve");
             git(&clone, &["add", path]);
             git(&clone, &["commit", "-q", "--no-edit"]);
+            let parents = git(&clone, &["rev-parse", "HEAD^1", "HEAD^2"]);
+            assert_eq!(parents, format!("{}\n{}", repos.feature, repos.tip));
             let head = git(&clone, &["rev-parse", "HEAD"]);
             assert_eq!(
                 same(&repos, &repos.tip, &repos.feature, &head),
@@ -704,6 +706,8 @@ mod merge_target_tests {
         let heads = format!("heads: {}\n", repos.feature);
         assert!(first.starts_with(&heads), "{first}");
 
+        let merging = git(&repos.clone(), &["rev-parse", "MERGE_HEAD"]);
+        assert_eq!(merging, repos.tip, "the merge is still in progress");
         git(&repos.clone(), &["reset", "-q", "--hard", "HEAD"]);
         assert_eq!(lines(merge(&world, &repos, &pr, 1)), ["conflicts g.txt"]);
         assert_eq!(step_file(&world, "findings-1.md"), first);

@@ -334,24 +334,30 @@ impl<'a> Context<'a> {
         (manifest.version.as_deref() == Some(version)).then_some(resolved)
     }
 
-    fn marketplace_matches(&self, config: Option<&Path>) -> bool {
+    fn marketplace_matches(&self) -> bool {
+        self.marketplace_of(None).unwrap_or(false)
+    }
+
+    /// Whether larch's marketplace is registered by its own source in the
+    /// installation of `config`, as in [`Self::claude_in`], or why that can't
+    /// be told.
+    fn marketplace_of(&self, config: Option<&Path>) -> Result<bool, String> {
         let list = ["plugin", "marketplace", "list", "--json"];
-        let Ok(output) = self.claude_in(&list, &self.cwd, config) else {
-            return false;
-        };
+        let output = self
+            .claude_in(&list, &self.cwd, config)
+            .map_err(|failure| failure.message)?;
         if !output.status().success() || output.stdout_truncated() {
-            return false;
+            return Err("claude plugin marketplace list failed".to_owned());
         }
-        let Ok(entries) = serde_json::from_slice::<Vec<MarketplaceEntry>>(output.stdout()) else {
-            return false;
-        };
+        let entries = serde_json::from_slice::<Vec<MarketplaceEntry>>(output.stdout())
+            .map_err(|error| format!("the marketplace list: {error}"))?;
         let matches = entries
             .iter()
             .filter(|entry| entry.name.as_deref() == Some("larch-local"))
             .collect::<Vec<_>>();
-        matches.len() == 1
+        Ok(matches.len() == 1
             && matches[0].source.as_deref() == Some("url")
-            && matches[0].url.as_deref() == Some(MARKETPLACE_SOURCE)
+            && matches[0].url.as_deref() == Some(MARKETPLACE_SOURCE))
     }
 
     fn bootstrap(
@@ -662,7 +668,7 @@ pub fn run(plugin_root: Option<&Path>, cancellation: &Cancellation) -> Result<()
         .first()
         .cloned()
         .unwrap_or_else(|| installed_version.clone());
-    let marketplace_will_reconcile = !context.marketplace_matches(None);
+    let marketplace_will_reconcile = !context.marketplace_matches();
     let latest = expected_or_latest(&context, &plugin_root)?;
 
     let disposition = upgrade_disposition(
@@ -703,7 +709,7 @@ pub fn run(plugin_root: Option<&Path>, cancellation: &Cancellation) -> Result<()
     if marketplace_will_reconcile {
         eprintln!(
             "LARCH_MARKETPLACE_RECONCILED={}",
-            context.marketplace_matches(None)
+            context.marketplace_matches()
         );
     }
     eprintln!("LARCH_RESTART_REQUIRED=true");
@@ -1053,7 +1059,7 @@ fn refresh_marketplace(context: &Context<'_>, reconcile: bool) -> Result<Refresh
         }
     };
     relay(&added);
-    if added.status().success() && context.marketplace_matches(None) {
+    if added.status().success() && context.marketplace_matches() {
         Ok(RefreshMode::Install)
     } else {
         recovery();

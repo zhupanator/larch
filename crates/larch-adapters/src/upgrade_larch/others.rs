@@ -7,7 +7,7 @@
 
 use super::{
     Context, INSTALLED_REGISTRY_RELATIVE, LARCH_ID, MARKETPLACE_SOURCE, USER_SCOPE,
-    executable_file, proven_by_preflight, real_directory, relay,
+    executable_file, proven_by_preflight, real_directory, relay, safe_root_file,
 };
 use crate::accounts::{read_regular, read_source};
 use larch_core::{
@@ -441,7 +441,16 @@ impl Others {
         let after = match registry.installs(context) {
             Ok(after) => after,
             Err(why) => {
-                self.report_unread(context, registry, &earlier, version, &why);
+                self.warnings.push(format!(
+                    "the other larch installs{of} can't be read again: {why}. Run /upgrade-larch again."
+                ));
+                if let Err(refusal) = &trusted {
+                    self.warnings.push(format!(
+                        "no larch executable{of} was verified: {}.",
+                        refusal.why
+                    ));
+                }
+                self.report_unread(context, registry, &earlier, version, trusted.is_ok());
                 return;
             }
         };
@@ -485,12 +494,19 @@ impl Others {
             }
             self.check_directory(install, registry);
         }
-        self.report_missing(registry, earlier, is_whole);
+        self.report_missing(context, registry, earlier, version, is_whole);
     }
 
     /// Name the installs that the list no longer has, or may have in rows that
     /// can't be read if it isn't `is_whole`.
-    fn report_missing(&mut self, registry: Registry<'_>, earlier: Vec<Earlier>, is_whole: bool) {
+    fn report_missing(
+        &mut self,
+        context: &Context<'_>,
+        registry: Registry<'_>,
+        earlier: Vec<Earlier>,
+        version: &str,
+        is_whole: bool,
+    ) {
         for Earlier { install, tried } in earlier {
             let updated = matches!(tried, Some(Ok(())));
             self.moved |= is_whole || updated;
@@ -513,6 +529,9 @@ impl Others {
                 refusal.why,
                 install.repair_after(registry, &refusal, Repair::Install)
             ));
+            if updated {
+                self.verify_expected(context, registry, &install, version);
+            }
             if !is_whole {
                 self.check_directory(&install, registry);
             }
@@ -545,7 +564,7 @@ impl Others {
         registry: Registry<'_>,
         earlier: &[Earlier],
         version: &str,
-        why: &str,
+        is_trusted: bool,
     ) {
         for Earlier { install, tried } in earlier {
             let shown = install.shown(registry);
@@ -554,15 +573,17 @@ impl Others {
                     eprintln!("  {shown}: {} -> not known", install.at());
                     self.moved = true;
                     self.warnings.push(format!(
-                        "larch was updated for {shown}, but the list can't be read to prove it: {why}. Run /upgrade-larch again."
+                        "larch was updated for {shown}, but the list can't be read to prove it."
                     ));
-                    // Only a registry that is trusted was updated.
-                    if let Some(root) = real_directory(&registry.cache(context).join(version)) {
-                        self.verify_root(context, registry, install, root, version);
-                    }
+                    self.verify_expected(context, registry, install, version);
                 }
                 Some(Err(refusal)) => self.stays(install, registry, refusal),
-                None => eprintln!("  {shown}: {}", install.at()),
+                None => {
+                    eprintln!("  {shown}: {}", install.at());
+                    if is_trusted && install.place(registry).is_ok() {
+                        self.verify_executable(context, registry, install, version);
+                    }
+                }
             }
             self.check_directory(install, registry);
         }
@@ -624,6 +645,24 @@ impl Others {
         self.verify_root(context, registry, install, root, version);
     }
 
+    /// The same for the directory that an update must have filled, where the
+    /// list doesn't tell.
+    fn verify_expected(
+        &mut self,
+        context: &Context<'_>,
+        registry: Registry<'_>,
+        install: &Install,
+        version: &str,
+    ) {
+        let expected = registry.cache(context).join(version);
+        if let Some(root) = real_directory(&expected) {
+            self.verify_root(context, registry, install, root, version);
+        } else {
+            self.warnings
+                .push(format!("larch {version} is not in {}.", expected.display()));
+        }
+    }
+
     fn verify_root(
         &mut self,
         context: &Context<'_>,
@@ -636,9 +675,11 @@ impl Others {
         if Some(&root) == shared.as_ref() || self.verified.contains(&root) {
             return;
         }
-        if !context.bootstrap_installed_root(&root, version) {
+        // The bootstrap installs what the manifest says, so that is read first.
+        let is_complete = can_bootstrap(&root, version);
+        if !is_complete || !context.bootstrap_installed_root(&root, version) {
             let quoted = shell_quote(&root.to_string_lossy());
-            let repair = if can_bootstrap(&root, version) {
+            let repair = if is_complete {
                 format!(
                     " Repair, with an absolute directory for <data>: CLAUDE_PLUGIN_ROOT={quoted} CLAUDE_PLUGIN_DATA=<data> {quoted}/scripts/larch.sh --version"
                 )
@@ -657,10 +698,11 @@ impl Others {
     }
 }
 
-/// Whether the bootstrap of the release at `root` can start.
+/// Whether the bootstrap at `root` can start, and installs `version`.
 fn can_bootstrap(root: &Path, version: &str) -> bool {
-    let manifest = read_regular(&root.join(".claude-plugin/plugin.json"), SETTINGS_BYTES)
+    let manifest = safe_root_file(root, ".claude-plugin/plugin.json")
         .ok()
+        .and_then(|path| read_regular(&path, SETTINGS_BYTES).ok())
         .and_then(|text| serde_json::from_slice::<Value>(&text).ok());
     executable_file(&root.join("scripts/larch.sh"))
         && manifest.is_some_and(|manifest| manifest["version"].as_str() == Some(version))
@@ -674,16 +716,18 @@ fn one_line(text: &str) -> String {
 /// Whether the marketplace of the registry is larch's own. The driver has made
 /// sure of the shared one.
 fn trust(context: &Context<'_>, registry: Registry<'_>) -> Result<(), Refusal> {
-    if registry.0.is_none() || context.marketplace_matches(registry.0) {
+    if registry.0.is_none() {
         return Ok(());
     }
-    Err(Refusal {
-        why: format!(
+    let why = match context.marketplace_of(registry.0) {
+        Ok(true) => return Ok(()),
+        Ok(false) => format!(
             "its marketplace larch-local is not {MARKETPLACE_SOURCE}, which has to be set first with {} plugin marketplace add {MARKETPLACE_SOURCE}",
             registry.claude()
         ),
-        again: true,
-    })
+        Err(why) => format!("its marketplace larch-local can't be checked: {why}"),
+    };
+    Err(Refusal { why, again: true })
 }
 
 /// Prove the release, and have the registry's marketplace offer it.

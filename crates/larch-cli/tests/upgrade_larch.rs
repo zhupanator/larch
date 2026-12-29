@@ -1117,12 +1117,11 @@ fn a_registry_that_fails_after_its_update_is_verified_and_not_taken_for_empty() 
         assert!(!said.contains("plugin install larch"), "{flag}: {said}");
         let warned = warnings(&said);
         assert!(warned.iter().any(|line| line.contains("not a regular file")), "{flag}: {said}");
-        if flag == "fail_list_after_update" {
-            assert!(root.join("bin/larch").exists(), "{said}");
-            assert_eq!(warned.len(), 2, "{said}");
-        } else {
-            assert!(warned.iter().any(|line| line.contains("not readable in the plugin list")), "{said}");
-            assert_eq!(warned.len(), 3, "{said}");
+        assert!(root.join("bin/larch").exists(), "{flag}: {said}");
+        assert_eq!(warned.len(), 3, "{said}");
+        if flag == "damage_rows_after_update" {
+            let named = "not readable in the plugin list";
+            assert!(warned.iter().any(|line| line.contains(named)), "{said}");
         }
     }
 }
@@ -1149,6 +1148,7 @@ fn the_registry_of_another_account_is_upgraded_and_its_executable_verified() {
     for (state, warned) in [
         ("whole", ""),
         ("no-bootstrap", "could not be verified"),
+        ("other-release", "Its files are incomplete"),
         ("no-directory", "is not in the directory that the plugin list names"),
         ("legacy", "its marketplace larch-local is not https://"),
     ] {
@@ -1161,6 +1161,11 @@ fn the_registry_of_another_account_is_upgraded_and_its_executable_verified() {
         match state {
             "no-bootstrap" => fs::remove_file(root.join("scripts/larch.sh")).expect("removed"),
             "no-directory" => fs::rename(&root, root.with_extension("moved")).expect("moved"),
+            "other-release" => fs::write(
+                root.join(".claude-plugin/plugin.json"),
+                r#"{"version":"1.0.0"}"#,
+            )
+            .expect("manifest"),
             "legacy" => fs::write(own.join("legacy"), "").expect("legacy"),
             _ => {}
         }

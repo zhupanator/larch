@@ -239,9 +239,12 @@ fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
                 }
                 for result in ["success", "failure", "cancelled", "skipped", ""] {
                     if result != expected(wrong) {
-                        let planted = |job: &str| match job == wrong {
-                            true => result.to_owned(),
-                            false => expected(job),
+                        let planted = |job: &str| {
+                            if job == wrong {
+                                result.to_owned()
+                            } else {
+                                expected(job)
+                            }
                         };
                         assert!(
                             !gate_passes(gate, mode, &planted),

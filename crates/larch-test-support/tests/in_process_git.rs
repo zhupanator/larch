@@ -95,7 +95,10 @@ impl Side {
             .split(' ')
             .find(|word| !word.starts_with('-') && !word.contains('='))
             .unwrap_or_default();
-        if matches!(verb, "rev-parse" | "ls-files" | "status") {
+        if matches!(verb, "rev-parse" | "ls-files" | "status")
+            || line.contains("--show")
+            || line.contains("get-url")
+        {
             self.said
                 .push(format!("{line}: {}", self.without_folder(&printed)));
         }
@@ -380,6 +383,16 @@ fn update_index_marks_entries() {
         side.git("repo", "status --porcelain");
         side.refuses("repo", "update-index --skip-worktree missing");
     });
+    same(&["repo"], |side| {
+        begin(side);
+        for (on, off) in [
+            ("--skip-worktree", "--no-skip-worktree"),
+            ("--assume-unchanged", "--no-assume-unchanged"),
+        ] {
+            side.git("repo", &format!("update-index {on} a.txt"));
+            side.git("repo", &format!("update-index {off} a.txt"));
+        }
+    });
 }
 
 #[test]
@@ -414,6 +427,7 @@ fn checkout_moves_head_and_the_files() {
         side.git("repo", "checkout -q -b other HEAD~1");
         side.git("repo", "checkout --quiet -B other main");
         side.git("repo", "checkout -q -B topic");
+        side.git("repo", "branch --show-current");
         side.refuses("repo", "checkout -q -b main");
         side.refuses("repo", "checkout -q missing");
         side.write("repo/a.txt", "changed\n");
@@ -432,6 +446,7 @@ fn checkout_moves_head_and_the_files() {
     });
     same(&["repo"], |side| {
         begin(side);
+        side.refuses("repo", "checkout -q --orphan main");
         side.git("repo", "checkout -q --orphan new");
         side.git("repo", "commit -q -m root");
     });
@@ -456,6 +471,12 @@ fn branches_tags_and_refs_are_those_of_git() {
         side.git("repo", "update-ref -d refs/heads/low");
         side.refuses("repo", "update-ref refs/heads/tree HEAD^{tree}");
         side.git("repo", "update-ref HEAD main~1");
+        side.git(
+            "repo",
+            "symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/gone",
+        );
+        side.git("repo", "update-ref refs/remotes/origin/HEAD main");
+        side.git("repo", "symbolic-ref HEAD refs/heads/side");
         side.git(
             "repo",
             "rev-parse v2 v2^{commit} HEAD^{tree} side:side.txt :a.txt",
@@ -499,7 +520,6 @@ fn a_clean_merge_is_the_one_of_git() {
     for line in [
         "merge -q --no-edit side",
         "merge -q side -m a_message",
-        "merge -q --no-edit v2",
         "merge -q --no-ff -s ours --no-edit side",
         "merge -q --no-commit side",
         "merge -q --no-commit --no-ff side",
@@ -616,7 +636,11 @@ fn remote_changes_the_settings() {
         side.git("repo", "remote add other @/missing.git");
         side.refuses("repo", "remote add other @/served.git");
         side.git("repo", "fetch -q origin");
+        side.git("repo", "remote get-url origin");
         side.git("repo", "remote set-url origin @/moved.git");
+        side.git("repo", "remote get-url origin");
+        side.git("repo", "remote remove other");
+        side.refuses("repo", "remote remove other");
     });
 }
 
@@ -696,11 +720,29 @@ fn a_fetch_also_moves_the_branch_that_the_settings_follow() {
         side.git("repo", "checkout -q side");
         side.git("repo", "commit -q --allow-empty -m moved");
         side.git("repo", "push -q @/served.git side");
+        side.git("repo", "tag -a atside -m tag");
+        side.git("repo", "push -q @/served.git atside");
+        side.git("repo", "commit -q --allow-empty -m of_a_pull_request");
+        let id = side.git("repo", "rev-parse HEAD");
+        side.git(
+            "repo",
+            "push -q @/served.git HEAD:refs/pull/5/head HEAD:refs/heads/other",
+        );
         side.git("clone", "fetch -q origin +refs/heads/side:refs/heads/low");
         side.refuses(
             "clone",
             "fetch -q origin +refs/heads/missing:refs/heads/low",
         );
+        // Only what the branch reaches came.
+        side.refuses("clone", &format!("branch probe {id}"));
+        side.git("clone", "fetch -q");
+        side.git("clone", &format!("branch probe {id}"));
+        side.git(
+            "clone",
+            "config remote.origin.fetch +refs/heads/missing:refs/remotes/origin/missing",
+        );
+        side.refuses("clone", "fetch -q origin");
+        side.refuses("repo", "push -q @/served.git v2:refs/heads/tag");
     });
 }
 
@@ -845,6 +887,48 @@ fn a_merge_over_staged_changes_is_refused() {
     git(at, &["checkout", "-q", "main"]);
     git(at, &["add", "dir/new"]);
     git(at, &["merge", "-q", "-s", "ours", "--no-commit", "side"]);
+}
+
+#[test]
+#[should_panic(expected = "doesn't carry out merge of an annotated tag")]
+fn a_merge_of_an_annotated_tag_is_refused() {
+    let folder = small();
+    git(folder.path(), &["tag", "-a", "v2", "-m", "second"]);
+    git(folder.path(), &["merge", "-q", "v2"]);
+}
+
+#[test]
+#[should_panic(expected = "doesn't carry out checkout of a folder from a commit")]
+fn a_checkout_of_a_folder_from_a_commit_is_refused() {
+    let folder = small();
+    git(folder.path(), &["add", "-A"]);
+    git(folder.path(), &["commit", "-q", "-m", "dir"]);
+    git(folder.path(), &["checkout", "HEAD", "--", "dir"]);
+}
+
+#[test]
+#[should_panic(expected = "doesn't carry out checkout of a branch of several remotes")]
+fn a_branch_of_two_remotes_is_refused() {
+    let folder = small();
+    let at = folder.path();
+    for name in ["origin", "upstream"] {
+        git(at, &["remote", "add", name, "/missing"]);
+        let there = format!("refs/remotes/{name}/feature");
+        git(at, &["update-ref", &there, "HEAD"]);
+    }
+    git(at, &["checkout", "-q", "feature"]);
+}
+
+#[test]
+#[should_panic(expected = "doesn't carry out a path that git quotes")]
+fn a_rename_to_a_name_that_git_quotes_is_refused() {
+    let folder = small();
+    let at = folder.path();
+    git(at, &["add", "-A"]);
+    git(at, &["commit", "-q", "-m", "dir"]);
+    fs::rename(at.join("dir/new"), at.join("dir/with space")).expect("rename");
+    git(at, &["add", "-A"]);
+    git(at, &["status", "--porcelain"]);
 }
 
 #[test]

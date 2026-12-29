@@ -178,8 +178,9 @@ repositories, which larch and the installed `git` read.
   subject is what `git` does runs the real one, as an integration test.
 - It carries out a closed list of forms, and panics on any other: `init`, `config`
   to set a value, `add`, `commit`, `checkout`, `branch`, `tag`, `reset`, `merge`,
-  `clone`, `fetch`, `push`, `remote`, `update-ref`, `update-index`, `rev-parse`,
-  `ls-files` and `status --porcelain`, each with the switches that its code in
+  `clone`, `fetch`, `push`, `remote`, `update-ref`, `symbolic-ref` to
+  set one, `update-index`, `rev-parse`, `ls-files` and `status --porcelain`, each
+  with the switches that its code in
   `crates/larch-test-support/src/in_process_git/` names.
 - A new form needs a contract in `crates/larch-test-support/tests/in_process_git.rs`,
   which runs it with the installed `git` (2.38 or later) too and compares refs,

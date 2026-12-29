@@ -48,6 +48,20 @@ pub fn quoted(value: &str) -> String {
     }
 }
 
+/// Drop the sections without a setting, which libgit2 leaves and `git` doesn't.
+pub fn drop_empty_sections(config: &Path) -> Result<(), String> {
+    let text = fs::read_to_string(config).map_err(failed)?;
+    let mut lines = text.lines().peekable();
+    let mut kept = String::new();
+    while let Some(line) = lines.next() {
+        let empty = lines.peek().is_none_or(|next| next.starts_with('['));
+        if !(line.starts_with('[') && empty) {
+            let _ = writeln!(kept, "{line}");
+        }
+    }
+    fs::write(config, kept).map_err(failed)
+}
+
 impl Call<'_> {
     pub fn init(&self, rest: &[&str]) -> Answer {
         let parsed = parse("init", rest, &["-q", "--bare"], &["-b"]);

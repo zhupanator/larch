@@ -151,6 +151,7 @@ impl<'a> Call<'a> {
             "reset" => self.reset(rest),
             "rev-parse" => self.rev_parse(rest),
             "status" => self.status(rest),
+            "symbolic-ref" => self.symbolic_ref(rest),
             "tag" => self.tag(rest),
             "update-index" => self.update_index(rest),
             "update-ref" => self.update_ref(rest),

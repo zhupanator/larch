@@ -717,12 +717,22 @@ pub fn lock_pid(line: &str) -> Option<u32> {
     super::holder::pid(line)
 }
 
+/// Whether `prs` has each PR of `recorded`, in its order, and none twice: an
+/// owner may have opened more since the state recorded the step's (#10081).
+#[must_use]
+pub fn holds(prs: &[String], recorded: &[String]) -> bool {
+    let mut rest = prs.iter();
+    recorded.iter().all(|pr| rest.any(|given| given == pr))
+        && (prs.iter().enumerate()).all(|(index, pr)| !prs[..index].contains(pr))
+}
+
 /// Check the PRs and heads an owner gives `land` (`--prs`, `--heads`).
 ///
 /// They are given together, one 40-hex head a PR, each PR naming its
-/// project, the row's own PRs when it names any, and a step that is `doing`,
-/// `review` or `agreed`. Only a protocol-2 run takes them. That the PRs not
-/// yet merged are in one project is [`landing_project`]'s check, after the
+/// project, and a step that is `doing`, `review` or `agreed`. They are the PRs
+/// the row names, and before the step agreed also a list that [`holds`] them:
+/// that its other PRs are the step's is the caller's check. Only a protocol-2
+/// run takes them. That the PRs not yet merged are in one project is [`landing_project`]'s check, after the
 /// forge is read.
 ///
 /// # Errors
@@ -756,10 +766,15 @@ pub fn check_given(
     if let Some(pr) = prs.iter().find(|pr| project_of(pr).is_none()) {
         return Err(format!("`{pr}` names no project"));
     }
-    if !recorded.is_empty() && recorded != prs {
+    let grown = state != StepState::Agreed && holds(prs, recorded);
+    if recorded != prs && !grown {
         return Err(format!(
             "the step's PRs are {}, not {}",
-            recorded.join(","),
+            if recorded.is_empty() {
+                "-".to_owned()
+            } else {
+                recorded.join(",")
+            },
             prs.join(",")
         ));
     }
@@ -1273,6 +1288,18 @@ mod tests {
         assert_eq!(ok(StepState::Agreed, &[pr(1)]), Ok(()));
         assert!(ok(StepState::Todo, &[]).is_err());
         assert!(ok(StepState::Review, &[pr(2)]).is_err());
+        // PRs opened since the state recorded the step's.
+        let grown = |state, recorded: &[String], prs: &[String]| {
+            check_given(2, state, recorded, prs, &vec![head.clone(); prs.len()]).is_ok()
+        };
+        let (one, two) = ([pr(1)], [pr(1), pr(3)]);
+        assert!(grown(StepState::Review, &one, &[pr(1), pr(2)]));
+        assert!(grown(StepState::Doing, &two, &[pr(1), pr(2), pr(3)]));
+        assert!(!grown(StepState::Agreed, &one, &[pr(1), pr(2)]));
+        assert!(!grown(StepState::Agreed, &[], &[pr(1)]));
+        assert!(!grown(StepState::Review, &two, &[pr(1), pr(2)]));
+        assert!(!grown(StepState::Review, &two, &[pr(3), pr(1), pr(2)]));
+        assert!(!grown(StepState::Review, &one, &[pr(1), pr(1)]));
         assert!(
             check_given(
                 1,

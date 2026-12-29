@@ -320,16 +320,16 @@ mod scripted_session_tests {
         assert_eq!(late.code, EXIT_LATE, "{:?}", late.lines);
         assert!(late.lines[0].starts_with("late s4 "), "{:?}", late.lines);
         // The brief's stop: 10 more minutes, which would name a hand-back
-        // that is there, a `stop:` message to `s4 own` (the harness's
-        // SendMessage, outside this test), and no successor before its call
-        // has returned. The brief must say so.
+        // that is there, a `stop:` message to the owner's agent id (the
+        // harness's SendMessage, outside this test), and no successor before
+        // its call has returned. The brief must say so.
         let stop = session_brief()
             .lines()
             .find(|line| line.starts_with("- `stop <step> <time>`: send the owner"))
             .expect("the late-owner stop")
             .to_owned();
         for said in [
-            "`SendMessage` to `<step> own`",
+            "send the owner (`agent-id`, *Agents*) `stop: past",
             "`stop: past your deadline, your log's last line <line>: hand back more now`",
             "Start no successor before its Agent call has returned",
         ] {
@@ -362,6 +362,74 @@ mod scripted_session_tests {
     fn a_late_owner_is_asked_to_stop_and_its_more_recorded_on_both_forges() {
         for kind in KINDS {
             late_owner(kind);
+        }
+    }
+
+    /// Bug 1 of #10081: the harness's `SendMessage` takes an agent's id and
+    /// no description. Every shipped line that has an agent send a message
+    /// names `agent-id`, the loop driver as `main`, or no address at all.
+    #[test]
+    fn no_shipped_text_sends_to_a_description() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let mut texts = vec![
+            root.join("implement-epic/SKILL.md"),
+            root.join("run-and-debug/SKILL.md"),
+        ];
+        for entry in fs::read_dir(root.join("implement-epic/references/v2")).expect("v2") {
+            texts.push(entry.expect("entry").path());
+        }
+        let mut sends = 0;
+        for path in texts {
+            let text = fs::read_to_string(&path).expect("text");
+            for line in text
+                .lines()
+                .filter(|line| !line.starts_with("allowed-tools:"))
+            {
+                let sent = ["SendMessage", "send the owner", "send the session agent"]
+                    .iter()
+                    .any(|word| line.contains(word));
+                if sent {
+                    sends += 1;
+                    assert!(
+                        line.contains("agent-id") || line.contains("to `main`"),
+                        "{}: {line}",
+                        path.display()
+                    );
+                }
+            }
+        }
+        assert!(sends >= 5, "{sends}");
+    }
+
+    /// Bug 1 of #10081: the address of a late owner, of the owner a fixer's
+    /// failure goes to, and of the session agent, from the host's records.
+    fn addressed_by_id(kind: ForgeKind) {
+        let (looped, run, _) = fixing(kind, 3 * 3_600);
+        let path = run.dir.display().to_string();
+        let owner = ["agent-id", "--run", &path, "--step", "s1"];
+        let hosted = looped.dir().display().to_string();
+        let session = ["agent-id", "--loop", &hosted];
+        assert!(late(&run).starts_with("stop s1 "));
+        assert_eq!(ok(&owner), ["agent o s1 own"]);
+        assert_eq!(ok(&session), ["agent s session 1"]);
+        // Another session's owner, and an agent below the owner, are not it.
+        agent(&looped, "z", "session 7", None, Says::Working);
+        agent(&looped, "x", "s1 own 9", Some("z"), Says::Working);
+        agent(&looped, "f", "s1 fix 2", Some("o"), Says::Working);
+        assert_eq!(ok(&owner), ["agent o s1 own"]);
+        // A message would resume an owner that has ended.
+        agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
+        assert!(refused(&owner).contains("`s1 own` has ended"));
+        assert!(
+            refused(&["agent-id", "--run", &path, "--step", "s2"])
+                .contains("no agent described `s2 own`")
+        );
+    }
+
+    #[test]
+    fn an_owner_and_a_session_are_addressed_by_id_on_both_forges() {
+        for kind in KINDS {
+            addressed_by_id(kind);
         }
     }
 
@@ -1192,7 +1260,7 @@ mod scripted_session_tests {
             .expect("sh");
         assert_eq!(
             String::from_utf8_lossy(&printed.stdout),
-            format!("note={note}; left: the docs\n")
+            format!("note={note} ; left: the docs\n")
         );
     }
 

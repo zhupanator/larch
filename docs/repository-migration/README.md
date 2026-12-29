@@ -68,10 +68,11 @@ or release failures, and the final open-PR handoff.
 
 After release 61.2.0 GitHub transferred `zhupanov/larch` to the organization
 `zhupanator`. Issues, history, releases and `stable` moved with it. Signed
-provenance didn't: every attestation up to 61.2.0 names `zhupanov/larch`, and
-GitHub no longer serves those for the moved repository. The release policy
-trusts `zhupanator/larch` alone. Users follow
-[Moving from zhupanov/larch](../installation-and-setup.md#moving-from-zhupanovlarch).
+provenance didn't: every attestation up to 61.2.0 names `zhupanov/larch` or, for
+the oldest releases, `character-ai/larch`. GitHub no longer serves those of
+`zhupanov/larch` for the moved repository. The release policy trusts
+`zhupanator/larch` alone. Users follow [Moving from
+zhupanov/larch](../installation-and-setup.md#moving-from-zhupanovlarch).
 
 ### The first release from the new repository
 
@@ -86,12 +87,12 @@ an old one. Before `/release`, in the checkout:
    git fetch origin && git checkout main && git merge --ff-only origin/main
    ```
 
-2. Run the user's block of the move without its last command, `claude plugin
-   update`. The registration then already has the new name, so Step 7 is an
-   ordinary upgrade with its rollback. Without this, Step 7 removes the
-   registration and adds it again, which also drops larch's saved plugin options
-   and the entries of projects. `claude plugin marketplace list` must show the
-   new URL.
+2. Run the user's block of the move now, without the check for a release and
+   without its last command, `claude plugin update`. The registration then
+   already has the new name, so Step 7 is an ordinary upgrade with its rollback.
+   Without this, Step 7 removes the registration and adds it again, which also
+   drops larch's saved plugin options and the entries of projects. `claude
+   plugin marketplace list` must show the new URL.
 
 Then run `/release`. These things show only now, in this order:
 
@@ -108,11 +109,11 @@ the source of the tag, so a corrected driver isn't enough. Fix the policy in a
 pull request and merge it. Roll the draft back as the
 [runbook](../../.claude/skills/release/references/first-projection-release-runbook.md#rollback-before-publication)
 says. Then run the `## Driver source` fence with the merge commit of the fix as
-`DRIVER_SOURCE`, and resume Step 5 from its stage fence with the same version. As
-`PR_NUMBER` give the pull request of the fix, there and in all later commands:
-its merge commit has the same version and holds the fix. Reconciliation leaves
-that pull request out and lists the release's own one, so add the fix to the
-notes yourself and skip the other.
+`DRIVER_SOURCE`. Reconciliation leaves the fix out, so add it to `notes.md`
+yourself and run the redaction fence of Step 3 again. Resume Step 5 from its
+stage fence with the same version. As `PR_NUMBER` give the pull request of the
+fix, there and in all later commands: its merge commit has the same version and
+holds the fix.
 
 If verification fails in Step 6, first ask whether the release is still a draft
 (`gh release view "v${NEW_VERSION}" --repo "$REPO" --json isDraft`). A draft goes

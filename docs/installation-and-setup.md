@@ -524,10 +524,20 @@ installation of 61.2.0 or earlier trusts only the old name, so its
 `/upgrade-larch` refuses every later release. It says `stable release preflight
 failed` and changes nothing. The installation itself goes on working.
 
-Move it once, when GitHub shows a release above 61.2.0 as Latest. Until then keep
-it as it is: don't uninstall it and don't delete its cached version. GitHub no longer
-gives out the attestations of 61.2.0 and earlier releases for the moved
-repository, so their executable can't be installed again.
+Move it once, when a release of the new repository can be installed. This prints
+`ready` then:
+
+```bash
+repo=https://github.com/zhupanator/larch.git
+tag=$(gh api repos/zhupanator/larch/releases/latest --jq .tag_name)
+stable=$(git ls-remote "$repo" refs/heads/stable | cut -f1)
+if [ -n "$stable" ] && [ "$tag" != v61.2.0 ] && [ "$(git ls-remote "$repo" "refs/tags/$tag" | cut -f1)" = "$stable" ]; then echo ready; else echo "not yet"; fi
+```
+
+Until then keep the installation as it is: don't uninstall it and don't delete
+its cached version. GitHub no longer gives out the attestations of 61.2.0 and
+earlier releases for the moved repository, so their executable can't be
+installed again.
 
 **For your user.** Run this in a terminal, outside Claude Code. It points your
 marketplace registration at the new name and installs the plugin files of the
@@ -571,7 +581,8 @@ leave that cached version in place until the run ends.
 
 An installation from `character-ai/larch` still checks that repository for
 releases. Move the user-scope marketplace registration once from a terminal
-outside Claude Code, when GitHub shows a release above 61.2.0 as Latest. This
+outside Claude Code, once the check under
+[Moving from zhupanov/larch](#moving-from-zhupanovlarch) prints `ready`. This
 also deletes larch's saved plugin options:
 
 ```bash
@@ -582,9 +593,9 @@ claude plugin install larch@larch-local --scope user
 
 Then run the procedure under [Install](#install) again, which installs and
 verifies the executable. Restart Claude Code, and run `/status` to verify the
-installed version. Project-scope registrations remain under each project's control;
-update their marketplace URL and plugin pin separately when ready. Subsequent
-user-scope upgrades use `/upgrade-larch` as usual.
+installed version. Project-scope registrations remain under each project's
+control; update their marketplace URL and plugin pin separately when ready.
+Subsequent user-scope upgrades use `/upgrade-larch` as usual.
 
 ### Repairing stale marketplace metadata
 

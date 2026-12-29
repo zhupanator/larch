@@ -183,9 +183,9 @@ fn merged_repositories(records: &Records) -> Vec<Merged<'_>> {
     repositories
 }
 
-/// The follow-up kind the skill-step records give each issue: the first one,
-/// hand-backs before reports.
-fn follow_up_kinds(records: &Records) -> BTreeMap<String, String> {
+/// The follow-up kind the skill-step records give each issue, by its present
+/// name: the first one, hand-backs before reports.
+fn follow_up_kinds(records: &Records, on_github: bool) -> BTreeMap<String, String> {
     let mut kinds = BTreeMap::new();
     for slot in 0..2 {
         let cells = records
@@ -197,7 +197,9 @@ fn follow_up_kinds(records: &Records) -> BTreeMap<String, String> {
             .filter_map(|row| row.last());
         for item in cells.flat_map(|cell| cell.split(',')) {
             for follow_up in parse_follow_ups(item).unwrap_or_default() {
-                kinds.entry(follow_up.issue).or_insert(follow_up.kind);
+                kinds
+                    .entry(present_name(on_github, &follow_up.issue))
+                    .or_insert(follow_up.kind);
             }
         }
     }
@@ -324,7 +326,7 @@ impl ForgePart {
         }
         if let State::Read(state) = &records.body.state {
             part.state_read = true;
-            let kinds = follow_up_kinds(records);
+            let kinds = follow_up_kinds(records, part.on_github);
             let mut archived = BTreeMap::new();
             for FoundRow {
                 issue, found_in, ..
@@ -334,9 +336,9 @@ impl ForgePart {
                     .table
                     .get(found_in)
                     .is_some_and(|step| step.kind == StepKind::Skill);
-                let kind = kinds.get(issue).filter(|_| of_skill);
-                let mut row = vec![issue.clone(), found_in.clone()];
                 let asked = present_name(part.on_github, issue);
+                let kind = kinds.get(&asked).filter(|_| of_skill);
+                let mut row = vec![issue.clone(), found_in.clone()];
                 row.extend(found_cells(&mut asker, &mut archived, &asked, kind).await);
                 if of_skill {
                     part.followups.push(row);

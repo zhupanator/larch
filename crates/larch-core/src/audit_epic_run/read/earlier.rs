@@ -10,7 +10,7 @@ use crate::implement_epic::{
     forge::{FailureKind, RunForge},
     table::project_of,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const OTHER_EPIC: &str = "that is another epic's number";
 const GROUP: &str = "GitLab doesn't say where a group moved to";
@@ -38,7 +38,7 @@ impl Earlier {
     pub async fn ask(
         forge: &dyn RunForge,
         epic: &str,
-        recorded: impl IntoIterator<Item = String>,
+        recorded: BTreeSet<String>,
         pause: impl AsyncFn(u64),
     ) -> Self {
         let mut asker = Asker::new(forge, pause);
@@ -47,9 +47,6 @@ impl Earlier {
             recorded: BTreeMap::new(),
         };
         for reference in recorded {
-            if earlier.recorded.contains_key(&reference) {
-                continue;
-            }
             let answer = if reference.eq_ignore_ascii_case(epic) {
                 // No forge tells the case of a name's letters apart.
                 Ok(())
@@ -65,13 +62,8 @@ impl Earlier {
                             None => Err(UNKNOWN),
                         }
                     }
-                    // The name is another repository's, or has no such issue.
+                    // The name is another repository's by now.
                     Ok(_) => Err(NOT_MOVED),
-                    Err(error)
-                        if matches!(error.kind, FailureKind::NotFound | FailureKind::Elsewhere) =>
-                    {
-                        Err(NOT_MOVED)
-                    }
                     Err(_) => Err(UNKNOWN),
                 }
             } else {

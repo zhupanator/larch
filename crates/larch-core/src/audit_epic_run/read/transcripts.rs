@@ -676,7 +676,9 @@ impl DriverTables {
         }
         if let Some(binding) = &found.binding {
             tables.is_bound = true;
-            tables.is_earlier = epics.first() != Some(&binding.epic.as_str());
+            tables.is_earlier = !epics
+                .first()
+                .is_some_and(|epic| epic.eq_ignore_ascii_case(&binding.epic));
             tables.bound = 1 + usize::from(
                 session_agent(session)
                     .is_some_and(|id| binding.agents.iter().any(|agent| agent == id)),

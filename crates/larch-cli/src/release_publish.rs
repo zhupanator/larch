@@ -1225,6 +1225,31 @@ mod tests {
         }
     }
 
+    /// A Rust source without its test modules, as `rustfmt` lays it out. What
+    /// comes after one is shipped again.
+    fn without_tests(source: &str) -> String {
+        let mut shipped = String::new();
+        let mut rest = source;
+        while let Some((before, after)) = rest.split_once("\n#[cfg(test)]\n") {
+            shipped.push_str(before);
+            shipped.push('\n');
+            let item = after.lines().next().unwrap_or_default();
+            let is_module = item.contains("mod ") && item.ends_with('{');
+            rest = if is_module {
+                after.split_once("\n}\n").map_or("", |(_, rest)| rest)
+            } else {
+                after
+            };
+        }
+        shipped + rest
+    }
+
+    #[test]
+    fn only_test_modules_are_left_out_of_what_ships() {
+        let source = "a\n#[cfg(test)]\nmod tests;\nb\n#[cfg(test)]\nmod own {\n    c\n}\nd\n";
+        assert_eq!(without_tests(source), "a\nmod tests;\nb\nd\n");
+    }
+
     /// larch moved from `zhupanov/larch` (#10185). GitHub's redirect from the old
     /// name lasts only until somebody else takes it, so nothing that ships may
     /// still go by it. Tests and their fixtures keep the history they recorded.
@@ -1233,14 +1258,16 @@ mod tests {
         const OLD: &str = "zhupanov/larch";
         /// Each reviewed file that tells of the move, and how often it does.
         const REVIEWED: [(&str, usize); 3] = [
-            ("crates/larch-core/src/audit_epic_run/read/mentions.rs", 1),
+            ("crates/larch-core/src/attestation.rs", 1),
             ("docs/installation-and-setup.md", 4),
             ("docs/security/supply-chain-credentials-and-services.md", 2),
         ];
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut found = BTreeMap::new();
         let mut waiting: Vec<std::path::PathBuf> = [
-            ".claude",
+            ".claude/agents",
+            ".claude/settings.json",
+            ".claude/skills",
             ".claude-plugin",
             ".github",
             "agents",
@@ -1270,6 +1297,9 @@ mod tests {
             if of_tests || name == "docs/repository-migration" {
                 continue;
             }
+            if path.is_symlink() {
+                continue;
+            }
             if path.is_dir() {
                 let entries = std::fs::read_dir(&path).expect("a directory");
                 waiting.extend(entries.map(|entry| entry.expect("an entry").path()));
@@ -1278,11 +1308,11 @@ mod tests {
             files += 1;
             let text = std::fs::read(&path).expect("a file");
             let text = String::from_utf8_lossy(&text).to_ascii_lowercase();
-            // A Rust file's own tests come last.
-            let shipped = text
-                .split("\n#[cfg(test)]\nmod ")
-                .next()
-                .unwrap_or_default();
+            let shipped = if name.ends_with(".rs") {
+                without_tests(&text)
+            } else {
+                text
+            };
             // The run logs' bucket has the same name and has not moved.
             let named = shipped
                 .replace("s3://zhupanov/larch", "")

@@ -9,6 +9,21 @@ use std::{collections::BTreeSet, error::Error, fmt};
 /// repository changes them all together.
 pub const RELEASE_REPOSITORY: &str = "zhupanator/larch";
 
+/// larch's own repository before it moved to [`RELEASE_REPOSITORY`]. The records
+/// of that time name it, and its issues kept their numbers.
+const REPOSITORY_BEFORE: &str = "zhupanov/larch";
+
+/// The GitHub repository `recorded` in a record of larch's, by its present name
+/// when it is larch's own from before the move (#10185).
+#[must_use]
+pub fn present_repository(recorded: &str) -> &str {
+    if recorded.eq_ignore_ascii_case(REPOSITORY_BEFORE) {
+        RELEASE_REPOSITORY
+    } else {
+        recorded
+    }
+}
+
 const MAX_ASSETS: usize = 100;
 
 /// Why caller-owned attestation input was rejected before transport access.

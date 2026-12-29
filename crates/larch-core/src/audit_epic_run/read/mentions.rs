@@ -7,9 +7,9 @@
 //! or `and`.
 
 use crate::{
-    RELEASE_REPOSITORY,
     forge::{EpicRef, Forge},
     gitlab::{GitLabHost, GitLabReference},
+    present_repository,
 };
 use regex::Regex;
 use std::sync::LazyLock;
@@ -17,17 +17,13 @@ use std::sync::LazyLock;
 /// The host of every GitHub reference.
 pub const GITHUB_HOST: &str = "github.com";
 
-/// larch's own repository before it moved to [`RELEASE_REPOSITORY`] (#10126).
-/// The records of that time name it, and its issues kept their numbers.
-const LARCH_BEFORE: &str = "zhupanov/larch";
-
 /// `name`, a repository or something in it, under larch's present name where
 /// it is `on_github` and has the one from before the move.
 #[must_use]
 pub fn present_name(on_github: bool, name: &str) -> String {
     let (project, rest) = name.split_at(name.find(['#', '!']).unwrap_or(name.len()));
-    if on_github && project.eq_ignore_ascii_case(LARCH_BEFORE) {
-        format!("{RELEASE_REPOSITORY}{rest}")
+    if on_github {
+        format!("{}{rest}", present_repository(project))
     } else {
         name.to_owned()
     }

@@ -471,7 +471,8 @@ pub mod driver_transcript_tests {
                 |forge| forge.add_issue("old/app#1", "Another", ""),
                 other,
             ),
-            (ForgeKind::GitHub, "old/app#1", |_| {}, other),
+            // Nothing is there, or nothing that the audit may read.
+            (ForgeKind::GitHub, "old/app#1", |_| {}, unknown),
             (
                 ForgeKind::GitHub,
                 "old/app#1",

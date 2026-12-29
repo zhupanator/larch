@@ -319,7 +319,7 @@ impl Review {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Mergeability {
     Clean,
-    /// The head does not contain the base tip.
+    /// The head lacks the base tip, and the forge insists on it.
     Behind,
     Conflict,
     /// Branch protection or rules want a review, a code owner, or resolved
@@ -351,14 +351,11 @@ pub struct ChangeRequest {
     /// GitHub, whose closer is the change's `url`.
     pub global_id: Option<String>,
     pub mergeable: Mergeability,
-    /// The head lacks the target's tip and the forge does not insist on it: it
-    /// would merge the result untested (section 6, The landing's course, stale base). A
-    /// `Behind` the forge reports itself, as GitLab's `need_rebase`, leaves
-    /// it false. An owed approval does not hide it.
-    pub stale_base: bool,
-    /// The open change's head lacks the target's tip, whatever `mergeable`
-    /// says first: an owed approval hides no stale base. A comparison that
-    /// can't be read fails the change's read.
+    /// The open change's head lacks the target's tip and the forge insists on
+    /// it, or may, whatever `mergeable` says first: an owed approval does not
+    /// hide it. False where the forge would merge the stale head (section 6,
+    /// The landing's course). A comparison that can't be read fails the
+    /// change's read.
     pub behind: bool,
     /// The base branch merges through a GitHub merge queue. Always false on
     /// GitLab: larch reads no merge train there and never enqueues. It brings
@@ -1116,16 +1113,6 @@ pub struct Pipeline {
     pub url: String,
 }
 
-/// A head that lacks the base tip is behind even when the forge would merge
-/// it: the merged result was never tested (section 6, The landing's course, stale base).
-#[must_use]
-pub fn with_stale_base(mergeable: Mergeability, stale: bool) -> Mergeability {
-    match mergeable {
-        Mergeability::Clean if stale => Mergeability::Behind,
-        other => other,
-    }
-}
-
 /// The account in `cache`, read through `read` and kept on the first call.
 ///
 /// # Errors
@@ -1395,8 +1382,8 @@ pub trait RunForge: Send + Sync {
     /// [`Self::gating_ci`].
     fn requires_checks<'a>(&'a self, project: &'a str) -> RunFuture<'a, bool>;
     /// Bring the base in. On GitHub this merges the base in. On GitLab it uses
-    /// the rebase API only when `may_rebase` (no kept commits and no stale
-    /// base on a merge-commit project) and otherwise merges the base in.
+    /// the rebase API only when `may_rebase` (no kept commits) and
+    /// otherwise merges the base in.
     fn update_branch<'a>(
         &'a self,
         change: &'a str,

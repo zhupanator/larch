@@ -245,14 +245,13 @@ pub enum BringUp {
     MergeIn,
 }
 
-/// The way to bring a stale head up. On GitLab a step that keeps its commits,
-/// or a stale base the forge would merge anyway, merges the target in and is
-/// never rebased.
+/// The way to bring a stale head up. On GitLab a step that keeps its commits
+/// merges the target in and is never rebased.
 #[must_use]
-pub const fn bring_up(forge: ForgeKind, keeps_commits: bool, stale_base: bool) -> BringUp {
+pub const fn bring_up(forge: ForgeKind, keeps_commits: bool) -> BringUp {
     match forge {
         ForgeKind::GitHub => BringUp::UpdateBranch,
-        ForgeKind::GitLab if keeps_commits || stale_base => BringUp::MergeIn,
+        ForgeKind::GitLab if keeps_commits => BringUp::MergeIn,
         ForgeKind::GitLab => BringUp::Rebase,
     }
 }
@@ -911,7 +910,7 @@ pub enum Checked {
     /// `review-required <why> <URL>`: a review of the PR's own, which never
     /// leads to a lift.
     ReviewRequired(String),
-    /// `blocked stale_base|behind <URL>`: the target is brought in.
+    /// `blocked behind <URL>`: the target is brought in.
     BringUp,
     /// `blocked pipeline <status> <URL>`: the landing waits for CI.
     Pipeline,
@@ -933,7 +932,7 @@ impl Checked {
             "mergeable" | "merged" => Self::Again,
             "review-required" => Self::ReviewRequired(why.to_owned()),
             "blocked" => match why {
-                "stale_base" | "behind" => Self::BringUp,
+                "behind" => Self::BringUp,
                 "conflict" => Self::Conflict,
                 "draft" | "head-moved" | "closed" => Self::Again,
                 _ if why.starts_with("pipeline ") => Self::Pipeline,
@@ -1080,7 +1079,6 @@ mod tests {
             url: "u".into(),
             global_id: None,
             mergeable: Mergeability::Clean,
-            stale_base: false,
             behind: false,
             queue: false,
             merge_base: None,
@@ -1154,14 +1152,10 @@ mod tests {
     }
 
     #[test]
-    fn bring_up_never_rebases_kept_commits_or_a_stale_base() {
-        assert_eq!(bring_up(ForgeKind::GitLab, false, false), BringUp::Rebase);
-        assert_eq!(bring_up(ForgeKind::GitLab, true, false), BringUp::MergeIn);
-        assert_eq!(bring_up(ForgeKind::GitLab, false, true), BringUp::MergeIn);
-        assert_eq!(
-            bring_up(ForgeKind::GitHub, true, true),
-            BringUp::UpdateBranch
-        );
+    fn bring_up_never_rebases_kept_commits() {
+        assert_eq!(bring_up(ForgeKind::GitLab, false), BringUp::Rebase);
+        assert_eq!(bring_up(ForgeKind::GitLab, true), BringUp::MergeIn);
+        assert_eq!(bring_up(ForgeKind::GitHub, true), BringUp::UpdateBranch);
         assert_eq!(
             after_rebase(&RebaseResult::Current("h".into())),
             AfterRebase::Adopt("h".into())
@@ -1481,7 +1475,6 @@ mod tests {
                 format!("review-required unresolved threads {url}"),
                 Checked::ReviewRequired("unresolved threads".to_owned()),
             ),
-            (format!("blocked stale_base {url}"), Checked::BringUp),
             (format!("blocked behind {url}"), Checked::BringUp),
             (format!("blocked pipeline running {url}"), Checked::Pipeline),
             (format!("blocked conflict {url}"), Checked::Conflict),

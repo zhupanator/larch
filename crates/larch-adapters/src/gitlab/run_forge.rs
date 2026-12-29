@@ -2405,11 +2405,18 @@ impl GitLabRunForge<'_> {
         }
         let mut update = GitLabWorkItemUpdate::new(item.id);
         update.parent = Some(None);
-        self.client
+        let updated = self
+            .client
             .update_work_item(&update, self.cancellation)
             .await
-            .map(|_| ())
-            .map_err(|error| failure(&error))
+            .map_err(|error| failure(&error))?;
+        if updated.parent.is_some() {
+            return Err(Failure::new(
+                FailureKind::Other,
+                format!("GitLab still names a parent of {issue} after clearing it"),
+            ));
+        }
+        Ok(())
     }
 
     async fn close_epic(&self, epic: &str) -> Result<(), Failure> {

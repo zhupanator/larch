@@ -5776,11 +5776,14 @@ mod github_run_forge_tests {
             ("GET", children, 200, json!([row(2)])),
             ("GET", children, 200, json!({})),
             ("GET", children, 200, json!([row(2), {}])),
+            ("GET", "/repos/o/r/issues/5", 200, json!({})),
         ]);
         let forge = GitHubRunForge::new(&service, &cancellation);
         assert_eq!(forge.epic_children("o/r#1").await.expect("read").len(), 1);
         assert!(forge.epic_children("o/r#1").await.is_err());
         assert!(forge.epic_children("o/r#1").await.is_err());
+        // `move` takes an issue as read only by the reference in its answer.
+        assert_eq!(forge.read_issue("o/r#5").await.expect("read").reference, "");
     }
 
     #[test]

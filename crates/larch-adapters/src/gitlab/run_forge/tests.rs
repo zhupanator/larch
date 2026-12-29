@@ -686,12 +686,18 @@ pub(super) mod gitlab_run_forge_tests {
             };
             let data = if let Some(input) = variables.get("input") {
                 seen.lock().expect("writes").push(input.clone());
-                json!({"workItemUpdate": {"workItem": item("5", Value::Null), "errors": []}})
+                // The write to #8 answers with the parent it had.
+                let parent = if input["id"] == "gid://gitlab/WorkItem/8" {
+                    json!({"id": "gid://gitlab/WorkItem/90"})
+                } else {
+                    Value::Null
+                };
+                json!({"workItemUpdate": {"workItem": item("5", parent), "errors": []}})
             } else {
                 let iid = variables["iid"].as_str().expect("iid");
                 let (id, parent) = match iid {
                     "1" => ("90", Value::Null),
-                    "5" => (iid, json!({"id": "gid://gitlab/WorkItem/90"})),
+                    "5" | "8" => (iid, json!({"id": "gid://gitlab/WorkItem/90"})),
                     "6" => (iid, json!({"id": "gid://gitlab/WorkItem/91"})),
                     _ => (iid, Value::Null),
                 };
@@ -719,6 +725,8 @@ pub(super) mod gitlab_run_forge_tests {
             sent,
             [json!({"id": "gid://gitlab/WorkItem/5", "hierarchyWidget": {"parentId": null}})]
         );
+        let kept = forge.remove_child("g&1", "g/p#8").await.expect_err("kept");
+        assert_eq!(kept.kind, FailureKind::Other, "{kept}");
     }
 
     /// A note holds the text GitHub's adapter would send (#9784): the stub

@@ -2449,10 +2449,16 @@ async fn reparent(
     } else {
         // GitHub says "no parent" with a 404, which an issue out of reach
         // gets too, and names a renamed epic as another one.
-        forge
+        let read = forge
             .read_issue(issue)
             .await
             .map_err(|error| error.to_string())?;
+        if !read.reference.eq_ignore_ascii_case(issue) {
+            return Err(format!(
+                "the forge's answer for {issue} names `{}`; nothing changed",
+                read.reference
+            ));
+        }
         if finding::a_child(forge, epic, issue).await? {
             return Err(format!(
                 "{epic} lists {issue} as its child, but the issue names no such parent; nothing changed"

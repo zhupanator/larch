@@ -91,6 +91,14 @@ mod move_out_tests {
         }
     }
 
+    /// Fail each write of a parent that is even tried: the fake takes an add
+    /// to the epic that has the issue already without a trace in its calls.
+    fn deny_writes(world: &World) {
+        for write in ["remove_child", "add_child"] {
+            world.forge.state().denied.insert(write.to_owned());
+        }
+    }
+
     fn leaves_with_no_write(kind: ForgeKind) {
         let [other, _] = others(kind);
         for (parent, to) in [
@@ -99,11 +107,7 @@ mod move_out_tests {
             (None, None),
         ] {
             let world = world(kind, parent);
-            // Neither is even tried: the forge would take an add to the
-            // epic that has the issue already without a trace in its calls.
-            for write in ["remove_child", "add_child"] {
-                world.forge.state().denied.insert(write.to_owned());
-            }
+            deny_writes(&world);
             lines(steps::move_out(&args(&world, to)));
             assert_moved(&world, kind, to, parent);
             let calls = &world.forge.state().calls;
@@ -183,17 +187,36 @@ mod move_out_tests {
     fn an_unproven_absence_changes_nothing() {
         for kind in KINDS {
             // The parent, the issue, or the epic's children can't be read.
+            let [other, _] = others(kind);
             for read in ["parent_of", "read_issue", "epic_children"] {
-                let world = world(kind, None);
-                world
-                    .forge
-                    .script_refusal(read, FailureKind::NotFound, "returned 404");
-                steps::move_out(&args(&world, None)).expect_err(read);
-                assert_kept(&world, kind, None);
+                for (parent, to) in [
+                    (None, None),
+                    (None, Some(other)),
+                    (Some(other), Some(other)),
+                ] {
+                    let world = world(kind, parent);
+                    world
+                        .forge
+                        .script_refusal(read, FailureKind::NotFound, "returned 404");
+                    deny_writes(&world);
+                    steps::move_out(&args(&world, to)).expect_err(read);
+                    assert_kept(&world, kind, parent);
+                }
             }
+            // Nor can the parent when it is asked of the epic to move to.
+            let world = world(kind, Some(other));
+            {
+                let mut state = world.forge.state();
+                state.pass_first.insert("parent_of".to_owned(), 1);
+                state.failing.insert("parent_of".to_owned());
+            }
+            deny_writes(&world);
+            let refused = steps::move_out(&args(&world, Some(other))).expect_err("refused");
+            assert!(refused.contains("parent_of returned 502"), "{refused}");
+            assert_kept(&world, kind, Some(other));
             // The epic lists the issue, though the issue named no parent.
             let epic = names(kind).epic;
-            let world = world(kind, None);
+            let world = self::world(kind, None);
             let forge = world.forge.clone();
             let back = CallHook(Box::new(move || {
                 let mut state = forge.state();

@@ -252,8 +252,9 @@ fn check_settings(config: &Config) -> Result<(), String> {
             ("core", true, "filemode") => value == "true",
             // The null device holds no hook.
             ("core", true, "hookspath") => value == "/dev/null",
-            ("rerere", true, "enabled") => value == "false",
-            ("core", true, "autocrlf") | ("commit" | "tag", true, "gpgsign") => value == "false",
+            ("core", true, "autocrlf")
+            | ("commit" | "tag", true, "gpgsign")
+            | ("rerere", true, "enabled") => value == "false",
             (
                 "core",
                 true,

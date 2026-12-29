@@ -132,17 +132,7 @@ impl Call<'_> {
         if parsed.has("--ff-only") {
             return Err("Not possible to fast-forward, aborting.".to_owned());
         }
-        let mut options = MergeOptions::new();
-        match parsed.value("-X") {
-            None => {}
-            Some("ours") => {
-                options.file_favor(FileFavor::Ours);
-            }
-            Some("theirs") => {
-                options.file_favor(FileFavor::Theirs);
-            }
-            Some(other) => unsupported(&format!("merge -X {other}")),
-        }
+        let mut options = favoring(parsed.value("-X"));
         let given: Vec<&str> = parsed.values("-m").collect();
         let message = if given.is_empty() {
             title(&repository, name)?
@@ -181,6 +171,23 @@ impl Call<'_> {
         move_head(&repository, id, &message)?;
         Ok(String::new())
     }
+}
+
+/// The options of a merge with `-X <side>`.
+#[track_caller]
+fn favoring(side: Option<&str>) -> MergeOptions {
+    let mut options = MergeOptions::new();
+    match side {
+        None => {}
+        Some("ours") => {
+            options.file_favor(FileFavor::Ours);
+        }
+        Some("theirs") => {
+            options.file_favor(FileFavor::Theirs);
+        }
+        Some(other) => unsupported(&format!("merge -X {other}")),
+    }
+    options
 }
 
 /// Leave the merge of `theirs` for a commit.

@@ -522,13 +522,11 @@ pub(super) async fn carry(
     let target = target_of(forge, pr).await?;
     // The Git work runs runtimes of its own, so it runs on a thread apart
     // from the landing's.
-    let programs = programs::hand_on();
     std::thread::scope(|scope| {
         scope
-            .spawn(|| {
-                programs.take_up();
+            .spawn(programs::handed_on(|| {
                 carry_to(run, step, pr, &target, from, to)
-            })
+            }))
             .join()
             .map_err(|_| "lift-carry's Git work panicked".to_owned())?
     })

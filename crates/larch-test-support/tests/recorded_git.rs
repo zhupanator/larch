@@ -43,7 +43,7 @@ fn installed(directory: &Path, arguments: &[&str], input: &str) -> Output {
 #[test]
 fn the_installed_git_still_gives_each_recorded_answer() {
     let groups = recorded_groups();
-    assert!(!groups.is_empty());
+    assert_ne!(groups, [""; 0], "the groups");
     for group in groups {
         check_recorded_git(&group, RunFolder::new().path(), installed);
     }

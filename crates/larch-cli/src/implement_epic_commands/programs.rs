@@ -12,24 +12,15 @@ pub fn programs() -> Programs {
     TokioProcessRunner::new(Arc::new(NoopProcessObserver))
 }
 
-/// What this thread's verbs start programs with, for a thread that works for
-/// them: outside a test every thread has the shared runner.
+/// `work` for another thread, which starts its programs as this one does:
+/// outside a test every thread has the shared runner.
 #[cfg(not(test))]
-pub struct HandedOn;
-
-#[cfg(not(test))]
-pub const fn hand_on() -> HandedOn {
-    HandedOn
-}
-
-#[cfg(not(test))]
-impl HandedOn {
-    /// Start this thread's programs so too.
-    pub const fn take_up(self) {}
+pub fn handed_on<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    work
 }
 
 #[cfg(test)]
-pub use given::{Programs, hand_on, programs, set_test_programs, set_test_watchdog};
+pub use given::{Programs, handed_on, programs, set_test_programs, set_test_watchdog};
 
 #[cfg(test)]
 mod given {
@@ -66,21 +57,14 @@ mod given {
             const { RefCell::new(None) };
     }
 
-    /// A thread's runner and watchdog, for a thread that works for it.
-    pub struct HandedOn(Option<Arc<dyn ExternalProcessRunner>>, Option<Watchdog>);
-
-    pub fn hand_on() -> HandedOn {
-        HandedOn(
-            GIVEN.with_borrow(Clone::clone),
-            WATCHDOG.with_borrow(Clone::clone),
-        )
-    }
-
-    impl HandedOn {
-        /// Start this thread's programs so too.
-        pub fn take_up(self) {
-            GIVEN.set(self.0);
-            WATCHDOG.set(self.1);
+    /// `work` for another thread, which starts its programs as this one does.
+    pub fn handed_on<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+        let runner = GIVEN.with_borrow(Clone::clone);
+        let watchdog = WATCHDOG.with_borrow(Clone::clone);
+        move || {
+            GIVEN.set(runner);
+            WATCHDOG.set(watchdog);
+            work()
         }
     }
 

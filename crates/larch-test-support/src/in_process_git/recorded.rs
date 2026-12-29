@@ -143,7 +143,7 @@ fn text_of(bytes: &[u8], what: &str) -> String {
 }
 
 impl Asked {
-    fn new(question: Question) -> Self {
+    const fn new(question: Question) -> Self {
         Self {
             question,
             commits: BTreeMap::new(),
@@ -263,7 +263,7 @@ fn question(directory: &Path, arguments: &[&str]) -> Result<Option<Asked>, Strin
             .filter(|word| !word.starts_with('-'))
             .copied()
             .collect(),
-        "merge" if rest.iter().any(|word| *word == "--abort") => return Ok(None),
+        "merge" if rest.contains(&"--abort") => return Ok(None),
         "merge" => rest.last().copied().into_iter().collect(),
         _ => return Ok(None),
     };
@@ -417,6 +417,7 @@ fn write_merged_tree(directory: &Path, arguments: &[&str], printed: &str) -> Res
 ///
 /// # Panics
 /// Where nothing is recorded for it.
+#[must_use]
 #[track_caller]
 pub fn recorded_merge(group: &'static str, directory: &Path, arguments: &[&str]) -> bool {
     assert_eq!(arguments.first(), Some(&"merge"), "only merges");
@@ -610,10 +611,7 @@ pub fn check_recorded_git(
         // The same content under another id would be another question.
         repository
             .find_reference(&format!("refs/recorded/{id}"))
-            .and_then(|found| {
-                assert_eq!(found.target().expect("an id").to_string(), *id);
-                Ok(())
-            })
+            .map(|found| assert_eq!(found.target().expect("an id").to_string(), *id))
             .expect(id);
     }
     let mut differ = Vec::new();

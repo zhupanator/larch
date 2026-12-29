@@ -210,6 +210,44 @@ the folders of all ended processes, killed ones too, without anybody waiting for
 it. They are in `larch-test-runs-<uid>` of the temporary folder, outside the
 checkout. A test whose subject is deletion deletes its own.
 
+### larch's own git calls in a unit test
+
+`RecordedGit::new(group)` is an `ExternalProcessRunner` that starts nothing (#10148).
+A test of `/implement-epic` gives it to its thread with
+`set_test_programs(Arc::new(RecordedGit::new(GROUP)))`, and larch's `git` commands
+then run in process:
+
+- What only moves commits, refs and files (`clone`, `fetch`, `checkout`, `add`,
+  `commit`, `push`, `config`, `ls-remote`, `diff --name-only`) is carried out like
+  `git(…)`. The forms that larch alone uses are in `in_process_git/larchs.rs`, with
+  contracts like the others.
+- What larch judges by (`merge`, `merge-tree`, `merge-file`, `range-diff` and `diff`
+  of commits or of two files) is answered with what the installed `git` gave:
+  `test_data/git-answers/<group>.json` holds each command with the ids of all that
+  `git` reads for it, its exit code and its output. After a merge, the whole index,
+  the files with conflicts, `MERGE_HEAD`, `MERGE_MSG`, the tree and the parents must
+  be the recorded ones.
+- Any other program, form or command without an answer panics and names what was
+  asked.
+
+`recorded_merge(group, directory, arguments)` makes a merge that conflicts as a setup,
+under the same comparison.
+
+`crates/larch-test-support/tests/recorded_git.rs` makes the recorded commits again and
+asks the installed `git` each question again, so an answer that `git` no longer gives
+fails there. To record new answers, alternate these two until the first asks nothing
+new, since a test stops at its first question without an answer:
+
+```bash
+export LARCH_UPDATE_RECORDED_GOLDENS=1
+cargo test -p larch-cli --bin larch implement_epic_commands::tests::rows::
+cargo test -p larch-test-support --test recorded_git
+```
+
+The first keeps its questions in `target/git-questions/`, and the second answers them
+and writes the files. Review an answer like any expected value: it says what `git`
+does, not what larch should do with it.
+
 ### Recorded git in a whole run
 
 The `whole_run` tests of `/implement-epic` give each verb's thread a process

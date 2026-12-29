@@ -24,6 +24,7 @@ mod rows_tests {
         root
     }
 
+    /// Build it in `root`. Some of the tests merge without a conflict.
     fn build(root: &Path, base: &[(&str, &str)], ours: &[(&str, &str)], theirs: &[(&str, &str)]) {
         git(root, &["init", "-q", "-b", "main"]);
         let commit = |files: &[(&str, &str)], message: &str| {
@@ -40,7 +41,7 @@ mod rows_tests {
         }
         git(root, &["checkout", "-q", "main"]);
         commit(ours, "ours");
-        recorded_merge(GROUP, root, &["merge", "-q", "--no-edit", "side"]);
+        let _ = recorded_merge(GROUP, root, &["merge", "-q", "--no-edit", "side"]);
     }
 
     fn run(dir: &Path, paths: &[&str]) -> Outcome {

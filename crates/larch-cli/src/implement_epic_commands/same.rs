@@ -295,11 +295,9 @@ pub(super) fn first_same(
     }
     // The Git work runs runtimes of its own, so it runs on a thread apart
     // from the forge call's.
-    let programs = programs::hand_on();
     std::thread::scope(|scope| {
         scope
-            .spawn(|| {
-                programs.take_up();
+            .spawn(programs::handed_on(|| {
                 let bare = Bare::fetch(source)?;
                 let read = |commit: &str| {
                     bare.read(commit)
@@ -317,7 +315,7 @@ pub(super) fn first_same(
                     }
                 }
                 Ok(None)
-            })
+            }))
             .join()
             .map_err(|_| "the tree comparison's Git work panicked".to_owned())?
     })

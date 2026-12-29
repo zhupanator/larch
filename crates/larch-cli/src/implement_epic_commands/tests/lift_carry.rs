@@ -291,7 +291,8 @@ pub(super) mod lift_carry_tests {
         git(&repos.work, &["checkout", "-q", "main"]);
         commit(&repos.work, &[("f", &LINES.replace("one", "uno"))], "clash");
         git(&repos.work, &["checkout", "-q", "topic"]);
-        recorded_merge(GROUP, &repos.work, &["merge", "-q", "--no-edit", "main"]);
+        let merged = recorded_merge(GROUP, &repos.work, &["merge", "-q", "--no-edit", "main"]);
+        assert!(!merged, "no conflict");
         fs::write(repos.work.join("f"), LINES.replace("one", "ONE\nuno")).expect("resolve");
         git(&repos.work, &["add", "-A"]);
         git(&repos.work, &["commit", "-q", "--no-edit"]);

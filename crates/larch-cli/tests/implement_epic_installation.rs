@@ -149,7 +149,7 @@ fn an_upgrade_runs_the_original_and_a_changed_one_stops() {
     let original = old.join("bin/larch");
     let mark = sandbox.join("ran");
     let script = format!(
-        "#!/bin/sh\n{SANDBOX}\nprintf '%s\\n' \"$CLAUDE_PLUGIN_ROOT $*\" >> \"$at/ran\"\n"
+        "#!/bin/bash\n{SANDBOX}\nprintf '%s\\n' \"$CLAUDE_PLUGIN_ROOT $*\" >> \"$at/ran\"\n"
     );
     executable(&original, &script);
     make_run(&sandbox);
@@ -205,7 +205,7 @@ case "$at" in */cache) at=${at%/cache} ;; *) at=${0%/.local/*} ;; esac"#;
 /// A script that notes in the sandbox's `replacement` that it ran, and goes on
 /// with `rest`.
 fn replacement(rest: &str) -> String {
-    format!("#!/bin/sh\n{SANDBOX}\nprintf '%s\\n' \"$*\" >> \"$at/replacement\"\n{rest}")
+    format!("#!/bin/bash\n{SANDBOX}\nprintf '%s\\n' \"$*\" >> \"$at/replacement\"\n{rest}")
 }
 
 /// An executable of `version` that `scripts/larch.sh` takes for larch and that
@@ -218,7 +218,7 @@ fn stand_in(version: &str) -> String {
     };
     let target = format!("{}-{target}", std::env::consts::ARCH);
     format!(
-        "#!/bin/sh\n{SANDBOX}\ncase \"$1\" in --version) echo 'larch {version}'; exit;; bootstrap) printf '{{\"schema_version\":1,\"version\":\"{version}\",\"target\":\"{target}\"}}\\n'; exit;; esac\nprintf '%s\\n' \"{version} $CLAUDE_PLUGIN_ROOT $*\" >> \"$at/ran\"\n[ ! -f \"$at/say\" ] || cat \"$at/say\"\n[ ! -f \"$at/code\" ] || exit \"$(cat \"$at/code\")\"\n"
+        "#!/bin/bash\n{SANDBOX}\ncase \"$1\" in --version) echo 'larch {version}'; exit;; bootstrap) printf '{{\"schema_version\":1,\"version\":\"{version}\",\"target\":\"{target}\"}}\\n'; exit;; esac\nprintf '%s\\n' \"{version} $CLAUDE_PLUGIN_ROOT $*\" >> \"$at/ran\"\n[ ! -f \"$at/say\" ] || cat \"$at/say\"\n[ ! -f \"$at/code\" ] || exit \"$(cat \"$at/code\")\"\n"
     )
 }
 

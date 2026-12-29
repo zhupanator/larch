@@ -124,6 +124,17 @@ exec(code)
 pub fn write_program(path: &Path, script: &str) {
     let (interpreter, _) = script.split_once('\n').expect("script with a `#!` line");
     assert!(interpreter.starts_with("#!"), "{interpreter}");
+    // On macOS `/bin/sh` only starts the shell that this link names, Bash in
+    // POSIX mode by default. On a busy machine that second start takes several
+    // times as long as Bash itself. The test runner removes `SHELLOPTS` and
+    // `POSIXLY_CORRECT`, which the two would treat differently.
+    let sh_is_bash = || {
+        fs::read_link("/private/var/select/sh").is_ok_and(|shell| shell == Path::new("/bin/bash"))
+    };
+    let interpreter = match interpreter {
+        "#!/bin/sh" if sh_is_bash() => "#!/bin/bash --posix",
+        other => other,
+    };
     write_text(path, script);
     install_shared(
         path,
@@ -416,6 +427,35 @@ mod tests {
             assert_eq!(run(&one).0, Some(8));
             fs::remove_file(&two).expect("remove");
         }
+    }
+
+    /// However a program for `/bin/sh` is started, that shell's own rules hold.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_for_sh_runs_as_sh_runs_it() {
+        use std::process::Command;
+
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("fake");
+        let script = r#"#!/bin/sh
+echo -n 'a\tb\c'
+echo "$0|$#|$1|$-"
+set -o
+kept=1 :
+echo "${kept-lost}"
+alias seen=ls
+alias seen
+"#;
+        write_program(&path, script);
+        let said = |command: &mut Command| {
+            let output = command.arg("a b").output().expect("start");
+            (output.status.code(), output.stdout, output.stderr)
+        };
+        let by_path = said(&mut Command::new(&path)); // lint-subprocess-via-runner: ok test-only script under test
+        // `$0` is the same: the shared script reads the text beside this path.
+        let by_sh = said(Command::new("/bin/sh").arg(&path)); // lint-subprocess-via-runner: ok test-only script under test
+        assert_eq!(by_path, by_sh);
+        assert_eq!(by_path.0, Some(0));
     }
 
     #[cfg(unix)]

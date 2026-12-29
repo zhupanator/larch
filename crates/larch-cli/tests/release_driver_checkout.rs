@@ -135,7 +135,7 @@ git rev-parse HEAD > "$2/release/larch.built-at"
 "#;
 /// The driver, which is this build's larch but for the version it reports. Every
 /// build links the same file, which macOS checks once.
-const DRIVER_STUB: &str = r#"#!/bin/sh
+const DRIVER_STUB: &str = r#"#!/bin/bash
 { read -r version && read -r larch; } < "$0.build" || exit 1
 case "$*" in
   --version) echo "larch $version" ;;

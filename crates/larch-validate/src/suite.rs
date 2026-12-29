@@ -465,6 +465,14 @@ mod tests {
         (home, steps)
     }
 
+    /// A step's own settings are set after the credentials were taken out.
+    #[test]
+    fn no_passed_on_setting_is_a_credential() {
+        for name in SETTINGS {
+            assert!(!crate::credential_names::is_credential(name), "{name}");
+        }
+    }
+
     #[test]
     fn a_program_starts_as_cargo_would_start_it_and_the_longest_first() {
         let all = [

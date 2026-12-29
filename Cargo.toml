@@ -30,6 +30,8 @@ cargo_metadata = { version = "0.23.1", default-features = false }
 clap = { version = "4.6.10", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 globset = { version = "0.4.22", default-features = false }
+# Native code (libgit2 in C), for `larch-test-support` alone: see ARCHITECTURE.md.
+git2 = { version = "=0.22.0", default-features = false, features = ["vendored-libgit2"] }
 gix = { version = "=0.91.0", default-features = false, features = ["revision", "sha1", "sha256", "status"] }
 google-cloud-auth = { version = "=1.19.0", default-features = false, features = ["default-rustls-provider"] }
 google-cloud-gax = "=1.15.0"
@@ -55,6 +57,7 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "rustls"] }
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf", "unicode-gencat", "unicode-perl"] }
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std", "arbitrary_precision"] }
 sha2 = { version = "=0.11.3", default-features = false }

@@ -394,7 +394,7 @@ fn run_launch_tier(
             .args(override_prefix)
             .args(tail)
             .stdout(Stdio::piped());
-        command.output().map_or((1, String::new()), |output| {
+        crate::commands::output(&mut command).map_or((1, String::new()), |output| {
             (
                 output.status.code().unwrap_or(1),
                 String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -1432,8 +1432,8 @@ mod tests {
     use std::{
         ffi::OsString,
         fs,
-        path::{Path, PathBuf},
-        process::ExitCode,
+        path::PathBuf,
+        process::{Command, ExitCode},
         sync::atomic::{AtomicU64, Ordering},
         time::{SystemTime, UNIX_EPOCH},
     };
@@ -1450,10 +1450,6 @@ mod tests {
         ));
         fs::create_dir_all(&root).expect("create root");
         root.canonicalize().unwrap_or(root)
-    }
-
-    fn write_exec(path: &Path, body: &str) {
-        larch_test_support::write_program(path, body);
     }
 
     fn row(name: &str) -> String {
@@ -1553,7 +1549,6 @@ mod tests {
 
     #[test]
     fn dynamic_diff_mode_stages_context_and_publishes_the_claude_winner() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let root = unique_root("diff-mode");
         let diff = root.join("review.diff");
         let plan = root.join("plan.md");
@@ -1565,16 +1560,23 @@ mod tests {
         .expect("diff");
         fs::write(&plan, "# plan\n").expect("plan");
         let claude = root.join("claude.sh");
-        write_exec(
-            &claude,
-            "#!/usr/bin/env bash\nwhile [[ $# -gt 0 ]]; do if [[ $1 == --output-file ]]; then out=$2; shift 2; else shift; fi; done\nprintf '{\"archetypes\":[{\"name\":\"api-contract\",\"focus_area\":\"correctness\",\"weight\":4,\"rationale\":\"API changes are central.\",\"prompt_body\":\"Check API contract compatibility.\"}]}' >\"$out\"\nprintf 'ELAPSED=1\\n'\n",
-        );
         let mut request =
             DynamicRequest::new("diff", 4, output.clone(), "review.dynamic_archetype_scout");
         request.diff_file = diff.display().to_string();
         request.plan_file = plan.display().to_string();
         request.claude_launcher = claude.display().to_string();
-        scout_dynamic_archetypes(&request).expect("diff-mode scout succeeds");
+        let written = |command: &Command| {
+            let words = crate::commands::words(command);
+            let output = words.iter().position(|word| word == "--output-file");
+            let output = &words[output.expect("an output file") + 1];
+            fs::write(output, r#"{"archetypes":[{"name":"api-contract","focus_area":"correctness","weight":4,"rationale":"API changes are central.","prompt_body":"Check API contract compatibility."}]}"#).expect("output");
+            crate::commands::printed(0, "ELAPSED=1\n")
+        };
+        let (scouted, asked) =
+            crate::commands::answering(written, || scout_dynamic_archetypes(&request));
+        scouted.expect("diff-mode scout succeeds");
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0][0], claude.to_str().expect("text"));
         let staged = root.join("staged-context/diff.txt");
         assert!(staged.is_file());
         let prompt =

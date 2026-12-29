@@ -34,7 +34,7 @@ use tempfile::TempDir;
 /// acted, however long larch takes to put the question before them. A login
 /// that ends within half a second of its question waited for no one (#10022).
 /// It gives up after a minute, so none outlives a test that was killed.
-/// Time passes for larch from `asks` until the operator acts, see [`World::run`].
+/// Time passes for larch from `asks` on, see [`World::run`].
 /// `$root` is the operator's home, which holds the scripts in `bin`.
 const AWAIT: &str = r#"root="${0%/bin/*}"
 await_operator() {
@@ -238,13 +238,24 @@ impl World {
     /// Run `call` of the engine. A vendor's command has 20 s to say who is signed
     /// in, which a busy machine can take to start it. So no time passes, but
     /// where larch must wait: from a login's question until the operator acts,
-    /// and in the test whose login `waits` to be cancelled.
+    /// and in the test whose login `waits` to be cancelled. After a login, larch
+    /// may wait two seconds for the end of its output. So five go on from there,
+    /// which leave an inspection fifteen that can't pass.
     fn run<T>(&self, call: impl Future<Output = T>) -> T {
-        let until = ["asks", "waits"].map(|name| self.home.join(name));
-        run_with_time_while(move || until.iter().any(|file| file.exists()), call)
+        let waits = ["asks", "waits"].map(|name| self.home.join(name));
+        let mut steps = 0;
+        let passes = move || {
+            if waits.iter().any(|file| file.exists()) {
+                steps = 500;
+                return true;
+            }
+            steps -= i32::from(steps > 0);
+            steps > 0
+        };
+        run_with_time_while(passes, call)
     }
 
-    /// Let no more time pass for the login that asked.
+    /// End the wait for the operator.
     fn hold(&self) {
         fs::remove_file(self.home.join("asks")).expect("a login that asks");
     }

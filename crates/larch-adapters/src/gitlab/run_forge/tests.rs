@@ -688,7 +688,8 @@ pub(super) mod gitlab_run_forge_tests {
                     }
                 })
             };
-            let data = if let Some(input) = variables.get("input") {
+            let input = &variables["input"];
+            let data = if input.is_object() {
                 seen.lock().expect("writes").push(input.clone());
                 // The write to #8 answers with the parent it had, and the one
                 // to #9 with no hierarchy.

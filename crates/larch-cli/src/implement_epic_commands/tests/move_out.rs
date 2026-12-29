@@ -8,7 +8,7 @@ mod move_out_tests {
         forge::{FailureKind, ForgeKind},
         table::{StateTable, Step, StepKind},
     };
-    use larch_test_support::CallHook;
+    use larch_test_support::{CallHook, FakeRunForge};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
 
@@ -24,19 +24,20 @@ mod move_out_tests {
         }
     }
 
+    fn set_parent(forge: &FakeRunForge, kind: ForgeKind, parent: Option<&str>) {
+        let mut state = forge.state();
+        let item = state.issues.get_mut(&issue(kind)).expect("issue");
+        item.parent = parent.map(str::to_owned);
+        drop(state);
+    }
+
     /// A run whose `todo` step `s1` has an issue with the parent `parent`.
     fn world(kind: ForgeKind, parent: Option<&str>) -> World {
         let n = names(kind);
         let world = World::new(kind, n.epic);
         world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
         world.forge.add_issue(&issue(kind), "Leaf", "A leaf.\n");
-        world
-            .forge
-            .state()
-            .issues
-            .get_mut(&issue(kind))
-            .expect("issue")
-            .parent = parent.map(str::to_owned);
+        set_parent(&world.forge, kind, parent);
         world.run.write("protocol", "2\n").expect("protocol");
         let step = Step::new("s1", StepKind::Issue, Some(&issue(kind)));
         world
@@ -57,23 +58,27 @@ mod move_out_tests {
     /// The step left the run for `to`, and its open issue has `parent`.
     fn assert_moved(world: &World, kind: ForgeKind, to: Option<&str>, parent: Option<&str>) {
         let issue = issue(kind);
-        assert!(world.run.table().expect("table").steps.is_empty());
+        assert_eq!(world.run.table().expect("table").steps, []);
         let rows = world.run.moved().expect("moved");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].issue, issue);
         assert_eq!(rows[0].to.as_deref(), to);
-        let state = world.forge.state();
-        assert_eq!(state.issues[&issue].parent.as_deref(), parent);
-        assert!(state.issues[&issue].open);
+        let left = world.forge.state().issues[&issue].clone();
+        assert_eq!(left.parent.as_deref(), parent);
+        assert!(left.open);
+    }
+
+    fn assert_no_calls(world: &World) {
+        assert_eq!(world.forge.state().calls, [""; 0]);
     }
 
     /// Nothing changed, on the forge or in the run.
     fn assert_kept(world: &World, kind: ForgeKind, parent: Option<&str>) {
         assert_eq!(world.run.table().expect("table").steps.len(), 1);
-        assert!(world.run.moved().expect("moved").is_empty());
-        let state = world.forge.state();
-        assert_eq!(state.issues[&issue(kind)].parent.as_deref(), parent);
-        assert!(state.calls.is_empty(), "{:?}", state.calls);
+        assert_eq!(world.run.moved().expect("moved"), []);
+        let kept = world.forge.state().issues[&issue(kind)].clone();
+        assert_eq!(kept.parent.as_deref(), parent);
+        assert_no_calls(world);
     }
 
     #[test]
@@ -111,8 +116,7 @@ mod move_out_tests {
             forbid_writes(&world);
             lines(steps::move_out(&args(&world, to)));
             assert_moved(&world, kind, to, parent);
-            let calls = &world.forge.state().calls;
-            assert!(calls.is_empty(), "{calls:?}");
+            assert_no_calls(&world);
         }
     }
 
@@ -160,11 +164,7 @@ mod move_out_tests {
             let [other, third] = others(kind);
             let world = world(kind, Some(names(kind).epic));
             let forge = world.forge.clone();
-            let away = CallHook(Box::new(move || {
-                let mut state = forge.state();
-                let item = state.issues.get_mut(&issue(kind)).expect("issue");
-                item.parent = Some(third.to_owned());
-            }));
+            let away = CallHook(Box::new(move || set_parent(&forge, kind, Some(third))));
             let mut state = world.forge.state();
             state.before.insert("remove_child".to_owned(), away);
             drop(state);
@@ -229,11 +229,7 @@ mod move_out_tests {
             let epic = names(kind).epic;
             let world = self::world(kind, None);
             let forge = world.forge.clone();
-            let back = CallHook(Box::new(move || {
-                let mut state = forge.state();
-                let item = state.issues.get_mut(&issue(kind)).expect("issue");
-                item.parent = Some(epic.to_owned());
-            }));
+            let back = CallHook(Box::new(move || set_parent(&forge, kind, Some(epic))));
             let mut state = world.forge.state();
             state.before.insert("read_issue".to_owned(), back);
             drop(state);

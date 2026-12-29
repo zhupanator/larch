@@ -101,6 +101,8 @@ pub mod panel;
 pub mod sorting;
 mod work;
 
+#[cfg(test)]
+pub use apart::test_waits;
 use apart::{Apart, Held, Unheld};
 
 /// Most bytes of one diff kept; a longer one is refused, never cut.

@@ -64,7 +64,7 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
             .expect("table");
         let registry = world.scratch().join("registry");
         set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
-        set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.2");
+        set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.05");
         (world, registry)
     }
 
@@ -87,7 +87,10 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
 
     /// Leave `job` running under the step directory `dir`, registered in
     /// `registry` as `bgjob start` registers it: a shell in its own process
-    /// group that ignores TERM, so only the KILL after the grace ends it.
+    /// group that ignores TERM, so only the KILL after the grace ends it. The
+    /// processes are real, so each stop takes a pause or two of a tenth of a
+    /// second between looks at them, in the sessions with many jobs a second
+    /// or more in all.
     pub fn leave(dir: &Path, registry: &Path, job: &str) -> Left {
         leave_in(dir, registry, job, &env::current_dir().expect("cwd"))
     }

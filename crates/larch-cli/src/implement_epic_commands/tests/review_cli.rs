@@ -22,7 +22,7 @@ pub(super) mod review_cli_tests {
             restricting,
             review_cli::{
                 CallSetup, call_environment, context::of_round, review_cli, review_cli_verb,
-                under_account,
+                test_waits, under_account,
             },
             reviewers::{EpicPanel, StartPanel, append_log, probe_bound},
             reviewing::reviewed,
@@ -58,7 +58,7 @@ pub(super) mod review_cli_tests {
         CallHook, FakeRunForge, GitRepository, HttpResponse, HttpResponseBuilder, IssueServiceStub,
         StoredGit, StubRequest, sorted_config,
     };
-    use programs::{Called, Programs, Reply, until};
+    use programs::{Called, Programs, Reply, until, until_another_waits, until_seen};
     use serde_json::{Value, json};
     use std::{
         collections::BTreeMap,
@@ -70,7 +70,6 @@ pub(super) mod review_cli_tests {
         path::{Path, PathBuf},
         pin::Pin,
         sync::{Arc, Mutex},
-        time::Duration,
     };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -3703,9 +3702,10 @@ fi
             let (one, two) = (setup.clone(), setup.clone());
             let file = setup.dir().join("findings-1-codex.md");
             let started = setup.record.with_extension("started");
-            // The older call answers once the newer one runs, which dies a
-            // second after the answer is in place: the call after them
-            // starts later than both.
+            // The older call answers once the newer one runs, which dies in a
+            // later second than the answer came in: records give a call's
+            // start in whole seconds, and the call after them starts later
+            // than both.
             let held = fs::canonicalize(&two).expect("clone");
             let (answered, starts) = (file, started.clone());
             setup.hook(move |stage| {
@@ -3714,7 +3714,9 @@ fi
                 async move {
                     if newer {
                         until(|| answered.exists()).await;
-                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        let second = || jiff::Timestamp::now().as_second();
+                        let there = second();
+                        until(|| second() > there).await;
                         return Some(Reply::killed(""));
                     }
                     until(|| lines_in(&starts) >= 2).await;
@@ -6808,15 +6810,17 @@ fi
         let args = setup.args(&clone, "review", "1");
         let kept = setup.record.with_extension("kept");
         let (from, to) = (setup.dir(), kept.clone());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let priced_once = seen.clone();
         setup.hook(move |_| {
             let started = records_in(&from);
             fs::copy(&started[0], &to).expect("the record");
-            async {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+            let priced_once = priced_once.clone();
+            async move {
+                until_seen("pricing", || !priced_once.lock().expect("seen").is_empty()).await;
                 None
             }
         });
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let (dir, ready, look) = (setup.dir(), kept.clone(), seen.clone());
         let pricing_meanwhile = stop_once(move || {
             if ready.exists() {
@@ -7089,6 +7093,7 @@ fi
             let (busy, other) = (mark.clone(), mark.with_extension("other"));
             let twice = mark.with_extension("twice");
             let overlapped = twice.clone();
+            let before = test_waits();
             setup.hook(move |_| {
                 if fs::create_dir(&busy).is_err() {
                     fs::write(&overlapped, "").expect("twice");
@@ -7099,7 +7104,7 @@ fi
                 fs::write(&usage, total).expect("usage");
                 let (busy, other) = (busy.clone(), other.clone());
                 async move {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    until_another_waits(before).await;
                     until(|| other.exists()).await;
                     fs::remove_dir(&busy).expect("free");
                     None
@@ -7339,6 +7344,7 @@ fi
                 setup.record.with_extension("mark"),
                 setup.record.with_extension("usage"),
             );
+            let before = test_waits();
             setup.hook(move |_| {
                 let total = if fs::create_dir(&first).is_ok() {
                     150
@@ -7346,8 +7352,8 @@ fi
                     180
                 };
                 fs::write(&usage, turn(total, 0, 0)).expect("usage");
-                async {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+                async move {
+                    until_another_waits(before).await;
                     None
                 }
             });
@@ -7445,10 +7451,10 @@ fi
                     setup.heads_line()
                 ),
             );
-            let by = Duration::from_millis(500);
+            let before = test_waits();
             setup
                 .programs
-                .first("claude", move || tokio::time::sleep(by));
+                .first("claude", move || until_another_waits(before));
             let mut a = setup.args(&clone, "check", "2");
             a.cli = Some("opus".to_owned());
             a.findings = Some(setup.raised_by_both(&["## 1. blocking: one"]));
@@ -7481,8 +7487,9 @@ fi
         for kind in KINDS {
             let setup = setup(kind);
             let clone = setup.clone();
-            setup.hook(|_| async {
-                tokio::time::sleep(Duration::from_millis(500)).await;
+            let before = test_waits();
+            setup.hook(move |_| async move {
+                until_another_waits(before).await;
                 None
             });
             let args = setup.args(&clone, "review", "1");

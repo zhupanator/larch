@@ -4,7 +4,7 @@
 mod sorting_tests {
     use super::super::{
         SONNET_SESSION, Setup, THREAD, block_on, key_marks, last, listed,
-        programs::{Answering, Reply},
+        programs::{Answering, Reply, until_another_waits},
         read, setup, stop_when,
     };
     use crate::implement_epic_commands::{
@@ -18,6 +18,7 @@ mod sorting_tests {
             CallSetup,
             panel::{at_once, in_turn, review_panel},
             sorting::{Admitted, sort_findings},
+            test_waits,
         },
         reviewing::reviewed,
         round_inputs,
@@ -1137,9 +1138,10 @@ mod sorting_tests {
         let clones = [setup.clone(), setup.clone()];
         setup.one_claim(&clones[0]);
         setup.claude_steps(&[answers(KEPT)]);
-        setup.programs.first("claude", || {
-            tokio::time::sleep(std::time::Duration::from_secs(1))
-        });
+        let before = test_waits();
+        setup
+            .programs
+            .first("claude", move || until_another_waits(before));
         let limits = cli_limits(|_| None).expect("limits");
         let path = format!("{}:/usr/bin:/bin", setup.bin.display());
         let environment = [(ChildEnvironment::Path, OsString::from(path))];

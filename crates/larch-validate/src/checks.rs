@@ -153,10 +153,37 @@ fn coverage_settings(root: &Path) -> [(String, String); 5] {
         // Processes of one program share four files, see the coverage action.
         pair("LLVM_PROFILE_FILE_NAME", "larch-%4m.profraw"),
         pair("CARGO_TARGET_DIR", target),
-        pair("CARGO_INCREMENTAL", "0"),
+        // A build after a small change is much shorter so. It leaves
+        // compiler state behind, see `old_compiler_state`.
+        pair("CARGO_INCREMENTAL", "1"),
         pair("CARGO_PROFILE_TEST_DEBUG", "0"),
         pair("CARGO_PROFILE_TEST_OPT_LEVEL", "0"),
     ]
+}
+
+/// How much compiler state of the coverage build is kept, in MiB, before a build
+/// adds its own. One build of larch has 4,800.
+const COMPILER_STATE_MIB: u64 = 10_000;
+
+/// Removes compiler state beyond `mebibytes`. What was written last is kept. The
+/// compiler replaces the state of a crate when it compiles it again, but a new
+/// version of larch or of a dependency gives crates new names, and the old ones
+/// stay. Trouble says nothing about the code, so it ends with 126.
+fn old_compiler_state(root: &Path, mebibytes: u64) -> Step {
+    let script = "state=./target/llvm-cov-target/debug/incremental
+         mkdir -p \"$state\" && cd \"$state\" && crates=\"$(ls -t)\" || exit 126
+         printf '%s\\n' \"$crates\" | { kept=0; while IFS= read -r one; do
+             [ -n \"$one\" ] || continue
+             size=\"$(du -sk \"./$one\")\" || exit 126
+             kept=$((kept + ${size%%[!0-9]*}))
+             [ \"$kept\" -le \"$1\" ] || rm -rf \"./$one\" || exit 126
+         done; }";
+    let kibibytes = (mebibytes * 1024).to_string();
+    Step::new(
+        "old-compiler-state",
+        root,
+        &["sh", "-ec", script, "state", &kibibytes],
+    )
 }
 
 /// A program that builds or runs with coverage and counts for the figure, in
@@ -266,7 +293,9 @@ fn instrumented(places: &Places) -> Vec<Step> {
             // Whatever build directory the caller's Cargo is set to.
             .with_env(&[pair("CARGO_LLVM_COV_TARGET_DIR", &target)])
             .after(&FETCHES[1..]),
-        counted("build", root, &["sh", "-ec", build, "build", &larch, &programs]).after(&["old-profiles"]),
+        old_compiler_state(root, COMPILER_STATE_MIB).after(&FETCHES[1..]),
+        counted("build", root, &["sh", "-ec", build, "build", &larch, &programs])
+            .after(&["old-profiles", "old-compiler-state"]),
         counted("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
             .with_env(&runtime)
             .after(&["build"]),
@@ -486,6 +515,65 @@ esac
     }
 
     #[test]
+    fn the_compiler_state_written_longest_ago_goes_beyond_the_limit() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        // A setting of the shell that sends `cd` to another checkout.
+        let other = home.path().join("other");
+        let keep = |mebibytes| {
+            let other = pair("CDPATH", other.display().to_string());
+            ended(&old_compiler_state(home.path(), mebibytes).with_env(&[other]))
+        };
+        let below = "target/llvm-cov-target/debug/incremental";
+        let state = home.path().join(below);
+        let crates = |state: &Path| {
+            let left = |name: &&str| state.join(name).exists();
+            ["a", "b", "c", "d"]
+                .into_iter()
+                .filter(left)
+                .collect::<String>()
+        };
+        let make = |state: &Path| {
+            // The order of the names is not that of the times.
+            for (name, age, kibibytes) in [
+                ("a", 100, 900),
+                ("b", 300, 900),
+                ("c", 0, 900),
+                ("d", 200, 0),
+            ] {
+                let one = state.join(name);
+                fs::create_dir_all(&one).expect("directory");
+                if kibibytes > 0 {
+                    fs::write(one.join("dep-graph.bin"), vec![1; kibibytes << 10]).expect("state");
+                }
+                let written = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+                let one = fs::File::open(&one).expect("directory");
+                one.set_modified(written).expect("a time");
+            }
+        };
+
+        make(&other.join(below));
+        assert_eq!(keep(1), Some(0), "no build yet");
+        make(&state);
+        assert_eq!(keep(3), Some(0));
+        assert_eq!(crates(&state), "abcd");
+        // `d` is what an ended removal left: it takes no space.
+        assert_eq!(keep(2), Some(0));
+        assert_eq!(crates(&state), "acd");
+        assert_eq!(crates(&other.join(below)), "abcd");
+
+        let closed = state.join("a");
+        let allow = |mode| fs::set_permissions(&closed, fs::Permissions::from_mode(mode));
+        allow(0o000).expect("mode");
+        let code = keep(1);
+        allow(0o755).expect("mode");
+        assert_eq!(code, Some(126), "no failure of the code");
+        fs::remove_dir_all(&state).expect("no state");
+        fs::write(&state, "").expect("a file in its place");
+        assert_eq!(keep(1), Some(126), "no failure of the code");
+    }
+
+    #[test]
     fn what_lies_below_a_directory_is_named_from_its_start() {
         assert_eq!(below("/a b/c.d+/x-y_z"), r"^/a b/c\.d\+/x-y_z/");
     }
@@ -536,6 +624,8 @@ esac
             ("build", "advisories"),
             // The profiles of the build are among those counted.
             ("build", "old-profiles"),
+            // It must not remove what the build is writing.
+            ("build", "old-compiler-state"),
             ("shell-harnesses", "build"),
             ("tests-and-doctests", "build"),
             ("coverage", "policy-scan"),

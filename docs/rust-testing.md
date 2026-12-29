@@ -449,6 +449,9 @@ it starts, gets:
   settings aren't among them. A new switch for tests must be added there;
 - a `USER` and `LOGNAME` of its own process, since larch names locks and caches
   in `/tmp` by the user;
+- an `SSL_CERT_FILE` with one authority that no server has a certificate of, so
+  larch's clients of GitHub trust no real server. Without it, each of them loads
+  the system's certificates on a Mac, even to reach a local server without TLS;
 - a `PATH` on which refusing stand-ins for `claude`, `codex` and Cursor's
   executables come first. They exit with 97.
 

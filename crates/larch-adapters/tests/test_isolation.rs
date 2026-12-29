@@ -114,6 +114,7 @@ impl Developer {
             .env("CODEX_HOME", self.home.path().join("codex"))
             .env("OPENAI_API_KEY", "own")
             .env("LARCH_GH_TOKEN", "own")
+            .env("SSL_CERT_FILE", "own")
             .output()
             .expect("a run")
     }
@@ -149,6 +150,21 @@ fn a_test_gets_no_setting_of_the_developer() {
         assert!(!line.ends_with("=own"), "{line}");
         assert!(line != home && !line.starts_with("CODEX_HOME="), "{line}");
     }
+}
+
+/// Loading the system's certificates takes long on a Mac, and each client of
+/// GitHub that a test makes would do it. No server has one from this authority.
+#[test]
+fn the_clients_of_a_test_trust_one_authority_that_no_server_uses() {
+    let trusted = PathBuf::from(env::var_os("SSL_CERT_FILE").expect("SSL_CERT_FILE"));
+    let own = repository().join("crates/larch-test-support/isolation/no-authority.pem");
+    assert_eq!(
+        fs::canonicalize(&trusted).expect("the runner's file"),
+        fs::canonicalize(own).expect("the checkout's file")
+    );
+    let trusted = fs::read_to_string(trusted).expect("certificates");
+    assert_eq!(trusted.matches("-----BEGIN ").count(), 1, "{trusted}");
+    assert!(trusted.starts_with("-----BEGIN CERTIFICATE-----"));
 }
 
 /// A live test needs the developer's login, so it alone keeps the terminal's settings.

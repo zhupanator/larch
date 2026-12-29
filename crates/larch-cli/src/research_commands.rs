@@ -740,18 +740,7 @@ fn parallel_fetch_results(
         }
         drop(sender);
         let deadline = Instant::now() + budget;
-        while results.len() < targets.len() {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            match receiver.recv_timeout(remaining) {
-                Ok((key, result)) => {
-                    results.insert(key, result);
-                }
-                Err(_timeout) => break,
-            }
-        }
+        results = received_by(deadline, &receiver, targets.len());
     });
     for key in targets.keys() {
         results
@@ -759,6 +748,28 @@ fn parallel_fetch_results(
             .or_insert_with(|| FetchResult::new("UNKNOWN", "timeout"));
     }
     let _ = per_fetch;
+    results
+}
+
+/// The first `count` results, or those that came before `deadline`.
+fn received_by(
+    deadline: Instant,
+    receiver: &mpsc::Receiver<(String, FetchResult)>,
+    count: usize,
+) -> BTreeMap<String, FetchResult> {
+    let mut results = BTreeMap::new();
+    while results.len() < count {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match receiver.recv_timeout(remaining) {
+            Ok((key, result)) => {
+                results.insert(key, result);
+            }
+            Err(_timeout) => break,
+        }
+    }
     results
 }
 
@@ -898,9 +909,13 @@ fn path_from_git_bytes(bytes: &[u8]) -> Option<PathBuf> {
 mod tests {
     //! Offline unit coverage for the four `/research` Rust commands.
 
-    use std::collections::BTreeMap;
     use std::ffi::OsString;
     use std::path::Path;
+    use std::{
+        collections::BTreeMap,
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
 
     use tempfile::tempdir;
 
@@ -1563,20 +1578,42 @@ fenced body
     fn parallel_fetch_results_handles_empty_and_missing_reports() {
         let empty: BTreeMap<String, String> = BTreeMap::new();
         let never = |_target: &str| FetchResult::pass();
-        let budget = std::time::Duration::from_millis(50);
-        assert!(super::parallel_fetch_results(&empty, budget, 1, &never).is_empty());
+        assert!(super::parallel_fetch_results(&empty, Duration::ZERO, 1, &never).is_empty());
 
-        let mut slow_targets: BTreeMap<String, String> = BTreeMap::new();
-        slow_targets.insert("k".to_owned(), "https://example.com/".to_owned());
-        let slow = |_target: &str| {
-            std::thread::sleep(budget * 4);
-            FetchResult::pass()
-        };
-        let results = super::parallel_fetch_results(&slow_targets, budget, 1, &slow);
+        // No time is left for the one report.
+        let mut targets: BTreeMap<String, String> = BTreeMap::new();
+        targets.insert("k".to_owned(), "https://example.com/".to_owned());
+        let results = super::parallel_fetch_results(&targets, Duration::ZERO, 1, &never);
         assert_eq!(
             results.get("k").expect("filled").token(),
             "UNKNOWN(timeout)"
         );
+    }
+
+    /// A fetch that does not report is waited for until the deadline, and what
+    /// came before it is kept.
+    #[test]
+    fn reports_are_waited_for_until_the_deadline() {
+        let (sender, receiver) = mpsc::channel();
+        sender
+            .send(("a".to_owned(), FetchResult::pass()))
+            .expect("sent");
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let results = super::received_by(deadline, &receiver, 2);
+        // The other's sender lives on, so only the deadline ended the wait.
+        drop(sender);
+        assert!(Instant::now() >= deadline);
+        assert!(results.len() <= 1, "{:?}", results.keys());
+
+        let (sender, receiver) = mpsc::channel();
+        for key in ["a", "b"] {
+            sender
+                .send((key.to_owned(), FetchResult::pass()))
+                .expect("sent");
+        }
+        let far = Instant::now() + Duration::from_hours(1);
+        let results = super::received_by(far, &receiver, 2);
+        assert_eq!(results.into_keys().collect::<Vec<_>>(), ["a", "b"]);
     }
 
     #[test]

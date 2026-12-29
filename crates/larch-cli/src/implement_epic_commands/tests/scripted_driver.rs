@@ -1118,22 +1118,17 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
                 await_poll: 1,
                 ..Settings::default()
             };
-            let pace = Pace::fake(0);
-            let (watched, ()) = block_on(async {
-                tokio::join!(watch_once(&opened, &pace, &settings, None, true), async {
-                    while pace.now() == 0 {
-                        tokio::task::yield_now().await;
-                    }
-                    assert!(pace.now() < 3, "the watch goes on");
+            let pace = Pace::fake_then(0, move |now| {
+                if now == 1 {
                     // A command of its own, as the agent's is.
-                    std::thread::scope(|scope| {
-                        scope.spawn(|| {
-                            record_report(&dir, "f", FIRST, &host, &Pace::fake(0))
-                                .expect("loop-report");
-                        });
-                    });
-                })
+                    let report =
+                        || record_report(&dir, "f", FIRST, &host, &Pace::fake(0)).map(|_| ());
+                    std::thread::scope(|scope| scope.spawn(report).join())
+                        .expect("the agent")
+                        .expect("loop-report");
+                }
             });
+            let watched = block_on(watch_once(&opened, &pace, &settings, None, true));
             assert_eq!(pace.now(), 3, "it waited its time out");
             assert_eq!(watched.expect("watch").lines, ["watch: waiting"]);
             assert_eq!(

@@ -57,7 +57,7 @@ pub(super) mod review_cli_tests {
         CallHook, FakeRunForge, GitRepository, HttpResponse, HttpResponseBuilder, IssueServiceStub,
         StoredGit, StubRequest, sorted_config,
     };
-    use programs::{Called, Programs, Reply, until, until_another_waits};
+    use programs::{Called, Programs, Reply, until, until_another_waits, until_seen};
     use serde_json::{Value, json};
     use std::{
         collections::BTreeMap,
@@ -6730,7 +6730,7 @@ fi
             fs::copy(&started[0], &to).expect("the record");
             let priced_once = priced_once.clone();
             async move {
-                until(|| !priced_once.lock().expect("seen").is_empty()).await;
+                until_seen("pricing", || !priced_once.lock().expect("seen").is_empty()).await;
                 None
             }
         });

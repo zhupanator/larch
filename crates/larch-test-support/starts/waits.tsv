@@ -124,8 +124,6 @@ crates/larch-cli/src/implement_epic_commands/tests/cleanup.rs	the_loops_end_clea
 crates/larch-cli/src/implement_epic_commands/tests/epic_locks.rs	drop	child	1	let _ = self.0.wait();
 crates/larch-cli/src/implement_epic_commands/tests/epic_locks.rs	gone_pid	child	1	child.wait().expect("wait");
 crates/larch-cli/src/implement_epic_commands/tests/epic_locks.rs	new	sleep	1	std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a loop's live process
-crates/larch-cli/src/implement_epic_commands/tests/epic_locks.rs	put_back	elapsed time	1	assert!(started.elapsed() >= std::time::Duration::from_secs(1));
-crates/larch-cli/src/implement_epic_commands/tests/epic_locks.rs	put_back	sleep	1	std::thread::sleep(std::time::Duration::from_millis(1_500));
 crates/larch-cli/src/implement_epic_commands/tests/epic_locks.rs	the_loops_process_is_found_past_the_shells	child	1	let _ = outer.wait();
 crates/larch-cli/src/implement_epic_commands/tests/epic_locks.rs	the_loops_process_is_found_past_the_shells	sleep	1	fs::write(path("leaf.sh"), "echo $$ > \"$1\"\nexec sleep 120\n").expect("leaf");
 crates/larch-cli/src/implement_epic_commands/tests/epic_locks.rs	the_loops_process_is_found_past_the_shells	sleep	1	std::thread::sleep(std::time::Duration::from_millis(300));
@@ -166,7 +164,7 @@ crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	a_pairing_repla
 crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	stop_once	sleep	1	std::thread::sleep(std::time::Duration::from_millis(10));
 crates/larch-cli/src/implement_epic_commands/tests/review_cli/review_cli_tests/programs.rs	run	time limit	1	() = tokio::time::sleep(request.timeout()) => {
 crates/larch-cli/src/implement_epic_commands/tests/review_cli/review_cli_tests/programs.rs	until	sleep	1	tokio::time::sleep(Duration::from_millis(5)).await;
-crates/larch-cli/src/implement_epic_commands/tests/review_cli/review_cli_tests/programs.rs	until_another_waits	time limit	1	let _ = tokio::time::timeout(Duration::from_secs(5), waited).await;
+crates/larch-cli/src/implement_epic_commands/tests/review_cli/review_cli_tests/programs.rs	until_seen	time limit	1	tokio::time::timeout(Duration::from_mins(1), until(there))
 crates/larch-cli/src/implement_epic_commands/tests/review_cli/review_cli_tests/sorting.rs	the_calls_of_a_round_run_at_once	barrier	1	both.wait();
 crates/larch-cli/src/implement_epic_commands/tests/round_files.rs	a_busy_take_over_of_a_dead_round_lock_is_waited_for_only_as_long_as_the_lock	elapsed time	1	let took = started.elapsed();
 crates/larch-cli/src/implement_epic_commands/tests/round_files.rs	rounds_are_never_given_twice	barrier	1	barrier.wait();
@@ -200,7 +198,7 @@ crates/larch-cli/src/release_stage.rs	build_assets_succeeds_only_when_the_run_do
 crates/larch-cli/src/release_stage.rs	build_assets_succeeds_only_when_the_run_does	elapsed time	1	recovers.clock.now().elapsed(),
 crates/larch-cli/src/release_stage.rs	build_assets_uploads_before_it_dispatches_and_follows_only_the_new_run	elapsed time	1	assert_eq!(services.clock.now().elapsed(), Duration::ZERO);
 crates/larch-cli/src/release_worktree.rs	a_published_release_leaves_only_a_worktree_of_another_commit	elapsed time	1	start.elapsed() < LOCK_WAIT
-crates/larch-cli/src/research_commands.rs	parallel_fetch_results_handles_empty_and_missing_reports	sleep	1	std::thread::sleep(budget * 4);
+crates/larch-cli/src/research_commands.rs	reports_are_waited_for_until_the_deadline	elapsed time	1	assert!(Instant::now() >= deadline);
 crates/larch-cli/src/scout_commands.rs	unique_root	elapsed time	1	.duration_since(UNIX_EPOCH)
 crates/larch-cli/src/session_env_commands.rs	test_pause_before_pointer_publication	sleep	1	thread::sleep(TEST_POINTER_PAUSE_INTERVAL);
 crates/larch-cli/src/session_setup_commands.rs	pause	sleep	1	thread::sleep(TEST_PAUSE_INTERVAL);

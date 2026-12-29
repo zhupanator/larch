@@ -23,9 +23,10 @@ mod given {
         ProcessRequest,
     };
     use std::{
-        cell::{Cell, RefCell},
+        cell::RefCell,
         future::Future,
         pin::Pin,
+        sync::atomic::{AtomicU32, Ordering},
         time::Duration,
     };
 
@@ -36,14 +37,15 @@ mod given {
 
     /// The programs given exactly the time limit `limit` run out of it after
     /// `real`: a test that passes a limit need not wait it out.
-    #[derive(Clone, Copy)]
+    #[derive(Clone)]
     struct Watchdog {
         limit: Duration,
         real: Duration,
+        ran_out: Arc<AtomicU32>,
     }
 
     thread_local! {
-        static WATCHDOG: Cell<Option<Watchdog>> = const { Cell::new(None) };
+        static WATCHDOG: RefCell<Option<Watchdog>> = const { RefCell::new(None) };
         static GIVEN: RefCell<Option<Arc<dyn ExternalProcessRunner>>> =
             const { RefCell::new(None) };
     }
@@ -55,9 +57,16 @@ mod given {
 
     /// A program that this thread's verbs start with the time limit `limit`
     /// is stopped after `real` and has then run out of its limit; with
-    /// `None`, each has its own limit again.
-    pub fn set_test_watchdog(limits: Option<(Duration, Duration)>) {
-        WATCHDOG.set(limits.map(|(limit, real)| Watchdog { limit, real }));
+    /// `None`, each has its own limit again. Returns the count of those that
+    /// ran out, which tells that they were given that limit.
+    pub fn set_test_watchdog(limits: Option<(Duration, Duration)>) -> Arc<AtomicU32> {
+        let ran_out = Arc::<AtomicU32>::default();
+        WATCHDOG.set(limits.map(|(limit, real)| Watchdog {
+            limit,
+            real,
+            ran_out: ran_out.clone(),
+        }));
+        ran_out
     }
 
     pub fn programs() -> Programs {
@@ -65,7 +74,7 @@ mod given {
             GIVEN.with_borrow(Clone::clone).unwrap_or_else(|| {
                 Arc::new(TokioProcessRunner::new(Arc::new(NoopProcessObserver)))
             }),
-            WATCHDOG.get(),
+            WATCHDOG.with_borrow(Clone::clone),
         )
     }
 
@@ -100,7 +109,11 @@ mod given {
             // it, for a server that answers before it reads the end. No fake
             // needs that.
             let request = request.with_stdin_open_for(Duration::ZERO);
-            let Some(watchdog) = self.1.filter(|given| given.limit == request.timeout()) else {
+            let Some(watchdog) = self
+                .1
+                .as_ref()
+                .filter(|given| given.limit == request.timeout())
+            else {
                 return self.0.run(request, cancellation);
             };
             Box::pin(async move {
@@ -113,6 +126,7 @@ mod given {
                         if error.kind() == ProcessErrorKind::Cancelled
                             && !cancellation.is_cancelled() =>
                     {
+                        watchdog.ran_out.fetch_add(1, Ordering::Relaxed);
                         Err(ProcessError::new(
                             ProcessErrorKind::TimedOut,
                             "external process timed out",

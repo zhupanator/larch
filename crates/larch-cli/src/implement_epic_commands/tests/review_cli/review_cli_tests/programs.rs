@@ -251,10 +251,15 @@ pub async fn until(there: impl Fn() -> bool) {
     }
 }
 
-/// Give another call of this thread the time to wait for this one: until one
-/// waited since `before` ([`test_waits`]). A call that wrongly does not wait
-/// is given seconds to show it.
+/// [`until`], for an event that fails the test when it stays away.
+pub async fn until_seen(event: &str, there: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_mins(1), until(there))
+        .await
+        .unwrap_or_else(|_| panic!("no {event}"));
+}
+
+/// Go on once another call of this thread waited for this one, since
+/// `before` ([`test_waits`]).
 pub async fn until_another_waits(before: u32) {
-    let waited = until(|| test_waits() > before);
-    let _ = tokio::time::timeout(Duration::from_secs(5), waited).await;
+    until_seen("other call waits", || test_waits() > before).await;
 }

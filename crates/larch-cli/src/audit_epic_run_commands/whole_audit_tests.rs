@@ -48,7 +48,7 @@ mod whole_audit {
         fs,
         path::{Path, PathBuf},
         process::Command,
-        sync::Arc,
+        sync::{Arc, atomic::Ordering},
         time::Duration,
     };
 
@@ -581,7 +581,7 @@ mod whole_audit {
             let times_out = (reviewer, role) == ("fable", "review");
             let seconds = if times_out { "2" } else { "" };
             set_test_var("LARCH_AUDIT_EPIC_RUN_REVIEW_SECONDS", seconds);
-            set_test_watchdog(
+            let ran_out = set_test_watchdog(
                 times_out.then_some((Duration::from_secs(2), Duration::from_millis(100))),
             );
             let before = self.logged();
@@ -593,6 +593,11 @@ mod whole_audit {
             });
             let (mut lines, code) = self.quiet(&format!("panel {reviewer} {role} {round}"), verb);
             lines.pop();
+            assert_eq!(
+                ran_out.load(Ordering::Relaxed),
+                u32::from(times_out),
+                "the CLI was given its limit"
+            );
             if !times_out {
                 let after = self.logged();
                 let new: Vec<&String> =

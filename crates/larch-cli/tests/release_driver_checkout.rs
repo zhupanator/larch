@@ -233,8 +233,8 @@ const ROOT: &str = "@ROOT@";
 type Entry = (PathBuf, Option<(Vec<u8>, u32)>);
 
 /// `origin.git` and `checkout` of a [`Fixture`], as `git` made them once for all
-/// tests of this process. Git starts no upkeep in them after a commit, fetch or
-/// push: that is two programs each time, and nothing here is large enough for it.
+/// tests of this process. `origin.git` starts no upkeep after a push: the runner's
+/// setting against it does not reach the other side of one.
 struct Prepared {
     entries: Vec<Entry>,
     release_sha: String,
@@ -261,7 +261,6 @@ impl Prepared {
             // A link that another test makes to one of the shared scripts
             // changes the time of its inode, and nothing of the checkout.
             ("core.trustctime", "false"),
-            ("maintenance.auto", "false"),
         ] {
             git(&checkout, &["config", key, value]);
         }
@@ -919,7 +918,6 @@ impl Fixture {
                 "user.email=ci@example.test",
                 "user.name=Larch CI",
                 "commit.gpgsign=false",
-                "maintenance.auto=false",
             ] {
                 clone.extend(["-c", setting]);
             }

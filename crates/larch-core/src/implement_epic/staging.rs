@@ -657,7 +657,6 @@ mod tests {
         }
     }
 
-    /// Only a call's own files are known in its two directories.
     #[test]
     fn an_issues_text_names_other_issues() {
         let text = "Part of #12, A/b#7's list, (c/d#8), other/x#9, Other/X#9 and #12 again, C#3.\n\
@@ -702,6 +701,7 @@ mod tests {
         }
     }
 
+    /// Only a call's own files are known in its two directories.
     #[test]
     fn a_calls_directories_hold_its_files_alone() {
         let substitute = stage_name(Role::Check, "3", Cli::Codex, 1, Some(Cli::Cursor));

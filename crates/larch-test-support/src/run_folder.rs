@@ -8,16 +8,17 @@ use std::{
         OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-/// Set by `isolation/run-test.sh`: where this process may make its folders.
+/// Set by `isolation/run-test.sh`: where each process makes its own folder.
 const VARIABLE: &str = "LARCH_TEST_RUN_FOLDER";
 
 /// A new, empty folder of a test, to use in place of `tempfile::TempDir`.
 ///
 /// Each deleted file costs about as much as a new one, so nothing deletes this
-/// folder when it is dropped. `isolation/run-test.sh` removes the folders of a run once the
-/// run has ended, also when it was killed. A test of deletion deletes its own.
+/// folder when it is dropped. A later run removes it, once this process has ended
+/// or was killed (`isolation/run-test.sh`). A test of deletion deletes its own.
 #[derive(Debug)]
 pub struct RunFolder {
     path: PathBuf,
@@ -63,20 +64,41 @@ impl AsRef<Path> for RunFolder {
     }
 }
 
-/// The folder of this process. A program that a test starts inherits the
-/// variable, so each process has its own folder below that of the test.
+/// The folder of this process: its pid and the time. The runner removes it when no
+/// process has the pid. The time keeps a later process with the same pid from
+/// getting the same folder, so what was found ended stays so.
 fn of_process() -> &'static Path {
     static FOLDER: OnceLock<PathBuf> = OnceLock::new();
     FOLDER.get_or_init(|| {
         let given = env::var_os(VARIABLE).unwrap_or_else(|| {
             panic!("start the tests with Cargo: {VARIABLE} is unset (docs/rust-testing.md)")
         });
-        let folder = PathBuf::from(given).join(process::id().to_string());
-        // An ended process may have had the same pid.
-        let _ = fs::remove_dir_all(&folder);
-        fs::create_dir_all(&folder).unwrap_or_else(|error| panic!("{}: {error}", folder.display()));
+        let all = PathBuf::from(given);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        let folder = all.join(format!("{}-{now}", process::id()));
+        create(&folder)
+            .and_then(|()| check(&all, &folder))
+            .unwrap_or_else(|error| panic!("{}: {error}", folder.display()));
         folder
     })
+}
+
+/// That only this user can change what is in `all`, where `mine` was just made.
+fn check(all: &Path, mine: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let (all, mine) = (all.symlink_metadata()?, mine.symlink_metadata()?);
+        if !all.is_dir() || all.uid() != mine.uid() || all.mode() & 0o077 != 0 {
+            return Err(io::Error::other(
+                "the folder above must be a directory of yours alone, with mode 700",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Like `tempfile`, for the user alone.

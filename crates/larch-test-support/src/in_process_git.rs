@@ -11,9 +11,10 @@ mod arguments;
 mod branches;
 mod commits;
 mod create;
+mod larchs;
 mod merges;
 mod reads;
-pub(crate) mod recorded;
+pub mod recorded;
 mod remotes;
 
 use arguments::{Parsed, parse};
@@ -92,7 +93,7 @@ struct Call<'a> {
     arguments: &'a [&'a str],
     /// The settings of `-c`.
     settings: Vec<(String, &'a str)>,
-    /// Whether a merge may leave conflicts: only `recorded_git` lets it, which
+    /// Whether a merge may leave conflicts: only [`recorded`] lets it, which
     /// compares them with those that the installed `git` left.
     leaves_conflicts: bool,
 }
@@ -109,7 +110,8 @@ impl<'a> Call<'a> {
             match *flag {
                 "-C" => call.directory.push(value),
                 "-c" => {
-                    let (key, value) = value.split_once('=').unwrap_or((value, "true"));
+                    let option = *value;
+                    let (key, value) = option.split_once('=').unwrap_or((option, "true"));
                     let key = key.to_ascii_lowercase();
                     match (key.as_str(), value) {
                         ("user.name" | "user.email" | "init.defaultbranch", _)
@@ -143,11 +145,9 @@ impl<'a> Call<'a> {
             "clone" => self.clone_repository(rest),
             "commit" => self.commit(rest),
             "config" => self.config(rest),
-            "diff" => self.diff(rest),
             "fetch" => self.fetch(rest),
             "init" => self.init(rest),
             "log" => self.log(rest),
-            "ls-remote" => self.ls_remote(rest),
             "ls-files" => self.ls_files(rest),
             "merge" => self.merge(rest),
             "mv" => self.mv(&parse(verb, rest, &[], &[])),
@@ -157,7 +157,7 @@ impl<'a> Call<'a> {
             "reset" => self.reset(rest),
             "rev-list" => self.rev_list(rest),
             "rev-parse" => self.rev_parse(rest),
-            "rm" => self.rm(&parse(verb, rest, &["--cached", "-f", "-r"], &[])),
+            "rm" => self.rm(&parse(verb, rest, &["-q", "--cached", "-f", "-r"], &[])),
             "show" => self.show(rest),
             "stash" => self.stash(rest),
             "status" => self.status(rest),
@@ -177,8 +177,16 @@ impl<'a> Call<'a> {
             .map(|(_, value)| *value)
     }
 
-    /// The repository of the folder, with its own settings and no others.
+    /// The repository of the folder, with its own settings and no others. It is
+    /// refused when one of them, or an attribute, might change what a command does.
     fn open(&self) -> Result<Repository, String> {
+        let repository = self.open_unchecked()?;
+        check_settings(&repository.config().map_err(said)?)?;
+        check_attributes(&repository)?;
+        Ok(repository)
+    }
+
+    fn open_unchecked(&self) -> Result<Repository, String> {
         let nowhere: [&str; 0] = [];
         let repository =
             Repository::open_ext(&self.directory, RepositoryOpenFlags::empty(), nowhere)
@@ -199,33 +207,6 @@ impl<'a> Call<'a> {
     /// would run a program of the repository is refused.
     fn open_to_change(&self) -> Result<Repository, String> {
         let repository = self.open()?;
-        let config = repository.config().map_err(said)?;
-        for (key, what) in [
-            ("core.hookspath", "hooks"),
-            ("core.fsmonitor", "a file monitor"),
-            ("filter.*", "filters"),
-            ("merge.*.driver", "merge drivers"),
-            ("extensions.*", "extensions of the repository"),
-        ] {
-            // The null device holds no hook.
-            if key == "core.hookspath" && config.get_string(key).as_deref() == Ok("/dev/null") {
-                continue;
-            }
-            let mut entries = config
-                .entries(Some(&format!(
-                    "^{}$",
-                    key.replace('.', "\\.").replace('*', ".*")
-                )))
-                .map_err(said)?;
-            if entries.next().is_some() {
-                unsupported(what);
-            }
-        }
-        for key in ["commit.gpgsign", "tag.gpgsign"] {
-            if config.get_bool(key).unwrap_or(false) {
-                unsupported("signing");
-            }
-        }
         if let Ok(hooks) = repository.commondir().join("hooks").read_dir() {
             for hook in hooks {
                 let name = hook.map_err(failed)?.file_name();
@@ -253,6 +234,70 @@ impl<'a> Call<'a> {
     }
 }
 
+/// Refuse a setting that isn't known to change nothing, or to be followed.
+#[track_caller]
+fn check_settings(config: &Config) -> Result<(), String> {
+    let mut entries = config.entries(None).map_err(said)?;
+    while let Some(entry) = entries.next() {
+        let entry = entry.map_err(said)?;
+        let name = entry.name().map_err(said)?;
+        let value = entry.value().unwrap_or("true");
+        // `<section>.<the middle>.<key>`; the middle may hold dots.
+        let (section, rest) = name.split_once('.').unwrap_or((name, ""));
+        let (middle, key) = rest.rsplit_once('.').unwrap_or(("", rest));
+        let known = match (section, middle.is_empty(), key) {
+            ("core", true, "repositoryformatversion") | ("gc" | "maintenance", true, "auto") => {
+                matches!(value, "0" | "false")
+            }
+            ("core", true, "filemode") => value == "true",
+            // The null device holds no hook.
+            ("core", true, "hookspath") => value == "/dev/null",
+            ("rerere", true, "enabled") => value == "false",
+            ("core", true, "autocrlf") | ("commit" | "tag", true, "gpgsign") => value == "false",
+            (
+                "core",
+                true,
+                "bare" | "logallrefupdates" | "ignorecase" | "precomposeunicode",
+            )
+            | ("user", true, "name" | "email")
+            | ("init", true, "defaultbranch")
+            | ("remote", false, "url" | "fetch")
+            | ("branch", false, "remote" | "merge")
+            // What a server allows a client to ask for, and larch's own.
+            | ("uploadpack" | "larch", ..) => true,
+            _ => false,
+        };
+        if !known {
+            unsupported(&format!("a command under the setting {name}={value}"));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse attributes, which may change the bytes of a file.
+#[track_caller]
+fn check_attributes(repository: &Repository) -> Result<(), String> {
+    let name = ".gitattributes";
+    let mut there = repository.commondir().join("info/attributes").exists();
+    if let Some(top) = repository.workdir() {
+        there |= top.join(name).exists();
+        let index = repository.index().map_err(said)?;
+        there |= index
+            .iter()
+            .any(|entry| entry.path.rsplit(|byte| *byte == b'/').next() == Some(name.as_bytes()));
+    }
+    if there {
+        unsupported("a command under attributes");
+    }
+    Ok(())
+}
+
+/// Keep where `HEAD` was, as `git` does before it moves it far.
+fn keep_head(repository: &Repository) -> Result<(), String> {
+    let head = commit_of(repository, "HEAD")?.id();
+    std::fs::write(repository.path().join("ORIG_HEAD"), format!("{head}\n")).map_err(failed)
+}
+
 /// The commit that `revision` names.
 fn commit_of<'r>(repository: &'r Repository, revision: &str) -> Result<git2::Commit<'r>, String> {
     repository
@@ -264,6 +309,9 @@ fn commit_of<'r>(repository: &'r Repository, revision: &str) -> Result<git2::Com
 /// The object that `name` names; `:<path>` and `:<stage>:<path>` are in the index.
 fn object_of<'r>(repository: &'r Repository, name: &str) -> Result<git2::Object<'r>, String> {
     let not_there = |error: git2::Error| format!("{name}: {}", error.message());
+    if name.contains(":.") && !name.contains(":.git") {
+        unsupported("a path from the folder of the command");
+    }
     let Some(path) = name.strip_prefix(':') else {
         return repository.revparse_single(name).map_err(not_there);
     };

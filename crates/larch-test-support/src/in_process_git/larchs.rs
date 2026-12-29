@@ -1,0 +1,163 @@
+//! The forms that larch itself starts and no setup of a test needs.
+
+use std::{fmt::Write as _, io::Write as _};
+
+use git2::{BranchType, Direction, FetchOptions, Oid, Remote, Repository};
+
+use super::{
+    Answer, Call, commit_of, create::drop_empty_sections, parse, remotes::check_served, said,
+    unsupported,
+};
+
+impl Call<'_> {
+    /// [`Call::run`], with these forms.
+    pub fn run_for_larch(&self) -> Answer {
+        let Some((verb, rest)) = self.arguments.split_first() else {
+            unsupported("no command");
+        };
+        let instead = |arguments: &[&str]| {
+            Call {
+                directory: self.directory.clone(),
+                arguments,
+                settings: self.settings.clone(),
+                leaves_conflicts: false,
+            }
+            .run()
+        };
+        match (*verb, rest) {
+            ("diff", _) => self.diff(rest),
+            ("ls-remote", _) => self.ls_remote(rest),
+            // A clone that keeps nothing of the one it copied from is like any other.
+            ("clone", ["--reference-if-able", _, "--dissociate", from, to]) => {
+                instead(&["clone", from, to])
+            }
+            ("checkout", ["--no-track", "-b", name, start]) => {
+                instead(&["checkout", "-b", name, start])?;
+                unfollow(&self.open_to_change()?, name)
+            }
+            ("add", ["--", path]) if path.starts_with(":(literal)") => {
+                let path = path.trim_start_matches(":(literal)");
+                if !self.directory.join(path).is_file() {
+                    unsupported("add of a literal path that is no file");
+                }
+                instead(&["add", "--", path])
+            }
+            ("fetch", ["--no-tags", "--quiet", name, spec]) if !spec.starts_with("+refs/") => {
+                self.fetch_one(name, spec)
+            }
+            _ => self.run(),
+        }
+    }
+
+    /// `+<id>:<ref>`, and `<ref>`, which only `FETCH_HEAD` then names.
+    fn fetch_one(&self, name: &str, spec: &str) -> Answer {
+        let repository = self.open_to_change()?;
+        let mut remote = self.remote_of(&repository, name)?;
+        if let Some((id, into)) = spec.trim_start_matches('+').split_once(':') {
+            let id = Oid::from_str(id).map_err(said)?;
+            fetch_commit(&repository, &remote, id, into)?;
+        } else if spec.starts_with("refs/") {
+            check_served(&mut remote, spec)?;
+            let mut options = FetchOptions::new();
+            options.download_tags(git2::AutotagOption::None);
+            remote
+                .fetch(&[spec], Some(&mut options), None)
+                .map_err(said)?;
+        } else {
+            unsupported("fetch of a short name");
+        }
+        Ok(String::new())
+    }
+
+    /// `diff --no-ext-diff --name-only`: the files that differ from the index.
+    fn diff(&self, rest: &[&str]) -> Answer {
+        let ["--no-ext-diff", "--name-only"] = rest else {
+            unsupported("diff of something else than the files, or with their lines");
+        };
+        let repository = self.open_to_change()?;
+        let index = repository.index().map_err(said)?;
+        let changes = repository
+            .diff_index_to_workdir(Some(&index), None)
+            .map_err(said)?;
+        let mut printed = String::new();
+        for change in changes.deltas() {
+            let path = change.old_file().path_bytes().unwrap_or_default();
+            let path = String::from_utf8_lossy(path).into_owned();
+            if path.contains(|character: char| character != ' ' && !character.is_ascii_graphic())
+                || path.contains(['"', '\\'])
+            {
+                unsupported("diff of a path that git quotes");
+            }
+            let _ = writeln!(printed, "{path}");
+        }
+        Ok(printed)
+    }
+
+    /// `ls-remote <remote> <pattern>`: the refs that a pattern with one `*` at
+    /// its end finds, tags with what they name.
+    fn ls_remote(&self, rest: &[&str]) -> Answer {
+        let parsed = parse("ls-remote", rest, &[], &[]);
+        let [name, pattern] = parsed.all()[..] else {
+            unsupported("ls-remote without one pattern");
+        };
+        let Some(prefix) = pattern
+            .strip_suffix('*')
+            .filter(|prefix| prefix.starts_with("refs/") && !prefix.contains(['*', '?', '[']))
+        else {
+            unsupported("ls-remote with another pattern");
+        };
+        let repository = self.open()?;
+        let mut remote = self.remote_of(&repository, name)?;
+        let connection = remote
+            .connect_auth(Direction::Fetch, None, None)
+            .map_err(said)?;
+        let mut printed = String::new();
+        for head in connection.list().map_err(said)? {
+            if head.name().starts_with(prefix) {
+                let _ = writeln!(printed, "{}\t{}", head.oid(), head.name());
+            }
+        }
+        Ok(printed)
+    }
+}
+
+/// Drop what the branch `name`, which was just made, follows.
+fn unfollow(repository: &Repository, name: &str) -> Answer {
+    let mut branch = repository
+        .find_branch(name, BranchType::Local)
+        .map_err(said)?;
+    if branch.upstream().is_ok() {
+        branch.set_upstream(None).map_err(said)?;
+        drop_empty_sections(&repository.commondir().join("config"))?;
+    }
+    Ok(String::new())
+}
+
+/// Fetch the commit `id`, which no ref need name, into the ref `into`.
+fn fetch_commit(
+    repository: &Repository,
+    remote: &Remote<'_>,
+    id: Oid,
+    into: &str,
+) -> Result<(), String> {
+    let served = Repository::open(remote.url().map_err(said)?).map_err(said)?;
+    let id_text = id.to_string();
+    if commit_of(&served, &id_text).is_err() {
+        return Err(format!("remote error: upload-pack: not our ref {id}"));
+    }
+    if commit_of(repository, &id_text).is_err() {
+        let mut walk = served.revwalk().map_err(said)?;
+        walk.push(id).map_err(said)?;
+        let mut pack = served.packbuilder().map_err(said)?;
+        pack.insert_walk(&mut walk).map_err(said)?;
+        let odb = repository.odb().map_err(said)?;
+        let mut writer = odb.packwriter().map_err(said)?;
+        pack.foreach(|part| writer.write_all(part).is_ok())
+            .map_err(said)?;
+        writer.commit().map_err(said)?;
+    }
+    repository
+        .reference(into, id, true, "fetch")
+        .map(drop)
+        .map_err(said)
+}

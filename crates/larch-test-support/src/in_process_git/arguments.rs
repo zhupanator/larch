@@ -28,6 +28,15 @@ impl<'a> Parsed<'a> {
             .map(|(_, value)| *value)
     }
 
+    /// The names, for a command that takes no paths here.
+    #[track_caller]
+    pub fn only_names(&self) -> &[&'a str] {
+        if self.paths.is_some() {
+            unsupported("paths after -- here");
+        }
+        &self.names
+    }
+
     /// The names and the paths, for a command that treats them alike.
     pub fn all(&self) -> Vec<&'a str> {
         let paths = self.paths.iter().flatten();
@@ -50,7 +59,7 @@ fn short(argument: &str) -> &str {
 }
 
 /// Read `arguments` of `verb`, which knows `switches` and, each with a value,
-/// `options`. `-q` is always allowed.
+/// `options`. It refuses all others.
 #[track_caller]
 pub fn parse<'a>(
     verb: &str,
@@ -64,7 +73,7 @@ pub fn parse<'a>(
         names: Vec::new(),
         paths: None,
     };
-    let known = |argument: &str| argument == "-q" || switches.contains(&argument);
+    let known = |argument: &str| switches.contains(&argument);
     let mut rest = arguments.iter().copied();
     while let Some(argument) = rest.next() {
         let refuse = || -> ! { unsupported(&format!("{verb} {argument}")) };
@@ -79,7 +88,8 @@ pub fn parse<'a>(
         } else if options.contains(&short(argument)) {
             let Some(value) = rest.next() else { refuse() };
             parsed.options.push((short(argument), value));
-        } else if let Some((option, value)) = argument.split_once('=')
+        } else if let option = argument
+            && let Some((option, value)) = option.split_once('=')
             && options.contains(&short(option))
         {
             parsed.options.push((short(option), value));
@@ -92,8 +102,8 @@ pub fn parse<'a>(
             while at < letters.len() {
                 let letter = &letters[at..=at];
                 at += 1;
-                if let Some(switch) = std::iter::once(&"-q")
-                    .chain(switches)
+                if let Some(switch) = switches
+                    .iter()
                     .find(|switch| switch.strip_prefix('-') == Some(letter))
                 {
                     parsed.switches.push(switch);

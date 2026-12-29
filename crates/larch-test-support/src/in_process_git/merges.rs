@@ -2,14 +2,14 @@
 
 use std::{fmt::Write as _, path::Path};
 
-use git2::{FileFavor, MergeOptions, Repository, build::CheckoutBuilder};
+use git2::{FileFavor, MergeOptions, Oid, Repository, build::CheckoutBuilder};
 
 use super::{
     Answer, Call,
     branches::{reset_to, switch_files},
     commit_of,
     commits::message_of,
-    current_branch, move_head, parse, said, unsupported,
+    current_branch, keep_head, move_head, parse, said, unsupported,
 };
 
 /// Whether a merge of the commits `ours` and `theirs` conflicts. It changes no file.
@@ -45,14 +45,11 @@ pub fn tree_with_conflicts(
     theirs: &str,
 ) -> Result<git2::Oid, String> {
     let (one, other) = (commit_of(repository, ours)?, commit_of(repository, theirs)?);
-    let mut merged = repository
-        .merge_commits(&one, &other, None)
-        .map_err(said)?;
+    let mut merged = repository.merge_commits(&one, &other, None).map_err(said)?;
     let mut settled = Vec::new();
     for conflict in merged.conflicts().map_err(said)? {
         let conflict = conflict.map_err(said)?;
-        let (Some(base), Some(mine), Some(its)) =
-            (conflict.ancestor, conflict.our, conflict.their)
+        let (Some(base), Some(mine), Some(its)) = (conflict.ancestor, conflict.our, conflict.their)
         else {
             unsupported("merge-tree of a file that not all three sides have");
         };
@@ -85,6 +82,7 @@ impl Call<'_> {
             "merge",
             rest,
             &[
+                "-q",
                 "--no-ff",
                 "--ff-only",
                 "--no-edit",
@@ -105,11 +103,27 @@ impl Call<'_> {
         }
         let ours = commit_of(&repository, "HEAD")?;
         let theirs = commit_of(&repository, name)?;
-        let base = repository.merge_base(ours.id(), theirs.id()).ok();
+        keep_head(&repository)?;
+        let base = match repository.merge_base(ours.id(), theirs.id()) {
+            Err(error) if error.code() == git2::ErrorCode::NotFound => {
+                return Err("refusing to merge unrelated histories".to_owned());
+            }
+            base => Some(base.map_err(said)?),
+        };
+        let keep_ours = match parsed.value("-s") {
+            None | Some("ort") => false,
+            Some("ours") => true,
+            Some(other) => unsupported(&format!("merge -s {other}")),
+        };
+        // `git` never fast-forwards with this strategy.
+        let no_ff = parsed.has("--no-ff") || keep_ours;
+        if no_ff && parsed.has("--ff-only") {
+            unsupported("merge --ff-only that may not fast-forward");
+        }
         if base == Some(theirs.id()) {
             return Ok("Already up to date.".to_owned());
         }
-        if base == Some(ours.id()) && !parsed.has("--no-ff") {
+        if base == Some(ours.id()) && !no_ff {
             switch_files(&repository, &theirs)?;
             let message = format!("merge {name}: Fast-forward");
             move_head(&repository, theirs.id(), &message)?;
@@ -118,11 +132,6 @@ impl Call<'_> {
         if parsed.has("--ff-only") {
             return Err("Not possible to fast-forward, aborting.".to_owned());
         }
-        let keep_ours = match parsed.value("-s") {
-            None | Some("ort") => false,
-            Some("ours") => true,
-            Some(other) => unsupported(&format!("merge -s {other}")),
-        };
         let mut options = MergeOptions::new();
         match parsed.value("-X") {
             None => {}
@@ -161,16 +170,7 @@ impl Call<'_> {
                 .map_err(said)?;
         }
         if parsed.has("--no-commit") {
-            let folder = repository.path();
-            let mode = if parsed.has("--no-ff") { "no-ff" } else { "" };
-            for (file, text) in [
-                ("MERGE_MSG", message),
-                ("MERGE_MODE", mode.to_owned()),
-                ("MERGE_HEAD", format!("{}\n", theirs.id())),
-            ] {
-                std::fs::write(folder.join(file), text).map_err(super::failed)?;
-            }
-            return Ok(String::new());
+            return prepare_commit(&repository, &message, no_ff, theirs.id());
         }
         let mine = self.signature(&repository)?;
         let id = repository
@@ -181,6 +181,19 @@ impl Call<'_> {
         move_head(&repository, id, &message)?;
         Ok(String::new())
     }
+}
+
+/// Leave the merge of `theirs` for a commit.
+fn prepare_commit(repository: &Repository, message: &str, no_ff: bool, theirs: Oid) -> Answer {
+    let folder = repository.path();
+    for (file, text) in [
+        ("MERGE_MSG", message),
+        ("MERGE_MODE", if no_ff { "no-ff" } else { "" }),
+        ("MERGE_HEAD", &format!("{theirs}\n")),
+    ] {
+        std::fs::write(folder.join(file), text).map_err(super::failed)?;
+    }
+    Ok(String::new())
 }
 
 /// Leave the merge of `theirs` open, with the conflicts in the index and the files.
@@ -248,6 +261,20 @@ fn title(repository: &Repository, name: &str) -> Result<String, String> {
 fn abort(repository: &Repository) -> Answer {
     if repository.state() != git2::RepositoryState::Merge {
         return Err("There is no merge to abort (MERGE_HEAD missing).".to_owned());
+    }
+    // `git` keeps what the merge didn't touch; this doesn't tell them apart.
+    let mut options = git2::StatusOptions::new();
+    options.include_untracked(false).include_ignored(false);
+    for entry in repository
+        .statuses(Some(&mut options))
+        .map_err(said)?
+        .iter()
+    {
+        if entry.status().bits() & (git2::Status::WT_MODIFIED | git2::Status::WT_DELETED).bits()
+            != 0
+        {
+            unsupported("merge --abort over changed files");
+        }
     }
     let head = commit_of(repository, "HEAD")?;
     reset_to(repository, &head, git2::ResetType::Hard, "HEAD")?;

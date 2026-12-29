@@ -41,29 +41,6 @@ Please make sure you have the correct access rights
 and the repository exists.
 ";
 
-/// The settings that a repository may have where an answer is looked up: none
-/// changes what `git` answers.
-const SETTINGS: [&str; 18] = [
-    "branch.",
-    "commit.gpgsign",
-    "core.bare",
-    "core.filemode",
-    "core.hookspath",
-    "core.ignorecase",
-    "core.logallrefupdates",
-    "core.precomposeunicode",
-    "core.repositoryformatversion",
-    "gc.auto",
-    "maintenance.auto",
-    "remote.",
-    "rerere.enabled",
-    "tag.gpgsign",
-    "uploadpack.allowanysha1inwant",
-    "uploadpack.allowtipsha1inwant",
-    "user.email",
-    "user.name",
-];
-
 /// A command and all that `git` reads to answer it.
 #[derive(Clone, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 struct Question {
@@ -242,29 +219,6 @@ impl Asked {
     }
 }
 
-/// Refuse a repository with a setting or attributes that could change an answer.
-fn plain(repository: &Repository) -> Result<(), String> {
-    let config = repository.config().map_err(said)?;
-    let mut entries = config.entries(None).map_err(said)?;
-    while let Some(entry) = entries.next() {
-        let name = entry.map_err(said)?.name().map_err(said)?.to_owned();
-        if !SETTINGS.iter().any(|known| {
-            name == *known || (known.ends_with('.') && name.starts_with(known))
-        }) {
-            unsupported(&format!("a question in a repository that sets {name}"));
-        }
-    }
-    let there = |file: PathBuf| file.exists();
-    if there(repository.commondir().join("info/attributes"))
-        || repository
-            .workdir()
-            .is_some_and(|top| there(top.join(".gitattributes")))
-    {
-        unsupported("a question in a repository with attributes");
-    }
-    Ok(())
-}
-
 /// The full name of the ref that `name` names, or an id itself.
 fn whole_name(repository: &Repository, name: &str) -> Option<String> {
     ["", "refs/", "refs/tags/", "refs/heads/", "refs/remotes/"]
@@ -314,7 +268,6 @@ fn question(directory: &Path, arguments: &[&str]) -> Result<Option<Asked>, Strin
         _ => return Ok(None),
     };
     let repository = Call::new(directory, &[]).open()?;
-    plain(&repository)?;
     if *verb == "merge" || named.contains(&"HEAD") {
         asked.question.head = Some(commit_of(&repository, "HEAD")?.id().to_string());
     }
@@ -398,7 +351,7 @@ fn answered(group: &'static str, directory: &Path, arguments: &[&str]) -> (i32, 
     };
     let mut call = Call::new(directory, arguments);
     let Some(asked) = asked else {
-        return match call.run() {
+        return match call.run_for_larch() {
             Ok(printed) => (0, printed, String::new()),
             Err(error) => (128, String::new(), format!("fatal: {error}\n")),
         };
@@ -526,7 +479,11 @@ impl ExternalProcessRunner for RecordedGit {
             ))
         } else {
             let kind = ProcessErrorKind::Spawn;
-            Err(ProcessError::new(kind, "cannot spawn external process", None))
+            Err(ProcessError::new(
+                kind,
+                "cannot spawn external process",
+                None,
+            ))
         };
         Box::pin(async move { ended })
     }
@@ -541,7 +498,12 @@ fn quoted(path: &str) -> String {
 impl Facts {
     /// All blobs and commits for `git fast-import`, parents first.
     fn stream(&self) -> String {
-        fn write(facts: &Facts, id: &str, marks: &mut BTreeMap<String, usize>, stream: &mut String) {
+        fn write(
+            facts: &Facts,
+            id: &str,
+            marks: &mut BTreeMap<String, usize>,
+            stream: &mut String,
+        ) {
             if marks.contains_key(id) {
                 return;
             }
@@ -638,7 +600,11 @@ pub fn check_recorded_git(
     let work = folder.join("work");
     fs::create_dir(&work).expect("work");
     must(&work, &["init", "-q", "-b", "main"], "");
-    must(&work, &["fast-import", "--quiet", "--done"], &(facts.stream() + "done\n"));
+    must(
+        &work,
+        &["fast-import", "--quiet", "--done"],
+        &(facts.stream() + "done\n"),
+    );
     let repository = Repository::open(&work).expect("work");
     for id in facts.commits.keys() {
         // The same content under another id would be another question.
@@ -699,7 +665,9 @@ pub fn check_recorded_git(
                 == (other.code, &other.stdout, &other.stderr, &other.left)
         };
         if !same(answer, &new) {
-            differ.push(format!("recorded: {answer:#?}\nthe installed git: {new:#?}"));
+            differ.push(format!(
+                "recorded: {answer:#?}\nthe installed git: {new:#?}"
+            ));
             *answer = new;
         }
     }
@@ -731,4 +699,18 @@ pub fn recorded_groups() -> Vec<String> {
     groups.sort();
     groups.dedup();
     groups
+}
+
+/// `git <arguments>` as [`RecordedGit`] carries it out without a record, for its
+/// contracts with the installed `git`.
+///
+/// # Errors
+/// Says why the command fails.
+///
+/// # Panics
+/// For any form that isn't in the closed list.
+#[track_caller]
+pub fn git_of_larch(directory: &Path, arguments: &[&str]) -> Result<String, String> {
+    let printed = Call::new(directory, arguments).run_for_larch()?;
+    Ok(printed.trim_end_matches('\n').to_owned())
 }

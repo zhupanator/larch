@@ -19,6 +19,7 @@ mod git;
 mod held_limit;
 mod http;
 mod in_process_git;
+mod index_stat;
 mod issue;
 mod issue_forge;
 mod lift_section;
@@ -55,7 +56,10 @@ pub use held_limit::run_to_limit;
 pub use http::{HttpResponse, HttpResponseBuilder, HttpResponseError};
 pub use in_process_git::{
     git, git_try, merge_conflicts,
-    recorded::{CLONE_OF_BROKEN_SETTINGS, RecordedGit, check_recorded_git, recorded_groups, recorded_merge},
+    recorded::{
+        CLONE_OF_BROKEN_SETTINGS, RecordedGit, check_recorded_git, git_of_larch, recorded_groups,
+        recorded_merge,
+    },
 };
 pub use issue::{
     IssueEdge, IssueFixture, IssueGraph, IssueGraphBuilder, IssueGraphSnapshot, IssueGraphState,

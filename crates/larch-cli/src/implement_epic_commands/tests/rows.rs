@@ -16,11 +16,7 @@ mod rows_tests {
 
     /// A repository whose `main` (ours) and `side` (theirs) each changed the
     /// files from `base`, with `side` merged into `main` and conflicted.
-    fn merging(
-        base: &[(&str, &str)],
-        ours: &[(&str, &str)],
-        theirs: &[(&str, &str)],
-    ) -> RunFolder {
+    fn merging(base: &[(&str, &str)], ours: &[(&str, &str)], theirs: &[(&str, &str)]) -> RunFolder {
         // The verb's own git, in every test here.
         set_test_programs(Arc::new(RecordedGit::new(GROUP)));
         let root = RunFolder::new();

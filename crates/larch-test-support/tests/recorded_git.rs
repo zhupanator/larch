@@ -8,7 +8,9 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use larch_test_support::{CLONE_OF_BROKEN_SETTINGS, RunFolder, git, check_recorded_git, recorded_groups};
+use larch_test_support::{
+    CLONE_OF_BROKEN_SETTINGS, RunFolder, check_recorded_git, git, recorded_groups,
+};
 
 /// The installed `git`, with the identity and the date of the one in process.
 fn installed(directory: &Path, arguments: &[&str], input: &str) -> Output {

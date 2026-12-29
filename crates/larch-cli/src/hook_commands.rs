@@ -1616,7 +1616,7 @@ fn write_state_row(state: &StateDirectory, name: &str, row: &StateRow) -> Result
         temporary.write_all(text.as_bytes()).map_err(|_| ())?;
         temporary.flush().map_err(|_| ())?;
         fchmod(&temporary, STATE_FILE_MODE).map_err(|_| ())?;
-        temporary.sync_all().map_err(|_| ())?;
+        larch_core::durable::flush(&temporary).map_err(|_| ())?;
         drop(temporary);
 
         state.verify_current()?;

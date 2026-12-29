@@ -17,6 +17,10 @@ crate-local tests where the dependency graph permits it.
   test process. Call `env_clear` before applying its iterator to a command.
 - `TestClock` implements the core wall, monotonic, and async clock ports.
   Sleeps advance injected time without waiting.
+- `FakeProcessHost` is a process table with a clock of its own, which sleeps and
+  slow probes move. `bgjob wait` takes its limits and pauses from the host, so a
+  test reaches the end of a wait at once. `bindings::set_test_host` gives a host
+  to `implement-epic wait` on the test's thread.
 - `FakeProcessRunner` records typed requests and returns queued outcomes.
   `ProcessOutputBuilder` creates byte-exact success and failure results.
 - `VendorProcessHarness` installs the Cargo-built fake `claude`, `codex`, and
@@ -389,6 +393,11 @@ it starts, gets:
 - a `PATH` on which refusing stand-ins for `claude`, `codex` and Cursor's
   executables come first. They exit with 97.
 
+Never start a built test executable directly: it then has your home and
+accounts, and one test's call went to the real Cursor by the operator's own
+account instead of the fake one (#10100). A test of `/implement-epic` that uses
+the shared `World` refuses to run so.
+
 Cargo reads that configuration only in the checkout, so start Cargo there, not
 with `--manifest-path` from elsewhere. Elsewhere the tests don't build:
 `larch-test-support` requires a variable that the same file sets. So every crate
@@ -409,6 +418,25 @@ installed vendor program.
 
 A live-smoke test keeps your own environment when it runs with `--ignored` and
 its `LARCH_LIVE_…=1` switch.
+
+### Flushes to disk
+
+A build with debug assertions doesn't wait until the disk has a file. The tests
+are built so by default, for coverage too, and so is the `larch` that they start.
+They write to folders that are deleted seconds later, so the wait protects
+nothing, and it took most of their time on a Mac (#10131). Only the wait is left
+out: the temporary file, its mode, the rename and all handling of errors stay.
+
+`crates/larch-core/src/durable.rs` is the one place that flushes, and `clippy.toml`
+refuses `sync_all` and `sync_data` elsewhere. The one exception is the writer of
+the command registry in `larch-lint`, which is built without `larch-core`. A test
+shows that code asks for a flush with `durable::flushes_asked`.
+
+A release build always flushes, also in tests run with `--release`. That is
+decided when it is compiled, so no variable or file can turn it off later. A
+release passes `durable::RELEASE_ARGUMENTS`, so that Cargo's configuration can't
+either. `crates/larch-core/tests/durable.rs` builds the module so to prove it.
+Don't use a debug build of larch for work that must outlast a crash of the Mac.
 
 ## Coverage and CI
 
@@ -712,7 +740,7 @@ Full and partial decisions do not pay for that artifact transfer. A cache miss
 or any validation failure selects `full` before another lane can rely on it.
 
 `Cargo.lock`, any Cargo manifest, `rust-toolchain.toml`, `.cargo/`, build
-scripts, Makefiles, `deny.toml`, Rust CI/profile files, selector machinery,
+scripts, Makefiles, `clippy.toml`, `deny.toml`, Rust CI/profile files, selector machinery,
 and the `skills/implement-epic` files larch-core compiles in (`prices.tsv`,
 `reviewers.tsv`, `SKILL.md`, and `references/*.md`) are global inputs and always
 select `full`. `rust-coverage` remains the stable
@@ -992,9 +1020,9 @@ timings are not comparable with the covered policy phase; use the policy
 artifact for current per-rule evidence.
 
 Cargo registry and Git inputs use a restore-only cache action in every Rust
-lane. The validation workflow never saves a production cache. In a user-owned
-repository, which cannot have a merge queue, the trusted-main publisher compiles the lint and coverage
-dependencies itself after a push to `main`. In an organization-owned repository, on an exact
+lane. The validation workflow never saves a production cache. When `main` has no
+merge queue, the trusted-main publisher compiles the lint and coverage
+dependencies itself after a push to `main`. When it has one, on an exact
 primary-key miss, its successful `merge_group` lanes stage a bounded candidate
 artifact; the separate trusted-main publisher can use it only after `main`
 contains that exact merge-group source SHA. Pull requests and manual benchmark
@@ -1014,7 +1042,7 @@ leaves out the workspace version, so a release does not move it. Cargo then comp
 action drops `PKG_CONFIG_PATH` before it compiles. The shards get that variable
 from `actions/setup-python`, the publisher does not, and `aws-lc-sys` rebuilds
 with all its dependents when it differs. A pull request can never save the
-cache. In an organization-owned repository, production publication requires a successful,
+cache. When `main` has a merge queue, production publication requires a successful,
 exact-source merge-group validation, the resulting `main` SHA, a primary-key miss, a
 completed candidate artifact upload, a passing size guard, and a verified
 candidate manifest. Before staging, the workflow removes profile/report data

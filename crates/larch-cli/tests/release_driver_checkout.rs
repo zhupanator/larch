@@ -308,7 +308,7 @@ impl Fixture {
             .env("PATH", path)
             .env("CALLS", self.root.join("calls"))
             .env("NEW_VERSION", NEW)
-            .env("REPO", "zhupanov/larch")
+            .env("REPO", "zhupanator/larch")
             .env("PR_NUMBER", "7")
             .env("RELEASE_SHA", &self.release_sha)
             .env("DRIVER_SOURCE", driver_source)
@@ -982,7 +982,7 @@ fn approval_is_skipped_only_when_the_arguments_say_so() {
 #[test]
 fn a_release_started_by_a_skill_is_a_run_of_its_own_below_it() {
     let release = Fixture::new();
-    let origin = "https://github.com/zhupanov/larch.git";
+    let origin = "https://github.com/zhupanator/larch.git";
     git(&release.checkout, &["remote", "set-url", "origin", origin]);
     let (home, state) = (release.root.join("home"), release.root.join("state"));
     let path = |path: &Path| path.to_str().expect("path").to_owned();

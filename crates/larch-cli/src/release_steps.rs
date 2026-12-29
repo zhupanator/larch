@@ -16,8 +16,8 @@ use larch_adapters::{
     WorktreePath, WorktreeRequest, runtime::Cancellation,
 };
 use larch_core::{
-    GitHubRepositoryRef, RepositoryRead as _, Revision, SafeText, redact_secrets_only,
-    redact_sensitive_paths,
+    GitHubRepositoryRef, RELEASE_REPOSITORY, RepositoryRead as _, Revision, SafeText,
+    redact_secrets_only, redact_sensitive_paths,
 };
 
 use crate::{
@@ -374,7 +374,7 @@ pub fn prepare_defaults(
     let repository = if let Some(given) = repository {
         given
     } else {
-        let slug = ambient_repo().unwrap_or_else(|| "zhupanov/larch".to_owned());
+        let slug = ambient_repo().unwrap_or_else(|| RELEASE_REPOSITORY.to_owned());
         repository_ref(&slug).map_err(|()| format!("{slug} is not a repository"))?
     };
     if let Some(out_dir) = out_dir {

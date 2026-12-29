@@ -141,8 +141,8 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
             );
             assert_eq!(s4.head, [full("d4d4d4d"), full("e5e5e5e")]);
             // Only s4's open PR is staged for review: protocol 2's review
-            // brief gives the merged one as `-, merged`, the open one at its
-            // head on the forge.
+            // brief gives the merged one as `-, merged`, the open one at the
+            // head its call stages.
             let pr_lines = review_brief(&looped, &state, "s4");
             for staged in [
                 format!(
@@ -150,7 +150,7 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
                     n.app, n.change
                 ),
                 format!(
-                    "- {}{}15: branch `s4-branch` into `main` at e5e5e5e\n",
+                    "- {}{}15: branch `s4-branch` into `main` at its head in `heads`\n",
                     n.lib, n.change
                 ),
             ] {

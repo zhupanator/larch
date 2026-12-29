@@ -185,7 +185,7 @@ pub fn write_bytes_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     let file = staged_beside(path, data)?;
-    file.as_file().sync_all()?;
+    crate::durable::flush(file.as_file())?;
     file.persist(path)?;
     Ok(())
 }

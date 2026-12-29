@@ -53,6 +53,14 @@ pub fn try_lock(path: &Path) -> Result<Option<File>, String> {
     }
 }
 
+/// The lock on `path`, once nobody else holds it.
+pub fn lock(path: &Path) -> Result<File, String> {
+    let file = open_lock(path)?;
+    file.lock()
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(file)
+}
+
 impl Request {
     pub fn at(directory: PathBuf) -> Option<Self> {
         let name = directory.file_name()?.to_str()?;
@@ -95,11 +103,7 @@ impl Queue {
 
     /// Held for moments, by whoever adds a request or ends those of others.
     pub fn lock(&self) -> Result<File, String> {
-        let path = self.root.join("lock");
-        let file = open_lock(&path)?;
-        file.lock()
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-        Ok(file)
+        lock(&self.root.join("lock"))
     }
 
     /// Every request, the first asked first.
@@ -141,7 +145,7 @@ impl Queue {
             .unwrap_or(0);
         let name = format!("{:012}-{identity}", last + 1);
         let directory = self.root.join("requests").join(name);
-        for part in ["logs", "deadlines", "keep"] {
+        for part in ["logs", "deadlines", "keep", "prs"] {
             fs::create_dir_all(directory.join(part)).map_err(|error| error.to_string())?;
         }
         let request = Request::at(directory).ok_or("a request without a number")?;

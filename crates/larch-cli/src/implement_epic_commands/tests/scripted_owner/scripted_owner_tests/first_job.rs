@@ -11,6 +11,7 @@ use crate::implement_epic_commands::{
         dispatch::{Effects, LiveJob},
         review_first_at,
     },
+    round_files::write_carried,
 };
 use larch_core::implement_epic::{
     forge::{Comment, FailureKind, ForgeKind},
@@ -116,7 +117,7 @@ impl Owner {
         let panel = |args: &_, held: &[String]| {
             review_panel_with(
                 args,
-                held,
+                Some(held),
                 |args, dir, parts| {
                     in_turn(|call| noticed(args, self.job_call(call)), args, dir, parts)
                 },
@@ -760,6 +761,7 @@ fn a_replaced_session_is_noted(kind: ForgeKind) {
         answers: None,
         before: None,
         paths: None,
+        spent: Vec::new(),
     };
     let lines = vec![line.to_owned(), "wrote findings-1-codex.md".to_owned()];
     let ended = noticed(&args, Ok(Outcome::ok(lines.clone()))).expect("noticed");
@@ -1366,6 +1368,72 @@ fn a_saved_answer_of_a_lost_call_is_used(kind: ForgeKind) {
     }
 }
 
+/// #10119: an answer with a private key's BEGIN mark that larch 61.2.0 kept and
+/// could not post is set aside and asked for again, also one that a
+/// continuation carried, and also when the job is cut off right after it.
+fn an_owed_answer_with_a_key_mark_is_replaced(kind: ForgeKind) {
+    const FILE: &str = "findings-1-codex.md";
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    for (carried, cut) in [
+        (false, None),
+        (true, None),
+        (false, Some(Cut::Before(2))),
+        (false, Some(Cut::Answered(1))),
+        (true, Some(Cut::During(1))),
+    ] {
+        let owner = ready(kind);
+        owner.jobs.cut.set(Some(Cut::Unposted(1)));
+        to_the_end(&owner);
+        let good = owner.read(FILE);
+        let marked = good.replace("X loses", &format!("X matches `{begin}` and loses"));
+        assert_ne!(marked, good);
+        owner.write(FILE, &marked);
+        let _ = fs::remove_dir_all(owner.dir.join("posting").join(FILE));
+        if carried {
+            write_carried(&owner.dir, &[FILE.to_owned()]).expect("carried");
+        }
+        // Starts are whole seconds, and the next call's is a later one.
+        std::thread::sleep(std::time::Duration::from_millis(1_100));
+        owner.jobs.cut.set(cut);
+        let started = owner.first(&[]);
+        assert!(
+            last(&started.lines).starts_with("wait first-1-2\t"),
+            "{carried} {cut:?}: {:?}",
+            started.lines
+        );
+        let mut done = owner.first(&[]);
+        if cut == Some(Cut::During(1)) {
+            // Whether the lost call was paid for only the owner can say.
+            for _ in 0..3 {
+                if done.code == 7 {
+                    break;
+                }
+                done = owner.first(&[]);
+            }
+            assert_eq!(done.code, 7, "{carried}: {:?}", done.lines);
+            assert_eq!(owner.cli_calls()[0], 2);
+            continue;
+        }
+        if cut.is_some() {
+            owner.first(&[]);
+            done = owner.first(&[]);
+        }
+        assert_eq!(done.code, 0, "{carried} {cut:?}: {:?}", done.lines);
+        assert_eq!(last(&done.lines), "answered 1 ran codex,sonnet failed -");
+        assert_eq!(owner.cli_calls(), [2, 1, 0, 1], "{carried} {cut:?}");
+        assert_eq!(owner.read(FILE), good);
+        assert_eq!(posted(&owner, FILE), 1);
+        let state = owner.world.forge.state();
+        let comments = &state.changes[&owner.pr].comments;
+        assert!(
+            comments
+                .iter()
+                .all(|comment| !comment.body.contains(&begin))
+        );
+        drop(state);
+    }
+}
+
 /// A clone that can't be made ends the job with its reason and no call.
 fn a_failed_clone_spends_no_call(kind: ForgeKind) {
     let owner = ready(kind);
@@ -1417,5 +1485,6 @@ on_both! {
     a_judge_on_github a_judge_on_gitlab an_uncertain_judge_is_not_asked_again_by_itself;
     a_clean_review_on_github a_clean_review_on_gitlab a_clean_review_stays_open_while_a_post_is_owed;
     unconfirmed_on_github unconfirmed_on_gitlab an_unconfirmed_record_holds_the_outcome;
+    a_key_mark_on_github a_key_mark_on_gitlab an_owed_answer_with_a_key_mark_is_replaced;
     a_saved_answer_on_github a_saved_answer_on_gitlab a_saved_answer_of_a_lost_call_is_used;
 }

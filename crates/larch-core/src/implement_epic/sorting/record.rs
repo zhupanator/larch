@@ -7,6 +7,7 @@
 //! compares. Both name the round's record, which holds the step, bases and
 //! heads, and the claims, by digests.
 
+use super::super::panel_answer::key_mark;
 use super::{Claim, Inventory, Raised, Route, Subject, Verdict, read_answer};
 use crate::implement_epic::{
     inputs::{self, Inputs, digest},
@@ -178,10 +179,13 @@ impl Batch {
     #[must_use]
     pub fn call_text(&self, (start, end): (&str, &str), result: &Result<String, String>) -> String {
         let mut text = format!("{}start: {start}\nend: {end}\n", self.bound);
-        let read = result
-            .as_ref()
-            .map_err(Clone::clone)
-            .and_then(|answer| read_answer(&self.inventory, self.subject, answer));
+        let read = result.as_ref().map_err(Clone::clone).and_then(|answer| {
+            // Its file could not be posted (#10119).
+            crate::private_key_line(answer).map_or_else(
+                || read_answer(&self.inventory, self.subject, answer),
+                |line| Err(format!("the answer's {}", key_mark(line))),
+            )
+        });
         match read {
             Ok(verdicts) => {
                 text.push_str("result: ok\n");
@@ -219,6 +223,13 @@ impl Batch {
             return Err(format!("{name} has the unknown result `{result}`"));
         }
         let answer: Vec<&str> = lines.collect();
+        if let Some(line) = crate::private_key_line(text) {
+            return Err(format!(
+                "{name}'s {}: move it, any later call's file and {} aside and run this again, and the judge is asked again",
+                key_mark(line),
+                self.file()
+            ));
+        }
         read_answer(&self.inventory, self.subject, &answer.join("\n"))
             .map(Ok)
             .map_err(|why| format!("{name} holds no whole answer: {why}"))

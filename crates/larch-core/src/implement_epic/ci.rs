@@ -504,6 +504,21 @@ pub fn running_lines(checks: &[Check]) -> Vec<String> {
         .collect()
 }
 
+/// The seconds of each check that ran, by its label, for [`render`]'s `slow`
+/// lines. A skipped check, or one that took no measured time, did no work a
+/// later run could be slower than (#10116).
+#[must_use]
+pub fn measured(checks: &[Check]) -> BTreeMap<String, u64> {
+    checks
+        .iter()
+        .filter(|check| check.state != CheckState::Done(Conclusion::Skipped))
+        .filter_map(|check| {
+            let seconds = check.duration().filter(|seconds| *seconds > 0)?;
+            Some((check.label(), seconds))
+        })
+        .collect()
+}
+
 fn slow_lines(checks: &[Check], base: &BTreeMap<String, u64>) -> Vec<String> {
     checks
         .iter()
@@ -1978,6 +1993,40 @@ mod tests {
         assert_eq!(
             render(CiVerdict::Manual, &[], &[], &base, "U", false),
             ["manual manual U 0"]
+        );
+    }
+
+    #[test]
+    fn a_base_check_that_did_not_run_makes_no_check_slow() {
+        let took = |name: &str, conclusion, seconds: i64| {
+            let mut check = done(name, conclusion);
+            check.started = Some(1_000);
+            check.completed = Some(1_000 + seconds);
+            check
+        };
+        let mut unmeasured = took("unmeasured", Conclusion::Success, 100);
+        unmeasured.started = None;
+        let base = measured(&[
+            took("skipped", Conclusion::Skipped, 0),
+            took("skipped-late", Conclusion::Skipped, 1),
+            took("instant", Conclusion::Success, 0),
+            took("backwards", Conclusion::Success, -1),
+            unmeasured,
+            took("slower", Conclusion::Success, 100),
+        ]);
+        assert_eq!(base, BTreeMap::from([("ci/slower".to_owned(), 100)]));
+        let now = [
+            "skipped",
+            "skipped-late",
+            "instant",
+            "backwards",
+            "unmeasured",
+            "slower",
+        ]
+        .map(|name| took(name, Conclusion::Success, 400));
+        assert_eq!(
+            render(CiVerdict::Green, &now, &[], &base, "U", false)[1..],
+            ["slow slower-id ci/slower 400 100 u/slower"]
         );
     }
 

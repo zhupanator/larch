@@ -86,7 +86,7 @@ pub(super) fn keep(dir: &Path, recheck: &Recheck) -> Result<(), String> {
         .open(&path)
         .and_then(|mut file| {
             file.write_all(format!("{start}{line}\n").as_bytes())?;
-            file.sync_all()
+            larch_core::durable::flush(&file)
         })
         .map_err(|error| format!("{}: {error}", path.display()))
 }

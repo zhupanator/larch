@@ -233,6 +233,12 @@ pub struct World {
 
 impl World {
     pub fn new(kind: ForgeKind, epic: &str) -> Self {
+        // #10100: without the runner a test took the developer's accounts, and
+        // so called the installed Cursor in place of its fake one.
+        assert!(
+            std::env::var_os("LARCH_TEST_ISOLATED").is_some(),
+            "start this test by Cargo, never its executable directly: only then do your accounts and vendor CLIs stay out of it (docs/rust-testing.md)"
+        );
         let forge = Arc::new(FakeRunForge::new(kind));
         set_test_forge(Some(forge.clone() as Arc<dyn RunForge>));
         super::approvals::set_test_lift(Some((forge.clone(), "forge.test".to_owned())));

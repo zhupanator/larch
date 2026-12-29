@@ -1626,6 +1626,10 @@ pub fn panel_note_line(note: &str, context: Option<&str>) -> String {
     line
 }
 
+/// What a reviewer's brief gives as an open PR's head (#10115): the call stages
+/// the head it read itself, and one pushed since the brief was filled is another.
+pub const STAGED_HEAD: &str = "its head in `heads`";
+
 /// One PR of `{{pr_lines}}`: its branch, its target branch and its head,
 /// `-` for a merged one.
 #[must_use]

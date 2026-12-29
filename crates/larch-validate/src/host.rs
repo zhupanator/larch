@@ -60,7 +60,8 @@ pub struct Process {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ended {
     Passed,
-    Failed,
+    /// With its exit code, which a program that a signal ended has not.
+    Failed(Option<i32>),
     /// `watch` asked for the end.
     Stopped,
 }
@@ -156,6 +157,18 @@ fn start(step: &Step) -> Result<(Child, [Reader; 2]), String> {
 }
 
 impl Machine {
+    /// Run a program that may live for days, and wait for its end.
+    pub fn follow(step: &Step, log: &Path) -> Result<String, String> {
+        let file = File::create(log).map_err(|error| format!("{}: {error}", log.display()))?;
+        let errors = file.try_clone().map_err(|error| error.to_string())?;
+        let status = command(step)?
+            .stdout(file)
+            .stderr(errors)
+            .status()
+            .map_err(|error| cannot_start(step, &error))?;
+        Ok(status.to_string())
+    }
+
     /// Wait until nobody holds the output of a call and the call has ended. In
     /// that order: until its end is taken, no other program gets its pid.
     fn end_of(
@@ -279,7 +292,7 @@ impl Host for Machine {
                 return Ok(if status.success() {
                     Ended::Passed
                 } else {
-                    Ended::Failed
+                    Ended::Failed(status.code())
                 });
             }
             if looked.is_none_or(|at| at.elapsed() >= LOOK_AT_PROCESSES) {

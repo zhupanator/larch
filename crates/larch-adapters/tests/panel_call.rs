@@ -247,12 +247,11 @@ fn answered_call_ends_what_its_cli_left_behind() {
     // CLI's exit 0 and holds none of its pipes.
     let body = format!(
         r#"if [ "$2" = create-chat ]; then echo '{CHAT}'; exit 0; fi
-sh -c 'trap "" TERM; : > {deaf}; sleep 600' </dev/null >/dev/null 2>&1 &
+sh -c 'trap "" TERM; : > deaf; sleep 600' </dev/null >/dev/null 2>&1 &
 echo $! > {left}
-until [ -e {deaf} ]; do sleep 0.01; done
+until [ -e deaf ]; do sleep 0.01; done
 echo '{{"type":"result","subtype":"success","is_error":false,"result":"the answer","session_id":"{CHAT}"}}'"#,
         left = dir.join("left.pid").display(),
-        deaf = dir.join("deaf").display(),
     );
     fake(&dir.join("bin"), "cursor", &body);
     let (result, elapsed) = call(&dir, Cli::Cursor, &limits("600", "0.2"), &Cancellation::new());
@@ -269,12 +268,11 @@ fn a_left_behind_child_that_holds_a_pipe_never_times_out_an_answer() {
     // A TERM-deaf child that keeps the CLI's standard output and error open.
     let body = format!(
         r#"if [ "$2" = create-chat ]; then echo '{CHAT}'; exit 0; fi
-sh -c 'trap "" TERM; : > {deaf}; sleep 600' </dev/null &
+sh -c 'trap "" TERM; : > deaf; sleep 600' </dev/null &
 echo $! > {left}
-until [ -e {deaf} ]; do sleep 0.01; done
+until [ -e deaf ]; do sleep 0.01; done
 echo '{{"type":"result","subtype":"success","is_error":false,"result":"the answer","session_id":"{CHAT}"}}'"#,
         left = dir.join("left.pid").display(),
-        deaf = dir.join("deaf").display(),
     );
     fake(&dir.join("bin"), "cursor", &body);
     let (result, elapsed) = call(&dir, Cli::Cursor, &limits("600", "0.2"), &Cancellation::new());

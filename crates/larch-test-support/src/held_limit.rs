@@ -9,11 +9,14 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use tokio::time::timeout;
 
 /// How long a fake may take to come up, or a call to end, before the test
 /// fails. It only ends a test that hangs. On a busy machine a shell took ten
 /// seconds to start, so nothing that works comes near it.
 const HANGS: Duration = Duration::from_mins(5);
+/// How long a call that hangs may take to end what it started.
+const CLEANUP: Duration = Duration::from_mins(1);
 
 /// Run `call`, whose time limit is `limit`, and let the limit pass only once
 /// `up` says that the fake process it started is up.
@@ -28,8 +31,8 @@ const HANGS: Duration = Duration::from_mins(5);
 /// fake is up gives its output at once.
 ///
 /// # Panics
-/// Panics when the fake is not up within five minutes, or when the runtime
-/// cannot be built.
+/// Panics when the fake is not up within five minutes, when the call goes on for
+/// five minutes after its limit, or when the runtime cannot be built.
 pub fn run_to_limit<F: Future>(
     limit: Duration,
     up: impl Fn() -> bool + Send + 'static,
@@ -66,35 +69,38 @@ fn on_moved_clock<F: Future>(
     runtime(stands).block_on(async {
         // A paused clock moves by itself while the runtime is idle, except
         // while a blocking task runs.
-        let watch = tokio::task::spawn_blocking(move || {
+        let mut watch = tokio::task::spawn_blocking(move || {
             let started = Instant::now();
             loop {
-                if up() || is_over.load(Ordering::Acquire) {
+                if up() {
                     return true;
                 }
-                if started.elapsed() >= HANGS {
+                if is_over.load(Ordering::Acquire) || started.elapsed() >= HANGS {
                     return false;
                 }
                 thread::sleep(Duration::from_millis(10));
             }
         });
-        let pass = async {
-            let came_up = watch.await;
-            if !stands {
-                tokio::time::pause();
+        let mut call = pin!(call);
+        tokio::select! {
+            biased;
+            came_up = &mut watch => {
+                if !stands {
+                    tokio::time::pause();
+                }
+                let came_up = came_up.expect("watch");
+                let end = if came_up { HANGS } else { CLEANUP };
+                tokio::time::advance(limit).await;
+                tokio::time::resume();
+                let output = timeout(end, call).await;
+                assert!(came_up, "the fake never came up");
+                output.expect("the call goes on after its limit")
             }
-            tokio::time::advance(limit).await;
-            tokio::time::resume();
-            came_up
-        };
-        let call = async {
-            let output = call.await;
-            over.store(true, Ordering::Release);
-            output
-        };
-        let (output, came_up) = tokio::join!(call, pass);
-        assert!(came_up.expect("watch"), "the fake never came up");
-        output
+            output = &mut call => {
+                over.store(true, Ordering::Release);
+                output
+            }
+        }
     })
 }
 
@@ -122,15 +128,15 @@ fn without_time<F: Future>(hangs: Duration, call: F) -> F::Output {
         let mut call = pin!(call);
         tokio::select! {
             biased;
-            output = &mut call => {
-                drop(ended);
-                output
-            }
             _ = &mut watch => {
                 tokio::time::advance(Duration::from_hours(1)).await;
                 tokio::time::resume();
-                let _ = tokio::time::timeout(Duration::from_mins(1), call).await;
+                let _ = timeout(CLEANUP, call).await;
                 panic!("the call waited for a time, or hangs");
+            }
+            output = &mut call => {
+                drop(ended);
+                output
             }
         }
     })

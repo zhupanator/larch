@@ -16,6 +16,10 @@ crate-local tests where the dependency graph permits it.
   test process. Call `env_clear` before applying its iterator to a command.
 - `TestClock` implements the core wall, monotonic, and async clock ports.
   Sleeps advance injected time without waiting.
+- `FakeProcessHost` is a process table with a clock of its own, which sleeps and
+  slow probes move. `bgjob wait` takes its limits and pauses from the host, so a
+  test reaches the end of a wait at once. `bindings::set_test_host` gives a host
+  to `implement-epic wait` on the test's thread.
 - `FakeProcessRunner` records typed requests and returns queued outcomes.
   `ProcessOutputBuilder` creates byte-exact success and failure results.
 - `VendorProcessHarness` installs the Cargo-built fake `claude`, `codex`, and

@@ -7,15 +7,20 @@
 //! transcript path is checked where it is used, never trusted as written.
 
 use super::write_atomic;
-use larch_core::implement_epic::{
-    bindings::{Binding, add_agents, binding_answers, parse_binding, render_binding},
-    is_token,
-    settings::ENV_PREFIX,
+use larch_adapters::SystemProcessIdentityHost;
+use larch_core::{
+    ProcessIdentityHost,
+    implement_epic::{
+        bindings::{Binding, add_agents, binding_answers, parse_binding, render_binding},
+        is_token,
+        settings::ENV_PREFIX,
+    },
 };
 use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 thread_local! {
@@ -77,6 +82,29 @@ pub(super) fn from_process<T>(name: &str, read: impl FnOnce() -> Option<T>) -> O
         return None;
     }
     read()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_HOST: std::cell::RefCell<Option<Rc<dyn ProcessIdentityHost>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Give this thread's `wait` the processes and the clock of `host`, or the
+/// machine's again with `None`.
+#[cfg(test)]
+pub fn set_test_host(host: Option<Rc<dyn ProcessIdentityHost>>) {
+    TEST_HOST.with(|slot| *slot.borrow_mut() = host);
+}
+
+/// The processes and the clock `wait` goes by: the machine's.
+#[must_use]
+pub fn process_host() -> Rc<dyn ProcessIdentityHost> {
+    #[cfg(test)]
+    if let Some(host) = TEST_HOST.with(|slot| slot.borrow().clone()) {
+        return host;
+    }
+    Rc::new(SystemProcessIdentityHost::new())
 }
 
 /// The bgjob registry root, as bgjob finds it, from [`env_os`]: a test

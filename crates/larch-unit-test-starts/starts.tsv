@@ -1,6 +1,5 @@
 # test	mode	program	starts	reason
 audit_epic_run_commands::panel::snapshot::tests::snapshot_tests::the_repository_the_callers_environment_names_is_never_read	-	self	1	runs itself again in a process with an environment of its own
-bgjob_adapt::tests::top_level_and_system_owner_paths_have_stable_outcomes	-	ps	1	asks the system about a real process
 bgjob_commands::tests::a_failed_startup_can_clean_up_its_worker_only_once	-	sleep	1	another live process, which larch must know or stop
 bootstrap_commands::tests::session_launcher_executes_only_supported_relative_targets	-	bash	6	what the bootstrap script does in bash
 checks_run_commands::tests::private_file_tests::a_failed_redaction_shows_no_output_and_is_no_pass	-	make	2	what checks run says of a program that fails is its subject
@@ -11,64 +10,19 @@ checks_run_commands::tests::private_file_tests::a_time_limit_ends_the_check_and_
 checks_run_commands::tests::private_file_tests::a_time_limit_ends_the_check_and_all_it_started	child	cargo	1	a check that is stopped at its limit, with all it started
 checks_run_commands::tests::private_file_tests::a_time_limit_hides_no_status_and_needs_no_summary	-	self	1	runs itself again in a process with an environment of its own
 checks_run_commands::tests::private_file_tests::a_time_limit_hides_no_status_and_needs_no_summary	child	cargo	2	a check that is stopped at its limit, with all it started
-checks_run_commands::tests::private_file_tests::an_equal_check_under_way_is_refused_and_a_lost_one_is_settled	-	sleep	1	a process that holds a check's output
 checks_rust_clippy_commands::tests::run_reports_a_metadata_failure_outside_a_cargo_workspace	-	cargo	1	reads what cargo metadata prints
 checks_rust_clippy_commands::tests::selection_over_real_cargo_metadata	-	cargo	1	reads what cargo metadata prints
-ci_policy_candidate_commands::tests::cli_wrappers_return_zero_on_success_and_one_on_failure	-	larch	3	reads what an executable prints as its version
-ci_policy_candidate_commands::tests::cli_wrappers_return_zero_on_success_and_one_on_failure	-	larch-bin	1	reads what an executable prints as its version
-ci_policy_candidate_commands::tests::read_binary_version_reads_and_rejects_the_child_output	-	bad	1	reads what an executable prints as its version
-ci_policy_candidate_commands::tests::read_binary_version_reads_and_rejects_the_child_output	-	empty	1	reads what an executable prints as its version
-ci_policy_candidate_commands::tests::read_binary_version_reads_and_rejects_the_child_output	-	ok	1	reads what an executable prints as its version
 ci_selection::tests::rust_diffs_outside_the_policy_consumer_choose_the_full_lane	-	cargo	1	reads what cargo metadata prints
 ci_selection::tests::rust_diffs_select_policy_consumer_and_reverse_dependents	-	cargo	1	reads what cargo metadata prints
 debate_commands::tests::debate_commands_tests::a_codex_turn_keeps_the_operators_codex_home	-	self	1	runs itself again in a process with an environment of its own
 debate_commands::tests::debate_commands_tests::a_codex_turn_keeps_the_operators_codex_home	child	codex	1	the call of a panel's CLI: its start, streams and end
-decompose_commands::tests::aggregate_partition_covers_merge	-	waterfall.sh	1	the call of a panel's CLI: its start, streams and end
-decompose_commands::tests::dispatch_generic_claude_covers_both_absent_branch	-	claude.sh	1	the call of a panel's CLI: its start, streams and end
-decompose_commands::tests::dispatch_panel_covers_orchestration	-	waterfall.sh	1	the call of a panel's CLI: its start, streams and end
-design_gate_summary_commands::tests::enrichment_writes_and_degrades_summaries	-	claude	1	the call of a panel's CLI: its start, streams and end
-hook_commands::tests::cleanup_sessionstart_reaps_before_detached_cleanup	-	larch.sh	2	the order of what the hook starts
-implement_epic_commands::account::tests::an_account_is_in_use_while_an_audits_reviewer_is_called	-	ps	2	asks the system about a real process
-implement_epic_commands::account::tests::an_account_is_in_use_while_the_loop_of_its_epic_runs	-	ps	2	asks the system about a real process
 implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	-	self	2	runs itself again in a process with an environment of its own
 implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	child	daemon	0-1	runs itself again with an owner of the job and without one, which starts none
 implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	child	ps	0-1	runs itself again with an owner of the job and without one, which starts none
 implement_epic_commands::scripted::tests::a_failed_clone_shows_all_that_git_printed	-	git	1	the text of git's own error
-implement_epic_commands::tests::cleanup::cleanup_tests::the_loops_end_cleans_finished_steps_and_names_what_stays	-	sleep	2	another live process, which larch must know or stop
 implement_epic_commands::tests::elsewhere::elsewhere_tests::clean_reads_the_clone_whatever_the_environment_names	-	self	1	runs itself again in a process with an environment of its own
-implement_epic_commands::tests::epic_locks::epic_locks_tests::one_loop_per_epic_on_github	-	ps	13	asks the system about a real process
-implement_epic_commands::tests::epic_locks::epic_locks_tests::one_loop_per_epic_on_github	-	sleep	4	another live process, which larch must know or stop
-implement_epic_commands::tests::epic_locks::epic_locks_tests::one_loop_per_epic_on_github	-	true	1	a process that has ended, or one without an effect
-implement_epic_commands::tests::epic_locks::epic_locks_tests::one_loop_per_epic_on_gitlab	-	ps	13	asks the system about a real process
-implement_epic_commands::tests::epic_locks::epic_locks_tests::one_loop_per_epic_on_gitlab	-	sleep	4	another live process, which larch must know or stop
-implement_epic_commands::tests::epic_locks::epic_locks_tests::one_loop_per_epic_on_gitlab	-	true	1	a process that has ended, or one without an effect
-implement_epic_commands::tests::epic_locks::epic_locks_tests::protocol_one_is_unchanged_on_both_forges	-	sleep	2	another live process, which larch must know or stop
-implement_epic_commands::tests::epic_locks::epic_locks_tests::protocol_two_checkpoints_on_github	-	true	1	a process that has ended, or one without an effect
-implement_epic_commands::tests::epic_locks::epic_locks_tests::protocol_two_checkpoints_on_gitlab	-	true	1	a process that has ended, or one without an effect
 implement_epic_commands::tests::epic_locks::epic_locks_tests::the_loops_process_is_found_past_the_shells	-	ps	5	asks the system about a real process
 implement_epic_commands::tests::epic_locks::epic_locks_tests::the_loops_process_is_found_past_the_shells	-	sh	1	a live process of a job or a script that larch starts
-implement_epic_commands::tests::interrupted_lifts::interrupted_lifts_tests::a_dead_lift_s_process_number_that_another_program_has_now_holds_nothing	-	ps	2	asks the system about a real process
-implement_epic_commands::tests::interrupted_lifts::interrupted_lifts_tests::a_dead_lift_s_process_number_that_another_program_has_now_holds_nothing	-	sleep	1	another live process, which larch must know or stop
-implement_epic_commands::tests::interrupted_lifts::interrupted_lifts_tests::a_dead_lift_s_process_number_that_another_program_has_now_holds_nothing	-	true	1	a process that has ended, or one without an effect
-implement_epic_commands::tests::interrupted_lifts::interrupted_lifts_tests::a_project_not_known_to_be_clean_is_not_landed_in	-	true	5	a process that has ended, or one without an effect
-implement_epic_commands::tests::interrupted_lifts::interrupted_lifts_tests::a_stop_during_the_recovery_waits_for_no_queue	-	true	1	a process that has ended, or one without an effect
-implement_epic_commands::tests::interrupted_lifts::interrupted_lifts_tests::a_stop_during_the_recovery_waits_for_the_restore_and_lands_nothing	-	true	1	a process that has ended, or one without an effect
-implement_epic_commands::tests::interrupted_lifts::interrupted_lifts_tests::the_next_landing_restores_what_a_killed_one_left_before_it_merges	-	true	1	a process that has ended, or one without an effect
-implement_epic_commands::tests::landing_queue::landing_queue_tests::a_dead_holders_lock_is_taken_over_and_a_late_reader_spares_a_live_one	-	true	2	a process that has ended, or one without an effect
-implement_epic_commands::tests::landing_queue::landing_queue_tests::a_dead_holders_lock_taken_over_past_the_limit_is_let_go	-	sleep	2	another live process, which larch must know or stop
-implement_epic_commands::tests::landing_queue::landing_queue_tests::a_dead_holders_lock_taken_over_past_the_limit_is_let_go	-	true	2	a process that has ended, or one without an effect
-implement_epic_commands::tests::landing_queue::landing_queue_tests::a_dead_waiters_ticket_is_passed_over_and_a_stopped_waiter_gives_up	-	sleep	2	another live process, which larch must know or stop
-implement_epic_commands::tests::landing_queue::landing_queue_tests::a_dead_waiters_ticket_is_passed_over_and_a_stopped_waiter_gives_up	-	true	2	a process that has ended, or one without an effect
-implement_epic_commands::tests::landing_queue::landing_queue_tests::a_landing_whose_ticket_is_removed_takes_another_at_the_back	-	sleep	4	another live process, which larch must know or stop
-implement_epic_commands::tests::landing_queue::landing_queue_tests::a_line_with_an_unreadable_start_keeps_another_users_live_process	-	true	1	a process that has ended, or one without an effect
-implement_epic_commands::tests::landing_queue::landing_queue_tests::a_lock_let_go_in_the_last_poll_is_not_taken_past_the_limit	-	sleep	6	another live process, which larch must know or stop
-implement_epic_commands::tests::landing_queue::landing_queue_tests::a_long_wait_for_the_lock_leaves_a_whole_ci_wait	-	sleep	2	another live process, which larch must know or stop
-implement_epic_commands::tests::landing_queue::landing_queue_tests::a_reused_pid_holds_neither_the_lock_nor_a_place_in_the_queue	-	sleep	2	another live process, which larch must know or stop
-implement_epic_commands::tests::landing_queue::landing_queue_tests::a_second_landing_waits_behind_the_holder_and_a_third_project_runs	-	sleep	2	another live process, which larch must know or stop
-implement_epic_commands::tests::landing_queue::landing_queue_tests::a_take_over_under_way_holds_off_another_and_a_dead_takers_marker_does_not	-	true	1	a process that has ended, or one without an effect
-implement_epic_commands::tests::landing_queue::landing_queue_tests::landings_take_the_lock_in_the_order_they_asked	-	sleep	6	another live process, which larch must know or stop
-implement_epic_commands::tests::landing_queue::landing_queue_tests::three_takers_racing_a_dead_holders_lock_leave_it_to_one	-	true	1	a process that has ended, or one without an effect
-implement_epic_commands::tests::loop_ledger::loop_ledger_tests::a_tripwire_stop_prints_its_trip_and_a_command_that_runs	-	sh	2	a live process of a job or a script that larch starts
 implement_epic_commands::tests::real_trees::real_trees_tests::a_conflict_of_table_rows_alone_is_the_same_change	with-git	git	27	what the installed git does under a user's hooks and environment
 implement_epic_commands::tests::real_trees::real_trees_tests::a_merged_prs_recorded_base_serves_and_the_clone_is_removed	with-git	git	32	what the installed git does under a user's hooks and environment
 implement_epic_commands::tests::real_trees::real_trees_tests::the_users_hooks_and_the_callers_environment_reach_no_temporary_repository	-	self	1	runs two tests again in a process with a user's hooks and environment
@@ -113,7 +67,6 @@ implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_
 implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	-	git	37	the owner's whole way with the installed git and real programs, once a forge
 implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	-	make	2	the owner's whole way with the installed git and real programs, once a forge
 implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	-	sh	1	the owner's whole way with the installed git and real programs, once a forge
-implement_epic_commands::tests::scripted_session::scripted_session_tests::the_note_append_form_passes_a_rule_note_through_a_shell_whole	-	sh	1	a live process of a job or a script that larch starts
 implement_epic_commands::tests::whole_run::checks::checks_tests::checks_through_larch_cost_what_is_listed_and_repeat_nothing	-	make	10	the check that an agent runs is make
 implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_loop_crosses_the_switch_into_a_new_protocol_2_loop	-	make	2	the check that an agent runs is make
 implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_a_runs_an_epic_from_its_plan_to_done	-	make	4	the check that an agent runs is make
@@ -122,7 +75,6 @@ implement_epic_commands::tests::whole_run::coverage::scenarios::the_live_version
 implement_epic_commands::tests::work_outside::work_outside_tests::a_works_call_has_only_its_own_clis_key	-	codex	2	the call of a panel's CLI: its start, streams and end
 implement_epic_commands::tests::work_outside::work_outside_tests::a_works_call_has_only_its_own_clis_key	-	cursor	4	the call of a panel's CLI: its start, streams and end
 implement_epic_commands::tests::work_outside::work_outside_tests::no_works_call_has_the_operators_agent_or_forge_credentials	-	self	1	runs itself again in a process with an environment of its own
-implement_leg_commands::tests::a_stale_record_whose_group_is_gone_is_refused_and_left_in_place	-	pgrep	0-1	asks for the processes of a group: by pgrep on Linux, of the kernel on macOS
 patch_commands::tests::patch_commands_tests::a_copy_below_a_linked_state_directory_is_built_used_and_listed	-	bash	1	what larch.sh and the printed commands do in bash
 patch_commands::tests::patch_commands_tests::a_copy_runs_through_its_own_launcher_beside_an_unchanged_release	-	bash	4	what larch.sh and the printed commands do in bash
 patch_commands::tests::patch_commands_tests::an_executable_that_fails_its_self_check_is_not_published	-	self-check	3	the executable that a patch installs checks itself
@@ -130,10 +82,6 @@ patch_commands::tests::patch_commands_tests::sessions_on_a_copy_and_on_the_relea
 patch_commands::tests::patch_commands_tests::the_launcher_refuses_an_override_and_a_foreign_root	-	bash	15	what larch.sh and the printed commands do in bash
 patch_commands::tests::patch_commands_tests::the_launcher_refuses_changed_evidence_before_it_runs_the_copy	-	bash	13	what larch.sh and the printed commands do in bash
 patch_commands::tests::patch_commands_tests::use_prints_the_exact_call_and_what_to_read_or_restart_for	-	bash	1	what larch.sh and the printed commands do in bash
-plan_quality_commands::tests::parse_validate_and_compose_entrypoints	-	true	1	a process that has ended, or one without an effect
-plan_quality_commands::tests::validate_plan_command_rows_covers_skip_defect_and_tier3	-	badhelp.sh	3	asks the plan's commands for their help
-plan_quality_commands::tests::validate_plan_command_rows_covers_skip_defect_and_tier3	-	demo.sh	4	asks the plan's commands for their help
-plan_quality_commands::tests::validate_plan_command_rows_covers_skip_defect_and_tier3	-	weird.sh	2	asks the plan's commands for their help
 pr_commands::coverage_tests::compact::lifecycle_commands_cover_git_and_github_success_paths	-	self	4	runs itself again in a process with an environment of its own
 rejected_analysis_commands::tests::a_live_run_stores_its_ledger_and_verdicts_where_calibration_reads_them	-	self	1	runs itself again in a process with an environment of its own
 release_build::tests::a_build_that_fails_after_the_compile_is_continued_by_the_next_call	-	cargo	8	the build stops, retries and cleans up after stand-ins of its tools
@@ -147,10 +95,6 @@ release_build::tests::only_a_failure_that_says_nothing_against_the_executable_ke
 release_build::tests::only_a_failure_that_says_nothing_against_the_executable_keeps_the_work	-	codesign	1	the build stops, retries and cleans up after stand-ins of its tools
 release_build::tests::only_a_failure_that_says_nothing_against_the_executable_keeps_the_work	-	lipo	8	the build stops, retries and cleans up after stand-ins of its tools
 release_build::tests::only_a_failure_that_says_nothing_against_the_executable_keeps_the_work	-	otool	6	the build stops, retries and cleans up after stand-ins of its tools
-release_stage::tests::validate_draft_rejects_merge_commit_drift_incomplete_assets_and_digest_failure	-	larch	1	reads what an executable prints as its version
-research_step_commands::tests::an_operator_confirms_edits_or_aborts	-	false	1	a process that fails
-research_step_commands::tests::an_operator_confirms_edits_or_aborts	-	true	1	a process that has ended, or one without an effect
-scout_commands::tests::dynamic_diff_mode_stages_context_and_publishes_the_claude_winner	-	claude.sh	1	the call of a panel's CLI: its start, streams and end
 unit_test_starts::tests::a_start_by_larchs_own_runner_fails_the_run	-	self	1	runs itself again with a start that fails the run
 unit_test_starts::tests::each_listed_test_is_one_of_this_executable	-	self	1	asks itself for its tests
 validate_merged_commands::tests::prepare_selects_squash_merges_from_a_history_without_merge_commits	-	self	1	runs itself again in a process with an environment of its own

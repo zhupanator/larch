@@ -22,6 +22,8 @@ A check that may take past 160 s, as a crate's whole tests do, is a job too, nev
 
 Write every report file with a shell heredoc, because the Write tool refuses subagent report files.
 
+Report facts for the next agent, with no narrative: nobody watches a step run. Keep each failed attempt, workaround and larch bug met, what was and wasn't checked, and what triggers a failure. Leave out filler, never a condition, negation, number, name or doubt.
+
 Stop only what you started, by its own handle: the background task's stop, or `kill` of the pid that `$!` gave. Never stop a process by a name or a pattern (`pkill`, `pkill -f`, `killall`, `kill $(pgrep …)`): every agent of the run shares this machine, and a pattern stops other steps' processes, which they read as failures.
 
 ## What you fix
@@ -57,8 +59,8 @@ Write these lines to `{{clone}}/.git/scratch/fixer-{{round}}.md` first, then, as
 round: {{round}}
 head: <each PR's head after its push, 40 hex digits, or - for a PR merged already; comma-separated in the PRs' order>
 answers: {{step_dir}}/candidate-answers-{{round}}.md fixed <n> disputed <n> later <n>
-changed: <what you changed, in a line>
-checks: <each check you ran and its result, ;-separated, or none>
+changed: <what you changed, each failed attempt and each workaround, in a line>
+checks: <each check you ran and its result, and what you left unchecked, ;-separated, or none>
 ```
 
 Hand back the same lines.

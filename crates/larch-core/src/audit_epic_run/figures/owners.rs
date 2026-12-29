@@ -5,6 +5,7 @@
 //! [`transcripts`]'s.
 
 mod transcripts;
+mod work;
 
 use super::cost::paid;
 use super::{
@@ -65,6 +66,7 @@ pub fn write(run: &Run, page: &mut Page<'_>) {
         for name in [CONTEXTS, START, LIMITED, SHARED]
             .into_iter()
             .chain(transcripts::TABLES)
+            .chain(work::TABLES)
         {
             page.heading(3, name);
             page.text(sentences::NO_COST_ROWS);
@@ -79,6 +81,7 @@ pub fn write(run: &Run, page: &mut Page<'_>) {
     owners.limited(page);
     owners.shared(page);
     transcripts::write(run, page);
+    work::write(&owners, page);
 }
 
 /// `text`'s first word, which a colon can end.

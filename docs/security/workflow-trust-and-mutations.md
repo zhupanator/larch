@@ -1348,6 +1348,15 @@ pointer or unavailable lease makes age-based cleanup fail closed. Retention is
 not a lock for an unknown or unreferenced stale session. Stale private session
 state can be deleted permanently when it passes those gates.
 
+`/implement-epic`'s step owners and fixers run as `larch:epic-owner` and
+`larch:epic-fixer`, which hold file, search and shell tools and no MCP tool, no
+skill and no SendMessage. The fixer has no Agent tool, so it can delegate
+nothing. The host can't limit which agents an owner starts: its brief does. The
+tool list is no sandbox, since both have Bash: what they may push, merge or
+delete rests on the brief, larch's commands and the operator's permission rules,
+as before. On a host without these types they run as `general-purpose`, with
+every tool of the session, under the same brief.
+
 `/implement-epic`'s `clean` deletes only the entries of a merged step's
 `steps/<step>/clones/` directories in the run directories of the same epic
 beside the current run. Those entries are the directories `brief` makes for

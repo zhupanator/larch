@@ -106,6 +106,7 @@ skill-steps <n|none>
 bindings <n> of <sessions>
 transcripts <n read> of <n drivers bound>
 owners <n read> of <n>
+fixers <n read> of <n>
 skill-agents <n read> of <n>
 merges <n|none>
 followups <n|none>
@@ -116,7 +117,7 @@ evidence <path>
 verdict <audit|nothing-to-audit|nothing-readable>
 ```
 
-`none` means the epic holds no such record, and `steps ?` that its `state` block can't be read. `timeline` counts distinct steps, and `skill-steps` the hand-back rows. `bindings` counts the sessions with a binding on this machine, and `transcripts` the drivers those bindings name. `owners` and `skill-agents` count the rows of role `own` and `skill` in `agents.tsv`, and how many of their transcripts were read. `merges` counts repositories, `followups` and `bugs` rows, and `asked` the forge reads of [what the forge knows](#what-the-forge-knows). `skills` counts the rows of `skill-commits.tsv`: `none` means there is no session to start from, and `?` that upstream can't answer. The verdict is `audit` when at least one session is readable (any one record of it can be read, or a whole block with no fault), `nothing-to-audit` when the epic has no marked session comment at all, and `nothing-readable` when every one was ignored or faulty.
+`none` means the epic holds no such record, and `steps ?` that its `state` block can't be read. `timeline` counts distinct steps, and `skill-steps` the hand-back rows. `bindings` counts the sessions with a binding on this machine, and `transcripts` the drivers those bindings name. `owners`, `fixers` and `skill-agents` count the rows of role `own`, `fix` and `skill` in `agents.tsv`, and how many of their transcripts were read. `merges` counts repositories, `followups` and `bugs` rows, and `asked` the forge reads of [what the forge knows](#what-the-forge-knows). `skills` counts the rows of `skill-commits.tsv`: `none` means there is no session to start from, and `?` that upstream can't answer. The verdict is `audit` when at least one session is readable (any one record of it can be read, or a whole block with no fault), `nothing-to-audit` when the epic has no marked session comment at all, and `nothing-readable` when every one was ignored or faulty.
 
 ### What is trusted
 
@@ -183,6 +184,10 @@ Dollars are known (`12.30`), at least (`≥ 12.30`) or unknown (`?`), as [the co
 | `owner-gaps.tsv` | `session agent item description time gap written kind name` |
 | `skill-handoffs.tsv` | `session agent item description transcript finished outstanding` |
 | `notices.tsv` | `session agent item time child child_description operation` |
+| `agent-work.tsv` | `session agent item role description transcript work opening requests calls commands asked_type type asked_model model asked_effort effort` |
+| `agent-operations.tsv` | `session agent item role description operation requests calls commands output read written cost` |
+| `agent-moments.tsv` | `session agent item role description time moment context` |
+| `agent-reads.tsv` | `session agent item role description source reads lines characters whole part again` |
 
 - **Sessions** are in start order. `started` to `note` come from the session's own row of protocol 2's session table. `requests`, `over200k`, `rewrites`, `driver` and `total` add the loop driver's row, when that row has figures.
 - **A version-58 session** has no session row. `started` is its key's time, `ended` its agents' latest `last`, and `requests`, `driver`, `agents` and `total` are summed from its agent rows. Every other column is `-`.
@@ -291,7 +296,7 @@ The reads are made one after another: one for each later commit, and two or thre
 
 ### The owners' and skill steps' transcripts
 
-The last four tables come from the transcripts of each session's step owners (the rows of role `own` in `agents.tsv`) and skill-step agents (role `skill`). They say what filled an owner's context, what it waited on, and where a skill run stalled.
+`owner-contexts.tsv`, `owner-gaps.tsv`, `skill-handoffs.tsv` and `notices.tsv` come from the transcripts of each session's step owners (the rows of role `own` in `agents.tsv`) and skill-step agents (role `skill`). They say what filled an owner's context, what it waited on, and where a skill run stalled.
 
 An agent's transcript is found by its id, as the session agent's is: `subagents/agent-<id>.jsonl` beside the loop driver's, where the binding lists the id. It is found under the same rules, and read whole by the same reader. A version-58 row has no id, so nothing is found for it. An agent whose transcript isn't found has one row with `transcript` `no` and `-` after it in `owner-contexts.tsv` or `skill-handoffs.tsv`, and none in the other two tables. A refused or unreadable file is a `transcript` fault of that agent alone.
 
@@ -313,6 +318,36 @@ A command is read as a shell reads it. Quotes and escapes are taken off, and par
 - **`notices.tsv`** has one row for each notice a skill-step agent got that an agent `is waiting on its own background work`. `child` and `child_description` are that agent's id and description. `operation` is the call it had last put in the background by then: one started with `run_in_background`, an agent launched there, or one the harness moved there, as the call's result says. A message with several notifications has a row for each that is such a notice. The call is found in the child's own transcript beside the others, by its id. `operation` is `unknown` when that transcript isn't found or holds no such call.
 
 These tables hold no text of a message beyond the agents' descriptions and the values of a hand-off's `finished:`, `waiting:` and `waiting for:` lines.
+
+### What the owners and fixers did
+
+The four `agent-` tables come from the transcripts of each session's owners and fixers (roles `own` and `fix`), found and read as above. An agent whose transcript isn't found has one row in `agent-work.tsv`, with `transcript` `no` and `-` for what only its transcript tells, and none in the other three. A figure that isn't known is `-`, never 0. That holds for each figure a gap in a transcript touches, the gaps being those that [the costs](implement-epic.md#whether-a-cost-is-known) are read with:
+
+- **A request whose usage is incomplete** (no `input_tokens`, say) is counted, and its tokens aren't known: neither are its `context`, the `opening` when it is the first, nor the `output`, `read`, `written` and `cost` of its operation.
+- **A request that is left out** (no usage on any of its lines, a `null` being none, or no id, or a malformed line that may be one, as the last line of a running agent's can be) leaves unknown every count, token and cost of the agent, its `work` unless another request shows it is `engineering`, and the `opening` when it may come before the first request read. The agent has a row `unread` in `agent-operations.tsv` and `agent-moments.tsv` for what is left out. A malformed line does the same to `agent-reads.tsv`.
+- **A tier or speed the prices aren't for** leaves each `cost` unknown.
+
+The rest stays, such as the model observed.
+
+- **`agent-work.tsv`** has one row for each agent. `work` is `engineering` when a request of it edited, committed or pushed something, else `procedural`: an owner that only reviewed, waited and landed. `opening` is the context of its first request. `requests` are model requests, `calls` tool calls, and `commands` the programs its Bash calls ran, as the shell reader above splits them. `asked_type`, `asked_model` and `asked_effort` are what the `Agent` call that started it asked for, read in the session agent's or an owner's transcript. `type`, `model` and `effort` are what the host wrote on the agent's own lines, joined by commas when they changed. The tables never take what was asked for what was observed.
+- **`agent-operations.tsv`** counts each request once, by the first that applies to any of its calls:
+
+  | `operation` | The call |
+  |---|---|
+  | `wait` | `larch implement-epic wait`, `await-file` or `ci-wait`, `larch bgjob wait`, or `sleep` |
+  | `agent` | one that starts an agent |
+  | `push` | `git push`, or `larch pr create` |
+  | `check` | `larch checks run` or `checks find`, `cargo`, `make`, `agent-lint`, `pre-commit` or `rustfmt` |
+  | `edit` | `Edit`, `Write` or `NotebookEdit`, `sed -i`, `perl -i`, `patch`, or `git commit`, `apply`, `merge`, `cherry-pick` or `revert` |
+  | `forge` | `gh` or `glab` |
+  | `larch` | any other `larch` |
+  | `read` | `Read`, `Grep` or `Glob`, a command that prints or searches files, or any other `git` |
+  | `other` | anything else, such as a Python script, which may read or write |
+  | `text` | none |
+
+  `output`, `read` and `written` are its tokens: output, read from the cache, and written to it. `cost` prices them at the prices shipped with the larch that reads the epic, whatever the session recorded, and is `-` once a request has no price there.
+- **`agent-moments.tsv`** has one row for each push and repair decision, with the request's context: `push`, `triage` (`implement-epic settle`), `red` (`implement-epic checks red`) and `fixer` (the start of a fixer).
+- **`agent-reads.tsv`** has one row for each `source` an agent printed: `rules` (`AGENTS.md`, `CLAUDE.md` and the files they name, `CONTRIBUTING.md`, the architectural files), `brief` (`brief-*.md`), `contract` (`docs/implement-epic.md`), `help` (`--help`), `source` (any other file, and `git show` and `git diff`), and `mixed` for one call that printed several of them. A printer that only reads a pipe isn't counted. `again` is the characters read again: lines within a run of 5 or more that the agent had printed before, by any command and past any line numbers, since its last compaction. A changed line breaks the run, so what is counted is unchanged. Shorter repeats are not counted. `whole` is how many reads held nothing new, and `part` how many overlapped an earlier one. None of it tells whether a read was needed.
 
 ## `rounds`
 
@@ -494,6 +529,14 @@ They stand under *Owners*. An owner is a cost row of role `own` with an item, na
 - ***Owners' context by source***: what filled the owners' contexts, in characters, from `owner-contexts.tsv`. *Read again* is each character times the requests its owner sent after it was added, up to its next compaction or its end. The first 20 sources have a row each, the others one row together.
 - ***Owners' gaps, by the call before***: the owners' requests sent more than 300 seconds after the one before, and those that wrote their context again, by the tool call before them, from `owner-gaps.tsv`. A gap's time alone doesn't show that the cache lapsed; a context written again does.
 
+- ***Engineering agents by kind***: owners and fixers from `agent-work.tsv`, by whether an owner was its step's first or a successor, and engineering or procedural. A successor is told as in *Successors' start*: another owner of the step, of any session, sent its first request before it. Its name doesn't tell, since each session may count a step's owners from the start again. An owner is of *place unknown* when its own first request isn't recorded, or that of another owner of its step that may have come before it. An owner whose transcript wasn't read, or leaves out a request that may have been engineering, is of unknown work. *Dollars* are the recorded costs of all the row's agents. The means, the counts and the waits, with their dollars, are of the transcripts read alone.
+- ***Engineering requests by operation***: `agent-operations.tsv` by role and operation. With an `unread` row, each figure of its role's rows is `≥` what is known, since what was left out may belong in any of them; a share is `-`. The two tables below do the same.
+- ***Context at pushes and repair decisions***: `agent-moments.tsv` by role and moment, with the mean and the highest context.
+- ***Text read again***: `agent-reads.tsv` by role and source.
+- ***Asked and observed assignments***: the agents of `agent-work.tsv` by the type, model and effort asked for and observed, with their mean opening context, which compares one agent type's start with another's.
+
+In *Engineering agents by kind*, a count is `-` when a transcript read doesn't tell its part. In the three tables after it, such a sum is `≥` the parts that are known, or `-` with none. A mean is of the figures known.
+
 **Why an owner was started.** The last reason logged between the previous owner's first request and its own decides, by its first word. A reason is a note `own <n>: <reason>`, or version 58's line of phase `own <n>`. The previous owner's own, a line of its session with its number, is passed over.
 
 | First word | *Why* |
@@ -518,7 +561,7 @@ With no reason logged, the line before the owner's `start` line tells it, or wit
 | any other | `unknown: <phase>: <text>` |
 | none | `unknown: no line` |
 
-**The last two tables are one machine's.** They have figures only where `read` ran on the machine that ran the sessions and found the owners' transcripts. Elsewhere an owner's figures are `-`, or one sentence says that no transcript was found. A transcript has no evidence id of its own: each figure rests on the costs comment of the owner's session, which recorded the agent id the transcript was found by.
+**The tables from *Owners' context by source* on are one machine's.** They have figures only where `read` ran on the machine that ran the sessions and found the transcripts. Elsewhere an owner's figures are `-`, or one sentence says that no transcript was found. A transcript has no evidence id of its own: each figure rests on the costs comment of the owner's session, which recorded the agent id the transcript was found by.
 
 ### *Steps*
 
@@ -828,7 +871,7 @@ A row for each session, from the session agent's row of `drivers.tsv`. *Transcri
 
 #### The loop driver's model
 
-A row for each cost row of the loop driver. *The skill's* is `sonnet`, the model family `/implement-epic` names for its loop driver. *Same* compares each of the row's models with it by family: the model's name in lower case, without a leading `claude-`, up to its first `-`. It is `yes` where all match, `no` where none does, `mixed: <the matching models> of <n>` otherwise, and `unknown` with no model recorded. With no such row it says `None: no session ran under the loop driver.`
+A row for each cost row of the loop driver. *The skill's* is `opus`, the model family `/implement-epic` names for its loop driver. Up to version 61.2 the skill named Sonnet, though the driver runs on the operator's own session model, so an older session's row is compared with `opus` too. *Same* compares each of the row's models with it by family: the model's name in lower case, without a leading `claude-`, up to its first `-`. It is `yes` where all match, `no` where none does, `mixed: <the matching models> of <n>` otherwise, and `unknown` with no model recorded. With no such row it says `None: no session ran under the loop driver.`
 
 #### The loop driver's requests by prompt
 

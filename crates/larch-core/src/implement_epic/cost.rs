@@ -305,7 +305,7 @@ pub fn parse_transcript_as(text: &str, protocol: u8) -> Result<Transcript, Strin
 }
 
 /// [`parse_transcript_as`], a non-standard tier or speed kept as its fault.
-fn read_transcript(text: &str, protocol: u8) -> Transcript {
+pub(crate) fn read_transcript(text: &str, protocol: u8) -> Transcript {
     let mut transcript = Transcript::default();
     let mut read = Read::default();
     let two = protocol == 2;
@@ -491,11 +491,11 @@ pub(crate) fn request_id(entry: &Value, two: bool) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
-/// The request an `assistant` line records, priced or not: one with usage,
-/// an id, and a model an API request named.
+/// The request an `assistant` line records, priced or not: one with usage (a
+/// `null` is none), an id, and a model an API request named.
 pub(crate) fn read_request(entry: &Value, two: bool) -> Option<Request> {
     let message = entry.get("message")?;
-    let usage = message.get("usage")?;
+    let usage = message.get("usage").filter(|usage| !usage.is_null())?;
     if message.get("model").and_then(Value::as_str) == Some(SYNTHETIC) {
         return None;
     }

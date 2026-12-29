@@ -848,7 +848,7 @@ mod attempts_tests {
             let brief = || {
                 let brief = steps::brief_at(&args, Some("/tmp/x/larch/60.0.0")).expect("brief");
                 let path = brief.lines[0].strip_prefix("brief ").expect("path");
-                fs::read_to_string(path).expect("text")
+                super::super::expanded(&fs::read_to_string(path).expect("text"))
             };
             let start = format!("Agreed on {one} at {}, {two} at {moved}, then red", sha(11));
             let text = brief();

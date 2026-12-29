@@ -15,6 +15,7 @@ skill-steps none
 bindings 0 of 1
 transcripts 0 of 0
 owners 0 of 0
+fixers 0 of 0
 skill-agents 0 of 0
 merges 1
 followups 0

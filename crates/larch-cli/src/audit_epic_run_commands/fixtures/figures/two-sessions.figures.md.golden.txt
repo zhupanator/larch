@@ -221,6 +221,26 @@ Unknown: no owner's transcript was found on the machine that read the epic (3 ow
 
 Unknown: no owner's transcript was found on the machine that read the epic (3 owners).
 
+### Engineering agents by kind
+
+Unknown: no owner's or fixer's transcript was found on the machine that read the epic (3 agents).
+
+### Engineering requests by operation
+
+Unknown: no owner's or fixer's transcript was found on the machine that read the epic (3 agents).
+
+### Context at pushes and repair decisions
+
+Unknown: no owner's or fixer's transcript was found on the machine that read the epic (3 agents).
+
+### Text read again
+
+Unknown: no owner's or fixer's transcript was found on the machine that read the epic (3 agents).
+
+### Asked and observed assignments
+
+Unknown: no owner's or fixer's transcript was found on the machine that read the epic (3 agents).
+
 ## Steps
 
 One row a step, in the state's order. *Dollars* and *Agents* are those of the cost rows charged to the step in the sessions covered, a reviewer's CLI call among them, a line each attempt; - with none. *Risk* is the level its timeline's last risk line names, - with none. *Rounds* to *Red after agreed* are the state's: its review rounds; the findings that block and those that don't; those that *Reached the cap* of rounds; those the owner *Decided alone*; and the times CI went red after agreement. They are - for a step not reviewed. A step is reviewed when the state has a review or a round of it, or has it in review, and some session of the epic charged a review agent or a reviewer's CLI review call to it.

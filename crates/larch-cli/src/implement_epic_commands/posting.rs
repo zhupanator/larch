@@ -19,12 +19,13 @@ use larch_core::{
     implement_epic::{
         forge::{FailureKind, RunForge},
         operator_answers::{POST_AGAIN, says_post_again},
+        panel_answer::key_mark,
         panel_sessions::{self, Writer},
         publishing::Kind,
         read_optional,
         rounds::{self, IdComment},
     },
-    redact_issue_text_outbound,
+    private_key_line, redact_issue_text_outbound,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -371,6 +372,46 @@ async fn settle_unknown(
     Ok(())
 }
 
+/// Why `content` is not posted as `file`, and the way on, when it has a private
+/// key's BEGIN mark (#10119).
+fn key_refusal(file: &str, content: Option<&str>) -> Option<String> {
+    let mark = key_mark(private_key_line(content?)?);
+    let on = if by_review_cli(file) {
+        "make the same `review-cli` call again, which asks its reviewer again"
+    } else {
+        "write it in words, such as `a private key's BEGIN mark`, and post the file again"
+    };
+    Some(format!("{file} was not posted: its {mark}: {on}"))
+}
+
+/// Refuse the comment `body` of a key with no END, whose redaction drops the
+/// end of the comment: one that an older larch posted is there and is no file.
+fn refuse_cut(step: &str, body: Option<&str>, refusal: Option<&str>) -> Result<(), String> {
+    match (body, refusal) {
+        (Some(body), Some(why)) if rounds::parse_comment(step, body).is_none() => {
+            Err(why.to_owned())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The comment of `content` as `file` in its public form, and the digest of
+/// `content`; `refusal` says why there is none when its redaction fails.
+fn compose(
+    to: &Destination,
+    file: &str,
+    what: Option<&str>,
+    content: Result<&str, String>,
+    refusal: Option<&str>,
+) -> Result<(String, String), String> {
+    let content = content?;
+    let what = what.map_or_else(|| to.describe(file, content), str::to_owned);
+    let body = rounds::compose_protocol_two_comment(&to.step, file, &what, content)?;
+    let body = redact_issue_text_outbound(&body)
+        .map_err(|error| refusal.map_or_else(|| error.to_string(), str::to_owned))?;
+    Ok((body, digest(content)))
+}
+
 /// Post `content` as `file` on `to`'s PR once: what is there already, by
 /// `there` or by the records, is not posted again, and an earlier post of the
 /// file whose outcome is unknown is settled first. `content` may say why it
@@ -384,12 +425,8 @@ pub(super) async fn publish(
     there: There<'_>,
 ) -> Result<Confirmed, Unposted> {
     let (step, pr) = (to.step.as_str(), to.pr.as_str());
-    let composed = content.and_then(|content| {
-        let what = what.map_or_else(|| to.describe(file, content), str::to_owned);
-        let body = rounds::compose_protocol_two_comment(step, file, &what, content)?;
-        let body = redact_issue_text_outbound(&body).map_err(|error| error.to_string())?;
-        Ok((body, digest(content)))
-    });
+    let refusal = key_refusal(file, content.as_deref().ok());
+    let composed = compose(to, file, what, content, refusal.as_deref());
     let _lock = hold(&to.dir, file)?;
     let account = run_account(forge).await?;
     let mut rows = read(&to.dir, file)?;
@@ -407,6 +444,7 @@ pub(super) async fn publish(
             return Ok(Confirmed::There);
         }
     }
+    refuse_cut(step, kept, refusal.as_deref())?;
     let source = composed.as_ref().ok().map(|(_, source)| source);
     let redacted = last.is_none_or(|at| Some(&rows[at].source) == source);
     let stands = there(kept, &comments, &account, redacted)?;
@@ -474,6 +512,9 @@ pub(super) async fn publish(
         } else {
             Confirmed::Gone
         });
+    }
+    if let Some(why) = refusal {
+        return Err(why.into());
     }
     let refused = last
         .filter(|at| rows[*at].state == State::Refused && rows[*at].source == row.source)
@@ -734,6 +775,13 @@ pub(super) fn owed(dir: &Path, file: &str) -> Result<Option<String>, String> {
         return Ok(Some(writer.text()));
     }
     read_optional(&dir.join(owed_file(file)))
+}
+
+/// Whether the answer `file` of `text` has a private key's BEGIN mark and is
+/// owed, or may be: only its own call goes on with it, by another answer
+/// (#10119).
+pub(super) fn owes_key(dir: &Path, file: &str, text: &str) -> bool {
+    private_key_line(text).is_some() && !matches!(owed(dir, file), Ok(None))
 }
 
 /// End what [`owe`] or the writer record saved: the PR has `file`, or it was

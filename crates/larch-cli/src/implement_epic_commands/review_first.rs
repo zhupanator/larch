@@ -549,7 +549,8 @@ pub fn review_first_at(args: &ReviewFirstArgs, root: Option<&str>, effects: &Eff
     }
     let read = with_forge(&run.epic(), async |forge, _| {
         lines.extend(round_files::fetch(forge, &run, &context).await?);
-        if round_files::carries_counted(&context.dir) {
+        // An owed one is no evidence yet: its own call posts it or sets it aside.
+        if round_files::carries_unowed(&context.dir) {
             return Err(format!(
                 "round files of step {} carried from an earlier session are not verified: run `round-fetch` with the step's PRs",
                 args.step

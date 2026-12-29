@@ -518,8 +518,8 @@ pub use rebalance_tests::{
 };
 pub use redaction::{
     RedactionResult, RuntimeRedactor, SafeText, StreamingRedactionResult, SubmoduleScrubResult,
-    contains_recognized_session_tmpdir_pointer, redact, redact_run_log_payload, redact_secrets,
-    redact_secrets_only, redact_secrets_streaming, redact_sensitive_paths,
+    contains_recognized_session_tmpdir_pointer, private_key_line, redact, redact_run_log_payload,
+    redact_secrets, redact_secrets_only, redact_secrets_streaming, redact_sensitive_paths,
     scrub_submodule_findings,
 };
 pub use repo_size::{

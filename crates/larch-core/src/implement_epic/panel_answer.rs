@@ -123,6 +123,32 @@ fn marked_text(
     Ok(text)
 }
 
+/// What is wrong with a text that has a private key's BEGIN mark on `line`
+/// ([`crate::private_key_line`]). It quotes nothing of it.
+#[must_use]
+pub fn key_mark(line: usize) -> String {
+    format!(
+        "line {line} has the BEGIN mark of a private key, which is never posted, nor what follows it"
+    )
+}
+
+/// What every reviewer's prompt says of such a mark.
+pub const KEY_RULE: &str = "Never write the BEGIN mark of a private key in it, but name it in words: an answer with that mark is refused.";
+
+/// Refuse a whole `answer` with such a mark (#10119), before any of it is kept,
+/// or quoted in another fault.
+///
+/// # Errors
+/// Names the line, and how the mark is written instead.
+pub fn no_key_mark(answer: &str) -> Result<(), Fault> {
+    crate::private_key_line(answer).map_or(Ok(()), |line| {
+        Err(Fault::new(format!(
+            "the answer's {}: write it in words, such as `a private key's BEGIN mark`, and no key",
+            key_mark(line)
+        )))
+    })
+}
+
 /// The staged heads as an answer's `heads:` line gives them.
 fn staged(heads: &[Option<String>]) -> String {
     heads

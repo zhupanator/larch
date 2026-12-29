@@ -1501,8 +1501,8 @@ mod tests {
             assert!(table.row(CLI).is_none(), "look {hanging}");
             table.failing_look.get().is_none()
         };
-        let reached = (1..100).take_while(|hanging| reaches(*hanging)).count();
-        assert!((10..99).contains(&reached), "{reached} looks");
+        let looks = (1..100).take_while(|look| reaches(*look)).count();
+        assert!((10..99).contains(&looks), "{looks} looks");
 
         // With a `ps` that always hangs, a stop has two looks and signals
         // nothing. A caller's limit that the first uses up allows no second.

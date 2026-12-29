@@ -51,7 +51,9 @@ mod private_file_tests {
         set_test_programs(Arc::new(AnsweringRunner::new(|asked| {
             let ended = match asked.line()[..] {
                 ["make", "says"] => ProcessOutputBuilder::success(),
-                ["make", "fails"] => ProcessOutputBuilder::failure(2),
+                ["make", "fails"] => {
+                    ProcessOutputBuilder::failure(2).stderr("make: *** [fails] Error 3\n")
+                }
                 _ => return None,
             };
             Some(ended.stdout("a private word\n").build())

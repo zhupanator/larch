@@ -25,7 +25,9 @@ fn the_stored_metadata_is_what_cargo_says() {
     let folder = RunFolder::new();
     let root = folder.path().canonicalize().expect("real path");
     write_cargo_workspace(&root);
-    let output = Command::new("cargo")
+    // The one that larch's own calls take.
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = Command::new(cargo)
         .args(["metadata", "--format-version", "1", "--no-deps"])
         .args(["--locked", "--offline"])
         .current_dir(&root)
@@ -65,6 +67,8 @@ fn larch_reads_cargos_answer_and_tells_that_there_is_none() {
     let place = root.to_str().expect("text");
 
     let clippy = ["checks", "rust-clippy", "--repo-root", place];
+    // However the folders above it look, Cargo finds this one.
+    commit("Cargo.toml", "no manifest\n");
     commit("crates/x/src/lib.rs", "");
     let (code, _, errors) = larch(&[&clippy[..], &["crates/x/src/lib.rs"]].concat());
     assert_eq!(code, Some(1), "{errors}");

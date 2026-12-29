@@ -42,11 +42,14 @@ fn session_launcher_executes_only_supported_relative_targets() {
     .map(|(name, file, variable)| {
         let session = temporary.path().join(name);
         fs::create_dir(&session).expect("session directory");
-        fs::write(
-            session.join(file),
-            format!("{variable}={}\n", plugin.display()),
-        )
-        .expect("plugin root file");
+        // Bash reads the first of them as its own text, and `awk` the other.
+        let quote = if variable == "CLAUDE_PLUGIN_ROOT" {
+            "'"
+        } else {
+            ""
+        };
+        let line = format!("{variable}={quote}{}{quote}\n", plugin.display());
+        fs::write(session.join(file), line).expect("plugin root file");
         fs::write(session.join("larch-run.sh"), LAUNCHER).expect("launcher");
         session
     });

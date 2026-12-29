@@ -1306,14 +1306,12 @@ mod tests {
         BootstrapOptions, LARCH_RUN_SH, activatable_run_id, first_kv_value, is_help, parse_routing,
         parse_routing_envelope, shell_assignments, valid_claude_pid, write_larch_run_sh,
     };
-    #[cfg(unix)]
-    #[cfg(unix)]
     use std::{ffi::OsString, fs, process::ExitCode};
 
     /// Name each interpreter that a command of the launcher text runs.
     ///
-    /// The `production-cargo-run` rule scans on-disk runtime files, so it never
-    /// reads the launcher this module embeds as a string.
+    /// The `production-cargo-run` rule scans the files of the runtime, so it never
+    /// reads the launcher, which this module embeds from `assets/`.
     fn launcher_interpreters(launcher: &str) -> Vec<String> {
         let tree = larch_lint::syntax::parse_bash(launcher).expect("launcher is valid Bash");
         larch_lint::syntax::leaf_bash_commands(&tree)

@@ -72,6 +72,7 @@ impl Sandbox {
             .env("LARCH_TEST_BGJOB_OWNER_GRACE_S", "0.2")
             .env("LARCH_TEST_BGJOB_DAEMON_POLL_INTERVAL_S", "0.1")
             .env("MAKEFLAGS", "-i")
+            .env("LC_ALL", "C")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -336,7 +337,9 @@ fn a_time_limit_ends_the_check_and_all_it_started_and_keeps_what_it_said() {
             scope.spawn(move || {
                 let trap = if own { "trap 'exit 2' TERM\n" } else { "" };
                 let (sandbox, code, answer) = stopped_at_its_limit(&format!("{trap}{PASS}{LINGER}"));
-                Sandbox::assert_gone(&sandbox.pids());
+                let pids = sandbox.pids();
+                assert_eq!(pids.len(), 2, "{pids:?}");
+                Sandbox::assert_gone(&pids);
                 let record = sandbox.record();
                 assert_eq!((code, record.exit), (Some(83), 83), "{answer}");
                 assert_eq!((record.end, record.verdict), (CheckEnd::TimedOut, Verdict::TimedOut));
@@ -785,7 +788,9 @@ fn make_rust_check_passes_only_on_its_evidence() {
             let log = String::from_utf8(sandbox.bytes("stderr.log")).expect("log");
             let end = log.strip_prefix("error: a lint\nRUST_CLIPPY_HOOK_RAN=false REASON=clippy-failed\n");
             let end = end.unwrap_or_else(|| panic!("{log}"));
-            assert_eq!(end.replace("[Makefile:3: ", "["), "make: *** [rust-check] Error 101\n");
+            let place = end.strip_prefix("make: *** [").and_then(|end| end.strip_suffix("rust-check] Error 101\n"));
+            let place = place.unwrap_or_else(|| panic!("{log}"));
+            assert!(place.is_empty() || place.starts_with("Makefile:"), "{log}");
         }
     }
 }

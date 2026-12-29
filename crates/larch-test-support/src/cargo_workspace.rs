@@ -64,5 +64,9 @@ pub fn write_cargo_workspace(root: &Path) {
 /// What `cargo metadata --no-deps` says of the workspace at `root`, a real path.
 #[must_use]
 pub fn stored_cargo_metadata(root: &Path) -> String {
-    include_str!("../fixtures/cargo-metadata.json").replace(PLACE, &root.display().to_string())
+    let root = root.display().to_string();
+    let url = |root: &str| format!("path+file://{root}/");
+    include_str!("../fixtures/cargo-metadata.json")
+        .replace(&url(PLACE), &url(&root.replace(' ', "%20")))
+        .replace(PLACE, &root)
 }

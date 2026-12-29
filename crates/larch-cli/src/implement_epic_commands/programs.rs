@@ -54,7 +54,7 @@ mod given {
         ExternalProcessRunner, ProcessCancellation, ProcessError, ProcessErrorKind, ProcessFuture,
         ProcessOutput, ProcessRequest,
     };
-    use std::io::{Read as _, Write as _};
+    use std::io::{Read as _, Write};
     use std::{
         cell::RefCell,
         future::Future,
@@ -245,8 +245,9 @@ mod given {
     /// Write what a given runner answered to `sinks`. The output left has no bytes,
     /// and a stream of it is cut off when its sink refused some.
     fn pour(output: &ProcessOutput, sinks: &mut ProcessSinks) -> ProcessOutput {
-        let stdout = sinks.stdout.write_all(output.stdout());
-        let stderr = sinks.stderr.write_all(output.stderr());
+        let said = |sink: &mut dyn Write, bytes| sink.write_all(bytes).and_then(|()| sink.flush());
+        let stdout = said(&mut sinks.stdout, output.stdout());
+        let stderr = said(&mut sinks.stderr, output.stderr());
         ProcessOutput::new(
             output.status(),
             Vec::new(),

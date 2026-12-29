@@ -61,12 +61,16 @@ async fn read(
         text.push_str(&comment.body);
     }
     let mut named = issues_named(&text, &projects);
-    named.retain(|other| *other != issue.reference && *other != epic);
+    let own = [&issue.reference, &epic];
+    named.retain(|other| !own.iter().any(|own| own.eq_ignore_ascii_case(other)));
 
     let mut list = String::new();
     let mut staged = 0;
     for other in named {
-        let entry = if staged == REFERRED_MAX {
+        let entry = if !project_of(&other).is_some_and(|project| projects.contains(&project)) {
+            // Its text may not be for this step's readers.
+            Err("its project is outside the run".to_owned())
+        } else if staged == REFERRED_MAX {
             Err(format!("only the first {REFERRED_MAX} are staged"))
         } else {
             referred(forge, &other).await?

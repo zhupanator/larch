@@ -14,12 +14,13 @@ use larch_core::implement_epic::{
     checks::Files,
     forge::{ChangeRequest, ChangeState, FailureKind, RunForge},
     inputs::{self, Inputs},
+    landing::holds,
     read_evidence,
     reviewed::{list_round, reviewer_file},
     rounds,
     staging::is_full_id,
     step_panel,
-    table::project_of,
+    table::{Step, project_of},
 };
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -410,6 +411,47 @@ pub(super) async fn complete(
         }
     }
     Ok(prs)
+}
+
+/// Refuse a PR of `given` that the state does not list as `step`'s and that is
+/// not of its [`complete`] set: one opened since the last hand-back is, once a
+/// round reserved it (#10081).
+///
+/// # Errors
+/// That refusal, and a file or a forge read that fails.
+pub(super) async fn hold_own(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+    given: &[String],
+) -> Result<(), String> {
+    if given.iter().all(|pr| step.mr.contains(pr)) {
+        return Ok(());
+    }
+    let name = &step.name;
+    let dir = run.step_dir(name)?;
+    let files = trusted(&dir)?;
+    let own = complete(forge, run, name, &dir, &files).await?;
+    let other = |pr: &&String| !step.mr.contains(*pr) && !own.contains(*pr);
+    let Some(pr) = given.iter().find(other) else {
+        return Ok(());
+    };
+    let change = forge.read_change(pr).await;
+    let change = change.map_err(|error| format!("cannot read {pr}: {error}"))?;
+    let why = foreign(forge, run, name, &dir, &files, &change).await?;
+    Err(why.unwrap_or_else(|| {
+        format!("no round of step {name} names {pr}: reserve one with `round --prs` first")
+    }))
+}
+
+/// The PRs of `step`, in order: `given` when it holds each that the state
+/// lists, else the state's. [`hold_own`] judges those the state does not list.
+pub(super) fn listed(step: &Step, given: &[String]) -> Vec<String> {
+    if holds(given, &step.mr) {
+        given.to_vec()
+    } else {
+        step.mr.clone()
+    }
 }
 
 /// Whether something but the call shows `change` to be `step`'s, by the rule of

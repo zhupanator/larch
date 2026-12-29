@@ -43,6 +43,11 @@ struct Waiter<'a> {
     iid: String,
     how: How,
     began: i64,
+    /// When the time that CI has to come began: with the wait, or with the
+    /// first poll that shows a head the change showed late.
+    shown_since: i64,
+    /// Whether the last poll found the head shown late.
+    late: bool,
     notes: &'a mut Vec<String>,
     retries: BTreeMap<String, u32>,
     rerun: Vec<Check>,
@@ -117,6 +122,11 @@ impl<'a> Waiter<'a> {
         u64::try_from(self.pace.now() - self.began).unwrap_or(0)
     }
 
+    /// How long the change has shown the head.
+    fn shown_for(&self) -> u64 {
+        u64::try_from(self.pace.now() - self.shown_since).unwrap_or(0)
+    }
+
     fn limit_at(&self) -> i64 {
         self.began + i64::try_from(limits::CI_LIMIT_SECONDS).unwrap_or(i64::MAX)
     }
@@ -188,8 +198,14 @@ impl<'a> Waiter<'a> {
         // A short head is refused whatever the state: a prefix of a merged
         // change's head would otherwise wait to the limit.
         if change.state == ChangeState::Open || ci::full_sha(head).is_err() {
-            if self.shown_late(&change).await? {
+            let was_late = self.late;
+            self.late = self.shown_late(&change).await?;
+            if self.late {
                 return Ok(None);
+            }
+            if was_late {
+                self.shown_since = self.pace.now();
+                self.absent_since = self.shown_since;
             }
             ci::head_check(head, pr, &change.head).map_err(|why| {
                 let kind = if ci::full_sha(head).is_ok() {
@@ -335,7 +351,7 @@ impl<'a> Waiter<'a> {
                 Decision::Final(CiVerdict::Red)
             }
         } else {
-            ci::decide(checks, &self.retries, elapsed, requires_checks)
+            ci::decide(checks, &self.retries, self.shown_for(), requires_checks)
         };
         match decision {
             Decision::Final(verdict) => {
@@ -473,11 +489,11 @@ impl<'a> Waiter<'a> {
         open: bool,
         unshown: Option<&Unshown>,
     ) -> Result<Option<CiResult>, CiStop> {
-        let elapsed = self.elapsed();
+        let shown_for = self.shown_for();
         let due = open
             && self.how.start
             && self.first_try.is_none()
-            && elapsed >= limits::CI_START_SECONDS;
+            && shown_for >= limits::CI_START_SECONDS;
         if self.forge.kind() == ForgeKind::GitHub {
             if due {
                 self.try_start().await?;
@@ -490,7 +506,7 @@ impl<'a> Waiter<'a> {
                 .unregistered(&change.base, unshown, &BTreeSet::new())
                 .await;
         }
-        if elapsed < limits::CI_NONE_PROBE_SECONDS {
+        if shown_for < limits::CI_NONE_PROBE_SECONDS {
             return Ok(None);
         }
         let configured = if let Some(configured) = self.configured {
@@ -684,6 +700,8 @@ pub(super) async fn gated_wait_after(
         iid,
         how,
         began: pace.now(),
+        shown_since: pace.now(),
+        late: false,
         notes,
         retries: BTreeMap::new(),
         rerun: Vec::new(),

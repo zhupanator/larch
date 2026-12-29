@@ -1013,6 +1013,70 @@ mod fixer_limit_tests {
         assert_eq!(fs::read_to_string(&answers).expect("answers"), good);
     }
 
+    /// #10081: a fixer fixes on a PR opened since the last hand-back too, and
+    /// one of another step is refused.
+    #[test]
+    fn fixer_check_takes_a_pr_opened_since_the_last_hand_back() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let world = world(kind, 2);
+            let n = names(kind);
+            let pr = format!("{}{}11", n.app, n.change);
+            world.forge.add_project(n.app);
+            world.forge.add_change(&pr, "5-more", HEAD);
+            let mut table = world.run.table().expect("table");
+            let step = table.get("s4").expect("s4").clone();
+            let sibling = Step::new("s5", StepKind::Issue, step.issue.as_deref());
+            table.steps.push(sibling);
+            world.run.save_table(&table).expect("table");
+            let prs = [step.mr, vec![pr.clone()]].concat();
+            let reserved = format!("2026-01-01T00:00:00Z\t{}\n", prs.join(","));
+            put(&world, "round-3", &reserved);
+            put(&world, "findings-3.md", FINDINGS);
+            put(&world, "decisions-3.md", "## 3. later: a separate issue\n");
+            let heads = format!("{HEAD},{OTHER},{HEAD}");
+            let file = fixer_file(&world, "3", &heads);
+            put(
+                &world,
+                "fixer-3.md",
+                &file.replace("fixed 2 disputed 0 later 2", "fixed 3 disputed 0 later 1"),
+            );
+            let answers = "## 1. fixed in abc1234\n## 2. fixed in abc1234\n## 3. later\n## 4. fixed in abc1234\n";
+            put(&world, "candidate-answers-3.md", answers);
+            let checked = |prs: &[String]| {
+                fixer_check(&FixerCheckArgs {
+                    run: world.run.dir.clone(),
+                    step: "s4".to_owned(),
+                    round: 3,
+                    prs: prs.to_vec(),
+                })
+            };
+            let refused = checked(&prs).expect_err("nothing shows it");
+            assert!(
+                refused.contains("is not shown to be step s4's"),
+                "{refused}"
+            );
+            let words = format!("part of {}", n.app.to_owned() + "#5");
+            let mut state = world.forge.state();
+            state.changes.get_mut(&pr).expect("pr").description = words;
+            drop(state);
+            // The parts of a split share an issue.
+            table.get_mut("s5").expect("s5").mr = vec![pr.clone()];
+            table.get_mut("s5").expect("s5").head = vec![HEAD.to_owned()];
+            world.run.save_table(&table).expect("table");
+            let refused = checked(&[]).expect_err("a sibling's");
+            assert!(refused.contains("it is step s5's"), "{refused}");
+            table.get_mut("s5").expect("s5").mr.clear();
+            table.get_mut("s5").expect("s5").head.clear();
+            world.run.save_table(&table).expect("table");
+            // By `--prs` and by the round's reservation alike.
+            for prs in [&prs[..], &[]] {
+                let outcome = checked(prs).expect("fixer-check");
+                assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+                assert_eq!(outcome.lines[1], format!("heads {heads}"));
+            }
+        }
+    }
+
     #[test]
     fn fixer_check_holds_the_fixer_to_the_decisions_on_github() {
         checking_the_fixer(ForgeKind::GitHub);

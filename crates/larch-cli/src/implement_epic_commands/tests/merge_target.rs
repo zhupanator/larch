@@ -3,16 +3,17 @@
 //! owner's clone; and `checks same` judging what it merged.
 #[cfg(test)]
 mod merge_target_tests {
-    use super::super::{World, block_on, lines, names};
+    use super::super::{FakeWorkspace, World, block_on, check, lines, names, reviewed_at};
     use crate::implement_epic_commands::{
         MergeTargetArgs, RoundArgs, Run, Verb,
         checks::{self, ChecksArgs},
-        landing::record_landing,
+        landing::{land_given, record_landing},
         merge_target::merge_target_verb,
         round_files::{reserve_kept, round},
     };
     use clap::Parser;
     use larch_core::implement_epic::{
+        ci::Conclusion,
         forge::ForgeKind,
         table::{Review, StateTable, Step, StepKind, StepState},
     };
@@ -610,14 +611,11 @@ mod merge_target_tests {
             step.head = Vec::new();
             world.run.save_table(&table).expect("table");
             // The reservation takes a PR named for the step's issue.
-            let named = |branch: &str| {
-                let mut state = world.forge.state();
-                let change = state.changes.get_mut(&pr).expect("pr");
-                branch.clone_into(&mut change.branch);
-                "part of #2".clone_into(&mut change.description);
-                drop(state);
-            };
-            named("2-feature");
+            let mut state = world.forge.state();
+            let change = state.changes.get_mut(&pr).expect("pr");
+            "2-feature".clone_into(&mut change.branch);
+            "part of #2".clone_into(&mut change.description);
+            drop(state);
             let reserved = lines(round(&RoundArgs {
                 dir: None,
                 run: Some(world.run.dir.clone()),
@@ -625,7 +623,7 @@ mod merge_target_tests {
                 prs: vec![pr.clone()],
             }));
             assert_eq!(reserved.last(), Some(&"round 1".to_owned()), "{reserved:?}");
-            named("feature");
+            git(&repos.clone(), &["branch", "-q", "-m", "2-feature"]);
             assert_eq!(lines(merge(&world, &repos, &pr, 1)).len(), 2);
             assert_eq!(
                 step_file(&world, "findings-1.md"),
@@ -637,12 +635,14 @@ mod merge_target_tests {
                     "-",
                     &format!("{pr} conflicts with main at landing")
                 )
+                .replace("into feature", "into 2-feature")
             );
         }
     }
 
     /// #10081: a PR opened since the last hand-back is not in the state yet.
-    /// The round's reservation, which takes only a PR of the step, has it.
+    /// The round's reservation has it, and the landing takes it (#10081). One
+    /// of a sibling step, whose issue is the same, neither takes.
     #[test]
     fn a_pr_opened_since_the_last_hand_back_is_the_steps() {
         for kind in KINDS {
@@ -659,7 +659,23 @@ mod merge_target_tests {
             let step = table.get_mut("s1").expect("s1");
             step.mr = vec![earlier.clone()];
             step.head = vec![recorded.clone()];
+            let theirs = format!("{project}{}8", names(kind).change);
+            let mut sibling = Step::new("s2", StepKind::Issue, step.issue.as_deref());
+            sibling.state = StepState::Review;
+            sibling.mr = vec![theirs.clone()];
+            sibling.head = vec!["f".repeat(40)];
+            table.steps.push(sibling);
             world.run.save_table(&table).expect("table");
+            let words = format!("part of {project}#2");
+            world.forge.add_change(&theirs, "2-theirs", &"f".repeat(40));
+            world
+                .forge
+                .state()
+                .changes
+                .get_mut(&theirs)
+                .expect("theirs")
+                .description
+                .clone_from(&words);
             let named = |branch: &str, words: &str| {
                 let mut state = world.forge.state();
                 let change = state.changes.get_mut(&pr).expect("pr");
@@ -680,9 +696,17 @@ mod merge_target_tests {
             reserve_round(&world.run, "s1").expect("round");
             let refused = merge(&world, &repos, &pr, 1).expect_err("not listed");
             assert!(refused.contains("is none of s1's PRs"), "{refused}");
-            named("2-feature", "part of #2");
+            named("2-feature", &words);
+            git(&repos.clone(), &["branch", "-q", "-m", "2-feature"]);
             assert_eq!(lines(reserve()).last(), Some(&"round 2".to_owned()));
-            named("feature", "part of #2");
+            let step_dir = world.run.step_dir("s1").expect("dir");
+            let mixed = format!("2026-01-01T00:00:00Z\t{earlier},{pr},{theirs}\n");
+            fs::write(step_dir.join("round-3"), mixed).expect("round 3");
+            for of in [&pr, &theirs] {
+                let refused = merge(&world, &repos, of, 3).expect_err("a sibling's");
+                assert!(refused.contains("it is step s2's"), "{refused}");
+            }
+            assert_eq!(git(&repos.clone(), &["remote"]), "origin");
             assert_eq!(lines(merge(&world, &repos, &pr, 2)).len(), 2);
             assert_eq!(
                 step_file(&world, "findings-2.md"),
@@ -694,7 +718,48 @@ mod merge_target_tests {
                     "-",
                     &format!("{pr} conflicts with main at landing")
                 )
+                .replace("into feature", "into 2-feature")
             );
+
+            // The landing, at the merge's head.
+            let head = git(&repos.clone(), &["rev-parse", "HEAD"]);
+            let heads = vec![recorded.clone(), head.clone()];
+            {
+                let mut state = world.forge.state();
+                state
+                    .changes
+                    .get_mut(&pr)
+                    .expect("pr")
+                    .head
+                    .clone_from(&head);
+                for head in &heads {
+                    let config = format!("{project}:{head}:.gitlab-ci.yml");
+                    state.contents.insert(config, b"test: {}".to_vec());
+                }
+            }
+            for head in &heads {
+                let green = vec![check("test", Conclusion::Success)];
+                world.forge.script_checks(&project, head, vec![green]);
+            }
+            fs::remove_file(step_dir.join("findings-2.md")).expect("findings 2");
+            reviewed_at(&step_dir, &heads.join(","));
+            let land = |prs: &[&String]| {
+                let prs: Vec<String> = prs.iter().map(|pr| (*pr).clone()).collect();
+                let heads = heads.iter().cycle().take(prs.len()).cloned().collect();
+                block_on(land_given(
+                    world.dyn_forge(),
+                    &world.pace,
+                    &world.run,
+                    &FakeWorkspace::default(),
+                    "s1",
+                    Some((prs, heads)),
+                ))
+            };
+            let refused = land(&[&earlier, &pr, &theirs]).expect_err("a sibling's");
+            assert!(refused.contains("it is step s2's"), "{refused}");
+            land(&[&pr]).expect_err("the recorded one left out");
+            let landed = land(&[&earlier, &pr]).expect("land");
+            assert_eq!(landed.last(), Some(&"merged s1".to_owned()), "{landed:?}");
         }
     }
 

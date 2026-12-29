@@ -370,9 +370,9 @@ pub const REFERRED_MAX: usize = 10;
 
 /// The issues that `text`, of an issue of `projects`' first, refers to.
 ///
-/// Each is given once, in the order named: `#<n>` of the issue's own project, and
-/// `<project>#<n>` or an issue's URL of any of `projects`. Another project's
-/// is none: its text may not be for this step's readers.
+/// Each is given once, in the order named, as `<project>#<n>`: `#<n>` of the
+/// issue's own project, and `<project>#<n>` or an issue's URL of any project.
+/// One of `projects` is spelled as there, whatever its ASCII case in `text`.
 #[must_use]
 pub fn issues_named(text: &str, projects: &[&str]) -> Vec<String> {
     let in_project = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/');
@@ -398,22 +398,27 @@ pub fn issues_named(text: &str, projects: &[&str]) -> Vec<String> {
         });
         let named = &before[start..];
         let project = if mark == "#" {
-            if named.is_empty() {
-                projects.first()
-            } else {
-                projects.iter().find(|project| **project == named)
-            }
+            named
         } else {
+            // `//<host>/<project>`, on GitLab with `/-` behind it.
             let path = named.strip_suffix("/-").unwrap_or(named);
-            projects.iter().find(|project| {
-                path.strip_suffix(**project)
-                    .and_then(|host| host.strip_prefix("//")?.strip_suffix('/'))
-                    .is_some_and(|host| !host.is_empty() && !host.contains('/'))
-            })
+            path.strip_prefix("//")
+                .and_then(|path| path.split_once('/'))
+                .map_or("/", |(_, project)| project)
+        };
+        let project = if project.is_empty() && mark == "#" {
+            projects.first().copied()
+        } else {
+            let known = projects
+                .iter()
+                .find(|known| known.eq_ignore_ascii_case(project));
+            // Any other project is a path of two parts or more.
+            let path = project.contains('/') && project.split('/').all(|part| !part.is_empty());
+            known.copied().or_else(|| path.then_some(project))
         };
         if let Some(project) = project {
             let reference = format!("{project}#{}", &after[..digits]);
-            if !found.contains(&reference) {
+            if !(found.iter()).any(|other| other.eq_ignore_ascii_case(&reference)) {
                 found.push(reference);
             }
         }
@@ -653,13 +658,21 @@ mod tests {
 
     /// Only a call's own files are known in its two directories.
     #[test]
-    fn an_issues_text_names_other_issues_of_its_projects() {
-        let text = "Part of #12, a/b#7's list, (c/d#8), other/x#9 and #12 again.\n\
+    fn an_issues_text_names_other_issues() {
+        let text = "Part of #12, A/b#7's list, (c/d#8), other/x#9, Other/X#9 and #12 again, C#3.\n\
             See https://github.com/a/b/issues/13#issuecomment-1, https://gl.test/c/d/-/issues/14,\n\
-            https://github.com/z/a/b/issues/15, #abc, #0, #5x and a/b/pull/16.";
+            https://GitHub.com/A/B/issues/12, https://gl.test/z/a/b/-/issues/15, #abc, #0, #5x and a/b/pull/16.";
         assert_eq!(
             issues_named(text, &["a/b", "c/d"]),
-            ["a/b#12", "a/b#7", "c/d#8", "a/b#13", "c/d#14"]
+            [
+                "a/b#12",
+                "a/b#7",
+                "c/d#8",
+                "other/x#9",
+                "a/b#13",
+                "c/d#14",
+                "z/a/b#15"
+            ]
         );
         assert_eq!(issues_named("nothing here", &["a/b"]), [""; 0]);
     }

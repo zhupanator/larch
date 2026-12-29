@@ -10,7 +10,7 @@ use super::{
     locks::{self, Taken, lock_dir, started, take, try_lock, unlock},
     read_file,
     recording::{CheckedResult, StateLock},
-    reviewing,
+    reviewing, round_inputs,
     scripted::{GitWorkspace, MergeInFailure, Workspace, await_head, merge_target_in},
     steps::{question_reads, step_status},
     unfinished,
@@ -286,6 +286,9 @@ pub async fn ci_wait(
         .await
         .map_err(|error| CiStop::read(&error))?;
     let start = pace.now();
+    // When CI's time to come began: while the head is shown late, not yet.
+    let mut shown_since = start;
+    let mut was_late = false;
     let mut retries: BTreeMap<String, u32> = BTreeMap::new();
     let mut rerun = Vec::new();
     loop {
@@ -309,8 +312,12 @@ pub async fn ci_wait(
             .checks(&project, head)
             .await
             .map_err(|error| CiStop::read(&error))?;
+        if std::mem::replace(&mut was_late, late) || late {
+            shown_since = pace.now();
+        }
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
-        match ci::decide(&checks, &retries, elapsed, requires_checks) {
+        let shown_for = u64::try_from(pace.now() - shown_since).unwrap_or(0);
+        match ci::decide(&checks, &retries, shown_for, requires_checks) {
             // No verdict on a head the PR does not show yet.
             Decision::Final(_) if late => {}
             Decision::Final(verdict) => {
@@ -2732,6 +2739,9 @@ pub async fn land_given(
     let given_any = given.is_some();
     if let Some((prs, heads)) = given {
         check_given(table.protocol, row.state, &row.mr, &prs, &heads)?;
+        if !row.mr.is_empty() {
+            round_inputs::hold_own(forge, run, &row, &prs).await?;
+        }
         if let Some(why) = reviewing::replaced(&row, &prs, &heads) {
             return Err(why);
         }

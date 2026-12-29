@@ -654,7 +654,9 @@ fi
                 .issues
                 .get_mut(&format!("{app}#5"))
                 .expect("issue")
-                .body = format!("Read the epic. Do the checks of #7, and see #8 and {app}#5.");
+                .body = format!(
+                "Read the epic. Do the checks of #7, and see #8, else/where#9 and {app}#5."
+            );
             let clone = setup.clone();
             setup
                 .call(&setup.args(&clone, "review", "1"))
@@ -666,7 +668,9 @@ fi
             assert!(had[0].contains("The shared rules."), "{}", had[0]);
             assert_eq!(
                 had[1],
-                format!("issue-1.md {app}#7\n- {app}#8: it can't be read\n")
+                format!(
+                    "issue-1.md {app}#7\n- {app}#8: it can't be read\n- else/where#9: its project is outside the run\n"
+                )
             );
             assert!(had[2].contains("Check A and B."), "{}", had[2]);
 

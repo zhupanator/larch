@@ -5,10 +5,13 @@
 
 use super::{
     AwaitFileArgs, FixerCheckArgs, Outcome, Run, Verb,
-    binding::Pace,
+    binding::{Pace, with_forge},
     cleaning::{self, CLONES},
-    file_names, named_step, read_file,
+    file_names,
+    merge_target::reserved_prs,
+    named_step, read_file,
     replying::modified,
+    round_inputs::{hold_own, listed},
     steps::settle_files,
     watching::{find_transcripts, first_context_line, fixers_ended},
 };
@@ -20,7 +23,7 @@ use larch_core::{
         forge::{ChangeRequest, ChangeState},
         handback::fixer,
         settings::Settings,
-        table::one_line,
+        table::{Step, one_line},
         timeline::{self, Tier},
         utc_now,
     },
@@ -530,12 +533,7 @@ pub fn fixer_check(args: &FixerCheckArgs) -> Verb {
             handback.round
         )]);
     }
-    // A new step's PRs are its owner's until the state records them.
-    let prs = if step.mr.is_empty() {
-        &args.prs
-    } else {
-        &step.mr
-    };
+    let prs = prs_of(&run, step, &dir, args)?;
     if handback.heads.len() != prs.len() {
         return refuse(vec![format!(
             "{name}: it gives {} heads for the step's {} PRs",
@@ -606,6 +604,29 @@ pub fn fixer_check(args: &FixerCheckArgs) -> Verb {
     ];
     lines.extend(cleaning::free_fixers(&run, &args.step)?);
     Ok(Outcome::ok(lines))
+}
+
+/// The step's PRs a fixer worked on: `--prs`, else those of the round's
+/// reservation, when they hold the state's, which lists a PR opened since the
+/// last hand-back only at the next one; else the state's.
+fn prs_of(
+    run: &Run,
+    step: &Step,
+    dir: &Path,
+    args: &FixerCheckArgs,
+) -> Result<Vec<String>, String> {
+    let given = if args.prs.is_empty() {
+        reserved_prs(dir, args.round)
+    } else {
+        args.prs.clone()
+    };
+    let prs = listed(step, &given);
+    if prs != step.mr {
+        with_forge(&run.epic(), async |forge, _| {
+            hold_own(forge, run, step, &prs).await
+        })?;
+    }
+    Ok(prs)
 }
 
 /// Append the `handback` line `text` to the step's log unless it is there.

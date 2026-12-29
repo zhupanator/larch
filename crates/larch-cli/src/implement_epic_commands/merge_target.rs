@@ -14,6 +14,7 @@ use super::{
     Outcome, Run, Verb,
     binding::with_forge,
     clone::{Git, failed, git_ref},
+    round_inputs::{hold_own, listed},
     rows,
 };
 use clap::Args;
@@ -26,7 +27,7 @@ use larch_core::{
     implement_epic::{
         conflict_round::{ConflictNote, Record, Target, conflict_findings, path_list},
         forge::{ChangeRequest, RunForge},
-        table::{Review, project_of},
+        table::{Review, Step, project_of},
         timeline::{self, Agreed, Form as _, LandingNote},
         utc_now,
     },
@@ -283,7 +284,7 @@ pub(super) fn reserved(dir: &Path, round: u32, step: &str) -> Result<(), String>
 
 /// The PRs `round --prs` listed in reservation `round-<round>`; none for a
 /// round not reserved or reserved with no PR (`-`).
-fn reserved_prs(dir: &Path, round: u32) -> Vec<String> {
+pub(super) fn reserved_prs(dir: &Path, round: u32) -> Vec<String> {
     let Ok(text) = fs::read_to_string(dir.join(format!("round-{round}"))) else {
         return Vec::new();
     };
@@ -301,6 +302,9 @@ fn reserved_prs(dir: &Path, round: u32) -> Vec<String> {
 
 /// A round that passed `checked_round`.
 struct Checked {
+    step: Step,
+    /// The PRs of the round's reservation.
+    given: Vec<String>,
     /// The step's PRs, in order: the reservation's when it has all of the
     /// state's, else the state's; with neither, the PR whose landing the log ends in a conflict.
     prs: Vec<String>,
@@ -334,13 +338,9 @@ fn checked_round(run: &Run, args: &MergeTargetArgs) -> Result<Checked, String> {
     let dir = run.step_dir(&args.step)?;
     let round = args.round;
     // The state lists a PR opened since the last hand-back only at the next
-    // one. `round`, which reserved this round, took it as the step's (#10081).
+    // one. `hold_own` refuses another step's (#10081).
     let given = reserved_prs(&dir, round);
-    let mut prs = if step.mr.iter().all(|pr| given.contains(pr)) {
-        given
-    } else {
-        step.mr.clone()
-    };
+    let mut prs = listed(step, &given);
     if !prs.contains(&args.pr) {
         if !step.mr.is_empty() || logged_why(&dir, &args.pr).is_none() {
             return Err(format!("{} is none of {}'s PRs", args.pr, args.step));
@@ -374,7 +374,13 @@ fn checked_round(run: &Run, args: &MergeTargetArgs) -> Result<Checked, String> {
         },
         |record| Some(record.heads),
     );
-    Ok(Checked { prs, heads, why })
+    Ok(Checked {
+        step: step.clone(),
+        given,
+        prs,
+        heads,
+        why,
+    })
 }
 
 /// A PR as the forge reads it, and its target project's clone URL.
@@ -435,6 +441,7 @@ pub fn merge_target_verb(args: &MergeTargetArgs) -> Verb {
         .ok_or_else(|| format!("`{}` names no project", args.pr))?
         .to_owned();
     let (change, url, heads) = with_forge(&run.epic(), async |forge, _| {
+        hold_own(forge, &run, &checked.step, &checked.given).await?;
         let (change, url) = change_and_url(forge, &args.pr, &project).await?;
         let heads = match checked.heads {
             Some(heads) => heads,

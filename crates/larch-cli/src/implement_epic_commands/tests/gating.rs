@@ -1590,6 +1590,67 @@ mod gating_tests {
         }
     }
 
+    /// Give the change its head pipeline as it is read once more after `reads`
+    /// reads.
+    fn registers_after(
+        forge: &std::sync::Arc<FakeRunForge>,
+        reads: u32,
+        (pr, pipeline): (String, FakePipeline),
+    ) {
+        let next = forge.clone();
+        let hook = CallHook(Box::new(move || {
+            if reads == 0 {
+                next.set_head_pipeline(&pr, "60", pipeline);
+            } else {
+                registers_after(&next, reads - 1, (pr, pipeline));
+            }
+        }));
+        let mut state = forge.state();
+        state.before.insert("read_change".to_owned(), hook);
+    }
+
+    /// #10081: the time CI has to come starts once the change shows the head.
+    #[test]
+    fn ci_that_registers_after_a_late_head_is_shown_is_waited_for() {
+        for (kind, protocol) in [
+            (ForgeKind::GitHub, 1),
+            (ForgeKind::GitHub, 2),
+            (ForgeKind::GitLab, 1),
+            (ForgeKind::GitLab, 2),
+        ] {
+            let (world, pr, project) = world(kind);
+            let tip = Branch {
+                head: HEAD.to_owned(),
+                protected: false,
+                default: false,
+            };
+            let mut state = world.forge.state();
+            state.branches.insert(format!("{project}:feature"), tip);
+            let late = vec![MERGE.to_owned(); 20];
+            state.late_heads.insert(pr.clone(), late);
+            drop(state);
+            // Protocol 1 reads the checks of a head shown late too.
+            let unread = if protocol == 1 { 20 } else { 0 };
+            let mut checks = vec![Vec::new(); unread + 1];
+            checks.push(vec![check("ci", Conclusion::Success)]);
+            world.forge.script_checks(&project, HEAD, checks);
+            if (kind, protocol) == (ForgeKind::GitLab, 2) {
+                let pipeline = FakePipeline {
+                    change: pr.clone(),
+                    project,
+                    sha: Some(HEAD.to_owned()),
+                    git_ref: "feature".to_owned(),
+                    ..FakePipeline::default()
+                };
+                registers_after(&world.forge, 20, (pr.clone(), pipeline));
+            }
+            let forge = world.dyn_forge();
+            let result = block_on(ci_wait_for(forge, &world.pace, protocol, &pr, HEAD, false));
+            assert_eq!(result.expect("green").verdict, CiVerdict::Green);
+            assert_eq!(waited(&world), 630, "{kind:?} {protocol}");
+        }
+    }
+
     #[test]
     fn a_wait_tells_a_moved_head_from_every_other_stop() {
         for protocol in [1, 2] {

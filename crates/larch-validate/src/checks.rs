@@ -7,8 +7,15 @@
 
 use std::path::Path;
 
-use crate::host::Step;
+use crate::host::{Kind, Step};
 use crate::pins::{COVERAGE_IGNORE, MIN_LINES};
+use crate::suite::{self, RUNNER};
+
+/// What Cargo said about the build, in the request's directory.
+pub const BUILT: &str = "built.json";
+
+/// The step that stands for all test programs and the doctests.
+pub const TESTS: &str = "tests-and-doctests";
 
 /// Where a run keeps what it makes besides build output.
 pub struct Places<'a> {
@@ -146,16 +153,43 @@ fn coverage_settings(root: &Path) -> [(String, String); 5] {
         // Processes of one program share four files, see the coverage action.
         pair("LLVM_PROFILE_FILE_NAME", "larch-%4m.profraw"),
         pair("CARGO_TARGET_DIR", target),
-        pair("CARGO_INCREMENTAL", "0"),
+        // A build after a small change is much shorter so. It leaves
+        // compiler state behind, see `old_compiler_state`.
+        pair("CARGO_INCREMENTAL", "1"),
         pair("CARGO_PROFILE_TEST_DEBUG", "0"),
         pair("CARGO_PROFILE_TEST_OPT_LEVEL", "0"),
     ]
 }
 
+/// How much compiler state of the coverage build is kept, in MiB, before a build
+/// adds its own. One build of larch has 4,800.
+const COMPILER_STATE_MIB: u64 = 10_000;
+
+/// Removes compiler state beyond `mebibytes`. What was written last is kept. The
+/// compiler replaces the state of a crate when it compiles it again, but a new
+/// version of larch or of a dependency gives crates new names, and the old ones
+/// stay. Trouble says nothing about the code, so it ends with 126.
+fn old_compiler_state(root: &Path, mebibytes: u64) -> Step {
+    let script = "state=./target/llvm-cov-target/debug/incremental
+         mkdir -p \"$state\" && cd \"$state\" && crates=\"$(ls -t)\" || exit 126
+         printf '%s\\n' \"$crates\" | { kept=0; while IFS= read -r one; do
+             [ -n \"$one\" ] || continue
+             size=\"$(du -sk \"./$one\")\" || exit 126
+             kept=$((kept + ${size%%[!0-9]*}))
+             [ \"$kept\" -le \"$1\" ] || rm -rf \"./$one\" || exit 126
+         done; }";
+    let kibibytes = (mebibytes * 1024).to_string();
+    Step::new(
+        "old-compiler-state",
+        root,
+        &["sh", "-ec", script, "state", &kibibytes],
+    )
+}
+
 /// A program that builds or runs with coverage and counts for the figure, in
 /// the environment that `cargo llvm-cov show-env` prints for a shell. Its
 /// marker is taken out, since it tells cargo-llvm-cov to run nothing itself.
-fn counted(name: &str, root: &Path, argv: &[&str]) -> Step {
+pub fn counted(name: &str, root: &Path, argv: &[&str]) -> Step {
     let script = "settings=\"$(cargo llvm-cov show-env --sh)\"; eval \"$settings\"; \
          unset CARGO_LLVM_COV_SHOW_ENV; test -n \"$LLVM_PROFILE_FILE\"; exec \"$@\"";
     let mut whole = vec!["sh", "-ec", script, "coverage"];
@@ -209,7 +243,7 @@ fn below(directory: &str) -> String {
 /// starts, also when nothing has changed. So whatever runs larch beside the
 /// tests gets a copy of its own. The copy replaces an old one by a new file,
 /// since macOS ends a program whose file was written over.
-fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
+fn instrumented(places: &Places) -> Vec<Step> {
     let root = places.root;
     let larch = root.join("target/validate/built/larch");
     let larch = larch.display().to_string();
@@ -220,14 +254,13 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
          mkdir -p \"${1%/*}\"; rm -f \"$1\"; built=target/llvm-cov-target/debug/larch
          cp -c \"$built\" \"$1\" 2>/dev/null || cp \"$built\" \"$1\"";
     let plugin = places.request.join("plugin").display().to_string();
-    let programs = places.request.join("built.json").display().to_string();
+    let programs = places.request.join(BUILT).display().to_string();
     let report = places.request.join("lcov.info").display().to_string();
     let counted_only = root.join("target/validate/counted").display().to_string();
     // By itself the report leaves out only what lies in its own directory, not
     // the sources that a build made in the build's.
     let target = root.join("target/llvm-cov-target").display().to_string();
     let ignore = format!("{COVERAGE_IGNORE}|{}", below(&target));
-    let threads = threads.to_string();
     let profiles = &coverage_settings(root)[..1];
     let runtime = [
         pair("CLAUDE_PLUGIN_ROOT", root.display().to_string()),
@@ -250,6 +283,9 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
             .after(&["build"])
     };
     vec![
+        // Thousands of folders of ended test runs can take over a minute to
+        // delete. It starts beside the build, and no test waits for it.
+        Step::new("old-test-folders", root, &[RUNNER, "--clean-folders"]).after(&SCANS),
         // Profiles are this run's alone. The build is kept, with the programs
         // of earlier ones: `REPORT_OF_ONE_BUILD` leaves those out.
         Step::new("old-profiles", root, &["cargo", "llvm-cov", "clean", "--profraw-only"])
@@ -257,7 +293,9 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
             // Whatever build directory the caller's Cargo is set to.
             .with_env(&[pair("CARGO_LLVM_COV_TARGET_DIR", &target)])
             .after(&FETCHES[1..]),
-        counted("build", root, &["sh", "-ec", build, "build", &larch, &programs]).after(&["old-profiles"]),
+        old_compiler_state(root, COMPILER_STATE_MIB).after(&FETCHES[1..]),
+        counted("build", root, &["sh", "-ec", build, "build", &larch, &programs])
+            .after(&["old-profiles", "old-compiler-state"]),
         counted("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
             .with_env(&runtime)
             .after(&["build"]),
@@ -283,14 +321,8 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
             "shell-harnesses",
             "through_make -k test-harnesses HARNESS_LARCH=\"$LARCH_BINARY\"",
         ),
-        counted(
-            "tests-and-doctests",
-            root,
-            &[
-                "cargo", "test", "--workspace", "--all-features", "--locked", "--no-fail-fast",
-                "--", "--test-threads", &threads,
-            ],
-        )
+        // It names the test programs, which then run in its place.
+        counted(TESTS, root, &suite::LIST).of_kind(Kind::Lists)
         // Some tests depend on time, so nothing compiles beside them.
         .after(&["clippy", "build"]),
         Step::new(
@@ -307,19 +339,19 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
         Step::new(
             "test-homes",
             root,
-            &["crates/larch-test-support/isolation/run-test.sh", "--clean"],
+            &[RUNNER, "--clean"],
         )
         .after(&["shell-harnesses", "tests-and-doctests"]),
     ]
 }
 
 /// Everything, from cheap to dear.
-pub fn all(places: &Places, base: &str, threads: u32) -> Vec<Step> {
+pub fn all(places: &Places, base: &str) -> Vec<Step> {
     let mut steps = secret_scans(places, base);
     steps.push(linters(places, false).after(&SCANS));
     steps.extend(dependencies(places));
     steps.extend(uninstrumented(places));
-    steps.extend(instrumented(places, threads));
+    steps.extend(instrumented(places));
     steps
 }
 
@@ -443,7 +475,7 @@ esac
         let path = std::env::var("PATH").expect("a path");
         let path = format!("{}:{path}", tools.display());
         let run = |name: &str, build: &str| {
-            let mut steps = instrumented(&places, 1).into_iter();
+            let mut steps = instrumented(&places).into_iter();
             let step = steps.find(|step| step.name == name).expect("a step");
             ended(&step.with_env(&[pair("PATH", &path), pair("BUILD", build)]))
         };
@@ -483,6 +515,65 @@ esac
     }
 
     #[test]
+    fn the_compiler_state_written_longest_ago_goes_beyond_the_limit() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        // A setting of the shell that sends `cd` to another checkout.
+        let other = home.path().join("other");
+        let keep = |mebibytes| {
+            let other = pair("CDPATH", other.display().to_string());
+            ended(&old_compiler_state(home.path(), mebibytes).with_env(&[other]))
+        };
+        let below = "target/llvm-cov-target/debug/incremental";
+        let state = home.path().join(below);
+        let crates = |state: &Path| {
+            let left = |name: &&str| state.join(name).exists();
+            ["a", "b", "c", "d"]
+                .into_iter()
+                .filter(left)
+                .collect::<String>()
+        };
+        let make = |state: &Path| {
+            // The order of the names is not that of the times.
+            for (name, age, kibibytes) in [
+                ("a", 100, 900),
+                ("b", 300, 900),
+                ("c", 0, 900),
+                ("d", 200, 0),
+            ] {
+                let one = state.join(name);
+                fs::create_dir_all(&one).expect("directory");
+                if kibibytes > 0 {
+                    fs::write(one.join("dep-graph.bin"), vec![1; kibibytes << 10]).expect("state");
+                }
+                let written = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+                let one = fs::File::open(&one).expect("directory");
+                one.set_modified(written).expect("a time");
+            }
+        };
+
+        make(&other.join(below));
+        assert_eq!(keep(1), Some(0), "no build yet");
+        make(&state);
+        assert_eq!(keep(3), Some(0));
+        assert_eq!(crates(&state), "abcd");
+        // `d` is what an ended removal left: it takes no space.
+        assert_eq!(keep(2), Some(0));
+        assert_eq!(crates(&state), "acd");
+        assert_eq!(crates(&other.join(below)), "abcd");
+
+        let closed = state.join("a");
+        let allow = |mode| fs::set_permissions(&closed, fs::Permissions::from_mode(mode));
+        allow(0o000).expect("mode");
+        let code = keep(1);
+        allow(0o755).expect("mode");
+        assert_eq!(code, Some(126), "no failure of the code");
+        fs::remove_dir_all(&state).expect("no state");
+        fs::write(&state, "").expect("a file in its place");
+        assert_eq!(keep(1), Some(126), "no failure of the code");
+    }
+
+    #[test]
     fn what_lies_below_a_directory_is_named_from_its_start() {
         assert_eq!(below("/a b/c.d+/x-y_z"), r"^/a b/c\.d\+/x-y_z/");
     }
@@ -492,7 +583,7 @@ esac
             root: Path::new("/clone"),
             request: Path::new("/request"),
         };
-        all(&places, "base", 8)
+        all(&places, "base")
     }
 
     /// All that a step waits for, directly or not.
@@ -533,6 +624,8 @@ esac
             ("build", "advisories"),
             // The profiles of the build are among those counted.
             ("build", "old-profiles"),
+            // It must not remove what the build is writing.
+            ("build", "old-compiler-state"),
             ("shell-harnesses", "build"),
             ("tests-and-doctests", "build"),
             ("coverage", "policy-scan"),

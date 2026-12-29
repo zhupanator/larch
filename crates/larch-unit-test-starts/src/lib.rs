@@ -49,7 +49,7 @@ pub fn starting_programs() -> Starts {
 /// # Panics
 /// When the test isn't on the list with this mode, or has an allowance already.
 pub fn starting_programs_when(mode: &str) -> Starts {
-    starting_programs_if_listed(mode).unwrap_or_else(|| {
+    if_listed(mode).unwrap_or_else(|| {
         let test = thread::current();
         let test = test.name().unwrap_or("a thread without a name");
         panic!("crates/larch-unit-test-starts/starts.tsv doesn't list {test}, mode {mode}")
@@ -65,18 +65,13 @@ pub fn starting_programs_when(mode: &str) -> Starts {
 #[must_use]
 pub fn starting_programs_here_or_in_child(variable: &str) -> Option<Starts> {
     if std::env::var_os(variable).is_some() {
-        return starting_programs_if_listed("child");
+        return if_listed("child");
     }
     Some(starting_programs())
 }
 
-/// As [`starting_programs_when`], for code that several tests share: `None` in one
-/// that isn't on the list.
-///
-/// # Panics
-/// When the test has an allowance already.
-#[must_use]
-pub fn starting_programs_if_listed(mode: &str) -> Option<Starts> {
+/// As [`starting_programs_when`], and `None` in a test that isn't on the list.
+fn if_listed(mode: &str) -> Option<Starts> {
     static GROUPS: LazyLock<Vec<(&str, &str)>> = LazyLock::new(|| {
         [STARTS, PROBES]
             .iter()

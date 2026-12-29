@@ -831,31 +831,8 @@ fn refresh_reviewer_state(
     write_base_session_env(state, options)
 }
 
-const LARCH_RUN_SH: &str = r#"#!/usr/bin/env bash
-set -uo pipefail
-
-IMPLEMENT_TMPDIR="${IMPLEMENT_TMPDIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)}"
-export IMPLEMENT_TMPDIR
-
-[ -z "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -f "$IMPLEMENT_TMPDIR/plugin-root.env" ] && . "$IMPLEMENT_TMPDIR/plugin-root.env"
-[ -z "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -f "$IMPLEMENT_TMPDIR/session-env.sh" ] && CLAUDE_PLUGIN_ROOT=$(awk 'BEGIN{p="LARCH_CLAUDE_PLUGIN_ROOT="} index($0,p)==1{print substr($0,length(p)+1); exit}' "$IMPLEMENT_TMPDIR/session-env.sh" 2>/dev/null || true)
-export CLAUDE_PLUGIN_ROOT
-
-[ -n "${CLAUDE_PLUGIN_ROOT:-}" ] || { printf '%s\n' 'larch-run.sh: CLAUDE_PLUGIN_ROOT could not be resolved' >&2; exit 2; }
-[ "${1:-}" = "--print-plugin-root" ] && { printf '%s\n' "$CLAUDE_PLUGIN_ROOT"; exit 0; }
-[ "$#" -ge 1 ] || { printf '%s\n' 'larch-run.sh: missing relative script path' >&2; exit 2; }
-
-script=$1
-shift
-case "$script" in
-  /*|*..*) printf '%s\n' "larch-run.sh: invalid relative script path: $script" >&2; exit 2 ;;
-esac
-
-case "$script" in
-  *.sh) exec "$CLAUDE_PLUGIN_ROOT/$script" "$@" ;;
-  *) printf '%s\n' "larch-run.sh: unsupported script target: $script" >&2; exit 2 ;;
-esac
-"#;
+/// The launcher of a session. `tests/larch_run_sh.rs` runs it.
+const LARCH_RUN_SH: &str = include_str!("../assets/larch-run.sh");
 
 fn write_larch_run_sh(tmpdir: &str) -> Result<(), String> {
     write_session_text(tmpdir, "larch-run.sh", LARCH_RUN_SH, 0o755)
@@ -1329,15 +1306,12 @@ mod tests {
         BootstrapOptions, LARCH_RUN_SH, activatable_run_id, first_kv_value, is_help, parse_routing,
         parse_routing_envelope, shell_assignments, valid_claude_pid, write_larch_run_sh,
     };
-    #[cfg(unix)]
-    #[cfg(unix)]
-    use std::process::Command;
     use std::{ffi::OsString, fs, process::ExitCode};
 
     /// Name each interpreter that a command of the launcher text runs.
     ///
-    /// The `production-cargo-run` rule scans on-disk runtime files, so it never
-    /// reads the launcher this module embeds as a string.
+    /// The `production-cargo-run` rule scans the files of the runtime, so it never
+    /// reads the launcher, which this module embeds from `assets/`.
     fn launcher_interpreters(launcher: &str) -> Vec<String> {
         let tree = larch_lint::syntax::parse_bash(launcher).expect("launcher is valid Bash");
         larch_lint::syntax::leaf_bash_commands(&tree)
@@ -1449,89 +1423,21 @@ esac
 
     #[cfg(unix)]
     #[test]
-    fn session_launcher_executes_only_supported_relative_targets() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let temporary = tempfile::tempdir().expect("temporary plugin fixture");
-        let session = temporary.path().join("session");
-        let plugin = temporary.path().join("plugin");
-        fs::create_dir_all(plugin.join("scripts")).expect("plugin scripts");
-        fs::create_dir(&session).expect("session directory");
-        fs::write(
-            session.join("plugin-root.env"),
-            format!("CLAUDE_PLUGIN_ROOT={}\n", plugin.display()),
-        )
-        .expect("plugin root sidecar");
-        let shell_target = plugin.join("scripts/echo-argv.sh");
-        larch_test_support::write_program(
-            &shell_target,
-            "#!/usr/bin/env bash\nprintf 'SH_ARGV=%s|%s\\n' \"$1\" \"$2\"\n",
-        );
-        write_larch_run_sh(session.to_str().expect("utf8 session path")).expect("write launcher");
-        let launcher = session.join("larch-run.sh");
-        let run = |arguments: &[&str]| {
-            Command::new("bash") // lint-subprocess-via-runner: ok test-only launcher fixture exercises the generated shell contract.
-                .arg(&launcher)
-                .args(arguments)
-                .env_remove("IMPLEMENT_TMPDIR")
-                .output()
-                .expect("run launcher")
-        };
+    fn the_launcher_of_a_session_is_a_program() {
+        use std::os::unix::fs::PermissionsExt as _;
 
-        let shell = run(&["scripts/echo-argv.sh", "one", "two words"]);
-        assert!(shell.status.success(), "{shell:?}");
+        let session = tempfile::tempdir().expect("session directory");
+        write_larch_run_sh(session.path().to_str().expect("utf8 session path"))
+            .expect("write launcher");
+        let launcher = session.path().join("larch-run.sh");
         assert_eq!(
-            String::from_utf8_lossy(&shell.stdout),
-            "SH_ARGV=one|two words\n"
+            fs::read_to_string(&launcher).expect("launcher"),
+            LARCH_RUN_SH
         );
-        let python = run(&["python/echo_argv.py", "alpha", "beta gamma"]);
-        assert_eq!(
-            python.status.code(),
-            Some(2),
-            "python target must be rejected: {python:?}"
-        );
-        assert!(
-            String::from_utf8_lossy(&python.stderr).contains("unsupported script target"),
-            "{python:?}"
-        );
-        assert_eq!(
-            run(&["/tmp/not-allowed.sh"]).status.code(),
-            Some(2),
-            "absolute target must be rejected"
-        );
-        assert_eq!(
-            run(&["../not-allowed.sh"]).status.code(),
-            Some(2),
-            "traversal target must be rejected"
-        );
-        assert_eq!(
-            run(&["scripts/not-supported.txt"]).status.code(),
-            Some(2),
-            "unsupported target must be rejected"
-        );
-
-        let session_fallback = temporary.path().join("session-fallback");
-        fs::create_dir(&session_fallback).expect("fallback session");
-        fs::write(
-            session_fallback.join("session-env.sh"),
-            format!("LARCH_CLAUDE_PLUGIN_ROOT={}\n", plugin.display()),
-        )
-        .expect("fallback session env");
-        write_larch_run_sh(
-            session_fallback
-                .to_str()
-                .expect("utf8 fallback session path"),
-        )
-        .expect("write fallback launcher");
-        let root = Command::new("bash") // lint-subprocess-via-runner: ok test-only launcher fixture verifies the generated fallback resolver.
-            .arg(session_fallback.join("larch-run.sh"))
-            .arg("--print-plugin-root")
-            .env_remove("IMPLEMENT_TMPDIR")
-            .output()
-            .expect("resolve fallback root");
-        assert!(root.status.success(), "{root:?}");
-        assert_eq!(
-            String::from_utf8_lossy(&root.stdout).trim(),
-            plugin.display().to_string()
-        );
+        let mode = fs::metadata(&launcher)
+            .expect("launcher")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755);
     }
 }

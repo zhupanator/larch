@@ -585,10 +585,13 @@ fn describe(
     Ok(())
 }
 
+/// The makefile of the stored project. Its `make fmt`, the formatter of a reformat
+/// block, rewrites the README.
+pub const FORMATTER: &str = "fmt:\n\tprintf 'Formatted.\\n' > README.md\n";
+
 fn build_project(repository: &GitRepository) -> Result<(), GitFixtureError> {
     repository.write("README.md", b"# A project\n")?;
-    // The formatter of a reformat block: `make fmt` rewrites the README.
-    repository.write("Makefile", b"fmt:\n\tprintf 'Formatted.\\n' > README.md\n")?;
+    repository.write("Makefile", FORMATTER.as_bytes())?;
     repository.checked(["add", "README.md", "Makefile"])?;
     repository.checked(["commit", "--quiet", "-m", "Start"])?;
     let root = repository.root().display().to_string();

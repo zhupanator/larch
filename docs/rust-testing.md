@@ -177,7 +177,8 @@ archive by its manifest.
   the first copy; only those with `@WORKSPACE@` are written for each test.
 - `make store-git` writes every archive with the installed `git`, and
   `make check-stored-git` compares them with new ones. CI runs the check in
-  `rust-lint`. No test runs either.
+  `rust-lint`, on full runs for pull requests and after each merge. No test runs
+  either.
 - `test_data/git/changes/` also holds `answers.txt`: what `git` answered about
   its commits, merge bases, merges and conflicts when it was stored. A test of
   code that asks whether two heads make the same change takes these answers. One
@@ -616,7 +617,8 @@ it starts, gets:
   of one process share it, so none can write to it: a test that needs a home
   makes one and passes it to what it tests. The first process of a run removes
   the homes of ended processes, and so does
-  `run-test.sh --clean`, which `make rust-test` calls at its end;
+  `run-test.sh --clean`, which `make rust-test` calls at its end. A validation
+  removes the folders of tests by `--clean-folders`, which ends when they are gone;
 - only the variables the runner lists. Your accounts, keys, tokens and `LARCH_*`
   settings aren't among them. A new switch for tests must be added there;
 - a `USER` and `LOGNAME` of its own process, since larch names locks and caches
@@ -759,7 +761,7 @@ follows:
 ### After each merge
 
 Every push to `main` starts the `CI` workflow, and there its `after-merge` job
-alone. That job calls `.github/workflows/after-merge.yaml`, which runs every
+and `receipt-recall` ([Validation on the Mac](validate.md)). The first calls `.github/workflows/after-merge.yaml`, which runs every
 check on Linux for that commit: the linters, format, Clippy, dependency policy,
 the policy scan, generated files, contains-pins, plugin validation, bootstrap
 integration, findings classification, the regression harnesses, all tests and

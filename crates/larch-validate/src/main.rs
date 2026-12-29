@@ -21,8 +21,8 @@ mod queue;
 mod quick;
 mod report;
 mod run;
+mod suite;
 mod tools;
-mod watch;
 mod worker;
 
 use std::cell::Cell;
@@ -60,43 +60,18 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
     };
     let (verb, rest) = arguments
         .split_first()
-        .ok_or("usage: larch-validate start|wait|quick|tools|check|watch")?;
+        .ok_or("usage: larch-validate start|wait|quick|tools|check|recall")?;
     match verb.as_str() {
         "start" => start(&machine, &root, &Options::parse(rest)?)?,
         "wait" => println!("{}", wait(&machine, &root)?),
-        "quick" => {
-            look_after_pull_requests(&machine, &root);
-            quick::run(&machine, &root, memory_limit_kib()?)?;
-        }
+        "quick" => quick::run(&machine, &root, memory_limit_kib()?)?,
         "heavy" => heavy(rest)?,
-        "heavy-worker" => {
-            let [name, limit_s, argv @ ..] = rest else {
-                return Err("usage: larch-validate heavy NAME SECONDS PROGRAM...".to_owned());
-            };
-            let limit_s = limit_s.parse().map_err(|_| "LIMIT needs whole seconds")?;
-            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-            let host = Machine {
-                own_groups: true,
-                answer_within: host::CALL,
-            };
-            // The asker holds the other end, so this ends with it.
-            let asker =
-                std::thread::spawn(|| std::io::copy(&mut std::io::stdin(), &mut std::io::sink()));
-            let wanted = || !asker.is_finished();
-            let told = heavy::run(&host, &wanted, &open_queue()?, &root, name, limit_s, &argv)?;
-            println!("{told}");
-        }
+        "heavy-worker" => heavy_worker(&root, rest)?,
         "tools" => tools::install(&machine, &tools::directory()?, &root)?,
         "check" => report::check(&machine, &root, rest)?,
-        "watch" => watch::ensure(&open_queue()?, &Git::new(&machine, &root).remote_url()?)?,
-        "supervise" => {
-            let [url] = rest else {
-                return Err("a supervisor is started by `watch` alone".to_owned());
-            };
-            watch::supervise(&machine, &open_queue()?, url)?;
-        }
-        "watch-worker" => watch::work(&machine, &open_queue()?, &root)?,
+        "recall" => report::recall(&machine, &root)?,
         "worker" => work(&root, rest)?,
+        "record" => suite::record(rest)?,
         _ => return Err(format!("unknown command {verb}")),
     }
     Ok(())
@@ -124,6 +99,25 @@ fn heavy(arguments: &[String]) -> Result<(), String> {
     }
 }
 
+/// The worker of `heavy`, in its own process group.
+fn heavy_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
+    let [name, limit_s, argv @ ..] = arguments else {
+        return Err("usage: larch-validate heavy NAME SECONDS PROGRAM...".to_owned());
+    };
+    let limit_s = limit_s.parse().map_err(|_| "LIMIT needs whole seconds")?;
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let host = Machine {
+        own_groups: true,
+        answer_within: host::CALL,
+    };
+    // The asker holds the other end, so this ends with it.
+    let asker = std::thread::spawn(|| std::io::copy(&mut std::io::stdin(), &mut std::io::sink()));
+    let wanted = || !asker.is_finished();
+    let told = heavy::run(&host, &wanted, &open_queue()?, root, name, limit_s, &argv)?;
+    println!("{told}");
+    Ok(())
+}
+
 /// How large `fseventsd` may grow: `LARCH_VALIDATE_MEMORY_MB`, else 1 GB.
 fn memory_limit_kib() -> Result<u64, String> {
     let Some(text) = std::env::var_os("LARCH_VALIDATE_MEMORY_MB") else {
@@ -140,9 +134,7 @@ fn memory_limit_kib() -> Result<u64, String> {
 struct Options {
     threads: Option<u32>,
     measure: bool,
-    automatic: bool,
     progress: Option<PathBuf>,
-    deadline: Option<u64>,
     /// The pull request whose checks the result answers.
     pr: Option<u64>,
 }
@@ -156,12 +148,10 @@ impl Options {
             let number = |text: &String| text.parse().map_err(|_| format!("{text} is no number"));
             match word.as_str() {
                 "--measure" => options.measure = true,
-                "--automatic" => options.automatic = true,
                 "--threads" => {
                     options.threads =
                         Some(value()?.parse().map_err(|_| "--threads needs a number")?);
                 }
-                "--deadline" => options.deadline = Some(number(value()?)?),
                 "--pr" => options.pr = Some(number(value()?)?),
                 "--progress" => options.progress = Some(PathBuf::from(value()?)),
                 _ => return Err(format!("unknown option {word}")),
@@ -193,32 +183,13 @@ fn open_queue() -> Result<Queue, String> {
     Queue::open(root)
 }
 
-/// Start the supervisor of the worker, whose trouble is not the caller's.
-fn look_after_pull_requests(host: &Machine, root: &Path) {
-    let started = Git::new(host, root)
-        .remote_url()
-        .and_then(|url| watch::ensure(&open_queue()?, &url));
-    if let Err(why) = started {
-        println!("the worker for open pull requests was not started: {why}");
-    }
-}
-
 fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     let git = Git::new(host, root);
     let wanted = git.checkout()?;
     tools::refuse_missing(host, &tools::directory()?, root)?;
-    let limit = memory_limit_kib()?;
+    // The worker reads it too, but only its log would tell of a mistake.
+    memory_limit_kib()?;
     let queue = open_queue()?;
-    if !options.automatic {
-        look_after_pull_requests(host, root);
-    }
-    if options.automatic
-        && let Some(why) = worker::hold(host, &queue, limit)?
-    {
-        return Err(format!(
-            "MACHINE {why}: no automatic request until the memory has fallen"
-        ));
-    }
     let mut hasher = DefaultHasher::new();
     (git.remote_url()?, pins::CONTRACT, options.threads).hash(&mut hasher);
     let mut identity = format!("{}-{:016x}", wanted.commit, hasher.finish());
@@ -244,7 +215,7 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     println!("now run `make validate-wait` until it says PASS or FAIL");
     if let Some(number) = options.pr {
         println!(
-            "a pass starts the check of #{number}; a failure is confirmed first, by the worker for open pull requests"
+            "a pass starts the check of #{number}; only `make validate-wait` tells of a failure"
         );
     }
     Ok(())
@@ -253,9 +224,7 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
 /// Leave what this asker wants of the request, beside what others want.
 fn note(request: &Request, options: &Options, host: &dyn Host) -> Result<(), String> {
     let name = std::process::id().to_string();
-    let deadline = options
-        .deadline
-        .unwrap_or_else(|| host.now() + pins::DEADLINE_S);
+    let deadline = host.now() + pins::DEADLINE_S;
     write_whole(
         &request.path("deadlines").join(&name),
         &deadline.to_string(),
@@ -278,7 +247,10 @@ fn spawn(root: &Path, request: &Request, alive: File, options: &Options) -> Resu
     let log = File::create(request.path("worker.log")).map_err(|error| error.to_string())?;
     let errors = log.try_clone().map_err(|error| error.to_string())?;
     let myself = std::env::current_exe().map_err(|error| error.to_string())?;
-    let threads = options.threads.unwrap_or(pins::TEST_THREADS).to_string();
+    let threads = options
+        .threads
+        .unwrap_or(pins::ALL_TEST_THREADS)
+        .to_string();
     let mut command = Command::new(myself); // lint-subprocess-via-runner: ok the worker outlives its parent, in a crate without dependencies
     command
         .arg("worker")

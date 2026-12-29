@@ -366,6 +366,10 @@ impl ProcessIdentityHost for FakeProcessHost {
             ppid: 1,
             pgid: *pid,
             sid: process.session,
+            started: match process.kind {
+                FakeProcess::Live | FakeProcess::Unanswered => 1,
+                FakeProcess::Recycled | FakeProcess::RecycledOnce => 2,
+            },
         };
         Some(self.processes.table().processes.iter().map(row).collect())
     }

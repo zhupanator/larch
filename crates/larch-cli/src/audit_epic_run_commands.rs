@@ -346,10 +346,41 @@ fn with_recorded_forge<T>(
     })
 }
 
+/// What `read` found, before any of it is written.
+struct Collected {
+    /// Every file, by its path in the run directory, in the order of writing:
+    /// `run.tsv`, which says that the epic was read, is the last.
+    files: Vec<(String, String)>,
+    /// What `read` prints.
+    lines: Vec<String>,
+}
+
 /// `read`: the epic's records as the run directory's tables, with what the
 /// forge says became of them and how the skill changed since, reading its
 /// settings through `lookup`.
 pub fn read(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
+    let collected = collect(args, lookup)?;
+    let sessions = args.run.join(SESSIONS_DIR);
+    // The exclusive create claims the directory for this read alone.
+    fs::create_dir(&sessions).map_err(|error| match error.kind() {
+        io::ErrorKind::AlreadyExists => read_already(&args.run),
+        _ => format!("{}: {error}", sessions.display()),
+    })?;
+    for (path, text) in &collected.files {
+        write_atomic(&args.run.join(path), text)?;
+    }
+    Ok(Outcome::ok(collected.lines))
+}
+
+fn read_already(run: &Path) -> String {
+    format!(
+        "{} was read already: start another audit to read the epic again",
+        run.display()
+    )
+}
+
+/// The half of [`read`] that asks the forge and writes nothing.
+fn collect(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Result<Collected, String> {
     let upstream = settings::read(
         &lookup,
         skill_part::UPSTREAM_SETTING,
@@ -365,15 +396,8 @@ pub fn read(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
         decisions::above_zero,
     )?;
     let mut facts = read_run(&args.run)?;
-    let sessions = args.run.join(SESSIONS_DIR);
-    let taken = || {
-        format!(
-            "{} was read already: start another audit to read the epic again",
-            args.run.display()
-        )
-    };
-    if sessions.symlink_metadata().is_ok() {
-        return Err(taken());
+    if args.run.join(SESSIONS_DIR).symlink_metadata().is_ok() {
+        return Err(read_already(&args.run));
     }
     let limit = driver_context_setting(bindings::env)?;
     let epic = &facts.epic;
@@ -409,16 +433,9 @@ pub fn read(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
         Ok(SkillPart::ask(forge, &facts, &upstream, &records, pages, pause).await)
     })
     .unwrap_or_else(|_| SkillPart::unread(&records));
-    // The exclusive create claims the directory for this read alone.
-    fs::create_dir(&sessions).map_err(|error| match error.kind() {
-        io::ErrorKind::AlreadyExists => taken(),
-        _ => format!("{}: {error}", sessions.display()),
-    })?;
-    for (path, text) in records.files(&part, &skill) {
-        write_atomic(&args.run.join(path), &text)?;
-    }
     facts.read = Some(now);
-    write_atomic(&args.run.join(RUN_FILE), &facts.render())?;
+    let mut files = records.files(&part, &skill);
+    files.push((RUN_FILE.to_owned(), facts.render()));
     let mut lines = vec![format!(
         "epic {} {} {}",
         facts.epic,
@@ -433,7 +450,7 @@ pub fn read(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
         args.run.join(EVIDENCE_FILE).display()
     ));
     lines.push(records.verdict().to_owned());
-    Ok(Outcome::ok(lines))
+    Ok(Collected { files, lines })
 }
 
 /// `rounds`: one step's round files, from its PRs.

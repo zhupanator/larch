@@ -320,7 +320,7 @@ pub mod driver_transcript_tests {
                     sent("03:59:00", "req/2", 210_000, &text("Done.")),
                 ],
             );
-            let lines = world.read();
+            let lines = world.run_read();
             let mut got = String::new();
             for line in &lines {
                 if line.starts_with("bindings") || line.starts_with("transcripts") {

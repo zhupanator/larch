@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use larch_core::shell_quote;
 #[cfg(unix)]
-use larch_test_support::write_program;
+use larch_test_support::{program_text, write_program};
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 
@@ -3845,12 +3845,7 @@ fn hook_no_install_mode_never_bootstraps_and_still_uses_verified_binaries() {
     let installed = fixture.root.join("bin/larch");
     fs::create_dir_all(installed.parent().expect("installed binary parent"))
         .expect("create installed bin directory");
-    fs::copy(&fixture.wrapper, &installed).expect("install verified fixture binary");
-    let mut permissions = fs::metadata(&installed)
-        .expect("installed binary metadata")
-        .permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&installed, permissions).expect("make installed binary executable");
+    write_program(&installed, &program_text(&fixture.wrapper));
     fs::write(&fixture.events, b"").expect("clear installed event log");
     let installed_output = Command::new("/bin/bash")
         .arg(&entrypoint)
@@ -5424,19 +5419,11 @@ fi
 exec "$real_larch" "$@"
 "#;
     let real_larch = shell_quote(path_text(Path::new(env!("CARGO_BIN_EXE_larch"))));
-    fs::write(
+    // Every selector of the matrix starts it three times.
+    write_program(
         &wrapper,
-        wrapper_source.replace("__REAL_LARCH__", &real_larch),
-    )
-    .expect("write verified binary wrapper");
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&wrapper)
-            .expect("read wrapper metadata")
-            .permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&wrapper, permissions).expect("make wrapper executable");
-    }
+        &wrapper_source.replace("__REAL_LARCH__", &real_larch),
+    );
     let home = temporary_root.join("home");
     let session = temporary_root.join("session");
     let sessions_cache = home.join(".cache/larch/sessions");

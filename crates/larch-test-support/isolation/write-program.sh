@@ -18,6 +18,10 @@ write_program() {
         echo "write_program: $path has no '#!' line" >&2
         return 1
     }
+    # On macOS `/bin/sh` only starts Bash in this mode, which takes longer.
+    if [[ "$interpreter" == '#!/bin/sh' && "$OSTYPE" == darwin* ]]; then
+        interpreter='#!/bin/bash --posix'
+    fi
     script="$interpreter"$'\n'"$(<"$write_program_here/shared-program.txt")"
     shared="${write_program_here%/crates/*}/target/shared-programs/${interpreter//[!A-Za-z0-9]/-}"
     if [[ ! -x "$shared" || "$(<"$shared")" != "$script" ]]; then

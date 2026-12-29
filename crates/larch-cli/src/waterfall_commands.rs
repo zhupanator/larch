@@ -13,7 +13,7 @@
 //! process runner owns the process group, the deadline, and the teardown.
 
 use crate::child_process::{ShutdownScope, shutdown_exit_code};
-use crate::programs::{joined, programs, worker};
+use crate::programs::{handed_on, joined, programs};
 use std::{
     collections::BTreeMap,
     env,
@@ -846,7 +846,7 @@ impl Launch {
         let mut handle = self.handle.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(ended) = handle.take_if(|handle| handle.is_finished()) {
             drop(handle);
-            let _joined = joined(ended.join());
+            let _joined = joined(ended.join(), "the worker");
         }
     }
 
@@ -859,7 +859,7 @@ impl Launch {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(handle) = worker {
-            let _joined = joined(handle.join());
+            let _joined = joined(handle.join(), "the worker");
         }
     }
 }
@@ -1253,7 +1253,7 @@ fn spawn_launch_worker(
     scope: ShutdownScope,
     exit_code: Arc<Mutex<Option<i32>>>,
 ) -> JoinHandle<()> {
-    thread::spawn(worker(move || {
+    thread::spawn(handed_on(move || {
         let resolved = LarchRuntime::current_thread().map_or(127, |runtime| {
             let runner = programs();
             match runtime.block_on(runner.run_with_files(request, scope.cancellation(), routing)) {

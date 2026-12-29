@@ -7,41 +7,42 @@ use std::sync::Arc;
 pub type Programs = TokioProcessRunner;
 
 /// The runner of the programs a command starts. A command that starts one on
-/// another thread makes that one a [`worker`].
+/// another thread makes that one a [`handed_on`].
 #[cfg(not(test))]
 pub fn programs() -> Programs {
     TokioProcessRunner::new(Arc::new(NoopProcessObserver))
 }
 
-#[cfg(test)]
-pub use given::{Programs, programs, set_test_programs, set_test_watchdog, worker};
+/// What the thread that did `what` gave. A test's own panic goes on, so that
+/// nothing takes it for an answer.
+///
+/// # Errors
+/// The thread panicked.
+pub fn joined<T>(result: std::thread::Result<T>, what: &str) -> Result<T, String> {
+    result.map_err(|panic| {
+        if cfg!(test) {
+            std::panic::resume_unwind(panic);
+        }
+        format!("{what} panicked")
+    })
+}
 
-/// `run` for a thread that starts programs: in a test it has the runner of the
-/// thread that calls this.
+/// `work` for another thread, which starts its programs as this one does:
+/// outside a test every thread has the shared runner.
 #[cfg(not(test))]
-pub const fn worker<T>(run: impl FnOnce() -> T + Send) -> impl FnOnce() -> T + Send {
-    run
+pub fn handed_on<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    work
 }
 
-/// What a joined [`worker`] gave. In a test its panic goes on, since a program
-/// without an answer panics there.
-#[cfg(not(test))]
-pub const fn joined<T>(result: std::thread::Result<T>) -> std::thread::Result<T> {
-    result
-}
-
-/// See the other one.
 #[cfg(test)]
-pub fn joined<T>(result: std::thread::Result<T>) -> std::thread::Result<T> {
-    match result {
-        Err(panic) => std::panic::resume_unwind(panic),
-        given => given,
-    }
-}
+pub use given::{Programs, handed_on, programs, set_test_programs, set_test_watchdog};
 
 #[cfg(test)]
 mod given {
-    use super::{Arc, NoopProcessObserver, TokioProcessRunner};
+    use super::{
+        super::bindings::{set_test_env, test_env},
+        Arc, NoopProcessObserver, TokioProcessRunner,
+    };
     use larch_adapters::{
         ConfinedPath, ProcessFileRouting, ProcessOutputRouting, ProcessStdinRouting,
         open_confined_read,
@@ -83,6 +84,20 @@ mod given {
             const { RefCell::new(None) };
     }
 
+    /// `work` for another thread, which starts its programs and reads its
+    /// environment as this one does.
+    pub fn handed_on<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+        let runner = GIVEN.with_borrow(Clone::clone);
+        let watchdog = WATCHDOG.with_borrow(Clone::clone);
+        let environment = test_env();
+        move || {
+            GIVEN.set(runner);
+            WATCHDOG.set(watchdog);
+            set_test_env(environment);
+            work()
+        }
+    }
+
     /// The commands of this thread start their programs through `runner`.
     pub fn set_test_programs(runner: Arc<dyn ExternalProcessRunner>) {
         GIVEN.set(Some(runner));
@@ -107,16 +122,6 @@ mod given {
             runner: GIVEN.with_borrow(Clone::clone),
             shared: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
             watchdog: WATCHDOG.with_borrow(Clone::clone),
-        }
-    }
-
-    pub fn worker<T>(run: impl FnOnce() -> T + Send) -> impl FnOnce() -> T + Send {
-        let runner = GIVEN.with_borrow(Clone::clone);
-        let watchdog = WATCHDOG.with_borrow(Clone::clone);
-        move || {
-            GIVEN.set(runner);
-            WATCHDOG.set(watchdog);
-            run()
         }
     }
 

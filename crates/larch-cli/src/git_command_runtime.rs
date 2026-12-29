@@ -76,7 +76,7 @@ impl GitCommandRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::programs::{joined, programs, set_test_programs, worker};
+    use crate::programs::{handed_on, joined, programs, set_test_programs};
     use larch_adapters::{PathIntent, ProcessFileRouting, ProcessStdinRouting, TemporaryRoot};
     use larch_core::{ExternalProgram, ProcessRequest, VendorProgram};
     use larch_test_support::{AnsweringRunner, ProcessOutputBuilder};
@@ -114,12 +114,13 @@ mod tests {
             matches!(asked.line()[..], ["git", "--version"])
                 .then(|| ProcessOutputBuilder::success().stdout("answered").build())
         })));
-        let answer = joined(std::thread::spawn(worker(run)).join()).expect("no panic");
+        let answer =
+            joined(std::thread::spawn(handed_on(run)).join(), "the run").expect("no panic");
         assert_eq!(answer.output().stdout(), b"answered");
 
         set_test_programs(Arc::new(AnsweringRunner::new(|_| None)));
-        let ended = std::thread::spawn(worker(run)).join();
-        let passed_on = std::panic::AssertUnwindSafe(|| joined(ended));
+        let ended = std::thread::spawn(handed_on(run)).join();
+        let passed_on = std::panic::AssertUnwindSafe(|| joined(ended, "the run"));
         assert!(std::panic::catch_unwind(passed_on).is_err());
     }
 

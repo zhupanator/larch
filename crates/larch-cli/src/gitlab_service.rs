@@ -8,7 +8,7 @@
 //! the lifecycle status and label names from the environment.
 
 use crate::github_service::{ServiceFailure, service_setup};
-use crate::programs::{joined, programs, worker};
+use crate::programs::{handed_on, joined, programs};
 use larch_adapters::{
     forge::{GitLabOrigin, resolve_gitlab_origin},
     gitlab::{GitLabClient, GitLabIssueMutationOwner},
@@ -81,7 +81,7 @@ pub fn with_test_gitlab<T>(origin: GitLabOrigin, base_url: &str, action: impl Fn
 pub fn gitlab_origin(working_directory: &Path) -> Option<GitLabOrigin> {
     thread::scope(|scope| {
         let looked = scope
-            .spawn(worker(|| {
+            .spawn(handed_on(|| {
                 let runtime = LarchRuntime::new().ok()?;
                 runtime.block_on(async {
                     resolve_gitlab_origin(&programs(), working_directory, &Cancellation::new())
@@ -91,7 +91,7 @@ pub fn gitlab_origin(working_directory: &Path) -> Option<GitLabOrigin> {
                 })
             }))
             .join();
-        joined(looked).ok().flatten()
+        joined(looked, "the look for `origin`").ok().flatten()
     })
 }
 

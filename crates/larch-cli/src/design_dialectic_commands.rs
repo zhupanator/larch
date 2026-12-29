@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 
 use crate::{
     argparse_compat::parse_required_with_help,
-    programs::{joined, worker},
+    programs::{handed_on, joined},
     run_log_entry_commands::append_execution_issue,
     runtime_entrypoint::run_verified_larch_with_timeout,
 };
@@ -134,7 +134,7 @@ impl DebateEffects for LiveDebateEffects {
                     let timeout = deadline.saturating_duration_since(Instant::now());
                     (
                         slot,
-                        scope.spawn(worker(move || {
+                        scope.spawn(handed_on(move || {
                             run_verified_larch_with_timeout(&arguments, timeout)
                         })),
                     )
@@ -142,7 +142,7 @@ impl DebateEffects for LiveDebateEffects {
                 .collect::<Vec<_>>();
             handles
                 .into_iter()
-                .map(|(slot, handle)| (slot, joined(handle.join())))
+                .map(|(slot, handle)| (slot, joined(handle.join(), "a slot's launch")))
                 .collect::<Vec<_>>()
         });
         let mut outputs = BTreeMap::new();

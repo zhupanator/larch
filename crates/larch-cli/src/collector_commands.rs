@@ -11,7 +11,7 @@
 //! through the verified bootstrap, and those launchers own the vendor process.
 
 use crate::child_process::ShutdownScope;
-use crate::programs::{joined, programs, worker};
+use crate::programs::{handed_on, joined, programs};
 use std::{
     collections::BTreeMap,
     env,
@@ -1214,7 +1214,7 @@ fn build_retry_request(
 
 /// Run one retry child on its own thread; its streams are captured and dropped.
 fn spawn_retry_worker(request: ProcessRequest) -> JoinHandle<()> {
-    thread::spawn(worker(move || {
+    thread::spawn(handed_on(move || {
         let Ok(runtime) = LarchRuntime::current_thread() else {
             return;
         };
@@ -1234,7 +1234,7 @@ fn spawn_retry_worker(request: ProcessRequest) -> JoinHandle<()> {
 fn wait_retry_plans(plans: &mut [RetryPlan]) {
     for plan in plans {
         if let Some(worker) = plan.worker.take() {
-            let _joined = joined(worker.join());
+            let _joined = joined(worker.join(), "the retry");
         }
     }
 }

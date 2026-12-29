@@ -9,6 +9,7 @@ mod merge_target_tests {
         checks::{self, ChecksArgs},
         landing::{land_given, record_landing},
         merge_target::merge_target_verb,
+        programs::set_test_programs,
         round_files::{reserve_kept, round},
     };
     use clap::Parser;
@@ -17,10 +18,11 @@ mod merge_target_tests {
         forge::ForgeKind,
         table::{Review, StateTable, Step, StepKind, StepState},
     };
-    use larch_test_support::{RunFolder, git, git_try, merge_conflicts, prepared};
+    use larch_test_support::{RecordedGit, RunFolder, git, git_try, merge_conflicts, prepared};
     use std::{
         fs,
         path::{Path, PathBuf},
+        sync::Arc,
     };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -75,6 +77,7 @@ mod merge_target_tests {
     /// Base files, then `feature` with `ours` and the target branch with
     /// `theirs`.
     fn repos(shape: Shape, ours: &[(&str, &str)], theirs: &[(&str, &str)]) -> Repos {
+        set_test_programs(Arc::new(RecordedGit::new("merge_target")));
         let key = format!("{shape:?} {ours:?} {theirs:?}");
         let (dir, [feature, tip, main]) = prepared(&key, |root| build(root, shape, ours, theirs));
         Repos {

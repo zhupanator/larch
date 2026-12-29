@@ -15,7 +15,9 @@ mod epic_locks_tests {
         ledger::v2_loop_dir,
         locks::{
             EpicLocks, LoopStart, Processes, SystemProcesses, epic_lock_name, find_loop_process,
-            set_test_locks, take_loop,
+            set_test_locks,
+            stand_ins::{StandIn, gone_pid},
+            take_loop,
         },
         looping::{LoopPlace, Stops, end_loop, start_loop},
     };
@@ -30,7 +32,6 @@ mod epic_locks_tests {
         collections::BTreeMap,
         fs,
         path::{Path, PathBuf},
-        process::Child,
     };
 
     const OLDER: &str = "20260101T000000Z";
@@ -474,52 +475,15 @@ mod epic_locks_tests {
 
     #[test]
     fn protocol_two_checkpoints_on_github() {
-        let _starts = larch_unit_test_starts::starting_programs();
         checkpoints(ForgeKind::GitHub);
     }
 
     #[test]
     fn protocol_two_checkpoints_on_gitlab() {
-        let _starts = larch_unit_test_starts::starting_programs();
         checkpoints(ForgeKind::GitLab);
     }
 
     // ---- The loop lock --------------------------------------------------
-
-    /// A live process to stand for a loop's.
-    struct Sleeper(Child);
-
-    impl Sleeper {
-        fn new() -> Self {
-            Self(
-                std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a loop's live process
-                    .arg("120")
-                    .spawn()
-                    .expect("sleep"),
-            )
-        }
-
-        fn pid(&self) -> u32 {
-            self.0.id()
-        }
-    }
-
-    impl Drop for Sleeper {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
-    /// The pid of a process that is gone.
-    fn gone_pid() -> u32 {
-        let mut child = std::process::Command::new("true") // lint-subprocess-via-runner: ok test-only process that ends at once
-            .spawn()
-            .expect("true");
-        let pid = child.id();
-        child.wait().expect("wait");
-        pid
-    }
 
     struct NoStops;
 
@@ -720,7 +684,7 @@ mod epic_locks_tests {
     /// Acceptance 7 and 9 on one forge.
     fn one_loop(kind: ForgeKind) {
         let loops = Loops::new(kind);
-        let (a, b) = (Sleeper::new(), Sleeper::new());
+        let (a, b) = (StandIn::new(), StandIn::new());
         let first = loops.start("one", a.pid()).expect("first loop");
         assert_eq!(first[0], "protocol\t2");
         assert!(
@@ -779,7 +743,7 @@ mod epic_locks_tests {
         );
 
         // A pid now held by a process started later is taken over.
-        let c = Sleeper::new();
+        let c = StandIn::new();
         fs::write(
             loops.locks().looping,
             format!("{}\tThu Jan  1 00:00:00 2001\t/elsewhere\tmark\n", c.pid()),
@@ -797,7 +761,7 @@ mod epic_locks_tests {
     /// Acceptance 7: put back as found after a failure, and when stopped.
     fn put_back(kind: ForgeKind) {
         let loops = Loops::new(kind);
-        let a = Sleeper::new();
+        let a = StandIn::new();
         let earlier = format!("{}\t-\t/gone\tmark\n", gone_pid());
         let locks = loops.locks();
         fs::create_dir_all(locks.looping.parent().expect("dir")).expect("dir");
@@ -867,14 +831,12 @@ mod epic_locks_tests {
 
     #[test]
     fn one_loop_per_epic_on_github() {
-        let _starts = larch_unit_test_starts::starting_programs();
         one_loop(ForgeKind::GitHub);
         put_back(ForgeKind::GitHub);
     }
 
     #[test]
     fn one_loop_per_epic_on_gitlab() {
-        let _starts = larch_unit_test_starts::starting_programs();
         one_loop(ForgeKind::GitLab);
         put_back(ForgeKind::GitLab);
     }
@@ -1009,7 +971,7 @@ mod epic_locks_tests {
             root: plugin_root(),
             kind,
         };
-        let a = Sleeper::new();
+        let a = StandIn::new();
         let refused = loops
             .start_with(
                 "one",
@@ -1029,7 +991,6 @@ mod epic_locks_tests {
 
     #[test]
     fn protocol_one_is_unchanged_on_both_forges() {
-        let _starts = larch_unit_test_starts::starting_programs();
         protocol_one_unchanged(ForgeKind::GitHub);
         protocol_one_unchanged(ForgeKind::GitLab);
     }

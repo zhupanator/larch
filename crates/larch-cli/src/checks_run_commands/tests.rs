@@ -308,9 +308,9 @@ mod private_file_tests {
         assert!(written.failure.is_some() && written.bytes == 0);
     }
 
+    #[expect(clippy::used_underscore_binding, reason = "larch only holds the lock")]
     #[test]
     fn an_equal_check_under_way_is_refused_and_a_lost_one_is_settled() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let home = tempfile::tempdir().expect("home");
         let first = prepared(home.path(), "says").expect("prepared");
         let refused = prepared(home.path(), "says").expect_err("refused");
@@ -322,11 +322,13 @@ mod private_file_tests {
         prepared(home.path(), "fails").expect("another check");
         // What the check started holds the lock on, when larch itself is gone.
         let directory = first.directory.clone();
-        let mut child = Command::new("sleep").arg("60").spawn().expect("sleep"); // lint-subprocess-via-runner: ok the test needs a child that inherits the lock
+        let inherited = fcntl(&first._lock, FcntlArg::F_GETFD).expect("its flags");
+        assert_eq!(inherited & FdFlag::FD_CLOEXEC.bits(), 0, "no child has it");
+        // As a child has it: another number of the same open file.
+        let child = first._lock.try_clone().expect("the lock");
         drop(first);
         assert!(prepared(home.path(), "says").is_err());
-        child.kill().expect("kill");
-        child.wait().expect("wait");
+        drop(child);
         // A program that another test starts now may hold the lock for a moment.
         let start = Instant::now();
         while let Err(why) = prepared(home.path(), "says") {

@@ -75,12 +75,14 @@ pub fn session_template(root: &Path) -> Result<PathBuf, String> {
 
 /// The session brief template at `path`, every `${CLAUDE_PLUGIN_ROOT}`
 /// replaced with the plugin `root`, since the session agent's Bash has no
-/// such variable.
+/// such variable, and each path named once.
 ///
 /// # Errors
 /// Fails on a file error, or a root a brief cannot quote.
 pub fn read_template(path: &Path, root: &Path) -> Result<String, String> {
-    brief::fill_root(&read_file(path)?, root_text(root)?)
+    let root = root_text(root)?;
+    let text = brief::fill_root(&read_file(path)?, root)?;
+    Ok(brief::name_paths(brief::Role::Session, &text, root))
 }
 
 /// The plugin `root` a protocol-2 brief can hold.

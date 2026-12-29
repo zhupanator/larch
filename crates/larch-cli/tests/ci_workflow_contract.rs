@@ -1102,7 +1102,15 @@ fn the_merge_queue_alone_picks_who_produces_rust_caches() {
 
     // The lookup compiles nothing and holds no more than read access.
     let publisher = read(PUBLISHER);
-    assert!(publisher.contains("\npermissions:\n  actions: read\n  contents: read\n\nenv:"));
+    assert!(publisher.contains("\npermissions:\n  contents: read\n\nenv:"));
+    // Only these two read another workflow run.
+    let mut reading_runs = jobs(&publisher);
+    reading_runs.retain(|(_, job)| job.contains("\n      actions: "));
+    let reading_runs: Vec<_> = reading_runs.into_iter().map(|(id, _)| id).collect();
+    assert_eq!(
+        reading_runs,
+        ["main-cache-merge-group-source", "main-cache-rust-promotion"]
+    );
     let (_, lookup) = jobs(&publisher)
         .into_iter()
         .find(|(id, _)| id == "main-cache-production-path")
@@ -1363,4 +1371,76 @@ fn the_after_merge_secret_scans_read_the_full_history() {
     let full = scans(AFTER_MERGE, "Scan the full git history");
     assert_eq!(full.len(), 2);
     assert_eq!(full, scans(".github/workflows/ci.yaml", "Scan git history"));
+}
+
+/// The checkouts of a workflow or an action that leave the job's token for
+/// later steps, each named by its job. It reads every line, so that no
+/// checkout is missed, and judges each step by itself.
+fn checkouts_that_keep_the_token(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut job = String::new();
+    let mut keeping = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let named = line.strip_prefix("  ").and_then(|id| id.strip_suffix(':'));
+        if let Some(id) = named.filter(|id| !id.starts_with([' ', '#'])) {
+            id.clone_into(&mut job);
+        }
+        if line.trim_start().starts_with('#') || !line.contains("actions/checkout@") {
+            continue;
+        }
+        let withheld = lines[index + 1..]
+            .iter()
+            .map(|line| line.trim())
+            .take_while(|line| !line.starts_with("- "))
+            .any(|line| line == "persist-credentials: false");
+        if !withheld {
+            keeping.push(job.clone());
+        }
+    }
+    keeping
+}
+
+/// `actions/checkout` stores the job's token for later steps unless it is told
+/// not to.
+#[test]
+fn a_checkout_keeps_the_token_only_for_a_job_that_fetches() {
+    let github = repository_root().join(".github");
+    let mut files = Vec::new();
+    for entry in fs::read_dir(github.join("workflows")).expect("workflows") {
+        files.push(entry.expect("workflow").path());
+    }
+    for action in fs::read_dir(github.join("actions")).expect("actions") {
+        for entry in fs::read_dir(action.expect("action").path()).expect("action files") {
+            files.push(entry.expect("action file").path());
+        }
+    }
+    files.retain(|path| {
+        path.extension()
+            .is_some_and(|kind| kind == "yaml" || kind == "yml")
+    });
+    files.sort();
+    let mut keeping = Vec::new();
+    for path in files {
+        let name = path.strip_prefix(&github).expect("inside").display();
+        for job in checkouts_that_keep_the_token(&fs::read_to_string(&path).expect("read")) {
+            keeping.push(format!("{name} {job}"));
+        }
+    }
+    // The scans fetch history, and the check of receipts reads a partial clone.
+    assert_eq!(
+        keeping,
+        [
+            "workflows/ci.yaml gitleaks",
+            "workflows/ci.yaml trufflehog",
+            "workflows/receipt-check.yaml receipt-check"
+        ]
+    );
+
+    // A setting counts for its own step alone.
+    let setting = "        with:\n          persist-credentials: false\n";
+    let step = "      - uses: actions/checkout@v6\n";
+    assert_eq!(
+        checkouts_that_keep_the_token(&format!("  one:\n{step}{setting}{step}  two:\n{step}")),
+        ["one", "two"]
+    );
 }

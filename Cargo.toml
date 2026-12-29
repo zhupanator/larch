@@ -16,7 +16,7 @@ edition = "2024"
 license = "MIT"
 repository = "https://github.com/zhupanator/larch"
 rust-version = "1.100.1"
-version = "61.2.1"
+version = "61.3.0"
 
 [workspace.dependencies]
 assert_cmd = { version = "2.2.2", default-features = false }
@@ -45,12 +45,12 @@ indexmap = { version = "2.14.2", default-features = false, features = ["serde", 
 inventory = { version = "0.3.25", default-features = false }
 jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 libproc = { version = "=0.15.0", default-features = false }
-larch-adapters = { version = "=61.2.1", path = "crates/larch-adapters" }
-larch-core = { version = "=61.2.1", path = "crates/larch-core" }
-larch-harness-mark = { version = "=61.2.1", path = "crates/larch-harness-mark" }
-larch-lint = { version = "=61.2.1", path = "crates/larch-lint" }
-larch-test-support = { version = "=61.2.1", path = "crates/larch-test-support" }
-larch-unit-test-starts = { version = "=61.2.1", path = "crates/larch-unit-test-starts" }
+larch-adapters = { version = "=61.3.0", path = "crates/larch-adapters" }
+larch-core = { version = "=61.3.0", path = "crates/larch-core" }
+larch-harness-mark = { version = "=61.3.0", path = "crates/larch-harness-mark" }
+larch-lint = { version = "=61.3.0", path = "crates/larch-lint" }
+larch-test-support = { version = "=61.3.0", path = "crates/larch-test-support" }
+larch-unit-test-starts = { version = "=61.3.0", path = "crates/larch-unit-test-starts" }
 nix = { version = "0.32.0", default-features = false, features = ["process", "signal", "fs", "dir", "user", "mount"] }
 num-bigint = { version = "0.5.1", default-features = false, features = ["std"] }
 octocrab = { version = "=0.54.9", default-features = false, features = ["default-client", "jwt-aws-lc-rs", "rustls", "rustls-aws-lc-rs", "timeout"] }

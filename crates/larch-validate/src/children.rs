@@ -146,7 +146,7 @@ pub fn stop_seen(
 pub fn stop(host: &dyn Host, directory: &Path) -> Result<(), String> {
     let _turn = match lock(&directory.join("stopping")) {
         // Another has done it, and the ended request was removed since.
-        Err(_) if !directory.exists() => return Ok(()),
+        Err(_) if matches!(directory.try_exists(), Ok(false)) => return Ok(()),
         turn => turn?,
     };
     let path = directory.join(FILE);
@@ -255,6 +255,10 @@ mod tests {
         assert_eq!(stop(&FakeHost::default(), &gone), Ok(()));
         fs::create_dir_all(gone.join("stopping")).expect("in the way");
         stop(&FakeHost::default(), &gone).expect_err("no lock");
+        // Whether this one is there can't be seen.
+        fs::write(home.path().join("file"), "").expect("a file");
+        let hidden = home.path().join("file/request");
+        stop(&FakeHost::default(), &hidden).expect_err("no lock");
     }
 
     /// One of the few tests with real programs: only they show that a program

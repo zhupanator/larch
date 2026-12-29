@@ -24,6 +24,12 @@ fn installed(directory: &Path, arguments: &[&str], input: &str) -> Output {
         .env("LC_ALL", "C")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        // Which branches a title leaves out differs between versions.
+        .env("GIT_CONFIG_COUNT", "2")
+        .env("GIT_CONFIG_KEY_0", "merge.suppressDest")
+        .env("GIT_CONFIG_VALUE_0", "main")
+        .env("GIT_CONFIG_KEY_1", "merge.suppressDest")
+        .env("GIT_CONFIG_VALUE_1", "master")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

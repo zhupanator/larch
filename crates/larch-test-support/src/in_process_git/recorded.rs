@@ -142,22 +142,43 @@ fn text_of(bytes: &[u8], what: &str) -> String {
         .unwrap_or_else(|_| unsupported(&format!("{what}, which is no UTF-8, in a question")))
 }
 
+fn blob_id(bytes: &[u8]) -> Result<String, String> {
+    let id = Oid::hash_object(ObjectType::Blob, bytes).map_err(said)?;
+    Ok(id.to_string())
+}
+
 impl Asked {
-    const fn new(question: Question) -> Self {
-        Self {
-            question,
+    /// `question`, asked in `directory`, with all that an installed `git` needs
+    /// to answer it.
+    fn collect(directory: &Path, question: Question) -> Result<Self, String> {
+        let mut asked = Self {
+            question: question.clone(),
             commits: BTreeMap::new(),
             blobs: BTreeMap::new(),
+        };
+        for name in question.files.keys() {
+            let bytes = fs::read(directory.join(name)).map_err(failed)?;
+            asked.blob(&bytes, name)?;
         }
+        if question.files.is_empty() {
+            let repository = Call::new(directory, &[]).open()?;
+            let named = question.arguments.iter().flat_map(|word| word.split(".."));
+            let ids = named
+                .filter(|word| is_id(word))
+                .map(str::to_owned)
+                .chain(question.head)
+                .chain(question.refs.into_values());
+            for id in ids {
+                asked.history(&repository, &id)?;
+            }
+        }
+        Ok(asked)
     }
 
-    /// Name the bytes of a file, and keep them.
-    fn blob(&mut self, bytes: &[u8], what: &str) -> Result<String, String> {
-        let id = Oid::hash_object(ObjectType::Blob, bytes)
-            .map_err(said)?
-            .to_string();
-        self.blobs.insert(id.clone(), text_of(bytes, what));
-        Ok(id)
+    /// Keep the bytes of a file.
+    fn blob(&mut self, bytes: &[u8], what: &str) -> Result<(), String> {
+        self.blobs.insert(blob_id(bytes)?, text_of(bytes, what));
+        Ok(())
     }
 
     /// Keep the commit `id` and all before it.
@@ -227,76 +248,90 @@ fn whole_name(repository: &Repository, name: &str) -> Option<String> {
         .find(|name| repository.find_reference(name).is_ok())
 }
 
+/// Whether `word` is a whole id, which names the same content everywhere.
+fn is_id(word: &str) -> bool {
+    word.len() == 40 && Oid::from_str(word).is_ok()
+}
+
 /// The question that `arguments` ask in `directory`; none for a command that the
 /// engine carries out alone.
-fn question(directory: &Path, arguments: &[&str]) -> Result<Option<Asked>, String> {
-    let Some((verb, rest)) = arguments.split_first() else {
-        unsupported("no command");
-    };
-    let mut asked = Asked::new(Question {
+fn question(directory: &Path, arguments: &[&str]) -> Result<Option<Question>, String> {
+    let mut question = Question {
         arguments: arguments.iter().map(|word| (*word).to_owned()).collect(),
         ..Question::default()
-    });
-    let files = match *verb {
-        "merge-file" => 3,
-        "diff" if rest.contains(&"--no-index") => 2,
-        _ => 0,
     };
-    if files > 0 {
-        for name in &rest[rest.len() - files..] {
-            let bytes = fs::read(directory.join(name)).map_err(failed)?;
-            let id = asked.blob(&bytes, name)?;
-            asked.question.files.insert((*name).to_owned(), id);
+    // The files, or the commits, that it names: only forms that read nothing else.
+    let commits: Vec<&str> = match arguments {
+        ["merge", .., name] => vec![name],
+        [
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "--no-messages",
+            "-z",
+            ours,
+            theirs,
+        ] => vec![ours, theirs],
+        ["range-diff", "--no-color", "--no-notes", one, other] => {
+            one.split("..").chain(other.split("..")).collect()
         }
-        return Ok(Some(asked));
-    }
-    let named: Vec<&str> = match *verb {
-        "diff" if rest.contains(&"--name-only") => return Ok(None),
-        "range-diff" => rest
-            .iter()
-            .filter(|word| !word.starts_with('-'))
-            .flat_map(|range| range.split(".."))
-            .collect(),
-        "diff" | "merge-tree" => rest
-            .iter()
-            .take_while(|word| **word != "--")
-            .filter(|word| !word.starts_with('-'))
-            .copied()
-            .collect(),
-        "merge" if rest.contains(&"--abort") => return Ok(None),
-        "merge" => rest.last().copied().into_iter().collect(),
+        ["merge-file", "-p", .., one, other, third] => {
+            return with_files(question, directory, &[one, other, third]);
+        }
+        ["diff", "--no-index", .., "--", one, other] => {
+            return with_files(question, directory, &[one, other]);
+        }
+        ["merge" | "merge-tree" | "range-diff" | "merge-file", ..] => {
+            unsupported("another form of a recorded command")
+        }
         _ => return Ok(None),
     };
     let repository = Call::new(directory, &[]).open()?;
-    if *verb == "merge" || named.contains(&"HEAD") {
-        asked.question.head = Some(commit_of(&repository, "HEAD")?.id().to_string());
-    }
-    if *verb == "merge" {
-        asked.question.branch = current_branch(&repository)?;
+    if arguments[0] == "merge" {
+        question.head = Some(commit_of(&repository, "HEAD")?.id().to_string());
+        question.branch = current_branch(&repository)?;
         let changes = repository.statuses(None).map_err(said)?;
         if repository.state() != RepositoryState::Clean || !changes.is_empty() {
             unsupported("a merge beside other changes");
         }
     }
-    for name in named.into_iter().filter(|name| *name != "HEAD") {
+    for name in commits {
         let id = commit_of(&repository, name)?.id().to_string();
-        if name == id {
-            asked.history(&repository, &id)?;
-            continue;
+        if name != id {
+            let name = whole_name(&repository, name)
+                .unwrap_or_else(|| unsupported(&format!("a question about {name}")));
+            question.refs.insert(name, id);
         }
-        let name = whole_name(&repository, name)
-            .unwrap_or_else(|| unsupported(&format!("a question about {name}")));
-        asked.history(&repository, &id)?;
-        asked.question.refs.insert(name, id);
     }
-    if let Some(head) = asked.question.head.clone() {
-        asked.history(&repository, &head)?;
-    }
-    Ok(Some(asked))
+    Ok(Some(question))
 }
 
-/// What a merge left: the commit's tree and parents, or the whole index, what
-/// differs from it, and the conflicts as they stand in the files.
+/// `question` about these files of `directory`.
+fn with_files(
+    mut question: Question,
+    directory: &Path,
+    names: &[&str],
+) -> Result<Option<Question>, String> {
+    for name in names {
+        let file = directory.join(name);
+        let found = file.symlink_metadata().map_err(failed)?;
+        // `git` tells their modes too.
+        #[cfg(unix)]
+        let plain = std::os::unix::fs::PermissionsExt::mode(&found.permissions()) & 0o111 == 0;
+        #[cfg(not(unix))]
+        let plain = true;
+        if !found.is_file() || !plain {
+            unsupported("a comparison of anything but plain files");
+        }
+        let id = blob_id(&fs::read(&file).map_err(failed)?)?;
+        question.files.insert((*name).to_owned(), id);
+    }
+    Ok(Some(question))
+}
+
+/// What a merge left: the commit's tree and parents, what differs from it in the
+/// index and from the index in the files, and of a merge that conflicts the whole
+/// index and the conflicts as they stand in the files.
 fn left_by_merge(directory: &Path) -> Result<String, String> {
     let repository = Repository::open(directory).map_err(said)?;
     let head = commit_of(&repository, "HEAD")?;
@@ -315,6 +350,14 @@ fn left_by_merge(directory: &Path) -> Result<String, String> {
         let _ = writeln!(left, "changed {}", String::from_utf8_lossy(path));
     }
     if repository.state() != RepositoryState::Merge {
+        let tree = head.tree().map_err(said)?;
+        let staged = repository
+            .diff_tree_to_index(Some(&tree), Some(&index), None)
+            .map_err(said)?;
+        for change in staged.deltas() {
+            let path = change.new_file().path_bytes().unwrap_or_default();
+            let _ = writeln!(left, "staged {}", String::from_utf8_lossy(path));
+        }
         return Ok(left);
     }
     let mut files = String::new();
@@ -344,13 +387,11 @@ fn left_by_merge(directory: &Path) -> Result<String, String> {
 /// what it left.
 #[track_caller]
 fn answered(group: &'static str, directory: &Path, arguments: &[&str]) -> (i32, String, String) {
-    let asked = match question(directory, arguments) {
-        Ok(asked) => asked,
-        // What the question names isn't there, which the installed `git` says too.
-        Err(error) => return (128, String::new(), format!("fatal: {error}\n")),
-    };
+    // A test may expect a refusal: one that nobody recorded must not pass for it.
+    let must = |error: String| -> ! { panic!("the question of git {arguments:?}: {error}") };
+    let asked = question(directory, arguments).unwrap_or_else(|error| must(error));
     let mut call = Call::new(directory, arguments);
-    let Some(asked) = asked else {
+    let Some(question) = asked else {
         return match call.run_for_larch() {
             Ok(printed) => (0, printed, String::new()),
             Err(error) => (128, String::new(), format!("fatal: {error}\n")),
@@ -360,10 +401,12 @@ fn answered(group: &'static str, directory: &Path, arguments: &[&str]) -> (i32, 
     let Some(answer) = facts
         .answers
         .iter()
-        .find(|answer| answer.question == asked.question)
+        .find(|answer| answer.question == question)
     else {
         let how = if updating() {
-            asked.save(group);
+            Asked::collect(directory, question.clone())
+                .unwrap_or_else(|error| must(error))
+                .save(group);
             "its question is kept for the update"
         } else {
             "docs/rust-testing.md says how to record it"
@@ -371,7 +414,7 @@ fn answered(group: &'static str, directory: &Path, arguments: &[&str]) -> (i32, 
         panic!(
             "test_data/git-answers/{group}.json has no answer to git {arguments:?} in {}: {how}\n{:#?}",
             directory.display(),
-            asked.question
+            question
         );
     };
     match arguments[0] {
@@ -383,6 +426,11 @@ fn answered(group: &'static str, directory: &Path, arguments: &[&str]) -> (i32, 
             assert_eq!(
                 left, answer.left,
                 "git {arguments:?} left something else ({made:?})"
+            );
+            assert_eq!(
+                made.is_ok(),
+                answer.code == 0,
+                "git {arguments:?}: {made:?}"
             );
         }
         "merge-tree" => write_merged_tree(directory, arguments, &answer.stdout)
@@ -412,8 +460,10 @@ fn write_merged_tree(directory: &Path, arguments: &[&str], printed: &str) -> Res
 }
 
 /// Carry out a merge that may conflict, as a setup: true when it ended with a
-/// commit. What it leaves is what `test_data/git-answers/<group>.json` says that
-/// the installed `git` left.
+/// commit, false when it left conflicts.
+///
+/// What it leaves is what `test_data/git-answers/<group>.json` says that the
+/// installed `git` left.
 ///
 /// # Panics
 /// Where nothing is recorded for it.
@@ -421,7 +471,16 @@ fn write_merged_tree(directory: &Path, arguments: &[&str], printed: &str) -> Res
 #[track_caller]
 pub fn recorded_merge(group: &'static str, directory: &Path, arguments: &[&str]) -> bool {
     assert_eq!(arguments.first(), Some(&"merge"), "only merges");
-    answered(group, directory, arguments).0 == 0
+    match answered(group, directory, arguments) {
+        (0, ..) => true,
+        (1, ..)
+            if git2::Repository::open(directory)
+                .is_ok_and(|left| left.index().is_ok_and(|index| index.has_conflicts())) =>
+        {
+            false
+        }
+        (code, _, stderr) => panic!("git {arguments:?} ended with {code}: {stderr}"),
+    }
 }
 
 /// Runs the `git` commands of larch without a program: see the module.
@@ -570,11 +629,51 @@ impl Facts {
                     left: String::new(),
                 });
             }
-            fs::remove_file(&file).expect("a question");
         }
         self.answers
             .sort_by(|one, other| one.question.cmp(&other.question));
     }
+}
+
+fn ref_names(repository: &Repository) -> Vec<String> {
+    let names = repository.references().expect("refs");
+    names
+        .map(|found| found.expect("a ref").name().expect("a name").to_owned())
+        .collect()
+}
+
+/// Leave `repository` in `work` with these refs alone: no commit checked out, no
+/// file, an empty index and no merge under way.
+fn start_anew(repository: &Repository, work: &Path, refs: &[String]) {
+    repository.cleanup_state().expect("no merge");
+    let mut index = repository.index().expect("the index");
+    index.read(true).expect("the index");
+    index.clear().expect("the index");
+    index.write().expect("the index");
+    for entry in fs::read_dir(work).expect("work") {
+        let path = entry.expect("a file").path();
+        if path.ends_with(".git") {
+            continue;
+        }
+        if path.is_dir() {
+            fs::remove_dir_all(&path).expect("a folder");
+        } else {
+            fs::remove_file(&path).expect("a file");
+        }
+    }
+    for name in ref_names(repository) {
+        if !refs.contains(&name) {
+            let mut found = repository.find_reference(&name).expect(&name);
+            found.delete().expect(&name);
+        }
+    }
+    for name in ["FETCH_HEAD", "ORIG_HEAD"] {
+        let file = repository.path().join(name);
+        if file.exists() {
+            fs::remove_file(file).expect(name);
+        }
+    }
+    repository.set_head("refs/heads/none").expect("HEAD");
 }
 
 /// Ask an installed `git` in `folder`, a new one, each question of `group` again
@@ -598,6 +697,10 @@ pub fn check_recorded_git(
         let said = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "git {arguments:?}: {said}");
     };
+    for (id, text) in &facts.blobs {
+        let now = blob_id(text.as_bytes()).expect("an id");
+        assert_eq!(&now, id, "{group}.json names other bytes by this id");
+    }
     let work = folder.join("work");
     fs::create_dir(&work).expect("work");
     must(&work, &["init", "-q", "-b", "main"], "");
@@ -614,6 +717,7 @@ pub fn check_recorded_git(
             .map(|found| assert_eq!(found.target().expect("an id").to_string(), *id))
             .expect(id);
     }
+    let served: Vec<String> = ref_names(&repository);
     let mut differ = Vec::new();
     for (number, answer) in facts.answers.iter_mut().enumerate() {
         let question = &answer.question;
@@ -629,6 +733,8 @@ pub fn check_recorded_git(
                 fs::write(at.join(name), &facts.blobs[id]).expect(name);
             }
         }
+        // What one question left must not answer the next.
+        start_anew(&repository, &work, &served);
         if let Some(head) = &question.head {
             must(&work, &["checkout", "-q", "-f", "--detach", head], "");
         }
@@ -673,7 +779,13 @@ pub fn check_recorded_git(
         let text = serde_json::to_string_pretty(&facts).expect("facts") + "\n";
         let file = file_of(group);
         fs::create_dir_all(file.parent().expect("a folder")).expect("folder");
-        fs::write(&file, text).expect("facts");
+        let new = file.with_extension("new");
+        fs::write(&new, text).expect("facts");
+        fs::rename(&new, &file).expect("facts");
+        // Answered, and only now: a failure above leaves them to be answered.
+        if asked_of(group).exists() {
+            fs::remove_dir_all(asked_of(group)).expect("the questions");
+        }
         return;
     }
     assert!(!facts.answers.is_empty(), "{group} has no question");

@@ -108,6 +108,13 @@ impl Side {
     }
 
     /// A command that both sides must refuse.
+    /// Compare the text of a file too.
+    fn shows(&mut self, file: &str) {
+        let text = fs::read_to_string(self.path(file)).expect(file);
+        self.said
+            .push(format!("{file}: {}", self.without_folder(&text)));
+    }
+
     fn refuses(&self, at: &str, line: &str) {
         assert!(self.runs(at, line).is_err(), "git {line} in {at} works");
     }
@@ -971,6 +978,8 @@ fn larchs_bare_clone_and_its_fetches_are_those_of_git() {
         side.git("served.git", "config uploadpack.allowAnySHA1InWant true");
         let hidden = side.git("repo", "rev-parse side");
         side.git("served.git", "update-ref refs/pull/5/head side~1");
+        // Its objects stay, and no ref names it.
+        side.git("served.git", "update-ref -d refs/heads/side");
         side.git(".", "init --bare carry.git");
         for setting in [
             "core.hooksPath /dev/null",
@@ -993,6 +1002,7 @@ fn larchs_bare_clone_and_its_fetches_are_those_of_git() {
         }
         let by_id = format!("fetch --no-tags --quiet origin +{hidden}:refs/larch/{hidden}");
         side.git("carry.git", &by_id);
+        side.shows("carry.git/FETCH_HEAD");
         let gone = "d".repeat(40);
         side.refuses(
             "carry.git",
@@ -1002,11 +1012,12 @@ fn larchs_bare_clone_and_its_fetches_are_those_of_git() {
             "carry.git",
             "fetch --no-tags --quiet origin +refs/heads/gone:refs/heads/gone",
         );
+        let again = format!("update-ref refs/heads/side {hidden}");
+        side.git("served.git", &again);
         side.git(".", "clone -q served.git clone");
         side.git("clone", "remote add target @/repo");
         side.git("clone", "fetch --no-tags --quiet target refs/heads/side");
-        let fetched = fs::read_to_string(side.path("clone/.git/FETCH_HEAD")).expect("fetched");
-        side.said.push(side.without_folder(&fetched));
+        side.shows("clone/.git/FETCH_HEAD");
         side.git("clone", "ls-remote origin refs/tags/*");
         side.git("clone", "ls-remote origin refs/none/*");
         side.git("clone", "branch --set-upstream-to origin/side main");
@@ -1062,6 +1073,9 @@ fn a_diff_of_the_files_names_those_that_git_names() {
         side.git("repo", "update-index --skip-worktree a.txt");
         side.git("repo", LINE);
         side.git("repo", "add -- :(literal)with_space");
+        side.write("repo/:(literal)gone", "another");
+        side.write("repo/gone", "back");
+        side.git("repo", "add -- :(literal):(literal)gone");
         side.git("repo", LINE);
     });
 }
@@ -1085,4 +1099,23 @@ fn files_written_over_a_conflict_end_it() {
             side.git("repo", "commit --no-edit");
         });
     }
+}
+
+#[test]
+fn a_diff_of_the_files_reads_an_index_that_is_gone_or_conflicts() {
+    const LINE: &str = "diff --no-ext-diff --name-only";
+    same(&[], |side| {
+        serve(side);
+        side.write("repo/a.txt", "main\n");
+        side.git("repo", "commit -qam on_main");
+        side.git("repo", "checkout -q side");
+        side.write("repo/a.txt", "side\n");
+        side.git("repo", "commit -qam on_side");
+        assert!(installed(&side.path("repo"), &["merge", "-q", "main"]).is_err());
+        side.git("repo", LINE);
+        side.write("repo/a.txt", "side\n");
+        side.git("repo", LINE);
+        fs::remove_file(side.path("repo/.git/index")).expect("index");
+        side.git("repo", LINE);
+    });
 }

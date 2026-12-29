@@ -77,12 +77,8 @@ mod rows_tests {
             format!("{TABLE}| c | 3 |\n| d | 4 |\n")
         );
         git(dir.path(), &["commit", "-q", "--no-edit"]);
-        assert_eq!(
-            git(dir.path(), &["rev-list", "--parents", "-n1", "HEAD"])
-                .split_whitespace()
-                .count(),
-            3
-        );
+        let parents = git(dir.path(), &["rev-parse", "HEAD^1", "HEAD^2"]);
+        assert_eq!(parents.lines().count(), 2);
     }
 
     /// A replay takes a conflict the rules leave as no tree, and a path that

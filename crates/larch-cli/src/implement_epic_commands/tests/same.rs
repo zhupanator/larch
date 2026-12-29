@@ -130,7 +130,8 @@ mod same_tests {
     fn a_replay_that_cannot_clone_shows_all_that_git_printed() {
         let (dir, before) = clone(&[("f.txt", b"f\n")], &[("f.txt", b"g\n")], &[("h", b"h\n")]);
         let said = ProcessOutputBuilder::failure(128).stderr(CLONE_OF_BROKEN_SETTINGS);
-        set_test_programs(Arc::new(FakeProcessRunner::new([Ok(said.build())])));
+        let runner = Arc::new(FakeProcessRunner::new([Ok(said.build())]));
+        set_test_programs(runner.clone());
         let git = LocalGit::open(dir.path()).expect("open");
         let error = git.replay(&before, &before).expect_err("refused");
         assert!(
@@ -139,6 +140,17 @@ mod same_tests {
                 && error.ends_with("and the repository exists."),
             "{error}"
         );
+        // What tests/recorded_git.rs asks of the installed git.
+        let requests = runner.requests();
+        let mut asked = requests[0].arguments().to_vec();
+        requests[0].program().append_fixed_arguments(&mut asked);
+        let from = dir.path().canonicalize().expect("clone");
+        let from = from.to_str().expect("path");
+        assert_eq!(
+            asked,
+            ["clone", "--shared", "--no-checkout", from, "replay"]
+        );
+        assert_eq!(requests.len(), 1);
     }
 
     #[test]

@@ -19,6 +19,17 @@ pub fn handed_on<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
     work
 }
 
+/// What another thread's `work` gave. In a test its panic goes on in this one:
+/// it may be of a program that the test doesn't expect.
+pub fn joined<T>(ended: std::thread::Result<T>, work: &str) -> Result<T, String> {
+    ended.map_err(|panic| {
+        if cfg!(test) {
+            std::panic::resume_unwind(panic);
+        }
+        format!("{work} panicked")
+    })
+}
+
 #[cfg(test)]
 pub use given::{Programs, handed_on, programs, set_test_programs, set_test_watchdog};
 

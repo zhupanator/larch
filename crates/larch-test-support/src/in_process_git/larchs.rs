@@ -1,10 +1,11 @@
 //! The forms that larch itself starts and no setup of a test needs.
 
-use std::{fmt::Write as _, io::Write as _};
+use std::{fmt::Write as _, fs, io::Write as _, path::Path};
 
-use git2::{Direction, FetchOptions, Oid, Remote, Repository};
+use git2::{Delta, Direction, FetchOptions, Oid, Remote, Repository};
 
-use super::{Answer, Call, commit_of, parse, remotes::check_served, said, unsupported};
+use super::{Answer, Call, commit_of, failed, parse, remotes::check_served, said, unsupported};
+use crate::index_stat::holds;
 
 impl Call<'_> {
     /// [`Call::run`], with these forms.
@@ -34,7 +35,7 @@ impl Call<'_> {
                 instead(&["checkout", "-b", name, &start])
             }
             ("add", ["--", path]) if path.starts_with(":(literal)") => {
-                let path = path.trim_start_matches(":(literal)");
+                let path = path.strip_prefix(":(literal)").unwrap_or(path);
                 if !self.directory.join(path).is_file() {
                     unsupported("add of a literal path that is no file");
                 }
@@ -87,6 +88,18 @@ impl Call<'_> {
                 unsupported("diff of a path that git quotes");
             }
             let _ = writeln!(printed, "{path}");
+            // A path with a conflict is told again where the file isn't ours.
+            if change.status() == Delta::Conflicted
+                && let Some(ours) = index.get_path(Path::new(&path), 2)
+            {
+                let file = repository.workdir().unwrap_or(&self.directory).join(&path);
+                if !file.is_file() {
+                    unsupported("diff of a file with a conflict that is gone");
+                }
+                if !holds(&file, &ours).map_err(failed)? {
+                    let _ = writeln!(printed, "{path}");
+                }
+            }
         }
         Ok(printed)
     }
@@ -142,6 +155,13 @@ fn fetch_commit(
             .map_err(said)?;
         writer.commit().map_err(said)?;
     }
+    let url = remote.url().map_err(said)?;
+    let url = url.strip_suffix(".git").unwrap_or(url);
+    fs::write(
+        repository.path().join("FETCH_HEAD"),
+        format!("{id}\t\t'{id}' of {url}\n"),
+    )
+    .map_err(failed)?;
     repository
         .reference(into, id, true, "fetch")
         .map(drop)

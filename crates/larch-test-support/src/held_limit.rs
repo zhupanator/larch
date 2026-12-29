@@ -1,6 +1,11 @@
 use std::{
     future::Future,
-    sync::mpsc::{RecvTimeoutError, channel},
+    pin::pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{RecvTimeoutError, channel},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -19,7 +24,8 @@ const HANGS: Duration = Duration::from_mins(5);
 /// past the limit at once. From there on it runs in real time.
 ///
 /// When the fake never comes up, the limit passes all the same, so that the
-/// call ends what it started before the test fails.
+/// call ends what it started before the test fails. A call that ends before the
+/// fake is up gives its output at once.
 ///
 /// # Panics
 /// Panics when the fake is not up within five minutes, or when the runtime
@@ -55,13 +61,15 @@ fn on_moved_clock<F: Future>(
     up: impl Fn() -> bool + Send + 'static,
     call: F,
 ) -> F::Output {
+    let over = Arc::new(AtomicBool::new(false));
+    let is_over = Arc::clone(&over);
     runtime(stands).block_on(async {
         // A paused clock moves by itself while the runtime is idle, except
         // while a blocking task runs.
         let watch = tokio::task::spawn_blocking(move || {
             let started = Instant::now();
             loop {
-                if up() {
+                if up() || is_over.load(Ordering::Acquire) {
                     return true;
                 }
                 if started.elapsed() >= HANGS {
@@ -79,22 +87,27 @@ fn on_moved_clock<F: Future>(
             tokio::time::resume();
             came_up
         };
+        let call = async {
+            let output = call.await;
+            over.store(true, Ordering::Release);
+            output
+        };
         let (output, came_up) = tokio::join!(call, pass);
         assert!(came_up.expect("watch"), "the fake never came up");
         output
     })
 }
 
-/// Run `call` while the clock of its runtime stands still, so that it ends only
-/// by what its processes do. No time limit, grace or pause of its own passes.
+/// Run `call` while the clock of its runtime stands still. No time limit, grace
+/// or pause of that clock passes, so a call that ends waited for none of them,
+/// however long the machine takes to run its processes.
 ///
-/// This tells a call that ends with its process from one that waits for a
-/// time, however long the machine takes to run the process.
+/// It doesn't see a wait that blocks the thread.
 ///
 /// # Panics
-/// Panics when the call waits for a time, once five minutes have shown that
-/// nothing else ends it. Its times pass then, so that it ends what it started.
-/// Panics too when the runtime cannot be built.
+/// Panics when the call has not ended after five minutes. Its times pass then,
+/// and it gets a minute to end what it started. Panics too when the runtime
+/// cannot be built.
 pub fn run_without_time<F: Future>(call: F) -> F::Output {
     without_time(HANGS, call)
 }
@@ -103,13 +116,23 @@ fn without_time<F: Future>(hangs: Duration, call: F) -> F::Output {
     runtime(true).block_on(async {
         let (ended, ending) = channel::<()>();
         // While this runs, the paused clock doesn't move by itself.
-        let watch = tokio::task::spawn_blocking(move || {
+        let mut watch = tokio::task::spawn_blocking(move || {
             ending.recv_timeout(hangs) == Err(RecvTimeoutError::Disconnected)
         });
-        let output = call.await;
-        drop(ended);
-        assert!(watch.await.expect("watch"), "the call waited for a time");
-        output
+        let mut call = pin!(call);
+        tokio::select! {
+            biased;
+            output = &mut call => {
+                drop(ended);
+                output
+            }
+            _ = &mut watch => {
+                tokio::time::advance(Duration::from_hours(1)).await;
+                tokio::time::resume();
+                let _ = tokio::time::timeout(Duration::from_mins(1), call).await;
+                panic!("the call waited for a time, or hangs");
+            }
+        }
     })
 }
 
@@ -123,7 +146,7 @@ fn runtime(stands: bool) -> tokio::runtime::Runtime {
 
 #[cfg(test)]
 mod tests {
-    use super::{run_past_limit, run_without_time, without_time};
+    use super::{run_past_limit, run_to_limit, run_without_time, without_time};
     use std::{
         sync::{
             Arc,
@@ -144,11 +167,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the call waited for a time")]
+    #[should_panic(expected = "the call waited for a time, or hangs")]
     fn a_call_that_waits_for_a_time_is_found() {
         without_time(Duration::from_millis(20), async {
             sleep(Duration::from_millis(1)).await;
         });
+    }
+
+    #[test]
+    fn a_call_that_ends_before_its_fake_is_up_gives_its_output() {
+        assert_eq!(
+            run_to_limit(Duration::from_secs(1), || false, async { 7 }),
+            7
+        );
     }
 
     #[test]

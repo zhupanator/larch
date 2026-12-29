@@ -44,7 +44,7 @@ crates/larch-adapters/src/statusline.rs	an_active_run_renders_its_last_breadcrum
 crates/larch-adapters/tests/account_health.rs	at_once	barrier	1	answered.wait();
 crates/larch-adapters/tests/account_launches.rs	passes	child	1	assert!(child.wait().expect("the test").success());
 crates/larch-adapters/tests/account_login.rs	-	sleep	1	const WAIT: &str = "while [ ! -e \"$ROOT/signed-in\" ]; do sleep 0.05; done\n";
-crates/larch-adapters/tests/account_login.rs	-	sleep	1	exec sleep 600
+crates/larch-adapters/tests/account_login.rs	-	sleep	1	exec sleep 60
 crates/larch-adapters/tests/account_login.rs	-	sleep	1	sleep 0.3
 crates/larch-adapters/tests/account_login.rs	a_command_that_waits_for_no_one_has_signed_no_one_in	sleep	1	incomplete("sleep 0.3; exit 0");
 crates/larch-adapters/tests/account_login.rs	a_command_that_waits_for_no_one_has_signed_no_one_in	sleep	1	incomplete(&format!("(sleep 0.05; \"$BROWSER\" '{CLAUDE_LINK}') & exit 0"));
@@ -55,7 +55,7 @@ crates/larch-adapters/tests/account_login.rs	a_killed_login_is_cleared_by_the_ne
 crates/larch-adapters/tests/account_login.rs	a_killed_login_is_cleared_by_the_next_command	sleep	1	let mut other = Command::new("/bin/sleep").arg("60").spawn().expect("other");
 crates/larch-adapters/tests/account_login.rs	a_killed_login_is_cleared_by_the_next_command	sleep	1	let script = CURSOR.replace("WAIT\n", "echo $$ > \"$ROOT/command\"; exec sleep 60\n");
 crates/larch-adapters/tests/account_login.rs	a_killed_login_is_cleared_by_the_next_command	sleep	1	std::thread::sleep(Duration::from_millis(50));
-crates/larch-adapters/tests/account_login.rs	a_login_that_does_not_complete_leaves_nothing_running	sleep	1	let world = World::new(cursor, &format!("{CURSOR}exec sleep 600\n"));
+crates/larch-adapters/tests/account_login.rs	a_login_that_does_not_complete_leaves_nothing_running	sleep	1	let world = World::new(cursor, &format!("{CURSOR}exec sleep 60\n"));
 crates/larch-adapters/tests/account_login.rs	act	sleep	1	let world = World::new(&Invented, "echo press; sleep 0.1; echo welcome; exec sleep 60");
 crates/larch-adapters/tests/account_login.rs	vendor	sleep	1	exec sleep 60
 crates/larch-adapters/tests/account_setup.rs	-	sleep	1	[ ! -e "$HOME/slow" ] || { : > "$HOME/asked"; exec sleep 600; }
@@ -64,11 +64,13 @@ crates/larch-adapters/tests/account_setup.rs	-	sleep	1	sleep 0.05
 crates/larch-adapters/tests/account_setup.rs	a_cancellation_ends_the_login_under_way_first	elapsed time	1	assert!(started.elapsed() < Duration::from_secs(20), "no login");
 crates/larch-adapters/tests/account_setup.rs	a_cancellation_ends_the_login_under_way_first	elapsed time	1	assert!(started.elapsed() < Duration::from_secs(50), "it waited for the login's own end");
 crates/larch-adapters/tests/account_setup.rs	a_cancellation_ends_the_login_under_way_first	sleep	1	std::thread::sleep(Duration::from_millis(50));
-crates/larch-adapters/tests/panel_call.rs	a_left_behind_child_that_holds_a_pipe_never_times_out_an_answer	sleep	1	sh -c 'trap "" TERM; sleep 600' </dev/null &
-crates/larch-adapters/tests/panel_call.rs	answered_call_ends_what_its_cli_left_behind	sleep	1	sh -c 'trap "" TERM; sleep 600' </dev/null >/dev/null 2>&1 &
+crates/larch-adapters/tests/panel_call.rs	a_left_behind_child_that_holds_a_pipe_never_times_out_an_answer	sleep	1	sh -c 'trap "" TERM; : > {deaf}; sleep 600' </dev/null &
+crates/larch-adapters/tests/panel_call.rs	a_left_behind_child_that_holds_a_pipe_never_times_out_an_answer	polling	1	until [ -e {deaf} ]; do sleep 0.01; done
+crates/larch-adapters/tests/panel_call.rs	answered_call_ends_what_its_cli_left_behind	sleep	1	sh -c 'trap "" TERM; : > {deaf}; sleep 600' </dev/null >/dev/null 2>&1 &
+crates/larch-adapters/tests/panel_call.rs	answered_call_ends_what_its_cli_left_behind	polling	1	until [ -e {deaf} ]; do sleep 0.01; done
 crates/larch-adapters/tests/panel_call.rs	run	elapsed time	1	(result, started.elapsed())
 crates/larch-adapters/tests/panel_call.rs	stopped_call_counts_reported_turns_and_kills_its_tree	elapsed time	1	let elapsed = started.elapsed();
-crates/larch-adapters/tests/panel_call.rs	stopped_call_counts_reported_turns_and_kills_its_tree	sleep	1	"trap 'sleep 600 </dev/null >/dev/null 2>&1 & echo $! > {late}' TERM\nsleep 30 &\necho $! > {child}\necho $$ > {parent}\necho '{TURN}'\n: > 
+crates/larch-adapters/tests/panel_call.rs	stopped_call_counts_reported_turns_and_kills_its_tree	sleep	1	"trap 'sleep 600 </dev/null >/dev/null 2>&1 & echo $! > {late}' TERM\nsleep 600 &\necho $! > {child}\necho $$ > {parent}\necho '{TURN}'\n: > 
 crates/larch-adapters/tests/panel_call.rs	timed_out_call_kills_its_tree	elapsed time	1	let elapsed = started.elapsed();
 crates/larch-adapters/tests/panel_call.rs	timed_out_call_kills_its_tree	sleep	1	"trap '' TERM\nsh -c 'trap \"\" TERM; sleep 600' &\necho $! > {child}\necho $$ > {parent}\nsleep 600",
 crates/larch-adapters/tests/panel_call.rs	wait_gone	elapsed time	1	if started.elapsed() > Duration::from_secs(60) {

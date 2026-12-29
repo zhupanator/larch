@@ -40,7 +40,7 @@ touch "$profile/cookies"
 cp "$page" "$ROOT/page"
 sleep 0.3
 touch "$ROOT/signed-in"
-exec sleep 600
+exec sleep 60
 "#;
 
 const WAIT: &str = "while [ ! -e \"$ROOT/signed-in\" ]; do sleep 0.05; done\n";
@@ -205,7 +205,7 @@ fn a_login_that_does_not_complete_leaves_nothing_running() {
     world.no_browser_left();
 
     let cursor = vendor("cursor");
-    let world = World::new(cursor, &format!("{CURSOR}exec sleep 600\n"));
+    let world = World::new(cursor, &format!("{CURSOR}exec sleep 60\n"));
     // The time passes once the browser has done its part, and not before.
     let signed_in = world.path("signed-in");
     let ended = world.request(cursor, LOGIN_TIMEOUT, |_, request| {

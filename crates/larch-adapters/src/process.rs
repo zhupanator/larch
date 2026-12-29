@@ -1760,7 +1760,7 @@ mod tests {
         let cancellation = Cancellation::new();
         // Only ends a test that hangs. The kernel looks at every process, which
         // took over a second on a busy machine: larch's own limit of three
-        // could pass, and has a test of its own below.
+        // could pass. What a passed limit means is the next test's subject.
         let hangs = Duration::from_mins(5);
         let probe = || runtime.block_on(holder_in_kernel_within(hangs, &path, &cancellation));
         assert_eq!(probe(), Some(OpenFileHolderStatus::Unverifiable));

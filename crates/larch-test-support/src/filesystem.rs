@@ -203,9 +203,13 @@ pub fn program_text(path: &Path) -> String {
 /// When it can't be moved.
 #[cfg(unix)]
 pub fn rename_program(from: &Path, to: &Path) {
-    // Renaming one link over another of the same file does nothing.
+    // Renaming one link over another of the same file does nothing, so it goes
+    // through a name of its own. That also serves two spellings of one name.
+    let own = tempfile::tempdir_in(from.parent().expect("program directory")).expect("folder");
+    let held = own.path().join("program");
+    fs::rename(from, &held).expect("program");
     remove_program(to);
-    fs::rename(from, to).expect("program");
+    fs::rename(held, to).expect("program");
     fs::rename(text_path(from), text_path(to)).expect("program text");
 }
 
@@ -359,6 +363,7 @@ mod tests {
             write_program(&third, &script.replace('7', "6"));
             rename_program(&third, &two);
             assert!(!third.exists());
+            rename_program(&two, &two);
             assert_eq!(run(&two).0, Some(6));
             write_program(&two, script);
 

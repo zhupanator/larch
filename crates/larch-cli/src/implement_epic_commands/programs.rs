@@ -232,10 +232,10 @@ mod given {
             request: ProcessRequest,
             cancellation: &'a dyn ProcessCancellation,
         ) -> ProcessFuture<'a> {
-            // A real sign-in question holds its input open for seconds after
-            // it, for a server that answers before it reads the end. No fake
-            // needs that.
-            let request = request.with_stdin_open_for(Duration::ZERO);
+            // A real sign-in question holds its input open until its answer,
+            // for a server that stops at the end of its input. No fake needs
+            // that.
+            let request = request.with_stdin_hold(None);
             let Some(watchdog) = self
                 .watchdog
                 .as_ref()

@@ -18,7 +18,7 @@ use larch_core::{
     BusinessClock, ChildEnvironment, ExternalProcessRunner, ExternalProgram, HostUtilityProgram,
     JournalRecord, ProcessCancellation, ProcessError, ProcessErrorKind, ProcessEvent,
     ProcessEventKind, ProcessFuture, ProcessObserver, ProcessOutput, ProcessRequest, ProcessStatus,
-    RunId, VendorProgram, account_vendor,
+    RunId, StdinHold, VendorProgram, account_vendor,
     accounts::{AccountCapability, Operator},
     env as larch_env, hex_lower,
 };
@@ -38,8 +38,9 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
+    sync::oneshot,
     task::{AbortHandle, JoinHandle},
     time,
 };
@@ -1399,9 +1400,9 @@ async fn wait_for_child(
     }
 }
 
-struct CapturedStream {
-    bytes: Vec<u8>,
-    truncated: bool,
+pub(crate) struct CapturedStream {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) truncated: bool,
 }
 
 struct CapturedPair {
@@ -1425,9 +1426,10 @@ impl Captures {
         let stdout = child.stdout().ok_or_else(|| missing_pipe("stdout"))?;
         let stderr = child.stderr().ok_or_else(|| missing_pipe("stderr"))?;
         let input = request.stdin().to_vec();
-        let open = request.stdin_open();
-        let stdin = tokio::spawn(write_input(stdin, input, open));
+        let hold = request.stdin_hold();
         if let Some(sinks) = sinks {
+            // Nothing reads the answers here, so only the limit ends a hold.
+            let stdin = tokio::spawn(write_input(stdin, input, hold, std::future::pending()));
             return Ok(Self {
                 stdin,
                 stdout: tokio::spawn(sink_stream(stdout, sinks.stdout)),
@@ -1435,10 +1437,11 @@ impl Captures {
             });
         }
         let limit = request.output_limit().get();
+        let (watch, answered) = watch_for_answer(hold);
         Ok(Self {
-            stdin,
-            stdout: tokio::spawn(capture_stream(stdout, limit)),
-            stderr: tokio::spawn(capture_stream(stderr, limit)),
+            stdin: tokio::spawn(write_input(stdin, input, hold, answered)),
+            stdout: tokio::spawn(capture_stream(stdout, limit, watch)),
+            stderr: tokio::spawn(capture_stream(stderr, limit, None)),
         })
     }
 
@@ -1535,17 +1538,70 @@ async fn reap_left_behind(child: &mut OwnedChild, grace: Duration) {
     let _unused = (child, grace);
 }
 
-async fn write_input(mut stdin: ChildStdin, input: Vec<u8>, open: Duration) -> io::Result<()> {
+/// Looks in captured output for the answer that ends a hold of the input.
+pub(crate) struct AnswerWatch {
+    hold: StdinHold,
+    /// Where the line begins that is still incomplete.
+    line: usize,
+    found: Option<oneshot::Sender<()>>,
+}
+
+impl AnswerWatch {
+    /// Look at `captured`, whose bytes from `new` on have just come.
+    fn look(&mut self, captured: &[u8], new: usize) {
+        for (end, _) in (new..)
+            .zip(&captured[new..])
+            .filter(|(_, byte)| **byte == b'\n')
+        {
+            if self.found.is_some() && self.hold.answer_in(&captured[self.line..end]).is_some() {
+                self.found = None;
+            }
+            self.line = end + 1;
+        }
+    }
+}
+
+/// A watch for the answer that ends `hold`, and a future that ends when the
+/// answer is complete, or when no more output can bring it.
+pub(crate) fn watch_for_answer(
+    hold: Option<StdinHold>,
+) -> (Option<AnswerWatch>, impl Future<Output = ()> + Send) {
+    let (found, answered) = oneshot::channel();
+    let watch = hold.map(|hold| AnswerWatch {
+        hold,
+        line: 0,
+        found: Some(found),
+    });
+    // The sender only ever goes, with the answer or with the whole watch.
+    (watch, async move {
+        let _gone = answered.await;
+    })
+}
+
+/// Write `input` and close it: at once, or for a hold when `answered` ends or
+/// the hold's limit is over.
+pub(crate) async fn write_input(
+    mut stdin: impl AsyncWrite + Unpin,
+    input: Vec<u8>,
+    hold: Option<StdinHold>,
+    answered: impl Future<Output = ()>,
+) -> io::Result<()> {
     stdin.write_all(&input).await?;
-    if !open.is_zero() {
-        tokio::time::sleep(open).await;
+    stdin.flush().await?;
+    if let Some(hold) = hold {
+        tokio::select! {
+            biased;
+            () = answered => {}
+            () = time::sleep(hold.limit) => {}
+        }
     }
     stdin.shutdown().await
 }
 
-async fn capture_stream(
+pub(crate) async fn capture_stream(
     mut stream: impl AsyncRead + Unpin,
     limit: usize,
+    mut watch: Option<AnswerWatch>,
 ) -> io::Result<CapturedStream> {
     let mut bytes = Vec::with_capacity(limit.min(8 * 1024));
     let mut buffer = [0_u8; 8 * 1024];
@@ -1558,6 +1614,9 @@ async fn capture_stream(
         let remaining = limit.saturating_sub(bytes.len());
         let keep = read.min(remaining);
         bytes.extend_from_slice(&buffer[..keep]);
+        if let Some(watch) = &mut watch {
+            watch.look(&bytes, bytes.len() - keep);
+        }
         truncated |= keep != read;
     }
     Ok(CapturedStream { bytes, truncated })
@@ -1740,6 +1799,156 @@ mod tests {
             .expect("Git version should exit");
         assert_eq!(output.stdout().len(), 4);
         assert!(output.stdout_truncated());
+    }
+
+    const ANSWER: &str = "{\"id\":1,\"result\":{\"account\":null}}\n";
+    const HOLD: StdinHold = StdinHold {
+        answer: 1,
+        limit: Duration::from_secs(3),
+    };
+
+    /// When the server's input ended, and what was captured, for a server that
+    /// says each of `pieces` a tenth of a second after the last, then waits
+    /// for the end of its input.
+    async fn held(pieces: &[&str], limit: usize) -> (Duration, CapturedStream) {
+        let begun = time::Instant::now();
+        let (input, mut asked) = tokio::io::duplex(64);
+        let (mut said, output) = tokio::io::duplex(64);
+        let (watch, answered) = watch_for_answer(Some(HOLD));
+        let server = async {
+            let mut question = [0_u8; 3];
+            asked.read_exact(&mut question).await.expect("question");
+            assert_eq!(&question, b"ask");
+            for piece in pieces {
+                time::sleep(Duration::from_millis(100)).await;
+                said.write_all(piece.as_bytes()).await.expect("answer");
+            }
+            assert_eq!(asked.read(&mut question).await.expect("end"), 0);
+            drop(said);
+            begun.elapsed()
+        };
+        let (written, captured, ended) = tokio::join!(
+            write_input(input, b"ask".to_vec(), Some(HOLD), answered),
+            capture_stream(output, limit, watch),
+            server
+        );
+        written.expect("input");
+        (ended, captured.expect("output"))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn held_input_closes_at_the_complete_answer() {
+        let initialized = "{\"id\":0,\"result\":{}}\n";
+        let notice = "{\"method\":\"account/updated\",\"params\":{}}\n";
+        let (half, rest) = ANSWER.split_at(9);
+        let (rest, newline) = rest.split_at(rest.len() - 1);
+        let (at, captured) = held(
+            &[initialized, notice, "no message\n", half, rest, newline],
+            4096,
+        )
+        .await;
+        assert_eq!(at, Duration::from_millis(600));
+        let whole = [initialized, notice, "no message\n", ANSWER].concat();
+        assert_eq!(captured.bytes, whole.as_bytes());
+        // All in one piece, with more after it.
+        let together = [initialized, ANSWER, notice].concat();
+        let (at, captured) = held(&[&together], 4096).await;
+        assert_eq!(at, Duration::from_millis(100));
+        assert_eq!(captured.bytes, together.as_bytes());
+        let refused = "{\"id\":1,\"error\":{\"code\":-32603}}\n";
+        assert_eq!(held(&[refused], 4096).await.0, Duration::from_millis(100));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn held_input_closes_at_its_limit_without_the_answer() {
+        for pieces in [
+            &[][..],
+            &["{\"id\":0,\"result\":{}}\n"],
+            &["{\"method\":\"account/updated\",\"params\":{}}\n"],
+            &["{\"id\":1,\"result\":\n"],
+            &[ANSWER.trim_end()],
+        ] {
+            assert_eq!(held(pieces, 4096).await.0, HOLD.limit, "{pieces:?}");
+        }
+        // An answer past what is kept is not read, so it ends nothing.
+        let (at, captured) = held(&["a long notice\n", ANSWER], 20).await;
+        assert_eq!(at, HOLD.limit);
+        assert!(captured.truncated);
+        assert_eq!(captured.bytes.len(), 20);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn held_input_closes_when_no_more_output_can_come() {
+        let begun = time::Instant::now();
+        let (input, _asked) = tokio::io::duplex(64);
+        let (watch, answered) = watch_for_answer(Some(HOLD));
+        let (written, captured) = tokio::join!(
+            write_input(input, Vec::new(), Some(HOLD), answered),
+            capture_stream(tokio::io::empty(), 64, watch)
+        );
+        written.expect("input");
+        assert!(captured.expect("output").bytes.is_empty());
+        assert_eq!(begun.elapsed(), Duration::ZERO);
+    }
+
+    /// A child that says `line`, then lives as long as its input is open, which
+    /// only its answer can close in time.
+    #[cfg(unix)]
+    fn server(place: &Path, line: &str) -> ProcessRequest {
+        std::fs::write(
+            place.join("Makefile"),
+            format!("all:\n\t@echo '{line}'; cat\n"),
+        )
+        .expect("makefile");
+        ProcessRequest::new(
+            ExternalProgram::Check(larch_core::checked_run::CheckProgram::Make),
+            ["all"],
+            place.to_path_buf(),
+            Duration::from_secs(60),
+            Duration::from_millis(50),
+            NonZeroUsize::new(4096).expect("limit"),
+        )
+        .expect("request")
+        .with_stdin_hold(Some(StdinHold {
+            answer: 1,
+            limit: Duration::from_secs(3600),
+        }))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_ends_after_its_answer() {
+        let place = tempfile::tempdir().expect("place");
+        let output = LarchRuntime::new()
+            .expect("runtime")
+            .block_on(TokioProcessRunner::default().run(
+                server(place.path(), ANSWER.trim_end()),
+                &Cancellation::new(),
+            ))
+            .expect("the answer closes the input");
+        assert!(output.status().success());
+        assert_eq!(output.stdout(), ANSWER.as_bytes());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_ends_a_server_that_does_not_answer() {
+        struct StopAtStart(Cancellation);
+        impl ProcessObserver for StopAtStart {
+            fn observe(&self, event: ProcessEvent) {
+                if event.kind() == ProcessEventKind::Started {
+                    self.0.cancel();
+                }
+            }
+        }
+        let place = tempfile::tempdir().expect("place");
+        let cancellation = Cancellation::new();
+        let runner = TokioProcessRunner::new(Arc::new(StopAtStart(cancellation.clone())));
+        let error = LarchRuntime::new()
+            .expect("runtime")
+            .block_on(runner.run(server(place.path(), "still thinking"), &cancellation))
+            .expect_err("stopped");
+        assert_eq!(error.kind(), ProcessErrorKind::Cancelled);
     }
 
     /// Run `recipe` by `make` in `place`, its output going to sinks.

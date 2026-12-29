@@ -63,7 +63,7 @@ impl AccountVendor for Invented {
         AccountInspection {
             arguments: vec!["whoami"],
             stdin: "",
-            stdin_open: Duration::ZERO,
+            stdin_hold: None,
             // Tests wait it out, and a busy machine takes half a second to answer.
             timeout: Duration::from_secs(5),
         }

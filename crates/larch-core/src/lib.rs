@@ -476,7 +476,8 @@ pub use process::{
     FormatterProgram, GitCliOperation, GitHubCliOperation, GitLabCliOperation, HostUtilityProgram,
     LarchProgram, ProcessCancellation, ProcessError, ProcessErrorKind, ProcessEvent,
     ProcessEventKind, ProcessFuture, ProcessObserver, ProcessOutput, ProcessRequest,
-    ProcessRequestError, ProcessRequestErrorKind, ProcessStatus, ScannerProgram, VendorProgram,
+    ProcessRequestError, ProcessRequestErrorKind, ProcessStatus, ScannerProgram, StdinHold,
+    VendorProgram,
 };
 pub use process_identity::{
     COMMAND_LOG_LIMIT, DESIGN_STEP3_KILL_LOG_FILE, DESIGN_STEP3_LOOP_IDENTITY_FILE,

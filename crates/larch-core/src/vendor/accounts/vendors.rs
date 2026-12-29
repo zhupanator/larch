@@ -8,7 +8,7 @@ use super::{
     AccountCapability, AccountIdentity, AccountInspection, AccountReading, AccountRole,
     AccountRoute, AccountVendor, CLAUDE_CONFIG_DIR_ENV, Operator, OptionSettings,
 };
-use crate::config::env;
+use crate::{StdinHold, config::env};
 use serde_json::Value;
 use std::{
     ffi::OsString,
@@ -17,6 +17,13 @@ use std::{
 };
 
 const INSPECTION_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The server answers in well under a second, and drops what it has not
+/// answered when its input ends.
+const CODEX_ACCOUNT_READ: StdinHold = StdinHold {
+    answer: 1,
+    limit: Duration::from_secs(3),
+};
 
 /// The variable that makes Cursor keep its login in its home.
 pub const CURSOR_CREDENTIAL_STORE_ENV: &str = "AGENT_CLI_CREDENTIAL_STORE";
@@ -296,7 +303,7 @@ impl AccountVendor for ClaudeAccounts {
         AccountInspection {
             arguments: vec!["auth", "status", "--json"],
             stdin: "",
-            stdin_open: Duration::ZERO,
+            stdin_hold: None,
             timeout: INSPECTION_TIMEOUT,
         }
     }
@@ -471,9 +478,7 @@ impl AccountVendor for CodexAccounts {
                 r#"{"id":1,"method":"account/read","params":{"refreshToken":false}}"#,
                 "\n",
             ),
-            // The server answers in well under a second, and drops what it
-            // has not answered when its input ends.
-            stdin_open: Duration::from_secs(3),
+            stdin_hold: Some(CODEX_ACCOUNT_READ),
             timeout: INSPECTION_TIMEOUT,
         }
     }
@@ -491,8 +496,7 @@ impl AccountVendor for CodexAccounts {
     fn read_inspection(&self, stdout: &str) -> AccountReading {
         let answer = stdout
             .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .find(|message| message.get("id").and_then(Value::as_i64) == Some(1));
+            .find_map(|line| CODEX_ACCOUNT_READ.answer_in(line.as_bytes()));
         let Some(result) = answer.as_ref().and_then(|answer| answer.get("result")) else {
             return AccountReading::unread();
         };
@@ -649,7 +653,7 @@ impl AccountVendor for CursorAccounts {
         AccountInspection {
             arguments: vec!["status", "--format", "json"],
             stdin: "",
-            stdin_open: Duration::ZERO,
+            stdin_hold: None,
             timeout: INSPECTION_TIMEOUT,
         }
     }
@@ -732,6 +736,38 @@ mod tests {
         ClaudeAccounts, CodexAccounts, CursorAccounts, OperatorAction, SignInEvent, SignInFault,
         SignInSession,
     };
+
+    #[test]
+    fn codex_keeps_its_input_until_it_has_answered_who_is_signed_in() {
+        let inspection = CodexAccounts.inspection();
+        let hold = inspection.stdin_hold.expect("a server's input stays open");
+        assert_eq!(hold.limit, std::time::Duration::from_secs(3));
+        let asked: Vec<serde_json::Value> = inspection
+            .stdin
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("request"))
+            .filter(|request: &serde_json::Value| request["id"] == hold.answer)
+            .collect();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["method"], "account/read");
+        for answer in [
+            r#"{"id":1,"result":{"account":null}}"#,
+            r#"{"id":1,"error":{"code":-32603,"message":"no"}}"#,
+        ] {
+            assert!(hold.answer_in(answer.as_bytes()).is_some(), "{answer}");
+        }
+        for other in [
+            r#"{"id":0,"result":{}}"#,
+            r#"{"id":"1","result":{}}"#,
+            r#"{"id":1,"method":"item/tool/call","params":{}}"#,
+            r#"{"method":"account/updated","params":{"id":1,"result":{}}}"#,
+            r#"{"id":1,"result":{"account":null}"#,
+            "listening",
+            "",
+        ] {
+            assert!(hold.answer_in(other.as_bytes()).is_none(), "{other}");
+        }
+    }
 
     #[test]
     fn claude_says_who_is_signed_in_and_how() {

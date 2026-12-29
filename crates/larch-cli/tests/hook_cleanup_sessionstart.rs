@@ -5,10 +5,10 @@
 use std::{
     fs,
     os::unix::fs::PermissionsExt as _,
+    process::Command,
     time::{Duration, Instant},
 };
 
-use assert_cmd::Command;
 use larch_test_support::write_program;
 
 #[test]
@@ -25,14 +25,15 @@ fn cleanup_sessionstart_reaps_before_detached_cleanup() {
         ),
     );
 
-    Command::cargo_bin("larch")
-        .expect("larch")
+    let mut hook = Command::new(env!("CARGO_BIN_EXE_larch"))
         .args(["hook", "cleanup-sessionstart"])
         .env("CLAUDE_PLUGIN_ROOT", root)
         .env("TMPDIR", root)
         .env_remove("LARCH_BOOTSTRAP_NO_INSTALL")
-        .assert()
-        .success();
+        .spawn()
+        .expect("larch");
+    let log = root.join(format!("larch-cleanup-sessionstart-{}.log", hook.id()));
+    assert!(hook.wait().expect("its end").success());
     // The limit only ends a hang.
     let start = Instant::now();
     let lines = loop {
@@ -43,17 +44,12 @@ fn cleanup_sessionstart_reaps_before_detached_cleanup() {
         std::thread::sleep(Duration::from_millis(10));
     };
     assert_eq!(lines, "bgjob reap --max-s 3\t1\ncleanup run\t1\n");
-    let logs: Vec<_> = fs::read_dir(root)
+    let logs = fs::read_dir(root)
         .expect("temporary root")
-        .map(|entry| entry.expect("an entry"))
-        .filter(|entry| {
-            let name = entry.file_name().into_string().expect("text");
-            name.strip_prefix("larch-cleanup-sessionstart-")
-                .and_then(|rest| rest.strip_suffix(".log"))
-                .is_some_and(|pid| pid.parse::<u32>().is_ok())
-        })
-        .collect();
-    assert_eq!(logs.len(), 1, "one log, named by the hook's process");
-    let mode = logs[0].metadata().expect("metadata").permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "log"));
+    assert_eq!(logs.collect::<Vec<_>>(), [log.as_path()], "one log");
+    let log = fs::metadata(log).expect("the log");
+    assert!(log.is_file());
+    assert_eq!(log.permissions().mode() & 0o777, 0o600);
 }

@@ -1767,16 +1767,46 @@ invocation_no_flags\t11\tscripts/demo.sh\t\t\t\tu2\n",
             }
         };
         let validate = |kind: &str| {
-            crate::commands::answering(scripts, || {
+            let (summary, asked) = crate::commands::answering(scripts, || {
                 validate_plan_command_rows(&rows, &root, Some(&registry), kind, 1.0, 1.0, None)
-            })
+            });
+            let scripts = root.canonicalize().expect("root").join("scripts/");
+            let scripts = scripts.to_str().expect("text");
+            let asked: Vec<_> = asked
+                .into_iter()
+                .map(|mut words| {
+                    words[0] = words[0].strip_prefix(scripts).expect("a script").into();
+                    words
+                })
+                .collect();
+            (summary, asked)
         };
-        let summary = validate("plan");
+        let (summary, asked) = validate("plan");
+        // Each script is asked for its help once.
+        assert_eq!(
+            asked,
+            [
+                vec!["demo.sh", "--help"],
+                vec!["demo.sh", "--mode", "--validate-only"],
+                vec!["badhelp.sh", "--help"],
+                vec!["badhelp.sh", "--mode", "--validate-only"],
+                vec!["weird.sh", "--help"],
+                vec!["demo.sh", "--validate-only"],
+            ]
+        );
         assert!(summary.log_text.contains("SKIPPED"));
         assert!(summary.log_text.contains("DEFECT"));
         assert!(summary.defect_count >= 1);
 
-        let composed = validate("composed");
+        let (composed, asked) = validate("composed");
+        assert_eq!(
+            asked,
+            [
+                ["demo.sh", "--help"],
+                ["badhelp.sh", "--help"],
+                ["weird.sh", "--help"]
+            ]
+        );
         assert!(composed.log_text.contains("VALIDATE_STATUS="));
         let _ = fs::remove_dir_all(&root);
     }

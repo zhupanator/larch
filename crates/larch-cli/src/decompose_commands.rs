@@ -2186,7 +2186,6 @@ mod tests {
     /// A waterfall that writes each slot's output.
     fn waterfall(command: &std::process::Command) -> std::io::Result<std::process::Output> {
         let words = crate::commands::words(command);
-        assert_eq!(words[0], "/stub/waterfall");
         let slots = PathBuf::from(after(&words, "--slots-file"));
         let mut paths = String::new();
         for slot in fs::read_to_string(&slots).expect("slots").lines() {
@@ -2210,22 +2209,24 @@ mod tests {
     /// The one Claude slot, which writes its output and that it is done.
     fn claude(command: &std::process::Command) -> std::io::Result<std::process::Output> {
         let words = crate::commands::words(command);
-        assert_eq!(words[0], "/stub/claude");
         let output = after(&words, "--output");
         fs::write(output, "## Recommendation\nGeneric\n").expect("output");
         fs::write(format!("{output}.done"), "0\n").expect("its end");
         crate::commands::printed(0, "")
     }
 
-    /// `call`, whose waterfall or CLI is `stub`.
+    /// `call`, whose waterfall or CLI is `stub`, asked for once.
     fn stubbed<T>(
         name: &str,
         stub: fn(&std::process::Command) -> std::io::Result<std::process::Output>,
         call: impl FnOnce() -> T,
     ) -> T {
-        crate::commands::answering(stub, || {
+        let (result, asked) = crate::commands::answering(stub, || {
             with_test_overrides(repo_prompts_dir(), Some(PathBuf::from(name)), call)
-        })
+        });
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0][0], name);
+        result
     }
 
     #[cfg(unix)]

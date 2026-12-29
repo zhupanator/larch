@@ -105,7 +105,7 @@ pub(in crate::implement_epic_commands) mod stand_ins {
     }
 
     /// Whether the stand-in `pid` runs; `None` for a number of the machine's.
-    pub(super) fn runs(pid: u32) -> Option<bool> {
+    pub(in crate::implement_epic_commands) fn runs(pid: u32) -> Option<bool> {
         (pid >= FIRST).then(|| live(|live| live.contains(&pid)))
     }
 }

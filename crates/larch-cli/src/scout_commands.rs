@@ -1567,14 +1567,16 @@ mod tests {
         request.claude_launcher = claude.display().to_string();
         let written = |command: &Command| {
             let words = crate::commands::words(command);
-            assert!(words[0].ends_with("/claude.sh"), "{words:?}");
             let output = words.iter().position(|word| word == "--output-file");
             let output = &words[output.expect("an output file") + 1];
             fs::write(output, r#"{"archetypes":[{"name":"api-contract","focus_area":"correctness","weight":4,"rationale":"API changes are central.","prompt_body":"Check API contract compatibility."}]}"#).expect("output");
             crate::commands::printed(0, "ELAPSED=1\n")
         };
-        crate::commands::answering(written, || scout_dynamic_archetypes(&request))
-            .expect("diff-mode scout succeeds");
+        let (scouted, asked) =
+            crate::commands::answering(written, || scout_dynamic_archetypes(&request));
+        scouted.expect("diff-mode scout succeeds");
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0][0], claude.to_str().expect("text"));
         let staged = root.join("staged-context/diff.txt");
         assert!(staged.is_file());
         let prompt =

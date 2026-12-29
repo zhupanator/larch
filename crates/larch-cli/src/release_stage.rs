@@ -2343,13 +2343,11 @@ mod tests {
             .contains("digest mismatch")
         );
 
-        let version = |command: &std::process::Command| {
-            let words = crate::commands::words(command);
-            assert!(words[0].ends_with("/larch"), "{words:?}");
-            assert_eq!(words[1..], ["--version"]);
-            crate::commands::printed(0, "larch 1.2.3\n")
-        };
-        let (assets, downloads) = crate::commands::answering(version, complete_assets);
+        let version = |_: &std::process::Command| crate::commands::printed(0, "larch 1.2.3\n");
+        let ((assets, downloads), asked) = crate::commands::answering(version, complete_assets);
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0][0].ends_with("/larch"), "{asked:?}");
+        assert_eq!(asked[0][1..], ["--version"]);
         let verified: Vec<_> = assets
             .iter()
             .map(|asset| {

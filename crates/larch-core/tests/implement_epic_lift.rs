@@ -272,6 +272,11 @@ impl World {
         self.restore_as(path, PID, &holds)
     }
 
+    /// The same once the lifting process is gone.
+    fn restore_later(&self, path: &std::path::Path) -> (RestoreWord, Vec<ReportLine>) {
+        self.restore_as(path, PID + 1, &nobody_holds)
+    }
+
     fn value(&self, name: &str) -> String {
         let state = self.forge.state();
         let project = &state.lift_projects["g/p"];
@@ -863,25 +868,150 @@ fn a_paused_mr_is_restored_only_once_it_reads_back_set() {
 }
 
 #[test]
-fn a_recovery_writes_nothing_to_another_project_at_the_recorded_path() {
+fn a_restore_goes_to_the_recorded_project_wherever_it_is_now() {
+    // The old path answers with a move, as another project's, or not at all, as
+    // after a move of its group.
+    for old in ["moved", "another", "gone"] {
+        for by_landing in [false, true] {
+            let world = world();
+            world.add_other(13, "main");
+            let left = world.left_lifted();
+            world.forge.move_lift_project("g/p", "g/new");
+            if old != "moved" {
+                world.forge.state().moved_projects.clear();
+            }
+            if old == "another" {
+                let mut other = world.forge.state().lift_projects["g/new"].clone();
+                other.id = 43;
+                world.forge.state().lift_projects.insert("g/p".to_owned(), other);
+                world.forge.add_change(PR, "feature", &head());
+            }
+            let (rules, notes) = (left_values(&world), world.notes("g/new!12").len());
+            let restored = ReportLine::Restored {
+                what: "rule Security".to_owned(),
+                seconds: 0,
+            };
+            if by_landing {
+                let act = |run: &LiftRun<'_>| block_on(recover(run, "g/new!12"));
+                let recovery = world.run_as(PID + 1, &nobody_holds, act);
+                assert_eq!(recovery, Recovery::Clear(vec![restored.to_string()]), "{old}");
+            } else {
+                assert_eq!(world.restore_later(&left), (RestoreWord::Restored, vec![restored]), "{old}");
+            }
+            assert_eq!(rules.0, "0");
+            let now = left_values(&world);
+            // Another project at the old path keeps what it has.
+            assert_eq!(now, ("2".to_owned(), rules.1), "{old}");
+            if old == "another" {
+                assert_eq!(world.notes(PR), Vec::<String>::new());
+            }
+            assert_eq!(world.notes("g/new!12").len(), notes + 1);
+            let state = world.forge.state();
+            assert!(state.lift_projects["g/new"].auto_merge[&13].set);
+            drop(state);
+            assert_eq!((world.unrestored().len(), world.lock().exists()), (0, false));
+        }
+    }
+}
+
+/// `rule Security` of the project at `g/new`, and of the one at `g/p`.
+fn left_values(world: &World) -> (String, Option<String>) {
+    let state = world.forge.state();
+    let value = |path| {
+        let project = state.lift_projects.get(path)?;
+        Some(project.settings[0].value.clone())
+    };
+    (value("g/new").expect("the project"), value("g/p"))
+}
+
+#[test]
+fn a_restore_with_no_proof_of_its_project_writes_nothing() {
+    // The recorded number names no project, the path it gives is another one's,
+    // or GitLab doesn't answer.
+    for proof in ["none", "other", "unread"] {
+        let world = world();
+        let left = world.left_lifted();
+        let before = std::fs::read(&left).expect("state");
+        match proof {
+            "none" => world.project(|project| project.id = 43),
+            "other" => {
+                let forge = Arc::clone(&world.forge);
+                world.before("project_key", move || {
+                    let mut state = forge.state();
+                    state.lift_projects.get_mut("g/p").expect("project").id = 43;
+                });
+            }
+            _ => {
+                world.forge.state().failing.insert("project_path".to_owned());
+            }
+        }
+        let calls = world.calls().len();
+        let act = |run: &LiftRun<'_>| block_on(restore_state(run, &left));
+        let why = world.run_as(PID + 1, &nobody_holds, act).expect_err(proof);
+        if proof == "other" {
+            let told = "g/p is now project 43 on gitlab.example.com, not 42 on gitlab.example.com";
+            assert!(why.contains(told), "{why}");
+        } else {
+            assert!(why.contains("project 42 on gitlab.example.com can't be read: "), "{why}");
+        }
+        assert_eq!(world.calls().len(), calls, "{:?}", world.calls());
+        assert_eq!(world.value("rule Security"), "0");
+        assert_eq!(std::fs::read(&left).expect("state"), before, "still outstanding");
+        assert_eq!(world.unrestored(), std::slice::from_ref(&left));
+    }
+}
+
+#[test]
+fn a_restore_that_a_second_move_stops_is_not_told_as_done() {
     let world = world();
     let left = world.left_lifted();
-    // The project moved to g/new, and another one took its old path.
-    let new = "g/new!12";
-    world.forge.add_change(new, "feature", &head());
-    let project = world.forge.state().lift_projects["g/p"].clone();
-    world.forge.state().lift_projects.insert("g/new".to_owned(), project);
-    world.project(|project| project.id = 43);
-    let calls = world.calls().len();
-    let recovery = world.run_as(PID + 1, &nobody_holds, |run| block_on(recover(run, new)));
-    let Recovery::Unknown { lines, why } = recovery else {
-        panic!("{recovery:?}");
-    };
-    assert_eq!(lines, Vec::<String>::new());
-    assert!(why.contains("g/p is now project 43 on gitlab.example.com, not 42"), "{why}");
-    assert_eq!(world.calls().len(), calls, "{:?}", world.calls());
-    assert_eq!(world.value("rule Security"), "0");
-    assert_eq!(world.unrestored(), [left]);
+    world.forge.move_lift_project("g/p", "g/new");
+    let forge = Arc::clone(&world.forge);
+    world.before("write_approval", move || forge.move_lift_project("g/new", "g/last"));
+    let (ended, lines) = world.restore_later(&left);
+    assert_eq!(ended, RestoreWord::Left);
+    assert!(matches!(&lines[..], [ReportLine::LeftLifted { .. }]), "{lines:?}");
+    assert_eq!(world.unrestored(), std::slice::from_ref(&left));
+    assert_eq!(world.notes("g/last!12").len(), 1, "no second note");
+    // The next one finds it.
+    assert_eq!(world.restore_later(&left).0, RestoreWord::Restored);
+    assert_eq!(world.forge.state().lift_projects["g/last"].settings[0].value, "2");
+    assert_eq!(world.unrestored().len(), 0);
+}
+
+#[test]
+fn a_project_that_moves_in_the_window_is_restored_by_the_same_lift() {
+    let world = world();
+    world.add_other(13, "main");
+    let forge = Arc::clone(&world.forge);
+    // Once the settings are lifted, at the wait for GitLab to see it.
+    world.before("save_title", move || {
+        let moves = Arc::clone(&forge);
+        let hook = CallHook(Box::new(move || {
+            moves.move_lift_project("g/p", "g/new");
+            let mut state = moves.state();
+            let place = state.moved_projects["g/p"].clone();
+            state
+                .refusals
+                .insert("approval_owed".to_owned(), [Failure::moved(place)].into());
+        }));
+        forge.state().before.insert("approval_owed".to_owned(), hook);
+    });
+    let started = world.clock.load(Ordering::SeqCst);
+    let report = world.lift();
+    assert!(not_sent(&report), "{report:?}");
+    let told = lines(&report);
+    assert!(told.iter().any(|line| line.contains("has moved to g/new")), "{told:?}");
+    assert!(told.contains(&"restored\trule Security\t0".to_owned()), "{told:?}");
+    assert!(!report.left_lifted);
+    // Nothing was waited for with the settings lifted.
+    assert_eq!(world.clock.load(Ordering::SeqCst), started);
+    let state = world.forge.state();
+    let project = &state.lift_projects["g/new"];
+    assert_eq!(project.settings[0].value, "2");
+    assert!(project.auto_merge[&13].set);
+    drop(state);
+    assert_eq!((world.unrestored().len(), world.lock().exists()), (0, false));
 }
 
 #[test]

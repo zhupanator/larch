@@ -834,6 +834,8 @@ pub struct ApprovalWrite<'a> {
 pub trait ApprovalLift: Send + Sync {
     /// The host and GitLab's numeric id of the change's project.
     fn project_key<'a>(&'a self, change: &'a str) -> RunFuture<'a, (String, u64)>;
+    /// The path that the project with GitLab's numeric `id` has now.
+    fn project_path(&self, id: u64) -> RunFuture<'_, String>;
     /// Every approval setting of the change's project, and the change's own
     /// rules, each read whole.
     fn approval_settings<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<ApprovalSetting>>;

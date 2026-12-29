@@ -355,12 +355,9 @@ mod interrupted_lifts_tests {
                 fs::remove_file(&lock).expect("lock");
                 std::os::unix::fs::symlink(lock.with_extension("gone"), &lock).expect("link");
             }),
-            ("another project at the old path", |lifting| {
-                another_project(lifting, "0");
-                let left = disk::unrestored(&state_dir(lifting), None).expect("left");
-                let mut state = disk::read_state(&left[0]).expect("state");
-                OTHER_PR.clone_into(&mut state.change);
-                disk::write_state(&left[0], &state).expect("write");
+            ("a project that isn't found by its number", |lifting| {
+                let failing = &mut lifting.world.forge.state().failing;
+                failing.insert("project_path".to_owned());
             }),
         ];
         for (what, damage) in damages {
@@ -381,6 +378,21 @@ mod interrupted_lifts_tests {
             }
             assert!(!lock(&lifting).exists(), "{what}");
         }
+    }
+
+    /// The project was renamed, and another one has its old path (#10222).
+    #[test]
+    fn a_recovery_restores_the_recorded_project_and_not_the_one_at_its_old_path() {
+        let gone = gone_pid();
+        let lifting = killed(gone, gone);
+        another_project(&lifting, "0");
+        let left = disk::unrestored(&state_dir(&lifting), None).expect("left");
+        let mut state = disk::read_state(&left[0]).expect("state");
+        OTHER_PR.clone_into(&mut state.change);
+        disk::write_state(&left[0], &state).expect("write");
+        lands_after_the_restore(&lifting);
+        let state = lifting.world.forge.state();
+        assert_eq!(state.lift_projects["g/app"].settings[0].value, "0");
     }
 
     #[test]

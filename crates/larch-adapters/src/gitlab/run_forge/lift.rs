@@ -4,7 +4,7 @@
 //! 403 are denied, 405 and 406 rejected, anything else unclear. Also the
 //! lift's wall clock.
 
-use super::{GitLabRunForge, branch_names, failure, issue_parts, other};
+use super::{GitLabRunForge, branch_names, failure, issue_parts, other, project as path_of};
 use larch_core::implement_epic::{
     forge::{
         ApprovalLift, ApprovalSetting, ApprovalWrite, AutoMerge, ChangeState, Failure, FailureKind,
@@ -171,6 +171,19 @@ impl GitLabRunForge<'_> {
             .ok_or_else(|| other("the project has no id"))?;
         let host = self.client.origin.host_str().unwrap_or_default().to_owned();
         Ok((host, id))
+    }
+
+    async fn lift_project_path(&self, id: u64) -> Result<String, Failure> {
+        let project = self.value(&["projects", &id.to_string()]).await?;
+        if project.get("id").and_then(Value::as_u64) != Some(id) {
+            return Err(other(format!("project {id} is answered as another one")));
+        }
+        project
+            .get("path_with_namespace")
+            .and_then(Value::as_str)
+            .and_then(|path| path_of(path).ok())
+            .map(|path| path.as_str().to_owned())
+            .ok_or_else(|| other(format!("project {id} has no path")))
     }
 
     async fn lift_settings(&self, change: &str) -> Result<Vec<ApprovalSetting>, Failure> {
@@ -410,6 +423,10 @@ impl GitLabRunForge<'_> {
 impl ApprovalLift for GitLabRunForge<'_> {
     fn project_key<'a>(&'a self, change: &'a str) -> RunFuture<'a, (String, u64)> {
         Box::pin(self.lift_project_key(change))
+    }
+
+    fn project_path(&self, id: u64) -> RunFuture<'_, String> {
+        Box::pin(self.lift_project_path(id))
     }
 
     fn approval_settings<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<ApprovalSetting>> {

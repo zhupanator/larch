@@ -3,14 +3,18 @@
 #[cfg(test)]
 mod relocating_tests {
     use super::super::{
-        FakeWorkspace, World, block_on, lines,
+        FakeWorkspace, World,
+        approvals_restore::approvals_restore_tests::killed_lift,
+        block_on, lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
         publishing::publishing_tests::{inputs, place},
         reviewed_at,
     };
     use crate::implement_epic_commands::{
-        CheckpointArgs, LoopRelocateArgs, RoundFetchArgs, Run, WaitingAddArgs,
+        ApprovalsRestoreArgs, CheckpointArgs, LoopRelocateArgs, RoundFetchArgs, Run,
+        WaitingAddArgs,
         account::EpicAccount,
+        approvals::approvals_restore,
         attempts::land,
         binding::Pace,
         checkpoint::checkpoint_verb,
@@ -942,6 +946,29 @@ mod relocating_tests {
         let row = table.get("1").expect("row");
         assert_eq!(row.state, StepState::Review);
         assert_eq!(row.issue.as_deref(), Some("new/r#5"));
+    }
+
+    /// A GitLab project moved while a lift of its approvals was outstanding. The
+    /// loop is refused until they are restored, and the restore finds the project
+    /// by its number, so neither waits for the other (#10222).
+    #[test]
+    fn approvals_lifted_across_a_move_are_restored_and_the_loop_goes_on() {
+        let stopped = stopped();
+        let forge = &stopped.looped.world.forge;
+        forge.add_change("g/p!12", "feature", &"a".repeat(40));
+        let file = killed_lift(&stopped.looped.world);
+        forge.move_lift_project("g/p", "g/new");
+        let why = stopped.relocate("new/r", false).expect_err("outstanding");
+        assert!(
+            why.contains("run `implement-epic approvals restore`"),
+            "{why}"
+        );
+        let restored = approvals_restore(&ApprovalsRestoreArgs { state: Vec::new() });
+        assert_eq!(lines(restored), [format!("restored {}", file.display())]);
+        let setting = forge.state().lift_projects["g/new"].settings[0].clone();
+        assert_eq!(setting.value, "2");
+        stopped.relocate("new/r", false).expect("relocated");
+        stopped.goes_on();
     }
 
     /// A step's repository moved, and the epic's did not: the loop keeps its

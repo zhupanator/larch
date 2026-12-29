@@ -2028,6 +2028,8 @@ pub(super) mod gitlab_run_forge_tests {
             let stub = IssueServiceStub::start_with_handler(move |request| {
                 let (status, body) = if request.path == NEW {
                     (200, json!({"id": 7, "path_with_namespace": "new/p"}))
+                } else if request.path.ends_with("/projects/8") {
+                    (200, json!({"id": 9, "path_with_namespace": "new/q"}))
                 } else if request.path == "/api/v4/user" {
                     (200, json!({"id": 1, "username": "bot"}))
                 } else if request.method == "GET" {
@@ -2078,7 +2080,17 @@ pub(super) mod gitlab_run_forge_tests {
                 assert_eq!(moved.to.as_deref(), known);
                 assert_eq!(moved.id, known.map(|_| 7));
             }
-            let asked = asked.lock().expect("asked").clone();
+            // A lift's restore finds the project by its number (#10222).
+            let lift: &dyn larch_core::implement_epic::forge::ApprovalLift = &forge;
+            assert_eq!(lift.project_path(7).await.as_deref(), Ok("new/p"));
+            lift.project_path(8).await.expect_err("another one");
+            let asked: Vec<String> = asked
+                .lock()
+                .expect("asked")
+                .iter()
+                .filter(|line| !line.ends_with("/projects/8"))
+                .cloned()
+                .collect();
             let new: Vec<_> = asked.iter().filter(|line| !line.contains(OLD)).collect();
             assert!(
                 new.iter().all(|line| *line == &format!("GET {NEW}")),

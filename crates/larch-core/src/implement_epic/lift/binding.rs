@@ -63,6 +63,27 @@ fn split_change(change: &str) -> Option<(&str, u64)> {
     Some((project, iid.parse().ok()?))
 }
 
+/// The MR of `state` by the path that its project has now, which may not be the
+/// recorded one. The project is found by its recorded id, and its path is then
+/// asked for that id again, since every write goes by the path.
+///
+/// # Errors
+/// When the project can't be read, or its path isn't the recorded project's.
+async fn present_change(lift: &dyn ApprovalLift, state: &LiftState) -> Result<String, String> {
+    let (recorded, on) = (state.project_id, &state.host);
+    let unread = |failure| format!("project {recorded} on {on} can't be read: {failure}");
+    let project = lift.project_path(recorded).await.map_err(unread)?;
+    let change = format!("{project}!{}", state.pr);
+    let (host, id) = lift.project_key(&change).await.map_err(unread)?;
+    if (&host, id) == (on, recorded) {
+        Ok(change)
+    } else {
+        Err(format!(
+            "{project} is now project {id} on {host}, not {recorded} on {on}"
+        ))
+    }
+}
+
 fn owed_name(owed: &Owed) -> Option<String> {
     match owed {
         Owed::Rule { name, .. } => Some(format!("rule {name}")),
@@ -458,6 +479,14 @@ impl Lifting<'_, '_> {
     /// Restore everything, as every exit does. Returns whether anything was
     /// left.
     async fn restore(&mut self) -> bool {
+        // The project may have moved while its settings were lifted, and its old
+        // path may be another one's by now.
+        if let Ok(change) = present_change(self.run.lift, &self.state).await
+            && let Some((project, _)) = split_change(&change)
+        {
+            project.clone_into(&mut self.project);
+            self.change = change;
+        }
         let state = self.run.forge.read_change(&self.change).await.ok();
         let merged = state
             .as_ref()
@@ -686,8 +715,13 @@ impl Lifting<'_, '_> {
             if (run.signalled)() {
                 return Err(INTERRUPTED.to_owned());
             }
-            if run.forge.approval_owed(&self.change).await == Ok(false) {
-                return Ok(());
+            match run.forge.approval_owed(&self.change).await {
+                Ok(false) => return Ok(()),
+                // No later read answers under this name.
+                Err(failure) if failure.kind == FailureKind::Moved => {
+                    return Err(failure.to_string());
+                }
+                _ => {}
             }
             let left = self.left();
             if left == 0 {
@@ -901,12 +935,12 @@ pub struct Restored {
 /// Restore one state file, as rule 10 does, its second note included:
 /// skipped as `under way` while a live process holds its project's lock.
 ///
-/// The restore writes to the MR's recorded path, so it writes only while that
-/// path is still the recorded project's.
+/// The restore writes by the path that the recorded project has now, so also
+/// after the project moved, and never to another one at the recorded path.
 ///
 /// # Errors
-/// When the state file can't be read or records no MR, or when its MR's path
-/// can't be read or belongs to another project now.
+/// When the state file can't be read or records no MR, or when the recorded
+/// project can't be read or isn't found at its own path.
 pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, String> {
     let state = disk::read_state(path)?;
     let already = Restored {
@@ -930,9 +964,9 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
     if disk::live_holder(&lock_path, run.holds)?.is_some() {
         return Ok(under_way);
     }
-    let Some((project, iid)) = split_change(&state.change) else {
+    if split_change(&state.change).is_none() {
         return Err(format!("{}: no MR is recorded", path.display()));
-    };
+    }
     let line = lock_line(run.pid, &path.display().to_string(), run.start);
     let Some(lock) = ApprovalsLock::take(&lock_path, &line, run.holds)? else {
         return Ok(under_way);
@@ -942,28 +976,13 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
     if state.restored {
         return Ok(already);
     }
-    let (host, id) = run
-        .lift
-        .project_key(&state.change)
-        .await
-        .map_err(|failure| {
-            format!(
-                "{}: the project of {} can't be read: {failure}",
-                path.display(),
-                state.change
-            )
-        })?;
-    if host != state.host || id != state.project_id {
-        return Err(format!(
-            "{}: {project} is now project {id} on {host}, not {} on {}",
-            path.display(),
-            state.project_id,
-            state.host
-        ));
-    }
+    let named = |why: String| format!("{}: {why}", path.display());
+    let change = present_change(run.lift, &state).await.map_err(named)?;
+    let (project, iid) =
+        split_change(&change).ok_or_else(|| named(format!("{change} is no MR")))?;
     let mut lifting = Lifting {
         run,
-        change: state.change.clone(),
+        change: change.clone(),
         project: project.to_owned(),
         iid,
         state,
@@ -1028,7 +1047,7 @@ pub async fn recover(run: &LiftRun<'_>, change: &str) -> Recovery {
 /// # Errors
 /// When the project isn't known to be clean: its state directory, its lock or
 /// a state file of it can't be read, a live process lifts or restores there,
-/// a file's MR belongs to another project now, or a restore can't be recorded.
+/// a file's project isn't found, or a restore can't be recorded.
 async fn restore_project(
     run: &LiftRun<'_>,
     change: &str,

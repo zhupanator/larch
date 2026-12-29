@@ -86,21 +86,6 @@ impl<'a> Git<'a> {
         }
     }
 
-    pub fn commit(&self, name: &str) -> Result<String, String> {
-        self.id(&format!("{name}^{{commit}}"))
-    }
-
-    pub fn clone_from(&self, url: &str, name: &str) -> Result<(), String> {
-        self.git(&["clone", "--quiet", "--no-checkout", "--", url, name])
-            .map(drop)
-    }
-
-    /// Bring a private checkout to a commit. Ignored build output stays.
-    pub fn switch(&self, commit: &str) -> Result<(), String> {
-        self.git(&["checkout", "--quiet", "--force", "--detach", commit])?;
-        self.git(&["clean", "--quiet", "--force", "-d"]).map(drop)
-    }
-
     /// Whether a commit has a file or directory.
     pub fn has(&self, commit: &str, path: &str) -> Result<bool, String> {
         Ok(!self.git(&["ls-tree", commit, "--", path])?.is_empty())

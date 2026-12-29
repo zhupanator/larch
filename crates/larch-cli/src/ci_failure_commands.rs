@@ -6,6 +6,7 @@
 //! `behind-count` reads history through `gix` and shells out only for the Git
 //! fetch exception (issue #7671).
 
+use crate::programs::programs;
 use crate::{
     argparse_compat::{
         ParsedCommandLine, ascii_digits, missing, option_text as text, parse_python_int,
@@ -17,7 +18,7 @@ use crate::{
 };
 use clap::Args;
 use larch_adapters::{
-    FetchRequest, GitCli, GitCliPolicy, GitRefspec, GitRemote, TokioProcessRunner,
+    FetchRequest, GitCli, GitCliPolicy, GitRefspec, GitRemote,
     github::OctocrabGitHubService,
     runtime::{Cancellation, LarchRuntime},
 };
@@ -509,7 +510,7 @@ fn read_behind_count(base_remote: &str, base_ref: &str, fetch: bool) -> Result<u
 fn fetch_base(cwd: &Path, base_remote: &str, base_ref: &str) -> Result<(), String> {
     let runtime = LarchRuntime::new().map_err(|error| error.to_string())?;
     runtime.block_on(async {
-        let runner = TokioProcessRunner::default();
+        let runner = programs();
         let policy = GitCliPolicy::new(cwd.to_path_buf())
             .map_err(|error| error.to_string())?
             .with_timeout(Duration::from_secs(STATUS_QUERY_TIMEOUT_SECONDS));

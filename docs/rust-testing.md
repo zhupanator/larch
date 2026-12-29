@@ -40,6 +40,11 @@ crate-local tests where the dependency graph permits it.
 - A test waits for an event, not for a time: `until_another_waits` holds a
   review call until another one waits for it. A test that still spends a second
   or more on the machine's clock says why, at the wait.
+- `programs::set_test_programs` gives a runner to all commands of larch on the
+  test's thread, `git` included. `AnsweringRunner` is one that starts nothing: a
+  test matches each whole command line and gives its output. A command without an
+  answer fails the test with its line. A thread that starts programs runs a
+  `programs::handed_on`, and `programs::joined` takes its panic on to the test.
 - `FakeProcessRunner` records typed requests and returns queued outcomes.
   `ProcessOutputBuilder` creates byte-exact success and failure results.
 - `VendorProcessHarness` links the Cargo-built fake `claude`, `codex`, and
@@ -503,6 +508,11 @@ it starts, gets:
   settings aren't among them. A new switch for tests must be added there;
 - a `USER` and `LOGNAME` of its own process, since larch names locks and caches
   in `/tmp` by the user;
+- an `SSL_CERT_FILE` with one authority that no server has a certificate of.
+  Octocrab's default connector reads it in place of the system's certificates.
+  On a Mac those take over a tenth of a second to load for each client, even one
+  that only reaches a local server without TLS. The clients of `reqwest` don't
+  read it on a Mac, and load nothing when they are built;
 - a `PATH` on which refusing stand-ins for `claude`, `codex` and Cursor's
   executables come first. They exit with 97.
 

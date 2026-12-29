@@ -10,11 +10,9 @@
 //! `/audit-epic` verbs that run on GitLab leave the guard, the rest stay
 //! guarded.
 
+use crate::programs::programs;
 use crate::{AuditEpicCommand, Domain, EpicCommand, IssueCommand};
-use larch_adapters::{
-    TokioProcessRunner,
-    runtime::{Cancellation, LarchRuntime},
-};
+use larch_adapters::runtime::{Cancellation, LarchRuntime};
 use larch_core::forge::ForgeGuardError;
 use std::env;
 
@@ -128,7 +126,7 @@ pub fn refuse_unported_forge() -> Result<(), ForgeGuardError> {
     };
     runtime.block_on(async {
         larch_adapters::forge::refuse_unported_forge(
-            &TokioProcessRunner::default(),
+            &programs(),
             &working_directory,
             &Cancellation::new(),
         )

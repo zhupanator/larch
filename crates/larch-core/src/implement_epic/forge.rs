@@ -128,9 +128,10 @@ impl Failure {
     /// The failure of a request for a repository that has another name now.
     #[must_use]
     pub fn moved(place: Moved) -> Self {
+        let failure = Self::new(FailureKind::Moved, place.to_string());
         Self {
-            moved: Some(Box::new(place.clone())),
-            ..Self::new(FailureKind::Moved, place.to_string())
+            moved: Some(Box::new(place)),
+            ..failure
         }
     }
 

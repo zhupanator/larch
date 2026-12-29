@@ -209,10 +209,10 @@ pub async fn land(
     let prs = attempt.prs.clone();
     let work = Box::pin(async {
         match land_given(forge, pace, run, workspace, name, given).await {
-            Err(why) if run.protocol()? == 2 => match moved(forge, &prs).await {
-                Some(place) => Ok(vec![landing::Outcome::Blocked(place).line(name)]),
-                None => Err(why),
-            },
+            Err(why) if run.protocol()? == 2 => moved(forge, &prs)
+                .await
+                .map(|gone| vec![landing::Outcome::Blocked(gone).line(name)])
+                .ok_or(why),
             result => result,
         }
     });

@@ -137,6 +137,10 @@ pub struct VerifiedIssueMutation<P = GitHubRepositoryRef> {
 
 /// Stable refusal returned when an issue mutation cannot be proved safe.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent fact of one refusal"
+)]
 pub struct IssueMutationError {
     reason: &'static str,
     unreachable: bool,

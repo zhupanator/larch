@@ -74,6 +74,10 @@ fn asked<T: std::fmt::Debug>(
     (failure, requests)
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "one of the addresses a test gives, and another gives none"
+)]
 fn by_number(origin: &str, rest: &str) -> Option<String> {
     Some(format!("{origin}/repositories/7{rest}"))
 }

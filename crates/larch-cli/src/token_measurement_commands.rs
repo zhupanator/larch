@@ -1,7 +1,7 @@
 //! `token` measurement command composition.
 
+use crate::process_scope::{env, eprintln, println};
 use std::{
-    env,
     ffi::OsString,
     path::{Path, PathBuf},
     process::ExitCode,

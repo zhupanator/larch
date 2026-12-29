@@ -111,8 +111,30 @@ validate_absolute_path() {
 read_plugin_version() {
     local manifest="$1"
     local version=""
+    local text=""
+    local line=""
+    local count=0
+    # Split at newlines, then at quotes, and expand no file names. Every caller
+    # runs this in a subshell, so the setting ends with it.
+    local IFS=$'\n'
+    set -f
     [ -f "$manifest" ] && [ ! -L "$manifest" ] || die "plugin manifest is missing or unsafe: $manifest"
-    version="$(awk -F '"' '$2 == "version" { count++; value = $4 } END { if (count == 1) print value; else exit 1 }' "$manifest")" || die "plugin manifest must contain exactly one version string"
+    # Bash reads it itself: this runs before every command, and awk would be one
+    # more program to start. It reads the file once, up to a NUL, which newer
+    # versions of Bash would drop from a line.
+    if IFS= read -r -d '' text < "$manifest"; then
+        die "plugin manifest holds a NUL byte"
+    fi
+    for line in $text; do
+        # In a line `"version": "1.2.3"`, the key is field 2 and the value field 4.
+        IFS='"'
+        # shellcheck disable=SC2086 # the split at quotes is the point
+        set -- $line
+        [ "${2-}" = version ] || continue
+        count=$((count + 1))
+        version="${4-}"
+    done
+    [ "$count" -eq 1 ] || die "plugin manifest must contain exactly one version string"
     if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
         die "plugin manifest version is not a release semantic version"
     fi
@@ -127,16 +149,14 @@ validate_release_version() {
 }
 
 resolve_target() {
-    local os_name=""
-    local architecture=""
-    os_name="$(uname -s)"
-    architecture="$(uname -m)"
-    case "$os_name:$architecture" in
-        Darwin:arm64|Darwin:aarch64) printf '%s\n' "aarch64-apple-darwin" ;;
-        Darwin:x86_64|Darwin:amd64) printf '%s\n' "x86_64-apple-darwin" ;;
-        Linux:arm64|Linux:aarch64) printf '%s\n' "aarch64-unknown-linux-gnu" ;;
-        Linux:x86_64|Linux:amd64) printf '%s\n' "x86_64-unknown-linux-gnu" ;;
-        *) die "unsupported operating system or architecture: $os_name/$architecture" ;;
+    local platform=""
+    platform="$(uname -sm)"
+    case "$platform" in
+        "Darwin arm64"|"Darwin aarch64") printf '%s\n' "aarch64-apple-darwin" ;;
+        "Darwin x86_64"|"Darwin amd64") printf '%s\n' "x86_64-apple-darwin" ;;
+        "Linux arm64"|"Linux aarch64") printf '%s\n' "aarch64-unknown-linux-gnu" ;;
+        "Linux x86_64"|"Linux amd64") printf '%s\n' "x86_64-unknown-linux-gnu" ;;
+        *) die "unsupported operating system or architecture: ${platform/ //}" ;;
     esac
 }
 

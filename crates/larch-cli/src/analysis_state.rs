@@ -3,8 +3,8 @@
 //! `/learn-from-bugs` and `/validate-merged` publish compact durable markers
 //! through the same symlink-safe lock and digest compare.
 
+use crate::process_scope::env;
 use std::{
-    env,
     fs::{self, OpenOptions},
     path::{Path, PathBuf},
 };

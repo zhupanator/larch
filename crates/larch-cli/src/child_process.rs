@@ -16,14 +16,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use larch_adapters::{
-    NoopProcessObserver, TokioProcessRunner,
-    runtime::{Cancellation, LarchRuntime, ShutdownOwner, ShutdownSignal, ShutdownSignals},
+use larch_adapters::runtime::{
+    Cancellation, LarchRuntime, ShutdownOwner, ShutdownSignal, ShutdownSignals,
 };
 use larch_core::{
     ExternalProcessRunner as _, ExternalProgram, HostUtilityProgram, ProcessError,
     ProcessErrorKind, ProcessOutput, ProcessRequest,
 };
+
+use crate::programs::programs;
 
 const HOST_UTILITY_SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 const HOST_UTILITY_OUTPUT_LIMIT: usize = 16 * 1024;
@@ -238,7 +239,7 @@ pub fn run_host_utility(
 pub fn run_bounded_detailed(request: ProcessRequest) -> Result<ProcessOutput, ProcessError> {
     let runtime = LarchRuntime::current_thread()
         .map_err(|error| ProcessError::new(ProcessErrorKind::Spawn, error.to_string(), None))?;
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
     let scope = ShutdownScope::enter();
     runtime.block_on(runner.run(request, scope.cancellation()))
 }

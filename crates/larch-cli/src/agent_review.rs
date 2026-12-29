@@ -5,6 +5,7 @@
 //! bootstrap. The read-only token budget check runs in process. This module
 //! owns only the review command composition.
 
+use crate::programs::programs;
 use crate::{
     agent_commands::AgentRawArguments,
     argparse_compat::split_inline_option,
@@ -17,9 +18,9 @@ use crate::{
     valid_meta_path,
 };
 use larch_adapters::{
-    CodexHomeContext, ConfinedPath, CursorConfigContext, NoopProcessObserver, PathIntent,
-    TemporaryRoot, TokioProcessRunner, atomic_write_utf8_in, ensure_directory_chain,
-    read_optional_utf8_lossy, remove_optional_file, rename_same_directory,
+    CodexHomeContext, ConfinedPath, CursorConfigContext, PathIntent, TemporaryRoot,
+    atomic_write_utf8_in, ensure_directory_chain, read_optional_utf8_lossy, remove_optional_file,
+    rename_same_directory,
     vendor_auth::{
         CursorPreflightConfig, CursorTokenPreread, VendorAuthContext, cursor_auth_preflight,
         cursor_preread_service_token,
@@ -52,10 +53,7 @@ use std::{
     io::{Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -1263,7 +1261,7 @@ fn launch_cursor(
         larch_adapters::accounts::exported_key(larch_core::VendorProgram::Cursor).as_deref(),
         "agent launch-review",
     );
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
     let scope = ShutdownScope::enter();
     let Ok(runtime) = LarchRuntime::current_thread() else {
         preflight_failure(

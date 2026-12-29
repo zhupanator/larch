@@ -6,11 +6,13 @@
 
 use larch_adapters::{
     BranchMutationRequest, CheckoutRequest, FetchRequest, GitCli, GitCliPolicy, GitRef, GitRefspec,
-    GitRemote, GixRepository, NoopProcessObserver, PullRequest, TokioProcessRunner,
+    GitRemote, GixRepository, PullRequest,
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{Head, ReferenceKind, RepositoryRead, Revision};
-use std::{env, ffi::OsString, path::Path, process::ExitCode, sync::Arc};
+use std::{env, ffi::OsString, path::Path, process::ExitCode};
+
+use crate::programs::programs;
 
 const USAGE: &str = "Usage: local-cleanup.sh --branch BRANCH_NAME";
 const RETRY_ATTEMPTS: usize = 3;
@@ -168,7 +170,7 @@ fn run_git(cwd: &Path, operation: LocalCleanupGit<'_>) -> bool {
     let Ok(runtime) = LarchRuntime::current_thread() else {
         return false;
     };
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
     let git = GitCli::new(&runner, policy);
     let cancellation = Cancellation::new();
     runtime.block_on(async {

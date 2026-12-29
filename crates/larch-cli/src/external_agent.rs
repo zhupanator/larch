@@ -7,6 +7,7 @@
 //! the sole owner of that behavior so no launcher re-derives it.
 
 use crate::child_process::ShutdownScope;
+use crate::programs::{Programs, programs};
 use std::{
     env,
     ffi::OsString,
@@ -15,14 +16,13 @@ use std::{
     io::{Read as _, Seek as _, SeekFrom},
     num::NonZeroUsize,
     path::{Path, PathBuf},
-    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use larch_adapters::{
-    ConfinedPath, NoopProcessObserver, PathIntent, ProcessFileRouting, ProcessStdinRouting,
-    TemporaryRoot, TokioProcessRunner, atomic_write_utf8_in, ensure_directory_chain,
-    open_confined_read, read_optional_utf8_lossy, remove_optional_file,
+    ConfinedPath, PathIntent, ProcessFileRouting, ProcessStdinRouting, TemporaryRoot,
+    atomic_write_utf8_in, ensure_directory_chain, open_confined_read, read_optional_utf8_lossy,
+    remove_optional_file,
     runtime::{Cancellation, LarchRuntime},
     vendor_auth::{CursorPreflightConfig, VendorAuthContext, cursor_auth_preflight},
     vendor_diagnostics::{
@@ -249,7 +249,7 @@ pub fn run_bare_vendor(run: &BareVendorRun<'_>) -> Result<i32, (i32, String)> {
             .clone()
             .map_or(ProcessStdinRouting::Null, ProcessStdinRouting::File),
     );
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
     let scope = ShutdownScope::enter();
     match runtime.block_on(runner.run_with_files(request, scope.cancellation(), routing)) {
         Ok(output) => Ok(output.status().code().unwrap_or(1)),
@@ -374,7 +374,7 @@ pub fn cursor_preflight_verdict(caller: &str) -> ReviewAuthVerdict {
             "{caller}: USER is unusable as a startup-lock path component"
         ));
     };
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
     let scope = ShutdownScope::enter();
     runtime.block_on(cursor_auth_preflight(
         &runner,
@@ -607,7 +607,7 @@ fn run_prepared_external_agent(
     };
     let (routing, policy_watch) = external_agent_file_routing(launch, prepared);
     let shutdown = ShutdownScope::enter();
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
     let (result, policy_excerpt, stalled) = runtime.block_on(run_file_routed_external_agent(
         &runner,
         request,
@@ -773,7 +773,7 @@ struct WatchedLaunch<'a> {
 }
 
 async fn run_file_routed_external_agent(
-    runner: &TokioProcessRunner,
+    runner: &Programs,
     request: larch_core::ProcessRequest,
     cancellation: &Cancellation,
     routing: ProcessFileRouting,

@@ -15,8 +15,7 @@ use std::{
 };
 
 use larch_adapters::{
-    GixRepository, PathIntent, RepositoryRoot, TemporaryRoot, TokioProcessRunner,
-    atomic_write_utf8,
+    GixRepository, PathIntent, RepositoryRoot, TemporaryRoot, atomic_write_utf8,
     github::{
         GitHubOperationError, OctocrabGitHubService, ReleasePlanningService, ReleasePullRequest,
     },
@@ -24,6 +23,7 @@ use larch_adapters::{
 };
 
 use crate::git_command_runtime::GitCommandRuntime;
+use crate::programs::programs;
 use crate::release_common::{self, semver};
 use larch_core::{
     ChangeKind, GitPath, Head, ObjectId, RepositoryRead, Revision, SafeText, StatusOptions, emit_kv,
@@ -355,7 +355,7 @@ fn reconcile_notes_inner(arguments: &ReconcileNotesArguments) -> Result<(), Prep
         .map_err(|error| PrepareError::new("gh-release-list-failed", error.to_string()))?;
     runtime.block_on(async {
         let cancellation = Cancellation::new();
-        let runner = TokioProcessRunner::default();
+        let runner = programs();
         let service = OctocrabGitHubService::from_gh(&runner, &root, &cancellation)
             .await
             .map_err(|error| PrepareError::new("gh-release-list-failed", error.to_string()))?;
@@ -547,7 +547,7 @@ fn prepare_inner(arguments: &PrepareArguments) -> Result<(), PrepareError> {
         .map_err(|error| PrepareError::new("gh-release-list-failed", error.to_string()))?;
     runtime.block_on(async {
         let cancellation = Cancellation::new();
-        let runner = TokioProcessRunner::default();
+        let runner = programs();
         let service = OctocrabGitHubService::from_gh(&runner, &root, &cancellation)
             .await
             .map_err(|error| PrepareError::new("gh-release-list-failed", error.to_string()))?;

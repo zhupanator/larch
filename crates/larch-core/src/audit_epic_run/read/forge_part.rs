@@ -5,9 +5,10 @@
 //! issue the run found was closed, and the first-parent commits of each
 //! default branch the run merged into, over the span of its merges. It writes
 //! nothing to the forge. An answer the forge can't give is `unknown` or `?`
-//! in its row and stops nothing.
+//! in its row and stops nothing. A row has the name that the record has, and the
+//! forge is asked by larch's present one ([`present_name`]).
 
-use super::{Records, anomalies::filed_issue, body::State, or_none, table};
+use super::{Records, anomalies::filed_issue, body::State, mentions::present_name, or_none, table};
 use crate::implement_epic::{
     forge::{FailureKind, IssueClosure, Resolution, RunForge, RunFuture},
     records::Anomaly,
@@ -240,6 +241,7 @@ async fn found_cells<P: AsyncFn(u64)>(
 /// `merges.tsv`'s rows of one repository.
 async fn merge_rows<P: AsyncFn(u64)>(
     asker: &mut Asker<'_, P>,
+    host: &str,
     merged: &Merged<'_>,
     pages: usize,
 ) -> Vec<Vec<String>> {
@@ -249,8 +251,9 @@ async fn merge_rows<P: AsyncFn(u64)>(
         row.extend(cells.map(str::to_owned));
         row
     };
+    let asked = present_name(host, project);
     let branch = asker
-        .ask(|| forge.settings(project))
+        .ask(|| forge.settings(&asked))
         .await
         .map(|settings| settings.default_branch)
         .filter(|branch| !branch.is_empty());
@@ -259,7 +262,7 @@ async fn merge_rows<P: AsyncFn(u64)>(
     };
     let (since, until) = (merged.since, merged.until);
     let commits = asker
-        .ask(|| forge.first_parent_commits(project, &branch, since, until, pages))
+        .ask(|| forge.first_parent_commits(&asked, &branch, since, until, pages))
         .await;
     let Some(commits) = commits else {
         return vec![row(["?"; 4])];
@@ -321,7 +324,8 @@ impl ForgePart {
                     .is_some_and(|step| step.kind == StepKind::Skill);
                 let kind = kinds.get(issue).filter(|_| of_skill);
                 let mut row = vec![issue.clone(), found_in.clone()];
-                row.extend(found_cells(&mut asker, &mut archived, issue, kind).await);
+                let asked = present_name(host, issue);
+                row.extend(found_cells(&mut asker, &mut archived, &asked, kind).await);
                 if of_skill {
                     part.followups.push(row);
                 } else {
@@ -332,18 +336,18 @@ impl ForgePart {
         for merged in merged_repositories(records) {
             part.repositories += 1;
             part.merges
-                .extend(merge_rows(&mut asker, &merged, pages).await);
+                .extend(merge_rows(&mut asker, host, &merged, pages).await);
         }
         part.asked = asker.asked;
         part
     }
 
-    /// The issue an anomaly was filed as, unless its URL is on another host:
+    /// The issue an anomaly was filed as, by its present name, unless its URL is on another host:
     /// the same reference here is another issue.
     fn reference_here(&self, entry: &Anomaly) -> Option<String> {
         filed_issue(entry)
             .filter(|issue| issue.host.as_ref().is_none_or(|host| *host == self.host))
-            .map(|issue| issue.reference)
+            .map(|issue| present_name(&self.host, &issue.reference))
     }
 
     /// The `state` of the issue an anomaly was filed as.

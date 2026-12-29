@@ -220,7 +220,7 @@ GitLab filters first parents itself. GitHub lists every commit a branch reaches,
 
 An anomaly whose fix has merged since the session ran is no evidence that the skill is still wrong. So `read` last sets each session beside the history of the skill it ran, and marks the later commits that may have fixed something.
 
-The history is upstream's: `zhupanov/larch` on GitHub, whatever forge the epic is on, because `/implement-epic` ships from there. `LARCH_AUDIT_EPIC_RUN_UPSTREAM` names a fork to read instead. It needs a GitHub login; without one, or where GitHub can't answer, the cells are `?` and `read` goes on. This part's reads are not in `asked`.
+The history is upstream's: `zhupanator/larch` on GitHub, whatever forge the epic is on, because `/implement-epic` ships from there. `LARCH_AUDIT_EPIC_RUN_UPSTREAM` names a fork to read instead. It needs a GitHub login; without one, or where GitHub can't answer, the cells are `?` and `read` goes on. This part's reads are not in `asked`.
 
 The reads are made one after another: one for each later commit, and two or three for each issue. On an epic whose first session was 8 days old, with 144 later commits, 127 of them the skill's, and 259 issues, `read` took 4 minutes 36 seconds, so give it more time than a short command.
 
@@ -1491,7 +1491,7 @@ A setting is an environment variable named `LARCH_AUDIT_EPIC_RUN_<NAME>`. Unset 
 |---|---|---|
 | `LARCH_AUDIT_EPIC_RUN_DECISION_PAGES` | 4 | how many pages of 50 audit items `decisions` reads at most; a whole number above 0 |
 | `LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES` | 20 | how many pages of 100 commits `read` reads at most for one GitHub repository's first-parent walk, upstream's included; a whole number above 0 |
-| `LARCH_AUDIT_EPIC_RUN_UPSTREAM` | `zhupanov/larch` | the GitHub repository, `owner/repo`, whose history `read` sets the sessions beside, and which `panel` fetches the [snapshot](#the-snapshot) from |
+| `LARCH_AUDIT_EPIC_RUN_UPSTREAM` | `zhupanator/larch` | the GitHub repository, `owner/repo`, whose history `read` sets the sessions beside, and which `panel` fetches the [snapshot](#the-snapshot) from |
 | `LARCH_AUDIT_EPIC_RUN_REVIEW_SECONDS` | 3600 | how long one reviewer's call may take, in seconds; a number above 0. It is four times a step's, because a review reads two skills whole and one that times out keeps no session |
 | `LARCH_AUDIT_EPIC_RUN_VOTE_SECONDS` | 900 | how long one reviewer's vote in a round may take, in seconds; a number above 0. It is a step's call limit, because a vote reads a thread |
 | `LARCH_AUDIT_EPIC_RUN_VOTE_ROUNDS` | 3 | the most rounds of a vote; a whole number above 0 |

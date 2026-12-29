@@ -397,10 +397,10 @@ A row of - is a session with no readable anomalies comment: it logged none, or r
 
 | Commit | Time | Title | Closes | Names | Mark | Why | Evidence |
 |---|---|---|---|---|---|---|---|
-| `20202020` | 2026-01-02T08:30:00Z | Free the queue | #41 | none | explicit fix | zhupanov/larch#40 by #41: 20260102T080000Z-00a1 A3 | `anomalies:20260102T080000Z-00a1#A3` |
+| `20202020` | 2026-01-02T08:30:00Z | Free the queue | #41 | none | explicit fix | zhupanator/larch#40 by #41: 20260102T080000Z-00a1 A3 | `anomalies:20260102T080000Z-00a1#A3` |
 | `30303030` | 2026-01-02T09:30:00Z | Reword a line | none | none | - | - | - |
 | `50505050` | 2026-01-02T11:20:00Z | Tell a late \| relay | none | #42 | worth a look | #42 names <epic> | - |
-| `60606060` | 2026-01-02T11:30:00Z | Fix the reviewer (#47) | #43 | #47, #40, #44 | explicit fix | zhupanov/larch#43: 20260102T100000Z-00b2 A3; names zhupanov/larch#40: 20260102T080000Z-00a1 A3 | `anomalies:20260102T100000Z-00b2#A3` |
+| `60606060` | 2026-01-02T11:30:00Z | Fix the reviewer (#47) | #43 | #47, #40, #44 | explicit fix | zhupanator/larch#43: 20260102T100000Z-00b2 A3; names zhupanator/larch#40: 20260102T080000Z-00a1 A3 | `anomalies:20260102T100000Z-00b2#A3` |
 
 Explicit fix: 2. Worth a look: 1. Neither: 1.
 

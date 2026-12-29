@@ -12,11 +12,11 @@ use super::{
     Records, Session,
     anomalies::filed_issue,
     forge_part::Asker,
-    mentions::{GITHUB_HOST, Mention, mentions},
+    mentions::{GITHUB_HOST, Mention, mentions, present_name},
     table,
 };
 use crate::{
-    GitHubRepositoryRef,
+    GitHubRepositoryRef, RELEASE_REPOSITORY,
     audit_epic_run::RunFacts,
     implement_epic::{
         blocks::key_started,
@@ -29,7 +29,7 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The repository `/implement-epic` ships from.
-pub const DEFAULT_UPSTREAM: &str = "zhupanov/larch";
+pub const DEFAULT_UPSTREAM: &str = RELEASE_REPOSITORY;
 /// The setting that names another, after the settings' prefix.
 pub const UPSTREAM_SETTING: &str = "UPSTREAM";
 /// The end of a walk that takes every later commit: the year 9999's.
@@ -183,16 +183,17 @@ impl<'a> Judge<'a> {
                     continue;
                 };
                 let host = issue.host.unwrap_or_else(|| epic_host.to_owned());
+                let reference = present_name(&host, &issue.reference);
                 let anomaly = (session.key.clone(), entry.entry.clone());
                 let known = filed.iter_mut().find(|known| {
-                    known.host == host && known.reference.eq_ignore_ascii_case(&issue.reference)
+                    known.host == host && known.reference.eq_ignore_ascii_case(&reference)
                 });
                 if let Some(known) = known {
                     known.anomalies.push(anomaly);
                 } else {
                     filed.push(Filed {
                         host,
-                        reference: issue.reference,
+                        reference,
                         anomalies: vec![anomaly],
                     });
                 }

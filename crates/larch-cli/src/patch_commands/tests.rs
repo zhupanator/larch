@@ -21,7 +21,7 @@ pub mod patch_commands_tests {
 
     const LAUNCHER: &str = include_str!("../../../../scripts/larch.sh");
     const VERSION: &str = "61.2.0";
-    const LARCH_URL: &str = "https://github.com/zhupanov/larch.git";
+    const LARCH_URL: &str = "https://github.com/zhupanator/larch.git";
     /// A file of the fixture whose text the scripted executable prints.
     const BUG: &str = "answer.txt";
 
@@ -520,16 +520,18 @@ pub mod patch_commands_tests {
         fixture.adapt(&one[0], "one half\n");
         for url in [
             "https://github.com/someone/larch.git",
-            "https://example.invalid/zhupanov/larch.git",
-            "https://example.invalid/mirror@github.com/zhupanov/larch.git",
-            "https://example.invalid?@github.com/zhupanov/larch.git",
-            "https://example.invalid#@github.com/zhupanov/larch.git",
+            // Its name before the move, which anyone may take once it is free.
+            "https://github.com/zhupanov/larch.git",
+            "https://example.invalid/zhupanator/larch.git",
+            "https://example.invalid/mirror@github.com/zhupanator/larch.git",
+            "https://example.invalid?@github.com/zhupanator/larch.git",
+            "https://example.invalid#@github.com/zhupanator/larch.git",
         ] {
             git(&repo, &["remote", "set-url", "origin", url]);
-            fixture.refused(one, &host, "`origin` is not zhupanov/larch");
+            fixture.refused(one, &host, "`origin` is not zhupanator/larch");
         }
         git(&repo, &["remote", "remove", "origin"]);
-        fixture.refused(one, &host, "`origin` is not zhupanov/larch");
+        fixture.refused(one, &host, "`origin` is not zhupanator/larch");
         assert_eq!(host.compiled.get(), 0);
     }
 

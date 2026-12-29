@@ -7,6 +7,7 @@
 //! or `and`.
 
 use crate::{
+    RELEASE_REPOSITORY,
     forge::{EpicRef, Forge},
     gitlab::{GitLabHost, GitLabReference},
 };
@@ -15,6 +16,22 @@ use std::sync::LazyLock;
 
 /// The host of every GitHub reference.
 pub const GITHUB_HOST: &str = "github.com";
+
+/// larch's own repository before it moved to [`RELEASE_REPOSITORY`] (#10126).
+/// The records of that time name it, and its issues kept their numbers.
+const LARCH_BEFORE: &str = "zhupanov/larch";
+
+/// `name` on `host`, a repository or something in it, under larch's present
+/// name where it has the one from before the move.
+#[must_use]
+pub fn present_name(host: &str, name: &str) -> String {
+    let (project, rest) = name.split_at(name.find(['#', '!']).unwrap_or(name.len()));
+    if host == GITHUB_HOST && project.eq_ignore_ascii_case(LARCH_BEFORE) {
+        format!("{RELEASE_REPOSITORY}{rest}")
+    } else {
+        name.to_owned()
+    }
+}
 
 /// A URL, or a reference's path, sigil and number. A comma ends a URL, since
 /// one may separate it from the next reference with no space.
@@ -107,7 +124,8 @@ fn reference_named(
     }
 }
 
-/// Everything `text`, of the GitHub repository `home`, names, in its order.
+/// Everything `text`, of the GitHub repository `home`, names, in its order,
+/// what is larch's own under its present name.
 #[must_use]
 pub fn mentions(text: &str, home: &str) -> Vec<Mention> {
     let mut found: Vec<Mention> = Vec::new();
@@ -145,6 +163,7 @@ pub fn mentions(text: &str, home: &str) -> Vec<Mention> {
         let Some((host, reference)) = named else {
             continue;
         };
+        let reference = present_name(host.as_deref().unwrap_or_default(), &reference);
         let mut mention = Mention {
             host,
             reference,
@@ -226,6 +245,22 @@ mod tests {
             let (closed, named) = read(text);
             assert_eq!(closed, closes, "{text}");
             assert_eq!(named, refers, "{text}");
+        }
+    }
+
+    #[test]
+    fn what_is_larchs_own_has_its_present_name() {
+        for (text, named) in [
+            (
+                "zhupanov/larch#7, https://github.com/Zhupanov/larch/issues/8",
+                &["zhupanator/larch#7", "zhupanator/larch#8"][..],
+            ),
+            (
+                "zhupanov/larch-x#7 https://gl.example.com/zhupanov/larch/-/issues/7",
+                &["zhupanov/larch-x#7", "gl.example.com zhupanov/larch#7"],
+            ),
+        ] {
+            assert_eq!(read(text).1, named, "{text}");
         }
     }
 

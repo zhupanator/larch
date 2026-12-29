@@ -49,8 +49,9 @@ use larch_core::{
     AssessmentKind, BUG_PREFIX, CompletenessOutcome, GitHubCloseReason, GitHubIssue,
     GitHubIssueBodyMode, GitHubIssueList, GitHubIssueListMode, GitHubIssueSearch,
     GitHubIssueSearchSort, GitHubIssueState, GitHubOperationErrorKind, GitHubService, GitPath,
-    Head, ISSUE_DEDUP_LIMIT, ReachabilityContext, RepositoryRead, Revision, RunLogCorpus,
-    bug_title_match, glob_matches, scan_required_files, single_line, validate_ship_outcome_record,
+    Head, ISSUE_DEDUP_LIMIT, RELEASE_REPOSITORY, ReachabilityContext, RepositoryRead, Revision,
+    RunLogCorpus, bug_title_match, glob_matches, scan_required_files, single_line,
+    validate_ship_outcome_record,
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -679,7 +680,7 @@ pub fn close_priors(arguments: &[OsString]) -> ExitCode {
         return ExitCode::from(EXIT_MUTATION_REFUSED);
     }
     let repo = parsed.value("--repo").map_or_else(
-        || "zhupanov/larch".to_owned(),
+        || RELEASE_REPOSITORY.to_owned(),
         |value| value.to_string_lossy().into_owned(),
     );
     let repository = match repository_ref(&repo) {
@@ -1474,7 +1475,7 @@ pub fn preflight(arguments: &[OsString]) -> ExitCode {
     let repo_slug = {
         let value = string_option(&parsed, "--repo");
         if value.is_empty() {
-            "zhupanov/larch".to_owned()
+            RELEASE_REPOSITORY.to_owned()
         } else {
             value
         }
@@ -1722,7 +1723,7 @@ pub fn resolve_prs(arguments: &[OsString]) -> ExitCode {
     let repo_slug = {
         let value = string_option(&parsed, "--repo");
         if value.is_empty() {
-            "zhupanov/larch".to_owned()
+            RELEASE_REPOSITORY.to_owned()
         } else {
             value
         }
@@ -2025,7 +2026,7 @@ pub fn map_runs(arguments: &[OsString]) -> ExitCode {
     let repo_slug = {
         let value = string_option(&parsed, "--repo");
         if value.is_empty() {
-            "zhupanov/larch".to_owned()
+            RELEASE_REPOSITORY.to_owned()
         } else {
             value
         }

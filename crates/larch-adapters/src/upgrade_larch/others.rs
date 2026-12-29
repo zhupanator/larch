@@ -577,7 +577,12 @@ impl Others {
                     ));
                     self.verify_expected(context, registry, install, version);
                 }
-                Some(Err(refusal)) => self.stays(install, registry, refusal),
+                Some(Err(refusal)) => self.warnings.push(format!(
+                    "larch was at {} for {shown}, and the list can't tell where it is now: {}.{}",
+                    install.at(),
+                    refusal.why,
+                    install.repair_after(registry, refusal, Repair::Update)
+                )),
                 None => {
                     eprintln!("  {shown}: {}", install.at());
                     if is_trusted && install.place(registry).is_ok() {
@@ -632,6 +637,10 @@ impl Others {
         install: &Install,
         version: &str,
     ) {
+        // One for the home directory is to be removed, not repaired.
+        if install.is_for_home {
+            return;
+        }
         let shown = install.shown(registry);
         let expected = real_directory(&registry.cache(context).join(version));
         let root = install.root.as_deref().and_then(real_directory);
@@ -654,6 +663,9 @@ impl Others {
         install: &Install,
         version: &str,
     ) {
+        if install.is_for_home {
+            return;
+        }
         let expected = registry.cache(context).join(version);
         if let Some(root) = real_directory(&expected) {
             self.verify_root(context, registry, install, root, version);
@@ -704,7 +716,13 @@ fn can_bootstrap(root: &Path, version: &str) -> bool {
         .ok()
         .and_then(|path| read_regular(&path, SETTINGS_BYTES).ok())
         .and_then(|text| serde_json::from_slice::<Value>(&text).ok());
-    executable_file(&root.join("scripts/larch.sh"))
+    // The bootstrap of another release must not run in this one's place.
+    let is_own = |name: &str| {
+        fs::symlink_metadata(root.join(name)).is_ok_and(|directory| directory.is_dir())
+    };
+    is_own("scripts")
+        && is_own(".claude-plugin")
+        && executable_file(&root.join("scripts/larch.sh"))
         && manifest.is_some_and(|manifest| manifest["version"].as_str() == Some(version))
 }
 

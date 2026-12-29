@@ -1043,7 +1043,7 @@ fn a_list_that_fails_after_the_updates_hides_none_of_them() {
     assert!(said.contains("LARCH_RESTART_REQUIRED=true"), "{said}");
     for part in [
         "home, but the list can't be read to prove it",
-        "larch stays at 1.0.0 for project scope",
+        "larch was at 1.0.0 for project scope",
         "larch is installed a second time",
     ] {
         assert!(warnings(&said).iter().any(|line| line.contains(part)), "{part}: {said}");
@@ -1149,6 +1149,7 @@ fn the_registry_of_another_account_is_upgraded_and_its_executable_verified() {
         ("whole", ""),
         ("no-bootstrap", "could not be verified"),
         ("other-release", "Its files are incomplete"),
+        ("linked-scripts", "Its files are incomplete"),
         ("no-directory", "is not in the directory that the plugin list names"),
         ("legacy", "its marketplace larch-local is not https://"),
     ] {
@@ -1161,6 +1162,11 @@ fn the_registry_of_another_account_is_upgraded_and_its_executable_verified() {
         match state {
             "no-bootstrap" => fs::remove_file(root.join("scripts/larch.sh")).expect("removed"),
             "no-directory" => fs::rename(&root, root.with_extension("moved")).expect("moved"),
+            "linked-scripts" => {
+                let elsewhere = own.join("scripts");
+                fs::rename(root.join("scripts"), &elsewhere).expect("moved");
+                std::os::unix::fs::symlink(&elsewhere, root.join("scripts")).expect("link");
+            }
             "other-release" => fs::write(
                 root.join(".claude-plugin/plugin.json"),
                 r#"{"version":"1.0.0"}"#,

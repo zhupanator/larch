@@ -11,9 +11,10 @@ use std::{
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command, Output},
+    sync::OnceLock,
 };
 
-use larch_test_support::write_program;
+use larch_test_support::{install_script, write_program};
 use tempfile::TempDir;
 
 const OLD: &str = env!("CARGO_PKG_VERSION");
@@ -122,22 +123,25 @@ case "$1 $2" in
   *) exec "$CLAUDE_PLUGIN_ROOT/scripts/real-larch.sh" "$@" ;;
 esac
 "#;
-/// Puts the driver below `--target-dir`, as the real build does. It reports the
-/// version of the source it was built from.
+/// Puts [`DRIVER_STUB`] below `--target-dir`, as the real build puts the driver,
+/// and tells it the version of the source it was built from.
 const CARGO_STUB: &str = r#"#!/usr/bin/env bash
 printf 'cargo %s head=%s\n' "$*" "$(git rev-parse HEAD)" >> "$CALLS"
 while [ "$#" -gt 1 ] && [ "$1" != --target-dir ]; do shift; done
 version="$(sed -n 's/.*"version": "\(.*\)".*/\1/p' .claude-plugin/plugin.json)"
-cat > "$2/release/larch" <<EOF
-#!/bin/sh
-case "\$*" in
-  --version) echo "larch $version" ;;
-  "bootstrap self-check") "$BUILT_LARCH" "\$@" | sed 's/"version":"[^"]*"/"version":"$version"/' ;;
-  *) exec "$BUILT_LARCH" "\$@" ;;
-esac
-EOF
-chmod +x "$2/release/larch"
+ln -f "$DRIVER_STUB" "$2/release/larch"
+printf '%s\n' "$version" "$BUILT_LARCH" > "$2/release/larch.build"
 git rev-parse HEAD > "$2/release/larch.built-at"
+"#;
+/// The driver, which is this build's larch but for the version it reports. Every
+/// build links the same file, which macOS checks once.
+const DRIVER_STUB: &str = r#"#!/bin/bash
+{ read -r version && read -r larch; } < "$0.build" || exit 1
+case "$*" in
+  --version) echo "larch $version" ;;
+  "bootstrap self-check") "$larch" "$@" | sed 's/"version":"[^"]*"/"version":"'"$version"'"/' ;;
+  *) exec "$larch" "$@" ;;
+esac
 "#;
 /// An installed pre-commit hook, reduced to its one compiling check.
 const COMMIT_HOOK: &str = r#"#!/usr/bin/env bash
@@ -212,22 +216,31 @@ fn version(directory: &Path) -> String {
     plugin["version"].as_str().expect("version").to_owned()
 }
 
-/// An operator's checkout whose local `main` is one commit behind the release.
-struct Fixture {
-    _root: TempDir,
-    root: PathBuf,
-    checkout: PathBuf,
-    worktree: PathBuf,
+/// Stands for the test's own folder in the files of [`Prepared`].
+const ROOT: &str = "@ROOT@";
+
+/// A path below the test's own folder, and a file's bytes and mode; a folder has
+/// none.
+type Entry = (PathBuf, Option<(Vec<u8>, u32)>);
+
+/// `origin.git` and `checkout` of a [`Fixture`], as `git` made them once for all
+/// tests of this process.
+struct Prepared {
+    entries: Vec<Entry>,
     release_sha: String,
 }
 
-impl Fixture {
-    fn new() -> Self {
+impl Prepared {
+    fn get() -> &'static Self {
+        static PREPARED: OnceLock<Prepared> = OnceLock::new();
+        PREPARED.get_or_init(Self::make)
+    }
+
+    fn make() -> Self {
         let temporary = TempDir::new().expect("temporary directory");
         let root = temporary.path().canonicalize().expect("canonical root");
         let checkout = root.join("checkout");
         let hooks = root.join("hooks");
-        fs::create_dir(&hooks).expect("hooks");
         git(&root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
         git(&root, &["init", "-q", "-b", "main", "checkout"]);
         for (key, value) in [
@@ -235,6 +248,9 @@ impl Fixture {
             ("user.name", "Larch CI"),
             ("commit.gpgsign", "false"),
             ("core.hooksPath", hooks.to_str().expect("path")),
+            // A link that another test makes to one of the shared scripts
+            // changes the time of its inode, and nothing of the checkout.
+            ("core.trustctime", "false"),
         ] {
             git(&checkout, &["config", key, value]);
         }
@@ -251,10 +267,7 @@ impl Fixture {
                 copy(&manifest);
             }
         }
-        let bootstrap =
-            fs::read_to_string(source.join("scripts/larch.sh")).expect("bootstrap script");
-        write(&checkout.join("scripts/real-larch.sh"), &bootstrap, 0o755);
-        write(&checkout.join("scripts/larch.sh"), LARCH_STUB, 0o755);
+        install_scripts(&checkout);
         write(
             &checkout.join(".gitignore"),
             "/target/\n*.local.rs\n",
@@ -275,12 +288,92 @@ impl Fixture {
         );
         git(&checkout, &["push", "-q", "-u", "origin", "main"]);
         git(&checkout, &["reset", "-q", "--hard", &lagging]);
+        let mut entries = Vec::new();
+        for part in ["origin.git", "checkout"] {
+            Self::read(&root, Path::new(part), &mut entries);
+        }
+        Self {
+            entries,
+            release_sha,
+        }
+    }
 
+    /// Add what is at `path` below `root`. Git's sample hooks are of no use, and
+    /// each test installs the scripts itself.
+    fn read(root: &Path, path: &Path, entries: &mut Vec<Entry>) {
+        if path.ends_with("hooks") || path == Path::new("checkout/scripts") {
+            return;
+        }
+        let at = root.join(path);
+        let kind = fs::symlink_metadata(&at).expect("prepared entry");
+        if kind.is_dir() {
+            entries.push((path.to_owned(), None));
+            for entry in fs::read_dir(&at).expect("prepared folder") {
+                Self::read(root, &path.join(entry.expect("entry").file_name()), entries);
+            }
+            return;
+        }
+        assert!(kind.is_file(), "{}", path.display());
+        let mut bytes = fs::read(&at).expect("prepared file");
+        if path.ends_with("config") {
+            let text = String::from_utf8(bytes).expect("Git configuration");
+            bytes = text.replace(root.to_str().expect("path"), ROOT).into_bytes();
+        }
+        entries.push((path.to_owned(), Some((bytes, kind.permissions().mode()))));
+    }
+
+    fn write(&self, root: &Path) {
+        for (path, contents) in &self.entries {
+            let at = root.join(path);
+            let Some((bytes, mode)) = contents else {
+                fs::create_dir(at).expect("folder");
+                continue;
+            };
+            if path.ends_with("config") {
+                let text = str::from_utf8(bytes).expect("Git configuration");
+                fs::write(&at, text.replace(ROOT, root.to_str().expect("path"))).expect("file");
+            } else {
+                fs::write(&at, bytes).expect("file");
+            }
+            fs::set_permissions(&at, fs::Permissions::from_mode(*mode)).expect("mode");
+        }
+    }
+}
+
+/// The checkout's two scripts: the stub of larch's entry point, and that itself.
+fn install_scripts(checkout: &Path) {
+    let source = workspace().join("scripts/larch.sh");
+    let bootstrap = fs::read_to_string(source).expect("bootstrap script");
+    fs::create_dir(checkout.join("scripts")).expect("scripts");
+    install_script(&checkout.join("scripts/real-larch.sh"), &bootstrap);
+    install_script(&checkout.join("scripts/larch.sh"), LARCH_STUB);
+}
+
+/// An operator's checkout whose local `main` is one commit behind the release.
+struct Fixture {
+    _root: TempDir,
+    root: PathBuf,
+    checkout: PathBuf,
+    worktree: PathBuf,
+    release_sha: String,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temporary = TempDir::new().expect("temporary directory");
+        let root = temporary.path().canonicalize().expect("canonical root");
+        let checkout = root.join("checkout");
+        let hooks = root.join("hooks");
+        fs::create_dir(&hooks).expect("hooks");
+        let prepared = Prepared::get();
+        prepared.write(&root);
+        install_scripts(&checkout);
         write_program(&hooks.join("pre-commit"), COMMIT_HOOK);
         let stale = "#!/bin/sh\necho stale\n";
         write(&checkout.join("target/release/larch"), stale, 0o755);
         fs::create_dir(root.join("bin")).expect("bin");
         write_program(&root.join("bin/cargo"), CARGO_STUB);
+        install_script(&root.join("driver"), DRIVER_STUB);
         write(&root.join("notes/notes.redacted.md"), "notes\n", 0o644);
         write(&root.join("notes/prs.tsv"), "1\tone\n", 0o644);
         Self {
@@ -288,7 +381,7 @@ impl Fixture {
             _root: temporary,
             root,
             checkout,
-            release_sha,
+            release_sha: prepared.release_sha.clone(),
         }
     }
 
@@ -314,6 +407,7 @@ impl Fixture {
             .env("DRIVER_SOURCE", driver_source)
             .env("CHECKOUT_ROOT", &self.checkout)
             .env("BUILT_LARCH", env!("CARGO_BIN_EXE_larch"))
+            .env("DRIVER_STUB", self.root.join("driver"))
             .env("CARGO_TARGET_DIR", self.root.join("elsewhere"))
             .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env("REAL_PATH", env::var_os("PATH").expect("PATH"))
@@ -687,6 +781,8 @@ fn a_resumed_release_rebuilds_the_driver_at_the_chosen_source() {
     let _cut = release.calls();
 
     for (source, expected) in [(&release.release_sha, OLD), (&merged, NEW)] {
+        // A new file: the driver is a link to a shared one.
+        let _absent = fs::remove_file(release.driver());
         write(&release.driver(), "replaced\n", 0o755);
         let output = release.run(&fence(DRIVER), source);
         assert!(output.status.success(), "{output:?}");
@@ -726,40 +822,38 @@ fn job(marker: &str) -> Option<(&'static str, &'static [&'static str])> {
     }
 }
 
-const STOPS: [Stop; 4] = [
-    // Before the candidate merges.
-    Stop {
-        broken: "ci wait",
-        done: &[OPEN_PR],
-        stopped: MERGE,
-        repeated: &[OPEN_PR, MERGE, STAGE, ASSETS, VALIDATE, FINISH],
-        left: &[],
-    },
-    // After the merge, before the tag.
-    Stop {
-        broken: "release stage",
-        done: &[OPEN_PR, MERGE],
-        stopped: STAGE,
-        repeated: &[STAGE, ASSETS, VALIDATE, FINISH],
-        left: &[],
-    },
-    // With a draft.
-    Stop {
-        broken: "release validate-draft",
-        done: &[OPEN_PR, MERGE, STAGE, ASSETS],
-        stopped: VALIDATE,
-        repeated: &[STAGE, ASSETS, VALIDATE, FINISH],
-        left: &["created"],
-    },
-    // After publication, before `stable` moved.
-    Stop {
-        broken: "release finish",
-        done: &[OPEN_PR, MERGE, STAGE, ASSETS, VALIDATE],
-        stopped: FINISH,
-        repeated: &[FINISH],
-        left: &["created", "published"],
-    },
-];
+/// Before the candidate merges.
+const BEFORE_THE_MERGE: Stop = Stop {
+    broken: "ci wait",
+    done: &[OPEN_PR],
+    stopped: MERGE,
+    repeated: &[OPEN_PR, MERGE, STAGE, ASSETS, VALIDATE, FINISH],
+    left: &[],
+};
+/// After the merge, before the tag.
+const BEFORE_THE_TAG: Stop = Stop {
+    broken: "release stage",
+    done: &[OPEN_PR, MERGE],
+    stopped: STAGE,
+    repeated: &[STAGE, ASSETS, VALIDATE, FINISH],
+    left: &[],
+};
+/// With a draft.
+const WITH_A_DRAFT: Stop = Stop {
+    broken: "release validate-draft",
+    done: &[OPEN_PR, MERGE, STAGE, ASSETS],
+    stopped: VALIDATE,
+    repeated: &[STAGE, ASSETS, VALIDATE, FINISH],
+    left: &["created"],
+};
+/// After the publication, before `stable` moved.
+const BEFORE_THE_PIN: Stop = Stop {
+    broken: "release finish",
+    done: &[OPEN_PR, MERGE, STAGE, ASSETS, VALIDATE],
+    stopped: FINISH,
+    repeated: &[FINISH],
+    left: &["created", "published"],
+};
 
 impl Fixture {
     /// Run the fence with `marker`, and the wait for the job it starts, while
@@ -839,83 +933,102 @@ fn values<'a>(commands: &'a [(String, String)], flag: &str) -> Vec<&'a str> {
         .collect()
 }
 
-#[test]
-fn a_repaired_driver_finishes_the_same_release_wherever_its_bug_stopped_it() {
-    for stop in STOPS {
-        let broken = stop.broken;
-        let release = Fixture::new();
-        let earlier = release.head();
-        git(
-            &release.checkout,
-            &["push", "-q", "origin", "HEAD:refs/heads/stable"],
-        );
-        release.cut();
-        for marker in stop.done {
-            assert!(release.step(marker, broken), "{broken}: {marker}");
-        }
-        assert!(!release.step(stop.stopped, broken), "{broken}");
-        let before = release.drivers().len();
-        let _earlier = release.calls();
-        let tag = ["tag", "--list", "--format=%(objectname)"];
-        let tagged = git(&release.checkout, &tag);
-        let history = |events: &[&str], commit: &str| -> Vec<String> {
-            events.iter().map(|event| format!("{event} {commit}")).collect()
-        };
-        assert_eq!(release.events(), history(stop.left, &tagged), "{broken}");
-        assert_eq!(release.pin(), earlier, "{broken}");
-
-        let fix = release.on_main(|other| {
-            write(&other.join("fixed.txt"), "the fix\n", 0o644);
-            git(other, &["add", "."]);
-            git(other, &["commit", "-qm", "fix the driver"]);
-        });
-        let output = release.run(&fence(DRIVER), &fix);
-        assert!(output.status.success(), "{broken}: {output:?}");
-        release.assert_built_at(&release.calls()[1], &fix);
-        // The bug is still in every driver but the one built from the fix.
-        for marker in stop.repeated {
-            assert!(release.step(marker, broken), "{broken}: {marker}");
-        }
-
-        let commands = release.drivers();
-        assert!(commands.len() > before);
-        // The driver that moves the checkout is the old one, and it runs nothing else.
-        let moves = |command: &str| command.starts_with("release driver-source ");
-        for (built, command) in commands[before..].iter().filter(|(_, command)| !moves(command)) {
-            assert_eq!(*built, fix, "{broken}: {command}");
-        }
-        assert!(values(&commands, "--version").iter().all(|given| *given == NEW));
-        assert!(values(&commands, "--pr").iter().all(|given| *given == "7"));
-        let count = |start: &str| {
-            let found = commands.iter().filter(|(_, command)| command.starts_with(start));
-            found.count()
-        };
-        // One candidate, cut once.
-        assert_eq!(count("release set-version"), 1, "{broken}");
-        assert_eq!(count("release prebuild"), 1, "{broken}");
-        let branches = ["for-each-ref", "--format=%(refname:short)", "refs/heads/release"];
-        assert_eq!(git(&release.checkout, &branches), format!("release/v{NEW}"));
-        // `/release` alone merges it, once and without the admin bypass.
-        let merges: Vec<_> = commands
-            .iter()
-            .filter(|(_, command)| command.starts_with("merge pr"))
-            .collect();
-        assert_eq!(merges.len(), 1, "{broken}: {merges:?}");
-        assert!(merges[0].1.ends_with(" --no-admin-fallback"), "{merges:?}");
-        let admin = |(_, command): &(String, String)| command.contains("--admin ");
-        assert!(!commands.iter().any(admin), "{broken}");
-        // A tag that was there is the one published.
-        let published = git(&release.checkout, &tag);
-        assert!(tagged.is_empty() || tagged == published, "{broken}");
-        // It was created and published once, and then `stable` moved to it.
-        let once = history(&["created", "published"], &published);
-        assert_eq!(release.events(), once, "{broken}");
-        assert_eq!(release.pin(), published, "{broken}");
+/// A driver whose bug stopped a release at `stop` is repaired, and finishes the
+/// same release.
+fn assert_repaired_driver_finishes(stop: &Stop) {
+    let broken = stop.broken;
+    let release = Fixture::new();
+    let earlier = release.head();
+    git(
+        &release.checkout,
+        &["push", "-q", "origin", "HEAD:refs/heads/stable"],
+    );
+    release.cut();
+    for marker in stop.done {
+        assert!(release.step(marker, broken), "{broken}: {marker}");
     }
+    assert!(!release.step(stop.stopped, broken), "{broken}");
+    let before = release.drivers().len();
+    let _earlier = release.calls();
+    let tag = ["tag", "--list", "--format=%(objectname)"];
+    let tagged = git(&release.checkout, &tag);
+    let history = |events: &[&str], commit: &str| -> Vec<String> {
+        events.iter().map(|event| format!("{event} {commit}")).collect()
+    };
+    assert_eq!(release.events(), history(stop.left, &tagged), "{broken}");
+    assert_eq!(release.pin(), earlier, "{broken}");
+
+    let fix = release.on_main(|other| {
+        write(&other.join("fixed.txt"), "the fix\n", 0o644);
+        git(other, &["add", "."]);
+        git(other, &["commit", "-qm", "fix the driver"]);
+    });
+    let output = release.run(&fence(DRIVER), &fix);
+    assert!(output.status.success(), "{broken}: {output:?}");
+    release.assert_built_at(&release.calls()[1], &fix);
+    // The bug is still in every driver but the one built from the fix.
+    for marker in stop.repeated {
+        assert!(release.step(marker, broken), "{broken}: {marker}");
+    }
+
+    let commands = release.drivers();
+    assert!(commands.len() > before);
+    // The driver that moves the checkout is the old one, and it runs nothing else.
+    let moves = |command: &str| command.starts_with("release driver-source ");
+    for (built, command) in commands[before..].iter().filter(|(_, command)| !moves(command)) {
+        assert_eq!(*built, fix, "{broken}: {command}");
+    }
+    assert!(values(&commands, "--version").iter().all(|given| *given == NEW));
+    assert!(values(&commands, "--pr").iter().all(|given| *given == "7"));
+    let count = |start: &str| {
+        let found = commands.iter().filter(|(_, command)| command.starts_with(start));
+        found.count()
+    };
+    // One candidate, cut once.
+    assert_eq!(count("release set-version"), 1, "{broken}");
+    assert_eq!(count("release prebuild"), 1, "{broken}");
+    let branches = ["for-each-ref", "--format=%(refname:short)", "refs/heads/release"];
+    assert_eq!(git(&release.checkout, &branches), format!("release/v{NEW}"));
+    // `/release` alone merges it, once and without the admin bypass.
+    let merges: Vec<_> = commands
+        .iter()
+        .filter(|(_, command)| command.starts_with("merge pr"))
+        .collect();
+    assert_eq!(merges.len(), 1, "{broken}: {merges:?}");
+    assert!(merges[0].1.ends_with(" --no-admin-fallback"), "{merges:?}");
+    let admin = |(_, command): &(String, String)| command.contains("--admin ");
+    assert!(!commands.iter().any(admin), "{broken}");
+    // A tag that was there is the one published.
+    let published = git(&release.checkout, &tag);
+    assert!(tagged.is_empty() || tagged == published, "{broken}");
+    // It was created and published once, and then `stable` moved to it.
+    let once = history(&["created", "published"], &published);
+    assert_eq!(release.events(), once, "{broken}");
+    assert_eq!(release.pin(), published, "{broken}");
+}
+
+#[test]
+fn a_repaired_driver_finishes_the_same_release_after_a_stop_before_the_merge() {
+    assert_repaired_driver_finishes(&BEFORE_THE_MERGE);
+}
+
+#[test]
+fn a_repaired_driver_finishes_the_same_release_after_a_stop_before_the_tag() {
+    assert_repaired_driver_finishes(&BEFORE_THE_TAG);
+}
+
+#[test]
+fn a_repaired_driver_finishes_the_same_release_after_a_stop_with_a_draft() {
+    assert_repaired_driver_finishes(&WITH_A_DRAFT);
+}
+
+#[test]
+fn a_repaired_driver_finishes_the_same_release_after_a_stop_before_the_pin() {
+    assert_repaired_driver_finishes(&BEFORE_THE_PIN);
 }
 
 /// What the skill tells a session that goes on with a stopped release. The
-/// test above follows it, and `run_lifecycle.rs` tries the two run records.
+/// tests above follow it, and `run_lifecycle.rs` tries the two run records.
 #[test]
 fn a_resumed_release_is_told_to_keep_its_source_and_its_lifecycle() {
     let skill = fs::read_to_string(workspace().join(".claude/skills/release/SKILL.md"))

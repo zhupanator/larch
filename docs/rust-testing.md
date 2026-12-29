@@ -13,6 +13,11 @@ crate-local tests where the dependency graph permits it.
   the program's own text beside it, in `<path>.text`. A shell harness sources
   `crates/larch-test-support/isolation/write-program.sh` for the same. A test
   whose subject is an updated executable calls `replace_program`.
+- `install_script` installs a script with its own text in the file, for one that a
+  test compares or that Git keeps. It is a hard link to one read-only file for
+  each text, so keep the test's own paths out of the text and let the script find
+  them by its `$0`. Never write or `chmod` through the link. Begin it with
+  `#!/bin/bash`: on macOS `/bin/sh` starts a second shell, which takes longer.
 - `link_program` installs a program that Cargo built, `larch` above all, as a
   symbolic link. No test copies one, unless a regular file is its subject:
   macOS checks each new or changed executable file when it first runs, which
@@ -25,6 +30,9 @@ crate-local tests where the dependency graph permits it.
   slow probes move. `bgjob wait` takes its limits and pauses from the host, so a
   test reaches the end of a wait at once. `bindings::set_test_host` gives a host
   to `implement-epic wait` on the test's thread.
+- `ENV_TEST_PATIENCE_S` shortens, for one command of a debug build, how long
+  `bgjob` and a session's cleanup look again at a job they can't verify. A test
+  sets it when its subject is what the command says once it gives up.
 - `programs::set_test_watchdog` lets a program that `implement-epic` or
   `audit-epic-run` starts with one given time limit run out of it after a
   moment. `Reply::overruns` does the same for a program answered in the test's

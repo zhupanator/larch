@@ -162,6 +162,12 @@ fn in_git(path: &str, bare: bool) -> Option<&str> {
     }
 }
 
+/// Whether the folder at `path` is itself a git folder. A working tree can hold
+/// a file of any name, HEAD too.
+fn is_bare(path: &Path) -> bool {
+    !path.join(".git").exists() && path.join("HEAD").is_file()
+}
+
 /// What holds a date, belongs to larch's staging, or is only a sample.
 fn left_out(path: &str, bare: bool) -> bool {
     in_git(path, bare)
@@ -220,8 +226,8 @@ fn with_pr_refs(tree: &Tree, words: &[String], command: &str) -> Tree {
 }
 
 /// The mode of a file as `git` keeps it, whatever the host's mask leaves.
-fn mode_of(path: &str, mode: u32) -> u32 {
-    if is_object(path) {
+fn mode_of(object: bool, mode: u32) -> u32 {
+    if object {
         0o444
     } else if mode & 0o100 != 0 {
         0o755
@@ -307,7 +313,8 @@ fn is_commit(word: &str) -> bool {
 }
 
 /// The tree at `root`, empty when there is none; `None` for one that isn't
-/// recorded: it holds a link, or an index of another version.
+/// recorded: it holds a link, an index of another version, or a working tree with
+/// a folder `objects`, whose files would pass for git's own.
 fn read(root: &Path, bare: bool, places: &Places) -> Option<Tree> {
     let mut tree = Tree::new();
     let mut pending = vec![String::new()];
@@ -325,6 +332,9 @@ fn read(root: &Path, bare: bool, places: &Places) -> Option<Tree> {
             if left_out(&path, bare) {
                 continue;
             }
+            if !bare && path == "objects" {
+                return None;
+            }
             let kind = entry.file_type().ok()?;
             if kind.is_dir() {
                 tree.insert(path.clone(), None);
@@ -334,9 +344,10 @@ fn read(root: &Path, bare: bool, places: &Places) -> Option<Tree> {
             if !kind.is_file() {
                 return None;
             }
-            let mode = mode_of(&path, entry.metadata().ok()?.permissions().mode());
+            let object = is_object(&path);
+            let mode = mode_of(object, entry.metadata().ok()?.permissions().mode());
             let bytes = match in_git(&path, bare) {
-                Some(_) if is_object(&path) => Vec::new(),
+                Some(_) if object => Vec::new(),
                 Some("index") => undated(fs::read(entry.path()).ok()?)?,
                 Some(name) if names_paths(name) => places
                     .hide(&fs::read_to_string(entry.path()).ok()?)
@@ -519,7 +530,7 @@ fn cloned(directory: &Path, asked: &[String], served: &[Other]) -> Vec<Other> {
     read.map(|name| directory.join(name))
         .filter(|path| served.iter().all(|(other, _)| other != path))
         .filter_map(|path| {
-            let bare = path.join("HEAD").is_file();
+            let bare = is_bare(&path);
             (bare || path.join(".git").is_dir()).then_some((path, bare))
         })
         .collect()
@@ -548,7 +559,11 @@ impl Site {
         } else {
             directory.to_path_buf()
         };
-        let bare = asked.iter().any(|word| word == "--bare") || repository.join("HEAD").is_file();
+        let bare = if target.is_some() {
+            asked.iter().any(|word| word == "--bare")
+        } else {
+            is_bare(&repository)
+        };
         let git = if bare {
             repository.clone()
         } else {
@@ -744,7 +759,7 @@ impl ExternalProcessRunner for Started {
 
 #[cfg(test)]
 mod tests {
-    use super::{Tree, objects_in, read_by, with_pr_refs};
+    use super::{Places, Tree, is_bare, mode_of, objects_in, read, read_by, with_pr_refs};
     use std::{collections::BTreeSet, fs};
 
     fn tree(paths: &[&str]) -> Tree {
@@ -769,6 +784,28 @@ mod tests {
         assert!(kept("-b a", ".git/refs/heads/a/b"));
         assert!(kept("-b c/d", ".git/refs/heads/c"));
         assert!(!kept("-b d", ".git/refs/heads/c"));
+    }
+
+    #[test]
+    fn a_file_keeps_only_the_mode_that_git_keeps() {
+        let modes = [(true, 0o400), (true, 0o755), (false, 0o700), (false, 0o600)];
+        let kept = modes.map(|(object, mode)| mode_of(object, mode));
+        assert_eq!(kept, [0o444, 0o444, 0o755, 0o644]);
+    }
+
+    #[test]
+    fn a_working_tree_with_a_folder_objects_is_refused_also_beside_a_file_head() {
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path();
+        for file in [".git/HEAD", "HEAD", "objects/data"] {
+            let file = root.join(file);
+            fs::create_dir_all(file.parent().expect("parent")).expect("folder");
+            fs::write(file, "text").expect("file");
+        }
+        let places = Places(Vec::new());
+        assert!(!is_bare(root) && is_bare(&root.join(".git")));
+        assert!(read(root, false, &places).is_none());
+        assert!(read(&root.join(".git"), true, &places).is_some());
     }
 
     #[test]

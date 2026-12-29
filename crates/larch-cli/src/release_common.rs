@@ -4,7 +4,7 @@ use larch_adapters::{
     FetchRequest, GitCli, GitCliPolicy, GitRef, GitRefspec, GitRemote, GixRepository,
     LsRemoteRequest, PushRequest,
     github::{
-        OctocrabGitHubService, OctocrabReleaseTransport, ReleaseCandidatePullRequest,
+        OctocrabReleaseService, OctocrabReleaseTransport, ReleaseCandidatePullRequest,
         ReleaseCandidatePullRequestState, ReleaseOperations, RepoSlug,
     },
     runtime::{Cancellation, LarchRuntime},
@@ -20,7 +20,7 @@ use crate::{git_command_runtime::GitCommandRuntime, github_repository_resolution
 pub struct ProductionReleaseServices {
     pub(crate) runtime: LarchRuntime,
     pub(crate) cancellation: Cancellation,
-    pub(crate) github: OctocrabGitHubService,
+    pub(crate) github: OctocrabReleaseService,
     pub(crate) repository: GixRepository,
     git_policy: GitCliPolicy,
     runner: Programs,
@@ -64,7 +64,7 @@ impl ProductionReleaseServices {
         let git = GitCommandRuntime::for_repository(&cwd)?;
         let github = git
             .runtime
-            .block_on(OctocrabGitHubService::from_gh(
+            .block_on(OctocrabReleaseService::from_gh(
                 &git.runner,
                 &cwd,
                 &git.cancellation,

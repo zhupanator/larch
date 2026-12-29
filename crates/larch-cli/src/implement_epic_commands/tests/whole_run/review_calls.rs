@@ -269,11 +269,3 @@ fn usage_rows(run: &str) {
         ]
     );
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_fake_panel_answers_fails_times_out_and_loses_its_session() {
-        super::super::coverage::passes("review calls");
-    }
-}

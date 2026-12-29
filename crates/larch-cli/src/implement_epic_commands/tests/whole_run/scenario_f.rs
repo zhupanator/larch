@@ -102,11 +102,3 @@ pub fn scenario_f(kind: ForgeKind) -> Harness {
     harness.finish();
     harness
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn scenario_f_runs_two_limited_loops_to_done() {
-        super::super::coverage::passes("f. a limited run");
-    }
-}

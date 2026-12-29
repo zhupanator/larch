@@ -6,6 +6,7 @@ pub mod patch_commands_tests {
     use crate::programs::Programs;
     use crate::release_plugin_runtime::write_runtime_inputs;
     use larch_adapters::TokioProcessRunner;
+    use larch_test_support::git;
     use std::{
         cell::{Cell, RefCell},
         os::unix::fs::symlink,
@@ -299,7 +300,7 @@ pub mod patch_commands_tests {
                 .map(|(name, _)| name)
                 .collect();
             assert_eq!(left, Vec::<String>::new());
-            let worktrees = git(&self.repo(), &["worktree", "list", "--porcelain"]);
+            let worktrees = installed_git(&self.repo(), &["worktree", "list", "--porcelain"]);
             assert_eq!(worktrees.matches("worktree ").count(), 1, "{worktrees}");
         }
 
@@ -342,7 +343,8 @@ pub mod patch_commands_tests {
         }
     }
 
-    fn git(directory: &Path, arguments: &[&str]) -> String {
+    /// The installed `git`: what it keeps of a build's worktree is the subject.
+    fn installed_git(directory: &Path, arguments: &[&str]) -> String {
         let output = Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture
             .arg("-C")
             .arg(directory)
@@ -547,11 +549,14 @@ pub mod patch_commands_tests {
         assert_eq!(changing.compiled.get(), 1);
 
         let host = Scripted::default();
-        let hook = repo.join(".git/hooks/post-checkout");
-        fs::create_dir_all(repo.join(".git/hooks")).expect("hooks");
-        larch_test_support::write_program(&hook, "#!/bin/sh\necho changed >LICENSE\n");
+        let hooks = repo.join(".git/hooks");
+        fs::create_dir(&hooks).expect("hooks");
+        larch_test_support::write_program(
+            &hooks.join("post-checkout"),
+            "#!/bin/sh\necho changed >LICENSE\n",
+        );
         fixture.refused(one, &host, "changed at its checkout");
-        fs::remove_file(&hook).expect("remove");
+        fs::remove_dir_all(&hooks).expect("remove");
         for (set, unset) in [
             ("--assume-unchanged", "--no-assume-unchanged"),
             ("--skip-worktree", "--no-skip-worktree"),

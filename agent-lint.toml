@@ -865,12 +865,12 @@ conditional-sources = [
   "skills/shared/bgjob-wait.md",
   "skills/implement-epic/references/v2/debugged.md",
 ]
-root-max-lines = 232
-root-max-tokens = 13632
-root-max-content-tokens = 13616
-closure-max-lines = 232
-closure-max-tokens = 13632
-closure-max-content-tokens = 13616
+root-max-lines = 234
+root-max-tokens = 13819
+root-max-content-tokens = 13804
+closure-max-lines = 234
+closure-max-tokens = 13819
+closure-max-content-tokens = 13804
 conditional-max-lines = 163
 conditional-max-tokens = 3664
 conditional-max-content-tokens = 3654
@@ -885,12 +885,12 @@ conditional-sources = [
   "skills/implement-epic/references/v2/bug-report.md",
   "skills/implement-epic/references/v2/owner-cases.md",
 ]
-root-max-lines = 168
-root-max-tokens = 8349
-root-max-content-tokens = 8343
-closure-max-lines = 168
-closure-max-tokens = 8349
-closure-max-content-tokens = 8343
+root-max-lines = 169
+root-max-tokens = 8484
+root-max-content-tokens = 8476
+closure-max-lines = 169
+closure-max-tokens = 8484
+closure-max-content-tokens = 8476
 conditional-max-lines = 45
 conditional-max-tokens = 1258
 conditional-max-content-tokens = 1254

@@ -638,7 +638,7 @@ fn write_unless_late(dir: &Path, file: &str, content: &str, seconds: f64) -> Res
     let _lock = RoundLock::take(dir, &format!("write {file}"), seconds)?;
     if let Some(round) = rounds::round_of_any(file) {
         let names = file_names(dir);
-        if rounds::later_round(names.iter().map(String::as_str), round) {
+        if rounds::later_round(names.iter().map(String::as_str), round).is_some() {
             return Ok(false);
         }
     }

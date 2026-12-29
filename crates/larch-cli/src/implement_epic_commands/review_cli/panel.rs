@@ -11,7 +11,7 @@ use super::{
     lost::{
         Cut, all_rows, cut_off, keep_saved, lost_parts, none_uncertain, saved, settled, write_end,
     },
-    review_cli_verb,
+    not_passed, review_cli_verb,
     sorting::{JUDGE, UNCERTAIN_EXIT, sort_findings_verb},
 };
 use crate::implement_epic_commands::{
@@ -646,7 +646,9 @@ pub fn review_panel_with(
     if role == Role::Review {
         let mut left = left_out(args, &dir, &parts)?;
         left.retain(|name| !held.is_some_and(|held| held.contains(name)));
-        if !left.is_empty() {
+        if let Some(name) = left.first() {
+            let file = panel_answer::file_name(role, &args.round.to_string(), name);
+            not_passed(&dir, (role, args.round), &file)?;
             return Err(format!(
                 "round {} is owed by {}, with no `--call` here: give every reviewer of the panel one",
                 args.round,

@@ -179,6 +179,139 @@ fn assert_revision_validation(reader: &GixRepository, fixture: &GitRepository) {
             .kind(),
         RepositoryErrorKind::RevisionNotFound
     );
+    assert_full_ids(reader, fixture);
+}
+
+fn assert_full_ids(reader: &GixRepository, fixture: &GitRepository) {
+    let resolve = |name: &str| reader.resolve_revision(&Revision::new(name));
+    let head = git_id(fixture, ["rev-parse", "HEAD"]);
+    let hex = String::from_utf8(git_line(fixture, ["rev-parse", "HEAD"])).unwrap();
+    assert_eq!(resolve(&hex).unwrap(), head);
+    assert_eq!(resolve(&hex.to_uppercase()).unwrap(), head);
+
+    // The object goes before a ref of the same name.
+    let reference = format!("refs/heads/{hex}");
+    git_ok(fixture, ["update-ref", &reference, "HEAD~1"]);
+    assert_eq!(resolve(&hex).unwrap(), head);
+    git_ok(fixture, ["update-ref", "-d", &reference]);
+
+    let missing = "0123456789".repeat(hex.len() / 10 + 1)[..hex.len()].to_owned();
+    assert_eq!(
+        resolve(&missing).unwrap_err().kind(),
+        RepositoryErrorKind::RevisionNotFound
+    );
+    // A replacement for a missing object doesn't stand for it.
+    let replacement = format!("refs/replace/{missing}");
+    git_ok(fixture, ["update-ref", &replacement, "HEAD"]);
+    assert_eq!(
+        resolve(&missing).unwrap_err().kind(),
+        RepositoryErrorKind::RevisionNotFound
+    );
+    git_ok(fixture, ["update-ref", "-d", &replacement]);
+    // Without such an object, the name may still be a ref's.
+    let reference = format!("refs/heads/{missing}");
+    git_ok(fixture, ["update-ref", &reference, "HEAD"]);
+    assert_eq!(resolve(&missing).unwrap(), head);
+    git_ok(fixture, ["update-ref", "-d", &reference]);
+}
+
+#[test]
+fn full_sha256_ids_resolve() {
+    let Some(fixture) = fixture(GitFixture::Refs, GitObjectFormat::Sha256) else {
+        return;
+    };
+    fixture.write("second.txt", b"second\n").unwrap();
+    git_ok(&fixture, ["add", "second.txt"]);
+    git_ok(&fixture, ["commit", "--quiet", "-m", "second"]);
+    assert_full_ids(&GixRepository::open(fixture.root()).unwrap(), &fixture);
+}
+
+/// Another program changes the repository between two questions to one reader.
+#[test]
+fn each_question_sees_what_changed_since_the_last() {
+    let Some(fixture) = fixture(GitFixture::Refs, GitObjectFormat::Sha1) else {
+        return;
+    };
+    let git_dir = fixture.root().join(".git");
+    let included = git_dir.join("included");
+    git_ok(&fixture, ["config", "include.path", "included"]);
+    fixture.write("loose", b"loose\n").unwrap();
+    fixture.write("other", b"other\n").unwrap();
+    let loose = git_id(&fixture, ["hash-object", "-w", "loose"]);
+    let other = git_id(&fixture, ["hash-object", "-w", "other"]);
+    let reader = GixRepository::open(fixture.root()).unwrap();
+    let probe = || {
+        let key = ConfigKey::new("larch.probe").unwrap();
+        let values = reader.config_values(&key).unwrap();
+        values.into_iter().map(|value| value.value).next_back()
+    };
+    let topic = || {
+        reader
+            .resolve_revision(&Revision::new("refs/heads/topic"))
+            .unwrap()
+    };
+
+    assert_eq!(probe(), None);
+    std::fs::write(&included, "[larch]\n\tprobe = one\n").unwrap();
+    assert_eq!(probe(), Some(b"one".to_vec()));
+    std::fs::write(&included, "[larch]\n\tprobe = two\n").unwrap();
+    assert_eq!(probe(), Some(b"two".to_vec()));
+    git_ok(&fixture, ["config", "larch.probe", "own"]);
+    assert_eq!(probe(), Some(b"own".to_vec()));
+
+    git_ok(&fixture, ["commit", "--allow-empty", "-qm", "next"]);
+    git_ok(&fixture, ["pack-refs", "--all"]);
+    let before = topic();
+    git_ok(&fixture, ["update-ref", "refs/heads/topic", "HEAD"]);
+    git_ok(&fixture, ["pack-refs", "--all"]);
+    assert_ne!(topic(), before);
+
+    let data = || reader.object(&loose).unwrap().map(|object| object.data);
+    assert_eq!(data(), Some(b"loose\n".to_vec()));
+    git_ok(&fixture, ["replace", &loose.to_hex(), &other.to_hex()]);
+    assert_eq!(data(), Some(b"other\n".to_vec()));
+    git_ok(&fixture, ["replace", "-d", &loose.to_hex()]);
+    git_ok(&fixture, ["prune", "--expire=now"]);
+    assert_eq!(data(), None);
+
+    // What another repository gave, and its packs replaced by one.
+    let source = fixture.workspace_root().join("source");
+    let source = source.to_str().unwrap();
+    git_ok(&fixture, ["clone", "-q", "--no-hardlinks", ".", source]);
+    git_ok(
+        &fixture,
+        ["-C", source, "commit", "--allow-empty", "-qm", "far"],
+    );
+    let far = git_id(&fixture, ["-C", source, "rev-parse", "HEAD"]);
+    let has_far = || {
+        let resolved = reader.resolve_revision(&Revision::new(far.to_hex()));
+        let object = reader.object(&far).unwrap();
+        assert_eq!(resolved.is_ok(), object.is_some());
+        object.is_some()
+    };
+    assert!(!has_far());
+    let refs = reader.references().unwrap().len();
+    git_ok(&fixture, ["fetch", "-q", source, "HEAD:refs/heads/far"]);
+    assert_eq!(reader.references().unwrap().len(), refs + 1);
+    // One pack gives way to another, which lacks what no ref holds any more.
+    git_ok(&fixture, ["repack", "-adq"]);
+    assert!(has_far());
+    git_ok(&fixture, ["update-ref", "-d", "refs/heads/far"]);
+    git_ok(&fixture, ["repack", "-adq"]);
+    assert!(!has_far());
+    assert!(reader.resolve_revision(&Revision::new("HEAD")).is_ok());
+
+    let linked = fixture.workspace_root().join("linked");
+    let worktrees = reader.worktrees().unwrap().len();
+    git_ok(
+        &fixture,
+        ["worktree", "add", "-q", "--detach", linked.to_str().unwrap()],
+    );
+    assert_eq!(reader.worktrees().unwrap().len(), worktrees + 1);
+
+    std::fs::rename(git_dir.join("refs"), git_dir.join("away")).unwrap();
+    let failed = reader.head().unwrap_err();
+    assert_eq!(failed.kind(), RepositoryErrorKind::NotRepository);
 }
 
 #[test]

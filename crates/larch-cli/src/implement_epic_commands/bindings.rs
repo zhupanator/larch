@@ -7,7 +7,7 @@
 //! transcript path is checked where it is used, never trusted as written.
 
 use super::write_atomic;
-use larch_adapters::SystemProcessIdentityHost;
+use larch_adapters::{SystemProcessIdentityHost, probe_working_directories};
 use larch_core::{
     ProcessIdentityHost,
     implement_epic::{
@@ -111,6 +111,30 @@ pub fn process_host() -> Rc<dyn ProcessIdentityHost> {
         return host;
     }
     Rc::new(SystemProcessIdentityHost::new())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_WORKING_DIRECTORIES: std::cell::RefCell<Option<Vec<PathBuf>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Have the machine's other processes work in `paths` for this thread, or where
+/// they do again with `None`.
+#[cfg(test)]
+pub fn set_test_working_directories(paths: Option<Vec<PathBuf>>) {
+    TEST_WORKING_DIRECTORIES.set(paths);
+}
+
+/// [`probe_working_directories`]: the kernel is asked about each process of the
+/// machine.
+#[must_use]
+pub fn working_directories() -> Option<Vec<PathBuf>> {
+    #[cfg(test)]
+    if let Some(paths) = TEST_WORKING_DIRECTORIES.with_borrow(Clone::clone) {
+        return Some(paths);
+    }
+    probe_working_directories()
 }
 
 /// The machine's temporary directory, where a loop's runs are. Under test it is

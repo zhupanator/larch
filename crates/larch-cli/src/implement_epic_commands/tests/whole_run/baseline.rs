@@ -518,49 +518,61 @@ mod baseline_tests {
     /// state as with the explicit arguments. Run with `--nocapture` to read
     /// what the calls took each way, and what the waits for the owner's jobs
     /// did before `wait` answered with their output.
+    fn by_handle_ends_as_the_explicit(course: Course) {
+        on_both(|kind| {
+            let (plain, short) = (step(kind, course), step_by(kind, course, true));
+            assert_eq!(
+                table(&tally(&plain.host_calls())),
+                table(&tally(&short.host_calls()))
+            );
+            assert_eq!(plain.panel.reads().len(), short.panel.reads().len());
+            assert_eq!(judgments(&plain), judgments(&short));
+            assert_eq!(given(&plain), given(&short));
+            let row = |harness: &Harness| {
+                let (table, waiting, found) = harness.synced().expect("a sync");
+                let row = table.get("s1").expect("s1").clone();
+                (
+                    row.state,
+                    row.mr,
+                    row.rounds,
+                    row.blocking,
+                    waiting.len(),
+                    found.len(),
+                )
+            };
+            assert_eq!(row(&plain), row(&short));
+            let [before, after] = short.talk.get();
+            eprintln!("explicit {before:?}\nby handle {after:?}");
+            assert!(after.typed < before.typed && after.answered <= before.answered);
+            assert_eq!(plain.talk.get()[0].calls, 0);
+            let [before, after] = short.waits.get();
+            eprintln!("wait and read {before:?}\nanswered wait {after:?}");
+            // Before, the owner read what its brief let it read, no more.
+            let calls = short.host_calls();
+            let reads = calls
+                .iter()
+                .filter(|call| (call.caller, call.form) == (Caller::Owner, Form::Read))
+                .count();
+            assert!(reads > 0 && before.calls == after.calls + reads);
+            // Characters answered may rise: the wait for `review-first`'s
+            // job gives its output, which the owner never read before.
+            assert!(after.typed < before.typed);
+        });
+    }
+
     #[test]
-    fn calls_by_handle_end_as_the_explicit_ones_on_both_forges() {
-        for kind in FORGES {
-            for course in [clean_first, finding_first, interrupted_first] as [Course; 3] {
-                let (plain, short) = (step(kind, course), step_by(kind, course, true));
-                assert_eq!(
-                    table(&tally(&plain.host_calls())),
-                    table(&tally(&short.host_calls()))
-                );
-                assert_eq!(plain.panel.reads().len(), short.panel.reads().len());
-                assert_eq!(judgments(&plain), judgments(&short));
-                assert_eq!(given(&plain), given(&short));
-                let row = |harness: &Harness| {
-                    let (table, waiting, found) = harness.synced().expect("a sync");
-                    let row = table.get("s1").expect("s1").clone();
-                    (
-                        row.state,
-                        row.mr,
-                        row.rounds,
-                        row.blocking,
-                        waiting.len(),
-                        found.len(),
-                    )
-                };
-                assert_eq!(row(&plain), row(&short));
-                let [before, after] = short.talk.get();
-                eprintln!("explicit {before:?}\nby handle {after:?}");
-                assert!(after.typed < before.typed && after.answered <= before.answered);
-                assert_eq!(plain.talk.get()[0].calls, 0);
-                let [before, after] = short.waits.get();
-                eprintln!("wait and read {before:?}\nanswered wait {after:?}");
-                // Before, the owner read what its brief let it read, no more.
-                let calls = short.host_calls();
-                let reads = calls
-                    .iter()
-                    .filter(|call| (call.caller, call.form) == (Caller::Owner, Form::Read))
-                    .count();
-                assert!(reads > 0 && before.calls == after.calls + reads);
-                // Characters answered may rise: the wait for `review-first`'s
-                // job gives its output, which the owner never read before.
-                assert!(after.typed < before.typed);
-            }
-        }
+    fn calls_by_handle_end_a_clean_review_as_the_explicit_ones_on_both_forges() {
+        by_handle_ends_as_the_explicit(clean_first);
+    }
+
+    #[test]
+    fn calls_by_handle_end_a_finding_as_the_explicit_ones_on_both_forges() {
+        by_handle_ends_as_the_explicit(finding_first);
+    }
+
+    #[test]
+    fn calls_by_handle_end_an_interrupted_review_as_the_explicit_ones_on_both_forges() {
+        by_handle_ends_as_the_explicit(interrupted_first);
     }
 
     /// Acceptance 3: one more owner command shows, with what it was for,

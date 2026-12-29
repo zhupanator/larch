@@ -26,11 +26,6 @@ use larch_core::implement_epic::{brief::verbs_named, forge::ForgeKind};
 use std::{
     collections::BTreeSet,
     fs,
-    panic::{self, AssertUnwindSafe},
-    sync::{
-        LazyLock, OnceLock,
-        atomic::{AtomicUsize, Ordering},
-    },
     thread::{self, Builder, Scope, ScopedJoinHandle},
 };
 
@@ -88,53 +83,52 @@ fn named() -> BTreeSet<String> {
 
 /// The most work ([`Harness::work`]) one run of every scenario on the fake
 /// GitHub forge may do. It is a limit on work, with acceptance 5's five
-/// minutes on CI as the target: almost all of a run's time goes to the
-/// programs it starts, but a call that gets slower leaves the count as it
+/// minutes on CI as the target: a call that gets slower leaves the count as it
 /// was. It is not a time because a time also measures what else the machine
 /// runs: nine scenarios once went over a 100 s budget on a loaded one
-/// (#9491). One run does about 3,300.
+/// (#9491). One run does about 2,450.
 const ONE_RUN_WORK: usize = 3_500;
 
-/// What one scenario's run on one forge did.
-struct Done {
-    verbs: BTreeSet<String>,
-    work: usize,
+/// What each scenario's run on the fake GitHub forge did, in the order of
+/// [`SCENARIOS`]. The scenario's own test holds its line to be right, so the
+/// gate reads the lines and runs nothing (#10146).
+const LISTED: &str = include_str!("fixtures/scenarios.txt");
+
+/// A scenario's line in [`LISTED`]: its name, its work and the verbs it called,
+/// with a tab between each two.
+fn line(name: &str, harness: &Harness) -> String {
+    let verbs: BTreeSet<String> = harness.verbs().into_iter().collect();
+    let mut line = format!("{name}\t{}", harness.work());
+    for verb in verbs {
+        line.push('\t');
+        line.push_str(&verb);
+    }
+    line
 }
 
-/// One scenario's run on one forge, or why it failed.
-type Ran = Result<Done, String>;
+/// What a line of [`LISTED`] says that its scenario did.
+#[cfg(test)]
+struct Done {
+    name: &'static str,
+    work: usize,
+    verbs: BTreeSet<String>,
+}
 
-/// The run of scenario `index` on `kind`, made once in this process and
-/// shared by its own test and the gate, so under `cargo test` the gate adds
-/// no run of its own.
-fn ran(index: usize, kind: ForgeKind) -> &'static Ran {
-    static RUNS: LazyLock<Vec<[OnceLock<Ran>; 2]>> =
-        LazyLock::new(|| SCENARIOS.iter().map(|_| Default::default()).collect());
-    let slot = match kind {
-        ForgeKind::GitHub => 0,
-        ForgeKind::GitLab => 1,
-    };
-    RUNS[index][slot].get_or_init(|| {
-        let (_, scenario) = SCENARIOS[index];
-        panic::catch_unwind(AssertUnwindSafe(|| {
-            let harness = scenario(kind);
-            Done {
-                verbs: harness.verbs().into_iter().collect(),
-                work: harness.work(),
-            }
-        }))
-        .map_err(|payload| {
-            payload
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| {
-                    payload
-                        .downcast_ref::<&str>()
-                        .map(|text| (*text).to_owned())
-                })
-                .unwrap_or_default()
-        })
-    })
+#[cfg(test)]
+impl Done {
+    fn listed() -> Vec<Self> {
+        LISTED
+            .lines()
+            .map(|line| {
+                let mut fields = line.split('\t');
+                Self {
+                    name: fields.next().expect("a name"),
+                    work: fields.next().expect("work").parse().expect("a number"),
+                    verbs: fields.map(str::to_owned).collect(),
+                }
+            })
+            .collect()
+    }
 }
 
 /// Start `work` on a thread of the running test, by its name: a panic, a sample
@@ -150,64 +144,26 @@ pub fn spawn_in_test<'scope, T: Send + 'scope>(
         .expect("a thread")
 }
 
-/// How many scenarios the gate runs at once. The runner counts it as one test,
-/// beside which others run.
-const AT_ONCE: usize = 4;
-
-/// Every scenario on the fake GitHub forge, each on a thread of its own, which
-/// keeps its forge, settings and programs.
-fn run_on_github() {
-    let next = AtomicUsize::new(0);
-    thread::scope(|scope| {
-        for _ in 0..AT_ONCE {
-            spawn_in_test(scope, || {
-                loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    if index >= SCENARIOS.len() {
-                        return;
-                    }
-                    thread::scope(|scope| {
-                        spawn_in_test(scope, move || ran(index, ForgeKind::GitHub));
-                    });
-                }
-            });
-        }
-    });
-}
-
-/// What scenario `index` did on the fake GitHub forge.
-fn on_github(index: usize) -> &'static Done {
-    let (name, _) = SCENARIOS[index];
-    ran(index, ForgeKind::GitHub)
-        .as_ref()
-        .unwrap_or_else(|why| panic!("{name} failed on GitHub: {why}"))
-}
-
 /// A scenario's test: the scenario `name` passes on the fake GitHub forge
-/// and on the fake GitLab forge, the two runs side by side.
+/// and on the fake GitLab forge, the two runs side by side, and did on GitHub
+/// what [`LISTED`] says.
 pub fn passes(name: &str) {
-    let index = SCENARIOS
+    let (_, scenario) = SCENARIOS
         .iter()
-        .position(|(listed, _)| *listed == name)
+        .find(|(listed, _)| *listed == name)
         .unwrap_or_else(|| panic!("no scenario `{name}`"));
     let kinds = [ForgeKind::GitHub, ForgeKind::GitLab];
-    thread::scope(|scope| {
-        for kind in kinds {
-            spawn_in_test(scope, move || ran(index, kind));
-        }
+    let [on_github, on_gitlab] = thread::scope(|scope| {
+        kinds
+            .map(|kind| spawn_in_test(scope, move || line(name, &scenario(kind))))
+            .map(ScopedJoinHandle::join)
     });
-    for kind in kinds {
-        if let Err(why) = ran(index, kind) {
-            panic!("{name} failed on {kind:?}: {why}");
-        }
-    }
-}
-
-/// The verbs the scenarios at `indices` call.
-fn called(indices: impl Iterator<Item = usize>) -> BTreeSet<String> {
-    indices
-        .flat_map(|index| on_github(index).verbs.iter().cloned())
-        .collect()
+    assert!(on_gitlab.is_ok(), "{name} failed on GitLab");
+    let done = on_github.unwrap_or_else(|_| panic!("{name} failed on GitHub"));
+    assert!(
+        LISTED.lines().any(|listed| listed == done),
+        "{name} does now what fixtures/scenarios.txt doesn't list. If that is meant, its line is:\n{done}"
+    );
 }
 
 /// The gate: every named verb called, but for those still `pending`, and
@@ -239,35 +195,55 @@ fn gate(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        NOT_YET_CALLED, ONE_RUN_WORK, SCENARIOS, called, gate, named, on_github, run_on_github,
-    };
-    use std::collections::BTreeSet;
+    use super::{Done, NOT_YET_CALLED, ONE_RUN_WORK, SCENARIOS, gate, named, plugin_root};
+    use std::{collections::BTreeSet, fs};
 
-    /// Rule 11 and acceptances 4 and 5 in one test, so CI's
-    /// process-per-test runner runs the scenarios for the gate once: the
-    /// gate passes within its work, and fails when any one scenario is removed.
+    /// The verbs that `done` called, without those of the scenario `left_out`.
+    fn called(done: &[Done], left_out: Option<&str>) -> BTreeSet<String> {
+        done.iter()
+            .filter(|done| Some(done.name) != left_out)
+            .flat_map(|done| done.verbs.iter().cloned())
+            .collect()
+    }
+
+    /// The gate reads what each scenario's own test checks, so each must have
+    /// one.
+    #[test]
+    fn every_scenario_is_listed_and_has_its_test() {
+        let names: Vec<&str> = SCENARIOS.iter().map(|(name, _)| *name).collect();
+        let listed: Vec<&str> = Done::listed().iter().map(|done| done.name).collect();
+        assert_eq!(listed, names);
+        let folder = plugin_root().join(file!()).with_file_name("");
+        let sources: String = fs::read_dir(folder)
+            .expect("scenarios")
+            .map(|entry| entry.expect("entry").path())
+            .filter(|path| path.extension().is_some_and(|kind| kind == "rs"))
+            .map(|path| fs::read_to_string(path).expect("scenario"))
+            .collect();
+        for name in names {
+            assert!(
+                sources.contains(&format!("passes(\"{name}\");")),
+                "{name} has no test"
+            );
+        }
+    }
+
+    /// Rule 11 and acceptances 4 and 5: the gate passes within its work, and
+    /// fails when any one scenario is removed.
     #[test]
     fn every_verb_a_v2_brief_names_is_called_by_a_scenario() {
         let named = named();
         assert!(named.len() > 50, "{named:?}");
-        run_on_github();
-        let all = called(0..SCENARIOS.len());
-        let work: Vec<(&str, usize)> = SCENARIOS
-            .iter()
-            .enumerate()
-            .map(|(index, (name, _))| (*name, on_github(index).work))
-            .collect();
-        let total: usize = work.iter().map(|(_, work)| work).sum();
+        let done = Done::listed();
+        let total: usize = done.iter().map(|done| done.work).sum();
         assert!(
             total <= ONE_RUN_WORK,
-            "one run of every scenario did {total} calls, over {ONE_RUN_WORK}: {work:?}"
+            "one run of every scenario did {total} calls, over {ONE_RUN_WORK}"
         );
-        assert_eq!(gate(&named, &all, NOT_YET_CALLED), Ok(()));
-        for (index, (name, _)) in SCENARIOS.iter().enumerate() {
-            let without = called((0..SCENARIOS.len()).filter(|other| *other != index));
-            let only_here: Vec<&String> = on_github(index)
-                .verbs
+        assert_eq!(gate(&named, &called(&done, None), NOT_YET_CALLED), Ok(()));
+        for Done { name, verbs, .. } in &done {
+            let without = called(&done, Some(name));
+            let only_here: Vec<&String> = verbs
                 .iter()
                 .filter(|verb| {
                     named.contains(*verb)

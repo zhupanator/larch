@@ -180,7 +180,7 @@ These guidelines are aspirational. Surface meaningful deviations in design or im
 
 ### G-Det-2: Pin every environment-resolved input in a golden or parity fixture
 - Why: goldens that embed live-resolved values break when the environment moves, not when the code regresses: a terminal-snapshot golden embedded the live plugin version and failed on every release bump (#8428); a parity case compared against live `python3` argparse help and broke on the Python 3.13 metavar format, at release time only, on macOS only (#8636); a session-env golden encoded the Linux temp root and stayed permanently red on macOS, where `/tmp` and `/var` are symlinks (#8202).
-- Guidance: when a fixture's expected bytes depend on a value resolved from the environment (a plugin or interpreter version, a platform temp root, live help output), inject a fixed value through a test override such as `LARCH_TEST_PLUGIN_VERSION`, or normalize the variable region before comparing. Run any platform-conditional fixture in the CI lane for every platform it ships on, not only in a release-tag job.
+- Guidance: when a fixture's expected bytes depend on a value resolved from the environment (a plugin or interpreter version, a platform temp root, live help output), inject a fixed value through a test override such as `LARCH_TEST_PLUGIN_VERSION`, or normalize the variable region before comparing. Run any platform-conditional fixture on every platform it ships on, not only in a release-tag job: CI covers Linux, and `make validate` covers macOS.
 - Deviate when: the fixture exists to detect environment drift; then document which environment fact it pins and which lane runs it.
 
 ## Orchestration and panels

@@ -92,14 +92,15 @@ No Mac tests:
 
 - A merge that nobody validated. Nothing enforces `make validate`: CI's checks are
   enough to merge until the switch of #10070.
-- The merged state, when `main` moved after the validation. To test it, run
-  `make validate` on `main` afterwards.
+- The merged state, when the validated branch lacked the tip of `main`. To test it,
+  run `make validate` on `main` afterwards.
 - Another Mac than the developer's: an older macOS, a system without the
   developer's programs and settings, or one with System Integrity Protection off.
-- Each test in a process of its own, as `cargo nextest` runs them. `make validate`
-  runs the tests of a program side by side in one process, and CI's `nextest` is on
-  Linux.
-- A build without coverage, for the same reason.
+- The whole suite with each test in a process of its own, as `cargo nextest` runs
+  it. `make validate` uses `cargo test`, where the tests of a program share a
+  process. CI's `nextest` is on Linux.
+- The whole suite in a build without coverage, or with default features.
+  `make validate` measures coverage and turns all features on.
 
 ## The receipt
 

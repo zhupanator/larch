@@ -172,6 +172,8 @@ archive by its manifest.
 - An archive holds only files and folders. Unpacking refuses a path that leaves
   the folder, and never links a file or writes over one. `@WORKSPACE@` in a
   stored file becomes the folder of the test.
+  On macOS a process writes each part once and gives a new folder a copy by one
+  `clonefile`; only the files with `@WORKSPACE@` are written for each test.
 - `make store-git` writes every archive with the installed `git`, and
   `make check-stored-git` compares them with new ones. CI runs the check in
   `rust-lint`. No test runs either.

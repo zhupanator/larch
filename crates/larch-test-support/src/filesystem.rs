@@ -124,10 +124,15 @@ exec(code)
 pub fn write_program(path: &Path, script: &str) {
     let (interpreter, _) = script.split_once('\n').expect("script with a `#!` line");
     assert!(interpreter.starts_with("#!"), "{interpreter}");
-    // On macOS `/bin/sh` only starts Bash in this mode, and that second start
-    // takes several times as long as the first on a busy machine.
+    // On macOS `/bin/sh` only starts the shell that this link names, Bash in
+    // POSIX mode by default. On a busy machine that second start takes several
+    // times as long as Bash itself. The test runner removes `SHELLOPTS` and
+    // `POSIXLY_CORRECT`, which the two would treat differently.
+    let sh_is_bash = || {
+        fs::read_link("/private/var/select/sh").is_ok_and(|shell| shell == Path::new("/bin/bash"))
+    };
     let interpreter = match interpreter {
-        "#!/bin/sh" if cfg!(target_os = "macos") => "#!/bin/bash --posix",
+        "#!/bin/sh" if sh_is_bash() => "#!/bin/bash --posix",
         other => other,
     };
     let shared = shared_program(interpreter);

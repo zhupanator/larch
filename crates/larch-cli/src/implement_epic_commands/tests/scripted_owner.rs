@@ -1047,9 +1047,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
 
         // The fixer: in its owner's clone, the fix pushed, its answers and
         // file.
-        assert_eq!(printed.len(), 4, "no `clone fresh:` line: {printed:?}");
+        assert_eq!(printed.len(), 6, "no `clone fresh:` line: {printed:?}");
         let brief = fs::read_to_string(printed[0].strip_prefix("brief ").expect("brief"))
             .expect("the brief");
+        let brief = super::super::expanded(&brief);
         let clone = fs::canonicalize(own).expect("clone");
         assert!(brief.contains(&format!("in the clone at {}.", clone.display())));
         Owner::commit(

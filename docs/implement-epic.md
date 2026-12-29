@@ -52,6 +52,8 @@ A step's owner is launched as `larch:epic-owner` and its fixer as `larch:epic-fi
 
 **A filled brief** leaves out its template's `Consumer`, `Contract` and `When to load` lines. An owner's and a fixer's gives the plugin, larch's script, the run and step directories, and a fixer's clone, once under **Paths**, and names them after that (`<plugin>`, `<larch>`, `<run>`, `<step dir>`, `<clone>`). The templates keep their full command lines, which the brief lints check.
 
+**An owner's rare cases** are in `references/v2/owner-cases.md`, which larch never fills: a reformat note, a split at the start, and a fixer that failed, whose end can't be read or that got a new clone. The brief says at each of these events which part to read, and keeps everything else, the stop procedure and the clone rules among it, in line.
+
 ### Agent topology
 
 The agents, their levels, models and descriptions are the table of [Agents](#agents).

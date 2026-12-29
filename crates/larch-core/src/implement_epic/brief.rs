@@ -870,7 +870,7 @@ pub fn name_paths(role: Role, template: &str, root: &str) -> String {
         .replace("{{clone}}", "<clone>");
     let (title, rest) = named.split_once('\n').unwrap_or((&named, ""));
     format!(
-        "{title}\n\n**Paths**, given once here and typed out whole in each call: `<plugin>` is `{root}`, `<larch>` is `\"<plugin>/scripts/larch.sh\"`, `<run>` is `{{{{run}}}}`, `<step dir>` is `<run>/steps/{{{{step}}}}`{clone}.\n{rest}"
+        "{title}\n\n**Paths**, given once here and typed out whole in each call: `<plugin>` is `{root}`, `<larch>` is `\"<plugin>/scripts/larch.sh\"`, `<run>` is `{{{{run}}}}`, `<step dir>` is `{{{{step_dir}}}}`{clone}.\n{rest}"
     )
 }
 
@@ -2283,8 +2283,9 @@ mod tests {
     }
 
     /// #9915: the parts of a run under `/run-and-debug`, each with the briefs
-    /// it joins.
-    const PARTS: [(&str, &[&str]); 3] = [
+    /// it joins, and an owner's rare cases, which its brief names (#9827).
+    const PARTS: [(&str, &[&str]); 4] = [
+        ("owner-cases", &["owner"]),
         ("bug-report", &["owner", "fix", "skill-step"]),
         ("bug-report-cli", &["review", "discuss", "check"]),
         ("debugged", &["session"]),

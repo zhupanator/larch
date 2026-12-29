@@ -53,6 +53,7 @@ mod loop_ledger;
 mod merge_in;
 mod merge_target;
 mod migration;
+mod move_out;
 mod operator_rules;
 mod overflow_parts;
 mod own_closes;

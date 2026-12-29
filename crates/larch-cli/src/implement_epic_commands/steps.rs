@@ -18,7 +18,7 @@ use super::{
 };
 use larch_core::implement_epic::{
     answers, blocks, brief, caps, chore, draft, elsewhere,
-    forge::{ChangeState, Failure, RunForge},
+    forge::{ChangeState, Failure, Parent, RunForge},
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
     handback::{
         OwnerHandback, Verdict, WorkerClaim, check_worker as check_counts,
@@ -2422,6 +2422,67 @@ fn note_question(run: &Run, added: &waiting::Added) -> Result<(), String> {
     write_logs(run, &added.logs)
 }
 
+/// Give `issue`, which leaves the run of `epic`, the parent `to`, or none.
+/// One that somebody else took out of the epic keeps the parent it has.
+///
+/// # Errors
+/// Names a failed read or write, reads that contradict each other, and an
+/// issue under another epic than `to`.
+async fn reparent(
+    forge: &dyn RunForge,
+    epic: &str,
+    issue: &str,
+    to: Option<&str>,
+) -> Result<(), String> {
+    let parent = async |of: &str| {
+        forge
+            .parent_of(issue, of)
+            .await
+            .map_err(|error| format!("{issue}'s parent: {error}"))
+    };
+    let now = parent(epic).await?;
+    if now == Parent::This {
+        forge
+            .remove_child(epic, issue)
+            .await
+            .map_err(|error| error.to_string())?;
+    } else {
+        // GitHub says "no parent" with a 404, which an issue out of reach
+        // gets too, and names a renamed epic as another one.
+        let read = forge
+            .read_issue(issue)
+            .await
+            .map_err(|error| error.to_string())?;
+        if !read.reference.eq_ignore_ascii_case(issue) {
+            return Err(format!(
+                "the forge's answer for {issue} names `{}`; nothing changed",
+                read.reference
+            ));
+        }
+        if finding::a_child(forge, epic, issue).await? {
+            return Err(format!(
+                "{epic} lists {issue} as its child, but the issue names no such parent; nothing changed"
+            ));
+        }
+    }
+    let Some(to) = to else {
+        return Ok(());
+    };
+    if now == Parent::Other {
+        return if parent(to).await? == Parent::This {
+            Ok(())
+        } else {
+            Err(format!(
+                "{issue} is another epic's child by now, not {to}'s; nothing changed. Leave out --to to take the step out alone"
+            ))
+        };
+    }
+    forge
+        .add_child(to, issue)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 pub fn move_out(args: &MoveArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let epic = run.epic();
@@ -2445,21 +2506,17 @@ pub fn move_out(args: &MoveArgs) -> Verb {
     }) {
         return Err("another step depends on it".to_owned());
     }
-    if table.sharing(&issue).len() > 1 || issue == epic || args.to.as_deref() == Some(epic.as_str())
+    if table.sharing(&issue).len() > 1
+        || issue.eq_ignore_ascii_case(&epic)
+        || args
+            .to
+            .as_ref()
+            .is_some_and(|to| to.eq_ignore_ascii_case(&epic))
     {
         return Err("a shared issue or the run's own epic cannot move".to_owned());
     }
     with_forge(&epic, async |forge, _| {
-        forge
-            .remove_child(&epic, &issue)
-            .await
-            .map_err(|error| error.to_string())?;
-        if let Some(to) = &args.to {
-            forge
-                .add_child(to, &issue)
-                .await
-                .map_err(|error| error.to_string())?;
-        }
+        reparent(forge, &epic, &issue, args.to.as_deref()).await?;
         let _lock = StateLock::take(&run, &args.step)?;
         let mut table = run.table()?;
         table.steps.retain(|step| step.name != args.step);

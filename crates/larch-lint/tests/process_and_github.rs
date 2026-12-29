@@ -81,6 +81,7 @@ let mut twice = Command::new(\"git\").env_clear(); // lint-subprocess-via-runner
 }
 use std::env::{self as settings, vars_os as all_of_them};
 fn renamed() { settings::vars(); }
+fn imported() { all_of_them(); }
 use cargo_metadata::MetadataCommand as Metadata;
 fn renamed_cargo() { Metadata::new(); }
 #[cfg(test)]
@@ -107,7 +108,8 @@ mod tests { fn bare() { Command::new(\"git\").status(); } } // lint-subprocess-v
         (16, passes_on),
         (19, reads),
         (20, reads),
-        (22, passes_on),
+        (21, reads),
+        (23, passes_on),
     ] {
         writeln!(expected, "crates/larch-cli/src/starts.rs:{line}: {message}").expect("text");
     }

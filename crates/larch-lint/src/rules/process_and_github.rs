@@ -541,7 +541,9 @@ impl<'ast> Visit<'ast> for EnvironmentVisitor {
         if (metadata || self.commands.aliases.is_constructor_path(&path.path)) && !self.withheld {
             self.starts.push(line);
         }
-        if self.modules.is_of_env(&names, &["vars", "vars_os"]) {
+        let whole = |path: &[String]| self.modules.is_of_env(path, &["vars", "vars_os"]);
+        let imported = matches!(names.as_slice(), [one] if self.modules.0.get(one).is_some_and(|path| whole(path)));
+        if imported || whole(&names) {
             self.reads.push(line);
         }
         syn::visit::visit_expr_path(self, path);

@@ -37,7 +37,8 @@ patched=false
 
 # The caller's variables that hold a credential, by the names that
 # crates/larch-core/data/credential-names.mk lists. No program gets them but `gh`,
-# two of them, and larch, which withholds them from what it starts itself.
+# two of them, larch, which withholds them from what it starts itself, and the
+# system's `awk` and `env`, by which they are withheld here.
 credentials=""
 
 withhold_credentials() {

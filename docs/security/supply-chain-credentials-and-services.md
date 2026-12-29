@@ -60,8 +60,9 @@ push to `main` also runs
 any event or ref other than `push` or `workflow_dispatch` on
 `refs/heads/main`.
 
-The publisher has only `actions: read` and `contents: read` permissions and a
-newest-wins `main-cache-publication` concurrency group. Lightweight classes
+The publisher has only the `contents: read` permission, and `actions: read` in
+the two jobs that read the merge-group run, and a newest-wins
+`main-cache-publication` concurrency group. Lightweight classes
 (pre-commit packages, agent tools, and gitleaks) are populated
 directly on exact misses. Those jobs install or verify their pinned inputs and
 save the matching cache, but deliberately do not run a lint, test, or secret
@@ -1044,6 +1045,11 @@ then unsets token variables and verifies `gh auth status`. The following larch
 process receives only that configuration-directory path, never `GH_TOKEN` or
 `GITHUB_TOKEN`; this CI-only bootstrap does not call `gh api` and is not a
 runtime credential fallback.
+
+`actions/checkout` stores the job's token for later steps unless a workflow
+sets `persist-credentials: false`. Every checkout sets it, but for the jobs that
+fetch again: `receipt-check`, and on pull requests `gitleaks` and `trufflehog`.
+A test in `crates/larch-cli/tests/ci_workflow_contract.rs` names these three.
 
 Redirects and retries are disabled. Larch sets `User-Agent` and `Accept`.
 Pinned Octocrab supplies one API-version header. Both bases are pinned to

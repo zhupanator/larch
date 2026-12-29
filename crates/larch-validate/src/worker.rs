@@ -116,7 +116,7 @@ impl Worker<'_> {
     }
 
     /// Start the check of each pull request that an asker named, once the code
-    /// has passed. The worker for open pull requests confirms a failure first.
+    /// has passed. Only the worker of `make validate-watch` reports a failure.
     fn start_checks(&self, status: &str) {
         for entry in fs::read_dir(self.request.path("prs"))
             .into_iter()
@@ -132,7 +132,7 @@ impl Worker<'_> {
             };
             if !status.starts_with("PASS") {
                 self.progress(&format!(
-                    "no check of #{number}: the worker for open pull requests confirms a failure first"
+                    "no check of #{number}: only the worker of `make validate-watch` reports a failure, once confirmed"
                 ));
                 continue;
             }
@@ -841,7 +841,10 @@ mod tests {
             result(&scene, false);
             assert_eq!(scene.host.was_asked("gh workflow run"), started);
             let progress = fs::read_to_string(scene.request.path("progress")).expect("progress");
-            assert_eq!(progress.contains("confirms a failure first"), !started);
+            assert_eq!(
+                progress.contains("reports a failure, once confirmed"),
+                !started
+            );
         }
     }
 

@@ -65,10 +65,7 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
     match verb.as_str() {
         "start" => start(&machine, &root, &Options::parse(rest)?)?,
         "wait" => println!("{}", wait(&machine, &root)?),
-        "quick" => {
-            look_after_pull_requests(&machine, &root);
-            quick::run(&machine, &root, memory_limit_kib()?)?;
-        }
+        "quick" => quick::run(&machine, &root, memory_limit_kib()?)?,
         "heavy" => heavy(rest)?,
         "heavy-worker" => heavy_worker(&root, rest)?,
         "tools" => tools::install(&machine, &tools::directory()?, &root)?,
@@ -199,25 +196,12 @@ fn open_queue() -> Result<Queue, String> {
     Queue::open(root)
 }
 
-/// Start the supervisor of the worker, whose trouble is not the caller's.
-fn look_after_pull_requests(host: &Machine, root: &Path) {
-    let started = Git::new(host, root)
-        .remote_url()
-        .and_then(|url| watch::ensure(&open_queue()?, &url));
-    if let Err(why) = started {
-        println!("the worker for open pull requests was not started: {why}");
-    }
-}
-
 fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     let git = Git::new(host, root);
     let wanted = git.checkout()?;
     tools::refuse_missing(host, &tools::directory()?, root)?;
     let limit = memory_limit_kib()?;
     let queue = open_queue()?;
-    if !options.automatic {
-        look_after_pull_requests(host, root);
-    }
     if options.automatic
         && let Some(why) = worker::hold(host, &queue, limit)?
     {
@@ -250,7 +234,7 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     println!("now run `make validate-wait` until it says PASS or FAIL");
     if let Some(number) = options.pr {
         println!(
-            "a pass starts the check of #{number}; a failure is confirmed first, by the worker for open pull requests"
+            "a pass starts the check of #{number}; a failure is reported by the worker of `make validate-watch` alone, if it runs"
         );
     }
     Ok(())

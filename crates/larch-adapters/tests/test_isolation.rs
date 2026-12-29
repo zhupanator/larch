@@ -359,8 +359,10 @@ fn the_cleanup_removes_only_the_homes_of_ended_processes() {
         // The mark of a run, and the home of a test.
         let ended = [ENDED.to_owned(), format!("{ENDED_TEST}-7")].map(|name| homes.join(name));
         // This process stands for a test that outlived its run.
-        let orphaned = format!("{}-7", std::process::id());
-        let kept = ["notes", "999999996x", "999999997-7-8", &orphaned].map(|name| homes.join(name));
+        let own = std::process::id();
+        let (orphaned, before) = (format!("{own}-7"), format!("999999997/{own}"));
+        let kept = ["notes", "999999996x", "999999997-7-8", &orphaned, &before]
+            .map(|name| homes.join(name));
         for directory in kept.iter().chain(&ended) {
             fs::create_dir_all(directory).expect("directory");
         }
@@ -378,31 +380,37 @@ fn the_cleanup_removes_only_the_homes_of_ended_processes() {
     }
 }
 
-/// A pid can come again once the clean-up found its process ended. What the new
-/// process makes then stays: no home has an old one's name, or lies in a folder
-/// that goes (#10179).
+/// The pid of an ended Cargo process can come again once the clean-up has found
+/// it ended. The home that a test of the new one gets then stays (#10179).
 #[test]
 fn the_cleanup_removes_no_home_made_since_it_looked() {
     let (checkout, runner, homes) = checkout_with_runner();
-    let [mark, old, new] = ["", "-7", "-8"].map(|end| homes.join(format!("{ENDED}{end}")));
-    for directory in [&mark, &old] {
-        fs::create_dir_all(directory).expect("directory");
-    }
+    fs::create_dir_all(homes.join(ENDED)).expect("the mark");
+    // The runner as the new Cargo process starts it.
+    let script = fs::read_to_string(&runner).expect("the runner");
+    assert!(script.contains("$PPID"));
+    let reused = runner.with_file_name("reused.sh");
+    larch_test_support::write_program(&reused, &script.replace("$PPID", ENDED));
     // The clean-up has looked when it starts `rm`.
-    let bin = checkout.path().join("bin");
+    let (bin, made) = (checkout.path().join("bin"), checkout.path().join("made"));
     fs::create_dir(&bin).expect("directory");
-    let script = format!("#!/bin/sh\nmkdir -p '{}'\nexec /bin/rm \"$@\"\n", new.display());
+    let script = format!(
+        "#!/bin/sh\n'{}' /bin/sh -c 'printf %s \"$HOME\"' > '{}'\nexec /bin/rm \"$@\"\n",
+        reused.display(),
+        made.display()
+    );
     larch_test_support::write_program(&bin.join("rm"), &script);
-    let path = format!("{}:/usr/bin:/bin", bin.display());
     let output = Command::new(&runner)
-        .args(["/bin/sh", "-c", "printf %s \"${HOME%/*}\""])
-        .env("PATH", path)
+        .arg("/usr/bin/true")
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("TMPDIR", checkout.path())
         .output()
         .expect("a run");
     assert!(output.status.success(), "{}", text(&output));
-    assert!(new.exists() && !old.exists() && !mark.exists());
-    let homes = fs::canonicalize(homes).expect("the homes");
-    assert_eq!(output.stdout, homes.as_os_str().as_encoded_bytes());
+    let made = PathBuf::from(fs::read_to_string(made).expect("the clean-up started no `rm`"));
+    assert!(made.starts_with(fs::canonicalize(&homes).expect("the homes")));
+    assert!(made.is_dir(), "{} is gone", made.display());
+    assert!(!homes.join(ENDED).exists(), "nothing was cleaned");
 }
 
 /// The folders of tests go once their process has ended, and nobody waits.

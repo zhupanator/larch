@@ -53,17 +53,28 @@ if [ -L "$folders" ] || [ ! -d "$folders" ] || [ ! -O "$folders" ]; then
     exit 1
 fi
 
+# Before #10179 the mark `$1` held the homes of its run, by their pids.
+holds_a_live_test() {
+    local home
+    for home in "$1"/[0-9]*; do
+        if [ -d "$home" ] && kill -0 "${home##*/}" 2>/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Remove the folders of ended processes in this directory: `<pid>-<number>`, and
-# with $1 `marks` also `<pid>`. The first name never comes again, so a folder
-# whose process has ended is never one that another process uses. The second is
-# a mark alone: without it a run only cleans twice.
+# with $1 `marks` also `<pid>`. The number makes the first name one of its own: a
+# new process with the pid of an ended one has another folder. The second is a
+# mark alone: without it a run only cleans twice.
 remove_ended() {
     local folder ended=()
     for folder in [0-9]*; do
         case "$folder" in
         *[!0-9-]* | *- | *-*-*) continue ;;
         *-*) ;;
-        *) [ "$1" = marks ] || continue ;;
+        *) if [ "$1" != marks ] || holds_a_live_test "$folder"; then continue; fi ;;
         esac
         if [ -d "$folder" ] && [ ! -L "$folder" ] && ! kill -0 "${folder%-*}" 2>/dev/null; then
             ended+=("$folder")

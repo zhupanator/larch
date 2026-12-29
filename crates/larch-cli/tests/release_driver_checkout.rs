@@ -224,7 +224,8 @@ const ROOT: &str = "@ROOT@";
 type Entry = (PathBuf, Option<(Vec<u8>, u32)>);
 
 /// `origin.git` and `checkout` of a [`Fixture`], as `git` made them once for all
-/// tests of this process.
+/// tests of this process. Git starts no upkeep in them after a commit, fetch or
+/// push: that is two programs each time, and nothing here is large enough for it.
 struct Prepared {
     entries: Vec<Entry>,
     release_sha: String,
@@ -251,9 +252,12 @@ impl Prepared {
             // A link that another test makes to one of the shared scripts
             // changes the time of its inode, and nothing of the checkout.
             ("core.trustctime", "false"),
+            ("maintenance.auto", "false"),
         ] {
             git(&checkout, &["config", key, value]);
         }
+        let origin = root.join("origin.git");
+        git(&origin, &["config", "receive.autogc", "false"]);
         let source = workspace();
         let copy = |path: &str| {
             let contents = fs::read_to_string(source.join(path)).expect("source file");
@@ -281,7 +285,6 @@ impl Prepared {
         git(&checkout, &["add", "."]);
         git(&checkout, &["commit", "-qm", "merged elsewhere"]);
         let release_sha = git(&checkout, &["rev-parse", "HEAD"]);
-        let origin = root.join("origin.git");
         git(
             &checkout,
             &["remote", "add", "origin", origin.to_str().expect("path")],
@@ -899,13 +902,21 @@ impl Fixture {
     /// Change `origin/main` from a clone of its own. Returns its new commit.
     fn on_main(&self, change: impl Fn(&Path)) -> String {
         let other = self.root.join("other");
-        if !other.exists() {
-            git(&self.root, &["clone", "-q", "origin.git", "other"]);
-            git(&other, &["config", "user.email", "ci@example.test"]);
-            git(&other, &["config", "user.name", "Larch CI"]);
-            git(&other, &["config", "commit.gpgsign", "false"]);
+        if other.exists() {
+            git(&other, &["pull", "-q", "--ff-only"]);
+        } else {
+            let mut clone = vec!["clone", "-q"];
+            for setting in [
+                "user.email=ci@example.test",
+                "user.name=Larch CI",
+                "commit.gpgsign=false",
+                "maintenance.auto=false",
+            ] {
+                clone.extend(["-c", setting]);
+            }
+            clone.extend(["origin.git", "other"]);
+            git(&self.root, &clone);
         }
-        git(&other, &["pull", "-q", "--ff-only"]);
         change(&other);
         git(&other, &["push", "-q", "origin", "main"]);
         git(&other, &["rev-parse", "HEAD"])

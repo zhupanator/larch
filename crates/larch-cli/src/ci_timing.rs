@@ -9,6 +9,8 @@ use larch_core::{
 use serde::Serialize;
 use std::{collections::HashSet, io::Write as _, path::Path, process::ExitCode};
 
+use crate::programs::programs;
+
 #[derive(Subcommand)]
 pub enum CiTimingCommand {
     /// Collect harness timing and bootstrap rows with their medians.
@@ -119,7 +121,7 @@ impl CiTimingCommand {
 
 async fn run_async(command: CiTimingCommand, working_directory: &Path) -> Result<Vec<u8>, String> {
     let cancellation = larch_adapters::runtime::Cancellation::new();
-    let runner = larch_adapters::TokioProcessRunner::default();
+    let runner = programs();
     let service = larch_adapters::github::OctocrabGitHubService::from_gh(
         &runner,
         working_directory,

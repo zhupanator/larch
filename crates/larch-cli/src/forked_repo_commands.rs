@@ -17,7 +17,6 @@ use larch_adapters::{
     GitCliError, GitCliPolicy, GitCliResult, GitConfigKey, GitLsRemoteTarget,
     GitPath as GitCliPath, GitPushTarget, GitRef, GitRefspec, GitRemote, GitUrl, GixRepository,
     LsRemoteRequest, MergeRequest, PushRequest, RemoteMutationRequest, SubmoduleRequest,
-    TokioProcessRunner,
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
@@ -26,6 +25,7 @@ use larch_core::{
     SafeText, StatusOptions, classify_fork_remotes, normalize_github_url,
 };
 
+use crate::programs::{Programs, programs};
 use crate::{git_commands::transient_git, github_service::with_github_service};
 
 const HOST: &str = "github.com";
@@ -137,7 +137,7 @@ impl Drop for SetupLock {
 
 struct GitEffects {
     runtime: LarchRuntime,
-    runner: TokioProcessRunner,
+    runner: Programs,
     cancellation: Cancellation,
 }
 
@@ -156,7 +156,7 @@ impl GitEffects {
         Ok(Self {
             runtime: LarchRuntime::new()
                 .map_err(|error| format!("cannot initialize larch runtime: {error}"))?,
-            runner: TokioProcessRunner::default(),
+            runner: programs(),
             cancellation: Cancellation::new(),
         })
     }

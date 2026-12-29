@@ -18,7 +18,7 @@ use std::{
 
 use larch_adapters::{
     CheckoutRequest, GitCli, GitCliPolicy, GitRef, GixRepository, SecureTempDir, TemporaryRoot,
-    TokioProcessRunner, WorktreePath, WorktreeRequest,
+    WorktreePath, WorktreeRequest,
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
@@ -26,6 +26,7 @@ use larch_core::{
     cleanup_cache_sessions_root,
 };
 
+use crate::programs::Programs;
 use crate::release_build::{BuildFailure, timed};
 
 /// How long one try at the lock lasts. A child started between fork and exec
@@ -44,11 +45,11 @@ pub struct Worktrees<'a> {
     pub repo_root: &'a Path,
     pub runtime: &'a LarchRuntime,
     pub cancellation: &'a Cancellation,
-    pub runner: &'a TokioProcessRunner,
+    pub runner: &'a Programs,
 }
 
 impl Worktrees<'_> {
-    fn git(&self, directory: &Path) -> Result<GitCli<'_, TokioProcessRunner>, String> {
+    fn git(&self, directory: &Path) -> Result<GitCli<'_, Programs>, String> {
         let policy =
             GitCliPolicy::new(directory.to_path_buf()).map_err(|error| error.to_string())?;
         Ok(GitCli::new(self.runner, policy))
@@ -592,6 +593,7 @@ fn require_pristine(worktree: &Path) -> Result<(), String> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::programs::programs;
     use std::{
         cell::Cell,
         os::unix::fs::{PermissionsExt as _, symlink},
@@ -618,7 +620,7 @@ pub mod tests {
         pub directory: tempfile::TempDir,
         runtime: LarchRuntime,
         pub cancellation: Cancellation,
-        runner: TokioProcessRunner,
+        runner: Programs,
         /// The release branch commit.
         early: String,
         /// The squash-merged commit: the same files under another identity.
@@ -654,7 +656,7 @@ pub mod tests {
                 directory,
                 runtime: LarchRuntime::new().expect("runtime"),
                 cancellation: Cancellation::new(),
-                runner: TokioProcessRunner::default(),
+                runner: programs(),
                 early,
                 merged,
                 tagged,

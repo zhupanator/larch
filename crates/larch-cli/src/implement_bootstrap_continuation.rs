@@ -5,6 +5,7 @@
 //! plan, coder-selection, resume, and routing contract.  Keeping this private
 //! implementation boundary avoids a second public command or an owner bridge.
 
+use crate::programs::programs;
 use crate::{
     agent_commands,
     bootstrap_commands::{BootstrapOptions, BootstrapState, ROUTING_KEYS, write_base_session_env},
@@ -19,7 +20,7 @@ use crate::{
 };
 use larch_adapters::{
     CheckoutRequest, FetchRequest, GitCli, GitCliPolicy, GitRef, GitRefspec, GitRemote,
-    GixRepository, TemporaryRoot, TokioProcessRunner,
+    GixRepository, TemporaryRoot,
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
@@ -1028,7 +1029,7 @@ fn create_feature_branch(
         mark_branch_create_failed(state);
         return false;
     };
-    let runner = TokioProcessRunner::default();
+    let runner = programs();
     let git = GitCli::new(&runner, policy);
     let cancellation = Cancellation::new();
     let created = runtime

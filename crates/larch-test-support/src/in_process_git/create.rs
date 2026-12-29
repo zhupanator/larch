@@ -48,20 +48,6 @@ pub fn quoted(value: &str) -> String {
     }
 }
 
-/// Drop the sections without a setting, which libgit2 leaves and `git` doesn't.
-pub fn drop_empty_sections(config: &Path) -> Result<(), String> {
-    let text = fs::read_to_string(config).map_err(failed)?;
-    let mut lines = text.lines().peekable();
-    let mut kept = String::new();
-    while let Some(line) = lines.next() {
-        let empty = lines.peek().is_none_or(|next| next.starts_with('['));
-        if !(line.starts_with('[') && empty) {
-            let _ = writeln!(kept, "{line}");
-        }
-    }
-    fs::write(config, kept).map_err(failed)
-}
-
 impl Call<'_> {
     pub fn init(&self, rest: &[&str]) -> Answer {
         let parsed = parse("init", rest, &["-q", "--bare"], &["-b"]);
@@ -85,25 +71,19 @@ impl Call<'_> {
     }
 
     pub fn config(&self, rest: &[&str]) -> Answer {
-        let parsed = parse("config", rest, &["--local", "--unset", "--get"], &[]);
-        // The file alone, since a command here never reads another.
+        let parsed = parse("config", rest, &["--local"], &[]);
+        if !self.settings.is_empty() {
+            unsupported("config with -c");
+        }
+        let [key, value] = parsed.only_names() else {
+            unsupported("config but to set a value");
+        };
         let file = self.open_unchecked()?.commondir().join("config");
         let mut config = Config::new().map_err(said)?;
         config
             .add_file(&file, ConfigLevel::Local, false)
             .map_err(said)?;
-        match parsed.all()[..] {
-            [key] if parsed.has("--unset") => {
-                config.remove(key).map_err(said)?;
-                drop_empty_sections(&file)?;
-                Ok(String::new())
-            }
-            [key] => config.get_string(key).map_err(said),
-            [key, value] if !parsed.has("--unset") && !parsed.has("--get") => {
-                config.set_str(key, value).map_err(said)?;
-                Ok(String::new())
-            }
-            _ => unsupported("config with these arguments"),
-        }
+        config.set_str(key, value).map_err(said)?;
+        Ok(String::new())
     }
 }

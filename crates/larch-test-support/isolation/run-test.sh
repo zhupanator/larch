@@ -99,7 +99,11 @@ remove_ended_folders() {
             ended+=("$folder")
         fi
     done
-    [ "${#ended[@]}" -eq 0 ] || rm -rf "${ended[@]}"
+    # In parts, since a command line has a limit.
+    while [ "${#ended[@]}" -gt 0 ]; do
+        rm -rf "${ended[@]:0:500}" || true
+        ended=("${ended[@]:500}")
+    done
 }
 
 # The folders go in a process that is no child of the test.

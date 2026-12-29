@@ -99,18 +99,8 @@ impl Side {
             .unwrap_or_default();
         if matches!(
             verb,
-            "rev-parse"
-                | "rev-list"
-                | "log"
-                | "ls-files"
-                | "ls-remote"
-                | "show"
-                | "status"
-                | "symbolic-ref"
-                | "diff"
-        ) || line.starts_with("config")
-            || line.contains("--show-current")
-        {
+            "rev-parse" | "ls-files" | "ls-remote" | "status" | "diff"
+        ) {
             self.said
                 .push(format!("{line}: {}", self.without_folder(&printed)));
         }
@@ -325,10 +315,7 @@ fn config_reads_and_writes_the_repositorys_settings() {
         side.git("repo", "config user.name Someone_Else");
         side.git("repo", "config user.email someone@example.invalid");
         side.git("repo", "config uploadpack.allowAnySHA1InWant true");
-        side.git("repo", "config branch.main.note x#_y");
-        side.git("repo", "config user.name");
-        side.git("repo", "config --unset branch.main.note");
-        side.refuses("repo", "config branch.main.note");
+        side.git("repo", "config --local larch.note x#_y");
         // The settings of the repository name the author, and `-c` goes first.
         side.git("repo", "commit -q --allow-empty -m by_someone");
         side.git(
@@ -339,7 +326,7 @@ fn config_reads_and_writes_the_repositorys_settings() {
 }
 
 #[test]
-fn add_rm_and_mv_change_the_index_and_the_files() {
+fn add_puts_files_into_the_index() {
     same(&["repo"], |side| {
         begin(side);
         side.write("repo/.gitignore", "*.log\nout/\n");
@@ -357,13 +344,6 @@ fn add_rm_and_mv_change_the_index_and_the_files() {
         side.git("repo", "commit -q -m files");
         fs::remove_file(side.path("repo/new/one.txt")).expect("remove");
         side.git("repo", "add new/one.txt");
-        side.git("repo", "rm -q dir/b.txt");
-        side.git("repo", "rm -q --cached -- *.log");
-        side.git("repo", "mv a.txt new/c.txt");
-        side.git("repo", "mv new/two.txt three.txt");
-        side.refuses("repo", "rm -q missing.txt");
-        side.write("repo/three.txt", "changed\n");
-        side.git("repo", "mv three.txt four.txt");
         side.git("repo", "ls-files");
     });
     same(&["repo"], |side| {
@@ -390,14 +370,13 @@ fn modes_symlinks_and_odd_names_are_kept() {
         side.write("repo/with space [x].txt", "odd\n");
         side.write("repo/crlf.txt", "one\r\ntwo\r\n");
         side.git("repo", "add -A");
-        side.git("repo", "update-index --chmod=+x a.txt");
         side.git("repo", "commit -q -m modes");
         side.git(".", "clone -q @/repo clone");
     });
 }
 
 #[test]
-fn update_index_and_read_tree_change_entries_alone() {
+fn update_index_marks_entries() {
     same(&["repo"], |side| {
         begin(side);
         side.git("repo", "update-index --skip-worktree a.txt");
@@ -405,24 +384,6 @@ fn update_index_and_read_tree_change_entries_alone() {
         side.write("repo/a.txt", "hidden\n");
         side.git("repo", "status --porcelain");
         side.refuses("repo", "update-index --skip-worktree missing");
-    });
-    same(&["repo"], |side| {
-        begin(side);
-        for (on, off) in [
-            ("--skip-worktree", "--no-skip-worktree"),
-            ("--assume-unchanged", "--no-assume-unchanged"),
-        ] {
-            side.git("repo", &format!("update-index {on} a.txt"));
-            side.git("repo", &format!("update-index {off} a.txt"));
-        }
-    });
-    same(&["repo"], |side| {
-        begin(side);
-        side.git("repo", "read-tree HEAD~1");
-        side.git("repo", "status --porcelain");
-        side.git("repo", "read-tree --empty");
-        side.git("repo", "ls-files");
-        side.git("repo", "add a.txt");
     });
 }
 
@@ -442,12 +403,6 @@ fn commit_writes_the_commits_of_git() {
         side.refuses("repo", "commit -q --amend --no-edit");
         side.write("repo/a.txt", "again\n");
         side.git("repo", "add a.txt");
-        side.git("repo", "log -1 --format=%B");
-        side.git("repo", "log --format=%s HEAD");
-        side.git("repo", "rev-list --parents -n1 HEAD");
-        side.git("repo", "rev-list HEAD~1..HEAD");
-        side.git("repo", "rev-list --count HEAD");
-        side.git("repo", "show HEAD:a.txt");
     });
 }
 
@@ -464,7 +419,6 @@ fn checkout_moves_head_and_the_files() {
         side.git("repo", "checkout -q -b other HEAD~1");
         side.git("repo", "checkout --quiet -B other main");
         side.git("repo", "checkout -q -B topic");
-        side.git("repo", "branch --show-current");
         side.refuses("repo", "checkout -q -b main");
         side.refuses("repo", "checkout -q missing");
         side.write("repo/a.txt", "changed\n");
@@ -472,7 +426,6 @@ fn checkout_moves_head_and_the_files() {
         side.git("repo", "checkout -q -- a.txt");
         side.write("repo/dir/b.txt", "kept over the switch\n");
         side.git("repo", "checkout -q main~1");
-        side.git("repo", "rev-parse --abbrev-ref HEAD");
     });
     same(&["repo"], |side| {
         begin(side);
@@ -501,19 +454,13 @@ fn branches_tags_and_refs_are_those_of_git() {
         side.git("repo", "branch -D gone");
         side.git("repo", "tag -am message v3 main~1");
         side.refuses("repo", "tag v1");
-        side.git("repo", "tag -d v1");
         side.git("repo", "update-ref refs/heads/by-hand HEAD~1");
         side.git("repo", "update-ref refs/remotes/origin/main HEAD");
         side.git("repo", "update-ref refs/heads/by-hand main main~1");
         side.refuses("repo", "update-ref refs/heads/by-hand main main~1");
         side.git("repo", "update-ref -d refs/heads/low");
-        side.git(
-            "repo",
-            "symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/gone",
-        );
-        side.git("repo", "update-ref refs/remotes/origin/HEAD main~1");
-        side.git("repo", "symbolic-ref HEAD");
-        side.git("repo", "symbolic-ref --short HEAD");
+        side.refuses("repo", "update-ref refs/heads/tree HEAD^{tree}");
+        side.git("repo", "update-ref HEAD main~1");
         side.git(
             "repo",
             "rev-parse v2 v2^{commit} HEAD^{tree} side:side.txt :a.txt",
@@ -522,7 +469,9 @@ fn branches_tags_and_refs_are_those_of_git() {
         side.refuses("repo", "rev-parse --verify HEAD HEAD~1");
         side.git(".", "clone -q served.git clone");
         side.git("clone", "branch --set-upstream-to=origin/side main");
-        side.git("clone", "update-ref -d refs/remotes/origin/main");
+        // It is a symbolic ref, and the one that it names moves.
+        side.git("clone", "update-ref refs/remotes/origin/HEAD origin/side");
+        side.git("clone", "update-ref -d refs/remotes/origin/side");
     });
 }
 
@@ -540,28 +489,6 @@ fn reset_moves_the_branch_and_what_it_is_asked_to() {
 }
 
 #[test]
-fn stash_puts_changes_aside() {
-    same(&["repo"], |side| {
-        begin(side);
-        side.write("repo/a.txt", "changed\n");
-        side.write("repo/dir/b.txt", "staged\n");
-        side.git("repo", "add dir/b.txt");
-        side.git("repo", "stash -q");
-        side.git(
-            "repo",
-            "rev-parse stash@{0}^{tree} stash@{0}^2^{tree} stash@{0}^1",
-        );
-        side.git("repo", "log -1 --format=%B stash@{0}");
-        side.git("repo", "log -1 --format=%B stash@{0}^2");
-        side.git("repo", "stash -q");
-        side.write("repo/a.txt", "again\n");
-        side.write("repo/untracked.txt", "new\n");
-        side.git("repo", "stash push -q -u");
-        side.git("repo", "rev-parse stash@{0} stash@{1} stash@{0}^3");
-    });
-}
-
-#[test]
 fn a_clean_merge_is_the_one_of_git() {
     let diverge = |side: &mut Side| {
         serve(side);
@@ -569,8 +496,9 @@ fn a_clean_merge_is_the_one_of_git() {
         side.git("repo", "commit -qam on_main");
         side.git("repo", "checkout -q side");
         side.write("repo/a.txt", "one\ntwo\nthree\nfour\nfive\n");
-        side.git("repo", "mv dir/b.txt dir/c.txt");
-        side.git("repo", "commit -qam on_side");
+        fs::rename(side.path("repo/dir/b.txt"), side.path("repo/dir/c.txt")).expect("rename");
+        side.git("repo", "add -A");
+        side.git("repo", "commit -qm on_side");
         side.git("repo", "checkout -q main");
     };
     for line in [
@@ -578,7 +506,6 @@ fn a_clean_merge_is_the_one_of_git() {
         "merge -q side -m a_message",
         "merge -q --no-edit v2",
         "merge -q --no-ff -s ours --no-edit side",
-        "merge -q --no-ff -X ours --no-edit side",
         "merge -q --no-commit side",
         "merge -q --no-commit --no-ff side",
     ] {
@@ -595,14 +522,13 @@ fn a_clean_merge_is_the_one_of_git() {
         side.git("repo", &format!("merge -q --no-edit {main}"));
         side.git(".", "clone -q repo clone");
         side.git("clone", "checkout -q --detach origin/main");
-        side.refuses("clone", "merge -q --ff-only origin/side~1");
         side.git("clone", "merge -q --no-ff --no-edit origin/side");
         side.git("clone", "merge -q --no-edit origin/main");
     });
 }
 
 #[test]
-fn a_merge_is_ended_by_a_commit_or_an_abort() {
+fn a_merge_is_ended_by_a_commit_or_a_reset() {
     let start = |side: &mut Side| {
         serve(side);
         side.write("repo/dir/b.txt", "main\n");
@@ -620,8 +546,7 @@ fn a_merge_is_ended_by_a_commit_or_an_abort() {
     same(&["repo"], |side| {
         start(side);
         side.refuses("repo", "merge -q --no-edit v1");
-        side.git("repo", "merge --abort");
-        side.refuses("repo", "merge --abort");
+        side.git("repo", "reset -q --hard HEAD");
     });
     same(&["repo"], |side| {
         serve(side);
@@ -697,40 +622,15 @@ fn remote_changes_the_settings() {
         side.refuses("repo", "remote add other @/served.git");
         side.git("repo", "fetch -q origin");
         side.git("repo", "remote set-url origin @/moved.git");
-        side.git("repo", "remote remove other");
-        side.refuses("repo", "remote remove other");
     });
 }
 
-/// What `git` refuses is refused, and changes nothing.
 #[test]
-fn work_that_git_protects_is_kept() {
-    same(&["repo"], |side| {
-        begin(side);
-        side.write("repo/a.txt", "changed\n");
-        side.write("repo/dir/b.txt", "staged\n");
-        side.git("repo", "add dir/b.txt");
-        for line in [
-            "rm -q a.txt",
-            "rm -q dir/b.txt",
-            "rm -q dir/b.txt a.txt",
-            "rm -q dir",
-            "rm -q -r dir",
-        ] {
-            side.refuses("repo", line);
-        }
-        side.git("repo", "rm -q --cached a.txt");
-        side.write("repo/dir/b.txt", "changed again\n");
-        side.refuses("repo", "rm -q --cached dir/b.txt");
-        side.git("repo", "rm -q -f dir/b.txt");
-    });
+fn unrelated_histories_are_not_merged() {
     // Neither has a commit of the other.
     same(&["repo"], |side| {
         begin(side);
         side.git("repo", "checkout -q --orphan new");
-        side.git("repo", "rm -q -r -f .");
-        side.write("repo/other.txt", "other\n");
-        side.git("repo", "add -A");
         side.git("repo", "commit -q -m root");
         side.refuses("repo", "merge -q --no-edit main");
     });
@@ -747,33 +647,6 @@ fn the_ours_strategy_never_fast_forwards() {
             side.git("repo", line);
         });
     }
-}
-
-#[test]
-fn history_is_in_the_order_of_git() {
-    same(&["repo"], |side| {
-        serve(side);
-        for name in ["one", "two", "three"] {
-            side.git("repo", &format!("commit -q --allow-empty -m main_{name}"));
-            side.git("repo", "checkout -q side");
-            side.git("repo", &format!("commit -q --allow-empty -m side_{name}"));
-            side.git("repo", "checkout -q main");
-            side.git("repo", "merge -q --no-edit side");
-        }
-        side.git("repo", "commit -q --allow-empty -m last");
-        for names in [
-            "main",
-            "side main",
-            "main side",
-            "v1..main",
-            "main ^side",
-            "main~2 side~1",
-        ] {
-            side.git("repo", &format!("rev-list --parents {names}"));
-            side.git("repo", &format!("rev-list --count {names}"));
-            side.git("repo", &format!("log -n4 --format=%s {names}"));
-        }
-    });
 }
 
 /// `git` clones a repository on the same machine with all its objects.
@@ -809,14 +682,12 @@ fn a_push_goes_to_the_ref_that_git_chooses() {
         side.git(".", "init -q --bare tags.git");
         side.git("repo", "tag topic main~1");
         side.git("repo", "push -q @/tags.git topic");
-        side.git("repo", "tag -d topic");
+        side.git("repo", "update-ref -d refs/tags/topic");
         side.git("repo", "branch topic");
+        side.git("repo", "push -q @/tags.git topic:refs/heads/deep/topic");
         // There a tag has the name, and a branch is pushed.
         side.git("repo", "push -q @/tags.git topic");
-        side.git(
-            "repo",
-            "push -q @/served.git topic v1 topic:again main:other",
-        );
+        side.git("repo", "push -q @/served.git topic topic:again main:other");
         side.refuses("repo", "push -q @/served.git :missing");
         side.git("tags.git", "rev-parse refs/heads/topic refs/tags/topic");
     });
@@ -831,6 +702,10 @@ fn a_fetch_also_moves_the_branch_that_the_settings_follow() {
         side.git("repo", "commit -q --allow-empty -m moved");
         side.git("repo", "push -q @/served.git side");
         side.git("clone", "fetch -q origin +refs/heads/side:refs/heads/low");
+        side.refuses(
+            "clone",
+            "fetch -q origin +refs/heads/missing:refs/heads/low",
+        );
     });
 }
 
@@ -853,8 +728,10 @@ fn a_conflict_is_found_where_git_finds_it() {
         let repo = side.path("repo");
         assert_eq!(merge_conflicts(&repo, "main", "side"), conflicts);
         let merged = installed(&repo, &["merge-tree", "--write-tree", "main", "side"]);
-        let merged = merged.unwrap_or_else(|error| error);
-        assert_eq!(merged.contains("CONFLICT"), conflicts, "{merged}");
+        match merged {
+            Ok(_) => assert!(!conflicts),
+            Err(error) => assert!(conflicts && error.contains("CONFLICT"), "{error}"),
+        }
     }
 }
 
@@ -928,23 +805,85 @@ fn what_would_differ_from_git_is_refused_loudly() {
         &["add", "-u", "a"],
         &["reset", "-q", "--", "a"],
         &["update-index", "a"],
+        &["-c", "user.name=x", "config", "user.name", "y"],
+        &["fetch", "/x", "+refs/heads/*:refs/heads/*/work"],
+        &["fetch", "/x", "+refs/heads/a*:refs/heads/b*"],
+        &["fetch", "/x", "+refs/tags/a:refs/tags/b"],
         &["fetch", "/x", "refs/heads/a:refs/heads/b"],
         &["fetch", "/x", "+refs/heads/a:refs/heads/main"],
-        &["rev-list", "-q", "HEAD"],
-        &["rev-parse", "--show-toplevel", "HEAD"],
+        &["rev-parse", "-q", "HEAD"],
+        &["stash"],
         &[],
     ] {
         refused("", false, arguments);
     }
 }
 
+/// A repository with one commit, and a file `new` in it.
+fn small() -> RunFolder {
+    let folder = RunFolder::new();
+    let at = folder.path();
+    git(at, &["init", "-q"]);
+    git(at, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    git(at, &["branch", "side"]);
+    git(at, &["tag", "v1"]);
+    fs::create_dir(at.join("dir")).expect("folder");
+    fs::write(at.join("dir/new"), "new\n").expect("write");
+    folder
+}
+
 #[test]
 #[should_panic(expected = "doesn't carry out a command under attributes")]
-fn attributes_are_refused() {
-    let folder = RunFolder::new();
-    git(folder.path(), &["init", "-q"]);
-    fs::write(folder.path().join(".gitattributes"), "* text\n").expect("write");
-    git(folder.path(), &["add", "-A"]);
+fn attributes_are_refused_also_where_no_commit_has_them() {
+    let folder = small();
+    fs::write(folder.path().join("dir/.gitattributes"), "* text\n").expect("write");
+    git(folder.path(), &["add", "dir/new"]);
+}
+
+#[test]
+#[should_panic(expected = "doesn't carry out a merge over staged changes")]
+fn a_merge_over_staged_changes_is_refused() {
+    let folder = small();
+    let at = folder.path();
+    git(at, &["checkout", "-q", "side"]);
+    git(at, &["commit", "-q", "--allow-empty", "-m", "side"]);
+    git(at, &["checkout", "-q", "main"]);
+    git(at, &["add", "dir/new"]);
+    git(at, &["merge", "-q", "-s", "ours", "--no-commit", "side"]);
+}
+
+#[test]
+#[should_panic(expected = "doesn't carry out push to a tag that is there")]
+fn a_push_moves_no_tag() {
+    let (folder, served) = (small(), RunFolder::new());
+    let at = folder.path();
+    let to = served.path().display().to_string();
+    git(served.path(), &["init", "-q", "--bare"]);
+    git(at, &["push", "-q", &to, "v1"]);
+    git(at, &["commit", "-q", "--allow-empty", "-m", "second"]);
+    git(at, &["tag", "-f", "v1"]);
+    git(at, &["push", "-q", &to, "v1"]);
+}
+
+#[test]
+#[should_panic(expected = "under the setting receive.denydeletes=true")]
+fn a_push_obeys_or_refuses_the_settings_of_the_other_side() {
+    let (folder, served) = (small(), RunFolder::new());
+    git(served.path(), &["init", "-q", "--bare"]);
+    git(served.path(), &["config", "receive.denyDeletes", "true"]);
+    let to = served.path().display().to_string();
+    git(folder.path(), &["push", "-q", &to, "main"]);
+}
+
+#[test]
+fn a_circle_of_symbolic_refs_is_no_ref() {
+    let folder = small();
+    for (name, to) in [("a", "b"), ("b", "a")] {
+        let file = folder.path().join(".git/refs/heads").join(name);
+        fs::write(file, format!("ref: refs/heads/{to}\n")).expect("write");
+    }
+    let moved = git_try(folder.path(), &["update-ref", "refs/heads/a", "HEAD"]);
+    assert!(moved.is_err());
 }
 
 /// A served repository and a clone with one changed and one staged file.
@@ -1144,7 +1083,6 @@ fn files_written_over_a_conflict_end_it() {
             side.git("repo", add);
             side.git("repo", "ls-files --stage");
             side.git("repo", "commit --no-edit");
-            side.git("repo", "log -1 --format=%B");
         });
     }
 }

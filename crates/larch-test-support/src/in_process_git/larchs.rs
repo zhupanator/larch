@@ -2,12 +2,9 @@
 
 use std::{fmt::Write as _, io::Write as _};
 
-use git2::{BranchType, Direction, FetchOptions, Oid, Remote, Repository};
+use git2::{Direction, FetchOptions, Oid, Remote, Repository};
 
-use super::{
-    Answer, Call, commit_of, create::drop_empty_sections, parse, remotes::check_served, said,
-    unsupported,
-};
+use super::{Answer, Call, commit_of, parse, remotes::check_served, said, unsupported};
 
 impl Call<'_> {
     /// [`Call::run`], with these forms.
@@ -32,8 +29,9 @@ impl Call<'_> {
                 instead(&["clone", from, to])
             }
             ("checkout", ["--no-track", "-b", name, start]) => {
-                instead(&["checkout", "-b", name, start])?;
-                unfollow(&self.open_to_change()?, name)
+                // A branch of a remote is followed by its name alone.
+                let start = commit_of(&self.open()?, start)?.id().to_string();
+                instead(&["checkout", "-b", name, &start])
             }
             ("add", ["--", path]) if path.starts_with(":(literal)") => {
                 let path = path.trim_start_matches(":(literal)");
@@ -119,18 +117,6 @@ impl Call<'_> {
         }
         Ok(printed)
     }
-}
-
-/// Drop what the branch `name`, which was just made, follows.
-fn unfollow(repository: &Repository, name: &str) -> Answer {
-    let mut branch = repository
-        .find_branch(name, BranchType::Local)
-        .map_err(said)?;
-    if branch.upstream().is_ok() {
-        branch.set_upstream(None).map_err(said)?;
-        drop_empty_sections(&repository.commondir().join("config"))?;
-    }
-    Ok(String::new())
 }
 
 /// Fetch the commit `id`, which no ref need name, into the ref `into`.

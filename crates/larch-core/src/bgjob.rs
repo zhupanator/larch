@@ -103,7 +103,9 @@ const REGISTRY_TEARDOWN_GRACE_MS_KEY: &str = "TEARDOWN_GRACE_MS";
 const MAX_SLUG_LENGTH: usize = 97;
 const MAX_RUN_ID_LENGTH: usize = 128;
 const RECOVERY_LEASE_MALFORMED_STALE_AFTER: Duration = Duration::from_secs(5);
-const TEST_PHASE_BARRIER_TIMEOUT: Duration = Duration::from_secs(30);
+/// Only ends a barrier that no test will release any more. A test on a busy machine
+/// once took more than 30 seconds between its arming and its release.
+const TEST_PHASE_BARRIER_TIMEOUT: Duration = Duration::from_mins(5);
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A parsed recovery-lease path state while the claim lock is held.

@@ -243,8 +243,7 @@ fn wait_with_run_id(sandbox: &Sandbox, step: &str, tmpdir: &Path, run_id: &str) 
     String::from_utf8(output).expect("utf8 retryable wait stdout")
 }
 
-/// Poll `bgjob wait` until it stops reporting `WAIT`.
-/// Wait until the job has ended. The time is short, since many a job's program
+/// Poll `bgjob wait` until it stops reporting `WAIT`. The time is short, since many a job's program
 /// would end by itself a little later.
 fn wait_until_settled(sandbox: &Sandbox, step: &str, tmpdir: &Path) -> String {
     wait_until_settled_within(DEADLINE, sandbox, step, tmpdir)

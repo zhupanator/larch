@@ -2,22 +2,23 @@
 //! of a review (#9797): host calls, characters of output, and checks run again
 //! with nothing changed between. `fixtures/checks-run.txt` lists each case.
 //!
-//! Through larch every number is measured, from the real command over a real
-//! `make`. By hand the output is measured, and the host and the agent follow
-//! two fixed rules, taken from #10053: the host shows a failed command's first
-//! and last 5,000 characters and no path to the rest, and a check whose status
-//! a pipe hid, or whose failure was cut, has to run again to be read.
+//! `make` is answered here: `tests/checks_run.rs` starts the real one and holds
+//! how it ends. Through larch every number is measured. By hand the output is
+//! measured, and the host and the agent follow two fixed rules, taken from
+//! #10053: the host shows a failed command's first and last 5,000 characters
+//! and no path to the rest, and a check whose status a pipe hid, or whose
+//! failure was cut, has to run again to be read.
 #[cfg(test)]
 mod checks_tests {
     use super::super::host_calls::{Caller, Form, HostCall, of_verb};
-    use crate::checks_run_commands::{RunArguments, answer, page_of};
-    use clap::Parser;
-    use std::{
-        fmt::Write as _,
-        fs,
-        path::Path,
-        process::{Command, Stdio},
+    use crate::{
+        checks_run_commands::{RunArguments, answer, page_of},
+        programs::with_test_programs,
     };
+    use clap::Parser;
+    use larch_core::ProcessOutput;
+    use larch_test_support::{AnsweringRunner, ProcessOutputBuilder};
+    use std::{fmt::Write as _, fs, path::Path, sync::Arc};
 
     /// What the host shows of a failed command.
     const HOST_CHARS: usize = 10_000;
@@ -27,8 +28,6 @@ mod checks_tests {
     /// first and shows less output the longer it is, and each page names both,
     /// so neither may follow the machine's.
     const PATH_LENGTH: usize = 160;
-    /// What GNU make 4 names before the failed target, and make 3.81 doesn't.
-    const MAKE_PLACE: &str = "Makefile:2: ";
 
     #[derive(Parser)]
     struct Line {
@@ -78,6 +77,22 @@ mod checks_tests {
         },
     ];
 
+    /// What `make rust-check` ends with.
+    fn made(case: &Case) -> ProcessOutput {
+        let mut said =
+            "RUST_CLIPPY_CHANGED_PATHS=a.rs\nRUST_CLIPPY_SELECTED_PACKAGES=x\nRUST_CLIPPY_SELECTED_TARGETS=\nRUST_CLIPPY_COMMAND=cargo clippy --locked\n"
+                .to_owned();
+        let mut errors = output(case);
+        let ended = if case.failures == 0 {
+            said.push_str("RUST_CLIPPY_HOOK_RAN=true\n");
+            ProcessOutputBuilder::success()
+        } else {
+            errors.push_str("make: *** [rust-check] Error 101\n");
+            ProcessOutputBuilder::failure(2)
+        };
+        ended.stdout(said).stderr(errors).build()
+    }
+
     fn output(case: &Case) -> String {
         let mut text = String::new();
         for n in 0..case.built {
@@ -121,30 +136,10 @@ mod checks_tests {
         }
         fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").expect("HEAD");
         fs::create_dir_all(&step).expect("step");
-        fs::write(repo.join("out"), output(case)).expect("output");
-        let end = if case.failures == 0 {
-            "echo RUST_CLIPPY_HOOK_RAN=true"
-        } else {
-            "exit 101"
-        };
-        fs::write(
-            repo.join("Makefile"),
-            format!("rust-check:\n\t@printf '%s\\n' RUST_CLIPPY_CHANGED_PATHS=a.rs RUST_CLIPPY_SELECTED_PACKAGES=x RUST_CLIPPY_SELECTED_TARGETS= 'RUST_CLIPPY_COMMAND=cargo clippy --locked'; cat out >&2; {end}\n"),
-        )
-        .expect("makefile");
 
         // By hand.
-        let by_hand = Command::new("make") // lint-subprocess-via-runner: ok the check as an agent runs it by hand
-            .arg("rust-check")
-            .current_dir(&repo)
-            .env_remove("MAKEFLAGS")
-            .stdin(Stdio::null())
-            .output()
-            .expect("make");
-        let raw = String::from_utf8([by_hand.stdout, by_hand.stderr].concat())
-            .expect("text")
-            .replace(MAKE_PLACE, "");
-        assert_eq!(by_hand.status.success(), case.failures == 0);
+        let made = made(case);
+        let raw = String::from_utf8([made.stdout(), made.stderr()].concat()).expect("text");
         let failed = case.failures > 0;
         let shown = if failed {
             raw.len().min(HOST_CHARS)
@@ -177,8 +172,12 @@ mod checks_tests {
             "make",
             "rust-check",
         ];
+        let answers = AnsweringRunner::new(move |asked| {
+            (asked.line() == ["make", "rust-check"]).then(|| made.clone())
+        });
+        let line = Line::try_parse_from(line).expect("line");
         let (first, exit) =
-            answer(&Line::try_parse_from(line).expect("line").run).expect("started");
+            with_test_programs(Arc::new(answers), || answer(&line.run)).expect("started");
         assert_eq!(exit == 0, !failed, "{first}");
         assert!(first.len() <= 8_000, "{first}");
         // A failure is told by its first line, however the call ends.
@@ -207,10 +206,10 @@ mod checks_tests {
             "{}: {hand_calls} -> {} calls, {hand_chars} -> {} characters, {again} -> {} repeats; every line {} calls, {} characters\n",
             case.name,
             calls("checks run", 1),
-            first.replace(MAKE_PLACE, "").len(),
+            first.len(),
             runs - 1,
             calls("checks run", 1 + pages),
-            all.replace(MAKE_PLACE, "").len(),
+            all.len(),
         )
     }
 
@@ -224,7 +223,6 @@ mod checks_tests {
 
     #[test]
     fn checks_through_larch_cost_what_is_listed_and_repeat_nothing() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let rows: String = CASES.iter().map(row).collect();
         let listed: String = include_str!("fixtures/checks-run.txt")
             .lines()

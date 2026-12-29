@@ -3600,69 +3600,83 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
 const CLEAN_INSTALL_PARTITION_COUNT: usize = 12;
 
 #[test]
-fn rust_owned_selector_matrix_partition_0_enters_through_verified_clean_install_script() {
+fn rust_owned_selector_matrix_partition_0_dispatches_in_the_executable() {
     assert_clean_install_partition(0);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_1_enters_through_verified_clean_install_script() {
+fn rust_owned_selector_matrix_partition_1_dispatches_in_the_executable() {
     assert_clean_install_partition(1);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_2_enters_through_verified_clean_install_script() {
+fn rust_owned_selector_matrix_partition_2_dispatches_in_the_executable() {
     assert_clean_install_partition(2);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_3_enters_through_verified_clean_install_script() {
+fn rust_owned_selector_matrix_partition_3_dispatches_in_the_executable() {
     assert_clean_install_partition(3);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_4_enters_through_verified_clean_install_script() {
+fn rust_owned_selector_matrix_partition_4_dispatches_in_the_executable() {
     assert_clean_install_partition(4);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_5_enters_through_verified_clean_install_script() {
+fn rust_owned_selector_matrix_partition_5_dispatches_in_the_executable() {
     assert_clean_install_partition(5);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_6_enters_through_verified_clean_install_script() {
+fn rust_owned_selector_matrix_partition_6_dispatches_in_the_executable() {
     assert_clean_install_partition(6);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_7_enters_through_verified_clean_install_script() {
+fn rust_owned_selector_matrix_partition_7_dispatches_in_the_executable() {
     assert_clean_install_partition(7);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_8_enters_through_verified_clean_install_script() {
+fn rust_owned_selector_matrix_partition_8_dispatches_in_the_executable() {
     assert_clean_install_partition(8);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_9_enters_through_verified_clean_install_script() {
+fn rust_owned_selector_matrix_partition_9_dispatches_in_the_executable() {
     assert_clean_install_partition(9);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_10_enters_through_verified_clean_install_script() {
+fn rust_owned_selector_matrix_partition_10_dispatches_in_the_executable() {
     assert_clean_install_partition(10);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_11_enters_through_verified_clean_install_script() {
+fn rust_owned_selector_matrix_partition_11_dispatches_in_the_executable() {
     assert_clean_install_partition(11);
 }
+
+/// The domain whose commands the launcher reads, to hold a run to its installation.
+/// It passes on those of every other domain unread, as
+/// [`the_launcher_reads_the_words_of_one_domain_alone`] shows.
+const LAUNCHER_READS: &str = "implement-epic";
+
+/// Cases of other domains that go through the launcher too: without an argument,
+/// with several, and with a refusal of the command's own.
+const THROUGH_THE_LAUNCHER: [&str; 4] = [
+    "clean-install-session-require-plugin-root",
+    "clean-install-kv-get",
+    "clean-install-run-log-write",
+    "clean-install-issue-create-one",
+];
 
 /// Record what the executable answers to the launcher's two questions.
 ///
 /// The launcher asks them before every command. The wrapper repeats the answers,
-/// so the cases of one partition start the executable once each for them.
+/// so all cases together start the executable once each for them.
 fn record_launcher_answers(fixture: &CleanInstallFixture) -> PathBuf {
     let answers = fixture.home.with_file_name("answers");
     fs::create_dir(&answers).expect("create launcher answers");
@@ -3682,13 +3696,53 @@ fn record_launcher_answers(fixture: &CleanInstallFixture) -> PathBuf {
     answers
 }
 
+/// Each case starts the executable itself, as the launcher does. A launcher that
+/// every case went through took six programs for each, and did the same for all
+/// domains but one (#10063).
 fn assert_clean_install_partition(partition: usize) {
     let fixture = clean_install_fixture();
-    let answers = record_launcher_answers(&fixture);
+    fs::write(&fixture.events, b"").expect("clear clean-install event log");
     for (index, case) in CLEAN_INSTALL_CASES.iter().copied().enumerate() {
         if index % CLEAN_INSTALL_PARTITION_COUNT != partition {
             continue;
         }
+        let launcher = clean_install_command(&fixture, case, None);
+        let mut command = Command::new(&fixture.binary);
+        // After `/bin/bash larch.sh`.
+        command.args(launcher.get_args().skip(1));
+        for (name, value) in launcher.get_envs() {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        let output = command.output().expect("run selector");
+        assert_eq!(
+            output.status.code(),
+            Some(case.expected_exit()),
+            "{} failed: {}",
+            case.id,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let events = fs::read_to_string(&fixture.events).expect("read clean-install events");
+        assert_eq!(events, "", "{} started larch again", case.id);
+        assert!(!fixture.root.join("bin/larch").exists(), "{}", case.id);
+    }
+}
+
+/// The launcher asks the executable for its version and identity, and then hands
+/// it the command word for word.
+#[test]
+fn the_verified_clean_install_script_dispatches_what_it_is_given() {
+    let fixture = clean_install_fixture();
+    let answers = record_launcher_answers(&fixture);
+    let mut ran = [0; 2];
+    for case in CLEAN_INSTALL_CASES.iter().copied() {
+        let read = case.domain == LAUNCHER_READS;
+        if !read && !THROUGH_THE_LAUNCHER.contains(&case.id) {
+            continue;
+        }
+        ran[usize::from(read)] += 1;
         fs::write(&fixture.events, b"").expect("clear clean-install event log");
         let output = clean_install_command(&fixture, case, None)
             .env("CLEAN_INSTALL_ANSWERS", &answers)
@@ -3704,17 +3758,91 @@ fn assert_clean_install_partition(partition: usize) {
         let events = fs::read_to_string(&fixture.events).expect("read clean-install events");
         let lines: Vec<&str> = events.lines().collect();
         let expected_dispatch = clean_install_dispatch(&fixture, case);
-        assert_eq!(lines.first(), Some(&"--version"), "{}", case.id);
-        assert_eq!(lines.get(1), Some(&"bootstrap self-check"), "{}", case.id);
         assert_eq!(
-            lines.get(2),
-            Some(&expected_dispatch.as_str()),
+            lines,
+            ["--version", "bootstrap self-check", &expected_dispatch],
             "{}",
             case.id
         );
-        assert_eq!(lines.len(), 3, "{}", case.id);
         assert!(!fixture.root.join("bin/larch").exists(), "{}", case.id);
     }
+    assert_eq!(ran[0], THROUGH_THE_LAUNCHER.len());
+    assert!(ran[1] > 0, "no case of {LAUNCHER_READS}");
+}
+
+/// Every line of `scripts/larch.sh` that a command's words reach before its domain
+/// is known. Only [`LAUNCHER_READS`] and the script's own three actions are asked
+/// for, and `kept_root`, before the `$2`, is a run's. So a case of any other
+/// domain needs no launcher of its own. A new line here needs one if it asks more.
+#[test]
+#[allow(
+    clippy::literal_string_with_formatting_args,
+    reason = "the lines are the shell's"
+)]
+fn the_launcher_reads_the_words_of_one_domain_alone() {
+    let launcher = fs::read_to_string(repo_root().join("scripts/larch.sh")).expect("launcher");
+    let words = regex::Regex::new(r"\$\{?[#!]?[0-9@*#]|\bshift\b|\bBASH_ARG").expect("pattern");
+    let reads = |function: &str| -> Vec<&str> {
+        let start = format!("\n{function}() {{\n");
+        let (_, body) = launcher.split_once(&start).expect("function");
+        let (body, _) = body.split_once("\n}\n").expect("its end");
+        let lines = body.lines().map(str::trim);
+        lines.filter(|line| words.is_match(line)).collect()
+    };
+    let mut inside = false;
+    let outside = launcher.lines().filter(|line| {
+        let opens = line.ends_with("() {") || line.ends_with("() (");
+        inside = opens || inside && !matches!(*line, "}" | ")");
+        !inside && words.is_match(line) && !line.starts_with('#')
+    });
+    assert_eq!(outside.collect::<Vec<_>>(), [r#"main "$@""#]);
+    assert_eq!(
+        reads("main"),
+        [
+            r#"if [ "${1:-}" = "--preflight-release" ]; then"#,
+            r#"[ "$#" -eq 2 ] || die "--preflight-release requires exactly one version""#,
+            r#"preflight_release "$2" true"#,
+            r#"if [ "${1:-}" = "--release-executable" ]; then"#,
+            r#"[ "$#" -eq 2 ] || die "--release-executable requires exactly one version""#,
+            r#"preflight_release "$2" false"#,
+            r#"if [ "${1:-}" = "--latest-stable-version" ]; then"#,
+            r#"[ "$#" -eq 1 ] || die "--latest-stable-version accepts no arguments""#,
+            r#"check_patch "$@""#,
+            r#"check_run_pins "${override:-$plugin_root/bin/larch}" "$@""#,
+            r#"if [ "$2" = loop-start ]; then"#,
+            r#"run_binary "$kept_root/bin/larch" "$@""#,
+            r#"run_binary "$override" "$@""#,
+            r#"run_binary "$binary_path" "$@""#,
+            r#"run_binary "$binary_path" "$@""#,
+            r#"run_binary "$binary_path" "$@""#,
+        ]
+    );
+    assert_eq!(
+        reads("check_patch"),
+        [
+            r#"local script_root="${BASH_SOURCE[0]:-$0}" override="${LARCH_BINARY:-}""#,
+            r#"if [ "${1:-}" != implement-epic ] || [ "$#" -lt 2 ] || ! root_of_move "$plugin_root" "${@:2}"; then"#,
+        ]
+    );
+    // Every other domain leaves the function at the third line.
+    assert_eq!(
+        reads("check_run_pins")[..3],
+        [
+            r#"local candidate="$1""#,
+            "shift",
+            r#"[ "${1:-}" = implement-epic ] && [ "$#" -ge 2 ] || return 0"#,
+        ]
+    );
+    assert_eq!(
+        reads("run_binary"),
+        [
+            r#"local candidate="$1""#,
+            "shift",
+            r#"if [ "${1:-}" = implement-epic ] && [ "${2:-}" = loop-end ] && [ -f "$epic_loop/sessions.tsv" ] \"#,
+            r#"run_loop_end "$candidate" "$@""#,
+            r#"exec "$candidate" "$@""#,
+        ]
+    );
 }
 
 /// The installed launcher refuses each retired operation while parsing, before
@@ -5437,7 +5565,7 @@ fi
 exec "$real_larch" "$@"
 "#;
     let real_larch = shell_quote(path_text(Path::new(env!("CARGO_BIN_EXE_larch"))));
-    // Every selector of the matrix starts it three times.
+    // Every case that goes through the launcher starts it three times.
     write_program(
         &wrapper,
         &wrapper_source.replace("__REAL_LARCH__", &real_larch),

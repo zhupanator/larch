@@ -1,0 +1,117 @@
+//! The commands as they are run, each with a state directory of the test's own.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
+use std::process::{Command, Output};
+
+/// What a command of the driver says, and whether it succeeded.
+fn larch_validate(home: &Path, arguments: &[&str]) -> (bool, String) {
+    let ended = Command::new(env!("CARGO_BIN_EXE_larch-validate"))
+        .args(arguments)
+        .current_dir(home.join("clone"))
+        .env("HOME", home)
+        .env("LARCH_VALIDATE_STATE", home.join("state"))
+        .env("LARCH_VALIDATE_TOOLS", home.join("tools"))
+        .output()
+        .expect("the driver");
+    let text = String::from_utf8_lossy(&ended.stdout).into_owned();
+    (ended.status.success(), text)
+}
+
+fn git(clone: &Path, arguments: &[&str]) {
+    let status = Command::new("git")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(arguments)
+        .current_dir(clone)
+        .status()
+        .expect("git");
+    assert!(status.success(), "git {arguments:?}");
+}
+
+/// Every pinned tool, as far as it tells its version.
+fn tools(bin: &Path) {
+    fs::create_dir_all(bin).expect("directory");
+    let pins = include_str!("../src/pins.rs");
+    let values = |field: &str| -> Vec<String> {
+        pins.lines()
+            .filter_map(|line| line.trim().strip_prefix(field)?.strip_suffix("\","))
+            .map(ToOwned::to_owned)
+            .collect()
+    };
+    for (name, version) in values("name: \"").iter().zip(values("version: \"")) {
+        let program = bin.join(name);
+        fs::write(&program, format!("#!/bin/sh\necho {version}\n")).expect("tool");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+}
+
+#[test]
+fn a_quick_run_begins_and_a_validation_is_started_and_waited_for() {
+    let home = tempfile::tempdir().expect("home");
+    let home = home.path();
+    tools(&home.join("tools/bin"));
+    let clone = home.join("clone");
+    let workflows = clone.join(".github/workflows");
+    fs::create_dir_all(&workflows).expect("directory");
+    fs::create_dir(clone.join("crates")).expect("directory");
+    fs::write(clone.join(".gitignore"), "target\n").expect("file");
+    for name in ["lint", "agent-linters"] {
+        fs::write(workflows.join(format!("requirements-{name}.txt")), "").expect("file");
+    }
+    git(&clone, &["init", "--quiet"]);
+    // It doesn't exist, so a validation ends before its first check.
+    let origin = home.join("origin").display().to_string();
+    git(&clone, &["remote", "add", "origin", &origin]);
+    git(&clone, &["add", "."]);
+    git(&clone, &["commit", "--quiet", "--message", "One"]);
+    git(&clone, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+    let (_, quick) = larch_validate(home, &["quick"]);
+    assert!(clone.join("target/validate/quick/lock").exists(), "{quick}");
+
+    let (started, text) = larch_validate(home, &["start"]);
+    assert!(started, "{text}");
+    let (_, result) = larch_validate(home, &["wait"]);
+    assert!(result.starts_with("FAIL git ls-remote failed"), "{result}");
+}
+
+/// Run a shell with the name `name`, in which `HOME` is a directory that has a
+/// driver. It asks for the target that ends an old supervisor, and then goes on.
+/// `ps` shows its words as those of a program.
+fn asked_by(name: &str, verb: &str) -> Output {
+    let home = tempfile::Builder::new().prefix("a b").tempdir();
+    let home = home.expect("home");
+    let watch = home.path().join("watch");
+    fs::create_dir(&watch).expect("directory");
+    fs::write(watch.join("larch-validate"), "").expect("a driver");
+    let script = "make -C \"$1\" validate-watch-worker\necho goes on\n";
+    fs::write(home.path().join(verb), script).expect("a script");
+    Command::new("/bin/sh")
+        .arg0(name.replace("HOME", &home.path().display().to_string()))
+        .arg(verb)
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .current_dir(&home)
+        .env_remove("MAKEFLAGS")
+        .env_remove("MAKELEVEL")
+        .output()
+        .expect("a shell")
+}
+
+#[test]
+fn the_supervisor_of_an_older_branch_is_ended_and_nothing_else() {
+    let ended = asked_by("HOME/watch/larch-validate", "supervise");
+    assert_eq!(ended.status.signal(), Some(15), "{ended:?}");
+    for (name, verb) in [
+        ("HOME/watch/larch-validate", "start"),
+        ("/bin/sh", "supervise"),
+        ("/bin/sh", "larch-validate supervise x"),
+        ("/bin/sh HOME/watch/larch-validate", "supervise"),
+    ] {
+        let other = asked_by(name, verb);
+        assert!(other.status.success(), "{name} {verb}: {other:?}");
+        assert!(other.stdout.ends_with(b"goes on\n"), "{other:?}");
+    }
+}

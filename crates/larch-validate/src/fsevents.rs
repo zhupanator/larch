@@ -101,17 +101,6 @@ pub fn keep(host: &dyn Host, queue: &Queue, request: &Request, told: &str) -> Re
         .map_err(|error| format!("{HISTORY}: {error}"))
 }
 
-/// A status without the line above, for what is published about the code.
-pub fn without_line(status: &str) -> &str {
-    let text = status.trim_end();
-    let last = text.rfind('\n').map_or(0, |at| at + 1);
-    if text[last..].starts_with(NAME) {
-        &text[..last]
-    } else {
-        status
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,25 +179,5 @@ mod tests {
         let why = host.capture(&step).expect_err("it never ends");
         assert!(why.ends_with("and was stopped"), "{why}");
         assert!(began.elapsed() < CALL / 2);
-    }
-
-    #[test]
-    fn only_its_own_last_line_is_taken_from_a_status() {
-        let own = "fseventsd of this Mac: 1M footprint";
-        for (status, rest) in [
-            (format!("FAIL a\nb\n{own}\n"), "FAIL a\nb\n".to_owned()),
-            (format!("FAIL a\n{own}\nc\n"), format!("FAIL a\n{own}\nc\n")),
-            (
-                "FAIL a\nfseventsd: b\n".into(),
-                "FAIL a\nfseventsd: b\n".into(),
-            ),
-            (
-                "MACHINE fseventsd grew\n".into(),
-                "MACHINE fseventsd grew\n".into(),
-            ),
-            (String::new(), String::new()),
-        ] {
-            assert_eq!(without_line(&status), rest);
-        }
     }
 }

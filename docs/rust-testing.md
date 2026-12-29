@@ -414,6 +414,21 @@ installed vendor program.
 A live-smoke test keeps your own environment when it runs with `--ignored` and
 its `LARCH_LIVE_…=1` switch.
 
+### Flushes to disk
+
+A build with debug assertions, which every test build and the `larch` that tests
+start are, doesn't wait until the disk has a file. The tests write to folders that
+are deleted seconds later, so the wait protects nothing, and it took most of their
+time on a Mac (#10131). Only the wait is left out: the temporary file, its mode,
+the rename and all handling of errors stay.
+
+`crates/larch-core/src/durable.rs` is the one place that flushes, and `clippy.toml`
+refuses `sync_all` and `sync_data` elsewhere. A release build always flushes. That
+is decided when it is compiled, so no variable or file can turn it off, and
+`crates/larch-core/tests/durable.rs` builds the module as releases are built to
+prove it. A test shows that code asks for a flush with `durable::flushes_asked`.
+Don't use a debug build of larch for work that must outlast a crash of the Mac.
+
 ## Coverage and CI
 
 Coverage is CI-only. The required Rust jobs currently divide ownership as

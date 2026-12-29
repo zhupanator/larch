@@ -25,6 +25,7 @@ const CARGO_CLI: &str = "cargo";
 const WORKSPACE_INPUTS: &[&str] = &[
     "Cargo.lock",
     "Cargo.toml",
+    "clippy.toml",
     "deny.toml",
     "rust-toolchain.toml",
 ];
@@ -1241,7 +1242,12 @@ mod tests {
 
     #[test]
     fn cargo_configuration_inputs_force_a_workspace_lint() {
-        for input in [".cargo/config.toml", "deny.toml", "rust-toolchain.toml"] {
+        for input in [
+            ".cargo/config.toml",
+            "clippy.toml",
+            "deny.toml",
+            "rust-toolchain.toml",
+        ] {
             match classify_changed_paths(&[input.to_owned()]).expect("classify") {
                 PlanKind::Workspace(_) => {}
                 PlanKind::Packages(_) => panic!("{input} must force a workspace lint"),

@@ -19,6 +19,7 @@ pub mod debate;
 pub mod design;
 mod difficulty;
 mod difficulty_calibration;
+pub mod durable;
 mod env_file;
 pub mod epic_forge;
 mod error;

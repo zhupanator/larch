@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::checks::{self, Places};
 use crate::children;
+use crate::fsevents::{self, Look};
 use crate::git::{Checkout, Git};
 use crate::host::{Host, Step};
 use crate::pins::{DEADLINE_S, EXPECTED_RUN_S, MACHINE_RETRIES, MACHINE_WAIT_S, RESUME_PERCENT};
@@ -25,6 +26,8 @@ pub const CANCEL: &str = "cancel";
 /// What failed besides the check that `status` names, for who waits here. No
 /// second run has confirmed it, so it is in no text that is published.
 pub const FAILED_TOO: &str = "failed-too";
+/// The line of each run about `fseventsd`, since old requests are removed.
+const HISTORY: &str = "fseventsd.log";
 const SIGN_OF_LIFE_S: u64 = 300;
 
 pub struct Settings {
@@ -80,13 +83,24 @@ pub fn hold(host: &dyn Host, queue: &Queue, limit_kib: u64) -> Result<Option<Str
 impl Worker<'_> {
     /// Do the request and write its status. The text is what a waiter prints.
     pub fn work(&self) -> Result<(), String> {
-        let status = match self.validate() {
+        let mut found = None;
+        let status = match self.validate(&mut found) {
             Ok(how) => format!("PASS {how}\n"),
             Err(Stop::Failed(why)) => format!("FAIL {why}\n"),
             Err(Stop::Machine(why) | Stop::Broken(why)) => format!("MACHINE {why}\n"),
         };
+        // A look that failed is not tried again.
+        let found = found.map(|before| match before {
+            Ok(before) => fsevents::line(Some(&before), &fsevents::look(self.host)),
+            failed => fsevents::line(None, &failed),
+        });
+        if let Some(line) = &found {
+            self.progress(line);
+        }
         self.progress(status.lines().next().unwrap_or_default());
-        self.request.end(&status)?;
+        let line = found.map_or_else(String::new, |line| format!("{line}\n"));
+        self.request.end(&format!("{status}{line}"))?;
+        self.keep(line.trim_end());
         self.start_checks(&status);
         if status.starts_with("PASS") {
             match self.git().prune(&self.wanted) {
@@ -96,6 +110,17 @@ impl Worker<'_> {
             }
         }
         Ok(())
+    }
+
+    fn keep(&self, found: &str) {
+        if found.is_empty() {
+            return;
+        }
+        let name = self.request.directory.file_name().unwrap_or_default();
+        let line = format!("{} {} {found}", self.host.now(), name.to_string_lossy());
+        if let Err(why) = append(&self.queue.root.join(HISTORY), &line) {
+            self.progress(&format!("{HISTORY}: {why}"));
+        }
     }
 
     /// Start the check of each pull request that an asker named, once the code
@@ -135,10 +160,14 @@ impl Worker<'_> {
         Git::new(self.host, &self.root)
     }
 
-    fn validate(&self) -> Result<String, Stop> {
+    /// `found` gets what is seen of `fseventsd` before the checks.
+    fn validate(&self, found: &mut Option<Result<Look, String>>) -> Result<String, Stop> {
         self.unchanged()?;
         let mut paused = 0;
         self.wait_for_turn(&mut paused)?;
+        let look = fsevents::look(self.host);
+        self.progress(&fsevents::line(None, &look));
+        *found = Some(look);
         let began = self.host.now();
         for attempt in 0..=MACHINE_RETRIES {
             match self.attempt(began) {
@@ -286,7 +315,7 @@ impl Worker<'_> {
             }
         }
         Ok(Stop::Machine(format!(
-            "{why}. The code was not judged and there is no receipt. Restart the Mac, or wait until the memory has fallen; until then no automatic request is accepted"
+            "{why}. The code was not judged and there is no receipt. Restart the Mac: this memory was not seen to fall by itself. Until it has fallen no automatic request is accepted"
         )))
     }
 
@@ -419,13 +448,7 @@ impl Worker<'_> {
         let number = self.signs.get().0 + 1;
         self.signs.set((number, now));
         // Progress is telling, not checking: a full disk shows in the checks.
-        if let Ok(mut file) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.request.path("progress"))
-        {
-            let _ = writeln!(file, "{now} {line}");
-        }
+        let _ = append(&self.request.path("progress"), &format!("{now} {line}"));
         for entry in fs::read_dir(self.request.path("keep"))
             .into_iter()
             .flatten()
@@ -445,6 +468,11 @@ impl Worker<'_> {
             self.progress(line);
         }
     }
+}
+
+fn append(path: &Path, line: &str) -> std::io::Result<()> {
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "{line}")
 }
 
 fn ended_by_another(status: &str) -> Stop {
@@ -720,7 +748,9 @@ mod tests {
         let cancel = scene.request.path(CANCEL);
         scene.host.appears.replace(Some((2, cancel)));
         let status = result(&scene, false);
-        assert_eq!(status, "FAIL cancelled after its last check\n");
+        let mut lines = status.lines();
+        assert_eq!(lines.next(), Some("FAIL cancelled after its last check"));
+        assert!(lines.all(|line| line.starts_with("fseventsd of this Mac: ")));
         assert!(!scene.host.was_asked("git push"));
     }
 
@@ -732,7 +762,7 @@ mod tests {
         scene.host.lasting.replace(both);
         scene.host.appears.replace(Some((20, cancel)));
         let status = result(&scene, false);
-        assert_eq!(status, "FAIL cancelled during clippy, build\n");
+        assert!(status.starts_with("FAIL cancelled during clippy, build\nfseventsd of this Mac: "));
         assert_eq!(scene.host.signalled().len(), 2);
         assert!(!scene.request.path("children").exists());
     }
@@ -863,6 +893,56 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// The count alone neither fails nor holds up a validation.
+    #[test]
+    fn a_high_count_of_switches_is_told_and_changes_nothing() {
+        let scene = scene(false, "");
+        let count = Cell::new(fsevents::RESTART_SWITCHES);
+        let answer = scene.host.take_answer();
+        scene.host.answers(move |line| {
+            if !line.starts_with("top ") {
+                return answer(line);
+            }
+            count.set(count.get() + 7);
+            Some((Some(0), format!("5 {} 17M fseventsd\n", count.get())))
+        });
+        let status = result(&scene, false);
+        assert!(status.starts_with("PASS"), "{status}");
+        assert_eq!(scene.host.clock.get(), 0, "it waited");
+        let told = status.lines().last().expect("a line");
+        let wanted = "80000014 context switches (7 during this run). Restart the Mac";
+        assert!(told.contains(wanted), "{told}");
+        let progress = fs::read_to_string(scene.request.path("progress")).expect("progress");
+        assert!(progress.contains("80000007 context switches. Restart the Mac"));
+        assert!(progress.contains(told), "{progress}");
+        let history = fs::read_to_string(scene.queue.root.join(HISTORY)).expect("a history");
+        assert_eq!(history, format!("0 000000000001-x {told}\n"));
+    }
+
+    #[test]
+    fn a_stuck_look_is_not_tried_again_and_ends_no_validation() {
+        let scene = scene(false, "");
+        scene.host.hanging.set(Some("top -l"));
+        let status = result(&scene, false);
+        assert!(status.starts_with("PASS"), "{status}");
+        assert!(status.contains("fseventsd of this Mac: not read: `top -l`"));
+        let asked = scene.host.asked.borrow();
+        assert_eq!(
+            asked.iter().filter(|line| line.starts_with("top")).count(),
+            1
+        );
+    }
+
+    /// Such a request did no check, so there is nothing to tell of it.
+    #[test]
+    fn a_request_that_never_gets_its_turn_looks_at_nothing() {
+        let scene = scene(false, "");
+        fs::write(scene.request.path(CANCEL), "").expect("a cancel");
+        assert_eq!(result(&scene, false), "FAIL cancelled before it began\n");
+        assert!(!scene.host.was_asked("top"));
+        assert!(!scene.queue.root.join(HISTORY).exists());
     }
 
     #[test]

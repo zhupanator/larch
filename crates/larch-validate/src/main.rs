@@ -9,6 +9,7 @@ mod children;
 mod covered;
 #[cfg(test)]
 mod fake;
+mod fsevents;
 mod git;
 mod host;
 mod pins;

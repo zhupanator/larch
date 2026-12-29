@@ -118,6 +118,15 @@ The native dependencies beyond those of the TLS and parser crates:
   which CI builds. The crates are MIT or Apache-2.0; libgit2 itself is GPL-2.0 with
   an exception that allows linking it into any program.
 
+- `larch-unit-test-starts` holds one C file that stands in for functions of the C
+  library in the unit test executable of `larch-cli`, and fails a test that starts a
+  program (#10149). Rust can do that only with `unsafe`, which the workspace forbids.
+  It needs a C compiler and the system's C library, and nothing else. Its targets
+  are those of the tests, macOS and Linux with glibc; CI builds and probes it on
+  Linux, and a developer's Mac on macOS. It is a dev-dependency of `larch-cli` alone,
+  so no release contains it: `crates/larch-test-support/tests/dependencies.rs` checks
+  that, and `crates/larch-cli/tests/unit_test_starts.rs` looks into the built `larch`.
+
 Feature flags describe real build variants. Do not add flags for speculative
 future use or use a feature to weaken a security check. Keep release builds on
 one reviewed feature set unless CI builds and tests every supported variant.

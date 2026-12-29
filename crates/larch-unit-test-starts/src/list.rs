@@ -32,14 +32,19 @@ pub fn rows(list: &str) -> Result<Vec<Row<'_>>, String> {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || "_:-.+".contains(c))
         };
-        if ![test, mode, program].into_iter().all(plain) || program.len() > 63 {
+        if ![test, mode, program].into_iter().all(plain) || program.len() > 255 {
             return Err(wrong("not a test, a mode and a program"));
         }
-        // `3`, or `2-4` where the number isn't in the test's hands.
-        let (least, most) = starts.split_once('-').unwrap_or((starts, starts));
-        let number = |digits: &str| digits.parse().map_err(|_| wrong("not a number of starts"));
-        let (least, most) = (number(least)?, number(most)?);
-        if most == 0 || least > most || reason.trim().is_empty() {
+        // `0-1` is for a start that isn't in the test's hands.
+        let (least, most) = if starts == "0-1" {
+            (0, 1)
+        } else {
+            let exact = starts
+                .parse()
+                .map_err(|_| wrong("not a number of starts"))?;
+            (exact, exact)
+        };
+        if most == 0 || reason.trim().is_empty() {
             return Err(wrong("no start or no reason"));
         }
         let row = Row {

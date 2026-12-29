@@ -551,19 +551,24 @@ It protects from accidents, not from intent. It doesn't see:
 - what an allowed program starts itself;
 - a start inside another shared library, such as `system()` or `popen()` of the
   C library;
-- a run with `LARCH_COLLECT_GIT`, whose purpose is to ask the installed `git`
-  ([the stored answers](#stored-answers-of-git-in-a-whole-run)): there it is off;
+- `git` in a run with `LARCH_COLLECT_GIT`, whose purpose is to ask the installed one
+  ([the stored answers](#stored-answers-of-git-in-a-whole-run)): there it is let
+  through, and nothing else is;
+- a start that a thread left behind makes once the process has begun to end;
 - the unit tests of other crates;
-- which test asked, where a thread serves several tests: it has the allowance of the
-  test that made it;
+- which test asked, where a thread serves several tests, as in a runtime that they
+  share: it has the allowance of the test that made it. While that test runs, a start
+  that another test asks of this thread counts for it, and passes if it is listed;
 - the full name of a test that isn't on the list, when many tests share a
   process: Linux keeps 15 bytes of a thread's name and macOS 63. The program's
   name is always whole. Run the tests with `cargo nextest`, or one alone, for the
   test's name.
 
 `larch lint rule subprocess-via-runner` covers the source of every crate: each
-start there needs the runner or a reason on its line. It doesn't see a start
-that a dependency makes, or a constructor hidden in a macro's own syntax.
+start there needs the runner or a reason on its line. It also refuses the names
+of threads that the guard takes for its orders. It doesn't see a start that a
+dependency makes, one hidden in a macro's own syntax, or `exec()` in a file that names
+neither `CommandExt` nor `MetadataCommand`.
 [The count of starts](test-program-starts.md) sees integration tests too.
 
 ### One process for many tests

@@ -9,7 +9,7 @@ use larch_unit_test_starts::starting_programs;
 const GUARD: &str = "larch-unit-test-starts: ";
 
 /// The probe, whether it ends well, and what the guard says.
-const PROBES: [(&str, bool, &[&str]); 18] = [
+const PROBES: [(&str, bool, &[&str]); 21] = [
     ("probe_nothing", true, &[]),
     ("probe_listed", true, &[]),
     ("probe_failed_launches", true, &[]),
@@ -73,6 +73,17 @@ const PROBES: [(&str, bool, &[&str]); 18] = [
             "started true, which isn't on its list",
         ],
     ),
+    (
+        "probe_starts_at_the_end",
+        false,
+        &["started true, which isn't on its list"],
+    ),
+    ("probe_failures_at_the_end", true, &[]),
+    (
+        "probe_named_self",
+        false,
+        &["started another program named self, which isn't on its list"],
+    ),
     ("probe_many", false, &["and 4 more starts"]),
     ("probe_panics", false, &["the test's own words"]),
 ];
@@ -121,9 +132,16 @@ fn each_probe_ends_as_it_should() {
 #[test]
 fn a_run_that_collects_answers_of_git_may_start_programs() {
     let _starts = starting_programs();
-    let mut run = probe("probe_swallowed");
+    let mut run = probe("probe_swallowed_git");
     let end = run.env("LARCH_COLLECT_GIT", "/no/such/file").output();
     assert!(end.expect("start the probe").status.success());
+    // Neither an empty name nor another program is one of such a run.
+    let mut run = probe("probe_swallowed_git");
+    let end = run.env("LARCH_COLLECT_GIT", "").output();
+    assert_eq!(end.expect("start the probe").status.code(), Some(101));
+    let mut run = probe("probe_swallowed");
+    let end = run.env("LARCH_COLLECT_GIT", "/no/such/file").output();
+    assert_eq!(end.expect("start the probe").status.code(), Some(101));
 }
 
 #[test]
@@ -194,6 +212,62 @@ fn probe_inherited() {
 #[ignore = "a probe"]
 fn probe_swallowed() {
     let _ = Command::new("true").status();
+}
+
+#[test]
+#[ignore = "a probe"]
+fn probe_swallowed_git() {
+    let folder = std::env::temp_dir().join(format!("starts-{}", std::process::id()));
+    std::fs::create_dir(&folder).expect("a folder");
+    std::os::unix::fs::symlink("/usr/bin/true", folder.join("git")).expect("a link");
+    let _ = Command::new(folder.join("git")).status();
+    std::fs::remove_dir_all(&folder).expect("removed");
+}
+
+/// Starts go on while the process ends.
+#[test]
+#[ignore = "a probe"]
+fn probe_starts_at_the_end() {
+    let (go, wait) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        loop {
+            let _ = Command::new("true").status();
+            let _ = fork_and_start("true");
+            let _ = go.send(());
+        }
+    });
+    wait.recv().expect("the first two");
+}
+
+/// As above, with launches that fail: none of them counts.
+#[test]
+#[ignore = "a probe"]
+fn probe_failures_at_the_end() {
+    let (go, wait) = mpsc::channel::<()>();
+    for _ in 0..4 {
+        let go = go.clone();
+        thread::spawn(move || {
+            loop {
+                assert!(fork_and_start("no-such-program").is_err());
+                let _ = go.send(());
+            }
+        });
+    }
+    wait.recv().expect("the first");
+}
+
+/// Another executable of this name isn't the test executable.
+#[test]
+#[ignore = "a probe"]
+fn probe_named_self() {
+    let _starts = starting_programs();
+    let own = std::env::current_exe().expect("this executable");
+    assert!(Command::new(own).arg("--list").output().is_ok());
+    let folder = std::env::temp_dir().join(format!("starts-{}", std::process::id()));
+    std::fs::create_dir(&folder).expect("a folder");
+    std::os::unix::fs::symlink("/usr/bin/true", folder.join("self")).expect("a link");
+    assert!(Command::new(folder.join("self")).status().is_ok());
+    std::fs::remove_dir_all(&folder).expect("removed");
 }
 
 #[test]

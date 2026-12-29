@@ -172,6 +172,8 @@ mod run_log_publication_commands;
 mod runtime_entrypoint;
 mod scout_commands;
 mod session_artifact_support;
+#[cfg(test)]
+mod unit_test_starts;
 mod validate_merged_commands;
 #[rustfmt::skip]
 mod run_log_flush_commands;

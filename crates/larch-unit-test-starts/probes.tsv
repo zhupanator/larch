@@ -1,6 +1,6 @@
 # test	mode	program	starts	reason
-a_run_that_collects_answers_of_git_may_start_programs	-	self	1	starts a probe
-each_probe_ends_as_it_should	-	self	18	starts the probes
+a_run_that_collects_answers_of_git_may_start_programs	-	self	3	starts the probes
+each_probe_ends_as_it_should	-	self	21	starts the probes
 probe_budget	-	true	1	a probe: one start is allowed, two follow at a time
 probe_ended	-	true	1	a probe: an allowance ends
 probe_failed_launches	-	no-such-program	0-1	a probe: launches that fail don't count
@@ -10,6 +10,7 @@ probe_inherited	-	true	3	a probe: threads have the allowance of their maker
 probe_left_open	-	true	1	a probe: nobody ends the allowance
 probe_listed	-	self	1	a probe: the executable itself
 probe_listed	-	true	2	a probe: both ways to start
+probe_named_self	-	self	1	a probe: another program has the name
 probe_neighbour	-	true	1	a probe: a thread of another test
 probe_other_program	-	true	1	a probe: a program beside the listed one
 probe_panics	-	true	2	a probe: a test that fails comes to fewer starts, and says why itself

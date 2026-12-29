@@ -14,6 +14,7 @@ fn main() {
         fs::read_to_string(name).unwrap_or_else(|error| panic!("{name}: {error}"))
     });
     println!("cargo:rerun-if-changed=src/list.rs");
+    println!("cargo:rerun-if-changed=src/guard.c");
     let (mut groups, mut rows, mut before) = (String::new(), String::new(), 0);
     let (mut group_count, mut row_count) = (0, 0);
     for (name, text) in LISTS.iter().zip(&texts) {

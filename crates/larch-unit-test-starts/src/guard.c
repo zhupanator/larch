@@ -8,11 +8,14 @@
 // tells the violations. One start is refused, and ends the process: an exec without
 // a fork, which would replace the process and all that is known here.
 //
-// Between fork and exec only atomics, `stat` and `write` are used.
+// Each start has a record of its own from before its launch: then it is decided
+// whose start it is and whether that test has its allowance. Between fork and exec
+// only atomics, `stat`, `clock_gettime` and `write` are used.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -20,71 +23,95 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
 
-// Written by build.rs from starts.tsv: `struct row { int group; const char *program; int least, most; }
-// rows[ROWS]` and `const char *const groups[GROUPS]`.
+// Written by build.rs from starts.tsv: `struct row { int group; const char *program; int least,
+// most; } rows[ROWS]` and `const char *const groups[GROUPS]`.
 #include "table.h"
 
-#define VIOLATIONS 64
-#define NAME 64
-#define TEST 256
+#define STARTS 4096  // records of one process, those of failed launches too
+#define LINES 64     // violations that are told one by one
+#define NAME 256     // more than a file's name or a listed test's has
 #define SAY(text) (void)!write(STDERR_FILENO, text, sizeof text - 1)
 
-enum { FREE, TENTATIVE, DONE };
-
-struct violation {
-  atomic_int state;
-  char program[NAME], thread[TEST];
+enum {
+  CLAIMED,    // its maker writes it
+  LAUNCHING,  // the real function runs
+  FORKED,     // there is a child, which has not called exec
+  EXECUTING,  // the child called exec: it became the program unless it says FAILED
+  STARTED,
+  FAILED,
 };
 
-// Shared with forked children, which count an exec before it.
-static struct {
-  atomic_int lost, twice, left;
-  atomic_int counts[ROWS + 1];
-  struct violation violations[VIOLATIONS];
-} *shared;
+struct start {
+  atomic_int state;
+  atomic_int pid;     // of a forked child
+  atomic_long since;  // milliseconds: when it became FORKED or EXECUTING
+  int group;          // whose allowance was open at the launch, 0 for none
+  char program[NAME], asker[NAME];
+};
 
+// Shared with forked children, which go on with a record of their parent.
 static struct {
-  atomic_int open, complete;
-  atomic_uint generation;
-} opened[GROUPS + 1];
+  atomic_int next, lost, twice, left;
+  // How often each group was opened and closed: odd while it is open.
+  atomic_uint opened[GROUPS + 1];
+  atomic_int failed[GROUPS + 1];
+  struct start starts[STARTS];
+} *shared;
 
 // The allowance of a thread: that of the thread which made it, or one that
 // `starting_programs` gave it.
 struct allowance {
-  int group;  // from 1, 0 for none
-  unsigned generation;
-  int owner;  // the thread that `starting_programs` gave it, not one made by it
-  char by[NAME];  // the first named thread among those that made this one
+  int group;       // from 1, 0 for none
+  unsigned opening;  // the group's number when it was given: another one is another opening
+  int owner;       // the thread that `starting_programs` gave it, not one made by it
+  char by[64];     // the first named thread among those that made this one
 };
 static __thread struct allowance mine;
+static __thread struct start *forked;  // in a forked child, its record
 
 static pid_t process;
 static dev_t own_device;
 static ino_t own_file;
+static int collects;  // answers of the installed git: see settle()
 
+typedef void *(*thread_body)(void *);
 static int (*real_spawn)(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const[], char *const[]);
 static int (*real_spawnp)(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const[], char *const[]);
 static int (*real_execve)(const char *, char *const[], char *const[]);
 static int (*real_execvp)(const char *, char *const[]);
 static pid_t (*real_fork)(void);
-static int (*real_thread)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+static int (*real_thread)(pthread_t *, const pthread_attr_t *, thread_body, void *);
+static int (*real_join)(pthread_t, void **);
+#ifdef __linux__
+static int (*real_execvpe)(const char *, char *const[], char *const[]);
+static int (*real_fexecve)(int, char *const[], char *const[]);
+static int (*real_execveat)(int, const char *, char *const[], char *const[], int);
+#endif
+
+static long now(void) {
+  struct timespec time;
+  clock_gettime(CLOCK_MONOTONIC, &time);
+  return time.tv_sec * 1000L + time.tv_nsec / 1000000;
+}
 
 static const char *base(const char *path) {
   const char *slash = strrchr(path, '/');
   return slash ? slash + 1 : path;
 }
 
-// The name on the list: the last part of the path, `self` for this executable.
+// The name on the list: the last part of the path, `self` for this executable alone.
 static const char *listed(const char *file) {
   struct stat found;
   if (strchr(file, '/') && !stat(file, &found) && found.st_dev == own_device && found.st_ino == own_file) return "self";
-  return base(file);
+  return strcmp(base(file), "self") ? base(file) : "another program named self";
 }
 
 static void copy(char *to, size_t size, const char *from) {
@@ -96,102 +123,159 @@ static void copy(char *to, size_t size, const char *from) {
 // Remember the name of this thread for a report. The name of a test holds its module.
 // Linux cuts it short, so there a worker keeps its maker's.
 static void know_thread(void) {
-  char name[NAME] = "";
+  char name[sizeof mine.by] = "";
   if (pthread_getname_np(pthread_self(), name, sizeof name)) return;
-  if (strstr(name, "::") || !*mine.by) copy(mine.by, NAME, name);
+  if (strstr(name, "::") || !*mine.by) copy(mine.by, sizeof mine.by, name);
 }
 
-// `starting_programs` tells its thread's allowance by a thread that it makes and
-// waits for: safe Rust has no other way to call C. `starts:<n>` gives the thread's
-// maker the allowance of group n, `stops:<n>` ends it, and so does `fails:<n>` in a
-// test that panics.
-static void obey(const char *name, struct allowance *maker) {
-  int start = !strncmp(name, "starts:", 7), stop = !strncmp(name, "stops:", 6), fail = !strncmp(name, "fails:", 6);
-  if (!start && !stop && !fail) return;
-  int group = atoi(strchr(name, ':') + 1);
-  if (group < 1 || group > GROUPS) return;
-  if (!start) {
-    atomic_store(&opened[group].complete, stop);
-    atomic_store(&opened[group].open, 0);
-    maker->group = maker->owner = 0;
-  } else if (maker->group || atomic_exchange(&opened[group].open, 1)) {
-    atomic_fetch_add(&shared->twice, 1);
-  } else {
-    maker->group = group;
-    maker->owner = 1;
-    maker->generation = atomic_fetch_add(&opened[group].generation, 1) + 1;
-  }
+// A new record of a start that this thread makes, or NULL when there is no room.
+static struct start *record(void) {
+  int at = atomic_fetch_add(&shared->next, 1);
+  if (at >= STARTS) return NULL;
+  struct start *start = &shared->starts[at];
+  int open = mine.group && atomic_load(&shared->opened[mine.group]) == mine.opening;
+  start->group = open ? mine.group : 0;
+  copy(start->asker, NAME, mine.group ? groups[mine.group - 1] : *mine.by ? mine.by : "a thread without a name");
+  return start;
 }
 
-// The row that allows this thread to start `program`, or -1.
-static int row_of(const char *program) {
-  if (!mine.group || !atomic_load(&opened[mine.group].open) || atomic_load(&opened[mine.group].generation) != mine.generation) return -1;
+static void now_is(struct start *start, int state) {
+  if (!start) return;
+  atomic_store(&start->since, now());
+  atomic_store(&start->state, state);
+}
+
+// The row that allows a start, or -1.
+static int row_of(const struct start *start) {
   for (int i = 0; i < ROWS; i++)
-    if (rows[i].group == mine.group && !strcmp(rows[i].program, program)) return i;
+    if (start->group && rows[i].group == start->group && !strcmp(rows[i].program, start->program)) return i;
   return -1;
 }
 
-static const char *asker(void) {
-  if (mine.group) return groups[mine.group - 1];
-  return *mine.by ? mine.by : "a thread without a name";
-}
-
-// Count a start: the counter or record to take back if it fails.
-struct counted {
-  atomic_int *counter;
-  struct violation *violation;
+// `starting_programs` tells the allowance of its thread by the name of a thread that
+// it makes and joins: safe Rust has no other way to call C. `starts:<n>` gives the
+// thread that joins it the allowance of group n, `stops:<n>` ends that, and so does
+// `fails:<n>` in a test that panics. Only that thread's own storage is written, by
+// itself.
+struct order {
+  pthread_t thread;
+  char word;  // the third letter of the name: a, o or i; 0 where there is none
+  int group;
 };
+static struct order orders[16];
+static pthread_mutex_t orders_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static struct counted count(const char *program, int state) {
-  int row = row_of(program);
-  if (row >= 0) {
-    atomic_fetch_add(&shared->counts[row], 1);
-    return (struct counted){&shared->counts[row], NULL};
-  }
-  for (int i = 0; i < VIOLATIONS; i++) {
-    struct violation *v = &shared->violations[i];
-    int none = FREE;
-    if (atomic_load(&v->state) != FREE || !atomic_compare_exchange_strong(&v->state, &none, TENTATIVE)) continue;
-    copy(v->program, NAME, program);
-    copy(v->thread, TEST, asker());
-    atomic_store(&v->state, state);
-    return (struct counted){NULL, v};
-  }
-  atomic_fetch_add(&shared->lost, 1);
-  return (struct counted){&shared->lost, NULL};
+// Take the order that `thread` left.
+static struct order order_of(pthread_t thread) {
+  struct order found = {.word = 0};
+  pthread_mutex_lock(&orders_lock);
+  for (size_t i = 0; i < sizeof orders / sizeof *orders; i++)
+    if (orders[i].word && pthread_equal(orders[i].thread, thread)) {
+      found = orders[i];
+      orders[i].word = 0;
+    }
+  pthread_mutex_unlock(&orders_lock);
+  return found;
 }
 
-static void take_back(struct counted it) {
-  if (it.counter) atomic_fetch_sub(it.counter, 1);
-  if (it.violation) atomic_store(&it.violation->state, FREE);
+static void leave_order(void) {
+  char name[sizeof mine.by] = "", word[7] = "", more = 0;
+  int group = 0;
+  if (pthread_getname_np(pthread_self(), name, sizeof name)) return;
+  if (sscanf(name, "%6[a-z]:%d%c", word, &group, &more) != 2 || group < 1 || group > GROUPS) return;
+  if (strcmp(word, "starts") && strcmp(word, "stops") && strcmp(word, "fails")) return;
+  // The third letter tells the words apart.
+  struct order order = {pthread_self(), word[2], group};
+  int left = 0;
+  pthread_mutex_lock(&orders_lock);
+  for (size_t i = 0; i < sizeof orders / sizeof *orders && !left; i++)
+    if (!orders[i].word) {
+      orders[i] = order;
+      left = 1;
+    }
+  pthread_mutex_unlock(&orders_lock);
+  if (!left) atomic_fetch_add(&shared->twice, 1);
+}
+
+static void obey(struct order order) {
+  atomic_uint *opened = &shared->opened[order.group];
+  if (order.word == 'a') {
+    unsigned number = atomic_load(opened);
+    if (mine.group || number % 2 || !atomic_compare_exchange_strong(opened, &number, number + 1)) {
+      atomic_fetch_add(&shared->twice, 1);
+      return;
+    }
+    mine.group = order.group;
+    mine.opening = number + 1;
+    mine.owner = 1;
+  } else if (mine.owner && mine.group == order.group) {
+    if (order.word == 'i') atomic_store(&shared->failed[order.group], 1);
+    unsigned number = mine.opening;
+    atomic_compare_exchange_strong(opened, &number, number + 1);
+    mine.group = mine.owner = 0;
+  }
+}
+
+// Whether the child `pid` is no more: also one that nobody waited for yet.
+static int gone(pid_t pid) {
+  siginfo_t end = {0};
+  if (!waitid(P_PID, (id_t)pid, &end, WEXITED | WNOHANG | WNOWAIT)) return end.si_pid == pid;
+  return kill(pid, 0) && errno == ESRCH;
+}
+
+// What became of a start: STARTED or FAILED. One that is under way is waited for: at most
+// ten seconds for the launch itself, one for an exec to say that it failed.
+static int outcome(struct start *start) {
+  for (long begun = now();; usleep(500)) {
+    int state = atomic_load(&start->state);
+    if (state == STARTED || state == FAILED) return state;
+    if (state == CLAIMED || state == LAUNCHING) {
+      if (now() - begun > 10000) return STARTED;
+      continue;
+    }
+    pid_t pid = atomic_load(&start->pid);
+    if ((pid && gone(pid)) || now() - atomic_load(&start->since) > 1000) {
+      state = atomic_load(&start->state);
+      return state == EXECUTING || state == STARTED ? STARTED : FAILED;
+    }
+  }
 }
 
 static void settle(void) {
-  // A run that compares the stored answers of git with the installed one
-  // (`make check-whole-run-git`) is no run of unit tests: git is what it is for.
-  if (getpid() != process || getenv("LARCH_COLLECT_GIT")) return;
-  int bad = 0;
-  for (int i = 0; i < VIOLATIONS; i++)
-    // A tentative one is an exec that didn't return, since its child is gone or runs the program.
-    if (atomic_load(&shared->violations[i].state) != FREE) {
-      fprintf(stderr, "larch-unit-test-starts: %s started %s, which isn't on its list\n", shared->violations[i].thread, shared->violations[i].program);
-      bad = 1;
-    }
+  if (getpid() != process) return;
+  int counts[ROWS + 1] = {0}, violations = 0, bad = 0;
+  // Those until now: a thread that goes on would keep this from its end.
+  int all = atomic_load(&shared->next), lost = atomic_load(&shared->lost);
+  for (int i = 0; i < STARTS && i < all; i++) {
+    struct start *start = &shared->starts[i];
+    if (outcome(start) == FAILED) continue;
+    int row = row_of(start);
+    if (row >= 0) counts[row]++;
+    // A run that compares the stored answers of git with the installed one
+    // (`make check-whole-run-git`) is no run of unit tests: git is what it is for.
+    else if (collects && !strcmp(start->program, "git"))
+      continue;
+    else if (++violations <= LINES)
+      fprintf(stderr, "larch-unit-test-starts: %s started %s, which isn't on its list\n", start->asker, start->program);
+  }
+  if (violations > LINES) lost += violations - LINES;
   for (int i = 0; i < ROWS; i++) {
-    int n = atomic_load(&shared->counts[i]);
+    int n = counts[i], group = rows[i].group;
     if (n > rows[i].most)
-      fprintf(stderr, "larch-unit-test-starts: %s started %s %d times, at most %d are on its list\n", groups[rows[i].group - 1], rows[i].program, n, rows[i].most);
-    else if (n < rows[i].least && atomic_load(&opened[rows[i].group].complete))
-      fprintf(stderr, "larch-unit-test-starts: %s started %s %d times, at least %d are on its list: lower it\n", groups[rows[i].group - 1], rows[i].program, n, rows[i].least);
+      fprintf(stderr, "larch-unit-test-starts: %s started %s %d times, at most %d are on its list\n", groups[group - 1], rows[i].program, n, rows[i].most);
+    // Also for a test that ends its process itself. One that panicked has perhaps not
+    // come to all of its starts.
+    else if (n < rows[i].least && atomic_load(&shared->opened[group]) && !atomic_load(&shared->failed[group]))
+      fprintf(stderr, "larch-unit-test-starts: %s started %s %d times, at least %d are on its list: lower it\n", groups[group - 1], rows[i].program, n, rows[i].least);
     else
       continue;
     bad = 1;
   }
-  int lost = atomic_load(&shared->lost), twice = atomic_load(&shared->twice), left = atomic_load(&shared->left);
+  int twice = atomic_load(&shared->twice), left = atomic_load(&shared->left);
   if (lost) fprintf(stderr, "larch-unit-test-starts: and %d more starts\n", lost);
   if (twice) fprintf(stderr, "larch-unit-test-starts: a test had its allowance twice at a time\n");
   if (left) fprintf(stderr, "larch-unit-test-starts: a test ended without the end of its allowance\n");
-  if (!bad && !lost && !twice && !left) return;
+  if (!bad && !violations && !lost && !twice && !left) return;
   fprintf(stderr, "larch-unit-test-starts: FAILED, whatever the tests say. A unit test starts no program: see docs/rust-testing.md, \"Programs in unit tests\"\n");
   fflush(NULL);
   _exit(101);
@@ -220,62 +304,96 @@ static void set_up(void) {
   own_device = found.st_dev;
   own_file = found.st_ino;
   process = getpid();
+  const char *file = getenv("LARCH_COLLECT_GIT");
+  collects = file && *file;
   real_spawn = real("posix_spawn");
   real_spawnp = real("posix_spawnp");
   real_execve = real("execve");
   real_execvp = real("execvp");
   real_fork = real("fork");
   real_thread = real("pthread_create");
+  real_join = real("pthread_join");
+#ifdef __linux__
+  real_execvpe = real("execvpe");
+  real_fexecve = real("fexecve");
+  real_execveat = dlsym(RTLD_NEXT, "execveat");  // since glibc 2.34
+#endif
   shared = page;
 }
 
 // Another constructor may make a thread before this one runs, so each function asks too.
 __attribute__((constructor)) static void start(void) { set_up(); }
 
-static int spawned(int result, const char *file) {
-  if (!result) count(listed(file), DONE);
+static struct start *launch(const char *file) {
+  set_up();
+  know_thread();
+  struct start *start = record();
+  if (!start) return NULL;
+  copy(start->program, NAME, listed(file));
+  now_is(start, LAUNCHING);
+  return start;
+}
+
+static int launched(struct start *start, int result) {
+  if (!start && !result) atomic_fetch_add(&shared->lost, 1);
+  now_is(start, result ? FAILED : STARTED);
   return result;
 }
 
 int posix_spawn(pid_t *restrict pid, const char *restrict file, const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *restrict attributes, char *const v[restrict], char *const env[restrict]) {
-  set_up();
-  know_thread();
-  return spawned(real_spawn(pid, file, actions, attributes, v, env), file);
+  struct start *start = launch(file);
+  return launched(start, real_spawn(pid, file, actions, attributes, v, env));
 }
 
 int posix_spawnp(pid_t *restrict pid, const char *restrict file, const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *restrict attributes, char *const v[restrict], char *const env[restrict]) {
-  set_up();
-  know_thread();
-  return spawned(real_spawnp(pid, file, actions, attributes, v, env), file);
+  struct start *start = launch(file);
+  return launched(start, real_spawnp(pid, file, actions, attributes, v, env));
 }
 
 // What the child needs is known before it is there: a thread's storage may be made on first use.
 pid_t fork(void) {
   set_up();
   know_thread();
-  return real_fork();
+  struct start *start = record(), *before = forked;
+  forked = start;
+  now_is(start, FORKED);
+  pid_t pid = real_fork();
+  if (!pid) return pid;
+  int error = errno;
+  forked = before;
+  if (start && pid > 0) atomic_store(&start->pid, pid);
+  if (start && pid < 0) now_is(start, FAILED);
+  errno = error;
+  return pid;
 }
 
-static struct counted before_exec(const char *file) {
+static void before_exec(const char *file) {
   if (getpid() == process) {
     SAY("larch-unit-test-starts: FAILED: a test replaces its own process by ");
     (void)!write(STDERR_FILENO, file, strlen(file));
     SAY("\n");
     _exit(101);
   }
-  return count(listed(file), TENTATIVE);
+  if (forked) {
+    copy(forked->program, NAME, listed(file));
+    atomic_store(&forked->pid, getpid());
+  } else {
+    atomic_fetch_add(&shared->lost, 1);
+  }
+  now_is(forked, EXECUTING);
 }
 
-static int after_exec(struct counted it, int result) {
+static int after_exec(int result) {
   int error = errno;
-  take_back(it);
+  if (!forked) atomic_fetch_sub(&shared->lost, 1);
+  now_is(forked, FAILED);
   errno = error;
   return result;
 }
 
 int execve(const char *file, char *const v[], char *const env[]) {
-  struct counted it = before_exec(file);
-  return after_exec(it, real_execve(file, v, env));
+  before_exec(file);
+  return after_exec(real_execve(file, v, env));
 }
 
 int execv(const char *file, char *const v[]) {
@@ -284,14 +402,32 @@ int execv(const char *file, char *const v[]) {
 }
 
 int execvp(const char *file, char *const v[]) {
-  struct counted it = before_exec(file);
-  return after_exec(it, real_execvp(file, v));
+  before_exec(file);
+  return after_exec(real_execvp(file, v));
 }
 
+#ifdef __linux__
+int execvpe(const char *file, char *const v[], char *const env[]) {
+  before_exec(file);
+  return after_exec(real_execvpe(file, v, env));
+}
+
+int fexecve(int file, char *const v[], char *const env[]) {
+  before_exec("a file that is open");
+  return after_exec(real_fexecve(file, v, env));
+}
+
+int execveat(int directory, const char *file, char *const v[], char *const env[], int flags) {
+  before_exec(*file ? file : "a file that is open");
+  if (!real_execveat) errno = ENOSYS;
+  return after_exec(real_execveat ? real_execveat(directory, file, v, env, flags) : -1);
+}
+#endif
+
 struct thread {
-  void *(*run)(void *);
+  thread_body run;
   void *argument;
-  struct allowance given, *maker;
+  struct allowance given;
 };
 
 static void *begin(void *given) {
@@ -299,15 +435,15 @@ static void *begin(void *given) {
   free(given);
   mine = thread.given;
   mine.owner = 0;
+  // Nobody joined an earlier thread of this number: what it left is nobody's.
+  order_of(pthread_self());
   void *result = thread.run(thread.argument);
-  char name[NAME] = "";
   // The value of `starting_programs` was forgotten or put away: nobody has it now.
   if (mine.owner) {
-    atomic_store(&opened[mine.group].open, 0);
     atomic_fetch_add(&shared->left, 1);
+    obey((struct order){.word = 'o', .group = mine.group});
   }
-  // Its maker waits for a thread of these names, so `maker` is still there.
-  if (!pthread_getname_np(pthread_self(), name, sizeof name)) obey(name, thread.maker);
+  leave_order();
   return result;
 }
 
@@ -316,8 +452,17 @@ int pthread_create(pthread_t *restrict id, const pthread_attr_t *restrict attrib
   know_thread();
   struct thread *thread = malloc(sizeof *thread);
   if (!thread) return EAGAIN;
-  *thread = (struct thread){run, argument, mine, &mine};
+  *thread = (struct thread){run, argument, mine};
   int result = real_thread(id, attributes, begin, thread);
   if (result) free(thread);
   return result;
+}
+
+int pthread_join(pthread_t id, void **result) {
+  set_up();
+  int error = real_join(id, result);
+  if (error) return error;
+  struct order order = order_of(id);
+  if (order.word) obey(order);
+  return 0;
 }

@@ -155,7 +155,7 @@ The three `[[exceptions]]` rows cover `/design`, `/review` and `/status` until t
 
 There are four pre-commit-driven paths:
 
-- **CI**: The `lint` job runs `make lint-only` (repo-wide pre-commit over all files) with dedicated-job hooks skipped. `agent-lint`, `agnix`, and `lintlang` share the consolidated `agent-lint` job; `shellcheck` and `gitleaks` have dedicated jobs. CI owns every exhaustive Rust operation: `rust-lint` runs format and Clippy, `rust-deny` runs dependency policy in parallel, and the parallel coverage jobs own the full workspace tests, doctests, coverage, repository policy, plugin projection validation, Linux executable, and bootstrap integration checks. `rust-full-lcov-tool` prepares the pinned LCOV runtime while those producers run. The required `rust-coverage` job validates the selected execution topology and owns the full-mode LCOV merge and line gate. The required `rust-gate` job runs independently after `rust-lint`, `rust-deny`, and the raw execution producers, so it does not add another runner hop after `rust-coverage`. CI runs regression harnesses through the two-cell `test-harnesses` matrix (`make test-harnesses-1` and `make test-harnesses-2`) instead of one serial harness job. Non-secret-scan jobs use sparse checkouts. `gitleaks` and `trufflehog` check out all files, with the history that the PR adds. Remote run archives pass the run-log scrubber before publication and are not fetched into CI. Local `make lint` runs regression harnesses, Rust policy rules, and pre-commit. CI also runs `contains-pins`.
+- **CI**: The `lint` job runs `make lint-only` (repo-wide pre-commit over all files) with dedicated-job hooks skipped. `agent-lint`, `agnix`, and `lintlang` share the consolidated `agent-lint` job; `shellcheck` and `gitleaks` have dedicated jobs. CI owns every exhaustive Rust operation: `rust-lint` runs format and Clippy, `rust-deny` runs dependency policy in parallel, and the parallel coverage jobs own the full workspace tests, doctests, coverage, repository policy, plugin projection validation, Linux executable, and bootstrap integration checks. The required `rust-coverage` job validates the selected execution topology and owns the full-mode coverage report and line gate. The required `rust-gate` job runs independently after `rust-lint`, `rust-deny`, and the raw execution producers, so it does not add another runner hop after `rust-coverage`. CI runs regression harnesses through the two-cell `test-harnesses` matrix (`make test-harnesses-1` and `make test-harnesses-2`) instead of one serial harness job. Non-secret-scan jobs use sparse checkouts. `gitleaks` and `trufflehog` check out all files, with the history that the PR adds. Remote run archives pass the run-log scrubber before publication and are not fetched into CI. Local `make lint` runs regression harnesses, Rust policy rules, and pre-commit. CI also runs `contains-pins`.
 
   Pull requests, merge groups, and manual dispatches run this validation
   workflow with cache restores only. A normal `main` push runs the separate
@@ -251,7 +251,7 @@ For full Rust coverage shards, use the same dev skill with an explicit target
 count:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" rebalance-tests run --kind rust --n-rust-shards 4
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" rebalance-tests run --kind rust --n-rust-shards 16
 ```
 
 Rust mode reads complete jobs-API cohorts for the configured
@@ -333,8 +333,7 @@ required context is source-bound to the GitHub Actions integration (`15368`):
 
 Do not require a matrix leg or a conditional implementation detail. In
 particular, `rust-selection`, `rust-lint`, `rust-deny`,
-`rust-full-lcov-tool`, `rust-full-shards`, `rust-full-policy`,
-`rust-full-whole-run-git`, `rust-partial`, and
+every `rust-full-*` job, `rust-partial`, and
 `rust-skip` are inputs to the stable Rust aggregates, not proof that every
 required Rust obligation ran.
 

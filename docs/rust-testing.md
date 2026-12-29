@@ -174,7 +174,7 @@ archive by its manifest.
   stored file becomes the folder of the test.
 - `make store-git` writes every archive with the installed `git`, and
   `make check-stored-git` compares them with new ones. CI runs the check in
-  `rust-lint`, on full runs for pull requests and after each merge. No test runs
+  `rust-full-whole-run-git` for pull requests, and in `rust-lint` after each merge. No test runs
   either.
 - `test_data/git/changes/` also holds `answers.txt`: what `git` answered about
   its commits, merge bases, merges and conflicts when it was stored. A test of
@@ -690,44 +690,50 @@ follows:
 - `rust-lint` runs format and Clippy with incremental compilation and dev/test
   debug output disabled.
 - `rust-deny` runs the locked all-feature dependency policy in parallel.
-- Together, `rust-full-shards`, `rust-full-policy` and `rust-full-whole-run-git`
-  are the full-mode producers; `rust-partial` and `rust-skip` are the mutually exclusive
-  alternatives. `rust-coverage` is the stable required aggregate and
-  full-mode LCOV gate. Under `if: always()`, it validates the selected mode and
-  every mode result, then passes only when the selected mode succeeds and the
-  alternatives are skipped. Full mode also requires successful
-  `rust-full-lcov-tool` preparation before it performs the merge and line gate
-  described below. `rust-gate` independently validates `rust-lint`,
-  `rust-deny`, and the raw producer-result shape without waiting for
-  `rust-coverage`; both stable checks are required, so a red producer or LCOV
-  threshold failure blocks the merge queue. The selected producer also runs
-  the bootstrap integration consumer before `rust-coverage` reports success.
+- Three jobs, `rust-full-unit-programs`, `rust-full-integration-programs` and
+  `rust-full-other-programs`, build the coverage-instrumented test programs:
+  the unit tests of `larch-cli`, its integration tests with `larch` itself, and
+  the other crates. They run on machines of their own, since rustc works on one
+  crate with little more than one core, and start before the selection has
+  decided. Each uploads a nextest archive for the jobs of its own run. In
+  partial and skip mode nothing uses them, and no check judges them.
+- `rust-full-shards`, `rust-full-policy`, `rust-full-whole-run-git` and
+  `rust-full-doctests` are the other full-mode producers; `rust-partial` and
+  `rust-skip` are the mutually exclusive alternatives. `rust-coverage` is the
+  stable required aggregate and full-mode coverage gate. Under `if: always()`,
+  it validates the selected mode and the results of the jobs that add to the
+  coverage, then passes only when they succeed and the alternatives are skipped.
+  `rust-gate` independently validates `rust-lint`, `rust-deny`, and all
+  producers, without waiting for `rust-coverage`. Both checks are required, so a
+  red producer or too low a coverage blocks the merge. The selected producer
+  also runs the bootstrap integration consumer before `rust-coverage` reports
+  success.
 - The `rust-full-shards` matrix owns the full locked-workspace test coverage.
-  Four cells run `cargo llvm-cov nextest` with disjoint
-  `--partition hash:N/4` partitions and upload distinct LCOV reports. Shard 1
-  alone runs workspace doctests and plugin projection validation and stages
-  cache candidates. `rust-full-policy`
-  runs beside the four cells. It builds only the instrumented `larch` binary,
-  runs the single `larch lint all` scan, and uploads its LCOV and per-rule
-  timing artifacts. `rust-full-whole-run-git` runs beside them too. It compares
-  [the stored answers of git](#stored-answers-of-git-in-a-whole-run) in a build
-  without coverage, and uploads nothing. `rust-full-lcov-tool` starts beside those producers. It
-  installs the exact pinned Ubuntu LCOV package, archives only the package-owned
-  runtime files and dependencies installed or updated by that transaction,
-  verifies the extracted LCOV 2.0 runtime, and uploads a checksum-bound
-  same-run tool artifact.
-  `rust-coverage` downloads that artifact and exactly five same-run LCOV reports
-  in one artifact operation. It verifies the tool checksum, archive paths,
-  runtime version, exact report paths, and report count. The prepared LCOV 2.0
-  merger combines the reports with five-way parallelism, then the job applies
-  the 88% line threshold to the canonical `LF`/`LH` totals in that
-  merged report without parsing the input set a second time.
-  After coverage-target pruning, an exact cache miss in a successful
-  `merge_group` full lane stages and verifies a policy-cache candidate from
-  the locally prepared policy bundle. The trusted main publisher may promote
-  it only after that candidate's SHA becomes the current `main` SHA, then
-  rewrites and revalidates its `refs/heads/main` provenance. This does not
-  build a second executable.
+  Its cells compile nothing. The action `rust-test-programs` checks the commit
+  and checksums of the three archives, unpacks them, and joins their lists of
+  test programs. It fails when a target of the workspace that has tests is in no
+  archive or in two. Each cell then runs `--partition hash:N/16` of all tests
+  and uploads its coverage counters. `rust-full-doctests` compiles and runs the
+  doctests. `rust-full-policy` needs `larch` alone, so it starts before the
+  cells. It runs the single `larch lint all` scan, plugin projection validation
+  and the bootstrap integration checks, and uploads its counters and per-rule
+  timing artifacts. `rust-full-whole-run-git` makes
+  [the stored answers of git](#stored-answers-of-git-in-a-whole-run) and the
+  stored repositories anew and compares them. It adds nothing to the coverage.
+  `rust-coverage` requires the counters of each cell and of the policy scan,
+  makes one report of them over all test programs, requires lines of every
+  crate in it, and applies the 88% line threshold to its `LF`/`LH` totals.
+  Until December 2026 each cell made a report of its own, and LCOV merged the
+  five. The change of measure lowered the figure by about one point on nearly
+  the same code and tests, from 91.05% (418,652 of 459,795 lines) to 89.95% (428,382 of 476,249):
+  one report over all programs knows more lines, and most of the added ones run,
+  but not all. No coverage was lost, and main's run after each merge has always
+  measured it this way.
+  In a `merge_group` run, `rust-full-cache-candidates` stages what the trusted
+  main publisher may take for its caches. It compiles the whole workspace in one
+  directory for that. The publisher asks for its success, and may promote a
+  candidate only after its SHA becomes the current `main` SHA, then rewrites and
+  revalidates its `refs/heads/main` provenance.
   The composed full mode is the only path that enforces full-workspace
   coverage. The
   `merge_group` `checks_requested` trigger runs the same full, read-only path
@@ -848,44 +854,29 @@ The focused targets remain available for local debugging. They are not
 `test-harnesses-N` prerequisites, so a fresh Bash-harness runner does not
 duplicate the workspace test compilation.
 
-`rust-full-shards` and the dispatch-only combined coverage jobs install
-checksum-verified pinned `cargo-nextest` and `cargo-llvm-cov` binaries without
-a source-install fallback. `rust-full-policy` installs only the pinned
-`cargo-llvm-cov` binary. Normal local checks use changed-path Clippy and do not
-install coverage tooling or create instrumented artifacts.
+The jobs that build test programs and the dispatch-only combined coverage jobs
+install checksum-verified pinned `cargo-nextest` and `cargo-llvm-cov` binaries
+without a source-install fallback, and hand them on in the archive. Normal local
+checks use changed-path Clippy and do not install coverage tooling or create
+instrumented artifacts.
 
-`rust-full-shards` sets `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_TEST_DEBUG=0`,
-`CARGO_PROFILE_TEST_OPT_LEVEL=0`, and runs nextest with
-`NEXTEST_TEST_THREADS=16`. It cleans prior coverage state, builds one
-coverage-instrumented artifact set with `cargo nextest run --no-run` under the
-environment exported by `cargo llvm-cov show-env`. The same environment then
-builds the `larch` CLI with Cargo's `--profile test`, which resolves to
-`target/llvm-cov-target/debug/larch`; it does not compile a second CLI with the
-dev profile or build an uninstrumented `target/debug/larch`. Each cell runs its
-`cargo llvm-cov nextest --no-report --no-fail-fast --partition hash:N/4`
-partition. A red cell still runs all its tests and names each one that fails. Shard 1
-also runs a separate `cargo test --doc --workspace --all-features --locked
---target-dir target/llvm-cov-target` command under the same
-`cargo llvm-cov show-env` environment. `--no-report` preserves the coverage
-artifact set between normal test phases; the stable toolchain runs doctests
-without cargo-llvm-cov's nightly-only doctest instrumentation. Each shard
-report retains the existing filename exclusions. The stable `rust-coverage`
-job verifies and extracts the LCOV runtime prepared in parallel, merges the four
-test reports and the policy report through LCOV's parallel add-tracefile path,
-then applies the line threshold to the merged report's generated line totals.
-After shard 1 produces its report, it uses the executable for the single
-plugin-runtime generate-and-validate step before uploading it for bootstrap
-integration tests. The separate doctest command stays
-required even when the workspace currently has no doctests. Nextest's
-slow-test status and final status output remain visible in the job log.
+The builds share `.github/workflows/rust-coverage-build.yaml`. It sets
+`CARGO_INCREMENTAL=0`, `CARGO_PROFILE_TEST_DEBUG=0` and
+`CARGO_PROFILE_TEST_OPT_LEVEL=0`, and compiles with
+`cargo nextest run --no-run` under the environment exported by
+`cargo llvm-cov show-env`. The `larch` of the integration build,
+`target/llvm-cov-target/debug/larch`, is the one that all later jobs use. Each
+shard runs `cargo nextest run --no-fail-fast` with 16 test threads, so a red
+cell still runs all its tests and names each one that fails. The doctests run as
+`cargo test --doc --workspace --all-features --locked` under the same
+environment; the stable toolchain runs them without cargo-llvm-cov's
+nightly-only doctest instrumentation. That job stays required even when the
+workspace has no doctests. The report retains the existing filename exclusions.
+Nextest's slow-test status and final status output remain visible in the job log.
 
-`rust-full-policy` exports the same coverage environment, then runs
-`cargo build --locked --package larch-cli --bin larch --all-features --profile test`.
-It does not install nextest or build the workspace test executables. It fails
-closed unless the coverage-target executable is runnable and reports its
+`rust-full-policy` fails closed unless `larch` is runnable and reports its
 version, then uses it for exactly one `larch lint all` invocation. That scan
-writes a sorted per-rule timing TSV. Its LCOV report contributes to the merged
-line gate before the stable `rust-coverage` job applies the threshold.
+writes a sorted per-rule timing TSV.
 
 Repository-policy execution has a fixed four-worker bound. Measured
 whole-repository scans may start before ordinary rules to avoid a worker-tail,
@@ -994,8 +985,7 @@ and the `skills/implement-epic` files larch-core compiles in (`prices.tsv`,
 select `full`. `rust-coverage` remains the stable
 required status: it accepts either all successful full-mode producers or one
 successful alternative (`rust-partial` or `rust-skip`), with every unselected
-producer skipped. Full mode additionally requires the parallel LCOV runtime
-preparation to succeed. An unavailable selector defaults to `full`, and the
+producer skipped, the builds excepted. An unavailable selector defaults to `full`, and the
 aggregate passes only when that full path succeeds. The
 merge group is the per-merge full-run backstop; manual dispatch provides a
 full rerun. To force the full
@@ -1200,10 +1190,9 @@ making that final claim.
 A final production claim needs three comparable warm full-path successful
 `push` runs on `refs/heads/main` after the relevant repair. Record each run's
 direct URL and the results for every `rust-full shard N` cell, `rust-full
-policy`, `rust-full LCOV tool`, `rust-coverage`, `rust-gate`, and
+policy`, `rust-coverage`, `rust-gate`, and
 the selected producer's bootstrap integration step.
-For every sample, link each producer's coverage-timing TSV and LCOV artifact,
-and the merged LCOV artifact. Record each job duration, cache hit
+For every sample, link each build's coverage-timing TSV and the LCOV artifact. Record each job duration, cache hit
 or miss, restored bytes and restore time, compile time, cache-save outcome and
 time, and end-to-end time. Keep warm exact hits separate from cold or miss
 samples. Report raw values and medians. A pull-request or manual run does not
@@ -1251,7 +1240,7 @@ family in its own test entrypoint without removing a success or failure case.
 The clean-install matrix uses deterministic, isolated partitions that together
 cover every route once.
 
-Every coverage job publishes a compact `rust-coverage-timings-*` TSV artifact
+Every job that builds for coverage publishes a compact `rust-coverage-timings-*` TSV artifact
 and a GitHub step summary. The dedicated policy job and combined benchmark jobs
 also publish a `rust-repository-policy-rule-timings-*` artifact. The coverage
 TSV records cache restore, tool setup, profile cleanup, compilation, doctests,

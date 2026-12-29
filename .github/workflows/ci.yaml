@@ -722,9 +722,6 @@ jobs:
       - name: Run Clippy with warnings denied
         if: env.RUST_CI_MODE == 'full'
         run: make rust-clippy
-      - name: Compare the stored git repositories with new ones
-        if: env.RUST_CI_MODE == 'full'
-        run: make check-stored-git
       - name: Run selected Clippy with warnings denied
         if: env.RUST_CI_MODE == 'partial'
         run: |
@@ -853,130 +850,60 @@ jobs:
   # Prepare the exact LCOV runtime while the full producers are still running.
   # The aggregate verifies and extracts this same-run artifact instead of
   # installing LCOV on the post-shard critical path.
-  rust-full-lcov-tool:
-    name: rust-full LCOV tool
+  # Every merge-group and manual run takes the full path. Pull requests enter it
+  # whenever selection is full or selection infrastructure cannot prove a
+  # narrower path.
+  #
+  # Compiling is most of it, and rustc works on a crate with little more than one
+  # core. So three machines compile a part of the test programs each, and start
+  # before the selection has decided. The other jobs run what they built, and
+  # compile nothing. When the selection is not full, nothing uses the builds.
+  rust-full-unit-programs:
+    name: rust-full unit programs
+    if: github.event_name != 'push'
+    uses: ./.github/workflows/rust-coverage-build.yaml
+    with:
+      role: programs
+      programs: unit
+      target-cache: ${{ !(github.event_name == 'workflow_dispatch' && inputs.coverage_target_cache_benchmark) }}
+
+  rust-full-integration-programs:
+    name: rust-full integration programs
+    if: github.event_name != 'push'
+    uses: ./.github/workflows/rust-coverage-build.yaml
+    with:
+      role: programs
+      programs: integration
+      target-cache: ${{ !(github.event_name == 'workflow_dispatch' && inputs.coverage_target_cache_benchmark) }}
+
+  rust-full-other-programs:
+    name: rust-full other programs
+    if: github.event_name != 'push'
+    uses: ./.github/workflows/rust-coverage-build.yaml
+    with:
+      role: programs
+      programs: other
+      target-cache: ${{ !(github.event_name == 'workflow_dispatch' && inputs.coverage_target_cache_benchmark) }}
+
+  # Cargo compiles the doctests while it runs them.
+  rust-full-doctests:
+    name: rust-full doctests
     needs: [rust-selection]
     if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    env:
-      LCOV_PACKAGE_VERSION: 2.0-4ubuntu2
-    steps:
-      - name: Package pinned LCOV runtime ahead of aggregation
-        run: |
-          set -euo pipefail
-          package_before="$RUNNER_TEMP/lcov-packages-before.txt"
-          package_after="$RUNNER_TEMP/lcov-packages-after.txt"
-          runtime_packages="$RUNNER_TEMP/lcov-runtime-packages.txt"
-          runtime_paths="$RUNNER_TEMP/lcov-runtime-paths.txt"
-          artifact_root="$RUNNER_TEMP/rust-coverage-lcov-tools"
-          runtime_archive="$artifact_root/lcov-runtime.tar.gz"
-          runtime_check="$RUNNER_TEMP/lcov-runtime-check"
+    uses: ./.github/workflows/rust-coverage-build.yaml
+    with:
+      role: doctests
+      target-cache: ${{ !(github.event_name == 'workflow_dispatch' && inputs.coverage_target_cache_benchmark) }}
 
-          dpkg-query --show --showformat='${binary:Package}\t${Version}\t${Status}\n' \
-            | awk -F '\t' '$3 == "install ok installed" { print $1 "\t" $2 }' \
-            | LC_ALL=C sort -u > "$package_before"
-          # LCOV comes from the Ubuntu archive alone. Refresh only that source,
-          # so an outage in a third-party repo on the runner image (such as
-          # packages.microsoft.com) cannot fail this job.
-          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
-          no_source_parts="$RUNNER_TEMP/lcov-apt-no-source-parts"
-          test -f "$ubuntu_sources"
-          mkdir -p "$no_source_parts"
-          ubuntu_only=(
-            -o Dir::Etc::sourcelist="$ubuntu_sources"
-            -o Dir::Etc::sourceparts="$no_source_parts"
-          )
-          sudo apt-get "${ubuntu_only[@]}" update
-          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
-            apt-get "${ubuntu_only[@]}" install --yes --no-install-recommends \
-            "lcov=$LCOV_PACKAGE_VERSION"
-          test "$(dpkg-query --show --showformat='${Version}' lcov)" = "$LCOV_PACKAGE_VERSION"
-          dpkg-query --show --showformat='${binary:Package}\t${Version}\t${Status}\n' \
-            | awk -F '\t' '$3 == "install ok installed" { print $1 "\t" $2 }' \
-            | LC_ALL=C sort -u > "$package_after"
-          {
-            printf '%s\n' lcov
-            LC_ALL=C comm -13 "$package_before" "$package_after" | cut -f 1
-          } | LC_ALL=C sort -u > "$runtime_packages"
-
-          package_count="$(wc -l < "$runtime_packages" | tr -d ' ')"
-          test "$package_count" -ge 1
-          test "$package_count" -le 64
-          while IFS= read -r package; do
-            case "$package" in
-              ''|*[!A-Za-z0-9+_.:-]*)
-                printf '::error::invalid LCOV runtime package name=%s\n' "$package"
-                exit 1
-                ;;
-            esac
-            dpkg-query --listfiles "$package"
-          done < "$runtime_packages" \
-            | sed -e 's#^/##' -e '/^\.$/d' \
-            | LC_ALL=C sort -u > "$runtime_paths"
-          test -s "$runtime_paths"
-          while IFS= read -r runtime_path; do
-            case "$runtime_path" in
-              ''|/*|../*|*/../*|*/..)
-                printf '::error::unsafe LCOV runtime path=%s\n' "$runtime_path"
-                exit 1
-                ;;
-            esac
-          done < "$runtime_paths"
-
-          mkdir -p "$artifact_root" "$runtime_check"
-          tar --create --gzip --file "$runtime_archive" --directory / \
-            --no-recursion --verbatim-files-from --files-from "$runtime_paths"
-          archive_bytes="$(stat --format='%s' "$runtime_archive")"
-          test "$archive_bytes" -gt 0
-          test "$archive_bytes" -le 67108864
-          printf 'LCOV_PACKAGE_VERSION=%s\n' "$LCOV_PACKAGE_VERSION" \
-            > "$artifact_root/lcov-runtime.env"
-          cp "$runtime_packages" "$artifact_root/packages.txt"
-          (
-            cd "$artifact_root"
-            sha256sum lcov-runtime.tar.gz lcov-runtime.env packages.txt > SHA256SUMS
-          )
-
-          tar --extract --gzip --file "$runtime_archive" --directory "$runtime_check"
-          runtime_lcov="$(realpath "$runtime_check/usr/bin/lcov")"
-          case "$runtime_lcov" in
-            "$runtime_check"/*) ;;
-            *) printf '::error::LCOV runtime executable escapes its root\n'; exit 1 ;;
-          esac
-          test -f "$runtime_lcov"
-          test -x "$runtime_lcov"
-          perl_libs=("$runtime_check/usr/lib/lcov" "$runtime_check/usr/share/perl5")
-          while IFS= read -r -d '' perl_lib; do
-            perl_libs+=("$perl_lib")
-          done < <(find "$runtime_check/usr/lib" -type d -path '*/perl5/*' -prune -print0)
-          perl5lib="$(IFS=:; printf '%s' "${perl_libs[*]}")"
-          runtime_version="$(LC_ALL=C PERL5LIB="$perl5lib" "$runtime_lcov" --version)"
-          test "$runtime_version" = 'lcov: LCOV version 2.0-1'
-      - name: Upload pinned LCOV runtime
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: rust-coverage-lcov-tools
-          path: ${{ runner.temp }}/rust-coverage-lcov-tools
-          if-no-files-found: error
-          overwrite: false
-
-  # The full path remains the merge-group/manual backstop. Pull requests enter
-  # it whenever selection is full or selection infrastructure cannot prove a
-  # narrower path. Each shard rebuilds the instrumented workspace and owns one
-  # hash partition. The first shard also owns doctests, plugin validation, the
-  # bootstrap integration checks and trusted-main policy-cache candidate staging. The
-  # repository-policy scan runs in its own parallel coverage job below.
-  rust-full-shards:
-    name: rust-full shard ${{ matrix.shard }}
-    needs: [rust-selection]
-    if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full')
+  # A merge-group run stages what the trusted publication workflow, the sole
+  # cache writer, may take for main. That needs the whole workspace in one target
+  # directory, so this job compiles it, and runs a part of the tests. It is no
+  # proof of the tests: the publisher asks for its success, the gates don't.
+  rust-full-cache-candidates:
+    name: rust-full cache candidates
+    if: github.event_name == 'merge_group'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
     env:
       CARGO_NEXTEST_VERSION: "0.9.137"
       CARGO_NEXTEST_ARCHIVE_SHA256: "38fd6275e111b200bbbed1bd2ae91cbb0d7edd28504879875cff2b3d96f3f311"
@@ -994,18 +921,14 @@ jobs:
       COVERAGE_PROFILE_SAMPLE: "1"
       RUST_COVERAGE_PHASE_MODE: sequential
       RUST_COVERAGE_EXECUTION_ROLE: test-shard
-      COVERAGE_SHARD_INDEX: ${{ matrix.shard }}
+      COVERAGE_SHARD_INDEX: "1"
       COVERAGE_SHARD_COUNT: "4"
-      COVERAGE_LCOV_ARTIFACT_SUFFIX: ${{ format('-shard-{0}', matrix.shard) }}
-      COVERAGE_TIMING_ARTIFACT_SUFFIX: ${{ format('-opt0-sample1-shard-{0}', matrix.shard) }}
+      COVERAGE_LCOV_ARTIFACT_SUFFIX: "-cache-candidates"
+      COVERAGE_TIMING_ARTIFACT_SUFFIX: "-opt0-sample1-cache-candidates"
       COVERAGE_RUN_BOOTSTRAP_INTEGRATION: "true"
       # `rust-full whole-run-git` does it.
       COVERAGE_COMPARE_WHOLE_RUN_GIT: "false"
-      # The dependency-only inventory measured 1,701,355,520 bytes. This bound
-      # leaves room for growth below the 2 GiB review threshold. The
-      # target-cache benchmark dispatch keeps this full shard path cache-off
-      # as its paired control; every other full lane restores this cache.
-      COVERAGE_TARGET_CACHE_ENABLED: ${{ github.event_name == 'workflow_dispatch' && inputs.coverage_target_cache_benchmark && 'false' || 'true' }}
+      COVERAGE_TARGET_CACHE_ENABLED: "true"
       COVERAGE_TARGET_CACHE_SCHEMA: "v3"
       COVERAGE_TARGET_CACHE_KEY_PREFIX: "coverage-target-deps"
       COVERAGE_TARGET_CACHE_PUBLICATION: "main-cache-candidate"
@@ -1019,7 +942,7 @@ jobs:
         run: |
           set -euo pipefail
           printf 'COVERAGE_JOB_TIMING_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -1045,7 +968,7 @@ jobs:
           RUST_POLICY_INPUTS_SHA256: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'rust-toolchain.toml', 'build.rs', 'crates/**/*.rs', '.cargo/**') }}
       - name: Look up trusted main Rust policy cache key
         id: trusted-main-policy-cache
-        if: success() && matrix.shard == 1 && github.event_name == 'merge_group'
+        if: success() && github.event_name == 'merge_group'
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ${{ runner.temp }}/trusted-main-rust-policy
@@ -1055,7 +978,7 @@ jobs:
       # on an exact main-key miss; the trusted publication workflow is the
       # sole cache writer.
       - name: Stage and verify Rust policy cache candidate
-        if: success() && matrix.shard == 1 && github.event_name == 'merge_group' && steps.trusted-main-policy-cache.outputs.cache-hit != 'true'
+        if: success() && github.event_name == 'merge_group' && steps.trusted-main-policy-cache.outputs.cache-hit != 'true'
         env:
           RUST_POLICY_INPUTS_SHA256: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'rust-toolchain.toml', 'build.rs', 'crates/**/*.rs', '.cargo/**') }}
         run: |
@@ -1078,14 +1001,14 @@ jobs:
             --candidate-dir "$RUNNER_TEMP/main-cache-rust-policy-candidate" \
             --maximum-bytes 0 \
             --producer-event "$GITHUB_EVENT_NAME" \
-            --producer-job 'rust-full shard 1' \
+            --producer-job 'rust-full cache candidates' \
             --producer-ref "$GITHUB_REF" \
             --source-sha "$GITHUB_SHA" \
             --source "policy=$RUNNER_TEMP/main-cache-rust-policy/policy" \
             --tool-version "cargo=$(cargo --version)" \
             --tool-version "rustc=$(rustc --version)"
       - name: Upload Rust policy cache candidate
-        if: success() && matrix.shard == 1 && github.event_name == 'merge_group' && steps.trusted-main-policy-cache.outputs.cache-hit != 'true'
+        if: success() && github.event_name == 'merge_group' && steps.trusted-main-policy-cache.outputs.cache-hit != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: main-cache-rust-policy-candidate
@@ -1094,19 +1017,22 @@ jobs:
           if-no-files-found: error
           overwrite: false
 
-  # The whole runs of /implement-epic answer git from stored answers. This job
-  # runs them with the installed git and compares, beside the shards, since it
-  # waits for no test and adds nothing to the coverage.
-  rust-full-whole-run-git:
-    name: rust-full whole-run-git
-    needs: [rust-selection]
-    if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full')
+  # Each shard runs one hash partition of all tests and hands its counters to
+  # `rust-coverage`.
+  rust-full-shards:
+    name: rust-full shard ${{ matrix.shard }}
+    needs: [rust-selection, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs]
+    if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' && needs.rust-full-integration-programs.result == 'success' && needs.rust-full-other-programs.result == 'success'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
+      NEXTEST_TEST_THREADS: "16"
+      COVERAGE_SHARD_INDEX: ${{ matrix.shard }}
+      COVERAGE_SHARD_COUNT: "16"
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
@@ -1115,64 +1041,57 @@ jobs:
             /*
             !/larch-logs/
           sparse-checkout-cone-mode: false
-      - id: main-cache-keys
-        uses: ./.github/actions/main-cache-keys
-      - name: Install pinned Rust toolchain
-        run: rustc --version
-      - name: Restore Cargo inputs
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      # `checks run-relevant` spawns `pre-commit`; install it so the coverage
+      # run can exercise that path (#8616).
+      - uses: actions/setup-python@v6
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
-      - name: Restore Rust lint dependencies
-        uses: ./.github/actions/restore-rust-lint-deps
+          python-version: "3.11"
+      - name: Install pre-commit for relevant-checks coverage
+        run: python -m pip install pre-commit
+      - uses: ./.github/actions/rust-test-programs
         with:
-          key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
-          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
-      - name: Compare the stored git answers of the whole runs
-        run: make check-whole-run-git
-
-  # Keep repository policy off the test-shard critical path. This job builds
-  # only the instrumented larch binary, runs the single full policy scan, and
-  # contributes its profile to the stable merged line gate.
-  rust-full-policy:
-    name: rust-full policy
-    needs: [rust-selection]
-    if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      CARGO_LLVM_COV_VERSION: "0.8.7"
-      CARGO_LLVM_COV_ARCHIVE_SHA256: "9a75fe29538d3800b3da57f6f6efb64cba5c720a257bf0cb8b51f39d495a9168"
-      CARGO_LLVM_COV_BINARY_SHA256: "8bff2fb8e14655f92d50afe7873945c6e46981505f3f3469683bf11da1ff8042"
-      RUST_COVERAGE_MIN_LINES: "88.000"
-      RUST_COVERAGE_IGNORE_REGEX: '(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$'
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
-      NEXTEST_TEST_THREADS: "16"
-      COVERAGE_PROFILE_BENCHMARK: "false"
-      COVERAGE_PROFILE_SAMPLE: "1"
-      RUST_COVERAGE_PHASE_MODE: sequential
-      RUST_COVERAGE_EXECUTION_ROLE: policy
-      COVERAGE_LCOV_ARTIFACT_SUFFIX: "-policy"
-      COVERAGE_TIMING_ARTIFACT_SUFFIX: "-opt0-sample1-policy"
-      COVERAGE_RUN_BOOTSTRAP_INTEGRATION: "false"
-      COVERAGE_TARGET_CACHE_ENABLED: ${{ github.event_name == 'workflow_dispatch' && inputs.coverage_target_cache_benchmark && 'false' || 'true' }}
-      COVERAGE_TARGET_CACHE_SCHEMA: "v3"
-      COVERAGE_TARGET_CACHE_KEY_PREFIX: "coverage-target-deps"
-      COVERAGE_TARGET_CACHE_PUBLICATION: "main-cache-candidate"
-      COVERAGE_TARGET_CACHE_MAX_BYTES: "2000000000"
-      RUST_COVERAGE_TARGET_TRIPLE: "x86_64-unknown-linux-gnu"
-      RUST_COVERAGE_FEATURE_MODE: "all-features"
-      RUST_COVERAGE_LINKER: "runner-default"
-    steps:
-      - name: Start Rust coverage job timing
+          programs: unit|integration|other
+      - name: Run this shard's tests
         run: |
           set -euo pipefail
-          printf 'COVERAGE_JOB_TIMING_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
+          target="$GITHUB_WORKSPACE/target/llvm-cov-target"
+          # With %4m the processes of one executable share four files and merge
+          # their counters into them under a lock.
+          export LLVM_PROFILE_FILE="$target/larch-%4m.profraw"
+          export CARGO_LLVM_COV=1 CARGO_LLVM_COV_TARGET_DIR="$target"
+          # A red shard runs its other tests too, so one run names every failure.
+          cargo nextest run --no-fail-fast \
+            --binaries-metadata "$target/nextest/binaries-metadata.json" \
+            --cargo-metadata "$target/nextest/cargo-metadata.json" \
+            --workspace-remap "$GITHUB_WORKSPACE" --target-dir-remap "$target" \
+            --test-threads "$NEXTEST_TEST_THREADS" \
+            --status-level slow --final-status-level slow \
+            --partition "hash:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT"
+      - name: Pack this shard's coverage counters
+        run: |
+          set -euo pipefail
+          cd target/llvm-cov-target
+          tar --zstd -cf "$RUNNER_TEMP/profiles.tar.zst" -- *.profraw
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rust-coverage-profiles-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/profiles.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  # The whole runs of /implement-epic answer git from stored answers, and tests
+  # copy stored git repositories. This job makes both anew with the installed git
+  # and compares. It adds nothing to the coverage.
+  rust-full-whole-run-git:
+    name: rust-full whole-run-git
+    needs: [rust-selection, rust-full-unit-programs, rust-full-other-programs]
+    if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' && needs.rust-full-other-programs.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-git-%4m.profraw
+    steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false
@@ -1180,16 +1099,87 @@ jobs:
             /*
             !/larch-logs/
           sparse-checkout-cone-mode: false
-      - id: main-cache-keys
-        uses: ./.github/actions/main-cache-keys
-      - uses: ./.github/actions/rust-coverage
+      - uses: ./.github/actions/rust-test-programs
+        with:
+          programs: unit|other
+      - name: Compare the stored git answers of the whole runs
         env:
-          CARGO_INPUTS_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
-          CARGO_LLVM_COV_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-llvm-cov }}
-          CARGO_NEXTEST_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-nextest }}
-          COVERAGE_TARGET_CACHE_KEY: ${{ steps.main-cache-keys.outputs.coverage-target }}
-          COVERAGE_TARGET_CACHE_FALLBACK_KEY: ${{ steps.main-cache-keys.outputs.coverage-target-fallback }}
-          RUST_POLICY_INPUTS_SHA256: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'rust-toolchain.toml', 'build.rs', 'crates/**/*.rs', '.cargo/**') }}
+          LARCH_COLLECT_GIT: ${{ runner.temp }}/whole-run-git.txt
+        run: |
+          set -euo pipefail
+          target="$GITHUB_WORKSPACE/target/llvm-cov-target"
+          cargo nextest run \
+            --binaries-metadata "$target/nextest/binaries-metadata.json" \
+            --cargo-metadata "$target/nextest/cargo-metadata.json" \
+            --workspace-remap "$GITHUB_WORKSPACE" --target-dir-remap "$target" \
+            --status-level slow \
+            -E 'package(larch-cli) & kind(bin) & test(/::whole_run::/)'
+          "$target/debug/store-git" whole-run check "$LARCH_COLLECT_GIT"
+      - name: Compare the stored git repositories with new ones
+        if: ${{ !cancelled() }}
+        run: target/llvm-cov-target/debug/store-git check
+
+  # The one full policy scan. It needs `larch` alone, so it starts before the
+  # shards, and its counters go to `rust-coverage` too.
+  rust-full-policy:
+    name: rust-full policy
+    needs: [rust-selection, rust-full-integration-programs]
+    if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-integration-programs.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/larch-logs/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/rust-test-programs
+        with:
+          programs: integration
+      - name: Run repository policy and plugin validation with the coverage executable
+        env:
+          CLAUDE_PLUGIN_ROOT: ${{ github.workspace }}
+          LARCH_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
+        run: |
+          set -euo pipefail
+          export LLVM_PROFILE_FILE="$GITHUB_WORKSPACE/target/llvm-cov-target/larch-%4m.profraw"
+          test -x "$LARCH_BINARY"
+          scripts/larch.sh --version
+          scripts/larch.sh lint all --timing-file "$RUNNER_TEMP/rust-repository-policy-rules-16.tsv"
+          # This call is no part of the coverage.
+          LLVM_PROFILE_FILE="$RUNNER_TEMP/larch-coverage-validation-%p.profraw" \
+            scripts/larch.sh release plugin-runtime --output "$RUNNER_TEMP/plugin"
+      - name: Pack the coverage counters
+        run: |
+          set -euo pipefail
+          cd target/llvm-cov-target
+          tar --zstd -cf "$RUNNER_TEMP/profiles.tar.zst" -- *.profraw
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rust-coverage-profiles-policy
+          path: ${{ runner.temp }}/profiles.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Upload Rust repository policy rule timings
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rust-repository-policy-rule-timings-opt0-sample1-policy
+          path: ${{ runner.temp }}/rust-repository-policy-rules-*.tsv
+          if-no-files-found: error
+      - name: Run bootstrap integration with the coverage executable
+        env:
+          LARCH_TEST_RUST_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-bootstrap-%p.profraw
+          RUST_CI_MODE: full
+        run: |
+          set -euo pipefail
+          read -r LARCH_TEST_RUST_BINARY_SHA256 _ < <(sha256sum "$LARCH_TEST_RUST_BINARY")
+          export LARCH_TEST_RUST_BINARY_SHA256
+          bash scripts/test-rust-integration-consumer.sh
+          LARCH_BINARY="$LARCH_TEST_RUST_BINARY" make test-findings-classification
 
   # The partial path has a strict package closure but still builds the CLI from
   # the candidate, validates repository policy and plugin projection, and runs
@@ -1364,18 +1354,18 @@ jobs:
             >> "$GITHUB_STEP_SUMMARY"
 
   # Publish the protected rust-coverage status directly from the selected
-  # producer path. Full mode also merges every same-run LCOV trace and applies
-  # the 88% line gate once to the complete workspace result.
+  # producer path. Full mode also makes one report from the counters of every
+  # shard and of the policy scan, and applies the 88% line gate to it.
   rust-coverage:
     name: rust-coverage
-    needs: [rust-selection, rust-full-lcov-tool, rust-full-shards, rust-full-policy, rust-full-whole-run-git, rust-partial, rust-skip]
+    needs: [rust-selection, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-shards, rust-full-policy, rust-partial, rust-skip]
     if: always() && github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      LCOV_PACKAGE_VERSION: 2.0-4ubuntu2
       RUST_COVERAGE_MIN_LINES: "88.000"
-      RUST_COVERAGE_SHARD_COUNT: "4"
+      RUST_COVERAGE_SHARD_COUNT: "16"
+      RUST_COVERAGE_IGNORE_REGEX: '(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$'
     outputs:
       mode: ${{ steps.verify-mode.outputs.mode }}
     steps:
@@ -1385,8 +1375,9 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           FULL_POLICY_RESULT: ${{ needs.rust-full-policy.result }}
           FULL_SHARDS_RESULT: ${{ needs.rust-full-shards.result }}
-          FULL_TOOL_RESULT: ${{ needs.rust-full-lcov-tool.result }}
-          FULL_WHOLE_RUN_GIT_RESULT: ${{ needs.rust-full-whole-run-git.result }}
+          FULL_UNIT_RESULT: ${{ needs.rust-full-unit-programs.result }}
+          FULL_INTEGRATION_RESULT: ${{ needs.rust-full-integration-programs.result }}
+          FULL_OTHER_RESULT: ${{ needs.rust-full-other-programs.result }}
           PARTIAL_RESULT: ${{ needs.rust-partial.result }}
           SELECTION_MODE: ${{ needs.rust-selection.outputs.mode }}
           SELECTION_RESULT: ${{ needs.rust-selection.result }}
@@ -1401,10 +1392,11 @@ jobs:
           fi
           case "$mode" in
             full)
+              test "$FULL_UNIT_RESULT" = success || { printf '::error::rust-full unit programs result=%s\n' "$FULL_UNIT_RESULT"; exit 1; }
+              test "$FULL_INTEGRATION_RESULT" = success || { printf '::error::rust-full integration programs result=%s\n' "$FULL_INTEGRATION_RESULT"; exit 1; }
+              test "$FULL_OTHER_RESULT" = success || { printf '::error::rust-full other programs result=%s\n' "$FULL_OTHER_RESULT"; exit 1; }
               test "$FULL_SHARDS_RESULT" = success || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
               test "$FULL_POLICY_RESULT" = success || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
-              test "$FULL_WHOLE_RUN_GIT_RESULT" = success || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
-              test "$FULL_TOOL_RESULT" = success || { printf '::error::rust-full LCOV tool result=%s\n' "$FULL_TOOL_RESULT"; exit 1; }
               test "$PARTIAL_RESULT" = skipped || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
               test "$SKIP_RESULT" = skipped || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
               ;;
@@ -1412,109 +1404,73 @@ jobs:
               test "$PARTIAL_RESULT" = success || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
               test "$FULL_SHARDS_RESULT" = skipped || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
               test "$FULL_POLICY_RESULT" = skipped || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
-              test "$FULL_WHOLE_RUN_GIT_RESULT" = skipped || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
-              test "$FULL_TOOL_RESULT" = skipped || { printf '::error::rust-full LCOV tool result=%s\n' "$FULL_TOOL_RESULT"; exit 1; }
               test "$SKIP_RESULT" = skipped || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
               ;;
             skip)
               test "$SKIP_RESULT" = success || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
               test "$FULL_SHARDS_RESULT" = skipped || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
               test "$FULL_POLICY_RESULT" = skipped || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
-              test "$FULL_WHOLE_RUN_GIT_RESULT" = skipped || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
-              test "$FULL_TOOL_RESULT" = skipped || { printf '::error::rust-full LCOV tool result=%s\n' "$FULL_TOOL_RESULT"; exit 1; }
               test "$PARTIAL_RESULT" = skipped || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
               ;;
             *) printf '::error::invalid Rust CI mode=%s\n' "$mode"; exit 1 ;;
           esac
           printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
-      - name: Download Rust coverage inputs
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        if: steps.verify-mode.outputs.mode == 'full'
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/larch-logs/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/rust-test-programs
+        if: steps.verify-mode.outputs.mode == 'full'
+        with:
+          programs: unit|integration|other
+      - name: Download the coverage counters of this run
         if: steps.verify-mode.outputs.mode == 'full'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: rust-coverage-lcov-*
-          path: ${{ runner.temp }}/rust-coverage-shards
-      - name: Prepare pinned LCOV merger
+          pattern: rust-coverage-profiles-*
+          path: ${{ runner.temp }}/rust-coverage-profiles
+      - name: Install llvm-tools component
+        if: steps.verify-mode.outputs.mode == 'full'
+        run: rustup component add llvm-tools-preview
+      - name: Report Rust coverage and enforce the line gate
         if: steps.verify-mode.outputs.mode == 'full'
         run: |
           set -euo pipefail
-          tool_root="$RUNNER_TEMP/rust-coverage-shards/rust-coverage-lcov-tools"
-          runtime_archive="$tool_root/lcov-runtime.tar.gz"
-          runtime_root="$RUNNER_TEMP/lcov-runtime"
-          archive_entries="$RUNNER_TEMP/lcov-runtime-entries.txt"
-          for tool_file in SHA256SUMS lcov-runtime.env lcov-runtime.tar.gz packages.txt; do
-            tool_path="$tool_root/$tool_file"
-            test -f "$tool_path"
-            test ! -L "$tool_path"
+          profiles="$RUNNER_TEMP/rust-coverage-profiles"
+          target="$GITHUB_WORKSPACE/target/llvm-cov-target"
+          sources=(policy)
+          for ((shard = 1; shard <= RUST_COVERAGE_SHARD_COUNT; shard++)); do
+            sources+=("shard-$shard")
           done
-          test "$(find "$tool_root" -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d ' ')" -eq 4
-          test "$(< "$tool_root/lcov-runtime.env")" = "LCOV_PACKAGE_VERSION=$LCOV_PACKAGE_VERSION"
-          grep -Fx lcov "$tool_root/packages.txt" >/dev/null
-          (
-            cd "$tool_root"
-            sha256sum --check --strict SHA256SUMS
-          )
-          archive_bytes="$(stat --format='%s' "$runtime_archive")"
-          test "$archive_bytes" -gt 0
-          test "$archive_bytes" -le 67108864
-          tar --list --gzip --file "$runtime_archive" > "$archive_entries"
-          test -s "$archive_entries"
-          archive_entry_count="$(wc -l < "$archive_entries" | tr -d ' ')"
-          test "$archive_entry_count" -le 16384
-          while IFS= read -r archive_entry; do
-            case "$archive_entry" in
-              ''|/*|../*|*/../*|*/..)
-                printf '::error::unsafe LCOV runtime archive entry=%s\n' "$archive_entry"
-                exit 1
-                ;;
-            esac
-          done < "$archive_entries"
-          mkdir -p "$runtime_root"
-          tar --extract --gzip --file "$runtime_archive" --directory "$runtime_root"
-          runtime_lcov="$(realpath "$runtime_root/usr/bin/lcov")"
-          case "$runtime_lcov" in
-            "$runtime_root"/*) ;;
-            *) printf '::error::LCOV runtime executable escapes its root\n'; exit 1 ;;
-          esac
-          test -f "$runtime_lcov"
-          test -x "$runtime_lcov"
-          perl_libs=("$runtime_root/usr/lib/lcov" "$runtime_root/usr/share/perl5")
-          while IFS= read -r -d '' perl_lib; do
-            perl_libs+=("$perl_lib")
-          done < <(find "$runtime_root/usr/lib" -type d -path '*/perl5/*' -prune -print0)
-          perl5lib="$(IFS=:; printf '%s' "${perl_libs[*]}")"
-          runtime_version="$(LC_ALL=C PERL5LIB="$perl5lib" "$runtime_lcov" --version)"
-          test "$runtime_version" = 'lcov: LCOV version 2.0-1'
-          printf 'LCOV_RUNTIME_BIN=%s\nPERL5LIB=%s\n' "$runtime_lcov" "$perl5lib" \
-            >> "$GITHUB_ENV"
-      - name: Merge Rust coverage and enforce the line gate
-        if: steps.verify-mode.outputs.mode == 'full'
-        run: |
-          set -euo pipefail
-          shard_root="$RUNNER_TEMP/rust-coverage-shards"
-          merged_root="$RUNNER_TEMP/rust-coverage-merged"
-          merged_report="$merged_root/lcov.info"
-          expected_report_count="$((RUST_COVERAGE_SHARD_COUNT + 1))"
-          mkdir -p "$merged_root"
-          mapfile -d '' shard_reports < <(
-            find "$shard_root" -type f -name lcov.info -print0 | sort -z
-          )
-          test "${#shard_reports[@]}" -eq "$expected_report_count" || {
-            printf '::error::expected %s Rust coverage reports, found %s\n' \
-              "$expected_report_count" "${#shard_reports[@]}"
+          test "$(find "$profiles" -mindepth 1 -maxdepth 1 | wc -l)" -eq "${#sources[@]}" || {
+            printf '::error::expected the counters of %s jobs\n' "${#sources[@]}"
             exit 1
           }
-          policy_report="$shard_root/rust-coverage-lcov-policy/lcov.info"
-          test -f "$policy_report"
-          test ! -L "$policy_report"
-          merge_arguments=(--add-tracefile "$policy_report")
-          for ((shard_index = 1; shard_index <= RUST_COVERAGE_SHARD_COUNT; shard_index++)); do
-            shard_report="$shard_root/rust-coverage-lcov-shard-$shard_index/lcov.info"
-            test -f "$shard_report"
-            test ! -L "$shard_report"
-            merge_arguments+=(--add-tracefile "$shard_report")
+          for source in "${sources[@]}"; do
+            archive="$profiles/rust-coverage-profiles-$source/profiles.tar.zst"
+            test -f "$archive" || { printf '::error::no counters of %s\n' "$source"; exit 1; }
+            # The jobs' files have the same names.
+            tar --zstd -xf "$archive" -C "$target" --transform "s|^|$source-|"
           done
-          LC_ALL=C "$LCOV_RUNTIME_BIN" --parallel "$expected_report_count" \
-            "${merge_arguments[@]}" --output-file "$merged_report"
+          # cargo-llvm-cov takes the folder of a program for one only where
+          # Cargo's `fingerprint` lies beside it, and no archive holds that.
+          for out in "$target"/debug/build/larch*/*/out; do
+            mkdir -p "$out/../fingerprint"
+          done
+          report="$RUNNER_TEMP/lcov.info"
+          cargo llvm-cov report --ignore-filename-regex "$RUST_COVERAGE_IGNORE_REGEX" \
+            --lcov --output-path "$report"
+          # Without the counters of a program its lines would be missing, not red.
+          while IFS= read -r crate; do
+            grep -q "^SF:.*/crates/$crate/src/" "$report" || {
+              printf '::error::the coverage report has no line of %s\n' "$crate"
+              exit 1
+            }
+          done < <(jq -r '.workspace_members as $members | .packages[] | select(.id | IN($members[])) | .manifest_path | split("/")[-2] | select(. != "larch-test-support")' "$target/nextest/cargo-metadata.json")
           LC_ALL=C awk -F: -v minimum="$RUST_COVERAGE_MIN_LINES" '
             $1 == "LF" {
               found_records++
@@ -1528,7 +1484,7 @@ jobs:
             }
             END {
               if (malformed || found_records != hit_records || found == 0 || hit > found) {
-                print "::error::merged LCOV line totals are malformed" > "/dev/stderr"
+                print "::error::LCOV line totals are malformed" > "/dev/stderr"
                 exit 1
               }
               rate = 100 * hit / found
@@ -1538,13 +1494,13 @@ jobs:
                 exit 1
               }
             }
-          ' "$merged_report"
-      - name: Upload merged Rust coverage report
+          ' "$report"
+      - name: Upload the Rust coverage report
         if: steps.verify-mode.outputs.mode == 'full'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rust-coverage-lcov
-          path: ${{ runner.temp }}/rust-coverage-merged/lcov.info
+          path: ${{ runner.temp }}/lcov.info
           if-no-files-found: error
           overwrite: false
 
@@ -1774,7 +1730,7 @@ jobs:
   # passing accidentally.
   rust-gate:
     name: rust-gate
-    needs: [rust-lint, rust-deny, rust-full-shards, rust-full-policy, rust-full-whole-run-git, rust-partial, rust-skip]
+    needs: [rust-lint, rust-deny, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-doctests, rust-full-shards, rust-full-policy, rust-full-whole-run-git, rust-partial, rust-skip]
     if: always() && github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
@@ -1783,6 +1739,10 @@ jobs:
           set -euo pipefail
           lint_result="${{ needs.rust-lint.result }}"
           deny_result="${{ needs.rust-deny.result }}"
+          full_unit_result="${{ needs.rust-full-unit-programs.result }}"
+          full_integration_result="${{ needs.rust-full-integration-programs.result }}"
+          full_other_result="${{ needs.rust-full-other-programs.result }}"
+          full_doctests_result="${{ needs.rust-full-doctests.result }}"
           full_shards_result="${{ needs.rust-full-shards.result }}"
           full_policy_result="${{ needs.rust-full-policy.result }}"
           full_git_result="${{ needs.rust-full-whole-run-git.result }}"
@@ -1790,16 +1750,26 @@ jobs:
           skip_result="${{ needs.rust-skip.result }}"
           [ "$lint_result" = success ] || { echo "::error::rust-lint result=$lint_result"; exit 1; }
           [ "$deny_result" = success ] || { echo "::error::rust-deny result=$deny_result"; exit 1; }
+          # The builds run before the selection is known, so they count only where
+          # the full path does.
+          if [ "$partial_result" != success ] && [ "$skip_result" != success ]; then
+            for lane in "rust-full unit programs $full_unit_result" \
+              "rust-full integration programs $full_integration_result" \
+              "rust-full other programs $full_other_result"; do
+              [ "${lane##* }" = success ] || { echo "::error::${lane% *} result=${lane##* }"; exit 1; }
+            done
+          fi
           # `implement-epic ci-wait` reads `<display name> result=failure` as a failure of that job alone.
           for lane in "rust-full shard $full_shards_result" "rust-full policy $full_policy_result" \
-            "rust-full whole-run-git $full_git_result" "rust-partial $partial_result" "rust-skip $skip_result"; do
+            "rust-full whole-run-git $full_git_result" "rust-full doctests $full_doctests_result" \
+            "rust-partial $partial_result" "rust-skip $skip_result"; do
             [ "${lane##* }" != failure ] || { echo "::error::${lane% *} result=failure"; exit 1; }
           done
-          case "$full_shards_result:$full_policy_result:$full_git_result:$partial_result:$skip_result" in
-            success:success:success:skipped:skipped|skipped:skipped:skipped:success:skipped|skipped:skipped:skipped:skipped:success) ;;
+          case "$full_shards_result:$full_policy_result:$full_git_result:$full_doctests_result:$partial_result:$skip_result" in
+            success:success:success:success:skipped:skipped|skipped:skipped:skipped:skipped:success:skipped|skipped:skipped:skipped:skipped:skipped:success) ;;
             *)
-              printf '::error::invalid Rust producer results: shards=%s policy=%s whole-run-git=%s partial=%s skip=%s\n' \
-                "$full_shards_result" "$full_policy_result" "$full_git_result" "$partial_result" "$skip_result"
+              printf '::error::invalid Rust producer results: shards=%s policy=%s whole-run-git=%s doctests=%s partial=%s skip=%s\n' \
+                "$full_shards_result" "$full_policy_result" "$full_git_result" "$full_doctests_result" "$partial_result" "$skip_result"
               exit 1
               ;;
           esac

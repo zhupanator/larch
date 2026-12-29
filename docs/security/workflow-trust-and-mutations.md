@@ -917,7 +917,7 @@ candidate. It compiles the lint and coverage dependencies from the checked-out
 For an expensive Rust cache miss when `main` has a merge queue, the publisher
 treats a merge-group artifact as untrusted input. It requires exactly one successful `CI` merge-group run for
 the final `main` SHA, the `rust-coverage` aggregate, and the named
-`rust-full shard 1` and `rust-lint` producers, then verifies the
+`rust-full cache candidates` and `rust-lint` producers, then verifies the
 candidate manifest, source SHA, canonical key and key-input digest, byte bound,
 regular-file tree, checksums, modes, bounded nanosecond modification times,
 artifact identity, and declared tool versions before saving. It restores and
@@ -1009,12 +1009,14 @@ cache validation and any safe override; it is an artifact for audit, not an
 authorization token. The stable required `rust-coverage` status accepts only
 all successful full-mode producers or one successful alternative
 (`rust-partial` or `rust-skip`), with every unselected producer skipped. In
-full mode it requires every `rust-full-shards` matrix cell, the parallel
-`rust-full-policy` and `rust-full-whole-run-git` producers, and the same-run pinned LCOV runtime preparation.
-The aggregate verifies that runtime's checksum, metadata, archive paths,
-extraction boundary, and reported version before an exact-count LCOV merge that
-includes the policy profile and the combined line gate. The separately required `rust-gate`
-validates lint, dependency policy, and the raw producer-result shape without
+full mode it requires the three builds of the test programs, every
+`rust-full-shards` matrix cell, and the parallel `rust-full-policy` producer.
+Those jobs take the programs of their own run and commit alone. The aggregate
+requires the coverage counters of each of them before it applies the combined
+line gate to one report. The builds start before the selection has decided, so
+in partial and skip mode they are not judged. The separately required `rust-gate`
+validates lint, dependency policy, the doctests, the comparison with the
+installed Git, and the raw producer-result shape without
 waiting for `rust-coverage`; either required status fails closed. An
 unavailable selector requires the full path, which must succeed before the
 stable status can pass. Main, manual,

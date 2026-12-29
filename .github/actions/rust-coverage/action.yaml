@@ -28,7 +28,14 @@ runs:
           combined|dependencies|test-shard)
             coverage_run_tests=true
             ;;
-          policy)
+          programs)
+            coverage_run_tests=true
+            case "${COVERAGE_PROGRAMS:?}" in
+              unit|integration|other) ;;
+              *) printf 'invalid Rust test programs: %s\n' "$COVERAGE_PROGRAMS" >&2; exit 1 ;;
+            esac
+            ;;
+          policy|doctests)
             coverage_run_tests=false
             ;;
           *) printf 'invalid Rust coverage execution role: %s\n' "$RUST_COVERAGE_EXECUTION_ROLE" >&2; exit 1 ;;
@@ -53,7 +60,7 @@ runs:
         fi
         case "$RUST_COVERAGE_EXECUTION_ROLE" in
           combined) coverage_run_policy="$coverage_primary_shard" ;;
-          dependencies)
+          dependencies|programs|doctests)
             coverage_primary_shard=false
             coverage_run_policy=false
             ;;
@@ -471,9 +478,37 @@ runs:
             --profile test --target-dir "$coverage_target_dir" &&
           test -x "$coverage_target_dir/debug/larch"
         )
-        if [ "$COVERAGE_RUN_TESTS" = true ]; then
+        # Compile some of the test programs, for shards that compile nothing.
+        # What `other` leaves out, `unit` and `integration` have to name, and
+        # rust-test-programs refuses a set that lacks a target of the workspace.
+        compile_and_archive_programs() (
+          case "$COVERAGE_PROGRAMS" in
+            unit) selection=(--package larch-cli --bin larch) ;;
+            integration) selection=(--package larch-cli --lib --test integration) ;;
+            other) selection=(--workspace --exclude larch-cli) ;;
+          esac &&
+          eval "$(cargo llvm-cov show-env --sh)" &&
+          unset CARGO_LLVM_COV_SHOW_ENV &&
+          cargo nextest run "${selection[@]}" --all-features --locked \
+            --target-dir "$coverage_target_dir" --no-run &&
+          programs="$RUNNER_TEMP/rust-test-programs" &&
+          mkdir "$programs" &&
+          cargo nextest archive "${selection[@]}" --all-features --locked \
+            --target-dir "$coverage_target_dir" --zstd-level 1 \
+            --archive-file "$programs/$COVERAGE_PROGRAMS.tar.zst" &&
+          tar --zstd -cf "$programs/$COVERAGE_PROGRAMS.tools.tar.zst" \
+            -C "$HOME/.cargo/bin" cargo-nextest cargo-llvm-cov &&
+          cd "$programs" &&
+          printf '%s\n' "$GITHUB_SHA" > "$COVERAGE_PROGRAMS.commit" &&
+          sha256sum "$COVERAGE_PROGRAMS.tar.zst" "$COVERAGE_PROGRAMS.tools.tar.zst" \
+            "$COVERAGE_PROGRAMS.commit" > "$COVERAGE_PROGRAMS.sha256"
+        )
+        if [ "$RUST_COVERAGE_EXECUTION_ROLE" = programs ]; then
+          run_timed compilation compile_and_archive_programs
+          exit 0
+        elif [ "$COVERAGE_RUN_TESTS" = true ]; then
           run_timed compilation compile_test_coverage
-        else
+        elif [ "$RUST_COVERAGE_EXECUTION_ROLE" != doctests ]; then
           run_timed compilation compile_policy_coverage
         fi
         if [ "$RUST_COVERAGE_EXECUTION_ROLE" = dependencies ]; then
@@ -490,7 +525,10 @@ runs:
           cargo test --doc --workspace --all-features --locked \
             --target-dir "$coverage_target_dir"
         )
-        if [ "$COVERAGE_PRIMARY_SHARD" = true ]; then
+        if [ "$RUST_COVERAGE_EXECUTION_ROLE" = doctests ]; then
+          run_timed doctests run_doctests
+          exit 0
+        elif [ "$COVERAGE_PRIMARY_SHARD" = true ]; then
           run_timed doctests run_doctests
         else
           printf 'doctests\t0\tskipped\tnon-primary-shard\n' >> "$COVERAGE_TIMING_FILE"
@@ -628,6 +666,15 @@ runs:
             exit "$report_result"
           fi
         done
+    - name: Upload the Rust test programs
+      if: success() && env.RUST_COVERAGE_EXECUTION_ROLE == 'programs'
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: rust-test-programs-${{ env.COVERAGE_PROGRAMS }}
+        path: ${{ runner.temp }}/rust-test-programs
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 1
     - name: Run plugin validations with coverage executable
       id: plugin-validation
       if: success() && steps.coverage-init.outputs.primary == 'true'
@@ -702,7 +749,7 @@ runs:
         bash scripts/test-rust-integration-consumer.sh
         LARCH_BINARY="$LARCH_TEST_RUST_BINARY" make test-findings-classification
     - name: Upload Rust coverage report
-      if: success() && env.RUST_COVERAGE_EXECUTION_ROLE != 'dependencies'
+      if: success() && !contains(fromJSON('["dependencies", "programs", "doctests"]'), env.RUST_COVERAGE_EXECUTION_ROLE)
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: rust-coverage-lcov${{ env.COVERAGE_LCOV_ARTIFACT_SUFFIX }}
@@ -735,7 +782,7 @@ runs:
     # products while preserving reusable third-party dependency artifacts.
     - name: Prune coverage workspace products before target cache save
       id: coverage-target-cache-prune
-      if: success() && env.COVERAGE_TARGET_CACHE_ENABLED == 'true'
+      if: success() && env.COVERAGE_TARGET_CACHE_ENABLED == 'true' && !contains(fromJSON('["programs", "doctests"]'), env.RUST_COVERAGE_EXECUTION_ROLE)
       shell: bash
       run: |
         set -euo pipefail
@@ -861,7 +908,8 @@ runs:
             failure) ;;
             skipped)
               prior_failure_or_cancelled="${COVERAGE_PRIOR_FAILURE_OR_CANCELLATION:?}"
-              [ "$prior_failure_or_cancelled" = true ] || {
+              # These roles save no cache, so they have nothing to prune.
+              [[ "$prior_failure_or_cancelled" = true || "$RUST_COVERAGE_EXECUTION_ROLE" = programs || "$RUST_COVERAGE_EXECUTION_ROLE" = doctests ]] || {
                 printf 'unexpected coverage target prune outcome: %s (prior failure or cancellation: %s)\n' \
                   "$prune_outcome" "$prior_failure_or_cancelled" >&2
                 exit 1
@@ -902,7 +950,7 @@ runs:
           --candidate-dir "$RUNNER_TEMP/main-cache-cargo-nextest-candidate" \
           --maximum-bytes 0 \
           --producer-event "$GITHUB_EVENT_NAME" \
-          --producer-job 'rust-full shard 1' \
+          --producer-job 'rust-full cache candidates' \
           --producer-ref "$GITHUB_REF" \
           --source-sha "$GITHUB_SHA" \
           --source "cargo-nextest=$HOME/.cargo/bin/cargo-nextest" \
@@ -930,7 +978,7 @@ runs:
           --candidate-dir "$RUNNER_TEMP/main-cache-cargo-llvm-cov-candidate" \
           --maximum-bytes 0 \
           --producer-event "$GITHUB_EVENT_NAME" \
-          --producer-job 'rust-full shard 1' \
+          --producer-job 'rust-full cache candidates' \
           --producer-ref "$GITHUB_REF" \
           --source-sha "$GITHUB_SHA" \
           --source "cargo-llvm-cov=$HOME/.cargo/bin/cargo-llvm-cov" \
@@ -963,7 +1011,7 @@ runs:
           --candidate-dir "$RUNNER_TEMP/main-cache-coverage-target-candidate" \
           --maximum-bytes "$COVERAGE_TARGET_CACHE_MAX_BYTES" \
           --producer-event "$GITHUB_EVENT_NAME" \
-          --producer-job 'rust-full shard 1' \
+          --producer-job 'rust-full cache candidates' \
           --producer-ref "$GITHUB_REF" \
           --source-sha "$GITHUB_SHA" \
           --source "llvm-cov-target=$GITHUB_WORKSPACE/target/llvm-cov-target" \

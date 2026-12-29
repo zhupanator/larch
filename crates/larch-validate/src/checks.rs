@@ -146,10 +146,33 @@ fn coverage_settings(root: &Path) -> [(String, String); 5] {
         // Processes of one program share four files, see the coverage action.
         pair("LLVM_PROFILE_FILE_NAME", "larch-%4m.profraw"),
         pair("CARGO_TARGET_DIR", target),
-        pair("CARGO_INCREMENTAL", "0"),
+        // A build after a small change is much shorter so. It leaves
+        // compiler state behind, see `old_compiler_state`.
+        pair("CARGO_INCREMENTAL", "1"),
         pair("CARGO_PROFILE_TEST_DEBUG", "0"),
         pair("CARGO_PROFILE_TEST_OPT_LEVEL", "0"),
     ]
+}
+
+/// How much compiler state of the coverage build is kept, in MB. One build of
+/// larch leaves 4,800.
+const COMPILER_STATE_MB: u64 = 10_000;
+
+/// Removes the compiler state that was used longest ago, beyond `megabytes`.
+/// The compiler replaces the state of a crate at each build, but a new version of
+/// larch or of a dependency gives crates new names, and the old ones stay.
+fn old_compiler_state(root: &Path, megabytes: u64) -> Step {
+    let script = "cd target/llvm-cov-target/debug/incremental 2>/dev/null || exit 0
+         ls -t | { kept=0; while IFS= read -r one; do
+             size=\"$(du -sk \"$one\")\"; kept=$((kept + ${size%%[!0-9]*}))
+             [ \"$kept\" -le \"$1\" ] || rm -rf \"$one\"
+         done; }";
+    let kilobytes = (megabytes * 1024).to_string();
+    Step::new(
+        "old-compiler-state",
+        root,
+        &["sh", "-ec", script, "state", &kilobytes],
+    )
 }
 
 /// A program that builds or runs with coverage and counts for the figure, in
@@ -257,7 +280,9 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
             // Whatever build directory the caller's Cargo is set to.
             .with_env(&[pair("CARGO_LLVM_COV_TARGET_DIR", &target)])
             .after(&FETCHES[1..]),
-        counted("build", root, &["sh", "-ec", build, "build", &larch, &programs]).after(&["old-profiles"]),
+        old_compiler_state(root, COMPILER_STATE_MB).after(&FETCHES[1..]),
+        counted("build", root, &["sh", "-ec", build, "build", &larch, &programs])
+            .after(&["old-profiles", "old-compiler-state"]),
         counted("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
             .with_env(&runtime)
             .after(&["build"]),
@@ -483,6 +508,42 @@ esac
     }
 
     #[test]
+    fn the_compiler_state_used_longest_ago_goes_beyond_the_limit() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let step = |megabytes| ended(&old_compiler_state(home.path(), megabytes));
+        assert_eq!(step(2), Some(0), "no build yet");
+
+        let state = home.path().join("target/llvm-cov-target/debug/incremental");
+        let left = || {
+            let mut names: Vec<_> = fs::read_dir(&state)
+                .expect("the state")
+                .map(|one| {
+                    one.expect("a crate")
+                        .file_name()
+                        .into_string()
+                        .expect("name")
+                })
+                .collect();
+            names.sort();
+            names
+        };
+        // Named so that neither order of the names is the order of the times.
+        for (name, age) in [("b-new", 0), ("c-old", 200), ("a-next", 100)] {
+            let one = state.join(name);
+            fs::create_dir_all(&one).expect("directory");
+            fs::write(one.join("query-cache.bin"), vec![1; 900 << 10]).expect("state");
+            let used = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+            let one = fs::File::open(&one).expect("directory");
+            one.set_modified(used).expect("a time");
+        }
+        assert_eq!(step(3), Some(0));
+        assert_eq!(left(), ["a-next", "b-new", "c-old"]);
+        assert_eq!(step(2), Some(0));
+        assert_eq!(left(), ["a-next", "b-new"]);
+    }
+
+    #[test]
     fn what_lies_below_a_directory_is_named_from_its_start() {
         assert_eq!(below("/a b/c.d+/x-y_z"), r"^/a b/c\.d\+/x-y_z/");
     }
@@ -533,6 +594,8 @@ esac
             ("build", "advisories"),
             // The profiles of the build are among those counted.
             ("build", "old-profiles"),
+            // It must not remove what the build is writing.
+            ("build", "old-compiler-state"),
             ("shell-harnesses", "build"),
             ("tests-and-doctests", "build"),
             ("coverage", "policy-scan"),

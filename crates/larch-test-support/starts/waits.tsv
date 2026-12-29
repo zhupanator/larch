@@ -198,7 +198,6 @@ crates/larch-cli/src/release_stage.rs	build_assets_succeeds_only_when_the_run_do
 crates/larch-cli/src/release_stage.rs	build_assets_succeeds_only_when_the_run_does	elapsed time	1	recovers.clock.now().elapsed(),
 crates/larch-cli/src/release_stage.rs	build_assets_uploads_before_it_dispatches_and_follows_only_the_new_run	elapsed time	1	assert_eq!(services.clock.now().elapsed(), Duration::ZERO);
 crates/larch-cli/src/release_worktree.rs	a_published_release_leaves_only_a_worktree_of_another_commit	elapsed time	1	start.elapsed() < LOCK_WAIT
-crates/larch-cli/src/research_commands.rs	reports_are_waited_for_until_the_deadline	elapsed time	1	assert!(Instant::now() >= deadline);
 crates/larch-cli/src/scout_commands.rs	unique_root	elapsed time	1	.duration_since(UNIX_EPOCH)
 crates/larch-cli/src/session_env_commands.rs	test_pause_before_pointer_publication	sleep	1	thread::sleep(TEST_POINTER_PAUSE_INTERVAL);
 crates/larch-cli/src/session_setup_commands.rs	pause	sleep	1	thread::sleep(TEST_PAUSE_INTERVAL);

@@ -27,6 +27,7 @@ use std::{
     path::Path,
     process::ExitCode,
     sync::LazyLock,
+    thread,
     time::Duration,
 };
 
@@ -363,43 +364,41 @@ fn fetch_base(root: &Path, remote: &str, base_ref: &str) -> bool {
     let Ok(runtime) = GitCommandRuntime::for_repository(root) else {
         return false;
     };
+    retried(
+        || {
+            let fetched = runtime.runtime.block_on(runtime.git_cli().fetch(
+                FetchRequest {
+                    remote: remote.clone(),
+                    refspec: Some(refspec.clone()),
+                    quiet: true,
+                    no_tags: false,
+                    mode: FetchMode::Standard,
+                },
+                &runtime.cancellation,
+            ));
+            fetched.is_ok()
+        },
+        // A test's fetch fails at once each time, so it waits for nothing.
+        |pause| {
+            if !cfg!(test) {
+                thread::sleep(pause);
+            }
+        },
+    )
+}
+
+/// Try `fetch` up to three times, a second and then two apart, until it
+/// succeeds.
+fn retried(mut fetch: impl FnMut() -> bool, mut pause: impl FnMut(Duration)) -> bool {
     for attempt in 0..3 {
-        let fetched = runtime.runtime.block_on(runtime.git_cli().fetch(
-            FetchRequest {
-                remote: remote.clone(),
-                refspec: Some(refspec.clone()),
-                quiet: true,
-                no_tags: false,
-                mode: FetchMode::Standard,
-            },
-            &runtime.cancellation,
-        ));
-        if fetched.is_ok() {
+        if fetch() {
             return true;
         }
         if attempt < 2 {
-            fetch_pause(Duration::from_secs(1 << attempt));
+            pause(Duration::from_secs(1 << attempt));
         }
     }
     false
-}
-
-/// Pause between two tries at a fetch.
-#[cfg(not(test))]
-fn fetch_pause(pause: Duration) {
-    std::thread::sleep(pause);
-}
-
-/// The pauses of this thread's fetches, which no test waits out.
-#[cfg(test)]
-fn fetch_pause(pause: Duration) {
-    FETCH_PAUSES.with_borrow_mut(|pauses| pauses.push(pause));
-}
-
-#[cfg(test)]
-thread_local! {
-    static FETCH_PAUSES: std::cell::RefCell<Vec<Duration>> =
-        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn branch_failure(status: &str, branch: &str, code: u8) -> ExitCode {
@@ -1037,23 +1036,37 @@ mod coverage_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        Duration, FETCH_PAUSES, check_output_state, compose_summary_at, extract_closes_issue,
-        fetch_base, format_duration, github_pr_url_number, qualify_github_head, user_prefix,
-        valid_pr_branch_selector,
+        check_output_state, compose_summary_at, extract_closes_issue, format_duration,
+        github_pr_url_number, qualify_github_head, retried, user_prefix, valid_pr_branch_selector,
     };
     use larch_core::CheckBucket;
     use larch_test_support::{GitFixture, GitRepository};
-    use std::fs;
+    use std::{cell::RefCell, fs};
     use tempfile::TempDir;
 
-    /// A fetch that fails is tried three times, a second and then two apart.
     #[test]
-    fn a_failed_fetch_is_tried_again_after_longer_pauses() {
-        let repository = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("repository");
-        assert!(!fetch_base(repository.root(), "nowhere", "main"));
-        assert_eq!(FETCH_PAUSES.take(), [1, 2].map(Duration::from_secs));
+    fn a_failed_fetch_is_tried_three_times_with_longer_pauses() {
+        let tried = |succeeds_at: usize| {
+            let steps = RefCell::new(Vec::new());
+            let fetched = retried(
+                || {
+                    steps.borrow_mut().push("fetch".to_owned());
+                    steps
+                        .borrow()
+                        .iter()
+                        .filter(|step| *step == "fetch")
+                        .count()
+                        == succeeds_at
+                },
+                |pause| steps.borrow_mut().push(format!("{pause:?}")),
+            );
+            (fetched, steps.into_inner().join(" "))
+        };
+        assert_eq!(tried(1), (true, "fetch".to_owned()));
+        assert_eq!(tried(2), (true, "fetch 1s fetch".to_owned()));
+        let all = "fetch 1s fetch 2s fetch";
+        assert_eq!(tried(3), (true, all.to_owned()));
+        assert_eq!(tried(4), (false, all.to_owned()));
     }
 
     #[test]

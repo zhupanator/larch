@@ -739,8 +739,9 @@ fn parallel_fetch_results(
             });
         }
         drop(sender);
-        let deadline = Instant::now() + budget;
-        results = received_by(deadline, &receiver, targets.len());
+        results = received_within(budget, targets.len(), &Instant::now, &mut |left| {
+            receiver.recv_timeout(left).ok()
+        });
     });
     for key in targets.keys() {
         results
@@ -751,24 +752,26 @@ fn parallel_fetch_results(
     results
 }
 
-/// The first `count` results, or those that came before `deadline`.
-fn received_by(
-    deadline: Instant,
-    receiver: &mpsc::Receiver<(String, FetchResult)>,
+/// The first `count` results, or those that came within `budget` by the clock
+/// `now`. `next` waits for one as long as it is told, and gives none when that
+/// time is over or no more can come.
+fn received_within(
+    budget: Duration,
     count: usize,
+    now: &dyn Fn() -> Instant,
+    next: &mut dyn FnMut(Duration) -> Option<(String, FetchResult)>,
 ) -> BTreeMap<String, FetchResult> {
+    let deadline = now() + budget;
     let mut results = BTreeMap::new();
     while results.len() < count {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
+        let left = deadline.saturating_duration_since(now());
+        if left.is_zero() {
             break;
         }
-        match receiver.recv_timeout(remaining) {
-            Ok((key, result)) => {
-                results.insert(key, result);
-            }
-            Err(_timeout) => break,
-        }
+        let Some((key, result)) = next(left) else {
+            break;
+        };
+        results.insert(key, result);
     }
     results
 }
@@ -912,8 +915,8 @@ mod tests {
     use std::ffi::OsString;
     use std::path::Path;
     use std::{
+        cell::Cell,
         collections::BTreeMap,
-        sync::mpsc,
         time::{Duration, Instant},
     };
 
@@ -1590,30 +1593,35 @@ fenced body
         );
     }
 
-    /// A fetch that does not report is waited for until the deadline, and what
-    /// came before it is kept.
+    /// Of three fetches that report after 4, 5 and 6 seconds, those within the
+    /// budget are kept, each waited for only as long as the budget still lasts,
+    /// and none is waited for once all have reported.
     #[test]
-    fn reports_are_waited_for_until_the_deadline() {
-        let (sender, receiver) = mpsc::channel();
-        sender
-            .send(("a".to_owned(), FetchResult::pass()))
-            .expect("sent");
-        let deadline = Instant::now() + Duration::from_millis(50);
-        let results = super::received_by(deadline, &receiver, 2);
-        // The other's sender lives on, so only the deadline ended the wait.
-        drop(sender);
-        assert!(Instant::now() >= deadline);
-        assert!(results.len() <= 1, "{:?}", results.keys());
-
-        let (sender, receiver) = mpsc::channel();
-        for key in ["a", "b"] {
-            sender
-                .send((key.to_owned(), FetchResult::pass()))
-                .expect("sent");
-        }
-        let far = Instant::now() + Duration::from_hours(1);
-        let results = super::received_by(far, &receiver, 2);
-        assert_eq!(results.into_keys().collect::<Vec<_>>(), ["a", "b"]);
+    fn reports_are_waited_for_as_long_as_the_budget_lasts() {
+        let received = |budget: u64, count: usize| {
+            let start = Instant::now();
+            let clock = Cell::new(start);
+            let mut reports = [("a", 4), ("b", 5), ("c", 6)].into_iter();
+            let mut waits = Vec::new();
+            let results = super::received_within(
+                Duration::from_secs(budget),
+                count,
+                &|| clock.get(),
+                &mut |left| {
+                    waits.push(left.as_secs());
+                    let (key, at) = reports.next()?;
+                    let at = start + Duration::from_secs(at);
+                    clock.set(at.min(clock.get() + left));
+                    (clock.get() == at).then(|| (key.to_owned(), FetchResult::pass()))
+                },
+            );
+            (results.into_keys().collect::<String>(), waits)
+        };
+        assert_eq!(received(10, 3), ("abc".to_owned(), vec![10, 6, 5]));
+        assert_eq!(received(10, 2), ("ab".to_owned(), vec![10, 6]));
+        assert_eq!(received(5, 3), ("ab".to_owned(), vec![5, 1]));
+        assert_eq!(received(3, 3), (String::new(), vec![3]));
+        assert_eq!(received(0, 3), (String::new(), vec![]));
     }
 
     #[test]

@@ -44,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(target_os = "macos")]
 use libproc::{
     bsd_info::BSDInfo,
-    proc_pid::pidinfo,
+    proc_pid::{kproc_info_raw, pidinfo},
     processes::{ProcFilter, pids_by_type},
 };
 
@@ -96,6 +96,20 @@ impl SystemProcessIdentityHost {
         self.probes_until
             .get()
             .is_none_or(|until| self.monotonic_now() < until)
+    }
+
+    fn process_table_by_program(&self) -> Option<Vec<ProcessRow>> {
+        let answer = self.host_utility_output(
+            HostUtilityProgram::Ps,
+            &[
+                "-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=",
+            ],
+            PROCESS_IDENTITY_PS_TIMEOUT,
+            ANSWER_LIMIT,
+        );
+        parse_process_table(&whole_stdout(&answer.ok()?)?, |process_id| {
+            getsid(Some(Pid::from_raw(process_id))).map(Pid::as_raw)
+        })
     }
 
     fn pgrep_group_by_program(&self, process_group_id: i32) -> Option<Vec<i32>> {
@@ -298,17 +312,11 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
     }
 
     fn process_table(&self) -> Option<Vec<ProcessRow>> {
-        let answer = self.host_utility_output(
-            HostUtilityProgram::Ps,
-            &[
-                "-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=",
-            ],
-            PROCESS_IDENTITY_PS_TIMEOUT,
-            ANSWER_LIMIT,
-        );
-        parse_process_table(&whole_stdout(&answer.ok()?)?, |process_id| {
-            getsid(Some(Pid::from_raw(process_id))).map(Pid::as_raw)
-        })
+        #[cfg(target_os = "macos")]
+        if let Some(rows) = kernel_process_table(&|| self.in_time()) {
+            return Some(rows);
+        }
+        self.process_table_by_program()
     }
 
     fn list_processes(&self) -> Option<Vec<(i32, String)>> {
@@ -877,6 +885,110 @@ fn parse_pid_list(stdout: &str) -> Vec<i32> {
     process_ids
 }
 
+/// What the kernel says of one process of a list.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ProcessReading {
+    Live(ProcessRow),
+    /// It ended, whether or not it was reaped.
+    Ended,
+    /// It is just being created, or changed between two questions.
+    Unsettled,
+}
+
+/// The table that `ps -A` prints, asked of the kernel without a program.
+///
+/// `None` means that this reading proves nothing, and `ps` has to say.
+/// `in_time` tells whether the probe may go on.
+#[cfg(target_os = "macos")]
+fn kernel_process_table(in_time: &dyn Fn() -> bool) -> Option<Vec<ProcessRow>> {
+    let rows = settled_table(
+        || listed_process_ids(ProcFilter::All),
+        kernel_process,
+        in_time,
+    )?;
+    // A table without the process that reads it is none.
+    let own = i32::try_from(process::id()).ok()?;
+    rows.iter().any(|row| row.pid == own).then_some(rows)
+}
+
+/// A row for every live process that the last of several lists names.
+///
+/// The kernel makes each list at one moment, and the processes are read after
+/// it. Meanwhile one may start another and end. So a new list follows, until one
+/// names nobody that is unread. Every process that lived at the moment of that
+/// list then has its row. One that ended after it was read keeps its row, as in
+/// the answer of `ps`: it is for the caller to look again.
+#[cfg(target_os = "macos")]
+fn settled_table(
+    list: impl Fn() -> Option<Vec<i32>>,
+    read: impl Fn(i32) -> Option<ProcessReading>,
+    in_time: &dyn Fn() -> bool,
+) -> Option<Vec<ProcessRow>> {
+    let mut known = BTreeMap::new();
+    for _ in 0..8 {
+        let mut unread = false;
+        // `ps` doesn't name the kernel itself, which has the number 0.
+        for process_id in list()?.into_iter().filter(|process_id| *process_id != 0) {
+            if !in_time() {
+                return None;
+            }
+            if known.contains_key(&process_id) {
+                continue;
+            }
+            unread = true;
+            match read(process_id)? {
+                ProcessReading::Live(row) => known.insert(process_id, Some(row)),
+                ProcessReading::Ended => known.insert(process_id, None),
+                ProcessReading::Unsettled => continue,
+            };
+        }
+        if !unread {
+            return in_time().then(|| known.into_values().flatten().collect());
+        }
+    }
+    None
+}
+
+/// One process as the kernel has it, whoever's it is, or `None` when the kernel
+/// doesn't tell. Parent, group and state are of one moment.
+#[cfg(target_os = "macos")]
+fn kernel_process(process_id: i32) -> Option<ProcessReading> {
+    const BEING_CREATED: i8 = 1;
+    const ENDED: i8 = 5;
+    let process = Pid::from_raw(process_id);
+    let Ok(info) = kproc_info_raw(process_id) else {
+        // `libproc` has one error for a process that is gone and for a refusal.
+        return (getpgid(Some(process)) == Err(Errno::ESRCH)).then_some(ProcessReading::Ended);
+    };
+    if info.kp_proc.p_pid != process_id {
+        return None;
+    }
+    match info.kp_proc.p_stat {
+        ENDED => return Some(ProcessReading::Ended),
+        BEING_CREATED => return Some(ProcessReading::Unsettled),
+        _ => {}
+    }
+    let sid = match getsid(Some(process)) {
+        Ok(sid) => sid.as_raw(),
+        Err(Errno::ESRCH) => return Some(ProcessReading::Ended),
+        Err(_) => return None,
+    };
+    let pgid = info.kp_eproc.e_pgid;
+    // It may have made a group or a session of its own between the two.
+    match getpgid(Some(process)) {
+        Ok(group) if group.as_raw() == pgid => Some(ProcessReading::Live(ProcessRow {
+            pid: process_id,
+            ppid: info.kp_eproc.e_ppid,
+            pgid,
+            sid,
+        })),
+        Ok(_) => Some(ProcessReading::Unsettled),
+        Err(Errno::ESRCH) => Some(ProcessReading::Ended),
+        Err(_) => None,
+    }
+}
+
 /// What `pgrep -g` answers for `group`, asked of the kernel without a program.
 ///
 /// `None` means that this reading proves nothing, and `pgrep` has to say.
@@ -1191,6 +1303,79 @@ mod group_member_tests {
         for no_group in [-5, 0, 1] {
             assert_eq!(kernel_group_members(no_group, always), None, "{no_group}");
         }
+    }
+
+    #[test]
+    fn a_table_is_whole_or_none() {
+        let always = &|| true;
+        let row = |pid| ProcessRow { pid, ppid: 1, pgid: pid, sid: pid };
+        let read = |process_id| match process_id {
+            1..=6 => Some(ProcessReading::Live(row(process_id))),
+            7 => Some(ProcessReading::Ended),
+            8 => Some(ProcessReading::Unsettled),
+            _ => None,
+        };
+        let table = |given: &[&[i32]]| settled_table(lists(given), read, always);
+        assert_eq!(table(&[&[0, 2, 1], &[1, 2]]), Some(vec![row(1), row(2)]));
+        // 7 ended after it had started 3, and 3 after it had started 4.
+        assert_eq!(
+            table(&[&[1, 7], &[1, 3], &[1, 4], &[1, 4]]),
+            Some(vec![row(1), row(3), row(4)])
+        );
+        // A refusal, a list that fails, one that never settles, one unsettled.
+        assert_eq!(table(&[&[1, 9], &[1, 9]]), None);
+        assert_eq!(table(&[&[1]]), None);
+        let endless = Cell::new(1);
+        let next = || Some(vec![endless.replace(endless.get() + 1)]);
+        let live = |process_id| Some(ProcessReading::Live(row(process_id)));
+        assert_eq!(settled_table(next, live, always), None);
+        assert_eq!(table(&[&[1, 8][..]; 20]), None);
+        // The second look finds that 8 has been created.
+        let looks = Cell::new(0);
+        let created = |process_id| match looks.replace(looks.get() + 1) {
+            0 => Some(ProcessReading::Unsettled),
+            _ => live(process_id),
+        };
+        assert_eq!(settled_table(lists(&[&[8][..]; 3]), created, always), Some(vec![row(8)]));
+        // The time ends within the reading.
+        let left = Cell::new(2);
+        let twice = &|| left.replace(left.get() - 1) > 0;
+        assert_eq!(settled_table(lists(&[&[1, 2], &[1, 2]]), read, twice), None);
+        assert_eq!(kernel_process_table(&|| false), None);
+    }
+
+    /// Beside `ps` itself: a group and a session of its own, an ended process
+    /// that nobody has reaped, and the sessions of others.
+    #[test]
+    fn the_kernel_gives_the_rows_that_ps_gives() {
+        let host = SystemProcessIdentityHost::new();
+        let mut sleeper = process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok a row for a test
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .expect("sleeper");
+        let mut ended = process::Command::new("/usr/bin/true") // lint-subprocess-via-runner: ok a row for a test
+            .spawn()
+            .expect("ended");
+        let number = |child: &process::Child| i32::try_from(child.id()).expect("pid");
+        let (live, unreaped) = (number(&sleeper), number(&ended));
+        let until = Instant::now() + Duration::from_secs(20);
+        while getpgid(Some(Pid::from_raw(unreaped))) != Err(Errno::ESRCH) {
+            assert!(Instant::now() < until, "it never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let by_kernel = kernel_process_table(&|| true).expect("table");
+        let by_ps = host.process_table_by_program().expect("ps");
+        let own = i32::try_from(process::id()).expect("pid");
+        for pid in [1, own, live, unreaped] {
+            let row = |rows: &[ProcessRow]| rows.iter().find(|row| row.pid == pid).copied();
+            assert_eq!(row(&by_kernel), row(&by_ps), "{pid}");
+            assert_eq!(row(&by_kernel).is_some(), pid != unreaped, "{pid}");
+        }
+        sleeper.kill().expect("kill");
+        sleeper.wait().expect("reap");
+        ended.wait().expect("reap");
+        assert_eq!(kernel_process(live), Some(ProcessReading::Ended));
     }
 
     /// Beside `pgrep` itself, for a group of its own through all of its life.

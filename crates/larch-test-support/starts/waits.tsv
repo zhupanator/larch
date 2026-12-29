@@ -485,7 +485,7 @@ crates/larch-cli/tests/support/bgjob_claims.rs	no_directory_is_removed_during_th
 crates/larch-cli/tests/support/bgjob_claims.rs	no_directory_is_removed_during_the_preparation_of_a_launch	time limit	1	wait_for_file(&barriers.join("launch-preparation.reached"), verb);
 crates/larch-cli/tests/support/bgjob_claims.rs	no_directory_is_removed_during_the_preparation_of_a_launch	time limit	1	while has_job_row(&sandbox.registry()) && Instant::now() < deadline {
 crates/larch-cli/tests/support/bgjob_claims.rs	one_of_two_starts_at_once_gets_the_slot	child	1	let outputs = [start(), start()].map(|start| start.wait_with_output().expect("bgjob start"));
-crates/larch-cli/tests/support/bgjob_claims.rs	one_of_two_starts_at_once_gets_the_slot	polling	1	const UNTIL_WRITTEN: &str = r#"until [ -e "$2" ]; do sleep 0.02; done"#;
+crates/larch-cli/tests/support/bgjob_claims.rs	UNTIL_WRITTEN	polling	1	const UNTIL_WRITTEN: &str = r#"until [ -e "$2" ]; do sleep 0.02; done"#;
 crates/larch-cli/tests/support/bgjob_claims.rs	operators_tail	time limit	1	wait_for_program(pid, "tail");
 crates/larch-cli/tests/support/bgjob_claims.rs	recovery_trusts_no_registry_that_others_can_write	sleep	1	assert_started(start_script(&sandbox, step, &tmpdir, "60", own_pid(), "sleep 60"));
 crates/larch-cli/tests/support/bgjob_claims.rs	teardown_gives_an_older_epic_job_its_grace	sleep	1	let script = "#!/bin/sh\nshift\ntrap 'sleep 3; echo cleaned >\"$2\"; exit 0' TERM\n: >\"$2.ready\"\nwhile :; do sleep 0.2; done\n";

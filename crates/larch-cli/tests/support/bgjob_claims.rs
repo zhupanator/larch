@@ -56,7 +56,7 @@ fn unprovable_row(sandbox: &mut Sandbox, step: &str, tmpdir: &Path) -> (PathBuf,
     // Like a daemon, it leads its group. In the group of the test run it would
     // name the session too of a run that leads one, whose members are alive.
     let sleeper = Command::new("/bin/sleep")
-        .arg("60")
+        .arg("600")
         .process_group(0)
         .stdout(Stdio::null())
         .spawn()
@@ -150,6 +150,12 @@ fn runs(pid: i32) -> bool {
         .expect("ps");
     let state = text(&output.stdout);
     !state.trim().is_empty() && !state.trim().starts_with('Z')
+}
+
+/// What is left of [`HANGS`] since `began`. Waits that share it are over before
+/// a job of ten minutes, started after `began`, ends by itself.
+fn left_since(began: Instant) -> Duration {
+    HANGS.saturating_sub(began.elapsed())
 }
 
 fn wait_until_ended(pid: i32) {
@@ -270,6 +276,7 @@ fn a_displaced_daemon_ends_its_job_and_leaves_the_slot_as_it_is() {
     for found in ["another", "torn", "missing"] {
         let mut sandbox = Sandbox::new();
         let tmpdir = sandbox.session(found);
+        let began = Instant::now();
         let job = start_script(&sandbox, found, &tmpdir, AMPLE_BUDGET_S, own_pid(), "sleep 600");
         assert_started(job);
         let row = registry_row(&sandbox, found);
@@ -293,8 +300,8 @@ fn a_displaced_daemon_ends_its_job_and_leaves_the_slot_as_it_is() {
         let before = fs::read(&row).ok();
         drop(slot);
 
-        assert_group_gone_within(HANGS, first.child.pgid, "a displaced daemon");
-        wait_until_ended_within(HANGS, first.daemon.pid);
+        assert_group_gone_within(left_since(began), first.child.pgid, "a displaced daemon");
+        wait_until_ended_within(left_since(began), first.daemon.pid);
         assert_eq!(fs::read(&row).ok(), before, "{found}");
         assert!(!first.result_env.exists(), "a displaced daemon published");
     }
@@ -316,6 +323,7 @@ fn a_job_whose_registry_is_gone_ends_with_its_daemon() {
             fs::write(barrier, "").expect("open barrier");
         }
         let script = format!("{NESTED} sleep 600");
+        let began = Instant::now();
         let mut start = start_script(&sandbox, step, &tmpdir, budget_s, own_pid(), &script);
         start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
         assert_started(start);
@@ -329,12 +337,12 @@ fn a_job_whose_registry_is_gone_ends_with_its_daemon() {
         }
         fs::write(barriers.join(format!("{phase}.release")), "").expect("release barrier");
 
-        wait_until_ended_within(HANGS, nested);
-        assert_group_gone_within(HANGS, entry.child.pgid, "a daemon without its registry");
-        wait_until_ended_within(HANGS, entry.daemon.pid);
+        wait_until_ended_within(left_since(began), nested);
+        assert_group_gone_within(left_since(began), entry.child.pgid, "a daemon without its registry");
+        wait_until_ended_within(left_since(began), entry.daemon.pid);
         let reached = barriers.join("before-daemon-termination.reached");
         wait_for_file(&reached, "the supervisor's end");
-        wait_until_ended_within(HANGS, phase_process_pid(&reached));
+        wait_until_ended_within(left_since(began), phase_process_pid(&reached));
         assert!(!entry.result_env.exists(), "a job without its row published");
         assert_eq!(tmpdir.exists(), !session_too, "the session came back");
     };
@@ -363,6 +371,7 @@ fn a_heartbeat_writes_nothing_into_a_registry_that_replaced_its_own() {
     let tmpdir = sandbox.session(step);
     let barriers = sandbox.session("barriers");
     fs::write(barriers.join("heartbeat-checked.armed"), "").expect("arm barrier");
+    let began = Instant::now();
     let mut start = start_script(&sandbox, step, &tmpdir, "600", own_pid(), "sleep 600");
     start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
     assert_started(start);
@@ -384,8 +393,8 @@ fn a_heartbeat_writes_nothing_into_a_registry_that_replaced_its_own() {
     let before = fs::read(&row).expect("row");
     fs::write(barriers.join("heartbeat-checked.release"), "").expect("release barrier");
 
-    assert_group_gone_within(HANGS, first.child.pgid, "a daemon whose registry was replaced");
-    wait_until_ended_within(HANGS, first.daemon.pid);
+    assert_group_gone_within(left_since(began), first.child.pgid, "a daemon whose registry was replaced");
+    wait_until_ended_within(left_since(began), first.daemon.pid);
     assert_eq!(fs::read(&row).expect("row"), before);
     assert!(!first.result_env.exists(), "a displaced daemon published");
 }

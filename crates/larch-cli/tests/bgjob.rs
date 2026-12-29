@@ -106,10 +106,10 @@ impl Sandbox {
         command
     }
 
-    /// Start a tracked owner or stale-process fixture.
+    /// Start a tracked owner or stale-process fixture, which outlasts [`HANGS`].
     fn sleeper(&mut self) -> i32 {
         let child = Command::new("/bin/sleep")
-            .arg("60")
+            .arg("600")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -206,13 +206,18 @@ fn start(
     String::from_utf8(output).expect("utf8 start stdout")
 }
 
-fn wait_once(sandbox: &Sandbox, step: &str, tmpdir: &Path, max_wait_s: &str) -> String {
-    let output = sandbox
-        .larch()
+fn wait_command(sandbox: &Sandbox, step: &str, tmpdir: &Path, max_wait_s: &str) -> AssertCommand {
+    let mut command = sandbox.larch();
+    command
         .args(["bgjob", "wait", "--step", step])
         .arg("--tmpdir")
         .arg(tmpdir)
-        .args(["--max-wait-s", max_wait_s, "--poll-interval-s", "0.1"])
+        .args(["--max-wait-s", max_wait_s, "--poll-interval-s", "0.1"]);
+    command
+}
+
+fn wait_once(sandbox: &Sandbox, step: &str, tmpdir: &Path, max_wait_s: &str) -> String {
+    let output = wait_command(sandbox, step, tmpdir, max_wait_s)
         .assert()
         .success()
         .get_output()
@@ -1639,9 +1644,15 @@ fn an_older_epic_row_is_recovered_only_once_its_nested_child_is_gone() {
     .expect("kill the worker");
     assert_group_gone(entry.child.pgid, "older worker");
     fs::write(&result, &published).expect("older result");
-    let out = wait_once(&sandbox, step, &tmpdir, "1");
+    let unverified = format!("process-group-unverified:{nested}");
+    let waited = wait_command(&sandbox, step, &tmpdir, "60")
+        .env(ENV_TEST_PATIENCE_S, "1")
+        .assert()
+        .success();
+    let out = String::from_utf8_lossy(&waited.get_output().stdout).into_owned();
     assert!(out.contains("BGJOB_STATUS=WAIT"), "{out}");
     assert!(out.contains("BGJOB_RECOVERY=retryable"), "{out}");
+    assert!(out.contains(&unverified), "{out}");
     assert!(row.exists() && group_is_live(nested));
     for _ in 0..2 {
         sandbox
@@ -1650,9 +1661,7 @@ fn an_older_epic_row_is_recovered_only_once_its_nested_child_is_gone() {
             .env(ENV_TEST_PATIENCE_S, "1")
             .assert()
             .code(2)
-            .stdout(predicates::str::contains(format!(
-                "process-group-unverified:{nested}"
-            )));
+            .stdout(predicates::str::contains(&unverified));
         assert!(row.exists() && group_is_live(nested));
         // And the same with no result.
         let _ = fs::remove_file(&result);
@@ -1682,7 +1691,7 @@ fn a_limited_reap_leaves_a_slow_epic_job_to_a_later_one() {
     let owner = std::process::id().try_into().expect("pid");
     let script = format!("{NESTED} wait");
     let (row, file) = start_landing(&sandbox, step, "600", "60", owner, &script);
-    let mut entry = read_entry(&row).expect("registry entry");
+    let entry = read_entry(&row).expect("registry entry");
     let nested = written_pid(&file);
     kill_daemon(&entry);
     let started = Instant::now();
@@ -1695,9 +1704,13 @@ fn a_limited_reap_leaves_a_slow_epic_job_to_a_later_one() {
     let took = started.elapsed();
     assert!(took < Duration::from_secs(5), "the reap took {took:?}");
     assert!(row.exists() && group_is_live(nested));
-    // The grace is over for the later one.
-    entry.teardown_grace_ms = Some(0);
-    write_entry_at(&entry, Some(&sandbox.registry())).expect("row with no grace left");
+    // The row that it left is the job's, and says the same but for its
+    // heartbeat. With the grace over, the later one ends the job.
+    let mut left = read_entry(&row).expect("the row that the reap left");
+    let heartbeat_epoch = entry.heartbeat_epoch;
+    assert_eq!(RegistryEntry { heartbeat_epoch, ..left.clone() }, entry);
+    left.teardown_grace_ms = Some(0);
+    write_entry_at(&left, Some(&sandbox.registry())).expect("row with no grace left");
     sandbox
         .larch()
         .args(["bgjob", "reap"])

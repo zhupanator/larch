@@ -5,7 +5,7 @@ use larch_adapters::{
     account_files::INSTALLED_ROOT,
     account_health::{AccountReport, inspect_vendors},
     account_leftovers::LoginRecord,
-    account_login::{ActionUnderWay, LoginFailure, OperatorPort, Told},
+    account_login::{ActionUnderWay, LoginFailure, OperatorPort},
     account_setup::{Begin, SetupEngine, SetupReport},
     accounts::{AccountContext, decide},
     runtime::Cancellation,
@@ -21,9 +21,10 @@ use larch_core::{
 use larch_test_support::{Invented, run_to_limit, run_with_time_while};
 use std::{
     ffi::OsString,
-    fs,
+    fs, io,
     os::unix::fs::{PermissionsExt as _, symlink},
     path::{Path, PathBuf},
+    pin::Pin,
     process::Command, // lint-subprocess-via-runner: ok test-only launcher to run
     sync::Mutex,
     time::{Duration, Instant},
@@ -34,7 +35,7 @@ use tempfile::TempDir;
 /// acted, however long larch takes to put the question before them. A login
 /// that ends within half a second of its question waited for no one (#10022).
 /// It gives up after a minute, so none outlives a test that was killed.
-/// Time passes for larch from `asks` on, see [`World::run`].
+/// Time passes for larch while `asks` is there, see [`World::run`].
 /// `$root` is the operator's home, which holds the scripts in `bin`.
 const AWAIT: &str = r#"root="${0%/bin/*}"
 await_operator() {
@@ -127,14 +128,27 @@ case "$*" in
 esac
 "#;
 
+/// What the operator did for a login. larch closes it once the login's command
+/// has ended, and only then asks who is signed in.
+struct Acted(PathBuf);
+
+impl ActionUnderWay for Acted {
+    fn close(self: Box<Self>) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send>> {
+        // A login that was cancelled may not have come to ask.
+        let closed = fs::remove_file(&self.0).or_else(|error| match error.kind() {
+            io::ErrorKind::NotFound => Ok(()),
+            _ => Err(error),
+        });
+        Box::pin(std::future::ready(closed))
+    }
+}
+
 /// Does at once what the login asks for.
 struct Prompt<'a>(&'a World);
 
 impl OperatorPort for Prompt<'_> {
     fn act(&self, _: &OperatorAction, _: &LoginRecord) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
-        self.0.hold();
-        self.0.write("acted", "");
-        Ok(Box::new(Told))
+        Ok(self.0.act())
     }
 }
 
@@ -152,13 +166,11 @@ struct Twice<'a> {
 
 impl OperatorPort for Twice<'_> {
     fn act(&self, _: &OperatorAction, _: &LoginRecord) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
-        self.world.hold();
         std::thread::scope(|scope| {
             let second = scope.spawn(|| self.world.login(&self.step, &Prompt(self.world)));
             *self.second.lock().expect("second") = second.join().expect("joined").err();
         });
-        self.world.write("acted", "");
-        Ok(Box::new(Told))
+        Ok(self.world.act())
     }
 }
 
@@ -237,27 +249,17 @@ impl World {
 
     /// Run `call` of the engine. A vendor's command has 20 s to say who is signed
     /// in, which a busy machine can take to start it. So no time passes, but
-    /// where larch must wait: from a login's question until the operator acts,
-    /// and in the test whose login `waits` to be cancelled. After a login, larch
-    /// may wait two seconds for the end of its output. So five go on from there,
-    /// which leave an inspection fifteen that can't pass.
+    /// where larch must wait: from a login's question until its command has
+    /// ended, and in the test whose login `waits` to be cancelled.
     fn run<T>(&self, call: impl Future<Output = T>) -> T {
         let waits = ["asks", "waits"].map(|name| self.home.join(name));
-        let mut steps = 0;
-        let passes = move || {
-            if waits.iter().any(|file| file.exists()) {
-                steps = 500;
-                return true;
-            }
-            steps -= i32::from(steps > 0);
-            steps > 0
-        };
-        run_with_time_while(passes, call)
+        run_with_time_while(move || waits.iter().any(|file| file.exists()), call)
     }
 
-    /// End the wait for the operator.
-    fn hold(&self) {
-        fs::remove_file(self.home.join("asks")).expect("a login that asks");
+    /// Do what a login asked for.
+    fn act(&self) -> Box<dyn ActionUnderWay> {
+        self.write("acted", "");
+        Box::new(Acted(self.home.join("asks")))
     }
 
     fn plan(&self, interface: Interface, begin: Begin) -> Result<SetupReport, String> {
@@ -1223,13 +1225,15 @@ struct Looks<'a>(&'a World, Mutex<Vec<&'static str>>);
 
 impl OperatorPort for Looks<'_> {
     fn act(&self, _: &OperatorAction, _: &LoginRecord) -> Result<Box<dyn ActionUnderWay>, LoginFailure> {
-        self.0.hold();
+        // No time passes for this look, but again for the login after it.
+        let asks = self.0.home.join("asks");
+        fs::remove_file(&asks).expect("a login that asks");
         std::thread::scope(|scope| {
             let states = scope.spawn(|| [admission(self.0).health.as_str(), self.0.state_of("work", "invented")]);
             self.1.lock().expect("seen").extend(states.join().expect("looked"));
         });
-        self.0.write("acted", "");
-        Ok(Box::new(Told))
+        fs::write(asks, "").expect("asks");
+        Ok(self.0.act())
     }
 }
 

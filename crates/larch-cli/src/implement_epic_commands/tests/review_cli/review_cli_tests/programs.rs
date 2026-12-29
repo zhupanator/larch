@@ -11,10 +11,10 @@ use larch_test_support::RecordedGit;
 use std::{
     collections::BTreeMap,
     future::Future,
-    path::PathBuf,
+    path::{Path, PathBuf},
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -75,12 +75,16 @@ pub struct Called {
 
 pub type Answering = Pin<Box<dyn Future<Output = Reply> + Send>>;
 type Vendor = Arc<dyn Fn(Called) -> Answering + Send + Sync>;
+type AnsweringGit = Box<dyn Fn(&Path, &str, &[String]) -> Reply + Send + Sync>;
 
 /// A runner that starts nothing, but for what a test asks to be real. Git is
-/// answered by what is asked, and moves the clone as it does ([`RecordedGit`]).
+/// answered by what is asked, and moves the clone as it does ([`RecordedGit`]),
+/// unless [`Programs::answer_git`] says otherwise.
 #[derive(Default)]
 pub struct Programs {
     vendors: Mutex<BTreeMap<&'static str, Vendor>>,
+    git: OnceLock<AnsweringGit>,
+    real_git: AtomicBool,
     no_git: AtomicBool,
     checked_out: AtomicBool,
     real_vendors: AtomicBool,
@@ -98,6 +102,14 @@ impl Programs {
     ) {
         let vendor: Vendor = Arc::new(move |called| Box::pin(then(called)));
         self.vendors.lock().expect("vendors").insert(name, vendor);
+    }
+
+    /// Git answers with `then`, given its directory, subcommand and arguments.
+    pub fn answer_git(
+        &self,
+        then: impl Fn(&Path, &str, &[String]) -> Reply + Send + Sync + 'static,
+    ) {
+        assert!(self.git.set(Box::new(then)).is_ok(), "git answers already");
     }
 
     /// The program `name` answers as it did, each time once `wait` is over,
@@ -134,6 +146,11 @@ impl Programs {
         self.checked_out.load(Ordering::Relaxed)
     }
 
+    /// Run the installed git: the test is of what git does.
+    pub fn with_git(&self) {
+        self.real_git.store(true, Ordering::Relaxed);
+    }
+
     /// Refuse every git command: nothing here has a clone.
     pub fn without_git(self) -> Self {
         self.no_git.store(true, Ordering::Relaxed);
@@ -153,20 +170,22 @@ impl ExternalProcessRunner for Programs {
         request: ProcessRequest,
         cancellation: &'a dyn ProcessCancellation,
     ) -> ProcessFuture<'a> {
-        if let ExternalProgram::Git(operation) = request.program() {
-            assert!(
-                !self.no_git.load(Ordering::Relaxed),
-                "git {} {:?}",
-                operation.subcommand(),
-                request.arguments()
-            );
-            if operation.subcommand() == "checkout" {
-                self.checked_out.store(true, Ordering::Relaxed);
+        let real = match request.program() {
+            ExternalProgram::Git(operation) => {
+                assert!(
+                    !self.no_git.load(Ordering::Relaxed),
+                    "git {} {:?}",
+                    operation.subcommand(),
+                    request.arguments()
+                );
+                if operation.subcommand() == "checkout" {
+                    self.checked_out.store(true, Ordering::Relaxed);
+                }
+                &self.real_git
             }
-            let git = RecordedGit::new("review_cli");
-            return Box::pin(async move { git.run(request, cancellation).await });
-        }
-        if self.real_vendors.load(Ordering::Relaxed) {
+            _ => &self.real_vendors,
+        };
+        if real.load(Ordering::Relaxed) {
             return self.real.run(request, cancellation);
         }
         let called = Called {
@@ -179,23 +198,32 @@ impl ExternalProcessRunner for Programs {
             directory: request.working_directory().to_path_buf(),
         };
         let name = match request.program() {
-            ExternalProgram::Vendor(VendorProgram::Codex) => "codex",
-            ExternalProgram::Vendor(VendorProgram::Claude) => "claude",
-            ExternalProgram::Vendor(VendorProgram::Cursor) => "cursor",
+            ExternalProgram::Git(operation) => {
+                let Some(git) = self.git.get() else {
+                    let git = RecordedGit::new("review_cli");
+                    return Box::pin(async move { git.run(request, cancellation).await });
+                };
+                Err((git, operation.subcommand()))
+            }
+            ExternalProgram::Vendor(VendorProgram::Codex) => Ok("codex"),
+            ExternalProgram::Vendor(VendorProgram::Claude) => Ok("claude"),
+            ExternalProgram::Vendor(VendorProgram::Cursor) => Ok("cursor"),
             other => panic!("{:?} is no program of a call", other.executable()),
         };
-        let vendor = self.vendors.lock().expect("vendors").get(name).cloned();
+        let vendor =
+            name.map(|name: &str| self.vendors.lock().expect("vendors").get(name).cloned());
         Box::pin(async move {
             if cancellation.is_cancelled() {
                 let kind = ProcessErrorKind::Cancelled;
                 return Err(ProcessError::new(kind, "cancelled", None));
             }
             let reply = match vendor {
-                None => {
+                Err((git, subcommand)) => git(&called.directory, subcommand, &called.arguments),
+                Ok(None) => {
                     let kind = ProcessErrorKind::Spawn;
                     return Err(ProcessError::new(kind, "no such program", None));
                 }
-                Some(vendor) => tokio::select! {
+                Ok(Some(vendor)) => tokio::select! {
                     biased;
                     () = cancellation.cancelled() => {
                         let kind = ProcessErrorKind::Cancelled;

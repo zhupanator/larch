@@ -85,7 +85,7 @@ impl Owner {
     }
 
     /// How many checks of the step have a result.
-    fn checks_run(&self) -> usize {
+    pub(super) fn checks_run(&self) -> usize {
         fs::read_dir(self.dir.join("checks")).map_or(0, |checks| {
             checks
                 .filter(|check| {

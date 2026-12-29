@@ -10,7 +10,7 @@ use super::{
     locks::{self, Taken, lock_dir, started, take, try_lock, unlock},
     read_file,
     recording::{CheckedResult, StateLock},
-    reviewing,
+    reviewing, round_inputs,
     scripted::{GitWorkspace, MergeInFailure, Workspace, await_head, merge_target_in},
     steps::{question_reads, step_status},
     unfinished,
@@ -21,10 +21,10 @@ use larch_core::implement_epic::{
     ci_absence::Evidence,
     elsewhere::{self, Elsewhere, Standing, merged_at},
     forge::{
-        Approvals, Authorization, ChangeRequest, ChangeState, DefaultCi, Failure, FailureKind,
-        ForgeKind, Gate, LiftMerge, LiftReport, LiftRequest, MergeResult, Mergeability, RebaseWait,
-        Recovery, RepoSettings, Review, ReviewKind, RunForge, RunFuture, StillAuthorized,
-        UpdateResult,
+        Approvals, Authorization, Branch, ChangeRequest, ChangeState, DefaultCi, Failure,
+        FailureKind, ForgeKind, Gate, LiftMerge, LiftReport, LiftRequest, MergeResult,
+        Mergeability, RebaseWait, Recovery, RepoSettings, Review, ReviewKind, RunForge, RunFuture,
+        StillAuthorized, UpdateResult,
     },
     handback::{
         recording::{approval_line, digest},
@@ -236,6 +236,35 @@ pub(super) fn fetch_related(path: &str) -> bool {
         || path.starts_with(".githooks/")
 }
 
+/// The source project and branch to ask whether the open `change` shows its
+/// head late: none when it shows the full commit id `head`.
+pub(super) fn late_branch<'c>(change: &'c ChangeRequest, head: &str) -> Option<(&'c str, &'c str)> {
+    let other = change.state == ChangeState::Open
+        && ci::full_sha(head).is_ok()
+        && !change.head.eq_ignore_ascii_case(head);
+    let project = change.source_project.as_deref().filter(|_| other)?;
+    Some((project, change.branch.as_str()))
+}
+
+/// Whether the branch `tip` is at `head`.
+pub(super) fn is_at(tip: Option<&Branch>, head: &str) -> bool {
+    tip.is_some_and(|tip| tip.head.eq_ignore_ascii_case(head))
+}
+
+/// Whether the open `change` still shows an earlier head than its branch,
+/// which is at `head`: a forge shows a push some time after it took it
+/// (#10081).
+async fn shown_late(
+    forge: &dyn RunForge,
+    change: &ChangeRequest,
+    head: &str,
+) -> Result<bool, Failure> {
+    let Some((project, branch)) = late_branch(change, head) else {
+        return Ok(false);
+    };
+    Ok(is_at(forge.branch(project, branch).await?.as_ref(), head))
+}
+
 /// Wait for CI on `head` of `pr` (section 6, Wait for CI on one commit): a 30 s poll and a 2 h limit.
 /// A retry the forge holds back because the job's run is still going is
 /// asked again at the next poll, no retry spent.
@@ -257,6 +286,9 @@ pub async fn ci_wait(
         .await
         .map_err(|error| CiStop::read(&error))?;
     let start = pace.now();
+    // When CI's time to come began: while the head is shown late, not yet.
+    let mut shown_since = start;
+    let mut was_late = false;
     let mut retries: BTreeMap<String, u32> = BTreeMap::new();
     let mut rerun = Vec::new();
     loop {
@@ -267,7 +299,10 @@ pub async fn ci_wait(
         if change.state == ChangeState::Closed {
             return Err(CiStop::new(CiStopKind::Closed, format!("{pr} is closed")));
         }
-        if change.state == ChangeState::Open && change.head != head {
+        let late = shown_late(forge, &change, head)
+            .await
+            .map_err(|error| CiStop::read(&error))?;
+        if change.state == ChangeState::Open && change.head != head && !late {
             return Err(CiStop::new(
                 CiStopKind::MovedHead,
                 format!("{pr}'s head is no longer {head}"),
@@ -277,8 +312,14 @@ pub async fn ci_wait(
             .checks(&project, head)
             .await
             .map_err(|error| CiStop::read(&error))?;
+        if std::mem::replace(&mut was_late, late) || late {
+            shown_since = pace.now();
+        }
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
-        match ci::decide(&checks, &retries, elapsed, requires_checks) {
+        let shown_for = u64::try_from(pace.now() - shown_since).unwrap_or(0);
+        match ci::decide(&checks, &retries, shown_for, requires_checks) {
+            // No verdict on a head the PR does not show yet.
+            Decision::Final(_) if late => {}
             Decision::Final(verdict) => {
                 let base = if verdict == CiVerdict::Green {
                     forge
@@ -2522,6 +2563,25 @@ impl Lander<'_> {
         self.ci_settled(attempt, allow_none).await
     }
 
+    /// Wait for a head the PR shows late (#10081): it is not judged, and
+    /// nothing merges on it. The wait for CI on the expected head ends once
+    /// the PR shows that one. `Some` ends the pass.
+    async fn await_head(
+        &mut self,
+        attempt: &mut Attempt,
+        project: &str,
+        change: &ChangeRequest,
+    ) -> Result<Option<Next>, String> {
+        let late = shown_late(self.forge, change, &attempt.expected)
+            .await
+            .map_err(|error| error.to_string())?;
+        if !late {
+            return Ok(None);
+        }
+        let next = self.project_ci(attempt, project).await?;
+        Ok(Some(next.unwrap_or(Next::Again)))
+    }
+
     async fn attempt(&mut self, attempt: &mut Attempt) -> Result<Next, String> {
         let mut change = match self.read_settled(&attempt.pr, false).await? {
             Ok(change) => change,
@@ -2557,6 +2617,9 @@ impl Lander<'_> {
             return Ok(Next::Done(Some(end)));
         }
         let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
+        if let Some(next) = self.await_head(attempt, &project, &change).await? {
+            return Ok(next);
+        }
         if change.head != attempt.expected
             && let Some(end) = self.unexpected(attempt, &project, &change).await
         {
@@ -2676,6 +2739,7 @@ pub async fn land_given(
     let given_any = given.is_some();
     if let Some((prs, heads)) = given {
         check_given(table.protocol, row.state, &row.mr, &prs, &heads)?;
+        round_inputs::hold_own(forge, run, &row, &prs).await?;
         if let Some(why) = reviewing::replaced(&row, &prs, &heads) {
             return Err(why);
         }
@@ -3109,11 +3173,8 @@ pub async fn landing_effects(
         }
         _ => None,
     };
-    let asked = unstarted(output).is_some_and(|digest| {
-        step.note
-            .split("; ")
-            .any(|part| part == asked_note(&digest))
-    });
+    let asked = unstarted(output)
+        .is_some_and(|digest| lift::note_parts(&step.note).any(|part| part == asked_note(&digest)));
     Ok(LandingEffects {
         attempt: attempt.to_owned(),
         heads,

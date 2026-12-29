@@ -264,7 +264,13 @@ pub fn scenario_d(kind: ForgeKind) -> Harness {
         assert_eq!(acts.pass(&session), "go", "{:?}", acts.done);
     }
     let answered = answer_lift(&acts, &session);
-    grant(&acts, &session, names(kind).lib);
+    let lib = names(kind).lib;
+    grant(&acts, &session, lib);
+    // The operator's changed limit, which the session writes into the epic.
+    assert_eq!(
+        session.verb("parallel", &["--project", lib, "--n", "4"]),
+        [format!("parallel\twritten\t{lib}\t4")]
+    );
     let verdict = land_with_hold(&mut acts, &session);
     assert_eq!(verdict, "blocked", "{:?}", acts.done);
     let (_, held) = question(&acts, "d4");

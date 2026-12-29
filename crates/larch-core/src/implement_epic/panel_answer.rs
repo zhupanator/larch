@@ -11,6 +11,7 @@ use super::{
     panel_pins::Role,
     reviewed::two_heads_lines,
     settle::{Choice, choice, sections, severity, value},
+    staging::{unstaged_fault, unstaged_file},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1072,6 +1073,12 @@ fn vote(body: &[&str], last: &str, ground: &VoteGround<'_>) -> Result<Vec<String
     let mut tally = [0; 3];
     for ballot in &ballots {
         ballot_lines(ballot, &mut faults);
+        if let Some(file) = value(&ballot.lines, "fix:").and_then(unstaged_file) {
+            faults.push(unstaged_fault(
+                &format!("item {}'s `fix:`", ballot.item),
+                file,
+            ));
+        }
         if !seen.insert(ballot.item) {
             faults.push(format!("two ballots for item {}", ballot.item));
         } else if !items.is_empty() && !items.contains_key(&ballot.item) {

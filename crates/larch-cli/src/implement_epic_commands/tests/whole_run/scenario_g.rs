@@ -26,6 +26,7 @@ use larch_core::implement_epic::{
     forge::{ChildStatus, ForgeKind},
     table::{Step, StepKind},
 };
+use serde_json::json;
 use std::{collections::BTreeMap, fs, path::Path};
 
 /// `watch` on a clock an hour further on each time until an owner is late:
@@ -44,6 +45,18 @@ pub fn late(session: &Session) -> (String, String) {
         assert_eq!(watched.lines, ["watch: waiting"], "{}", watched.code);
     }
     panic!("no owner was late");
+}
+
+/// The host's own record of an agent at work, which `parent` started.
+fn host_agent(session: &Session, id: &str, description: &str, parent: Option<&str>) {
+    let dir = session
+        .harness
+        .transcript
+        .with_extension("")
+        .join("subagents");
+    let meta = json!({"description": description, "parentAgentId": parent});
+    fs::write(dir.join(format!("agent-{id}.meta.json")), meta.to_string()).expect("agent");
+    fs::write(dir.join(format!("agent-{id}.jsonl")), "{}\n").expect("agent");
 }
 
 /// g1: its owner opens its PR, waits on its pipeline as the job `green-1`
@@ -84,7 +97,14 @@ fn late_owner(session: &Session, issue: &str, pr: &str) {
     let (step, log) = late(session);
     assert_eq!(step, "g1");
     assert!(log.contains(" pipeline: green "), "{log}");
-    // `SendMessage` to `g1 own`: stop, past your deadline. Ten minutes more.
+    // `SendMessage` to the owner's id: stop, past your deadline. Ten minutes
+    // more.
+    host_agent(session, "s", "session 1", None);
+    host_agent(session, "o", "g1 own", Some("s"));
+    assert_eq!(
+        session.verb("agent-id", &["--step", "g1"]),
+        ["agent o g1 own"]
+    );
     session.verb("deadline", &["--step", "g1", "--minutes", "10"]);
     owner.log("note", "stopped: past my deadline, asked to stop");
     fs::write(

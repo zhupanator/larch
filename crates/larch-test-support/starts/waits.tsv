@@ -215,6 +215,7 @@ crates/larch-cli/src/waterfall_commands.rs	a_shutdown_after_a_bounded_child_wait
 crates/larch-cli/tests/accounts.rs	a_signal_at_a_question_ends_the_wizard	child	1	let ended = wizard.wait_with_output().expect("end");
 crates/larch-cli/tests/agent_commands.rs	run_external_agent_deadline_kills_the_whole_vendor_process_group	sleep	1	"#!/bin/sh\necho \"$$\" >> pids\nsh -c 'echo \"$$\" >> pids; sh -c '\\''echo \"$$\" >> pids; while :; do sleep 1; done'\\'' & wait' &\nwhile
 crates/larch-cli/tests/agent_commands.rs	run_external_agent_deadline_kills_the_whole_vendor_process_group	sleep	1	std::thread::sleep(std::time::Duration::from_millis(10));
+crates/larch-cli/tests/agent_commands.rs	run_external_agent_deadline_kills_the_whole_vendor_process_group	elapsed time	1	while killed.elapsed() < std::time::Duration::from_secs(60) {
 crates/larch-cli/tests/agent_commands.rs	run_external_agent_fast_fails_a_codex_policy_rejection	sleep	1	"#!/bin/sh\nprintf 'error=exec_command failed for bash: CreateProcess {\"message\":\"Rejected(blocked by policy)\"}\\n'\nwhile :; do sleep 1
 crates/larch-cli/tests/audit_epic_run_panel.rs	a_stopped_call_is_a_failure_and_kills_its_cli	child	1	let ended = ended(&call.wait_with_output().expect("review"));
 crates/larch-cli/tests/audit_epic_run_panel.rs	a_stopped_call_is_a_failure_and_kills_its_cli	elapsed time	1	assert!(started.elapsed() < Duration::from_secs(60), "never called");

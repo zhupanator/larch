@@ -1,0 +1,672 @@
+//! The test programs of the coverage build, which `run.rs` runs side by side.
+//!
+//! `cargo test` runs one after another, and two of them take most of the time:
+//! one computes, the other waits for what it starts. Several `cargo test` at
+//! once won't do: on a Mac each replaces `debug/larch`, which the tests of
+//! another one run. So Cargo says what it would start, by a runner that only
+//! prints it, and each program is a step of its own.
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fmt::Write as _;
+use std::fs;
+use std::io::{self, Write as _};
+use std::os::unix::ffi::OsStringExt;
+use std::path::Path;
+
+use crate::checks::counted;
+use crate::host::{Kind, Step};
+use crate::pins::TEST_THREADS;
+
+/// Starts each test program, as `.cargo/config.toml` says.
+pub const RUNNER: &str = "crates/larch-test-support/isolation/run-test.sh";
+
+/// What `cargo test` would start, one after another, without the doctests. This
+/// program is the runner, where the Makefile builds it.
+pub const LIST: [&str; 9] = [
+    "cargo",
+    "test",
+    "--workspace",
+    "--all-features",
+    "--locked",
+    "--no-fail-fast",
+    "--tests",
+    "--config",
+    // Text, as the setting that it replaces is: Cargo merges no list with it.
+    "target.'cfg(unix)'.runner='target/validate/larch-validate record'",
+];
+
+/// The programs that take long, the longest first. They get all threads that a
+/// program may have. A name that no longer fits costs time and nothing else.
+const LONGEST: [&str; 3] = [
+    "larch-cli/larch",
+    "larch-cli/integration",
+    "larch-adapters/integration",
+];
+
+/// What Cargo, rustup and cargo-llvm-cov set for a test program: paths, names
+/// and how to build. Only these are passed on by the recorder. All else a program
+/// gets from the worker, as every step does. So no token gets into the list. It
+/// names each one, since a prefix would let in what nobody has thought of.
+const SETTINGS: [&str; 22] = [
+    "CARGO",
+    "CARGO_BIN_EXE_larch",
+    "CARGO_HOME",
+    "CARGO_INCREMENTAL",
+    "CARGO_LLVM_COV",
+    "CARGO_LLVM_COV_BUILD_DIR",
+    "CARGO_LLVM_COV_TARGET_DIR",
+    "CARGO_MANIFEST_DIR",
+    "CARGO_MANIFEST_PATH",
+    PACKAGE,
+    "CARGO_PROFILE_TEST_DEBUG",
+    "CARGO_PROFILE_TEST_OPT_LEVEL",
+    "CARGO_TARGET_DIR",
+    "LLVM_PROFILE_FILE",
+    "LLVM_PROFILE_FILE_NAME",
+    "PATH",
+    "RUSTC_WRAPPER",
+    "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
+    "__CARGO_LLVM_COV_RUSTC_WRAPPER",
+    "__CARGO_LLVM_COV_RUSTC_WRAPPER_CRATE_NAMES",
+    "__CARGO_LLVM_COV_RUSTC_WRAPPER_RUSTFLAGS",
+];
+const PACKAGE: &str = "CARGO_PKG_NAME";
+
+/// Why there are no programs to run.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unlisted {
+    /// The list is wrong.
+    Failed(String),
+    /// It could not be done.
+    Trouble(String),
+}
+
+impl From<String> for Unlisted {
+    fn from(why: String) -> Self {
+        Self::Trouble(why)
+    }
+}
+
+pub struct Suite<'a> {
+    pub root: &'a Path,
+    /// What Cargo said about the build, see `REPORT_OF_ONE_BUILD`.
+    pub built: &'a Path,
+    /// How many tests may run at a time, in all programs together.
+    pub threads: u32,
+}
+
+/// A program as Cargo would start it.
+#[derive(Debug, PartialEq, Eq)]
+struct Recorded {
+    cwd: String,
+    command: Vec<String>,
+    env: Vec<(String, String)>,
+}
+
+/// The start of a program: its directory, the number of its words and they, the
+/// number of its settings and they, with a null byte after each.
+fn described(
+    cwd: &Path,
+    command: &[String],
+    env: impl Iterator<Item = (OsString, OsString)>,
+) -> Vec<u8> {
+    let settings: Vec<(OsString, OsString)> = env
+        .filter(|(name, _)| name.to_str().is_some_and(|name| SETTINGS.contains(&name)))
+        .collect();
+    let mut parts: Vec<OsString> = vec![cwd.into(), command.len().to_string().into()];
+    parts.extend(command.iter().map(OsString::from));
+    parts.push(settings.len().to_string().into());
+    parts.extend(settings.into_iter().flat_map(<[OsString; 2]>::from));
+    let mut bytes = Vec::new();
+    for part in parts {
+        bytes.extend(part.into_vec());
+        bytes.push(0);
+    }
+    bytes
+}
+
+/// Print the test program that Cargo asks for, and start nothing. Whoever runs
+/// `LIST` reads it from a pipe: it gets into no file.
+pub fn record(command: &[String]) -> Result<(), String> {
+    let here = std::env::current_dir().map_err(|error| error.to_string())?;
+    let mut out = io::stdout().lock();
+    out.write_all(&described(&here, command, std::env::vars_os()))
+        .and_then(|()| out.flush())
+        .map_err(|error| error.to_string())
+}
+
+/// All that `record` printed, or none if it is not whole or names a setting that
+/// `record` never does. What is wrong with it is told to nobody.
+fn recorded(text: &str) -> Option<Vec<Recorded>> {
+    let mut parts = text.split_terminator('\0').map(ToOwned::to_owned);
+    if !text.is_empty() && !text.ends_with('\0') {
+        return None;
+    }
+    let mut all = Vec::new();
+    while let Some(cwd) = parts.next() {
+        let mut counted = |each: usize| -> Option<Vec<String>> {
+            let number = parts.next()?.parse::<usize>().ok()?.checked_mul(each)?;
+            let words: Vec<String> = parts.by_ref().take(number).collect();
+            (words.len() == number).then_some(words)
+        };
+        let command = counted(1).filter(|command| !command.is_empty())?;
+        let env = counted(2)?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[name, value]| (name.clone(), value.clone()))
+            .collect::<Vec<_>>();
+        if env
+            .iter()
+            .any(|(name, _)| !SETTINGS.contains(&name.as_str()))
+        {
+            return None;
+        }
+        all.push(Recorded { cwd, command, env });
+    }
+    Some(all)
+}
+
+/// The test programs of a build, from Cargo's own messages.
+fn test_programs(messages: &str) -> Result<Vec<String>, String> {
+    if !messages
+        .lines()
+        .any(|line| line == r#"{"reason":"build-finished","success":true}"#)
+    {
+        return Err("the list of the build has no end".to_owned());
+    }
+    let mut programs = Vec::new();
+    for line in messages.lines() {
+        // The target has a `test` of its own: whether it can be tested.
+        let profile = line
+            .split_once(r#""profile":{"#)
+            .and_then(|(_, rest)| rest.split_once('}'));
+        if !profile.is_some_and(|(profile, _)| profile.contains(r#""test":true"#)) {
+            continue;
+        }
+        let program = line
+            .split_once(r#""executable":""#)
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(program, _)| program)
+            .filter(|program| !program.is_empty() && !program.contains('\\'))
+            .ok_or_else(|| format!("the build names a test program unclearly: {line}"))?;
+        programs.push(program.to_owned());
+    }
+    Ok(programs)
+}
+
+/// Whether what Cargo would run is what it built, each once.
+fn compare(built: &[String], run: &[String]) -> Result<(), String> {
+    let mut wrong = Vec::new();
+    let (named, started): (BTreeSet<_>, BTreeSet<_>) =
+        (built.iter().collect(), run.iter().collect());
+    if named.is_empty() {
+        wrong.push("the build has no test program".to_owned());
+    }
+    wrong.extend(
+        named
+            .difference(&started)
+            .map(|one| format!("{one} would not run")),
+    );
+    // Its text could be anything.
+    if started.difference(&named).next().is_some() {
+        wrong.push("a listed program is not in the build".to_owned());
+    }
+    if started.len() != run.len() || named.len() != built.len() {
+        wrong.push("a test program would run twice".to_owned());
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("; "))
+    }
+}
+
+/// How many tests a program ran, if it reports that all it has went well. A test
+/// can start the program again, whose own lines then stand between the first and
+/// the last.
+pub fn all_tests(output: &str) -> Result<u64, String> {
+    let has: u64 = output
+        .lines()
+        .find_map(|line| {
+            let (number, rest) = line.strip_prefix("running ")?.split_once(' ')?;
+            rest.starts_with("test").then(|| number.parse().ok())?
+        })
+        .ok_or("it says nowhere how many tests it has")?;
+    let last = output
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("test result: "))
+        .ok_or("it reports no result")?;
+    let count = |what: &str| -> Option<u64> {
+        let before = last.split(what).next().filter(|before| *before != last)?;
+        before.split_whitespace().next_back()?.parse().ok()
+    };
+    let counts = ["passed", "failed", "ignored", "measured", "filtered out"].map(count);
+    let [
+        Some(passed),
+        Some(0),
+        Some(ignored),
+        Some(measured),
+        Some(0),
+    ] = counts
+    else {
+        return Err(format!("it did not pass all its tests: {last}"));
+    };
+    if !last.starts_with("ok. ") {
+        return Err(format!("it did not pass: {last}"));
+    }
+    if passed + ignored + measured == has {
+        Ok(has)
+    } else {
+        Err(format!("it has {has} tests, but reports: {last}"))
+    }
+}
+
+/// `package/target`, for a program of Cargo's `target-hash`.
+fn name_of(one: &Recorded) -> Result<String, String> {
+    let package = one.env.iter().find(|(name, _)| name == PACKAGE);
+    let file = Path::new(&one.command[0])
+        .file_name()
+        .and_then(|name| name.to_str());
+    match (package, file) {
+        (Some((_, package)), Some(file))
+            if package
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte)) =>
+        {
+            Ok(format!("{package}/{file}"))
+        }
+        _ => Err(format!("no package is named for {}", one.command[0])),
+    }
+}
+
+/// Its place among the long ones.
+fn rank(name: &str) -> usize {
+    let target = name.rsplit_once('-').map_or(name, |(target, _hash)| target);
+    let place = LONGEST.iter().position(|long| *long == target);
+    place.unwrap_or(LONGEST.len())
+}
+
+impl Suite<'_> {
+    /// The steps that the list of `LIST` stands for, in the order in which to start them:
+    /// every test program of the build once, and the doctests.
+    pub fn programs(&self, list: &str) -> Result<Vec<Step>, Unlisted> {
+        let broken = || Unlisted::Failed("the list of test programs is not whole".to_owned());
+        let listed = recorded(list).ok_or_else(broken)?;
+        let built = fs::read_to_string(self.built)
+            .map_err(|error| format!("{}: {error}", self.built.display()))?;
+        let started: Vec<String> = listed.iter().map(|one| one.command[0].clone()).collect();
+        test_programs(&built)
+            .and_then(|built| compare(&built, &started))
+            .map_err(Unlisted::Failed)?;
+
+        let long = self.threads.clamp(1, TEST_THREADS);
+        let small = (long / 2).max(1);
+        let runner = self.root.join(RUNNER).display().to_string();
+        let mut programs = Vec::new();
+        for one in listed {
+            let name = name_of(&one).map_err(Unlisted::Failed)?;
+            let threads = if rank(&name) < LONGEST.len() {
+                long
+            } else {
+                small
+            };
+            let mut step = Step::new(&name, Path::new(&one.cwd), &[&runner])
+                .with_env(&one.env)
+                .of_kind(Kind::Tests {
+                    threads,
+                    counted: true,
+                });
+            step.argv.extend(one.command);
+            step.argv
+                .extend(["--test-threads".to_owned(), threads.to_string()]);
+            programs.push(step);
+        }
+        programs.sort_by_key(|program| rank(&program.name));
+        let mut doctests = LIST[..6].to_vec();
+        let threads = small.to_string();
+        doctests.extend(["--doc", "--", "--test-threads", &threads]);
+        // Each crate has its own count of them.
+        let kind = Kind::Tests {
+            threads: small,
+            counted: false,
+        };
+        programs.push(counted("doctests", self.root, &doctests).of_kind(kind));
+        self.mark_as_cleaned()?;
+        Ok(programs)
+    }
+
+    /// The first test program of a run removes the homes of ended ones, unless
+    /// the pid of what starts it marks the run. It would do so in its own group,
+    /// beside its tests.
+    fn mark_as_cleaned(&self) -> Result<(), String> {
+        let homes = self.root.join("target/test-home");
+        // The runner refuses it, and says why.
+        if homes.is_symlink() {
+            return Ok(());
+        }
+        let mark = homes.join(std::process::id().to_string());
+        fs::create_dir_all(&mark).map_err(|error| format!("{}: {error}", mark.display()))
+    }
+}
+
+/// The tests that a program names as failed, each once.
+fn failed_tests(output: &str) -> BTreeSet<&str> {
+    output
+        .lines()
+        .filter_map(|line| line.strip_prefix("test ")?.strip_suffix(" ... FAILED"))
+        .collect()
+}
+
+/// A test program that failed: its name, why, and its output.
+pub struct Bad {
+    pub name: String,
+    pub why: String,
+    pub output: String,
+}
+
+/// What the log of the step says of those that failed: the end of each, and last
+/// the names, since a report shows the last 200 lines.
+pub fn told(failed: &[Bad]) -> String {
+    const ENDS: usize = 110;
+    const NAMES: usize = 70;
+    // A heading and an empty line go with each.
+    let shown = (ENDS / failed.len().max(1)).saturating_sub(2).max(1);
+    let mut text = String::new();
+    for one in failed {
+        let lines: Vec<&str> = one.output.lines().collect();
+        let from = lines.len().saturating_sub(shown);
+
+        let _ = writeln!(
+            text,
+            "== the end of {}\n{}\n",
+            one.name,
+            lines[from..].join("\n")
+        );
+    }
+    let mut names = Vec::new();
+    for one in failed {
+        names.push(format!("{} {}", one.name, one.why));
+    }
+    for one in failed {
+        let tests = failed_tests(&one.output);
+        names.extend(tests.iter().map(|test| format!("  {test} of {}", one.name)));
+    }
+    let more = names.len().saturating_sub(NAMES);
+    names.truncate(NAMES);
+    let _ = writeln!(text, "failed:\n{}", names.join("\n"));
+    if more > 0 {
+        let _ = writeln!(text, "and {more} more, see the logs of the programs");
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOKEN: &str = "made-up-token-9f3";
+
+    fn path(name: &str) -> String {
+        format!("/clone/target/debug/{name}")
+    }
+
+    /// Cargo's messages for a build of these test programs.
+    fn messages(programs: &[&str]) -> String {
+        let mut text = String::from(
+            "{\"reason\":\"compiler-artifact\",\"target\":{\"test\":true},\"profile\":{\"test\":false},\"executable\":\"/clone/larch\"}\n",
+        );
+        for name in programs {
+            let _ = writeln!(
+                text,
+                "{{\"reason\":\"compiler-artifact\",\"target\":{{\"test\":true}},\"profile\":{{\"debuginfo\":0,\"test\":true}},\"executable\":\"{}\"}}",
+                path(name)
+            );
+        }
+        text + "{\"reason\":\"build-finished\",\"success\":true}\n"
+    }
+
+    /// What the recorder prints for these, with a token among the settings.
+    fn printed(programs: &[&str]) -> String {
+        let one = |name: &&str| {
+            let package = name.split('/').next().expect("a package");
+            let env = [
+                ("CARGO_PKG_NAME", package),
+                ("LLVM_PROFILE_FILE", "/clone/%4m.profraw"),
+                ("LARCH_GH_TOKEN", TOKEN),
+                ("CARGO_REGISTRY_TOKEN", TOKEN),
+                ("CARGO_PKG_TOKEN", TOKEN),
+            ];
+            let env = env.map(|(name, value)| (name.into(), value.into()));
+            let folder = Path::new("/clone/crates").join(package);
+            String::from_utf8(described(&folder, &[path(name)], env.into_iter())).expect("text")
+        };
+        programs.iter().map(one).collect()
+    }
+
+    /// The steps where Cargo built `built` and lists `text`.
+    fn listed(
+        built: &str,
+        text: &str,
+        threads: u32,
+    ) -> (tempfile::TempDir, Result<Vec<Step>, Unlisted>) {
+        let home = tempfile::tempdir().expect("home");
+        let messages = home.path().join("built.json");
+        fs::write(&messages, built).expect("messages");
+        let suite = Suite {
+            root: home.path(),
+            built: &messages,
+            threads,
+        };
+        let steps = suite.programs(text);
+        (home, steps)
+    }
+
+    /// A step's own settings are set after the credentials were taken out.
+    #[test]
+    fn no_passed_on_setting_is_a_credential() {
+        for name in SETTINGS {
+            assert!(!crate::credential_names::is_credential(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_program_starts_as_cargo_would_start_it_and_the_longest_first() {
+        let all = [
+            "core/core-1",
+            "larch-cli/integration-2",
+            "larch-cli/larch-3",
+        ];
+        let (home, steps) = listed(&messages(&all), &printed(&all), 16);
+        let steps = steps.expect("programs");
+        let started: Vec<(&str, u32)> = steps
+            .iter()
+            .map(|step| (step.name.as_str(), step.kind.threads()))
+            .collect();
+        assert_eq!(
+            started,
+            [
+                ("larch-cli/larch-3", 8),
+                ("larch-cli/integration-2", 8),
+                ("core/core-1", 4),
+                ("doctests", 4)
+            ]
+        );
+        assert_eq!(steps[0].cwd, Path::new("/clone/crates/larch-cli"));
+        let runner = home.path().join(RUNNER).display().to_string();
+        let words = [&runner, &path(all[2]), "--test-threads", "8"];
+        assert_eq!(steps[0].argv, words);
+        let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let env = [
+            pair("CARGO_PKG_NAME", "larch-cli"),
+            pair("LLVM_PROFILE_FILE", "/clone/%4m.profraw"),
+        ];
+        assert_eq!(steps[0].env, env);
+        let doctests = steps[3].argv.join(" ");
+        assert!(doctests.ends_with("--no-fail-fast --doc -- --test-threads 4"));
+        assert!(!doctests.contains("runner"), "a doctest is started");
+        // The runner cleans nothing beside the tests.
+        let mark = home.path().join("target/test-home");
+        assert!(mark.join(std::process::id().to_string()).is_dir());
+    }
+
+    #[test]
+    fn whoever_wants_one_test_at_a_time_gets_that() {
+        let all = ["larch-cli/larch-3", "core/core-1"];
+        let (_home, steps) = listed(&messages(&all), &printed(&all), 1);
+        let steps = steps.expect("programs");
+        assert!(steps.iter().all(|step| step.kind.threads() == 1));
+    }
+
+    #[test]
+    fn a_link_in_place_of_the_homes_is_left_to_the_runner() {
+        let home = tempfile::tempdir().expect("home");
+        let elsewhere = home.path().join("elsewhere");
+        fs::create_dir_all(home.path().join("target")).expect("target");
+        fs::create_dir(&elsewhere).expect("elsewhere");
+        let homes = home.path().join("target/test-home");
+        std::os::unix::fs::symlink(&elsewhere, homes).expect("a link");
+        let suite = Suite {
+            root: home.path(),
+            built: home.path(),
+            threads: 8,
+        };
+        assert_eq!(suite.mark_as_cleaned(), Ok(()));
+        assert_eq!(fs::read_dir(&elsewhere).expect("elsewhere").count(), 0);
+    }
+
+    #[test]
+    fn no_other_setting_of_the_caller_is_passed_on_or_told() {
+        let all = ["core/core-1"];
+        let text = printed(&all);
+        assert!(!text.contains(TOKEN) && text.contains("CARGO_PKG_NAME\0core\0"));
+        // What a list that failed printed is told to nobody, nor kept.
+        let broken = format!("error: LARCH_GH_TOKEN={TOKEN}\n");
+        let whole = |folder: &str, program: &str, setting: &str| {
+            format!("{folder}\x001\0{program}\x001\0{setting}\0")
+        };
+        let (core, package) = (path("core/core-1"), "CARGO_PKG_NAME\0core");
+        for text in [
+            &broken,
+            &format!("{text}{broken}"),
+            &whole("/a", &core, &format!("LARCH_GH_TOKEN\0{TOKEN}")),
+            &whole("/a", TOKEN, package),
+            &whole(TOKEN, &format!("{core}{TOKEN}"), package),
+            &whole("/a", &core, &format!("CARGO_PKG_NAME\0a {TOKEN}")),
+        ] {
+            let (home, steps) = listed(&messages(&all), text, 8);
+            let steps = steps.expect_err("no list");
+            assert!(matches!(steps, Unlisted::Failed(_)));
+            let told = format!("{steps:?}");
+            assert!(!told.contains(TOKEN), "{told}");
+            let files = fs::read_dir(home.path()).expect("files");
+            let names: Vec<_> = files
+                .map(|file| file.expect("a file").file_name())
+                .collect();
+            assert_eq!(names, ["built.json"]);
+        }
+    }
+
+    #[test]
+    fn a_list_that_is_cut_off_is_none() {
+        let text = printed(&["core/core-1", "lint/lint-2"]);
+        assert_eq!(recorded(&text).expect("whole").len(), 2);
+        let first = printed(&["core/core-1"]).len();
+        for end in (1..text.len()).filter(|end| *end != first) {
+            assert_eq!(recorded(&text[..end]), None, "{end}");
+        }
+    }
+
+    #[test]
+    fn no_program_is_left_out_or_run_twice() {
+        type Case = (
+            &'static [&'static str],
+            &'static [&'static str],
+            &'static str,
+        );
+        let cases: [Case; 5] = [
+            (&["a/a-1", "b/b-2"], &["a/a-1"], "b/b-2 would not run"),
+            (
+                &["a/a-1"],
+                &["a/a-1", "b/b-2"],
+                "a listed program is not in",
+            ),
+            (&["a/a-1"], &["a/a-1", "a/a-1"], "would run twice"),
+            (&["a/a-1"], &[], "a/a-1 would not run"),
+            (&[], &[], "no test program"),
+        ];
+        for (built, run, why) in cases {
+            let (_home, steps) = listed(&messages(built), &printed(run), 8);
+            let Err(Unlisted::Failed(told)) = steps else {
+                panic!("another list: {steps:?}");
+            };
+            assert!(told.contains(why), "{told}");
+        }
+        let cut = messages(&["a/a-1"]).replace("build-finished", "");
+        assert!(test_programs(&cut).is_err());
+        let unclear = messages(&["a/a\\\"-1"]);
+        let why = test_programs(&unclear).expect_err("a name");
+        assert!(why.contains("unclearly"));
+    }
+
+    #[test]
+    fn a_program_passes_only_if_it_reports_all_its_tests_as_passed() {
+        let nested = "running 9 tests\nrunning 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out\ntest result: ok. 7 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1s\n";
+        assert_eq!(all_tests(nested), Ok(9));
+        let cases = [
+            (
+                nested.replace("0 filtered out; fin", "1 filtered out; fin"),
+                "all its tests",
+            ),
+            (
+                nested.replace("ok. 7 passed; 0", "ok. 6 passed; 1"),
+                "all its tests",
+            ),
+            (nested.replace("ok. 7", "FAILED. 7"), "it did not pass"),
+            (nested.replace("7 passed", "6 passed"), "it has 9 tests"),
+            ("running 9 tests\n".to_owned(), "no result"),
+            (String::new(), "nowhere"),
+        ];
+        for (output, why) in cases {
+            let told = all_tests(&output).expect_err("no pass");
+            assert!(told.contains(why), "{why}: {told}");
+        }
+    }
+
+    #[test]
+    fn the_end_of_the_log_names_what_failed_however_much_was_said() {
+        let bad = |name: &str, tests: u32| {
+            let mut output = String::new();
+            for number in 0..tests {
+                let _ = writeln!(output, "test a::t{number} ... FAILED");
+            }
+            output.push_str(&"noise\n".repeat(400));
+            Bad {
+                name: name.to_owned(),
+                why: "failed after 2 s: exit 101".to_owned(),
+                output,
+            }
+        };
+        let text = told(&[bad("one", 1), bad("two", 2)]);
+        assert!(text.lines().count() <= 200);
+        for line in [
+            "one failed after 2 s: exit 101",
+            "two failed after 2 s: exit 101",
+            "  a::t0 of one",
+            "  a::t1 of two",
+        ] {
+            assert!(text.lines().any(|told| told == line), "{line}");
+        }
+        for number in 1..=29 {
+            let all: Vec<Bad> = (0..number).map(|_| bad("one", 9)).collect();
+            assert!(told(&all).lines().count() <= 200, "{number}");
+        }
+        let many = told(&[bad("one", 500), bad("two", 1)]);
+        assert!(many.lines().count() <= 200);
+        assert!(many.contains("two failed after"));
+        assert!(many.ends_with("and 433 more, see the logs of the programs\n"));
+    }
+}

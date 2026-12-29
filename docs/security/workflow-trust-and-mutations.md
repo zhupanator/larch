@@ -1039,6 +1039,10 @@ reader may treat it as such.
   environment of the developer's processes through it. The Makefile and the
   driver of the commit run outside too, since the driver pushes the receipt.
   Never run `make validate` on code from a fork.
+- To start the test programs itself, the worker has Cargo list them with their
+  settings. The runner that prints the list passes on only settings that
+  `suite.rs` names one by one, none of them a login. The worker reads it from a
+  pipe: it is in no file, and no failure shows it.
 - `gitleaks` reads the commits that a push would add before any ref is pushed,
   also when the tree has a receipt already.
 - The checkout must be clean, and its commit and tree the same before the run,

@@ -798,7 +798,7 @@ missing (#10202). A table that does not get there within five seconds or the
 caller's limit, or that cannot be read, proves nothing. In each case the teardown fails as below. Whoever is in a session that a
 process of the job made, or may have made since a look saw it, is reported as
 unverified too. A descendant that left the session and whose parent exited before
-any look is not found, and neither is a process that Linux hides from the user,
+a look read the two of them is not found, and neither is a process that Linux hides from the user,
 with `/proc` mounted `hidepid`. The supervisor's group never gets a signal.
 
 An identity captured during a stop is kept only when a second process table,
@@ -810,7 +810,7 @@ TERM the stop appends these identities to an owner-only file beside the
 registry row, `.<row>.stop.jsonl`, bound to the job by its daemon's PID, start
 time and birth identity. While any of them could not be stored, nothing is
 signaled. Whoever may be the job's without such a proof is stored apart, with its
-birth: it may make a session, and authorizes no signal. The file also holds each TERM twice: the intent before the signal and
+start time: it may make a session, and authorizes no signal. The file also holds each TERM twice: the intent before the signal and
 the time after its delivery. Only the second counts as a TERM to a later stop. A later
 stop loads the file and revalidates each identity before it signals. A file
 that is there but unreadable, or a symlink, proves nothing. The file goes with

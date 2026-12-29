@@ -241,6 +241,9 @@ impl Call<'_> {
             unsupported("symbolic-ref but to set one");
         };
         let repository = self.open()?;
+        if *name == "HEAD" && !target.starts_with("refs/heads/") {
+            unsupported("a HEAD that names no branch");
+        }
         if name.starts_with("refs/heads/") || named_by(&repository, target)? != *target {
             unsupported("a branch that is a symbolic ref");
         }

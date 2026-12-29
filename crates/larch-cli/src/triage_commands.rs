@@ -24,6 +24,7 @@
 //! they are classified, redacted, and republished, never interpreted. Outbound
 //! prose is refused when the scrub cannot prove itself (G-Sec-3).
 
+use crate::programs::{Programs, programs};
 use crate::{
     argparse_compat::{ParsedCommandLine, parse_with_flags},
     child_process::{bounded_request, run_bounded_detailed},
@@ -33,7 +34,6 @@ use crate::{
 };
 use larch_adapters::{
     FetchRequest, GitCli, GitCliPolicy, GitRef, GitRefspec, GitRemote, GixRepository,
-    TokioProcessRunner,
     github::{IssueMutationOwner, OctocrabGitHubService},
     runtime::{Cancellation, LarchRuntime},
 };
@@ -596,7 +596,7 @@ fn git_fetch(request: &InspectRequest, refspec: &str) -> Result<String, ()> {
 fn run_git<F>(request: &InspectRequest, operation: F) -> Result<String, ()>
 where
     F: for<'a> FnOnce(
-        &'a GitCli<'a, TokioProcessRunner>,
+        &'a GitCli<'a, Programs>,
         &'a Cancellation,
     ) -> std::pin::Pin<
         Box<dyn Future<Output = Result<larch_adapters::GitCliResult, ()>> + 'a>,
@@ -605,7 +605,7 @@ where
     let policy = GitCliPolicy::new(request.repo_root.clone()).map_err(|_| ())?;
     let runtime = LarchRuntime::current_thread().map_err(|_| ())?;
     runtime.block_on(async {
-        let runner = TokioProcessRunner::default();
+        let runner = programs();
         let cancellation = Cancellation::new();
         let git = GitCli::new(&runner, policy);
         let result = operation(&git, &cancellation).await?;

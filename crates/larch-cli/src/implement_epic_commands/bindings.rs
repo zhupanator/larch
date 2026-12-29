@@ -35,6 +35,12 @@ pub fn set_test_env(values: Option<BTreeMap<String, String>>) {
     TEST_ENV.with(|slot| *slot.borrow_mut() = values);
 }
 
+/// This thread's test environment, for a thread that works for it.
+#[cfg(test)]
+pub fn test_env() -> Option<BTreeMap<String, String>> {
+    TEST_ENV.with_borrow(Clone::clone)
+}
+
 /// Set one variable of this thread's test environment.
 #[cfg(test)]
 pub fn set_test_var(name: &str, value: &str) {

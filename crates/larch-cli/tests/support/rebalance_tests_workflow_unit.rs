@@ -178,7 +178,7 @@ impl GitFixture {
         let repository = GixRepository::discover(root.path()).expect("fixture repository");
         let runtime = LarchRuntime::new().expect("fixture runtime");
         let cancellation = Cancellation::new();
-        let runner = TokioProcessRunner::default();
+        let runner = programs();
         let git_policy = GitCliPolicy::new(root.path().to_path_buf()).expect("fixture Git policy");
         ProductionWorkflow {
             root,

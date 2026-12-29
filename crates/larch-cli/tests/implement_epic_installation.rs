@@ -4,6 +4,7 @@
 //! compares an executable with the run's pin before it runs or installs it.
 
 use assert_cmd::{Command, cargo::cargo_bin};
+use larch_test_support::install_script;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -59,28 +60,11 @@ fn output(sandbox: &Path, binary: &Path, root: &Path, verb: &[&str]) -> std::pro
         .expect("run larch")
 }
 
-/// Put `script` at `path` as a new file, never through a link there.
+/// Put `script` at `path`. The tests compare the installed files, so each has
+/// the bytes of its own.
 fn executable(path: &Path, script: &str) {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => panic!("{error}"),
-        _ => {}
-    }
     fs::create_dir_all(path.parent().expect("parent")).expect("dir");
-    let mut file = fs::File::create_new(path).expect("new file");
-    std::io::Write::write_all(&mut file, script.as_bytes()).expect("file");
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    file.set_permissions(mode).expect("executable");
-}
-
-#[test]
-fn an_executable_in_the_place_of_a_link_leaves_what_it_named() {
-    let temp = TempDir::new().expect("sandbox");
-    let [built, at] = ["built", "at"].map(|name| temp.path().join(name));
-    executable(&built, "built");
-    larch_test_support::link_program(&built, &at).expect("link");
-    executable(&at, "own");
-    assert_eq!(fs::read_to_string(&at).expect("own"), "own");
-    assert_eq!(fs::read_to_string(&built).expect("built"), "built");
+    install_script(path, script);
 }
 
 /// A protocol-2 run with step `s1`, and the loop its `run.tsv` names.
@@ -165,8 +149,7 @@ fn an_upgrade_runs_the_original_and_a_changed_one_stops() {
     let original = old.join("bin/larch");
     let mark = sandbox.join("ran");
     let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$CLAUDE_PLUGIN_ROOT $*\" >> \"{}\"\n",
-        mark.display()
+        "#!/bin/bash\n{SANDBOX}\nprintf '%s\\n' \"$CLAUDE_PLUGIN_ROOT $*\" >> \"$at/ran\"\n"
     );
     executable(&original, &script);
     make_run(&sandbox);
@@ -213,14 +196,29 @@ fn an_upgrade_runs_the_original_and_a_changed_one_stops() {
 /// The version this build's executable reports.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The shell's lines that set `at` to the sandbox, by the script's own path:
+/// `cache/<version>/<folder>/<name>` or a patched copy's below `.local`. So the
+/// same script serves every test, whatever the folders above the sandbox are.
+const SANDBOX: &str = r#"at=${0%/*/*/*}
+case "$at" in */cache) at=${at%/cache} ;; *) at=${0%/.local/*} ;; esac"#;
+
+/// A script that notes in the sandbox's `replacement` that it ran, and goes on
+/// with `rest`.
+fn replacement(rest: &str) -> String {
+    format!("#!/bin/bash\n{SANDBOX}\nprintf '%s\\n' \"$*\" >> \"$at/replacement\"\n{rest}")
+}
+
 /// An executable of `version` that `scripts/larch.sh` takes for larch and that
 /// checks nothing: it notes that it ran, prints the sandbox's `say` and exits
 /// with its `code`.
-fn stand_in(sandbox: &Path, version: &str) -> String {
-    let target = r#"$(uname -m | sed s/arm64/aarch64/)-$([ "$(uname)" = Darwin ] && echo apple-darwin || echo unknown-linux-gnu)"#;
-    let at = sandbox.display();
+fn stand_in(version: &str) -> String {
+    let target = match std::env::consts::OS {
+        "macos" => "apple-darwin",
+        _ => "unknown-linux-gnu",
+    };
+    let target = format!("{}-{target}", std::env::consts::ARCH);
     format!(
-        "#!/bin/sh\ncase \"$1\" in --version) echo 'larch {version}'; exit;; bootstrap) printf '{{\"schema_version\":1,\"version\":\"{version}\",\"target\":\"%s\"}}\\n' \"{target}\"; exit;; esac\nprintf '%s\\n' \"{version} $CLAUDE_PLUGIN_ROOT $*\" >> \"{at}/ran\"\n[ ! -f \"{at}/say\" ] || cat \"{at}/say\"\n[ ! -f \"{at}/code\" ] || exit \"$(cat \"{at}/code\")\"\n"
+        "#!/bin/bash\n{SANDBOX}\ncase \"$1\" in --version) echo 'larch {version}'; exit;; bootstrap) printf '{{\"schema_version\":1,\"version\":\"{version}\",\"target\":\"{target}\"}}\\n'; exit;; esac\nprintf '%s\\n' \"{version} $CLAUDE_PLUGIN_ROOT $*\" >> \"$at/ran\"\n[ ! -f \"$at/say\" ] || cat \"$at/say\"\n[ ! -f \"$at/code\" ] || exit \"$(cat \"$at/code\")\"\n"
     )
 }
 
@@ -234,7 +232,7 @@ fn plugin_here(sandbox: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let plugin = format!("{{\n  \"name\": \"larch\",\n  \"version\": \"{VERSION}\"\n}}\n");
     put(&root.join(".claude-plugin/plugin.json"), plugin.as_bytes());
     let binary = root.join("bin/larch");
-    executable(&binary, &stand_in(sandbox, VERSION));
+    executable(&binary, &stand_in(VERSION));
     (root, script, binary)
 }
 
@@ -268,10 +266,7 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
     the_original_runs(&sandbox, &root, "the original");
 
     let mark = sandbox.join("replacement");
-    let replacement = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\necho \"larch {VERSION}\"\n",
-        mark.display()
-    );
+    let replacement = replacement(&format!("echo 'larch {VERSION}'\n"));
     let run_dir = sandbox.join("run");
     let step = format!("{}/steps/s1", run_dir.display());
     let looped = format!("--loop={}", sandbox.join("loop").display());
@@ -355,7 +350,7 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
     run_alone(&sandbox, &script, &root, &["loop-hold", &looped, "--words", "x"]);
     assert!(mark.exists(), "loop-hold works with any larch");
     assert_eq!(ran(&sandbox), "", "the original ran without its executable");
-    executable(&binary, &stand_in(&sandbox, VERSION));
+    executable(&binary, &stand_in(VERSION));
     the_original_runs(&sandbox, &root, "restored");
 }
 
@@ -374,14 +369,12 @@ fn the_script_tells_a_broken_installation() {
     put(&own.join("installation.tsv"), held.as_bytes());
     let mark = sandbox.join("replacement");
     let start = |epic: &str, extra: &[&str]| start_loop(&sandbox, &root, epic, extra);
-    let replacement = format!("#!/bin/sh\nprintf x >> \"{}\"\n", mark.display());
-    executable(&binary, &replacement);
+    executable(&binary, &replacement(""));
     assert!(!start("#1", &[]).0 && !mark.exists());
 
     // The kept executable that fails its checks is never installed over, and
     // a lost manifest gets the same refusal.
-    let broken = format!("#!/bin/sh\nprintf x >> \"{}\"\nexit 1\n", mark.display());
-    executable(&binary, &broken);
+    executable(&binary, &replacement("exit 1\n"));
     keep(&sandbox, &pin(&root, VERSION, &sha(&binary), &files));
     let (done, why) = log(&sandbox, &script, &root, "broken");
     assert!(!done && why.contains("refused the run of a/app#1 "), "{why}");
@@ -400,7 +393,12 @@ fn patched_copy(sandbox: &Path, root: &Path, files: &[&str]) -> PathBuf {
     for file in files.iter().chain(&["bin/larch"]) {
         let to = patched.join(file);
         fs::create_dir_all(to.parent().expect("parent")).expect("dir");
-        fs::copy(root.join(file), to).expect("copied");
+        match fs::read_to_string(root.join(file)) {
+            Ok(script) if script.starts_with("#!") => install_script(&to, &script),
+            _ => {
+                fs::copy(root.join(file), to).expect("copied");
+            }
+        }
     }
     put(&patched.join("patch.json"), b"{}\n");
     let receipt = format!(
@@ -486,7 +484,7 @@ fn two_installed(sandbox: &Path) -> [PathBuf; 2] {
         let plugin = format!("{{\n  \"version\": \"{version}\"\n}}\n");
         put(&root.join(".claude-plugin/plugin.json"), plugin.as_bytes());
         put(&root.join(BRIEF), version.as_bytes());
-        executable(&root.join("bin/larch"), &stand_in(sandbox, version));
+        executable(&root.join("bin/larch"), &stand_in(version));
         executable(&root.join("scripts/larch.sh"), &source);
         root
     })
@@ -723,8 +721,8 @@ fn the_restoration_command_names_its_installation() {
     let [old, new] = two_installed(&sandbox);
     looped(&sandbox, LOOP, "a/app#1", &old, "tripwire");
     let rejected = old.join("bin/larch");
-    let mark = sandbox.join("rejected");
-    executable(&rejected, &format!("#!/bin/sh\nprintf x >> \"{}\"\n", mark.display()));
+    let mark = sandbox.join("replacement");
+    executable(&rejected, &replacement(""));
     let refused = || start_said(&sandbox, &old, "a/app#1", &[]).1;
     let why = refused();
     let at = new.display();

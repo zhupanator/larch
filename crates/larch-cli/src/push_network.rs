@@ -11,10 +11,12 @@ use std::{
 
 use larch_adapters::{
     BranchMutationRequest, FetchRequest, ForceWithLease, GitCli, GitCliError, GitCliPolicy, GitRef,
-    GitRefspec, GitRemote, GixRepository, LsRemoteRequest, PushRequest, TokioProcessRunner,
+    GitRefspec, GitRemote, GixRepository, LsRemoteRequest, PushRequest,
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{Head, RefName, RepositoryRead, SafeText, emit_kv};
+
+use crate::programs::programs;
 
 const REMOTE: &str = "origin";
 const MAX_ATTEMPTS: u32 = 3;
@@ -266,7 +268,7 @@ fn run_push(request: PushRequest) -> Result<(), PushFailure> {
             .as_str()
             .to_owned(),
     })?;
-    let runner = TokioProcessRunner::default();
+    let runner = programs();
     let cancellation = Cancellation::new();
     runtime
         .block_on(GitCli::new(&runner, policy).push(request, &cancellation))
@@ -293,7 +295,7 @@ fn fetch_branch(branch: &str) -> Result<(), PushFailure> {
             .as_str()
             .to_owned(),
     })?;
-    let runner = TokioProcessRunner::default();
+    let runner = programs();
     let cancellation = Cancellation::new();
     runtime
         .block_on(GitCli::new(&runner, policy).fetch(
@@ -327,7 +329,7 @@ fn set_upstream(branch: &str) -> Result<(), PushFailure> {
             .as_str()
             .to_owned(),
     })?;
-    let runner = TokioProcessRunner::default();
+    let runner = programs();
     let cancellation = Cancellation::new();
     runtime
         .block_on(GitCli::new(&runner, policy).branch_mutation(
@@ -357,7 +359,7 @@ fn remote_matches_head(branch: &str) -> bool {
     let Ok(runtime) = LarchRuntime::new() else {
         return false;
     };
-    let runner = TokioProcessRunner::default();
+    let runner = programs();
     let cancellation = Cancellation::new();
     let result = runtime.block_on(GitCli::new(&runner, policy).ls_remote(
         LsRemoteRequest {

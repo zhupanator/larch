@@ -164,8 +164,7 @@ const COMPILER_STATE_MIB: u64 = 10_000;
 /// stay. Trouble says nothing about the code, so it ends with 126.
 fn old_compiler_state(root: &Path, mebibytes: u64) -> Step {
     let script = "state=./target/llvm-cov-target/debug/incremental
-         [ -d \"$state\" ] || exit 0
-         cd \"$state\" && crates=\"$(ls -t)\" || exit 126
+         mkdir -p \"$state\" && cd \"$state\" && crates=\"$(ls -t)\" || exit 126
          printf '%s\\n' \"$crates\" | { kept=0; while IFS= read -r one; do
              [ -n \"$one\" ] || continue
              size=\"$(du -sk \"./$one\")\" || exit 126
@@ -566,6 +565,9 @@ esac
         let code = keep(1);
         allow(0o755).expect("mode");
         assert_eq!(code, Some(126), "no failure of the code");
+        fs::remove_dir_all(&state).expect("no state");
+        fs::write(&state, "").expect("a file in its place");
+        assert_eq!(keep(1), Some(126), "no failure of the code");
     }
 
     #[test]

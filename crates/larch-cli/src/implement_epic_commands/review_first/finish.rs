@@ -8,16 +8,16 @@
 //! leaves a finding, that says nothing, or whose PRs moved since. The step is
 //! agreed only by the ordinary gate, with the PRs and their CI read again.
 
+use super::clean::{self, Stop};
 use super::{Context, Now, moved, read_now, stale};
 use crate::implement_epic_commands::{
-    Outcome, Run, SettleArgs, land_check, locks, named_step,
-    posting::{UNCONFIRMED_EXIT, Unposted},
+    Outcome, Run, land_check, named_step,
+    posting::UNCONFIRMED_EXIT,
     read_optional_file,
     review_cli::panel::{Took, left, standing},
     reviewing, round_files, round_inputs, round_names, steps,
 };
 use larch_core::implement_epic::{
-    agreement::held_answer,
     checks::Files,
     forge::{ChangeState, RunForge},
     handback::compiled::{Next, next},
@@ -160,53 +160,24 @@ impl Finish<'_> {
         Ok(now)
     }
 
-    /// The round's `file`: the one that is there, else `text`, on the PR.
-    async fn record(&self, file: &str, text: &str) -> Result<(), Fault> {
-        locks::create(&self.context.dir.join(file), text)?;
-        self.post(file).await
-    }
-
-    async fn post(&self, file: &str) -> Result<(), Fault> {
-        let pr = &self.prs[0];
-        let of = (self.context.step.as_str(), pr.as_str(), file);
-        match round_files::posted(self.forge, self.run, of, None).await {
-            Ok(_) => Ok(()),
-            Err(Unposted::Pending(question)) => Err(stopped(
-                format!("pending {pr} {file} {question}"),
-                UNCONFIRMED_EXIT,
-            )),
-            Err(Unposted::Failed(why)) => Err(why.into()),
-        }
-    }
-
     /// Every record of the review with no finding, then its agreement: the
     /// lines of the hand-back's review part and the next action.
     async fn agree(&self, files: &Files) -> Result<Vec<String>, Fault> {
         let (round, step) = (self.round, self.context.step.as_str());
-        for name in &self.took.ran {
-            let text = files.get(&format!("findings-{round}-{name}.md"));
-            held_answer(round, name, text.map_or("", String::as_str))
-                .map_err(|why| held(round, &why))?;
-        }
+        clean::said_so(files, round, &self.took.ran).map_err(|why| held(round, &why))?;
         self.unmoved(files).await?;
-        let heads = self.heads.join(",");
-        self.record(
-            &format!("triage-{round}.md"),
-            &format!("heads: {heads}\nreviewers: {}\n", self.took.ran.join(" ")),
+        let compiled = clean::records(
+            self.forge,
+            self.run,
+            (step, round, &self.prs[0]),
+            (&self.heads, &self.took.ran),
         )
-        .await?;
-        let dir = &self.context.dir;
-        let settled = steps::settle(&SettleArgs {
-            dir: dir.clone(),
-            round,
+        .await
+        .map_err(|stop| match stop {
+            Stop::Held(why) => held(round, &why),
+            Stop::Pending(line) => stopped(line, UNCONFIRMED_EXIT),
+            Stop::Failed(why) => why.into(),
         })?;
-        if settled.lines.last().map(String::as_str) != Some("due compile") {
-            return Err(held(round, &settled.lines.join("; ")));
-        }
-        let list = format!("findings-{round}.md");
-        locks::create(&dir.join(&list), &format!("heads: {heads}\n"))?;
-        let compiled = steps::checked_list(self.run, step, dir, round)?;
-        self.post(&list).await?;
 
         // The writes took time: all that the agreement stands on, once more.
         let now = self.unmoved(files).await?;
@@ -217,7 +188,7 @@ impl Finish<'_> {
                 return Err(stopped(pipeline.unwrap_or_default(), PIPELINE_EXIT));
             }
             Next::LastFix | Next::FixRound => {
-                return Err(held(round, &format!("{list} holds findings")));
+                return Err(held(round, &format!("findings-{round}.md holds findings")));
             }
         }
         let table = self.run.table()?;

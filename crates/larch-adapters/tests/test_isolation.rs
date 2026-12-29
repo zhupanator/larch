@@ -5,7 +5,6 @@ use larch_adapters::accounts::process_account_decision;
 use larch_core::{VendorProgram, account_vendor};
 use std::{
     env, fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -40,11 +39,6 @@ fn as_cargo_starts(program: &Path) -> Command {
     let mut command = Command::new(repository().join(runner));
     command.arg(program);
     command
-}
-
-fn executable(path: &Path, script: &str) {
-    fs::write(path, script).expect("script");
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("mode");
 }
 
 /// A developer's home, whose accounts and CLIs record that they were used.
@@ -89,7 +83,7 @@ impl Developer {
             .map(|vendor| account_vendor(vendor).executables())
             .concat()
         {
-            executable(
+            larch_test_support::write_program(
                 &developer.home.path().join(".local/bin").join(name),
                 &script,
             );

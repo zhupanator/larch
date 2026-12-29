@@ -5,13 +5,15 @@ unset IMPLEMENT_TMPDIR DESIGN_TMPDIR REVIEW_TMPDIR RESEARCH_TMPDIR SESSION_TMPDI
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=crates/larch-test-support/isolation/write-program.sh
+source "$SCRIPT_DIR/../../../crates/larch-test-support/isolation/write-program.sh"
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/test-oos-disposition-gate.XXXXXX")"
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
 write_runtime() {
     local root=$1
     mkdir -p "$root/scripts"
-    cat >"$root/scripts/larch.sh" <<'SH'
+    write_program "$root/scripts/larch.sh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$0" >"$OOS_CAPTURE"
 printf '%s\n' "$@" >>"$OOS_CAPTURE"
@@ -19,7 +21,6 @@ printf 'wrapper stdout\n'
 printf 'wrapper stderr\n' >&2
 exit 23
 SH
-    chmod +x "$root/scripts/larch.sh"
 }
 
 assert_case() {

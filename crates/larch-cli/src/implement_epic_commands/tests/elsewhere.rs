@@ -1252,6 +1252,9 @@ mod elsewhere_tests {
                 }
                 reviewed_at(&fixture.dir("s1"), &sha('b'));
                 let clone = fixture.pushed_clone("s1");
+                fixture.part_of(7, 2);
+                let reserved = format!("2026-01-01T00:00:00Z\t{}\n", fixture.pr(7));
+                fs::write(fixture.dir("s1").join("round-1"), reserved).expect("reservation");
                 let output = block_on(land(
                     world.dyn_forge(),
                     &world.pace,

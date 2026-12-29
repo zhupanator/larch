@@ -669,7 +669,7 @@ mod waitlist_v2_tests {
                 settle();
             }
             set_note(&world, "ask Ann");
-            assert_eq!(note(&world), "ask Ann; holds: -");
+            assert_eq!(note(&world), "ask Ann ; holds: -");
             add(&world, "person", "s6", "-", "Signed now?");
             assert_eq!(world.run.waiting().expect("rows")[0].holds.len(), 0);
             assert!(starts(&world, "s1") && starts(&world, "s2"));

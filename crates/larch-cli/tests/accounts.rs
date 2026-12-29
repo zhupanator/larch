@@ -7,7 +7,6 @@ use serde_json::Value;
 use std::{
     fs,
     io::Read as _,
-    os::unix::fs::PermissionsExt as _,
     process::{Command as Program, Stdio},
 };
 use tempfile::TempDir;
@@ -31,8 +30,7 @@ impl Machine {
             fs::create_dir(home.path().join(directory)).expect("directory");
         }
         let claude = home.path().join("bin/claude");
-        fs::write(&claude, CLAUDE).expect("claude");
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&claude, CLAUDE);
         Self(home)
     }
 

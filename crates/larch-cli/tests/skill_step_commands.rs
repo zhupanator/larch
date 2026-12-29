@@ -6,7 +6,6 @@
 use assert_cmd::Command;
 use std::{
     fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::Output,
 };
@@ -31,8 +30,7 @@ impl Fixture {
             "#!/bin/sh\nexec '{}' \"$@\"\n",
             env!("CARGO_BIN_EXE_larch")
         );
-        fs::write(&bootstrap, script).expect("bootstrap");
-        fs::set_permissions(&bootstrap, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&bootstrap, &script);
         Self { root }
     }
 

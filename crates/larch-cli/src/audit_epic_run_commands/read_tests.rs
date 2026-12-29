@@ -8,16 +8,19 @@ pub(super) mod audit_epic_run_read_tests {
     mod agents;
     pub mod drivers;
 
-    use super::super::{ReadArgs, RoundsArgs, read as read_with, rounds};
+    use super::super::{Collected, ReadArgs, RoundsArgs, collect, read as read_with, rounds};
+    use crate::implement_commands::fail_writes_from;
     use crate::implement_epic_commands::{
         Verb,
         binding::{set_test_forge, set_test_github, with_forge},
         bindings::set_test_env,
     };
+    use drivers::driver_transcript_tests::written;
     use larch_core::{
         audit_epic_run::{
             Destination, RUN_FILE, RunFacts,
             read::{Records, body::read_body, forge_part::ForgePart},
+            read_run,
         },
         implement_epic::{
             blocks::parts::split_part,
@@ -29,8 +32,11 @@ pub(super) mod audit_epic_run_read_tests {
     };
     use larch_test_support::{FakeRunForge, RunFolder};
     use std::{
+        cell::RefCell,
+        collections::BTreeMap,
         fmt::Write as _,
         fs,
+        os::unix::fs::PermissionsExt as _,
         path::{Path, PathBuf},
         sync::Arc,
     };
@@ -53,6 +59,8 @@ pub(super) mod audit_epic_run_read_tests {
         pub forge: Arc<FakeRunForge>,
         pub kind: ForgeKind,
         run: PathBuf,
+        /// What [`World::read`] collected, by its path in the run directory.
+        collected: RefCell<BTreeMap<String, String>>,
     }
 
     impl Drop for World {
@@ -76,6 +84,7 @@ pub(super) mod audit_epic_run_read_tests {
                 forge: Arc::new(FakeRunForge::new(kind)),
                 kind,
                 run,
+                collected: RefCell::default(),
             };
             world
                 .forge
@@ -141,6 +150,7 @@ pub(super) mod audit_epic_run_read_tests {
 
         /// [`Self::fresh_run`] for an audit that started on `host`.
         fn fresh_run_on(&self, host: &str) {
+            self.collected.borrow_mut().clear();
             for entry in fs::read_dir(&self.run).expect("run").flatten() {
                 if entry.path().is_dir() {
                     fs::remove_dir_all(entry.path()).expect("remove");
@@ -206,7 +216,39 @@ pub(super) mod audit_epic_run_read_tests {
             self.comment_on(self.epic(), id, "runner", true, &marked(mark, text));
         }
 
+        fn collect(&self, lookup: impl Fn(&str) -> Option<String>) -> Result<Collected, String> {
+            collect(&ReadArgs { run: self.path() }, lookup)
+        }
+
+        /// `read` without its writing: [`Self::file`] has what it collected.
         pub fn read(&self) -> Vec<String> {
+            self.read_with(|_| None).expect("read")
+        }
+
+        fn read_with(
+            &self,
+            lookup: impl Fn(&str) -> Option<String>,
+        ) -> Result<Vec<String>, String> {
+            let Collected { files, lines } = self.collect(lookup)?;
+            self.collected.replace(files.into_iter().collect());
+            Ok(lines)
+        }
+
+        /// What `read` collects, in the run directory for a verb that reads it
+        /// there. The files are written plainly: that the verb `read` writes
+        /// the same ones has a test of its own.
+        pub fn lay_out(&self) {
+            for (name, text) in self.collect(|_| None).expect("read").files {
+                let path = self.run.join(&name);
+                if name.contains('/') {
+                    fs::create_dir_all(path.parent().expect("a parent")).expect("directory");
+                }
+                fs::write(path, text).expect("write");
+            }
+        }
+
+        /// The verb `read` itself, with its writing.
+        fn run_read(&self) -> Vec<String> {
             read(&ReadArgs { run: self.path() }).expect("read").lines
         }
 
@@ -230,8 +272,15 @@ pub(super) mod audit_epic_run_read_tests {
         }
 
         pub fn file(&self, name: &str) -> String {
+            if let Some(text) = self.collected.borrow().get(name) {
+                return text.clone();
+            }
             fs::read_to_string(self.run.join(name))
                 .unwrap_or_else(|error| panic!("{name}: {error}"))
+        }
+
+        fn has(&self, name: &str) -> bool {
+            self.collected.borrow().contains_key(name) || self.run.join(name).exists()
         }
 
         /// A table's rows without its header.
@@ -403,7 +452,7 @@ Instead: nothing
         let golden = include_str!("fixtures/protocol-2.golden.txt");
         on_each_forge(&body(&state_text()), |world| {
             post_protocol_two(world);
-            let lines = world.read();
+            let lines = world.run_read();
             let got = dump(world, &lines);
             assert_eq!(got, golden, "{got}");
             // Nothing is written to the forge, and one directory holds one read.
@@ -412,6 +461,81 @@ Instead: nothing
             assert!(refused.contains("was read already"), "{refused}");
             assert_eq!(dump(world, &lines), got);
         });
+    }
+
+    /// Every other test takes the collected files for the written ones.
+    #[test]
+    fn read_writes_what_it_collected_and_nothing_else() {
+        on_each_forge(&body(&state_text()), |world| {
+            post_protocol_two(world);
+            let lines = world.read();
+            let collected = world.collected.take();
+            for name in [RUN_FILE, "state.md", "agents.tsv"] {
+                assert!(collected.contains_key(name), "{name}");
+            }
+            assert!(collected.contains_key(&format!("sessions/{NEW}/costs.md")));
+            // Collecting alone leaves the directory as it was.
+            assert_eq!(on_disk(world).len(), 1);
+            assert_eq!(read_run(&world.run).expect("run.tsv").read, None);
+
+            assert_eq!(world.run_read(), lines);
+            assert_eq!(on_disk(world), collected);
+            let read = read_run(&world.run).expect("run.tsv").read;
+            assert!(read.is_some());
+
+            world.fresh_run();
+            world.lay_out();
+            assert_eq!(on_disk(world), collected);
+        });
+    }
+
+    /// The files of the run directory, as [`World::collected`] has them.
+    fn on_disk(world: &World) -> BTreeMap<String, String> {
+        written(&world.run)
+            .into_iter()
+            .map(|(path, text)| {
+                let name = path.strip_prefix(&world.run).expect("a file of the run");
+                (name.display().to_string(), text)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_write_that_fails_refuses_and_leaves_the_audit_unread() {
+        let world = World::new(ForgeKind::GitHub, &body(&state_text()));
+        post_protocol_two(&world);
+        let args = ReadArgs { run: world.path() };
+        let files = world.collect(|_| None).expect("read").files;
+        for failing in [1, 2, files.len() - 1, files.len()] {
+            world.fresh_run();
+            fail_writes_from(Some(failing));
+            let refused = read(&args).expect_err("refused");
+            assert!(fail_writes_from(None));
+            let (path, _) = &files[failing - 1];
+            assert_eq!(
+                refused,
+                format!(
+                    "cannot publish {}: a test's crash",
+                    world.run.join(path).display()
+                )
+            );
+            // What came before it is there, and nothing after it.
+            let mut left = on_disk(&world);
+            left.remove(RUN_FILE);
+            assert_eq!(left, files[..failing - 1].iter().cloned().collect());
+            assert_eq!(read_run(&world.run).expect("run.tsv").read, None);
+            let again = read(&args).expect_err("refused");
+            assert!(again.contains("was read already"), "{again}");
+        }
+
+        // The directory of the sessions, which claims the run, can't be made.
+        world.fresh_run();
+        fs::set_permissions(&world.run, fs::Permissions::from_mode(0o500)).expect("read-only");
+        let refused = read(&args).expect_err("refused");
+        fs::set_permissions(&world.run, fs::Permissions::from_mode(0o700)).expect("writable");
+        let sessions = world.run.join("sessions").display().to_string();
+        assert!(refused.starts_with(&format!("{sessions}: ")), "{refused}");
+        assert_eq!(on_disk(&world).len(), 1);
     }
 
     fn old_costs(key: &str) -> String {
@@ -445,7 +569,7 @@ acme/app#7\ts1\ts1
                 &format!("timeline:{OLD}"),
                 "### s1\n- 2026-01-01T08:02:00Z own 1: fresh\n- 2026-01-01T08:03:00Z start: x\n",
             );
-            let lines = world.read();
+            let lines = world.run_read();
             assert!(lines.contains(&"protocols 1".to_owned()), "{lines:?}");
             assert!(
                 lines.contains(&"faults 0".to_owned()),
@@ -588,7 +712,7 @@ acme/app#7\ts1\ts1
             world.comment_on(world.epic(), id, author, true, &forged);
         }
         world.fresh_run();
-        let lines = world.read();
+        let lines = world.run_read();
         assert!(lines.contains(&"ignored 2".to_owned()), "{lines:?}");
         assert_eq!(
             world.rows("ignored.tsv"),
@@ -696,7 +820,7 @@ acme/app#7\ts1\ts1
         world.comment_on(world.epic(), "71", "stranger", true, &part.text);
         let failing = "access_level".to_owned();
         world.forge.state().failing.insert(failing);
-        let lines = world.read();
+        let lines = world.run_read();
         assert!(lines.contains(&"steps 2".to_owned()), "{lines:?}");
         assert!(lines.contains(&"faults 0".to_owned()), "{lines:?}");
 
@@ -1299,7 +1423,7 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                     world.file("faults.tsv")
                 );
                 for name in &tables[..4] {
-                    assert!(!world.path().join(name).exists(), "{why}: {name}");
+                    assert!(!world.has(name), "{why}: {name}");
                 }
                 assert_eq!(world.file("plan.md"), whole[4]);
             }
@@ -1335,7 +1459,7 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                 let lines = world.read();
                 assert!(lines.contains(&steps.to_owned()), "{steps}: {lines:?}");
                 let whole = steps == "steps 2";
-                assert_eq!(world.path().join("state.tsv").exists(), whole);
+                assert_eq!(world.has("state.tsv"), whole);
                 assert_eq!(
                     world
                         .file("faults.tsv")
@@ -1385,8 +1509,7 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                 assert_eq!(world.file("plan.md"), PLAN);
                 let tables = ["state.tsv", "waiting.tsv", "found.tsv", "moved.tsv"];
                 for name in tables {
-                    let there = world.path().join(name).exists();
-                    assert_eq!(there, steps == "steps 2", "{why}: {name}");
+                    assert_eq!(world.has(name), steps == "steps 2", "{why}: {name}");
                 }
             }
         });
@@ -1409,7 +1532,7 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                 let odd = marked(&format!("anomalies:{NEXT}:{part}"), ANOMALIES);
                 world.comment_on(world.epic(), "99", "writer", true, &odd);
                 world.fresh_run();
-                world.read();
+                world.lay_out();
                 assert_eq!(world.rows("accounts.tsv"), ["runner"], "{part}");
                 let faults = world.file("faults.tsv");
                 assert!(
@@ -1437,7 +1560,7 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
             world.comment_on(world.epic(), "97", "writer", true, &nonsense);
             let unfenced = format!("<!-- implement-epic:costs:{NEW}:2 -->\nx\n");
             world.comment_on(world.epic(), "98", "writer", true, &unfenced);
-            world.read();
+            world.lay_out();
             assert_eq!(world.rows("accounts.tsv"), ["runner"]);
             let findings = |why: &str| format!("## 1. blocking: {why}\n");
             let (first, second) = (world.own("acme/app<pr>4"), world.own("acme/app<pr>5"));
@@ -1539,7 +1662,7 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                 &format!("timeline:{OLD}"),
                 "### s1\n- 2026-01-01T08:03:00Z start: x\n",
             );
-            world.read();
+            world.lay_out();
             let (first, second) = (world.own("acme/app<pr>4"), world.own("acme/app<pr>5"));
             world.forge.add_change(&first, "one", "aa");
             world.forge.add_change(&second, "two", "bb");
@@ -1579,7 +1702,7 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
     fn concurrent_calls_of_rounds_publish_a_file_once() {
         let world = World::new(ForgeKind::GitHub, &body(&state_text()));
         post_protocol_two(&world);
-        world.read();
+        world.lay_out();
         let pr = world.own("acme/app<pr>4");
         world.forge.add_change(&pr, "one", "aa");
         world
@@ -1827,18 +1950,17 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                 vec![commit("aaaaaaa1", "09:00:00", &[])],
             ),
         ]);
-        let args = ReadArgs { run: world.path() };
         let pages = |value: &'static str| {
             move |name: &str| {
                 (name == "LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES").then(|| value.to_owned())
             }
         };
-        let refused = read_with(&args, pages("0")).expect_err("a malformed limit");
+        let refused = world.read_with(pages("0")).expect_err("a malformed limit");
         assert!(
             refused.contains("LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES"),
             "{refused}"
         );
-        read_with(&args, pages("1")).expect("read");
+        world.read_with(pages("1")).expect("read");
         assert_eq!(
             world.rows("merges.tsv"),
             [
@@ -2351,12 +2473,11 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
             );
             set(&github);
             world.post("11", &format!("costs:{EARLY}"), &costs_of(EARLY, &source));
-            let args = ReadArgs { run: world.path() };
-            let lines = read_with(&args, |name| {
-                (name == "LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES").then(|| pages.to_owned())
-            })
-            .expect("read")
-            .lines;
+            let lines = world
+                .read_with(|name| {
+                    (name == "LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES").then(|| pages.to_owned())
+                })
+                .expect("read");
             assert!(lines.contains(&"skills ?".to_owned()), "{lines:?}");
             assert!(lines.contains(&"verdict audit".to_owned()), "{lines:?}");
             assert_eq!(world.rows("skill-commits.tsv"), [unread]);
@@ -2422,13 +2543,14 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
             ],
         );
         world.post("11", &format!("costs:{EARLY}"), &costs_of(EARLY, "-"));
-        let args = ReadArgs { run: world.path() };
         let set = |value: &'static str| {
             move |name: &str| (name == "LARCH_AUDIT_EPIC_RUN_UPSTREAM").then(|| value.to_owned())
         };
-        let refused = read_with(&args, set("nope")).expect_err("a malformed repository");
+        let refused = world
+            .read_with(set("nope"))
+            .expect_err("a malformed repository");
         assert_eq!(refused, "LARCH_AUDIT_EPIC_RUN_UPSTREAM must be owner/repo");
-        read_with(&args, set("acme/larch-fork")).expect("read");
+        world.read_with(set("acme/larch-fork")).expect("read");
         let rows = world.rows("skill-commits.tsv");
         assert!(rows[0].starts_with("fork\t2026-01-02T09:00:00Z\tIn a fork (#5)\t-\t#5\t"));
         assert!(world.rows("skills.tsv")[0].contains("\t-\t-\tbase\t"));

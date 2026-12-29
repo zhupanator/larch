@@ -1074,6 +1074,12 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     let filled = brief::fill(&template, &values, &["context", "findings"])?;
     let part =
         super::debugging::brief_part(run, (&args.step, role.is_panel(), &description), root)?;
+    let part = match root {
+        Some(root) if matches!(role, brief::Role::Owner | brief::Role::Fixer) => {
+            brief::name_root(&part, root).replace(&run.dir.display().to_string(), "<run>")
+        }
+        _ => part,
+    };
     let filled = filled + &part;
     let suffix = if number > 1 {
         format!("-{number}")
@@ -1096,6 +1102,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         run.save_lists(&lists)?;
     }
     let mut lines = brief_lines(&path, &description, !role.is_panel());
+    lines.extend(launch_lines(role));
     lines.extend(clone_note);
     Ok(Outcome::ok(lines))
 }
@@ -1162,7 +1169,11 @@ fn owner_values(
 fn template_text(template: &Path, role: brief::Role, root: Option<&str>) -> Result<String, String> {
     let text = read_file(&owner_template(template, role, root.is_some()))?;
     match root {
-        Some(root) => brief::fill_root(&text, root),
+        Some(root) => Ok(brief::name_paths(
+            role,
+            &brief::fill_root(&text, root)?,
+            root,
+        )),
         None => Ok(text),
     }
 }
@@ -1183,6 +1194,14 @@ fn owner_template(template: &Path, role: brief::Role, v2: bool) -> PathBuf {
         Some(newer) if v2 && role == brief::Role::Owner && shipped && newer.is_file() => newer,
         _ => template.to_path_buf(),
     }
+}
+
+/// What `brief` prints after [`brief_lines`] for a role with an agent type of
+/// its own (#9827).
+fn launch_lines(role: brief::Role) -> Vec<String> {
+    role.launch().map_or_else(Vec::new, |(agent, effort)| {
+        vec![format!("agent-type {agent}"), format!("effort {effort}")]
+    })
 }
 
 /// What `brief` prints: the brief's path and description, then, for a brief
@@ -1221,7 +1240,9 @@ fn place_builtins(
         let value = extra.remove(key).unwrap_or(value);
         if template.contains(&format!("{{{{{key}}}}}")) {
             let value = match root {
-                Some(root) if key == "land_line" => brief::fill_root(&value, root)?,
+                Some(root) if key == "land_line" => {
+                    brief::name_root(&brief::fill_root(&value, root)?, root)
+                }
                 _ => value,
             };
             values.entry(key.to_owned()).or_insert(value);

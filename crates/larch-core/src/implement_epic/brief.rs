@@ -95,6 +95,19 @@ impl Role {
         matches!(self, Self::Reviewer | Self::Discuss | Self::Checker)
     }
 
+    /// The agent type and the effort an owner and a fixer are launched with
+    /// (#9827), each type a file under `agents/` that names no model and no
+    /// effort. Any other agent is the host's `general-purpose`, at its
+    /// starter's effort.
+    #[must_use]
+    pub const fn launch(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Owner => Some(("larch:epic-owner", "medium")),
+            Self::Fixer => Some(("larch:epic-fixer", "medium")),
+            _ => None,
+        }
+    }
+
     /// Whether the role writes report files.
     #[must_use]
     pub const fn writes_reports(self) -> bool {
@@ -814,13 +827,58 @@ pub fn check_root(root: &str) -> Result<(), String> {
 }
 
 /// Replace every [`PLUGIN_ROOT`] of a protocol-2 brief template with the
-/// absolute plugin `root`, since its agents' Bash has no such variable.
+/// absolute plugin `root`, since its agents' Bash has no such variable, and
+/// leave out the lines written for the template's editors.
 ///
 /// # Errors
 /// As [`check_root`].
 pub fn fill_root(text: &str, root: &str) -> Result<String, String> {
     check_root(root)?;
-    Ok(text.replace(PLUGIN_ROOT, root))
+    Ok(drop_editor_lines(text).replace(PLUGIN_ROOT, root))
+}
+
+/// The lines of a template that are for its editors, not for its agent.
+const EDITOR_LINES: [&str; 3] = ["**Consumer**:", "**Contract**:", "**When to load**:"];
+
+/// `text` without its [`EDITOR_LINES`], each with the blank line after it.
+fn drop_editor_lines(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        if EDITOR_LINES.iter().any(|label| line.starts_with(label)) {
+            lines.next_if(|next| next.trim().is_empty());
+        } else {
+            kept.push_str(line);
+        }
+    }
+    kept
+}
+
+/// State each path of an owner's or a fixer's brief once (#9827): `template`,
+/// its plugin root filled, with a line of names after its title and those
+/// names in place of the paths. Any other role's template is unchanged.
+#[must_use]
+pub fn name_paths(role: Role, template: &str, root: &str) -> String {
+    let clone = match role {
+        Role::Owner => "",
+        Role::Fixer => ", `<clone>` is `{{clone}}`",
+        _ => return template.to_owned(),
+    };
+    let named = name_root(template, root)
+        .replace("{{run}}", "<run>")
+        .replace("{{step_dir}}", "<step dir>")
+        .replace("{{clone}}", "<clone>");
+    let (title, rest) = named.split_once('\n').unwrap_or((&named, ""));
+    format!(
+        "{title}\n\n**Paths**, given once here and typed out whole in each call: `<plugin>` is `{root}`, `<larch>` is `\"<plugin>/scripts/larch.sh\"`, `<run>` is `{{{{run}}}}`, `<step dir>` is `<run>/steps/{{{{step}}}}`{clone}.\n{rest}"
+    )
+}
+
+/// `text` with [`name_paths`]'s names for the plugin `root` and its script.
+#[must_use]
+pub fn name_root(text: &str, root: &str) -> String {
+    text.replace(&format!("\"{root}/scripts/larch.sh\""), "<larch>")
+        .replace(root, "<plugin>")
 }
 
 /// Lint a shipped template filled under protocol 2: it holds no [`PLUGIN_ROOT`].

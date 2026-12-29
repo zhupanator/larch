@@ -828,7 +828,7 @@ A row for each session, from the session agent's row of `drivers.tsv`. *Transcri
 
 #### The loop driver's model
 
-A row for each cost row of the loop driver. *The skill's* is `sonnet`, the model family `/implement-epic` names for its loop driver. *Same* compares each of the row's models with it by family: the model's name in lower case, without a leading `claude-`, up to its first `-`. It is `yes` where all match, `no` where none does, `mixed: <the matching models> of <n>` otherwise, and `unknown` with no model recorded. With no such row it says `None: no session ran under the loop driver.`
+A row for each cost row of the loop driver. *The skill's* is `opus`, the model family `/implement-epic` names for its loop driver. Up to version 61.2 the skill named Sonnet, though the driver runs on the operator's own session model, so an older session's row is compared with `opus` too. *Same* compares each of the row's models with it by family: the model's name in lower case, without a leading `claude-`, up to its first `-`. It is `yes` where all match, `no` where none does, `mixed: <the matching models> of <n>` otherwise, and `unknown` with no model recorded. With no such row it says `None: no session ran under the loop driver.`
 
 #### The loop driver's requests by prompt
 

@@ -484,6 +484,8 @@ files = [
   "agents/claude-implementer.md",
   "agents/claude-self-reviewer.md",
   "agents/debater.md",
+  "agents/epic-fixer.md",
+  "agents/epic-owner.md",
   "agents/code-reviewer.md",
   "skills/implement/prompts/codex-implementer.md",
   "skills/implement/prompts/cursor-implementer.md",
@@ -531,6 +533,8 @@ files = [
   "agents/claude-implementer.md",
   "agents/claude-self-reviewer.md",
   "agents/debater.md",
+  "agents/epic-fixer.md",
+  "agents/epic-owner.md",
   "skills/implement/prompts/codex-implementer.md",
   "skills/implement/prompts/cursor-implementer.md",
   "agents/issue-dedup.md",
@@ -873,7 +877,10 @@ conditional-max-content-tokens = 3654
 
 [[lint.prompt-source-budgets]]
 name = "epic-owner"
-roots = ["skills/implement-epic/references/v2/owner.md"]
+roots = [
+  "agents/epic-owner.md",
+  "skills/implement-epic/references/v2/owner.md",
+]
 conditional-sources = ["skills/implement-epic/references/v2/bug-report.md"]
 root-max-lines = 137
 root-max-tokens = 8349
@@ -887,7 +894,10 @@ conditional-max-content-tokens = 447
 
 [[lint.prompt-source-budgets]]
 name = "epic-fixer"
-roots = ["skills/implement-epic/references/v2/fix.md"]
+roots = [
+  "agents/epic-fixer.md",
+  "skills/implement-epic/references/v2/fix.md",
+]
 conditional-sources = ["skills/implement-epic/references/v2/bug-report.md"]
 root-max-lines = 64
 root-max-tokens = 2602

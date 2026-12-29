@@ -8,7 +8,11 @@
 //! heartbeat and foreground wait-lease TTLs use wall-clock epochs because they
 //! cross process boundaries.
 
-use crate::argparse_compat::{split_inline_option, take_option_value, utf8_arguments};
+use crate::{
+    argparse_compat::{split_inline_option, take_option_value, utf8_arguments},
+    implement_epic_commands::bindings::process_host,
+    programs::{handed_on, joined},
+};
 use larch_adapters::{
     SystemProcessIdentityHost,
     bgjob_recovery::{
@@ -2538,13 +2542,13 @@ pub enum JobStop {
 /// The registered jobs whose tmpdir is `tmpdir` and which are not proven gone.
 fn left_under(tmpdir: &Path, registry_root: &Path) -> Vec<(PathBuf, RegistryEntry)> {
     let target = canonical(tmpdir);
-    let host = SystemProcessIdentityHost::new();
+    let host = process_host();
     registered_in(tmpdir, registry_root)
         .into_iter()
         .filter(|(path, entry)| {
             canonical(&entry.tmpdir) == target
-                && (!child_liveness(&host, entry).gone
-                    || job_groups(entry, path).may_survive(&host))
+                && (!child_liveness(&*host, entry).gone
+                    || job_groups(entry, path).may_survive(&*host))
         })
         .collect()
 }
@@ -2583,11 +2587,15 @@ pub fn entries_left_under(
     tmpdir: &Path,
     registry_root: &Path,
 ) -> (Vec<RegistryEntry>, Option<String>) {
-    let entries = thread::scope(|scope| scope.spawn(|| left_under(tmpdir, registry_root)).join())
-        .expect("the job probes")
-        .into_iter()
-        .map(|(_, entry)| entry)
-        .collect();
+    let probes = handed_on(|| left_under(tmpdir, registry_root));
+    let entries = joined(
+        thread::scope(|scope| scope.spawn(probes).join()),
+        "a job probe",
+    )
+    .expect("the job probes")
+    .into_iter()
+    .map(|(_, entry)| entry)
+    .collect();
     (entries, unread_under(tmpdir, registry_root))
 }
 
@@ -2619,21 +2627,22 @@ pub fn stop_jobs_under(
         let stops: Vec<_> = running
             .iter()
             .map(|(path, entry)| {
-                scope.spawn(move || {
+                scope.spawn(handed_on(move || {
                     let grace = match grace.map_or_else(|| entry_stop_grace(entry), |g| Ok(Some(g)))
                     {
                         Ok(grace) => grace.unwrap_or(ORDINARY_STOP_GRACE),
                         Err(why) => return JobStop::NotAsked(why),
                     };
                     stop_entry(path, entry, grace, caller, reason)
-                })
+                }))
             })
             .collect();
         running
             .iter()
             .zip(stops)
             .map(|((_, entry), stop)| {
-                let outcome = stop.join().unwrap_or(JobStop::Unanswered(entry.child.pid));
+                let outcome = joined(stop.join(), "a job's stop")
+                    .unwrap_or(JobStop::Unanswered(entry.child.pid));
                 (entry.step.clone(), outcome)
             })
             .collect()
@@ -2652,14 +2661,7 @@ fn stop_entry(
     caller: &str,
     reason: &str,
 ) -> JobStop {
-    stop_entry_with(
-        &SystemProcessIdentityHost::new(),
-        registry,
-        entry,
-        grace,
-        caller,
-        reason,
-    )
+    stop_entry_with(&*process_host(), registry, entry, grace, caller, reason)
 }
 
 fn stop_entry_with(

@@ -27,8 +27,9 @@ pub fn joined<T>(result: std::thread::Result<T>, what: &str) -> Result<T, String
     })
 }
 
-/// `work` for another thread, which starts its programs as this one does:
-/// outside a test every thread has the shared runner.
+/// `work` for another thread, which starts its programs and finds its jobs'
+/// processes as this one does: outside a test every thread has the shared
+/// runner and the machine's processes.
 #[cfg(not(test))]
 pub fn handed_on<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
     work
@@ -42,7 +43,7 @@ pub use given::{
 #[cfg(test)]
 mod given {
     use super::{
-        super::bindings::{set_test_env, test_env},
+        super::bindings::{set_test_env, set_test_processes, test_env, test_processes},
         Arc, NoopProcessObserver, TokioProcessRunner,
     };
     use larch_adapters::{
@@ -86,16 +87,18 @@ mod given {
             const { RefCell::new(None) };
     }
 
-    /// `work` for another thread, which starts its programs and reads its
-    /// environment as this one does.
+    /// `work` for another thread, which starts its programs, reads its
+    /// environment and finds its jobs' processes as this one does.
     pub fn handed_on<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
         let runner = GIVEN.with_borrow(Clone::clone);
         let watchdog = WATCHDOG.with_borrow(Clone::clone);
         let environment = test_env();
+        let processes = test_processes();
         move || {
             GIVEN.set(runner);
             WATCHDOG.set(watchdog);
             set_test_env(environment);
+            set_test_processes(processes);
             work()
         }
     }

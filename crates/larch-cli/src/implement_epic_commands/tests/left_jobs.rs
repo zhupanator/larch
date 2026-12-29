@@ -8,41 +8,45 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
     use super::super::{World, names};
     use crate::implement_epic_commands::{
         JobWaitArgs, RecordArgs, StopJobsArgs,
-        bindings::{set_test_host, set_test_var},
+        bindings::{set_test_processes, set_test_var, test_processes},
         replying::{newest_owner_of, record, stop_jobs},
         watching::job_wait,
     };
-    use larch_adapters::SystemProcessIdentityHost;
     use larch_core::{
-        ProcessIdentityHost as _, RegistryEntry, checked_dir, epoch_now,
+        TerminateSignal, checked_dir,
         implement_epic::{
             forge::ForgeKind,
             table::{StateTable, Step, StepKind, StepState},
         },
-        log_paths, read_process_identity, resolve_run_id, result_env_path, write_entry_at,
+        resolve_run_id, write_entry_at,
     };
-    use larch_test_support::{FAKE_DAEMON_PID, FakeProcess, FakeProcessHost, fake_registry_entry};
-    use nix::{
-        sys::signal::{Signal, killpg},
-        unistd::Pid,
-    };
+    use larch_test_support::{FakeProcessHost, FakeProcesses, OnTerm, fake_registry_entry};
     use std::{
         env, fs,
-        os::unix::process::CommandExt as _,
         path::{Path, PathBuf},
-        process::Command,
-        rc::Rc,
-        thread,
-        time::{Duration, Instant},
+        sync::Arc,
+        time::Duration,
     };
 
-    /// A job's process group, killed when the test ends however it ends.
-    pub struct Left(i32);
+    /// A job that [`leave`] left, which ends when the test drops this.
+    pub struct Left {
+        processes: Arc<FakeProcesses>,
+        pid: i32,
+    }
 
     impl Drop for Left {
         fn drop(&mut self) {
-            let _ = killpg(Pid::from_raw(self.0), Signal::SIGKILL);
+            self.processes.end(self.pid);
         }
+    }
+
+    /// The processes this thread's jobs run in, from now on if not before.
+    pub fn processes() -> Arc<FakeProcesses> {
+        test_processes().unwrap_or_else(|| {
+            let processes = Arc::<FakeProcesses>::default();
+            set_test_processes(Some(processes.clone()));
+            processes
+        })
     }
 
     /// A protocol-2 run with `s4` doing, and this thread's registry root
@@ -86,98 +90,43 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
     }
 
     /// Leave `job` running under the step directory `dir`, registered in
-    /// `registry` as `bgjob start` registers it: a shell in its own process
-    /// group that ignores TERM, so only the KILL after the grace ends it. The
-    /// processes are real, so each stop takes a pause or two of a tenth of a
-    /// second between looks at them, in the sessions with many jobs a second
-    /// or more in all.
+    /// `registry` as `bgjob start` registers it: it ignores TERM, so only the
+    /// KILL after the grace ends it. It runs in this thread's [`processes`],
+    /// whose hosts only count their pauses. `tests/implement_epic_stop_jobs.rs`
+    /// has the same stops of real processes.
     pub fn leave(dir: &Path, registry: &Path, job: &str) -> Left {
         leave_in(dir, registry, job, &env::current_dir().expect("cwd"))
     }
 
     /// [`leave`], the job working in `cwd`.
     pub fn leave_in(dir: &Path, registry: &Path, job: &str, cwd: &Path) -> Left {
-        leave_running(dir, registry, job, cwd, "''")
+        leave_running(dir, registry, job, cwd, OnTerm::Ignored)
     }
 
-    /// [`leave_in`], the job answering a TERM with the shell command `on_term`.
+    /// [`leave_in`], the job answering a TERM with `on_term`.
     pub fn leave_running(
         dir: &Path,
         registry: &Path,
         job: &str,
         cwd: &Path,
-        on_term: &str,
+        on_term: OnTerm,
     ) -> Left {
         let tmpdir = checked_dir(dir, "tmpdir", true).expect("tmpdir");
-        let (log_dir, stdout_log, stderr_log) = log_paths(&tmpdir, None, job).expect("log dir");
-        let ready = log_dir.join(format!("{job}.ready"));
-        let script = log_dir.join(format!("{job}.sh"));
-        fs::write(
-            &script,
-            format!("trap {on_term} TERM\n: > \"$1\"\nwhile :; do sleep 1; done\n"),
-        )
-        .expect("script");
-        let mut child = Command::new("/bin/sh") // lint-subprocess-via-runner: ok test-only job left running, as an owner leaves one
-            .arg(&script)
-            .arg(&ready)
-            .current_dir(cwd)
-            .process_group(0)
-            .spawn()
-            .expect("job");
-        let pid = i32::try_from(child.id()).expect("pid");
-        let left = Left(pid);
-        // On a loaded machine a shell can take longer to start than any limit
-        // here would allow, so only its end is a failure (#10146).
-        while !ready.exists() {
-            let ended = child.try_wait().expect("the job's state");
-            assert!(ended.is_none(), "the job ended early: {ended:?}");
-            thread::sleep(Duration::from_millis(20));
-        }
-        thread::spawn(move || child.wait());
-        let identity =
-            read_process_identity(&SystemProcessIdentityHost::new(), pid, "").expect("identity");
-        let clone = env::current_dir().expect("cwd");
-        let entry = RegistryEntry {
-            step: job.to_owned(),
-            run_id: resolve_run_id("", &tmpdir, &clone),
-            log_dir,
-            clone_path: clone,
-            daemon: identity.clone(),
-            child: identity,
-            child_allows_exec: false,
-            owner: None,
-            start_epoch: epoch_now(),
-            heartbeat_epoch: epoch_now(),
-            budget_s: 300,
-            teardown_grace_ms: None,
-            stdout_log,
-            stderr_log,
-            result_env: result_env_path(&tmpdir, job).expect("result path"),
-            recovery_inputs_recorded: true,
-            merge_result_env: None,
-            terminal_stdout_key: None,
-            sentinel_paths: Vec::new(),
-            tmpdir,
-        };
-        write_entry_at(&entry, Some(registry)).expect("registry row");
-        left
+        let processes = processes();
+        // The kernel names a directory by its real path.
+        let cwd = fs::canonicalize(cwd).expect("the job's directory");
+        let pid = processes.start(&cwd, on_term);
+        register(&tmpdir, registry, job, pid, pid);
+        Left { processes, pid }
     }
 
-    /// Register `job` in `registry` as a job under `dir` that runs on and on,
-    /// and give this thread's `wait` the host it runs on, whose clock only
-    /// the wait moves. No process is started.
-    pub fn runs_on(dir: &Path, registry: &Path, job: &str) -> Rc<FakeProcessHost> {
-        let tmpdir = checked_dir(dir, "tmpdir", true).expect("tmpdir");
-        let run_id = resolve_run_id("", &tmpdir, &tmpdir);
-        let mut entry = fake_registry_entry(&tmpdir, &run_id, job);
-        entry.clone_path = tmpdir;
+    /// Register `job` under `dir` with these PIDs of its daemon and its worker.
+    fn register(dir: &Path, registry: &Path, job: &str, daemon: i32, worker: i32) {
+        let clone = env::current_dir().expect("cwd");
+        let mut entry = fake_registry_entry(dir, &resolve_run_id("", dir, &clone), job);
+        entry.daemon = FakeProcessHost::identity(daemon);
+        entry.child = FakeProcessHost::identity(worker);
         write_entry_at(&entry, Some(registry)).expect("registry row");
-        let host = Rc::new(FakeProcessHost::new(&[(
-            FAKE_DAEMON_PID,
-            FakeProcess::Live,
-        )]));
-        set_test_host(Some(host.clone()));
-        host
     }
 
     /// `wait` reads the job's row under the thread's registry root: with no
@@ -211,7 +160,11 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
         let (world, registry) = world();
         set_test_var("LARCH_IMPLEMENT_EPIC_AWAIT_SECONDS", "7");
         let dir = world.run.step_dir("s4").expect("dir");
-        let host = runs_on(&dir, &registry, "ci");
+        // Its worker has ended, and its daemon is yet to publish the result.
+        let dir = checked_dir(&dir, "tmpdir", true).expect("dir");
+        let [daemon, worker] = [(); 2].map(|()| processes().start(&dir, OnTerm::Ends));
+        processes().end(worker);
+        register(&dir, &registry, "ci", daemon, worker);
         let lines = job_wait(&JobWaitArgs {
             run: world.run.dir.clone(),
             step: "s4".to_owned(),
@@ -224,7 +177,7 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
             lines.iter().any(|line| line == "running ci 7 s"),
             "{lines:?}"
         );
-        assert_eq!(host.monotonic_now(), Duration::from_secs(7));
+        assert_eq!(processes().waited(), Duration::from_secs(7));
     }
 
     /// `stop-jobs` finds the job left in the thread's registry and stops it
@@ -234,8 +187,7 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
         let _starts = larch_unit_test_starts::starting_programs();
         let (world, registry) = world();
         let dir = world.run.step_dir("s4").expect("dir");
-        let _left = leave(&dir, &registry, "ci");
-        let started = Instant::now();
+        let left = leave(&dir, &registry, "ci");
         let lines = stop_jobs(&StopJobsArgs {
             run: world.run.dir.clone(),
             step: None,
@@ -245,17 +197,52 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
         assert_eq!(lines, ["stopped s4 ci"]);
         let kills = fs::read_to_string(dir.join("bgjob/ci.kill.log.jsonl")).expect("kill log");
         assert!(kills.contains("SIGKILL"), "TERM was ignored: {kills}");
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "{:?}",
-            started.elapsed()
-        );
+        let [term, kill] = processes().signals()[..] else {
+            panic!("{:?}", processes().signals());
+        };
+        assert_eq!((term.pgid, term.signal), (left.pid, TerminateSignal::Term));
+        assert_eq!((kill.pgid, kill.signal), (left.pid, TerminateSignal::Kill));
+        // The grace, and at most two pauses between looks beyond it.
+        let (grace, waited) = (Duration::from_millis(50), kill.at.saturating_sub(term.at));
+        let most = grace + Duration::from_millis(200);
+        assert!((grace..=most).contains(&waited), "{waited:?}");
         assert!(
             world
                 .run
                 .read("steps/s4/log.md")
                 .contains(" note: stopped ci: left running when the session ended")
         );
+    }
+
+    /// A process that no test started fails the test, from whatever thread asks
+    /// for it: it is no job that has ended.
+    #[test]
+    #[should_panic(expected = "the fake process table never held 4242")]
+    fn a_process_no_test_started_is_not_taken_for_an_ended_one() {
+        let (world, registry) = world();
+        let dir = world.run.step_dir("s4").expect("dir");
+        fs::create_dir_all(&dir).expect("dir");
+        processes();
+        register(&dir, &registry, "ci", 4242, 4242);
+        let _ = stop_jobs(&StopJobsArgs {
+            run: world.run.dir.clone(),
+            step: None,
+        });
+    }
+
+    /// Nor does a panic while a job is stopped, on a thread of its own, come out
+    /// as a job that gave no answer.
+    #[test]
+    #[should_panic(expected = "the job's last words")]
+    fn a_panic_in_a_jobs_stop_fails_the_test() {
+        let (world, registry) = world();
+        let dir = world.run.step_dir("s4").expect("dir");
+        let last = OnTerm::EndsAfter(Box::new(|| panic!("the job's last words")));
+        let _left = leave_running(&dir, &registry, "ci", Path::new("."), last);
+        let _ = stop_jobs(&StopJobsArgs {
+            run: world.run.dir.clone(),
+            step: None,
+        });
     }
 
     /// `stop-jobs --step`, run when the session gives up on an owner, logs

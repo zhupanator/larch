@@ -13,7 +13,10 @@ use super::{
     Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb, all_file_names, bindings,
     file_names, read_file, read_optional_file, steps, write_atomic,
 };
-use crate::bgjob_commands::{JobStop, stop_jobs_under};
+use crate::{
+    bgjob_commands::{JobStop, stop_jobs_under},
+    programs::{handed_on, joined},
+};
 use larch_core::implement_epic::{
     brief::{Role, description},
     handback::reply,
@@ -355,11 +358,11 @@ pub(super) fn stop_step_jobs_with(
     let outcomes: Vec<Vec<(String, JobStop)>> = std::thread::scope(|scope| {
         let handles: Vec<_> = steps
             .iter()
-            .map(|(_, dir)| scope.spawn(move || stop(dir)))
+            .map(|(_, dir)| scope.spawn(handed_on(move || stop(dir))))
             .collect();
         let mut outcomes = Vec::new();
         for handle in handles {
-            outcomes.push(handle.join().unwrap_or_default());
+            outcomes.push(joined(handle.join(), "a step's stop").unwrap_or_default());
         }
         outcomes
     });

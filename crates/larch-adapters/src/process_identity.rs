@@ -316,11 +316,15 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
 
     fn members_checked(&self, sessions: &BTreeSet<i32>, groups: &BTreeSet<i32>) -> Members {
         let end = self.monotonic_now().saturating_add(MEMBERS_TIMEOUT);
-        every_member(
+        let mut members = every_member(
             every_process_id,
             |process_id| read_member(process_id, sessions, groups),
             &|| self.in_time() && self.monotonic_now() < end,
-        )
+        );
+        members.whole &= groups.iter().all(|group| {
+            members.rows.iter().any(|row| row.pgid == *group) || group_is_empty(*group)
+        });
+        members
     }
 
     fn list_processes(&self) -> Option<Vec<(i32, String)>> {
@@ -881,8 +885,9 @@ fn parse_process_table(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MemberReading {
     Member(ProcessRow),
-    /// It is alive, and in none of the sessions and groups.
-    Other,
+    /// It is alive in this session and group, which weren't asked for. The leader
+    /// of a session started at this time.
+    Other(i32, i32, Option<(i64, i64)>),
     /// It ended and waits to be reaped. It started at this time.
     Ended((i64, i64)),
     /// It is gone or just being created, or it changed between two questions.
@@ -893,19 +898,29 @@ enum MemberReading {
 ///
 /// A process may start another one and end before it is read, and the new one is
 /// then in no list yet. So everybody is listed and read again, until two passes
-/// in a row find each listed process just as the pass before did.
+/// in a row find each listed process just as the pass before did. Then nobody is
+/// missing in a session that was asked for:
 ///
-/// Take a group that has a member all the time, though never the same one for
-/// long. The one that lives when a pass starts is in its list, and is then found
-/// as a member, or it is gone, ended or elsewhere. The pass before didn't find it
-/// so: it was alive after that, or its number was another process's, and one
-/// number isn't given to two new processes within the time that a reading has.
-/// So such a pass isn't like the one before.
+/// Say it has a member all the time, though never the same one for long. The one
+/// that lives when the list is made is in it. If it isn't read as a member, it is
+/// one of these, and none of them is as in the pass before:
+///
+/// - Gone. That is never like before.
+/// - Ended. The pass before had read it alive, or another process with its number.
+/// - In a session of its own by now: no process can go to another one. The pass
+///   before had read it in the first session, or another process, with another
+///   start.
+/// - A later process with its number. Then two processes got this number since the
+///   pass before, so every number was handed out in between. A reading has no time
+///   for that.
 ///
 /// That holds for a list of one moment. Linux gives `/proc` in the order of the
 /// numbers. A new process has a higher one than its parent and is still to come,
 /// unless the numbers have just started again from the lowest. That can't be so
 /// in two passes in a row.
+///
+/// The members of a group can come and go between the groups of a session, so
+/// nobody being found in one proves nothing here: see [`group_is_empty`].
 ///
 /// `in_time` tells whether the reading may go on.
 fn every_member(
@@ -970,10 +985,18 @@ fn read_member(
         Err(_) => return None,
     };
     if !sessions.contains(&session) && !groups.contains(&group) {
-        return Some(MemberReading::Other);
+        let started = if session == process_id {
+            match live_process(process_id)? {
+                Ok(live) => Some(live.started),
+                Err(reading) => return Some(reading),
+            }
+        } else {
+            None
+        };
+        return Some(MemberReading::Other(session, group, started));
     }
     let parent = match live_process(process_id)? {
-        Ok(parent) => parent,
+        Ok(live) => live.parent,
         Err(reading) => return Some(reading),
     };
     // It may have made a group or a session of its own meanwhile.
@@ -989,10 +1012,22 @@ fn read_member(
     })
 }
 
-/// The parent of a live process, or what else the process is. `None` when the
-/// kernel doesn't tell.
+/// Whether the kernel, asked once, finds nobody in the group.
+fn group_is_empty(group: i32) -> bool {
+    group > 1 && killpg(Pid::from_raw(group), None) == Err(nix::errno::Errno::ESRCH)
+}
+
+/// What the kernel says of a live process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Live {
+    parent: i32,
+    started: (i64, i64),
+}
+
+/// A live process, or what else the process is. `None` when the kernel doesn't
+/// tell.
 #[cfg(target_os = "macos")]
-fn live_process(process_id: i32) -> Option<Result<i32, MemberReading>> {
+fn live_process(process_id: i32) -> Option<Result<Live, MemberReading>> {
     const BEING_CREATED: i8 = 1;
     const ENDED: i8 = 5;
     // `libproc` writes the layout of `<sys/sysctl.h>` down once more.
@@ -1011,20 +1046,21 @@ fn live_process(process_id: i32) -> Option<Result<i32, MemberReading>> {
         return None;
     }
     let started = info.kp_proc.p_un;
+    let started = (started.tv_sec, started.tv_usec.into());
     Some(match info.kp_proc.p_stat {
-        ENDED => Err(MemberReading::Ended((
-            started.tv_sec,
-            started.tv_usec.into(),
-        ))),
+        ENDED => Err(MemberReading::Ended(started)),
         BEING_CREATED => Err(MemberReading::Unsettled),
-        _ => Ok(info.kp_eproc.e_ppid),
+        _ => Ok(Live {
+            parent: info.kp_eproc.e_ppid,
+            started,
+        }),
     })
 }
 
-/// The parent of a live process, or what else the process is. `None` when the
-/// kernel doesn't tell.
+/// A live process, or what else the process is. `None` when the kernel doesn't
+/// tell.
 #[cfg(not(target_os = "macos"))]
-fn live_process(process_id: i32) -> Option<Result<i32, MemberReading>> {
+fn live_process(process_id: i32) -> Option<Result<Live, MemberReading>> {
     match fs::read_to_string(format!("/proc/{process_id}/stat")) {
         Ok(stat) => live_in_stat(&stat),
         // A process that ends between the open and the read gives `ESRCH`.
@@ -1041,19 +1077,20 @@ fn live_process(process_id: i32) -> Option<Result<i32, MemberReading>> {
 /// [`live_process`] from the text of `/proc/<pid>/stat`. The program's name may
 /// itself contain `)`. A process whose first thread alone has ended is alive.
 #[cfg(any(test, not(target_os = "macos")))]
-fn live_in_stat(stat: &str) -> Option<Result<i32, MemberReading>> {
+fn live_in_stat(stat: &str) -> Option<Result<Live, MemberReading>> {
     let (_, fields) = stat.rsplit_once(") ")?;
     let fields: Vec<&str> = fields.split_whitespace().collect();
     let threads: u32 = fields.get(17)?.parse().ok()?;
-    let started = fields.get(19)?.parse().ok()?;
+    let started = (fields.get(19)?.parse().ok()?, 0);
     let ended = match fields[0] {
         "Z" => threads <= 1,
         state => matches!(state, "X" | "x"),
     };
     if ended {
-        return Some(Err(MemberReading::Ended((started, 0))));
+        return Some(Err(MemberReading::Ended(started)));
     }
-    fields[1].parse().ok().map(Ok)
+    let parent = fields[1].parse().ok()?;
+    Some(Ok(Live { parent, started }))
 }
 
 /// The number of every process, or `None` when the list may be wrong.
@@ -1470,7 +1507,7 @@ mod group_member_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        MemberReading, SystemProcessIdentityHost, every_member, exit_code_and_stdout,
+        Live, MemberReading, SystemProcessIdentityHost, every_member, exit_code_and_stdout,
         ps_probe_output,
     };
     use larch_core::{
@@ -1570,7 +1607,8 @@ mod tests {
         (pids, found.whole, given.get())
     }
 
-    const OTHER: (i32, MemberReading) = (1, MemberReading::Other);
+    const OTHERS: MemberReading = MemberReading::Other(1, 1, None);
+    const OTHER: (i32, MemberReading) = (1, OTHERS);
     const GONE: MemberReading = MemberReading::Unsettled;
 
     #[test]
@@ -1594,7 +1632,7 @@ mod tests {
         assert_eq!(members(&[missed], 99), (vec![], true, 3));
         // A number that was another process's, alive or ended, goes to one of the
         // chain, which ends before it is read (#10202).
-        for old in [MemberReading::Other, ended(5)] {
+        for old in [OTHERS, ended(5)] {
             for new in [GONE, ended(6)] {
                 let passes: [Pass<'_>; 4] = [
                     &[OTHER, (7, old)],
@@ -1605,13 +1643,16 @@ mod tests {
                 assert_eq!(members(&passes, 99), (vec![23], true, 6));
             }
         }
-        // One of the same session joins the group before its last member leaves.
-        let passes: [Pass<'_>; 3] = [
-            &[OTHER, (7, MemberReading::Other)],
-            &[OTHER, (7, MemberReading::Other), (8, GONE)],
-            &[OTHER, (7, row(7))],
+        // It goes to a session of its own before it is read, as the process that
+        // had its number before was the leader of one.
+        let leader = |start| MemberReading::Other(7, 7, Some((start, 0)));
+        let passes: [Pass<'_>; 4] = [
+            &[OTHER, (7, leader(5))],
+            &[OTHER, (7, leader(5))],
+            &[OTHER, (7, leader(6))],
+            last,
         ];
-        assert_eq!(members(&passes, 99), (vec![7], true, 5));
+        assert_eq!(members(&passes, 99), (vec![23], true, 6));
     }
 
     /// Other processes that start and end all the time delay an answer only while
@@ -1642,7 +1683,7 @@ mod tests {
     fn an_unsure_reading_of_the_members_proves_nothing() {
         let given =
             |list: Option<Vec<i32>>, reading| every_member(|| list.clone(), |_| reading, &|| true);
-        assert!(!given(None, Some(MemberReading::Other)).whole);
+        assert!(!given(None, Some(OTHERS)).whole);
         assert!(!given(Some(vec![1]), None).whole);
         // The time ends: three passes ask for it three times each.
         for (asked, whole) in [(0, false), (1, false), (4, false), (8, false), (9, true)] {
@@ -1661,12 +1702,16 @@ mod tests {
                 "7 (a) b) {state} 5 7 7 0 -1 4 1 1 1 1 1 1 1 1 20 0 {threads} 0 99 1"
             ))
         };
-        assert_eq!(stat("S", 1), Some(Ok(5)));
+        let live = Some(Ok(Live {
+            parent: 5,
+            started: (99, 0),
+        }));
+        assert_eq!(stat("S", 1), live);
         let ended = Some(Err(MemberReading::Ended((99, 0))));
         assert_eq!(stat("Z", 1), ended);
         assert_eq!(stat("X", 0), ended);
         // Its first thread has ended and another one runs on.
-        assert_eq!(stat("Z", 2), Some(Ok(5)));
+        assert_eq!(stat("Z", 2), live);
         assert_eq!(super::live_in_stat("7 (a) S 5"), None);
         assert_eq!(super::live_in_stat("nothing"), None);
     }
@@ -1703,7 +1748,11 @@ mod tests {
         let group = named(&none, &one(pgid));
         assert!(group.contains(&row), "{group:?}");
         assert!(group.iter().all(|row| row.pgid == pgid));
+        // Two processes of a session can take turns in a group, so only the kernel's
+        // one answer proves that it is empty.
         assert_eq!(named(&one(i32::MAX), &one(i32::MAX)), []);
+        assert!(!super::group_is_empty(pgid) && super::group_is_empty(i32::MAX));
+        assert!(!super::group_is_empty(1) && !super::group_is_empty(0));
         assert_eq!(host.bound_probes(Some(Duration::ZERO)), None);
         assert!(!host.members_checked(&one(sid), &none).whole);
     }

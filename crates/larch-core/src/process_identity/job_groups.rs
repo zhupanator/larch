@@ -541,7 +541,7 @@ impl<'a> JobGroups<'a> {
             .copied()
             .collect();
         if !new.is_empty() {
-            match self.record(host, &new) {
+            match self.record(host, &new, &left) {
                 Ok(newer) => table = newer,
                 Err(reason) => {
                     self.know(&left);
@@ -612,7 +612,7 @@ impl<'a> JobGroups<'a> {
     }
 
     /// Read the process table, with the living members of the job's sessions and
-    /// of the groups and sessions of `new`.
+    /// of those of `new`.
     ///
     /// `ps` alone can miss a group that has a member all the time: one that it
     /// names may end before its session is asked for, and may have started the
@@ -621,9 +621,15 @@ impl<'a> JobGroups<'a> {
         let mut rows = host.process_table().ok_or(TABLE_UNREADABLE)?;
         let mut sessions = self.sessions();
         sessions.extend(new.iter().filter_map(|row| row.sid));
-        // Nobody knows the session of one that has ended, but its group is known.
+        // Nobody knows the session of one that has ended. Its group is asked for
+        // when nothing else tells the session.
         let mut groups = ended_groups(&rows, &self.possible(host, &rows));
-        groups.extend(new.iter().map(|row| row.pgid));
+        groups.retain(|pgid| {
+            self.groups.iter().all(|group| group.pgid != *pgid)
+                && rows
+                    .iter()
+                    .all(|row| row.pgid != *pgid || row.sid.is_none())
+        });
         let members = host.members_checked(&sessions, &groups);
         for member in members.rows {
             match rows.iter_mut().find(|row| row.pid == member.pid) {
@@ -669,7 +675,7 @@ impl<'a> JobGroups<'a> {
         let recorded = |row: &ProcessRow| {
             std::iter::once(self.worker)
                 .chain(self.groups.iter().flat_map(|group| &group.anchors))
-                .any(|recorded| may_be(host, recorded, row))
+                .any(|recorded| may_be(host, recorded, row, &sessions))
         };
         let mut possible: BTreeSet<i32> = rows
             .iter()
@@ -757,10 +763,9 @@ impl<'a> JobGroups<'a> {
     /// Whether a process of the job's session is part of its work: neither the
     /// supervisor or the daemon, nor a probe the daemon runs.
     const fn is_of_the_work(&self, row: &ProcessRow) -> bool {
-        row.pid == self.worker.pid
-            || (row.pid != self.daemon.pid
-                && row.ppid != self.daemon.pid
-                && row.pgid != self.daemon.pgid)
+        row.pid != self.daemon.pid
+            && row.pgid != self.daemon.pgid
+            && (row.pid == self.worker.pid || row.ppid != self.daemon.pid)
     }
 
     /// Whether the process of `row` itself is recorded.
@@ -780,8 +785,9 @@ impl<'a> JobGroups<'a> {
     /// process, alive before and after, to be the job's: one that only its
     /// parent ties to the job must still have that parent. A group that is
     /// still there without such a proof stays known and unverified, also when
-    /// the process first seen in it has left another member behind. So does the
-    /// group that such a process went to. The second table is given back.
+    /// the process first seen in it has left another member behind. A process
+    /// that went to another group is known from then on by its birth. The second
+    /// table, which covers the sessions of `left` too, is given back.
     ///
     /// # Errors
     ///
@@ -790,12 +796,13 @@ impl<'a> JobGroups<'a> {
         &mut self,
         host: &dyn ProcessIdentityHost,
         new: &[ProcessRow],
+        left: &[ProcessRow],
     ) -> Result<Members, String> {
         let captured: Vec<Option<RecordedProcessIdentity>> = new
             .iter()
             .map(|row| read_process_identity(host, row.pid, ""))
             .collect();
-        let table = match self.read(host, new) {
+        let table = match self.read(host, &[new, left].concat()) {
             Ok(table) => table,
             Err(reason) => {
                 self.know(new);
@@ -806,14 +813,22 @@ impl<'a> JobGroups<'a> {
         let held = self.held(host, rows);
         let owned = self.owned(host, rows);
         for (row, identity) in new.iter().zip(captured) {
-            if let Some(moved) = rows.iter().find(|current| {
-                current.pgid != row.pgid
-                    && current.pgid != self.daemon.pgid
-                    && identity
-                        .as_ref()
-                        .is_some_and(|identity| is_same_process(host, identity, current))
-            }) {
-                self.learn(moved, None);
+            if let Some(identity) = &identity
+                && let Some(moved) = rows.iter().find(|current| {
+                    current.pgid != row.pgid
+                        && (current.sid == row.sid || current.sid == Some(current.pid))
+                        && is_same_process(host, identity, current)
+                })
+            {
+                // In its first group, where it authorizes nothing any more.
+                let known = RecordedProcessIdentity {
+                    pgid: row.pgid,
+                    ..identity.clone()
+                };
+                self.learn(row, Some(known));
+                if moved.pgid != self.daemon.pgid {
+                    self.learn(moved, None);
+                }
             }
             let mut group = rows
                 .iter()
@@ -909,15 +924,22 @@ fn is_alive(
     recorded.pgid == row.pgid && is_same_process(host, recorded, row)
 }
 
-/// Whether `row` can be the recorded process, alive, in whatever group. A probe
-/// that fails doesn't rule it out.
+/// Whether `row` can be the recorded process, in whatever group, or was it until
+/// it ended. A probe that fails doesn't rule it out. A process can't go from one
+/// of the job's `sessions` to another one, except to one of its own.
 fn may_be(
     host: &dyn ProcessIdentityHost,
     recorded: &RecordedProcessIdentity,
     row: &ProcessRow,
+    sessions: &BTreeSet<i32>,
 ) -> bool {
-    recorded.pid == row.pid
-        && row.sid.is_some()
+    if recorded.pid != row.pid {
+        return false;
+    }
+    let Some(sid) = row.sid else {
+        return recorded.pgid == row.pgid;
+    };
+    (sid == row.pid || sessions.contains(&sid))
         && match super::read_birth_identity(host, row.pid) {
             Ok(birth) => recorded.birth_identity.as_ref() == Some(&birth),
             Err(reason) => reason != "missing-pid",
@@ -1901,16 +1923,15 @@ mod tests {
                     (row.pgid, row.sid) = (31, Some(sid));
                 }),
             )));
-            for look in 1..=3 {
-                assert!(
-                    groups.may_survive(&table),
-                    "{sid}, {recorded}, {step}, {look}"
-                );
-            }
+            let live = groups.look(&table).expect("look");
+            assert!(table.at_step.borrow().is_none(), "it went during this look");
+            assert!(
+                live.iter().any(|group| group.pgid == 31),
+                "{sid}, {recorded}, {step}: {live:?}"
+            );
             table.remove(&[29]);
             assert!(groups.may_survive(&table), "{sid}, {recorded}, {step}");
             assert_eq!(groups.survivor(), Some(31));
-            assert!(table.at_step.borrow().is_none(), "it went in time");
             table.remove(&[31]);
             assert!(!groups.may_survive(&table), "{sid}, {recorded}, {step}");
         }
@@ -1934,6 +1955,79 @@ mod tests {
         assert!(table.signaled().iter().all(|(pgid, _)| *pgid != SESSION));
         table.remove(&[31]);
         assert_eq!(table.stop(&worker, &daemon), "terminated");
+
+        // The last one of the job, between the two tables of the look that finds
+        // it, and one that has got the worker's PID.
+        for (pid, step) in [(31, 3), (WORKER, 1)] {
+            let table = job(Some(0), Some(0));
+            let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+            table.remove(&[WORKER, WRAPPER]);
+            let mut member = process(pid, CLI, 34, SESSION, None);
+            member.birth = 999;
+            table.processes.borrow_mut().push(member);
+            table.at_step.replace(Some((
+                step,
+                Box::new(|processes| {
+                    processes.last_mut().expect("member").row.pgid = SESSION;
+                }),
+            )));
+            let live = table.groups(&worker, &daemon).look(&table).expect("look");
+            let reported = live.iter().any(|group| group.pgid == SESSION);
+            assert_eq!(reported, pid == 31, "{live:?}");
+            table.stop(&worker, &daemon);
+            assert!(table.signaled().iter().all(|(pgid, _)| *pgid != SESSION));
+        }
+    }
+
+    /// The first table finds a recorded process in a new session of its own, and
+    /// the second one its successor alone.
+    #[test]
+    fn a_session_found_by_the_first_table_is_searched_by_the_second() {
+        let table = job(Some(0), Some(0));
+        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+        table.remove(&[WORKER, WRAPPER, CLI]);
+        let member = process(100, 1, 34, SESSION, None);
+        table.processes.borrow_mut().push(member);
+        let mut groups = table.groups(&worker, &daemon);
+        assert!(groups.may_survive(&table));
+        {
+            let mut processes = table.processes.borrow_mut();
+            let row = &mut processes.last_mut().expect("100").row;
+            (row.pgid, row.sid) = (100, Some(100));
+            // Somebody new, who ends before the second table.
+            processes.push(process(29, 1, 29, SESSION, None));
+        }
+        table.at_step.replace(Some((
+            3,
+            Box::new(|processes| {
+                processes.retain(|one| one.row.pid != 29 && one.row.pid != 100);
+                processes.push(process(101, 1, 101, 100, None));
+            }),
+        )));
+        let live = groups.look(&table).expect("look");
+        assert!(live.iter().any(|group| group.pgid == 101), "{live:?}");
+    }
+
+    /// The worker ends as the last one of its group after `ps` named it, and its
+    /// child in a session of its own.
+    #[test]
+    fn a_worker_that_ends_during_the_first_look_still_names_its_child() {
+        let table = job(Some(0), Some(0));
+        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+        table.remove(&[WRAPPER, CLI]);
+        table
+            .processes
+            .borrow_mut()
+            .push(process(32, WORKER, 32, 32, None));
+        table.at_step.replace(Some((
+            2,
+            Box::new(|processes| {
+                processes.retain(|one| one.row.pid != WORKER);
+                processes.last_mut().expect("32").row.ppid = 1;
+            }),
+        )));
+        assert_eq!(table.stop(&worker, &daemon), "process-group-unverified:32");
+        assert_eq!(table.signaled(), []);
     }
 
     /// A session that a process of the job made stays the job's, whichever group
@@ -1967,9 +2061,14 @@ mod tests {
             3,
             Box::new(|processes| processes.push(process(32, WRAPPER, 32, 32, None))),
         )));
+        assert!(table.groups(&worker, &daemon).may_survive(&table));
+        table.remove(&[WORKER, WRAPPER, CLI]);
+        // A later stop loads it.
+        assert!(table.groups(&worker, &daemon).may_survive(&table));
         assert_eq!(table.stop(&worker, &daemon), "process-group-unverified:32");
-        assert!(table.signaled().contains(&(WORKER, Term)));
-        assert!(table.signaled().iter().all(|(pgid, _)| *pgid != 32));
+        assert_eq!(table.signaled(), []);
+        table.remove(&[32]);
+        assert_eq!(table.stop(&worker, &daemon), "terminated");
     }
 
     #[test]
@@ -1997,34 +2096,46 @@ mod tests {
         assert_eq!(table.signaled(), [(WORKER, Term), (CLI, Term), (CLI, Kill)]);
         // A recorded process that left, while its birth can't be read.
         let table = job(Some(0), Some(0));
-        table.remove(&[WORKER, WRAPPER]);
+        table.remove(&[WORKER, WRAPPER, CLI]);
+        table
+            .processes
+            .borrow_mut()
+            .push(process(31, 1, 34, SESSION, None));
         assert!(table.groups(&worker, &daemon).may_survive(&table));
-        for process in table.processes.borrow_mut().iter_mut() {
-            if process.row.pid == CLI {
-                (process.row.ppid, process.row.pgid, process.row.sid) = (1, 34, Some(34));
-            }
+        {
+            let mut processes = table.processes.borrow_mut();
+            let row = &mut processes.last_mut().expect("31").row;
+            assert_eq!(row.pid, 31);
+            (row.pgid, row.sid) = (31, Some(31));
         }
-        table.birth_unread.set(Some(CLI));
+        table.birth_unread.set(Some(31));
         assert!(table.groups(&worker, &daemon).may_survive(&table));
         assert_eq!(table.signaled(), []);
     }
 
     /// The PID of one seen in the first table is a stranger's in the second one,
-    /// in another group: it may be the same process that went there.
+    /// in another group.
     #[test]
     fn a_pid_reused_in_another_group_is_never_signaled() {
-        let table = job(Some(0), Some(0));
-        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
-        table
-            .processes
-            .borrow_mut()
-            .push(process(31, WRAPPER, WORKER, SESSION, None));
-        let mut stranger = process(31, 1, 77, 77, None);
-        stranger.birth = 999;
-        *table.replace.borrow_mut() = Some((31, stranger));
-        assert_eq!(table.stop(&worker, &daemon), "process-group-unverified:77");
-        assert!(table.signaled().iter().all(|(pgid, _)| *pgid != 77));
-        assert!(table.row(31).is_some());
+        // In a session of its own it may be the same process that went there. No
+        // process can go to one that another process leads.
+        for (sid, reason) in [(31, "process-group-unverified:31"), (77, "terminated")] {
+            let table = job(Some(0), Some(0));
+            let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+            table.processes.borrow_mut().extend([
+                process(31, WRAPPER, WORKER, SESSION, None),
+                process(78, 1, 78, 77, None),
+            ]);
+            let mut stranger = process(31, 1, sid, sid, None);
+            stranger.birth = 999;
+            *table.replace.borrow_mut() = Some((31, stranger));
+            assert_eq!(table.stop(&worker, &daemon), reason);
+            assert!(table.signaled().iter().all(|(pgid, _)| *pgid != sid));
+            assert!(table.row(31).is_some());
+            // The session of others is not the job's for a later stop either.
+            table.remove(&[31]);
+            assert_eq!(table.stop(&worker, &daemon), "terminated");
+        }
     }
 
     /// Who left the session is known by its parent alone. That one may end while

@@ -1,6 +1,7 @@
 //! `run-log` command boundary.
 
 use crate::argparse_compat::{ParsedCommandLine, parse, parse_with_flags};
+use crate::process_scope::env;
 use crate::runtime_entrypoint::plugin_root_directory;
 use larch_adapters::git::GixRepository;
 use larch_adapters::run_lifecycle;
@@ -18,7 +19,6 @@ use larch_core::{
 use sha2::{Digest as _, Sha256};
 use std::{
     collections::HashMap,
-    env,
     ffi::OsString,
     fs,
     io::Write as _,

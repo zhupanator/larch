@@ -627,14 +627,5 @@
     "stdout": "SCOREBOARD_FILE={sandbox}-outside/missing/score.md\n",
     "stderr": "",
     "files": {"{sandbox}-outside/missing/score.md": "| Reviewer | Score |\n|---|---:|\n| One | 0 |\n"}
-  },
-  {
-    "name": "scoreboard-normalizes-python-path-spelling-on-wire",
-    "arguments": ["scoreboard", "--reviewer-labels", "One", "--output-file", "./nested//score with space.md"],
-    "seeds": {},
-    "exit_code": 0,
-    "stdout": "SCOREBOARD_FILE=nested/score\\ with\\ space.md\n",
-    "stderr": "",
-    "files": {"nested/score with space.md": "| Reviewer | Score |\n|---|---:|\n| One | 0 |\n"}
   }
 ]

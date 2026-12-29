@@ -1,9 +1,11 @@
-#[path = "support/recorded.rs"]
-#[allow(dead_code)]
-mod recorded_support;
-
-use recorded_support::{NormalizationRule, Program, RecordedCase, SeedFile, assert_recorded_case};
-use std::{env, path::{Path, PathBuf}};
+use super::recorded_support::{
+    NormalizationRule, Program, RecordedCase, SeedFile, assert_recorded_case,
+};
+use crate::process_scope::tests::output;
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
 
 fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -61,7 +63,7 @@ fn secret_fixture_input(include_log_only_families: bool) -> String {
 fn program(verb: &str, arguments: &[&str], stdin: Option<&[u8]>) -> Program {
     let mut rust_arguments = vec![String::from("redact"), verb.to_owned()];
     rust_arguments.extend(arguments.iter().map(|argument| (*argument).to_owned()));
-    let program = Program::new(env!("CARGO_BIN_EXE_larch")).args(rust_arguments);
+    let program = Program::called(output).args(rust_arguments);
     match stdin {
         Some(input) => program.stdin(input),
         None => program,

@@ -15,61 +15,6 @@ use tempfile::TempDir;
 const GITLAB_ORIGIN: &str = "git@gitlab.example.com:group/project.git";
 const REFUSAL: &str = "ERROR=unsupported forge: ";
 
-/// One command a skill runs, for every command family that reads or mutates
-/// forge state.
-const FAMILIES: &[&[&str]] = &[
-    &["admission", "gate"],
-    &["analyze-bugs", "prefetch"],
-    &["analyze-issues", "fetch"],
-    &["audit-runs", "preflight"],
-    &[
-        "audit-epic",
-        "snapshot",
-        "--repository",
-        "group/project",
-        "--issue",
-        "1",
-        "--repo-root",
-        "/nonexistent",
-        "--output-root",
-        "/nonexistent",
-        "--output",
-        "/nonexistent/snapshot.json",
-        "--worktree",
-        "/nonexistent/worktree",
-    ],
-    &["blocker", "all-open"],
-    &["clarify", "state"],
-    &["debate", "init"],
-    &["decompose", "prepare"],
-    &["design", "step0-parse"],
-    &["diagrams", "upsert"],
-    &["difficulty", "sync-labels"],
-    &["epic", "prepare"],
-    &["execution-issues", "flush"],
-    &["final-report", "write"],
-    &["forked-repo", "setup"],
-    &["gh", "resolve-repo"],
-    &["implement", "preflight"],
-    &["implement-finalize", "teardown"],
-    &["issue", "state"],
-    &["learn-from-bugs", "prepare"],
-    &["merge", "pr"],
-    &["oos", "file"],
-    &["plan", "validate"],
-    &["plan-receipt", "refresh"],
-    &["pr", "create"],
-    &["push", "branch"],
-    &["rejected-analysis", "prepare"],
-    &["report-tokens", "analyze"],
-    &["ship", "pr"],
-    &["stall-recovery", "classify"],
-    &["tracking", "post-issue"],
-    &["tracking-issue", "read"],
-    &["triage", "inspect"],
-    &["voter-calibration", "snapshot"],
-];
-
 fn repository_with_origin(url: &str) -> GitRepository {
     let repository = GitRepositoryBuilder::new(GitFixture::Unborn)
         .build()
@@ -125,12 +70,15 @@ fn gh_was_called(tools: &TempDir) -> bool {
     tools.path().join("gh.called").exists()
 }
 
+/// `every_family_that_needs_github_is_guarded` of `dispatch_tests.rs` checks the
+/// other families, in the test's process. The guard is one place in `main`,
+/// before any command runs.
 #[test]
-fn every_forge_family_stops_on_a_gitlab_origin_before_any_github_call() {
+fn a_forge_family_stops_on_a_gitlab_origin_before_any_github_call() {
     let repository = repository_with_origin(GITLAB_ORIGIN);
     let tools = tools(false);
-    for arguments in FAMILIES {
-        let output = run(arguments, &repository, &tools, Some("gitlab.example.com"));
+    for arguments in [["admission", "gate"], ["tracking-issue", "read"]] {
+        let output = run(&arguments, &repository, &tools, Some("gitlab.example.com"));
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{arguments:?}: {stderr}");
         assert!(stderr.starts_with(REFUSAL), "{arguments:?}: {stderr}");

@@ -429,6 +429,8 @@ impl LockedLaunches {
         }
         let child = command
             .env("USER", &self.user)
+            // The launch is killed, so its private Codex home goes with the fixture.
+            .env("TMPDIR", &fixture.path)
             .env("LARCH_EXTERNAL_STARTUP_LOCK_DELAY", "600")
             .args(["agent", "launch-codex-exec", "--output"])
             .arg(fixture.path.join("output.txt"))

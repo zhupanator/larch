@@ -642,8 +642,13 @@ pub fn next(run: &Run) -> Verb {
         Err(why) => (Some((0, Vec::new())), Some(why)),
     };
     let (recovering, mut held) = super::recovering::held(run)?;
-    let (unfinished, lines) = super::unfinished::held(run)?;
+    let (mut unfinished, lines) = super::unfinished::held(run)?;
     held.extend(lines);
+    let (operations, unsure) = super::advancing::operations(run, &table, &scripted);
+    for (name, line) in unsure {
+        larch_core::implement_epic::ops::add(&mut unfinished, &name);
+        held.push(line);
+    }
     let recovering: Vec<String> = recovering.into_iter().collect();
     let mut lines = scheduler::next(scheduler::Inputs {
         recovering: &recovering,
@@ -656,6 +661,7 @@ pub fn next(run: &Run) -> Verb {
         no_skill_steps: run.exists("no-skill-steps"),
         handed_back: &handed_back,
         scripted: &scripted,
+        operations: &operations,
         caps: &caps,
         limit: limit
             .as_ref()

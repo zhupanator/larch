@@ -80,6 +80,7 @@ pub fn finished(kind: ForgeKind) -> Harness {
         no_skill_steps: false,
         handed_back: &[],
         scripted: &[],
+        operations: &std::collections::BTreeMap::new(),
         caps: &BTreeMap::new(),
         limit: None,
     })

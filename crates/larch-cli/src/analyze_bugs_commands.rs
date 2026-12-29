@@ -3171,22 +3171,19 @@ fn safe_sweep_path(value: &str) -> bool {
 }
 
 fn runtime_harnesses(paths: &[String]) -> Vec<String> {
-    [
-        ("skills/implement/", "test-architectural-guidelines-step"),
-        (
-            "scripts/test-implement-anti-halt.sh",
-            "test-implement-anti-halt",
-        ),
-    ]
-    .into_iter()
-    .filter(|(prefix, _)| paths.iter().any(|path| path.starts_with(prefix)))
-    .map(|(_, target)| target.to_owned())
-    .collect()
+    if paths
+        .iter()
+        .any(|path| path.starts_with("skills/implement/"))
+    {
+        vec!["test-architectural-guidelines-step".to_owned()]
+    } else {
+        Vec::new()
+    }
 }
 
 fn runtime_uncovered_zones(paths: &[String]) -> Vec<String> {
     const ZONES: &[&str] = &["skills/", "scripts/", "hooks/", "agents/"];
-    const HARNESSES: &[&str] = &["skills/implement/", "scripts/test-implement-anti-halt.sh"];
+    const HARNESSES: &[&str] = &["skills/implement/"];
     paths
         .iter()
         .filter_map(|path| {
@@ -6282,14 +6279,8 @@ mod tests {
         .expect("runtime result JSON");
         assert_eq!(result.get("fix_sha"), Some(&json!(newer)));
         assert_eq!(
-            super::runtime_harnesses(&[
-                "skills/implement/SKILL.md".to_owned(),
-                "scripts/test-implement-anti-halt.sh".to_owned(),
-            ]),
-            vec![
-                "test-architectural-guidelines-step".to_owned(),
-                "test-implement-anti-halt".to_owned(),
-            ]
+            super::runtime_harnesses(&["skills/implement/SKILL.md".to_owned()]),
+            vec!["test-architectural-guidelines-step".to_owned()]
         );
         assert_eq!(
             super::runtime_uncovered_zones(&[

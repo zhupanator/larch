@@ -19,7 +19,7 @@ use larch_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::TestWorkspace;
+use crate::{TestWorkspace, link_program};
 
 const SCRIPT_SCHEMA_VERSION: u8 = 1;
 const MAX_SCRIPT_FILE_BYTES: usize = 8 * 1024 * 1024;
@@ -521,7 +521,7 @@ pub struct VendorProcessHarness {
 }
 
 impl VendorProcessHarness {
-    /// Install private copies of all three fake vendor executables.
+    /// Link all three fake vendor executables into a private directory.
     ///
     /// # Errors
     /// Returns a validation or confined-filesystem error.
@@ -534,8 +534,7 @@ impl VendorProcessHarness {
             VendorProgram::Cursor,
         ] {
             let destination = binary_directory.join(program.executable());
-            let _bytes = fs::copy(binaries.path(program), &destination)?;
-            validate_binary(program, &destination)?;
+            link_program(binaries.path(program), &destination)?;
         }
         Ok(Self {
             workspace,

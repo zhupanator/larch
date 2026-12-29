@@ -63,7 +63,7 @@ Inspect branch state BEFORE editing. Run these in order and read the output:
 
 Preventive checks, not hard guards:
 
-- Legacy lifecycle title-prefix literals such as `[IN PROGRESS]` or `[PLANNED]`: run or account for `scripts/test-legacy-title-prefix-literals-scope.sh` and extend `ALLOW=`.
+- Legacy lifecycle title-prefix literals such as `[IN PROGRESS]` or `[PLANNED]`: run or account for `larch lint rule skill-structure` and extend `allow` of their pin in `crates/larch-lint/config/skill-structure-pins.jsonl`.
 - Tests split across Makefile targets: keep selectors disjoint and preserve the target inventory guard.
 - PLR0911 is enforced; when a function is near the return limit, consolidate equivalent guard returns instead of adding duplicate early returns or suppression comments.
 

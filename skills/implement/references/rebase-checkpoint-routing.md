@@ -33,7 +33,7 @@ failed conflicts remain in progress and use the existing conflict route below.
 
 **STALL_TRACKING**: the wrapper does **not** set `STALL_TRACKING`; the orchestrator sets it only on the bail branches above.
 
-**Call-site registry** (the four authorized instantiations; `scripts/test-implement-rebase-macro.sh` pins these rows):
+**Call-site registry** (the four authorized instantiations; `crates/larch-lint/config/skill-structure-pins.jsonl` pins these rows):
 
 | Step | `<step-prefix>` | `<short-name>`   |
 |------|-----------------|------------------|

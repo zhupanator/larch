@@ -2621,13 +2621,13 @@ larch.sh checks show --check <the log> [--from <line>]
 | Exit | Meaning |
 |---|---|
 | 0 | proven: passed, passed with warnings, or not applicable |
-| the check's own | the check failed, also when it gave that status on being stopped by its time limit or by a signal to larch |
+| the check's own | the check failed, also when it gave that status on being stopped by a signal to larch |
 | 2 | unsupported, nothing was started |
 | 86 | refused, nothing was started |
 | 80 | the check exited 0 without proof: unverified, contradictory, incompletely recorded, or nothing ran |
 | 81 | not started |
 | 82 | ended by a signal |
-| 83 | stopped at `--timeout-s` |
+| 83 | not ended at `--timeout-s`, so larch stopped it, whatever status it gave from then on: a failing one is told after `why:` |
 | 84 | stopped from outside, with no failing status of its own; 128 and the signal's number when the signal came to larch |
 | 85 | how it ended is unknown |
 

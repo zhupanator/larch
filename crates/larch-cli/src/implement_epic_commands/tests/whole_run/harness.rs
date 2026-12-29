@@ -18,7 +18,7 @@ use crate::gitlab_service::with_test_gitlab;
 use crate::implement_epic_commands::{
     ImplementEpicCommand, Outcome, ReviewFirstArgs, ReviewPanelArgs, Run, Verb,
     binding::{Pace, normalize_epic, set_test_checkout},
-    bindings::{self, set_test_var},
+    bindings::{self, set_test_var, set_test_working_directories},
     cleaning::CLONES,
     debugging::from_debugger,
     dispatch_verb,
@@ -425,6 +425,9 @@ impl Harness {
             panel: panel.programs(),
             real: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
         }));
+        // No process of a scenario works in a clone. The tests of the cleaning
+        // have ones that do, and ask the kernel (#10146).
+        set_test_working_directories(Some(Vec::new()));
         for (name, value) in SHORT_SETTINGS {
             set_test_var(&format!("LARCH_IMPLEMENT_EPIC_{name}"), value);
         }

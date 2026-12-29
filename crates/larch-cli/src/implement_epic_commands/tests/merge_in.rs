@@ -3,16 +3,21 @@
 #[cfg(test)]
 mod merge_in_tests {
     use super::super::{World, block_on, names};
+    use crate::implement_epic_commands::programs::set_test_programs;
     use crate::implement_epic_commands::scripted::{
         Compared, LocalFuture, MergeInFailure, MergedTarget, Workspace, merge_target,
         merge_target_in,
     };
-    use larch_core::implement_epic::{
-        forge::{ForgeKind, SourceClone},
-        reformat::Command,
+    use larch_adapters::GixRepository;
+    use larch_core::{
+        RepositoryRead as _, Revision,
+        implement_epic::{
+            forge::{ForgeKind, SourceClone},
+            reformat::Command,
+        },
     };
-    use larch_test_support::FakeRunForge;
-    use std::{path::Path, process::Command as Process, sync::Arc};
+    use larch_test_support::{FakeRunForge, RecordedGit, RunFolder, git, prepared};
+    use std::{path::Path, sync::Arc};
 
     /// The real merge, with a committer named; `adopt` plays the forge
     /// noticing the push.
@@ -74,28 +79,6 @@ mod merge_in_tests {
         }
     }
 
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let output = Process::new("git") // lint-subprocess-via-runner: ok test-only helper builds throwaway git repositories; the shared runner is product-only
-            .args([
-                "-c",
-                "user.name=Larch test",
-                "-c",
-                "user.email=test@example.invalid",
-            ])
-            .args([
-                "-c",
-                "commit.gpgsign=false",
-                "-c",
-                "init.defaultBranch=main",
-            ])
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .expect("git");
-        assert!(output.status.success(), "git {args:?}: {output:?}");
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
-    }
-
     fn commit(work: &Path, path: &str, text: &str) -> String {
         std::fs::write(work.join(path), text).expect("write");
         git(work, &["add", path]);
@@ -111,12 +94,26 @@ mod merge_in_tests {
         fork: String,
         feature: String,
         tip: String,
-        _dir: tempfile::TempDir,
+        _dir: RunFolder,
     }
 
     fn scratch_repos(clash: bool) -> Repos {
-        let dir = tempfile::tempdir().expect("dir"); // lint-tempfile-dir: ok scratch repositories per test
-        let root = dir.path();
+        set_test_programs(Arc::new(RecordedGit::new("merge_in")));
+        let (dir, (feature, tip)) =
+            prepared(&format!("merge_in {clash}"), |root| fill(root, clash));
+        let served = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        Repos {
+            target: served("target.git"),
+            fork: served("fork.git"),
+            feature,
+            tip,
+            _dir: dir,
+        }
+    }
+
+    /// The commits of `feature` and of the target's tip, in the new
+    /// repositories in `root`.
+    fn fill(root: &Path, clash: bool) -> (String, String) {
         let target = root.join("target.git");
         let fork = root.join("fork.git");
         let work = root.join("work");
@@ -152,13 +149,7 @@ mod merge_in_tests {
             &work,
             &["push", "-q", target.to_str().expect("utf8"), "main"],
         );
-        Repos {
-            target: target.to_string_lossy().into_owned(),
-            fork: fork.to_string_lossy().into_owned(),
-            feature,
-            tip,
-            _dir: dir,
-        }
+        (feature, tip)
     }
 
     /// A fork PR on `kind` from `repos`, at `head`.
@@ -221,10 +212,12 @@ mod merge_in_tests {
                 format!("{}\n{}", repos.feature, repos.tip),
                 "a merge of the target's tip, keeping every commit"
             );
-            assert_eq!(
-                git(fork, &["log", "-1", "--format=%s", &head]),
-                "Merge branch 'main' into feature"
-            );
+            let read = GixRepository::open(fork).expect("the fork");
+            let id = read
+                .resolve_revision(&Revision::new(head.as_str()))
+                .expect("head");
+            let merge = read.walk_commits(&id, 1).expect("the merge").remove(0);
+            assert_eq!(merge.subject, b"Merge branch 'main' into feature");
             // A PR that never shows the pushed head: ask again.
             let repos = scratch_repos(false);
             let (world, pr) = fork_pr(kind, &repos, &repos.feature);

@@ -35,7 +35,9 @@ pub fn handed_on<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
 }
 
 #[cfg(test)]
-pub use given::{Programs, handed_on, programs, set_test_programs, set_test_watchdog};
+pub use given::{
+    Programs, handed_on, programs, set_test_programs, set_test_watchdog, with_test_programs,
+};
 
 #[cfg(test)]
 mod given {
@@ -101,6 +103,22 @@ mod given {
     /// The commands of this thread start their programs through `runner`.
     pub fn set_test_programs(runner: Arc<dyn ExternalProcessRunner>) {
         GIVEN.set(Some(runner));
+    }
+
+    /// `call`, whose verbs start their programs through `runner`. Then, even
+    /// after a panic, this thread's verbs start them as before.
+    pub fn with_test_programs<T>(
+        runner: Arc<dyn ExternalProcessRunner>,
+        call: impl FnOnce() -> T,
+    ) -> T {
+        struct Before(Option<Arc<dyn ExternalProcessRunner>>);
+        impl Drop for Before {
+            fn drop(&mut self) {
+                GIVEN.set(self.0.take());
+            }
+        }
+        let _before = Before(GIVEN.replace(Some(runner)));
+        call()
     }
 
     /// A program that this thread's verbs start with the time limit `limit`

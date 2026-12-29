@@ -142,11 +142,3 @@ pub fn scenario_i(kind: ForgeKind) -> Harness {
     harness.finish();
     harness
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn scenario_i_tells_the_debugger_while_the_run_goes_on() {
-        super::super::coverage::passes("i. under the debugger");
-    }
-}

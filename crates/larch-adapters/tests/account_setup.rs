@@ -18,7 +18,7 @@ use larch_core::{
         signin::OperatorAction,
     },
 };
-use larch_test_support::Invented;
+use larch_test_support::{Invented, run_past_limit};
 use std::{
     ffi::OsString,
     fs,
@@ -67,7 +67,7 @@ esac
 const INVENTED: &str = r#"#!/bin/sh
 case "$1" in
   whoami)
-    [ ! -e "$HOME/slow" ] || exec sleep 30
+    [ ! -e "$HOME/slow" ] || { : > "$HOME/asked"; exec sleep 600; }
     [ ! -s "$INVENTED_HOME/who" ] || printf '%s' "$(cat "$INVENTED_HOME/who")" ;;
   enter)
     echo invented >> "$HOME/logins"
@@ -244,6 +244,21 @@ impl World {
         self.with(Interface::Terminal, |engine| {
             self.runtime.block_on(engine.confirm(&operation, &revision, &answers))
         })
+    }
+
+    /// Run `call` while the invented vendor's command says nothing. Its time
+    /// passes once it was asked, and not before.
+    fn unanswered<T>(&self, call: impl AsyncFnOnce(&SetupEngine<'_>) -> T) -> T {
+        self.write("slow", "");
+        let asked = self.home.join("asked");
+        let limit = Invented.inspection().timeout;
+        let ended = self.with(Interface::Terminal, |engine| {
+            run_past_limit(limit, move || asked.exists(), call(engine))
+        });
+        for file in ["slow", "asked"] {
+            fs::remove_file(self.home.join(file)).expect("quick again");
+        }
+        ended
     }
 
     /// Sign in as `user` at the login `report` waits for.
@@ -1115,21 +1130,21 @@ fn a_question_is_about_who_is_there_now() {
     assert!(matches!(back.next, Next::Login { .. }), "{back:?}");
     // One that can't be read is asked about when it can.
     let asked = world.sign_in(&back, "first");
-    world.write("slow", "");
-    let refused = world.confirm(&asked, "identity", "yes").expect_err("unread");
+    let (operation, revision) = step(&asked);
+    let yes = Answers::from([("identity".to_owned(), vec!["yes".to_owned()])]);
+    let refused = world
+        .unanswered(async |engine| engine.confirm(&operation, &revision, &yes).await)
+        .expect_err("unread");
     assert!(refused.contains("can't tell now who is signed in"), "{refused}");
-    let unread = world.plan(Interface::Terminal, Begin::Continue).expect("planned");
+    let unread = world.unanswered(async |engine| engine.plan(Begin::Continue).await).expect("planned");
     assert_eq!((unread.next, unread.revision), (Next::Nothing, asked.revision.clone()));
-    fs::remove_file(world.home.join("slow")).expect("quick again");
     let ready = world.confirm(&asked, "identity", "yes").expect("confirmed");
 
     // Nor does an inspection that fails once lose what was confirmed.
     assert_eq!(ready.next, Next::Apply);
-    world.write("slow", "");
-    let unread = world.plan(Interface::Terminal, Begin::Continue).expect("planned");
+    let unread = world.unanswered(async |engine| engine.plan(Begin::Continue).await).expect("planned");
     assert_eq!((unread.next, unread.revision), (Next::Nothing, ready.revision));
     assert_eq!(world.read(".config/larch/larch.toml"), "");
-    fs::remove_file(world.home.join("slow")).expect("quick again");
     world.plan(Interface::Terminal, Begin::Continue).expect("applied");
     assert_eq!(world.states().len(), 2);
     assert_eq!(world.read("logins"), "invented\n".repeat(3));

@@ -1,6 +1,12 @@
 //! `clone`, `fetch`, `push` and `remote`, between folders of this machine.
 
-use std::{cell::RefCell, collections::BTreeMap, fmt::Write as _, fs, path::Path};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    fs,
+    path::Path,
+};
 
 use git2::{
     AutotagOption, BranchType, FetchOptions, ObjectType, PushOptions, Remote, RemoteCallbacks,
@@ -9,7 +15,7 @@ use git2::{
 
 use super::{
     Answer, Call,
-    create::{drop_empty_sections, lay_out, quoted},
+    create::{drop_empty_sections, lay_out, needs_quotes, quoted},
     current_branch, failed, parse, said, unsupported,
 };
 
@@ -23,10 +29,61 @@ fn local(address: &str) {
 
 /// The repository on the other side, whose settings count as well.
 #[track_caller]
-fn open_other(folder: &str) -> Result<Repository, String> {
+pub fn open_other(folder: &str) -> Result<Repository, String> {
     // Never the repository that a wrong path happens to be in.
     Repository::open(folder).map_err(said)?;
     Call::new(Path::new(folder), &[]).open()
+}
+
+/// Refuse a remote with several addresses: `git` fetches from the first and
+/// pushes to all, and libgit2 takes the last.
+fn one_address(repository: &Repository, name: &str) -> Result<(), String> {
+    let config = repository.config().map_err(said)?;
+    let mut addresses = 0;
+    config
+        .multivar(&format!("remote.{name}.url"), None)
+        .and_then(|found| found.for_each(|_| addresses += 1))
+        .map_err(said)?;
+    if addresses > 1 {
+        unsupported("a remote with several addresses");
+    }
+    Ok(())
+}
+
+/// Refuse to move or remove a remote where libgit2 would touch another one's
+/// settings, or leave some of its own.
+fn usual(repository: &Repository, name: &str, renamed: bool) -> Result<(), String> {
+    let remote = repository.find_remote(name).map_err(said)?;
+    let specs = format!("+refs/heads/*:refs/remotes/{name}/*");
+    let fetched = remote.fetch_refspecs().map_err(said)?;
+    if fetched.len() != 1 || fetched.get(0).map_err(said)? != Some(&specs) {
+        unsupported("a change of a remote that fetches elsewhere");
+    }
+    let config = repository.config().map_err(said)?;
+    let mut settings = config.entries(None).map_err(said)?;
+    let mut seen = BTreeSet::new();
+    while let Some(setting) = settings.next() {
+        let setting = setting.map_err(said)?;
+        let key = setting.name().map_err(said)?;
+        // libgit2 looks for this anywhere in a key.
+        let section = format!("remote.{name}.");
+        if !key.contains(&section) {
+            continue;
+        }
+        if !seen.insert(key.to_owned()) {
+            unsupported("a change of a remote with a repeated setting");
+        }
+        if key
+            .strip_prefix(&section)
+            .is_none_or(|key| key.contains('.'))
+        {
+            unsupported("a change of a remote beside one of its name and a dot");
+        }
+        if renamed && needs_quotes(setting.value().map_err(said)?) {
+            unsupported("remote rename with a setting that needs quotes");
+        }
+    }
+    Ok(())
 }
 
 impl Call<'_> {
@@ -41,13 +98,7 @@ impl Call<'_> {
             }
             ["remove", name] => {
                 // Where libgit2 would delete more than `git`, or leave a setting.
-                let remote = repository.find_remote(name).map_err(said)?;
-                let usual = format!("+refs/heads/*:refs/remotes/{name}/*");
-                for spec in &remote.fetch_refspecs().map_err(said)? {
-                    if spec.map_err(said)? != usual {
-                        unsupported("remote remove of one that fetches elsewhere");
-                    }
-                }
+                usual(&repository, name, false)?;
                 let config = repository.config().map_err(said)?;
                 let mut dotted = config
                     .entries(Some("^branch\\..*\\..*\\.remote$"))
@@ -59,7 +110,14 @@ impl Call<'_> {
                 drop_empty_sections(&repository.commondir().join("config"))?;
                 Ok(())
             }
+            ["rename", from, to] => {
+                usual(&repository, from, true)?;
+                repository.remote_rename(from, to).map_err(said)?;
+                drop_empty_sections(&repository.commondir().join("config"))?;
+                Ok(())
+            }
             ["get-url", name] => {
+                one_address(&repository, name)?;
                 let remote = repository.find_remote(name).map_err(said)?;
                 return remote.url().map(str::to_owned).map_err(said);
             }
@@ -71,8 +129,13 @@ impl Call<'_> {
 
     /// The remote of that name, or the folder. A folder is given from the
     /// folder of the command.
-    fn remote_of<'r>(&self, repository: &'r Repository, name: &str) -> Result<Remote<'r>, String> {
+    pub fn remote_of<'r>(
+        &self,
+        repository: &'r Repository,
+        name: &str,
+    ) -> Result<Remote<'r>, String> {
         if let Ok(remote) = repository.find_remote(name) {
+            one_address(repository, name)?;
             let url = remote.url().map_err(said)?;
             local(url);
             if !Path::new(url).is_absolute() {
@@ -101,6 +164,9 @@ impl Call<'_> {
             unsupported("push without a branch");
         }
         let mut remote = self.remote_of(&repository, name)?;
+        if remote.pushurl().map_err(said)?.is_some() {
+            unsupported("push to a pushurl");
+        }
         let served = open_other(remote.url().map_err(said)?)?;
         if !served.is_bare() {
             unsupported("push to a repository with a worktree");
@@ -210,7 +276,12 @@ impl Call<'_> {
     }
 
     pub fn clone_repository(&self, rest: &[&str]) -> Answer {
-        let parsed = parse("clone", rest, &["-q", "--bare", "--no-checkout"], &["-b"]);
+        let parsed = parse(
+            "clone",
+            rest,
+            &["-q", "--bare", "--no-checkout", "--shared"],
+            &["-b"],
+        );
         let names = parsed.all();
         let [from, to] = names[..] else {
             unsupported("clone without the name of its folder");
@@ -260,12 +331,22 @@ impl Call<'_> {
         lay_out(&made, bare, &head, &more)?;
         let made_objects = made.join("objects");
         let clone = Call {
+            date: self.date,
+            leaves_conflicts: false,
             directory: made,
             arguments: &[],
             settings: self.settings.clone(),
         }
         .open()?;
-        copy_objects(&source.commondir().join("objects"), &made_objects)?;
+        let objects = source.commondir().join("objects");
+        if parsed.has("--shared") {
+            let objects = objects.canonicalize().map_err(failed)?;
+            let list = made_objects.join("info");
+            fs::write(list.join("alternates"), format!("{}\n", objects.display()))
+                .map_err(failed)?;
+        } else {
+            copy_objects(&objects, &made_objects)?;
+        }
         copy_refs(&source, &clone, bare)?;
         if !bare {
             let checkout = !parsed.has("--no-checkout");
@@ -275,10 +356,30 @@ impl Call<'_> {
     }
 }
 
-/// Bring the objects of the refs that `specs` name, as `git` would, and with
-/// `tags` those of the tags on them. The fetch then finds all there: by itself
+/// The repository that `repository` borrows objects from, if any.
+#[track_caller]
+fn lender_of(repository: &Repository) -> Result<Option<Repository>, String> {
+    let list = repository.commondir().join("objects/info/alternates");
+    let text = match fs::read_to_string(&list) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failed(error)),
+    };
+    let objects = Path::new(text.strip_suffix('\n').unwrap_or(&text));
+    let folder = objects.parent().filter(|_| {
+        !text.trim_end().contains('\n') && objects.is_absolute() && objects.ends_with("objects")
+    });
+    let Some(lender) = folder.and_then(|folder| Repository::open_bare(folder).ok()) else {
+        unsupported("alternates but the objects of one repository");
+    };
+    Ok(Some(lender))
+}
+
+/// Bring the objects of the refs that `specs` name, as `git` would, which leaves
+/// out what a ref here or of a lender of objects reaches, and with `tags` those of
+/// the tags on them. The fetch then finds all there: by itself
 /// libgit2 takes from a folder what any ref of it reaches.
-fn bring(
+pub fn bring(
     served: &Repository,
     repository: &Repository,
     specs: &[String],
@@ -304,12 +405,15 @@ fn bring(
             walk.push(found.id()).map_err(said)?;
         }
     }
-    for here in repository.references().map_err(said)? {
-        // What a commit here reaches is here too.
-        if let Ok(here) = here.and_then(|here| here.peel_to_commit())
-            && served.find_commit(here.id()).is_ok()
-        {
-            walk.hide(here.id()).map_err(said)?;
+    let near = lender_of(repository)?;
+    for near in near.iter().chain([repository]) {
+        for here in near.references().map_err(said)? {
+            // What a commit here reaches is here too.
+            if let Ok(here) = here.and_then(|here| here.peel_to_commit())
+                && served.find_commit(here.id()).is_ok()
+            {
+                walk.hide(here.id()).map_err(said)?;
+            }
         }
     }
     let mut builder = served.packbuilder().map_err(said)?;

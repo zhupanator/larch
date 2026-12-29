@@ -3357,6 +3357,7 @@ dependencies = [
  "csv",
  "globset",
  "inventory",
+ "larch-test-support",
  "predicates",
  "proc-macro2",
  "pulldown-cmark",

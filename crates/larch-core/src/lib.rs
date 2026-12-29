@@ -8,6 +8,7 @@ mod audit_epic;
 pub mod audit_epic_run;
 mod bgjob;
 mod bgjob_daemon;
+pub mod checked_run;
 mod ci_failure;
 mod ci_monitor;
 mod ci_timing;
@@ -519,9 +520,9 @@ pub use rebalance_tests::{
 };
 pub use redaction::{
     RedactionResult, RuntimeRedactor, SafeText, StreamingRedactionResult, SubmoduleScrubResult,
-    contains_recognized_session_tmpdir_pointer, private_key_line, redact, redact_run_log_payload,
-    redact_secrets, redact_secrets_only, redact_secrets_streaming, redact_sensitive_paths,
-    scrub_submodule_findings,
+    contains_recognized_session_tmpdir_pointer, private_key_line, redact, redact_output_line,
+    redact_run_log_payload, redact_secrets, redact_secrets_only, redact_secrets_streaming,
+    redact_sensitive_paths, scrub_submodule_findings,
 };
 pub use repo_size::{
     RepoSizeCategory, RepoSizeReport, count_newlines, is_rust_line_count_path, line_count_category,

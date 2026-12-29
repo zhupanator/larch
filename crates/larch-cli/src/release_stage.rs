@@ -1143,13 +1143,15 @@ fn require_safe_file(path: &Path, message: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::programs::programs;
+    use crate::release_worktree::tests::of_worktrees;
     use larch_adapters::{
         github::{ReleaseCandidatePullRequest, ReleaseCandidatePullRequestState},
         runtime::LarchRuntime,
     };
     use larch_core::MonotonicClock;
     use larch_test_support::TestClock;
+    use larch_test_support::{AnsweringRunner, RunFolder, git, prepared};
+    use std::sync::Arc;
     use std::{
         cell::{Cell, RefCell},
         collections::{BTreeMap, VecDeque},
@@ -1935,7 +1937,7 @@ mod tests {
     }
 
     /// How the previous `stable` tip relates to the merged release commit.
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug)]
     enum StableShape {
         /// A prior projection commit: off `main`, sharing only the root.
         Diverged,
@@ -1946,32 +1948,20 @@ mod tests {
         EqualToSource,
     }
 
-    /// Build a fixture repository, run the projection builder against it, and
-    /// return `(git, source_oid, stable_oid, projection_oid)`.
-    fn build_projection_fixture(
-        root: &Path,
-        shape: StableShape,
-    ) -> (impl Fn(&[&str]) -> String, String, String, String) {
-        use std::process::Command;
+    struct Projected {
+        /// The repository is its `repo`.
+        directory: RunFolder,
+        source: String,
+        stable: String,
+        projection: String,
+    }
 
-        let root_path = root.to_path_buf();
-        let git = move |arguments: &[&str]| -> String {
-            let output = Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture builds and inspects the projection commit
-                .arg("-C")
-                .arg(&root_path)
-                .args(arguments)
-                .output()
-                .expect("run git");
-            assert!(
-                output.status.success(),
-                "git {arguments:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            String::from_utf8_lossy(&output.stdout).trim().to_owned()
-        };
-        git(&["init", "--quiet", "--initial-branch=main"]);
-        git(&["config", "user.email", "test@example.invalid"]);
-        git(&["config", "user.name", "Larch Test"]);
+    /// `repo` in `root`, and the merged and the `stable` commit of `shape`.
+    fn build_release(root: &Path, shape: StableShape) -> (String, String) {
+        let root = &root.join("repo");
+        fs::create_dir(root).expect("repository directory");
+        let git = |arguments: &[&str]| git(root, arguments);
+        git(&["init", "--quiet"]);
         fs::write(root.join("README"), "root\n").expect("root file");
         git(&["add", "--all"]);
         git(&["commit", "--quiet", "-m", "root"]);
@@ -1988,83 +1978,125 @@ mod tests {
         }
 
         // `main` carries the runtime projection inputs (the merged release commit).
-        crate::release_plugin_runtime::write_runtime_inputs(root);
+        release_plugin_runtime::write_runtime_inputs(root);
         git(&["add", "--all"]);
         git(&["commit", "--quiet", "-m", "runtime inputs"]);
         let source_oid = git(&["rev-parse", "main"]);
         if matches!(shape, StableShape::EqualToSource) {
             stable_oid = source_oid.clone();
         }
+        (source_oid, stable_oid)
+    }
 
-        let runtime = LarchRuntime::new().expect("runtime");
-        let cancellation = Cancellation::new();
-        let runner = programs();
+    /// Run the projection builder on the repository of `shape`.
+    fn project(shape: StableShape) -> Projected {
+        let (directory, (source, stable)) =
+            prepared(&format!("{shape:?}"), |root| build_release(root, shape));
+        let merged = stable.clone();
+        let expected = move |arguments: &[&str]| match arguments {
+            ["merge", "-s", "ours", "--no-edit", commit] => *commit == merged,
+            ["add", "--force", "--", "plugin"] => true,
+            ["commit", "-m", message] | ["commit", "--amend", "-m", message] => {
+                *message == "Release v1.2.3 plugin projection"
+            }
+            _ => of_worktrees(arguments),
+        };
+        let runner = Programs::asking(Arc::new(AnsweringRunner::git_in_process(expected)));
         let projection = build_projection_commit_with_git(
-            root,
-            &runtime,
-            &cancellation,
+            &directory.path().join("repo"),
+            &LarchRuntime::new().expect("runtime"),
+            &Cancellation::new(),
             &runner,
-            &source_oid,
-            &stable_oid,
+            &source,
+            &stable,
             "1.2.3",
         )
         .expect("projection commit");
-        (git, source_oid, stable_oid, projection)
+        let repo = directory.path().join("repo");
+        let whole = git(&repo, &["rev-parse", &projection]);
+        assert_eq!(projection, whole, "a full id");
+        Projected {
+            directory,
+            source,
+            stable,
+            projection,
+        }
     }
 
-    /// The invariants every projection shape shares: the tree differs from the
-    /// merged tree only under `plugin/`, the generated `plugin.json` is present,
-    /// and the temporary worktree is gone.
-    fn assert_projection_shape(
-        git: &dyn Fn(&[&str]) -> String,
-        source_oid: &str,
-        projection: &str,
-    ) {
-        let changed = git(&["diff", "--name-only", source_oid, projection]);
-        assert!(!changed.is_empty(), "expected a generated plugin/ tree");
-        assert!(
-            changed.lines().all(|line| line.starts_with("plugin/")),
-            "projection changed paths outside plugin/: {changed}"
-        );
+    impl Projected {
+        fn repository(&self) -> GixRepository {
+            GixRepository::open(self.directory.path().join("repo")).expect("repository")
+        }
 
-        let plugin_json = git(&[
-            "show",
-            &format!("{projection}:plugin/.claude-plugin/plugin.json"),
-        ]);
-        assert!(
-            plugin_json.contains("\"name\":\"larch\""),
-            "unexpected plugin.json: {plugin_json}"
-        );
+        fn parents(&self) -> Vec<String> {
+            release_common::commit_parents_and_tree_at(&self.repository(), &self.projection)
+                .expect("projection")
+                .0
+        }
 
-        let worktrees = git(&["worktree", "list", "--porcelain"]);
-        assert_eq!(
-            worktrees.matches("worktree ").count(),
-            1,
-            "temporary worktree was not removed: {worktrees}"
-        );
-    }
+        fn assert_holds(&self, commit: &str) {
+            let held = release_common::is_ancestor(&self.repository(), commit, &self.projection);
+            assert_eq!(held, Ok(true), "{commit}");
+        }
 
-    fn parents_of(git: &dyn Fn(&[&str]) -> String, commit: &str) -> Vec<String> {
-        let line = git(&["rev-list", "--parents", "-n", "1", commit]);
-        let mut fields = line.split_whitespace();
-        assert_eq!(fields.next(), Some(commit));
-        fields.map(str::to_owned).collect()
+        /// The invariants every projection shape shares: the tree differs from
+        /// the merged tree only under `plugin/`, the generated `plugin.json` is
+        /// present, and the temporary worktree is gone.
+        fn assert_shape(&self) {
+            let repository = self.repository();
+            let id = |object: &str| {
+                repository
+                    .resolve_revision(&Revision::new(object.as_bytes()))
+                    .expect(object)
+            };
+            let tree = |commit: &str| id(&format!("{commit}^{{tree}}"));
+            let changed: Vec<_> = repository
+                .tree_changes(&tree(&self.source), &tree(&self.projection))
+                .expect("changes")
+                .paths()
+                .map(|path| String::from_utf8_lossy(path.as_bytes()).into_owned())
+                .collect();
+            assert!(!changed.is_empty(), "expected a generated plugin/ tree");
+            assert!(
+                changed
+                    .iter()
+                    .all(|path| Path::new(path).starts_with("plugin")),
+                "projection changed paths outside plugin/: {changed:?}"
+            );
+
+            let path = larch_core::GitPath::new("plugin/.claude-plugin/plugin.json");
+            let plugin_json = repository
+                .blob_at_commit(&id(&self.projection), &path)
+                .expect("plugin.json")
+                .expect("a plugin.json");
+            let plugin_json = String::from_utf8_lossy(&plugin_json);
+            assert!(
+                plugin_json.contains("\"name\":\"larch\""),
+                "unexpected plugin.json: {plugin_json}"
+            );
+
+            let repo = self.directory.path().join("repo");
+            let worktrees = git(&repo, &["worktree", "list", "--porcelain"]);
+            assert_eq!(
+                worktrees.matches("worktree ").count(),
+                1,
+                "temporary worktree was not removed: {worktrees}"
+            );
+        }
     }
 
     #[test]
     fn build_projection_commit_with_git_shapes_the_commit_and_cleans_up() {
-        let repo = tempfile::tempdir().expect("repository directory");
-        let (git, source_oid, stable_oid, projection) =
-            build_projection_fixture(repo.path(), StableShape::Diverged);
+        let projected = project(StableShape::Diverged);
 
         // Parents are exactly [merged commit, stable tip].
         assert_eq!(
-            parents_of(&git, &projection),
-            vec![source_oid.clone(), stable_oid.clone()]
+            projected.parents(),
+            [projected.source.clone(), projected.stable.clone()]
         );
-        assert_projection_shape(&git, &source_oid, &projection);
+        projected.assert_shape();
         // The prior `stable` tip can still fast-forward to the projection.
-        git(&["merge-base", "--is-ancestor", &stable_oid, &projection]);
+        projected.assert_holds(&projected.stable);
     }
 
     /// The first release after the cutover: `origin/stable` is still a `main`
@@ -2073,15 +2105,16 @@ mod tests {
     #[test]
     fn build_projection_commit_with_git_handles_a_stable_tip_already_on_main() {
         for shape in [StableShape::AncestorOfSource, StableShape::EqualToSource] {
-            let repo = tempfile::tempdir().expect("repository directory");
-            let (git, source_oid, stable_oid, projection) =
-                build_projection_fixture(repo.path(), shape);
+            let projected = project(shape);
 
-            assert_ne!(projection, source_oid, "projection must be a new commit");
-            assert_eq!(parents_of(&git, &projection), vec![source_oid.clone()]);
-            assert_projection_shape(&git, &source_oid, &projection);
-            git(&["merge-base", "--is-ancestor", &stable_oid, &projection]);
-            git(&["merge-base", "--is-ancestor", &source_oid, &projection]);
+            assert_ne!(
+                projected.projection, projected.source,
+                "projection must be a new commit"
+            );
+            assert_eq!(projected.parents(), std::slice::from_ref(&projected.source));
+            projected.assert_shape();
+            projected.assert_holds(&projected.stable);
+            projected.assert_holds(&projected.source);
         }
     }
 

@@ -4,7 +4,7 @@ use super::super::{
     bindings::{env_os, set_test_var},
     review_cli::{CallSetup, call_environment, review_cli},
 };
-use super::{World, block_on};
+use super::{World, block_on, review_cli::review_cli_tests::programs::Programs};
 use crate::implement_epic_commands::{Outcome, ReviewCliArgs, Verb};
 use larch_core::implement_epic::{
     panel_pins::{PanelPins, SHIPPED},
@@ -48,8 +48,14 @@ pub fn try_call(world: &World, bin: &Path, openai: &str, args: &ReviewCliArgs) -
     set_test_var("OPENAI_API_KEY", openai);
     set_test_var("CURSOR_API_KEY", CURSOR);
     let given = call_environment();
+    // Only a review has a clone for git.
+    let clis = match args.clone {
+        Some(_) => Programs::default(),
+        None => Programs::default().without_git(),
+    };
+    clis.with_vendors();
     let setup = CallSetup {
-        runner: &larch_adapters::TokioProcessRunner::default(),
+        runner: &clis,
         pins: &known_pins(),
         limits: &cli_limits(|_| None).expect("limits"),
         environment: &given.variables,

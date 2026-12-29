@@ -6,7 +6,8 @@
 
 use larch_core::audit_epic_run::RunFacts;
 use larch_test_support::{
-    AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD as THREAD, codex_answers,
+    AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD as THREAD, RunFolder, codex_answers,
+    installed_git, prepared,
 };
 use std::{
     fs,
@@ -15,7 +16,6 @@ use std::{
     process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
-use tempfile::TempDir;
 
 const OTHER: &str = "0199a213-81c0-7800-8aa1-000000000000";
 const REVIEWERS: [&str; 4] = ["codex", "sonnet", "opus", "fable"];
@@ -26,10 +26,13 @@ const ONE_FINDING: &str =
     "head: @HEAD@\n## 1. bug: it stalls\nwhere: a.rs:1\nwhy: no wait\nfix: wait\nfindings: 1";
 const NO_FINDING: &str = "head: @HEAD@\nresult: none\nfindings: 0";
 
+/// Who commits.
+const IDENTITY: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+
 /// A sandbox: fake CLIs in `bin`, a private `home`, a larch checkout that is
 /// the installed plugin, and one run directory.
 struct World {
-    root: TempDir,
+    root: RunFolder,
     clis: AuditPanelClis,
     /// The checkout's `HEAD`, the snapshot.
     head: String,
@@ -39,23 +42,27 @@ impl World {
     /// Every CLI installed, logged in, its pins listed, and answering with
     /// `ONE_FINDING`, on a run of an epic on `forge`.
     fn on(forge: &str) -> Self {
-        let root = TempDir::new().expect("sandbox");
-        for dir in ["bin", "home", "tmp", "cwd", "run", "larch"] {
-            fs::create_dir_all(root.path().join(dir)).expect("sandbox dir");
-        }
+        let (root, head) = prepared("", |root| {
+            for dir in ["bin", "home", "tmp", "cwd", "run", "larch"] {
+                fs::create_dir_all(root.join(dir)).expect("sandbox dir");
+            }
+            let larch = root.join("larch");
+            for (name, text) in [
+                ("crates/larch-core/Cargo.toml", "[package]\n"),
+                ("skills/implement-epic/SKILL.md", "the skill\n"),
+                ("docs/implement-epic.md", "the document\n"),
+            ] {
+                let file = larch.join(name);
+                fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
+                fs::write(file, text).expect("file");
+            }
+            installed_git(&larch, &["init", "-q", "-b", "main"]);
+            installed_git(&larch, &["add", "-A"]);
+            installed_git(&larch, &[&IDENTITY[..], &["commit", "-qm", "first"]].concat());
+            installed_git(&larch, &["rev-parse", "HEAD"])
+        });
         let clis = AuditPanelClis::install(root.path());
-        let mut world = Self {
-            root,
-            clis,
-            head: String::new(),
-        };
-        world.write("larch/crates/larch-core/Cargo.toml", "[package]\n");
-        world.write("larch/skills/implement-epic/SKILL.md", "the skill\n");
-        world.write("larch/docs/implement-epic.md", "the document\n");
-        world.git(&["init", "-q", "-b", "main"]);
-        world.git(&["add", "-A"]);
-        world.git(&["commit", "-qm", "first"]);
-        world.head = world.git(&["rev-parse", "HEAD"]);
+        let world = Self { root, clis, head };
 
         let (epic, host, url) = match forge {
             "github" => (
@@ -98,17 +105,6 @@ impl World {
 
     fn has(&self, name: &str) -> bool {
         self.path(name).exists()
-    }
-
-    fn git(&self, args: &[&str]) -> String {
-        let output = Command::new("git")
-            .current_dir(self.path("larch"))
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-            .args(args)
-            .output()
-            .expect("git");
-        assert!(output.status.success(), "git {args:?}: {output:?}");
-        text(&output.stdout).trim().to_owned()
     }
 
     /// What the fake `name` does when it is called for a review.
@@ -206,7 +202,7 @@ impl World {
 
     fn clone_head(&self, reviewer: &str) -> String {
         let clone = self.clone_of(reviewer);
-        self.git(&["-C", clone.to_str().expect("path"), "rev-parse", "HEAD"])
+        installed_git(&clone, &["rev-parse", "HEAD"])
     }
 
     /// The one-line prompt a review of `reviewer` gets.
@@ -395,6 +391,36 @@ fn the_claude_reviewers_are_claude_with_read_only_tools_and_their_own_pins() {
             assert_eq!(world.read("home/stdin").trim_end(), world.prompt(reviewer));
         }
     }
+}
+
+/// A git hook names its repository in the environment.
+#[test]
+fn the_repository_the_callers_environment_names_is_never_read() {
+    let world = World::on("github");
+    let other = world.path("other");
+    fs::create_dir(&other).expect("other");
+    let at = other.to_str().expect("path");
+    installed_git(&other, &["init", "-q", "-b", "main"]);
+    world.write("other/other.txt", "other\n");
+    installed_git(&other, &["add", "-A"]);
+    installed_git(&other, &[&IDENTITY[..], &["commit", "-qm", "other"]].concat());
+    let git_dir = format!("{at}/.git");
+    let index = format!("{git_dir}/index");
+    let hook = [
+        ("GIT_DIR", git_dir.as_str()),
+        ("GIT_WORK_TREE", at),
+        ("GIT_INDEX_FILE", index.as_str()),
+    ];
+    let (code, stdout, stderr) = world.run(&CODEX, &hook);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(
+        world.read("run/panel/snapshot"),
+        format!("snapshot commit {} checkout\n", world.head)
+    );
+    assert_eq!(world.clone_head("codex"), world.head);
+    let clone = world.clone_of("codex");
+    assert!(clone.join("skills/implement-epic/SKILL.md").is_file());
+    assert!(!clone.join("other.txt").exists());
 }
 
 #[test]

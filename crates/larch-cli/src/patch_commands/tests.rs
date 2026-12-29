@@ -4,7 +4,7 @@
 pub mod patch_commands_tests {
     use super::super::*;
     use crate::{
-        commands::{self, answering, words},
+        commands::{self, answering},
         programs::Programs,
         release_plugin_runtime::write_runtime_inputs,
         release_worktree::tests::of_worktrees,
@@ -127,14 +127,14 @@ pub mod patch_commands_tests {
                         return Ok(self_check(larch_adapters::build_metadata().target()));
                     };
                     // How a wrong answer is read is part of its test.
-                    let (printed, asked) = (printed?, executable.display().to_string());
-                    answering(
-                        move |command| {
-                            assert_eq!(words(command), [&*asked, "bootstrap", "self-check"]);
-                            commands::printed(0, &format!("{printed}\n"))
-                        },
+                    let line = format!("{}\n", printed?);
+                    let (reported, asked) = answering(
+                        move |_| commands::printed(0, &line),
                         || release_build::reported(executable, arguments),
-                    )
+                    );
+                    let executable = executable.to_str().expect("text");
+                    assert_eq!(asked, [[executable, "bootstrap", "self-check"]]);
+                    reported
                 }
                 _ => Err(format!("unexpected call {arguments:?}")),
             }

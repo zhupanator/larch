@@ -50,9 +50,17 @@ pub fn tree_with_conflicts(
     let mut settled = Vec::new();
     for conflict in merged.conflicts().map_err(said)? {
         let conflict = conflict.map_err(said)?;
-        let (Some(base), Some(mine), Some(its)) = (conflict.ancestor, conflict.our, conflict.their)
-        else {
-            unsupported("merge-tree of a file that not all three sides have");
+        let (Some(mine), Some(its)) = (conflict.our, conflict.their) else {
+            unsupported("merge-tree of a file that one side deleted");
+        };
+        // Where both sides added the file, it was empty before.
+        let base = match conflict.ancestor {
+            Some(base) => base,
+            None => git2::IndexEntry {
+                id: repository.blob(b"").map_err(said)?,
+                path: mine.path.clone(),
+                ..mine
+            },
         };
         let mut options = git2::MergeFileOptions::new();
         options.our_label(ours).map_err(said)?;

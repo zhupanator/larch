@@ -4,7 +4,7 @@ use super::unsupported;
 
 /// The arguments of a command, checked against what it carries out.
 pub struct Parsed<'a> {
-    switches: Vec<&'a str>,
+    pub switches: Vec<&'a str>,
     options: Vec<(&'a str, &'a str)>,
     /// What is no switch, up to a `--`.
     pub names: Vec<&'a str>,

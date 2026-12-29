@@ -37,9 +37,17 @@ pub fn switch_files(repository: &Repository, commit: &git2::Commit<'_>) -> Resul
 
 impl Call<'_> {
     pub fn branch(&self, rest: &[&str]) -> Answer {
-        let parsed = parse("branch", rest, &["-q", "-f", "-D"], &["--set-upstream-to"]);
+        let parsed = parse(
+            "branch",
+            rest,
+            &["-q", "-f", "-D", "--show-current"],
+            &["--set-upstream-to"],
+        );
         let repository = self.open()?;
         let names = parsed.all();
+        if parsed.has("--show-current") {
+            return Ok(current_branch(&repository)?.unwrap_or_default());
+        }
         if let Some(upstream) = parsed.value("--set-upstream-to") {
             let name = match names[..] {
                 [] => current_branch(&repository)?.ok_or("HEAD is detached")?,
@@ -97,6 +105,9 @@ impl Call<'_> {
             if start.is_some() {
                 unsupported("checkout --orphan from another commit");
             }
+            if repository.find_branch(name, BranchType::Local).is_ok() {
+                return Err(format!("a branch named '{name}' already exists"));
+            }
             repository
                 .reference_symbolic("HEAD", &format!("refs/heads/{name}"), true, "")
                 .map_err(said)?;
@@ -140,6 +151,14 @@ impl Call<'_> {
             if repository.revparse_single(start).is_err()
                 && repository.find_branch(&there, BranchType::Remote).is_ok()
             {
+                for remote in &repository.remotes().map_err(said)? {
+                    let other = remote.map_err(said)?;
+                    let other = format!("{other}/{start}");
+                    if other != there && repository.find_branch(&other, BranchType::Remote).is_ok()
+                    {
+                        unsupported("checkout of a branch of several remotes");
+                    }
+                }
                 return checkout_new(&repository, start, Some(&there), false);
             }
         }
@@ -156,9 +175,12 @@ impl Call<'_> {
         if let [commit] = names {
             let tree = commit_of(repository, commit)?.tree().map_err(said)?;
             for name in paths {
-                builder
-                    .path(self.below_top(repository, name)?)
-                    .map_err(said)?;
+                let path = self.below_top(repository, name)?;
+                let entry = tree.get_path(&path).map_err(said)?;
+                if entry.kind() != Some(git2::ObjectType::Blob) {
+                    unsupported("checkout of a folder from a commit");
+                }
+                builder.path(path).map_err(said)?;
             }
             return repository
                 .checkout_tree(tree.as_object(), Some(&mut builder))
@@ -203,6 +225,17 @@ impl Call<'_> {
             ResetType::Mixed
         };
         reset_to(&repository, &commit, kind, to)?;
+        Ok(String::new())
+    }
+
+    pub fn symbolic_ref(&self, rest: &[&str]) -> Answer {
+        let parsed = parse("symbolic-ref", rest, &[], &[]);
+        let [name, target] = parsed.only_names() else {
+            unsupported("symbolic-ref but to set one");
+        };
+        self.open()?
+            .reference_symbolic(name, target, true, "")
+            .map_err(said)?;
         Ok(String::new())
     }
 

@@ -55,6 +55,10 @@ impl Call<'_> {
         }
         let ours = commit_of(&repository, "HEAD")?;
         let theirs = commit_of(&repository, name)?;
+        let named = repository.revparse_single(name).map_err(said)?;
+        if named.as_tag().is_some() {
+            unsupported("merge of an annotated tag, whose message git takes over");
+        }
         keep_head(&repository)?;
         let base = match repository.merge_base(ours.id(), theirs.id()) {
             Err(error) if error.code() == git2::ErrorCode::NotFound => {

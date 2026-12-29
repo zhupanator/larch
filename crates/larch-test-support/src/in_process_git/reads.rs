@@ -74,15 +74,10 @@ impl Call<'_> {
             } else if status.is_conflicted() {
                 unsupported("status of a conflict");
             } else if status.contains(Status::INDEX_RENAMED) {
-                let old = entry
-                    .head_to_index()
-                    .and_then(|delta| delta.old_file().path().map(|old| old.display().to_string()))
-                    .unwrap_or_default();
-                let new = entry
-                    .head_to_index()
-                    .and_then(|delta| delta.new_file().path().map(|new| new.display().to_string()))
-                    .unwrap_or_default();
-                let _ = writeln!(tracked, "R{} {old} -> {new}", in_worktree(status));
+                let new = entry.head_to_index();
+                let new = new.as_ref().and_then(|delta| delta.new_file().path_bytes());
+                let new = plain(new.unwrap_or_default());
+                let _ = writeln!(tracked, "R{} {path} -> {new}", in_worktree(status));
             } else if !status.is_ignored() && status != Status::CURRENT {
                 let _ = writeln!(
                     tracked,

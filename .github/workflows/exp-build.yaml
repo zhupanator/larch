@@ -193,6 +193,31 @@ jobs:
           eval "$(cargo llvm-cov show-env --sh)"; unset CARGO_LLVM_COV_SHOW_ENV
           s=$(date +%s); cargo test --doc --workspace --all-features --locked --target-dir "$GITHUB_WORKSPACE/target/llvm-cov-target" 2>&1 | tail -25
           echo "RESULT doctests seconds=$(($(date +%s) - s))"
+  lint:
+    name: lint ${{ matrix.what }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [clippy-cli, clippy-rest, stored-git]
+    env: {CARGO_PROFILE_DEV_DEBUG: "0"}
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - id: k
+        uses: ./.github/actions/main-cache-keys
+      - run: rustc --version
+      - uses: ./.github/actions/restore-rust-lint-deps
+        with: {key: "${{ steps.k.outputs.rust-lint-deps }}", fallback-key: "${{ steps.k.outputs.rust-lint-deps-fallback }}"}
+      - run: |
+          s=$(date +%s)
+          case ${{ matrix.what }} in
+            clippy-cli) cargo clippy --package larch-cli --all-targets --all-features --locked -- -D warnings ;;
+            clippy-rest) cargo clippy --workspace --exclude larch-cli --all-targets --all-features --locked -- -D warnings ;;
+            stored-git) make check-stored-git ;;
+          esac 2>&1 | tee log
+          echo "RESULT ${{ matrix.what }} seconds=$(($(date +%s) - s)) compiled=$(grep -cE ' (Compiling|Checking) ' log)"
   report:
     needs: [shard-unit, shard-integ, shard-rest, policy]
     if: ${{ !cancelled() }}
@@ -219,8 +244,23 @@ jobs:
           ls $T/*.profraw | wc -l; du -sh $T
           m=$(date +%s)
           mkdir -p target/llvm-cov
-          cargo llvm-cov report --ignore-filename-regex '(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$' --lcov --output-path target/llvm-cov/lcov.info
+          cargo llvm-cov report -v --ignore-filename-regex '(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$' --lcov --output-path "$RUNNER_TEMP/tool.lcov" 2>&1 | grep running | tee cmd | cut -c1-1500
+          # The tool finds no test program in an unpacked archive, so name every object: what nextest lists, and the programs beside it.
+          tail -1 cmd | grep -oE "ignore-filename-regex(=| )[^ ]+" | sed -e "s/^ignore-filename-regex.//" -e "s/^'//" -e "s/'$//" > ignore; cat ignore
+          L=$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin
+          objects=()
+          for part in unit integ rest; do
+            while IFS= read -r o; do test -f "$T/$o"; objects+=(-object "$T/$o"); done < <(tar --zstd -xOf "$RUNNER_TEMP/in/tests-$part/tests.tar.zst" target/nextest/binaries-metadata.json | jq -r '."rust-build-meta"."target-directory" as $d | (."rust-binaries"[]."binary-path" | ltrimstr($d + "/")), (."rust-build-meta"."non-test-binaries"[][].path)')
+          done
+          mapfile -t objects < <(printf '%s\n' "${objects[@]}" | grep -v '^-object$' | sort -u)
+          printf '%s\n' "${objects[@]}"
+          a=(); for o in "${objects[@]}"; do a+=(-object "$o"); done
+          $L/llvm-profdata merge -sparse -o all.profdata $T/*.profraw
+          $L/llvm-cov export -format=lcov -instr-profile=all.profdata "${a[@]}" -ignore-filename-regex="$(cat ignore)" > target/llvm-cov/lcov.info
           awk -F: '$1=="LF"{f+=$2} $1=="LH"{h+=$2} END{printf "RESULT coverage %.3f%% (%d of %d)\n",100*h/f,h,f}' target/llvm-cov/lcov.info
+          rm $T/policy-*.profraw || true
+          $L/llvm-profdata merge -sparse -o tests.profdata $T/*.profraw
+          $L/llvm-cov export -format=lcov -instr-profile=tests.profdata "${a[@]}" -ignore-filename-regex="$(cat ignore)" | awk -F: '$1=="LF"{f+=$2} $1=="LH"{h+=$2} END{printf "RESULT without-policy %.3f%% (%d of %d)\n",100*h/f,h,f}'
           echo "RESULT report unpack=$((m - s)) export=$(($(date +%s) - m))"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with: {name: exp-lcov, path: target/llvm-cov/lcov.info, retention-days: 2}

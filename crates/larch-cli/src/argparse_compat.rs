@@ -6,8 +6,8 @@
 //! prefix abbreviation, negative-number values, and `unrecognized arguments`
 //! rendering — so each command module states only its own option table.
 
+use crate::process_scope::{env, eprintln, println, stdin, stdout};
 use std::{
-    env,
     ffi::{OsStr, OsString},
     fmt::Write as _,
     io::{self, Read as _, Write as _},
@@ -654,7 +654,7 @@ pub fn parse_python_int(raw: &str) -> Option<i64> {
 
 /// Write exact text to stdout, reporting a broken pipe as a failure exit.
 pub fn write_stdout(text: &str) -> ExitCode {
-    if io::stdout().lock().write_all(text.as_bytes()).is_ok() {
+    if stdout().lock().write_all(text.as_bytes()).is_ok() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -663,7 +663,7 @@ pub fn write_stdout(text: &str) -> ExitCode {
 
 /// Write exact bytes plus one newline to stdout.
 pub fn write_stdout_line(value: &[u8]) -> ExitCode {
-    let mut stdout = io::stdout().lock();
+    let mut stdout = stdout().lock();
     if stdout.write_all(value).is_ok() && stdout.write_all(b"\n").is_ok() {
         ExitCode::SUCCESS
     } else {
@@ -679,7 +679,7 @@ pub fn write_stdout_line(value: &[u8]) -> ExitCode {
 #[must_use]
 pub fn read_stdin() -> String {
     let mut buffer = Vec::new();
-    let _read = io::stdin().lock().read_to_end(&mut buffer);
+    let _read = stdin().lock().read_to_end(&mut buffer);
     String::from_utf8_lossy(&buffer).into_owned()
 }
 

@@ -1,9 +1,9 @@
 //! Vendor-agent commands composed over typed core and adapter boundaries.
 
 use crate::child_process::ShutdownScope;
+use crate::process_scope::env;
 use std::{
     collections::BTreeMap,
-    env,
     ffi::{OsStr, OsString},
     fmt::Write as _,
     fs,

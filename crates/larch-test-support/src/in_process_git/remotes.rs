@@ -29,7 +29,9 @@ fn local(address: &str) {
 
 /// The repository on the other side, whose settings count as well.
 #[track_caller]
-fn open_other(folder: &str) -> Result<Repository, String> {
+pub fn open_other(folder: &str) -> Result<Repository, String> {
+    // Never the repository that a wrong path happens to be in.
+    Repository::open(folder).map_err(said)?;
     Call::new(Path::new(folder), &[]).open()
 }
 
@@ -97,11 +99,12 @@ impl Call<'_> {
             ["remove", name] => {
                 // Where libgit2 would delete more than `git`, or leave a setting.
                 usual(&repository, name, false)?;
-                for branch in repository.branches(Some(BranchType::Local)).map_err(said)? {
-                    let (branch, _) = branch.map_err(said)?;
-                    if branch.name().map_err(said)?.contains('.') {
-                        unsupported("remote remove beside a branch with a dot");
-                    }
+                let config = repository.config().map_err(said)?;
+                let mut dotted = config
+                    .entries(Some("^branch\\..*\\..*\\.remote$"))
+                    .map_err(said)?;
+                if dotted.next().is_some() {
+                    unsupported("remote remove beside a branch with a dot");
                 }
                 repository.remote_delete(name).map_err(said)?;
                 drop_empty_sections(&repository.commondir().join("config"))?;
@@ -126,7 +129,11 @@ impl Call<'_> {
 
     /// The remote of that name, or the folder. A folder is given from the
     /// folder of the command.
-    fn remote_of<'r>(&self, repository: &'r Repository, name: &str) -> Result<Remote<'r>, String> {
+    pub fn remote_of<'r>(
+        &self,
+        repository: &'r Repository,
+        name: &str,
+    ) -> Result<Remote<'r>, String> {
         if let Ok(remote) = repository.find_remote(name) {
             one_address(repository, name)?;
             let url = remote.url().map_err(said)?;
@@ -269,7 +276,12 @@ impl Call<'_> {
     }
 
     pub fn clone_repository(&self, rest: &[&str]) -> Answer {
-        let parsed = parse("clone", rest, &["-q", "--bare", "--no-checkout"], &["-b"]);
+        let parsed = parse(
+            "clone",
+            rest,
+            &["-q", "--bare", "--no-checkout", "--shared"],
+            &["-b"],
+        );
         let names = parsed.all();
         let [from, to] = names[..] else {
             unsupported("clone without the name of its folder");
@@ -320,12 +332,21 @@ impl Call<'_> {
         let made_objects = made.join("objects");
         let clone = Call {
             date: self.date,
+            leaves_conflicts: false,
             directory: made,
             arguments: &[],
             settings: self.settings.clone(),
         }
         .open()?;
-        copy_objects(&source.commondir().join("objects"), &made_objects)?;
+        let objects = source.commondir().join("objects");
+        if parsed.has("--shared") {
+            let objects = objects.canonicalize().map_err(failed)?;
+            let list = made_objects.join("info");
+            fs::write(list.join("alternates"), format!("{}\n", objects.display()))
+                .map_err(failed)?;
+        } else {
+            copy_objects(&objects, &made_objects)?;
+        }
         copy_refs(&source, &clone, bare)?;
         if !bare {
             let checkout = !parsed.has("--no-checkout");
@@ -335,10 +356,30 @@ impl Call<'_> {
     }
 }
 
-/// Bring the objects of the refs that `specs` name, as `git` would, and with
-/// `tags` those of the tags on them. The fetch then finds all there: by itself
+/// The repository that `repository` borrows objects from, if any.
+#[track_caller]
+fn lender_of(repository: &Repository) -> Result<Option<Repository>, String> {
+    let list = repository.commondir().join("objects/info/alternates");
+    let text = match fs::read_to_string(&list) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failed(error)),
+    };
+    let objects = Path::new(text.strip_suffix('\n').unwrap_or(&text));
+    let folder = objects.parent().filter(|_| {
+        !text.trim_end().contains('\n') && objects.is_absolute() && objects.ends_with("objects")
+    });
+    let Some(lender) = folder.and_then(|folder| Repository::open_bare(folder).ok()) else {
+        unsupported("alternates but the objects of one repository");
+    };
+    Ok(Some(lender))
+}
+
+/// Bring the objects of the refs that `specs` name, as `git` would, which leaves
+/// out what a ref here or of a lender of objects reaches, and with `tags` those of
+/// the tags on them. The fetch then finds all there: by itself
 /// libgit2 takes from a folder what any ref of it reaches.
-fn bring(
+pub fn bring(
     served: &Repository,
     repository: &Repository,
     specs: &[String],
@@ -364,12 +405,15 @@ fn bring(
             walk.push(found.id()).map_err(said)?;
         }
     }
-    for here in repository.references().map_err(said)? {
-        // What a commit here reaches is here too.
-        if let Ok(here) = here.and_then(|here| here.peel_to_commit())
-            && served.find_commit(here.id()).is_ok()
-        {
-            walk.hide(here.id()).map_err(said)?;
+    let near = lender_of(repository)?;
+    for near in near.iter().chain([repository]) {
+        for here in near.references().map_err(said)? {
+            // What a commit here reaches is here too.
+            if let Ok(here) = here.and_then(|here| here.peel_to_commit())
+                && served.find_commit(here.id()).is_ok()
+            {
+                walk.hide(here.id()).map_err(said)?;
+            }
         }
     }
     let mut builder = served.packbuilder().map_err(said)?;

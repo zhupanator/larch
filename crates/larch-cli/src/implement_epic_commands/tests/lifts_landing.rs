@@ -1538,7 +1538,8 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
 
     #[test]
     fn a_conflict_round_s_head_with_no_carry_record_runs_lift_carry() {
-        use super::super::lift_carry::lift_carry_tests::{git, merge_main, repos};
+        use super::super::lift_carry::lift_carry_tests::{merge_main, repos};
+        use larch_test_support::git;
         for kind in KINDS {
             let repos = repos();
             let to = merge_main(&repos.work);

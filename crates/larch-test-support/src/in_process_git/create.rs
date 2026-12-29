@@ -15,7 +15,13 @@ pub fn lay_out(git_directory: &Path, bare: bool, branch: &str, more: &str) -> Re
     if git_directory.join("HEAD").exists() {
         unsupported("init of an existing repository");
     }
-    for folder in ["objects/pack", "refs/heads", "refs/tags", "info"] {
+    for folder in [
+        "objects/info",
+        "objects/pack",
+        "refs/heads",
+        "refs/tags",
+        "info",
+    ] {
         fs::create_dir_all(git_directory.join(folder)).map_err(failed)?;
     }
     fs::write(

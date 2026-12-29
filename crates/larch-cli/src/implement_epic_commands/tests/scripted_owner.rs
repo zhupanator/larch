@@ -35,6 +35,7 @@ mod scripted_owner_tests {
             }
         )*};
     }
+    mod checked;
     mod clean_first;
     mod first_job;
     use first_job::Jobs;
@@ -50,7 +51,7 @@ mod scripted_owner_tests {
             table::{StateTable, Step, StepKind, StepState},
         },
     };
-    use larch_test_support::{FakePipeline, GitFixture, GitRepository};
+    use larch_test_support::{FakePipeline, StoredGit, prepared};
     use serde_json::json;
     use std::fmt::Write as _;
     use std::{
@@ -72,19 +73,19 @@ mod scripted_owner_tests {
     }
 
     fn git(dir: &Path, arguments: &[&str]) -> String {
-        let output = std::process::Command::new("git") // lint-subprocess-via-runner: ok test-only git in the scripted owner's clone
-            .arg("-C")
-            .arg(dir)
-            .args(["-c", "user.name=Owner", "-c", "user.email=owner@test"])
-            .args(arguments)
-            .output()
-            .expect("git");
-        assert!(
-            output.status.success(),
-            "git {arguments:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        let owner = ["-c", "user.name=Owner", "-c", "user.email=owner@test"];
+        larch_test_support::git(dir, &[&owner, arguments].concat())
+    }
+
+    /// The bare repository that the app is served from.
+    fn served() -> PathBuf {
+        let (folder, ()) = prepared("served", |at| {
+            StoredGit::Refs
+                .unpack("repo", &at.join("repo"), at)
+                .expect("fixture");
+            git(at, &["clone", "--quiet", "--bare", "repo", "served.git"]);
+        });
+        folder.path().join("served.git")
     }
 
     fn references(name: &str) -> String {
@@ -101,8 +102,6 @@ mod scripted_owner_tests {
     struct Owner {
         world: World,
         kind: ForgeKind,
-        /// Kept so the served repository lives as long as the owner.
-        _source: GitRepository,
         bin: PathBuf,
         transcripts: PathBuf,
         run: String,
@@ -117,21 +116,7 @@ mod scripted_owner_tests {
             let n = names(kind);
             let world = World::new(kind, n.epic);
             world.keep_installation();
-            let source = GitRepository::builder(GitFixture::Refs)
-                .build()
-                .expect("fixture");
-            let bare = source.workspace_root().join("served.git");
-            let root = source.root().display().to_string();
-            git(
-                source.root(),
-                &[
-                    "clone",
-                    "--quiet",
-                    "--bare",
-                    &root,
-                    &bare.display().to_string(),
-                ],
-            );
+            let bare = served();
             world.forge.add_project(n.app);
             world
                 .forge
@@ -167,7 +152,6 @@ mod scripted_owner_tests {
             let owner = Self {
                 world,
                 kind,
-                _source: source,
                 bin,
                 transcripts,
                 run,
@@ -495,7 +479,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         let cloned = owner.s1("clone", &[]);
         let clone = PathBuf::from(cloned[0].split('\t').nth(1).expect("dir"));
         git(&clone, &["checkout", "--quiet", "-b", "5-make-x"]);
+        Owner::add_checks(&clone);
         Owner::commit(&clone, "x.txt", "X\n", "Make X (part of #5)");
+        owner.checks_before_push(&clone);
         let base = git(&clone, &["rev-parse", "HEAD~1"]);
         let head = git(&clone, &["rev-parse", "HEAD"]);
         // The PR, as `pr create` opens it; its description closes the issue.
@@ -1072,6 +1058,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             "X\nlast\n",
             "Keep X's last line (part of #5)",
         );
+        owner.checks_before_push(&clone);
         let head = owner.push(&clone, "keep the last line");
         let candidate = owner.at("candidate-answers-1.md");
         owner.write(
@@ -1081,7 +1068,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         owner.write(
             "fixer-1.md",
             &format!(
-                "round: 1\nhead: {head}\nanswers: {candidate} fixed 1 disputed 0 later 0\nchanged: kept X's last line\nchecks: none\n"
+                "round: 1\nhead: {head}\nanswers: {candidate} fixed 1 disputed 0 later 0\nchanged: kept X's last line\nchecks: make rust-check passed; sh lint.sh passed\n"
             ),
         );
 

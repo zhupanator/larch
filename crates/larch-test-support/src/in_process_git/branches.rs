@@ -29,8 +29,15 @@ pub fn switch_files(repository: &Repository, commit: &git2::Commit<'_>) -> Resul
     {
         return Ok(());
     }
+    let mut how = CheckoutBuilder::new();
+    how.safe();
+    // In a clone without files each one is missing, and nobody deleted it.
+    let index = repository.index().map_err(said)?;
+    if !index.path().is_some_and(std::path::Path::exists) {
+        how.recreate_missing(true);
+    }
     repository
-        .checkout_tree(commit.as_object(), Some(CheckoutBuilder::new().safe()))
+        .checkout_tree(commit.as_object(), Some(&mut how))
         .map_err(said)?;
     super::check_attributes(repository)
 }
@@ -234,6 +241,9 @@ impl Call<'_> {
             unsupported("symbolic-ref but to set one");
         };
         let repository = self.open()?;
+        if *name == "HEAD" && !target.starts_with("refs/heads/") {
+            unsupported("a HEAD that names no branch");
+        }
         if name.starts_with("refs/heads/") || named_by(&repository, target)? != *target {
             unsupported("a branch that is a symbolic ref");
         }
